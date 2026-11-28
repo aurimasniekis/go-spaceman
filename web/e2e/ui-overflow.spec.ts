@@ -3,7 +3,7 @@ import { devices, expect, test, type Browser, type Page } from '@playwright/test
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { overflowProblems, phoneProblems, pinchCancelled, realScrollbars, smallTouchText, zoomBlockers, seedWorld, stopWorld, type World } from './overflow'
+import { LONG_DESCRIPTION, overflowProblems, phoneProblems, pinchCancelled, realScrollbars, smallTouchText, zoomBlockers, seedWorld, stopWorld, type World } from './overflow'
 import { env, settle } from './stack'
 
 /**
@@ -266,6 +266,47 @@ test('every modal and drawer has no unwanted scrollbars at phone, desktop and wi
     }
     return failures
   })
+})
+
+/**
+ * Operator report: a space with a long description made the Name column take almost the whole table, so Slug and Node
+ * wrapped and the State badge was cut to "acti…". The description is clamped (full text on hover) and the narrow columns
+ * stay on one line at every width (on a phone the table scrolls inside its card, never the page).
+ */
+test('a long space description is clamped and does not squeeze the other Spaces columns', async ({ browser }) => {
+  test.setTimeout(60_000)
+  for (const width of [1280, 1920, 390]) {
+    const ctx = await browser.newContext({ storageState: STATE, viewport: { width, height: height(width) }, colorScheme: 'dark' })
+    const page = await ctx.newPage()
+    await page.goto('/spaces')
+    const row = page.getByRole('row').filter({ hasText: 'Docs site' })
+    await expect(row).toBeVisible()
+    await settle(page, 400)
+    const desc = row.getByTestId('name-cell-description')
+    expect(await desc.getAttribute('title'), `title at ${width}`).toBe(LONG_DESCRIPTION)
+    expect(await row.getByTestId('name-cell').evaluate((e) => e.getBoundingClientRect().width), `name cell width at ${width}`).toBeLessThanOrEqual(512)
+    const d = await desc.evaluate((e) => ({ clamped: e.scrollHeight > e.clientHeight, height: e.clientHeight, line: parseFloat(getComputedStyle(e).lineHeight) }))
+    expect(d.clamped, `clamped at ${width}`).toBe(true)
+    expect(d.height, `two lines at ${width}`).toBeLessThanOrEqual(d.line * 2 + 1)
+    const cells = await row.locator('td').evaluateAll((tds) => tds.slice(1, 5).map((td) => {
+      // Lines = distinct tops of the cell's text, so a badge or a box around it counts once.
+      const tops = new Set<number>()
+      const walk = document.createTreeWalker(td, NodeFilter.SHOW_TEXT)
+      for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+        const range = document.createRange()
+        range.selectNodeContents(n)
+        for (const r of range.getClientRects()) if (r.width > 0) tops.add(Math.round(r.top))
+      }
+      const cut = [td, ...td.querySelectorAll('*')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => `${e.tagName}.${e.className} ${e.scrollWidth}>${e.clientWidth}`).join('; ')
+      return { text: td.textContent, lines: tops.size, cut }
+    }))
+    for (const c of cells) {
+      expect(c.cut, `${c.text} is cut off at ${width}`).toBe('')
+      expect(c.lines, `${c.text} wraps at ${width}`).toBe(1)
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `page scrolls sideways at ${width}`).toBe(true)
+    await ctx.close()
+  }
 })
 
 /**

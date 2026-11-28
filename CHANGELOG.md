@@ -15,6 +15,14 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   (fleet scope for every node). After a restart, central gives each enrolled node the same grace before it reports it
   (ADR-0108).
 
+### Fixed
+
+- **A long description no longer squeezes the other columns of the Spaces list.** The Name column took almost the whole
+  table, so Slug and Node wrapped and the State badge was cut to "acti…". A name cell now has a maximum width and clamps
+  its description to two lines (the full text is its tooltip), and Slug, State, Node and Updated stay on one line; on a
+  phone the table scrolls inside its card. The same cell is used by the accounts, Git SSH keys, schedules and prompts
+  lists.
+
 ## [0.1.19] - 2026-11-22
 
 ### Fixed

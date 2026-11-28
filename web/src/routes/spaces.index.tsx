@@ -11,6 +11,7 @@ import { SpaceFormModal } from '@/features/spaces/SpaceFormModal'
 import { SpaceLifecycleMenu } from '@/features/spaces/SpaceLifecycle'
 import { hasGlobal } from '@/lib/access'
 import { ago } from '@/lib/format'
+import { NameCell, NOWRAP } from '@/components/NameCell'
 
 export const Route = createFileRoute('/spaces/')({ component: SpacesPage })
 
@@ -39,8 +40,8 @@ function SpacesPage() {
         <SegmentedControl size="xs" aria-label="Which spaces to show" value={show} onChange={(v) => setShow(v as typeof show)}
           data={[{ value: 'current', label: 'Active and paused' }, { value: 'archived', label: `Archived (${archived})` }, { value: 'all', label: 'All' }]} />
       </Group>
-      <Card p={0}>
-        <Table>
+      <Card p={0} style={{ overflowX: 'auto' }}>
+        <Table miw={760}>
           <Table.Thead>
             <Table.Tr>
               <Table.Th>Name</Table.Th>
@@ -55,13 +56,12 @@ function SpacesPage() {
             {shown.map((s) => (
               <Table.Tr key={s.id}>
                 <Table.Td>
-                  <AnchorLink to="/spaces/$spaceId" params={{ spaceId: s.id }} fw={500} size="sm">{s.name}</AnchorLink>
-                  {s.description && <Text size="xs" c="dimmed" lineClamp={1}>{s.description}</Text>}
+                  <NameCell name={<AnchorLink to="/spaces/$spaceId" params={{ spaceId: s.id }} fw={500} size="sm">{s.name}</AnchorLink>} description={s.description} />
                 </Table.Td>
-                <Table.Td className="mono">{s.slug}</Table.Td>
-                <Table.Td><SpaceState space={s} /></Table.Td>
-                <Table.Td>{nodeName(s.node_id)}</Table.Td>
-                <Table.Td><Text size="xs" c="dimmed">{ago(s.updated_at)}</Text></Table.Td>
+                <Table.Td className="mono" style={NOWRAP}>{s.slug}</Table.Td>
+                <Table.Td style={NOWRAP}><SpaceState space={s} /></Table.Td>
+                <Table.Td style={NOWRAP}>{nodeName(s.node_id)}</Table.Td>
+                <Table.Td style={NOWRAP}><Text size="xs" c="dimmed">{ago(s.updated_at)}</Text></Table.Td>
                 <Table.Td ta="right"><SpaceLifecycleMenu space={s} onPurged={() => undefined} /></Table.Td>
               </Table.Tr>
             ))}
