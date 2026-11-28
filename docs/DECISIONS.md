@@ -8520,7 +8520,8 @@
      no wait starts and no report runs after it, and a report in progress is connection work that Shutdown waits for.
   7. **`ingest_own` admits them.** Node connection events cannot be caused by ingestion and carry no depth, so they
      join the allow-list. With scope `space`, a node event counts as the subscription's space's when that space is in
-     its `spaces` (pinned to the node); with scope `fleet` and the grant, every node's events are admitted with all
+     its `spaces` (pinned to the node), and the ingested data keeps only that entry of `spaces`, so the ids and slugs of
+     the node's other spaces never reach it; with scope `fleet` and the grant, every node's events are admitted with all
      their fields, since they describe the node, not how other spaces run. Depth 0, the per-event grant check and
      fail-closed revocation are unchanged.
 - **Rejected:**
@@ -8532,7 +8533,10 @@
     abstraction that the deadline loop already provides.
 - **Consequences:** an outage longer than the grace is published once and its recovery once. An outage shorter than the
   grace, or one that ends while central is down and before its grace after the start, is not published. The per-node
-  connected gauge builds on the same connect and disconnect points (`Hub.run`, `onDisconnect`).
+  connected gauge `spaceman_node_connected{node}` builds on the same connect and disconnect points (`Hub.run`,
+  `onDisconnect`): set to 1 on connect and 0 when the node's current connection ends (no grace), its series removed
+  when the node is revoked or no longer exists. The node ID is its only label, bounded by the enrolled nodes. The
+  first start after the upgrade reports every active node that is already down, once its grace has passed.
 
 ## 2. Open items and unresolved contracts
 

@@ -530,6 +530,7 @@ func (h *Hub) run(ctx context.Context, s *session, ip string) error {
 	}
 	m.NodeConnect(metrics.NodeAccepted)
 	m.NodeConnected(1)
+	m.NodeUp(s.nodeID, true)
 	s.counted = true
 
 	h.spawn(func() { h.writer(ctx, s) })
@@ -1275,7 +1276,8 @@ func (h *Hub) materialize(ctx context.Context, c db.NodeCommand, nodeID string, 
 // write transaction, which fleet.node_connect also claims the node in, so a disconnect and a reconnect cannot interleave.
 func (h *Hub) onDisconnect(ctx context.Context, s *session) {
 	h.mu.Lock()
-	if h.sessions[s.nodeID] == s {
+	current := h.sessions[s.nodeID] == s
+	if current {
 		delete(h.sessions, s.nodeID)
 	}
 	h.mu.Unlock()
@@ -1284,11 +1286,16 @@ func (h *Hub) onDisconnect(ctx context.Context, s *session) {
 	}
 	if s.counted {
 		h.svc.opts.Metrics.NodeConnected(-1)
+		// A connection a newer one replaced leaves the node connected: only the current one sets its gauge to 0.
+		if current {
+			h.svc.opts.Metrics.NodeUp(s.nodeID, false)
+		}
 	}
 	defer h.svc.wakeDeadlines()
 	if h.disconnected != nil {
 		defer h.disconnected(s)
 	}
+	defer h.svc.forgetGoneNode(ctx, s.nodeID)
 	_ = h.svc.s.W().TxNamed(ctx, "fleet.node_disconnect", func(tx *store.Tx) error {
 		h.mu.Lock()
 		newest := h.newest[s.nodeID] == s.seq
@@ -1309,6 +1316,15 @@ func (h *Hub) onDisconnect(ctx context.Context, s *session) {
 		_, err := tx.Q.MarkNodeRunsUnknown(ctx, db.MarkNodeRunsUnknownParams{Now: tx.NowMicros(), NodeID: s.nodeID})
 		return err
 	})
+}
+
+// forgetGoneNode removes the per-node connected series of a node that was deleted or revoked (a revoked node can never
+// connect again). Called after a connection ended, which is when the series was last set.
+func (svc *Service) forgetGoneNode(ctx context.Context, nodeID string) {
+	n, err := svc.s.R().GetNode(ctx, nodeID)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && n.State == "revoked") {
+		svc.opts.Metrics.NodeForget(nodeID)
+	}
 }
 
 func mustJSON(v any) json.RawMessage {

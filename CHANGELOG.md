@@ -13,7 +13,17 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   `evt.spaceman.fleet.node.connected`. A reconnect within the grace, such as an agent upgrade, publishes nothing. The
   events name the node, its labels and the spaces pinned to it, and a subscription can ingest them with `ingest_own`
   (fleet scope for every node). After a restart, central gives each enrolled node the same grace before it reports it
-  (ADR-0108).
+  (ADR-0108). The first start after upgrading reports every active node that is already down, once its grace
+  has passed.
+- **Per-node connected metric.** `spaceman_node_connected{node="<node id>"}` is 1 while an enrolled node's agent is
+  connected and 0 after it disconnects, at once (no grace); `spaceman_nodes_connected` stays the total. The series is
+  removed when the node is revoked or deleted.
+
+### Changed
+
+- **A space-scoped subscription sees only its own space in a node event.** `data.spaces` of an ingested node event
+  is reduced to the subscription's own space; the other spaces pinned to the node are no longer listed. Fleet scope keeps
+  the full list.
 
 ### Fixed
 

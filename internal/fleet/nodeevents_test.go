@@ -3,6 +3,7 @@ package fleet
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -456,6 +457,42 @@ func TestNodeAlreadyReportedNotReportedAgain(t *testing.T) {
 	if e.waiting() || e.subjects() != "" {
 		t.Fatalf("reported node: waiting %v, events %q", e.waiting(), e.subjects())
 	}
+}
+
+// nodeGauge returns the exposition line of the node's per-node connected gauge ("" when it has no series).
+func (e *nodeEnv) nodeGauge() string {
+	rec := httptest.NewRecorder()
+	e.m.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	for _, l := range strings.Split(rec.Body.String(), "\n") {
+		if strings.HasPrefix(l, "spaceman_node_connected{") && strings.Contains(l, e.id) {
+			return l
+		}
+	}
+	return ""
+}
+
+// The per-node connected gauge is 1 while the node's agent is connected, 0 after it disconnected (at once, not after
+// the grace), 1 again on reconnect, and gone once the node is revoked while connected; the total gauge counts
+// connections throughout.
+func TestNodeConnectedGauge(t *testing.T) {
+	e := newNodeEnv(t)
+	line := `spaceman_node_connected{node="` + e.id + `"} `
+	if got := e.nodeGauge(); got != "" {
+		t.Fatalf("series before any connection: %q", got)
+	}
+	conn := e.pastStart()
+	if got := e.nodeGauge(); got != line+"1" {
+		t.Fatalf("connected: %q", got)
+	}
+	e.drop(conn)
+	waitUntil(t, "gauge 0", func() bool { return e.nodeGauge() == line+"0" })
+	conn = e.connect()
+	waitUntil(t, "gauge 1", func() bool { return e.nodeGauge() == line+"1" })
+	if _, err := e.svc.SetNodeState(e.ctx, audit.System, e.id, "revoked"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "series gone", func() bool { return !e.svc.hub.Connected(e.id) && e.nodeGauge() == "" })
+	_ = conn.CloseNow()
 }
 
 // ADR-0108: Hub.Shutdown drops every wait, and nothing starts or is reported after it: neither the end of the

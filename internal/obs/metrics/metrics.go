@@ -12,6 +12,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"regexp"
 	"sync"
 	"time"
 
@@ -66,6 +67,7 @@ type Metrics struct {
 	oidcLogins      *prometheus.CounterVec
 	userLogins      *prometheus.CounterVec
 	nodesConnected  prometheus.Gauge
+	nodeConnected   *prometheus.GaugeVec
 	nodeConnects    *prometheus.CounterVec
 	nodeCommands    *prometheus.CounterVec
 	leaseFenced     prometheus.Counter
@@ -130,6 +132,7 @@ func New() *Metrics {
 	m.userLogins = f.counterVec("user_logins_total", "User login attempts by method and outcome.", "method", "outcome")
 
 	m.nodesConnected = f.gauge("nodes_connected", "Node agents currently connected.")
+	m.nodeConnected = f.gaugeVec("node_connected", "Whether an enrolled node agent is connected (1) or not (0), by node ID; a node that was removed has no series.", "node")
 	m.nodeConnects = f.counterVec("node_connects_total", "Node agent connection attempts by result.", "result")
 	m.nodeCommands = f.counterVec("node_commands_total", "Commands sent to nodes by command type and acknowledgement result.", "type", "result")
 	m.leaseFenced = f.counter("execution_lease_fenced_total", "Node reports or commands rejected because their lease generation was stale.")
@@ -394,6 +397,31 @@ func (m *Metrics) NodeConnected(delta int) {
 		return
 	}
 	m.nodesConnected.Add(float64(delta))
+}
+
+// reNodeID admits the IDs central gives enrolled nodes; anything else is not a series.
+var reNodeID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// NodeUp sets the per-node connected gauge of an enrolled node: 1 when its agent connected, 0 when it disconnected. The
+// node ID is the one label that is not from a fixed allowlist: it is bounded by the number of enrolled nodes, and
+// NodeForget removes the series of a node that is gone.
+func (m *Metrics) NodeUp(nodeID string, up bool) {
+	if m == nil || !reNodeID.MatchString(nodeID) {
+		return
+	}
+	v := 0.0
+	if up {
+		v = 1
+	}
+	m.nodeConnected.WithLabelValues(nodeID).Set(v)
+}
+
+// NodeForget removes a node's per-node connected series (the node was deleted or can never connect again).
+func (m *Metrics) NodeForget(nodeID string) {
+	if m == nil {
+		return
+	}
+	m.nodeConnected.DeleteLabelValues(nodeID)
 }
 
 // NodeConnect counts a node connection attempt.
