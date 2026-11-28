@@ -44,6 +44,18 @@ func TestIngestOwnNodeEvents(t *testing.T) {
 		return f.outcomes("spc_a", space.ID)[OutcomeAccepted] == 1 && f.detailsOf(space.ID)[OutcomeFiltered+": "+OwnOtherSpaceDetail] == 2
 	})
 
+	// The event named spc_b too: the space-scoped item shows only the subscription's own space, whatever else is kept.
+	var own map[string]json.RawMessage
+	for _, it := range f.items("spc_a") {
+		if it.Title == "Node nod_9" {
+			must(t, json.Unmarshal([]byte(it.Body), &own))
+		}
+	}
+	if string(own["spaces"]) != `[{"slug":"alpha","space_id":"spc_a"}]` || string(own["node_id"]) != `"nod_9"` || string(own["name"]) != `"build-9"` ||
+		strings.Contains(string(own["spaces"]), "spc_b") || strings.Contains(string(own["spaces"]), "bravo") {
+		t.Fatalf("space scope item %v", own)
+	}
+
 	must(t, grantFleet(f, "spc_a"))
 	fleet := f.subscribeNode("node-fleet", conn, ScopeFleet)
 	back := strings.TrimSuffix(otherNodeEvent, `}`) + `,"connected_at":"2026-11-26T09:00:00Z"}`
@@ -59,6 +71,10 @@ func TestIngestOwnNodeEvents(t *testing.T) {
 		if _, ok := body[k]; !ok {
 			t.Errorf("fleet node item lacks %s: %v", k, body)
 		}
+	}
+	// Fleet scope keeps every pinned space.
+	if !strings.Contains(string(body["spaces"]), "spc_b") {
+		t.Errorf("fleet scope spaces %s", body["spaces"])
 	}
 
 	f.publishOwnOn(conn, "evt-node-caused", back, "1")
