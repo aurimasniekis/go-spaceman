@@ -305,14 +305,16 @@ run, a human action or another change that control makes on its own judgement st
 
 ### Ingest own events
 
-A subscription can ingest events this installation published itself, for one purpose: turning a run that is stopped
-at an interactive dialog into an inbox item. Set `ingest_own` (`--ingest-own` in the CLI) on a subscription whose
+A subscription can ingest events this installation published itself, for two purposes: turning a run that is stopped
+at an interactive dialog into an inbox item, and turning a node that went offline (or came back) into one. Set `ingest_own` (`--ingest-own` in the CLI) on a subscription whose
 subject is exactly one of:
 
 | Subject | When |
 |---|---|
 | `evt.spaceman.fleet.run.dialog_detected` | A run waits at a dialog SpaceMan does not answer |
 | `evt.spaceman.fleet.run.dialog_cleared` | That dialog is gone |
+| `evt.spaceman.fleet.node.disconnected` | A node stayed disconnected past the grace ([Node connection events](/guide/publishing-events#node-connection-events)) |
+| `evt.spaceman.fleet.node.connected` | That node is back |
 
 Anything else is refused when you create or update the subscription (`validation_failed`, HTTP 422), including
 wildcards such as `evt.spaceman.fleet.run.*` and every event ingestion can itself cause, such as inbox and task events.
@@ -321,7 +323,8 @@ elsewhere.
 
 Admission is scoped to the subscription's own space: an own event is ingested only when its `data.space_id` is the
 subscription's space, so a subscription never raises items for another space's runs; one with no readable
-`space_id` is filtered. The one exception is an operations space with a fleet-scope grant, below.
+`space_id` is filtered. A node event has no `space_id`: it is the subscription's space's when that space is listed in
+its `spaces` (pinned to the node). The one exception is an operations space with a fleet-scope grant, below.
 
 Even with the flag, SpaceMan ingests one of its own events only at automation depth 0 (no `spaceman-depth`): its events
 about what an ingestion caused (the item, tasks made from it) carry a depth and are still filtered, so ingestion never
@@ -350,8 +353,11 @@ at a dialog anywhere becomes an item there. It takes two steps, by two different
 2. **The space opts in on a subscription** with `ingest_own_scope: fleet` (`--ingest-own-scope fleet`) next to
    `ingest_own`. Without the grant this is refused (`forbidden`, HTTP 403).
 
-Nothing else widens: the subject must still be exactly one of the two dialog subjects, and only events at automation
-depth 0 are ingested. A fleet-scoped subscription ingests only the fields that identify the dialog:
+The grant covers node events too: a fleet-scoped subscription on a node subject ingests the events of every node, with
+all their fields (`node_id`, `name`, `labels`, `spaces`, `last_seen_at`, `disconnected_at`, `connected_at`).
+
+Nothing else widens: the subject must still be exactly one of the four subjects above, and only events at automation
+depth 0 are ingested. Of a dialog event, a fleet-scoped subscription ingests only the fields that identify the dialog:
 
 | Field | Meaning |
 |---|---|

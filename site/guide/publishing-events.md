@@ -58,9 +58,10 @@ a SpaceMan extension, not part of Pulse:
 
 By default SpaceMan never turns its own events back into inbox items: an incoming event whose `spaceman-origin` equals
 this installation's source is acknowledged and shown as **filtered** in the subscription's deliveries. The one
-exception is opt-in: a subscription with `ingest_own` on exactly `evt.spaceman.fleet.run.dialog_detected` or
-`evt.spaceman.fleet.run.dialog_cleared` ingests this installation's own dialog events, at automation depth 0 only, for its own space or, in an operations
-space an administrator granted fleet scope, for every space
+exception is opt-in: a subscription with `ingest_own` on exactly `evt.spaceman.fleet.run.dialog_detected`,
+`evt.spaceman.fleet.run.dialog_cleared`, `evt.spaceman.fleet.node.disconnected` or `evt.spaceman.fleet.node.connected`
+ingests this installation's own dialog and node events, at automation depth 0 only, for its own space (a node event when
+the space is pinned to the node) or, in an operations space an administrator granted fleet scope, for every space and node
 ([Ingest own events](/guide/events#ingest-own-events)). Give every
 installation its own `source` so they can still receive each other's events. Loops through other installations end at
 the receiving space's `event_depth` limit: an event that deep is quarantined instead
@@ -79,6 +80,8 @@ in a way that is not purely additive gets a new type version (`.v2`).
 | `evt.spaceman.fleet.run.ended` | `spaceman.fleet.run_ended.v1` | the run fields, `state` (exited, failed, lost), `end_reason`, `node_reason` (the node's own reason when central recorded `usage_limit`), `exit_code` |
 | `evt.spaceman.fleet.run.dialog_detected` | `spaceman.fleet.run_dialog_detected.v1` | the run fields, `dialog_id` (the occurrence, `dlg_…`), `dialog` (a known dialog's ID, or `unknown`), `signal` (`screen_prompt`, `never_list`, `answer_declined`, `answer_failed`, `answer_withheld`), `harness_version`, `detected_at`; a run waits at an interactive dialog on its terminal that SpaceMan does not answer, and shows as `blocked_on_dialog`. Once per occurrence. The screen excerpt is not in the event: it is in the in-app notice to the operators and control, found by `dialog_id` |
 | `evt.spaceman.fleet.run.dialog_cleared` | `spaceman.fleet.run_dialog_cleared.v1` | the dialog fields, `cleared_at`; the dialog of a `dialog_detected` is gone (a person answered it, or the program moved on) |
+| `evt.spaceman.fleet.node.disconnected` | `spaceman.fleet.node_disconnected.v1` | `node_id`, `name`, `labels`, `spaces` (the spaces pinned to the node, archived ones left out: `space_id` and `slug` each), `last_seen_at` (absent: never seen), `disconnected_at` (when the connection ended); a node's agent stayed disconnected for longer than [`nodes.offline_event_grace`](#node-connection-events). Once per outage |
+| `evt.spaceman.fleet.node.connected` | `spaceman.fleet.node_connected.v1` | the node fields, `disconnected_at` (as in the outage's `disconnected`), `connected_at`; a node reported by `node.disconnected` connected again. Routine reconnects publish nothing |
 | `evt.spaceman.fleet.usage_limit.reached` | `spaceman.fleet.usage_limit_reached.v1` | `space_id`, `limit_id`, `scope` (`account` or `gateway`), `account_id`, `gateway_ref`, `kind`, `resets_at` (absent: unknown), `run_id`; once per hold, not per report |
 | `evt.spaceman.fleet.usage_limit.cleared` | `spaceman.fleet.usage_limit_cleared.v1` | the usage-limit fields, `cleared_by` |
 | `evt.spaceman.fleet.account_switch.started` | `spaceman.fleet.account_switch_started.v1` | `space_id`, `switch_id`, `instance_id`, `from_run_id`, `from_account_id`, `to_account_id`, `limit_kind`, `state` (`pending`); a run at its usage limit moves to another account of its pool at its next idle point (ADR-0090) |
@@ -100,12 +103,35 @@ in a way that is not purely additive gets a new type version (`.v2`).
 | `evt.spaceman.xspace.request.created` | `spaceman.xspace.request_created.v1` | `space_id`, `side` (`source` or `destination`: one event for each of the two spaces), `request_id`, `source_space_id`, `dest_space_id`, `kind`, `state`, `depth`, `correlation_id` |
 | `evt.spaceman.xspace.request.state_changed` | `spaceman.xspace.request_state_changed.v1` | the request fields (`state` is the new one) and `from` |
 
+Every event but the node events belongs to one space (`space_id`). A node event is installation-wide: it is about
+a node, which several spaces or none may be pinned to, so it has no `space_id` and lists the spaces in `spaces`.
+
 For example, a resolved question:
 
 ```json
 {"space_id":"spc_…","action_id":"hum_…","type":"question","status":"resolved","outcome":"answered",
  "priority":"normal","requester_kind":"agent","task_id":"tsk_…","blocks_task":false}
 ```
+
+### Node connection events
+
+A node going offline is reported once, after a grace period, so an agent upgrade or a network blip stays quiet:
+
+- When a node's connection ends, central waits `nodes.offline_event_grace` (default 2 minutes, 1 s to 24 h). If the node
+  has not connected again by then, `fleet.node.disconnected` is published. A reconnect within the grace publishes
+  nothing.
+- When a node that was reported connects again, `fleet.node.connected` is published. A reconnect that follows no
+  report publishes nothing.
+- Only the node's newest connection counts: when a new connection replaces an older one, the end of the older one
+  starts no grace.
+- Only enrolled, enabled nodes are reported. A pending node never connected, and a disabled or revoked one was taken out
+  of service on purpose.
+- After central restarts, each enrolled node that has not been reported gets the same grace, counted from the start. One
+  that does not connect in time is reported once. A node reported before the restart is not reported again, and its
+  next connection publishes `connected`. Whether a node was reported is stored, so a restart never reports an outage
+  twice or loses its recovery.
+
+`nodes.disconnect_grace` is a different setting: it is how long a node keeps its runs going without central.
 
 ## Watching publication
 

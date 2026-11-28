@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Added
+
+- **Node connection events.** A node whose agent stays disconnected for longer than `nodes.offline_event_grace`
+  (default 2 minutes) now publishes `evt.spaceman.fleet.node.disconnected`, once per outage, and its return publishes
+  `evt.spaceman.fleet.node.connected`. A reconnect within the grace, such as an agent upgrade, publishes nothing. The
+  events name the node, its labels and the spaces pinned to it, and a subscription can ingest them with `ingest_own`
+  (fleet scope for every node). After a restart, central gives each enrolled node the same grace before it reports it
+  (ADR-0108).
+
 ### Fixed
 
 - **A long description no longer squeezes the other columns of the Spaces list.** The Name column took almost the whole

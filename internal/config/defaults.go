@@ -42,6 +42,7 @@ func Default() *Config {
 			DisconnectGrace:   Duration(2 * time.Minute),
 			EnrollmentTTL:     Duration(24 * time.Hour),
 			CommandTimeout:    Duration(30 * time.Second),
+			OfflineEventGrace: Duration(2 * time.Minute),
 		},
 		Artifacts: ArtifactsConfig{Backend: "local", SpaceQuotaBytes: 1 << 30, RecordingReconcileInterval: Duration(24 * time.Hour)},
 		Harness:   HarnessPolicy{MaxPermissionMode: "auto"},

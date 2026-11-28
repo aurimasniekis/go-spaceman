@@ -93,6 +93,7 @@ func (c *Config) Validate() error {
 	v.durationRange("nodes.disconnect_grace", c.Nodes.DisconnectGrace, 0, time.Hour)
 	v.durationRange("nodes.enrollment_ttl", c.Nodes.EnrollmentTTL, time.Minute, 30*24*time.Hour)
 	v.durationRange("nodes.command_timeout", c.Nodes.CommandTimeout, time.Second, 10*time.Minute)
+	v.durationRange("nodes.offline_event_grace", c.Nodes.OfflineEventGrace, time.Second, 24*time.Hour)
 
 	switch c.Harness.MaxPermissionMode {
 	case "plan", "default", "dontAsk", "acceptEdits", "auto", "bypassPermissions":
