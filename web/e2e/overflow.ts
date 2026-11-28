@@ -20,6 +20,9 @@ import { Api, env, startAgent } from './stack'
 export const realScrollbars = async ({ browserName }: { browserName: string }, use: (o: LaunchOptions) => Promise<void>) =>
   use(browserName === 'chromium' ? { ignoreDefaultArgs: ['--hide-scrollbars'], args: (process.env.SM_CHROMIUM_ARGS ?? '').split(/\s+/).filter(Boolean) } : {})
 
+/** About 400 characters: the Spaces table must clamp it instead of letting it decide the column widths. */
+export const LONG_DESCRIPTION = 'The documentation site: guides, the API reference and the changelog, built from the repository on every merge and published behind the corporate sign-in. '.repeat(3).trim() + ' Owners rotate every quarter.'
+
 export interface Problem {
   /** A short CSS-like description of the element. */
   el: string
@@ -139,7 +142,7 @@ export async function seedWorld(page: Page, tag = ''): Promise<World> {
   type Space = { id: string; version: number; workdir: string }
   const sp = await api.call<Space>('POST', '/spaces', { slug: `overflow-payments${t}`, name: 'Payments platform and settlement', node_id: nodeId,
     description: 'Card processing services and their release train', goals: 'Keep the settlement pipeline green.' })
-  const peer = await api.call<Space>('POST', '/spaces', { slug: `overflow-docs${t}`, name: 'Docs site', node_id: nodeId })
+  const peer = await api.call<Space>('POST', '/spaces', { slug: `overflow-docs${t}`, name: 'Docs site', node_id: nodeId, description: LONG_DESCRIPTION })
   // An archived space (Purge) and a node that is not enrolled (its enrollment token can be reissued without harm).
   const old = await api.call<Space>('POST', '/spaces', { slug: `overflow-old${t}`, name: 'Old reports', node_id: nodeId })
   await api.call('POST', `/spaces/${old.id}/state`, { state: 'archived' }, { 'If-Match': `"${old.version}"` })

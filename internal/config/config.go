@@ -398,6 +398,10 @@ type NodesConfig struct {
 	DisconnectGrace Duration `yaml:"disconnect_grace"`
 	// EnrollmentTTL is how long a node enrollment token stays valid (1m to 720h).
 	EnrollmentTTL Duration `yaml:"enrollment_ttl"`
+	// OfflineEventGrace is how long a node's agent must stay disconnected before central publishes
+	// fleet.node.disconnected (ADR-0108; 1s to 24h). A reconnect within it (an agent upgrade, a network blip) publishes
+	// nothing; after a central start, an enrolled node gets the same grace to connect.
+	OfflineEventGrace Duration `yaml:"offline_event_grace"`
 	// CommandTimeout is validated (1s to 10m) but not read by this build; node commands use their own fixed timeouts.
 	CommandTimeout Duration `yaml:"command_timeout"`
 }

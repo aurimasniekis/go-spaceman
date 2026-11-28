@@ -6,6 +6,49 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+## [0.1.20] - 2026-11-28
+
+Node connection events and a per-node connected gauge. When an enrolled node's agent stays disconnected for longer than `nodes.offline_event_grace`, central publishes `fleet.node.disconnected`, and `fleet.node.connected` when it returns (ADR-0108), so subscriptions can alert on a node that is down. The per-node gauge `spaceman_node_connected{node=…}` shows each node's connection state at once, without the grace. This release also fixes the Spaces list, where a long description squeezed the other columns, and reduces a space-scoped `ingest_own` subscription to its own space in node events. **Upgrade central only:** no node agent or protocol change landed since v0.1.19, so node agents keep working unchanged. Migration `0073_node_offline_reported` is applied on start and is forward-only.
+
+### Upgrade notes
+
+- **Upgrade central only.** Nothing under `internal/agent` or `internal/proto` changed since v0.1.19, so the node agents
+  need no upgrade and keep working as they are (node protocol minor unchanged).
+- **Schema migration 0073_node_offline_reported** is applied on start and is forward-only. It adds one nullable column,
+  `nodes.offline_reported_at`, which keeps each outage's report across a central restart. Take a backup before upgrading,
+  as always.
+- **New optional setting** `nodes.offline_event_grace` (default 2 minutes). Raise it to report only longer
+  outages.
+- **Space-scoped subscriptions see less of a node event.** A space-scoped subscription that ingests node events now gets
+  only its own space in `data.spaces`. Fleet-scoped subscriptions keep the full list.
+
+### Added
+
+- **Node connection events.** A node whose agent stays disconnected for longer than `nodes.offline_event_grace`
+  (default 2 minutes) now publishes `evt.spaceman.fleet.node.disconnected`, once per outage, and its return publishes
+  `evt.spaceman.fleet.node.connected`. A reconnect within the grace, such as an agent upgrade, publishes nothing. The
+  events name the node, its labels and the spaces pinned to it, and a subscription can ingest them with `ingest_own`
+  (fleet scope for every node). After a restart, central gives each enrolled node the same grace before it reports it
+  (ADR-0108). The first start after upgrading reports every active node that is already down, once its grace
+  has passed.
+- **Per-node connected metric.** `spaceman_node_connected{node="<node id>"}` is 1 while an enrolled node's agent is
+  connected and 0 after it disconnects, at once (no grace); `spaceman_nodes_connected` stays the total. The series appears at a node's
+  first connection since central started and is removed when the node is revoked.
+
+### Changed
+
+- **A space-scoped subscription sees only its own space in a node event.** `data.spaces` of an ingested node event
+  is reduced to the subscription's own space; the other spaces pinned to the node are no longer listed. Fleet scope keeps
+  the full list.
+
+### Fixed
+
+- **A long description no longer squeezes the other columns of the Spaces list.** The Name column took almost the whole
+  table, so Slug and Node wrapped and the State badge was cut to "acti…". A name cell now has a maximum width and clamps
+  its description to two lines (the full text is its tooltip), and Slug, State, Node and Updated stay on one line; on a
+  phone the table scrolls inside its card. The same cell is used by the accounts, Git SSH keys, schedules and prompts
+  lists.
+
 ## [0.1.19] - 2026-11-22
 
 ### Fixed
@@ -2744,7 +2787,8 @@ First release candidate (pre-release; not production-ready, see docs/RELEASE_REA
 - Product contract (`docs/GOAL.md`), architectural decisions, execution plan, requirement traceability matrix and verified dependency
   contracts for herdr-core, Pulse, go-pulse-github, Porch, Hallpass, Claude Code and Codex.
 
-[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.19...HEAD
+[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.20...HEAD
+[0.1.20]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.19...v0.1.20
 [0.1.19]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.18...v0.1.19
 [0.1.18]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.17...v0.1.18
 [0.1.17]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.16...v0.1.17

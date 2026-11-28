@@ -770,7 +770,7 @@ export interface paths {
         };
         /**
          * Spaces allowed fleet-scoped ingest_own
-         * @description The spaces whose subscriptions may set ingest_own_scope fleet: ingest every space's run dialog events (ADR-0106). Installation administrators only.
+         * @description The spaces whose subscriptions may set ingest_own_scope fleet: ingest every space's run dialog events and every node's connection events (ADR-0106, ADR-0108). Installation administrators only.
          */
         get: operations["list-event-fleet-scope-grants"];
         put?: never;
@@ -795,13 +795,13 @@ export interface paths {
         get: operations["get-event-fleet-scope-grant"];
         /**
          * Allow a space fleet-scoped ingest_own
-         * @description Lets the space's subscriptions set ingest_own_scope fleet, so they ingest the run dialog events (evt.spaceman.fleet.run.dialog_detected and _cleared, depth 0, identifying fields only) of every space. Idempotent: granting again replaces the reason. Needs system:write with step-up; never reachable through SpaceMan MCP or Telegram.
+         * @description Lets the space's subscriptions set ingest_own_scope fleet, so they ingest the run dialog events (evt.spaceman.fleet.run.dialog_detected and _cleared, depth 0, identifying fields only) of every space and the node connection events (evt.spaceman.fleet.node.disconnected and .connected) of every node. Idempotent: granting again replaces the reason. Needs system:write with step-up; never reachable through SpaceMan MCP or Telegram.
          */
         put: operations["put-event-fleet-scope-grant"];
         post?: never;
         /**
          * Revoke a space's fleet-scope grant
-         * @description Takes effect with the next event: the space's fleet-scoped subscriptions then filter other spaces' dialog events (they keep their own space's). Updating such a subscription is refused until its ingest_own_scope is set back to space. 404 when the space holds no grant.
+         * @description Takes effect with the next event: the space's fleet-scoped subscriptions then filter other spaces' dialog events and the node events of nodes the space is not pinned to (they keep their own space's). Updating such a subscription is refused until its ingest_own_scope is set back to space. 404 when the space holds no grant.
          */
         delete: operations["delete-event-fleet-scope-grant"];
         options?: never;
@@ -6983,10 +6983,10 @@ export interface components {
             /** @description The Pulse grant this subscription needs: durable:<subject>:<durable>, or subscribe:<subject> for core */
             grant: string;
             id: string;
-            /** @description Ingest events this SpaceMan published itself (its spaceman-origin) on this subscription. Off by default: own events are filtered as a loop guard. Allowed only when the subject is exactly evt.spaceman.fleet.run.dialog_detected or evt.spaceman.fleet.run.dialog_cleared; refused for anything else, such as inbox or task events. Only own events at automation depth 0 are ingested, so SpaceMan's events about what an ingestion caused (its items and their tasks) are never ingested again; event_depth still applies. */
+            /** @description Ingest events this SpaceMan published itself (its spaceman-origin) on this subscription. Off by default: own events are filtered as a loop guard. Allowed only when the subject is exactly evt.spaceman.fleet.run.dialog_detected, evt.spaceman.fleet.run.dialog_cleared, evt.spaceman.fleet.node.disconnected or evt.spaceman.fleet.node.connected; refused for anything else, such as inbox or task events. Only own events at automation depth 0 are ingested, so SpaceMan's events about what an ingestion caused (its items and their tasks) are never ingested again; event_depth still applies. */
             ingest_own: boolean;
             /**
-             * @description Whose run dialog events ingest_own admits: space (default) only this space's; fleet every space's, only while this space holds an installation administrator's fleet-scope grant (checked for every event: after a revocation other spaces' events are filtered). A fleet-scoped subscription ingests only the identifying fields of the event data: space_id, run_id, dialog_id, dialog, signal, detected_at, cleared_at.
+             * @description Whose own events ingest_own admits: space (default) only this space's run dialog events, and the node events of the node this space is pinned to, with data.spaces reduced to this space (the node's other spaces are not listed); fleet every space's and every node's, only while this space holds an installation administrator's fleet-scope grant (checked for every event: after a revocation other spaces' events are filtered). A fleet-scoped subscription ingests only the identifying fields of a dialog event's data: space_id, run_id, dialog_id, dialog, signal, detected_at, cleared_at; node events keep theirs: node_id, name, labels, spaces, last_seen_at, disconnected_at, connected_at.
              * @enum {string}
              */
             ingest_own_scope: "space" | "fleet";
@@ -7552,7 +7552,7 @@ export interface components {
              * @example /api/v1/schemas/FleetScopeBody.json
              */
             readonly $schema?: string;
-            /** @description Why this space may ingest every space's run dialog events (recorded on the grant and in the audit log) */
+            /** @description Why this space may ingest every space's run dialog events and every node's connection events (recorded on the grant and in the audit log) */
             reason?: string;
         };
         FleetSpace: {
@@ -12776,10 +12776,10 @@ export interface components {
             delivery?: "durable" | "core";
             /** @enum {string} */
             follow?: "pinned" | "latest";
-            /** @description Ingest events this SpaceMan published itself (its spaceman-origin) on this subscription; off by default, when they are filtered as a loop guard. Allowed only when the subscription's subject is exactly evt.spaceman.fleet.run.dialog_detected or evt.spaceman.fleet.run.dialog_cleared; any other subject (inbox, task and every event ingestion can cause) is refused with 422. Only own events at automation depth 0 are ingested, so SpaceMan's events about what an ingestion caused (its items and their tasks) are never ingested again; event_depth still applies. */
+            /** @description Ingest events this SpaceMan published itself (its spaceman-origin) on this subscription; off by default, when they are filtered as a loop guard. Allowed only when the subscription's subject is exactly evt.spaceman.fleet.run.dialog_detected, evt.spaceman.fleet.run.dialog_cleared, evt.spaceman.fleet.node.disconnected or evt.spaceman.fleet.node.connected; any other subject (inbox, task and every event ingestion can cause) is refused with 422. Only own events at automation depth 0 are ingested, so SpaceMan's events about what an ingestion caused (its items and their tasks) are never ingested again; event_depth still applies. */
             ingest_own?: boolean;
             /**
-             * @description Whose run dialog events ingest_own admits: space (default) only this space's; fleet every space's. fleet needs ingest_own and a fleet-scope grant for this space, which only an installation administrator gives (PUT /event-fleet-scope-grants/{space_id}); without one it is refused with 403. The grant is checked again for every event, so after a revocation other spaces' events are filtered. The subjects stay the two dialog events and the depth 0. A fleet-scoped subscription ingests only these data fields: space_id, run_id, dialog_id, dialog, signal, detected_at, cleared_at.
+             * @description Whose own events ingest_own admits: space (default) only this space's run dialog events, and the node events of the node this space is pinned to; fleet every space's and every node's. fleet needs ingest_own and a fleet-scope grant for this space, which only an installation administrator gives (PUT /event-fleet-scope-grants/{space_id}); without one it is refused with 403. The grant is checked again for every event, so after a revocation other spaces' events are filtered. The subjects stay the allow-list of ingest_own and the depth 0. A fleet-scoped subscription ingests only these data fields of a dialog event: space_id, run_id, dialog_id, dialog, signal, detected_at, cleared_at; node events keep theirs (node_id, name, labels, spaces, last_seen_at, disconnected_at, connected_at).
              * @enum {string}
              */
             ingest_own_scope?: "space" | "fleet";
@@ -12807,10 +12807,10 @@ export interface components {
             enabled: boolean;
             /** @enum {string} */
             follow?: "pinned" | "latest";
-            /** @description Ingest events this SpaceMan published itself (its spaceman-origin) on this subscription; off by default, when they are filtered as a loop guard. Allowed only when the subscription's subject is exactly evt.spaceman.fleet.run.dialog_detected or evt.spaceman.fleet.run.dialog_cleared; any other subject (inbox, task and every event ingestion can cause) is refused with 422. Only own events at automation depth 0 are ingested, so SpaceMan's events about what an ingestion caused (its items and their tasks) are never ingested again; event_depth still applies. Omitted: unchanged; a subject change keeps it only on an allowed subject. */
+            /** @description Ingest events this SpaceMan published itself (its spaceman-origin) on this subscription; off by default, when they are filtered as a loop guard. Allowed only when the subscription's subject is exactly evt.spaceman.fleet.run.dialog_detected, evt.spaceman.fleet.run.dialog_cleared, evt.spaceman.fleet.node.disconnected or evt.spaceman.fleet.node.connected; any other subject (inbox, task and every event ingestion can cause) is refused with 422. Only own events at automation depth 0 are ingested, so SpaceMan's events about what an ingestion caused (its items and their tasks) are never ingested again; event_depth still applies. Omitted: unchanged; a subject change keeps it only on an allowed subject. */
             ingest_own?: boolean;
             /**
-             * @description Whose run dialog events ingest_own admits: space (default) only this space's; fleet every space's. fleet needs ingest_own and a fleet-scope grant for this space, which only an installation administrator gives (PUT /event-fleet-scope-grants/{space_id}); without one it is refused with 403. The grant is checked again for every event, so after a revocation other spaces' events are filtered. The subjects stay the two dialog events and the depth 0. A fleet-scoped subscription ingests only these data fields: space_id, run_id, dialog_id, dialog, signal, detected_at, cleared_at. Omitted: unchanged, except that turning ingest_own off returns it to space. While it stays fleet, an update is refused once the space has lost its grant.
+             * @description Whose own events ingest_own admits: space (default) only this space's run dialog events, and the node events of the node this space is pinned to; fleet every space's and every node's. fleet needs ingest_own and a fleet-scope grant for this space, which only an installation administrator gives (PUT /event-fleet-scope-grants/{space_id}); without one it is refused with 403. The grant is checked again for every event, so after a revocation other spaces' events are filtered. The subjects stay the allow-list of ingest_own and the depth 0. A fleet-scoped subscription ingests only these data fields of a dialog event: space_id, run_id, dialog_id, dialog, signal, detected_at, cleared_at; node events keep theirs (node_id, name, labels, spaces, last_seen_at, disconnected_at, connected_at). Omitted: unchanged, except that turning ingest_own off returns it to space. While it stays fleet, an update is refused once the space has lost its grant.
              * @enum {string}
              */
             ingest_own_scope?: "space" | "fleet";

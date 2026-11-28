@@ -143,6 +143,9 @@ type Options struct {
 	// WakeDeadlines wakes the deadline timer (the stale-run sweep's due time moves when a node connects or
 	// disconnects). Nil: the timer finds the change on its next round.
 	WakeDeadlines func()
+	// NodeOfflineGrace is how long a node must stay disconnected before fleet.node.disconnected is published
+	// (config nodes.offline_event_grace, ADR-0108; default 2 minutes).
+	NodeOfflineGrace time.Duration
 	// StaleRunGrace overrides staleRunGrace (tests; 0 keeps the default).
 	StaleRunGrace time.Duration
 	// StaleLeaseMargin overrides staleLeaseMargin (tests; 0 keeps the default).
@@ -202,6 +205,9 @@ func New(s *store.Store, kr *keyring.Keyring, aw *audit.Writer, bus *eventbus.Bu
 	}
 	if o.CredentialRecheck <= 0 {
 		o.CredentialRecheck = 30 * time.Second
+	}
+	if o.NodeOfflineGrace <= 0 {
+		o.NodeOfflineGrace = nodeOfflineGrace
 	}
 	if o.StaleRunGrace <= 0 {
 		o.StaleRunGrace = staleRunGrace
