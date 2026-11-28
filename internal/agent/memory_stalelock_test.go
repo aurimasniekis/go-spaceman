@@ -270,6 +270,17 @@ func TestPrepareCancelDoesNotInterruptIndexWrite(t *testing.T) {
 	if _, err := m.prepare(ctx, "spc_a", "implementor-backend", "ins_one"); err != nil {
 		t.Fatalf("prepare after the cancellation: %v", err)
 	}
+	// First-time setup is all-or-nothing: the cancelled prepare finished it (no stop check mid-setup), so the checkout
+	// is on the shared main and a checkpoint works.
+	shared := m.shared("spc_a", "implementor-backend")
+	head, main := m.git.RevParse(ctx, inst, "HEAD"), m.git.RevParse(ctx, shared, "refs/heads/main")
+	if head == "" || head != main {
+		t.Fatalf("after a cancelled first-time setup HEAD=%q, shared main=%q", head, main)
+	}
+	write(t, inst, "note.md", "one\n")
+	if err := m.checkpointErr(ctx, "spc_a", "implementor-backend", "ins_one", "idle"); err != nil {
+		t.Fatalf("checkpoint after a cancelled first-time setup: %v", err)
+	}
 }
 
 // SM-MEM-005: the fast-forward checks read the checkout's status without taking index.lock (GIT_OPTIONAL_LOCKS=0).

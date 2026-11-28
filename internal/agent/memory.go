@@ -153,19 +153,18 @@ func (m *memManager) prepare(ctx context.Context, spaceID, role, instance string
 		return "", err
 	}
 	if _, err := os.Stat(filepath.Join(inst, ".git")); err != nil {
+		// Setup is all-or-nothing: the one stop check is here, before anything is created. A half-set-up checkout
+		// (no HEAD, or no files) would never be completed, as the next prepare takes the .git-exists path.
+		if err := stop.Err(); err != nil {
+			return "", err
+		}
 		if err := os.MkdirAll(inst, 0o700); err != nil {
 			return "", err
 		}
 		if _, err := m.git.Run(ctx, inst, nil, "init", "--quiet", "--initial-branch=main", "."); err != nil {
 			return "", err
 		}
-		if err := stop.Err(); err != nil {
-			return "", err
-		}
 		if err := m.guard(ctx, inst); err != nil {
-			return "", err
-		}
-		if err := stop.Err(); err != nil {
 			return "", err
 		}
 		if m.git.RevParse(ctx, shared, "refs/heads/main") == "" {
@@ -174,9 +173,6 @@ func (m *memManager) prepare(ctx context.Context, spaceID, role, instance string
 				return "", err
 			}
 			if _, err := m.git.RunCheckout(ctx, inst, nil, "add", "-A"); err != nil {
-				return "", err
-			}
-			if err := stop.Err(); err != nil {
 				return "", err
 			}
 			if _, err := m.git.RunCheckout(ctx, inst, ident(instance), "commit", "--quiet", "-m", "Start the "+role+" memory"); err != nil {
@@ -190,14 +186,11 @@ func (m *memManager) prepare(ctx context.Context, spaceID, role, instance string
 			if _, err := m.git.RunCheckout(ctx, inst, nil, "fetch", "--quiet", "--no-tags", shared, "main"); err != nil {
 				return "", err
 			}
-			if err := stop.Err(); err != nil {
-				return "", err
-			}
 			if _, err := m.git.RunCheckout(ctx, inst, nil, "reset", "--quiet", "--hard", "FETCH_HEAD"); err != nil {
 				return "", err
 			}
 		}
-		return inst, nil
+		return inst, stop.Err() // set up completely; a cancellation only stops the launch
 	}
 	if err := stop.Err(); err != nil {
 		return "", err
