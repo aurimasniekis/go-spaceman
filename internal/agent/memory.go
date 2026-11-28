@@ -142,7 +142,11 @@ func (m *memManager) prepare(ctx context.Context, spaceID, role, instance string
 	if err := m.a.j.retainOrphan(ctx, m.root, spaceID, role); err != nil {
 		return "", fmt.Errorf("set the orphaned %s folder aside: %w", role, err)
 	}
-	ctx, cancel := context.WithTimeout(ctx, prepareDeadline)
+	// The git below writes the checkout's index and refs (add, commit, reset --hard, sparse-checkout reapply, the
+	// refresh's merge): a cancelled launch must not signal it mid-write (a stale .git/index.lock), so git runs under
+	// gitContext (the deadline, not the cancellation) and stop is checked between the commands.
+	stop := ctx
+	ctx, cancel := gitContext(stop, prepareDeadline)
 	defer cancel()
 	shared, inst := m.shared(spaceID, role), m.instance(spaceID, role, instance)
 	if err := m.git.InitBare(ctx, shared); err != nil {
@@ -155,7 +159,13 @@ func (m *memManager) prepare(ctx context.Context, spaceID, role, instance string
 		if _, err := m.git.Run(ctx, inst, nil, "init", "--quiet", "--initial-branch=main", "."); err != nil {
 			return "", err
 		}
+		if err := stop.Err(); err != nil {
+			return "", err
+		}
 		if err := m.guard(ctx, inst); err != nil {
+			return "", err
+		}
+		if err := stop.Err(); err != nil {
 			return "", err
 		}
 		if m.git.RevParse(ctx, shared, "refs/heads/main") == "" {
@@ -164,6 +174,9 @@ func (m *memManager) prepare(ctx context.Context, spaceID, role, instance string
 				return "", err
 			}
 			if _, err := m.git.RunCheckout(ctx, inst, nil, "add", "-A"); err != nil {
+				return "", err
+			}
+			if err := stop.Err(); err != nil {
 				return "", err
 			}
 			if _, err := m.git.RunCheckout(ctx, inst, ident(instance), "commit", "--quiet", "-m", "Start the "+role+" memory"); err != nil {
@@ -177,13 +190,22 @@ func (m *memManager) prepare(ctx context.Context, spaceID, role, instance string
 			if _, err := m.git.RunCheckout(ctx, inst, nil, "fetch", "--quiet", "--no-tags", shared, "main"); err != nil {
 				return "", err
 			}
+			if err := stop.Err(); err != nil {
+				return "", err
+			}
 			if _, err := m.git.RunCheckout(ctx, inst, nil, "reset", "--quiet", "--hard", "FETCH_HEAD"); err != nil {
 				return "", err
 			}
 		}
 		return inst, nil
 	}
+	if err := stop.Err(); err != nil {
+		return "", err
+	}
 	if err := m.guard(ctx, inst); err != nil {
+		return "", err
+	}
+	if err := stop.Err(); err != nil {
 		return "", err
 	}
 	m.refreshAtStart(ctx, spaceID, role, instance)
@@ -194,7 +216,7 @@ func (m *memManager) prepare(ctx context.Context, spaceID, role, instance string
 // the next checkpoint, which merges. It is run start's refresh when memory.fast_forward is off; otherwise
 // refreshAtStart applies ADR-0094's checks.
 func (m *memManager) refresh(ctx context.Context, shared, inst string) {
-	if st, err := m.git.RunCheckout(ctx, inst, nil, "status", "--porcelain"); err != nil || strings.TrimSpace(st) != "" {
+	if st, err := m.git.RunCheckoutNoLocks(ctx, inst, "status", "--porcelain"); err != nil || strings.TrimSpace(st) != "" {
 		return
 	}
 	if _, err := m.git.RunCheckout(ctx, inst, nil, "fetch", "--quiet", "--no-tags", shared, "main"); err != nil {
@@ -202,7 +224,10 @@ func (m *memManager) refresh(ctx context.Context, shared, inst string) {
 	}
 	theirs := m.git.RevParse(ctx, inst, "FETCH_HEAD")
 	if theirs != "" && m.git.IsAncestor(ctx, inst, "HEAD", theirs) {
-		_, _ = m.git.RunCheckout(ctx, inst, nil, "merge", "--quiet", "--ff-only", theirs)
+		// The merge writes the index: a cancellation lets it finish (gitContext), only the deadline stops it.
+		mctx, cancel := gitContext(ctx, checkpointDeadline)
+		_, _ = m.git.RunCheckout(mctx, inst, nil, "merge", "--quiet", "--ff-only", theirs)
+		cancel()
 	}
 }
 

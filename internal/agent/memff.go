@@ -140,7 +140,7 @@ func (m *memManager) checkoutReason(ctx context.Context, shared, inst string) (s
 			return "", p.reason
 		}
 	}
-	out, err := g.RunCheckout(ctx, inst, nil, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching")
+	out, err := g.RunCheckoutNoLocks(ctx, inst, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching")
 	if err != nil {
 		return "", ffStatusFailed
 	}
