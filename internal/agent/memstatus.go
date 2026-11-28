@@ -194,7 +194,9 @@ func (m *memManager) instanceStatus(ctx context.Context, inst, head string) (unc
 
 // readInstanceStatus runs git in the checkout (instanceStatus holds the checkout's reader slot).
 func (m *memManager) readInstanceStatus(ctx context.Context, inst, head string, pre uint64, cacheable bool) (uncheckpointed, localCommits int, ok bool) {
-	out, err := m.git.RunCheckout(ctx, inst, nil, "status", "--porcelain")
+	// No index.lock: this read runs outside the collection lock, beside a checkpoint's git add or commit (and the
+	// stale-lock backstop relies on no SpaceMan git holding the lock outside the collection lock).
+	out, err := m.git.RunCheckoutNoLocks(ctx, inst, "status", "--porcelain")
 	if err != nil {
 		m.statusMu.Lock()
 		delete(m.instStatus, inst)

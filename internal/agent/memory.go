@@ -274,8 +274,8 @@ func (m *memManager) checkpointBy(ctx context.Context, spaceID, role, instance, 
 			limit = notAfter
 		}
 	}
-	pctx, cancel := context.WithDeadline(ctx, limit)
-	published, err := m.publish(pctx, spaceID, role, instance, reason)
+	pctx, cancel := gitContext(ctx, time.Until(limit))
+	published, err := m.publish(ctx, pctx, spaceID, role, instance, reason)
 	cancel()
 	unlock()
 	if err != nil && ctx.Err() != nil {
@@ -284,14 +284,16 @@ func (m *memManager) checkpointBy(ctx context.Context, spaceID, role, instance, 
 		log.Debug("memory checkpoint stopped", obs.Err(err))
 		return ctx.Err()
 	}
-	st, _ := m.a.j.memory(ctx, spaceID, role)
+	// Not cancellable: a checkpoint that finished while its caller was being cancelled is still recorded.
+	jctx := context.WithoutCancel(ctx)
+	st, _ := m.a.j.memory(jctx, spaceID, role)
 	now := m.a.now()
 	st.LastCheckpoint = &now
 	if err != nil {
 		st.LastError = "checkpoint: " + err.Error()
 		log.Warn("memory checkpoint failed", obs.Err(err))
 	}
-	_ = m.a.j.putMemory(ctx, st)
+	_ = m.a.j.putMemory(jctx, st)
 	if published {
 		m.scheduleSync(spaceID, role, syncDelay)
 		if notAfter.IsZero() {
@@ -305,21 +307,35 @@ func (m *memManager) checkpointBy(ctx context.Context, spaceID, role, instance, 
 }
 
 // publish is the checkpoint itself; the collection lock is held. It reports whether the shared history changed.
-func (m *memManager) publish(ctx context.Context, spaceID, role, instance, reason string) (bool, error) {
+//
+// stop is the caller's context and ctx the one git runs under (gitContext: stop's deadline, not its cancellation).
+// A cancelled stop ends publish between git commands, never inside one: a git signalled in the middle of writing the
+// index can leave .git/index.lock behind and block every later checkpoint of the checkout. Each stop point leaves the
+// checkout consistent (changes staged or committed are picked up by the next checkpoint); a merge, once started, runs
+// to its end or its abort.
+func (m *memManager) publish(stop, ctx context.Context, spaceID, role, instance, reason string) (bool, error) {
 	shared, inst := m.shared(spaceID, role), m.instance(spaceID, role, instance)
 	g, id := m.git, ident(instance)
-	// A git killed mid-write (SIGKILL after its SIGTERM grace, as when a flush is cancelled under load) leaves
-	// .git/index.lock behind and every later git in the checkout fails with "File exists". Only an old lock is removed.
-	if memory.ClearStaleIndexLock(inst) {
-		m.a.log.Warn("removed a stale index.lock from a memory checkout", slog.String("memory.instance", instance))
+	if err := stop.Err(); err != nil {
+		return false, err
 	}
 	if err := m.guard(ctx, inst); err != nil {
+		return false, err
+	}
+	m.clearStaleIndexLock(ctx, inst, instance)
+	if err := stop.Err(); err != nil {
 		return false, err
 	}
 	if _, err := g.RunCheckout(ctx, inst, nil, "add", "-A"); err != nil {
 		return false, err
 	}
+	if err := stop.Err(); err != nil {
+		return false, err
+	}
 	if _, err := g.RunCheckout(ctx, inst, nil, "diff", "--cached", "--quiet"); err != nil {
+		if err := stop.Err(); err != nil {
+			return false, err
+		}
 		if _, err := g.RunCheckout(ctx, inst, id, "commit", "--quiet", "-m", fmt.Sprintf("Checkpoint (%s) by %s", reason, instance)); err != nil {
 			return false, err
 		}
@@ -328,10 +344,16 @@ func (m *memManager) publish(ctx context.Context, spaceID, role, instance, reaso
 	if head == "" {
 		return false, nil
 	}
+	if err := stop.Err(); err != nil {
+		return false, err // committed: the next checkpoint publishes it
+	}
 	if _, err := g.RunCheckout(ctx, inst, nil, "fetch", "--quiet", "--no-tags", shared, "main"); err != nil {
 		return false, err
 	}
 	theirs := g.RevParse(ctx, inst, "FETCH_HEAD")
+	if err := stop.Err(); err != nil {
+		return false, err
+	}
 	switch {
 	case theirs == head:
 		return false, nil

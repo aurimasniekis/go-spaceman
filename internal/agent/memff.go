@@ -60,6 +60,9 @@ var inProgress = []struct{ name, reason string }{
 	{"CHERRY_PICK_HEAD", ffCherryPicking},
 	{"REVERT_HEAD", ffReverting},
 	{"BISECT_LOG", ffBisecting},
+	// Any index.lock, however old: it may belong to a git the agent is running. A lock left by a killed git is removed
+	// only by the instance's own checkpoint (clearStaleIndexLock, with its liveness checks); until then the instance
+	// is skipped, which is safe: it follows the head at that checkpoint.
 	{"index.lock", ffIndexLocked},
 }
 
@@ -230,7 +233,11 @@ func (m *memManager) fastForward(ctx context.Context, spaceID, role, instance, i
 			return ffMergeFailed
 		}
 	}
-	if _, err := g.RunCheckout(ctx, inst, nil, "merge", "--quiet", "--ff-only", "--no-overwrite-ignore", theirs); err != nil {
+	// The merge writes the index: a cancellation lets it finish (gitContext), only the deadline stops it.
+	mctx, cancel := gitContext(ctx, checkpointDeadline)
+	_, err = g.RunCheckout(mctx, inst, nil, "merge", "--quiet", "--ff-only", "--no-overwrite-ignore", theirs)
+	cancel()
+	if err != nil {
 		m.ffSkipped(ctx, spaceID, role, instance, ffMergeFailed)
 		return ffMergeFailed
 	}
