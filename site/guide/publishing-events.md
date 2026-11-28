@@ -131,6 +131,40 @@ A node going offline is reported once, after a grace period, so an agent upgrade
   next connection publishes `connected`. Whether a node was reported is stored, so a restart never reports an outage
   twice or loses its recovery.
 
+#### Subscribe to node outages
+
+A space pinned to the node can turn an outage into an inbox item. Create a subscription on the exact subject with
+`ingest_own` (the same flag as for `run.dialog_detected`, [Ingest own events](/guide/events#ingest-own-events)):
+
+```sh
+spaceman event subscription create --space alpha --name node-offline --connection <connection> \
+  --custom-file node-offline.yaml --ingest-own
+```
+
+with `node-offline.yaml`:
+
+```yaml
+subject: evt.spaceman.fleet.node.disconnected
+title: "Node {{data.name}} is offline"
+body: "{{data | json}}"
+```
+
+A subscription in the node's own space sees only that space in `spaces`. An operations space with a fleet-scope grant and
+`--ingest-own-scope fleet` sees every node's events with every pinned space listed.
+
+An example `node.disconnected` payload as a fleet-scoped subscription receives it (a space-scoped one has only its own
+entry in `spaces`):
+
+```json
+{"node_id":"nod_…","name":"build-1","labels":{"site":"lab"},"spaces":[{"space_id":"spc_…","slug":"alpha"}],
+ "last_seen_at":"2026-11-28T08:00:00Z","disconnected_at":"2026-11-28T08:00:30Z"}
+```
+
+`node.connected` adds `connected_at`.
+
+The same state is on the metrics endpoint as `spaceman_node_connected{node="<node id>"}` (1 connected, 0 not;
+[Observability](/operators/observability)), which changes the moment the agent connects or disconnects, without the grace.
+
 `nodes.disconnect_grace` is a different setting: it is how long a node keeps its runs going without central.
 
 ## Watching publication

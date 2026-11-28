@@ -4684,7 +4684,7 @@
             "type": "boolean"
           },
           "ingest_own_scope": {
-            "description": "Whose own events ingest_own admits: space (default) only this space's run dialog events, and the node events of the node this space is pinned to; fleet every space's and every node's, only while this space holds an installation administrator's fleet-scope grant (checked for every event: after a revocation other spaces' events are filtered). A fleet-scoped subscription ingests only the identifying fields of a dialog event's data: space_id, run_id, dialog_id, dialog, signal, detected_at, cleared_at; node events keep theirs: node_id, name, labels, spaces, last_seen_at, disconnected_at, connected_at.",
+            "description": "Whose own events ingest_own admits: space (default) only this space's run dialog events, and the node events of the node this space is pinned to, with data.spaces reduced to this space (the node's other spaces are not listed); fleet every space's and every node's, only while this space holds an installation administrator's fleet-scope grant (checked for every event: after a revocation other spaces' events are filtered). A fleet-scoped subscription ingests only the identifying fields of a dialog event's data: space_id, run_id, dialog_id, dialog, signal, detected_at, cleared_at; node events keep theirs: node_id, name, labels, spaces, last_seen_at, disconnected_at, connected_at.",
             "enum": [
               "space",
               "fleet"

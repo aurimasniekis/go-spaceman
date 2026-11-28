@@ -324,7 +324,9 @@ elsewhere.
 Admission is scoped to the subscription's own space: an own event is ingested only when its `data.space_id` is the
 subscription's space, so a subscription never raises items for another space's runs; one with no readable
 `space_id` is filtered. A node event has no `space_id`: it is the subscription's space's when that space is listed in
-its `spaces` (pinned to the node). The one exception is an operations space with a fleet-scope grant, below.
+its `spaces` (pinned to the node), and the item shows only that space's entry in `spaces`: the IDs and slugs of the other
+spaces pinned to the node are removed before the item is made. The one exception is an operations space with a fleet-scope
+grant, below.
 
 Even with the flag, SpaceMan ingests one of its own events only at automation depth 0 (no `spaceman-depth`): its events
 about what an ingestion caused (the item, tasks made from it) carry a depth and are still filtered, so ingestion never
@@ -354,7 +356,8 @@ at a dialog anywhere becomes an item there. It takes two steps, by two different
    `ingest_own`. Without the grant this is refused (`forbidden`, HTTP 403).
 
 The grant covers node events too: a fleet-scoped subscription on a node subject ingests the events of every node, with
-all their fields (`node_id`, `name`, `labels`, `spaces`, `last_seen_at`, `disconnected_at`, `connected_at`).
+all their fields (`node_id`, `name`, `labels`, `spaces` with every space pinned to the node, `last_seen_at`,
+`disconnected_at`, `connected_at`).
 
 Nothing else widens: the subject must still be exactly one of the four subjects above, and only events at automation
 depth 0 are ingested. Of a dialog event, a fleet-scoped subscription ingests only the fields that identify the dialog:

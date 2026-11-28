@@ -523,6 +523,9 @@ func (h *Hub) run(ctx context.Context, s *session, ip string) error {
 	}
 	old := h.sessions[s.nodeID]
 	h.sessions[s.nodeID] = s
+	// Set under h.mu, with the registration: an older connection's end decides `current` and sets 0 under the same lock,
+	// so the gauge always follows the session map.
+	m.NodeUp(s.nodeID, true)
 	h.mu.Unlock()
 	if old != nil {
 		m.NodeConnect(metrics.NodeDuplicate)
@@ -1275,8 +1278,12 @@ func (h *Hub) materialize(ctx context.Context, c db.NodeCommand, nodeID string, 
 // write transaction, which fleet.node_connect also claims the node in, so a disconnect and a reconnect cannot interleave.
 func (h *Hub) onDisconnect(ctx context.Context, s *session) {
 	h.mu.Lock()
-	if h.sessions[s.nodeID] == s {
+	current := h.sessions[s.nodeID] == s
+	if current {
 		delete(h.sessions, s.nodeID)
+		// A connection a newer one replaced leaves the node connected: only the current one sets its gauge to 0, under
+		// the lock the registration of a newer one sets it to 1 under.
+		h.svc.opts.Metrics.NodeUp(s.nodeID, false)
 	}
 	h.mu.Unlock()
 	if h.svc.rec != nil {
@@ -1289,6 +1296,7 @@ func (h *Hub) onDisconnect(ctx context.Context, s *session) {
 	if h.disconnected != nil {
 		defer h.disconnected(s)
 	}
+	defer h.svc.forgetGoneNode(ctx, s.nodeID)
 	_ = h.svc.s.W().TxNamed(ctx, "fleet.node_disconnect", func(tx *store.Tx) error {
 		h.mu.Lock()
 		newest := h.newest[s.nodeID] == s.seq
@@ -1309,6 +1317,15 @@ func (h *Hub) onDisconnect(ctx context.Context, s *session) {
 		_, err := tx.Q.MarkNodeRunsUnknown(ctx, db.MarkNodeRunsUnknownParams{Now: tx.NowMicros(), NodeID: s.nodeID})
 		return err
 	})
+}
+
+// forgetGoneNode removes the per-node connected series of a revoked node, which can never connect again (nodes are
+// never deleted). Called after a connection ended, which is when the series was last set.
+func (svc *Service) forgetGoneNode(ctx context.Context, nodeID string) {
+	n, err := svc.s.R().GetNode(ctx, nodeID)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && n.State == "revoked") {
+		svc.opts.Metrics.NodeForget(nodeID)
+	}
 }
 
 func mustJSON(v any) json.RawMessage {

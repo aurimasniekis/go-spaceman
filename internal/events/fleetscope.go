@@ -55,6 +55,31 @@ func fleetData(subject string, data json.RawMessage) (json.RawMessage, error) {
 	return json.Marshal(out)
 }
 
+// ownSpaceOnly returns a node event's data with spaces reduced to the entry of spaceID (ADR-0108): a space-scoped
+// subscription must not learn the IDs and slugs of the other spaces pinned to the node. Every other field is kept as it
+// was. data was already read as a JSON object with a spaces array by ownDetail.
+func ownSpaceOnly(data json.RawMessage, spaceID string) (json.RawMessage, error) {
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(data, &all); err != nil {
+		return nil, err
+	}
+	var spaces []json.RawMessage
+	if err := json.Unmarshal(all["spaces"], &spaces); err != nil {
+		return nil, err
+	}
+	own := []json.RawMessage{}
+	for _, s := range spaces {
+		var id struct {
+			SpaceID string `json:"space_id"`
+		}
+		if json.Unmarshal(s, &id) == nil && id.SpaceID == spaceID {
+			own = append(own, s)
+		}
+	}
+	all["spaces"], _ = json.Marshal(own)
+	return json.Marshal(all)
+}
+
 // FleetScopeGrant allows one space's subscriptions to use ingest_own_scope fleet (ADR-0106). Only an installation
 // administrator grants or revokes it.
 type FleetScopeGrant struct {

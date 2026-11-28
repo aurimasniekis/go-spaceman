@@ -3,6 +3,7 @@ package fleet
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -296,9 +297,13 @@ func TestNodeReplacedSessionReportsNothing(t *testing.T) {
 	h.mu.Lock()
 	newest := h.newest[e.id]
 	h.mu.Unlock()
-	h.onDisconnect(e.ctx, &session{nodeID: e.id, seq: newest - 1})
+	h.onDisconnect(e.ctx, &session{nodeID: e.id, seq: newest - 1, counted: true})
 	if e.waiting() {
 		t.Fatal("an older connection's end started a wait")
+	}
+	// ...and the node stays up: only the current session's end sets its gauge to 0.
+	if got := e.nodeGauge(); got != `spaceman_node_connected{node="`+e.id+`"} 1` {
+		t.Fatalf("a replaced session's end changed the gauge: %q", got)
 	}
 	e.drop(second)
 	e.clk.Advance(e.grace)
@@ -424,6 +429,88 @@ func TestNodeDisabledDuringGraceReportsNothing(t *testing.T) {
 	e.due(0)
 	if e.waiting() || e.subjects() != "" {
 		t.Fatalf("disabled node: waiting %v, events %q", e.waiting(), e.subjects())
+	}
+}
+
+// ADR-0108: the grace of a central start counts from central's start, not from the first deadline round: a round
+// that runs late (here half a grace after the start) does not push the report out, and one half a grace later is due.
+func TestNodeGraceCountedFromCentralStart(t *testing.T) {
+	e := newNodeEnv(t)
+	e.exec(`INSERT INTO nodes (id, name, state, created_at, created_by, updated_at, last_seen_at) VALUES ('nod_down', 'down', 'active', 0, 't', 0, ?)`, e.us(-time.Minute))
+	e.clk.Advance(e.grace / 2)
+	e.due(0) // the first round: it primes the waits
+	if at, err := e.svc.NextNodeOffline(e.ctx); err != nil || !at.Equal(e.t0.Add(e.grace)) {
+		t.Fatalf("next %s, %v; want start + grace %s", at, err, e.t0.Add(e.grace))
+	}
+	e.clk.Advance(e.grace / 2)
+	e.due(1)
+	if got := e.subjects(); got != "disconnected" {
+		t.Fatalf("events %q", got)
+	}
+}
+
+// ADR-0108: a node already reported is not reported again, even if it waits out a grace (here the report was recorded
+// by another path while it waited).
+func TestNodeAlreadyReportedNotReportedAgain(t *testing.T) {
+	e := newNodeEnv(t)
+	conn := e.pastStart()
+	e.drop(conn)
+	e.exec(`UPDATE nodes SET offline_reported_at = 1 WHERE id = ?`, e.id)
+	e.clk.Advance(e.grace)
+	e.due(0)
+	if e.waiting() || e.subjects() != "" {
+		t.Fatalf("reported node: waiting %v, events %q", e.waiting(), e.subjects())
+	}
+}
+
+// nodeGauge returns the exposition line of the node's per-node connected gauge ("" when it has no series).
+func (e *nodeEnv) nodeGauge() string {
+	rec := httptest.NewRecorder()
+	e.m.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	for _, l := range strings.Split(rec.Body.String(), "\n") {
+		if strings.HasPrefix(l, "spaceman_node_connected{") && strings.Contains(l, e.id) {
+			return l
+		}
+	}
+	return ""
+}
+
+// The per-node connected gauge is 1 while the node's agent is connected, 0 after it disconnected (at once, not after
+// the grace), 1 again on reconnect, and gone once the node is revoked while connected; the total gauge counts
+// connections throughout.
+func TestNodeConnectedGauge(t *testing.T) {
+	e := newNodeEnv(t)
+	line := `spaceman_node_connected{node="` + e.id + `"} `
+	if got := e.nodeGauge(); got != "" {
+		t.Fatalf("series before any connection: %q", got)
+	}
+	conn := e.pastStart()
+	if got := e.nodeGauge(); got != line+"1" {
+		t.Fatalf("connected: %q", got)
+	}
+	e.drop(conn)
+	waitUntil(t, "gauge 0", func() bool { return e.nodeGauge() == line+"0" })
+	conn = e.connect()
+	waitUntil(t, "gauge 1", func() bool { return e.nodeGauge() == line+"1" })
+	if _, err := e.svc.SetNodeState(e.ctx, audit.System, e.id, "revoked"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "series gone", func() bool { return !e.svc.hub.Connected(e.id) && e.nodeGauge() == "" })
+	_ = conn.CloseNow()
+}
+
+// Revoking a node that is already disconnected removes its series too: no connection ends afterwards to do it.
+func TestNodeRevokedWhileDisconnectedForgetsGauge(t *testing.T) {
+	e := newNodeEnv(t)
+	line := `spaceman_node_connected{node="` + e.id + `"} `
+	conn := e.pastStart()
+	e.drop(conn)
+	waitUntil(t, "gauge 0", func() bool { return e.nodeGauge() == line+"0" })
+	if _, err := e.svc.SetNodeState(e.ctx, audit.System, e.id, "revoked"); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.nodeGauge(); got != "" {
+		t.Fatalf("series after revoking a disconnected node: %q", got)
 	}
 }
 

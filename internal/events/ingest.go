@@ -234,7 +234,7 @@ func (svc *Service) ownEvent(e pulse.Event) bool {
 // Otherwise it is acknowledged and recorded as filtered (false). An admitted event then goes through the same rate
 // limit, depth limit (event_depth), filtering, deduplication and quarantine as any other. It is returned as it is to
 // be processed: on a fleet-scoped subscription with its data reduced to fleetDataFields (fleetNodeFields for a node
-// event).
+// event), and on a space-scoped one with a node event's data.spaces reduced to the subscription's own space.
 func (svc *Service) admitOwn(ctx context.Context, subID string, e template.Event, seq uint64) (template.Event, bool, error) {
 	r, err := svc.s.R().GetEventSubscription(ctx, subID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -248,6 +248,12 @@ func (svc *Service) admitOwn(ctx context.Context, subID string, e template.Event
 	}
 	if detail == "" {
 		if r.IngestOwnScope != ScopeFleet {
+			if nodeSubject(e.Subject) {
+				// A space-scoped subscription learns nothing about the other spaces pinned to the node (ADR-0108).
+				if e.Data, err = ownSpaceOnly(e.Data, r.SpaceID); err != nil {
+					return e, false, err
+				}
+			}
 			return e, true, nil
 		}
 		if e.Data, err = fleetData(e.Subject, e.Data); err == nil {

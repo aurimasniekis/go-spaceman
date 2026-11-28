@@ -39,6 +39,7 @@ func exercise(m *Metrics) {
 	m.NodeCommand(CmdLaunch, CmdAccepted)
 	m.LeaseFenced()
 	m.SetRunsActive(HarnessClaude, 2)
+	m.NodeUp("nod_1", true)
 	m.RunStarted(HarnessCodex, RunAdopted)
 	m.RunEnded(HarnessClaude, RunLeaseExpired)
 	m.RunReconciledStale(StaleNotOnNode)
@@ -119,6 +120,7 @@ func TestCatalogGolden(t *testing.T) {
 		"spaceman_oidc_logins_total":                     "counter:outcome,provider",
 		"spaceman_user_logins_total":                     "counter:method,outcome",
 		"spaceman_nodes_connected":                       "gauge:",
+		"spaceman_node_connected":                        "gauge:node",
 		"spaceman_node_connects_total":                   "counter:result",
 		"spaceman_node_commands_total":                   "counter:result,type",
 		"spaceman_execution_lease_fenced_total":          "counter:",
@@ -395,6 +397,33 @@ func TestHTTPMiddlewareUsesRouteTemplate(t *testing.T) {
 	if !strings.Contains(body, "spaceman_http_requests_in_flight 0") {
 		t.Error("in-flight gauge not back to zero")
 	}
+}
+
+// The per-node gauge is 1 while connected, 0 after, absent once forgotten; the total gauge is independent.
+func TestNodeUpGauge(t *testing.T) {
+	m := New()
+	m.NodeConnected(1)
+	m.NodeUp("nod_1", true)
+	m.NodeUp("nod_2", true)
+	m.NodeUp("bad id{", true)
+	body := scrape(t, m)
+	for _, want := range []string{`spaceman_node_connected{node="nod_1"} 1`, `spaceman_node_connected{node="nod_2"} 1`, "spaceman_nodes_connected 1"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	if strings.Contains(body, "bad id") {
+		t.Error("invalid node id became a series")
+	}
+	m.NodeUp("nod_1", false)
+	m.NodeForget("nod_2")
+	body = scrape(t, m)
+	if !strings.Contains(body, `spaceman_node_connected{node="nod_1"} 0`) || strings.Contains(body, `node="nod_2"`) {
+		t.Errorf("after disconnect and forget:\n%s", body)
+	}
+	var nilm *Metrics
+	nilm.NodeUp("nod_1", true)
+	nilm.NodeForget("nod_1")
 }
 
 func TestGaugesAndFilesystem(t *testing.T) {
