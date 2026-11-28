@@ -63,7 +63,7 @@ func TestIngestOwnNodeEvents(t *testing.T) {
 	eventually(t, "fleet admitted", func() bool { return f.outcomes("spc_a", fleet.ID)[OutcomeAccepted] == 1 })
 	var body map[string]json.RawMessage
 	for _, it := range f.items("spc_a") {
-		if it.Title == "Node nod_9" && strings.Contains(it.Body, "connected_at") {
+		if it.Title == "Node nod_9" && strings.Contains(it.Body, `"connected_at"`) {
 			must(t, json.Unmarshal([]byte(it.Body), &body))
 		}
 	}

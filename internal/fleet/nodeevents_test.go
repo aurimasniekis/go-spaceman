@@ -427,6 +427,37 @@ func TestNodeDisabledDuringGraceReportsNothing(t *testing.T) {
 	}
 }
 
+// ADR-0108: the grace of a central start counts from central's start, not from the first deadline round: a round
+// that runs late (here half a grace after the start) does not push the report out, and one half a grace later is due.
+func TestNodeGraceCountedFromCentralStart(t *testing.T) {
+	e := newNodeEnv(t)
+	e.exec(`INSERT INTO nodes (id, name, state, created_at, created_by, updated_at, last_seen_at) VALUES ('nod_down', 'down', 'active', 0, 't', 0, ?)`, e.us(-time.Minute))
+	e.clk.Advance(e.grace / 2)
+	e.due(0) // the first round: it primes the waits
+	if at, err := e.svc.NextNodeOffline(e.ctx); err != nil || !at.Equal(e.t0.Add(e.grace)) {
+		t.Fatalf("next %s, %v; want start + grace %s", at, err, e.t0.Add(e.grace))
+	}
+	e.clk.Advance(e.grace / 2)
+	e.due(1)
+	if got := e.subjects(); got != "disconnected" {
+		t.Fatalf("events %q", got)
+	}
+}
+
+// ADR-0108: a node already reported is not reported again, even if it waits out a grace (here the report was recorded
+// by another path while it waited).
+func TestNodeAlreadyReportedNotReportedAgain(t *testing.T) {
+	e := newNodeEnv(t)
+	conn := e.pastStart()
+	e.drop(conn)
+	e.exec(`UPDATE nodes SET offline_reported_at = 1 WHERE id = ?`, e.id)
+	e.clk.Advance(e.grace)
+	e.due(0)
+	if e.waiting() || e.subjects() != "" {
+		t.Fatalf("reported node: waiting %v, events %q", e.waiting(), e.subjects())
+	}
+}
+
 // ADR-0108: Hub.Shutdown drops every wait, and nothing starts or is reported after it: neither the end of the
 // connections it closes nor a round past the grace (which no longer reads the store). The hub has no timers or
 // goroutines of its own for the grace.
