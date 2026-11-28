@@ -60,10 +60,18 @@ func validWhilePaused(v *string) error {
 
 // ownIngestSubjects is the allow-list of ingest_own (ADR-0104): the only subjects on which a subscription may ingest
 // events this installation published itself. It holds the run dialog events (evt.spaceman.fleet.run.dialog_*), which
-// report what a node saw on a run's terminal and carry automation depth 0. Nothing that ingestion can itself cause
+// report what a node saw on a run's terminal, and the node connection events (evt.spaceman.fleet.node.*, ADR-0108),
+// which report a node agent's connection; both carry automation depth 0. Nothing that ingestion can itself cause
 // (inbox, task, human action, cross-space, approval events…) may ever be added here: an item made from such an event
 // would publish the next one. A subscription's subject must equal one of these exactly (no wildcards).
-var ownIngestSubjects = []string{outbox.RunDialogDetectedName.Subject(), outbox.RunDialogClearedName.Subject()}
+var ownIngestSubjects = []string{outbox.RunDialogDetectedName.Subject(), outbox.RunDialogClearedName.Subject(),
+	outbox.NodeDisconnectedName.Subject(), outbox.NodeConnectedName.Subject()}
+
+// nodeSubject reports whether subject is a node connection event's (ADR-0108): installation-wide, about a node and the
+// spaces pinned to it (data.spaces) rather than one space (data.space_id).
+func nodeSubject(subject string) bool {
+	return subject == outbox.NodeDisconnectedName.Subject() || subject == outbox.NodeConnectedName.Subject()
+}
 
 // OwnIngestSubjects returns the subjects ingest_own is accepted for.
 func OwnIngestSubjects() []string { return slices.Clone(ownIngestSubjects) }
@@ -101,8 +109,8 @@ type Subscription struct {
 	Grant          string               `json:"grant" doc:"The Pulse grant this subscription needs: durable:<subject>:<durable>, or subscribe:<subject> for core"`
 	Enabled        bool                 `json:"enabled"`
 	WhilePaused    string               `json:"while_paused" enum:"defer,wake,stop" doc:"While the space is paused: defer (default) keeps ingesting and tells control about new items when the space resumes; wake keeps ingesting and tells control at once; stop stops the subscription until the space resumes (durable events wait in the stream; core NATS messages published meanwhile are lost)"`
-	IngestOwn      bool                 `json:"ingest_own" doc:"Ingest events this SpaceMan published itself (its spaceman-origin) on this subscription. Off by default: own events are filtered as a loop guard. Allowed only when the subject is exactly evt.spaceman.fleet.run.dialog_detected or evt.spaceman.fleet.run.dialog_cleared; refused for anything else, such as inbox or task events. Only own events at automation depth 0 are ingested, so SpaceMan's events about what an ingestion caused (its items and their tasks) are never ingested again; event_depth still applies."`
-	IngestOwnScope string               `json:"ingest_own_scope" enum:"space,fleet" doc:"Whose run dialog events ingest_own admits: space (default) only this space's; fleet every space's, only while this space holds an installation administrator's fleet-scope grant (checked for every event: after a revocation other spaces' events are filtered). A fleet-scoped subscription ingests only the identifying fields of the event data: space_id, run_id, dialog_id, dialog, signal, detected_at, cleared_at."`
+	IngestOwn      bool                 `json:"ingest_own" doc:"Ingest events this SpaceMan published itself (its spaceman-origin) on this subscription. Off by default: own events are filtered as a loop guard. Allowed only when the subject is exactly evt.spaceman.fleet.run.dialog_detected, evt.spaceman.fleet.run.dialog_cleared, evt.spaceman.fleet.node.disconnected or evt.spaceman.fleet.node.connected; refused for anything else, such as inbox or task events. Only own events at automation depth 0 are ingested, so SpaceMan's events about what an ingestion caused (its items and their tasks) are never ingested again; event_depth still applies."`
+	IngestOwnScope string               `json:"ingest_own_scope" enum:"space,fleet" doc:"Whose own events ingest_own admits: space (default) only this space's run dialog events, and the node events of the node this space is pinned to; fleet every space's and every node's, only while this space holds an installation administrator's fleet-scope grant (checked for every event: after a revocation other spaces' events are filtered). A fleet-scoped subscription ingests only the identifying fields of a dialog event's data: space_id, run_id, dialog_id, dialog, signal, detected_at, cleared_at; node events keep theirs: node_id, name, labels, spaces, last_seen_at, disconnected_at, connected_at."`
 	Cursor         Cursor               `json:"cursor"`
 	LastReplay     *Replay              `json:"last_replay,omitempty" doc:"The most recent explicit replay"`
 	Pending        bool                 `json:"cursor_pending" doc:"A cursor change waits to be applied by the ingestion manager"`

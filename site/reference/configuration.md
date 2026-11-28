@@ -90,6 +90,7 @@ Configures node connectivity and execution leases (ADR-0006).
 | `nodes.lease_ttl` | `45s` | `SPACEMAN_NODES_LEASE_TTL` | How long one renewal of a space's execution lease is valid (at least 3x heartbeat_interval, at most 10m). |
 | `nodes.disconnect_grace` | `2m0s` | `SPACEMAN_NODES_DISCONNECT_GRACE` | How long a node keeps runs going after losing central before stopping them (SM-NODE-007; 0 to 1h). |
 | `nodes.enrollment_ttl` | `24h0m0s` | `SPACEMAN_NODES_ENROLLMENT_TTL` | How long a node enrollment token stays valid (1m to 720h). |
+| `nodes.offline_event_grace` | `2m0s` | `SPACEMAN_NODES_OFFLINE_EVENT_GRACE` | How long a node's agent must stay disconnected before central publishes fleet.node.disconnected (ADR-0108; 1s to 24h). A reconnect within it (an agent upgrade, a network blip) publishes nothing; after a central start, an enrolled node gets the same grace to connect. |
 | `nodes.command_timeout` | `30s` | `SPACEMAN_NODES_COMMAND_TIMEOUT` | Validated (1s to 10m) but not read by this build; node commands use their own fixed timeouts. |
 
 ### `artifacts`

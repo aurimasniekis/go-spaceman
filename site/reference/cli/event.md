@@ -9,7 +9,7 @@ Aliases: `events`.
 | Subcommand | Description |
 |---|---|
 | [`spaceman event connection`](#spaceman-event-connection) | Pulse connections: list, show, add, update and delete |
-| [`spaceman event fleet-scope`](#spaceman-event-fleet-scope) | Spaces allowed to ingest every space's run dialog events (ingest_own_scope fleet; installation administrators) |
+| [`spaceman event fleet-scope`](#spaceman-event-fleet-scope) | Spaces allowed to ingest every space's run dialog events and every node's connection events (ingest_own_scope fleet; installation administrators) |
 | [`spaceman event subscription`](#spaceman-event-subscription) | A space's event subscriptions: list, show, add, update, delete, replay and quarantine (--space) |
 | [`spaceman event template`](#spaceman-event-template) | Event templates: list, show, create, save a draft, preview and publish |
 
@@ -110,7 +110,7 @@ API: `get-event-connection`, `update-event-connection` ([HTTP API](../api)).
 
 ## spaceman event fleet-scope
 
-Spaces allowed to ingest every space's run dialog events (ingest_own_scope fleet; installation administrators).
+Spaces allowed to ingest every space's run dialog events and every node's connection events (ingest_own_scope fleet; installation administrators).
 
 | Subcommand | Description |
 |---|---|
@@ -207,8 +207,8 @@ API: `create-subscription` ([HTTP API](../api)).
 | `--delivery` | string |  | durable (default, a JetStream durable) or core (plain NATS Core: non-durable, no replay or redelivery) |
 | `-f`, `--file` | string |  | request body as a JSON or YAML file (- reads standard input); flags override its fields |
 | `--follow` | string |  | pinned or latest |
-| `--ingest-own` | bool |  | ingest this SpaceMan's own events (only for the subjects evt.spaceman.fleet.run.dialog_detected and evt.spaceman.fleet.run.dialog_cleared) |
-| `--ingest-own-scope` | string |  | whose dialog events --ingest-own admits: space (default) or fleet (every space's; needs the space's fleet-scope grant, see spaceman event fleet-scope) |
+| `--ingest-own` | bool |  | ingest this SpaceMan's own events (only for the subjects evt.spaceman.fleet.run.dialog_detected, evt.spaceman.fleet.run.dialog_cleared, evt.spaceman.fleet.node.disconnected and evt.spaceman.fleet.node.connected) |
+| `--ingest-own-scope` | string |  | whose events --ingest-own admits: space (default: this space's dialogs, and its node's events) or fleet (every space's and node's; needs the space's fleet-scope grant, see spaceman event fleet-scope) |
 | `--name` | string |  | name (required) |
 | `--space` | string |  | space ID or slug (env SPACEMAN_SPACE) |
 | `--start-file` | string |  | start cursor (JSON or YAML file) |
@@ -389,8 +389,8 @@ API: `get-subscription`, `update-subscription` ([HTTP API](../api)).
 | `-f`, `--file` | string |  | request body as a JSON or YAML file (- reads standard input); flags override its fields |
 | `--follow` | string |  | pinned or latest |
 | `--if-match` | string |  | expected object version (from an earlier read); default: the version read just before the change |
-| `--ingest-own` | bool |  | ingest this SpaceMan's own events (only for the subjects evt.spaceman.fleet.run.dialog_detected and evt.spaceman.fleet.run.dialog_cleared) |
-| `--ingest-own-scope` | string |  | whose dialog events --ingest-own admits: space (default) or fleet (every space's; needs the space's fleet-scope grant, see spaceman event fleet-scope) |
+| `--ingest-own` | bool |  | ingest this SpaceMan's own events (only for the subjects evt.spaceman.fleet.run.dialog_detected, evt.spaceman.fleet.run.dialog_cleared, evt.spaceman.fleet.node.disconnected and evt.spaceman.fleet.node.connected) |
+| `--ingest-own-scope` | string |  | whose events --ingest-own admits: space (default: this space's dialogs, and its node's events) or fleet (every space's and node's; needs the space's fleet-scope grant, see spaceman event fleet-scope) |
 | `--name` | string |  | name |
 | `--space` | string |  | space ID or slug (env SPACEMAN_SPACE) |
 | `--template-version` | string |  | template version ID |

@@ -34,6 +34,18 @@ UPDATE nodes SET last_seen_at = ? WHERE id = ?;
 -- name: RecordNodeDisconnect :exec
 UPDATE nodes SET last_disconnect_at = ?, updated_at = ? WHERE id = ?;
 
+-- Node connection events (ADR-0108): set when fleet.node.disconnected is published, cleared (with fleet.node.connected)
+-- by the node's next connection.
+-- name: SetNodeOfflineReported :execrows
+UPDATE nodes SET offline_reported_at = sqlc.arg(now) WHERE id = sqlc.arg(id) AND offline_reported_at IS NULL;
+
+-- name: ClearNodeOfflineReported :execrows
+UPDATE nodes SET offline_reported_at = NULL WHERE id = ? AND offline_reported_at IS NOT NULL;
+
+-- Enrolled nodes not yet reported offline: the candidates for a report after a central start (ADR-0108).
+-- name: ListNodesUnreportedOffline :many
+SELECT id FROM nodes WHERE state = 'active' AND offline_reported_at IS NULL ORDER BY id;
+
 -- name: InsertNodeEnrollment :exec
 INSERT INTO node_enrollments (mac, node_id, hint, expires_at, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?);
 

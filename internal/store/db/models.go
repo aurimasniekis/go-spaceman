@@ -901,6 +901,7 @@ type Node struct {
 	CreatedBy             string
 	UpdatedAt             int64
 	CapabilitiesUpdatedAt sql.NullInt64
+	OfflineReportedAt     sql.NullInt64
 }
 
 type NodeCommand struct {
