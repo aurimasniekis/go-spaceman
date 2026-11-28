@@ -16,6 +16,10 @@ describe('NameCell', () => {
     expect(d.getAttribute('data-line-clamp')).toBe('true')
     expect(d.outerHTML).toMatch(/--text-line-clamp: 2/)
   })
+  it('renders a description-only cell without a name', () => {
+    render(<MantineProvider><NameCell description="Only a description" /></MantineProvider>)
+    expect(screen.getByTestId('name-cell-description').textContent).toBe('Only a description')
+  })
   it('shows no description line when there is none', () => {
     render(<MantineProvider><NameCell name="Docs" /></MantineProvider>)
     expect(screen.queryByTestId('name-cell-description')).toBeNull()

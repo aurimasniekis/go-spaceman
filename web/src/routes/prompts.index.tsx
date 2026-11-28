@@ -39,7 +39,7 @@ function PromptsPage() {
                 </Table.Td>
                 <Table.Td><Badge variant="light">{kindLabel[p.kind]}</Badge></Table.Td>
                 <Table.Td>{p.latest > 0 ? <Text size="sm">v{p.latest}</Text> : <Text size="sm" c="dimmed">draft only</Text>}</Table.Td>
-                <Table.Td><NameCell name={null} description={p.forked_from ? `forked from ${p.forked_from}` : p.description} /></Table.Td>
+                <Table.Td><NameCell description={p.forked_from ? `forked from ${p.forked_from}` : p.description} /></Table.Td>
               </Table.Tr>
             ))}
           </Table.Tbody>
