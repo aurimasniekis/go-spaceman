@@ -65,6 +65,23 @@ func TermFirst(cmd *exec.Cmd) {
 	cmd.WaitDelay = KillDelay
 }
 
+// StaleLockAge is how old a checkout's index.lock must be before ClearStaleIndexLock treats it as abandoned. Every git
+// that takes the lock holds it for a moment (the index of a memory checkout is small), so a lock this old belongs to a
+// git that was killed (SIGKILL after KillDelay, or a signal before git registered its cleanup), not to a live one.
+var StaleLockAge = time.Minute
+
+// ClearStaleIndexLock removes dir/.git/index.lock when it is a regular file older than StaleLockAge, and reports
+// whether it did. A lock that is younger, a symlink or a directory is left alone. The caller holds the collection
+// lock, so no checkpoint of the collection runs a git of its own meanwhile.
+func ClearStaleIndexLock(dir string) bool {
+	p := filepath.Join(dir, ".git", "index.lock")
+	fi, err := os.Lstat(p)
+	if err != nil || !fi.Mode().IsRegular() || time.Since(fi.ModTime()) < StaleLockAge {
+		return false
+	}
+	return os.Remove(p) == nil
+}
+
 // Run executes git in dir and returns stdout.
 func (g *Git) Run(ctx context.Context, dir string, id *Identity, args ...string) (string, error) {
 	return g.RunInput(ctx, dir, id, nil, args...)

@@ -308,6 +308,11 @@ func (m *memManager) checkpointBy(ctx context.Context, spaceID, role, instance, 
 func (m *memManager) publish(ctx context.Context, spaceID, role, instance, reason string) (bool, error) {
 	shared, inst := m.shared(spaceID, role), m.instance(spaceID, role, instance)
 	g, id := m.git, ident(instance)
+	// A git killed mid-write (SIGKILL after its SIGTERM grace, as when a flush is cancelled under load) leaves
+	// .git/index.lock behind and every later git in the checkout fails with "File exists". Only an old lock is removed.
+	if memory.ClearStaleIndexLock(inst) {
+		m.a.log.Warn("removed a stale index.lock from a memory checkout", slog.String("memory.instance", instance))
+	}
 	if err := m.guard(ctx, inst); err != nil {
 		return false, err
 	}
