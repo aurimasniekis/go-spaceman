@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+## [0.1.20] - 2026-11-28
+
+Node connection events and a per-node connected gauge. When an enrolled node's agent stays disconnected for longer than `nodes.offline_event_grace`, central publishes `fleet.node.disconnected`, and `fleet.node.connected` when it returns (ADR-0108), so subscriptions can alert on a node that is down. The per-node gauge `spaceman_node_connected{node=…}` shows each node's connection state at once, without the grace. This release also fixes the Spaces list, where a long description squeezed the other columns, and reduces a space-scoped `ingest_own` subscription to its own space in node events. **Upgrade central only:** no node agent or protocol change landed since v0.1.19, so node agents keep working unchanged. Migration `0073_node_offline_reported` is applied on start and is forward-only.
+
+### Upgrade notes
+
+- **Upgrade central only.** Nothing under `internal/agent` or `internal/proto` changed since v0.1.19, so the node agents
+  need no upgrade and keep working as they are (node protocol minor unchanged).
+- **Schema migration 0073_node_offline_reported** is applied on start and is forward-only. It adds one nullable column,
+  `nodes.offline_reported_at`, which keeps each outage's report across a central restart. Take a backup before upgrading,
+  as always.
+- **New optional setting** `nodes.offline_event_grace` (default 2 minutes). Raise it to report only longer
+  outages.
+- **Space-scoped subscriptions see less of a node event.** A space-scoped subscription that ingests node events now gets
+  only its own space in `data.spaces`. Fleet-scoped subscriptions keep the full list.
+
 ### Added
 
 - **Node connection events.** A node whose agent stays disconnected for longer than `nodes.offline_event_grace`
@@ -2771,7 +2787,8 @@ First release candidate (pre-release; not production-ready, see docs/RELEASE_REA
 - Product contract (`docs/GOAL.md`), architectural decisions, execution plan, requirement traceability matrix and verified dependency
   contracts for herdr-core, Pulse, go-pulse-github, Porch, Hallpass, Claude Code and Codex.
 
-[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.19...HEAD
+[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.20...HEAD
+[0.1.20]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.19...v0.1.20
 [0.1.19]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.18...v0.1.19
 [0.1.18]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.17...v0.1.18
 [0.1.17]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.16...v0.1.17
