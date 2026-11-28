@@ -1,3 +1,4 @@
+import { NameCell } from '@/components/NameCell'
 import { Badge, Button, Card, Checkbox, Drawer, Group, Modal, NumberInput, SegmentedControl, Select, SimpleGrid, Stack, Switch, Table, Text, Textarea, TextInput, Title, Tooltip } from '@mantine/core'
 import { useDebouncedValue } from '@mantine/hooks'
 import { IconPlus, IconTrash } from '@tabler/icons-react'
@@ -59,8 +60,7 @@ function SchedulesPage() {
             {(list.data ?? []).map((s) => (
               <Table.Tr key={s.id} style={{ cursor: 'pointer' }} onClick={() => setOpen(s.id)} onKeyDown={(e) => e.key === 'Enter' && setOpen(s.id)} tabIndex={0}>
                 <Table.Td>
-                  <Group gap={6}><Text size="sm" fw={500}>{s.name}</Text>{!s.enabled && <Badge size="xs" color="gray">disabled</Badge>}</Group>
-                  {s.description && <Text size="xs" c="dimmed">{s.description}</Text>}
+                  <NameCell name={<Text size="sm" fw={500}>{s.name}</Text>} badge={!s.enabled && <Badge size="xs" color="gray">disabled</Badge>} description={s.description} />
                 </Table.Td>
                 <Table.Td><Text size="sm" className="mono">{scheduleWhen(s)}</Text></Table.Td>
                 <Table.Td>
