@@ -614,6 +614,15 @@ func TestWindowIsBounded(t *testing.T) {
 	e := newEnv(t, 2)
 	stop := e.run(nil)
 	defer stop()
+	// Ready closes before the start-up window is read. A change made meanwhile could be folded into that window,
+	// which would then deliver its (below the cap) part as cards, before the burst's own window. Wait until it has read.
+	deadline := time.Now().Add(10 * time.Second)
+	for e.feed.served.Load() < 1 {
+		if time.Now().After(deadline) {
+			t.Fatal("the start-up window was not read")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	const n = 1200
 	for i := range n {
 		id := fmt.Sprintf("hum_%d", i)
