@@ -486,6 +486,9 @@ func (svc *Service) SetNodeState(ctx context.Context, actor audit.Actor, id, sta
 	if err != nil {
 		return nil, err
 	}
+	if state == "revoked" {
+		svc.opts.Metrics.NodeForget(id) // it can never connect again; a live connection's end checks this too
+	}
 	if state != "active" {
 		svc.hub.Disconnect(id, "node "+state)
 		svc.kickNodeRelocations(ctx, id)

@@ -59,6 +59,12 @@ type Hub struct {
 	// ran; seq numbers connections. Only that connection's end records the node's disconnect (onDisconnect).
 	newest map[string]uint64
 	seq    uint64
+	// offline holds the nodes waiting out Options.NodeOfflineGrace before fleet.node.disconnected (ADR-0108,
+	// nodeevents.go); offlinePrimed is true once the first deadline round added the nodes of a central start, as if
+	// they had disconnected at started (the clock's reading when the hub was built). Guarded by mu.
+	offline       map[string]*offlineWait
+	offlinePrimed bool
+	started       time.Time
 	// Secrets attaches run secrets to launches (nil: none).
 	Secrets SecretsResolver
 	// RepoKey returns a space repository's private SSH key ("" when it has none) for the wire message of a clone or
@@ -98,6 +104,8 @@ type Hub struct {
 	work    sync.WaitGroup
 	working atomic.Int64
 	stopped bool
+	// disconnected, when set (tests only), sees every connection whose end onDisconnect finished handling.
+	disconnected func(*session)
 }
 
 func (h *Hub) workAdd() {
@@ -126,6 +134,7 @@ func (h *Hub) spawn(f func()) {
 func (h *Hub) Shutdown(reason string, grace time.Duration) {
 	h.mu.Lock()
 	h.stopped = true
+	clear(h.offline) // no node event starts after this (ADR-0108); the next central waits again from its start
 	h.mu.Unlock()
 	h.CloseAll(reason)
 	done := make(chan struct{})
@@ -302,7 +311,7 @@ type session struct {
 }
 
 func newHub(svc *Service) *Hub {
-	return &Hub{svc: svc, sessions: map[string]*session{}, newest: map[string]uint64{}}
+	return &Hub{svc: svc, sessions: map[string]*session{}, newest: map[string]uint64{}, offline: map[string]*offlineWait{}, started: svc.opts.Clock.Now()}
 }
 
 // staleView returns the node's live connection and whether all its hello reports applied (nil: no live connection).
@@ -476,9 +485,18 @@ func (h *Hub) run(ctx context.Context, s *session, ip string) error {
 		// Write transactions are serialized, so this and onDisconnect's check agree on which connection is the newest.
 		h.mu.Lock()
 		h.newest[s.nodeID] = s.seq
+		h.offlineEnded(s.nodeID) // a reconnect within the grace publishes nothing (ADR-0108)
 		h.mu.Unlock()
+		prev, err := tx.Q.GetNode(ctx, s.nodeID)
+		if err != nil {
+			return err
+		}
 		if err := tx.Q.RecordNodeConnect(ctx, db.RecordNodeConnectParams{AgentVersion: truncate(hello.AgentVersion, 64), ProtocolMinor: int64(minor),
 			CapabilitiesJson: caps, Capacity: int64(hello.Capacity), Now: sql.NullInt64{Int64: tx.NowMicros(), Valid: true}, LastIp: ip, ID: s.nodeID}); err != nil {
+			return err
+		}
+		// A node reported offline is back: fleet.node.connected (ADR-0108).
+		if err := svc.nodeRecoveredTx(ctx, tx, prev); err != nil {
 			return err
 		}
 		// The stale-run sweeper only ever considers the runs that were live when the node connected (ADR-0074).
@@ -505,6 +523,9 @@ func (h *Hub) run(ctx context.Context, s *session, ip string) error {
 	}
 	old := h.sessions[s.nodeID]
 	h.sessions[s.nodeID] = s
+	// Set under h.mu, with the registration: an older connection's end decides `current` and sets 0 under the same lock,
+	// so the gauge always follows the session map.
+	m.NodeUp(s.nodeID, true)
 	h.mu.Unlock()
 	if old != nil {
 		m.NodeConnect(metrics.NodeDuplicate)
@@ -1257,8 +1278,12 @@ func (h *Hub) materialize(ctx context.Context, c db.NodeCommand, nodeID string, 
 // write transaction, which fleet.node_connect also claims the node in, so a disconnect and a reconnect cannot interleave.
 func (h *Hub) onDisconnect(ctx context.Context, s *session) {
 	h.mu.Lock()
-	if h.sessions[s.nodeID] == s {
+	current := h.sessions[s.nodeID] == s
+	if current {
 		delete(h.sessions, s.nodeID)
+		// A connection a newer one replaced leaves the node connected: only the current one sets its gauge to 0, under
+		// the lock the registration of a newer one sets it to 1 under.
+		h.svc.opts.Metrics.NodeUp(s.nodeID, false)
 	}
 	h.mu.Unlock()
 	if h.svc.rec != nil {
@@ -1268,9 +1293,18 @@ func (h *Hub) onDisconnect(ctx context.Context, s *session) {
 		h.svc.opts.Metrics.NodeConnected(-1)
 	}
 	defer h.svc.wakeDeadlines()
+	if h.disconnected != nil {
+		defer h.disconnected(s)
+	}
+	defer h.svc.forgetGoneNode(ctx, s.nodeID)
 	_ = h.svc.s.W().TxNamed(ctx, "fleet.node_disconnect", func(tx *store.Tx) error {
 		h.mu.Lock()
 		newest := h.newest[s.nodeID] == s.seq
+		if newest {
+			// The node's grace before fleet.node.disconnected starts now (ADR-0108). Set even if this transaction
+			// fails: the report re-checks everything in its own.
+			h.offlineStarted(s.nodeID, s.seq)
+		}
 		h.mu.Unlock()
 		if !newest {
 			return nil // replaced: the newer connection owns the node's state
@@ -1283,6 +1317,15 @@ func (h *Hub) onDisconnect(ctx context.Context, s *session) {
 		_, err := tx.Q.MarkNodeRunsUnknown(ctx, db.MarkNodeRunsUnknownParams{Now: tx.NowMicros(), NodeID: s.nodeID})
 		return err
 	})
+}
+
+// forgetGoneNode removes the per-node connected series of a revoked node, which can never connect again (nodes are
+// never deleted). Called after a connection ended, which is when the series was last set.
+func (svc *Service) forgetGoneNode(ctx context.Context, nodeID string) {
+	n, err := svc.s.R().GetNode(ctx, nodeID)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && n.State == "revoked") {
+		svc.opts.Metrics.NodeForget(nodeID)
+	}
 }
 
 func mustJSON(v any) json.RawMessage {

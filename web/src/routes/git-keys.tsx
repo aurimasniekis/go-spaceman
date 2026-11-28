@@ -1,3 +1,4 @@
+import { NameCell } from '@/components/NameCell'
 import { Alert, Badge, Button, Card, Code, CopyButton, Drawer, Group, Menu, Modal, MultiSelect, Stack, Switch, Table, Text, TextInput } from '@mantine/core'
 import { IconDots, IconInfoCircle, IconKey, IconPlus } from '@tabler/icons-react'
 import { useQueryClient } from '@tanstack/react-query'
@@ -43,7 +44,7 @@ function GitKeysPage() {
           <Table.Tbody>
             {(list.data ?? []).map((k) => (
               <Table.Tr key={k.id} style={{ cursor: 'pointer' }} onClick={() => setOpen(k.id)} tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') setOpen(k.id) }}>
-                <Table.Td><Text size="sm" fw={500} c="var(--mantine-primary-color-filled)">{k.name}</Text>{k.description && <Text size="xs" c="dimmed">{k.description}</Text>}</Table.Td>
+                <Table.Td><NameCell name={<Text size="sm" fw={500} c="var(--mantine-primary-color-filled)">{k.name}</Text>} description={k.description} /></Table.Td>
                 <Table.Td><Text size="xs" className="mono">{k.fingerprint}</Text></Table.Td>
                 <Table.Td><Text size="sm">{k.all_spaces ? 'All spaces' : k.spaces.length === 0 ? 'None yet' : k.spaces.map(spaceName).join(', ')}</Text></Table.Td>
                 <Table.Td><Text size="sm">{k.used_by.length === 0 ? '—' : `${k.used_by.length} ${k.used_by.length === 1 ? 'repository' : 'repositories'}`}</Text></Table.Td>

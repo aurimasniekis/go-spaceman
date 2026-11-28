@@ -72,6 +72,18 @@ func (q *Queries) CancelRunCommands(ctx context.Context, arg CancelRunCommandsPa
 	return result.RowsAffected()
 }
 
+const clearNodeOfflineReported = `-- name: ClearNodeOfflineReported :execrows
+UPDATE nodes SET offline_reported_at = NULL WHERE id = ? AND offline_reported_at IS NOT NULL
+`
+
+func (q *Queries) ClearNodeOfflineReported(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, clearNodeOfflineReported, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const countRunsCreatedBy = `-- name: CountRunsCreatedBy :one
 SELECT count(*) FROM runs WHERE space_id = ? AND kind = ? AND created_by = ? AND created_at >= ?
 `
@@ -218,7 +230,7 @@ func (q *Queries) GetLease(ctx context.Context, spaceID string) (ExecutionLease,
 }
 
 const getNode = `-- name: GetNode :one
-SELECT id, name, description, state, labels_json, agent_version, protocol_minor, capabilities_json, capacity, last_seen_at, last_connect_at, last_disconnect_at, last_ip, version, created_at, created_by, updated_at, capabilities_updated_at FROM nodes WHERE id = ?
+SELECT id, name, description, state, labels_json, agent_version, protocol_minor, capabilities_json, capacity, last_seen_at, last_connect_at, last_disconnect_at, last_ip, version, created_at, created_by, updated_at, capabilities_updated_at, offline_reported_at FROM nodes WHERE id = ?
 `
 
 func (q *Queries) GetNode(ctx context.Context, id string) (Node, error) {
@@ -243,12 +255,13 @@ func (q *Queries) GetNode(ctx context.Context, id string) (Node, error) {
 		&i.CreatedBy,
 		&i.UpdatedAt,
 		&i.CapabilitiesUpdatedAt,
+		&i.OfflineReportedAt,
 	)
 	return i, err
 }
 
 const getNodeByName = `-- name: GetNodeByName :one
-SELECT id, name, description, state, labels_json, agent_version, protocol_minor, capabilities_json, capacity, last_seen_at, last_connect_at, last_disconnect_at, last_ip, version, created_at, created_by, updated_at, capabilities_updated_at FROM nodes WHERE name = ?
+SELECT id, name, description, state, labels_json, agent_version, protocol_minor, capabilities_json, capacity, last_seen_at, last_connect_at, last_disconnect_at, last_ip, version, created_at, created_by, updated_at, capabilities_updated_at, offline_reported_at FROM nodes WHERE name = ?
 `
 
 func (q *Queries) GetNodeByName(ctx context.Context, name string) (Node, error) {
@@ -273,6 +286,7 @@ func (q *Queries) GetNodeByName(ctx context.Context, name string) (Node, error) 
 		&i.CreatedBy,
 		&i.UpdatedAt,
 		&i.CapabilitiesUpdatedAt,
+		&i.OfflineReportedAt,
 	)
 	return i, err
 }
@@ -1028,7 +1042,7 @@ func (q *Queries) ListNodeCredentials(ctx context.Context, nodeID string) ([]Nod
 }
 
 const listNodes = `-- name: ListNodes :many
-SELECT id, name, description, state, labels_json, agent_version, protocol_minor, capabilities_json, capacity, last_seen_at, last_connect_at, last_disconnect_at, last_ip, version, created_at, created_by, updated_at, capabilities_updated_at FROM nodes ORDER BY name
+SELECT id, name, description, state, labels_json, agent_version, protocol_minor, capabilities_json, capacity, last_seen_at, last_connect_at, last_disconnect_at, last_ip, version, created_at, created_by, updated_at, capabilities_updated_at, offline_reported_at FROM nodes ORDER BY name
 `
 
 func (q *Queries) ListNodes(ctx context.Context) ([]Node, error) {
@@ -1059,10 +1073,39 @@ func (q *Queries) ListNodes(ctx context.Context) ([]Node, error) {
 			&i.CreatedBy,
 			&i.UpdatedAt,
 			&i.CapabilitiesUpdatedAt,
+			&i.OfflineReportedAt,
 		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listNodesUnreportedOffline = `-- name: ListNodesUnreportedOffline :many
+SELECT id FROM nodes WHERE state = 'active' AND offline_reported_at IS NULL ORDER BY id
+`
+
+// Enrolled nodes not yet reported offline: the candidates for a report after a central start (ADR-0108).
+func (q *Queries) ListNodesUnreportedOffline(ctx context.Context) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listNodesUnreportedOffline)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -1544,6 +1587,25 @@ type RevokeRunCredentialsParams struct {
 
 func (q *Queries) RevokeRunCredentials(ctx context.Context, arg RevokeRunCredentialsParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, revokeRunCredentials, arg.RevokedAt, arg.RunID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setNodeOfflineReported = `-- name: SetNodeOfflineReported :execrows
+UPDATE nodes SET offline_reported_at = ?1 WHERE id = ?2 AND offline_reported_at IS NULL
+`
+
+type SetNodeOfflineReportedParams struct {
+	Now sql.NullInt64
+	ID  string
+}
+
+// Node connection events (ADR-0108): set when fleet.node.disconnected is published, cleared (with fleet.node.connected)
+// by the node's next connection.
+func (q *Queries) SetNodeOfflineReported(ctx context.Context, arg SetNodeOfflineReportedParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setNodeOfflineReported, arg.Now, arg.ID)
 	if err != nil {
 		return 0, err
 	}

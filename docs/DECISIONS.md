@@ -8481,6 +8481,63 @@
   person or control pushes or discards that work deliberately. Every launch now writes one small file in its run
   directory.
 
+### ADR-0108 — Node connection events: fleet.node.disconnected after a grace, fleet.node.connected on recovery (security-relevant change)
+
+- **Status:** Accepted, 2026-11-28 (v0.1.20). Amends ADR-0104 (the `ingest_own` allow-list) and ADR-0106 (what fleet
+  scope admits). **Security-relevant change:** it adds two subjects to the `ingest_own` allow-list, so a subscription
+  can ingest them. Migration 0073 (`nodes.offline_reported_at`). Simulated evidence only (fake clock, in-process
+  hub over WebSocket).
+- **Context:** a node agent that disconnects is visible only in the pull-only `GET /attention` list. A host offline
+  for days told nobody. The outbox catalog had no node events, and every catalog payload belonged to exactly one space
+  (`Payload.spaceID()`, stored as `event_outbox.space_id`). A node is not a space: several spaces, or none, can be
+  pinned to it.
+- **Decision:**
+  1. **Two catalog events, version 1.** `fleet.node.disconnected` (`evt.spaceman.fleet.node.disconnected`) and
+     `fleet.node.connected` (`…connected`). Payload: `node_id`, `name`, `labels`, `spaces` (the spaces pinned to the
+     node, archived ones left out, each as `space_id` and `slug`, which are identifiers), `last_seen_at`,
+     `disconnected_at`, and for `connected` also `connected_at`. Never the node's address, description, capabilities
+     or a space's name. Correlation: the node ID.
+  2. **Node events are installation-wide.** `spaceID()` returns `""` for them, the column's default, so
+     `event_outbox.space_id` is empty. Nothing reads that column to route or authorize (it is stored only), so the
+     contract becomes: a payload names its space, or `""` for an installation-wide event, which says which spaces it
+     concerns in its data. Only node events use `""`; the catalog test enforces that.
+  3. **A grace before `disconnected`.** It starts in `Hub.onDisconnect` for the node's newest connection only, and lasts
+     `nodes.offline_event_grace` (default 2 minutes, 1 s to 24 h). A reconnect within it publishes nothing. The wait
+     remembers the connection's sequence number; the report's transaction (`fleet.node_offline`) publishes only if no
+     newer connection has begun its `fleet.node_connect` transaction since, the node is `active` and it was not
+     reported yet. Write transactions are serialized and `fleet.node_connect` records the newest connection in its own
+     transaction, so a report and a reconnect cannot interleave: the reconnect comes first (no report) or the report
+     does (the reconnect then publishes the recovery). A connection replaced by a newer one starts no wait.
+  4. **`connected` only after a published `disconnected`.** Whether a node was reported is stored
+     (`nodes.offline_reported_at`): set in the report's transaction with its outbox row, cleared in
+     `fleet.node_connect` with the `connected` row. Routine reconnects publish nothing.
+  5. **Central restart.** The first deadline round after a start waits for every `active` node that is not reported, as
+     if it had disconnected at the start; one that does not connect within the grace is reported once. A node reported
+     before the restart is not reported again; its next connection publishes `connected`. `disconnected_at` is the
+     recorded end of its last connection, or its last-seen time when central stopped without recording one.
+  6. **No timers of the hub's own.** The waits are in memory (`Hub.offline`) and run as one deadline of central's
+     deadline loop (`NextNodeOffline`, `NodeOfflineDue`), driven by the injected clock. `Hub.Shutdown` drops the waits,
+     no wait starts and no report runs after it, and a report in progress is connection work that Shutdown waits for.
+  7. **`ingest_own` admits them.** Node connection events cannot be caused by ingestion and carry no depth, so they
+     join the allow-list. With scope `space`, a node event counts as the subscription's space's when that space is in
+     its `spaces` (pinned to the node), and the ingested data keeps only that entry of `spaces`, so the ids and slugs of
+     the node's other spaces never reach it; with scope `fleet` and the grant, every node's events are admitted with all
+     their fields, since they describe the node, not how other spaces run. Depth 0, the per-event grant check and
+     fail-closed revocation are unchanged.
+- **Rejected:**
+  - Publishing at every disconnect: agent upgrades and network blips would be noise.
+  - One event per pinned space: an installation-wide fact would be counted once per space, and a node with no space would
+    never be reported.
+  - Keeping "reported" in memory: a restart while a node is down would report it again and lose its recovery.
+  - A `time.AfterFunc` per node: it needs its own shutdown and leak handling, and fake-clock tests would need a timer
+    abstraction that the deadline loop already provides.
+- **Consequences:** an outage longer than the grace is published once and its recovery once. An outage shorter than the
+  grace, or one that ends while central is down and before its grace after the start, is not published. The per-node
+  connected gauge `spaceman_node_connected{node}` builds on the same connect and disconnect points (`Hub.run`,
+  `onDisconnect`): set to 1 on connect and 0 when the node's current connection ends (no grace), its series removed
+  when the node is revoked or no longer exists. The node ID is its only label, bounded by the enrolled nodes. The
+  first start after the upgrade reports every active node that is already down, once its grace has passed.
+
 ## 2. Open items and unresolved contracts
 
 | ID | Item | Blocks | Plan |
