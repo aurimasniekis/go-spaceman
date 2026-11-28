@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A cancelled memory flush no longer leaves `.git/index.lock` in an instance checkout.** Cancelling a flush (a
+  shutdown or a dropped connection) signalled the git running in a checkout, and a git stopped while writing the index
+  could leave its lock behind; every later checkpoint of that instance then failed with `index.lock: File exists` and
+  its memory stayed uncheckpointed. A cancellation now lets the running git command finish and stops the work before
+  the next one; this covers checkpoints, the fast-forward of idle checkouts, and the preparation and refresh of a
+  checkout when a run launches. Only the operation's deadline still stops git itself. As a backstop for that case, a checkpoint
+  removes an `index.lock` that is older than twice the checkpoint deadline, but only when the instance has no live run
+  or is between turns, and never through a symlinked `.git`. The memory status report and the fast-forward checks no
+  longer take `index.lock` (`GIT_OPTIONAL_LOCKS=0`), so they no longer make a concurrent checkpoint fail.
+
 ## [0.1.20] - 2026-11-28
 
 Node connection events and a per-node connected gauge. When an enrolled node's agent stays disconnected for longer than `nodes.offline_event_grace`, central publishes `fleet.node.disconnected`, and `fleet.node.connected` when it returns (ADR-0108), so subscriptions can alert on a node that is down. The per-node gauge `spaceman_node_connected{node=…}` shows each node's connection state at once, without the grace. This release also fixes the Spaces list, where a long description squeezed the other columns, and reduces a space-scoped `ingest_own` subscription to its own space in node events. **Upgrade central only:** no node agent or protocol change landed since v0.1.19, so node agents keep working unchanged. Migration `0073_node_offline_reported` is applied on start and is forward-only.
