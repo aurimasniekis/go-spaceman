@@ -16,8 +16,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   (ADR-0108). The first start after upgrading reports every active node that is already down, once its grace
   has passed.
 - **Per-node connected metric.** `spaceman_node_connected{node="<node id>"}` is 1 while an enrolled node's agent is
-  connected and 0 after it disconnects, at once (no grace); `spaceman_nodes_connected` stays the total. The series is
-  removed when the node is revoked or deleted.
+  connected and 0 after it disconnects, at once (no grace); `spaceman_nodes_connected` stays the total. The series appears at a node's
+  first connection since central started and is removed when the node is revoked.
 
 ### Changed
 

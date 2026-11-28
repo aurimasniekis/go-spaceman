@@ -157,7 +157,7 @@ too), `edit` or `digest`. Chat, link and user identifiers are never labels.
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
 | `spaceman_nodes_connected` | gauge | | Connected node agents. |
-| `spaceman_node_connected` | gauge | `node` | 1 while an enrolled node's agent is connected, 0 after it disconnected, by node ID. The series appears at the node's first connection and is removed when the node is revoked or deleted. The label is the node ID, bounded by the number of enrolled nodes. |
+| `spaceman_node_connected` | gauge | `node` | 1 while an enrolled node's agent is connected, 0 after it disconnected, by node ID. The series appears at a node's first connection since central started (a node that has not connected has none) and is removed when the node is revoked. The label is the node ID, bounded by the number of enrolled nodes. |
 | `spaceman_node_connects_total` | counter | `result` | Node connection attempts. |
 | `spaceman_node_commands_total` | counter | `type`, `result` | Commands sent to nodes by acknowledgement. |
 | `spaceman_execution_lease_fenced_total` | counter | | Reports or commands rejected for a stale lease generation. |

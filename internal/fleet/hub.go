@@ -523,6 +523,9 @@ func (h *Hub) run(ctx context.Context, s *session, ip string) error {
 	}
 	old := h.sessions[s.nodeID]
 	h.sessions[s.nodeID] = s
+	// Set under h.mu, with the registration: an older connection's end decides `current` and sets 0 under the same lock,
+	// so the gauge always follows the session map.
+	m.NodeUp(s.nodeID, true)
 	h.mu.Unlock()
 	if old != nil {
 		m.NodeConnect(metrics.NodeDuplicate)
@@ -530,7 +533,6 @@ func (h *Hub) run(ctx context.Context, s *session, ip string) error {
 	}
 	m.NodeConnect(metrics.NodeAccepted)
 	m.NodeConnected(1)
-	m.NodeUp(s.nodeID, true)
 	s.counted = true
 
 	h.spawn(func() { h.writer(ctx, s) })
@@ -1279,6 +1281,9 @@ func (h *Hub) onDisconnect(ctx context.Context, s *session) {
 	current := h.sessions[s.nodeID] == s
 	if current {
 		delete(h.sessions, s.nodeID)
+		// A connection a newer one replaced leaves the node connected: only the current one sets its gauge to 0, under
+		// the lock the registration of a newer one sets it to 1 under.
+		h.svc.opts.Metrics.NodeUp(s.nodeID, false)
 	}
 	h.mu.Unlock()
 	if h.svc.rec != nil {
@@ -1286,10 +1291,6 @@ func (h *Hub) onDisconnect(ctx context.Context, s *session) {
 	}
 	if s.counted {
 		h.svc.opts.Metrics.NodeConnected(-1)
-		// A connection a newer one replaced leaves the node connected: only the current one sets its gauge to 0.
-		if current {
-			h.svc.opts.Metrics.NodeUp(s.nodeID, false)
-		}
 	}
 	defer h.svc.wakeDeadlines()
 	if h.disconnected != nil {
@@ -1318,8 +1319,8 @@ func (h *Hub) onDisconnect(ctx context.Context, s *session) {
 	})
 }
 
-// forgetGoneNode removes the per-node connected series of a node that was deleted or revoked (a revoked node can never
-// connect again). Called after a connection ended, which is when the series was last set.
+// forgetGoneNode removes the per-node connected series of a revoked node, which can never connect again (nodes are
+// never deleted). Called after a connection ended, which is when the series was last set.
 func (svc *Service) forgetGoneNode(ctx context.Context, nodeID string) {
 	n, err := svc.s.R().GetNode(ctx, nodeID)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && n.State == "revoked") {

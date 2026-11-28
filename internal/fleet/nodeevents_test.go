@@ -297,9 +297,13 @@ func TestNodeReplacedSessionReportsNothing(t *testing.T) {
 	h.mu.Lock()
 	newest := h.newest[e.id]
 	h.mu.Unlock()
-	h.onDisconnect(e.ctx, &session{nodeID: e.id, seq: newest - 1})
+	h.onDisconnect(e.ctx, &session{nodeID: e.id, seq: newest - 1, counted: true})
 	if e.waiting() {
 		t.Fatal("an older connection's end started a wait")
+	}
+	// ...and the node stays up: only the current session's end sets its gauge to 0.
+	if got := e.nodeGauge(); got != `spaceman_node_connected{node="`+e.id+`"} 1` {
+		t.Fatalf("a replaced session's end changed the gauge: %q", got)
 	}
 	e.drop(second)
 	e.clk.Advance(e.grace)
@@ -493,6 +497,21 @@ func TestNodeConnectedGauge(t *testing.T) {
 	}
 	waitUntil(t, "series gone", func() bool { return !e.svc.hub.Connected(e.id) && e.nodeGauge() == "" })
 	_ = conn.CloseNow()
+}
+
+// Revoking a node that is already disconnected removes its series too: no connection ends afterwards to do it.
+func TestNodeRevokedWhileDisconnectedForgetsGauge(t *testing.T) {
+	e := newNodeEnv(t)
+	line := `spaceman_node_connected{node="` + e.id + `"} `
+	conn := e.pastStart()
+	e.drop(conn)
+	waitUntil(t, "gauge 0", func() bool { return e.nodeGauge() == line+"0" })
+	if _, err := e.svc.SetNodeState(e.ctx, audit.System, e.id, "revoked"); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.nodeGauge(); got != "" {
+		t.Fatalf("series after revoking a disconnected node: %q", got)
+	}
 }
 
 // ADR-0108: Hub.Shutdown drops every wait, and nothing starts or is reported after it: neither the end of the
