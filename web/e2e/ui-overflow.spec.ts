@@ -282,12 +282,11 @@ test('a long space description is clamped and does not squeeze the other Spaces 
     const row = page.getByRole('row').filter({ hasText: 'Docs site' })
     await expect(row).toBeVisible()
     await settle(page, 400)
-    const desc = row.getByTestId('name-cell-description')
-    expect(await desc.getAttribute('title'), `title at ${width}`).toBe(LONG_DESCRIPTION)
-    expect(await row.getByTestId('name-cell').evaluate((e) => e.getBoundingClientRect().width), `name cell width at ${width}`).toBeLessThanOrEqual(512)
-    const d = await desc.evaluate((e) => ({ clamped: e.scrollHeight > e.clientHeight, height: e.clientHeight, line: parseFloat(getComputedStyle(e).lineHeight) }))
-    expect(d.clamped, `clamped at ${width}`).toBe(true)
-    expect(d.height, `two lines at ${width}`).toBeLessThanOrEqual(d.line * 2 + 1)
+    // Layout first (the name cell is the first cell's first child), so a regression fails with the real symptom
+    // instead of a timeout on a test id.
+    const nameWidth = await row.locator('td').first().evaluate((td) => td.firstElementChild?.getBoundingClientRect().width ?? 0)
+    expect(nameWidth, `name cell width at ${width}`).toBeGreaterThan(0)
+    expect(nameWidth, `name cell width at ${width}`).toBeLessThanOrEqual(512)
     const cells = await row.locator('td').evaluateAll((tds) => tds.slice(1, 5).map((td) => {
       // Lines = distinct tops of the cell's text, so a badge or a box around it counts once.
       const tops = new Set<number>()
@@ -305,6 +304,12 @@ test('a long space description is clamped and does not squeeze the other Spaces 
       expect(c.lines, `${c.text} wraps at ${width}`).toBe(1)
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `page scrolls sideways at ${width}`).toBe(true)
+    // The description itself (test ids last: they only apply once the layout above holds).
+    const desc = row.getByTestId('name-cell-description')
+    const d = await desc.evaluate((e) => ({ clamped: e.scrollHeight > e.clientHeight, height: e.clientHeight, line: parseFloat(getComputedStyle(e).lineHeight) }))
+    expect(d.clamped, `clamped at ${width}`).toBe(true)
+    expect(d.height, `two lines at ${width}`).toBeLessThanOrEqual(d.line * 2 + 1)
+    expect(await desc.getAttribute('title'), `title at ${width}`).toBe(LONG_DESCRIPTION)
     await ctx.close()
   }
 })

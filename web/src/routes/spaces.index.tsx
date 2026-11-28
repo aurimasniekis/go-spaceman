@@ -40,40 +40,42 @@ function SpacesPage() {
         <SegmentedControl size="xs" aria-label="Which spaces to show" value={show} onChange={(v) => setShow(v as typeof show)}
           data={[{ value: 'current', label: 'Active and paused' }, { value: 'archived', label: `Archived (${archived})` }, { value: 'all', label: 'All' }]} />
       </Group>
-      <Card p={0} style={{ overflowX: 'auto' }}>
-        <Table miw={760}>
-          <Table.Thead>
-            <Table.Tr>
-              <Table.Th>Name</Table.Th>
-              <Table.Th>Slug</Table.Th>
-              <Table.Th>State</Table.Th>
-              <Table.Th>Node</Table.Th>
-              <Table.Th>Updated</Table.Th>
-              <Table.Th><VisuallyHidden>Actions</VisuallyHidden></Table.Th>
-            </Table.Tr>
-          </Table.Thead>
-          <Table.Tbody>
-            {shown.map((s) => (
-              <Table.Tr key={s.id}>
-                <Table.Td>
-                  <NameCell name={<AnchorLink to="/spaces/$spaceId" params={{ spaceId: s.id }} fw={500} size="sm">{s.name}</AnchorLink>} description={s.description} />
-                </Table.Td>
-                <Table.Td className="mono" style={NOWRAP}>{s.slug}</Table.Td>
-                <Table.Td style={NOWRAP}><SpaceState space={s} /></Table.Td>
-                <Table.Td style={NOWRAP}>{nodeName(s.node_id)}</Table.Td>
-                <Table.Td style={NOWRAP}><Text size="xs" c="dimmed">{ago(s.updated_at)}</Text></Table.Td>
-                <Table.Td ta="right"><SpaceLifecycleMenu space={s} onPurged={() => undefined} /></Table.Td>
-              </Table.Tr>
-            ))}
-            {spaces.isSuccess && shown.length === 0 && (
+      <Card p={0}>
+        <Table.ScrollContainer minWidth={760}>
+          <Table>
+            <Table.Thead>
               <Table.Tr>
-                <Table.Td colSpan={6}>
-                  <Group justify="center" p="lg"><Text size="sm" c="dimmed">{all.length === 0 ? 'No spaces you can see yet.' : show === 'archived' ? 'No archived spaces.' : 'No spaces in this view.'}</Text></Group>
-                </Table.Td>
+                <Table.Th>Name</Table.Th>
+                <Table.Th>Slug</Table.Th>
+                <Table.Th>State</Table.Th>
+                <Table.Th>Node</Table.Th>
+                <Table.Th>Updated</Table.Th>
+                <Table.Th><VisuallyHidden>Actions</VisuallyHidden></Table.Th>
               </Table.Tr>
-            )}
-          </Table.Tbody>
-        </Table>
+            </Table.Thead>
+            <Table.Tbody>
+              {shown.map((s) => (
+                <Table.Tr key={s.id}>
+                  <Table.Td>
+                    <NameCell name={<AnchorLink to="/spaces/$spaceId" params={{ spaceId: s.id }} fw={500} size="sm">{s.name}</AnchorLink>} description={s.description} />
+                  </Table.Td>
+                  <Table.Td className="mono" style={NOWRAP}>{s.slug}</Table.Td>
+                  <Table.Td style={NOWRAP}><SpaceState space={s} /></Table.Td>
+                  <Table.Td style={NOWRAP}>{nodeName(s.node_id)}</Table.Td>
+                  <Table.Td style={NOWRAP}><Text size="xs" c="dimmed">{ago(s.updated_at)}</Text></Table.Td>
+                  <Table.Td ta="right"><SpaceLifecycleMenu space={s} onPurged={() => undefined} /></Table.Td>
+                </Table.Tr>
+              ))}
+              {spaces.isSuccess && shown.length === 0 && (
+                <Table.Tr>
+                  <Table.Td colSpan={6}>
+                    <Group justify="center" p="lg"><Text size="sm" c="dimmed">{all.length === 0 ? 'No spaces you can see yet.' : show === 'archived' ? 'No archived spaces.' : 'No spaces in this view.'}</Text></Group>
+                  </Table.Td>
+                </Table.Tr>
+              )}
+            </Table.Tbody>
+          </Table>
+        </Table.ScrollContainer>
       </Card>
       <SpaceFormModal opened={creating} onClose={() => setCreating(false)} onSaved={(s) => void navigate({ to: '/spaces/$spaceId', params: { spaceId: s.id } })} />
     </>
