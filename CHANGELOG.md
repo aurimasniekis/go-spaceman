@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- Role memory: a launch that stopped after the first-time checkout setup began (an error, the deadline, a crash or a restart) no longer leaves an empty checkout or a shared repository without `main` behind. The next launch fetches shared `main` into an unborn checkout, or seeds it when missing, and a checkpoint creates `main` when the shared repository has none.
+
+### Fixed
+
 - **A cancelled memory flush no longer leaves `.git/index.lock` in an instance checkout.** Cancelling a flush (a
   shutdown or a dropped connection) signalled the git running in a checkout, and a git stopped while writing the index
   could leave its lock behind; every later checkpoint of that instance then failed with `index.lock: File exists` and

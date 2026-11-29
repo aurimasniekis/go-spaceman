@@ -152,9 +152,17 @@ func (m *memManager) prepare(ctx context.Context, spaceID, role, instance string
 	if err := m.git.InitBare(ctx, shared); err != nil {
 		return "", err
 	}
-	if _, err := os.Stat(filepath.Join(inst, ".git")); err != nil {
+	// The path is chosen by whether HEAD resolves, not by whether .git exists: a setup that stopped after git init
+	// (an error, the deadline, a crash or a restart) leaves a checkout with an unborn HEAD, which setup completes.
+	_, statErr := os.Stat(filepath.Join(inst, ".git"))
+	if statErr == nil {
+		if err := m.guard(ctx, inst); err != nil {
+			return "", err
+		}
+	}
+	if statErr != nil || m.git.RevParse(ctx, inst, "HEAD") == "" {
 		// Setup is all-or-nothing: the one stop check is here, before anything is created. A half-set-up checkout
-		// (no HEAD, or no files) would never be completed, as the next prepare takes the .git-exists path.
+		// (no HEAD, or no files) is completed by the next prepare, which takes this path again.
 		if err := stop.Err(); err != nil {
 			return "", err
 		}
@@ -365,10 +373,14 @@ func (m *memManager) publish(stop, ctx context.Context, spaceID, role, instance,
 	if err := stop.Err(); err != nil {
 		return false, err // committed: the next checkpoint publishes it
 	}
-	if _, err := g.RunCheckout(ctx, inst, nil, "fetch", "--quiet", "--no-tags", shared, "main"); err != nil {
-		return false, err
+	// A shared repository with no main (its seeding failed) has nothing to fetch: this publish creates main.
+	theirs := ""
+	if g.RevParse(ctx, shared, "refs/heads/main") != "" {
+		if _, err := g.RunCheckout(ctx, inst, nil, "fetch", "--quiet", "--no-tags", shared, "main"); err != nil {
+			return false, err
+		}
+		theirs = g.RevParse(ctx, inst, "FETCH_HEAD")
 	}
-	theirs := g.RevParse(ctx, inst, "FETCH_HEAD")
 	if err := stop.Err(); err != nil {
 		return false, err
 	}
