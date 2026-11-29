@@ -152,9 +152,20 @@ func (m *memManager) prepare(ctx context.Context, spaceID, role, instance string
 	if err := m.git.InitBare(ctx, shared); err != nil {
 		return "", err
 	}
-	if _, err := os.Stat(filepath.Join(inst, ".git")); err != nil {
+	// The path is chosen by whether HEAD resolves, not by whether .git exists: a setup that stopped after git init
+	// (an error, the deadline, a crash or a restart) leaves a checkout with an unborn HEAD, which setup completes.
+	// Only positive evidence (unbornHead) takes the setup path for an existing checkout; a git error is never read as unborn.
+	_, statErr := os.Stat(filepath.Join(inst, ".git"))
+	unborn := false
+	if statErr == nil {
+		if err := m.guard(ctx, inst); err != nil {
+			return "", err
+		}
+		unborn = m.unbornHead(ctx, inst)
+	}
+	if statErr != nil || unborn {
 		// Setup is all-or-nothing: the one stop check is here, before anything is created. A half-set-up checkout
-		// (no HEAD, or no files) would never be completed, as the next prepare takes the .git-exists path.
+		// (no HEAD, or no files) is completed by the next prepare, which takes this path again.
 		if err := stop.Err(); err != nil {
 			return "", err
 		}
@@ -169,8 +180,10 @@ func (m *memManager) prepare(ctx context.Context, spaceID, role, instance string
 		}
 		if m.git.RevParse(ctx, shared, "refs/heads/main") == "" {
 			readme := fmt.Sprintf("# %s memory\n\nShared by every instance of the %s role in this space. Files here are checkpointed and kept by SpaceMan.\n", role, role)
-			if err := os.WriteFile(filepath.Join(inst, "README.md"), []byte(readme), 0o600); err != nil {
-				return "", err
+			if _, err := os.Lstat(filepath.Join(inst, "README.md")); os.IsNotExist(err) { // never overwrite local content
+				if err := os.WriteFile(filepath.Join(inst, "README.md"), []byte(readme), 0o600); err != nil {
+					return "", err
+				}
 			}
 			if _, err := m.git.RunCheckout(ctx, inst, nil, "add", "-A"); err != nil {
 				return "", err
@@ -186,8 +199,16 @@ func (m *memManager) prepare(ctx context.Context, spaceID, role, instance string
 			if _, err := m.git.RunCheckout(ctx, inst, nil, "fetch", "--quiet", "--no-tags", shared, "main"); err != nil {
 				return "", err
 			}
-			if _, err := m.git.RunCheckout(ctx, inst, nil, "reset", "--quiet", "--hard", "FETCH_HEAD"); err != nil {
+			// reset --hard would delete staged files and overwrite untracked ones that share a shared file's name: only a
+			// checkout with nothing of its own is reset. Otherwise its content is left for the checkpoint's merge.
+			st, err := m.git.RunCheckoutNoLocks(ctx, inst, "status", "--porcelain")
+			if err != nil {
 				return "", err
+			}
+			if strings.TrimSpace(st) == "" {
+				if _, err := m.git.RunCheckout(ctx, inst, nil, "reset", "--quiet", "--hard", "FETCH_HEAD"); err != nil {
+					return "", err
+				}
 			}
 		}
 		return inst, stop.Err() // set up completely; a cancellation only stops the launch
@@ -365,10 +386,14 @@ func (m *memManager) publish(stop, ctx context.Context, spaceID, role, instance,
 	if err := stop.Err(); err != nil {
 		return false, err // committed: the next checkpoint publishes it
 	}
-	if _, err := g.RunCheckout(ctx, inst, nil, "fetch", "--quiet", "--no-tags", shared, "main"); err != nil {
-		return false, err
+	// A shared repository with no main (its seeding failed) has nothing to fetch: this publish creates main.
+	theirs := ""
+	if g.RevParse(ctx, shared, "refs/heads/main") != "" {
+		if _, err := g.RunCheckout(ctx, inst, nil, "fetch", "--quiet", "--no-tags", shared, "main"); err != nil {
+			return false, err
+		}
+		theirs = g.RevParse(ctx, inst, "FETCH_HEAD")
 	}
-	theirs := g.RevParse(ctx, inst, "FETCH_HEAD")
 	if err := stop.Err(); err != nil {
 		return false, err
 	}
