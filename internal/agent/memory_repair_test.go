@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -129,5 +131,62 @@ func TestPrepareKeepsLocalContentOfUnbornCheckout(t *testing.T) {
 		if read(t, two, "notes.md") != "local\n" || read(t, two, "extra.md") != "extra\n" {
 			t.Fatalf("staged=%v: local content was lost", staged)
 		}
+	}
+}
+
+// A git whose rev-parse of HEAD fails (exit 128) is not an unborn checkout: prepare takes the normal path and leaves the
+// checkout alone. Read as unborn, the setup would reset the clean checkout to shared main and drop its local commit.
+func TestPrepareKeepsCheckoutWhenHeadCannotBeResolved(t *testing.T) {
+	m, shared, one := repairFixture(t)
+	ctx := context.Background()
+	write(t, one, "local.md", "unpublished\n")
+	localCommit(t, one, "local")
+	head := m.git.RevParse(ctx, one, "HEAD")
+	if head == "" || head == m.git.RevParse(ctx, shared, "refs/heads/main") {
+		t.Fatal("the checkout has no unpublished local commit")
+	}
+	real := m.git.Bin
+	tmp := t.TempDir()
+	script := "#!/bin/sh\ncase \" $* \" in *\" rev-parse \"*HEAD*) exit 128;; esac\nexec '" + real + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(tmp, "git"), []byte(script), 0o700); err != nil { //nolint:gosec // test wrapper
+		t.Fatal(err)
+	}
+	m.git.Bin = filepath.Join(tmp, "git")
+	_, err := m.prepare(ctx, "spc_a", "implementor-backend", "ins_one")
+	m.git.Bin = real
+	if err != nil {
+		t.Fatalf("prepare with an unresolvable HEAD: %v", err)
+	}
+	if got := m.git.RevParse(ctx, one, "HEAD"); got != head {
+		t.Fatalf("HEAD moved from %q to %q", head, got)
+	}
+	if _, err := m.git.Run(ctx, one, nil, "cat-file", "-e", head+"^{commit}"); err != nil {
+		t.Fatalf("the unpublished commit was lost: %v", err)
+	}
+	if read(t, one, "local.md") != "unpublished\n" {
+		t.Fatal("the unpublished file was lost")
+	}
+}
+
+// A shared repository with no main is seeded by an unborn checkout that already holds a README.md of its own: the
+// seeding never overwrites it.
+func TestSeedingKeepsOwnReadme(t *testing.T) {
+	m, shared, _ := repairFixture(t)
+	ctx := context.Background()
+	if _, err := m.git.Run(ctx, shared, nil, "update-ref", "-d", "refs/heads/main"); err != nil {
+		t.Fatal(err)
+	}
+	two := unbornInstance(t, m, "spc_a", "implementor-backend", "ins_two")
+	const own = "# My notes\n\nkeep me\n"
+	write(t, two, "README.md", own)
+	got, err := m.prepare(ctx, "spc_a", "implementor-backend", "ins_two")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read(t, got, "README.md") != own {
+		t.Fatalf("the seeding overwrote the checkout's README: %q", read(t, got, "README.md"))
+	}
+	if m.git.RevParse(ctx, shared, "refs/heads/main") == "" {
+		t.Fatal("the unborn checkout did not seed shared main")
 	}
 }
