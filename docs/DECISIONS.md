@@ -7609,7 +7609,8 @@
      - when the run started, and when this central started (so a restart never makes a quiet control look stalled
        sooner than `N` minutes).
   4. **False-positive guards.** No nudge is sent, and the backoff does not advance, while:
-     - **control is busy:** its program reports `working`, or one of its tool calls is still running (a call waiting
+     - **control is busy:** its program reports `working` (since ADR-0110, not when the kind is `background`: a
+       finished turn waiting on background tasks is nudged), or one of its tool calls is still running (a call waiting
        for an approval included); the notice would be refused by the node anyway (safe input is idle-gated);
      - **control is at a usage limit:** the run has an open limit, a limit wait, or the space's control is parked
        (ADR-0079). It is waiting for the reset, and typing into it would start a turn that fails at once;
@@ -7822,6 +7823,7 @@
     known wordings, and a harness bump should check the contract note.
   - The watchdog still counts control as busy while it waits on background tasks, so it does not nudge it then. With
     notices delivered, new items reach control; nudging for older backlog in that state is left as a follow-up.
+    *(Changed by ADR-0110: the watchdog nudges a control waiting on background tasks.)*
   - A running background **agent** (a subagent, fork or workflow) makes Claude Code report plain `working`, the same
     as a turn in progress, with no "still running" message. A run waiting at its prompt on one still gets no notice
     until the agent finishes (it then starts a turn by itself, and reports `done` after it). Telling the two apart
@@ -8633,6 +8635,53 @@
     folders unless the run's working folder contains them (a workspace set to the whole space folder); their harness
     configuration is refused even then.
   - Staged content that is never recorded costs blob-store space until garbage collection, bounded by the rate limit.
+
+### ADR-0110 — Notices stay idle-gated; the watchdog nudges a control waiting on background tasks
+
+- **Status:** Accepted, 2026-11-30 (v0.1.21). Amends ADR-0099 decision 4 (the busy guard) and ADR-0100's consequence
+  that the watchdog counts a control waiting on background tasks as busy. Rejects a proposed amendment of SM-COMM-003
+  and ADR-0100 (typing notices into a `working` program). No migration, no protocol change, no new setting.
+- **Context:** a control that keeps a background shell or monitor running reports `working` (kind `background`,
+  ADR-0100) for as long as the task runs. The notifier types notices into it, but the control watchdog (ADR-0099) counted
+  it as busy and never nudged it. A running background agent, subagent, fork or workflow reports plain `working`, the
+  same as a turn in progress, and gets no notice at all until it ends. The operator proposed typing notices into any
+  `working` Claude Code program and relying on Claude Code's own queue for input typed during a turn.
+- **Evidence** (`docs/contracts/harnesses.md`, "Typed input during a turn", Claude Code 2.1.332 and herdr-core 0.1.17,
+  live in an isolated core with a scripted fake API):
+  - Text plus Enter typed during a turn is queued ("Queued · ctrl+enter to send now"): a running tool finishes, a
+    streamed reply is not cut, and the line reaches the model inside the turn or as the next turn.
+  - An open permission dialog reports `blocked`/`permission`, and `terminal.send` refuses it.
+  - **But** `terminal.send` checks the status, pastes, and presses Enter about 250 ms later. A permission dialog that
+    opens in between is answered by that Enter with its default, "Yes": 6 of 33 sends timed around a dialog's
+    appearance approved a `Bash` command, and the notice text was lost.
+- **Decision:**
+  1. **The proposal is rejected.** Notices are not typed into a program that reports plain `working`. The node's gate
+     (`runner.Status.TakesNotice`) and the notifier's candidates stay as ADR-0100 left them: `idle`, `done`, or
+     `working` with kind `background`. A turn in progress reaches the approval that the race answers whenever its next
+     tool call needs one, and nothing on SpaceMan's side can close a window that lies inside `terminal.send` and the
+     program's input handling. The task's stop condition ("if queued input can answer a prompt, stop") applied.
+  2. **The watchdog nudges a control waiting on background tasks.** Its busy guard now holds for a tool call in flight or
+     a status other than `idle`, `done` and `working`/`background` (`control.atPrompt`): the same states the node
+     already types notices into. A `blocked` status is still the person-waiting guard; plain `working`, any other
+     kind and no status stay busy. The nudge's wording, backoff, episodes and escalation are unchanged. Escalation may
+     restart control (when `control_watchdog_restart` is on), and a control waiting on background tasks can now get
+     there: the restart ends those tasks, as an operator's stop would.
+  3. **Recommended upstream change (herdr-core):** a send that re-checks the program's status at the moment it presses
+     Enter, or a "submit only while still in this state" primitive. Even then a small race remains against the
+     program's own OSC report, so typing during a turn would need verification again before it is adopted.
+  4. **A harness-native channel** for mid-turn notices (a hook that adds context rather than terminal input, which no
+     dialog can receive) is a separate task.
+- **Consequences:**
+  - A control stalled while background shells or monitors run is reminded and escalated like an idle one.
+  - A run busy with a background agent still gets no notice until the agent ends (ADR-0100, unchanged).
+  - **Known limitation:** the same check-then-Enter window exists on the `done` and `background` path. When a
+    background task's notification starts a turn by itself and that turn reaches a permission prompt within the ~250 ms
+    between the core's check and its Enter, a notice or nudge typed then answers the prompt. This was not observed, but
+    it is the mechanism above (LIMITATIONS, Messaging).
+- **Not a security-relevant change:** nothing is typed in a state the node did not already accept for notices; the
+  rejected relaxation is not made. The residual window above was there before and is now recorded.
+- **Tests:** `internal/control` `TestWatchdogGuards` (waiting on background tasks is judged stalled, but busy with a
+  tool call in flight; plain working, working with another kind and blocked with kind background stay guarded).
 
 ## 2. Open items and unresolved contracts
 

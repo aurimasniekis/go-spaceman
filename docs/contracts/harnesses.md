@@ -176,7 +176,7 @@ for this inspection. Real-run evidence is recorded in `docs/TRACEABILITY.md` onc
       `is_error: false`, its file created) and the notice text was lost. Sends earlier than that were queued and the
       dialog waited; later ones were refused as `blocked`. No SpaceMan-side status check can close this window: it
       is inside `terminal.send` and inside Claude Code's input handling.
-    - **Consequence:** notices are **not** typed into a `working` program (ADR-0100's gate stays). Typing during a turn
+    - **Consequence (ADR-0110):** notices are **not** typed into a `working` program (ADR-0100's gate stays). Typing during a turn
       would need the core to recheck the status at Enter atomically with the program (or a harness-native queue that
       is not terminal input). The same window exists, much narrower, for a `done` or `background` program whose own
       background-task notification starts a turn that reaches an approval within the same ~250 ms.

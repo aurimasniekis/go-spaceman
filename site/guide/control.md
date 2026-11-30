@@ -123,7 +123,8 @@ this and reminds control.
   run are waiting for you…"). It carries no message text, titles or identifiers; control reads those through its
   tools. The first reminder goes out at once; the next ones follow after 5 minutes, then 10, 20 and 40, up to an hour.
   Each reminder is audited.
-- **Left alone.** The watchdog never reminds a control that is working, waiting for a person, at a usage limit or
+- **Left alone.** The watchdog never reminds a control that is working (a control whose turn has finished and that
+  only waits on background shells or monitors is reminded), waiting for a person, at a usage limit or
   taken over, nor in a space that is paused or archived.
 - **Reviews and ended runs.** A backlog made only of reviews and ended runs gets a single reminder and never
   escalates, and so does one found after central restarts. They count only if they arrived after control's last
