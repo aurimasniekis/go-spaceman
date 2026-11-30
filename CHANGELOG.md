@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
-- **Agents can attach files to what they create.** `spaceman_human_ask`, `spaceman_message_send`, `spaceman_message_reply` and `spaceman_task_create` take an optional `attachment_ids` array (bare IDs or `spaceman://attachment/<id>`). It goes through the same checks as the REST API: at most 20, each an attachment of the agent's own space. The attachments are listed by `spaceman_human_get`, `spaceman_messages` and `spaceman_task_get` and show in the web UI like any other attachment.
+- **Agents can attach files to what they create.** `spaceman_human_ask`, `spaceman_message_send`, `spaceman_message_reply` and `spaceman_task_create` take an optional `attachment_ids` array (bare IDs or `spaceman://attachment/<id>`). It goes through the same checks as the REST API: at most 20, each an attachment of the agent's own space. The attachments are listed by `spaceman_human_get`, `spaceman_messages` and `spaceman_task_get` and show in the web UI like any other attachment. `spaceman_task_create` with `from_inbox_item` also copies the item's attachments. A response's attachments are hidden from runs unrelated to the action, like the response itself (fix: they were returned before).
 
 ### Fixed
 

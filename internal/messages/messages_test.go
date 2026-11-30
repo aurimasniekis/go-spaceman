@@ -375,6 +375,12 @@ func TestToolsAttachmentIDs(t *testing.T) {
 	if len(got.Attachments) != 1 {
 		t.Fatalf("reply attachments %+v", got.Attachments)
 	}
+	var inbox Inbox
+	must(t, call(pw, "spaceman_messages", nil, &inbox))
+	if len(inbox.Messages) != 1 || len(inbox.Messages[0].Attachments) != 1 || inbox.Messages[0].Attachments[0].ID != mine.ID {
+		t.Fatalf("spaceman_messages attachments %+v", inbox)
+	}
+	code(t, call(pc, "spaceman_message_reply", map[string]any{"message_id": sent.ID, "body": "x", "attachment_ids": []string{other.ID}}, nil), apperr.CodeInvalid)
 	code(t, call(pw, "spaceman_message_send", map[string]any{"to": "control", "subject": "x", "attachment_ids": []string{other.ID}}, nil), apperr.CodeInvalid)
 	many := make([]string, 21)
 	for i := range many {

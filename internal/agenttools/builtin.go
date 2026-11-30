@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -179,7 +180,7 @@ func (r *Registry) registerTasks() {
 		func(ctx context.Context, p *fleet.RunPrincipal, _ struct{}) (any, error) {
 			return r.d.Queue.Next(ctx, actor(p), p.SpaceID, true)
 		})
-	Add(r, "spaceman_task_create", "Add a task to the queue (control only). Priority and the queue policy decide where it lands; operators may move it. attachment_ids attaches files of your space (at most 20; they show in spaceman_task_get).",
+	Add(r, "spaceman_task_create", "Add a task to the queue (control only). Priority and the queue policy decide where it lands; operators may move it. attachment_ids attaches files of your space (at most 20; they show in spaceman_task_get); with from_inbox_item the item's attachments are added.",
 		control, false, func(ctx context.Context, p *fleet.RunPrincipal, in taskCreateIn) (any, error) {
 			status := queue.Backlog
 			if in.Ready {
@@ -198,6 +199,12 @@ func (r *Registry) registerTasks() {
 				}
 				item, ci.OriginKind, ci.OriginID = it, "inbox_item", it.ID
 				ci.Triggers = queue.InboxTriggers(it.SourceKind, it.SourceID, it.Subscription, it.Trusted)
+				// The item's attachments travel with the task, merged with the given ones (at most 20, no duplicates), as in the REST API.
+				for _, att := range it.Attachments {
+					if !slices.Contains(ci.AttachmentIDs, att.ID) && len(ci.AttachmentIDs) < 20 {
+						ci.AttachmentIDs = append(ci.AttachmentIDs, att.ID)
+					}
+				}
 			}
 			t, _, err := r.d.Queue.Create(ctx, actor(p), p.SpaceID, ci)
 			if err != nil {

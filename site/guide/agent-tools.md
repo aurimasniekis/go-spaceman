@@ -89,7 +89,14 @@ Rules that apply to every tool:
 `attachment_ids` array: IDs of attachments of your own space, either bare (`att_…`) or as `spaceman://attachment/<id>`.
 They go through the same checks as the REST API: at most 20, each must exist and belong to the space, otherwise the
 call is refused as invalid. The attachments show in the web UI with the item, and `spaceman_human_get`,
-`spaceman_messages` and `spaceman_task_get` list them as records (`id`, `name`, `mime`, `size`).
+`spaceman_messages` and `spaceman_task_get` list them as records. A record carries `id`, `space_id`, `name`, `mime`, `size`, `sha256`, `uploaded_by`, `created_at` and
+`inline` (true for raster images the web UI shows inline).
+
+- `spaceman_task_create` with `from_inbox_item` also copies the item's attachments to the task, merged with
+  `attachment_ids` (no duplicates, at most 20), as the REST API does.
+- A repeated `dedup_key` returns the existing item and ignores any new `attachment_ids`.
+- A human response's attachments are part of the response: a run unrelated to the action sees the request and its
+  attachments, never the response or its attachments (`response_hidden`).
 
 ## Large attachments and images
 
