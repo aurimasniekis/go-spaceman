@@ -193,14 +193,14 @@ func (w *Watchdog) handbackRun(ctx context.Context, spaceID string, r *fleet.Run
 		w.tell(ctx, spaceID, dedup, "Worker run "+r.ID+" is waiting for you",
 			fmt.Sprintf("Worker run %s (role %s) has been idle for %d minutes with %s still running. Its last message to you is still open "+
 				"or was the last thing it did, so it is probably waiting for your answer: answer it (spaceman_messages shows it), or set the "+
-				"task's status yourself.", r.ID, r.Role, mins(now.Sub(since)), task))
+				"task's status yourself.%s", r.ID, r.Role, mins(now.Sub(since)), task, failureNote(r)))
 		w.markTold(h)
 	case "unanswered":
 		w.tell(ctx, spaceID, dedup, "Worker run "+r.ID+" did not hand back its task",
 			fmt.Sprintf("Worker run %s (role %s) finished its turn %d minutes ago, but %s is still running: the run neither set it to review "+
 				"or blocked nor messaged you. SpaceMan reminded it in its terminal %d minutes ago without an answer. Check its terminal "+
-				"(spaceman_runs_list for its status), then tell the worker what to do or set the task's status yourself.",
-				r.ID, r.Role, mins(now.Sub(since)), task, mins(now.Sub(nudged))))
+				"(spaceman_runs_list for its status), then tell the worker what to do or set the task's status yourself.%s",
+				r.ID, r.Role, mins(now.Sub(since)), task, mins(now.Sub(nudged)), failureNote(r)))
 		w.markTold(h)
 	}
 }
