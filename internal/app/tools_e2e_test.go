@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"github.com/aurimasniekis/go-spaceman/internal/limits"
 	"net"
 	"os"
 	"path/filepath"
@@ -294,6 +295,10 @@ func TestMessageNoticedToControlWaitingOnBackgroundTasks(t *testing.T) {
 	nctx, stop := context.WithCancel(ctx)
 	t.Cleanup(stop)
 	go e.c.Notifier.Run(nctx) // Serve runs it; the test central is not served
+	// This test is about ADR-0100's background wait: with notice_while_working off, a turn in progress gets nothing.
+	if _, err := e.c.Limits.Set(ctx, admin, sp.ID, 0, limits.Input{Values: map[string]int64{limits.NoticeWhileWorking: 0}}); err != nil {
+		t.Fatal(err)
+	}
 	ct := e.run1(ctrl.ID).TerminalID
 	e.run.SetStatusReport(ct, runner.Status{State: "working", App: "claude-code", Message: "Reading the queue"})
 	eventually(t, "control working", func() bool { r := e.run1(ctrl.ID); return r.Status == "working" && r.StatusKind == "" })
@@ -321,5 +326,59 @@ func TestMessageNoticedToControlWaitingOnBackgroundTasks(t *testing.T) {
 	// turn: herdr-core counts a turn only when the program reports idle or done.
 	if r := e.run1(ctrl.ID); r.Status != "working" || r.StatusKind != runner.KindBackground || r.Turn != 0 {
 		t.Fatalf("control run status %q kind %q turn %d", r.Status, r.StatusKind, r.Turn)
+	}
+}
+
+// ADR-0110: with notice_while_working on (the default), a Claude Code control in the middle of a turn gets the notice
+// typed in (Claude Code queues it), once: a second message adds no second notice until the turn advances.
+func TestMessageQueuedIntoWorkingControlTurn(t *testing.T) {
+	t.Parallel()
+	e := newFleetEnv(t)
+	e.enroll()
+	e.startAgent()
+	ctx := context.Background()
+	admin := audit.Actor{Type: audit.ActorUser, ID: "usr_admin"}
+	nodes, _ := e.c.Fleet.ListNodes(ctx)
+	eventually(t, "node connected", func() bool { n, _ := e.c.Fleet.GetNode(ctx, nodes[0].ID); return n.Connected })
+	sp, err := e.c.Fleet.CreateSpace(ctx, admin, fleet.CreateSpaceInput{Slug: "queued", Name: "Queued", NodeID: nodes[0].ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bindStubAccounts(t, e.c, sp.ID)
+	eventually(t, "lease granted", func() bool { s, _ := e.c.Fleet.GetSpace(ctx, sp.ID); return s.Lease != nil && s.Lease.Valid })
+	ctrl, _ := e.c.Fleet.LaunchRun(ctx, admin, sp.ID, fleet.LaunchInput{Kind: "control", Role: "control", Harness: hns.KindClaude})
+	wrk, _ := e.c.Fleet.LaunchRun(ctx, admin, sp.ID, fleet.LaunchInput{Kind: "worker", Role: "implementor", Harness: hns.KindClaude})
+	eventually(t, "runs running", func() bool { return e.run1(ctrl.ID).Observed == "running" && e.run1(wrk.ID).Observed == "running" })
+	nctx, stop := context.WithCancel(ctx)
+	t.Cleanup(stop)
+	go e.c.Notifier.Run(nctx) // Serve runs it; the test central is not served
+	ct := e.run1(ctrl.ID).TerminalID
+	e.run.SetStatusReport(ct, runner.Status{State: "working", App: "claude-code", Message: "Reading the queue"})
+	eventually(t, "control working", func() bool { r := e.run1(ctrl.ID); return r.Status == "working" && r.StatusKind == "" })
+	send := func(subject string) {
+		t.Helper()
+		if res := e.bridgeCall(wrk.ID, e.runToken(wrk.ID), "spaceman_message_send", map[string]any{"to": "control", "subject": subject}); !res.OK {
+			t.Fatalf("send: %+v", res)
+		}
+	}
+	send("Started")
+	eventuallyFor(t, "notice queued into control's turn", 12*time.Second, func() bool { return len(e.run.Inputs(ct)) == 1 })
+	if notice := e.run.Inputs(ct)[0]; !strings.HasPrefix(notice, "SpaceMan: 1 new message") {
+		t.Fatalf("notice %q", notice)
+	}
+	send("Progress")
+	e.c.Notifier.Kick()
+	time.Sleep(300 * time.Millisecond)
+	if n := len(e.run.Inputs(ct)); n != 1 {
+		t.Fatalf("a second notice was queued into the same turn: %d inputs", n)
+	}
+	// A dialog is never typed into.
+	e.run.SetStatusReport(ct, runner.Status{State: "blocked", App: "claude-code", Kind: "permission"})
+	eventually(t, "control blocked", func() bool { return e.run1(ctrl.ID).Status == "blocked" })
+	send("While blocked")
+	e.c.Notifier.Kick()
+	time.Sleep(300 * time.Millisecond)
+	if n := len(e.run.Inputs(ct)); n != 1 {
+		t.Fatalf("a blocked control got %d inputs", n)
 	}
 }
