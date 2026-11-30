@@ -24,6 +24,19 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   24 hours, as from the web UI.
 - **Agents can attach files to what they create.** `spaceman_human_ask`, `spaceman_message_send`, `spaceman_message_reply` and `spaceman_task_create` take an optional `attachment_ids` array (bare IDs or `spaceman://attachment/<id>`). It goes through the same checks as the REST API: at most 20, each an attachment of the agent's own space. The attachments are listed by `spaceman_human_get`, `spaceman_messages` and `spaceman_task_get` and show in the web UI like any other attachment. `spaceman_task_create` with `from_inbox_item` also copies the item's attachments. A response's attachments are hidden from runs unrelated to the action, like the response itself (fix: they were returned before).
 
+- **A run whose account is refused moves to another account.** With usage-limit failover on, a run whose turn stops
+  because Claude Code's account was refused (StopFailure `authentication_failed`, `oauth_org_not_allowed`,
+  `account_on_hold` or `billing_error`, such as an expired OAuth token) now puts that account on hold, so no run starts
+  or resumes on it in any space, and moves to another eligible account of its pool as at a usage limit (the role's pool,
+  the daily switch budget, holds and the headroom gate apply). Control is told once, naming the problem; with no account
+  to move to, the space's people get one notice too. The hold ends when an operator clears it, when the account's secret
+  is rotated, when a run on the account finishes a turn, or after 6 hours at the latest. With failover off, control is
+  only told. Harbor Pilot runs are unaffected (ADR-0111).
+- **A run stopped by a temporary API error is nudged to continue.** A run still idle 5 minutes after its turn stopped
+  with `overloaded` or `server_error` gets one prompt asking it to continue, at most two per episode; after that,
+  control is told once. New space limit `usage_limit_failure_retry_after_minutes` (default 5, 0: never). A run that
+  stops with `verification_required` is reported to control once (ADR-0111).
+
 ### Fixed
 
 - **Adding an account to a space at its usage limit now moves the waiting runs to it at once.** With usage-limit
