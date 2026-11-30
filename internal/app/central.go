@@ -427,6 +427,12 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 			}
 			return c.Supervisor.OnLimitWaitTx(ctx, tx, ev)
 		},
+		OnPoolWidenedTx: func(ctx context.Context, tx *store.Tx, ev fleet.PoolWidened) error {
+			if c.Supervisor == nil {
+				return nil
+			}
+			return c.Supervisor.OnPoolWidenedTx(ctx, tx, ev) // control told once per re-evaluation
+		},
 		RepointTaskTx: func(ctx context.Context, tx *store.Tx, actor audit.Actor, taskID, fromRun, toRun string) (bool, error) {
 			return c.Queue.RepointRunTaskTx(ctx, tx, actor, taskID, fromRun, toRun)
 		},
@@ -472,6 +478,8 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 			}
 		}})
 	c.Accounts = accounts.New(st, c.Keyring, c.Audit, c.Changes)
+	// A wider account pool lets limited runs and waits move now (ADR-0090 amendment, pool widening).
+	c.Accounts.OnPoolChange = c.Fleet.PoolChanged
 	c.Fleet.Hub().Secrets = func(ctx context.Context, run *fleet.Run) (map[string]string, error) {
 		if run.Launch.AccountRef == "" {
 			return nil, nil

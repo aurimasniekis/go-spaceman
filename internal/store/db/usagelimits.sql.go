@@ -851,6 +851,83 @@ func (q *Queries) ListLimitedLiveRuns(ctx context.Context, limit int64) ([]Run, 
 	return items, nil
 }
 
+const listLimitedLiveRunsInSpace = `-- name: ListLimitedLiveRunsInSpace :many
+SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure FROM runs WHERE space_id = ? AND observed IN ('starting', 'running', 'stopping') AND limit_kind <> '' AND desired = 'running'
+  AND kind IN ('control', 'worker', 'diagnostic')
+ORDER BY id LIMIT ?
+`
+
+type ListLimitedLiveRunsInSpaceParams struct {
+	SpaceID string
+	Limit   int64
+}
+
+// A space's live runs at a limit (ListLimitedLiveRuns of one space): a pool change may let them switch.
+func (q *Queries) ListLimitedLiveRunsInSpace(ctx context.Context, arg ListLimitedLiveRunsInSpaceParams) ([]Run, error) {
+	rows, err := q.db.QueryContext(ctx, listLimitedLiveRunsInSpace, arg.SpaceID, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Run{}
+	for rows.Next() {
+		var i Run
+		if err := rows.Scan(
+			&i.ID,
+			&i.SpaceID,
+			&i.NodeID,
+			&i.Generation,
+			&i.Kind,
+			&i.Role,
+			&i.Harness,
+			&i.InstanceID,
+			&i.SessionID,
+			&i.Desired,
+			&i.Observed,
+			&i.TerminalID,
+			&i.CoreID,
+			&i.Identity,
+			&i.Pid,
+			&i.ExitCode,
+			&i.EndReason,
+			&i.Error,
+			&i.Status,
+			&i.StatusKind,
+			&i.Turn,
+			&i.Adopted,
+			&i.LaunchJson,
+			&i.ManifestJson,
+			&i.Version,
+			&i.CreatedAt,
+			&i.CreatedBy,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.ObservedAt,
+			&i.UpdatedAt,
+			&i.RecordingDeletedAt,
+			&i.TerminalCols,
+			&i.TerminalRows,
+			&i.HarnessVersion,
+			&i.HarnessRequested,
+			&i.HarnessFallback,
+			&i.LimitKind,
+			&i.LimitResetsAt,
+			&i.LimitSince,
+			&i.Failure,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOpenGatewayUsageLimits = `-- name: ListOpenGatewayUsageLimits :many
 SELECT id, space_id, scope, account_id, gateway_ref, kind, resets_at, check_at, source, first_run_id, seen_at, cleared_at, cleared_by, notified_control_at, notified_humans_at, version, created_at, updated_at FROM usage_limits WHERE scope = 'gateway' AND cleared_at IS NULL ORDER BY seen_at, id LIMIT ?1
 `
@@ -1346,6 +1423,66 @@ func (q *Queries) ListUsageLimitsToTellPeople(ctx context.Context, arg ListUsage
 			&i.Version,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWaitingLimitWaitsInSpace = `-- name: ListWaitingLimitWaitsInSpace :many
+SELECT id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id, resume_at, release_at, state, new_run_id, attempts, last_error, version, created_at, updated_at, switch_to_account_id, account_switch_id, cause FROM limit_waits WHERE space_id = ? AND state = 'waiting' AND resume_at > ? ORDER BY resume_at, id LIMIT ?
+`
+
+type ListWaitingLimitWaitsInSpaceParams struct {
+	SpaceID  string
+	ResumeAt int64
+	Limit    int64
+}
+
+// A space's waiting waits not yet due: a pool change (an account bound, enabled, added to a role pool or its hold
+// cleared) may let them resume now (ADR-0090 amendment, pool widening).
+func (q *Queries) ListWaitingLimitWaitsInSpace(ctx context.Context, arg ListWaitingLimitWaitsInSpaceParams) ([]LimitWait, error) {
+	rows, err := q.db.QueryContext(ctx, listWaitingLimitWaitsInSpace, arg.SpaceID, arg.ResumeAt, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LimitWait{}
+	for rows.Next() {
+		var i LimitWait
+		if err := rows.Scan(
+			&i.ID,
+			&i.SpaceID,
+			&i.RunID,
+			&i.TaskID,
+			&i.RunKind,
+			&i.Role,
+			&i.NodeID,
+			&i.InstanceID,
+			&i.Harness,
+			&i.SessionID,
+			&i.LaunchJson,
+			&i.UsageLimitID,
+			&i.ResumeAt,
+			&i.ReleaseAt,
+			&i.State,
+			&i.NewRunID,
+			&i.Attempts,
+			&i.LastError,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.SwitchToAccountID,
+			&i.AccountSwitchID,
+			&i.Cause,
 		); err != nil {
 			return nil, err
 		}

@@ -133,6 +133,23 @@ type Service struct {
 	kr      *keyring.Keyring
 	audit   *audit.Writer
 	changes *changefeed.Recorder
+	// OnPoolChange is called after a commit that may have widened spaces' account pools (their bindings or priorities, a
+	// role's pool, an account enabled), with the cause and the spaces: their limited runs and waits are re-evaluated
+	// (ADR-0090 amendment, pool widening). Nil: nothing is.
+	OnPoolChange func(ctx context.Context, cause string, spaceIDs ...string)
+}
+
+// Pool-change causes (OnPoolChange).
+const (
+	PoolChangeBindings      = "bindings"
+	PoolChangeRolePool      = "role_pool"
+	PoolChangeAccountEnable = "account_enabled"
+)
+
+func (svc *Service) poolChanged(ctx context.Context, cause string, spaceIDs ...string) {
+	if svc.OnPoolChange != nil && len(spaceIDs) > 0 {
+		svc.OnPoolChange(ctx, cause, spaceIDs...)
+	}
 }
 
 // New returns the service.
@@ -324,7 +341,9 @@ func (svc *Service) Update(ctx context.Context, actor audit.Actor, id string, ve
 		}
 	}
 	md, _ := json.Marshal(nonNil(in.Metadata))
+	var enabled []string // the spaces of an account this update enabled
 	err = svc.s.W().TxNamed(ctx, "accounts.update", func(tx *store.Tx) error {
+		enabled = nil
 		cur, err := tx.Q.GetAccount(ctx, id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return errNotFound
@@ -336,6 +355,11 @@ func (svc *Service) Update(ctx context.Context, actor audit.Actor, id string, ve
 		}
 		if other, err := tx.Q.GetAccountByName(ctx, in.Name); err == nil && other.ID != id {
 			return apperr.New(apperr.CodeAlreadyExists, "an account named %q exists", in.Name)
+		}
+		if cur.Enabled == 0 && in.Enabled {
+			if enabled, err = tx.Q.ListAccountSpaceIDs(ctx, id); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.Q.UpdateAccount(ctx, db.UpdateAccountParams{Name: in.Name, Description: in.Description, MetadataJson: string(md), Enabled: b2i(in.Enabled),
 			Now: tx.NowMicros(), ID: id, Version: version}); err != nil {
@@ -358,6 +382,7 @@ func (svc *Service) Update(ctx context.Context, actor audit.Actor, id string, ve
 	if err != nil {
 		return nil, err
 	}
+	svc.poolChanged(ctx, PoolChangeAccountEnable, enabled...)
 	return svc.Get(ctx, id)
 }
 
@@ -500,6 +525,9 @@ func (svc *Service) SetRolePool(ctx context.Context, actor audit.Actor, spaceID,
 			Details: map[string]any{"role": role, "accounts": ids, "priorities": prios}})
 		return err
 	})
+	if err == nil {
+		svc.poolChanged(ctx, PoolChangeRolePool, spaceID)
+	}
 	return version, err
 }
 
@@ -588,6 +616,7 @@ func (svc *Service) SetBindingsIf(ctx context.Context, actor audit.Actor, spaceI
 	if err != nil {
 		return nil, err
 	}
+	svc.poolChanged(ctx, PoolChangeBindings, spaceID)
 	return svc.Bindings(ctx, spaceID)
 }
 

@@ -27,6 +27,10 @@ DELETE FROM accounts WHERE id = ?;
 -- name: ListSpaceAccounts :many
 SELECT * FROM space_accounts WHERE space_id = ? ORDER BY harness, created_at;
 
+-- The spaces an account is bound to.
+-- name: ListAccountSpaceIDs :many
+SELECT DISTINCT space_id FROM space_accounts WHERE account_id = ? ORDER BY space_id;
+
 -- name: CountAccountBindings :one
 SELECT count(*) FROM space_accounts WHERE account_id = ?;
 

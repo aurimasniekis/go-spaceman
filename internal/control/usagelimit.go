@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -376,4 +377,46 @@ func (sv *Supervisor) TellPoolExhausted(ctx context.Context) (int, error) {
 		}
 	}
 	return n, errors.Join(errs...)
+}
+
+// OnPoolWidenedTx tells control, once per pool re-evaluation that moved something, that runs waiting at a usage limit
+// continue on an account that just joined their pool (fleet OnPoolWidenedTx, ADR-0090 amendment). Each resume and
+// switch still gets its own message; this one says why it came early. The key is the first wait or switch it names,
+// so the same work is never announced twice.
+func (sv *Supervisor) OnPoolWidenedTx(ctx context.Context, tx *store.Tx, ev fleet.PoolWidened) error {
+	if len(ev.Woken)+len(ev.Armed) == 0 {
+		return nil
+	}
+	why := map[string]string{
+		fleet.PoolChangeBindings:      "the space's accounts or their order changed",
+		fleet.PoolChangeRolePool:      "a role's account pool changed",
+		fleet.PoolChangeAccountEnable: "an account was enabled",
+		fleet.PoolChangeHoldCleared:   "an operator cleared an account's usage-limit hold",
+	}[ev.Cause]
+	if why == "" {
+		why = "the space's account pool changed"
+	}
+	var parts []string
+	keys := make([]string, 0, len(ev.Woken)+len(ev.Armed))
+	if len(ev.Woken) > 0 {
+		runs := make([]string, 0, len(ev.Woken))
+		for _, w := range ev.Woken {
+			runs = append(runs, fmt.Sprintf("%s (%s)", w.RunID, w.Role))
+			keys = append(keys, w.ID)
+		}
+		parts = append(parts, fmt.Sprintf("%d parked run(s) resume now instead of at their reset: %s.", len(ev.Woken), strings.Join(runs, ", ")))
+	}
+	if len(ev.Armed) > 0 {
+		runs := make([]string, 0, len(ev.Armed))
+		for _, sw := range ev.Armed {
+			runs = append(runs, fmt.Sprintf("%s (%s) to account %s", sw.FromRunID, sw.Role, accountName(ctx, tx, sw.ToAccountID)))
+			keys = append(keys, sw.ID)
+		}
+		parts = append(parts, fmt.Sprintf("%d run(s) kept alive at their limit move at their idle point: %s.", len(ev.Armed), strings.Join(runs, ", ")))
+	}
+	slices.Sort(keys)
+	body := fmt.Sprintf("SpaceMan re-checked the runs waiting at a usage limit because %s, and their pool now has an account they can use. %s "+
+		"You get the usual message when each one continues. Don't relaunch or reassign them.", why, strings.Join(parts, " "))
+	_, err := sv.msgs.NotifyControlTx(ctx, tx, ev.SpaceID, "account-pool-widened:"+keys[0], "Runs at a usage limit continue on a newly available account", body)
+	return err
 }

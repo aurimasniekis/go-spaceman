@@ -100,6 +100,11 @@ session** there:
 - It doesn't move when no other account of the pool is free, when the run never finished a turn (there is no session
   to resume), or when the instance has already moved **6 times** in 24 hours (`usage_limit_switch_max_per_day`). It
   waits instead.
+- **Adding an account helps at once.** When you bind another account to the space, enable one, add one to the role's
+  pool, change the pool's order or clear an account's hold, SpaceMan re-checks the space's runs at their limit right
+  away: a parked run resumes on the newly usable account within seconds instead of at its reset, and a run kept alive
+  at its limit moves to it at its idle point. The same rules apply as for any move (the role's pool, the daily budget,
+  holds, the headroom gate), and nothing moves with failover off. Control gets one message saying why.
 - Control gets one message per move, naming both runs and both accounts, instead of the "parked" and "resumed"
   messages. Control itself is moved like any other run.
 - If the new run ends before its first turn, it is started once more in a fresh session on the new account. If the

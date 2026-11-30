@@ -187,3 +187,14 @@ ORDER BY resume_at, id LIMIT sqlc.arg(lim);
 -- name: SetRunFailure :execrows
 UPDATE runs SET failure = sqlc.arg(failure), version = version + 1, updated_at = sqlc.arg(now)
 WHERE id = sqlc.arg(id) AND generation = sqlc.arg(generation) AND failure != sqlc.arg(failure);
+
+-- A space's waiting waits not yet due: a pool change (an account bound, enabled, added to a role pool or its hold
+-- cleared) may let them resume now (ADR-0090 amendment, pool widening).
+-- name: ListWaitingLimitWaitsInSpace :many
+SELECT * FROM limit_waits WHERE space_id = ? AND state = 'waiting' AND resume_at > ? ORDER BY resume_at, id LIMIT ?;
+
+-- A space's live runs at a limit (ListLimitedLiveRuns of one space): a pool change may let them switch.
+-- name: ListLimitedLiveRunsInSpace :many
+SELECT * FROM runs WHERE space_id = ? AND observed IN ('starting', 'running', 'stopping') AND limit_kind <> '' AND desired = 'running'
+  AND kind IN ('control', 'worker', 'diagnostic')
+ORDER BY id LIMIT ?;

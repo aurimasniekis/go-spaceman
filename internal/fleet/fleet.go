@@ -102,6 +102,9 @@ type Options struct {
 	// OnLimitWaitTx is called inside the transaction that parks a run, resumes it or releases its wait (ADR-0079
 	// decisions 4–6), so control is told once per change. Nil: nobody is told.
 	OnLimitWaitTx func(ctx context.Context, tx *store.Tx, ev LimitWaitEvent) error
+	// OnPoolWidenedTx is called inside the transaction of a pool re-evaluation that woke waits or armed switches
+	// (PoolChanged, ADR-0090 amendment), so control is told once per re-evaluation. Nil: nobody is told.
+	OnPoolWidenedTx func(ctx context.Context, tx *store.Tx, ev PoolWidened) error
 	// RepointTaskTx points a parked run's task at the run that resumed it, inside the launch transaction; false when the
 	// task is no longer the parked run's (the resume is then given up). Nil: tasks are not touched.
 	RepointTaskTx func(ctx context.Context, tx *store.Tx, actor audit.Actor, taskID, fromRun, toRun string) (bool, error)

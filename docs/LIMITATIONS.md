@@ -283,6 +283,11 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
 - **Pool order ignores utilisation.** The resolver orders by priority, then the fewest live runs, then binding order. The
   windows are recorded and shown, and the headroom gate can refuse an account, but they don't rank the pool.
 - **Claude Code only.** Codex runs are not moved; a Codex run at its limit waits as before.
+- **A wider pool is picked up at once, simulated only.** Binding an account, enabling it, adding it to a role's pool,
+  changing the pool's order or clearing a hold re-checks the space's limited runs right away (with failover on): a
+  parked run resumes on the new account and a run kept alive at its limit moves to it. Each pass handles at most 50
+  waits and 50 runs per space; the rest wait for their own resume time. A hold that resets on its own is still found by
+  the wait's resume time, not by this check. Tested with a fake clock and a scripted node only.
 - **Switch-back is simulated only (ADR-0105).** A run a usage limit moved goes back to its original account after the
   reset, at an idle point (`usage_limit_switch_back`, on by default). Tested with a fake harness, a scripted node and a
   fake clock; real two-account evidence is K-17. It costs a restart and an uncached first request, and an idle point

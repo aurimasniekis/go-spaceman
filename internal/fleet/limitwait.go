@@ -31,7 +31,8 @@ import (
 // resumes at most limitResumeBatch waits; when more are due, the next round waits limitResumeSpacing, so a reset that
 // frees many runs at once doesn't start them all at once. A wait that cannot resume yet (node away, space paused or
 // full, account still held) moves its resume time on with a fixed reason, so it never makes the timer spin; the node's
-// hello and the space's resume bring such waits forward at once.
+// hello and the space's resume bring such waits forward at once, and so, with failover on, does a change that gives the
+// wait's pool an eligible account (PoolChanged, poolwiden.go).
 
 // Wait states.
 const (
