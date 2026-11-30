@@ -200,6 +200,10 @@ type LimitsConfig struct {
 	ControlWatchdogNudges int64 `yaml:"control_watchdog_nudges"`
 	// ControlWatchdogRestart also restarts control when the watchdog escalates (1: on; 0: off, the default).
 	ControlWatchdogRestart int64 `yaml:"control_watchdog_restart"`
+	// NoticeWhileWorking also types notices and watchdog reminders into a Claude Code run in the middle of a turn, which
+	// queues them (ADR-0110; 1: on, the default; 0: only at the prompt). Accepted risk: a permission prompt that opens
+	// just as a notice is typed is answered by it.
+	NoticeWhileWorking int64 `yaml:"notice_while_working"`
 	// WorkerStartWatchdogMinutes is how long a running worker run's program may go without connecting to SpaceMan
 	// (loading its SpaceMan tools or calling one) after it started before control is notified (0: off; default 10; at
 	// most 1440).
