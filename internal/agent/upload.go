@@ -256,9 +256,9 @@ func (a *Agent) openUpload(ctx context.Context, r runRow, p string) (*os.File, i
 		return nil, 0, "", uploadRefused("it is not a regular file (a link, folder, device, FIFO or socket is never uploaded)")
 	}
 	// O_NONBLOCK keeps a FIFO swapped in after the check from being waited on. O_NOFOLLOW is requested too, but
-	// os.Root.OpenFile is not relied on to refuse every swap (a link may be followed where the platform doesn't honour it),
-	// so the protection that always holds is the comparison below: the opened file must be the very file that was
-	// checked (os.SameFile), which a link to or a replacement by another file never is.
+	// os.Root.OpenFile does not reliably honour it (on go1.27 linux it follows a link that stays inside the root), so it
+	// is not a guard. The guard is the comparison below: the opened file must be the very file that was checked
+	// (os.SameFile), which a link to or a replacement by another file never is.
 	if uploadBeforeOpen != nil {
 		uploadBeforeOpen()
 	}

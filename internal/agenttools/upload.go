@@ -164,6 +164,10 @@ func (r *Registry) uploadAttachment(ctx context.Context, p *fleet.RunPrincipal, 
 			"spaceman_message_send, spaceman_message_reply, spaceman_task_create), or put the reference in a Markdown body. The media type was sniffed from the content."}, nil
 }
 
+// uploadTakeLooked is a test hook: it runs in take after the stage is found and before its lock is taken, so a test can
+// hold two concurrent takes there until both hold the stage.
+var uploadTakeLooked func()
+
 // take hands a fully received stage of the run to the tool call that records it (once).
 func (u *uploads) take(runID, stageID string) (attachments.Content, error) {
 	u.mu.Lock()
@@ -171,6 +175,9 @@ func (u *uploads) take(runID, stageID string) (attachments.Content, error) {
 	u.mu.Unlock()
 	if s == nil {
 		return attachments.Content{}, apperr.New(apperr.CodeNotFound, "no upload %q of this run is waiting (it expired or was already recorded); upload the file again", stageID)
+	}
+	if uploadTakeLooked != nil {
+		uploadTakeLooked()
 	}
 	s.mu.Lock()
 	c, taken := s.received, s.taken
