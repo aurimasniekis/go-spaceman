@@ -7793,6 +7793,20 @@
 - **`spaceman_runs_list`** shows `turn` only; the earlier `not_started` flag used turn 0 alone and is dropped.
 - **Not a security-relevant change.**
 
+#### ADR-0099 addendum — a control left at its usage limit past the reset
+
+- **Why.** The watchdog leaves a limited control alone (the guard of decision 4), so a control idling at an open limit
+  long after its known reset, with nothing scheduled to bring it back, was reported by nothing. Complements ADR-0079
+  (park a live run a grace after its known reset: `fleet.LimitResetGrace`).
+- **What.** Every pass, for a space's live control run (desired and observed `running`) whose limit has a known reset
+  that passed by `fleet.LimitResetGrace` plus 5 minutes, and with no limit wait for the run, no active control wait in
+  the space and no armed account switch, the space's people get one informational human action naming the space, the
+  account and the limit kind (an unknown kind reads "a usage limit"). It does not depend on `control_watchdog_nudges`.
+- **Restarts.** Dedup is durable per run and limit window (`control-limited:<run>:<limit since>`), so a restart of
+  central raises nothing twice. Also, the notice waits until 5 minutes after central started (as the worker checks do),
+  so a run the limit-wait job parks on its first round after downtime is not reported.
+- **Not covered.** A limit with no known reset (the keep-alive and probes own it).
+
 #### ADR-0099 addendum — worker hand-back check (`worker_idle_watchdog_minutes`)
 
 - **Why.** Workers, smaller models especially, end their turn without calling `spaceman_task_set_status` or messaging

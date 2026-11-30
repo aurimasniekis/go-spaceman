@@ -322,6 +322,7 @@ func newWDEnv(t *testing.T) *wdEnv {
 	e.o.Act = activity{}
 	e.w.spaces = func(context.Context) ([]string, error) { return []string{"spc_a"}, nil }
 	e.w.turnOf = func(context.Context, string) (int64, bool) { return e.o.Control.Turn, true }
+	e.w.limited = func(context.Context, string) {}
 	e.w.observe = func(context.Context, string) (observation, error) {
 		o := e.o
 		c := *e.o.Control

@@ -127,6 +127,11 @@ this and reminds control.
   shells or monitors, and, with `notice_while_working` on, a Claude Code control in the middle of a turn, which queues
   the reminder), waiting for a person, at a usage limit or
   taken over, nor in a space that is paused or archived.
+- **A control stuck at its limit.** A limited control gets no reminder, but the space's people get one notice, "Control
+  is still at its usage limit in …", when its limit's known reset passed 15 minutes ago (the 10-minute park grace and a
+  5-minute margin) and nothing is scheduled to bring it back: no park, wait or account switch. It names the account and
+  the limit kind, comes once per limit window (also across restarts of central), and waits 5 minutes after central
+  starts so that a park on the first round is not reported. It does not depend on the nudge settings.
 - **Reviews and ended runs.** A backlog made only of reviews and ended runs gets a single reminder and never
   escalates, and so does one found after central restarts. They count only if they arrived after control's last
   activity: control was told, and a review may rightly wait a long time.

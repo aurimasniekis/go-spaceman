@@ -21,6 +21,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **Operators are told when control stays at a usage limit past its reset.** The control watchdog ignores a limited
+  control, so one that idled at an open limit 15 minutes after its known reset, with no park, wait or account switch
+  scheduled, went unreported. The space's people now get one notice per limit window naming the space, the account and
+  the limit kind.
 - **Control is told when a worker run stays limited past its reset or idles with an account failure.** A live worker run
   with an open usage limit was skipped by every check, and one idle with a failed account (and no running task) too, so
   nobody heard of it. Now, with the hand-back check on (limit `worker_idle_watchdog_minutes`), control gets one message per
