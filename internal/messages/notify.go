@@ -47,7 +47,7 @@ type Notifier struct {
 // Notice timing.
 const (
 	noticeEvery  = time.Minute     // at most one notice per run per minute
-	noticeRetry  = 5 * time.Minute // an item noticed but not fetched is noticed again after this
+	noticeRetry  = 5 * time.Minute // a pending item (not yet delivered: neither accepted by the terminal nor fetched) is noticed again after this; delivered ones are not
 	sweepEvery   = time.Minute
 	noticePrefix = "SpaceMan:"
 )
@@ -187,7 +187,11 @@ func (n *Notifier) notify(ctx context.Context, r db.ListNoticeCandidatesRow, now
 		var nids []string
 		for _, x := range ns {
 			// wake 0: the policy says not to type into the terminal for it; the run reads it when it checks its messages.
-			if x.Wake == 1 && (due(x.NoticedAt, now) || before(x.NoticedAt, r.Since)) {
+			// Only a pending one (not yet delivered) is noticed again when due; a delivered one (its notice was accepted
+			// or the run fetched it) is noticed once more only to a run that started after that and never saw it (as inherited does for messages), never on
+			// the retry timer: the run already has it and the notice would be a phantom (control looks at messages, not here).
+			if x.Wake == 1 && (x.State == "pending" && (due(x.NoticedAt, now) || before(x.NoticedAt, r.Since)) ||
+				x.State == "delivered" && x.DeliveredAt.Valid && x.DeliveredAt.Int64 < r.Since && before(x.NoticedAt, r.Since)) {
 				nids = append(nids, x.ID)
 			}
 		}

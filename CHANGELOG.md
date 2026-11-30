@@ -36,6 +36,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   removes an `index.lock` that is older than twice the checkpoint deadline, but only when the instance has no live run
   or is between turns, and never through a symlinked `.git`. The memory status report and the fast-forward checks no
   longer take `index.lock` (`GIT_OPTIONAL_LOCKS=0`), so they no longer make a concurrent checkpoint fail.
+- A human response that was already delivered (accepted by the terminal or fetched by the run) is no longer typed into the terminal again every 5 minutes until it is acknowledged. Only a pending one (neither accepted nor fetched yet) is re-noticed on the timer; a new run that started after it was delivered is noticed once.
 
 ## [0.1.20] - 2026-11-28
 

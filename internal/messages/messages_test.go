@@ -21,6 +21,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/keyring/keyringtest"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
+	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 	"github.com/aurimasniekis/go-spaceman/internal/store/storetest"
 )
 
@@ -768,4 +769,79 @@ func TestFromRunToControl(t *testing.T) {
 	_, _, err = f.svc.Send(f.ctx, op, "spc_a", worker, SendInput{To: "run:" + ctrlRun, Kind: "reply", Subject: "Half done", ReplyTo: ask.ID})
 	must(t, err)
 	check(f.clk.Now(), true)
+}
+
+// A human response is re-noticed on the retry timer only while it is pending (not yet delivered). Once delivered
+// (its notice accepted or the response fetched) and not acknowledged, the retry timer leaves it alone, because the run has read it and a repeated notice
+// would be a phantom; a new control run that started after it was delivered is noticed once (and noticed again if that notice is refused), and then not again.
+func TestHumanNoticeRetryOnlyWhilePending(t *testing.T) {
+	f := newFx(t)
+	f.exec(
+		`UPDATE runs SET status = 'idle' WHERE id = '`+ctrlRun+`'`,
+		`INSERT INTO human_actions (id, space_id, type, title, requester_kind, requester_run, requester_role, rank, status, outcome, created_at, created_by, updated_at)
+		 VALUES ('hum_1', 'spc_a', 'question', 'Which?', 'agent', '`+wrkRun+`', 'implementor', 1, 'resolved', 'answered', 0, 't', 0)`,
+		`INSERT INTO human_notifications (id, action_id, space_id, target_kind, target_run, kind, created_at) VALUES ('hnt_1', 'hum_1', 'spc_a', 'control', '', 'resolved', 0)`,
+	)
+	must(t, f.n.Sweep(f.ctx))
+	if f.q.count(ctrlRun) != 1 {
+		t.Fatalf("first notice %d", f.q.count(ctrlRun))
+	}
+	// Pending (not delivered): noticed again once the retry interval passes.
+	f.clk.Advance(6 * time.Minute)
+	must(t, f.n.Sweep(f.ctx))
+	if f.q.count(ctrlRun) != 2 {
+		t.Fatalf("pending not re-noticed: %d", f.q.count(ctrlRun))
+	}
+	// Fetched by the run, so delivered, still unacknowledged. No more notices on the timer.
+	in, err := f.svc.Fetch(f.ctx, Recipient{SpaceID: "spc_a", RunID: ctrlRun, Role: "control", Control: true})
+	must(t, err)
+	if len(in.Human) != 1 {
+		t.Fatalf("fetch %+v", in.Human)
+	}
+	for range 4 {
+		f.clk.Advance(6 * time.Minute)
+		must(t, f.n.Sweep(f.ctx))
+	}
+	if f.q.count(ctrlRun) != 2 {
+		t.Fatalf("delivered human response re-noticed: %d", f.q.count(ctrlRun))
+	}
+
+	// The control run ends; a new one starts later and never saw it: noticed once, then not again.
+	const ctrl2 = "run_01cccccccccccccccccccccccc"
+	at := f.clk.Now().UnixMicro()
+	f.exec(`UPDATE runs SET desired = 'stopped', observed = 'exited' WHERE id = '`+ctrlRun+`'`,
+		fmt.Sprintf(`INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, desired, observed, status, launch_json, created_at, created_by, updated_at, started_at)
+		 VALUES ('%s', 'spc_a', 'nod_1', 1, 'control', 'control', 'claude-code', 'ins_c2', 'running', 'running', 'idle', '{}', %d, 't', %d, %d)`, ctrl2, at, at, at))
+	must(t, f.n.Sweep(f.ctx))
+	if f.q.count(ctrl2) != 1 || !strings.Contains(f.q.notices[ctrl2][0], "1 human response") {
+		t.Fatalf("inheriting run notices %+v", f.q.notices)
+	}
+	// A refused inherit notice is tried again at the next sweep.
+	noticeCmd := func() (cmd string) {
+		must(t, f.s.W().TxNamed(f.ctx, "q", func(tx *store.Tx) error {
+			ns, err := tx.Q.ListHumanNotificationsFor(f.ctx, db.ListHumanNotificationsForParams{SpaceID: "spc_a", RunID: ctrl2, IsControl: 1, Lim: 10})
+			if err == nil && len(ns) == 1 {
+				cmd = ns[0].NoticeCommand
+			}
+			return err
+		}))
+		return cmd
+	}
+	ack := func(cmd, result string) {
+		must(t, f.s.W().TxNamed(f.ctx, "ack", func(tx *store.Tx) error { return f.n.OnCommandAck(f.ctx, tx, cmd, result) }))
+	}
+	ack(noticeCmd(), proto.AckRejected)
+	f.clk.Advance(2 * time.Minute)
+	must(t, f.n.Sweep(f.ctx))
+	if f.q.count(ctrl2) != 2 {
+		t.Fatalf("refused inherit notice not retried: %d", f.q.count(ctrl2))
+	}
+	ack(noticeCmd(), proto.AckAccepted)
+	for range 3 {
+		f.clk.Advance(6 * time.Minute)
+		must(t, f.n.Sweep(f.ctx))
+	}
+	if f.q.count(ctrl2) != 2 {
+		t.Fatalf("inheriting run noticed twice: %d", f.q.count(ctrl2))
+	}
 }
