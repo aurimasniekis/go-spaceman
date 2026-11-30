@@ -29,6 +29,11 @@ func TestContentTypeHint(t *testing.T) {
 		{bin, "image/svg+xml", "application/octet-stream"},
 		{bin, "text/plain", "application/octet-stream"},
 		{html, "text/plain", "text/html; charset=utf-8"},
+		{bin, "application/xml", "application/octet-stream"},
+		{bin, "application/vnd.x+json", "application/octet-stream"},
+		{bin, "application/javascript", "application/octet-stream"},
+		{[]byte("\xfe\xff\x00#\x00 \x00x"), "text/markdown", "text/markdown; charset=utf-16be"},
+		{[]byte("\xfe\xff\x00{\x00}"), "application/json", "text/plain; charset=utf-16be"},
 	} {
 		got := contentType(tc.head, tc.hint)
 		if got != tc.want {

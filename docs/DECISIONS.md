@@ -8562,14 +8562,15 @@
     launch recorded it, ADR-0107) or the run's own instance folder (`instances/<instance>`). Refused with a clear
     reason and before any byte is sent: a path with a `..` element; an absolute path outside those folders; anything
     under any instance's `claude/` or `codex/` folder (harness configuration and logins), whatever the path; a link
-    at any level (file or folder, pointing inside or outside the space); a folder, device, FIFO or socket; a file over
-    50 MiB (the node's cap; central's own limit is checked next).
+    at any level (file or folder, pointing inside or outside the space); a file with more than one name (a hard link,
+    which could be a second name for a login under `claude/`; review finding); a folder, device, FIFO or socket; a file
+    over 50 MiB (the node's cap; central's own limit is checked next).
   - **Confined reading.** The path is never resolved by the operating system. The node opens an `os.Root` on its own
     `<data_dir>/spaces` folder and walks `<space>` and every folder of the path one level at a time through the open
     handle above, with ADR-0073's `openDir` (open, then `Lstat` through the parent and `os.SameFile`), so a link in
     place before, between or after the two steps is refused. The file must be a regular file by `Lstat`; it is opened
     with `O_NOFOLLOW|O_NONBLOCK` (a link swapped in fails, a FIFO swapped in is never waited on) and `fstat` must show
-    the same regular file. Its size is taken from `fstat`, and the read must deliver exactly that many bytes and then
+    the same regular file with a link count of 1. Its size is taken from `fstat`, and the read must deliver exactly that many bytes and then
     end: a file that shrinks or grows while it is read is refused.
   - **Transport: staged, then recorded.** Node protocol minor 17 adds `attachment.stage` (node → central) and
     `attachment.stage_ack`. The node sends the file in parts of at most 1 MiB (`proto.AttachmentChunkBytes`, so base64
@@ -8583,17 +8584,20 @@
       hashed, never held in memory), and at the last part checks the size and SHA-256 against what arrived.
     Nothing is an attachment yet. The node then forwards the run's `spaceman_attachment_upload` call through the
     ordinary `tool.call` path with the stage's ID added, so the call passes the same authorization, approval gate
-    (`spaceman.attachment_upload`), tool-call limit and watchdog accounting as every other tool. The tool takes the
+    (`spaceman.attachment_upload`), tool-call limit and watchdog accounting as every other tool. An approval is bound
+    to the run's own arguments (`path`, `name`, `content_type`) without the stage, which is new on every attempt, so a
+    retry after a person approved matches the approval (review finding). The tool takes the
     stage (once, and only for the run that staged it) and records the content with `attachments.Register`: the space's
     state and quota are checked again inside the transaction, the type is sniffed, and the upload is audited as
     `attachment.uploaded` with the run as the agent actor (`uploaded_by` is the run ID).
   - **Types.** The media type is sniffed from the content as for every upload. The hint is used only where sniffing
     cannot tell: content sniffed as plain text may take a text type (never `text/html`) or `application/json`;
-    content sniffed as unknown binary may take a type that is neither text nor an image. A hint can't make anything
+    content sniffed as unknown binary may take a type that is neither text, nor read as text (JSON, XML, script, YAML and
+    the like), nor an image. A text hint keeps the sniffed charset. A hint can't make anything
     inline (only sniffed raster images are) or turn binary into text.
   - **Limits.** The existing per-upload limit (`http.max_upload_bytes`) and space quota, plus a per-run rate limit
-    in central: at most 30 uploads and 256 MiB started within any 10 minutes, and at most 2 uploads in progress at
-    once. Uploads count when they start, whether or not they are recorded.
+    in central: at most 30 uploads and 256 MiB started within any 10 minutes, and at most 2 uploads receiving at once
+    (a received upload whose tool call failed or never came does not hold a slot). Uploads count when they start, whether or not they are recorded.
   - **Lifetime.** An upload nothing references is removed by the existing garbage collection 24 hours after it was
     recorded (`UnreferencedGrace`), the same grace as an upload from the web UI, which is ample for the run to
     reference it in its next call (`attachment_ids` of the tools that take them, or a link in a Markdown body). A

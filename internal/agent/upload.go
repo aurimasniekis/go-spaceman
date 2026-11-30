@@ -262,6 +262,12 @@ func (a *Agent) openUpload(ctx context.Context, r runRow, p string) (*os.File, i
 		_ = f.Close()
 		return nil, 0, "", uploadRefused("it changed while it was opened")
 	}
+	// A hard link is a second name for a file that may live anywhere on the file system, a login under an instance's
+	// claude/ folder included: only a file with one name is uploaded.
+	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || st.Nlink != 1 {
+		_ = f.Close()
+		return nil, 0, "", uploadRefused("it has more than one name (a hard link); copy it to a new file first")
+	}
 	if fi.Size() > maxUploadBytes {
 		_ = f.Close()
 		return nil, 0, "", uploadRefused("it is %d bytes; the node uploads at most %d bytes per file", fi.Size(), maxUploadBytes)

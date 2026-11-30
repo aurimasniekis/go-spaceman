@@ -6,8 +6,11 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -117,6 +120,66 @@ func TestUploadRecordsAStagedFile(t *testing.T) {
 	must(t, f.call(f.wrk, proto.ToolAttachmentUpload, map[string]any{"path": "r.md", "name": "Weekly report.md", "content_type": "text/markdown", "stage": "stage_text1"}, &out))
 	if out.Name != "Weekly report.md" || out.MIME != "text/markdown; charset=utf-8" || out.Inline {
 		t.Fatalf("text upload %+v", out)
+	}
+}
+
+type argsGate struct {
+	mu   sync.Mutex
+	seen []string
+}
+
+func (g *argsGate) Gate(_ context.Context, _ *fleet.RunPrincipal, op, _ string, args json.RawMessage) (func(error), error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if op == "spaceman.attachment_upload" {
+		g.seen = append(g.seen, string(args))
+	}
+	return func(error) {}, nil
+}
+
+// ADR-0109 (review): an approval is bound to the run's own arguments, not the node's per-attempt stage, so a retry
+// after an approval matches it; a stage is recorded at most once even by concurrent calls; a received but unrecorded
+// stage does not hold one of the run's in-progress slots.
+func TestUploadGateAndStageReuse(t *testing.T) {
+	f := newUploadFx(t, 4<<20, 64<<20)
+	g := &argsGate{}
+	d := f.d
+	d.Gate = g
+	f.r = New(d)
+	for _, id := range []string{"stage_gate1", "stage_gate2"} {
+		if ack := f.stage(f.wrk, id, randomPNG(100), 1<<20); !ack.Done {
+			t.Fatalf("%s: %+v", id, ack)
+		}
+		must(t, f.call(f.wrk, proto.ToolAttachmentUpload, map[string]any{"path": "a.png", "name": "a.png", "stage": id}, nil))
+	}
+	if len(g.seen) != 2 || g.seen[0] != g.seen[1] || strings.Contains(g.seen[0], "stage") || !strings.Contains(g.seen[0], "a.png") {
+		t.Fatalf("gated arguments %q", g.seen)
+	}
+
+	// Received, never recorded: no slot held.
+	for _, id := range []string{"stage_left1", "stage_left2"} {
+		if ack := f.stage(f.wrk, id, randomPNG(100), 1<<20); !ack.Done {
+			t.Fatalf("%s: %+v", id, ack)
+		}
+	}
+	if ack := f.stage(f.wrk, "stage_next1", randomPNG(100), 1<<20); !ack.Done {
+		t.Fatalf("after two unrecorded stages: %+v", ack)
+	}
+	// Concurrent records of one stage: exactly one attachment.
+	var wg sync.WaitGroup
+	var ok atomic.Int32
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if f.call(f.wrk, proto.ToolAttachmentUpload, map[string]any{"path": "a.png", "stage": "stage_next1"}, nil) == nil {
+				ok.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if ok.Load() != 1 {
+		t.Fatalf("%d records of one stage", ok.Load())
 	}
 }
 

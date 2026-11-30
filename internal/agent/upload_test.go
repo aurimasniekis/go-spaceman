@@ -197,6 +197,9 @@ func TestUploadRefusesPathsOutsideTheRunsFolders(t *testing.T) {
 	mustLink(filepath.Join(e.inst, "claude"), filepath.Join(e.work, "cfg"))
 	mustLink(filepath.Dir(outside), filepath.Join(e.work, "dir"))
 	mustLink(e.otherDir, filepath.Join(e.inst, "sibling"))
+	if err := os.Link(creds, filepath.Join(e.work, "hard.txt")); err != nil { // a second name for the login file
+		t.Fatal(err)
+	}
 	if err := syscall.Mkfifo(filepath.Join(e.work, "fifo"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -231,6 +234,7 @@ func TestUploadRefusesPathsOutsideTheRunsFolders(t *testing.T) {
 		"cfg/.credentials.json", // linked folder inside the space
 		"dir/outside.png",       // linked folder outside
 		filepath.Join(e.inst, "sibling", "notes.txt"),
+		"hard.txt", // hard link to the credentials
 		"fifo",
 		"sock",
 		"folder",

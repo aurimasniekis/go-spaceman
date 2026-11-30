@@ -46,6 +46,8 @@ type tool struct {
 	info  proto.AgentTool
 	kinds []string
 	run   func(ctx context.Context, p *fleet.RunPrincipal, args json.RawMessage) (any, error)
+	// gateArgs, when set, gives the arguments an approval is bound to (the run's own, without what the node added).
+	gateArgs func(args json.RawMessage) json.RawMessage
 }
 
 // Deps are the services the tools use.
@@ -152,8 +154,12 @@ func (r *Registry) Dispatch(ctx context.Context, p *fleet.RunPrincipal, name str
 	}
 	var finish func(error)
 	if r.d.Gate != nil {
+		gated := args
+		if t.gateArgs != nil {
+			gated = t.gateArgs(args)
+		}
 		var err error
-		if finish, err = r.d.Gate.Gate(ctx, p, "spaceman."+strings.TrimPrefix(name, "spaceman_"), "spaceman", args); err != nil {
+		if finish, err = r.d.Gate.Gate(ctx, p, "spaceman."+strings.TrimPrefix(name, "spaceman_"), "spaceman", gated); err != nil {
 			return nil, err
 		}
 	}

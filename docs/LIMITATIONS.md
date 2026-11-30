@@ -683,7 +683,7 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   `spaceman://attachment/<id>` links in their text (SM-ATT-001, SM-ATT-002).
 - **Agents upload only from their own folders.** `spaceman_attachment_upload` takes a regular file inside the run's
   working folder (its worktree or `work/`) or its own instance folder; a file elsewhere (the harness's scratch folder,
-  `/tmp`) must be copied there first. Links, devices, FIFOs, sockets, `..` paths and anything under an instance's
+  `/tmp`) must be copied there first. Links (hard links included), devices, FIFOs, sockets, `..` paths and anything under an instance's
   `claude/` or `codex/` folder are refused. The node reads at most 50 MiB per file and central's upload limit and the
   space quota apply; each run may start at most 30 uploads and 256 MiB within any 10 minutes, two at a time. An upload
   nothing references is removed after 24 hours, like any upload. A node agent or central from before protocol minor 17

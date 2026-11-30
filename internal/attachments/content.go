@@ -65,6 +65,20 @@ func (svc *Service) CheckRoom(ctx context.Context, spaceID string, size int64) e
 	return nil
 }
 
+// textual reports whether readers would take content of type m for text (the agent read returns such content as text,
+// not base64), so a hint can't give binary content such a type.
+func textual(m string) bool {
+	if strings.HasPrefix(m, "text/") {
+		return true
+	}
+	for _, s := range []string{"json", "xml", "javascript", "ecmascript", "yaml", "toml", "csv", "html", "svg", "x-sh", "/sql"} {
+		if strings.Contains(m, s) {
+			return true
+		}
+	}
+	return false
+}
+
 // contentType is the media type of content starting with head. It is sniffed (ADR-0013); a hint from the uploader is
 // used only where sniffing cannot tell: for content sniffed as plain text, a text type (never HTML); for content
 // sniffed as unknown binary, a type that is neither text nor an image. A hint can therefore never make content inline
@@ -80,14 +94,14 @@ func contentType(head []byte, hint string) string {
 	}
 	switch {
 	case strings.HasPrefix(sniffed, "text/plain"):
-		if (strings.HasPrefix(h, "text/") && h != "text/html") || h == "application/json" {
-			if strings.HasPrefix(h, "text/") {
-				return h + "; charset=utf-8"
-			}
+		if strings.HasPrefix(h, "text/") && h != "text/html" {
+			return h + strings.TrimPrefix(sniffed, "text/plain") // the sniffed charset stays
+		}
+		if h == "application/json" && sniffed == "text/plain; charset=utf-8" {
 			return h
 		}
 	case sniffed == "application/octet-stream":
-		if !strings.HasPrefix(h, "text/") && !strings.HasPrefix(h, "image/") && h != "application/octet-stream" {
+		if !textual(h) && !strings.HasPrefix(h, "image/") && h != "application/octet-stream" {
 			return h
 		}
 	}

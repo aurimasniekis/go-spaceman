@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -79,6 +80,8 @@ type uploadStage struct {
 	pw       *io.PipeWriter
 	res      chan stageResult // the blob write's outcome (buffered)
 	received *attachments.Content
+	taken    bool
+	done     atomic.Bool // received != nil, readable without mu
 	timer    *time.Timer
 }
 
@@ -113,7 +116,25 @@ func (r *Registry) registerUpload() {
 	}
 	t := r.tools[proto.ToolAttachmentUpload]
 	t.info.InputSchema = raw
+	// An approval is for the run's arguments: the node stages every attempt under a new ID, so a retry after an approval
+	// must match without it.
+	t.gateArgs = withoutStage
 	r.tools[proto.ToolAttachmentUpload] = t
+}
+
+// withoutStage removes the node's stage from an upload's arguments (malformed arguments are left as they are: the
+// tool refuses them after the gate).
+func withoutStage(args json.RawMessage) json.RawMessage {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(args, &m) != nil {
+		return args
+	}
+	delete(m, "stage")
+	b, err := json.Marshal(m)
+	if err != nil {
+		return args
+	}
+	return b
 }
 
 // uploadAttachment records a staged file as an attachment of the run's space.
@@ -152,14 +173,24 @@ func (u *uploads) take(runID, stageID string) (attachments.Content, error) {
 		return attachments.Content{}, apperr.New(apperr.CodeNotFound, "no upload %q of this run is waiting (it expired or was already recorded); upload the file again", stageID)
 	}
 	s.mu.Lock()
-	c := s.received
+	c, taken := s.received, s.taken
+	if c != nil {
+		s.taken = true // once: a concurrent take of the same stage finds it gone
+	}
 	s.mu.Unlock()
+	if taken {
+		return attachments.Content{}, apperr.New(apperr.CodeNotFound, "no upload %q of this run is waiting (it expired or was already recorded); upload the file again", stageID)
+	}
 	if c == nil {
 		return attachments.Content{}, apperr.New(apperr.CodePrecondition, "the upload has not been received completely; upload the file again")
 	}
 	u.drop(s, nil)
 	return *c, nil
 }
+
+// isReceived reports whether the whole file arrived. It takes no lock: admit calls it under uploads.mu, and Stage holds
+// s.mu while it may call drop, which takes uploads.mu.
+func (s *uploadStage) isReceived() bool { return s.done.Load() }
 
 // drop forgets a stage; err (when the bytes are still arriving) ends its blob write, which then removes its spool file.
 func (u *uploads) drop(s *uploadStage, err error) {
@@ -180,7 +211,9 @@ func (u *uploads) drop(s *uploadStage, err error) {
 func (u *uploads) admit(runID string, size int64, now time.Time) error {
 	inFlight := 0
 	for _, s := range u.stages {
-		if s.runID == runID {
+		// Only stages still receiving count: one received but not recorded (its tool call failed or never came) holds
+		// no transfer, is bounded by the window below, and is dropped after uploadUnclaimed.
+		if s.runID == runID && !s.isReceived() {
 			inFlight++
 		}
 	}
@@ -309,6 +342,7 @@ func (r *Registry) Stage(ctx context.Context, p *fleet.RunPrincipal, st proto.At
 		return fail(apperr.New(apperr.CodeInvalid, "the received bytes do not match the file's size and SHA-256; upload it again"))
 	}
 	s.received = &res.c
+	s.done.Store(true)
 	s.timer.Reset(uploadUnclaimed)
 	ack.Done = true
 	return ack
