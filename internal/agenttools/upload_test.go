@@ -333,3 +333,60 @@ func TestUploadRateLimit(t *testing.T) {
 		t.Fatalf("part after expiry: %+v", ack)
 	}
 }
+
+// ADR-0109: the rate window slides: uploads older than the window stop counting, for files and for bytes.
+func TestUploadRateWindowExpires(t *testing.T) {
+	defer func(n int, b int64, w time.Duration) {
+		uploadMaxPerWindow, uploadMaxBytesPerWindow, uploadWindow = n, b, w
+	}(
+		uploadMaxPerWindow, uploadMaxBytesPerWindow, uploadWindow)
+	uploadMaxPerWindow, uploadMaxBytesPerWindow, uploadWindow = 2, 100, time.Minute
+	u := &uploads{stages: map[string]*uploadStage{}, recent: map[string][]uploadEvent{}}
+	t0 := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
+	must(t, u.admit("run_w", 40, t0))
+	must(t, u.admit("run_w", 40, t0.Add(10*time.Second)))
+	code(t, u.admit("run_w", 1, t0.Add(30*time.Second)), apperr.CodeRateLimited) // two files in the window
+	code(t, u.admit("run_w", 1, t0.Add(59*time.Second)), apperr.CodeRateLimited)
+	must(t, u.admit("run_w", 40, t0.Add(time.Minute))) // the first has left the window
+	code(t, u.admit("run_w", 1, t0.Add(65*time.Second)), apperr.CodeRateLimited)
+	// Bytes: 40 (t0+10s, still counted) + 40 leaves 20; 21 more is over.
+	u = &uploads{stages: map[string]*uploadStage{}, recent: map[string][]uploadEvent{}}
+	uploadMaxPerWindow = 10
+	must(t, u.admit("run_w", 80, t0))
+	code(t, u.admit("run_w", 21, t0.Add(time.Second)), apperr.CodeRateLimited)
+	must(t, u.admit("run_w", 100, t0.Add(time.Minute)))
+	if len(u.recent["run_w"]) != 1 {
+		t.Fatalf("old events kept: %+v", u.recent["run_w"])
+	}
+}
+
+// ADR-0109: recording the same stage twice at once records it once; the other call finds it gone.
+func TestUploadStageIsTakenOnceConcurrently(t *testing.T) {
+	f := newUploadFx(t, 4<<20, 64<<20)
+	if ack := f.stage(f.wrk, "stage_once1", randomPNG(1000), 1<<20); !ack.Done {
+		t.Fatalf("stage: %+v", ack)
+	}
+	const n = 8
+	errs := make(chan error, n)
+	start := make(chan struct{})
+	for range n {
+		go func() {
+			<-start
+			b, _ := json.Marshal(map[string]any{"path": "x.png", "stage": "stage_once1"})
+			_, err := f.r.Dispatch(f.ctx, f.wrk, proto.ToolAttachmentUpload, b)
+			errs <- err
+		}()
+	}
+	close(start)
+	ok := 0
+	for range n {
+		if err := <-errs; err == nil {
+			ok++
+		} else if apperr.CodeOf(err) != apperr.CodeNotFound {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+	if ok != 1 {
+		t.Fatalf("%d calls recorded the stage, want exactly 1", ok)
+	}
+}

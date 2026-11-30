@@ -34,6 +34,9 @@ import (
 // FIFO swapped in is refused, not waited on). The harness configuration folders (instances/*/claude and
 // instances/*/codex), which hold the instances' logins and settings, are never uploaded, whatever the path.
 
+// uploadBeforeOpen is a test hook that runs between the check of the file and its opening.
+var uploadBeforeOpen func()
+
 // maxUploadBytes bounds one file the node reads for an upload (central's own upload limit, 25 MiB by default, is
 // checked before any byte is sent).
 const maxUploadBytes = maxSaveBytes
@@ -224,7 +227,7 @@ func (a *Agent) openUpload(ctx context.Context, r runRow, p string) (*os.File, i
 		return nil, 0, "", uploadRefused("it is outside your working folder and your instance folder")
 	}
 	parts := strings.Split(filepath.ToSlash(rel), "/")
-	if len(parts) >= 3 && parts[0] == "instances" && (parts[2] == "claude" || parts[2] == "codex") {
+	if len(parts) >= 3 && parts[0] == "instances" && (strings.EqualFold(parts[2], "claude") || strings.EqualFold(parts[2], "codex")) {
 		return nil, 0, "", uploadRefused("harness configuration folders (which hold logins and settings) are never uploaded")
 	}
 	cur, err := os.OpenRoot(filepath.Join(a.o.DataDir, "spaces"))
@@ -252,7 +255,13 @@ func (a *Agent) openUpload(ctx context.Context, r runRow, p string) (*os.File, i
 	if !li.Mode().IsRegular() {
 		return nil, 0, "", uploadRefused("it is not a regular file (a link, folder, device, FIFO or socket is never uploaded)")
 	}
-	// O_NOFOLLOW and O_NONBLOCK: a link or a FIFO swapped in after the check is refused, never followed or waited on.
+	// O_NONBLOCK keeps a FIFO swapped in after the check from being waited on. O_NOFOLLOW is requested too, but
+	// os.Root.OpenFile is not relied on to refuse every swap (a link may be followed where the platform doesn't honour it),
+	// so the protection that always holds is the comparison below: the opened file must be the very file that was
+	// checked (os.SameFile), which a link to or a replacement by another file never is.
+	if uploadBeforeOpen != nil {
+		uploadBeforeOpen()
+	}
 	f, err := cur.OpenFile(final, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, 0, "", uploadRefused("it could not be opened (it may have been replaced by a link)")

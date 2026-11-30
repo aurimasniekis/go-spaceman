@@ -328,3 +328,74 @@ func TestSendStagePartWaitsForItsAck(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+// ADR-0109: a final component replaced between the check and the open is refused: a link (O_NOFOLLOW makes the open
+// fail where the platform honours it) and a different regular file (only the SameFile check refuses that one, and it
+// is the guard where a link would be followed).
+func TestUploadRefusesAFileSwappedInBeforeOpen(t *testing.T) {
+	for _, tc := range []string{"link", "other regular file"} {
+		t.Run(tc, func(t *testing.T) {
+			e := newUploadEnv(t)
+			writeUpFile(t, filepath.Join(e.work, "shot.png"), pngBytes(t, 100))
+			other := filepath.Join(e.work, "other.png") // a regular file with one name, inside the folders
+			writeUpFile(t, other, pngBytes(t, 50))
+			uploadBeforeOpen = func() {
+				p := filepath.Join(e.work, "shot.png")
+				_ = os.Remove(p)
+				if tc == "link" {
+					_ = os.Symlink(other, p)
+				} else {
+					_ = os.Rename(other, p)
+				}
+			}
+			defer func() { uploadBeforeOpen = nil }()
+			res := e.upload(map[string]any{"path": "shot.png"})
+			if res.OK || res.Code != string(apperr.CodeInvalid) || e.c.parts != 0 || e.c.call != nil {
+				t.Fatalf("swapped %s: %+v (%d parts)", tc, res, e.c.parts)
+			}
+			if tc != "link" && !strings.Contains(res.Error, "changed while it was opened") {
+				t.Fatalf("swapped %s: %q", tc, res.Error)
+			}
+		})
+	}
+}
+
+// ADR-0109: the claude and codex folders are never uploaded, in any letter case (case-insensitive file systems).
+func TestUploadRefusesHarnessConfigNames(t *testing.T) {
+	e := newUploadEnv(t)
+	for _, d := range []string{"claude", "codex", "Claude", "CODEX", "Codex"} {
+		writeUpFile(t, filepath.Join(e.inst, d, "auth.json"), []byte("secret"))
+		for _, p := range []string{filepath.Join(e.inst, d, "auth.json"), filepath.Join("..", "x")} {
+			if p[0] != '/' {
+				continue
+			}
+			res := e.upload(map[string]any{"path": p})
+			if res.OK || !strings.Contains(res.Error, "harness configuration") || e.c.parts != 0 {
+				t.Fatalf("%s: %+v", p, res)
+			}
+		}
+	}
+}
+
+// ADR-0109: a file that gets shorter during the read is refused at once, not waited on.
+func TestUploadShrinkingFileFailsFast(t *testing.T) {
+	e := newUploadEnv(t)
+	p := filepath.Join(e.work, "big.bin")
+	writeUpFile(t, p, pngBytes(t, 3*proto.AttachmentChunkBytes))
+	e.c.answer = func(st proto.AttachmentStage) *proto.AttachmentStageAck {
+		if st.Offset == 0 {
+			_ = os.Truncate(p, 10)
+		}
+		return nil
+	}
+	done := make(chan bridgeResponse, 1)
+	go func() { done <- e.upload(map[string]any{"path": "big.bin"}) }()
+	select {
+	case res := <-done:
+		if res.OK || !strings.Contains(res.Error, "got shorter") || e.c.parts != 1 || e.c.call != nil {
+			t.Fatalf("%+v (%d parts)", res, e.c.parts)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the upload of a shrinking file did not fail fast")
+	}
+}
