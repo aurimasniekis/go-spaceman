@@ -26,6 +26,11 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **The node agent warns when Claude Code stops at a rate limit that the usage-limit scan doesn't recognise.** A
+  StopFailure hook with `rate_limit` whose transcript scan finds no usage-limit record now logs a warning with the run
+  ID and the harness version. Before, a field renamed by a newer Claude Code would have stopped limit detection
+  silently, leaving runs idle at their limit without parking or switching. Claude Code 2.1.332's record format is
+  checked and recorded in the harness contract: detection still matches it.
 - **An interrupted first-time memory setup is now repaired on the next launch.** A launch that stopped after the checkout's setup began (an error, the deadline, a crash or a restart) left an empty checkout or a shared repository without `main`. The next launch fetches shared `main` into an unborn checkout that has no files of its own (a checkout with staged or untracked files is left for the checkpoint's merge, so nothing local is lost) or seeds it when missing, and a checkpoint creates `main` when the shared repository has none.
 - **A cancelled memory flush no longer leaves `.git/index.lock` in an instance checkout.** Cancelling a flush (a
   shutdown or a dropped connection) signalled the git running in a checkout, and a git stopped while writing the index

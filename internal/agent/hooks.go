@@ -71,8 +71,30 @@ func (a *Agent) stopFailureIntake(ctx context.Context, req bridgeRequest) bridge
 		a.forgetHookData(req.Run)
 		return bridgeResponse{OK: true}
 	}
-	a.goTrack(func() { a.limitScan(context.WithoutCancel(ctx), req.Run, false) })
+	limit := f.Error == "rate_limit"
+	a.goTrack(func() {
+		bctx := context.WithoutCancel(ctx)
+		a.limitScan(bctx, req.Run, false)
+		if limit {
+			a.limitDrift(bctx, req.Run)
+		}
+	})
 	return bridgeResponse{OK: true}
+}
+
+// limitDrift warns when Claude Code said a turn stopped at a rate limit (StopFailure error rate_limit) and the scan that
+// hook started found no open usage limit. Detection reads typed transcript fields recorded for the versions in
+// docs/contracts/harnesses.md: a field a newer Claude Code renames would otherwise stop it silently, and the run would sit
+// idle at its limit without being parked, switched or shown as limited. A rate limit that is not a usage limit (a
+// transient 429 that outlived Claude Code's retries) lands here too, so this is a signal for the operator, never a limit.
+// Shapes only: the run and the harness version.
+func (a *Agent) limitDrift(ctx context.Context, runID string) {
+	r, err := a.j.getRun(ctx, runID)
+	if err != nil || ended(r.State) || r.Harness != harness.KindClaude || r.Limit.Kind != "" {
+		return
+	}
+	a.log.Warn("claude stopped at a rate limit but its transcript holds no recognised usage-limit record; "+
+		"check the harness contract for this version", slog.String(obs.FieldRunID, runID), slog.String("harness.version", r.Bin.Version))
 }
 
 func (a *Agent) statusLineIntake(ctx context.Context, req bridgeRequest) bridgeResponse {
