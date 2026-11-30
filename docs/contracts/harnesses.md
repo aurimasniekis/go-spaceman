@@ -623,6 +623,51 @@ Quota board).
 - Claude Code's retry count comes from `CLAUDE_CODE_MAX_RETRIES` (default 10 attempts, as observed); SpaceMan doesn't
   set it.
 
+## Usage limits on 2.1.332 (2026-11-30)
+
+Re-check of the section above for ADR-0079, after an operator report of runs sitting idle at a limit. The node runs
+Claude Code **2.1.332** (`<data dir>/harness/claude-code/2.1.332/claude`). **Labels** as above: **transcripts** = 481
+files under the spaces' `instances/<ins>/claude/projects/<proj>/*.jsonl`, every record `version: "2.1.332"`, written
+2026-11-28 to 2026-11-30, scanned read-only with `python3 -I` (keys, enum values and counts only; nothing private is
+copied here); **binary** = read from the 2.1.332 binary, not exercised.
+
+**Unchanged (what the scan reads):**
+- Error path: 13 records, all `five_hour`, each with `isApiErrorMessage: true`, `error: "rate_limit"`, `apiErrorStatus:
+  429`, `apiError: "usage_limit_reached"` and an integer `resetsAt` in both `quotaLimits` and
+  `apiErrorParams.rate_limit_info` (**transcripts**).
+- Wrap-up path: `usageLimitNote` `wrap_up` (13) and `release` (11) on meta user records; the binary still has
+  `wrap_up`, `release` and `near_limit` (**transcripts**, **binary**).
+- Auto-continue: 9 `origin.kind: "auto-continuation"` turns (`turnOrigin: "auto_continuation"`) (**transcripts**).
+- StopFailure `error` values: the same 13 as 2.1.325 (**binary**). No other API-error record appears in these
+  transcripts: no overload, server or authentication error was recorded in the period.
+- The node agent's journal had a limit for every limit event above, on the right run, with the transcript's `since`.
+
+**New fields, not read:** the error record adds `apiErrorType: "rate_limit_error"`, `madeBy` (`"other"` on the error
+record, `"model"` on replies), `perTurnEffort`, `dataFlowOn` and `session_id`; `quotaLimits` sometimes adds
+`lowPriorityOffer`, `lowPriorityMaxWaitSeconds` and `lowPriorityRetryAfterSeconds` (**transcripts**). The test
+`TestLimitParserClaude2_1_332` (internal/agent) feeds these shapes to the scan.
+
+**Changed wording (never parsed):**
+- Arm: "Usage limit reached · set to continue automatically at <t>" (was "… continuing automatically at …"), and "Usage
+  limit reached again · set to continue automatically …" (**transcripts**).
+- A **cancel** record: "Automatic continue cancelled · /rate-limit-options to wait again", 10 times. In all 10 the node
+  journal shows the run killed 15–16 s later, and in 8 a new run of the same instance followed within 2 minutes. This is
+  SpaceMan's interrupt before it parks a run or switches its account (ADR-0079, ADR-0090). It cancels the timer, which is
+  intended because the process ends anyway. In the other 2, no run of the instance followed. The node can't tell whether
+  the wait was cancelled, the task moved, or control or an operator stopped the run (**transcripts** + node journal).
+- Other stop and cancel reasons in the binary (**binary**): "your login changed or ended · send a prompt to continue",
+  "the continuation was blocked before it reached the model … send a prompt to continue", "stopped after repeated
+  usage-limit hits", "the usage limit now resets more than 24 hours out", "Automatic continue was turned off", and
+  "exited during the wait" / "relaunched during the wait". **In each of these the process stays up (or comes back)
+  without a timer, and the transcript still shows the limit open.** A run that stays alive this way waits for typed
+  input. ADR-0079 keeps it limit-waiting until `since + keep_alive_max`, even when the reset has passed (see the
+  findings of the 2026-11-30 investigation).
+
+**Drift guard:** a StopFailure with `error: "rate_limit"` whose scan finds no open limit now logs a warning on the
+node ("claude stopped at a rate limit but its transcript holds no recognised usage-limit record"), with the run ID and
+the harness version only. A renamed field then shows up in the node log. A plain 429 that outlived Claude Code's retries
+also logs it.
+
 ## Status line and StopFailure hook (2.1.325, live, no credentials)
 
 - Print mode (`claude -p`) never runs the `statusLine` command. Interactive Claude Code under a pseudo-terminal runs it at
