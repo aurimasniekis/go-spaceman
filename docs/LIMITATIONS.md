@@ -604,7 +604,8 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   state: work it cannot see (a pull request waiting for a person, a repository change) is not backlog. Restarting
   control on escalation is off by default and stays within the supervisor's restart budget. It is on by default for
   nudging: set `control_watchdog_minutes` to 0 to turn it off. A control waiting at its prompt on background shells or
-  monitors is reminded (ADR-0110); one busy with a background agent is not, until the agent ends. Simulated evidence
+  monitors is reminded (ADR-0110), and so is a Claude Code control in the middle of a turn while
+  `notice_while_working` is on (the reminder is queued). Simulated evidence
   only (fake clock, scripted runs).
 - **Runs an agent restart stopped are resumed a limited number of times** (ADR-0098). At most 3 automatic resumes per
   chain (a resumed run that lived 30 minutes starts again); then the task goes back to `ready` and control is told. A
@@ -724,13 +725,15 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
 - **Terminal notices need an idle program.** Notices are typed only when the harness reports idle or done through
   OSC 7501; a program that never reports status gets no notices and must call `spaceman_messages` itself. herdr-core's
   own gate accepts only idle, so a `done` program gets the notice ungated after a fresh status check (ADR-0052).
-  A turn in progress, and a run busy with a background agent (plain `working`), get no notice until they finish:
-  typing then can answer a permission prompt that opens before the core presses Enter (ADR-0110).
-- **A notice can still meet a prompt that opens as it is typed** (ADR-0110). herdr-core checks the status, pastes, then
-  presses Enter about 250 ms later. If a program that was idle, done or waiting on background tasks starts a turn on its
-  own in that window (a background task's notification) and the turn reaches a permission prompt, the notice's Enter
-  answers it with its default. Seen with a turn in progress, never on this path; closing it needs a send in herdr-core
-  that re-checks the status at Enter.
+  With `notice_while_working` on (the default), a Claude Code run in the middle of a turn also gets a notice, which
+  Claude Code queues; other harnesses, and every run with the switch off, wait until the program is at its prompt.
+- **A notice typed into a working turn can approve a permission prompt (accepted risk, ADR-0110).** herdr-core checks
+  the status, pastes, then presses Enter about 250 ms later. A permission prompt that opens in between is answered by
+  that Enter with its default ("Yes"), and the tool call runs (6 of 33 timed sends in a live check). The operator
+  accepted this on 2026-11-30; set `notice_while_working` to 0 for a space that cannot. The same, narrower window
+  exists for a program at its prompt that starts a turn by itself (a background task's notification). Closing it needs
+  a send in herdr-core that re-checks the status at Enter. At most one notice is queued per run while it works (until
+  its turn advances or it fetches its messages); the mark is in central's memory, so a restart may add one more.
 - **Native harness messaging is not used.** Claude Code's and Codex's own messaging features are not verified across
   standalone runs, so SpaceMan does not rely on them (SM-COMM-003).
 - **Schema forms cover common fields.** Strings (with formats and enums), numbers, booleans and string lists render as

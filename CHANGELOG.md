@@ -14,6 +14,13 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **Notices reach a Claude Code run in the middle of a turn** (ADR-0110, **security-relevant**). A run busy with a
+  background agent, subagent or workflow, or mid-turn, used to get no message notice until the work ended, and the
+  control watchdog never reminded a control that was working or waiting on background shells. Now the one-line notice
+  is typed anyway and Claude Code queues it, at most one per run until its turn advances or it reads its messages; the
+  watchdog reminds such a control the same way. Dialogs, takeovers, usage-limit waits and other harnesses are never
+  typed into. **Accepted risk:** a permission prompt that opens just as the notice is typed is approved by its Enter (a
+  live check approved 6 of 33 timed sends). The new space limit `notice_while_working` (default on) turns it off.
 - **Agents can attach files they produced.** The new agent tool `spaceman_attachment_upload` uploads a file from the
   run's working folder (its worktree) or its own instance folder, such as a screenshot, an image, a log or a report, as
   an attachment of the space, and returns its ID and `spaceman://attachment/<id>` reference (ADR-0109). The node agent
@@ -26,11 +33,6 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
-- **The control watchdog reminds a control that waits on background tasks.** A control whose turn had finished while
-  background shells or monitors it started kept running counted as busy, so a stalled one was never reminded or
-  escalated. It is now treated like an idle control, the same state in which it already gets message notices
-  (ADR-0110). Notices are still not typed into a turn in progress: a live check showed that a permission prompt
-  opening just as a notice is typed is answered by the notice's Enter.
 - **An interrupted first-time memory setup is now repaired on the next launch.** A launch that stopped after the checkout's setup began (an error, the deadline, a crash or a restart) left an empty checkout or a shared repository without `main`. The next launch fetches shared `main` into an unborn checkout that has no files of its own (a checkout with staged or untracked files is left for the checkpoint's merge, so nothing local is lost) or seeds it when missing, and a checkpoint creates `main` when the shared repository has none.
 - **A cancelled memory flush no longer leaves `.git/index.lock` in an instance checkout.** Cancelling a flush (a
   shutdown or a dropped connection) signalled the git running in a checkout, and a git stopped while writing the index

@@ -176,9 +176,10 @@ for this inspection. Real-run evidence is recorded in `docs/TRACEABILITY.md` onc
       `is_error: false`, its file created) and the notice text was lost. Sends earlier than that were queued and the
       dialog waited; later ones were refused as `blocked`. No SpaceMan-side status check can close this window: it
       is inside `terminal.send` and inside Claude Code's input handling.
-    - **Consequence (ADR-0110):** notices are **not** typed into a `working` program (ADR-0100's gate stays). Typing during a turn
-      would need the core to recheck the status at Enter atomically with the program (or a harness-native queue that
-      is not terminal input). The same window exists, much narrower, for a `done` or `background` program whose own
+    - **Consequence (ADR-0110):** the operator accepted this risk (2026-11-30). With `notice_while_working` on (the
+      default), notices are typed into a Claude Code program reporting `working` with no kind (herdr-core `if:
+      working`), at most one per turn; never into `blocked` or any kind. Closing the window needs the core to re-check
+      the status at Enter (or a harness-native queue that is not terminal input). The same window exists, much narrower, for a `done` or `background` program whose own
       background-task notification starts a turn that reaches an approval within the same ~250 ms.
 - **Hidden flags:** `--channels`, `--dangerously-load-development-channels` (strings only, so **not** relied on until verified).
 - **Print mode:** `-p`, `--output-format stream-json`, `--max-budget-usd`. Used only by opt-in real tests, never for managed runs, which are interactive in hc.
