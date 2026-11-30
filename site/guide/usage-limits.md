@@ -282,7 +282,8 @@ run is parked, saying when it resumes and when its task would be given back; and
 Don't relaunch or reassign a parked run's task: its wait brings it back. See
 [Control and workers](./control).
 
-**People** are told about two things: a long wait for one account, and a whole pool at its limit (see
+**People** are also told when a control run stays at an open limit 15 minutes after its known reset with no park, wait or
+account switch scheduled: one notice per limit window (see [Control and workers](./control)). **People** are otherwise told about two things: a long wait for one account, and a whole pool at its limit (see
 [above](#when-the-whole-pool-is-at-its-limit)). For a long wait, when an account (or the Harbor Pilot gateway) is held until a reset more
 than **12 hours** away (`usage_limit_notify_after_hours`), typically a weekly limit, the space gets one **human action**:
 an informational message from SpaceMan ("Usage limits") with normal priority, in the space's Needs-you list. It names

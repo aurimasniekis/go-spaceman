@@ -7793,6 +7793,20 @@
 - **`spaceman_runs_list`** shows `turn` only; the earlier `not_started` flag used turn 0 alone and is dropped.
 - **Not a security-relevant change.**
 
+#### ADR-0099 addendum — a control left at its usage limit past the reset
+
+- **Why.** The watchdog leaves a limited control alone (the guard of decision 4), so a control idling at an open limit
+  long after its known reset, with nothing scheduled to bring it back, was reported by nothing. Complements ADR-0079
+  (park a live run a grace after its known reset: `fleet.LimitResetGrace`).
+- **What.** Every pass, for a space's live control run (desired and observed `running`) whose limit has a known reset
+  that passed by `fleet.LimitResetGrace` plus 5 minutes, and with no limit wait for the run, no active control wait in
+  the space and no armed account switch, the space's people get one informational human action naming the space, the
+  account and the limit kind (an unknown kind reads "a usage limit"). It does not depend on `control_watchdog_nudges`.
+- **Restarts.** Dedup is durable per run and limit window (`control-limited:<run>:<limit since>`), so a restart of
+  central raises nothing twice. Also, the notice waits until 5 minutes after central started (as the worker checks do),
+  so a run the limit-wait job parks on its first round after downtime is not reported.
+- **Not covered.** A limit with no known reset (the keep-alive and probes own it).
+
 #### ADR-0099 addendum — worker hand-back check (`worker_idle_watchdog_minutes`)
 
 - **Why.** Workers, smaller models especially, end their turn without calling `spaceman_task_set_status` or messaging
@@ -7847,6 +7861,19 @@
   is acknowledged or resolved; control starting again reads it through its inbox, so the worker is not reminded in the
   meantime. Not changed.
 - The query for a run's messages to control uses `ix_messages_from` (migration 0066).
+- **Stuck runs (limited past the reset, or idle with an account failure).** The same limit also drives a second check,
+  with the same `N` and the same pass. A live worker run whose open usage limit has a known reset that passed `N` minutes plus the park grace (10 minutes, `fleet.LimitResetGrace`, after which SpaceMan parks the run itself, so the two never race)
+  ago, or that is idle for `N` minutes with an account-level failure class (`authentication_failed`,
+  `oauth_org_not_allowed`, `account_on_hold`, `billing_error`, `cloud_credential_error`, `verification_required`) and no
+  running task, gets control one notice naming the run, its task, the class and the time. The hand-back check skips a run
+  with an open limit, so nothing else covers it. A run whose task is running is the hand-back check's: its second-stage
+  notice now names the run's failure class, and the stuck check stays out, so control gets one message for one failure. The
+  transient classes (`overloaded`, `server_error`, `max_output_tokens`, `unknown`) and the request-shaped ones never flag a
+  run; a limit with no known reset never does. A run already parked in a limit wait or with an armed account switch is
+  left to SpaceMan. Dedup keys are built from the run's durable data (the limit's first sighting; the failure class and the
+  run's finished turns), so a restart of central repeats nothing; the in-memory episode only times the failure's `N`
+  minutes, which start again after a restart. A new finished turn that fails again is a new failure and a new notice.
+  Open: a run that PR #446's park-after-reset schedule is about to move is not skipped yet (TODO in the code).
 - **Not a security-relevant change:** no requirement, guarantee or default is relaxed. The reminder is safe input with
   only the task's ID, refused during takeovers and usage limits like every notice.
 
