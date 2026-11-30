@@ -8856,9 +8856,9 @@
   8. **Store.** Migration 0074 rebuilds `usage_limits` (kind and source CHECKs) and `account_switches` (cause CHECK)
      and adds `runs.failure_at`, `failure_since`, `failure_retries`, `turn_ended_at` (when central stored the run's
      latest finished turn) and `account_refused` (the run stored an account class). Forward-only.
-  9. **Ordered evidence of a clean turn** (review of PR 447, round 2). The runner advances a run's turn counter at
-     every working-to-idle transition, a turn that stops with a StopFailure included, and the class reaches central over
-     the hook bridge separately from the status: it can arrive after the turn's idle report, or never (bridge down, node
+  9. **Ordered evidence of a clean turn** (review of PR 447, round 2). The runner advances a run's turn counter at every
+     working-to-idle transition, a turn that stops with a StopFailure included, and the class reaches central over the
+     hook bridge separately from the status: it can arrive after the turn's idle report, or never (bridge down, node
      restarted). So the failed turn's own idle report is never evidence that it finished without a failure; trusting it
      let every failed retry turn reset its episode (the retry cap never took effect) and let a failed turn clear the
      account's holds in every space. A turn counts as finished without a failure only at the start of the next one: a
@@ -8866,14 +8866,14 @@
      unseen), at least 30 s after the report that ended the turn, with no class stored or reported and no usage limit.
      The settle time covers a class that is merely late: the node attributes a class that arrives once the next turn has
      started to that turn, and central then sees it before the turn after. A class that is lost outright (the hook
-     bridge down or the node restarted, and central disconnected when the next turn starts) can't be told from a clean
-     turn by any ordering, so a run that ever stored an account class is never evidence about its account
-     (`runs.account_refused`): the failing run can't clear its own hold, and another run whose hook is lost clears it
-     only as any healthy run would. Missing evidence (a fast idle-to-working that central saw only as `working`, a
-     background status) is simply no evidence: the hold waits for another run, a secret rotation, an operator or its
-     expiry, and the episode keeps its count. Rejected: requiring proof of API progress (the status line's usage windows
-     are drawn on the node at an unknown time, ADR-0079 amendment) and a confirmation report from the node (the node
-     can't order the hook against the status either).
+     bridge down, or the node restarted or disconnected from central before reporting it and the next turn started)
+     can't be told from a clean turn by any ordering, so a run that ever stored an account class is never evidence about
+     its account (`runs.account_refused`): the failing run can't clear its own hold, and another run whose hook is lost
+     clears it only as any healthy run would. Missing evidence (a fast idle-to-working that central saw only as
+     `working`, a background status) is simply no evidence: the hold waits for another run, a secret rotation, an
+     operator or its expiry, and the episode keeps its count. Rejected: requiring proof of API progress (the status
+     line's usage windows are drawn on the node at an unknown time, ADR-0079 amendment) and a confirmation report from
+     the node (the node can't order the hook against the status either).
 - **Trust.** Only the node that holds a run's lease can report for it (central fences reports by node and
   generation), and on the node only a caller with that run's bridge token, which is the run itself. So a run, or a
   prompt injection steering it, can hold the account it runs on, for at most 6 hours per hold across spaces, and move
