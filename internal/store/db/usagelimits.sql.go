@@ -1438,7 +1438,9 @@ func (q *Queries) ListUsageLimitsToTellPeople(ctx context.Context, arg ListUsage
 }
 
 const listWaitingLimitWaitsInSpace = `-- name: ListWaitingLimitWaitsInSpace :many
-SELECT id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id, resume_at, release_at, state, new_run_id, attempts, last_error, version, created_at, updated_at, switch_to_account_id, account_switch_id, cause FROM limit_waits WHERE space_id = ? AND state = 'waiting' AND resume_at > ? ORDER BY resume_at, id LIMIT ?
+SELECT w.id, w.space_id, w.run_id, w.task_id, w.run_kind, w.role, w.node_id, w.instance_id, w.harness, w.session_id, w.launch_json, w.usage_limit_id, w.resume_at, w.release_at, w.state, w.new_run_id, w.attempts, w.last_error, w.version, w.created_at, w.updated_at, w.switch_to_account_id, w.account_switch_id, w.cause FROM limit_waits w JOIN runs r ON r.id = w.run_id
+WHERE w.space_id = ? AND w.state = 'waiting' AND w.resume_at > ? AND w.cause = '' AND w.last_error IN ('', 'account_held') AND r.limit_kind <> ''
+ORDER BY w.resume_at, w.id LIMIT ?
 `
 
 type ListWaitingLimitWaitsInSpaceParams struct {
@@ -1447,7 +1449,7 @@ type ListWaitingLimitWaitsInSpaceParams struct {
 	Limit    int64
 }
 
-// A space's waiting waits not yet due: a pool change (an account bound, enabled, added to a role pool or its hold
+// A space's waiting waits not yet due that a pool change could wake (an account limit's, not put off for another reason): a pool change (an account bound, enabled, added to a role pool or its hold
 // cleared) may let them resume now (ADR-0090 amendment, pool widening).
 func (q *Queries) ListWaitingLimitWaitsInSpace(ctx context.Context, arg ListWaitingLimitWaitsInSpaceParams) ([]LimitWait, error) {
 	rows, err := q.db.QueryContext(ctx, listWaitingLimitWaitsInSpace, arg.SpaceID, arg.ResumeAt, arg.Limit)

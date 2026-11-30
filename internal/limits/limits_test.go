@@ -602,3 +602,46 @@ func TestWorktreeCleanupMessageLimit(t *testing.T) {
 		t.Fatalf("opt-out %+v", l)
 	}
 }
+
+// Turning usage-limit failover on, or loosening a switch guard, tells the owner of the switch (OnSwitchLoosened) so limited
+// runs are re-evaluated; tightening, an unrelated limit and an unchanged save do not.
+func TestSwitchLoosenedHook(t *testing.T) {
+	f := newFx(t)
+	var got []string
+	f.svc.OnSwitchLoosened = func(_ context.Context, spaceID string) { got = append(got, spaceID) }
+	version := int64(0)
+	set := func(vals map[string]int64) {
+		t.Helper()
+		_, err := f.svc.Set(f.ctx, admin, "spc_a", version, Input{Values: vals})
+		must(t, err)
+		version++
+	}
+	steps := []struct {
+		name string
+		vals map[string]int64
+		want int // calls so far
+	}{
+		{"an unrelated limit", map[string]int64{ConcurrentRuns: 3}, 0},
+		{"failover turned on", map[string]int64{ConcurrentRuns: 3, UsageLimitFailover: 1}, 1},
+		{"saved again unchanged", map[string]int64{ConcurrentRuns: 3, UsageLimitFailover: 1}, 1},
+		{"headroom gate raised", map[string]int64{ConcurrentRuns: 3, UsageLimitFailover: 1, UsageLimitMinHeadroomPercent: 30}, 1},
+		{"headroom gate lowered", map[string]int64{ConcurrentRuns: 3, UsageLimitFailover: 1, UsageLimitMinHeadroomPercent: 10}, 2},
+		{"headroom gate off", map[string]int64{ConcurrentRuns: 3, UsageLimitFailover: 1}, 3},
+		{"daily budget lowered", map[string]int64{ConcurrentRuns: 3, UsageLimitFailover: 1, UsageLimitSwitchMaxPerDay: 1}, 3},
+		{"daily budget raised", map[string]int64{ConcurrentRuns: 3, UsageLimitFailover: 1, UsageLimitSwitchMaxPerDay: 9}, 4},
+		{"near-reset window widened", map[string]int64{ConcurrentRuns: 3, UsageLimitFailover: 1, UsageLimitSwitchMaxPerDay: 9, UsageLimitWaitIfResetWithin: 60}, 4},
+		{"near-reset window narrowed", map[string]int64{ConcurrentRuns: 3, UsageLimitFailover: 1, UsageLimitSwitchMaxPerDay: 9, UsageLimitWaitIfResetWithin: 5}, 5},
+		{"failover turned off", map[string]int64{ConcurrentRuns: 3, UsageLimitSwitchMaxPerDay: 9, UsageLimitWaitIfResetWithin: 5}, 5},
+	}
+	for _, s := range steps {
+		set(s.vals)
+		if len(got) != s.want {
+			t.Fatalf("%s: %d calls, want %d", s.name, len(got), s.want)
+		}
+	}
+	for _, id := range got {
+		if id != "spc_a" {
+			t.Fatalf("space %q", id)
+		}
+	}
+}

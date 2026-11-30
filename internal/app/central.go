@@ -480,6 +480,7 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 	c.Accounts = accounts.New(st, c.Keyring, c.Audit, c.Changes)
 	// A wider account pool lets limited runs and waits move now (ADR-0090 amendment, pool widening).
 	c.Accounts.OnPoolChange = c.Fleet.PoolChanged
+	c.Limits.OnSwitchLoosened = func(ctx context.Context, spaceID string) { c.Fleet.PoolChanged(ctx, fleet.PoolChangeLimits, spaceID) }
 	c.Fleet.Hub().Secrets = func(ctx context.Context, run *fleet.Run) (map[string]string, error) {
 		if run.Launch.AccountRef == "" {
 			return nil, nil

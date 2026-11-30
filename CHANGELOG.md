@@ -30,9 +30,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   failover on, a run whose limit found no free account waited for its reset, or for the next probe (an hour or more)
   when the reset was unknown, even after an operator bound another account; a run kept alive at its limit was never
   moved. Now binding an account, enabling one, adding one to a role's pool, changing the pool's order or clearing an
-  account's hold re-checks the space right away: a parked run resumes on the new account within seconds, and a run kept
-  alive at its limit moves to it at its idle point. Every guard of a switch still applies (the role's pool, the daily
-  switch budget, holds, the headroom gate), nothing moves with failover off, and Harbor Pilot runs are unaffected. The
+  account's hold, or turning failover on in the space's limits (runs that hit their limit with it off), re-checks the space right away: a parked run resumes on the new account within seconds, and a run kept
+  alive at its limit moves to it at its idle point. Every guard of a switch still applies, to parked runs too (the
+  role's pool, the daily switch budget, a reset within the wait window, holds, the headroom gate), nothing moves with failover off, and Harbor Pilot runs are unaffected. The
   change is audited (`account.pool_widened`) and control gets one message per re-check that moved something (ADR-0090
   amendment).
 - **An interrupted first-time memory setup is now repaired on the next launch.** A launch that stopped after the checkout's setup began (an error, the deadline, a crash or a restart) left an empty checkout or a shared repository without `main`. The next launch fetches shared `main` into an unborn checkout that has no files of its own (a checkout with staged or untracked files is left for the checkpoint's merge, so nothing local is lost) or seeds it when missing, and a checkpoint creates `main` when the shared repository has none.

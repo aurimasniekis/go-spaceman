@@ -161,15 +161,13 @@ func (svc *Service) decideSwitchTx(ctx context.Context, tx *store.Tx, r db.Run, 
 		d.reason = SwitchNoSession // nothing to resume: the run waits
 		return d, nil
 	}
-	used, err := tx.Q.CountAccountSwitchesSince(ctx, db.CountAccountSwitchesSinceParams{SpaceID: r.SpaceID, InstanceID: r.InstanceID,
-		CreatedAt: tx.Now.Add(-switchBudgetWindow).UnixMicro()})
-	if err != nil {
+	if spent, err := svc.switchBudgetSpentTx(ctx, tx, r.SpaceID, r.InstanceID, ul); err != nil {
 		return d, err
-	}
-	if ul.SwitchMaxPerDay <= 0 || used >= int64(ul.SwitchMaxPerDay) {
+	} else if spent {
 		d.reason = SwitchBudgetSpent
 		return d, nil
 	}
+	var err error
 	if d.target, err = svc.switchTargetTx(ctx, tx, r.SpaceID, r.Harness, r.Role, from, ""); err != nil {
 		return d, err
 	}
@@ -177,6 +175,16 @@ func (svc *Service) decideSwitchTx(ctx context.Context, tx *store.Tx, r db.Run, 
 		d.reason = SwitchNoEligibleAccount
 	}
 	return d, nil
+}
+
+// switchBudgetSpentTx reports whether an instance has used its daily switch budget.
+func (svc *Service) switchBudgetSpentTx(ctx context.Context, tx *store.Tx, spaceID, instanceID string, ul UsageLimitSettings) (bool, error) {
+	used, err := tx.Q.CountAccountSwitchesSince(ctx, db.CountAccountSwitchesSinceParams{SpaceID: spaceID, InstanceID: instanceID,
+		CreatedAt: tx.Now.Add(-switchBudgetWindow).UnixMicro()})
+	if err != nil {
+		return false, err
+	}
+	return ul.SwitchMaxPerDay <= 0 || used >= int64(ul.SwitchMaxPerDay), nil
 }
 
 // switchTargetTx returns the account a switch away from from moves to: prefer when it is still eligible, otherwise the

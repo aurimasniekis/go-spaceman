@@ -381,8 +381,8 @@ func (sv *Supervisor) TellPoolExhausted(ctx context.Context) (int, error) {
 
 // OnPoolWidenedTx tells control, once per pool re-evaluation that moved something, that runs waiting at a usage limit
 // continue on an account that just joined their pool (fleet OnPoolWidenedTx, ADR-0090 amendment). Each resume and
-// switch still gets its own message; this one says why it came early. The key is the first wait or switch it names,
-// so the same work is never announced twice.
+// switch still gets its own message; this one says why it came early. The key is the first wait or switch it names
+// (a wait with its version, so one woken again later is announced again), so the same work is never announced twice.
 func (sv *Supervisor) OnPoolWidenedTx(ctx context.Context, tx *store.Tx, ev fleet.PoolWidened) error {
 	if len(ev.Woken)+len(ev.Armed) == 0 {
 		return nil
@@ -392,6 +392,7 @@ func (sv *Supervisor) OnPoolWidenedTx(ctx context.Context, tx *store.Tx, ev flee
 		fleet.PoolChangeRolePool:      "a role's account pool changed",
 		fleet.PoolChangeAccountEnable: "an account was enabled",
 		fleet.PoolChangeHoldCleared:   "an operator cleared an account's usage-limit hold",
+		fleet.PoolChangeLimits:        "the space's usage-limit failover or switch limits changed",
 	}[ev.Cause]
 	if why == "" {
 		why = "the space's account pool changed"
@@ -402,7 +403,7 @@ func (sv *Supervisor) OnPoolWidenedTx(ctx context.Context, tx *store.Tx, ev flee
 		runs := make([]string, 0, len(ev.Woken))
 		for _, w := range ev.Woken {
 			runs = append(runs, fmt.Sprintf("%s (%s)", w.RunID, w.Role))
-			keys = append(keys, w.ID)
+			keys = append(keys, fmt.Sprintf("%s@%d", w.ID, w.Version)) // a wait woken again later is a new episode
 		}
 		parts = append(parts, fmt.Sprintf("%d parked run(s) resume now instead of at their reset: %s.", len(ev.Woken), strings.Join(runs, ", ")))
 	}

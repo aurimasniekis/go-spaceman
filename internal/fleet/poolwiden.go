@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/obs"
@@ -19,10 +20,15 @@ import (
 // moved up the pool's order, or its hold cleared by an operator) would only be used when that time came, hours later,
 // and a live run kept alive at its limit whose switch fell back for no_eligible_account would never be moved.
 //
+// Turning failover on, or loosening a switch guard (the headroom gate, the daily budget, the near-reset window), in a
+// space's limits is such a change too (PoolChangeLimits): runs that hit a limit while failover was off have no switch
+// record and no wait, only their limit.
+//
 // So every such change re-evaluates the space after it commits, in one transaction per space, with failover on only:
 //   - A waiting limit wait of an account limit (a direct launch, its cause a usage limit, not put off for a reason the
 //     pool can't fix) whose pool now has an eligible account other than the limited one (the switch's own rules:
-//     bound, enabled, in the role's pool, no open hold, the headroom gate) is made due now. The wait job's claim
+//     bound, enabled, in the role's pool, no open hold, the headroom gate), whose reset isn't within
+//     usage_limit_wait_if_reset_within and whose instance has daily switch budget left, is made due now. The wait job's claim
 //     transaction re-resolves the account as it always does, so the resume runs on the new account.
 //   - A live run at its account limit with no active switch of its instance is decided again exactly as its report
 //     decided it (decideSwitchTx: failover, the run kind, a near reset, its session, the daily budget, the role's pool),
@@ -40,6 +46,7 @@ const (
 	PoolChangeRolePool      = "role_pool"
 	PoolChangeAccountEnable = "account_enabled"
 	PoolChangeHoldCleared   = "hold_cleared"
+	PoolChangeLimits        = "limits" // the space's limits turned failover on or loosened a switch guard
 )
 
 // PoolWidened is what one pool re-evaluation did in a space (Options.OnPoolWidenedTx).
@@ -167,6 +174,14 @@ func (svc *Service) wakeableTx(ctx context.Context, tx *store.Tx, w db.LimitWait
 	scope, from, _, ok := limitScope(old, old.LimitKind)
 	if !ok || old.LimitKind == "" || scope != LimitScopeAccount {
 		return false, nil
+	}
+	// The switch's own guards (decideSwitchTx): a reset within the window is waited for, and an instance that spent its
+	// daily budget isn't moved again.
+	if old.LimitResetsAt.Valid && time.UnixMicro(old.LimitResetsAt.Int64).Sub(tx.Now) <= ul.WaitIfResetWithin {
+		return false, nil
+	}
+	if spent, err := svc.switchBudgetSpentTx(ctx, tx, w.SpaceID, w.InstanceID, ul); err != nil || spent {
+		return false, err
 	}
 	target, err := svc.freeTargetTx(ctx, tx, ul, w.SpaceID, w.Harness, w.Role, from)
 	return target != "", err

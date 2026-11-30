@@ -296,6 +296,10 @@ type Service struct {
 	Stop func(ctx context.Context, actor audit.Actor, runID, reason string) error
 	// Notify sends a notification to a space's operators (and to control when toControl), deduplicated by key.
 	Notify func(ctx context.Context, spaceID, subject, body, key string, toControl bool) error
+	// OnSwitchLoosened is called after a commit that turned usage-limit failover on or loosened a switch guard (the
+	// headroom gate, the daily switch budget, the near-reset window): limited runs and waits of the space are
+	// re-evaluated (ADR-0090 amendment). Nil: nothing is.
+	OnSwitchLoosened func(ctx context.Context, spaceID string)
 	// OnChange is called after a commit that changed limits (wakes the deadline timer).
 	OnChange func()
 	// AuditDays is the installation's audit retention (config retention.audit_days; 0 keeps), shown with the limits.
@@ -536,7 +540,7 @@ func (svc *Service) Set(ctx context.Context, actor audit.Actor, spaceID string, 
 		return nil, err
 	}
 	js, _ := json.Marshal(in.Values)
-	var lowered bool
+	var lowered, loosened bool
 	err := svc.s.W().TxNamed(ctx, "limits.set", func(tx *store.Tx) error {
 		if _, err := tx.Q.GetSpace(ctx, spaceID); err != nil {
 			return apperr.New(apperr.CodeNotFound, "space not found")
@@ -582,6 +586,7 @@ func (svc *Service) Set(ctx context.Context, actor audit.Actor, spaceID string, 
 			}
 		}
 		lowered = after.Get(ConcurrentRuns) < before.Get(ConcurrentRuns)
+		loosened = switchLoosened(before, after)
 		if err := svc.changes.Record(ctx, tx, spaceID, "space_limits", spaceID, action, next); err != nil {
 			return err
 		}
@@ -598,7 +603,25 @@ func (svc *Service) Set(ctx context.Context, actor audit.Actor, spaceID string, 
 	if lowered && in.OnLower == Stop {
 		svc.stopBeyond(ctx, actor, spaceID)
 	}
+	if loosened && svc.OnSwitchLoosened != nil {
+		svc.OnSwitchLoosened(ctx, spaceID)
+	}
 	return svc.Effective(ctx, spaceID)
+}
+
+// switchLoosened reports whether a change turned usage-limit failover on or let more runs switch: a lower headroom gate
+// (0 is off), a larger daily budget, or a smaller near-reset window.
+func switchLoosened(before, after Values) bool {
+	gate := func(v int64) int64 {
+		if v <= 0 {
+			return 0
+		}
+		return v
+	}
+	return (before.Get(UsageLimitFailover) == 0 && after.Get(UsageLimitFailover) != 0) ||
+		gate(after.Get(UsageLimitMinHeadroomPercent)) < gate(before.Get(UsageLimitMinHeadroomPercent)) ||
+		after.Get(UsageLimitSwitchMaxPerDay) > before.Get(UsageLimitSwitchMaxPerDay) ||
+		after.Get(UsageLimitWaitIfResetWithin) < before.Get(UsageLimitWaitIfResetWithin)
 }
 
 // stopBeyond stops the newest worker and diagnostic runs beyond the space's concurrency limit (on_lower=stop).

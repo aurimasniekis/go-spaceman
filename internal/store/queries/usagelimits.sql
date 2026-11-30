@@ -188,10 +188,12 @@ ORDER BY resume_at, id LIMIT sqlc.arg(lim);
 UPDATE runs SET failure = sqlc.arg(failure), version = version + 1, updated_at = sqlc.arg(now)
 WHERE id = sqlc.arg(id) AND generation = sqlc.arg(generation) AND failure != sqlc.arg(failure);
 
--- A space's waiting waits not yet due: a pool change (an account bound, enabled, added to a role pool or its hold
+-- A space's waiting waits not yet due that a pool change could wake (an account limit's, not put off for another reason): a pool change (an account bound, enabled, added to a role pool or its hold
 -- cleared) may let them resume now (ADR-0090 amendment, pool widening).
 -- name: ListWaitingLimitWaitsInSpace :many
-SELECT * FROM limit_waits WHERE space_id = ? AND state = 'waiting' AND resume_at > ? ORDER BY resume_at, id LIMIT ?;
+SELECT w.* FROM limit_waits w JOIN runs r ON r.id = w.run_id
+WHERE w.space_id = ? AND w.state = 'waiting' AND w.resume_at > ? AND w.cause = '' AND w.last_error IN ('', 'account_held') AND r.limit_kind <> ''
+ORDER BY w.resume_at, w.id LIMIT ?;
 
 -- A space's live runs at a limit (ListLimitedLiveRuns of one space): a pool change may let them switch.
 -- name: ListLimitedLiveRunsInSpace :many

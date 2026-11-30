@@ -5794,7 +5794,10 @@
       restart or a switch-back; not yet due; waiting for its limit, not put off as `node_offline`, `space_paused` and
       the like) is made due now when its pool has an eligible account other than the limited one, by the switch's own
       rules: bound, enabled, in the role's pool when it has one (never widened), no open hold in any space (a probe-due
-      account is not a new member), and through the headroom gate. The wait job's claim and launch transactions then
+      account is not a new member), and through the headroom gate, and only when the limit's reset is not within
+      `usage_limit_wait_if_reset_within` (a near reset is waited for) and the instance still has daily switch budget
+      (`usage_limit_switch_max_per_day`). Waits that can't qualify (another cause, put off, no limit, already due) are
+      left out by the selection's SQL, so they don't use the 50-wait batch. The wait job's claim and launch transactions then
       resolve the account as they always do (the launch's failover and `RequirePoolMember`), so the resume runs on the
       new account with its session.
     - A **live run at its account limit** (control, worker, diagnostic; still wanted) whose instance has no active
@@ -5805,10 +5808,18 @@
       armed switch. A switch that fell back for any reason doesn't block this; one that is armed, parked or resuming is
       left alone.
     - Gateway (Harbor Pilot) runs and waits are never touched: they have no account to move from.
+    - **Runs that hit a limit while failover was off** have no switch record and no wait, only the run's own limit
+      (`limit_kind` stays set, and a switch that fell back never clears it: the run is kept alive at it), so the same
+      selection finds them, as it does runs whose switch fell back for `no_eligible_account`.
+  - **Trigger from the space's limits.** Saving a space's limits that turn `usage_limit_failover` on, lower the headroom
+    gate (or turn it off), raise the daily switch budget or narrow the near-reset window re-evaluates the space the same
+    way (cause `limits`), after the commit: an operator who bound an account while failover was off, then turned it on,
+    gets the move at that point.
   - **Audit and control.** A re-evaluation that moved something writes one audit event `account.pool_widened` (actor
     `account-switch`, target the space, the cause from a fixed set, the wait and switch IDs), and control gets one
     message in the same transaction, deduplicated by the first wait or switch it names (`account-pool-widened:` plus
-    the ID), so the same work is never announced twice. Each switch is still audited and announced as before
+    the ID, a wait with its version), so the same work is never announced twice and a wait woken again later is
+    announced again. Each switch is still audited and announced as before
     (`account.switch_*`, one message per switch at its resume). A repeated bind finds nothing left to move, writes
     nothing and says nothing.
   - **Security-relevant because** an operator's configuration change (bindings, pools, enabling an account, clearing a
@@ -5820,8 +5831,11 @@
   - **Evidence:** simulated only (fake clock, scripted node), mutation-checked: `internal/fleet` `TestPoolWidened*`
     (an unknown-reset wait resumes on the bound account in the same job round; kept-alive runs armed, parked when idle;
     failover off, an account outside the role's pool, a spent budget and a gateway run move nothing; an operator's hold
-    clear), `internal/accounts` `TestPoolChangeHook`, `internal/control` `TestPoolWidenedNotice`, `internal/app`
-    `TestUsageLimitPoolWidenedSwitches` (the bindings service through central's wiring). Real evidence is K-17.
+    clear; the wait guards (budget, near reset), each filter of the wait selection, the headroom gate on waits, a held
+    target, runs being stopped, the account scope of cleared holds, isolation between spaces; failover turned on after
+    runs limited with it off), `internal/accounts` `TestPoolChangeHook`, `internal/limits` `TestSwitchLoosenedHook`,
+    `internal/control` `TestPoolWidenedNotice*`, `internal/app` `TestUsageLimitPoolWidenedSwitches` and
+    `TestUsageLimitFailoverTurnedOnSwitches` (central's wiring). Real evidence is K-17.
 - **Known limitation (T6 usage ledger):** a run's growth is booked when its report arrives, to the account the run was launched with. If the final report of run A is lost or arrives late, A's last tokens are booked with a later report of the session, which is the next run's (the account after a switch). The tokens are misattributed to that account, never counted twice: the per-session high-water marks (`usage_ledger_marks`) guarantee each token is booked once.
 - **Security-relevant because:**
   - it amends SM-ACCT-003 ("No automatic rotation or budget arbitration");
