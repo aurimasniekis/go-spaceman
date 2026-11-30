@@ -86,6 +86,12 @@ func (svc *Service) runFailureTx(ctx context.Context, tx *store.Tx, r db.Run, ne
 	return svc.opts.OnRunFailureTx(ctx, tx, ev)
 }
 
+// failureRetryable reports whether a run may get its retry prompt now: live and wanted, at an idle point (a busy run's
+// next idle report wakes the job), and at no usage limit (its limit wait or switch takes it from there).
+func failureRetryable(r db.Run) bool {
+	return idleStatus(r.Status) && r.Desired == "running" && Live(r.Observed) && r.LimitKind == ""
+}
+
 // failureRetryDue is when a candidate run's retry prompt is due, and false when it never is (retries off).
 func failureRetryDue(r db.Run, ul UsageLimitSettings) (time.Time, bool) {
 	if ul.FailureRetryAfter <= 0 || !r.FailureAt.Valid {
@@ -119,7 +125,7 @@ func (svc *Service) NextFailureRetry(ctx context.Context) (time.Time, error) {
 	var next time.Time
 	for _, r := range rows {
 		// A run that isn't idle isn't due; its next idle report wakes the job (runs.go).
-		if at, ok := failureRetryDue(r, settings[r.SpaceID]); ok && idleStatus(r.Status) && (next.IsZero() || at.Before(next)) {
+		if at, ok := failureRetryDue(r, settings[r.SpaceID]); ok && failureRetryable(r) && (next.IsZero() || at.Before(next)) {
 			next = at
 		}
 	}
@@ -137,7 +143,7 @@ func (svc *Service) FailureRetriesDue(ctx context.Context) (int, error) {
 	n := 0
 	var errs []error
 	for _, row := range rows {
-		if at, ok := failureRetryDue(row, settings[row.SpaceID]); !ok || at.After(now) || !idleStatus(row.Status) {
+		if at, ok := failureRetryDue(row, settings[row.SpaceID]); !ok || at.After(now) || !failureRetryable(row) {
 			continue
 		}
 		queued := false
@@ -147,11 +153,11 @@ func (svc *Service) FailureRetriesDue(ctx context.Context) (int, error) {
 			if err != nil {
 				return err
 			}
-			if r.Failure != row.Failure || r.FailureAt != row.FailureAt || r.FailureRetries != row.FailureRetries || !idleStatus(r.Status) ||
-				r.Desired != "running" || !Live(r.Observed) || r.LimitKind != "" {
+			if r.Failure != row.Failure || r.FailureAt != row.FailureAt || r.FailureRetries != row.FailureRetries || !failureRetryable(r) {
 				return nil
 			}
-			if _, err := svc.QueueNotice(ctx, tx, r.ID, failureRetryText); apperr.CodeOf(err) == apperr.CodePrecondition || errors.Is(err, ErrTakenOver) {
+			// Idle-gated (not typed into a working turn): the prompt continues a turn that stopped.
+			if _, err := svc.QueueNotice(ctx, tx, r.ID, failureRetryText, false); apperr.CodeOf(err) == apperr.CodePrecondition || errors.Is(err, ErrTakenOver) {
 				// Refused (the terminal is taken over, the run is stopping): no retry now, and the idle time starts again,
 				// so the job doesn't come back for it at once.
 				tx.AfterCommit(func() {

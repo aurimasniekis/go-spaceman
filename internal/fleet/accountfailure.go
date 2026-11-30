@@ -9,6 +9,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/outbox"
+	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 )
@@ -28,8 +29,9 @@ import (
 //     take the run.
 //
 // With failover off nothing is held or moved: control is told only. A gateway run is not touched: its account is the
-// gateway's. The hold ends when an operator clears it, when the account's secret is rotated, when any run on the
-// account finishes a turn without a failure (the account works), or at the expiry sweep's default window.
+// gateway's. The hold ends when an operator clears it, when the account's secret is rotated, when a run on the account
+// that was never refused itself shows ordered evidence of a turn finished without a failure (cleanTurnEvidence: the
+// account works), or at the expiry sweep's AccountFailureHoldMax; each of these re-evaluates the pools the account is in.
 
 // SwitchCauseAccountFailure is the cause of a switch away from an account that refused the run (ADR-0111).
 const SwitchCauseAccountFailure = "account_failure"
@@ -117,6 +119,10 @@ func (svc *Service) accountFailureTx(ctx context.Context, tx *store.Tx, r db.Run
 	scope, account, _, ok := limitScope(r, "")
 	if !ok || scope != LimitScopeAccount {
 		return nil // a gateway run, or a run with no account: nothing of ours refused it
+	}
+	// The run's own later turns are never evidence that the account works: a lost hook would make a failed turn look clean.
+	if err := tx.Q.SetRunAccountRefused(ctx, r.ID); err != nil {
+		return err
 	}
 	// A run another switch started that is refused before its first turn: that switch failed.
 	if sw, err := tx.Q.GetResumedAccountSwitchByNewRun(ctx, r.ID); err == nil {
@@ -235,10 +241,35 @@ func (svc *Service) armFailureSwitchTx(ctx context.Context, tx *store.Tx, r db.R
 	return &sw, "", nil
 }
 
-// accountWorksTx runs in the report transaction of a run that finished a turn without a failure: its account works,
-// so the account-failure holds on it end, in every space. The run's own space names the run; another space's hold is
-// cleared as evidence, as clearHoldsTx does. Waits and pools are re-evaluated after the commit.
+// cleanTurnSettle is how long after a turn ended the next one must start for the ended turn to count as finished
+// without a failure: the StopFailure class travels over the hook bridge, separately from the runner's status, and may
+// arrive after the turn's idle report. A var for tests.
+var cleanTurnSettle = 30 * time.Second
+
+// cleanTurnEvidence reports whether a report of r is ordered evidence that the run's previous turn finished without a
+// StopFailure class (ADR-0111). The runner advances the turn counter at every working-to-idle transition, a failed turn
+// included, so the failed turn's own idle report proves nothing: its class may still be on the way, or lost. The
+// evidence is the start of the next turn instead: the stored status was at an idle point with the turn this report
+// carries (no turn passed unseen), a turn ended there at least cleanTurnSettle ago, the report is a foreground
+// working status, and neither the stored run nor the report carries a class or a limit. A class that arrives later than
+// the settle time is attributed to the turn in progress (the node keeps it), so it can't be mistaken for a clean turn
+// before it. Anything less, such as a fast idle-to-working whose idle report central never saw, is simply no evidence.
+func cleanTurnEvidence(r db.Run, rep proto.RunReport, failure string, now time.Time) bool {
+	return !ended(rep.State) && rep.Status == "working" && rep.StatusKind != proto.StatusKindBackground &&
+		(r.Status == "idle" || r.Status == "done") && r.Turn >= 0 && uint64(r.Turn) == rep.Turn && r.TurnEndedAt.Valid &&
+		!time.UnixMicro(r.TurnEndedAt.Int64).Add(cleanTurnSettle).After(now) &&
+		r.Failure == "" && failure == "" && r.LimitKind == "" && (rep.Limit == nil || rep.Limit.Cleared)
+}
+
+// accountWorksTx runs in the report transaction of a run with ordered evidence that its previous turn finished without
+// a failure (cleanTurnEvidence): its account works, so the account-failure holds on it end, in every space. A run that
+// stored an account class itself is never such evidence (its hook may be lost the next time too). The run's own space
+// names the run; another space's hold is cleared as evidence, as clearHoldsTx does. Pools are re-evaluated after the
+// commit.
 func (svc *Service) accountWorksTx(ctx context.Context, tx *store.Tx, r db.Run) error {
+	if r.AccountRefused != 0 {
+		return nil
+	}
 	scope, account, _, ok := limitScope(r, "")
 	if !ok || scope != LimitScopeAccount {
 		return nil

@@ -68,7 +68,7 @@ func (sv *Supervisor) OnAccountFailureTx(ctx context.Context, tx *store.Tx, ev f
 		return nil
 	}
 	held := fmt.Sprintf("SpaceMan put the account on hold: no run starts or resumes on it, in any space, until an operator clears the hold, "+
-		"the account's secret is rotated or a run on it finishes a turn again; at the latest the hold ends on its own at %s.", ev.HoldEndsAt.Format(time.RFC3339))
+		"the account's secret is rotated or another run on it shows it works again; at the latest the hold ends on its own at %s.", ev.HoldEndsAt.Format(time.RFC3339))
 	if !ev.Held {
 		held = "The account is not held."
 	}
@@ -138,7 +138,7 @@ func (sv *Supervisor) accountFailureWaitTx(ctx context.Context, tx *store.Tx, ev
 		key, subject = "account-switch:"+sw.ID, fmt.Sprintf("%s run moved: its account was refused (%s)", w.Role, sw.LimitKind)
 		body = fmt.Sprintf("Run %s (%s, %s) stopped because account %s was refused by the provider: %s (StopFailure %s). SpaceMan put that "+
 			"account on hold and continued the run as run %s on account %s, on the same instance, %s.%s Don't relaunch or reassign it. "+
-			"The account stays held until an operator clears it, its secret is rotated, or a run on it finishes a turn. The switch is %s.",
+			"The account stays held until an operator clears it, its secret is rotated, or another run on it shows it works again. The switch is %s.",
 			w.RunID, w.RunKind, w.Role, accountName(ctx, tx, sw.FromAccountID), failureClassText(sw.LimitKind), sw.LimitKind, ev.NewRunID,
 			accountName(ctx, tx, sw.ToAccountID), how, taskNow(task, ev.NewRunID), sw.ID)
 	case fleet.LimitWaitParked:

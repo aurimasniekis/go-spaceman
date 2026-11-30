@@ -276,22 +276,26 @@ func TestAccountFailureRunNotMovable(t *testing.T) {
 	}
 }
 
-// ADR-0111: the hold ends when a run on the account finishes a turn with no failure (here and in another space, as
-// evidence), when the account's secret is rotated, and at the latest after AccountFailureHoldMax.
+// ADR-0111: the hold ends when a run on the account that was never refused shows a turn finished with no failure (here
+// and in another space, as evidence; ordered evidence: TestAccountWorksClearsOnOrderedEvidence), when the account's
+// secret is rotated, and at the latest after AccountFailureHoldMax. The refused run's own turns never end it.
 func TestAccountFailureHoldClears(t *testing.T) {
 	e := newFailEnv(t)
 	e.failoverOn = true
-	e.hold("ulm_b", "spc_b", "acc_1", "", "authentication_failed", nil, nil)
-	e.exec(`UPDATE usage_limits SET source = 'stop_failure' WHERE id = 'ulm_b'`)
+	e.failureHold("ulm_b", "spc_b", "acc_1", "authentication_failed")
 	e.running("run_w", "worker", 2)
 	e.freport("run_w", "working", 2, "authentication_failed", false) // armed, not parked: the run is busy
 	e.freport("run_w", "working", 2, "", true)                       // a new turn started
+	e.realTurn("run_w", "")                                          // and finished, then another
+	e.nextTurnStarts("run_w")
 	if e.failureHolds("acc_1") != 2 {
-		t.Fatalf("holds %d, want 2", e.failureHolds("acc_1"))
+		t.Fatalf("holds %d, want 2: the refused run is no evidence", e.failureHolds("acc_1"))
 	}
-	e.freport("run_w", "idle", 3, "", true) // and finished
+	e.running("run_v", "kb", 2)
+	e.realTurn("run_v", "")
+	e.nextTurnStarts("run_v")
 	if e.failureHolds("acc_1") != 0 {
-		t.Fatal("a finished turn left the account held")
+		t.Fatal("a clean turn left the account held")
 	}
 	if by := e.limitRow("ulm_b").ClearedBy; by != ClearedByEvidence {
 		t.Fatalf("other space's hold cleared by %q", by)
@@ -390,8 +394,14 @@ func TestFailureRetryOverloaded(t *testing.T) {
 	if e.count(`SELECT count(*) FROM usage_limits`) != 0 || e.rawRun("run_w").LimitKind != "" {
 		t.Fatal("exhausted retries held the account or limited the run")
 	}
-	// A finished turn ends the episode: the next failure gets its retries again.
+	// A finished turn ends the episode once the next turn starts: the next failure gets its retries again.
 	e.freport("run_w", "working", 2, "", true)
+	e.freport("run_w", "idle", 3, "", true)
+	if r := e.rawRun("run_w"); r.FailureRetries == 0 {
+		t.Fatal("the turn's own idle report ended the episode")
+	}
+	e.clk.Advance(cleanTurnSettle)
+	e.freport("run_w", "working", 3, "", true)
 	e.freport("run_w", "idle", 3, "", true)
 	if r := e.rawRun("run_w"); r.FailureRetries != 0 || r.FailureSince.Valid {
 		t.Fatalf("episode not reset: %+v", r)

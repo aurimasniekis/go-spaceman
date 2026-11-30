@@ -8790,9 +8790,11 @@
      time. ADR-0079's launch check then refuses every launch and resume on the account in every space, and failover
      passes it over. The hold ends when an operator clears it (space or account level, by kind too), when the account's
      secret is rotated (`accounts.Update` with a new secret; cleared by `secret_rotated`, the space's control told), when
-     any run on the account finishes a turn with no failure held (the run's own space names the run, others clear as
-     `evidence`), and at the latest after 6 hours (the expiry sweep, "holds always end"), so a misclassified or passing
-     refusal can't block an account for longer. A run on the account that is refused again then holds it again.
+     a run on the account that was never refused itself shows ordered evidence of a turn finished without a failure
+     (decision 9; the run's own space names the run, others clear as `evidence`), and at the latest after 6 hours (the
+     expiry sweep, "holds always end"), so a misclassified or passing refusal can't block an account for longer. A run
+     on the account that is refused again then holds it again. Every one of these ends, the expiry and a passed reset
+     included, re-evaluates the pools of every space the account is bound to (ADR-0090 amendment, pool widening).
   3. **Account class, failover on: move.** In the same transaction SpaceMan decides a switch with cause
      `account_failure` as ADR-0090 does, without the reset rule (no reset is coming): a run kind that is parked, live and
      wanted running, with a session to resume, within the instance's daily switch budget (shared with usage-limit
@@ -8803,7 +8805,9 @@
      cancels the armed switch (`failure_cleared`); a run a switch started that is refused before its first turn fails
      that switch (`failed_at_once`) and is decided again from there. With no eligible account, a spent budget or no
      session, the switch is recorded as fell back with its reason and the run stays idle where it is: nothing is parked,
-     since no reset will free it.
+     since no reset will free it. A run that was parked to move but found no account at its resume waits (cause
+     `account_failure`); pool widening wakes such a wait like a usage-limit wait when an eligible account joins its pool
+     or a hold on one ends, and the resume launches on that account.
   4. **Failover off means no hold and no move.** Control is told once; the account stays usable. Holds are global across
      spaces, and an operator who turned automation off keeps it off.
   5. **Gateway runs are untouched.** A Harbor Pilot run's account is the gateway's: no hold, no move, no message.
@@ -8818,22 +8822,50 @@
      a transient class `usage_limit_failure_retry_after_minutes` (default 5, 0 = never) after it was stored gets one
      fixed, idle-gated notice ("SpaceMan: your last turn stopped with a temporary API error. Please continue where you
      left off."), typed by its node like any notice: refused while the terminal is taken over or the run is at a usage
-     limit (the idle time then starts again). An episode (from its first transient failure until a turn finishes) gets
+     limit (the idle time then starts again). An episode (from its first transient failure until ordered evidence of a
+     turn finished without a failure, decision 9) gets
      at most two; when the class comes back after the second, control is told once (the class, the retries and when
      the episode began) and SpaceMan stops retrying. The deadline loop runs it (`failure_retries`), woken by the report.
   8. **Store.** Migration 0074 rebuilds `usage_limits` (kind and source CHECKs) and `account_switches` (cause CHECK)
-     and adds `runs.failure_at`, `failure_since` and `failure_retries`. Forward-only.
+     and adds `runs.failure_at`, `failure_since`, `failure_retries`, `turn_ended_at` (when central stored the run's
+     latest finished turn) and `account_refused` (the run stored an account class). Forward-only.
+  9. **Ordered evidence of a clean turn** (review of PR 447, round 2). The runner advances a run's turn counter at every
+     working-to-idle transition, a turn that stops with a StopFailure included, and the class reaches central over the
+     hook bridge separately from the status: it can arrive after the turn's idle report, or never (bridge down, node
+     restarted). So the failed turn's own idle report is never evidence that it finished without a failure; trusting
+     it let every failed retry turn reset its episode (the retry cap never took effect) and let a failed turn clear the
+     account's holds in every space. A turn counts as finished without a failure only at the start of the next one: a
+     foreground `working` report while central holds the run at an idle point with the same turn (no turn passed
+     unseen), at least 30 s after the report that ended the turn, with no class stored or reported and no usage limit.
+     The settle time covers a class that is merely late: the node attributes a class that arrives once the next turn
+     has started to that turn, and central then sees it before the turn after. A class that is lost outright can't be
+     told from a clean turn by any ordering, so a run that ever stored an account class is never evidence about its
+     account (`runs.account_refused`): the failing run can't clear its own hold, and another run whose hook is lost
+     clears it only as any healthy run would. Missing evidence (a fast idle-to-working that central saw only as
+     `working`, a background status) is simply no evidence: the hold waits for another run, a secret rotation, an
+     operator or its expiry, and the episode keeps its count. Rejected: requiring proof of API progress (the status
+     line's usage windows are drawn on the node at an unknown time, ADR-0079 amendment) and a confirmation report from
+     the node (the node can't order the hook against the status either).
 - **Trust.** Only the node that holds a run's lease can report for it (central fences reports by node and
   generation), and on the node only a caller with that run's bridge token, which is the run itself. So a run, or a
-  prompt injection steering it, can hold its own account for at most 6 hours across spaces and move itself within its
-  pool and the daily switch budget. It can't name another account, choose the target or reach outside its pool.
+  prompt injection steering it, can hold the account it runs on, for at most 6 hours per hold across spaces, and move
+  itself within its pool and the daily switch budget. Once moved it can forge again on the new account, so one
+  instance can hold up to `usage_limit_switch_max_per_day` + 1 accounts of its pool in 24 hours (7 with the default
+  6), each in every space for up to 6 hours, and hold the account it is left on again after an expiry or a clear,
+  for as long as it runs. No further cap was added: the effect is availability only (no credential or data moves), the
+  accounts are only those of the run's own pool, its own turns can't clear what it held, every hold is audited
+  (`usage_limit.account_failure`) and the space's people are told once per account, class and day, and stopping the
+  instance, clearing its holds or lowering the switch budget ends it (THREAT_MODEL T-63). It can't name another
+  account, choose the target or reach outside its pool.
 - **Rejected:**
   - A synthetic usage limit after repeated transient failures (it would hold healthy accounts across spaces).
   - A hold until an operator acts (no expiry): one misclassified report would block an account everywhere for good.
   - Probing a refused account on a timer: a refused credential doesn't heal on its own, and each probe costs a run.
 - **Consequences:** an expired token now costs one failed turn per run on the account per 6 hours instead of an idle
-  run until someone notices. A wider pool (ADR-0090 amendment) doesn't re-check a refused run that stayed where it was:
-  control is told, and relaunching moves it.
+  run until someone notices. A wider pool (ADR-0090 amendment) wakes a refused run's wait but doesn't re-check a
+  refused run that stayed live where it was: control is told, and relaunching moves it. A hold ends a little later
+  than the healthy turn that proves it (at the next turn's start), and an episode's count can outlive a clean turn that
+  central saw no ordered start after.
 
 ## 2. Open items and unresolved contracts
 

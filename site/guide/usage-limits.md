@@ -156,11 +156,16 @@ Claude Code says why a turn stopped. Besides usage limits, SpaceMan acts on thes
   as at a usage limit: the role's pool, the daily switch budget, holds and the headroom gate apply. Control hears about it
   once. When no account can take the run, the run stays idle where it is, and control and the space's people are told.
   The hold ends when an operator clears it, when the account's secret is rotated (edit the account with a new secret),
-  when a run on the account finishes a turn, or after 6 hours at the latest. With failover off nothing is held or moved:
-  control is only told. Runs through Harbor Pilot are not affected.
+  when another run on the account shows it works (its next turn starts at least 30 seconds after a turn that stopped
+  with no error), or after 6 hours at the latest. The refused run's own turns never end it. When the hold ends, waiting
+  runs that need the account are rechecked at once, and a refused run waiting because no account could take it resumes
+  as soon as its pool gains one. With failover off nothing is held or moved: control is only told. Runs through Harbor
+  Pilot are not affected.
 - **A temporary API error**: `overloaded` or `server_error`. Nothing is held or moved; these are usually the provider's.
   A run still idle `usage_limit_failure_retry_after_minutes` (default 5) later gets one prompt asking it to continue,
-  typed when it is idle; at most two per episode, after which control is told once.
+  typed when it is idle; at most two per episode, after which control is told once. An episode ends only when a turn
+  is seen to finish without an error (the next turn starts with none stored); a retry turn that fails again continues
+  the same episode.
 - **A verification is needed**: `verification_required`. Only a person can do it; control is told once.
 
 ## When the whole pool is at its limit

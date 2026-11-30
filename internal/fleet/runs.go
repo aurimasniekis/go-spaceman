@@ -1056,16 +1056,24 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 		if err := svc.switchTurnTx(ctx, tx, r, int64(min(rep.Turn, math.MaxInt64)), nextLimit); err != nil { //nolint:gosec // saturated
 			return err
 		}
-		// A finished turn ends an episode of transient failures: its retries start again (ADR-0111).
-		if int64(min(rep.Turn, math.MaxInt64)) > r.Turn && (r.FailureRetries != 0 || r.FailureSince.Valid) { //nolint:gosec // saturated
-			n, err := tx.Q.ResetRunFailureEpisode(ctx, db.ResetRunFailureEpisodeParams{Now: tx.NowMicros(), ID: r.ID})
-			if err != nil {
+		// A report that advances the turn counter is when the turn ended: the evidence below is ordered after it.
+		if int64(min(rep.Turn, math.MaxInt64)) > r.Turn { //nolint:gosec // saturated
+			if err := tx.Q.SetRunTurnEnded(ctx, db.SetRunTurnEndedParams{Now: sql.NullInt64{Int64: tx.NowMicros(), Valid: true}, ID: r.ID}); err != nil {
 				return err
 			}
-			version += n
 		}
-		// A turn finished with no failure held: the run's account works, so its account-failure holds end (ADR-0111).
-		if sweep == nil && int64(min(rep.Turn, math.MaxInt64)) > r.Turn && failure == "" && (rep.FailureCleared || r.Failure == "") { //nolint:gosec // saturated
+		// The previous turn finished without a failure (ADR-0111): never decided at that turn's own idle report, whose
+		// StopFailure class may still be on its way, only when the next turn starts a settle time later with no class.
+		if sweep == nil && cleanTurnEvidence(r, rep, failure, tx.Now) {
+			// It ends an episode of transient failures: its retries start again.
+			if r.FailureRetries != 0 || r.FailureSince.Valid {
+				n, err := tx.Q.ResetRunFailureEpisode(ctx, db.ResetRunFailureEpisodeParams{Now: tx.NowMicros(), ID: r.ID})
+				if err != nil {
+					return err
+				}
+				version += n
+			}
+			// And the run's account works, so its account-failure holds end (never on a run its account refused).
 			if err := svc.accountWorksTx(ctx, tx, r); err != nil {
 				return err
 			}

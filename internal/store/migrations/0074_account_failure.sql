@@ -9,6 +9,10 @@
 --                         (overloaded, server_error) left idle this long gets one retry prompt.
 --   runs.failure_since    when the current episode of transient failures began (NULL: none); a finished turn ends it.
 --   runs.failure_retries  the retry prompts sent in the current episode; a finished turn resets it.
+--   runs.turn_ended_at    when central stored the run's latest finished turn (its turn counter advanced; NULL: none).
+--                         A turn counts as finished without a failure only when the next turn starts at least a
+--                         settle time later with no class stored (ordered evidence, ADR-0111).
+--   runs.account_refused  1 once the run stored an account-level class: its own turns never prove the account works.
 
 -- +goose Up
 CREATE TABLE usage_limits_new (
@@ -101,6 +105,8 @@ CREATE INDEX ix_account_switches_finished ON account_switches (state, updated_at
 ALTER TABLE runs ADD COLUMN failure_at INTEGER;
 ALTER TABLE runs ADD COLUMN failure_since INTEGER;
 ALTER TABLE runs ADD COLUMN failure_retries INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE runs ADD COLUMN turn_ended_at INTEGER;
+ALTER TABLE runs ADD COLUMN account_refused INTEGER NOT NULL DEFAULT 0 CHECK (account_refused IN (0, 1));
 -- The retry job reads the runs idle at a transient class.
 CREATE INDEX ix_runs_failure_retry ON runs (failure_at) WHERE failure IN ('overloaded', 'server_error');
 

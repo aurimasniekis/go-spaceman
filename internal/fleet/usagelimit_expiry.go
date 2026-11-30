@@ -94,8 +94,9 @@ func (svc *Service) expireHolds(ctx context.Context, now time.Time) (int, error)
 		return 0, nil
 	}
 	n := 0
+	var accounts []string
 	err = svc.s.W().TxNamed(ctx, "fleet.usage_limit_expire", func(tx *store.Tx) error {
-		n = 0
+		n, accounts = 0, nil
 		rows, err := tx.Q.ListOpenUnknownResetAccountLimits(ctx, maxLimitRows)
 		if err != nil {
 			return err
@@ -108,11 +109,15 @@ func (svc *Service) expireHolds(ctx context.Context, now time.Time) (int, error)
 				return err
 			}
 			n++
+			accounts = appendOnce(accounts, u.AccountID)
 		}
 		return nil
 	})
 	if n > 0 {
 		svc.opts.Log.Info("usage-limit holds expired", slog.Int("count", n))
+	}
+	if err == nil {
+		svc.accountsFreed(ctx, accounts)
 	}
 	return n, err
 }
@@ -127,8 +132,9 @@ func (svc *Service) closePassedHolds(ctx context.Context, now time.Time) error {
 		return err
 	}
 	n := 0
+	var accounts []string
 	err = svc.s.W().TxNamed(ctx, "fleet.usage_limit_reset_close", func(tx *store.Tx) error {
-		n = 0
+		n, accounts = 0, nil
 		past, err := tx.Q.ListDueUsageLimits(ctx, sql.NullInt64{Int64: tx.Now.Add(-limitResetGrace).UnixMicro(), Valid: true})
 		if err != nil {
 			return err
@@ -141,6 +147,7 @@ func (svc *Service) closePassedHolds(ctx context.Context, now time.Time) error {
 				return err
 			}
 			n++
+			accounts = appendOnce(accounts, u.AccountID)
 			// The reset passed: the no-reset unknown holds seen by then go with it (clearUnknownAfterResetTx).
 			siblings, err := tx.Q.ListOpenUsageLimitsByAccount(ctx, u.AccountID)
 			if err != nil {
@@ -155,5 +162,23 @@ func (svc *Service) closePassedHolds(ctx context.Context, now time.Time) error {
 	if n > 0 {
 		svc.opts.Log.Info("usage-limit holds closed after their reset", slog.Int("count", n))
 	}
+	if err == nil {
+		svc.accountsFreed(ctx, accounts)
+	}
 	return err
+}
+
+// accountsFreed re-evaluates, after the commit that ended their holds on their own (expiry, a passed reset), the pools
+// of every space the accounts are bound to, as a cleared hold does (ADR-0090 amendment, pool widening; ADR-0111).
+func (svc *Service) accountsFreed(ctx context.Context, accounts []string) {
+	for _, id := range accounts {
+		svc.PoolChangedForAccount(ctx, PoolChangeHoldCleared, id)
+	}
+}
+
+func appendOnce(s []string, v string) []string {
+	if v == "" || slices.Contains(s, v) {
+		return s
+	}
+	return append(s, v)
 }

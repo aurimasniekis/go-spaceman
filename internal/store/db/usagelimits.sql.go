@@ -633,7 +633,7 @@ func (q *Queries) ListDueUsageLimits(ctx context.Context, resetsAt sql.NullInt64
 }
 
 const listFailureRetryCandidates = `-- name: ListFailureRetryCandidates :many
-SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries FROM runs WHERE failure IN ('overloaded', 'server_error') AND failure_at IS NOT NULL
+SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused FROM runs WHERE failure IN ('overloaded', 'server_error') AND failure_at IS NOT NULL
   AND failure_retries < CAST(?1 AS INTEGER) AND limit_kind = '' AND desired = 'running' AND observed = 'running'
 ORDER BY failure_at, id LIMIT ?2
 `
@@ -698,6 +698,8 @@ func (q *Queries) ListFailureRetryCandidates(ctx context.Context, arg ListFailur
 			&i.FailureAt,
 			&i.FailureSince,
 			&i.FailureRetries,
+			&i.TurnEndedAt,
+			&i.AccountRefused,
 		); err != nil {
 			return nil, err
 		}
@@ -884,7 +886,7 @@ func (q *Queries) ListLimitWaitsToRelease(ctx context.Context, releaseAt sql.Nul
 }
 
 const listLimitedLiveRuns = `-- name: ListLimitedLiveRuns :many
-SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries FROM runs WHERE observed IN ('starting', 'running', 'stopping') AND limit_kind <> '' AND desired = 'running'
+SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused FROM runs WHERE observed IN ('starting', 'running', 'stopping') AND limit_kind <> '' AND desired = 'running'
   AND kind IN ('control', 'worker', 'diagnostic')
 ORDER BY id LIMIT ?
 `
@@ -945,6 +947,8 @@ func (q *Queries) ListLimitedLiveRuns(ctx context.Context, limit int64) ([]Run, 
 			&i.FailureAt,
 			&i.FailureSince,
 			&i.FailureRetries,
+			&i.TurnEndedAt,
+			&i.AccountRefused,
 		); err != nil {
 			return nil, err
 		}
@@ -960,7 +964,7 @@ func (q *Queries) ListLimitedLiveRuns(ctx context.Context, limit int64) ([]Run, 
 }
 
 const listLimitedLiveRunsInSpace = `-- name: ListLimitedLiveRunsInSpace :many
-SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries FROM runs WHERE space_id = ? AND observed IN ('starting', 'running', 'stopping') AND limit_kind <> '' AND desired = 'running'
+SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused FROM runs WHERE space_id = ? AND observed IN ('starting', 'running', 'stopping') AND limit_kind <> '' AND desired = 'running'
   AND kind IN ('control', 'worker', 'diagnostic')
 ORDER BY id LIMIT ?
 `
@@ -1025,6 +1029,8 @@ func (q *Queries) ListLimitedLiveRunsInSpace(ctx context.Context, arg ListLimite
 			&i.FailureAt,
 			&i.FailureSince,
 			&i.FailureRetries,
+			&i.TurnEndedAt,
+			&i.AccountRefused,
 		); err != nil {
 			return nil, err
 		}
@@ -1550,7 +1556,8 @@ func (q *Queries) ListUsageLimitsToTellPeople(ctx context.Context, arg ListUsage
 
 const listWaitingLimitWaitsInSpace = `-- name: ListWaitingLimitWaitsInSpace :many
 SELECT w.id, w.space_id, w.run_id, w.task_id, w.run_kind, w.role, w.node_id, w.instance_id, w.harness, w.session_id, w.launch_json, w.usage_limit_id, w.resume_at, w.release_at, w.state, w.new_run_id, w.attempts, w.last_error, w.version, w.created_at, w.updated_at, w.switch_to_account_id, w.account_switch_id, w.cause FROM limit_waits w JOIN runs r ON r.id = w.run_id
-WHERE w.space_id = ? AND w.state = 'waiting' AND w.resume_at > ? AND w.cause = '' AND w.last_error IN ('', 'account_held') AND r.limit_kind <> ''
+WHERE w.space_id = ? AND w.state = 'waiting' AND w.resume_at > ? AND w.last_error IN ('', 'account_held')
+  AND (w.cause = '' AND r.limit_kind <> '' OR w.cause = 'account_failure')
 ORDER BY w.resume_at, w.id LIMIT ?
 `
 
@@ -1714,7 +1721,8 @@ type ResetRunFailureEpisodeParams struct {
 	ID  string
 }
 
-// A finished turn ends a run's episode of transient failures: its retries start again.
+// A turn that finished without a failure (ordered evidence: the next turn started after it with no class stored) ends
+// a run's episode of transient failures: its retries start again.
 func (q *Queries) ResetRunFailureEpisode(ctx context.Context, arg ResetRunFailureEpisodeParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, resetRunFailureEpisode, arg.Now, arg.ID)
 	if err != nil {
@@ -1750,6 +1758,16 @@ func (q *Queries) SetLimitWaitSwitch(ctx context.Context, arg SetLimitWaitSwitch
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const setRunAccountRefused = `-- name: SetRunAccountRefused :exec
+UPDATE runs SET account_refused = 1 WHERE id = ?1
+`
+
+// The run stored an account-level StopFailure class: its own later turns never prove the account works (ADR-0111).
+func (q *Queries) SetRunAccountRefused(ctx context.Context, id string) error {
+	_, err := q.db.ExecContext(ctx, setRunAccountRefused, id)
+	return err
 }
 
 const setRunFailure = `-- name: SetRunFailure :execrows
@@ -1843,6 +1861,21 @@ func (q *Queries) SetRunLimit(ctx context.Context, arg SetRunLimitParams) (int64
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const setRunTurnEnded = `-- name: SetRunTurnEnded :exec
+UPDATE runs SET turn_ended_at = ?1 WHERE id = ?2
+`
+
+type SetRunTurnEndedParams struct {
+	Now sql.NullInt64
+	ID  string
+}
+
+// A report advanced the run's turn counter: a turn finished at now (ADR-0111's ordered evidence starts from it).
+func (q *Queries) SetRunTurnEnded(ctx context.Context, arg SetRunTurnEndedParams) error {
+	_, err := q.db.ExecContext(ctx, setRunTurnEnded, arg.Now, arg.ID)
+	return err
 }
 
 const setUsageLimitCheck = `-- name: SetUsageLimitCheck :execrows

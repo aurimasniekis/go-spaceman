@@ -44,11 +44,13 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   or resumes on it in any space, and moves to another eligible account of its pool as at a usage limit (the role's pool,
   the daily switch budget, holds and the headroom gate apply). Control is told once, naming the problem; with no account
   to move to, the space's people get one notice too. The hold ends when an operator clears it, when the account's secret
-  is rotated, when a run on the account finishes a turn, or after 6 hours at the latest. With failover off, control is
-  only told. Harbor Pilot runs are unaffected (ADR-0111).
+  is rotated, when another run on the account shows it works (its next turn starts a while after a turn that stopped
+  with no error), or after 6 hours at the latest; the run that was refused never ends it itself. Each of these ends,
+  the expiry included, rechecks the pools the account is in, and a refused run waiting for an account resumes as soon
+  as its pool gains one. With failover off, control is only told. Harbor Pilot runs are unaffected (ADR-0111).
 - **A run stopped by a temporary API error is nudged to continue.** A run still idle 5 minutes after its turn stopped
-  with `overloaded` or `server_error` gets one prompt asking it to continue, at most two per episode; after that,
-  control is told once. New space limit `usage_limit_failure_retry_after_minutes` (default 5, 0: never). A run that
+  with `overloaded` or `server_error` gets one prompt asking it to continue, at most two per episode (a retry turn that
+  fails again doesn't start a new one); after that, control is told once. New space limit `usage_limit_failure_retry_after_minutes` (default 5, 0: never). A run that
   stops with `verification_required` is reported to control once (ADR-0111).
 
 ### Fixed

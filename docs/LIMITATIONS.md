@@ -313,9 +313,13 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   `authentication_failed`, `oauth_org_not_allowed`, `account_on_hold` or `billing_error` holds its account and is moved
   to another account of its pool (failover on). No such error has been seen on a SpaceMan run: everything is tested with
   scripted node reports, fake accounts and a fake clock. A run that reports the class for itself (the report is the
-  run's own) can hold its own account for up to 6 hours in every space and move itself within its pool and the daily
-  switch budget. A refused run that could not move stays idle; a pool that widens later doesn't re-check it (control is
-  told, and relaunching moves it). If Claude Code exits after such an error instead of staying idle, the armed switch is
+  run's own) can hold the account it is on for up to 6 hours in every space and move itself within its pool and the
+  daily switch budget, then forge again on the new account: up to `usage_limit_switch_max_per_day` + 1 accounts of its
+  pool per instance and day, held again after each expiry while it runs (THREAT_MODEL T-63). A refused run that could
+  not move stays idle; a pool that widens later doesn't re-check it (control is told, and relaunching moves it); a
+  refused run parked without an account is woken by a wider pool. A hold ends on another run's evidence only at that
+  run's next turn start, at least 30 s after a clean turn; a StopFailure class that is lost on the way (bridge down, node
+  restarted) makes a failed turn of a never-refused run look clean. If Claude Code exits after such an error instead of staying idle, the armed switch is
   cancelled with the run and the run is not resumed elsewhere (the hold still protects other launches).
 - **Transient API errors get a retry prompt, simulated only (ADR-0111, K-18).** A run idle at `overloaded` or
   `server_error` gets one fixed prompt after `usage_limit_failure_retry_after_minutes`, at most two per episode, then

@@ -25,8 +25,8 @@ import (
 // record and no wait, only their limit.
 //
 // So every such change re-evaluates the space after it commits, in one transaction per space, with failover on only:
-//   - A waiting limit wait of an account limit (a direct launch, its cause a usage limit, not put off for a reason the
-//     pool can't fix) whose pool now has an eligible account other than the limited one (the switch's own rules:
+//   - A waiting limit wait of an account limit (a direct launch, its cause a usage limit or a refused account
+//     (ADR-0111), not put off for a reason the pool can't fix) whose pool now has an eligible account other than the limited one (the switch's own rules:
 //     bound, enabled, in the role's pool, no open hold, the headroom gate), whose reset isn't within
 //     usage_limit_wait_if_reset_within and whose instance has daily switch budget left, is made due now. The wait job's claim
 //     transaction re-resolves the account as it always does, so the resume runs on the new account.
@@ -159,11 +159,13 @@ func (svc *Service) reevaluatePool(ctx context.Context, spaceID, cause string) e
 }
 
 // wakeableTx reports whether a waiting wait is one a wider pool lets resume now: an account limit's wait (a usage
-// limit's, not an agent restart's or a switch-back's) of a direct launch, not due yet, waiting for its limit (not put off
+// limit's, or the wait of a run moving off an account that refused it (ADR-0111), not an agent restart's or a
+// switch-back's) of a direct launch, not due yet, waiting for its limit (not put off
 // because the node is away or the space is paused, which a pool doesn't fix), whose pool has an eligible account other
 // than the limited one.
 func (svc *Service) wakeableTx(ctx context.Context, tx *store.Tx, w db.LimitWait, ul UsageLimitSettings) (bool, error) {
-	if w.State != WaitWaiting || w.ResumeAt <= tx.NowMicros() || w.Cause != "" || w.LastError != "" && w.LastError != WaitAccountHeld {
+	refused := w.Cause == WaitCauseAccountFailure // ADR-0111: moving off a refused account, at no limit
+	if w.State != WaitWaiting || w.ResumeAt <= tx.NowMicros() || w.Cause != "" && !refused || w.LastError != "" && w.LastError != WaitAccountHeld {
 		return false, nil
 	}
 	old, err := tx.Q.GetRun(ctx, w.RunID)
@@ -172,7 +174,7 @@ func (svc *Service) wakeableTx(ctx context.Context, tx *store.Tx, w db.LimitWait
 	}
 	// The parked run's launch is the wait's: a gateway launch's limit is the gateway's, with no account to move from.
 	scope, from, _, ok := limitScope(old, old.LimitKind)
-	if !ok || old.LimitKind == "" || scope != LimitScopeAccount {
+	if !ok || old.LimitKind == "" && !refused || scope != LimitScopeAccount {
 		return false, nil
 	}
 	// The switch's own guards (decideSwitchTx): a reset within the window is waited for, and an instance that spent its
