@@ -14,12 +14,16 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
-- **Control is told when a worker run stays limited past its reset or idles with a failure class.** Such a run was
-  skipped by every check (the queue notice, the control watchdog, the hand-back reminder), so nobody heard of it. Now,
-  with the hand-back check on (limit `worker_idle_watchdog_minutes`), control gets one message per episode when a run's
-  usage limit has a known reset that passed that many minutes ago and is still open, or when a run has been idle that
-  long with a failure class set. It names the run, its task, the limit kind or failure class and the time; a limit with
-  no known reset is never flagged. The hand-back's second-stage message names the run's failure class too.
+- **Control is told when a worker run stays limited past its reset or idles with an account failure.** A live worker run
+  with an open usage limit was skipped by every check, and one idle with a failed account (and no running task) too, so
+  nobody heard of it. Now, with the hand-back check on (limit `worker_idle_watchdog_minutes`), control gets one message per
+  episode when a run's usage limit has a known reset that passed that many minutes ago and is still open, or when a run
+  has been idle that long with an account-level failure class (authentication, organisation, account hold, billing,
+  cloud credentials, verification) and no running task. It names the run, its task, the limit kind or failure class and
+  the time. A limit with no known reset, a transient failure class (overloaded, server error, output cap), a run
+  already waiting for its limit or armed for an account switch, and a run whose task is running (the hand-back check
+  handles it) are not flagged; the hand-back's second-stage message names the failure class. A restart of central does
+  not repeat a message.
 - **Notices reach a Claude Code run in the middle of a turn** (ADR-0110, **security-relevant**). A run busy with a
   background agent, subagent or workflow, or mid-turn, used to get no message notice until the work ended, and the
   control watchdog never reminded a control that was working or waiting on background shells. Now the one-line notice

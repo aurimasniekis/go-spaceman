@@ -7836,6 +7836,19 @@
   is acknowledged or resolved; control starting again reads it through its inbox, so the worker is not reminded in the
   meantime. Not changed.
 - The query for a run's messages to control uses `ix_messages_from` (migration 0066).
+- **Stuck runs (limited past the reset, or idle with an account failure).** The same limit also drives a second check,
+  with the same `N` and the same pass. A live worker run whose open usage limit has a known reset that passed `N` minutes
+  ago, or that is idle for `N` minutes with an account-level failure class (`authentication_failed`,
+  `oauth_org_not_allowed`, `account_on_hold`, `billing_error`, `cloud_credential_error`, `verification_required`) and no
+  running task, gets control one notice naming the run, its task, the class and the time. The hand-back check skips a run
+  with an open limit, so nothing else covers it. A run whose task is running is the hand-back check's: its second-stage
+  notice now names the run's failure class, and the stuck check stays out, so control gets one message for one failure. The
+  transient classes (`overloaded`, `server_error`, `max_output_tokens`, `unknown`) and the request-shaped ones never flag a
+  run; a limit with no known reset never does. A run already parked in a limit wait or with an armed account switch is
+  left to SpaceMan. Dedup keys are built from the run's durable data (the limit's first sighting; the failure class and the
+  run's finished turns), so a restart of central repeats nothing; the in-memory episode only times the failure's `N`
+  minutes, which start again after a restart. A new finished turn that fails again is a new failure and a new notice.
+  Open: a run that PR #446's park-after-reset schedule is about to move is not skipped yet (TODO in the code).
 - **Not a security-relevant change:** no requirement, guarantee or default is relaxed. The reminder is safe input with
   only the task's ID, refused during takeovers and usage limits like every notice.
 
