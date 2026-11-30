@@ -59,7 +59,7 @@ UPDATE human_notifications SET state = 'delivered', delivered_at = sqlc.arg(now)
 UPDATE human_notifications SET state = 'delivered', delivered_at = sqlc.arg(now) WHERE notice_command = sqlc.arg(command) AND state = 'pending';
 
 -- name: ClearRefusedNotificationNotice :exec
-UPDATE human_notifications SET noticed_at = NULL WHERE notice_command = sqlc.arg(command) AND state = 'pending';
+UPDATE human_notifications SET noticed_at = NULL WHERE notice_command = sqlc.arg(command) AND state IN ('pending', 'delivered');
 
 -- name: SetNotificationNotice :exec
 UPDATE human_notifications SET notice_command = sqlc.arg(command), noticed_at = sqlc.arg(now) WHERE id IN (sqlc.slice(ids));

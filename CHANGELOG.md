@@ -6,9 +6,37 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **Node protocol minor 17.** Agent uploads need both central and the node agent from this release. Mixed versions keep
+  working otherwise: with an older node agent the upload tool answers that the node agent must be upgraded, and with an
+  older central the node agent answers "upgrade central".
+
+### Added
+
+- **Agents can attach files they produced.** The new agent tool `spaceman_attachment_upload` uploads a file from the
+  run's working folder (its worktree) or its own instance folder, such as a screenshot, an image, a log or a report, as
+  an attachment of the space, and returns its ID and `spaceman://attachment/<id>` reference (ADR-0109). The node agent
+  reads the file without following links and never from an instance's harness configuration, and streams it to central
+  over its own connection, so the bytes never pass through the model. The space's upload limit and quota apply, plus a
+  per-run rate limit (30 uploads and 256 MiB per 10 minutes); the type is sniffed from the content, and the upload is
+  audited as the run. Control, worker, KB and dreamer runs have the tool. An upload nothing references is removed after
+  24 hours, as from the web UI.
+- **Agents can attach files to what they create.** `spaceman_human_ask`, `spaceman_message_send`, `spaceman_message_reply` and `spaceman_task_create` take an optional `attachment_ids` array (bare IDs or `spaceman://attachment/<id>`). It goes through the same checks as the REST API: at most 20, each an attachment of the agent's own space. The attachments are listed by `spaceman_human_get`, `spaceman_messages` and `spaceman_task_get` and show in the web UI like any other attachment. `spaceman_task_create` with `from_inbox_item` also copies the item's attachments. A response's attachments are hidden from runs unrelated to the action, like the response itself (fix: they were returned before).
+
 ### Fixed
 
-- A human response that the run has already fetched is no longer typed into the terminal again every 5 minutes until it is acknowledged. Only a pending (not yet fetched) one is re-noticed on the timer; a new run that started after it was fetched is noticed once.
+- **An interrupted first-time memory setup is now repaired on the next launch.** A launch that stopped after the checkout's setup began (an error, the deadline, a crash or a restart) left an empty checkout or a shared repository without `main`. The next launch fetches shared `main` into an unborn checkout that has no files of its own (a checkout with staged or untracked files is left for the checkpoint's merge, so nothing local is lost) or seeds it when missing, and a checkpoint creates `main` when the shared repository has none.
+- **A cancelled memory flush no longer leaves `.git/index.lock` in an instance checkout.** Cancelling a flush (a
+  shutdown or a dropped connection) signalled the git running in a checkout, and a git stopped while writing the index
+  could leave its lock behind; every later checkpoint of that instance then failed with `index.lock: File exists` and
+  its memory stayed uncheckpointed. A cancellation now lets the running git command finish and stops the work before
+  the next one; this covers checkpoints, the fast-forward of idle checkouts, and the preparation and refresh of a
+  checkout when a run launches. Only the operation's deadline still stops git itself. As a backstop for that case, a checkpoint
+  removes an `index.lock` that is older than twice the checkpoint deadline, but only when the instance has no live run
+  or is between turns, and never through a symlinked `.git`. The memory status report and the fast-forward checks no
+  longer take `index.lock` (`GIT_OPTIONAL_LOCKS=0`), so they no longer make a concurrent checkpoint fail.
+- A human response that was already delivered (accepted by the terminal or fetched by the run) is no longer typed into the terminal again every 5 minutes until it is acknowledged. Only a pending one (neither accepted nor fetched yet) is re-noticed on the timer; a new run that started after it was delivered is noticed once.
 
 ## [0.1.20] - 2026-11-28
 

@@ -73,7 +73,7 @@ func (g *Git) Run(ctx context.Context, dir string, id *Identity, args ...string)
 // RunInput is Run with stdin. Inside an existing repository the repository's configuration is checked first and git
 // is not run when it would execute a configured program (UnsafeConfig).
 func (g *Git) RunInput(ctx context.Context, dir string, id *Identity, stdin []byte, args ...string) (string, error) {
-	return g.runInput(ctx, dir, id, stdin, false, args...)
+	return g.runInput(ctx, dir, id, stdin, false, nil, args...)
 }
 
 // RunCheckout is Run for an instance or memory checkout: dir must be a checkout with its own .git directory, and a
@@ -81,10 +81,17 @@ func (g *Git) RunInput(ctx context.Context, dir string, id *Identity, stdin []by
 // (no .git) is a bare repository to git, one that can point at another repository, and nothing would have checked it.
 // .git must be a real directory of its own (checkoutFiles), for every command, config and version included.
 func (g *Git) RunCheckout(ctx context.Context, dir string, id *Identity, args ...string) (string, error) {
-	return g.runInput(ctx, dir, id, nil, true, args...)
+	return g.runInput(ctx, dir, id, nil, true, nil, args...)
 }
 
-func (g *Git) runInput(ctx context.Context, dir string, id *Identity, stdin []byte, checkout bool, args ...string) (string, error) {
+// RunCheckoutNoLocks is RunCheckout with GIT_OPTIONAL_LOCKS=0, for reads made outside the collection lock (the status
+// report): git status then does not take index.lock to write back a refreshed index, so it never holds the lock a
+// checkpoint's git add or commit needs, and no git SpaceMan runs outside the collection lock takes index.lock.
+func (g *Git) RunCheckoutNoLocks(ctx context.Context, dir string, args ...string) (string, error) {
+	return g.runInput(ctx, dir, nil, nil, true, []string{"GIT_OPTIONAL_LOCKS=0"}, args...)
+}
+
+func (g *Git) runInput(ctx context.Context, dir string, id *Identity, stdin []byte, checkout bool, extraEnv []string, args ...string) (string, error) {
 	if checkout && len(args) > 0 {
 		// Required for every command (config and version are not Guarded): a gitdir file or a symlinked .git would
 		// let config write another repository's configuration.
@@ -127,7 +134,7 @@ func (g *Git) runInput(ctx context.Context, dir string, id *Identity, stdin []by
 			}
 		}
 	}
-	return g.run(ctx, dir, id, stdin, args...)
+	return g.runEnv(ctx, dir, id, stdin, extraEnv, args...)
 }
 
 // CheckoutIdentity refuses a checkout whose git dir, common dir or work tree is not its own folder. Agents can write
@@ -351,6 +358,11 @@ func (g *Git) Gitlinks(ctx context.Context, dir string) error {
 }
 
 func (g *Git) run(ctx context.Context, dir string, id *Identity, stdin []byte, args ...string) (string, error) {
+	return g.runEnv(ctx, dir, id, stdin, nil, args...)
+}
+
+// runEnv is run with extra environment variables (only fixed GIT_* switches; never caller data).
+func (g *Git) runEnv(ctx context.Context, dir string, id *Identity, stdin []byte, extraEnv []string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, g.Bin, append(append([]string{}, safeOpts...), args...)...) //nolint:gosec // fixed git subcommands; arguments are validated by callers
 	cmd.Dir = dir
 	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
@@ -363,7 +375,7 @@ func (g *Git) run(ctx context.Context, dir string, id *Identity, stdin []byte, a
 	if id != nil {
 		env = append(env, "GIT_AUTHOR_NAME="+id.Name, "GIT_AUTHOR_EMAIL="+id.Email, "GIT_COMMITTER_NAME="+id.Name, "GIT_COMMITTER_EMAIL="+id.Email)
 	}
-	cmd.Env = env
+	cmd.Env = append(env, extraEnv...)
 	// SIGTERM first so git removes its lock files; a grandchild holding the pipes open must not block Wait.
 	TermFirst(cmd)
 	if stdin != nil {

@@ -8538,6 +8538,102 @@
   when the node is revoked or no longer exists. The node ID is its only label, bounded by the enrolled nodes. The
   first start after the upgrade reports every active node that is already down, once its grace has passed.
 
+### ADR-0109 — Agents upload files from their own folders: spaceman_attachment_upload, staged by the node agent (security-relevant change)
+- **Status:** Accepted, 2026-11-30 (operator request: agents must be able to attach images and other files).
+  **Security-relevant change:** the node agent now reads files a run names, inside the run's own folders, and sends
+  them to central, where they become attachments of the run's space.
+- **Context:**
+  - Agents could read attachments (`spaceman_attachment_get`, and `spaceman_attachment_save`, ADR-0073) but not add
+    any: a worker could not attach the screenshot it took, and LIMITATIONS said so.
+  - The file is on the node and central has no access to the node's filesystem. A run's tool result and its arguments
+    travel in node-protocol envelopes of at most 4 MiB (`proto.MaxMessage`), and uploads go up to 25 MiB by default.
+    Base64 in the model's tool arguments would pass the file through the model's context.
+  - Central's upload path already sniffs types, serves only raster images inline, enforces the per-upload limit and the
+    space quota, stores content by SHA-256 and collects unreferenced uploads after 24 hours (ADR-0013, SM-ATT-002/006).
+  - A run can rename folders and plant links anywhere in its space folder (ADR-0068, ADR-0073 M1), and the space folder
+    holds every instance's harness configuration, logins included (`instances/*/claude/.credentials.json`,
+    `instances/*/codex/auth.json`).
+- **Decision:**
+  - **The tool.** `spaceman_attachment_upload` takes `path` (relative to the run's working folder, or absolute), an
+    optional display `name` (default: the file's name) and an optional `content_type` hint. It returns the attachment
+    record, its `spaceman://attachment/<id>` `reference` and a note on the 24-hour grace. Control, worker, KB and
+    dreamer runs have it; diagnostic runs don't (they don't produce).
+  - **Which files.** Only a regular file inside the run's working folder (its worktree, `work/` or its workspace, as the
+    launch recorded it, ADR-0107) or the run's own instance folder (`instances/<instance>`). Refused with a clear
+    reason and before any byte is sent: a path with a `..` element; an absolute path outside those folders; anything
+    under any instance's `claude/` or `codex/` folder (harness configuration and logins), whatever the path; a link
+    at any level (file or folder, pointing inside or outside the space); a file with more than one name (a hard link,
+    which could be a second name for a login under `claude/`; review finding); a folder, device, FIFO or socket; a file
+    over 50 MiB (the node's cap; central's own limit is checked next).
+  - **Confined reading.** The path is never resolved by the operating system. The node opens an `os.Root` on its own
+    `<data_dir>/spaces` folder and walks `<space>` and every folder of the path one level at a time through the open
+    handle above, with ADR-0073's `openDir` (open, then `Lstat` through the parent and `os.SameFile`), so a link in
+    place before, between or after the two steps is refused. The file must be a regular file by `Lstat`; it is opened
+    with `O_NOFOLLOW|O_NONBLOCK`. `O_NONBLOCK` keeps a FIFO swapped in from being waited on. `O_NOFOLLOW` is requested but is not a
+    guard: on go1.27 linux `os.Root.OpenFile` follows a link that stays inside the root even with it. The only guard
+    against a swap of the final component is that `fstat` of the opened file must be the very file `Lstat` checked (`os.SameFile`), which a link to another
+    file never is (`TestUploadRefusesAFileSwappedInBeforeOpen`), and a link count of 1. Its size is taken from `fstat`, and the read must deliver exactly that many bytes and then
+    end: a file that shrinks or grows while it is read is refused.
+  - **Transport: staged, then recorded.** Node protocol minor 17 adds `attachment.stage` (node → central) and
+    `attachment.stage_ack`. The node sends the file in parts of at most 1 MiB (`proto.AttachmentChunkBytes`, so base64
+    fits one envelope), each carrying the run's ID and run credential, the offset and the whole size, the last one the
+    SHA-256; it sends the next part only after the previous one's acknowledgement. Central:
+    - authenticates the run credential on **every** part and checks that the run is assigned to the sending node, as
+      for a tool call; parts share the node's tool-call slots;
+    - at the first part checks that the run's kind may use the tool, the per-run rate limit, the per-upload limit and
+      the space's quota (`CheckRoom`, read-only), and refuses before more bytes come;
+    - streams the parts, in order, straight into its blob store (the same `Blobs.Write` as an HTTP upload, spooled and
+      hashed, never held in memory), and at the last part checks the size and SHA-256 against what arrived.
+    Nothing is an attachment yet. The node then forwards the run's `spaceman_attachment_upload` call through the
+    ordinary `tool.call` path with the stage's ID added, so the call passes the same authorization, approval gate
+    (`spaceman.attachment_upload`), tool-call limit and watchdog accounting as every other tool. An approval is bound
+    to the run's own arguments (`path`, `name`, `content_type`) without the stage, which is new on every attempt, so a
+    retry after a person approved matches the approval (review finding). The tool takes the
+    stage (once, and only for the run that staged it) and records the content with `attachments.Register`: the space's
+    state and quota are checked again inside the transaction, the type is sniffed, and the upload is audited as
+    `attachment.uploaded` with the run as the agent actor (`uploaded_by` is the run ID).
+  - **Types.** The media type is sniffed from the content as for every upload. The hint is used only where sniffing
+    cannot tell: content sniffed as plain text may take a text type (never `text/html`) or `application/json`;
+    content sniffed as unknown binary may take a type that is neither text, nor read as text (JSON, XML, script, YAML and
+    the like), nor an image. A text hint keeps the sniffed charset. A hint can't make anything
+    inline (only sniffed raster images are) or turn binary into text.
+  - **Limits.** The existing per-upload limit (`http.max_upload_bytes`) and space quota, plus a per-run rate limit
+    in central: at most 30 uploads and 256 MiB started within any 10 minutes, and at most 2 uploads receiving at once
+    (a received upload whose tool call failed or never came does not hold a slot). Uploads count when they start, whether or not they are recorded.
+  - **Lifetime.** An upload nothing references is removed by the existing garbage collection 24 hours after it was
+    recorded (`UnreferencedGrace`), the same grace as an upload from the web UI, which is ample for the run to
+    reference it in its next call (`attachment_ids` of the tools that take them, or a link in a Markdown body). A
+    stage that receives no part for 2 minutes is dropped (its spool file removed), and one received but never recorded
+    is forgotten after 10 minutes; its content is then unreferenced and collected (the blob store keeps unreferenced
+    content touched within the last hour, so a stage's content is never removed before it is recorded).
+  - **Compatibility.** The node advertises minor 17. A node at minor 17 whose central negotiated less answers "SpaceMan
+    central does not support uploads from agents yet (upgrade central)"; such a central doesn't list the tool anyway. An
+    older node agent offers the tool from central's catalog but forwards the call without a stage: central answers that
+    the node agent is too old and must be upgraded. Central refuses `attachment.stage` from a session below minor 17.
+- **Alternatives:**
+  - **Base64 in the tool arguments:** the bytes pass through the model, which is slow, costly and corrupts them
+    (ADR-0073 saw an agent drop about 2 KB retyping base64), and 25 MiB does not fit an envelope.
+  - **Upload parts as tool calls** (a hidden `_upload_part` tool): an older bridge registers every `spaceman_` tool
+    in the catalog, so the part tool would reach the model; and each part would count against the run's tool-call limit.
+  - **The bytes in the tool call's own envelope, then the call:** the 4 MiB envelope caps the file far below the
+    upload limit.
+  - **A signed upload URL the agent's shell posts to:** a bearer credential in the model's context and network access
+    from the harness to central (ADR-0073 rejected the same for downloads).
+  - **Resolving the path with `os.Root` alone:** it follows links that stay inside the root, for example to the
+    instance's own `claude/.credentials.json`.
+  - **A run reference that keeps an upload alive:** the 24-hour grace already covers the time a run needs, and a
+    reference owned by a run would keep content alive after the run ended for no one.
+- **Consequences:**
+  - Agents attach screenshots, images, logs and reports they produce, without the bytes passing through the model.
+  - The uploaded file is untrusted content like any attachment: inline only for sniffed raster images, otherwise a
+    download with `nosniff` and a sandbox CSP (ADR-0013).
+  - A run can upload what its own folders hold. **Residual:** its shell runs as the node's user, so a run that renames
+    folders can make another file appear inside its folders (a `claude/` folder renamed, for example); a run with that
+    power could already read the file and paste it into a message. Other instances' folders are outside the allowed
+    folders unless the run's working folder contains them (a workspace set to the whole space folder); their harness
+    configuration is refused even then.
+  - Staged content that is never recorded costs blob-store space until garbage collection, bounded by the rate limit.
+
 ## 2. Open items and unresolved contracts
 
 | ID | Item | Blocks | Plan |

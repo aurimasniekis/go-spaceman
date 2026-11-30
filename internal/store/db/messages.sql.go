@@ -88,7 +88,7 @@ func (q *Queries) ClearRefusedMessageNotice(ctx context.Context, command string)
 }
 
 const clearRefusedNotificationNotice = `-- name: ClearRefusedNotificationNotice :exec
-UPDATE human_notifications SET noticed_at = NULL WHERE notice_command = ?1 AND state = 'pending'
+UPDATE human_notifications SET noticed_at = NULL WHERE notice_command = ?1 AND state IN ('pending', 'delivered')
 `
 
 func (q *Queries) ClearRefusedNotificationNotice(ctx context.Context, command string) error {

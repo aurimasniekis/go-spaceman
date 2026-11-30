@@ -161,6 +161,8 @@ func (a *Agent) bridgeCall(ctx context.Context, req bridgeRequest) bridgeRespons
 		return a.statusLineIntake(ctx, req)
 	case proto.ToolAttachmentSave:
 		return a.saveAttachment(ctx, r, req)
+	case proto.ToolAttachmentUpload:
+		return a.uploadAttachment(ctx, r, req)
 	case "whoami":
 		b, _ := json.Marshal(WhoAmI{RunID: r.RunID, SpaceID: r.SpaceID, Kind: r.Kind, Role: r.Role, Harness: r.Harness, InstanceID: r.InstanceID,
 			State: r.State, Generation: r.Generation})
@@ -249,7 +251,7 @@ func MCPBridge(ctx context.Context, in io.Reader, out io.Writer, run, socket str
 		}
 		defer c.Close()
 		deadline := bridgeTimeout
-		if tool == proto.ToolAttachmentSave {
+		if tool == proto.ToolAttachmentSave || tool == proto.ToolAttachmentUpload {
 			deadline = saveTimeout
 		}
 		_ = c.SetDeadline(time.Now().Add(deadline + 5*time.Second))

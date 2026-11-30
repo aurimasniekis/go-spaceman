@@ -12,6 +12,7 @@ import (
 
 	"github.com/aurimasniekis/go-spaceman/internal/agenttools"
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
+	"github.com/aurimasniekis/go-spaceman/internal/attachments"
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/changefeed"
 	"github.com/aurimasniekis/go-spaceman/internal/clock"
@@ -20,6 +21,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/keyring/keyringtest"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
+	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 	"github.com/aurimasniekis/go-spaceman/internal/store/storetest"
 )
 
@@ -339,6 +341,55 @@ func TestNotifierNewRunInheritsUnacknowledged(t *testing.T) {
 }
 
 // The messaging tools enforce sender and recipient identity from the run credential.
+func TestToolsAttachmentIDs(t *testing.T) {
+	f := newFx(t)
+	f.exec(`INSERT INTO spaces (id, slug, name, node_id, state, workdir, created_at, created_by, updated_at) VALUES ('spc_b', 'bbb', 'B', 'nod_1', 'active', 'b', 0, 't', 0)`)
+	att := attachments.New(f.s, attachments.NewLocal(t.TempDir()), audit.NewWriter(f.kr), attachments.Options{MaxBytes: 1 << 20, QuotaBytes: 8 << 20, Clock: f.clk})
+	up := func(space, name string) *attachments.Attachment {
+		a, err := att.Upload(f.ctx, audit.System, space, name, strings.NewReader("content of "+name))
+		must(t, err)
+		return a
+	}
+	mine, other := up("spc_a", "a.txt"), up("spc_b", "b.txt")
+	r := agenttools.New(agenttools.Deps{Extra: []func(*agenttools.Registry){Tools(f.svc)}})
+	pc := &fleet.RunPrincipal{RunID: ctrlRun, SpaceID: "spc_a", Kind: "control", Role: "control"}
+	pw := &fleet.RunPrincipal{RunID: wrkRun, SpaceID: "spc_a", Kind: "worker", Role: "implementor"}
+	call := func(p *fleet.RunPrincipal, tool string, args any, out any) error {
+		b, _ := json.Marshal(args)
+		raw, err := r.Dispatch(f.ctx, p, tool, b)
+		if err == nil && out != nil {
+			must(t, json.Unmarshal(raw, out))
+		}
+		return err
+	}
+	var sent, rep Message
+	must(t, call(pw, "spaceman_message_send", map[string]any{"to": "control", "subject": "see", "request": true,
+		"attachment_ids": []string{attachments.URIScheme + mine.ID}}, &sent))
+	got, err := f.svc.Get(f.ctx, "spc_a", sent.ID)
+	must(t, err)
+	if len(got.Attachments) != 1 || got.Attachments[0].ID != mine.ID {
+		t.Fatalf("sent attachments %+v", got.Attachments)
+	}
+	must(t, call(pc, "spaceman_message_reply", map[string]any{"message_id": sent.ID, "body": "ok", "attachment_ids": []string{mine.ID}}, &rep))
+	got, err = f.svc.Get(f.ctx, "spc_a", rep.ID)
+	must(t, err)
+	if len(got.Attachments) != 1 {
+		t.Fatalf("reply attachments %+v", got.Attachments)
+	}
+	var inbox Inbox
+	must(t, call(pw, "spaceman_messages", nil, &inbox))
+	if len(inbox.Messages) != 1 || len(inbox.Messages[0].Attachments) != 1 || inbox.Messages[0].Attachments[0].ID != mine.ID {
+		t.Fatalf("spaceman_messages attachments %+v", inbox)
+	}
+	code(t, call(pc, "spaceman_message_reply", map[string]any{"message_id": sent.ID, "body": "x", "attachment_ids": []string{other.ID}}, nil), apperr.CodeInvalid)
+	code(t, call(pw, "spaceman_message_send", map[string]any{"to": "control", "subject": "x", "attachment_ids": []string{other.ID}}, nil), apperr.CodeInvalid)
+	many := make([]string, 21)
+	for i := range many {
+		many[i] = mine.ID
+	}
+	code(t, call(pw, "spaceman_message_send", map[string]any{"to": "control", "subject": "x", "attachment_ids": many}, nil), apperr.CodeInvalid)
+}
+
 func TestTools(t *testing.T) {
 	f := newFx(t)
 	r := agenttools.New(agenttools.Deps{Extra: []func(*agenttools.Registry){Tools(f.svc)}})
@@ -720,9 +771,9 @@ func TestFromRunToControl(t *testing.T) {
 	check(f.clk.Now(), true)
 }
 
-// A human response is re-noticed on the retry timer only while it is pending (not yet fetched). Once fetched
-// (delivered) and not acknowledged, the retry timer leaves it alone, because the run has read it and a repeated notice
-// would be a phantom; a new control run that started after it was fetched is noticed once, and then not again.
+// A human response is re-noticed on the retry timer only while it is pending (not yet delivered). Once delivered
+// (its notice accepted or the response fetched) and not acknowledged, the retry timer leaves it alone, because the run has read it and a repeated notice
+// would be a phantom; a new control run that started after it was delivered is noticed once (and noticed again if that notice is refused), and then not again.
 func TestHumanNoticeRetryOnlyWhilePending(t *testing.T) {
 	f := newFx(t)
 	f.exec(
@@ -735,13 +786,13 @@ func TestHumanNoticeRetryOnlyWhilePending(t *testing.T) {
 	if f.q.count(ctrlRun) != 1 {
 		t.Fatalf("first notice %d", f.q.count(ctrlRun))
 	}
-	// Pending (never fetched): noticed again once the retry interval passes.
+	// Pending (not delivered): noticed again once the retry interval passes.
 	f.clk.Advance(6 * time.Minute)
 	must(t, f.n.Sweep(f.ctx))
 	if f.q.count(ctrlRun) != 2 {
 		t.Fatalf("pending not re-noticed: %d", f.q.count(ctrlRun))
 	}
-	// Fetched by the run: delivered, still unacknowledged. No more notices on the timer.
+	// Fetched by the run, so delivered, still unacknowledged. No more notices on the timer.
 	in, err := f.svc.Fetch(f.ctx, Recipient{SpaceID: "spc_a", RunID: ctrlRun, Role: "control", Control: true})
 	must(t, err)
 	if len(in.Human) != 1 {
@@ -765,11 +816,32 @@ func TestHumanNoticeRetryOnlyWhilePending(t *testing.T) {
 	if f.q.count(ctrl2) != 1 || !strings.Contains(f.q.notices[ctrl2][0], "1 human response") {
 		t.Fatalf("inheriting run notices %+v", f.q.notices)
 	}
+	// A refused inherit notice is tried again at the next sweep.
+	noticeCmd := func() (cmd string) {
+		must(t, f.s.W().TxNamed(f.ctx, "q", func(tx *store.Tx) error {
+			ns, err := tx.Q.ListHumanNotificationsFor(f.ctx, db.ListHumanNotificationsForParams{SpaceID: "spc_a", RunID: ctrl2, IsControl: 1, Lim: 10})
+			if err == nil && len(ns) == 1 {
+				cmd = ns[0].NoticeCommand
+			}
+			return err
+		}))
+		return cmd
+	}
+	ack := func(cmd, result string) {
+		must(t, f.s.W().TxNamed(f.ctx, "ack", func(tx *store.Tx) error { return f.n.OnCommandAck(f.ctx, tx, cmd, result) }))
+	}
+	ack(noticeCmd(), proto.AckRejected)
+	f.clk.Advance(2 * time.Minute)
+	must(t, f.n.Sweep(f.ctx))
+	if f.q.count(ctrl2) != 2 {
+		t.Fatalf("refused inherit notice not retried: %d", f.q.count(ctrl2))
+	}
+	ack(noticeCmd(), proto.AckAccepted)
 	for range 3 {
 		f.clk.Advance(6 * time.Minute)
 		must(t, f.n.Sweep(f.ctx))
 	}
-	if f.q.count(ctrl2) != 1 {
+	if f.q.count(ctrl2) != 2 {
 		t.Fatalf("inheriting run noticed twice: %d", f.q.count(ctrl2))
 	}
 }

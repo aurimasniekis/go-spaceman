@@ -136,6 +136,9 @@ func TestPromptsRouteQuestionsToHumanActions(t *testing.T) {
 			!strings.Contains(o, "use spaceman_attachment_save") { // ADR-0073: large attachments and images
 			t.Fatalf("%s orientation: %s", kind, o)
 		}
+		if strings.Contains(o, "spaceman_attachment_upload") != (kind != "diagnostic") { // ADR-0109: the kinds that have the tool
+			t.Fatalf("%s orientation and the upload tool: %s", kind, o)
+		}
 	}
 	for _, r := range StarterRoles {
 		if !strings.HasSuffix(r.prompt, ".md") {
