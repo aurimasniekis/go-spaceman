@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Added
+
+- **Agents can attach files to what they create.** `spaceman_human_ask`, `spaceman_message_send`, `spaceman_message_reply` and `spaceman_task_create` take an optional `attachment_ids` array (bare IDs or `spaceman://attachment/<id>`). It goes through the same checks as the REST API: at most 20, each an attachment of the agent's own space. The attachments are listed by `spaceman_human_get`, `spaceman_messages` and `spaceman_task_get` and show in the web UI like any other attachment.
+
 ### Fixed
 
 - **An interrupted first-time memory setup is now repaired on the next launch.** A launch that stopped after the checkout's setup began (an error, the deadline, a crash or a restart) left an empty checkout or a shared repository without `main`. The next launch fetches shared `main` into an unborn checkout that has no files of its own (a checkout with staged or untracked files is left for the checkpoint's merge, so nothing local is lost) or seeds it when missing, and a checkpoint creates `main` when the shared repository has none.

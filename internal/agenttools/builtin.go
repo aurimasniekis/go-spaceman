@@ -147,6 +147,7 @@ type taskCreateIn struct {
 	AssigneeRole  string   `json:"assignee_role,omitempty"`
 	FromInboxItem string   `json:"from_inbox_item,omitempty" jsonschema:"create it from an inbox item: the item is marked done and linked"`
 	DedupKey      string   `json:"dedup_key,omitempty"`
+	AttachmentIDs []string `json:"attachment_ids,omitempty" jsonschema:"attachments of your space to attach (at most 20): IDs or spaceman://attachment/<id> references"`
 }
 
 type taskStatusIn struct {
@@ -178,7 +179,7 @@ func (r *Registry) registerTasks() {
 		func(ctx context.Context, p *fleet.RunPrincipal, _ struct{}) (any, error) {
 			return r.d.Queue.Next(ctx, actor(p), p.SpaceID, true)
 		})
-	Add(r, "spaceman_task_create", "Add a task to the queue (control only). Priority and the queue policy decide where it lands; operators may move it.",
+	Add(r, "spaceman_task_create", "Add a task to the queue (control only). Priority and the queue policy decide where it lands; operators may move it. attachment_ids attaches files of your space (at most 20; they show in spaceman_task_get).",
 		control, false, func(ctx context.Context, p *fleet.RunPrincipal, in taskCreateIn) (any, error) {
 			status := queue.Backlog
 			if in.Ready {
@@ -187,7 +188,7 @@ func (r *Registry) registerTasks() {
 			// An incident's trigger is where the request came from (SM-QUEUE-009): control itself, or the source of the
 			// inbox item it acts on (an event's subscription and template, an operator, …).
 			ci := queue.CreateInput{Title: in.Title, Objective: in.Objective, Acceptance: in.Acceptance, Priority: in.Priority, Kind: in.Kind, Status: status,
-				ParentID: in.ParentID, DependsOn: in.DependsOn, Exclusions: in.Exclusions, AssigneeRole: in.AssigneeRole, DedupKey: in.DedupKey,
+				ParentID: in.ParentID, DependsOn: in.DependsOn, Exclusions: in.Exclusions, AssigneeRole: in.AssigneeRole, DedupKey: in.DedupKey, AttachmentIDs: AttachmentIDs(in.AttachmentIDs),
 				Triggers: []string{queue.TriggerControl}}
 			var item *inbox.Item
 			if in.FromInboxItem != "" {
@@ -369,6 +370,7 @@ type humanAskIn struct {
 	ExpiresInMins int            `json:"expires_in_minutes,omitempty"`
 	DedupKey      string         `json:"dedup_key,omitempty" jsonschema:"repeating a key returns the existing action"`
 	CorrelationID string         `json:"correlation_id,omitempty"`
+	AttachmentIDs []string       `json:"attachment_ids,omitempty" jsonschema:"attachments of your space to attach (at most 20): IDs or spaceman://attachment/<id> references"`
 }
 
 type humanIn struct {
@@ -394,7 +396,7 @@ func (r *Registry) registerHuman() {
 	Add(r, "spaceman_human_ask", "Ask a person: a question, a permission approval (advisory: operations that need an enforced approval request it themselves), a to-do, or a message. Returns at once with a durable ID; "+
 		"do not wait in a loop or check back. People are reminded per the space's policy, and you are notified of the response (a terminal notice when you "+
 		"are idle, and in spaceman_messages); then read it with spaceman_human_get. A person's comment on a pending action you asked reaches you the same way, "+
-		"as a comment notice that does not answer it. Asking too often is refused with rate_limited.", allKinds, false,
+		"as a comment notice that does not answer it. attachment_ids attaches files of your space (at most 20). Asking too often is refused with rate_limited.", allKinds, false,
 		func(ctx context.Context, p *fleet.RunPrincipal, in humanAskIn) (any, error) {
 			req, err := marshalOrEmpty(in.Request)
 			if err != nil {
@@ -410,7 +412,8 @@ func (r *Registry) registerHuman() {
 			}
 			a, created, err := r.d.Human.Create(ctx, actor(p), p.SpaceID, human.CreateInput{Type: in.Type, TypeSlug: in.CustomType, Title: in.Title, Body: in.Body, Request: req,
 				Requester: human.Requester{Kind: "agent", ID: p.InstanceID, Role: p.Role, Run: p.RunID, Label: label(p)}, TaskID: in.TaskID,
-				BlocksTask: in.BlocksTask, Priority: in.Priority, ExpiresAt: exp, DedupKey: in.DedupKey, CorrelationID: in.CorrelationID})
+				BlocksTask: in.BlocksTask, Priority: in.Priority, ExpiresAt: exp, DedupKey: in.DedupKey, CorrelationID: in.CorrelationID,
+				AttachmentIDs: AttachmentIDs(in.AttachmentIDs)})
 			if err != nil {
 				return nil, err
 			}

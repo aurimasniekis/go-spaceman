@@ -12,6 +12,7 @@ import (
 
 	"github.com/aurimasniekis/go-spaceman/internal/agenttools"
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
+	"github.com/aurimasniekis/go-spaceman/internal/attachments"
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/changefeed"
 	"github.com/aurimasniekis/go-spaceman/internal/clock"
@@ -339,6 +340,49 @@ func TestNotifierNewRunInheritsUnacknowledged(t *testing.T) {
 }
 
 // The messaging tools enforce sender and recipient identity from the run credential.
+func TestToolsAttachmentIDs(t *testing.T) {
+	f := newFx(t)
+	f.exec(`INSERT INTO spaces (id, slug, name, node_id, state, workdir, created_at, created_by, updated_at) VALUES ('spc_b', 'bbb', 'B', 'nod_1', 'active', 'b', 0, 't', 0)`)
+	att := attachments.New(f.s, attachments.NewLocal(t.TempDir()), audit.NewWriter(f.kr), attachments.Options{MaxBytes: 1 << 20, QuotaBytes: 8 << 20, Clock: f.clk})
+	up := func(space, name string) *attachments.Attachment {
+		a, err := att.Upload(f.ctx, audit.System, space, name, strings.NewReader("content of "+name))
+		must(t, err)
+		return a
+	}
+	mine, other := up("spc_a", "a.txt"), up("spc_b", "b.txt")
+	r := agenttools.New(agenttools.Deps{Extra: []func(*agenttools.Registry){Tools(f.svc)}})
+	pc := &fleet.RunPrincipal{RunID: ctrlRun, SpaceID: "spc_a", Kind: "control", Role: "control"}
+	pw := &fleet.RunPrincipal{RunID: wrkRun, SpaceID: "spc_a", Kind: "worker", Role: "implementor"}
+	call := func(p *fleet.RunPrincipal, tool string, args any, out any) error {
+		b, _ := json.Marshal(args)
+		raw, err := r.Dispatch(f.ctx, p, tool, b)
+		if err == nil && out != nil {
+			must(t, json.Unmarshal(raw, out))
+		}
+		return err
+	}
+	var sent, rep Message
+	must(t, call(pw, "spaceman_message_send", map[string]any{"to": "control", "subject": "see", "request": true,
+		"attachment_ids": []string{attachments.URIScheme + mine.ID}}, &sent))
+	got, err := f.svc.Get(f.ctx, "spc_a", sent.ID)
+	must(t, err)
+	if len(got.Attachments) != 1 || got.Attachments[0].ID != mine.ID {
+		t.Fatalf("sent attachments %+v", got.Attachments)
+	}
+	must(t, call(pc, "spaceman_message_reply", map[string]any{"message_id": sent.ID, "body": "ok", "attachment_ids": []string{mine.ID}}, &rep))
+	got, err = f.svc.Get(f.ctx, "spc_a", rep.ID)
+	must(t, err)
+	if len(got.Attachments) != 1 {
+		t.Fatalf("reply attachments %+v", got.Attachments)
+	}
+	code(t, call(pw, "spaceman_message_send", map[string]any{"to": "control", "subject": "x", "attachment_ids": []string{other.ID}}, nil), apperr.CodeInvalid)
+	many := make([]string, 21)
+	for i := range many {
+		many[i] = mine.ID
+	}
+	code(t, call(pw, "spaceman_message_send", map[string]any{"to": "control", "subject": "x", "attachment_ids": many}, nil), apperr.CodeInvalid)
+}
+
 func TestTools(t *testing.T) {
 	f := newFx(t)
 	r := agenttools.New(agenttools.Deps{Extra: []func(*agenttools.Registry){Tools(f.svc)}})
