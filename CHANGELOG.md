@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Fixed
+
+- A human response that the run has already fetched is no longer typed into the terminal again every 5 minutes until it is acknowledged. Only a pending (not yet fetched) one is re-noticed on the timer; a new run that started after it was fetched is noticed once.
+
 ## [0.1.20] - 2026-11-28
 
 Node connection events and a per-node connected gauge. When an enrolled node's agent stays disconnected for longer than `nodes.offline_event_grace`, central publishes `fleet.node.disconnected`, and `fleet.node.connected` when it returns (ADR-0108), so subscriptions can alert on a node that is down. The per-node gauge `spaceman_node_connected{node=…}` shows each node's connection state at once, without the grace. This release also fixes the Spaces list, where a long description squeezed the other columns, and reduces a space-scoped `ingest_own` subscription to its own space in node events. **Upgrade central only:** no node agent or protocol change landed since v0.1.19, so node agents keep working unchanged. Migration `0073_node_offline_reported` is applied on start and is forward-only.
