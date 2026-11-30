@@ -164,11 +164,13 @@ func TestParkAtAndResumeAt(t *testing.T) {
 		r    db.Run
 		want time.Duration
 	}{
-		{"5-hour reset within the keep-alive: parked at the keep-alive if still limited", run(proto.LimitFiveHour, dur(5*time.Hour)), 6 * time.Hour},
+		{"5-hour reset within the keep-alive: parked a grace after the reset if still limited", run(proto.LimitFiveHour, dur(5*time.Hour)), 5*time.Hour + limitRunResetGrace},
+		{"reset already passed when the limit is seen: a grace after it", run(proto.LimitFiveHour, dur(-time.Hour)), -time.Hour + limitRunResetGrace},
+		{"reset within the grace of the keep-alive: the keep-alive", run(proto.LimitFiveHour, dur(6*time.Hour-time.Minute)), 6 * time.Hour},
 		{"weekly reset beyond the keep-alive: parked at once", run(proto.LimitSevenDay, dur(72*time.Hour)), 0},
 		{"unknown subscription reset: the keep-alive", run(proto.LimitUnknown, nil), 6 * time.Hour},
 		{"gateway limit without a reset: 30 minutes", run(proto.LimitGatewayQuota, nil), 30 * time.Minute},
-		{"gateway limit with a near reset: the keep-alive", run(proto.LimitGatewayBudget, dur(2*time.Hour)), 6 * time.Hour},
+		{"gateway limit with a near reset: a grace after it", run(proto.LimitGatewayBudget, dur(2*time.Hour)), 2*time.Hour + limitRunResetGrace},
 	} {
 		if got := parkAt(c.r, kam); !got.Equal(t0.Add(c.want)) {
 			t.Errorf("%s: park at %v, want +%v", c.name, got.Sub(t0), c.want)
@@ -390,6 +392,35 @@ func TestLimitWaitKeepAliveMax(t *testing.T) {
 	e.end("run_s", proto.RunExited, "stopped")
 	if e.count(`SELECT count(*) FROM limit_waits WHERE run_id = 'run_s'`) != 0 || e.observed("run_s").EndReason == EndUsageLimit {
 		t.Fatal("a run somebody stopped was parked")
+	}
+}
+
+// Decision 4, amended: a live run whose known reset passed by the grace and whose limit is still open is parked (the
+// wait resumes it); before the grace, with an unknown reset, or once the limit is cleared, nothing changes.
+func TestLimitWaitParkAfterResetGrace(t *testing.T) {
+	e := newParkEnv(t)
+	e.limited("run_known", "worker", proto.LimitFiveHour, dur(time.Hour), 0, 1)
+	e.limited("run_cleared", "worker", proto.LimitFiveHour, dur(time.Hour), 0, 1)
+	e.limited("run_unknown", "worker", proto.LimitUnknown, nil, 0, 1)
+	if at := e.nextAt(); !at.Equal(e.t0.Add(time.Hour + limitRunResetGrace)) {
+		t.Fatalf("next %v, want the reset plus the grace", at)
+	}
+	e.clk.Advance(time.Hour + limitRunResetGrace - time.Second)
+	if n := e.due(); n != 0 {
+		t.Fatalf("parked %d before the grace passed", n)
+	}
+	e.exec(`UPDATE runs SET limit_kind = '', limit_resets_at = NULL, limit_since = NULL WHERE id = 'run_cleared'`)
+	e.clk.Advance(time.Second)
+	if n := e.due(); n != 1 {
+		t.Fatalf("parked %d after the grace, want 1", n)
+	}
+	if e.count(`SELECT count(*) FROM limit_waits WHERE run_id = 'run_known'`) != 1 || e.observed("run_known").Desired != "stopped" {
+		t.Fatal("the run at its open limit was not parked")
+	}
+	for _, id := range []string{"run_cleared", "run_unknown"} {
+		if e.count(`SELECT count(*) FROM limit_waits WHERE run_id = ?`, id) != 0 || e.observed(id).Desired != "running" {
+			t.Fatalf("%s was parked", id)
+		}
 	}
 }
 

@@ -12,6 +12,13 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   working otherwise: with an older node agent the upload tool answers that the node agent must be upgraded, and with an
   older central the node agent answers "upgrade central".
 
+### Fixed
+
+- **A run left idle at its usage limit after the reset is parked.** When Claude Code's own auto-continue did not
+  restart a run, it sat idle until the 6-hour keep-alive ended. A live run whose known reset passed 10 minutes ago and
+  whose limit is still open is now stopped and resumed through its limit wait (ADR-0079). Unknown resets keep the
+  keep-alive.
+
 ### Added
 
 - **Control is told when a worker run stays limited past its reset or idles with an account failure.** A live worker run
