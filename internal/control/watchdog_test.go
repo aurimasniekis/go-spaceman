@@ -87,8 +87,8 @@ func TestWatchdogGuards(t *testing.T) {
 		}, guardHuman},
 		{"asked a person, last tool unknown", wdN, func(o *observation) { o.HumanOpen, o.Act = 1, activity{} }, guardHuman},
 		{"mid-turn", wdN, func(o *observation) { o.Control.Status = "working" }, guardBusy},
-		// ADR-0110: plain working (a turn, or a background agent) stays busy; a nudge typed then could answer a
-		// permission dialog that opens before Enter. Any kind other than background is not a finished turn either.
+		// ADR-0110: with notice_while_working off (the zero value here), plain working (a turn, or a background agent)
+		// stays busy; any kind other than background is not a finished turn either. The switch on is covered below.
 		{"working with another kind", wdN, func(o *observation) { o.Control.Status, o.Control.StatusKind = "working", "permission" }, guardBusy},
 		{"blocked although kind background", wdN, func(o *observation) {
 			o.Control.Status, o.Control.StatusKind = "blocked", proto.StatusKindBackground
@@ -958,5 +958,82 @@ func TestWatchdogWorkerStartCheckOffPrunesStoppedDesiredRun(t *testing.T) {
 	e.w.mu.Unlock()
 	if ok {
 		t.Fatal("record of a run no longer desired running kept for more than a day")
+	}
+}
+
+func workingEnv(t *testing.T) *wdEnv {
+	e := newWDEnv(t)
+	e.o.WhileWorking = true
+	e.o.Control.Harness, e.o.Control.Status, e.o.Control.Turn = "claude-code", "working", 4
+	return e
+}
+
+// With notice_while_working on, a nudge is queued into a working turn once: a long single turn with no tool call is
+// not nudged again, escalated or restarted (one per working turn).
+func TestWatchdogOneNudgePerWorkingTurn(t *testing.T) {
+	e := workingEnv(t)
+	e.lim[limits.ControlWatchdogRestart] = 1
+	e.pass(0)
+	var s WatchState
+	for range 2 * 60 { // a two-hour turn
+		s = e.pass(time.Minute)
+	}
+	if len(e.nudges) != 1 || e.escalated != 0 || s.Escalated || s.Guard != guardBusy {
+		t.Fatalf("one long turn: %d nudges, %d escalations, state %+v; want 1, 0, busy", len(e.nudges), e.escalated, s)
+	}
+	// The turn advances (control answered, still working): it is nudged again after the quiet time and the backoff.
+	e.o.Control.Turn++
+	for range 30 {
+		e.pass(time.Minute)
+	}
+	if len(e.nudges) != 2 || e.escalated != 0 {
+		t.Fatalf("new turn: %d nudges, %d escalations; want 2, 0", len(e.nudges), e.escalated)
+	}
+	for range 2 * 60 {
+		e.pass(time.Minute)
+	}
+	if len(e.nudges) != 2 || e.escalated != 0 {
+		t.Fatalf("second long turn: %d nudges, %d escalations; want 2, 0", len(e.nudges), e.escalated)
+	}
+}
+
+// A tool call seen after the queued nudge releases the turn too.
+func TestWatchdogToolCallReleasesQueuedTurn(t *testing.T) {
+	e := workingEnv(t)
+	e.pass(0)
+	e.pass(time.Minute)
+	if s, _ := e.w.State("spc_a"); s.Guard != guardBusy {
+		t.Fatalf("guard %q, want busy", s.Guard)
+	}
+	e.clk.Advance(time.Minute)
+	e.w.toolStarted("run_ctl", "spaceman_tasks_list")
+	e.w.toolFinished("run_ctl")
+	for range 40 {
+		e.pass(time.Minute)
+	}
+	if len(e.nudges) != 2 {
+		t.Fatalf("%d nudges after a tool call in the turn, want 2", len(e.nudges))
+	}
+}
+
+// Back at its prompt, control is judged as usual: the hold ends and the backoff and escalation apply.
+func TestWatchdogQueuedTurnReleasedAtPrompt(t *testing.T) {
+	e := workingEnv(t)
+	e.pass(0)
+	e.pass(time.Minute)
+	e.o.Control.Status = "idle"
+	e.pass(time.Minute)
+	if s, _ := e.w.State("spc_a"); s.Guard == guardBusy {
+		t.Fatalf("still busy at the prompt")
+	}
+	for range 5 * 60 {
+		e.pass(time.Minute)
+	}
+	if len(e.nudges) < 4 || e.escalated != 1 {
+		t.Fatalf("at the prompt: %d nudges, %d escalations; want normal backoff and one escalation", len(e.nudges), e.escalated)
+	}
+	// Working again in the same turn number: the hold was released, so it is not busy on an old mark.
+	if e.w.act("run_ctl").queued {
+		t.Fatalf("the mark survived the prompt")
 	}
 }

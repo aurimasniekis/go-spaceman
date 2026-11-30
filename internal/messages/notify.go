@@ -141,6 +141,18 @@ func (n *Notifier) Sweep(ctx context.Context) error {
 		}
 	}
 	now := n.clock.Now()
+	// Forget runs that are no longer candidates (ended, limited, blocked): the map keeps only live ones.
+	cand := make(map[string]bool, len(runs))
+	for _, r := range runs {
+		cand[r.ID] = true
+	}
+	n.mu.Lock()
+	for id := range n.queued {
+		if !cand[id] {
+			delete(n.queued, id)
+		}
+	}
+	n.mu.Unlock()
 	for _, r := range runs {
 		// A Claude Code run in the middle of a turn (working, no kind) takes a notice only where notice_while_working
 		// is on, and only one until its turn advances or it fetches its messages (ADR-0110). A run seen at its prompt

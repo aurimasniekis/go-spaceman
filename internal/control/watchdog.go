@@ -103,6 +103,13 @@ type activity struct {
 	asked    bool      // the run asked a person (spaceman_human_ask) since central started
 	askTurn  int64     // the run's finished turns when it last asked: the asking turn finishes as askTurn+1
 	began    time.Time // when the run's program first showed it started: it fetched its tool catalog or reported a usage limit
+
+	// queued: a nudge was queued into the turn the run was in while it was working (notice_while_working, ADR-0110).
+	// Claude Code holds it until the turn ends, so the run counts as busy until the turn advances, the run is back at its
+	// prompt, or a tool call is seen after the nudge.
+	queued     bool
+	queuedAt   time.Time
+	queuedTurn int64
 }
 
 // observation is one space's state as a watchdog pass reads it.
@@ -166,7 +173,7 @@ func assess(o observation, n time.Duration, now time.Time) verdict {
 		// ADR-0102): control is waiting for a person at its terminal, not stalled, and a nudge typed into it would answer
 		// the dialog.
 		v.Guard = guardHuman
-	case o.Act.inflight > 0 || !takesNudge(c, o.WhileWorking):
+	case o.Act.inflight > 0 || !takesNudge(c, o.WhileWorking) || queuedInTurn(o):
 		v.Guard = guardBusy
 	case v.Backlog.Empty():
 		v.Guard = guardNoBacklog
@@ -191,6 +198,13 @@ func takesNudge(c *fleet.Run, whileWorking bool) bool {
 		return true
 	}
 	return whileWorking && c.StatusKind == "" && c.Harness == "claude-code"
+}
+
+// queuedInTurn reports whether a nudge is already queued into the turn a working control is still in, with no tool call
+// seen since: one nudge per working turn, so a long turn is not nudged again, escalated or restarted.
+func queuedInTurn(o observation) bool {
+	a, c := o.Act, o.Control
+	return a.queued && c.Status == "working" && c.StatusKind == "" && c.Turn == a.queuedTurn && !a.at.After(a.queuedAt)
 }
 
 // waitsOnAsk reports whether control, with a question of its run still open, is waiting for the answer: it asked in
@@ -709,6 +723,9 @@ func (w *Watchdog) check(ctx context.Context, spaceID string) {
 			a.turnAt = now
 		}
 		a.turn, a.seen, a.looked = o.Control.Turn, true, now
+		if a.queued && !queuedInTurn(observation{Control: o.Control, Act: *a}) {
+			a.queued = false // the turn advanced, control is at its prompt again, or it made a tool call
+		}
 		o.Act = *a
 		w.mu.Unlock()
 	}
@@ -764,6 +781,10 @@ func (w *Watchdog) check(ctx context.Context, spaceID string) {
 		return
 	}
 	w.mu.Lock()
+	if c := o.Control; c.Status == "working" && c.StatusKind == "" {
+		a := w.act(c.ID)
+		a.queued, a.queuedAt, a.queuedTurn = true, now, c.Turn
+	}
 	if ep.nudges == 0 {
 		ep.first = now
 	}
