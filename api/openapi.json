@@ -3135,7 +3135,11 @@
               "seven_day_sonnet",
               "seven_day_overage_included",
               "overage",
-              "unknown"
+              "unknown",
+              "authentication_failed",
+              "oauth_org_not_allowed",
+              "account_on_hold",
+              "billing_error"
             ],
             "type": "string"
           }
@@ -4907,11 +4911,12 @@
             "type": "string"
           },
           "cause": {
-            "description": "usage_limit: moved away from an account at its limit; operator: moved by a person; switch_back: moved back to the account a chain of usage-limit switches started from, after its reset (ADR-0105)",
+            "description": "usage_limit: moved away from an account at its limit; operator: moved by a person; switch_back: moved back to the account a chain of usage-limit switches started from, after its reset (ADR-0105); account_failure: moved away from an account that refused the run (an account-level StopFailure class, ADR-0111)",
             "enum": [
               "usage_limit",
               "operator",
-              "switch_back"
+              "switch_back",
+              "account_failure"
             ],
             "type": "string"
           },
@@ -4939,7 +4944,7 @@
             "type": "string"
           },
           "limit_kind": {
-            "description": "The limit that caused a usage_limit switch; empty for a switch_back",
+            "description": "The limit that caused a usage_limit switch, or the StopFailure class of an account_failure switch; empty for a switch_back",
             "type": "string"
           },
           "limit_resets_at": {
@@ -5362,10 +5367,11 @@
             "type": "integer"
           },
           "cause": {
-            "description": "Why the wait exists when it is not a usage limit: agent_restart, the run ended stopped_by_restart while wanted (ADR-0098); switch_back, the run was parked to move back to its original account (ADR-0105)",
+            "description": "Why the wait exists when it is not a usage limit: agent_restart, the run ended stopped_by_restart while wanted (ADR-0098); switch_back, the run was parked to move back to its original account (ADR-0105); account_failure, the run was parked to move off an account that refused it (ADR-0111)",
             "enum": [
               "agent_restart",
-              "switch_back"
+              "switch_back",
+              "account_failure"
             ],
             "type": "string"
           },
@@ -6595,7 +6601,7 @@
             "type": "string"
           },
           "cleared_by": {
-            "description": "run:\u003cid\u003e (a run of this space reported the limit over), evidence (a run of another space did, or the window it was seen in ended), expired (its window passed with no reset seen), reset, quota_board or budget_status (Harbor Pilot showed it recovered), or who cleared it",
+            "description": "run:\u003cid\u003e (a run of this space reported the limit over), evidence (a run of another space did, or the window it was seen in ended), expired (its window passed with no reset seen), reset, quota_board or budget_status (Harbor Pilot showed it recovered), secret_rotated (the account's secret was replaced), or who cleared it",
             "type": "string"
           },
           "first_run_id": {
@@ -6610,6 +6616,7 @@
             "type": "string"
           },
           "kind": {
+            "description": "The usage-limit window, or the StopFailure class that refused the account (authentication_failed, oauth_org_not_allowed, account_on_hold, billing_error; source stop_failure, ADR-0111)",
             "enum": [
               "five_hour",
               "seven_day",
@@ -6619,7 +6626,11 @@
               "overage",
               "gateway_quota",
               "gateway_budget",
-              "unknown"
+              "unknown",
+              "authentication_failed",
+              "oauth_org_not_allowed",
+              "account_on_hold",
+              "billing_error"
             ],
             "type": "string"
           },
@@ -6648,7 +6659,8 @@
               "transcript",
               "quota_board",
               "budget_status",
-              "operator"
+              "operator",
+              "stop_failure"
             ],
             "type": "string"
           },

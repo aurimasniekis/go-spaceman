@@ -32,6 +32,9 @@ const (
 // its own (unknown, overage) gets the default keep-alive, so a run still waiting out the limit is never freed under it
 // before it is parked; a limit that is still on simply opens a new hold at the next launch.
 func holdMaxAge(kind string) time.Duration {
+	if AccountFailureClass(kind) {
+		return AccountFailureHoldMax // ADR-0111: a misclassified or passing refusal can't hold an account for longer
+	}
 	switch kind {
 	case proto.LimitFiveHour:
 		return limitFiveHourWindow

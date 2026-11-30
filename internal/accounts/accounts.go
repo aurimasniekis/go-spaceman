@@ -137,6 +137,9 @@ type Service struct {
 	// role's pool, an account enabled), with the cause and the spaces: their limited runs and waits are re-evaluated
 	// (ADR-0090 amendment, pool widening). Nil: nothing is.
 	OnPoolChange func(ctx context.Context, cause string, spaceIDs ...string)
+	// OnSecretRotated is called after a commit that replaced an account's secret: the holds a refused credential placed
+	// on it end (ADR-0111). Nil: nothing is.
+	OnSecretRotated func(ctx context.Context, accountID string)
 }
 
 // Pool-change causes (OnPoolChange).
@@ -383,6 +386,9 @@ func (svc *Service) Update(ctx context.Context, actor audit.Actor, id string, ve
 		return nil, err
 	}
 	svc.poolChanged(ctx, PoolChangeAccountEnable, enabled...)
+	if sealed != nil && svc.OnSecretRotated != nil {
+		svc.OnSecretRotated(ctx, id)
+	}
 	return svc.Get(ctx, id)
 }
 

@@ -244,6 +244,10 @@ type LimitsConfig struct {
 	// away from once that account has reset, at the run's next idle point (1: on, the default; 0: off; applies only with
 	// usage_limit_failover on; ADR-0105).
 	UsageLimitSwitchBack int64 `yaml:"usage_limit_switch_back"`
+	// UsageLimitFailureRetryAfterMinutes is how long a run stays idle after a turn stopped with a transient API error
+	// (StopFailure overloaded or server_error) before SpaceMan types one retry prompt into it; after two retries control
+	// is told instead (0-240, default 5; 0: never retry; ADR-0111).
+	UsageLimitFailureRetryAfterMinutes int64 `yaml:"usage_limit_failure_retry_after_minutes"`
 }
 
 // BackupsConfig configures where central keeps backups and the backup schedule (SM-STORE-005, ADR-0031). Manual
