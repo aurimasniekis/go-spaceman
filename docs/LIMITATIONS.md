@@ -679,9 +679,17 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
 ## Attachments
 - **Attachments are added when writing, not later.** Inbox items, tasks (at creation), human-action requests, responses
   and comments, and messages and replies reference attachments of their space. Editing a task does not add
-  attachments, and agents attach existing attachments of their space through `attachment_ids` on `spaceman_human_ask`,
+  attachments. Agents attach existing attachments of their space through `attachment_ids` on `spaceman_human_ask`,
   `spaceman_message_send`, `spaceman_message_reply` and `spaceman_task_create` (the same limits as the API: 20, same
-  space) (SM-ATT-001, SM-ATT-002).
+  space), and upload files they produced with `spaceman_attachment_upload` (ADR-0109) to attach or reference them
+  (SM-ATT-001, SM-ATT-002).
+- **Agents upload only from their own folders.** `spaceman_attachment_upload` takes a regular file inside the run's
+  working folder (its worktree or `work/`) or its own instance folder; a file elsewhere (the harness's scratch folder,
+  `/tmp`) must be copied there first. Links (hard links included), devices, FIFOs, sockets, `..` paths and anything under an instance's
+  `claude/` or `codex/` folder are refused. The node reads at most 50 MiB per file and central's upload limit and the
+  space quota apply; each run may start at most 30 uploads and 256 MiB within any 10 minutes, two at a time. An upload
+  nothing references is removed after 24 hours, like any upload. A node agent or central from before protocol minor 17
+  can't upload: the tool says which side to upgrade (ADR-0109).
 - **Attachment retention follows references, not Markdown.** An attachment expires once every item that references
   it (an inbox item's attachment list) is finished. A `spaceman://attachment/…` link pasted into another item's text is
   not a reference: that link breaks when the attachment expires (SM-ATT-006).
