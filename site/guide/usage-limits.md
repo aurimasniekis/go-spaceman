@@ -157,7 +157,8 @@ Claude Code says why a turn stopped. Besides usage limits, SpaceMan acts on thes
   once. When no account can take the run, the run stays idle where it is, and control and the space's people are told.
   The hold ends when an operator clears it, when the account's secret is rotated (edit the account with a new secret),
   when another run on the account shows it works (its next turn starts at least 30 seconds after a turn that stopped
-  with no error), or after 6 hours at the latest. The refused run's own turns never end it. When the hold ends, waiting
+  with no error), or after 6 hours at the latest. The refused run's own turns never end it, so in a space with one account the hold waits for the 6-hour expiry, a
+  secret rotation or an operator. When the hold ends, waiting
   runs that need the account are rechecked at once, and a refused run waiting because no account could take it resumes
   as soon as its pool gains one. With failover off nothing is held or moved: control is only told. Runs through Harbor
   Pilot are not affected.
@@ -304,7 +305,8 @@ run is parked, saying when it resumes and when its task would be given back; and
 Don't relaunch or reassign a parked run's task: its wait brings it back. See
 [Control and workers](./control).
 
-**People** are told about two things: a long wait for one account, and a whole pool at its limit (see
+**People** are also told when a control run stays at an open limit 15 minutes after its known reset with no park, wait or
+account switch scheduled: one notice per limit window (see [Control and workers](./control)). **People** are otherwise told about two things: a long wait for one account, and a whole pool at its limit (see
 [above](#when-the-whole-pool-is-at-its-limit)). For a long wait, when an account (or the Harbor Pilot gateway) is held until a reset more
 than **12 hours** away (`usage_limit_notify_after_hours`), typically a weekly limit, the space gets one **human action**:
 an informational message from SpaceMan ("Usage limits") with normal priority, in the space's Needs-you list. It names

@@ -571,6 +571,10 @@ func (svc *Service) deferWaitTx(ctx context.Context, tx *store.Tx, w db.LimitWai
 	return svc.record(ctx, tx, w.SpaceID, "limit_wait", w.ID, "updated", w.Version+1)
 }
 
+// LimitResetGrace is how long after its known reset a live run may still hold a limit before SpaceMan parks it. The
+// control watchdog flags a run still limited only after this plus its own threshold, so it never races the park.
+const LimitResetGrace = limitRunResetGrace
+
 // NextLimitWait is when the limit-wait job is next due: a wait to resume (no earlier than the stampede spacing allows),
 // a wait to release, a limited run to park, or the recovery of stuck resumes.
 func (svc *Service) NextLimitWait(ctx context.Context) (time.Time, error) {

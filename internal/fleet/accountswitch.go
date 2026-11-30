@@ -907,6 +907,15 @@ func limitSwitchSession(ctx context.Context, q *db.Queries, r db.Run) (session s
 	return r.SessionID, true, nil
 }
 
+// RunMoving reports whether SpaceMan is already moving a run: it is parked in a limit wait or has an armed account switch
+// waiting for its idle point. The control watchdog leaves such a run alone.
+func (svc *Service) RunMoving(ctx context.Context, runID string) (bool, error) {
+	if w, err := svc.LimitWaitForRun(ctx, runID); err != nil || w != nil {
+		return err == nil, err
+	}
+	return svc.armedSwitch(ctx, svc.s.R(), runID)
+}
+
 // armedSwitch reports whether a run has an armed switch waiting for its idle point.
 func (svc *Service) armedSwitch(ctx context.Context, q *db.Queries, runID string) (bool, error) {
 	_, err := q.GetPendingAccountSwitchByRun(ctx, runID)

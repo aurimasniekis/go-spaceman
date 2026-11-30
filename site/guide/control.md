@@ -127,6 +127,11 @@ this and reminds control.
   shells or monitors, and, with `notice_while_working` on, a Claude Code control in the middle of a turn, which queues
   the reminder), waiting for a person, at a usage limit or
   taken over, nor in a space that is paused or archived.
+- **A control stuck at its limit.** A limited control gets no reminder, but the space's people get one notice, "Control
+  is still at its usage limit in …", when its limit's known reset passed 15 minutes ago (the 10-minute park grace and a
+  5-minute margin) and nothing is scheduled to bring it back: no park, wait or account switch. It names the account and
+  the limit kind, comes once per limit window (also across restarts of central), and waits 5 minutes after central
+  starts so that a park on the first round is not reported. It does not depend on the nudge settings.
 - **Reviews and ended runs.** A backlog made only of reviews and ended runs gets a single reminder and never
   escalates, and so does one found after central restarts. They count only if they arrived after control's last
   activity: control was told, and a review may rightly wait a long time.
@@ -157,6 +162,14 @@ this and reminds control.
   shells or monitors running") is busy and not reminded. Where the program reports plain idle while background work
   runs, SpaceMan cannot tell, so such a worker can get a reminder (which says so) and control a notice; the worker
   answers by messaging control. After a restart, a message the worker sent control counts as its last act.
+
+- **Workers stuck at a limit or an account failure.** A live worker whose usage limit has a known reset that passed
+  `worker_idle_watchdog_minutes` plus SpaceMan's own 10-minute park grace ago and is still open, or that sits idle that long with an account-level failure class
+  (authentication, organisation, account hold, billing, cloud credentials, verification) and no running task, gets control
+  one notification naming the run, its task and the class, once per episode and not again after central restarts. A
+  limit with no known reset, a transient failure (overloaded, server error, output cap), a run already waiting for its
+  limit or about to switch accounts, and a worker whose task is still running (the hand-back check above names the
+  failure class in its notice) are not reported.
 
 The five settings are [limits](./limits) of the space; lowering one applies from the watchdog's next pass.
 

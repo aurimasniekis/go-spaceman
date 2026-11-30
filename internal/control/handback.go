@@ -50,11 +50,12 @@ func handbackText(taskID string) string {
 		"saying so: SpaceMan cannot always tell.)"
 }
 
-// checkHandbacks runs the hand-back check over one space's live worker runs.
-func (w *Watchdog) checkHandbacks(ctx context.Context, spaceID string) {
+// checkWorkers runs the hand-back check and the stuck-run check over one space's live worker runs, reading the space once.
+func (w *Watchdog) checkWorkers(ctx context.Context, spaceID string) {
 	n := time.Duration(w.limit(ctx, spaceID, limits.WorkerIdleWatchdog)) * w.sv.IdleUnit
 	if n <= 0 {
 		w.forgetHandbacks(spaceID, nil)
+		w.forgetStuck(spaceID, nil)
 		return
 	}
 	runs, tasks, err := w.workers(ctx, spaceID)
@@ -73,8 +74,10 @@ func (w *Watchdog) checkHandbacks(ctx context.Context, spaceID string) {
 			return
 		}
 		w.handbackRun(ctx, spaceID, r, tasks[r.ID], n, now)
+		w.stuckRun(ctx, spaceID, r, tasks[r.ID], n, now)
 	}
 	w.forgetHandbacks(spaceID, live)
+	w.forgetStuck(spaceID, live)
 }
 
 // forgetHandbacks drops a space's stretches and working times of runs not in live (all of them when live is nil).
@@ -193,14 +196,14 @@ func (w *Watchdog) handbackRun(ctx context.Context, spaceID string, r *fleet.Run
 		w.tell(ctx, spaceID, dedup, "Worker run "+r.ID+" is waiting for you",
 			fmt.Sprintf("Worker run %s (role %s) has been idle for %d minutes with %s still running. Its last message to you is still open "+
 				"or was the last thing it did, so it is probably waiting for your answer: answer it (spaceman_messages shows it), or set the "+
-				"task's status yourself.", r.ID, r.Role, mins(now.Sub(since)), task))
+				"task's status yourself.%s", r.ID, r.Role, mins(now.Sub(since)), task, failureNote(r)))
 		w.markTold(h)
 	case "unanswered":
 		w.tell(ctx, spaceID, dedup, "Worker run "+r.ID+" did not hand back its task",
 			fmt.Sprintf("Worker run %s (role %s) finished its turn %d minutes ago, but %s is still running: the run neither set it to review "+
 				"or blocked nor messaged you. SpaceMan reminded it in its terminal %d minutes ago without an answer. Check its terminal "+
-				"(spaceman_runs_list for its status), then tell the worker what to do or set the task's status yourself.",
-				r.ID, r.Role, mins(now.Sub(since)), task, mins(now.Sub(nudged))))
+				"(spaceman_runs_list for its status), then tell the worker what to do or set the task's status yourself.%s",
+				r.ID, r.Role, mins(now.Sub(since)), task, mins(now.Sub(nudged)), failureNote(r)))
 		w.markTold(h)
 	}
 }

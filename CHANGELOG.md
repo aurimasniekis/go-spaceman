@@ -21,6 +21,20 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **Operators are told when control stays at a usage limit past its reset.** The control watchdog ignores a limited
+  control, so one that idled at an open limit 15 minutes after its known reset, with no park, wait or account switch
+  scheduled, went unreported. The space's people now get one notice per limit window naming the space, the account and
+  the limit kind.
+- **Control is told when a worker run stays limited past its reset or idles with an account failure.** A live worker run
+  with an open usage limit was skipped by every check, and one idle with a failed account (and no running task) too, so
+  nobody heard of it. Now, with the hand-back check on (limit `worker_idle_watchdog_minutes`), control gets one message per
+  episode when a run's usage limit has a known reset that passed that many minutes after the 10-minute park grace and is still open, or when a run
+  has been idle that long with an account-level failure class (authentication, organisation, account hold, billing,
+  cloud credentials, verification) and no running task. It names the run, its task, the limit kind or failure class and
+  the time. A limit with no known reset, a transient failure class (overloaded, server error, output cap), a run
+  already waiting for its limit or armed for an account switch, and a run whose task is running (the hand-back check
+  handles it) are not flagged; the hand-back's second-stage message names the failure class. A restart of central does
+  not repeat a message.
 - **Notices reach a Claude Code run in the middle of a turn** (ADR-0110, **security-relevant**). A run busy with a
   background agent, subagent or workflow, or mid-turn, used to get no message notice until the work ended, and the
   control watchdog never reminded a control that was working or waiting on background shells. Now the one-line notice

@@ -197,13 +197,14 @@ func holdSubject(ctx context.Context, q *db.Queries, t HoldTarget, u db.UsageLim
 	if AccountFailureClass(u.Kind) {
 		return fmt.Sprintf("account %q was refused by the provider (%s)", name, u.Kind)
 	}
-	if label := limitKindLabel(u.Kind); label != "" {
+	if label := LimitKindLabel(u.Kind); label != "" {
 		return fmt.Sprintf("account %q is at its %s usage limit", name, label)
 	}
 	return fmt.Sprintf("account %q is at a usage limit", name)
 }
 
-func limitKindLabel(kind string) string {
+// LimitKindLabel is a limit kind in words ("weekly"), or "" for a kind it does not know.
+func LimitKindLabel(kind string) string {
 	switch kind {
 	case proto.LimitFiveHour:
 		return "5-hour"
