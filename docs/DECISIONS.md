@@ -5779,6 +5779,63 @@
     explicit ref names any enabled account bound to the space, inside the role's pool or not. `accounts.Resolve` itself is
     unchanged. The claim-time check of T10 stays as an early decision; this one closes the window after it.
   - Evidence: simulated (`internal/fleet/launchpool_test.go`), with a mutation check: removing the check fails the tests.
+- **Amendment (2026-11-30, v0.1.21): a wider pool re-evaluates limited runs and waits at once (security-relevant change).**
+  - **Problem (operator report, 2026-11-30).** A switch was decided only in the report transaction that opened the run's
+    limit window. With no eligible account it fell back (`no_eligible_account`) and the run waited: a parked wait until
+    its account's reset, the pool's earliest reset, or the probe backoff (1 h, 2 h, 4 h …) when the reset is unknown.
+    Only a node's hello and a space's resume brought a wait forward. So an account bound to the space afterwards was used
+    only when that time came, possibly hours later, and a live run kept alive at its limit was never re-armed.
+  - **Decision.** Every change that can widen a pool re-evaluates the affected spaces right after its commit: the
+    space's bindings or their priorities (`accounts.SetBindings`), a role's pool (`SetRolePool`), an account enabled
+    (every space it is bound to), and an operator clearing a hold (space or account clear; every space the account is
+    bound to). The re-evaluation (`fleet.PoolChanged`) runs only with `usage_limit_failover` on, in one transaction per
+    space, at most 50 waits and 50 runs a space, and reads first: nothing is written when nothing can move.
+    - A **waiting limit wait** of an account limit (a direct launch, not a gateway's; cause usage limit, not an agent
+      restart or a switch-back; not yet due; waiting for its limit, not put off as `node_offline`, `space_paused` and
+      the like) is made due now when its pool has an eligible account other than the limited one, by the switch's own
+      rules: bound, enabled, in the role's pool when it has one (never widened), no open hold in any space (a probe-due
+      account is not a new member), and through the headroom gate, and only when the limit's reset is not within
+      `usage_limit_wait_if_reset_within` (a near reset is waited for) and the instance still has daily switch budget
+      (`usage_limit_switch_max_per_day`). Waits that can't qualify (another cause, put off, no limit, already due) are
+      left out by the selection's SQL, so they don't use the 50-wait batch. The wait job's claim and launch transactions then
+      resolve the account as they always do (the launch's failover and `RequirePoolMember`), so the resume runs on the
+      new account with its session.
+    - A **live run at its account limit** (control, worker, diagnostic; still wanted) whose instance has no active
+      switch is decided again exactly as its report decided it (`decideSwitchTx`: failover, a reset within
+      `usage_limit_wait_if_reset_within`, a session to resume, the daily budget, the pool and role pool), and a switch
+      is armed only when that names an eligible account with no open hold. A run at an idle point (its last status idle,
+      done or error) is parked for the switch at once; a busy one at its next idle point or after 10 minutes, as any
+      armed switch. A switch that fell back for any reason doesn't block this; one that is armed, parked or resuming is
+      left alone.
+    - Gateway (Harbor Pilot) runs and waits are never touched: they have no account to move from.
+    - **Runs that hit a limit while failover was off** have no switch record and no wait, only the run's own limit
+      (`limit_kind` stays set, and a switch that fell back never clears it: the run is kept alive at it), so the same
+      selection finds them, as it does runs whose switch fell back for `no_eligible_account`.
+  - **Trigger from the space's limits.** Saving a space's limits that turn `usage_limit_failover` on, lower the headroom
+    gate (or turn it off), raise the daily switch budget or narrow the near-reset window re-evaluates the space the same
+    way (cause `limits`), after the commit: an operator who bound an account while failover was off, then turned it on,
+    gets the move at that point.
+  - **Audit and control.** A re-evaluation that moved something writes one audit event `account.pool_widened` (actor
+    `account-switch`, target the space, the cause from a fixed set, the wait and switch IDs), and control gets one
+    message in the same transaction, deduplicated by the first wait or switch it names (`account-pool-widened:` plus
+    the ID, a wait with its version), so the same work is never announced twice and a wait woken again later is
+    announced again. Each switch is still audited and announced as before
+    (`account.switch_*`, one message per switch at its resume). A repeated bind finds nothing left to move, writes
+    nothing and says nothing.
+  - **Security-relevant because** an operator's configuration change (bindings, pools, enabling an account, clearing a
+    hold) now stops and resumes runs on another credential at once, where it used to take effect at the next reset.
+    Every guard of the switch applies unchanged (failover, the daily budget, the role pool, `RequirePoolMember` at
+    launch, the headroom gate), nothing moves with failover off, and the credential still reaches a run only through
+    the launch path. Not covered: a hold that resets on its own (its time passing) is still found by the wait's own
+    resume time, not by this re-evaluation.
+  - **Evidence:** simulated only (fake clock, scripted node), mutation-checked: `internal/fleet` `TestPoolWidened*`
+    (an unknown-reset wait resumes on the bound account in the same job round; kept-alive runs armed, parked when idle;
+    failover off, an account outside the role's pool, a spent budget and a gateway run move nothing; an operator's hold
+    clear; the wait guards (budget, near reset), each filter of the wait selection, the headroom gate on waits, a held
+    target, runs being stopped, the account scope of cleared holds, isolation between spaces; failover turned on after
+    runs limited with it off), `internal/accounts` `TestPoolChangeHook`, `internal/limits` `TestSwitchLoosenedHook`,
+    `internal/control` `TestPoolWidenedNotice*`, `internal/app` `TestUsageLimitPoolWidenedSwitches` and
+    `TestUsageLimitFailoverTurnedOnSwitches` (central's wiring). Real evidence is K-17.
 - **Known limitation (T6 usage ledger):** a run's growth is booked when its report arrives, to the account the run was launched with. If the final report of run A is lost or arrives late, A's last tokens are booked with a later report of the session, which is the next run's (the account after a switch). The tokens are misattributed to that account, never counted twice: the per-session high-water marks (`usage_ledger_marks`) guarantee each token is booked once.
 - **Security-relevant because:**
   - it amends SM-ACCT-003 ("No automatic rotation or budget arbitration");
@@ -6141,7 +6198,8 @@
          session with its original prompt and a fixed note; control's message says so, or a resumed control's own
          prompt does.
        - **Brought forward.** The node's hello (after its leases are granted) and a space's resume bring waits put off
-         for that reason forward; they read first and write only when such a wait exists.
+         for that reason forward; they read first and write only when such a wait exists. With failover on, a change
+         that widens the wait's account pool brings it forward too (ADR-0090 amendment of 2026-11-30, pool widening).
        - **The parked run** is set to `desired = stopped` in the claim, so a parked control releases the single-control
          slot even if the supervisor didn't settle it.
        - **Auto-start** leaves a space whose control has an active wait alone; the wait brings control back.

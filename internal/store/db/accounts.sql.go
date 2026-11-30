@@ -260,6 +260,34 @@ func (q *Queries) InsertSpaceRoleAccount(ctx context.Context, arg InsertSpaceRol
 	return err
 }
 
+const listAccountSpaceIDs = `-- name: ListAccountSpaceIDs :many
+SELECT DISTINCT space_id FROM space_accounts WHERE account_id = ? ORDER BY space_id
+`
+
+// The spaces an account is bound to.
+func (q *Queries) ListAccountSpaceIDs(ctx context.Context, accountID string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listAccountSpaceIDs, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var space_id string
+		if err := rows.Scan(&space_id); err != nil {
+			return nil, err
+		}
+		items = append(items, space_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAccounts = `-- name: ListAccounts :many
 SELECT id, name, kind, description, metadata_json, secret_enc, secret_version, secret_rotated_at, enabled, created_at, created_by, updated_at, version FROM accounts ORDER BY name
 `

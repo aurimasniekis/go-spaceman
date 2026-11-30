@@ -385,7 +385,7 @@ func (svc *Service) ClearSpaceUsageLimit(ctx context.Context, actor audit.Actor,
 	if out.HeldElsewhere {
 		out.Note = heldElsewhereNote
 	}
-	svc.holdsCleared(cleared)
+	svc.holdsCleared(ctx, cleared)
 	return out, nil
 }
 
@@ -434,7 +434,7 @@ func (svc *Service) ClearAccountUsageLimits(ctx context.Context, actor audit.Act
 	if err != nil {
 		return nil, err
 	}
-	svc.holdsCleared(cleared)
+	svc.holdsCleared(ctx, cleared)
 	return out, nil
 }
 
@@ -448,8 +448,13 @@ func (svc *Service) clearedHold(ctx context.Context, q *db.Queries, u db.UsageLi
 	return h
 }
 
-func (svc *Service) holdsCleared(hs []ClearedHold) {
+func (svc *Service) holdsCleared(ctx context.Context, hs []ClearedHold) {
 	if len(hs) > 0 && svc.opts.OnHoldsCleared != nil {
 		svc.opts.OnHoldsCleared(hs)
+	}
+	// An account free again may be the eligible account a limited run or wait of any space it is bound to was missing
+	// (ADR-0090 amendment, pool widening).
+	for _, id := range clearedAccounts(hs) {
+		svc.PoolChangedForAccount(ctx, PoolChangeHoldCleared, id)
 	}
 }

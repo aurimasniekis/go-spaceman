@@ -26,6 +26,15 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **Adding an account to a space at its usage limit now moves the waiting runs to it at once.** With usage-limit
+  failover on, a run whose limit found no free account waited for its reset, or for the next probe (an hour or more)
+  when the reset was unknown, even after an operator bound another account; a run kept alive at its limit was never
+  moved. Now binding an account, enabling one, adding one to a role's pool, changing the pool's order or clearing an
+  account's hold, or turning failover on in the space's limits (runs that hit their limit with it off), re-checks the space right away: a parked run resumes on the new account within seconds, and a run kept
+  alive at its limit moves to it at its idle point. Every guard of a switch still applies, to parked runs too (the
+  role's pool, the daily switch budget, a reset within the wait window, holds, the headroom gate), nothing moves with failover off, and Harbor Pilot runs are unaffected. The
+  change is audited (`account.pool_widened`) and control gets one message per re-check that moved something (ADR-0090
+  amendment).
 - **The node agent warns when Claude Code stops at a rate limit that the usage-limit scan doesn't recognise.** A
   StopFailure hook with `rate_limit` whose transcript scan finds no usage-limit record now logs a warning with the run
   ID and the harness version. Before, a field renamed by a newer Claude Code would have stopped limit detection
