@@ -265,6 +265,10 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
 - **More than half of subscription waits have no reset time.** Claude Code's wrap-up path names neither the reset nor
   the kind, so such a hold is probed (one launch after 1 h, then 2 h, 4 h …, at most every keep-alive) and a parked run
   is resumed by that probe, possibly hours after the real reset.
+- **A live run is parked 10 minutes after its known reset if the limit is still open.** The grace is fixed. A run that
+  Claude Code's auto-continue did not wake is then stopped and resumed from its session; SpaceMan never types
+  "continue" into it. A reset reported late or wrongly can park a run that would have continued by itself, which the
+  resume undoes within minutes.
 - **A run's transcript can hold its account.** The transcript is untrusted. A forged record can hold an account for at
   most 8 days (the clamp), in every space bound to it; any progress on the account and an operator's clear end it.
 - **Model-specific weekly limits hold the whole account**, for every model, not only the exhausted one.

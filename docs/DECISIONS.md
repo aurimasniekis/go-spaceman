@@ -6143,6 +6143,17 @@
        - **When.** A live run at its limit is parked when its known reset is more than `keep_alive_max` after its
          `since` (at once), when a gateway limit has no reset after 30 min, and otherwise when the limit is still open
          `keep_alive_max` after its `since`.
+       - **Amended 2026-11-30 (idle after the reset).** A live run whose known reset is within `keep_alive_max` is
+         parked 10 minutes after that reset (a fixed grace, not a setting) when its limit is still open, if that is
+         earlier than `since` + `keep_alive_max`. Claude Code's auto-continue timer can stop (login changed,
+         continuation blocked, repeated limit hits, auto-continue off, a relaunch during the wait) and leave the
+         process idle at an empty prompt; nothing cleared the limit and the run sat for up to 6 h. The park is the
+         ordinary one: the wait is due at the reset plus slack, so it resumes at once with the session. Every guard
+         is unchanged (armed switch, only the run as read, parkable kinds). A run whose limit cleared in the meantime
+         is not parked, and an unknown reset keeps `keep_alive_max`. SpaceMan does not type "continue" into the run:
+         it cannot tell the empty prompt from a dialog (a dialog was seen about 10 s after a limit), and typing into a
+         dialog is never safe. The audit records the park's `why` as `reset_passed` instead of `keep_alive_max`
+         where it names one.
        - **How.** The limit-wait job stops the run (interrupt, `desired = stopped`) and writes its wait in the same
          transaction. The run's later end is recorded as `usage_limit`, because the run has a wait.
        - **Ended, lost or swept runs.** A run that ends, is lost or is swept while at its limit, and that nobody asked to
