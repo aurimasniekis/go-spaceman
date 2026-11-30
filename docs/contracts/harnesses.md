@@ -157,6 +157,29 @@ for this inspection. Real-run evidence is recorded in `docs/TRACEABILITY.md` onc
     end in " still running" too ("fork still running"); matching the suffix alone would type a notice into a turn in
     progress. Only the count wording is trusted because only it is generated from task counts, not written by the model.
     `TestClassifyBackground` keeps the known wordings and the free-text look-alikes.
+  - **Typed input during a turn (2.1.332 with herdr-core 0.1.17, live, 2026-11-30; isolated core, a local fake API
+    scripting the replies, `--permission-mode default`, no model or credentials).** Asked for by the plan to type notices
+    into a `working` program (rely on Claude Code's queue). Findings:
+    - **While a tool runs or the model streams, text plus Enter is queued, not submitted and not interrupting.** The
+      screen shows the line with "Queued · ctrl+enter to send now" and the prompt "Press up to edit queued messages";
+      the transcript gets `queue-operation` `enqueue`/`dequeue` records. A running `Bash` call finished normally
+      (`is_error: false`) and the queued line reached the model inside the running turn, appended to the next
+      `tool_result` as "The user sent a new message while you were working: …". During a streamed reply (12 s) the
+      stream was not cut, and the queued line became the next user turn as soon as the reply ended; the status went
+      from `working` straight to `done` and the turn counter advanced once for both.
+    - **A permission dialog reports `blocked` with kind `permission`, and the core refuses `terminal.send` then**
+      (`if: working` and ungated alike: "t1 is blocked (permission)", unless `force`).
+    - **But a dialog that opens between the core's check and its Enter is answered.** The core checks the status,
+      pastes, and presses Enter about 250 ms later. With a scripted `tool_use` that needs approval arriving about 1 s
+      into a turn, a notice sent while the status still read `working` approved the dialog ("1. Yes", the default) in
+      **6 of 33 sends** at offsets of 500–1,400 ms after the turn began, all six at 950–980 ms: the command ran (`tool_result`
+      `is_error: false`, its file created) and the notice text was lost. Sends earlier than that were queued and the
+      dialog waited; later ones were refused as `blocked`. No SpaceMan-side status check can close this window: it
+      is inside `terminal.send` and inside Claude Code's input handling.
+    - **Consequence:** notices are **not** typed into a `working` program (ADR-0100's gate stays). Typing during a turn
+      would need the core to recheck the status at Enter atomically with the program (or a harness-native queue that
+      is not terminal input). The same window exists, much narrower, for a `done` or `background` program whose own
+      background-task notification starts a turn that reaches an approval within the same ~250 ms.
 - **Hidden flags:** `--channels`, `--dangerously-load-development-channels` (strings only, so **not** relied on until verified).
 - **Print mode:** `-p`, `--output-format stream-json`, `--max-budget-usd`. Used only by opt-in real tests, never for managed runs, which are interactive in hc.
 
