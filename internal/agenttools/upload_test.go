@@ -367,6 +367,15 @@ func TestUploadStageIsTakenOnceConcurrently(t *testing.T) {
 		t.Fatalf("stage: %+v", ack)
 	}
 	const n = 8
+	// Hold every take after it found the stage and before it checks it, so all of them hold the stage at once and only
+	// the taken flag lets exactly one through (deterministic, not a race to be lucky in).
+	var arrived sync.WaitGroup
+	arrived.Add(n)
+	uploadTakeLooked = func() {
+		arrived.Done()
+		arrived.Wait()
+	}
+	defer func() { uploadTakeLooked = nil }()
 	errs := make(chan error, n)
 	start := make(chan struct{})
 	for range n {

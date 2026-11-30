@@ -329,9 +329,9 @@ func TestSendStagePartWaitsForItsAck(t *testing.T) {
 	}
 }
 
-// ADR-0109: a final component replaced between the check and the open is refused: a link (O_NOFOLLOW makes the open
-// fail where the platform honours it) and a different regular file (only the SameFile check refuses that one, and it
-// is the guard where a link would be followed).
+// ADR-0109: a final component replaced between the check and the open is refused: a link to another file inside the
+// folders and a different regular file. On go1.27 linux os.Root.OpenFile follows a link that stays inside the root even
+// with O_NOFOLLOW, so the os.SameFile check is the only guard for both (remove it and each subtest fails).
 func TestUploadRefusesAFileSwappedInBeforeOpen(t *testing.T) {
 	for _, tc := range []string{"link", "other regular file"} {
 		t.Run(tc, func(t *testing.T) {
@@ -343,7 +343,7 @@ func TestUploadRefusesAFileSwappedInBeforeOpen(t *testing.T) {
 				p := filepath.Join(e.work, "shot.png")
 				_ = os.Remove(p)
 				if tc == "link" {
-					_ = os.Symlink(other, p)
+					_ = os.Symlink("other.png", p) // relative and inside the root: nothing but SameFile refuses it
 				} else {
 					_ = os.Rename(other, p)
 				}
@@ -353,7 +353,7 @@ func TestUploadRefusesAFileSwappedInBeforeOpen(t *testing.T) {
 			if res.OK || res.Code != string(apperr.CodeInvalid) || e.c.parts != 0 || e.c.call != nil {
 				t.Fatalf("swapped %s: %+v (%d parts)", tc, res, e.c.parts)
 			}
-			if tc != "link" && !strings.Contains(res.Error, "changed while it was opened") {
+			if !strings.Contains(res.Error, "changed while it was opened") {
 				t.Fatalf("swapped %s: %q", tc, res.Error)
 			}
 		})
@@ -365,14 +365,10 @@ func TestUploadRefusesHarnessConfigNames(t *testing.T) {
 	e := newUploadEnv(t)
 	for _, d := range []string{"claude", "codex", "Claude", "CODEX", "Codex"} {
 		writeUpFile(t, filepath.Join(e.inst, d, "auth.json"), []byte("secret"))
-		for _, p := range []string{filepath.Join(e.inst, d, "auth.json"), filepath.Join("..", "x")} {
-			if p[0] != '/' {
-				continue
-			}
-			res := e.upload(map[string]any{"path": p})
-			if res.OK || !strings.Contains(res.Error, "harness configuration") || e.c.parts != 0 {
-				t.Fatalf("%s: %+v", p, res)
-			}
+		p := filepath.Join(e.inst, d, "auth.json")
+		res := e.upload(map[string]any{"path": p})
+		if res.OK || !strings.Contains(res.Error, "harness configuration") || e.c.parts != 0 {
+			t.Fatalf("%s: %+v", p, res)
 		}
 	}
 }

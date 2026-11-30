@@ -8569,9 +8569,9 @@
     `<data_dir>/spaces` folder and walks `<space>` and every folder of the path one level at a time through the open
     handle above, with ADR-0073's `openDir` (open, then `Lstat` through the parent and `os.SameFile`), so a link in
     place before, between or after the two steps is refused. The file must be a regular file by `Lstat`; it is opened
-    with `O_NOFOLLOW|O_NONBLOCK`. `O_NONBLOCK` keeps a FIFO swapped in from being waited on. `O_NOFOLLOW` makes the open of a
-    link swapped in for the final component fail where the platform honours it, but the guarantee that holds everywhere
-    does not rest on it: the protection is that `fstat` of the opened file must be the very file `Lstat` checked (`os.SameFile`), which a link to another
+    with `O_NOFOLLOW|O_NONBLOCK`. `O_NONBLOCK` keeps a FIFO swapped in from being waited on. `O_NOFOLLOW` is requested but is not a
+    guard: on go1.27 linux `os.Root.OpenFile` follows a link that stays inside the root even with it. The only guard
+    against a swap of the final component is that `fstat` of the opened file must be the very file `Lstat` checked (`os.SameFile`), which a link to another
     file never is (`TestUploadRefusesAFileSwappedInBeforeOpen`), and a link count of 1. Its size is taken from `fstat`, and the read must deliver exactly that many bytes and then
     end: a file that shrinks or grows while it is read is refused.
   - **Transport: staged, then recorded.** Node protocol minor 17 adds `attachment.stage` (node → central) and
