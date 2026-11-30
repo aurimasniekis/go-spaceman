@@ -433,6 +433,19 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 			}
 			return c.Supervisor.OnPoolWidenedTx(ctx, tx, ev) // control told once per re-evaluation
 		},
+		// ADR-0111: a run refused by its account; control (and, with no account to move to, the people) told once.
+		OnAccountFailureTx: func(ctx context.Context, tx *store.Tx, ev fleet.AccountFailureEvent) error {
+			if c.Supervisor == nil {
+				return nil
+			}
+			return c.Supervisor.OnAccountFailureTx(ctx, tx, ev)
+		},
+		OnRunFailureTx: func(ctx context.Context, tx *store.Tx, ev fleet.RunFailureEvent) error {
+			if c.Supervisor == nil {
+				return nil
+			}
+			return c.Supervisor.OnRunFailureTx(ctx, tx, ev)
+		},
 		RepointTaskTx: func(ctx context.Context, tx *store.Tx, actor audit.Actor, taskID, fromRun, toRun string) (bool, error) {
 			return c.Queue.RepointRunTaskTx(ctx, tx, actor, taskID, fromRun, toRun)
 		},
@@ -455,7 +468,8 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 		// ADR-0079: failover and the probe backoff cap are space limits.
 		UsageLimitSettings: func(ctx context.Context, q *db.Queries, spaceID string) fleet.UsageLimitSettings {
 			out := fleet.UsageLimitSettings{KeepAliveMax: fleet.DefaultLimitKeepAliveMax, MaxWait: fleet.DefaultLimitMaxWait, NotifyAfter: fleet.DefaultLimitNotifyAfter,
-				WaitIfResetWithin: fleet.DefaultSwitchWaitIfResetWithin, SwitchMaxPerDay: fleet.DefaultSwitchMaxPerDay, SwitchBack: true}
+				WaitIfResetWithin: fleet.DefaultSwitchWaitIfResetWithin, SwitchMaxPerDay: fleet.DefaultSwitchMaxPerDay, SwitchBack: true,
+				FailureRetryAfter: fleet.DefaultFailureRetryAfter}
 			if v, err := c.Limits.For(ctx, q, spaceID); err == nil {
 				out.Failover = v.Get(limits.UsageLimitFailover) != 0
 				if m := v.Get(limits.UsageLimitKeepAliveMax); m > 0 {
@@ -469,6 +483,7 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 				out.SwitchMaxPerDay = int(v.Get(limits.UsageLimitSwitchMaxPerDay))
 				out.MinHeadroomPercent = int(v.Get(limits.UsageLimitMinHeadroomPercent))
 				out.SwitchBack = v.Get(limits.UsageLimitSwitchBack) != 0
+				out.FailureRetryAfter = time.Duration(v.Get(limits.UsageLimitFailureRetryAfter)) * time.Minute // 0: never
 			}
 			return out
 		},
@@ -480,6 +495,12 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 	c.Accounts = accounts.New(st, c.Keyring, c.Audit, c.Changes)
 	// A wider account pool lets limited runs and waits move now (ADR-0090 amendment, pool widening).
 	c.Accounts.OnPoolChange = c.Fleet.PoolChanged
+	// A replaced secret ends the holds a refused credential placed on the account (ADR-0111).
+	c.Accounts.OnSecretRotated = func(ctx context.Context, accountID string) {
+		if err := c.Fleet.AccountSecretRotated(ctx, accountID); err != nil {
+			c.Log.Warn("clearing an account's failure holds after its secret was rotated failed", slog.String("account.id", accountID), obs.Err(err))
+		}
+	}
 	c.Limits.OnSwitchLoosened = func(ctx context.Context, spaceID string) { c.Fleet.PoolChanged(ctx, fleet.PoolChangeLimits, spaceID) }
 	c.Fleet.Hub().Secrets = func(ctx context.Context, run *fleet.Run) (map[string]string, error) {
 		if run.Launch.AccountRef == "" {
@@ -1006,6 +1027,8 @@ func (c *Central) Serve(ctx context.Context) error {
 		human.Deadline{Name: "node_offline", Next: c.Fleet.NextNodeOffline, Due: c.Fleet.NodeOfflineDue},
 		// Runs at a usage limit: parked after the keep-alive, resumed at the reset, released after the maximum wait (ADR-0079).
 		human.Deadline{Name: "limit_waits", Next: c.Fleet.NextLimitWait, Due: c.Fleet.LimitWaitsDue},
+		// Runs idle at a transient API error: one retry prompt after a while, at most two per episode (ADR-0111).
+		human.Deadline{Name: "failure_retries", Next: c.Fleet.NextFailureRetry, Due: c.Fleet.FailureRetriesDue},
 		// Gateway usage-limit holds: their reset estimated from Harbor Pilot, re-read every 15 minutes (ADR-0079 decision 9).
 		human.Deadline{Name: "gateway_waits", Next: c.HarborPilotWaits.Next, Due: c.HarborPilotWaits.Due},
 		// Holds whose reset is far away: the space's people get one human action each (ADR-0079 Q5). A limit report wakes it.

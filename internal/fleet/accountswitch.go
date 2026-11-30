@@ -89,9 +89,9 @@ type AccountSwitch struct {
 	NewRunID        string     `json:"new_run_id,omitempty"`
 	FromAccountID   string     `json:"from_account_id"`
 	ToAccountID     string     `json:"to_account_id,omitempty"`
-	Cause           string     `json:"cause" enum:"usage_limit,operator,switch_back" doc:"usage_limit: moved away from an account at its limit; operator: moved by a person; switch_back: moved back to the account a chain of usage-limit switches started from, after its reset (ADR-0105)"`
+	Cause           string     `json:"cause" enum:"usage_limit,operator,switch_back,account_failure" doc:"usage_limit: moved away from an account at its limit; operator: moved by a person; switch_back: moved back to the account a chain of usage-limit switches started from, after its reset (ADR-0105); account_failure: moved away from an account that refused the run (an account-level StopFailure class, ADR-0111)"`
 	OriginAccountID string     `json:"origin_account_id,omitempty" doc:"The account the chain of usage-limit switches started from; a switch_back moves the run there"`
-	LimitKind       string     `json:"limit_kind" doc:"The limit that caused a usage_limit switch; empty for a switch_back"`
+	LimitKind       string     `json:"limit_kind" doc:"The limit that caused a usage_limit switch, or the StopFailure class of an account_failure switch; empty for a switch_back"`
 	LimitResetsAt   *time.Time `json:"limit_resets_at,omitempty"`
 	UsageLimitID    string     `json:"usage_limit_id,omitempty"`
 	LimitWaitID     string     `json:"limit_wait_id,omitempty"`
@@ -431,10 +431,12 @@ func (svc *Service) switchOnLimitTx(ctx context.Context, tx *store.Tx, r db.Run,
 		}
 	}
 	pending, err := tx.Q.GetPendingAccountSwitchByRun(ctx, r.ID)
-	hasPending := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	// Only a usage-limit switch follows the limit; one an account failure armed (ADR-0111) doesn't depend on it, and a
+	// new limit window supersedes it below.
+	hasPending := err == nil && pending.Cause == SwitchCauseUsageLimit
 	ul := svc.ulSettings(ctx, tx.Q, r.SpaceID)
 	switch {
 	case hasPending && next.kind == "":
@@ -498,7 +500,7 @@ func (svc *Service) switchAtIdleTx(ctx context.Context, tx *store.Tx, runID, sta
 	if err != nil {
 		return err
 	}
-	if r.Desired != "running" || !Live(r.Observed) || r.LimitKind == "" {
+	if r.Desired != "running" || !Live(r.Observed) || !switchDue(r, sw) {
 		return nil
 	}
 	return svc.parkSwitchedTx(ctx, tx, r, sw, "idle")
@@ -525,6 +527,9 @@ func (svc *Service) parkSwitchedTx(ctx context.Context, tx *store.Tx, r db.Run, 
 		return svc.keptAliveNoticeTx(ctx, tx, r.ID)
 	}
 	msg := "SpaceMan moves the run to another account of its pool at its usage limit; it continues there"
+	if sw.Cause == SwitchCauseAccountFailure {
+		msg = "SpaceMan moves the run to another account of its pool: this account was refused; it continues there"
+	}
 	if w.State == WaitCancelled {
 		msg = parkGivenUpStop // its task is finished: nothing continues
 	}
@@ -653,8 +658,8 @@ func (svc *Service) parkArmedRuns(ctx context.Context, now time.Time) (int, erro
 			if err != nil {
 				return err
 			}
-			if r.Desired != "running" || !Live(r.Observed) || r.LimitKind == "" {
-				// The run ended, was stopped or its limit cleared without the report settling the switch.
+			if r.Desired != "running" || !Live(r.Observed) || !switchDue(r, sw) {
+				// The run ended, was stopped or its limit (or failure) cleared without the report settling the switch.
 				_, _, err := svc.moveSwitchTx(ctx, tx, sw, SwitchCancelled, SwitchRunStopped, nil)
 				return err
 			}
@@ -690,8 +695,8 @@ func (svc *Service) switchResumeCheckTx(ctx context.Context, tx *store.Tx, w *db
 	}
 	// The account the parked run was limited on is never the target (a fresh retry's run had no limit: none is).
 	from := ""
-	if scope, account, _, ok := limitScope(old, old.LimitKind); ok && scope == LimitScopeAccount && old.LimitKind != "" {
-		from = account
+	if scope, account, _, ok := limitScope(old, old.LimitKind); ok && scope == LimitScopeAccount && (old.LimitKind != "" || w.Cause == WaitCauseAccountFailure) {
+		from = account // the account that limited or refused the parked run (ADR-0111)
 	}
 	target, reason := "", SwitchFailoverOff
 	if ul.Failover {

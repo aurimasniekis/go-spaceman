@@ -184,15 +184,42 @@ SELECT * FROM limit_waits WHERE state = 'waiting' AND resume_at > sqlc.arg(now)
 ORDER BY resume_at, id LIMIT sqlc.arg(lim);
 
 -- The latest non-limit StopFailure class a node reported for a run (protocol minor 13); a repeat writes nothing.
+-- failure_at is when the class was stored; failure_since starts an episode of transient failures (overloaded,
+-- server_error) and is kept until a finished turn ends it (ResetRunFailureEpisode).
 -- name: SetRunFailure :execrows
-UPDATE runs SET failure = sqlc.arg(failure), version = version + 1, updated_at = sqlc.arg(now)
+UPDATE runs SET failure = sqlc.arg(failure), version = version + 1, updated_at = sqlc.arg(now),
+  failure_at = CASE WHEN sqlc.arg(failure) = '' THEN NULL ELSE sqlc.arg(now) END,
+  failure_since = CASE WHEN failure_since IS NULL AND (sqlc.arg(failure) = 'overloaded' OR sqlc.arg(failure) = 'server_error') THEN sqlc.arg(now) ELSE failure_since END
 WHERE id = sqlc.arg(id) AND generation = sqlc.arg(generation) AND failure != sqlc.arg(failure);
+
+-- A turn that finished without a failure (ordered evidence: the next turn started after it with no class stored) ends
+-- a run's episode of transient failures: its retries start again.
+-- name: ResetRunFailureEpisode :execrows
+UPDATE runs SET failure_retries = 0, failure_since = NULL, version = version + 1, updated_at = sqlc.arg(now)
+WHERE id = sqlc.arg(id) AND (failure_retries != 0 OR failure_since IS NOT NULL);
+
+-- Live runs idle at a transient failure class that may still get a retry prompt (ADR-0111), oldest first.
+-- name: ListFailureRetryCandidates :many
+SELECT * FROM runs WHERE failure IN ('overloaded', 'server_error') AND failure_at IS NOT NULL
+  AND failure_retries < CAST(sqlc.arg(max_retries) AS INTEGER) AND limit_kind = '' AND desired = 'running' AND observed = 'running'
+ORDER BY failure_at, id LIMIT sqlc.arg(lim);
+
+-- A run's retry prompt was refused (its terminal taken over, a usage limit): its idle time starts again.
+-- name: DeferRunFailureRetry :execrows
+UPDATE runs SET failure_at = sqlc.arg(now) WHERE id = sqlc.arg(id) AND failure = sqlc.arg(failure) AND failure_at = sqlc.arg(failure_at);
+
+-- A retry prompt was queued for the run's current failure (version-guarded on the failure and its time); failure_at
+-- is cleared so the same failure gets no second prompt (the next one stores a new time).
+-- name: SetRunFailureRetried :execrows
+UPDATE runs SET failure_retries = failure_retries + 1, failure_at = NULL, version = version + 1, updated_at = sqlc.arg(now)
+WHERE id = sqlc.arg(id) AND failure = sqlc.arg(failure) AND failure_at = sqlc.arg(failure_at) AND failure_retries = sqlc.arg(retries);
 
 -- A space's waiting waits not yet due that a pool change could wake (an account limit's, not put off for another reason): a pool change (an account bound, enabled, added to a role pool or its hold
 -- cleared) may let them resume now (ADR-0090 amendment, pool widening).
 -- name: ListWaitingLimitWaitsInSpace :many
 SELECT w.* FROM limit_waits w JOIN runs r ON r.id = w.run_id
-WHERE w.space_id = ? AND w.state = 'waiting' AND w.resume_at > ? AND w.cause = '' AND w.last_error IN ('', 'account_held') AND r.limit_kind <> ''
+WHERE w.space_id = ? AND w.state = 'waiting' AND w.resume_at > ? AND w.last_error IN ('', 'account_held')
+  AND (w.cause = '' AND r.limit_kind <> '' OR w.cause = 'account_failure')
 ORDER BY w.resume_at, w.id LIMIT ?;
 
 -- A space's live runs at a limit (ListLimitedLiveRuns of one space): a pool change may let them switch.
@@ -200,3 +227,11 @@ ORDER BY w.resume_at, w.id LIMIT ?;
 SELECT * FROM runs WHERE space_id = ? AND observed IN ('starting', 'running', 'stopping') AND limit_kind <> '' AND desired = 'running'
   AND kind IN ('control', 'worker', 'diagnostic')
 ORDER BY id LIMIT ?;
+
+-- A report advanced the run's turn counter: a turn finished at now (ADR-0111's ordered evidence starts from it).
+-- name: SetRunTurnEnded :exec
+UPDATE runs SET turn_ended_at = sqlc.arg(now) WHERE id = sqlc.arg(id);
+
+-- The run stored an account-level StopFailure class: its own later turns never prove the account works (ADR-0111).
+-- name: SetRunAccountRefused :exec
+UPDATE runs SET account_refused = 1 WHERE id = sqlc.arg(id);

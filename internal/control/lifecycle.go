@@ -200,8 +200,12 @@ func (sv *Supervisor) OnHoldsCleared(hs []fleet.ClearedHold) {
 			} else if h.GatewayRef != "harbor-pilot" {
 				what = "the space's Harbor Pilot project budget"
 			}
+			who := "An operator cleared"
+			if h.By == fleet.ClearedBySecretRotated {
+				who = "The account's secret was rotated, which cleared"
+			}
 			sv.notify(ctx, h.SpaceID, "usage-limit-cleared:"+h.LimitID, "Usage-limit hold cleared: "+what,
-				fmt.Sprintf("An operator cleared this space's %s usage-limit hold on %s. Launches on it are no longer refused because of it; "+
+				fmt.Sprintf(who+" this space's %s usage-limit hold on %s. Launches on it are no longer refused because of it; "+
 					"a hold another space still has on it would still refuse them (spaceman_runs_list shows runs waiting at a limit).", h.Kind, what))
 		}
 	})

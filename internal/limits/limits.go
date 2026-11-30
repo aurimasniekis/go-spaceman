@@ -96,6 +96,9 @@ const (
 	// UsageLimitSwitchBack moves a run that a usage limit moved to another account back to its original account once
 	// that account has reset, at an idle point (ADR-0105; 1: on, the default).
 	UsageLimitSwitchBack = "usage_limit_switch_back"
+	// UsageLimitFailureRetryAfter is how many minutes a run idles at a transient API error (StopFailure overloaded or
+	// server_error) before SpaceMan types one retry prompt into it (ADR-0111; 0: never).
+	UsageLimitFailureRetryAfter = "usage_limit_failure_retry_after_minutes"
 )
 
 // RetentionKeys are the limits that delete data in the daily retention pass.
@@ -245,6 +248,9 @@ var Defs = []Def{
 	{Key: UsageLimitSwitchBack, Label: "Switch back after a reset", Unit: "switch",
 		Scope:    "with usage-limit failover on, a run that a usage limit moved to another account of its pool goes back to the account it was moved away from once that account's limit has reset and it is eligible again, at the run's next idle point between turns (never mid-turn; at most once per agent instance in 6 hours)",
 		Enforced: "run reports and the usage-limit job (switch-back decision)", OnLower: "Turning it off starts no new switch-back; one already under way resumes the run on the account it was on.", Overridable: true},
+	{Key: UsageLimitFailureRetryAfter, Label: "Retry after an API error", Unit: "minutes", ZeroNone: true,
+		Scope:    "a run whose turn stopped with a transient API error (overloaded or server_error) and that is still idle this many minutes later gets one prompt asking it to continue; at most two per episode, then control is told instead (0: never retry)",
+		Enforced: "the failure-retry job (deadline timer)", OnLower: "Applies to runs idle at an API error from then on.", Overridable: true},
 }
 
 const terminalLower = "Runs already started keep their size; an operator with terminal takeover can resize a live run's terminal."

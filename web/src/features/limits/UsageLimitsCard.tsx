@@ -17,7 +17,7 @@ type AccountKind = NonNullable<Schemas['Clear-account-usage-limitsRequest']['kin
 /** How many ended holds and waits are kept on the page, newest first. */
 const RECENT = 5
 
-const SOURCE: Record<string, string> = { transcript: 'the run transcript', quota_board: 'the gateway quota board', budget_status: 'the gateway budget', operator: 'an operator' }
+const SOURCE: Record<string, string> = { transcript: 'the run transcript', quota_board: 'the gateway quota board', budget_status: 'the gateway budget', operator: 'an operator', stop_failure: 'a run the provider refused' }
 
 type Pending =
   | { what: 'clear'; hold: UsageLimit; label: string }

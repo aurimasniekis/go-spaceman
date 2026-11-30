@@ -430,7 +430,7 @@ func RegisterFleet(f *fleet.Service) func(api huma.API, d *Deps) {
 			func(ctx context.Context, in *struct {
 				AccountPath
 				Body struct {
-					Kind string `json:"kind,omitempty" enum:"five_hour,seven_day,seven_day_opus,seven_day_sonnet,seven_day_overage_included,overage,unknown" doc:"Only holds of this kind; every kind when absent"`
+					Kind string `json:"kind,omitempty" enum:"five_hour,seven_day,seven_day_opus,seven_day_sonnet,seven_day_overage_included,overage,unknown,authentication_failed,oauth_org_not_allowed,account_on_hold,billing_error" doc:"Only holds of this kind; every kind when absent"`
 				} `required:"false"`
 			}) (*struct{ Body *fleet.UsageLimitClear }, error) {
 				res, err := f.ClearAccountUsageLimits(ctx, Actor(ctx), in.AccountID, in.Body.Kind)

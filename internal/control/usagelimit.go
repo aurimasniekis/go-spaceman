@@ -169,6 +169,9 @@ func (sv *Supervisor) OnLimitWaitTx(ctx context.Context, tx *store.Tx, ev fleet.
 		_, err := sv.msgs.NotifyControlTx(ctx, tx, w.SpaceID, key, subject, body)
 		return err
 	}
+	if w.Cause == fleet.WaitCauseAccountFailure {
+		return sv.accountFailureWaitTx(ctx, tx, ev, task)
+	}
 	switch ev.Change {
 	case fleet.LimitWaitParked:
 		// An account switch's park is told with its resume (one message per switch, ADR-0090).

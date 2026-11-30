@@ -105,6 +105,13 @@ type Options struct {
 	// OnPoolWidenedTx is called inside the transaction of a pool re-evaluation that woke waits or armed switches
 	// (PoolChanged, ADR-0090 amendment), so control is told once per re-evaluation. Nil: nobody is told.
 	OnPoolWidenedTx func(ctx context.Context, tx *store.Tx, ev PoolWidened) error
+	// OnAccountFailureTx is called inside the report transaction in which a run first reports an account-level
+	// StopFailure class (ADR-0111), with what SpaceMan did about it, so control (and, when no account could take the
+	// run, the space's people) is told once. Nil: nobody is told.
+	OnAccountFailureTx func(ctx context.Context, tx *store.Tx, ev AccountFailureEvent) error
+	// OnRunFailureTx is called inside the report transaction when control should hear about a run's failure class once:
+	// retries of a transient API error ran out, or a class needs a person (ADR-0111). Nil: nobody is told.
+	OnRunFailureTx func(ctx context.Context, tx *store.Tx, ev RunFailureEvent) error
 	// RepointTaskTx points a parked run's task at the run that resumed it, inside the launch transaction; false when the
 	// task is no longer the parked run's (the resume is then given up). Nil: tasks are not touched.
 	RepointTaskTx func(ctx context.Context, tx *store.Tx, actor audit.Actor, taskID, fromRun, toRun string) (bool, error)

@@ -1008,6 +1008,20 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 			// When the run is parked depends on its limit (the limit-wait job's next due time).
 			tx.AfterCommit(svc.wakeDeadlines)
 		}
+		if failureChanged {
+			// An account-level class holds the account and moves the run; one that ended cancels its move (ADR-0111).
+			fr := r
+			if rep.SessionID != "" {
+				fr.SessionID = rep.SessionID
+			}
+			fr.Turn = max(fr.Turn, int64(min(rep.Turn, math.MaxInt64))) //nolint:gosec // saturated
+			if err := svc.accountFailureTx(ctx, tx, fr, r.Failure, failure, !ended(rep.State)); err != nil {
+				return err
+			}
+			if err := svc.runFailureTx(ctx, tx, r, failure); err != nil {
+				return err
+			}
+		}
 		if sweep != nil {
 			// Nothing for the run may reach the node any more, and the node is no longer told to keep it (sendReconcile).
 			if _, err := tx.Q.CancelAllRunCommands(ctx, db.CancelAllRunCommandsParams{Reason: "run ended by the stale-run sweeper", RunID: sql.NullString{String: r.ID, Valid: true}}); err != nil {
@@ -1042,6 +1056,28 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 		if err := svc.switchTurnTx(ctx, tx, r, int64(min(rep.Turn, math.MaxInt64)), nextLimit); err != nil { //nolint:gosec // saturated
 			return err
 		}
+		// A report that advances the turn counter is when the turn ended: the evidence below is ordered after it.
+		if int64(min(rep.Turn, math.MaxInt64)) > r.Turn { //nolint:gosec // saturated
+			if err := tx.Q.SetRunTurnEnded(ctx, db.SetRunTurnEndedParams{Now: sql.NullInt64{Int64: tx.NowMicros(), Valid: true}, ID: r.ID}); err != nil {
+				return err
+			}
+		}
+		// The previous turn finished without a failure (ADR-0111): never decided at that turn's own idle report, whose
+		// StopFailure class may still be on its way, only when the next turn starts a settle time later with no class.
+		if sweep == nil && cleanTurnEvidence(r, rep, failure, tx.Now) {
+			// It ends an episode of transient failures: its retries start again.
+			if r.FailureRetries != 0 || r.FailureSince.Valid {
+				n, err := tx.Q.ResetRunFailureEpisode(ctx, db.ResetRunFailureEpisodeParams{Now: tx.NowMicros(), ID: r.ID})
+				if err != nil {
+					return err
+				}
+				version += n
+			}
+			// And the run's account works, so its account-failure holds end (never on a run its account refused).
+			if err := svc.accountWorksTx(ctx, tx, r); err != nil {
+				return err
+			}
+		}
 		// A limit that clears while the program is idle counts as turning idle: the notices held for it go out and
 		// control's idle stop is armed again (ADR-0079 decision 3).
 		limitCleared := limitChanged && curLimit.kind != "" && nextLimit.kind == ""
@@ -1049,6 +1085,10 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 		takesNotice = !ended(rep.State) && rep.Status == "working" && rep.StatusKind == proto.StatusKindBackground &&
 			(r.Status != rep.Status || r.StatusKind != rep.StatusKind || r.Observed != rep.State || limitCleared)
 		justEnded = ended(rep.State) && !ended(r.Observed)
+		// A run that turns idle at a transient API error is due for its retry prompt after a while (ADR-0111).
+		if stored := r.Failure; becameIdle && (TransientFailureClass(stored) && !failureChanged || failureChanged && TransientFailureClass(failure)) {
+			tx.AfterCommit(svc.wakeDeadlines)
+		}
 		if !r.StartedAt.Valid && (rep.State == proto.RunRunning || (justEnded && rep.State == proto.RunExited)) {
 			if err := svc.runEvent(ctx, tx, r, outbox.RunStarted{Run: outboxRun(r), Adopted: rep.Adopted}); err != nil {
 				return err

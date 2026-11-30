@@ -248,7 +248,8 @@ func (svc *Service) parkTx(ctx context.Context, tx *store.Tx, r db.Run, lim limi
 // time and attempts, and holds no usage limit.
 func (svc *Service) parkWithTx(ctx context.Context, tx *store.Tx, r db.Run, lim limitState, why string, sw *db.AccountSwitch) (*db.LimitWait, error) {
 	back := sw != nil && sw.Cause == SwitchCauseSwitchBack
-	if !parkKind(r.Kind) || lim.kind == "" && !back {
+	refused := sw != nil && sw.Cause == SwitchCauseAccountFailure // ADR-0111: no limit either
+	if !parkKind(r.Kind) || lim.kind == "" && !back && !refused {
 		return nil, nil
 	}
 	if _, err := tx.Q.GetLimitWaitByRun(ctx, r.ID); err == nil {
@@ -291,6 +292,9 @@ func (svc *Service) parkWithTx(ctx context.Context, tx *store.Tx, r db.Run, lim 
 	if back {
 		w.Cause = WaitCauseSwitchBack
 	}
+	if refused {
+		w.Cause = WaitCauseAccountFailure
+	}
 	prev, err := tx.Q.GetLimitWaitResumedInto(ctx, db.GetLimitWaitResumedIntoParams{SpaceID: r.SpaceID, NewRunID: r.ID})
 	repark := err == nil
 	switch {
@@ -322,7 +326,7 @@ func (svc *Service) parkWithTx(ctx context.Context, tx *store.Tx, r db.Run, lim 
 	} else if sw != nil {
 		// A switch keeps the session a resumed run was given, even before its first turn (limited at once), and a
 		// usage-limit switch the session of a fresh run whose first turn ended at the limit.
-		if sw.Cause == SwitchCauseUsageLimit {
+		if sw.Cause != SwitchCauseSwitchBack {
 			w.SessionID, _, err = limitSwitchSession(ctx, tx.Q, r)
 		} else {
 			w.SessionID, err = resumableSession(ctx, tx.Q, r)

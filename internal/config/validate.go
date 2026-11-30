@@ -297,6 +297,8 @@ var LimitRanges = map[string][2]int64{
 	"usage_limit_min_headroom_percent": {0, 100},
 	// Switch back to the original account after its reset (ADR-0105).
 	"usage_limit_switch_back": {0, 1},
+	// Minutes a run idles at a transient API error before its retry prompt (ADR-0111; 0: never).
+	"usage_limit_failure_retry_after_minutes": {0, 240},
 }
 
 // TerminalLimitFloor is the smallest value other than 0 that the terminal_cols and terminal_rows limits accept.
@@ -322,7 +324,8 @@ func (c *Config) LimitValues() map[string]int64 {
 		"usage_limit_failover": l.UsageLimitFailover, "usage_limit_keep_alive_max_minutes": l.UsageLimitKeepAliveMaxMinutes,
 		"usage_limit_max_wait_hours": l.UsageLimitMaxWaitHours, "usage_limit_notify_after_hours": l.UsageLimitNotifyAfterHours,
 		"usage_limit_wait_if_reset_within": l.UsageLimitWaitIfResetWithin, "usage_limit_switch_max_per_day": l.UsageLimitSwitchMaxPerDay,
-		"usage_limit_min_headroom_percent": l.UsageLimitMinHeadroomPercent, "usage_limit_switch_back": l.UsageLimitSwitchBack}
+		"usage_limit_min_headroom_percent": l.UsageLimitMinHeadroomPercent, "usage_limit_switch_back": l.UsageLimitSwitchBack,
+		"usage_limit_failure_retry_after_minutes": l.UsageLimitFailureRetryAfterMinutes}
 }
 
 func (v *validator) limits(c *Config) {

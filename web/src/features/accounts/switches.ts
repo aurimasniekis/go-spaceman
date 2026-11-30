@@ -7,6 +7,7 @@ export const SWITCH_CAUSE: Record<AccountSwitch['cause'], string> = {
   usage_limit: 'Usage limit',
   operator: 'Operator',
   switch_back: 'Switched back',
+  account_failure: 'Account refused',
 }
 
 /** The state badge of a switch: a switch-back says "Switched back" where a usage-limit switch says "Moved". */
@@ -50,6 +51,9 @@ export const SWITCH_REASON: Record<string, string> = {
   no_session: 'the run had no session to resume',
   no_account: 'the run was not started on an account',
   switch_back_off: 'switching back was turned off',
+  failure_cleared: 'the run started a new turn before it was moved',
+  failed_at_once: 'the new account was refused too',
+  run_not_movable: 'runs of this kind are not moved',
 }
 
 /** The words for a switch's reason; a switch-back's own wording wins where it has one. */

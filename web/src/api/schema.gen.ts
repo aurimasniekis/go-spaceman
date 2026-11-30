@@ -6375,7 +6375,7 @@ export interface components {
              * @description Only holds of this kind; every kind when absent
              * @enum {string}
              */
-            kind?: "five_hour" | "seven_day" | "seven_day_opus" | "seven_day_sonnet" | "seven_day_overage_included" | "overage" | "unknown";
+            kind?: "five_hour" | "seven_day" | "seven_day_opus" | "seven_day_sonnet" | "seven_day_overage_included" | "overage" | "unknown" | "authentication_failed" | "oauth_org_not_allowed" | "account_on_hold" | "billing_error";
         };
         CloseSpaceRoleRenameInput: {
             /**
@@ -7069,10 +7069,10 @@ export interface components {
             /** Format: date-time */
             armed_until?: string;
             /**
-             * @description usage_limit: moved away from an account at its limit; operator: moved by a person; switch_back: moved back to the account a chain of usage-limit switches started from, after its reset (ADR-0105)
+             * @description usage_limit: moved away from an account at its limit; operator: moved by a person; switch_back: moved back to the account a chain of usage-limit switches started from, after its reset (ADR-0105); account_failure: moved away from an account that refused the run (an account-level StopFailure class, ADR-0111)
              * @enum {string}
              */
-            cause: "usage_limit" | "operator" | "switch_back";
+            cause: "usage_limit" | "operator" | "switch_back" | "account_failure";
             /** Format: date-time */
             created_at: string;
             from_account_id: string;
@@ -7081,7 +7081,7 @@ export interface components {
             harness: "claude-code" | "codex";
             id: string;
             instance_id: string;
-            /** @description The limit that caused a usage_limit switch; empty for a switch_back */
+            /** @description The limit that caused a usage_limit switch, or the StopFailure class of an account_failure switch; empty for a switch_back */
             limit_kind: string;
             /** Format: date-time */
             limit_resets_at?: string;
@@ -7231,10 +7231,10 @@ export interface components {
             /** Format: int64 */
             attempts: number;
             /**
-             * @description Why the wait exists when it is not a usage limit: agent_restart, the run ended stopped_by_restart while wanted (ADR-0098); switch_back, the run was parked to move back to its original account (ADR-0105)
+             * @description Why the wait exists when it is not a usage limit: agent_restart, the run ended stopped_by_restart while wanted (ADR-0098); switch_back, the run was parked to move back to its original account (ADR-0105); account_failure, the run was parked to move off an account that refused it (ADR-0111)
              * @enum {string}
              */
-            cause?: "agent_restart" | "switch_back";
+            cause?: "agent_restart" | "switch_back" | "account_failure";
             /** Format: date-time */
             created_at: string;
             /** @enum {string} */
@@ -7701,15 +7701,18 @@ export interface components {
             check_at?: string;
             /** Format: date-time */
             cleared_at?: string;
-            /** @description run:<id> (a run of this space reported the limit over), evidence (a run of another space did, or the window it was seen in ended), expired (its window passed with no reset seen), reset, quota_board or budget_status (Harbor Pilot showed it recovered), or who cleared it */
+            /** @description run:<id> (a run of this space reported the limit over), evidence (a run of another space did, or the window it was seen in ended), expired (its window passed with no reset seen), reset, quota_board or budget_status (Harbor Pilot showed it recovered), secret_rotated (the account's secret was replaced), or who cleared it */
             cleared_by?: string;
             first_run_id?: string;
             /** @description harbor-pilot (a quota exhaustion: the whole connection) or harbor-pilot:project:<id> (a project's budget) */
             gateway_ref?: string;
             /** @description Absent on a shared hold */
             id?: string;
-            /** @enum {string} */
-            kind: "five_hour" | "seven_day" | "seven_day_opus" | "seven_day_sonnet" | "seven_day_overage_included" | "overage" | "gateway_quota" | "gateway_budget" | "unknown";
+            /**
+             * @description The usage-limit window, or the StopFailure class that refused the account (authentication_failed, oauth_org_not_allowed, account_on_hold, billing_error; source stop_failure, ADR-0111)
+             * @enum {string}
+             */
+            kind: "five_hour" | "seven_day" | "seven_day_opus" | "seven_day_sonnet" | "seven_day_overage_included" | "overage" | "gateway_quota" | "gateway_budget" | "unknown" | "authentication_failed" | "oauth_org_not_allowed" | "account_on_hold" | "billing_error";
             /**
              * Format: date-time
              * @description Absent when unknown
@@ -7722,7 +7725,7 @@ export interface components {
             /** @description Opened by another space's run on an account or gateway this space uses; it holds this space too */
             shared?: boolean;
             /** @enum {string} */
-            source: "transcript" | "quota_board" | "budget_status" | "operator";
+            source: "transcript" | "quota_board" | "budget_status" | "operator" | "stop_failure";
             /** @description The space whose run opened it; absent on a shared hold */
             space_id?: string;
             /** Format: int64 */

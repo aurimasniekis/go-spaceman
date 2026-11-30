@@ -407,6 +407,7 @@ var reservedDedupPrefixes = []string{
 	"control-autostart-limit:", // control supervisor: autostart limit reached
 	"control-autostart-refused:",
 	"control-watchdog:", // control watchdog: control does not answer its reminders (ADR-0099)
+	"account-failure:",  // control: the people notice of an account the provider refused (ADR-0111)
 	"control-limited:",  // control watchdog: control stays at a usage limit past its known reset
 }
 

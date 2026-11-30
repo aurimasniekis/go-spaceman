@@ -242,6 +242,26 @@ func TestPoolWidenedOnHoldCleared(t *testing.T) {
 	}
 }
 
+// A hold closed because its known reset passed frees its account like any clear: the pools it is in are re-evaluated, so
+// the kept-alive run moves to it (svc.accountsFreed in closePassedHolds).
+func TestPoolWidenedOnPassedResetClosed(t *testing.T) {
+	e := newWidenEnv(t)
+	e.limitedFellBack("run_k", "idle")
+	e.clk.Advance(48*time.Hour + limitResetGrace + time.Minute)
+	if err := e.svc.closePassedHolds(e.ctx, e.clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if by := e.clearedBy("ulm_b"); by != "reset" {
+		t.Fatalf("ulm_b cleared by %q, want reset", by)
+	}
+	if sw := e.switchOf("run_k"); sw.State != SwitchParked || sw.ToAccountID != "acc_2" {
+		t.Fatalf("switch %+v, want parked to acc_2", sw)
+	}
+	if len(e.widened) != 1 || e.widened[0].Cause != PoolChangeHoldCleared {
+		t.Fatalf("events %+v", e.widened)
+	}
+}
+
 // The accounts service names the same causes the fleet re-evaluation audits.
 func TestPoolChangeCausesMatch(t *testing.T) {
 	for a, f := range map[string]string{accounts.PoolChangeBindings: PoolChangeBindings, accounts.PoolChangeRolePool: PoolChangeRolePool,

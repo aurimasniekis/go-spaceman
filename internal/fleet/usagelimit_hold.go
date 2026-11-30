@@ -51,6 +51,8 @@ type UsageLimitSettings struct {
 	// SwitchBack moves a run that a usage limit moved to another account back to its chain's origin account once that
 	// account has reset, at an idle point (ADR-0105). It applies only with Failover on.
 	SwitchBack bool
+	// FailureRetryAfter is how long a run idles at a transient API error before its retry prompt (ADR-0111); 0: never.
+	FailureRetryAfter time.Duration
 }
 
 // HoldTarget is what a launch would use that a usage-limit hold can hold: an account, or the gateway references of a
@@ -192,6 +194,9 @@ func holdSubject(ctx context.Context, q *db.Queries, t HoldTarget, u db.UsageLim
 	if a, err := q.GetAccount(ctx, t.AccountID); err == nil {
 		name = a.Name
 	}
+	if AccountFailureClass(u.Kind) {
+		return fmt.Sprintf("account %q was refused by the provider (%s)", name, u.Kind)
+	}
 	if label := LimitKindLabel(u.Kind); label != "" {
 		return fmt.Sprintf("account %q is at its %s usage limit", name, label)
 	}
@@ -328,6 +333,8 @@ type ClearedHold struct {
 	AccountName string
 	GatewayRef  string
 	Kind        string
+	// By is ClearedBySecretRotated when the account's secret was replaced (ADR-0111); empty for an operator's clear.
+	By string
 }
 
 // UsageLimitClear is the result of an operator's "clear now".
@@ -394,7 +401,7 @@ func (svc *Service) ClearSpaceUsageLimit(ctx context.Context, actor audit.Actor,
 // empty): accounts are global objects, so this needs account permission (ADR-0079 decision 7). Every space whose
 // row was cleared has its control told once.
 func (svc *Service) ClearAccountUsageLimits(ctx context.Context, actor audit.Actor, accountID, kind string) (*UsageLimitClear, error) {
-	if kind != "" && (proto.LimitKind(kind) != kind || kind == proto.LimitGatewayQuota || kind == proto.LimitGatewayBudget) {
+	if kind != "" && !AccountFailureClass(kind) && (proto.LimitKind(kind) != kind || kind == proto.LimitGatewayQuota || kind == proto.LimitGatewayBudget) {
 		return nil, apperr.New(apperr.CodeInvalid, "kind: must be an account usage-limit kind")
 	}
 	out := &UsageLimitClear{Cleared: []UsageLimit{}}

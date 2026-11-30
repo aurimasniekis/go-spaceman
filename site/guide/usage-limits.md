@@ -146,6 +146,29 @@ preferred account, applies again and the stand-in isn't used up too. It is on by
   People aren't told. In the web UI the account switches list shows it as "Switched back", and `spaceman limits
   switches` has a `CAUSE` column.
 
+## A refused account or an API error
+
+Claude Code says why a turn stopped. Besides usage limits, SpaceMan acts on these (ADR-0111):
+
+- **The account was refused**: `authentication_failed` (for example an expired or revoked OAuth token),
+  `oauth_org_not_allowed`, `account_on_hold` or `billing_error`. With failover on, SpaceMan puts the account on hold (no
+  run starts or resumes on it, in any space) and moves the run to another eligible account of its pool, the same way as
+  at a usage limit: the role's pool, the daily switch budget, holds and the headroom gate apply. Control hears about it
+  once. When no account can take the run, the run stays idle where it is, and control and the space's people are told.
+  The hold ends when an operator clears it, when the account's secret is rotated (edit the account with a new secret),
+  when another run on the account shows it works (its next turn starts at least 30 seconds after a turn that stopped
+  with no error), or after 6 hours at the latest. The refused run's own turns never end it, so when the refused run is
+  the only run on the account, the hold waits for the 6-hour expiry, a secret rotation or an operator. When the hold
+  ends, waiting runs that need the account are rechecked at once, and a refused run waiting because no account could
+  take it resumes as soon as its pool gains one. With failover off nothing is held or moved: control is only told. Runs
+  through Harbor Pilot are not affected.
+- **A temporary API error**: `overloaded` or `server_error`. Nothing is held or moved; these are usually the provider's.
+  A run still idle `usage_limit_failure_retry_after_minutes` (default 5) later gets one prompt asking it to continue,
+  typed when it is idle; at most two per episode, after which control is told once. An episode ends only when a turn
+  is seen to finish without an error (the next turn starts with none stored); a retry turn that fails again continues
+  the same episode.
+- **A verification is needed**: `verification_required`. Only a person can do it; control is told once.
+
 ## When the whole pool is at its limit
 
 With failover on, when every account of the run's pool (its role's pool, or the space's bindings) has a hold that hasn't
@@ -360,6 +383,7 @@ each is audited. `spaceman limits holds`, `spaceman limits waits` and `spaceman 
 | `usage_limit_wait_if_reset_within` | 15 | 0–1,440 minutes | a reset this near is waited for instead of moving the run |
 | `usage_limit_switch_max_per_day` | 6 | 0–50 (0: never move) | moves per agent instance in 24 hours |
 | `usage_limit_switch_back` | on (1) | 0 off, 1 on | move a run that a usage limit moved away back to its original account once that has reset, at an idle point; applies only with failover on. At most one per instance in 6 hours; counts toward `usage_limit_switch_max_per_day` |
+| `usage_limit_failure_retry_after_minutes` | 5 | 0–240 (0: never) | how long a run stays idle after a temporary API error before SpaceMan types one prompt asking it to continue (see [A refused account or an API error](#a-refused-account-or-an-api-error)) |
 | `usage_limit_min_headroom_percent` | 0 (off) | 0–100 | a new agent does not start on an account when a window with known usage has less than this percentage free: it takes the next eligible account of its pool, or the launch is refused until the earliest reset. An account with no known usage is not refused, and running agents are never moved for it |
 
 They are space limits like any other: installation defaults in the `limits:` section of the configuration file,
