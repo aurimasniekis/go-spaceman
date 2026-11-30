@@ -9,7 +9,6 @@ import (
 	"database/sql"
 	"errors"
 	"io"
-	"net/http"
 	"path"
 	"strings"
 	"time"
@@ -108,19 +107,22 @@ func CleanName(name string) string {
 // Upload stores one file in a space. The content is written before the transaction (no I/O inside it); a rejected
 // upload leaves unreferenced content that garbage collection removes.
 func (svc *Service) Upload(ctx context.Context, actor audit.Actor, spaceID, name string, r io.Reader) (*Attachment, error) {
-	sum, size, head, err := svc.blobs.Write(ctx, r, svc.o.MaxBytes)
-	if errors.Is(err, ErrTooLarge) {
-		return nil, apperr.New(apperr.CodeInvalid, "attachments are limited to %d bytes", svc.o.MaxBytes)
-	} else if err != nil {
+	c, err := svc.WriteContent(ctx, r)
+	if err != nil {
 		return nil, err
 	}
-	mime := http.DetectContentType(head)
-	if i := strings.IndexByte(mime, ';'); i > 0 && !strings.HasPrefix(mime, "text/") {
-		mime = mime[:i]
-	}
+	return svc.Register(ctx, actor, spaceID, name, c, "")
+}
+
+// Register records content already written with WriteContent as an attachment of a space, checking the space and its
+// quota and auditing the upload. The media type is sniffed from the content's first bytes; hint (a type the uploader
+// claims) refines it only where sniffing cannot tell (contentType).
+func (svc *Service) Register(ctx context.Context, actor audit.Actor, spaceID, name string, c Content, hint string) (*Attachment, error) {
+	sum, size := c.SHA256, c.Size
+	mime := contentType(c.Head, hint)
 	a := &Attachment{ID: ids.New(ids.Attachment), SpaceID: spaceID, Name: CleanName(name), Size: size, MIME: mime, SHA256: sum,
 		UploadedBy: actor.ID, Inline: InlineAllowed(mime)}
-	err = svc.s.W().TxNamed(ctx, "attachments.upload", func(tx *store.Tx) error {
+	err := svc.s.W().TxNamed(ctx, "attachments.upload", func(tx *store.Tx) error {
 		sp, err := tx.Q.GetSpace(ctx, spaceID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return apperr.New(apperr.CodeNotFound, "space not found")

@@ -82,6 +82,8 @@ type Hub struct {
 	RepoStatus func(ctx context.Context, nodeID string, rep proto.RepoStatusReport)
 	// WorktreeRemoved receives the outcomes of space.worktree.remove commands (ADR-0107); nil drops them.
 	WorktreeRemoved func(ctx context.Context, nodeID string, rep proto.WorktreeRemoved)
+	// Stage receives one part of a file a run uploads, after the hub authenticated the run (ADR-0109); nil refuses uploads.
+	Stage func(ctx context.Context, p *RunPrincipal, st proto.AttachmentStage) proto.AttachmentStageAck
 	// OnConnected is called (on its own goroutine) once a node's connection is set up and its leases granted.
 	OnConnected func(ctx context.Context, nodeID string)
 
@@ -850,6 +852,8 @@ func (h *Hub) handle(ctx context.Context, s *session, env proto.Envelope) error 
 				Code: string(apperr.CodeRateLimited)})
 		}
 		return nil
+	case proto.TypeAttachmentStage:
+		return h.attachmentStageMessage(ctx, s, env)
 	case proto.TypeRelocationReport:
 		var rep proto.RelocationReport
 		if err := env.Decode(&rep); err != nil {

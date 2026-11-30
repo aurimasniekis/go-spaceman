@@ -93,6 +93,10 @@ type Agent struct {
 	log          *slog.Logger
 	// fetchChunk reads one range of an attachment from central for a save (forwardTool; tests replace it).
 	fetchChunk func(context.Context, bridgeRequest) bridgeResponse
+	// stagePart sends one part of an upload to central and recordUpload forwards the upload's tool call (sendStagePart
+	// and forwardTool; tests replace them).
+	stagePart    func(context.Context, proto.AttachmentStage) proto.AttachmentStageAck
+	recordUpload func(context.Context, bridgeRequest) bridgeResponse
 
 	mu        sync.Mutex
 	loginMu   sync.Mutex // shared harness logins (login.go)
@@ -170,6 +174,8 @@ type Agent struct {
 	minor int
 	// toolCalls are the agent tool calls waiting for central's result, by call ID.
 	toolCalls map[string]chan proto.ToolResult
+	// stageAcks are the upload parts waiting for central's answer, by stage ID (one part per stage at a time).
+	stageAcks map[string]chan proto.AttachmentStageAck
 	// mem keeps role memory (ADR-0025).
 	mem *memManager
 	// bg tracks background work (memory checkpoints, usage, transcript uploads, KB acceptance, dream commits) that Run
@@ -257,8 +263,9 @@ type Agent struct {
 // agentMaxMinor is the newest protocol minor this agent implements, advertised in the hello. It is a literal on purpose:
 // advertising proto.MaxMinor would claim every minor central adds later, before this agent speaks it (ADR-0093). Raise it
 // together with the code that handles the new minor. 16 is proto.MinorWorktreeRemove (space.worktree.remove, handled in
-// worktree_cmd.go); below it central refuses every worktree removal for this node.
-const agentMaxMinor = 16
+// worktree_cmd.go); below it central refuses every worktree removal for this node. 17 is proto.MinorAttachmentUpload
+// (attachment.stage parts of spaceman_attachment_upload, upload.go).
+const agentMaxMinor = 17
 
 // helloMaxMinor is the minor the hello advertises; a variable only so a test can tell it apart from proto.MaxMinor.
 var helloMaxMinor = agentMaxMinor
@@ -636,6 +643,11 @@ func (a *Agent) session(ctx context.Context) error {
 			var res proto.ToolResult
 			if err := env.Decode(&res); err == nil {
 				a.toolResult(res)
+			}
+		case proto.TypeAttachmentStageAck:
+			var ack proto.AttachmentStageAck
+			if err := env.Decode(&ack); err == nil {
+				a.attachmentStageAck(ack)
 			}
 		case proto.TypeTakeoverState:
 			var st proto.TakeoverState

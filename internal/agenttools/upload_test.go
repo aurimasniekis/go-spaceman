@@ -1,0 +1,272 @@
+package agenttools
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aurimasniekis/go-spaceman/internal/apperr"
+	"github.com/aurimasniekis/go-spaceman/internal/attachments"
+	"github.com/aurimasniekis/go-spaceman/internal/audit"
+	"github.com/aurimasniekis/go-spaceman/internal/changefeed"
+	"github.com/aurimasniekis/go-spaceman/internal/clock"
+	"github.com/aurimasniekis/go-spaceman/internal/fleet"
+	"github.com/aurimasniekis/go-spaceman/internal/human"
+	"github.com/aurimasniekis/go-spaceman/internal/inbox"
+	"github.com/aurimasniekis/go-spaceman/internal/keyring/keyringtest"
+	"github.com/aurimasniekis/go-spaceman/internal/proto"
+	"github.com/aurimasniekis/go-spaceman/internal/queue"
+	"github.com/aurimasniekis/go-spaceman/internal/store"
+	"github.com/aurimasniekis/go-spaceman/internal/store/storetest"
+)
+
+// newUploadFx is newFx with the given per-upload limit and space quota.
+func newUploadFx(t *testing.T, maxBytes, quota int64) *fx {
+	t.Helper()
+	clk := clock.NewFake(time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC))
+	s := storetest.Open(t, storetest.WithClock(clk))
+	kr := keyringtest.Load(t, s)
+	aw, ch := audit.NewWriter(kr), changefeed.New(nil)
+	att := attachments.New(s, attachments.NewLocal(t.TempDir()), aw, attachments.Options{MaxBytes: maxBytes, QuotaBytes: quota, Clock: clk})
+	d := Deps{Inbox: inbox.New(s, aw, ch, att), Queue: queue.New(s, aw, ch), Attachments: att, Human: human.New(s, aw, ch, clk)}
+	if err := s.W().TxNamed(context.Background(), "seed", func(tx *store.Tx) error {
+		for _, q := range []string{
+			`INSERT INTO nodes (id, name, state, created_at, created_by, updated_at) VALUES ('nod_1', 'n1', 'active', 0, 't', 0)`,
+			`INSERT INTO spaces (id, slug, name, node_id, state, workdir, created_at, created_by, updated_at) VALUES ('spc_a', 'aaa', 'A', 'nod_1', 'active', 'a', 0, 't', 0)`,
+		} {
+			if _, err := tx.SQL.ExecContext(context.Background(), q); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p := func(id, kind, role string) *fleet.RunPrincipal {
+		return &fleet.RunPrincipal{RunID: id, SpaceID: "spc_a", Kind: kind, Role: role, InstanceID: "ins_" + id}
+	}
+	return &fx{t: t, ctx: context.Background(), r: New(d), d: d, ctrl: p("run_c", KindControl, "control"), wrk: p("run_w", KindWorker, "implementor"),
+		diag: p("run_d", KindDiagnostic, "diagnostic")}
+}
+
+// stage sends body as the node would, in parts of at most chunk bytes, and returns the last acknowledgement.
+func (f *fx) stage(p *fleet.RunPrincipal, id string, body []byte, chunk int) proto.AttachmentStageAck {
+	f.t.Helper()
+	sum := sha256.Sum256(body)
+	var off int
+	for {
+		n := min(chunk, len(body)-off)
+		st := proto.AttachmentStage{StageID: id, RunID: p.RunID, RunToken: "tok", Offset: int64(off), Size: int64(len(body)), Data: body[off : off+n]}
+		off += n
+		if off == len(body) {
+			st.Final, st.SHA256 = true, hex.EncodeToString(sum[:])
+		}
+		ack := f.r.Stage(f.ctx, p, st)
+		if ack.Error != "" || st.Final {
+			return ack
+		}
+		if ack.Next != int64(off) {
+			f.t.Fatalf("ack next %d after %d bytes", ack.Next, off)
+		}
+	}
+}
+
+func randomPNG(n int) []byte {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	copy(b, "\x89PNG\r\n\x1a\n")
+	return b
+}
+
+// ADR-0109: staged bytes become an attachment of the run's space only through the tool call, attributed to the run,
+// with a sniffed type; the stage is used once and only by its run.
+func TestUploadRecordsAStagedFile(t *testing.T) {
+	f := newUploadFx(t, 4<<20, 64<<20)
+	png := randomPNG(3<<20 + 5)
+	if ack := f.stage(f.wrk, "stage_png1", png, 1<<20); !ack.Done || ack.Next != int64(len(png)) {
+		t.Fatalf("final ack %+v", ack)
+	}
+	// Another run can't record this run's stage.
+	code(t, f.call(f.ctrl, proto.ToolAttachmentUpload, map[string]any{"path": "shot.png", "stage": "stage_png1"}, nil), apperr.CodeNotFound)
+	var out UploadedAttachment
+	must(t, f.call(f.wrk, proto.ToolAttachmentUpload, map[string]any{"path": "out/shot.png", "content_type": "text/plain", "stage": "stage_png1"}, &out))
+	if out.MIME != "image/png" || !out.Inline || out.Name != "shot.png" || out.Size != int64(len(png)) || out.SpaceID != "spc_a" ||
+		out.UploadedBy != "run_w" || out.Reference != attachments.URIScheme+out.ID || !strings.Contains(out.Note, "24 hours") {
+		t.Fatalf("uploaded %+v", out)
+	}
+	a, rc, err := f.d.Attachments.Open(f.ctx, "spc_a", out.ID)
+	must(t, err)
+	got, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if !bytes.Equal(got, png) || a.UploadedBy != "run_w" {
+		t.Fatalf("stored %d of %d bytes, by %s", len(got), len(png), a.UploadedBy)
+	}
+	// Used once.
+	code(t, f.call(f.wrk, proto.ToolAttachmentUpload, map[string]any{"path": "shot.png", "stage": "stage_png1"}, nil), apperr.CodeNotFound)
+
+	// A display name and a hint where sniffing can't tell.
+	if ack := f.stage(f.wrk, "stage_text1", []byte("# Report\n\nAll good.\n"), 1<<20); !ack.Done {
+		t.Fatalf("text: %+v", ack)
+	}
+	must(t, f.call(f.wrk, proto.ToolAttachmentUpload, map[string]any{"path": "r.md", "name": "Weekly report.md", "content_type": "text/markdown", "stage": "stage_text1"}, &out))
+	if out.Name != "Weekly report.md" || out.MIME != "text/markdown; charset=utf-8" || out.Inline {
+		t.Fatalf("text upload %+v", out)
+	}
+}
+
+// ADR-0109: a node agent from before minor 17 forwards the run's call without a stage; central says to upgrade it.
+// The model-facing schema has no stage argument.
+func TestUploadFromAnOlderNode(t *testing.T) {
+	f := newUploadFx(t, 4<<20, 64<<20)
+	err := f.call(f.wrk, proto.ToolAttachmentUpload, map[string]any{"path": "shot.png"}, nil)
+	code(t, err, apperr.CodeUnavailable)
+	if !strings.Contains(err.Error(), "upgrade the node agent") {
+		t.Fatalf("got %v", err)
+	}
+	for _, tl := range f.r.Catalog(KindWorker) {
+		if tl.Name == proto.ToolAttachmentUpload {
+			if !strings.Contains(string(tl.InputSchema), "path") || strings.Contains(string(tl.InputSchema), "stage") {
+				t.Fatalf("schema %s", tl.InputSchema)
+			}
+			return
+		}
+	}
+	t.Fatal("workers do not have the upload tool")
+}
+
+// ADR-0109: the size limit and the quota refuse an upload at its first part; the quota is checked again when it is
+// recorded; diagnostic runs may not upload; a wrong digest, a gap or a stalled stage ends the upload.
+func TestUploadLimits(t *testing.T) {
+	f := newUploadFx(t, 2<<20, 3<<20-1)
+	ack := f.stage(f.wrk, "stage_big01", randomPNG(2<<20+1), 1<<20)
+	if ack.Code != string(apperr.CodeInvalid) || !strings.Contains(ack.Error, "limited to") {
+		t.Fatalf("oversize: %+v", ack)
+	}
+	if ack := f.stage(f.diag, "stage_diag1", randomPNG(10), 1<<20); ack.Code != string(apperr.CodeForbidden) {
+		t.Fatalf("diagnostic run: %+v", ack)
+	}
+	code(t, f.call(f.diag, proto.ToolAttachmentUpload, map[string]any{"path": "x", "stage": "stage_diag1"}, nil), apperr.CodeForbidden)
+
+	// Quota: two staged 1.5 MiB files fit the check at their first part, but only one can be recorded.
+	a, b := randomPNG(3<<19), randomPNG(3<<19)
+	if ack := f.stage(f.wrk, "stage_qa001", a, 1<<20); !ack.Done {
+		t.Fatalf("a: %+v", ack)
+	}
+	if ack := f.stage(f.wrk, "stage_qb001", b, 1<<20); !ack.Done {
+		t.Fatalf("b: %+v", ack)
+	}
+	must(t, f.call(f.wrk, proto.ToolAttachmentUpload, map[string]any{"path": "a.png", "stage": "stage_qa001"}, nil))
+	err := f.call(f.wrk, proto.ToolAttachmentUpload, map[string]any{"path": "b.png", "stage": "stage_qb001"}, nil)
+	code(t, err, apperr.CodePrecondition)
+	if !strings.Contains(err.Error(), "quota") {
+		t.Fatalf("got %v", err)
+	}
+	// Now the quota refuses at the first part, before the bytes are sent.
+	if ack := f.r.Stage(f.ctx, f.wrk, proto.AttachmentStage{StageID: "stage_qc001", RunID: "run_w", RunToken: "tok", Size: 3 << 19, Data: []byte("x")}); ack.Code != string(apperr.CodePrecondition) {
+		t.Fatalf("quota at the first part: %+v", ack)
+	}
+
+	// A wrong digest.
+	body := randomPNG(1000)
+	st := proto.AttachmentStage{StageID: "stage_sum01", RunID: "run_w", RunToken: "tok", Size: 1000, Data: body, Final: true, SHA256: strings.Repeat("0", 64)}
+	if ack := f.r.Stage(f.ctx, f.wrk, st); ack.Code != string(apperr.CodeInvalid) || !strings.Contains(ack.Error, "do not match") {
+		t.Fatalf("wrong digest: %+v", ack)
+	}
+	code(t, f.call(f.wrk, proto.ToolAttachmentUpload, map[string]any{"path": "x", "stage": "stage_sum01"}, nil), apperr.CodeNotFound)
+	// A gap.
+	st = proto.AttachmentStage{StageID: "stage_gap01", RunID: "run_w", RunToken: "tok", Size: 1000, Data: body[:10]}
+	if ack := f.r.Stage(f.ctx, f.wrk, st); ack.Error != "" {
+		t.Fatal(ack.Error)
+	}
+	st.Offset, st.Data = 20, body[20:30]
+	if ack := f.r.Stage(f.ctx, f.wrk, st); ack.Code != string(apperr.CodeInvalid) {
+		t.Fatalf("gap: %+v", ack)
+	}
+	// Not received completely: the tool refuses.
+	st = proto.AttachmentStage{StageID: "stage_half1", RunID: "run_w", RunToken: "tok", Size: 1000, Data: body[:10]}
+	if ack := f.r.Stage(f.ctx, f.wrk, st); ack.Error != "" {
+		t.Fatal(ack.Error)
+	}
+	code(t, f.call(f.wrk, proto.ToolAttachmentUpload, map[string]any{"path": "x", "stage": "stage_half1"}, nil), apperr.CodePrecondition)
+	// Malformed parts.
+	for _, bad := range []proto.AttachmentStage{
+		{StageID: "x", RunID: "run_w", RunToken: "tok", Size: 1},
+		{StageID: "stage_bad01", RunID: "run_w", RunToken: "tok", Size: 1, Data: []byte("xy")},
+		{StageID: "stage_bad02", RunID: "run_w", RunToken: "tok", Size: 1, Data: []byte("x"), Final: true},
+	} {
+		if ack := f.r.Stage(f.ctx, f.wrk, bad); ack.Code != string(apperr.CodeInvalid) {
+			t.Fatalf("malformed %+v: %+v", bad, ack)
+		}
+	}
+}
+
+// ADR-0109: the per-run rate limit (files and bytes per window, stages in flight), and a stalled stage expires.
+func TestUploadRateLimit(t *testing.T) {
+	defer func(n int, b int64, w, idle time.Duration) {
+		uploadMaxPerWindow, uploadMaxBytesPerWindow, uploadWindow, uploadIdle = n, b, w, idle
+	}(uploadMaxPerWindow, uploadMaxBytesPerWindow, uploadWindow, uploadIdle)
+	uploadMaxPerWindow, uploadMaxBytesPerWindow, uploadWindow = 3, 1<<20, time.Hour
+	f := newUploadFx(t, 4<<20, 64<<20)
+	for i := range 3 {
+		id := "stage_rate" + string(rune('a'+i))
+		if ack := f.stage(f.wrk, id, randomPNG(100), 1<<20); !ack.Done {
+			t.Fatalf("upload %d: %+v", i, ack)
+		}
+		must(t, f.call(f.wrk, proto.ToolAttachmentUpload, map[string]any{"path": "x.png", "stage": id}, nil))
+	}
+	ack := f.stage(f.wrk, "stage_rated", randomPNG(100), 1<<20)
+	if ack.Code != string(apperr.CodeRateLimited) || !strings.Contains(ack.Error, "wait before uploading more") {
+		t.Fatalf("fourth upload: %+v", ack)
+	}
+	// Another run has its own budget, and bytes count too.
+	if ack := f.stage(f.ctrl, "stage_ctrl1", randomPNG(1<<20+1), 1<<20); ack.Code != string(apperr.CodeRateLimited) {
+		t.Fatalf("bytes over the window: %+v", ack)
+	}
+	if ack := f.stage(f.ctrl, "stage_ctrl2", randomPNG(1000), 1<<20); !ack.Done {
+		t.Fatalf("control's own budget: %+v", ack)
+	}
+
+	// In flight: two open stages, a third waits.
+	uploadMaxPerWindow, uploadMaxBytesPerWindow = 100, 1<<30
+	g := newUploadFx(t, 4<<20, 64<<20)
+	open := func(id string) proto.AttachmentStageAck {
+		return g.r.Stage(g.ctx, g.wrk, proto.AttachmentStage{StageID: id, RunID: "run_w", RunToken: "tok", Size: 100, Data: []byte("x")})
+	}
+	if open("stage_open1").Error != "" || open("stage_open2").Error != "" {
+		t.Fatal("open stages refused")
+	}
+	if ack := open("stage_open3"); ack.Code != string(apperr.CodeRateLimited) {
+		t.Fatalf("third in flight: %+v", ack)
+	}
+
+	// A stalled stage expires and frees its slot.
+	uploadIdle = 50 * time.Millisecond
+	h := newUploadFx(t, 4<<20, 64<<20)
+	st := proto.AttachmentStage{StageID: "stage_slow1", RunID: "run_w", RunToken: "tok", Size: 100, Data: []byte("x")}
+	if ack := h.r.Stage(h.ctx, h.wrk, st); ack.Error != "" {
+		t.Fatal(ack.Error)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		h.r.up.mu.Lock()
+		n := len(h.r.up.stages)
+		h.r.up.mu.Unlock()
+		if n == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the stalled stage was not dropped")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	st.Offset, st.Data = 1, []byte("y")
+	if ack := h.r.Stage(h.ctx, h.wrk, st); ack.Code != string(apperr.CodeNotFound) || !strings.Contains(ack.Error, "expired") {
+		t.Fatalf("part after expiry: %+v", ack)
+	}
+}

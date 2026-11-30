@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **Node protocol minor 17.** Agent uploads need both central and the node agent from this release. Mixed versions keep
+  working otherwise: with an older node agent the upload tool answers that the node agent must be upgraded, and with an
+  older central the node agent answers "upgrade central".
+
+### Added
+
+- **Agents can attach files they produced.** The new agent tool `spaceman_attachment_upload` uploads a file from the
+  run's working folder (its worktree) or its own instance folder, such as a screenshot, an image, a log or a report, as
+  an attachment of the space, and returns its ID and `spaceman://attachment/<id>` reference (ADR-0109). The node agent
+  reads the file without following links and never from an instance's harness configuration, and streams it to central
+  over its own connection, so the bytes never pass through the model. The space's upload limit and quota apply, plus a
+  per-run rate limit (30 uploads and 256 MiB per 10 minutes); the type is sniffed from the content, and the upload is
+  audited as the run. Control, worker, KB and dreamer runs have the tool. An upload nothing references is removed after
+  24 hours, as from the web UI.
+
 ### Fixed
 
 - **An interrupted first-time memory setup is now repaired on the next launch.** A launch that stopped after the checkout's setup began (an error, the deadline, a crash or a restart) left an empty checkout or a shared repository without `main`. The next launch fetches shared `main` into an unborn checkout that has no files of its own (a checkout with staged or untracked files is left for the checkpoint's merge, so nothing local is lost) or seeds it when missing, and a checkpoint creates `main` when the shared repository has none.

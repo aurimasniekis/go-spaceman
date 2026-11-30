@@ -78,6 +78,7 @@ type Upstream interface {
 type Registry struct {
 	d     Deps
 	tools map[string]tool
+	up    *uploads // staged agent uploads (upload.go)
 }
 
 // New builds the registry with every built-in tool.
@@ -86,6 +87,7 @@ func New(d Deps) *Registry {
 	r.registerInbox()
 	r.registerTasks()
 	r.registerAttachments()
+	r.registerUpload()
 	r.registerHuman()
 	for _, f := range d.Extra {
 		f(r)
