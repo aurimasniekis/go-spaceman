@@ -290,6 +290,9 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   the wait's resume time, not by this check. The check runs once, after the commit: if it fails (a store error, a restart
   in between), it is logged and not retried, and the next pool change, or the wait's own time, picks the runs up.
   Tested with a fake clock and a scripted node only.
+- **A woken wait spends no switch budget.** A wait that a wider pool wakes resumes on another account without writing an
+  `account_switches` row, so it doesn't count against the daily switch budget (as pool-exhausted resumes already don't).
+  The budget is still checked before the wait is woken.
 - **Switch-back is simulated only (ADR-0105).** A run a usage limit moved goes back to its original account after the
   reset, at an idle point (`usage_limit_switch_back`, on by default). Tested with a fake harness, a scripted node and a
   fake clock; real two-account evidence is K-17. It costs a restart and an uncached first request, and an idle point

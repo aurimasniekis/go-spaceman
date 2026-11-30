@@ -333,6 +333,31 @@ func TestPoolWidenedWaitGuards(t *testing.T) {
 	})
 }
 
+// The near-reset window is inclusive: a reset exactly usage_limit_wait_if_reset_within away is waited for (<=), and one
+// a moment beyond it wakes the wait.
+func TestPoolWidenedNearResetBoundary(t *testing.T) {
+	const window = 10 * time.Minute
+	for _, tc := range []struct {
+		name  string
+		reset time.Duration
+		want  bool
+	}{
+		{"just inside", window - time.Second, false},
+		{"exactly at the edge", window, false},
+		{"just beyond", window + time.Second, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newWidenEnv(t)
+			e.within = window
+			w := e.parkedWait("run_w", dur(tc.reset))
+			e.bindQuiet()
+			if got := e.wakeable(w); got != tc.want {
+				t.Fatalf("reset %s away with a %s window: wakeable %v, want %v", tc.reset, window, got, tc.want)
+			}
+		})
+	}
+}
+
 // Each condition of wakeableTx keeps a wait asleep, checked on the function itself and through the re-evaluation (whose
 // SQL selection has the same filters); undoing it makes the wait wakeable, so each is the only reason.
 func TestPoolWidenedWakeableFilters(t *testing.T) {
