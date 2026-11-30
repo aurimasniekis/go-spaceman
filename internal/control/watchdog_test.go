@@ -87,6 +87,12 @@ func TestWatchdogGuards(t *testing.T) {
 		}, guardHuman},
 		{"asked a person, last tool unknown", wdN, func(o *observation) { o.HumanOpen, o.Act = 1, activity{} }, guardHuman},
 		{"mid-turn", wdN, func(o *observation) { o.Control.Status = "working" }, guardBusy},
+		// ADR-0110: plain working (a turn, or a background agent) stays busy; a nudge typed then could answer a
+		// permission dialog that opens before Enter. Any kind other than background is not a finished turn either.
+		{"working with another kind", wdN, func(o *observation) { o.Control.Status, o.Control.StatusKind = "working", "permission" }, guardBusy},
+		{"blocked although kind background", wdN, func(o *observation) {
+			o.Control.Status, o.Control.StatusKind = "blocked", proto.StatusKindBackground
+		}, guardHuman},
 		{"no status reported", wdN, func(o *observation) { o.Control.Status = "" }, guardBusy},
 		{"tool call running", wdN, func(o *observation) { o.Act.inflight = 1 }, guardBusy},
 		{"nothing waits", wdN, func(o *observation) { o.Unacked = nil }, guardNoBacklog},
@@ -104,6 +110,17 @@ func TestWatchdogGuards(t *testing.T) {
 				t.Fatalf("guard %q, want %q (%+v)", v.Guard, c.guard, v)
 			}
 		})
+	}
+	// Waiting at its prompt on background shells or monitors (working, kind background, ADR-0100) is not busy: the
+	// node types notices then, so the watchdog nudges a stalled control in that state too (ADR-0110).
+	o0 := stalled()
+	o0.Control.Status, o0.Control.StatusKind = "working", proto.StatusKindBackground
+	if v := assess(o0, wdN, wdNow); v.Guard != "" || v.Backlog.Empty() {
+		t.Fatalf("a control waiting on background tasks was not judged stalled: %+v", v)
+	}
+	o0.Act.inflight = 1
+	if v := assess(o0, wdN, wdNow); v.Guard != guardBusy {
+		t.Fatalf("a running tool call of a control waiting on background tasks: guard %q, want busy", v.Guard)
 	}
 	// An open question control asked earlier does not hide a stall when control went on to do other things: one asked
 	// before central started (last tool known, no ask seen), and one asked two turns ago.

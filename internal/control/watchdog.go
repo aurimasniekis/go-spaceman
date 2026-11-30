@@ -163,7 +163,7 @@ func assess(o observation, n time.Duration, now time.Time) verdict {
 		// ADR-0102): control is waiting for a person at its terminal, not stalled, and a nudge typed into it would answer
 		// the dialog.
 		v.Guard = guardHuman
-	case o.Act.inflight > 0 || c.Status != "idle" && c.Status != "done":
+	case o.Act.inflight > 0 || !atPrompt(c):
 		v.Guard = guardBusy
 	case v.Backlog.Empty():
 		v.Guard = guardNoBacklog
@@ -171,6 +171,14 @@ func assess(o observation, n time.Duration, now time.Time) verdict {
 		v.Guard = guardActive
 	}
 	return v
+}
+
+// atPrompt reports whether control's program waits at its prompt, so a nudge is taken: it reports idle or done, or
+// working with kind background (its turn finished and only background shells or monitors still run, ADR-0100; the
+// node types notices then too). Plain working is a turn in progress, or a running background agent that SpaceMan
+// cannot tell from one: typing then can answer a permission dialog that opens before Enter (ADR-0110), so it is busy.
+func atPrompt(c *fleet.Run) bool {
+	return c.Status == "idle" || c.Status == "done" || c.Status == "working" && c.StatusKind == proto.StatusKindBackground
 }
 
 // waitsOnAsk reports whether control, with a question of its run still open, is waiting for the answer: it asked in
