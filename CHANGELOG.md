@@ -21,6 +21,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **Operators are told when control stays at a usage limit past its reset.** The control watchdog ignores a limited
+  control, so one that idled at an open limit 15 minutes after its known reset, with no park, wait or account switch
+  scheduled, went unreported. The space's people now get one notice per limit window naming the space, the account and
+  the limit kind.
 - **Notices reach a Claude Code run in the middle of a turn** (ADR-0110, **security-relevant**). A run busy with a
   background agent, subagent or workflow, or mid-turn, used to get no message notice until the work ended, and the
   control watchdog never reminded a control that was working or waiting on background shells. Now the one-line notice

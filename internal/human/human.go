@@ -407,6 +407,7 @@ var reservedDedupPrefixes = []string{
 	"control-autostart-limit:", // control supervisor: autostart limit reached
 	"control-autostart-refused:",
 	"control-watchdog:", // control watchdog: control does not answer its reminders (ADR-0099)
+	"control-limited:",  // control watchdog: control stays at a usage limit past its known reset
 }
 
 // ReservedDedup reports whether key is in a namespace only SpaceMan's own services may use.

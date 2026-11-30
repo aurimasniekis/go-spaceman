@@ -67,6 +67,7 @@ func (e *hbEnv) wire() {
 func (e *hbEnv) restart() {
 	e.w = NewWatchdog(e.w.sv)
 	e.w.started = e.clk.Now()
+	e.w.limited = func(context.Context, string) {}
 	e.wire()
 }
 

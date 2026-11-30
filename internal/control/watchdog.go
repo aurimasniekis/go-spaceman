@@ -392,6 +392,7 @@ type Watchdog struct {
 	tell     func(ctx context.Context, spaceID, dedup, subject, body string)
 	waits    func(ctx context.Context, spaceID, runID string) (workerWait, error)
 	remind   func(ctx context.Context, r *fleet.Run, text string, details map[string]any) error
+	limited  func(ctx context.Context, spaceID string) // the notice of a control limited past its reset
 }
 
 // NewWatchdog returns the supervisor's watchdog (sv.Watchdog); Run starts it.
@@ -399,7 +400,7 @@ func NewWatchdog(sv *Supervisor) *Watchdog {
 	w := &Watchdog{sv: sv, wake: make(chan struct{}, 1), kicked: map[string]bool{}, started: sv.clock.Now(), acts: map[string]*activity{}, eps: map[string]*episode{},
 		state: map[string]WatchState{}, restarts: map[string]bool{}, unstarted: map[string]bool{}, idle: map[string]*handback{}, busy: map[string]busyMark{}}
 	w.turnOf, w.spaces, w.observe, w.nudge, w.escalate = w.runTurn, w.activeSpaces, w.read, w.deliver, w.raise
-	w.waits, w.remind = w.readWait, w.deliverWorker
+	w.waits, w.remind, w.limited = w.readWait, w.deliverWorker, w.checkLimited
 	w.workers, w.tell = w.readWorkers, func(ctx context.Context, spaceID, dedup, subject, body string) {
 		sv.notify(ctx, spaceID, dedup, subject, body)
 	}
@@ -541,6 +542,7 @@ func (w *Watchdog) Pass(ctx context.Context) {
 			return
 		}
 		w.check(ctx, id)
+		w.limited(ctx, id)
 		w.checkStarts(ctx, id)
 		w.checkHandbacks(ctx, id)
 	}
