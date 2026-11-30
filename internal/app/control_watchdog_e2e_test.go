@@ -56,7 +56,8 @@ func TestControlWatchdog(t *testing.T) {
 	// The watchdog on, with "1 minute" = 150 ms: one unanswered reminder escalates, and the restart is off at first.
 	unit := 150 * time.Millisecond
 	e.c.Supervisor.IdleUnit = unit
-	if _, err := e.c.Limits.Set(ctx, admin, sp.ID, 0, limits.Input{Values: map[string]int64{limits.ControlWatchdog: 1, limits.ControlWatchdogNudges: 1}}); err != nil {
+	if _, err := e.c.Limits.Set(ctx, admin, sp.ID, 0, limits.Input{Values: map[string]int64{limits.ControlWatchdog: 1, limits.ControlWatchdogNudges: 1,
+		limits.NoticeWhileWorking: 0}}); err != nil {
 		t.Fatal(err)
 	}
 	nudges := func() []string {
@@ -69,7 +70,7 @@ func TestControlWatchdog(t *testing.T) {
 		return out
 	}
 
-	// Busy: nothing is typed, however long it waits.
+	// Busy (notice_while_working off, ADR-0110): nothing is typed, however long it waits.
 	e.run.SetStatus(term(ctrl.ID), "working")
 	eventually(t, "control working", func() bool { return e.run1(ctrl.ID).Status == "working" })
 	for range 3 {

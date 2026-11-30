@@ -67,6 +67,9 @@ const (
 	ControlWatchdog        = "control_watchdog_minutes"
 	ControlWatchdogNudges  = "control_watchdog_nudges"
 	ControlWatchdogRestart = "control_watchdog_restart"
+	// NoticeWhileWorking lets notices (and the watchdog's nudges) be typed into a Claude Code run in the middle of a turn,
+	// which queues them (ADR-0110, accepted risk); 0 keeps notices for runs at their prompt.
+	NoticeWhileWorking = "notice_while_working"
 	// Worker start watchdog: the minutes a live worker run's program may go without connecting to SpaceMan before control is told (0: off).
 	WorkerStartWatchdog = "worker_start_watchdog_minutes"
 	// Worker hand-back watchdog: the minutes a live worker may sit idle with its task still running before it is reminded
@@ -206,6 +209,9 @@ var Defs = []Def{
 	{Key: ControlWatchdogRestart, Label: "Control watchdog restart", Unit: "switch",
 		Scope:    "when the watchdog escalates, also stop control and start it again, resuming its session, within the supervisor's restart budget (default off)",
 		Enforced: "control watchdog", OnLower: "Turning it off never stops a running control.", Overridable: true},
+	{Key: NoticeWhileWorking, Label: "Notices while working", Unit: "switch",
+		Scope:    "also type message notices and the control watchdog's reminders into a Claude Code run in the middle of a turn, which queues them until the turn's next step (default on). Accepted risk: a permission prompt that opens just as a notice is typed is answered by it (ADR-0110). Off: notices wait until the run is at its prompt",
+		Enforced: "message notifier, control watchdog and the node's safe input (never into a dialog, a takeover or a usage-limit wait; other harnesses always wait)", OnLower: "Applies to the next notice.", Overridable: true},
 	{Key: WorkerStartWatchdog, Label: "Worker start watchdog", Unit: "minutes", ZeroNone: true,
 		Scope:    "how long a running worker run's program may go without connecting to SpaceMan (loading its SpaceMan tools or calling one) after it started before control gets a notification naming the run and its task (0: off)",
 		Enforced: "control watchdog (one notification per run)", OnLower: "Applies from the watchdog's next pass.", Overridable: true},

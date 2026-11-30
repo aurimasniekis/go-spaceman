@@ -103,6 +103,13 @@ type activity struct {
 	asked    bool      // the run asked a person (spaceman_human_ask) since central started
 	askTurn  int64     // the run's finished turns when it last asked: the asking turn finishes as askTurn+1
 	began    time.Time // when the run's program first showed it started: it fetched its tool catalog or reported a usage limit
+
+	// queued: a nudge was queued into the turn the run was in while it was working (notice_while_working, ADR-0110).
+	// Claude Code holds it until the turn ends, so the run counts as busy until the turn advances, the run is back at its
+	// prompt, or a tool call is seen after the nudge.
+	queued     bool
+	queuedAt   time.Time
+	queuedTurn int64
 }
 
 // observation is one space's state as a watchdog pass reads it.
@@ -118,6 +125,9 @@ type observation struct {
 	Runs       []*fleet.Run    // the space's recent runs, live ones always included
 	MaxRuns    int64           // the space's max_concurrent_runs
 	Held       map[string]bool // roles (of eligible ready tasks) no account would launch now: every one is limited
+	// WhileWorking: the space's notice_while_working is on, so a Claude Code control in the middle of a turn takes the
+	// nudge as a queued message (ADR-0110).
+	WhileWorking bool
 }
 
 // verdict is a pass's judgement of one space.
@@ -163,7 +173,7 @@ func assess(o observation, n time.Duration, now time.Time) verdict {
 		// ADR-0102): control is waiting for a person at its terminal, not stalled, and a nudge typed into it would answer
 		// the dialog.
 		v.Guard = guardHuman
-	case o.Act.inflight > 0 || c.Status != "idle" && c.Status != "done":
+	case o.Act.inflight > 0 || !takesNudge(c, o.WhileWorking) || queuedInTurn(o):
 		v.Guard = guardBusy
 	case v.Backlog.Empty():
 		v.Guard = guardNoBacklog
@@ -171,6 +181,35 @@ func assess(o observation, n time.Duration, now time.Time) verdict {
 		v.Guard = guardActive
 	}
 	return v
+}
+
+// takesNudge reports whether control's program takes a nudge: it reports idle or done, or working with kind
+// background (its turn finished and only background shells or monitors still run, ADR-0100; the node types notices
+// then too). With whileWorking (the space's notice_while_working, ADR-0110), a Claude Code control working with no
+// kind (a turn in progress, or a running background agent) takes it too, as a queued message. A dialog (blocked, any
+// other kind), no status and other harnesses never do.
+func takesNudge(c *fleet.Run, whileWorking bool) bool {
+	switch {
+	case c.Status == "idle" || c.Status == "done":
+		return true
+	case c.Status != "working":
+		return false
+	case c.StatusKind == proto.StatusKindBackground:
+		return true
+	}
+	return whileWorking && c.StatusKind == "" && c.Harness == "claude-code"
+}
+
+// queuedInTurn reports whether a nudge is already queued into the turn a working control is still in, with no tool call
+// seen since: one nudge per working turn, so a long turn is not nudged again, escalated or restarted. Only idle, done,
+// background, a new turn or a tool call releases the mark; a permission dialog mid-turn does not.
+func queuedInTurn(o observation) bool {
+	a, c := o.Act, o.Control
+	if c.Status == "idle" || c.Status == "done" || c.Status == "working" && c.StatusKind == proto.StatusKindBackground {
+		return false // back at its prompt, or only background work runs: the turn is over
+	}
+	// A dialog (blocked) mid-turn does not end the turn: the mark holds through it.
+	return a.queued && c.Turn == a.queuedTurn && !a.at.After(a.queuedAt)
 }
 
 // waitsOnAsk reports whether control, with a question of its run still open, is waiting for the answer: it asked in
@@ -689,6 +728,9 @@ func (w *Watchdog) check(ctx context.Context, spaceID string) {
 			a.turnAt = now
 		}
 		a.turn, a.seen, a.looked = o.Control.Turn, true, now
+		if a.queued && !queuedInTurn(observation{Control: o.Control, Act: *a}) {
+			a.queued = false // the turn advanced, control is at its prompt again, or it made a tool call
+		}
 		o.Act = *a
 		w.mu.Unlock()
 	}
@@ -744,6 +786,10 @@ func (w *Watchdog) check(ctx context.Context, spaceID string) {
 		return
 	}
 	w.mu.Lock()
+	if c := o.Control; c.Status == "working" && c.StatusKind == "" {
+		a := w.act(c.ID)
+		a.queued, a.queuedAt, a.queuedTurn = true, now, c.Turn
+	}
 	if ep.nudges == 0 {
 		ep.first = now
 	}
@@ -814,6 +860,7 @@ func (w *Watchdog) read(ctx context.Context, spaceID string) (observation, error
 	if o.Control, err = w.sv.fl.GetRun(ctx, last.ID); err != nil { // GetRun sets the takeover
 		return o, err
 	}
+	o.WhileWorking = w.limit(ctx, spaceID, limits.NoticeWhileWorking) == 1
 	if lw, err := w.sv.fl.LimitWaitForRun(ctx, last.ID); err != nil {
 		return o, err
 	} else if lw != nil {
@@ -860,7 +907,9 @@ func (w *Watchdog) read(ctx context.Context, spaceID string) (observation, error
 
 // deliver types the nudge into control's terminal (idle-gated safe input) and audits it.
 func (w *Watchdog) deliver(ctx context.Context, r *fleet.Run, text string, details map[string]any) error {
-	return w.sv.fl.NudgeRun(ctx, WatchdogActor, r.ID, text, "control.watchdog_nudged", details)
+	// With notice_while_working on, the node may queue the nudge into a Claude Code turn, like a notice (ADR-0110).
+	working := w.limit(ctx, r.SpaceID, limits.NoticeWhileWorking) == 1
+	return w.sv.fl.NudgeRun(ctx, WatchdogActor, r.ID, text, working, "control.watchdog_nudged", details)
 }
 
 const watchdogRestartPrompt = "SpaceMan's watchdog restarted you: work was waiting for you and you did not answer its reminders. " +

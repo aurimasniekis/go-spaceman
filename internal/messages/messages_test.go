@@ -31,14 +31,19 @@ var op = audit.Actor{Type: audit.ActorUser, ID: "usr_op"}
 type fakeQueue struct {
 	mu      sync.Mutex
 	notices map[string][]string // run → texts
+	working map[string][]bool   // run → each notice's working flag (ADR-0110)
 	n       int
 }
 
-func (q *fakeQueue) QueueNotice(_ context.Context, _ *store.Tx, runID, text string) (string, error) {
+func (q *fakeQueue) QueueNotice(_ context.Context, _ *store.Tx, runID, text string, working bool) (string, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.n++
 	q.notices[runID] = append(q.notices[runID], text)
+	if q.working == nil {
+		q.working = map[string][]bool{}
+	}
+	q.working[runID] = append(q.working[runID], working)
 	return "cmd_" + runID + "_" + string(rune('a'+q.n)), nil
 }
 
@@ -638,6 +643,76 @@ func TestNotifierNoticesRunWaitingOnBackgroundTasks(t *testing.T) {
 	}
 }
 
+// ADR-0110: with notice_while_working on, a Claude Code run in the middle of a turn (working, no kind) is noticed with
+// the working flag (the node queues the notice into the turn), at most once until its turn advances, it is at its
+// prompt again or it fetches its messages. Off, another harness or a kind: no notice.
+func TestNotifierQueuesIntoWorkingClaudeTurn(t *testing.T) {
+	f := newFx(t)
+	on := false
+	f.n.WhileWorking = func(_ context.Context, spaceID string) bool { return on && spaceID == "spc_a" }
+	f.exec(`UPDATE runs SET status = 'working', status_kind = '', harness = 'claude-code', turn = 3 WHERE id = '` + ctrlRun + `'`)
+	send := func(subject string) {
+		t.Helper()
+		_, _, err := f.svc.Send(f.ctx, op, "spc_a", From{Kind: "run", ID: wrkRun}, SendInput{To: "control", Subject: subject})
+		must(t, err)
+	}
+	sweep := func() { t.Helper(); f.clk.Advance(10 * time.Minute); must(t, f.n.Sweep(f.ctx)) }
+	send("one")
+	sweep()
+	if f.q.count(ctrlRun) != 0 {
+		t.Fatalf("noticed with notice_while_working off: %+v", f.q.notices)
+	}
+	on = true
+	sweep()
+	if f.q.count(ctrlRun) != 1 || !f.q.working[ctrlRun][0] {
+		t.Fatalf("working Claude Code run with the switch on: %+v %+v", f.q.notices, f.q.working)
+	}
+	// One outstanding: neither the retry of the stored message nor a new message adds a second queued notice.
+	send("two")
+	sweep()
+	sweep()
+	if f.q.count(ctrlRun) != 1 {
+		t.Fatalf("a second notice was queued into the same turn: %+v", f.q.notices)
+	}
+	// A later turn: the queued notice was taken; one more may go.
+	f.exec(`UPDATE runs SET turn = 4 WHERE id = '` + ctrlRun + `'`)
+	sweep()
+	if f.q.count(ctrlRun) != 2 {
+		t.Fatalf("no notice after the turn advanced: %+v", f.q.notices)
+	}
+	sweep()
+	if f.q.count(ctrlRun) != 2 {
+		t.Fatalf("a second notice in turn 4: %+v", f.q.notices)
+	}
+	// A fetch reads them: the next message gets a notice in the same turn.
+	_, err := f.svc.Fetch(f.ctx, Recipient{SpaceID: "spc_a", RunID: ctrlRun, Control: true})
+	must(t, err)
+	send("three")
+	sweep()
+	if f.q.count(ctrlRun) != 3 {
+		t.Fatalf("no notice after a fetch: %+v", f.q.notices)
+	}
+	// At its prompt again: an ordinary notice, without the working flag.
+	f.exec(`UPDATE runs SET status = 'done', turn = 5 WHERE id = '` + ctrlRun + `'`)
+	sweep()
+	if n := f.q.count(ctrlRun); n != 4 || f.q.working[ctrlRun][3] {
+		t.Fatalf("done run: %+v %+v", f.q.notices, f.q.working)
+	}
+	// Other harnesses and kinds are never typed into while working.
+	for _, set := range []string{"harness = 'codex', status = 'working', status_kind = '', turn = 6",
+		"harness = 'claude-code', status = 'working', status_kind = 'permission', turn = 7",
+		"harness = 'claude-code', status = 'blocked', status_kind = 'permission', turn = 8",
+		"harness = 'claude-code', status = 'blocked', status_kind = 'dialog', turn = 9",
+		"harness = 'claude-code', status = '', status_kind = '', turn = 10"} {
+		f.exec(`UPDATE runs SET ` + set + ` WHERE id = '` + ctrlRun + `'`)
+		send("x " + set)
+		sweep()
+		if f.q.count(ctrlRun) != 4 {
+			t.Fatalf("noticed with %s: %+v", set, f.q.notices)
+		}
+	}
+}
+
 func TestNotifierSkipsLimitRefusal(t *testing.T) {
 	f := newFx(t)
 	q := &refusingQueue{}
@@ -652,7 +727,7 @@ func TestNotifierSkipsLimitRefusal(t *testing.T) {
 
 type refusingQueue struct{ calls int }
 
-func (q *refusingQueue) QueueNotice(context.Context, *store.Tx, string, string) (string, error) {
+func (q *refusingQueue) QueueNotice(context.Context, *store.Tx, string, string, bool) (string, error) {
 	q.calls++
 	return "", fleet.ErrLimitWaiting
 }

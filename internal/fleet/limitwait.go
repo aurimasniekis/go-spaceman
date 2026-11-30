@@ -67,6 +67,10 @@ const (
 	DefaultLimitMaxWait = 7 * 24 * time.Hour
 	// limitResumeSlack is how long after a known reset a parked run resumes.
 	limitResumeSlack = 2 * time.Minute
+	// limitRunResetGrace is how long after its own known reset a live run may still hold a limit before it is parked:
+	// Claude Code's auto-continue normally clears the limit within a minute or two, so a limit still open after the
+	// grace means the run idles at an empty prompt (ADR-0079 decision 4, amended).
+	limitRunResetGrace = 10 * time.Minute
 	// limitGatewayKeepAlive is how long a gateway run whose reset is unknown is kept alive before it is parked.
 	limitGatewayKeepAlive = 30 * time.Minute
 	// limitResumeBatch bounds the resumes per round; limitResumeSpacing is the pause before the next round when more are due.
@@ -175,7 +179,9 @@ func (svc *Service) ulSettings(ctx context.Context, q *db.Queries, spaceID strin
 }
 
 // parkAt is when a live run at its limit is parked (ADR-0079 decision 4): at once when its known reset is further away
-// than the keep-alive, after 30 minutes for a gateway limit with no reset, otherwise when it has waited the keep-alive.
+// than the keep-alive; otherwise, with a known reset, at the reset plus limitRunResetGrace (the run's own auto-continue
+// had its chance) or when it has waited the keep-alive, whichever is first; after 30 minutes for a gateway limit with no
+// reset; for an unknown reset when it has waited the keep-alive.
 func parkAt(r db.Run, keepAliveMax time.Duration) time.Time {
 	since := time.UnixMicro(r.UpdatedAt)
 	if r.LimitSince.Valid {
@@ -184,10 +190,19 @@ func parkAt(r db.Run, keepAliveMax time.Duration) time.Time {
 	switch {
 	case r.LimitResetsAt.Valid && time.UnixMicro(r.LimitResetsAt.Int64).Sub(since) > keepAliveMax:
 		return since
+	case r.LimitResetsAt.Valid:
+		return minTime(since.Add(keepAliveMax), time.UnixMicro(r.LimitResetsAt.Int64).Add(limitRunResetGrace))
 	case !r.LimitResetsAt.Valid && gatewayLimit(r.LimitKind):
 		return since.Add(limitGatewayKeepAlive)
 	}
 	return since.Add(keepAliveMax)
+}
+
+func minTime(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
 }
 
 // waitResumeAt is when a new wait resumes: after the known reset; else at the hold's probe; else with backoff from 1 h,
@@ -802,6 +817,10 @@ func (svc *Service) parkDueRuns(ctx context.Context, now time.Time) (int, error)
 		} else if sw {
 			continue // an armed switch parks it at its idle point (parkArmedRuns)
 		}
+		why := "keep_alive_max"
+		if r.LimitResetsAt.Valid && !time.UnixMicro(r.LimitResetsAt.Int64).Add(limitRunResetGrace).After(now) {
+			why = "reset_passed"
+		}
 		parked := false
 		err := svc.s.W().TxNamed(ctx, "fleet.limit_park", func(tx *store.Tx) error {
 			parked = false
@@ -813,7 +832,7 @@ func (svc *Service) parkDueRuns(ctx context.Context, now time.Time) (int, error)
 			if cur.Version != r.Version || cur.Desired != "running" || !Live(cur.Observed) || cur.LimitKind == "" {
 				return nil
 			}
-			w, err := svc.parkTx(ctx, tx, cur, storedLimit(cur), "keep_alive_max")
+			w, err := svc.parkTx(ctx, tx, cur, storedLimit(cur), why)
 			if err != nil || w == nil {
 				return err
 			}
@@ -825,7 +844,7 @@ func (svc *Service) parkDueRuns(ctx context.Context, now time.Time) (int, error)
 				// No wait row is written for it (another wait of the instance stays), so nothing else audits the give-up; a
 				// written one is audited as cancelled (a switch's is audited with the switch).
 				if _, err := svc.audit.Append(ctx, tx, audit.Event{Actor: LimitWaitActor, Action: "limit_wait.park_given_up", Target: audit.Target{Type: "run", ID: cur.ID},
-					Details: map[string]any{"space_id": cur.SpaceID, "run_id": cur.ID, "kind": cur.LimitKind, "why": "keep_alive_max", "task_id": w.TaskID, "reason": WaitTaskMoved}}); err != nil {
+					Details: map[string]any{"space_id": cur.SpaceID, "run_id": cur.ID, "kind": cur.LimitKind, "why": why, "task_id": w.TaskID, "reason": WaitTaskMoved}}); err != nil {
 					return err
 				}
 			}

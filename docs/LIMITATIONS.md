@@ -265,6 +265,10 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
 - **More than half of subscription waits have no reset time.** Claude Code's wrap-up path names neither the reset nor
   the kind, so such a hold is probed (one launch after 1 h, then 2 h, 4 h …, at most every keep-alive) and a parked run
   is resumed by that probe, possibly hours after the real reset.
+- **A live run is parked 10 minutes after its known reset if the limit is still open.** The grace is fixed. A run that
+  Claude Code's auto-continue did not wake is then stopped and resumed from its session; SpaceMan never types
+  "continue" into it. A reset reported late or wrongly can park a run that would have continued by itself, which the
+  resume undoes within minutes.
 - **A run's transcript can hold its account.** The transcript is untrusted. A forged record can hold an account for at
   most 8 days (the clamp), in every space bound to it; any progress on the account and an operator's clear end it.
 - **Model-specific weekly limits hold the whole account**, for every model, not only the exhausted one.
@@ -625,7 +629,10 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   memory and starts over when central restarts (which can only delay a reminder). It judges backlog from SpaceMan's own
   state: work it cannot see (a pull request waiting for a person, a repository change) is not backlog. Restarting
   control on escalation is off by default and stays within the supervisor's restart budget. It is on by default for
-  nudging: set `control_watchdog_minutes` to 0 to turn it off. Simulated evidence only (fake clock, scripted runs).
+  nudging: set `control_watchdog_minutes` to 0 to turn it off. A control waiting at its prompt on background shells or
+  monitors is reminded (ADR-0110), and so is a Claude Code control in the middle of a turn while
+  `notice_while_working` is on (the reminder is queued). Simulated evidence
+  only (fake clock, scripted runs).
 - **Runs an agent restart stopped are resumed a limited number of times** (ADR-0098). At most 3 automatic resumes per
   chain (a resumed run that lived 30 minutes starts again); then the task goes back to `ready` and control is told. A
   run without a task, a task already in review, a run somebody asked to stop, a control run, and a run whose node was silent so long that the
@@ -744,6 +751,15 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
 - **Terminal notices need an idle program.** Notices are typed only when the harness reports idle or done through
   OSC 7501; a program that never reports status gets no notices and must call `spaceman_messages` itself. herdr-core's
   own gate accepts only idle, so a `done` program gets the notice ungated after a fresh status check (ADR-0052).
+  With `notice_while_working` on (the default), a Claude Code run in the middle of a turn also gets a notice, which
+  Claude Code queues; other harnesses, and every run with the switch off, wait until the program is at its prompt.
+- **A notice typed into a working turn can approve a permission prompt (accepted risk, ADR-0110).** herdr-core checks
+  the status, pastes, then presses Enter about 250 ms later. A permission prompt that opens in between is answered by
+  that Enter with its default ("Yes"), and the tool call runs (6 of 33 timed sends in a live check). The operator
+  accepted this on 2026-11-30; set `notice_while_working` to 0 for a space that cannot. The same, narrower window
+  exists for a program at its prompt that starts a turn by itself (a background task's notification). Closing it needs
+  a send in herdr-core that re-checks the status at Enter. At most one notice is queued per run while it works (until
+  its turn advances or it fetches its messages); the mark is in central's memory, so a restart may add one more.
 - **Native harness messaging is not used.** Claude Code's and Codex's own messaging features are not verified across
   standalone runs, so SpaceMan does not rely on them (SM-COMM-003).
 - **Schema forms cover common fields.** Strings (with formats and enums), numbers, booleans and string lists render as

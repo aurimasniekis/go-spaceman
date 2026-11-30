@@ -6143,6 +6143,17 @@
        - **When.** A live run at its limit is parked when its known reset is more than `keep_alive_max` after its
          `since` (at once), when a gateway limit has no reset after 30 min, and otherwise when the limit is still open
          `keep_alive_max` after its `since`.
+       - **Amended 2026-11-30 (idle after the reset).** A live run whose known reset is within `keep_alive_max` is
+         parked 10 minutes after that reset (a fixed grace, not a setting) when its limit is still open, if that is
+         earlier than `since` + `keep_alive_max`. Claude Code's auto-continue timer can stop (login changed,
+         continuation blocked, repeated limit hits, auto-continue off, a relaunch during the wait) and leave the
+         process idle at an empty prompt; nothing cleared the limit and the run sat for up to 6 h. The park is the
+         ordinary one: the wait is due at the reset plus slack, so it resumes at once with the session. Every guard
+         is unchanged (armed switch, only the run as read, parkable kinds). A run whose limit cleared in the meantime
+         is not parked, and an unknown reset keeps `keep_alive_max`. SpaceMan does not type "continue" into the run:
+         it cannot tell the empty prompt from a dialog (a dialog was seen about 10 s after a limit), and typing into a
+         dialog is never safe. The audit records the park's `why` as `reset_passed` instead of `keep_alive_max`
+         where it names one.
        - **How.** The limit-wait job stops the run (interrupt, `desired = stopped`) and writes its wait in the same
          transaction. The run's later end is recorded as `usage_limit`, because the run has a wait.
        - **Ended, lost or swept runs.** A run that ends, is lost or is swept while at its limit, and that nobody asked to
@@ -7667,7 +7678,9 @@
      - when the run started, and when this central started (so a restart never makes a quiet control look stalled
        sooner than `N` minutes).
   4. **False-positive guards.** No nudge is sent, and the backoff does not advance, while:
-     - **control is busy:** its program reports `working`, or one of its tool calls is still running (a call waiting
+     - **control is busy:** its program reports `working` (since ADR-0110, not when the kind is `background`, nor for
+       a Claude Code control working with no kind while `notice_while_working` is on), or one of its tool calls is
+       still running (a call waiting
        for an approval included); the notice would be refused by the node anyway (safe input is idle-gated);
      - **control is at a usage limit:** the run has an open limit, a limit wait, or the space's control is parked
        (ADR-0079). It is waiting for the reset, and typing into it would start a turn that fails at once;
@@ -7880,6 +7893,8 @@
     known wordings, and a harness bump should check the contract note.
   - The watchdog still counts control as busy while it waits on background tasks, so it does not nudge it then. With
     notices delivered, new items reach control; nudging for older backlog in that state is left as a follow-up.
+    *(Changed by ADR-0110: the watchdog nudges a control waiting on background tasks, and with `notice_while_working`
+    on, a Claude Code control in the middle of a turn.)*
   - A running background **agent** (a subagent, fork or workflow) makes Claude Code report plain `working`, the same
     as a turn in progress, with no "still running" message. A run waiting at its prompt on one still gets no notice
     until the agent finishes (it then starts a turn by itself, and reports `done` after it). Telling the two apart
@@ -8691,6 +8706,67 @@
     folders unless the run's working folder contains them (a workspace set to the whole space folder); their harness
     configuration is refused even then.
   - Staged content that is never recorded costs blob-store space until garbage collection, bounded by the rate limit.
+
+### ADR-0110 — Notices are queued into a working Claude Code turn (accepted risk, `notice_while_working`) (security-relevant change)
+
+- **Status:** Accepted, 2026-11-30 (v0.1.21). **Security-relevant change:** it types automated input into a program in
+  the middle of a turn, which SM-COMM-003, ADR-0052 and ADR-0100 kept idle-gated, and it carries an accepted risk
+  (below). Amends SM-COMM-003, ADR-0100 (the gate) and ADR-0099 decision 4 (the busy guard). New space limit
+  `notice_while_working`; protocol: an optional `working` field on `run.input` (a node without it keeps idle gating).
+- **Context:** notices were typed only into a program at its prompt (`idle`, `done`, or `working` with kind
+  `background`). A run busy with a background agent, subagent, fork or workflow, or genuinely mid-turn, got no notice
+  until the work ended; so did any Claude Code whose background wording changed; and the control watchdog counted
+  background as busy and never nudged. The operator proposed typing anyway and relying on Claude Code's own queue.
+- **Evidence** (`docs/contracts/harnesses.md`, "Typed input during a turn": Claude Code 2.1.332, herdr-core 0.1.17, live
+  in an isolated core with a scripted fake API):
+  - Text plus Enter typed during a turn is **queued** ("Queued · ctrl+enter to send now"): a running tool finishes, a
+    streamed reply is not cut, and the line reaches the model inside the turn (with the next tool result) or as the
+    next turn. It does not interrupt.
+  - An open permission dialog reports `blocked`/`permission`; `terminal.send` refuses it (gated or not).
+  - **But** `terminal.send` checks the status, pastes and presses Enter about 250 ms later. A permission dialog that
+    opens in between is **answered by that Enter with its default, "Yes"**: 6 of 33 sends timed around a dialog's
+    appearance approved a `Bash` command, and the notice text was lost.
+- **Risk acceptance:** the implementer stopped and reported this as the task required. **On 2026-11-30 the operator
+  explicitly accepted the risk** (relayed by the space's control) and asked for the design with a switch to turn it
+  off, on by default.
+- **Decision:**
+  1. **Gate (node).** `runner.Gate` replaces Send's boolean: `GateNone` (an operator's forced input), `GateIdle`
+     (`Status.TakesNotice`: idle, done, working/background) and `GateQueued`, which also accepts
+     `Status.TakesQueuedNotice`: `working` with **no kind** from **`claude-code`**. The hc runner then sends with
+     herdr-core's `if: working`, so the core checks the status itself, refuses a blocked program, and keeps its pause
+     for human typing before Enter. Never typed into: `blocked` or any kind (permission, question, auth, dialog), a
+     run flagged at a terminal dialog (ADR-0102), a takeover, a run at a usage limit or parked, a run not running or of
+     unknown status, and any harness other than Claude Code (Codex's queueing is not verified).
+  2. **Notifier.** Candidates also include Claude Code runs reporting `working` with no kind; the notifier keeps them
+     only where the space's `notice_while_working` is on and queues their notice with `working`. **At most one
+     outstanding queued notice per run:** after one is queued into a turn, the run gets no other notice until its turn
+     counter advances, it is seen at its prompt again, or it fetches its messages. Dedup and retry are unchanged
+     otherwise (a queued notice is accepted, so its items become available). The mark is in central's memory; a
+     restart may add one more notice.
+  3. **Watchdog.** With the switch on, a Claude Code control working with no kind takes a nudge too (queued the same
+     way); background always does. A tool call in flight, a dialog, a limit, a takeover or a pending question still
+     guard. The reminder's wording is unchanged. The worker hand-back reminder stays idle-only (it is about idle
+     workers).
+  4. **Setting.** `notice_while_working` (switch; installation default 1, per-space override like every limit).
+     0 restores the idle gating of ADR-0100 for notices and nudges.
+  5. **Recommended upstream mitigation (herdr-core):** a send that re-checks the program's status at the moment it
+     presses Enter (or a "submit only while still in this state" primitive). It would shrink the window to the
+     program's own reporting delay; adopt it when available. A harness-native channel (a hook adding context rather
+     than terminal input) is a separate task.
+- **Consequences:**
+  - A run busy with a background agent, or mid-turn, learns of new messages within its turn instead of when the work
+    ends; a stalled control is nudged whatever it is doing, except at a dialog.
+  - **Accepted risk:** when a Claude Code turn reaches a permission prompt within ~250 ms of a notice or nudge being
+    typed, the prompt is approved with its default and the tool call runs. The window is per notice, and notices are
+    at most one per run per minute and one per turn while working. Prompts that never appear (auto mode, allow rules,
+    SpaceMan's PermissionRequest hook denying) are not exposed. The same, narrower window exists on the done/background
+    path (a turn the program starts by itself). LIMITATIONS and THREAT_MODEL record it.
+  - Spaces that cannot accept it set `notice_while_working` to 0.
+- **Tests:** `internal/runner` `TestTakesQueuedNotice`; `internal/runner/hc` `TestSendIdleGateFallback` (the gate
+  matrix: working without kind delivers with `if: working` only for GateQueued and Claude Code; dialog kinds, codex,
+  no app and no status refused); `internal/agent` `TestInputGate`; `internal/fleet` `TestQueueNoticeWorkingFlag`;
+  `internal/messages` `TestNotifierQueuesIntoWorkingClaudeTurn` (switch off and on, one outstanding notice, turn
+  advance, fetch, back at the prompt, other harnesses and kinds); `internal/control` `TestWatchdogGuards`.
 
 ### ADR-0111 — A run its account refuses is moved, and its account held; transient API errors get a retry prompt (security-relevant change)
 
