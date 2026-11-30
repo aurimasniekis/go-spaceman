@@ -24,7 +24,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - **Control is told when a worker run stays limited past its reset or idles with an account failure.** A live worker run
   with an open usage limit was skipped by every check, and one idle with a failed account (and no running task) too, so
   nobody heard of it. Now, with the hand-back check on (limit `worker_idle_watchdog_minutes`), control gets one message per
-  episode when a run's usage limit has a known reset that passed that many minutes ago and is still open, or when a run
+  episode when a run's usage limit has a known reset that passed that many minutes after the 10-minute park grace and is still open, or when a run
   has been idle that long with an account-level failure class (authentication, organisation, account hold, billing,
   cloud credentials, verification) and no running task. It names the run, its task, the limit kind or failure class and
   the time. A limit with no known reset, a transient failure class (overloaded, server error, output cap), a run

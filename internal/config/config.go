@@ -210,7 +210,7 @@ type LimitsConfig struct {
 	WorkerStartWatchdogMinutes int64 `yaml:"worker_start_watchdog_minutes"`
 	// WorkerIdleWatchdogMinutes is how long a live worker run may sit idle with its task still running, without handing
 	// it back or messaging control, before SpaceMan reminds it in its terminal; as long again and control is notified
-	// Also how long a run may stay at a usage limit past its known reset, or idle with an account-level failure class
+	// Also how long a run may stay at a usage limit past its known reset and the park grace, or idle with an account-level failure class
 	// and no running task, before control is notified (0: off; default 10; at most 1440).
 	WorkerIdleWatchdogMinutes int64 `yaml:"worker_idle_watchdog_minutes"`
 	// TerminalCols is the width new runs' terminals are held at (ADR-0075): 40-400 columns, or 0 (the default) for the

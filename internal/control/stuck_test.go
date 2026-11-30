@@ -22,14 +22,18 @@ func TestStuckLimitPastReset(t *testing.T) {
 	since := now.Add(-4 * time.Hour)
 	limitAt(e, "five_hour", 30*time.Minute, since)
 	e.pass(0)
-	e.pass(35 * time.Minute) // 5 minutes past the reset, grace is 10
+	e.pass(35 * time.Minute) // 5 minutes past the reset
 	e.want(0, 0)
-	e.pass(6 * time.Minute) // 11 minutes past
+	e.pass(6 * time.Minute) // 11 minutes past: SpaceMan parks the run at 10, so control is not told yet
+	e.want(0, 0)
+	e.pass(8 * time.Minute) // 19 minutes past: the park grace plus the 10 minute threshold is 20
+	e.want(0, 0)
+	e.pass(2 * time.Minute) // 21 minutes past
 	e.want(0, 1)
 	if e.dedups[0] != "worker-stuck:run_w:limit:five_hour:"+strconv.FormatInt(since.UnixMicro(), 10) || !strings.Contains(e.subjects[0], "five_hour") {
 		t.Fatalf("notice %q %q", e.dedups[0], e.subjects[0])
 	}
-	for _, want := range []string{"run_w", "implementor", "tsk_1", "Do the thing", "five_hour", "11 minutes"} {
+	for _, want := range []string{"run_w", "implementor", "tsk_1", "Do the thing", "five_hour", "21 minutes"} {
 		if !strings.Contains(e.told[0], want) {
 			t.Fatalf("body lacks %q: %s", want, e.told[0])
 		}

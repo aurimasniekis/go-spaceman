@@ -159,7 +159,7 @@ this and reminds control.
   answers by messaging control. After a restart, a message the worker sent control counts as its last act.
 
 - **Workers stuck at a limit or an account failure.** A live worker whose usage limit has a known reset that passed
-  `worker_idle_watchdog_minutes` ago and is still open, or that sits idle that long with an account-level failure class
+  `worker_idle_watchdog_minutes` plus SpaceMan's own 10-minute park grace ago and is still open, or that sits idle that long with an account-level failure class
   (authentication, organisation, account hold, billing, cloud credentials, verification) and no running task, gets control
   one notification naming the run, its task and the class, once per episode and not again after central restarts. A
   limit with no known reset, a transient failure (overloaded, server error, output cap), a run already waiting for its

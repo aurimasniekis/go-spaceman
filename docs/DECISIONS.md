@@ -7848,7 +7848,7 @@
   meantime. Not changed.
 - The query for a run's messages to control uses `ix_messages_from` (migration 0066).
 - **Stuck runs (limited past the reset, or idle with an account failure).** The same limit also drives a second check,
-  with the same `N` and the same pass. A live worker run whose open usage limit has a known reset that passed `N` minutes
+  with the same `N` and the same pass. A live worker run whose open usage limit has a known reset that passed `N` minutes plus the park grace (10 minutes, `fleet.LimitResetGrace`, after which SpaceMan parks the run itself, so the two never race)
   ago, or that is idle for `N` minutes with an account-level failure class (`authentication_failed`,
   `oauth_org_not_allowed`, `account_on_hold`, `billing_error`, `cloud_credential_error`, `verification_required`) and no
   running task, gets control one notice naming the run, its task, the class and the time. The hand-back check skips a run

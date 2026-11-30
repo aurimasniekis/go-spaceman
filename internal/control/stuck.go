@@ -17,7 +17,7 @@ import (
 // class and no running task (a run whose task is running is the hand-back check's, which names the class). Two
 // triggers tell control, once per episode, using the hand-back's threshold (limit worker_idle_watchdog_minutes); a run
 // SpaceMan is already moving (limit wait, armed account switch) is left alone:
-//   - the run's limit has a known reset that passed that long ago and the limit is still open (the node never cleared
+//   - the run's limit has a known reset that passed that long after the park grace (fleet.LimitResetGrace) and the limit is still open (the node never cleared
 //     it, or nothing woke the run);
 //   - the run is idle (its turn ended) with an account-level failure class (runs.failure) and no running task for that long.
 //
@@ -70,7 +70,8 @@ func (w *Watchdog) stuckRun(ctx context.Context, spaceID string, r *fleet.Run, t
 	var detail string
 	switch l := r.Limit; {
 	case l != nil:
-		if l.ResetsAt == nil || now.Sub(*l.ResetsAt) < n {
+		if l.ResetsAt == nil || now.Sub(*l.ResetsAt) < fleet.LimitResetGrace+n {
+			// SpaceMan parks a limited run itself a grace after the reset: only a run still limited a threshold later is stuck.
 			w.clearStuck(r.ID)
 			return
 		}
