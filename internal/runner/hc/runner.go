@@ -175,8 +175,10 @@ func (r *Runner) Interrupt(ctx context.Context, id string) (string, error) {
 	return out.Outcome, nil
 }
 
-// Send pastes text and presses Enter. With ifIdle it types only while the program takes a notice
+// Send pastes text and presses Enter. With GateIdle it types only while the program takes a notice
 // (runner.Status.TakesNotice): it reports idle or done, or works only on background tasks after a finished turn.
+// GateQueued also types while Claude Code works with no kind (runner.Status.TakesQueuedNotice, ADR-0110): Claude Code
+// queues input typed during a turn.
 //
 // herdr-core's gate takes one exact status (`if: idle|working`) and refuses a program that reports done
 // (status_mismatch "… is done, not idle", hc 0.1.16). Claude Code reports done after every turn and stays there until
@@ -184,10 +186,12 @@ func (r *Runner) Interrupt(ctx context.Context, id string) (string, error) {
 // finished its turn and waits for input, like an idle one. So has a Claude Code that reports working with "… still
 // running" after a finished turn (runner.KindBackground): it sits at its prompt while background shells or monitors
 // run, which can be hours for a control. When the gate refuses and the program still reports either, the text
-// is sent ungated. The core still waits ~3 s without human typing before pressing Enter.
-func (r *Runner) Send(ctx context.Context, id, text string, ifIdle bool) error {
+// is sent ungated. For GateQueued and a Claude Code turn in progress the text is sent with `if: working`, so the core
+// checks the status itself. The core refuses a blocked program (a dialog) in every case and waits ~3 s without human
+// typing before pressing Enter; a dialog that opens after its check is answered by that Enter (ADR-0110).
+func (r *Runner) Send(ctx context.Context, id, text string, gate runner.Gate) error {
 	params := map[string]any{"terminal": id, "text": text}
-	if !ifIdle {
+	if gate == runner.GateNone {
 		return mapErr(r.c.Call(ctx, "terminal.send", params, nil))
 	}
 	params["if"] = "idle"
@@ -195,10 +199,17 @@ func (r *Runner) Send(ctx context.Context, id, text string, ifIdle bool) error {
 	if kind(err) != "status_mismatch" {
 		return mapErr(err)
 	}
-	if p, gerr := r.Get(ctx, id); gerr != nil || !p.Status.TakesNotice() {
+	p, gerr := r.Get(ctx, id)
+	switch {
+	case gerr != nil:
+		return mapErr(err)
+	case p.Status.TakesNotice():
+		delete(params, "if")
+	case gate == runner.GateQueued && p.Status.TakesQueuedNotice():
+		params["if"] = "working"
+	default:
 		return mapErr(err)
 	}
-	delete(params, "if")
 	return mapErr(r.c.Call(ctx, "terminal.send", params, nil))
 }
 

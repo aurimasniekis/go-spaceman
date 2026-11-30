@@ -498,6 +498,9 @@ type StopPayload struct {
 type InputPayload struct {
 	Text  string `json:"text"`
 	Force bool   `json:"force,omitempty"`
+	// Working also lets safe input be typed while a Claude Code program reports working with no kind: Claude Code
+	// queues it until the turn's next boundary (ADR-0110). A node that does not know the field keeps idle gating.
+	Working bool `json:"working,omitempty"`
 }
 
 var (
