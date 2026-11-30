@@ -122,6 +122,34 @@ func TestWatchdogGuards(t *testing.T) {
 	if v := assess(o0, wdN, wdNow); v.Guard != guardBusy {
 		t.Fatalf("a running tool call of a control waiting on background tasks: guard %q, want busy", v.Guard)
 	}
+	// notice_while_working (ADR-0110): a Claude Code control in the middle of a turn takes the nudge as a queued
+	// message; off, or another harness, a kind, a dialog or no status, it does not.
+	for _, tc := range []struct {
+		name                  string
+		on                    bool
+		harness, status, kind string
+		guard                 string
+	}{
+		{"on, claude-code working", true, "claude-code", "working", "", ""},
+		{"off, claude-code working", false, "claude-code", "working", "", guardBusy},
+		{"on, codex working", true, "codex", "working", "", guardBusy},
+		{"on, working with a kind", true, "claude-code", "working", "permission", guardBusy},
+		{"on, blocked permission", true, "claude-code", "blocked", "permission", guardHuman},
+		{"on, blocked dialog", true, "claude-code", "blocked", proto.StatusKindDialog, guardHuman},
+		{"on, no status", true, "claude-code", "", "", guardBusy},
+	} {
+		o := stalled()
+		o.WhileWorking = tc.on
+		o.Control.Harness, o.Control.Status, o.Control.StatusKind = tc.harness, tc.status, tc.kind
+		if v := assess(o, wdN, wdNow); v.Guard != tc.guard {
+			t.Errorf("%s: guard %q, want %q", tc.name, v.Guard, tc.guard)
+		}
+	}
+	ow := stalled()
+	ow.WhileWorking, ow.Control.Harness, ow.Control.Status, ow.Act.inflight = true, "claude-code", "working", 1
+	if v := assess(ow, wdN, wdNow); v.Guard != guardBusy {
+		t.Fatalf("a working control with a tool call in flight: guard %q, want busy", v.Guard)
+	}
 	// An open question control asked earlier does not hide a stall when control went on to do other things: one asked
 	// before central started (last tool known, no ask seen), and one asked two turns ago.
 	o := stalled()
