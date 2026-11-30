@@ -34,7 +34,7 @@ type fakeQueue struct {
 	n       int
 }
 
-func (q *fakeQueue) QueueNotice(_ context.Context, _ *store.Tx, runID, text string) (string, error) {
+func (q *fakeQueue) QueueNotice(_ context.Context, _ *store.Tx, runID, text string, working bool) (string, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.n++
@@ -652,7 +652,7 @@ func TestNotifierSkipsLimitRefusal(t *testing.T) {
 
 type refusingQueue struct{ calls int }
 
-func (q *refusingQueue) QueueNotice(context.Context, *store.Tx, string, string) (string, error) {
+func (q *refusingQueue) QueueNotice(context.Context, *store.Tx, string, string, bool) (string, error) {
 	q.calls++
 	return "", fleet.ErrLimitWaiting
 }

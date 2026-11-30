@@ -23,7 +23,7 @@ func TestLimitWaitingRunGetsNoNotices(t *testing.T) {
 	notice := func() (queued error, worker bool) {
 		t.Helper()
 		if err := e.s.W().TxNamed(e.ctx, "notice", func(tx *store.Tx) error {
-			_, queued = e.svc.QueueNotice(e.ctx, tx, "run_a", "SpaceMan: 1 new message")
+			_, queued = e.svc.QueueNotice(e.ctx, tx, "run_a", "SpaceMan: 1 new message", false)
 			var err error
 			worker, err = e.svc.NoticeWorkerTx(e.ctx, tx, "spc_a", "run_a", "SpaceMan: incident")
 			return err

@@ -492,7 +492,7 @@ var ErrLimitWaiting = apperr.New(apperr.CodePrecondition, "the run is waiting fo
 
 // QueueNotice queues safe (idle-gated) input for a running run inside the caller's transaction and returns the
 // command ID; the node refuses it while the program is busy (SM-COMM-003). Call KickRun after the commit.
-func (svc *Service) QueueNotice(ctx context.Context, tx *store.Tx, runID, text string) (string, error) {
+func (svc *Service) QueueNotice(ctx context.Context, tx *store.Tx, runID, text string, working bool) (string, error) {
 	r, err := tx.Q.GetRun(ctx, runID)
 	if err != nil {
 		return "", err
@@ -507,13 +507,15 @@ func (svc *Service) QueueNotice(ctx context.Context, tx *store.Tx, runID, text s
 	if err := refuseIfTakenOver(ctx, tx, r.ID); err != nil {
 		return "", err
 	}
-	return svc.queueCommandID(ctx, tx, r.NodeID, r.SpaceID, r.ID, r.Generation, proto.CmdInput, "notice:"+ids.New(ids.Message), proto.InputPayload{Text: text})
+	return svc.queueCommandID(ctx, tx, r.NodeID, r.SpaceID, r.ID, r.Generation, proto.CmdInput, "notice:"+ids.New(ids.Message),
+		// working: the node may also type it into a Claude Code turn, which queues it (ADR-0110); only Claude Code is verified.
+		proto.InputPayload{Text: text, Working: working && r.Harness == "claude-code"})
 }
 
 // NudgeRun types an idle-gated notice into a running run's terminal and audits it as action, in one transaction, then
 // wakes the run's node (the control watchdog, ADR-0099). It is refused like every notice: the run is not running, is
 // waiting for its usage limit to reset (ErrLimitWaiting) or an operator has taken over its terminal (ErrTakenOver).
-func (svc *Service) NudgeRun(ctx context.Context, actor audit.Actor, runID, text, action string, details map[string]any) error {
+func (svc *Service) NudgeRun(ctx context.Context, actor audit.Actor, runID, text string, working bool, action string, details map[string]any) error {
 	var nodeID string
 	err := svc.s.W().TxNamed(ctx, "fleet.nudge_run", func(tx *store.Tx) error {
 		r, err := tx.Q.GetRun(ctx, runID)
@@ -523,7 +525,7 @@ func (svc *Service) NudgeRun(ctx context.Context, actor audit.Actor, runID, text
 			return err
 		}
 		nodeID = r.NodeID
-		if _, err := svc.QueueNotice(ctx, tx, runID, text); err != nil {
+		if _, err := svc.QueueNotice(ctx, tx, runID, text, working); err != nil {
 			return err
 		}
 		_, err = svc.audit.Append(ctx, tx, audit.Event{Actor: actor, Action: action, Target: audit.Target{Type: "run", ID: runID},

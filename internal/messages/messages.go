@@ -106,6 +106,9 @@ type Service struct {
 	changes *changefeed.Recorder
 	// Kick wakes the notifier after a commit (nil: no notifier).
 	Kick func()
+	// fetched tells the notifier that a run fetched its messages (nil: no notifier): a notice queued into its turn is
+	// then no longer outstanding (ADR-0110).
+	fetched func(runID string)
 	// Clock decides when scheduled messages are due (nil: the store's clock). Tests inject a fake.
 	Clock clock.Clock
 }
@@ -445,6 +448,9 @@ type Inbox struct {
 
 // Fetch returns a run's waiting items and marks the stored ones available (delivered by fetching).
 func (svc *Service) Fetch(ctx context.Context, rc Recipient) (*Inbox, error) {
+	if svc.fetched != nil && rc.RunID != "" {
+		svc.fetched(rc.RunID)
+	}
 	out := &Inbox{Messages: []*Message{}, Human: []HumanNotice{}}
 	err := svc.s.W().TxNamed(ctx, "messages.fetch", func(tx *store.Tx) error {
 		rows, err := tx.Q.ListMessagesFor(ctx, db.ListMessagesForParams{SpaceID: rc.SpaceID, Now: micros(svc.now()), RunID: rc.RunID, Role: rc.Role, IsControl: b2i(rc.Control), Lim: 100})
