@@ -997,6 +997,23 @@ func TestWatchdogOneNudgePerWorkingTurn(t *testing.T) {
 	}
 }
 
+// A permission dialog mid-turn does not release the mark: a four-hour turn with a dialog every 30 minutes is nudged once.
+func TestWatchdogDialogsMidTurnKeepQueuedMark(t *testing.T) {
+	e := workingEnv(t)
+	e.lim[limits.ControlWatchdogRestart] = 1
+	e.pass(0)
+	for i := range 4 * 60 {
+		e.o.Control.Status = "working"
+		if i%30 == 29 {
+			e.o.Control.Status = "blocked"
+		}
+		e.pass(time.Minute)
+	}
+	if len(e.nudges) != 1 || e.escalated != 0 {
+		t.Fatalf("long turn with dialogs: %d nudges, %d escalations; want 1, 0", len(e.nudges), e.escalated)
+	}
+}
+
 // A tool call seen after the queued nudge releases the turn too.
 func TestWatchdogToolCallReleasesQueuedTurn(t *testing.T) {
 	e := workingEnv(t)

@@ -201,10 +201,15 @@ func takesNudge(c *fleet.Run, whileWorking bool) bool {
 }
 
 // queuedInTurn reports whether a nudge is already queued into the turn a working control is still in, with no tool call
-// seen since: one nudge per working turn, so a long turn is not nudged again, escalated or restarted.
+// seen since: one nudge per working turn, so a long turn is not nudged again, escalated or restarted. Only idle, done,
+// background, a new turn or a tool call releases the mark; a permission dialog mid-turn does not.
 func queuedInTurn(o observation) bool {
 	a, c := o.Act, o.Control
-	return a.queued && c.Status == "working" && c.StatusKind == "" && c.Turn == a.queuedTurn && !a.at.After(a.queuedAt)
+	if c.Status == "idle" || c.Status == "done" || c.Status == "working" && c.StatusKind == proto.StatusKindBackground {
+		return false // back at its prompt, or only background work runs: the turn is over
+	}
+	// A dialog (blocked) mid-turn does not end the turn: the mark holds through it.
+	return a.queued && c.Turn == a.queuedTurn && !a.at.After(a.queuedAt)
 }
 
 // waitsOnAsk reports whether control, with a question of its run still open, is waiting for the answer: it asked in
