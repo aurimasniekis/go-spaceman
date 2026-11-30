@@ -89,18 +89,44 @@ func TestLimitParserClaude2_1_332(t *testing.T) {
 	}
 }
 
-// A StopFailure with error rate_limit whose transcript holds no limit record the scan recognises (here: a newer
+// A StopFailure with error rate_limit whose transcript the scan reads but finds no limit record it recognises (here: a newer
 // Claude Code that renamed apiError) is logged as a warning, so a drift of the format does not stop detection silently.
-// A recognised record opens the limit and logs nothing. The warning carries no transcript text.
+// A recognised record opens the limit and logs nothing. When the scan did not read the transcript (none yet, or it cannot
+// be read) there is no format to blame: nothing is logged. The warning carries no transcript text.
 func TestStopFailureRateLimitWithoutRecordWarns(t *testing.T) {
 	old := limitSettle
 	limitSettle = time.Hour // only the hook's scan runs
 	t.Cleanup(func() { limitSettle = old })
 	for _, c := range []struct {
-		name     string
-		drifted  bool
-		wantWarn bool
-	}{{"renamed field", true, true}, {"recognised record", false, false}} {
+		name string
+		// write fills the run's transcript; nil leaves no transcript file.
+		write     func(t *testing.T, transcript string, at time.Time)
+		wantWarn  bool
+		wantLimit bool
+	}{
+		{"renamed field", func(t *testing.T, transcript string, at time.Time) {
+			rec := strings.Replace(rt.LimitRecord(proto.LimitFiveHour, at.Add(time.Hour), at), `"apiError":`, `"apiErrorCode":`, 1)
+			if err := rt.AppendTranscript(transcript, rt.TypedRecord(at), rec); err != nil {
+				t.Fatal(err)
+			}
+		}, true, false},
+		{"recognised record", func(t *testing.T, transcript string, at time.Time) {
+			rec := rt.LimitRecord(proto.LimitFiveHour, at.Add(time.Hour), at)
+			if err := rt.AppendTranscript(transcript, rt.TypedRecord(at), rec); err != nil {
+				t.Fatal(err)
+			}
+		}, false, true},
+		{"no transcript yet", nil, false, false},
+		{"unopenable transcript", func(t *testing.T, transcript string, at time.Time) {
+			// Stat succeeds but open fails: a scan error. Root opens anything, so the case needs another user.
+			if os.Geteuid() == 0 {
+				t.Skip("root opens a file whatever its mode")
+			}
+			if err := os.WriteFile(transcript, nil, 0o000); err != nil {
+				t.Fatal(err)
+			}
+		}, false, false},
+	} {
 		t.Run(c.name, func(t *testing.T) {
 			logs := &syncBuffer{}
 			a, _ := ccAgent(t, t.TempDir(), nil, func(o *Options) { o.Log = slog.New(slog.NewTextHandler(logs, nil)) })
@@ -111,13 +137,8 @@ func TestStopFailureRateLimitWithoutRecordWarns(t *testing.T) {
 			if err := os.MkdirAll(filepath.Dir(transcript), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			at := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
-			rec := rt.LimitRecord(proto.LimitFiveHour, at.Add(time.Hour), at)
-			if c.drifted {
-				rec = strings.Replace(rec, `"apiError":`, `"apiErrorCode":`, 1)
-			}
-			if err := rt.AppendTranscript(transcript, rt.TypedRecord(at), rec); err != nil {
-				t.Fatal(err)
+			if c.write != nil {
+				c.write(t, transcript, time.Now().UTC().Add(-time.Minute).Truncate(time.Second))
 			}
 			a.stopFailureIntake(context.Background(), bridgeRequest{Run: runID, Tool: ToolHookStopFailure, Args: json.RawMessage(`{"error":"rate_limit"}`)})
 			a.drain(10 * time.Second)
@@ -129,8 +150,8 @@ func TestStopFailureRateLimitWithoutRecordWarns(t *testing.T) {
 			if strings.Contains(out, rt.TranscriptMarker) {
 				t.Fatalf("transcript text in the log:\n%s", out)
 			}
-			if got := getRun(t, a, runID).Limit.Kind; (got != "") == c.drifted {
-				t.Fatalf("limit kind %q with drifted=%v", got, c.drifted)
+			if got := getRun(t, a, runID).Limit.Kind; (got != "") != c.wantLimit {
+				t.Fatalf("limit kind %q, want limit %v", got, c.wantLimit)
 			}
 		})
 	}

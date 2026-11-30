@@ -684,11 +684,10 @@ record, `"model"` on replies), `perTurnEffort`, `dataFlowOn` and `session_id`; `
   usage-limit hits", "the usage limit now resets more than 24 hours out", "Automatic continue was turned off", and
   "exited during the wait" / "relaunched during the wait". **In each of these the process stays up (or comes back)
   without a timer, and the transcript still shows the limit open.** A run that stays alive this way waits for typed
-  input. ADR-0079 keeps it limit-waiting until `since + keep_alive_max`, even when the reset has passed (see the
-  findings of the 2026-11-30 investigation).
+  input. ADR-0079 keeps it limit-waiting until `since + keep_alive_max`, even when the reset has passed.
 
-**Drift guard:** a StopFailure with `error: "rate_limit"` whose scan finds no open limit now logs a warning on the
-node ("claude stopped at a rate limit but its transcript holds no recognised usage-limit record"), with the run ID and
+**Drift guard:** a StopFailure with `error: "rate_limit"` whose scan reads the transcript and finds no open limit
+now logs a warning on the node ("claude stopped at a rate limit but its transcript holds no recognised usage-limit record"), with the run ID and
 the harness version only. A renamed field then shows up in the node log. A plain 429 that outlived Claude Code's retries
 also logs it.
 
