@@ -35,6 +35,7 @@ it comes from and where SpaceMan enforces it.
 | Control watchdog (`control_watchdog_minutes`) | 15 | 0–1,440 (0: off) | how long work may wait for a live, idle control that does nothing before SpaceMan types a reminder into its terminal ([control watchdog](/guide/control#the-control-watchdog)) | control watchdog |
 | Control watchdog escalation (`control_watchdog_nudges`) | 3 | 0–20 (0: never) | how many reminders in a row control may leave unanswered before the space's people get a human action | control watchdog |
 | Control watchdog restart (`control_watchdog_restart`) | off (0) | 0 off, 1 on | when the watchdog escalates, also stop control and start it again, resuming its session, within the supervisor's restart budget | control watchdog |
+| Notices while working (`notice_while_working`) | on (1) | 0 off, 1 on | also type message notices and the watchdog's reminders into a Claude Code run in the middle of a turn, which queues them; accepted risk: a permission prompt that opens just as a notice is typed is answered by it (ADR-0110) | message notifier, control watchdog, node safe input |
 | Worker start watchdog (`worker_start_watchdog_minutes`) | 10 | 0–1,440 (0: off) | how long a running worker run's program may go without connecting to SpaceMan (loading its SpaceMan tools or calling one) after it started before control gets one notification to check its terminal ([control watchdog](/guide/control#the-control-watchdog)) | control watchdog |
 | Worker hand-back watchdog (`worker_idle_watchdog_minutes`) | 10 | 0–1,440 (0: off) | how long a live worker may sit idle with its task still running, without handing it back (review or blocked) or messaging control, before SpaceMan types one reminder into its terminal; as long again unanswered and control gets one notification ([control watchdog](/guide/control#the-control-watchdog)) | control watchdog |
 | Usage-limit failover (`usage_limit_failover`) | off (0) | 0 off, 1 on | when the account a launch would use is held at a usage limit, use another account bound to the space for the same harness that isn't held; a space routed through Harbor Pilot never falls back to a direct account | run launch |
@@ -125,6 +126,7 @@ limits:
   control_watchdog_minutes: 15  # remind a stalled control after 15 quiet minutes (0: off)
   control_watchdog_nudges: 3    # tell people after 3 unanswered reminders (0: never)
   control_watchdog_restart: 0   # also restart control when escalating (1: on)
+  notice_while_working: 1       # also type notices into a Claude Code turn, which queues them (0: only at the prompt)
   worker_start_watchdog_minutes: 10  # tell control about a worker whose program never connected to SpaceMan (0: off)
   worker_idle_watchdog_minutes: 10   # remind an idle worker whose task is still running, then tell control (0: off)
   worktree_retention_days: 0         # remove worktrees of finished work after this many days (0: never)

@@ -518,6 +518,10 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 	c.Messages = messages.New(st, c.Audit, c.Changes)
 	c.Notifier = messages.NewNotifier(c.Messages, c.Fleet, log, o.Clock)
 	c.Human.OnNotify = c.Notifier.Kick
+	// notice_while_working (ADR-0110, default on): notices may be queued into a Claude Code run's turn.
+	c.Notifier.WhileWorking = func(ctx context.Context, spaceID string) bool {
+		return c.Limits.Value(ctx, nil, spaceID, limits.NoticeWhileWorking) == 1
+	}
 	c.Supervisor = control.NewSupervisor(c.Fleet, c.Queue, c.Messages, c.Human, log, o.Clock)
 	c.newTelegram(ctx)
 	c.TelegramBot = c.newTelegramBot()

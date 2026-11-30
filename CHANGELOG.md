@@ -14,6 +14,13 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **Notices reach a Claude Code run in the middle of a turn** (ADR-0110, **security-relevant**). A run busy with a
+  background agent, subagent or workflow, or mid-turn, used to get no message notice until the work ended, and the
+  control watchdog never reminded a control that was working or waiting on background shells. Now the one-line notice
+  is typed anyway and Claude Code queues it, at most one per run until its turn advances or it reads its messages; the
+  watchdog reminds such a control the same way. Dialogs, takeovers, usage-limit waits and other harnesses are never
+  typed into. **Accepted risk:** a permission prompt that opens just as the notice is typed is approved by its Enter (a
+  live check approved 6 of 33 timed sends). The new space limit `notice_while_working` (default on) turns it off.
 - **Agents can attach files they produced.** The new agent tool `spaceman_attachment_upload` uploads a file from the
   run's working folder (its worktree) or its own instance folder, such as a screenshot, an image, a log or a report, as
   an attachment of the space, and returns its ID and `spaceman://attachment/<id>` reference (ADR-0109). The node agent

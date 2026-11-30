@@ -229,5 +229,5 @@ func (w *Watchdog) readWait(ctx context.Context, spaceID, runID string) (workerW
 
 // deliverWorker types the reminder into the worker's terminal (idle-gated safe input) and audits it.
 func (w *Watchdog) deliverWorker(ctx context.Context, r *fleet.Run, text string, details map[string]any) error {
-	return w.sv.fl.NudgeRun(ctx, WatchdogActor, r.ID, text, "worker.watchdog_nudged", details)
+	return w.sv.fl.NudgeRun(ctx, WatchdogActor, r.ID, text, false, "worker.watchdog_nudged", details)
 }
