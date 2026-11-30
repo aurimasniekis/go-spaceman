@@ -26,12 +26,12 @@ Code's own question picker (`AskUserQuestion`) or plan mode (`EnterPlanMode`); s
 | `spaceman_task_get` | Read a task | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_queue_next` | The next eligible task and why others were skipped | ✓ | | | |
 | `spaceman_roles_list` | The space's roles: kind, description (and whether it is the space role's or the template's), template, effective harness and model; never prompts, settings, skills or accounts | ✓ | | | |
-| `spaceman_task_create` | Add a task (optionally from an inbox item); an incident needs a trusted trigger, else it is proposed or refused | ✓ | | | |
+| `spaceman_task_create` | Add a task (optionally from an inbox item); an incident needs a trusted trigger, else it is proposed or refused; `attachment_ids` attaches files of the space | ✓ | | | |
 | `spaceman_task_resume` | Resume a task an incident preempted | ✓ | | | |
 | `spaceman_task_set_status` | Move a task; a worker only its own task, to review or blocked. Control may also close a never-run backlog or ready task as done, with a result | ✓ | own | | |
 | `spaceman_attachment_get` | Fetch a `spaceman://attachment/<id>` inline (text, or base64 up to 512 KiB; `offset`/`length` read a range); a larger file is never cut silently ([Large attachments](#large-attachments-and-images)) | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_attachment_save` | Save a whole attachment of any size as a file in the run's own folder on the node, checked against its SHA-256; open it with the harness's own file tools ([Large attachments](#large-attachments-and-images)) | ✓ | ✓ | ✓ | ✓ |
-| `spaceman_human_ask` | Ask a person: question, approval, to-do or message | ✓ | ✓ | ✓ | ✓ |
+| `spaceman_human_ask` | Ask a person: question, approval, to-do or message; `attachment_ids` attaches files of the space | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_human_types` | Custom human-action types enabled in the space, with schemas | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_kb_list` | Knowledge bases the run may ask | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_kb_ask` | Ask a KB a question; returns at once, the answer arrives as a notice | ✓ | ✓ | ✓ | ✓ |
@@ -48,7 +48,7 @@ Code's own question picker (`AskUserQuestion`) or plan mode (`EnterPlanMode`); s
 | `spaceman_human_reply` | Answer a clarification request on an action you asked (not a response; the action stays pending) | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_human_cancel` | Withdraw a pending action you asked (control: any) | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_messages` | Read waiting messages and human responses | ✓ | ✓ | ✓ | ✓ |
-| `spaceman_message_send` | Message control, operators, a role or a run; control can schedule a reminder to itself with `deliver_at` or `delay` ([Scheduled messages](./messages#scheduled-messages)) | ✓ | ✓ | ✓ | ✓ |
+| `spaceman_message_send` | Message control, operators, a role or a run; control can schedule a reminder to itself with `deliver_at` or `delay` ([Scheduled messages](./messages#scheduled-messages)); `attachment_ids` attaches files of the space (so does `spaceman_message_reply`) | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_message_scheduled` | List the scheduled messages to control that are not yet due | ✓ | | | |
 | `spaceman_message_cancel` | Cancel a scheduled message before it is due | ✓ | | | |
 | `spaceman_message_reply` | Reply to a message (resolves a request) | ✓ | ✓ | ✓ | ✓ |
@@ -82,6 +82,21 @@ Rules that apply to every tool:
 - **Accountable.** Everything a run changes is in the audit log under the run's ID.
 - **Nothing is accepted automatically.** A worker can mark its task ready for review; control or an operator decides
   when it is done.
+
+## Attaching files
+
+`spaceman_human_ask`, `spaceman_message_send`, `spaceman_message_reply` and `spaceman_task_create` take an optional
+`attachment_ids` array: IDs of attachments of your own space, either bare (`att_…`) or as `spaceman://attachment/<id>`.
+They go through the same checks as the REST API: at most 20, each must exist and belong to the space, otherwise the
+call is refused as invalid. The attachments show in the web UI with the item, and `spaceman_human_get`,
+`spaceman_messages` and `spaceman_task_get` list them as records. A record carries `id`, `space_id`, `name`, `mime`, `size`, `sha256`, `uploaded_by`, `created_at` and
+`inline` (true for raster images the web UI shows inline).
+
+- `spaceman_task_create` with `from_inbox_item` also copies the item's attachments to the task, merged with
+  `attachment_ids` (no duplicates, at most 20), as the REST API does.
+- A repeated `dedup_key` returns the existing item and ignores any new `attachment_ids`.
+- A human response's attachments are part of the response: a run unrelated to the action sees the request and its
+  attachments, never the response or its attachments (`response_hidden`).
 
 ## Large attachments and images
 
