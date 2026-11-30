@@ -101,8 +101,8 @@ func (r *Registry) registerUpload() {
 	r.up = &uploads{stages: map[string]*uploadStage{}, recent: map[string][]uploadEvent{}}
 	Add(r, proto.ToolAttachmentUpload, "Upload a file you produced (a screenshot, an image, a log, a report) as an attachment of your space, and get its "+
 		"ID and spaceman://attachment/<id> reference. The file must be in your working folder (your worktree) or your own instance folder; "+
-		"copy it there first if it is elsewhere. Pass the ID in attachment_ids where a tool accepts them, or the reference in a Markdown "+
-		"body: an upload nothing references within 24 hours is removed. Limits: the space's upload size limit and attachment quota, "+
+		"copy it there first if it is elsewhere. Pass the ID in attachment_ids (spaceman_human_ask, spaceman_message_send, "+
+		"spaceman_message_reply, spaceman_task_create) or the reference in a Markdown body: an upload nothing references within 24 hours is removed. Limits: the space's upload size limit and attachment quota, "+
 		"and a per-run rate limit.",
 		producers, false, r.uploadAttachment)
 	// The model sees the tool's own arguments; the node adds the stage when it forwards the call.
@@ -160,8 +160,8 @@ func (r *Registry) uploadAttachment(ctx context.Context, p *fleet.RunPrincipal, 
 		return nil, err
 	}
 	return UploadedAttachment{Attachment: a, Reference: attachments.URIScheme + a.ID,
-		Note: "Uploaded to your space. Reference it within 24 hours or it is removed: pass the ID in attachment_ids where a tool accepts " +
-			"them, or put the reference in a Markdown body. The media type was sniffed from the content."}, nil
+		Note: "Uploaded to your space. Reference it within 24 hours or it is removed: pass the ID in attachment_ids (spaceman_human_ask, " +
+			"spaceman_message_send, spaceman_message_reply, spaceman_task_create), or put the reference in a Markdown body. The media type was sniffed from the content."}, nil
 }
 
 // take hands a fully received stage of the run to the tool call that records it (once).

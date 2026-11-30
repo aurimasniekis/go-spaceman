@@ -679,8 +679,10 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
 ## Attachments
 - **Attachments are added when writing, not later.** Inbox items, tasks (at creation), human-action requests, responses
   and comments, and messages and replies reference attachments of their space. Editing a task does not add
-  attachments. Agents upload files they produced with `spaceman_attachment_upload` (ADR-0109) and reference them as
-  `spaceman://attachment/<id>` links in their text (SM-ATT-001, SM-ATT-002).
+  attachments. Agents attach existing attachments of their space through `attachment_ids` on `spaceman_human_ask`,
+  `spaceman_message_send`, `spaceman_message_reply` and `spaceman_task_create` (the same limits as the API: 20, same
+  space), and upload files they produced with `spaceman_attachment_upload` (ADR-0109) to attach or reference them
+  (SM-ATT-001, SM-ATT-002).
 - **Agents upload only from their own folders.** `spaceman_attachment_upload` takes a regular file inside the run's
   working folder (its worktree or `work/`) or its own instance folder; a file elsewhere (the harness's scratch folder,
   `/tmp`) must be copied there first. Links (hard links included), devices, FIFOs, sockets, `..` paths and anything under an instance's

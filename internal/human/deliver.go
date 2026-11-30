@@ -406,6 +406,7 @@ func (svc *Service) ForViewer(ctx context.Context, spaceID string, v Viewer, l .
 	for _, a := range l {
 		if !svc.related(ctx, a, v, notified) {
 			a.Response, a.Comments, a.Notifications, a.StatusReason, a.ResponseHidden = json0, nil, nil, "", true
+			a.ResponseAttachments = nil
 		}
 	}
 	return l, nil
