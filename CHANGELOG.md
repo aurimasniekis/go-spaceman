@@ -15,9 +15,17 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - **Node protocol minor 17.** Agent uploads need both central and the node agent from this release. Mixed versions keep
   working otherwise: with an older node agent the upload tool answers that the node agent must be upgraded, and with an
   older central the node agent answers "upgrade central".
+- **Node protocol minor 18.** Acknowledged final usage reports need both central and the node agent from this release.
+  With either side older, final reports are sent once, as before.
 
 ### Fixed
 
+- **A run's final usage report is no longer lost with the connection.** The node agent journals it and sends it again
+  until central has stored it (node protocol minor 18, ADR-0113): after every reconnect, and while connected every 1 to
+  30 minutes, so the run's usage becomes final and its last growth is booked. A report central refuses for good (an
+  unknown run, another node's run) is not sent again; one it never acknowledges is dropped after 30 days.
+- **A usage report that changes nothing no longer makes open pages refetch the run.** An identical repeat writes no
+  change entry and keeps the stored update time.
 - **A task made from an inbox item no longer drops attachments past 20.** `from_inbox_item` (REST and `spaceman_task_create`) merges the item's attachments with the given ones; more than 20 in all is now refused as invalid instead of silently cutting the extra ones.
 - **A run left idle at its usage limit after the reset is parked.** When Claude Code's own auto-continue did not
   restart a run, it sat idle until the 6-hour keep-alive ended. A live run whose known reset passed 10 minutes ago and

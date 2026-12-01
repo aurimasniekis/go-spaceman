@@ -192,8 +192,10 @@ INSERT INTO run_usage (run_id, space_id, source, models_json, estimate_json, tra
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (run_id) DO UPDATE SET source = excluded.source, models_json = excluded.models_json, estimate_json = excluded.estimate_json,
   transcript_bytes = excluded.transcript_bytes, final = excluded.final, note = excluded.note, updated_at = excluded.updated_at
-WHERE (run_usage.final = 0 AND NOT (run_usage.source = 'harbor-pilot' AND excluded.source = 'unavailable'))
-   OR (run_usage.source = 'harbor-pilot' AND excluded.source NOT IN ('unavailable', 'harbor-pilot'))
+WHERE ((run_usage.final = 0 AND NOT (run_usage.source = 'harbor-pilot' AND excluded.source = 'unavailable'))
+   OR (run_usage.source = 'harbor-pilot' AND excluded.source NOT IN ('unavailable', 'harbor-pilot')))
+  AND (run_usage.source, run_usage.models_json, run_usage.estimate_json, run_usage.transcript_bytes, run_usage.final, run_usage.note)
+   IS NOT (excluded.source, excluded.models_json, excluded.estimate_json, excluded.transcript_bytes, excluded.final, excluded.note)
 `
 
 type UpsertRunUsageParams struct {
@@ -212,8 +214,10 @@ type UpsertRunUsageParams struct {
 }
 
 // account_id, role and harness are set when the row is created and never change; the rows affected say whether the report
-// was kept (0: a final row, or usage a harness already reported, was not replaced), which the ledger needs.
+// was kept (0: a final row, usage a harness already reported was not replaced, or the report changes nothing), which the
+// ledger and the run's change entry need. A report equal to the stored row is not written (ADR-0113): updated_at stays.
 // A harness's own figures replace usage Harbor Pilot filled in (even when final); "unavailable" never replaces it.
+// The equality test wraps both branches; IS NOT compares NULLs as values (a NULL transcript_bytes is a change).
 func (q *Queries) UpsertRunUsage(ctx context.Context, arg UpsertRunUsageParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, upsertRunUsage,
 		arg.RunID,
