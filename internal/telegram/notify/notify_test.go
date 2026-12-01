@@ -618,18 +618,34 @@ func waitForStartRead(t *testing.T, e *env) {
 	}
 }
 
-// gatedAuthz holds the overflow's second space check until the first "many changes" notice has been sent. The sender
+// gatedAuthz holds a chat's second space check until that chat's first "many changes" notice has been sent. The sender
 // merges queued messages of one chat and key, so a second notice queued behind the first would be merged into it and
 // a duplicate would not show: the check has to see the first notice leave before the next one is queued.
+//
+// The gate counts the space reads of each subject set (one chat's link and user), not all authorization calls: the
+// overall count moves with every other check the notifier makes, so a fixed position would gate the wrong call and
+// the test would pass without exercising the duplicate. Each space is a different domain, so the count is per
+// subjects, not per space. If no notice arrives, gate reports it through t and the test fails.
 type gatedAuthz struct {
 	notify.Authorizer
-	calls atomic.Int64
-	gate  func()
+	gate func()
+	mu   sync.Mutex
+	read map[string]int
 }
 
 func (g *gatedAuthz) AllowedAll(subjects []string, domain string, perm authz.Permission) bool {
-	if g.calls.Add(1) == 2 {
-		g.gate()
+	if perm == authz.SpaceRead {
+		key := strings.Join(subjects, ",")
+		g.mu.Lock()
+		if g.read == nil {
+			g.read = map[string]int{}
+		}
+		g.read[key]++
+		hold := g.read[key] == 2
+		g.mu.Unlock()
+		if hold {
+			g.gate()
+		}
 	}
 	return g.Authorizer.AllowedAll(subjects, domain, perm)
 }
@@ -652,6 +668,7 @@ func TestWindowOverflowOneNoticePerChatAcrossSpaces(t *testing.T) {
 				}
 			}
 		}
+		t.Error("gate: no overflow notice within 10s")
 	}}
 	stop := e.run(nil)
 	defer stop()
