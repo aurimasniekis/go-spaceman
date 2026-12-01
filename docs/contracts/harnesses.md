@@ -620,6 +620,25 @@ interrupts a keep-alive run, and T7's park ends the process, so neither depends 
   `account_switch` cancel reason for auto-continue. ADR-0079 failover (off by default) is verified with real
   accounts before it is relied on (T6/T7).
 
+### `--resume` that fails (live, 2.1.317, no model, no credentials)
+
+Question (unverified cause 5 of the stuck-run investigation): does a run whose `--resume` fails sit at an empty prompt,
+unseen? **No: the process exits.** Checked on **2.1.317** (the version installed on the node; **2.1.332 was not
+available to run, so it is not verified there**) in a throwaway `HOME` and `CLAUDE_CONFIG_DIR`, with onboarding and the
+trust dialog pre-accepted, an API address nothing listens on and a dummy token. The resume fails before any request.
+
+- Cases: no transcript for the id; an empty transcript file; a garbage file (`this is not json`); a transcript whose
+  last line is cut off. **All four behave the same** (the cut-off one is treated as not found too).
+- Interactive under a pseudo-terminal with stdin held open: prints `No conversation found with session ID: <id>` and
+  `Resume this session with: claude --resume <id>`, then **exits with status 1 in 0.6–0.9 s**. No prompt is drawn.
+- Print mode (`-p hi --resume <id>`): prints the same first line to stderr and exits 1.
+- So a failed resume ends the process like any other short-lived run; it is not an idle, unseen prompt. A node that
+  watches the run's process sees an exit with status 1 and the line above (a node-side detection needs nothing new;
+  whether the control plane surfaces a run that exits within a second of start is the existing exit handling, not
+  checked here).
+- Opt-in test: `TestRealClaudeResumeFailureExits` (`test/real`, `SPACEMAN_REAL=1`, tag `real`) asserts exit within 20 s,
+  non-zero status and the message, for the four cases. Rerun it on 2.1.332 to extend this to that version.
+
 ### Gateway runs: Harbor Pilot's 429 (live, 2.1.323 against Harbor Pilot v0.1.6 `serve --demo`)
 
 Setup: a credential minted on the demo's `claude-code-laptop` binding; Claude Code interactive in an isolated tmux
