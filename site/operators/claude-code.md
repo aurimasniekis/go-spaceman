@@ -201,6 +201,10 @@ API key, say) is never answered. The list applies to runs launched after the age
 organisation's settings may send prompts and responses to its collector and run its code on the node: list them only if
 that is what you and your organisation intend (ADR-0112).
 
+The dialog must be read as it is drawn. In a terminal narrower than about 112 columns Claude Code wraps the 2.1.330
+lines, the node can't read the layout, and it declines the dialog (it fails closed, the run stays flagged). The default
+of 160 columns is fine.
+
 ## Verified
 
 - **Simulated** (`internal/agent`, `internal/harness/dist`, run on every check): an `httptest` fake release server and
