@@ -546,7 +546,7 @@ func addressedTo(m db.Message, rc Recipient) bool {
 }
 
 // Waiting reports whether something waits for a run that it has not been shown yet: a stored message to it (not sent
-// by it) or a pending human response that wakes it. Control idle stop leaves such a run running (ADR-0056).
+// by it) or a pending human response that wakes it and is due a notice (the predicate notify uses). Control idle stop leaves such a run running (ADR-0056).
 func (svc *Service) Waiting(ctx context.Context, spaceID, runID, role string, control bool) (bool, error) {
 	q := svc.s.R()
 	msgs, err := q.ListMessagesFor(ctx, db.ListMessagesForParams{SpaceID: spaceID, Now: micros(svc.now()), RunID: runID, Role: role, IsControl: b2i(control), Lim: 100})
@@ -563,7 +563,7 @@ func (svc *Service) Waiting(ctx context.Context, spaceID, runID, role string, co
 		return false, err
 	}
 	for _, x := range ns {
-		if x.Wake == 1 && !x.NoticedAt.Valid {
+		if humanNoticeable(x, svc.now(), 0) {
 			return true, nil
 		}
 	}

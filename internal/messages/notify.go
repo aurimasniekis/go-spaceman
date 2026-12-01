@@ -167,6 +167,23 @@ func inherited(m db.Message, since int64) bool {
 	return m.State == Available && m.AvailableAt.Valid && m.AvailableAt.Int64 < since && before(m.NoticedAt, since)
 }
 
+// humanNoticeable reports whether a human response needs a notice typed for it: it wakes the run and is pending and due
+// (or a refused notice cleared it), or it was fetched before the run started and never acknowledged (the inherit case,
+// as for messages). One fetched by the run itself, or one whose notice was accepted, has been shown. since is the
+// run's start; zero disables the inherit case (Waiting).
+func humanNoticeable(x db.ListHumanNotificationsForRow, now time.Time, since int64) bool {
+	if x.Wake != 1 {
+		return false // the policy says not to type into the terminal for it; the run reads it when it checks its messages
+	}
+	switch x.State {
+	case "pending":
+		return due(x.NoticedAt, now) || before(x.NoticedAt, since)
+	case "delivered":
+		return since > 0 && x.DeliveredAt.Valid && x.DeliveredAt.Int64 < since && before(x.NoticedAt, since)
+	}
+	return false
+}
+
 func (n *Notifier) notify(ctx context.Context, r db.ListNoticeCandidatesRow, now time.Time) (bool, error) {
 	sent := false
 	err := n.svc.s.W().TxNamed(ctx, "messages.notice", func(tx *store.Tx) error {
@@ -186,8 +203,7 @@ func (n *Notifier) notify(ctx context.Context, r db.ListNoticeCandidatesRow, now
 		}
 		var nids []string
 		for _, x := range ns {
-			// wake 0: the policy says not to type into the terminal for it; the run reads it when it checks its messages.
-			if x.Wake == 1 && (due(x.NoticedAt, now) || before(x.NoticedAt, r.Since)) {
+			if humanNoticeable(x, now, r.Since) {
 				nids = append(nids, x.ID)
 			}
 		}

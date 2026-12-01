@@ -45,7 +45,7 @@ WHERE id = sqlc.arg(id) AND state <> 'resolved';
 SELECT count(*) FROM messages WHERE space_id = ? AND to_kind = 'operators' AND state IN ('stored', 'available');
 
 -- name: ListHumanNotificationsFor :many
-SELECT n.id, n.action_id, n.kind, n.created_at, n.notice_command, n.noticed_at, n.wake, n.target_kind, n.original_run, n.routed_from, n.route_reason,
+SELECT n.id, n.action_id, n.kind, n.created_at, n.notice_command, n.noticed_at, n.state, n.delivered_at, n.wake, n.target_kind, n.original_run, n.routed_from, n.route_reason,
   a.title, a.type, a.outcome, a.status, a.requester_role
 FROM human_notifications n JOIN human_actions a ON a.id = n.action_id
 WHERE n.space_id = sqlc.arg(space_id) AND n.state IN ('pending', 'delivered')

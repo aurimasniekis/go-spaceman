@@ -309,7 +309,7 @@ func (q *Queries) InsertMessage(ctx context.Context, arg InsertMessageParams) er
 }
 
 const listHumanNotificationsFor = `-- name: ListHumanNotificationsFor :many
-SELECT n.id, n.action_id, n.kind, n.created_at, n.notice_command, n.noticed_at, n.wake, n.target_kind, n.original_run, n.routed_from, n.route_reason,
+SELECT n.id, n.action_id, n.kind, n.created_at, n.notice_command, n.noticed_at, n.state, n.delivered_at, n.wake, n.target_kind, n.original_run, n.routed_from, n.route_reason,
   a.title, a.type, a.outcome, a.status, a.requester_role
 FROM human_notifications n JOIN human_actions a ON a.id = n.action_id
 WHERE n.space_id = ?1 AND n.state IN ('pending', 'delivered')
@@ -331,6 +331,8 @@ type ListHumanNotificationsForRow struct {
 	CreatedAt     int64
 	NoticeCommand string
 	NoticedAt     sql.NullInt64
+	State         string
+	DeliveredAt   sql.NullInt64
 	Wake          int64
 	TargetKind    string
 	OriginalRun   string
@@ -364,6 +366,8 @@ func (q *Queries) ListHumanNotificationsFor(ctx context.Context, arg ListHumanNo
 			&i.CreatedAt,
 			&i.NoticeCommand,
 			&i.NoticedAt,
+			&i.State,
+			&i.DeliveredAt,
 			&i.Wake,
 			&i.TargetKind,
 			&i.OriginalRun,

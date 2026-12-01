@@ -506,6 +506,36 @@ func TestControlWantedAndWaiting(t *testing.T) {
 	}
 }
 
+// Waiting uses the notifier's predicate: a human response fetched before it was noticed, or whose notice was rejected
+// after it was delivered, has been shown and does not wait; a pending one that is due (never noticed, or its notice was
+// refused) does, and one noticed a moment ago does not.
+func TestWaitingHumanResponseFollowsNoticePredicate(t *testing.T) {
+	f := newFx(t)
+	f.exec(`INSERT INTO human_actions (id, space_id, type, title, requester_kind, requester_run, rank, status, outcome, created_at, created_by, updated_at)
+	        VALUES ('hum_w', 'spc_a', 'question', 'Which?', 'agent', '`+ctrlRun+`', 1, 'resolved', 'answered', 0, 't', 0)`,
+		`INSERT INTO human_notifications (id, action_id, space_id, target_kind, kind, created_at) VALUES ('hnt_w', 'hum_w', 'spc_a', 'control', 'resolved', 0)`)
+	waiting := func(label string, want bool) {
+		t.Helper()
+		if w, err := f.svc.Waiting(f.ctx, "spc_a", ctrlRun, "control", true); err != nil || w != want {
+			t.Fatalf("%s: waiting %v (%v), want %v", label, w, err, want)
+		}
+	}
+	waiting("never noticed", true)
+	nowMicros := f.clk.Now().UnixMicro()
+	f.exec(fmt.Sprintf(`UPDATE human_notifications SET notice_command = 'cmd_1', noticed_at = %d WHERE id = 'hnt_w'`, nowMicros))
+	waiting("noticed a moment ago", false)
+	f.exec(`UPDATE human_notifications SET noticed_at = NULL WHERE id = 'hnt_w'`)
+	waiting("refused notice cleared", true)
+	// Fetched before it was noticed: delivered with no notice time.
+	if _, err := f.svc.Fetch(f.ctx, Recipient{SpaceID: "spc_a", RunID: ctrlRun, Role: "control", Control: true}); err != nil {
+		t.Fatal(err)
+	}
+	waiting("fetched before noticed", false)
+	// A late reject of a notice for an item that was already delivered clears its notice time again.
+	f.exec(`UPDATE human_notifications SET notice_command = 'cmd_2', noticed_at = NULL WHERE id = 'hnt_w'`)
+	waiting("late reject", false)
+}
+
 // A version on AckOperator and Resolve is the If-Match of the API: a stale one is a precondition failure that changes
 // nothing, the current one is honoured, and zero (no header) behaves as before.
 func TestOperatorActionsHonourVersion(t *testing.T) {
