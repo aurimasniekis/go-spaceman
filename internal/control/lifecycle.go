@@ -284,6 +284,15 @@ func (sv *Supervisor) armIdle(ctx context.Context, r *fleet.Run) {
 // idleCheck stops a control run that is still idle at the same turn it was armed at. Control stays while an operator
 // has its terminal or something waits for it that it has not been shown (the notifier is about to wake it); the timer
 // starts over then.
+// runSince is when a run started (when it was created if it has not): a response fetched before then and never
+// acknowledged is one the run inherited, and still waits for it.
+func runSince(r *fleet.Run) time.Time {
+	if r.StartedAt != nil {
+		return *r.StartedAt
+	}
+	return r.CreatedAt
+}
+
 func (sv *Supervisor) idleCheck(ctx context.Context, runID string, turn int64) {
 	sv.idleMu.Lock()
 	delete(sv.idle, runID)
@@ -295,7 +304,7 @@ func (sv *Supervisor) idleCheck(ctx context.Context, runID string, turn int64) {
 	if r.Limit != nil {
 		return // at a usage limit since the timer was armed: the clear arms a new one (ADR-0079 decision 3)
 	}
-	waiting, err := sv.msgs.Waiting(ctx, r.SpaceID, r.ID, r.Role, true)
+	waiting, err := sv.msgs.Waiting(ctx, r.SpaceID, r.ID, r.Role, true, runSince(r))
 	if err != nil {
 		sv.log.Warn("check waiting control items", obs.Err(err))
 		return

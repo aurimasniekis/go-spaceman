@@ -69,7 +69,7 @@ func TestScheduledDelivery(t *testing.T) {
 	}
 	check := func(label string, wantWaiting bool) {
 		t.Helper()
-		if w, err := f.svc.Waiting(f.ctx, "spc_a", "run_01ffffffffffffffffffffffff", "control", true); err != nil || w != wantWaiting {
+		if w, err := f.svc.Waiting(f.ctx, "spc_a", "run_01ffffffffffffffffffffffff", "control", true, time.Time{}); err != nil || w != wantWaiting {
 			t.Fatalf("%s: waiting %v %v", label, w, err)
 		}
 	}

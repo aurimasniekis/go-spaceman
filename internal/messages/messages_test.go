@@ -522,10 +522,10 @@ func TestControlWantedAndWaiting(t *testing.T) {
 	f.n.ControlWanted = func(_ context.Context, spaceID string) { wanted = append(wanted, spaceID) }
 	m, _, err := f.svc.Send(f.ctx, op, "spc_a", From{Kind: "system", Label: "SpaceMan"}, SendInput{To: "control", Kind: "notification", Subject: "New task"})
 	must(t, err)
-	if w, err := f.svc.Waiting(f.ctx, "spc_a", ctrlRun, "control", true); err != nil || !w {
+	if w, err := f.svc.Waiting(f.ctx, "spc_a", ctrlRun, "control", true, time.Time{}); err != nil || !w {
 		t.Fatalf("stored message not waiting: %v %v", w, err)
 	}
-	if w, _ := f.svc.Waiting(f.ctx, "spc_a", wrkRun, "implementor", false); w {
+	if w, _ := f.svc.Waiting(f.ctx, "spc_a", wrkRun, "implementor", false, time.Time{}); w {
 		t.Fatal("a control message waits for a worker")
 	}
 	must(t, f.n.Sweep(f.ctx))
@@ -546,19 +546,58 @@ func TestControlWantedAndWaiting(t *testing.T) {
 	// Once seen (available), it no longer waits and no longer asks for control.
 	f.exec(`UPDATE spaces SET state = 'active' WHERE id = 'spc_a'`, `UPDATE messages SET state = 'available' WHERE id = '`+m.ID+`'`)
 	must(t, f.n.Sweep(f.ctx))
-	if w, _ := f.svc.Waiting(f.ctx, "spc_a", ctrlRun, "control", true); w || len(wanted) != 1 {
+	if w, _ := f.svc.Waiting(f.ctx, "spc_a", ctrlRun, "control", true, time.Time{}); w || len(wanted) != 1 {
 		t.Fatalf("a seen message: waiting %v, wanted %v", w, wanted)
 	}
 	// A human response that wakes control and was never noticed waits too.
 	f.exec(`INSERT INTO human_actions (id, space_id, type, title, requester_kind, requester_run, rank, status, outcome, created_at, created_by, updated_at)
 	        VALUES ('hum_2', 'spc_a', 'question', 'Which?', 'agent', '`+ctrlRun+`', 1, 'resolved', 'answered', 0, 't', 0)`,
 		`INSERT INTO human_notifications (id, action_id, space_id, target_kind, kind, created_at) VALUES ('hnt_2', 'hum_2', 'spc_a', 'control', 'resolved', 0)`)
-	if w, _ := f.svc.Waiting(f.ctx, "spc_a", ctrlRun, "control", true); !w {
+	if w, _ := f.svc.Waiting(f.ctx, "spc_a", ctrlRun, "control", true, time.Time{}); !w {
 		t.Fatal("an unnoticed human response does not wait")
 	}
 	must(t, f.n.Sweep(f.ctx))
 	if len(wanted) != 2 {
 		t.Fatalf("a human response did not ask for control: %v", wanted)
+	}
+}
+
+// Waiting uses the notifier's predicate: a human response fetched before it was noticed, or whose notice was rejected
+// after it was delivered, has been shown and does not wait; a pending one that is due (never noticed, or its notice was
+// refused) does, and one noticed a moment ago does not.
+func TestWaitingHumanResponseFollowsNoticePredicate(t *testing.T) {
+	f := newFx(t)
+	f.exec(`INSERT INTO human_actions (id, space_id, type, title, requester_kind, requester_run, rank, status, outcome, created_at, created_by, updated_at)
+	        VALUES ('hum_w', 'spc_a', 'question', 'Which?', 'agent', '`+ctrlRun+`', 1, 'resolved', 'answered', 0, 't', 0)`,
+		`INSERT INTO human_notifications (id, action_id, space_id, target_kind, kind, created_at) VALUES ('hnt_w', 'hum_w', 'spc_a', 'control', 'resolved', 0)`)
+	waiting := func(label string, want bool) {
+		t.Helper()
+		if w, err := f.svc.Waiting(f.ctx, "spc_a", ctrlRun, "control", true, time.Time{}); err != nil || w != want {
+			t.Fatalf("%s: waiting %v (%v), want %v", label, w, err, want)
+		}
+	}
+	waiting("never noticed", true)
+	nowMicros := f.clk.Now().UnixMicro()
+	f.exec(fmt.Sprintf(`UPDATE human_notifications SET notice_command = 'cmd_1', noticed_at = %d WHERE id = 'hnt_w'`, nowMicros))
+	waiting("noticed a moment ago", false)
+	f.exec(`UPDATE human_notifications SET noticed_at = NULL WHERE id = 'hnt_w'`)
+	waiting("refused notice cleared", true)
+	// Fetched before it was noticed: delivered with no notice time.
+	if _, err := f.svc.Fetch(f.ctx, Recipient{SpaceID: "spc_a", RunID: ctrlRun, Role: "control", Control: true}); err != nil {
+		t.Fatal(err)
+	}
+	waiting("fetched before noticed", false)
+	// A late reject of a notice for an item that was already delivered clears its notice time again.
+	f.exec(`UPDATE human_notifications SET notice_command = 'cmd_2', noticed_at = NULL WHERE id = 'hnt_w'`)
+	waiting("late reject", false)
+	// The inherit case: a run that started after the response was fetched, and never saw it, still waits for it.
+	since := f.clk.Now().Add(time.Hour)
+	if w, err := f.svc.Waiting(f.ctx, "spc_a", ctrlRun, "control", true, since); err != nil || !w {
+		t.Fatalf("inherited by a later run: waiting %v (%v), want true", w, err)
+	}
+	f.exec(fmt.Sprintf(`UPDATE human_notifications SET noticed_at = %d WHERE id = 'hnt_w'`, since.UnixMicro()+1))
+	if w, err := f.svc.Waiting(f.ctx, "spc_a", ctrlRun, "control", true, since); err != nil || w {
+		t.Fatalf("inherited and noticed by that run: waiting %v (%v), want false", w, err)
 	}
 }
 
