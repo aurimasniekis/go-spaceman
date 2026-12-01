@@ -1,6 +1,6 @@
 # Design note: acknowledged final usage reports, and no change entry for a repeat report
 
-- **Status:** draft for control's review, 2026-12-01. Phase 1 of the task from the #461 review: no code changes yet.
+- **Status:** amended after the Opus review, 2026-12-01 (§6 answered). Phase 1 of the task from the #461 review: no code changes yet.
 - **Base:** `next/v0.1.21` at 533dc643. Every **[code]** fact below was read there.
 - **Outcome wanted:** (1) a lost final usage report is recovered, so `run_usage.final` becomes 1 and the run's last
   growth is booked; (2) a usage report that changes nothing writes no run change entry.
@@ -61,10 +61,17 @@
 - Central acks once the report is settled: stored (the transaction committed, including "already final, nothing
   kept"), or refused for good (the run is unknown or not this node's, an invalid source, too many models): `Error`
   says why, and the node stops either way, as with `memory.renamed.ack`.
+- Ack with `Error` only when the refusal is certain: `sql.ErrNoRows` for the run, a node mismatch, or a validation failure
+  (invalid source, too many models). Any other error (a busy database, a canceled context, a failed `GetRun`) is not a
+  refusal: no ack, the node sends again. Today `usage.owned` maps every `GetRun` error to "not assigned"; phase 2 must
+  split that into not-found / mismatch (refuse) and other errors (transient, no ack).
 - Central does **not** ack when the transaction fails: the node sends again (§3.3). `usage.Service.Report` returns
   `(final bool, err error)` (or an ack value) so the hub can decide; `usageWithBudgets` passes it through.
 - `MaxMinor` becomes 18; `TestAgentMaxMinorPinned` and `agentMaxMinor` move with it. Below 18 nothing changes on
   either side (a node at 17 or below keeps the fire-and-forget send; central never sends `usage.ack` to it).
+- Mixed fleet: when the session's protocol minor is below 18 (an old central), the node sends fire-and-forget, as today,
+  and marks the row acked at once, so it never holds run retention for an ack that cannot come. A run that ends while
+  disconnected stays journaled unacked; the first welcome decides: minor ≥ 18 resends, below 18 marks it acked.
 
 ### 3.2 Node journal
 
@@ -83,10 +90,14 @@
 ### 3.3 Resend
 
 - After every welcome at minor ≥ 18: `resendUsageFinals` sends every unacked row (next to `resumeTranscripts`).
+- The resend timer stops on disconnect and restarts after the next welcome, so it never fires into a dead connection.
 - While connected: one timer per agent (not per run) wakes at the earliest `next_at`; a row's `next_at` moves out
   1 min, 2, 4, … capped at 30 min after each send. This covers a frame lost on a live connection and a failed
   transaction at central, which a reconnect would never trigger.
 - `usage.ack` for a known run marks the row acked (with or without `Error`); an ack for an unknown run is ignored.
+- Side effect: a late resend books its delta into the hour bucket of the resend (arrival time), not of the run's end, and
+  under the run's account (the report names it). Hourly series can therefore show the last growth of a run later than it
+  happened; totals are right.
 - Windows in a resent report may be old: central already drops windows older than its validation bounds
   (`validWindow`), and `account_windows` keeps the newest observation, so a late resend cannot move them back.
 
@@ -102,11 +113,20 @@
 
 - In the `usage.report` transaction, a report is "unchanged" when the stored row already has the same `source`,
   `models_json`, `estimate_json`, `transcript_bytes`, `final` and `note`. Implementation: add that comparison to the
-  upsert's `WHERE` (row-value `IS NOT`, so NULLs compare as values), so `kept` is 0 for an unchanged report and
-  `updated_at` is not rewritten.
-- `kept == 0` → no ledger booking (as today) and **no change entry**. Account windows in an unchanged report are still
-  recorded (`recordWindows` writes no change entry; today they are recorded only with a kept report, so a repeat
-  report whose windows moved would otherwise lose them). After the final row they are not recorded, as today.
+  upsert's `WHERE` as `((A) OR (B)) AND (row) IS NOT (excluded row)`, where (A) and (B) are the existing conditions
+  (not final; the Harbor Pilot replacement branch) and the row-value `IS NOT` compares NULLs as values. The comparison
+  must wrap both branches, so an unchanged report is refused on the HP-replacement path too. `kept` is then 0 for an
+  unchanged report and `updated_at` is not rewritten.
+- `models_json` is compared as text, so the node must encode it deterministically (a fixed model order, stable key
+  order). Phase 2 confirms that (`usageFor` sorts the models) and tests the same report built twice; a different order
+  would only cost one extra change entry, never a wrong total.
+- `kept == 0` now means either "the row is final (or HP refused)" or "unchanged"; the two need different handling.
+  The transaction must read the row's `final` (a `RETURNING final` on the upsert, or a read in the same transaction)
+  and, when `kept == 0` and the row is not final, record the account windows (`recordWindows` writes no change entry;
+  today windows are recorded only with a kept report, so a repeat report whose windows moved would lose them). When
+  the row is final they are not recorded, as today. Either way: no ledger booking and **no change entry**.
+- Windows from an `unavailable`-source report: they count the same way (the window data is independent of the usage
+  source), except where `validWindow` rejects them; phase 2 pins this with a test either way.
 - `limits.OnUsage` (budgets) still runs; it reads the stored usage and warns at most once per budget.
 
 ### 3.6 What is not covered
@@ -129,7 +149,15 @@
   `kept = 0`, `updated_at` unchanged; a report after the final one → none; a repeat with new windows → windows
   stored, no change entry.
 - **Old peers:** a node at minor 17 against central at 18 and the reverse: no `usage.ack` sent or expected, reports
-  stored as today.
+  stored as today. Mixed-fleet retention: a node against an old central (minor < 18) marks the row acked at once and
+  does not hold `deleteEndedRun`; a run that ended while disconnected stays journaled, and the first welcome at minor
+  < 18 marks it acked, at ≥ 18 resends it.
+- **Upsert `WHERE`:** an unchanged report is refused on both branches, the ordinary one and the HP-replacement one; a
+  changed report passes on both.
+- **Ack on errors:** `GetRun` returning `sql.ErrNoRows`, a node mismatch and an invalid report are acked with `Error`; a
+  `GetRun` failure other than `ErrNoRows` and a failed transaction are not acked.
+- **Resend timer:** stops on disconnect, restarts after the welcome.
+- **Late resend:** books into the resend's hour bucket under the run's account.
 
 ## 5. Documents to update in phase 2
 
@@ -138,8 +166,8 @@
 - The `MaxMinor` comment in `internal/proto/proto.go` (minor 18), `CHANGELOG.md`, `docs/TRACEABILITY.md`
   (SM-REC-005 evidence), and `site/` pages that describe usage delivery.
 
-## 6. Questions for control
+## 6. Decisions (control, 2026-12-01)
 
-1. Option A (ack + node resend), as above?
-2. Ack final reports only (recommended), or every report?
-3. Resend backoff 1 min → 30 min cap, unacked rows dropped after 30 days: acceptable?
+1. Option A (ack + node resend): approved.
+2. Ack final reports only.
+3. Resend backoff 1 min → 30 min cap; unacked rows dropped after 30 days.
