@@ -21,6 +21,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/keyring"
 	"github.com/aurimasniekis/go-spaceman/internal/keyring/keyringtest"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
+	"github.com/aurimasniekis/go-spaceman/internal/queue"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 	"github.com/aurimasniekis/go-spaceman/internal/store/storetest"
@@ -410,7 +411,8 @@ func TestToolsRefuseHiddenAttachment(t *testing.T) {
 	_, err = hum.Respond(f.ctx, audit.System, "spc_a", act.ID, 0, human.RespondInput{Outcome: "answered", Response: human.Response{Answer: "x"}, AttachmentIDs: []string{a.ID}})
 	must(t, err)
 
-	r := agenttools.New(agenttools.Deps{Human: hum, Attachments: att, Extra: []func(*agenttools.Registry){Tools(f.svc)}})
+	r := agenttools.New(agenttools.Deps{Human: hum, Attachments: att, Queue: queue.New(f.s, audit.NewWriter(f.kr), changefeed.New(nil)),
+		Extra: []func(*agenttools.Registry){Tools(f.svc)}})
 	stranger := &fleet.RunPrincipal{RunID: "run_01cccccccccccccccccccccccc", SpaceID: "spc_a", Kind: "worker", Role: "implementor", InstanceID: "ins_x"}
 	send := func(p *fleet.RunPrincipal, id string) error {
 		b, _ := json.Marshal(map[string]any{"to": "control", "subject": "x", "attachment_ids": []string{id}})
@@ -422,7 +424,58 @@ func TestToolsRefuseHiddenAttachment(t *testing.T) {
 	if want := send(stranger, "att_missing"); strings.ReplaceAll(err.Error(), a.ID, "X") != strings.ReplaceAll(want.Error(), "att_missing", "X") {
 		t.Fatalf("hidden refusal %q differs from unknown %q", err, want)
 	}
-	must(t, send(&fleet.RunPrincipal{RunID: wrkRun, SpaceID: "spc_a", Kind: "worker", Role: "implementor", InstanceID: "ins_w"}, a.ID)) // the requester may
+	wrkP := &fleet.RunPrincipal{RunID: wrkRun, SpaceID: "spc_a", Kind: "worker", Role: "implementor", InstanceID: "ins_w"}
+
+	// message_reply: the stranger is a recipient (its role), so only the attachment check can refuse it.
+	orig, _, err := f.svc.Send(f.ctx, op, "spc_a", From{Kind: "run", ID: ctrlRun}, SendInput{To: "role:implementor", Subject: "Status?"})
+	must(t, err)
+	reply := func(p *fleet.RunPrincipal, id string) error {
+		b, _ := json.Marshal(map[string]any{"message_id": orig.ID, "body": "x", "attachment_ids": []string{id}})
+		_, err := r.Dispatch(f.ctx, p, "spaceman_message_reply", b)
+		return err
+	}
+	code(t, reply(stranger, a.ID), apperr.CodeInvalid)
+	if strings.ReplaceAll(reply(stranger, a.ID).Error(), a.ID, "X") != strings.ReplaceAll(reply(stranger, "att_missing").Error(), "att_missing", "X") {
+		t.Fatal("message_reply: hidden refusal differs from an unknown attachment's")
+	}
+	must(t, reply(wrkP, a.ID)) // the requester reads it, so it may reply with it
+
+	// task_create is control's, and control sees every file: the spaceman:// form of an attachment reaches the task only
+	// through RunAttachmentIDs, so a hidden file is accepted for control and must be on the task.
+	ctrlP := &fleet.RunPrincipal{RunID: ctrlRun, SpaceID: "spc_a", Kind: "control", Role: "control", InstanceID: "ins_c"}
+	call := func(p *fleet.RunPrincipal, tool string, args map[string]any, out any) error {
+		b, _ := json.Marshal(args)
+		raw, err := r.Dispatch(f.ctx, p, tool, b)
+		if err == nil && out != nil {
+			must(t, json.Unmarshal(raw, out))
+		}
+		return err
+	}
+	var task queue.Task
+	must(t, call(ctrlP, "spaceman_task_create", map[string]any{"title": "With a hidden file", "attachment_ids": []string{attachments.URIScheme + a.ID}}, &task))
+	var got queue.Task
+	must(t, call(ctrlP, "spaceman_task_get", map[string]any{"task_id": task.ID}, &got))
+	if len(got.Attachments) != 1 || got.Attachments[0].ID != a.ID {
+		t.Fatalf("task attachments %+v", got.Attachments)
+	}
+
+	// A comment's file is hidden from a run its action is unrelated to. Once the comment is deleted, its reference is
+	// orphaned, and the file stays hidden.
+	c, err := att.Upload(f.ctx, audit.System, "spc_a", "note.txt", strings.NewReader("note"))
+	must(t, err)
+	_, err = hum.Comment(f.ctx, audit.System, "spc_a", act.ID, human.CommentInput{Body: "see the file", AttachmentIDs: []string{c.ID}})
+	must(t, err)
+	code(t, send(stranger, c.ID), apperr.CodeInvalid)
+	must(t, f.s.W().TxNamed(f.ctx, "orphan-comment", func(tx *store.Tx) error {
+		_, err := tx.SQL.ExecContext(f.ctx, `DELETE FROM human_comments WHERE action_id = ?`, act.ID)
+		return err
+	}))
+	if hidden, err := hum.AttachmentHidden(f.ctx, "spc_a", human.Viewer{RunID: "run_01cccccccccccccccccccccccc", InstanceID: "ins_x"}, c.ID); err != nil || !hidden {
+		t.Fatalf("a file left with a deleted comment's orphaned reference: hidden %v, %v", hidden, err)
+	}
+	code(t, send(stranger, c.ID), apperr.CodeInvalid)
+	// The requester may still attach it (a file's own references never hide it from its requester).
+	must(t, send(wrkP, a.ID))
 }
 
 func TestTools(t *testing.T) {
