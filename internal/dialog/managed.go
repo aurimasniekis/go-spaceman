@@ -56,7 +56,7 @@ var managedOnlyAccept = []string{
 // managedSettings reads a managed-settings approval and returns the settings it lists, each as one line (a setting
 // wrapped onto following lines is joined). It returns false for anything that is not exactly that layout: the title,
 // at least one line of intro, one list heading, at least one "· " item, prose that holds the "Approving applies:"
-// summary and no other list or heading, then nothing but the dialog's options and footer. The summary's counts must add
+// summary, exactly one known "Only accept if …" line before it and no other list or heading, then nothing but the dialog's options and footer. The summary's counts must add
 // up to the number of listed settings, so a setting the summary counts but the list doesn't show is never accepted. A
 // second list, a heading it doesn't know or a line after the options makes it unreadable, so it is never answered.
 func managedSettings(d Dialog) ([]string, bool) {
@@ -72,6 +72,7 @@ func managedSettings(d Dialog) ([]string, bool) {
 		list     []string
 		hasIntro bool
 		counted  = -1 // the summary's total; -1 until it is read
+		noted    bool // the one known "Only accept if …" line was read
 		blank    bool // the previous line was empty
 	)
 	for _, raw := range d.Lines {
@@ -138,7 +139,12 @@ func managedSettings(d Dialog) ([]string, bool) {
 					counted += n
 				}
 			case slices.Contains(managedOnlyAccept, l):
-				// the known "Only accept if …" line
+				// Exactly one known "Only accept if …" line, between the list and the summary: a repeat, or one after the
+				// summary, could be the rest of a setting's value that holds a blank line.
+				if noted || counted >= 0 {
+					return nil, false
+				}
+				noted = true
 			default:
 				return nil, false // any other prose, a list or a heading
 			}
@@ -148,7 +154,7 @@ func managedSettings(d Dialog) ([]string, bool) {
 			}
 		}
 	}
-	if state != options || len(list) == 0 || counted != len(list) {
+	if state != options || !noted || len(list) == 0 || counted != len(list) {
 		return nil, false
 	}
 	return list, true
