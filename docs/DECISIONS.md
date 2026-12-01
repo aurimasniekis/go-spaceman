@@ -8976,9 +8976,11 @@
 ### ADR-0113 — Final usage reports are acknowledged and sent again; a report that changes nothing writes nothing
 
 - **Status:** Accepted, 2026-12-01 (v0.1.21), design approved by control (`docs/plans/2026-12-01-usage-final-ack.md`,
-  amendments M1–M4). Implemented and tested with simulated evidence only (agent, fleet, usage and `internal/app` tests
-  with a fake runner). Not security-relevant: nothing is relaxed, and the ack carries only a run ID, a flag and a
-  refusal reason.
+  with four review amendments stated below: M1 an older peer gets fire-and-forget with the row marked acked (3); M2 the
+  `WHERE` grouping (5); M3 `Error` only on `ErrNoRows`, a node mismatch or a validation failure, transient errors
+  unanswered (1); M4 `kept = 0` is ambiguous, so the transaction reads `final` (5)). Implemented and tested with
+  simulated evidence only (agent, fleet, usage and `internal/app` tests with a fake runner). Not security-relevant:
+  nothing is relaxed, and the ack carries only a run ID, a flag and a refusal reason.
 - **Context:** the node sent a run's final `usage.report` once, fire-and-forget. A final report lost with the
   connection, or one whose transaction failed at central, was never made up: `run_usage.final` stayed 0 and the growth
   since the last idle report was never booked into the ledger (ADR-0090). Separately, every report wrote a `run updated`
