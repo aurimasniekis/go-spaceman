@@ -7,6 +7,7 @@ import (
 
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
 	"github.com/aurimasniekis/go-spaceman/internal/human"
+	"github.com/aurimasniekis/go-spaceman/internal/ids"
 )
 
 // limitedEnv is a space with a live control run on acc_1 whose weekly limit reset one hour ago.
@@ -22,6 +23,24 @@ func limitedEnv(t *testing.T) (*peopleEnv, *Watchdog) {
 	w := NewWatchdog(e.sv)
 	w.started = e.clk.Now().Add(-time.Hour) // central has been up long enough
 	return e, w
+}
+
+// NewWatchdog wires the moving check to the fleet: a run parked in a limit wait is moving, one without a wait is not.
+func TestWatchdogMovingWiring(t *testing.T) {
+	e := newPeopleEnv(t)
+	inst := ids.New(ids.Instance)
+	e.exec(`INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, turn, desired, observed, launch_json,
+		created_at, created_by, updated_at, observed_at) VALUES ('run_w', 'spc_a', 'nod_1', 1, 'worker', 'implementor', 'claude-code', ?, 'ses_w', 3,
+		'running', 'exited', '{"prompt":"p"}', 0, 't', 0, 0)`, inst)
+	w := NewWatchdog(e.sv)
+	if got, err := w.moving(e.ctx, "run_w"); err != nil || got {
+		t.Fatalf("without a wait: %v %v", got, err)
+	}
+	e.exec(`INSERT INTO limit_waits (id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, launch_json, resume_at, state, last_error,
+		created_at, updated_at) VALUES ('lwt_1', 'spc_a', 'run_w', 'tsk_x', 'worker', 'implementor', 'nod_1', ?, 'claude-code', '{}', 1, 'waiting', '', 0, 0)`, inst)
+	if got, err := w.moving(e.ctx, "run_w"); err != nil || !got {
+		t.Fatalf("with a wait: %v %v", got, err)
+	}
 }
 
 func (e *peopleEnv) limitedNotices() []*human.Action {

@@ -7873,7 +7873,6 @@
   left to SpaceMan. Dedup keys are built from the run's durable data (the limit's first sighting; the failure class and the
   run's finished turns), so a restart of central repeats nothing; the in-memory episode only times the failure's `N`
   minutes, which start again after a restart. A new finished turn that fails again is a new failure and a new notice.
-  Open: a run that PR #446's park-after-reset schedule is about to move is not skipped yet (TODO in the code).
 - **Not a security-relevant change:** no requirement, guarantee or default is relaxed. The reminder is safe input with
   only the task's ID, refused during takeovers and usage limits like every notice.
 

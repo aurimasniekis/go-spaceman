@@ -1,12 +1,15 @@
 package control
 
 import (
+	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
+	"github.com/aurimasniekis/go-spaceman/internal/limits"
 	"github.com/aurimasniekis/go-spaceman/internal/queue"
 )
 
@@ -261,6 +264,47 @@ func TestStuckSkipsRunsAlreadyMoving(t *testing.T) {
 	e.pass(0)
 	e.pass(time.Hour)
 	e.want(0, 0)
+}
+
+// A run whose terminal an operator holds is not reported until the takeover ends; a failed read of its waits or of its
+// moves holds the notice back too, and the next pass tells.
+func TestStuckSkipsTakenOverAndFailedReads(t *testing.T) {
+	e := newHBEnv(t)
+	limitAt(e, "five_hour", -time.Hour, e.clk.Now().Add(-4*time.Hour))
+	e.wait.TakenOver = true
+	e.pass(0)
+	e.pass(time.Hour)
+	e.want(0, 0)
+	e.wait.TakenOver = false
+	e.w.waits = func(context.Context, string, string) (workerWait, error) {
+		return workerWait{}, errors.New("read failed")
+	}
+	e.pass(time.Minute)
+	e.want(0, 0)
+	e.wire()
+	e.w.moving = func(context.Context, string) (bool, error) { return false, errors.New("read failed") }
+	e.pass(time.Minute)
+	e.want(0, 0)
+	e.wire()
+	e.pass(time.Minute)
+	e.want(0, 1)
+}
+
+// With the watchdog off (limit 0) the stuck marks of the space are dropped, so a later switch-on starts afresh.
+func TestStuckForgottenWhenOff(t *testing.T) {
+	e := newHBEnv(t)
+	e.moving = true
+	limitAt(e, "five_hour", -time.Hour, e.clk.Now().Add(-4*time.Hour))
+	e.pass(0)
+	e.pass(time.Hour)
+	if len(e.w.stuck) != 1 {
+		t.Fatalf("marks %v, want one", e.w.stuck)
+	}
+	e.lim[limits.WorkerIdleWatchdog] = 0
+	e.pass(time.Minute)
+	if len(e.w.stuck) != 0 {
+		t.Fatalf("marks %v kept with the check off", e.w.stuck)
+	}
 }
 
 // Only live worker runs are judged: not control, a run that is not wanted or not observed running.

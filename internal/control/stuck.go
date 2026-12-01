@@ -16,7 +16,7 @@ import (
 // check, the queue notice and the control watchdog all skip it) and while it sits idle with an account-level failure
 // class and no running task (a run whose task is running is the hand-back check's, which names the class). Two
 // triggers tell control, once per episode, using the hand-back's threshold (limit worker_idle_watchdog_minutes); a run
-// SpaceMan is already moving (limit wait, armed account switch) is left alone:
+// SpaceMan is already moving (limit wait, armed account switch) or an operator has taken over is left alone:
 //   - the run's limit has a known reset that passed that long after the park grace (fleet.LimitResetGrace) and the limit is still open (the node never cleared
 //     it, or nothing woke the run);
 //   - the run is idle (its turn ended) with an account-level failure class (runs.failure) and no running task for that long.
@@ -113,8 +113,12 @@ func (w *Watchdog) stuckRun(ctx context.Context, spaceID string, r *fleet.Run, t
 	if done {
 		return
 	}
-	// TODO: also skip a run whose task a park-after-reset schedule is about to move (PR #446) once that field is in
-	// this branch's base; until then control can be told about a task SpaceMan is already moving.
+	if wt, err := w.waits(ctx, spaceID, r.ID); err != nil {
+		w.sv.log.Warn("watchdog: read a worker's waits", slog.String(obs.FieldRunID, r.ID), obs.Err(err))
+		return
+	} else if wt.TakenOver {
+		return // an operator is at its terminal: the run is theirs for now, and the notice comes back after the takeover
+	}
 	if moving, err := w.moving(ctx, r.ID); err != nil {
 		w.sv.log.Warn("watchdog: read a worker's moves", slog.String(obs.FieldRunID, r.ID), obs.Err(err))
 		return
