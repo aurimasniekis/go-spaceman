@@ -34,6 +34,14 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **A node can answer Claude Code's managed-settings approval for settings its operator trusts.** With a
+  `claude setup-token` login, an organisation's server-managed settings that can run code or redirect traffic (a
+  telemetry collector, a marketplace's listed mods) stop every new run at "Managed settings require approval". List
+  each setting, exactly as the dialog shows it, in the agent's `harness.claude.trusted_managed_settings`, and the node
+  answers "Yes, I trust these settings" when every setting the dialog lists is on the list; any other setting still
+  flags the run `blocked_on_dialog` (ADR-0112).
+  The summary line must end in one of the two known closing sentences, every count must be 1 to 100, and any other
+  prose between the list and the options rejects the dialog.
 - **Operators are told when control stays at a usage limit past its reset.** The control watchdog ignores a limited
   control, so one that idled at an open limit 15 minutes after its known reset, with no park, wait or account switch
   scheduled, went unreported. The space's people now get one notice per limit window naming the space, the account and
