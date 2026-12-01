@@ -257,6 +257,9 @@ func TestFastForwardRefusals(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			// Each case has its own agent, journal and checkout, so the cases run in parallel: the test is mostly git
+			// setup and the refusals are independent.
+			t.Parallel()
 			e := newFFEnv(t)
 			dir, other := e.checkout("ins_a"), e.checkout("ins_b")
 			r := e.idleRun("ins_a")
