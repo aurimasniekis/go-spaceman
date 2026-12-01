@@ -434,15 +434,9 @@ func TestBudget(t *testing.T) {
 	e := newEnv(t, 5)
 	stop := e.run(e.maps)
 	defer stop()
-	// Run closes Ready and then reads the window it resumed from (here empty) on its own, not on a ring. Changes added
-	// while that read is under way are split across it and the ring's window, and a key in both is read twice: wait for
-	// the startup read to finish, so the 1000 changes are all one window. (Production reads each key once per window;
-	// there is no cache between windows, and none is claimed.)
-	for deadline := time.Now().Add(10 * time.Second); e.feed.served.Load() < 1; time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the notifier did not read the feed at start")
-		}
-	}
+	// The 1000 changes must be one window: see waitForStartRead. (Production reads each key once per window; there is
+	// no cache between windows, and none is claimed.)
+	waitForStartRead(t, e)
 	began := time.Now()
 
 	for i := range 1000 {
@@ -610,19 +604,86 @@ func TestReadyStaysOpenWhileTheStartReadFails(t *testing.T) {
 	notReady(t, e.n, "although the start read failed")
 }
 
+// waitForStartRead waits until Run has read its start-up window. Ready closes before that read, and a change made
+// meanwhile could be folded into the start-up window: a burst would then split across two windows, and a key in both
+// is read twice. A test that makes changes right after run calls this first.
+func waitForStartRead(t *testing.T, e *env) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for e.feed.served.Load() < 1 {
+		if time.Now().After(deadline) {
+			t.Fatal("the notifier did not read the feed at start")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// gatedAuthz holds the overflow's second space check until the first "many changes" notice has been sent. The sender
+// merges queued messages of one chat and key, so a second notice queued behind the first would be merged into it and
+// a duplicate would not show: the check has to see the first notice leave before the next one is queued.
+type gatedAuthz struct {
+	notify.Authorizer
+	calls atomic.Int64
+	gate  func()
+}
+
+func (g *gatedAuthz) AllowedAll(subjects []string, domain string, perm authz.Permission) bool {
+	if g.calls.Add(1) == 2 {
+		g.gate()
+	}
+	return g.Authorizer.AllowedAll(subjects, domain, perm)
+}
+
+// An overflow window that spans several spaces sends one "many changes" notice per chat, not one per space: two chats
+// read three spaces, and each chat gets exactly one notice.
+func TestWindowOverflowOneNoticePerChatAcrossSpaces(t *testing.T) {
+	e := newEnv(t, 2)
+	spaces := []string{"spc_1", "spc_2", "spc_3"}
+	for i := 1; i <= 2; i++ {
+		for _, sp := range spaces[1:] {
+			e.allow(linkFor(i), sp)
+		}
+	}
+	e.authz = &gatedAuthz{Authorizer: e.az, gate: func() {
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			for _, c := range e.fake.Calls("sendMessage") {
+				if strings.Contains(c.Params["text"], "Many changes") {
+					return
+				}
+			}
+		}
+	}}
+	stop := e.run(nil)
+	defer stop()
+	waitForStartRead(t, e)
+	for i := range notify.MaxKeys + 100 {
+		e.feed.add(spaces[i%len(spaces)], notify.TypeHumanAction, fmt.Sprintf("hum_%d", i), changefeed.Created, 1)
+	}
+	e.ring()
+	e.endWindow()
+	e.waitCalls("sendMessage", 2)
+	time.Sleep(200 * time.Millisecond)
+	perChat := map[string]int{}
+	for _, c := range e.fake.Calls("sendMessage") {
+		if strings.Contains(c.Params["text"], "Many changes") {
+			perChat[c.Params["chat_id"]]++
+		}
+	}
+	for i := 1; i <= 2; i++ {
+		if got := perChat[fmt.Sprint(linkFor(i).ChatID)]; got != 1 {
+			t.Errorf("chat %d got %d overflow notices, want exactly 1", linkFor(i).ChatID, got)
+		}
+	}
+	if c := len(e.fake.Calls("sendMessage")); c != 2 {
+		t.Errorf("%d sends, want one notice per chat", c)
+	}
+}
+
 func TestWindowIsBounded(t *testing.T) {
 	e := newEnv(t, 2)
 	stop := e.run(nil)
 	defer stop()
-	// Ready closes before the start-up window is read. A change made meanwhile could be folded into that window,
-	// which would then deliver its (below the cap) part as cards, before the burst's own window. Wait until it has read.
-	deadline := time.Now().Add(10 * time.Second)
-	for e.feed.served.Load() < 1 {
-		if time.Now().After(deadline) {
-			t.Fatal("the start-up window was not read")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	waitForStartRead(t, e)
 	const n = 1200
 	for i := range n {
 		id := fmt.Sprintf("hum_%d", i)
