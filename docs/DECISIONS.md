@@ -9025,8 +9025,8 @@
 
 ### ADR-0114 — Central says when it will never store a run's recording; a lowered acknowledgement re-catches only its run
 
-- **Status:** Accepted, 2026-12-01 (v0.1.21). Reported by Infra after a long outage delayed live terminal output for 35 to
-  50 minutes. Implemented and tested with simulated evidence only (agent tests with a fake central, fleet hub tests).
+- **Status:** Accepted, 2026-12-01 (v0.1.21). Reported from a production node after a long outage delayed live terminal output for
+  35 to 50 minutes. Implemented and tested with simulated evidence only (agent tests with a fake central, fleet hub tests).
   Not security-relevant: nothing is relaxed. Central already refused these recordings; it now says so, and the node
   stops sending data central would drop anyway.
 - **Context:** central refuses a `recording` message for a run that does not exist, is another node's or is in another
