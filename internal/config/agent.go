@@ -113,6 +113,16 @@ type ClaudeCodeConfig struct {
 	// SelfUpdate lets Claude Code update itself in runs when manage is off. Off (default): every Claude Code run gets
 	// DISABLE_AUTOUPDATER=1 and DISABLE_UPDATES=1. It can't be on with manage, whose runs never update themselves.
 	SelfUpdate bool `yaml:"self_update"`
+	// TrustedManagedSettings are the organisation's server-managed settings the operator accepts on the runs' behalf
+	// (ADR-0112). Claude Code stops at "Managed settings require approval" before it applies server-managed settings
+	// that can run code or redirect traffic, and with a `claude setup-token` login it asks at every session start. Write
+	// each setting exactly as that dialog lists it, for example
+	// `OTEL_EXPORTER_OTLP_ENDPOINT=https://otel.example.com/prod` or
+	// `extraKnownMarketplaces["acme"].listedMods: code from your organization will run`. The node answers "Yes, I trust
+	// these settings" only when every setting the dialog lists is one of these (compared without whitespace, so a
+	// wrapped line still matches); a dialog with any other setting keeps the run flagged blocked_on_dialog. Empty
+	// (default): the dialog is always flagged. At most 20 entries, one line of at most 500 characters each.
+	TrustedManagedSettings []string `yaml:"trusted_managed_settings"`
 }
 
 // IsProduction reports whether the agent runs in production mode.

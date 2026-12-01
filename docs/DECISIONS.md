@@ -8538,6 +8538,81 @@
   when the node is revoked or no longer exists. The node ID is its only label, bounded by the enrolled nodes. The
   first start after the upgrade reports every active node that is already down, once its grace has passed.
 
+### ADR-0112 — Answer Claude Code's managed-settings approval for operator-trusted settings (security-relevant change)
+
+- **Status:** Accepted, 2026-12-01 (unreleased). **Security-relevant change:** it lets one registry entry get past
+  ADR-0102's never-answer list, and lets the node accept an organisation's server-managed settings, telemetry and code
+  among them, on a run's behalf. No protocol or migration change: the trusted list travels in the run's saved launch
+  facts (`dialog.json`).
+- **Context:** an organisation (Team or Enterprise) can push server-managed settings to Claude Code. Settings that can
+  run code or redirect traffic need approval: Claude Code stops at "Managed settings require approval" with "1. Yes, I
+  trust these settings" and "2. No, exit Claude Code". Two layouts were captured from live runs:
+  - 2.1.323 (2026-11-23), telemetry only: an intro ("… send telemetry to the destination below …"), "Telemetry
+    destination: · OTEL_EXPORTER_OTLP_ENDPOINT=<url>", "Only accept if you recognize this as your organization's
+    telemetry collector.", "Approving applies: env var ×1 — this redirects where telemetry from this machine is sent."
+    (fixture `internal/dialog/testdata/claude-2.1.323-managed-settings-telemetry.txt`);
+  - 2.1.330 (2026-12-01), once the organisation also listed a marketplace's mods: an intro ("… could allow execution of
+    arbitrary code or interception of your prompts and responses."), "Settings requiring approval:
+    · extraKnownMarketplaces["<name>"].listedMods: code from your organization will run
+    · OTEL_EXPORTER_OTLP_ENDPOINT=<url>", "Only accept if you trust your organization's IT administration …",
+    "Approving applies: command setting ×1, env var ×1 — these can run code or redirect traffic on this machine."
+    (fixture `claude-2.1.330-managed-settings.txt`, names replaced).
+
+  With a full claude.ai login of a Team organisation the same settings apply without the dialog; with a `claude
+  setup-token` token, the only Claude login kind SpaceMan has, there is no account profile in the config dir and the
+  dialog appears at every session start of a new instance (the binary keeps the approval for the session only:
+  `isRemoteManagedSettingsVerifiedAndApprovedForSession`). Its title, list heading and summary contain
+  "approval"/"Approving", which are on ADR-0102's never-answer list, so every new run of such an organisation was
+  flagged `blocked_on_dialog` until a person took over its terminal. A first, telemetry-only rule (trusted collector
+  URLs) was replaced before release when the organisation added its mods: what the organisation sends changes, so what
+  the node trusts must be configuration, not code.
+- **Decision:**
+  1. **Operator setting.** `harness.claude.trusted_managed_settings` on the node: at most 20 lines of at most 500
+     characters, each a setting exactly as the dialog lists it (without the bullet), e.g.
+     `OTEL_EXPORTER_OTLP_ENDPOINT=https://otel.example.com/prod` or
+     `extraKnownMarketplaces["acme"].listedMods: code from your organization will run`. Empty (the default) keeps the
+     dialog flagged, as before.
+  2. **Launch facts.** The list is saved in the run's `dialog.json` at launch (`trusted_managed_settings`), like Code
+     Mode: a later configuration change or an agent restart does not change what a running run's dialog may be answered
+     with.
+  3. **Registry entry** `claude.managed_settings` (≥ 2.1.323): the title on the dialog and exactly the two options
+     above. It answers "Yes, I trust these settings" (by name) only when the dialog reads as a managed-settings approval
+     and every setting it lists is trusted: the title; at least one intro line; one list heading ("Settings requiring
+     approval:" or "Telemetry destination(s):"); at least one "· " setting (a setting wrapped onto following lines is
+     joined); prose with exactly one "Approving applies: <kind> ×N[, <kind> ×N …] — …" summary whose counts add up to the
+     number of listed settings, and no other list or heading; then only the options and footer. Each listed setting must
+     equal a trusted line with all whitespace removed (so a wrapped line matches). Anything else (a setting not on the
+     list, a second section, a count the list doesn't show, an unknown heading, another option) declines, and the run
+     is flagged as before.
+  4. **Never-list exemption, by whole lines.** A registry entry may name full-line patterns of its own text
+     (`Entry.NeverExempt`). Only when that entry matches the dialog in full (text, option set, version) is the
+     never-answer list checked again without the lines those patterns match entirely; any other listed word on the
+     dialog still flags it with `never_list`. This entry exempts exactly its title, the two list headings and the
+     summary line; a listed word in a setting (a credential helper, say) or in the intro keeps the dialog on the
+     never-answer list, whatever the operator trusts. No other entry has an exemption.
+  5. Everything else of ADR-0102 holds: the dialog is answered only before the program reports a status, once, with
+     named keys; it is recorded as `answered` with the entry's ID and the answer `yes`.
+- **Alternatives rejected:**
+  - Per-kind rules in code (trusted collector URLs, trusted marketplaces): each new kind of organisation setting would
+    need a release before runs start unattended again; a line copied from the dialog says exactly what is trusted.
+  - Trusting the whole dialog for an organisation (any setting): a changed collector or new hooks would be accepted
+    without anyone reading them.
+  - Seeding an approved `remote-settings.json` into each new instance: it works in a test, but relies on how Claude Code
+    caches the file, which is not documented, and would keep a copy of the organisation's settings (an `Authorization`
+    header among them) in every instance.
+  - A node-wide managed-settings file with the same env (`/etc/claude-code/managed-settings.json`): tested, the dialog
+    still appears for the server-managed copy.
+  - Undocumented variables that point Claude Code at another remote-settings file: they would get around the
+    organisation's control instead of answering it.
+  - A full claude.ai login account kind: the login refreshes itself, so it can't be shared between runs (the same
+    problem as Codex's ChatGPT login, ADR-0053), and it is much larger.
+- **Consequences:** A node whose operator lists their organisation's settings starts new Claude Code instances without a
+  person. The operator is trusting those settings for every run on the node: a collector may receive prompts and
+  responses (`OTEL_LOG_USER_PROMPTS`), and listed mods run the organisation's code in every session. The run's own
+  settings can't add to the list. A changed or added setting still stops the run for a person, who adds its line after
+  checking it. The entry depends on Claude Code's screen layout, so a version that redraws the dialog makes it flag
+  again until the parser is updated (the safe direction).
+
 ## 2. Open items and unresolved contracts
 
 | ID | Item | Blocks | Plan |

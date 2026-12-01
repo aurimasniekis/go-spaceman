@@ -406,6 +406,14 @@ func (v *validator) claudeCode(c ClaudeCodeConfig) {
 	if c.Manage && c.SelfUpdate {
 		v.add("harness.claude.self_update can't be on with harness.claude.manage: managed runs never update themselves")
 	}
+	if n := len(c.TrustedManagedSettings); n > 20 {
+		v.add("harness.claude.trusted_managed_settings holds at most 20 settings, got %d", n)
+	}
+	for _, s := range c.TrustedManagedSettings {
+		if strings.TrimSpace(s) == "" || len(s) > 500 || strings.ContainsFunc(s, unicode.IsControl) {
+			v.add("harness.claude.trusted_managed_settings: %q must be one non-empty line of at most 500 characters", s)
+		}
+	}
 }
 
 // protectedPassthroughPrefixes and protectedPassthroughNames are variables harness.env_passthrough refuses: the ones

@@ -517,3 +517,31 @@ func TestWorktreeRetentionLimitConfig(t *testing.T) {
 		t.Fatalf("bound rejected: %v", err)
 	}
 }
+
+// harness.claude.trusted_managed_settings takes up to 20 single lines (ADR-0112).
+func TestAgentTrustedManagedSettings(t *testing.T) {
+	ok := DefaultAgent()
+	ok.Central.URL = "https://c.example.com"
+	ok.Harness.Claude.TrustedManagedSettings = []string{
+		"OTEL_EXPORTER_OTLP_ENDPOINT=https://telemetry.example.com/prod",
+		`extraKnownMarketplaces["acme"].listedMods: code from your organization will run`,
+	}
+	if err := ok.Validate(); err != nil {
+		t.Fatalf("valid settings refused: %v", err)
+	}
+	for _, raw := range []string{"", "   ", "a\nb", "a\tb", strings.Repeat("x", 501)} {
+		bad := ok
+		bad.Harness.Claude.TrustedManagedSettings = []string{raw}
+		if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "harness.claude.trusted_managed_settings") {
+			t.Errorf("%q: %v", raw, err)
+		}
+	}
+	many := ok
+	many.Harness.Claude.TrustedManagedSettings = make([]string, 21)
+	for i := range many.Harness.Claude.TrustedManagedSettings {
+		many.Harness.Claude.TrustedManagedSettings[i] = "OTEL_EXPORTER_OTLP_ENDPOINT=https://telemetry.example.com/" + string(rune('a'+i))
+	}
+	if err := many.Validate(); err == nil || !strings.Contains(err.Error(), "at most 20") {
+		t.Errorf("21 settings: %v", err)
+	}
+}

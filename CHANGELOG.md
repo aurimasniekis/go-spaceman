@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Added
+
+- **A node can answer Claude Code's managed-settings approval for settings its operator trusts.** With a
+  `claude setup-token` login, an organisation's server-managed settings that can run code or redirect traffic (a
+  telemetry collector, a marketplace's listed mods) stop every new run at "Managed settings require approval". List
+  each setting, exactly as the dialog shows it, in the agent's `harness.claude.trusted_managed_settings`, and the node
+  answers "Yes, I trust these settings" when every setting the dialog lists is on the list; any other setting still
+  flags the run `blocked_on_dialog` (ADR-0112).
+
 ### Fixed
 
 - **An interrupted first-time memory setup is now repaired on the next launch.** A launch that stopped after the checkout's setup began (an error, the deadline, a crash or a restart) left an empty checkout or a shared repository without `main`. The next launch fetches shared `main` into an unborn checkout that has no files of its own (a checkout with staged or untracked files is left for the checkpoint's merge, so nothing local is lost) or seeds it when missing, and a checkpoint creates `main` when the shared repository has none.

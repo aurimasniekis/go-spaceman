@@ -1,5 +1,7 @@
 package dialog
 
+import "regexp"
+
 // CodeModeEnv is the settings env variable that turns Claude Code's experimental Code Mode on: a session started with
 // it asks the "Code Mode (experimental)" opt-in question (docs/contracts/harnesses.md).
 const CodeModeEnv = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"
@@ -54,6 +56,26 @@ var Registry = []Entry{
 			}
 			keys, ok := d.Select("No, start without it")
 			return Answer{Choice: "no", Keys: keys}, ok
+		},
+	},
+	{
+		// "Managed settings require approval" for an organisation's server-managed settings (ADR-0112, managed.go).
+		// Accepted only when every setting it lists is one the node's operator trusts
+		// (harness.claude.trusted_managed_settings) and the dialog is exactly a managed-settings approval; otherwise it
+		// is flagged. Three of its lines are on the never-answer list ("approval", "Approving"): its title, the list
+		// heading and the summary line are exempt in full, and any other listed word on the dialog (in a setting, say)
+		// still flags it.
+		ID: "claude.managed_settings", Harness: "claude-code", MinVersion: "2.1.323",
+		Text:    []string{managedTitle},
+		Options: []string{managedYes, managedNo},
+		NeverExempt: []*regexp.Regexp{regexp.MustCompile(regexp.QuoteMeta(managedTitle)), reManagedHeader,
+			reManagedApplies},
+		Answer: func(d Dialog, c Context) (Answer, bool) {
+			if !c.trustsManagedSettings(d) {
+				return Answer{}, false
+			}
+			keys, ok := d.Select(managedYes)
+			return Answer{Choice: "yes", Keys: keys}, ok
 		},
 	},
 }
