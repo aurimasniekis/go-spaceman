@@ -9048,7 +9048,9 @@
      the recorder numbers into the local recording without probing. Its marks and kept-back records are dropped, and
      `shipLive`, `ship`, `holdLocked` and `markUnshippedLocked` ignore it. The catch-up sweep skips it and its
      `catchUpRun` returns after the answer. `recordingPending` is false once no recorder runs, so the journal prune and
-     the orphan sweep can remove it. After an agent restart the first probe gets the same answer again.
+     the orphan sweep can remove it. The relocation check (`pendingUploadsOf`) skips it the same way, so a deleted or
+     refused recording does not block a clean relocation (`recordings_pending`). After an agent restart the first probe
+     gets the same answer again.
   3. **A lowered acknowledgement re-catches only its run** (`catchUpRunAgainLocked`). The run is marked unshipped and
      dropped from `caughtUp`. A running pass is woken and serves the run before its next run (`catchUpWaiting`) or in
      another sweep. When no pass is running, one starts on the current connection and keeps what was caught up.

@@ -74,6 +74,33 @@ func TestRefusedRunLeavesTheCatchUp(t *testing.T) {
 	}
 }
 
+// A run whose recording central will never store (deleted or refused, ADR-0114) must not block a clean relocation: it
+// is not listed as a pending upload, while a run central simply has not acknowledged still is.
+func TestGoneRunDoesNotBlockRelocation(t *testing.T) {
+	for _, reason := range []string{proto.RecordingDeleted, proto.RecordingRefused} {
+		t.Run(reason, func(t *testing.T) {
+			e := newShipEnv(t)
+			e.run("run_g")
+			e.add("run_g", 3)
+			endShipRun(t, e.a, "run_g")
+			e.run("run_p")
+			e.add("run_p", 3)
+			endShipRun(t, e.a, "run_p")
+			recs, _ := e.a.pendingUploadsOf(context.Background(), ccSpace)
+			if len(recs) != 2 {
+				t.Fatalf("before central's answer both runs are pending, got %v", recs)
+			}
+			e.a.mu.Lock()
+			e.a.recordingGoneLocked("run_g")
+			e.a.mu.Unlock()
+			recs, _ = e.a.pendingUploadsOf(context.Background(), ccSpace)
+			if len(recs) != 1 || recs[0] != "run_p" {
+				t.Fatalf("a gone run (%s) must not be pending for a relocation, got %v", reason, recs)
+			}
+		})
+	}
+}
+
 // Central's gone answer can come while the run's catch-up ships its history (a deleted recording of a run whose sequence
 // is known): the catch-up stops reading, sending and pacing the run's history at once.
 func TestGoneDuringTheCatchUpStopsIt(t *testing.T) {

@@ -289,7 +289,8 @@ func (a *Agent) spaceMemory(ctx context.Context, spaceID string) []proto.MemoryC
 }
 
 // pendingUploadsOf lists the space's runs whose recording central has not fully acknowledged and whose transcript upload
-// is unfinished.
+// is unfinished. A run central said it will never store a recording of (deleted or refused, ADR-0114) is not listed,
+// the same as in recordingPending.
 func (a *Agent) pendingUploadsOf(ctx context.Context, spaceID string) (recs, trs []string) {
 	recs, trs = []string{}, []string{}
 	runs, err := a.j.runs(ctx, false)
@@ -302,6 +303,9 @@ func (a *Agent) pendingUploadsOf(ctx context.Context, spaceID string) (recs, trs
 			continue
 		}
 		inSpace[r.RunID] = true
+		if a.isRecordingGone(r.RunID) {
+			continue // central will never store it (ADR-0114): waiting can't help, so it doesn't block a relocation
+		}
 		if _, err := os.Stat(a.RecordingDir(r.RunID)); err != nil {
 			continue
 		}
