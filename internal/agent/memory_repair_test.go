@@ -145,15 +145,18 @@ func TestPrepareKeepsCheckoutWhenHeadCannotBeResolved(t *testing.T) {
 	if head == "" || head == m.git.RevParse(ctx, shared, "refs/heads/main") {
 		t.Fatal("the checkout has no unpublished local commit")
 	}
-	real := m.git.Bin
+	gitBin := m.git.Bin
 	tmp := t.TempDir()
-	script := "#!/bin/sh\ncase \" $* \" in *\" rev-parse \"*HEAD*) exit 128;; esac\nexec '" + real + "' \"$@\"\n"
+	script := "#!/bin/sh\ncase \" $* \" in *\" rev-parse \"*\" HEAD \"*) exit 128;; esac\nexec '" + gitBin + "' \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(tmp, "git"), []byte(script), 0o700); err != nil { //nolint:gosec // test wrapper
 		t.Fatal(err)
 	}
 	m.git.Bin = filepath.Join(tmp, "git")
+	// Restored on every path, including a failed Fatal below; the explicit restore before the checks is needed because
+	// they run git HEAD lookups through the same manager.
+	t.Cleanup(func() { m.git.Bin = gitBin })
 	_, err := m.prepare(ctx, "spc_a", "implementor-backend", "ins_one")
-	m.git.Bin = real
+	m.git.Bin = gitBin
 	if err != nil {
 		t.Fatalf("prepare with an unresolvable HEAD: %v", err)
 	}

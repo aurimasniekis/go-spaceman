@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -53,5 +55,39 @@ func TestUnbornHeadNeedsPositiveEvidence(t *testing.T) {
 	gitIn(born, "checkout", "-q", "--detach")
 	if m.unbornHead(ctx, born) {
 		t.Fatal("a detached HEAD read as unborn")
+	}
+}
+
+// A rev-parse that fails with any exit other than "no such commit" is not unborn, and it is logged as a warning; the
+// "no such commit" exit itself is not.
+func TestUnbornHeadWarnsOnUnexpectedRevParseExit(t *testing.T) {
+	a := memAgent(t)
+	ctx := context.Background()
+	m := a.mem
+	logs := &lockedBuffer{}
+	a.log = slog.New(slog.NewTextHandler(logs, nil))
+	col := statusFleet(t, m, 1, 1)[0]
+	sp, role := col[0], col[1]
+	stopSyncs(m)
+	dir := unbornInstance(t, m, sp, role, "ins_1")
+	if !m.unbornHead(ctx, dir) {
+		t.Fatal("an initialised checkout without commits did not read as unborn")
+	}
+	if strings.Contains(logs.String(), "level=WARN") {
+		t.Fatalf("the expected no-commit exit was logged:\n%s", logs.String())
+	}
+	real := m.git.Bin
+	tmp := t.TempDir()
+	script := "#!/bin/sh\ncase \" $* \" in *\" rev-parse \"*\" HEAD \"*) exit 128;; esac\nexec '" + real + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(tmp, "git"), []byte(script), 0o700); err != nil { //nolint:gosec // test wrapper
+		t.Fatal(err)
+	}
+	m.git.Bin = filepath.Join(tmp, "git")
+	t.Cleanup(func() { m.git.Bin = real })
+	if m.unbornHead(ctx, dir) {
+		t.Fatal("a checkout whose HEAD rev-parse exited 128 read as unborn")
+	}
+	if got := logs.String(); !strings.Contains(got, "level=WARN") || !strings.Contains(got, "exit_code=128") {
+		t.Fatalf("no warning for an unexpected rev-parse exit:\n%s", got)
 	}
 }
