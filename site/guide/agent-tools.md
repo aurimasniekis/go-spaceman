@@ -94,10 +94,11 @@ call is refused as invalid. The attachments show in the web UI with the item, an
 `inline` (true for raster images the web UI shows inline).
 
 - `spaceman_task_create` with `from_inbox_item` also copies the item's attachments to the task, merged with
-  `attachment_ids` (no duplicates, at most 20), as the REST API does.
+  `attachment_ids` (no duplicates; more than 20 in all is refused, never cut), as the REST API does.
 - A repeated `dedup_key` returns the existing item and ignores any new `attachment_ids`.
 - A human response's attachments are part of the response: a run unrelated to the action sees the request and its
-  attachments, never the response or its attachments (`response_hidden`).
+  attachments, never the response or its attachments (`response_hidden`). `spaceman_attachment_get` and
+  `spaceman_attachment_save` answer not found for a file that only such a response or comment refers to.
 
 ## Large attachments and images
 

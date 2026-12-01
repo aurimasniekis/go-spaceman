@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Security
+
+- **A run can no longer read, by ID, a file only a hidden human response refers to.** `spaceman_attachment_get` (and so `spaceman_attachment_save`) answers not found for an attachment whose every reference is a response or comment of a human action the run is not related to, the same rule that hides the response itself. Files with any visible reference (an inbox item, task, message or the request) or none are unchanged.
+
 ### Upgrade notes
 
 - **Node protocol minor 17.** Agent uploads need both central and the node agent from this release. Mixed versions keep
@@ -14,6 +18,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **A task made from an inbox item no longer drops attachments past 20.** `from_inbox_item` (REST and `spaceman_task_create`) merges the item's attachments with the given ones; more than 20 in all is now refused as invalid instead of silently cutting the extra ones.
 - **A run left idle at its usage limit after the reset is parked.** When Claude Code's own auto-continue did not
   restart a run, it sat idle until the 6-hour keep-alive ended. A live run whose known reset passed 10 minutes ago and
   whose limit is still open is now stopped and resumed through its limit wait (ADR-0079). Unknown resets keep the

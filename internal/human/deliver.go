@@ -393,6 +393,48 @@ func (svc *Service) related(ctx context.Context, a *Action, v Viewer, notified m
 	return notified[a.ID]
 }
 
+// AttachmentHidden reports whether an attachment is readable only through what ForViewer hides from the run: it is
+// referenced, and every reference is a response or a comment of an action the run is not related to. An attachment
+// with no reference, or with any reference the run can see (an inbox item, a task, a message, a request), is not hidden.
+func (svc *Service) AttachmentHidden(ctx context.Context, spaceID string, v Viewer, attachmentID string) (bool, error) {
+	refs, err := svc.s.R().ListAttachmentRefs(ctx, attachmentID)
+	if err != nil || len(refs) == 0 || v.Control {
+		return false, err
+	}
+	var notified map[string]bool
+	for _, r := range refs {
+		var actionID string
+		switch r.OwnerKind {
+		case OwnerResponse:
+			actionID = r.OwnerID // a response is the action's own, keyed by the action ID
+		case OwnerComment:
+			actionID = r.CommentActionID
+		default:
+			return false, nil
+		}
+		row, err := svc.s.R().GetHumanAction(ctx, actionID)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && row.SpaceID != spaceID) {
+			continue // an orphaned reference shows nothing
+		} else if err != nil {
+			return false, err
+		}
+		if notified == nil {
+			ids, err := svc.s.R().ListHumanActionIDsNotifiedTo(ctx, db.ListHumanActionIDsNotifiedToParams{SpaceID: spaceID, TargetRun: v.RunID})
+			if err != nil {
+				return false, err
+			}
+			notified = map[string]bool{}
+			for _, id := range ids {
+				notified[id] = true
+			}
+		}
+		if svc.related(ctx, fromRow(row), v, notified) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // ForViewer hides the response, comments and reason of actions a run is not related to.
 func (svc *Service) ForViewer(ctx context.Context, spaceID string, v Viewer, l ...*Action) ([]*Action, error) {
 	ns, err := svc.s.R().ListHumanActionIDsNotifiedTo(ctx, db.ListHumanActionIDsNotifiedToParams{SpaceID: spaceID, TargetRun: v.RunID})

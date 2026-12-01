@@ -2,12 +2,14 @@ package agenttools
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 	"github.com/aurimasniekis/go-spaceman/internal/attachments"
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
+	"github.com/aurimasniekis/go-spaceman/internal/fleet"
 	"github.com/aurimasniekis/go-spaceman/internal/human"
 	"github.com/aurimasniekis/go-spaceman/internal/inbox"
 	"github.com/aurimasniekis/go-spaceman/internal/queue"
@@ -130,4 +132,58 @@ func TestDedupKeyIgnoresNewAttachments(t *testing.T) {
 	if second.Created || second.ActionID != first.ActionID || len(act.Attachments) != 0 {
 		t.Fatalf("second %+v, attachments %+v", second, act.Attachments)
 	}
+}
+
+// More than 20 attachments after merging an inbox item's with the given ones are refused, never cut silently.
+func TestTaskCreateFromInboxItemRefusesOverTheCap(t *testing.T) {
+	f := newFx(t)
+	var ids []string
+	for i := range 21 {
+		a, err := f.d.Attachments.Upload(f.ctx, audit.System, "spc_a", "n"+strconv.Itoa(i)+".txt", strings.NewReader("x"+strconv.Itoa(i)))
+		must(t, err)
+		ids = append(ids, a.ID)
+	}
+	it, _, err := f.d.Inbox.Create(f.ctx, audit.System, "spc_a", inbox.CreateInput{SourceKind: "operator", SourceID: "op", Body: "many", AttachmentIDs: ids[:20]})
+	must(t, err)
+	code(t, f.call(f.ctrl, "spaceman_task_create", map[string]any{"title": "Over", "from_inbox_item": it.ID, "attachment_ids": []string{ids[20]}}, nil), apperr.CodeInvalid)
+	// Exactly 20 in all (a duplicate adds nothing) is fine.
+	var task queue.Task
+	must(t, f.call(f.ctrl, "spaceman_task_create", map[string]any{"title": "Exact", "from_inbox_item": it.ID, "attachment_ids": []string{ids[0]}}, &task))
+	var got queue.Task
+	must(t, f.call(f.ctrl, "spaceman_task_get", map[string]any{"task_id": task.ID}, &got))
+	if len(got.Attachments) != 20 {
+		t.Fatalf("task attachments %d, want 20", len(got.Attachments))
+	}
+}
+
+// spaceman_attachment_get hides a file that only a response (or comment) the run may not read refers to; any visible
+// reference, or none, keeps it readable.
+func TestAttachmentGetHiddenResponseAttachments(t *testing.T) {
+	f := newFx(t)
+	up := func(name string) *attachments.Attachment {
+		a, err := f.d.Attachments.Upload(f.ctx, audit.System, "spc_a", name, strings.NewReader("secret "+name))
+		must(t, err)
+		return a
+	}
+	resp, shared, comment, loose := up("resp.txt"), up("shared.txt"), up("comment.txt"), up("loose.txt")
+	var ask struct {
+		ActionID string `json:"action_id"`
+	}
+	must(t, f.call(f.wrk, "spaceman_human_ask", map[string]any{"type": "question", "title": "Which?", "attachment_ids": []string{shared.ID}}, &ask))
+	_, err := f.d.Human.Respond(f.ctx, audit.System, "spc_a", ask.ActionID, 0, human.RespondInput{Outcome: "answered", Response: human.Response{Answer: "this"},
+		AttachmentIDs: []string{resp.ID, shared.ID}})
+	must(t, err)
+	_, err = f.d.Human.Comment(f.ctx, audit.System, "spc_a", ask.ActionID, human.CommentInput{Body: "note", AttachmentIDs: []string{comment.ID}})
+	must(t, err)
+
+	get := func(r *fleet.RunPrincipal, id string) error {
+		return f.call(r, "spaceman_attachment_get", map[string]any{"attachment": attachments.URIScheme + id}, nil)
+	}
+	for _, id := range []string{resp.ID, comment.ID} {
+		must(t, get(f.wrk, id))  // the requester
+		must(t, get(f.ctrl, id)) // control
+		code(t, get(f.diag, id), apperr.CodeNotFound)
+	}
+	must(t, get(f.diag, shared.ID)) // also on the visible request
+	must(t, get(f.diag, loose.ID))  // unreferenced
 }

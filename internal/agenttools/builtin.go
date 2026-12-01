@@ -199,9 +199,10 @@ func (r *Registry) registerTasks() {
 				}
 				item, ci.OriginKind, ci.OriginID = it, "inbox_item", it.ID
 				ci.Triggers = queue.InboxTriggers(it.SourceKind, it.SourceID, it.Subscription, it.Trusted)
-				// The item's attachments travel with the task, merged with the given ones (at most 20, no duplicates), as in the REST API.
+				// The item's attachments travel with the task, merged with the given ones (no duplicates), as in the REST API. More
+				// than 20 in all is refused by Queue.Create, never cut silently.
 				for _, att := range it.Attachments {
-					if !slices.Contains(ci.AttachmentIDs, att.ID) && len(ci.AttachmentIDs) < 20 {
+					if !slices.Contains(ci.AttachmentIDs, att.ID) {
 						ci.AttachmentIDs = append(ci.AttachmentIDs, att.ID)
 					}
 				}
@@ -308,6 +309,14 @@ func (r *Registry) registerAttachments() {
 				limit = min(in.Length, limit)
 			}
 			id := strings.TrimPrefix(in.Attachment, attachments.URIScheme)
+			// A file only a response or comment the run may not read refers to is hidden like that response: not found.
+			if r.d.Human != nil {
+				if hidden, err := r.d.Human.AttachmentHidden(ctx, p.SpaceID, viewer(p), id); err != nil {
+					return nil, err
+				} else if hidden {
+					return nil, apperr.New(apperr.CodeNotFound, "attachment not found")
+				}
+			}
 			a, rc, err := r.d.Attachments.Open(ctx, p.SpaceID, id)
 			if err != nil {
 				return nil, err
