@@ -200,13 +200,18 @@ type LimitsConfig struct {
 	ControlWatchdogNudges int64 `yaml:"control_watchdog_nudges"`
 	// ControlWatchdogRestart also restarts control when the watchdog escalates (1: on; 0: off, the default).
 	ControlWatchdogRestart int64 `yaml:"control_watchdog_restart"`
+	// NoticeWhileWorking also types notices and watchdog reminders into a Claude Code run in the middle of a turn, which
+	// queues them (ADR-0110; 1: on, the default; 0: only at the prompt). Accepted risk: a permission prompt that opens
+	// just as a notice is typed is answered by it.
+	NoticeWhileWorking int64 `yaml:"notice_while_working"`
 	// WorkerStartWatchdogMinutes is how long a running worker run's program may go without connecting to SpaceMan
 	// (loading its SpaceMan tools or calling one) after it started before control is notified (0: off; default 10; at
 	// most 1440).
 	WorkerStartWatchdogMinutes int64 `yaml:"worker_start_watchdog_minutes"`
 	// WorkerIdleWatchdogMinutes is how long a live worker run may sit idle with its task still running, without handing
-	// it back or messaging control, before SpaceMan reminds it in its terminal; as long again and control is notified
-	// (0: off; default 10; at most 1440).
+	// it back or messaging control, before SpaceMan reminds it in its terminal; as long again and control is notified.
+	// Also how long a run may stay at a usage limit past its known reset and the park grace, or idle with an account-level failure class
+	// and no running task, before control is notified (0: off; default 10; at most 1440).
 	WorkerIdleWatchdogMinutes int64 `yaml:"worker_idle_watchdog_minutes"`
 	// TerminalCols is the width new runs' terminals are held at (ADR-0075): 40-400 columns, or 0 (the default) for the
 	// node's runner.terminal_size. A size applies only when terminal_rows is set too.
@@ -244,6 +249,10 @@ type LimitsConfig struct {
 	// away from once that account has reset, at the run's next idle point (1: on, the default; 0: off; applies only with
 	// usage_limit_failover on; ADR-0105).
 	UsageLimitSwitchBack int64 `yaml:"usage_limit_switch_back"`
+	// UsageLimitFailureRetryAfterMinutes is how long a run stays idle after a turn stopped with a transient API error
+	// (StopFailure overloaded or server_error) before SpaceMan types one retry prompt into it; after two retries control
+	// is told instead (0-240, default 5; 0: never retry; ADR-0111).
+	UsageLimitFailureRetryAfterMinutes int64 `yaml:"usage_limit_failure_retry_after_minutes"`
 }
 
 // BackupsConfig configures where central keeps backups and the backup schedule (SM-STORE-005, ADR-0031). Manual

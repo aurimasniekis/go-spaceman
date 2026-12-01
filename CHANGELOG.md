@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Security
+
+- **A run can no longer read, by ID, a file only a hidden human response refers to.** `spaceman_attachment_get` (and so `spaceman_attachment_save`) answers not found for an attachment whose every reference is a response or comment of a human action the run is not related to, the same rule that hides the response itself. A file with any other reference (an inbox item, task, message or the request) or none is unchanged, and `attachment_ids` (`spaceman_human_ask`, `spaceman_message_send`, `spaceman_message_reply`, `spaceman_task_create`) refuses such a hidden file with the error of an attachment not in the space, so a run cannot unhide it by attaching it. Operators and control are not restricted, and a file referenced elsewhere before this release stays readable.
+
+### Upgrade notes
+
+- **Node protocol minor 17.** Agent uploads need both central and the node agent from this release. Mixed versions keep
+  working otherwise: with an older node agent the upload tool answers that the node agent must be upgraded, and with an
+  older central the node agent answers "upgrade central".
+
+### Fixed
+
+- **A task made from an inbox item no longer drops attachments past 20.** `from_inbox_item` (REST and `spaceman_task_create`) merges the item's attachments with the given ones; more than 20 in all is now refused as invalid instead of silently cutting the extra ones.
+- **A run left idle at its usage limit after the reset is parked.** When Claude Code's own auto-continue did not
+  restart a run, it sat idle until the 6-hour keep-alive ended. A live run whose known reset passed 10 minutes ago and
+  whose limit is still open is now stopped and resumed through its limit wait (ADR-0079). Unknown resets keep the
+  keep-alive.
+
 ### Added
 
 - **A node can answer Claude Code's managed-settings approval for settings its operator trusts.** With a
@@ -14,9 +32,70 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   each setting, exactly as the dialog shows it, in the agent's `harness.claude.trusted_managed_settings`, and the node
   answers "Yes, I trust these settings" when every setting the dialog lists is on the list; any other setting still
   flags the run `blocked_on_dialog` (ADR-0112).
+  The summary line must end in one of the two known closing sentences, every count must be 1 to 100, and any other
+  prose between the list and the options rejects the dialog.
+- **Operators are told when control stays at a usage limit past its reset.** The control watchdog ignores a limited
+  control, so one that idled at an open limit 15 minutes after its known reset, with no park, wait or account switch
+  scheduled, went unreported. The space's people now get one notice per limit window naming the space, the account and
+  the limit kind.
+- **Control is told when a worker run stays limited past its reset or idles with an account failure.** A live worker run
+  with an open usage limit was skipped by every check, and one idle with a failed account (and no running task) too, so
+  nobody heard of it. Now, with the hand-back check on (limit `worker_idle_watchdog_minutes`), control gets one message per
+  episode when a run's usage limit has a known reset that passed that many minutes after the 10-minute park grace and is still open, or when a run
+  has been idle that long with an account-level failure class (authentication, organisation, account hold, billing,
+  cloud credentials, verification) and no running task. It names the run, its task, the limit kind or failure class and
+  the time. A limit with no known reset, a transient failure class (overloaded, server error, output cap), a run
+  already waiting for its limit or armed for an account switch, and a run whose task is running (the hand-back check
+  handles it) are not flagged; the hand-back's second-stage message names the failure class. A restart of central does
+  not repeat a message.
+- **Notices reach a Claude Code run in the middle of a turn** (ADR-0110, **security-relevant**). A run busy with a
+  background agent, subagent or workflow, or mid-turn, used to get no message notice until the work ended, and the
+  control watchdog never reminded a control that was working or waiting on background shells. Now the one-line notice
+  is typed anyway and Claude Code queues it, at most one per run until its turn advances or it reads its messages; the
+  watchdog reminds such a control the same way. Dialogs, takeovers, usage-limit waits and other harnesses are never
+  typed into. **Accepted risk:** a permission prompt that opens just as the notice is typed is approved by its Enter (a
+  live check approved 6 of 33 timed sends). The new space limit `notice_while_working` (default on) turns it off.
+- **Agents can attach files they produced.** The new agent tool `spaceman_attachment_upload` uploads a file from the
+  run's working folder (its worktree) or its own instance folder, such as a screenshot, an image, a log or a report, as
+  an attachment of the space, and returns its ID and `spaceman://attachment/<id>` reference (ADR-0109). The node agent
+  reads the file without following links and never from an instance's harness configuration, and streams it to central
+  over its own connection, so the bytes never pass through the model. The space's upload limit and quota apply, plus a
+  per-run rate limit (30 uploads and 256 MiB per 10 minutes); the type is sniffed from the content, and the upload is
+  audited as the run. Control, worker, KB and dreamer runs have the tool. An upload nothing references is removed after
+  24 hours, as from the web UI.
+- **Agents can attach files to what they create.** `spaceman_human_ask`, `spaceman_message_send`, `spaceman_message_reply` and `spaceman_task_create` take an optional `attachment_ids` array (bare IDs or `spaceman://attachment/<id>`). It goes through the same checks as the REST API: at most 20, each an attachment of the agent's own space. The attachments are listed by `spaceman_human_get`, `spaceman_messages` and `spaceman_task_get` and show in the web UI like any other attachment. `spaceman_task_create` with `from_inbox_item` also copies the item's attachments. A response's attachments are hidden from runs unrelated to the action, like the response itself (fix: they were returned before).
+
+- **A run whose account is refused moves to another account.** With usage-limit failover on, a run whose turn stops
+  because Claude Code's account was refused (StopFailure `authentication_failed`, `oauth_org_not_allowed`,
+  `account_on_hold` or `billing_error`, such as an expired OAuth token) now puts that account on hold, so no run starts
+  or resumes on it in any space, and moves to another eligible account of its pool as at a usage limit (the role's pool,
+  the daily switch budget, holds and the headroom gate apply). Control is told once, naming the problem; with no account
+  to move to, the space's people get one notice too. The hold ends when an operator clears it, when the account's secret
+  is rotated, when another run on the account shows it works (its next turn starts a while after a turn that stopped
+  with no error), or after 6 hours at the latest; the run that was refused never ends it itself. Each of these ends,
+  the expiry included, rechecks the pools the account is in, and a refused run waiting for an account resumes as soon
+  as its pool gains one. With failover off, control is only told. Harbor Pilot runs are unaffected (ADR-0111).
+- **A run stopped by a temporary API error is nudged to continue.** A run still idle 5 minutes after its turn stopped
+  with `overloaded` or `server_error` gets one prompt asking it to continue, at most two per episode (a retry turn that
+  fails again doesn't start a new one); after that, control is told once. New space limit `usage_limit_failure_retry_after_minutes` (default 5, 0: never). A run that
+  stops with `verification_required` is reported to control once (ADR-0111).
 
 ### Fixed
 
+- **Adding an account to a space at its usage limit now moves the waiting runs to it at once.** With usage-limit
+  failover on, a run whose limit found no free account waited for its reset, or for the next probe (an hour or more)
+  when the reset was unknown, even after an operator bound another account; a run kept alive at its limit was never
+  moved. Now binding an account, enabling one, adding one to a role's pool, changing the pool's order or clearing an
+  account's hold, or turning failover on in the space's limits (runs that hit their limit with it off), re-checks the space right away: a parked run resumes on the new account within seconds, and a run kept
+  alive at its limit moves to it at its idle point. Every guard of a switch still applies, to parked runs too (the
+  role's pool, the daily switch budget, a reset within the wait window, holds, the headroom gate), nothing moves with failover off, and Harbor Pilot runs are unaffected. The
+  change is audited (`account.pool_widened`) and control gets one message per re-check that moved something (ADR-0090
+  amendment).
+- **The node agent warns when Claude Code stops at a rate limit that the usage-limit scan doesn't recognise.** A
+  StopFailure hook with `rate_limit` whose transcript scan finds no usage-limit record now logs a warning with the run
+  ID and the harness version. Before, a field renamed by a newer Claude Code would have stopped limit detection
+  silently, leaving runs idle at their limit without parking or switching. Claude Code 2.1.332's record format is
+  checked and recorded in the harness contract: detection still matches it.
 - **An interrupted first-time memory setup is now repaired on the next launch.** A launch that stopped after the checkout's setup began (an error, the deadline, a crash or a restart) left an empty checkout or a shared repository without `main`. The next launch fetches shared `main` into an unborn checkout that has no files of its own (a checkout with staged or untracked files is left for the checkpoint's merge, so nothing local is lost) or seeds it when missing, and a checkpoint creates `main` when the shared repository has none.
 - **A cancelled memory flush no longer leaves `.git/index.lock` in an instance checkout.** Cancelling a flush (a
   shutdown or a dropped connection) signalled the git running in a checkout, and a git stopped while writing the index
@@ -27,6 +106,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   removes an `index.lock` that is older than twice the checkpoint deadline, but only when the instance has no live run
   or is between turns, and never through a symlinked `.git`. The memory status report and the fast-forward checks no
   longer take `index.lock` (`GIT_OPTIONAL_LOCKS=0`), so they no longer make a concurrent checkpoint fail.
+- A human response that was already delivered (accepted by the terminal or fetched by the run) is no longer typed into the terminal again every 5 minutes until it is acknowledged. Only a pending one (neither accepted nor fetched yet) is re-noticed on the timer; a new run that started after it was delivered is noticed once.
 
 ## [0.1.20] - 2026-11-28
 

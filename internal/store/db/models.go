@@ -1208,6 +1208,11 @@ type Run struct {
 	LimitResetsAt      sql.NullInt64
 	LimitSince         sql.NullInt64
 	Failure            string
+	FailureAt          sql.NullInt64
+	FailureSince       sql.NullInt64
+	FailureRetries     int64
+	TurnEndedAt        sql.NullInt64
+	AccountRefused     int64
 }
 
 type RunCredential struct {

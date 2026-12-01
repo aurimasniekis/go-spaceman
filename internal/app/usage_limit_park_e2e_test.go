@@ -160,6 +160,9 @@ func TestUsageLimitParkAndResume(t *testing.T) {
 	if tk := e.task(sp.ID, task.ID); tk.Status != queue.Running || tk.AssigneeRun != w1.ID {
 		t.Fatalf("parked task %+v", tk)
 	}
+	if moving, err := e.c.Fleet.RunMoving(ctx, w1.ID); err != nil || !moving {
+		t.Fatalf("parked run moving %v %v", moving, err)
+	}
 	eventually(t, "control told it parked", func() bool { return systemToControl(t, e, sp.ID, "parked at its usage limit") == 1 })
 
 	// The node goes away; the reset comes.

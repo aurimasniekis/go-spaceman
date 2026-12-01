@@ -1,0 +1,136 @@
+package control
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aurimasniekis/go-spaceman/internal/fleet"
+	"github.com/aurimasniekis/go-spaceman/internal/human"
+	"github.com/aurimasniekis/go-spaceman/internal/messages"
+	"github.com/aurimasniekis/go-spaceman/internal/store"
+)
+
+func (e *peopleEnv) accountFailure(ev fleet.AccountFailureEvent) {
+	e.t.Helper()
+	if err := e.s.W().TxNamed(e.ctx, "account-failure", func(tx *store.Tx) error { return e.sv.OnAccountFailureTx(e.ctx, tx, ev) }); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *peopleEnv) runFailure(ev fleet.RunFailureEvent) {
+	e.t.Helper()
+	if err := e.s.W().TxNamed(e.ctx, "run-failure", func(tx *store.Tx) error { return e.sv.OnRunFailureTx(e.ctx, tx, ev) }); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *peopleEnv) failureNotices(spaceID string) []*human.Action {
+	e.t.Helper()
+	l, err := e.human.List(e.ctx, spaceID, human.ListFilter{})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	var out []*human.Action
+	for _, a := range l {
+		if strings.HasPrefix(a.DedupKey, "account-failure:") {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func containsAll(s string, parts ...string) bool {
+	for _, p := range parts {
+		if !strings.Contains(s, p) {
+			return false
+		}
+	}
+	return true
+}
+
+// ADR-0111: a refused run that is being moved is not announced yet (its resume is); one that stays is announced once,
+// naming the class and why it stays, and with the account held and no account to move to, the space's people get one
+// informational action per account, class and day, saying when the hold ends on its own. Failover off tells control
+// only; control's own refusal is told to the people, never to control. No secret or error text is in any of it.
+func TestAccountFailureNotices(t *testing.T) {
+	e := newPeopleEnv(t)
+	e.sv.msgs = messages.New(e.s, e.aw, e.ch)
+	run := func(id, kind string) *fleet.Run {
+		return &fleet.Run{ID: id, SpaceID: "spc_a", Kind: kind, Role: "implementor", Observed: "running"}
+	}
+	ends := e.clk.Now().Add(fleet.AccountFailureHoldMax)
+
+	e.accountFailure(fleet.AccountFailureEvent{Run: run("run_1", "worker"), Class: "authentication_failed", AccountID: "acc_1", Held: true, HoldEndsAt: ends,
+		Switch: &fleet.AccountSwitch{ID: "asw_1", State: fleet.SwitchPending}})
+	if n := len(e.controlBodies("spc_a")); n != 0 || len(e.failureNotices("spc_a")) != 0 {
+		t.Fatalf("an armed move was announced (%d)", n)
+	}
+
+	ev := fleet.AccountFailureEvent{Run: run("run_2", "worker"), Class: "authentication_failed", AccountID: "acc_1", Held: true, HoldEndsAt: ends,
+		Switch: &fleet.AccountSwitch{ID: "asw_2", State: fleet.SwitchFellBack}, Reason: fleet.SwitchNoEligibleAccount}
+	e.accountFailure(ev)
+	e.accountFailure(ev)
+	got := e.controlBodies("spc_a")
+	if len(got) != 1 || !containsAll(got[0], "run_2", `account "one"`, "authentication_failed", "no other account of its pool", ends.Format(time.RFC3339)) {
+		t.Fatalf("control messages %q", got)
+	}
+	notices := e.failureNotices("spc_a")
+	if len(notices) != 1 || !containsAll(notices[0].Title, `"one"`, "authentication_failed") ||
+		!containsAll(notices[0].Body, "expires on its own at "+ends.Format(time.RFC3339), "rotating its secret ends the hold") {
+		t.Fatalf("people notices %+v", notices)
+	}
+
+	e.accountFailure(fleet.AccountFailureEvent{Run: run("run_3", "worker"), Class: "billing_error", AccountID: "acc_2", Reason: fleet.SwitchFailoverOff})
+	got = e.controlBodies("spc_a")
+	if len(got) != 2 || !containsAll(got[1], "run_3", "failover is off", "The account is not held") {
+		t.Fatalf("control messages %q", got)
+	}
+	if len(e.failureNotices("spc_a")) != 1 {
+		t.Fatal("failover off told the people")
+	}
+
+	e.accountFailure(fleet.AccountFailureEvent{Run: run("run_c", "control"), Class: "account_on_hold", AccountID: "acc_2", Held: true, HoldEndsAt: ends,
+		Reason: fleet.SwitchNoEligibleAccount})
+	if len(e.controlBodies("spc_a")) != 2 || len(e.failureNotices("spc_a")) != 2 {
+		t.Fatalf("control's own refusal: %d messages, %d notices", len(e.controlBodies("spc_a")), len(e.failureNotices("spc_a")))
+	}
+}
+
+// ADR-0111: the move of a refused run is told once, at its resume, naming the class and both accounts.
+func TestAccountFailureMoveNotice(t *testing.T) {
+	e := newPeopleEnv(t)
+	e.sv.msgs = messages.New(e.s, e.aw, e.ch)
+	sw := &fleet.AccountSwitch{ID: "asw_1", Cause: fleet.SwitchCauseAccountFailure, LimitKind: "authentication_failed", FromAccountID: "acc_1", ToAccountID: "acc_2"}
+	w := fleet.LimitWait{ID: "w1", SpaceID: "spc_a", RunID: "run_w1", RunKind: "worker", Role: "implementor", Harness: "claude-code",
+		Cause: fleet.WaitCauseAccountFailure, ResumeAt: e.clk.Now(), CreatedAt: e.clk.Now()}
+	for _, ev := range []fleet.LimitWaitEvent{{Change: fleet.LimitWaitParked, Switch: sw}, {Change: fleet.LimitWaitResumed, NewRunID: "run_new", Switch: sw},
+		{Change: fleet.LimitWaitResumed, NewRunID: "run_new", Switch: sw}} {
+		ev.Wait = w
+		if err := e.s.W().TxNamed(e.ctx, "wait", func(tx *store.Tx) error { return e.sv.OnLimitWaitTx(e.ctx, tx, ev) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := e.controlBodies("spc_a")
+	if len(got) != 1 || !containsAll(got[0], "run_w1", `account "one"`, "authentication_failed", "run run_new on account \"two\"", "asw_1") {
+		t.Fatalf("messages %q", got)
+	}
+}
+
+// ADR-0111: retries that ran out and a class that needs a person are each told once.
+func TestRunFailureNotices(t *testing.T) {
+	e := newPeopleEnv(t)
+	e.sv.msgs = messages.New(e.s, e.aw, e.ch)
+	r := &fleet.Run{ID: "run_1", SpaceID: "spc_a", Kind: "worker", Role: "implementor", Turn: 3}
+	since := e.clk.Now().Add(-20 * time.Minute)
+	ev := fleet.RunFailureEvent{Run: r, Class: "overloaded", Why: fleet.FailureRetriesExhausted, Retries: 2, Since: since}
+	e.runFailure(ev)
+	e.runFailure(ev)
+	e.runFailure(fleet.RunFailureEvent{Run: r, Class: "verification_required", Why: fleet.FailureNeedsPerson})
+	e.runFailure(fleet.RunFailureEvent{Run: &fleet.Run{ID: "run_c", SpaceID: "spc_a", Kind: "control"}, Class: "overloaded", Why: fleet.FailureRetriesExhausted})
+	got := e.controlBodies("spc_a")
+	if len(got) != 2 || !containsAll(got[0], "run_1", "overloaded", "2 retry prompt", since.Format(time.RFC3339), "not held") ||
+		!containsAll(got[1], "run_1", "verification_required", "only a person") {
+		t.Fatalf("messages %q", got)
+	}
+}

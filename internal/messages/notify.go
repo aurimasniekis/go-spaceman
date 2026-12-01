@@ -20,7 +20,8 @@ import (
 
 // NoticeQueue queues idle-gated terminal input for a run (fleet.Service).
 type NoticeQueue interface {
-	QueueNotice(ctx context.Context, tx *store.Tx, runID, text string) (string, error)
+	// QueueNotice queues the notice; working lets the node also type it into a Claude Code turn, which queues it (ADR-0110).
+	QueueNotice(ctx context.Context, tx *store.Tx, runID, text string, working bool) (string, error)
 	KickRun(ctx context.Context, runID string)
 }
 
@@ -38,6 +39,14 @@ type Notifier struct {
 
 	mu   sync.Mutex
 	last map[string]time.Time
+	// queued holds, per run, the turn it was in when a notice was typed into that turn (ADR-0110): Claude Code queues
+	// it, so no other notice goes to the run until its turn advances, it is at its prompt again, or it fetches its
+	// messages. At most one queued notice per run is outstanding. Held in memory: a central restart may add one more.
+	queued map[string]int64
+
+	// WhileWorking reports whether the space's notice_while_working is on (ADR-0110): a Claude Code run in the middle
+	// of a turn is then a notice candidate, and its notice is queued into the turn. Nil: off.
+	WhileWorking func(ctx context.Context, spaceID string) bool
 
 	// ControlWanted is called from the sweep for each active space where something waits for control that no control
 	// has seen and no control run is live (control auto-start, ADR-0056). Nil: nothing is started.
@@ -47,7 +56,7 @@ type Notifier struct {
 // Notice timing.
 const (
 	noticeEvery  = time.Minute     // at most one notice per run per minute
-	noticeRetry  = 5 * time.Minute // an item noticed but not fetched is noticed again after this
+	noticeRetry  = 5 * time.Minute // a pending item (not yet delivered: neither accepted by the terminal nor fetched) is noticed again after this; delivered ones are not
 	sweepEvery   = time.Minute
 	noticePrefix = "SpaceMan:"
 )
@@ -60,9 +69,17 @@ func NewNotifier(svc *Service, q NoticeQueue, log *slog.Logger, c clock.Clock) *
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	n := &Notifier{svc: svc, q: q, log: obs.Component(log, "notifier"), clock: c, wake: make(chan struct{}, 1), last: map[string]time.Time{}}
+	n := &Notifier{svc: svc, q: q, log: obs.Component(log, "notifier"), clock: c, wake: make(chan struct{}, 1), last: map[string]time.Time{}, queued: map[string]int64{}}
 	svc.Kick = n.Kick
+	svc.fetched = n.fetched
 	return n
+}
+
+// fetched forgets a notice queued into the run's turn: the run has read its messages.
+func (n *Notifier) fetched(runID string) {
+	n.mu.Lock()
+	delete(n.queued, runID)
+	n.mu.Unlock()
 }
 
 // Kick asks for a sweep soon.
@@ -124,14 +141,38 @@ func (n *Notifier) Sweep(ctx context.Context) error {
 		}
 	}
 	now := n.clock.Now()
+	// Forget runs that are no longer candidates (ended, limited, blocked): the map keeps only live ones.
+	cand := make(map[string]bool, len(runs))
 	for _, r := range runs {
-		n.mu.Lock()
-		recent := now.Sub(n.last[r.ID]) < noticeEvery
-		n.mu.Unlock()
-		if recent {
+		cand[r.ID] = true
+	}
+	n.mu.Lock()
+	for id := range n.queued {
+		if !cand[id] {
+			delete(n.queued, id)
+		}
+	}
+	n.mu.Unlock()
+	for _, r := range runs {
+		// A Claude Code run in the middle of a turn (working, no kind) takes a notice only where notice_while_working
+		// is on, and only one until its turn advances or it fetches its messages (ADR-0110). A run seen at its prompt
+		// took any notice queued into its last turn.
+		working := r.Status == "working" && r.StatusKind == ""
+		if working && (r.Harness != "claude-code" || n.WhileWorking == nil || !n.WhileWorking(ctx, r.SpaceID)) {
 			continue
 		}
-		sent, err := n.notify(ctx, r, now)
+		n.mu.Lock()
+		recent := now.Sub(n.last[r.ID]) < noticeEvery
+		turn, outstanding := n.queued[r.ID]
+		if !working || outstanding && turn != r.Turn {
+			delete(n.queued, r.ID)
+			outstanding = false
+		}
+		n.mu.Unlock()
+		if recent || outstanding {
+			continue
+		}
+		sent, err := n.notify(ctx, r, now, working)
 		if errors.Is(err, fleet.ErrTakenOver) {
 			continue // an operator has taken over the terminal: the notice waits until the takeover ends (SM-UI-004)
 		}
@@ -145,6 +186,9 @@ func (n *Notifier) Sweep(ctx context.Context) error {
 		if sent {
 			n.mu.Lock()
 			n.last[r.ID] = now
+			if working {
+				n.queued[r.ID] = r.Turn
+			}
 			n.mu.Unlock()
 			n.q.KickRun(ctx, r.ID)
 		}
@@ -167,7 +211,24 @@ func inherited(m db.Message, since int64) bool {
 	return m.State == Available && m.AvailableAt.Valid && m.AvailableAt.Int64 < since && before(m.NoticedAt, since)
 }
 
-func (n *Notifier) notify(ctx context.Context, r db.ListNoticeCandidatesRow, now time.Time) (bool, error) {
+// humanNoticeable reports whether a human response needs a notice typed for it: it wakes the run and is pending and due
+// (or a refused notice cleared it), or it was fetched before the run started and never acknowledged (the inherit case,
+// as for messages). One fetched by the run itself, or one whose notice was accepted, has been shown. since is the
+// run's start; zero disables the inherit case (Waiting).
+func humanNoticeable(x db.ListHumanNotificationsForRow, now time.Time, since int64) bool {
+	if x.Wake != 1 {
+		return false // the policy says not to type into the terminal for it; the run reads it when it checks its messages
+	}
+	switch x.State {
+	case "pending":
+		return due(x.NoticedAt, now) || before(x.NoticedAt, since)
+	case "delivered":
+		return since > 0 && x.DeliveredAt.Valid && x.DeliveredAt.Int64 < since && before(x.NoticedAt, since)
+	}
+	return false
+}
+
+func (n *Notifier) notify(ctx context.Context, r db.ListNoticeCandidatesRow, now time.Time, working bool) (bool, error) {
 	sent := false
 	err := n.svc.s.W().TxNamed(ctx, "messages.notice", func(tx *store.Tx) error {
 		msgs, err := tx.Q.ListMessagesFor(ctx, db.ListMessagesForParams{SpaceID: r.SpaceID, Now: micros(n.svc.now()), RunID: r.ID, Role: r.Role, IsControl: b2i(r.Kind == "control"), Lim: 100})
@@ -186,15 +247,14 @@ func (n *Notifier) notify(ctx context.Context, r db.ListNoticeCandidatesRow, now
 		}
 		var nids []string
 		for _, x := range ns {
-			// wake 0: the policy says not to type into the terminal for it; the run reads it when it checks its messages.
-			if x.Wake == 1 && (due(x.NoticedAt, now) || before(x.NoticedAt, r.Since)) {
+			if humanNoticeable(x, now, r.Since) {
 				nids = append(nids, x.ID)
 			}
 		}
 		if len(mids) == 0 && len(nids) == 0 {
 			return nil
 		}
-		cmd, err := n.q.QueueNotice(ctx, tx, r.ID, noticeText(len(mids), len(nids)))
+		cmd, err := n.q.QueueNotice(ctx, tx, r.ID, noticeText(len(mids), len(nids)), working)
 		if err != nil {
 			return err
 		}

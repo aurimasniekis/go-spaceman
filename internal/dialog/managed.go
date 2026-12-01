@@ -30,11 +30,28 @@ var (
 	// reManagedHeader is the heading of the list of settings the approval is for.
 	reManagedHeader = regexp.MustCompile(`^(Settings requiring approval|Telemetry destinations?):$`)
 	// reManagedApplies is the summary line below the list: what kinds of settings, and how many ("env var ×1", "command
-	// setting ×1, env var ×1"), then a dash and what they can do.
-	reManagedApplies = regexp.MustCompile(`^Approving applies: ([^—]+) — \S.*$`)
-	// reManagedCount is one count in the summary.
-	reManagedCount = regexp.MustCompile(`×(\d+)`)
+	// setting ×1, env var ×1"; every part has a count of at most three digits), then a dash and one of the two known
+	// closing sentences. The whole line is matched, so words after the dash that are not a known sentence leave the line
+	// unexempt and the never-answer list sees them.
+	reManagedApplies = regexp.MustCompile(`^Approving applies: ([a-z]+(?: [a-z]+)* ×\d{1,3}(?:, [a-z]+(?: [a-z]+)* ×\d{1,3})*) — (?:` +
+		regexp.QuoteMeta(managedTailTelemetry) + `|` + regexp.QuoteMeta(managedTailAny) + `)$`)
+	// reManagedCount is one part of the summary's counts, whole.
+	reManagedCount = regexp.MustCompile(`^[a-z]+(?: [a-z]+)* ×(\d{1,3})$`)
 )
+
+// The sentences that close the summary, and the "Only accept if" lines the two known layouts show. Anything else on
+// those lines is not the layout the node knows and is never answered.
+const (
+	managedTailTelemetry = "this redirects where telemetry from this machine is sent."
+	managedTailAny       = "these can run code or redirect traffic on this machine."
+	// managedMaxCount bounds one count in the summary (a list holds at most a few settings).
+	managedMaxCount = 100
+)
+
+var managedOnlyAccept = []string{
+	"Only accept if you recognize this as your organization's telemetry collector.",
+	"Only accept if you trust your organization's IT administration and expect these settings to be configured.",
+}
 
 // managedSettings reads a managed-settings approval and returns the settings it lists, each as one line (a setting
 // wrapped onto following lines is joined). It returns false for anything that is not exactly that layout: the title,
@@ -82,7 +99,8 @@ func managedSettings(d Dialog) ([]string, bool) {
 				state = items
 				continue
 			}
-			if strings.HasPrefix(l, "· ") || strings.HasSuffix(l, ":") || isOptionOrFooter(d, raw) {
+			if strings.HasPrefix(l, "· ") || strings.HasSuffix(l, ":") || strings.HasPrefix(l, "Approving applies:") ||
+				isOptionOrFooter(d, raw) {
 				return nil, false
 			}
 			hasIntro = true
@@ -102,21 +120,27 @@ func managedSettings(d Dialog) ([]string, bool) {
 					return nil, false
 				}
 				state = options
-			case strings.HasPrefix(l, "· ") || strings.HasSuffix(l, ":"):
-				return nil, false
 			case strings.HasPrefix(l, "Approving applies:"):
 				m := reManagedApplies.FindStringSubmatch(l)
 				if m == nil || counted >= 0 {
 					return nil, false
 				}
 				counted = 0
-				for _, c := range reManagedCount.FindAllStringSubmatch(m[1], -1) {
+				for _, part := range strings.Split(m[1], ", ") {
+					c := reManagedCount.FindStringSubmatch(part)
+					if c == nil {
+						return nil, false
+					}
 					n, err := strconv.Atoi(c[1])
-					if err != nil || n < 1 {
+					if err != nil || n < 1 || n > managedMaxCount {
 						return nil, false
 					}
 					counted += n
 				}
+			case slices.Contains(managedOnlyAccept, l):
+				// the known "Only accept if …" line
+			default:
+				return nil, false // any other prose, a list or a heading
 			}
 		case options:
 			if !isOptionOrFooter(d, raw) {

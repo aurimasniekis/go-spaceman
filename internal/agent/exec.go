@@ -181,7 +181,7 @@ func (a *Agent) command(ctx context.Context, c proto.Command) {
 			return
 		}
 		// Under the instance's input gate: a fast-forward of its memory checkout (ADR-0094) finishes first.
-		if err := a.mem.deliverInput(r, func() error { return a.o.Runner.Send(ctx, r.TerminalID, p.Text, !p.Force) }); err != nil {
+		if err := a.mem.deliverInput(r, func() error { return a.o.Runner.Send(ctx, r.TerminalID, p.Text, inputGate(p)) }); err != nil {
 			reason := "send failed"
 			if errors.Is(err, runner.ErrBusy) {
 				reason = "the program is busy; input not delivered (safe input)"
@@ -1349,4 +1349,16 @@ func spaceInstances(space string) []string {
 		}
 	}
 	return out
+}
+
+// inputGate is how a run.input command is gated: forced input (an operator's) types at once, a notice waits for a
+// program that takes it, and one marked Working may also be queued into a Claude Code turn (ADR-0110).
+func inputGate(p proto.InputPayload) runner.Gate {
+	switch {
+	case p.Force:
+		return runner.GateNone
+	case p.Working:
+		return runner.GateQueued
+	}
+	return runner.GateIdle
 }

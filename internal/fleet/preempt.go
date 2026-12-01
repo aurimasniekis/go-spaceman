@@ -78,7 +78,7 @@ func (svc *Service) NoticeWorkerTx(ctx context.Context, tx *store.Tx, spaceID, r
 	if _, on, err := activeTakeover(ctx, tx.Q, r.ID, tx.Now); err != nil || on {
 		return false, err
 	}
-	if _, err := svc.QueueNotice(ctx, tx, r.ID, text); err != nil {
+	if _, err := svc.QueueNotice(ctx, tx, r.ID, text, false); err != nil {
 		return false, err
 	}
 	return true, nil

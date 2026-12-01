@@ -169,6 +169,30 @@ for this inspection. Real-run evidence is recorded in `docs/TRACEABILITY.md` onc
     end in " still running" too ("fork still running"); matching the suffix alone would type a notice into a turn in
     progress. Only the count wording is trusted because only it is generated from task counts, not written by the model.
     `TestClassifyBackground` keeps the known wordings and the free-text look-alikes.
+  - **Typed input during a turn (2.1.332 with herdr-core 0.1.17, live, 2026-11-30; isolated core, a local fake API
+    scripting the replies, `--permission-mode default`, no model or credentials).** Asked for by the plan to type notices
+    into a `working` program (rely on Claude Code's queue). Findings:
+    - **While a tool runs or the model streams, text plus Enter is queued, not submitted and not interrupting.** The
+      screen shows the line with "Queued · ctrl+enter to send now" and the prompt "Press up to edit queued messages";
+      the transcript gets `queue-operation` `enqueue`/`dequeue` records. A running `Bash` call finished normally
+      (`is_error: false`) and the queued line reached the model inside the running turn, appended to the next
+      `tool_result` as "The user sent a new message while you were working: …". During a streamed reply (12 s) the
+      stream was not cut, and the queued line became the next user turn as soon as the reply ended; the status went
+      from `working` straight to `done` and the turn counter advanced once for both.
+    - **A permission dialog reports `blocked` with kind `permission`, and the core refuses `terminal.send` then**
+      (`if: working` and ungated alike: "t1 is blocked (permission)", unless `force`).
+    - **But a dialog that opens between the core's check and its Enter is answered.** The core checks the status,
+      pastes, and presses Enter about 250 ms later. With a scripted `tool_use` that needs approval arriving about 1 s
+      into a turn, a notice sent while the status still read `working` approved the dialog ("1. Yes", the default) in
+      **6 of 33 sends** at offsets of 500–1,400 ms after the turn began, all six at 950–980 ms: the command ran (`tool_result`
+      `is_error: false`, its file created) and the notice text was lost. Sends earlier than that were queued and the
+      dialog waited; later ones were refused as `blocked`. No SpaceMan-side status check can close this window: it
+      is inside `terminal.send` and inside Claude Code's input handling.
+    - **Consequence (ADR-0110):** the operator accepted this risk (2026-11-30). With `notice_while_working` on (the
+      default), notices are typed into a Claude Code program reporting `working` with no kind (herdr-core `if:
+      working`), at most one per turn; never into `blocked` or any kind. Closing the window needs the core to re-check
+      the status at Enter (or a harness-native queue that is not terminal input). The same window exists, much narrower, for a `done` or `background` program whose own
+      background-task notification starts a turn that reaches an approval within the same ~250 ms.
 - **Hidden flags:** `--channels`, `--dangerously-load-development-channels` (strings only, so **not** relied on until verified).
 - **Print mode:** `-p`, `--output-format stream-json`, `--max-budget-usd`. Used only by opt-in real tests, never for managed runs, which are interactive in hc.
 
@@ -608,6 +632,25 @@ interrupts a keep-alive run, and T7's park ends the process, so neither depends 
   `account_switch` cancel reason for auto-continue. ADR-0079 failover (off by default) is verified with real
   accounts before it is relied on (T6/T7).
 
+### `--resume` that fails (live, 2.1.317, no model, no credentials)
+
+Question (unverified cause 5 of the stuck-run investigation): does a run whose `--resume` fails sit at an empty prompt,
+unseen? **No: the process exits.** Checked on **2.1.317** (the version installed on the node; **2.1.332 was not
+available to run, so it is not verified there**) in a throwaway `HOME` and `CLAUDE_CONFIG_DIR`, with onboarding and the
+trust dialog pre-accepted, an API address nothing listens on and a dummy token. The resume fails before any request.
+
+- Cases: no transcript for the id; an empty transcript file; a garbage file (`this is not json`); a transcript whose
+  last line is cut off. **All four behave the same** (the cut-off one is treated as not found too).
+- Interactive under a pseudo-terminal with stdin held open: prints `No conversation found with session ID: <id>` and
+  `Resume this session with: claude --resume <id>`, then **exits with status 1 in 0.6–0.9 s**. No prompt is drawn.
+- Print mode (`-p hi --resume <id>`): prints the same first line to stderr and exits 1.
+- So a failed resume ends the process like any other short-lived run; it is not an idle, unseen prompt. A node that
+  watches the run's process sees an exit with status 1 and the line above (a node-side detection needs nothing new;
+  whether the control plane surfaces a run that exits within a second of start is the existing exit handling, not
+  checked here).
+- Opt-in test: `TestRealClaudeResumeFailureExits` (`test/real`, `SPACEMAN_REAL=1`, tag `real`) asserts exit within 20 s,
+  non-zero status and the message, for the four cases. Rerun it on 2.1.332 to extend this to that version.
+
 ### Gateway runs: Harbor Pilot's 429 (live, 2.1.323 against Harbor Pilot v0.1.6 `serve --demo`)
 
 Setup: a credential minted on the demo's `claude-code-laptop` binding; Claude Code interactive in an isolated tmux
@@ -634,6 +677,50 @@ Quota board).
   `budget <name> is exhausted `), both from Harbor Pilot's source (`harbor-pilot.md`).
 - Claude Code's retry count comes from `CLAUDE_CODE_MAX_RETRIES` (default 10 attempts, as observed); SpaceMan doesn't
   set it.
+
+## Usage limits on 2.1.332 (2026-11-30)
+
+Re-check of the section above for ADR-0079, after an operator report of runs sitting idle at a limit. The node runs
+Claude Code **2.1.332** (`<data dir>/harness/claude-code/2.1.332/claude`). **Labels** as above: **transcripts** = 481
+files under the spaces' `instances/<ins>/claude/projects/<proj>/*.jsonl`, every record `version: "2.1.332"`, written
+2026-11-28 to 2026-11-30, scanned read-only with `python3 -I` (keys, enum values and counts only; nothing private is
+copied here); **binary** = read from the 2.1.332 binary, not exercised.
+
+**Unchanged (what the scan reads):**
+- Error path: 13 records, all `five_hour`, each with `isApiErrorMessage: true`, `error: "rate_limit"`, `apiErrorStatus:
+  429`, `apiError: "usage_limit_reached"` and an integer `resetsAt` in both `quotaLimits` and
+  `apiErrorParams.rate_limit_info` (**transcripts**).
+- Wrap-up path: `usageLimitNote` `wrap_up` (13) and `release` (11) on meta user records; the binary still has
+  `wrap_up`, `release` and `near_limit` (**transcripts**, **binary**).
+- Auto-continue: 9 `origin.kind: "auto-continuation"` turns (`turnOrigin: "auto_continuation"`) (**transcripts**).
+- StopFailure `error` values: the same 13 as 2.1.325 (**binary**). No other API-error record appears in these
+  transcripts: no overload, server or authentication error was recorded in the period.
+- The node agent's journal had a limit for every limit event above, on the right run, with the transcript's `since`.
+
+**New fields, not read:** the error record adds `apiErrorType: "rate_limit_error"`, `madeBy` (`"other"` on the error
+record, `"model"` on replies), `perTurnEffort`, `dataFlowOn` and `session_id`; `quotaLimits` sometimes adds
+`lowPriorityOffer`, `lowPriorityMaxWaitSeconds` and `lowPriorityRetryAfterSeconds` (**transcripts**). The test
+`TestLimitParserClaude2_1_332` (internal/agent) feeds these shapes to the scan.
+
+**Changed wording (never parsed):**
+- Arm: "Usage limit reached · set to continue automatically at <t>" (was "… continuing automatically at …"), and "Usage
+  limit reached again · set to continue automatically …" (**transcripts**).
+- A **cancel** record: "Automatic continue cancelled · /rate-limit-options to wait again", 10 times. In all 10 the node
+  journal shows the run killed 15–16 s later, and in 8 a new run of the same instance followed within 2 minutes. This is
+  SpaceMan's interrupt before it parks a run or switches its account (ADR-0079, ADR-0090). It cancels the timer, which is
+  intended because the process ends anyway. In the other 2, no run of the instance followed. The node can't tell whether
+  the wait was cancelled, the task moved, or control or an operator stopped the run (**transcripts** + node journal).
+- Other stop and cancel reasons in the binary (**binary**): "your login changed or ended · send a prompt to continue",
+  "the continuation was blocked before it reached the model … send a prompt to continue", "stopped after repeated
+  usage-limit hits", "the usage limit now resets more than 24 hours out", "Automatic continue was turned off", and
+  "exited during the wait" / "relaunched during the wait". **In each of these the process stays up (or comes back)
+  without a timer, and the transcript still shows the limit open.** A run that stays alive this way waits for typed
+  input. ADR-0079 keeps it limit-waiting until `since + keep_alive_max`, even when the reset has passed.
+
+**Drift guard:** a StopFailure with `error: "rate_limit"` whose scan reads the transcript and finds no open limit
+now logs a warning on the node ("claude stopped at a rate limit but its transcript holds no recognised usage-limit record"), with the run ID and
+the harness version only. A renamed field then shows up in the node log. A plain 429 that outlived Claude Code's retries
+also logs it.
 
 ## Status line and StopFailure hook (2.1.325, live, no credentials)
 

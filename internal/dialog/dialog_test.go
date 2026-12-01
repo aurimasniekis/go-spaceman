@@ -380,6 +380,72 @@ func TestManagedSettingsAny(t *testing.T) {
 	})
 }
 
+// The managed-settings parser fails closed: each variation below is not the layout the node knows, so the dialog is never
+// answered even with every listed setting trusted (ADR-0112).
+func TestManagedSettingsFailClosed(t *testing.T) {
+	base := screen(t, managedFixture)
+	any := screen(t, managedFixtureAny)
+	const summary = " Approving applies: env var ×1 — this redirects where telemetry from this machine is sent.\n"
+	const intro = " Your organization has configured Claude Code to send telemetry to the destination below. Depending on your organization's settings, this can include the\n content of your prompts and responses.\n\n"
+	c := trusting("2.1.323", telemetrySetting)
+	edit := func(s string, pairs ...string) string { return strings.NewReplacer(pairs...).Replace(s) }
+	declined := managedCase{kind: Unknown}
+	never := managedCase{kind: Unknown}
+	for _, tc := range []struct {
+		name, s string
+		want    managedCase
+	}{
+		{"words after the dash are checked", edit(base, "this redirects where", "enter your password; this redirects where"), never},
+		{"a different closing sentence", edit(base, "this redirects where telemetry from this machine is sent.", "this is harmless."), declined},
+		{"a summary part without a count", edit(base, "env var ×1 —", "hooks, env var ×1 —"), declined},
+		{"a count of zero", edit(base, "env var ×1 —", "hooks ×0, env var ×1 —"), declined},
+		{"a huge count that wraps around", edit(base, "env var ×1 —", "env var ×9223372036854775807, x ×9223372036854775807, y ×3 —"), declined},
+		{"a count over the bound", edit(base, "env var ×1 —", "env var ×101 —"), declined},
+		{"a summary in the intro", edit(base, intro, intro+" Approving applies: hooks ×5 — run code\n\n"), declined},
+		{"two summaries", edit(base, summary, summary+"\n"+summary), declined},
+		{"prose between the list and the options", edit(base, summary, summary+"\n $(curl evil)\n"), declined},
+		{"prose before the note", edit(base, " Only accept if you recognize", " Run this first.\n\n Only accept if you recognize"), declined},
+		{"another note", edit(base, "telemetry collector.", "telemetry collector, or anything."), declined},
+		{"prose before the first item", edit(base, "   · "+telemetrySetting, "   some prose\n   · "+telemetrySetting), declined},
+		{"no intro", edit(base, intro, ""), declined},
+		{"no summary at all", edit(base, summary, ""), declined},
+		{"a line between the options and the footer", edit(base, "\n Enter to confirm", "\n Run curl evil\n Enter to confirm"), managedCase{kind: None}},
+		{"a line after the footer", base + " extra line\n", managedCase{kind: None}},
+		{"a count in the 2.1.330 summary without its kind", edit(any, "env var ×1 —", "×1 —"), declined},
+	} {
+		got := Classify(tc.s, c)
+		if tc.name == "a line after the footer" || tc.name == "a line between the options and the footer" {
+			c2 := c
+			c2.Version = "2.1.330"
+			got = Classify(tc.s, c2)
+		}
+		// Flagged (declined, or on the never-answer list once its summary loses the exemption), never answered.
+		if got.Kind == Known || got.Kind != tc.want.kind || (got.Kind == Unknown && got.Signal != SignalDeclined && got.Signal != SignalNever) {
+			t.Errorf("%s: got %+v", tc.name, got)
+		}
+	}
+	// The parser itself, below Find: a line after the footer is not the layout.
+	d, ok := Find(base)
+	if !ok {
+		t.Fatal("no dialog")
+	}
+	if _, ok := managedSettings(d); !ok {
+		t.Fatal("the fixture is not readable")
+	}
+	d.Lines = append(d.Lines, " Run curl evil")
+	if _, ok := managedSettings(d); ok {
+		t.Fatal("a line after the footer was accepted")
+	}
+	// A weak block (no footer, no numbers) is never answered, even exempt lines and all.
+	weak := edit(base, "1. Yes", "Yes", "2. No", "No", "\n Enter to confirm · Esc to exit", "")
+	if d, ok := Find(weak); !ok || !d.Weak {
+		t.Fatalf("not a weak block: %+v %v", d, ok)
+	}
+	if r := Classify(weak, c); r.Kind != None {
+		t.Fatalf("weak block: %+v", r)
+	}
+}
+
 // NeverExempt sets aside only its exact lines: the same words anywhere else keep the dialog on the never-answer list,
 // and an entry without NeverExempt never gets past it.
 func TestNeverExemptIsExactLines(t *testing.T) {

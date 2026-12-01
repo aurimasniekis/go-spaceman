@@ -57,14 +57,14 @@ type UsageLimit struct {
 	Scope      string     `json:"scope" enum:"account,gateway"`
 	AccountID  string     `json:"account_id,omitempty"`
 	GatewayRef string     `json:"gateway_ref,omitempty" doc:"harbor-pilot (a quota exhaustion: the whole connection) or harbor-pilot:project:<id> (a project's budget)"`
-	Kind       string     `json:"kind" enum:"five_hour,seven_day,seven_day_opus,seven_day_sonnet,seven_day_overage_included,overage,gateway_quota,gateway_budget,unknown"`
+	Kind       string     `json:"kind" enum:"five_hour,seven_day,seven_day_opus,seven_day_sonnet,seven_day_overage_included,overage,gateway_quota,gateway_budget,unknown,authentication_failed,oauth_org_not_allowed,account_on_hold,billing_error" doc:"The usage-limit window, or the StopFailure class that refused the account (authentication_failed, oauth_org_not_allowed, account_on_hold, billing_error; source stop_failure, ADR-0111)"`
 	ResetsAt   *time.Time `json:"resets_at,omitempty" doc:"Absent when unknown"`
 	CheckAt    *time.Time `json:"check_at,omitempty" doc:"When a hold with an unknown reset is next probed"`
-	Source     string     `json:"source" enum:"transcript,quota_board,budget_status,operator"`
+	Source     string     `json:"source" enum:"transcript,quota_board,budget_status,operator,stop_failure"`
 	FirstRunID string     `json:"first_run_id,omitempty"`
 	SeenAt     time.Time  `json:"seen_at"`
 	ClearedAt  *time.Time `json:"cleared_at,omitempty"`
-	ClearedBy  string     `json:"cleared_by,omitempty" doc:"run:<id> (a run of this space reported the limit over), evidence (a run of another space did, or the window it was seen in ended), expired (its window passed with no reset seen), reset, quota_board or budget_status (Harbor Pilot showed it recovered), or who cleared it"`
+	ClearedBy  string     `json:"cleared_by,omitempty" doc:"run:<id> (a run of this space reported the limit over), evidence (a run of another space did, or the window it was seen in ended), expired (its window passed with no reset seen), reset, quota_board or budget_status (Harbor Pilot showed it recovered), secret_rotated (the account's secret was replaced), or who cleared it"`
 	Version    int64      `json:"version,omitempty"`
 }
 
@@ -104,7 +104,7 @@ type LimitWait struct {
 	// SwitchToAccountID is the account the resume uses instead of the parked run's (an account switch, ADR-0090).
 	SwitchToAccountID string    `json:"switch_to_account_id,omitempty" doc:"The account the resume uses instead of the parked run's (an account switch)"`
 	AccountSwitchID   string    `json:"account_switch_id,omitempty" doc:"The account switch this wait belongs to"`
-	Cause             string    `json:"cause,omitempty" enum:"agent_restart,switch_back" doc:"Why the wait exists when it is not a usage limit: agent_restart, the run ended stopped_by_restart while wanted (ADR-0098); switch_back, the run was parked to move back to its original account (ADR-0105)"`
+	Cause             string    `json:"cause,omitempty" enum:"agent_restart,switch_back,account_failure" doc:"Why the wait exists when it is not a usage limit: agent_restart, the run ended stopped_by_restart while wanted (ADR-0098); switch_back, the run was parked to move back to its original account (ADR-0105); account_failure, the run was parked to move off an account that refused it (ADR-0111)"`
 	Version           int64     `json:"version"`
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`

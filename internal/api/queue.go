@@ -159,7 +159,7 @@ func RegisterQueue(svc *queue.Service, ib *inbox.Service) func(api huma.API, d *
 						item = it
 						ci.OriginKind, ci.OriginID = "inbox_item", it.ID
 						for _, att := range it.Attachments {
-							if !slices.Contains(ci.AttachmentIDs, att.ID) && len(ci.AttachmentIDs) < 20 {
+							if !slices.Contains(ci.AttachmentIDs, att.ID) { // more than 20 in all is refused by Create, not cut
 								ci.AttachmentIDs = append(ci.AttachmentIDs, att.ID)
 							}
 						}

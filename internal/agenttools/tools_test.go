@@ -30,6 +30,7 @@ type fx struct {
 	ctx  context.Context
 	r    *Registry
 	d    Deps
+	s    *store.Store
 	ctrl *fleet.RunPrincipal
 	wrk  *fleet.RunPrincipal
 	diag *fleet.RunPrincipal
@@ -47,6 +48,7 @@ func newFx(t *testing.T) *fx {
 		for _, q := range []string{
 			`INSERT INTO nodes (id, name, state, created_at, created_by, updated_at) VALUES ('nod_1', 'n1', 'active', 0, 't', 0)`,
 			`INSERT INTO spaces (id, slug, name, node_id, state, workdir, created_at, created_by, updated_at) VALUES ('spc_a', 'aaa', 'A', 'nod_1', 'active', 'a', 0, 't', 0)`,
+			`INSERT INTO spaces (id, slug, name, node_id, state, workdir, created_at, created_by, updated_at) VALUES ('spc_b', 'bbb', 'B', 'nod_1', 'active', 'b', 0, 't', 0)`,
 		} {
 			if _, err := tx.SQL.ExecContext(context.Background(), q); err != nil {
 				return err
@@ -59,7 +61,7 @@ func newFx(t *testing.T) *fx {
 	p := func(id, kind, role string) *fleet.RunPrincipal {
 		return &fleet.RunPrincipal{RunID: id, SpaceID: "spc_a", Kind: kind, Role: role, InstanceID: "ins_" + id}
 	}
-	return &fx{t: t, ctx: context.Background(), r: New(d), d: d, ctrl: p("run_c", KindControl, "control"), wrk: p("run_w", KindWorker, "implementor"),
+	return &fx{t: t, ctx: context.Background(), r: New(d), d: d, s: s, ctrl: p("run_c", KindControl, "control"), wrk: p("run_w", KindWorker, "implementor"),
 		diag: p("run_d", KindDiagnostic, "diagnostic")}
 }
 

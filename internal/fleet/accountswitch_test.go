@@ -119,6 +119,39 @@ func (e *switchEnv) armAndPark(run string) db.AccountSwitch {
 	return sw
 }
 
+// RunMoving is true for a run with an armed (pending) switch and for one parked in a limit wait, false otherwise.
+func TestRunMoving(t *testing.T) {
+	e := newSwitchEnv(t)
+	moving := func(run string) bool {
+		t.Helper()
+		got, err := e.svc.RunMoving(e.ctx, run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	e.running("run_a", "worker", 1)
+	if moving("run_a") {
+		t.Fatal("a plain run is moving")
+	}
+	e.report("run_a", "working", 1, e.limit(proto.LimitFiveHour, dur(3*time.Hour)))
+	if sw := e.switchOf("run_a"); sw.State != SwitchPending || e.count(`SELECT count(*) FROM limit_waits WHERE run_id = 'run_a'`) != 0 {
+		t.Fatalf("setup: %+v", sw)
+	}
+	if !moving("run_a") {
+		t.Fatal("a run with an armed switch is not moving")
+	}
+	e.report("run_a", "working", 1, &proto.RunLimit{Kind: proto.LimitFiveHour, Since: e.clk.Now(), Cleared: true})
+	if moving("run_a") {
+		t.Fatal("a run whose switch was cancelled is moving")
+	}
+	e.running("run_b", "worker", 2)
+	e.armAndPark("run_b")
+	if e.count(`SELECT count(*) FROM limit_waits WHERE run_id = 'run_b'`) != 1 || !moving("run_b") {
+		t.Fatal("a run parked in a wait is not moving")
+	}
+}
+
 // ADR-0090 §3.4, the whole path: a worker that reaches its 5-hour limit while busy has a switch armed (pending) to the
 // pool's other account; control isn't told yet and nothing stops the run. At its idle point the run is parked with a
 // wait due at once on the target, and stopped. The job resumes it at once as a new run of the same instance on acc_2
