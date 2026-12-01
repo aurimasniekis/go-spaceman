@@ -168,6 +168,39 @@ step: building the launch, writing its files (settings, skills, login, secrets) 
 process can already change much else the node runs, so the cache is no boundary against it. Re-hashing every launch
 would not close that gap either, and it would cost a 340 MB read per run.
 
+## Organisation managed settings
+
+If your Claude Code accounts belong to a Team or Enterprise organisation whose administrators push server-managed
+settings that can run code or redirect traffic (a telemetry collector, a plugin marketplace's mods), a run logged in
+with a `claude setup-token` token stops at **Managed settings require approval** every time a new instance starts. The
+node flags it `blocked_on_dialog`, because it never accepts a setting on its own.
+
+The dialog lists each setting it asks about:
+
+```text
+ Settings requiring approval:
+   · extraKnownMarketplaces["acme-toolkit"].listedMods: code from your organization will run
+   · OTEL_EXPORTER_OTLP_ENDPOINT=https://collector.example.com/prod
+```
+
+If you trust them, copy each line, without the bullet, into the agent configuration:
+
+```yaml
+harness:
+  claude:
+    trusted_managed_settings:
+      - 'extraKnownMarketplaces["acme-toolkit"].listedMods: code from your organization will run'
+      - OTEL_EXPORTER_OTLP_ENDPOINT=https://collector.example.com/prod
+```
+
+The node then chooses **Yes, I trust these settings** when every setting the dialog lists is on the list (whitespace is
+ignored, so a line the terminal wrapped still matches) and the summary below the list counts exactly those settings. A
+dialog with any other setting, such as a changed URL, another marketplace or hooks, still flags the run, and you add
+that line once you have checked it. A setting whose text contains a word on the never-answer list (a credential or an
+API key, say) is never answered. The list applies to runs launched after the agent restarts with it. Your
+organisation's settings may send prompts and responses to its collector and run its code on the node: list them only if
+that is what you and your organisation intend (ADR-0112).
+
 ## Verified
 
 - **Simulated** (`internal/agent`, `internal/harness/dist`, run on every check): an `httptest` fake release server and
