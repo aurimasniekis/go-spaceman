@@ -223,6 +223,10 @@
 - **Cost figures are the harness's own estimates** at list prices; SpaceMan has no price list and cannot enforce
   spending limits from usage that arrives after the fact. Budgets (ADR-0036) warn and stop new runs once reported usage
   passes them; runs already started can go past a budget, and runs with unknown usage are not counted.
+- **A final usage report can still be lost** when the node agent dies between the run's end and journaling it, and is
+  given up after 30 days without central's acknowledgement. A late one is booked in the hour it arrives, so hourly
+  series can show a run's last growth late; totals are right. Runs that ended before protocol minor 18 are not
+  backfilled (ADR-0112).
 
 ## Limits and schedules
 - **Budgets are windows over runs started in the last 24 hours**, not calendar days or billing periods.

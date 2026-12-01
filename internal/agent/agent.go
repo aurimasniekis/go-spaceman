@@ -170,6 +170,10 @@ type Agent struct {
 	// (helloRuns): the follow-up reports it, so the connection's reconcile does not report it inline (finalAck).
 	followSnap map[string]int64
 	connCtx    context.Context
+	// usageResend is the one timer that resends unacknowledged final usage reports while connected (usagefinal.go),
+	// guarded by usageResendMu.
+	usageResendMu sync.Mutex
+	usageResend   *time.Timer
 	// minor is the negotiated protocol minor version of the current connection.
 	minor int
 	// toolCalls are the agent tool calls waiting for central's result, by call ID.
@@ -264,8 +268,9 @@ type Agent struct {
 // advertising proto.MaxMinor would claim every minor central adds later, before this agent speaks it (ADR-0093). Raise it
 // together with the code that handles the new minor. 16 is proto.MinorWorktreeRemove (space.worktree.remove, handled in
 // worktree_cmd.go); below it central refuses every worktree removal for this node. 17 is proto.MinorAttachmentUpload
-// (attachment.stage parts of spaceman_attachment_upload, upload.go).
-const agentMaxMinor = 17
+// (attachment.stage parts of spaceman_attachment_upload, upload.go). 18 is proto.MinorUsageAck (final usage reports
+// journaled and sent again until usage.ack, usagefinal.go).
+const agentMaxMinor = 18
 
 // helloMaxMinor is the minor the hello advertises; a variable only so a test can tell it apart from proto.MaxMinor.
 var helloMaxMinor = agentMaxMinor
@@ -556,6 +561,7 @@ func (a *Agent) session(ctx context.Context) error {
 		a.mu.Lock()
 		a.conn, a.connected, a.lostAt, a.heldReports = nil, false, a.now(), nil
 		a.mu.Unlock()
+		a.stopUsageResend()
 		a.poke()
 	}()
 	hbCtx, hbCancel := context.WithCancel(ctx)
@@ -603,6 +609,7 @@ func (a *Agent) session(ctx context.Context) error {
 			go a.resendRelocationReports(hbCtx)
 			go a.resendRoleRenames(hbCtx)
 			go a.resendDialogs(hbCtx)
+			a.goTrack(func() { a.resendUsageFinals(hbCtx) })
 			a.goTrack(func() { a.capsAfterHello(hbCtx, helloCaps) })
 			go a.reportAllHookData(hbCtx)
 			if len(follow) > 0 {
@@ -688,6 +695,11 @@ func (a *Agent) session(ctx context.Context) error {
 			var ack proto.MemoryRenamedAck
 			if err := env.Decode(&ack); err == nil {
 				go a.track(func() { a.roleRenamedAck(context.WithoutCancel(ctx), ack) })
+			}
+		case proto.TypeUsageAck:
+			var ack proto.UsageAck
+			if err := env.Decode(&ack); err == nil {
+				go a.track(func() { a.usageAcked(context.WithoutCancel(ctx), ack) })
 			}
 		case proto.TypeMemoryFlush:
 			var req proto.MemoryFlush

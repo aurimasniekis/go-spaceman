@@ -93,7 +93,8 @@ stopped, failed or moved.
 Budgets use the usage the harnesses report. That usage arrives late, often only when a run ends, or not at all (Codex
 reports none). SpaceMan therefore never claims a hard currency limit: a budget warns and stops **new** runs once the
 reported usage passes it. Runs in progress are never stopped, and runs with unknown usage are shown as unknown, not
-counted as zero.
+counted as zero. A run's final usage that does not reach central (a dropped connection) is sent again until it does,
+so it arrives late rather than never.
 :::
 
 - The window is the last 24 hours, rolling, over runs started in it.

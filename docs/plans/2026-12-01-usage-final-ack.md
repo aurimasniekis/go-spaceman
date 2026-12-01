@@ -1,6 +1,8 @@
 # Design note: acknowledged final usage reports, and no change entry for a repeat report
 
 - **Status:** amended after the Opus review, 2026-12-01 (§6 answered). Phase 1 of the task from the #461 review: no code changes yet.
+- **Phase 2:** implemented as ADR-0112. One deviation: `usage_finals` also has `created_at`, because `updated_at` moves
+  with every resend and could never reach the 30-day drop.
 - **Base:** `next/v0.1.21` at 533dc643. Every **[code]** fact below was read there.
 - **Outcome wanted:** (1) a lost final usage report is recovered, so `run_usage.final` becomes 1 and the run's last
   growth is booked; (2) a usage report that changes nothing writes no run change entry.
@@ -96,7 +98,7 @@
   transaction at central, which a reconnect would never trigger.
 - `usage.ack` for a known run marks the row acked (with or without `Error`); an ack for an unknown run is ignored.
 - Side effect: a late resend books its delta into the hour bucket of the resend (arrival time), not of the run's end, and
-  under the run's account (the report names it). Hourly series can therefore show the last growth of a run later than it
+  under the run's account (`runAccount(r)`: the account of the run's launch spec, not anything in the report). Hourly series can therefore show the last growth of a run later than it
   happened; totals are right.
 - Windows in a resent report may be old: central already drops windows older than its validation bounds
   (`validWindow`), and `account_windows` keeps the newest observation, so a late resend cannot move them back.
@@ -118,7 +120,7 @@
   must wrap both branches, so an unchanged report is refused on the HP-replacement path too. `kept` is then 0 for an
   unchanged report and `updated_at` is not rewritten.
 - `models_json` is compared as text, so the node must encode it deterministically (a fixed model order, stable key
-  order). Phase 2 confirms that (`usageFor` sorts the models) and tests the same report built twice; a different order
+  order). Phase 2 confirms that (`claudeUsage`, `internal/agent/usage.go:116`, sorts the models) and tests the same report built twice; a different order
   would only cost one extra change entry, never a wrong total.
 - `kept == 0` now means either "the row is final (or HP refused)" or "unchanged"; the two need different handling.
   The transaction must read the row's `final` (a `RETURNING final` on the upsert, or a read in the same transaction)

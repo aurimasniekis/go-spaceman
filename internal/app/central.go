@@ -1260,9 +1260,10 @@ type usageWithBudgets struct {
 	limits *limits.Service
 }
 
-func (u usageWithBudgets) Report(ctx context.Context, nodeID string, rep proto.UsageReport) {
-	u.Service.Report(ctx, nodeID, rep)
+func (u usageWithBudgets) Report(ctx context.Context, nodeID string, rep proto.UsageReport) (proto.UsageAck, bool) {
+	ack, settled := u.Service.Report(ctx, nodeID, rep)
 	u.limits.OnUsage(ctx, rep.RunID)
+	return ack, settled
 }
 
 // newTelegramNotifier builds the notifier from the services the bot already runs on. Its sender is the live bot's,

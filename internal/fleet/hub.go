@@ -264,7 +264,8 @@ func (h *Hub) dropMint(runID string, j *mintJob) {
 
 // UsageStore is central's usage and transcript storage as the hub sees it.
 type UsageStore interface {
-	Report(ctx context.Context, nodeID string, rep proto.UsageReport)
+	// Report stores a usage report; settled is false when it failed in a way that may pass (no usage.ack is sent).
+	Report(ctx context.Context, nodeID string, rep proto.UsageReport) (ack proto.UsageAck, settled bool)
 	Chunk(ctx context.Context, nodeID string, ch proto.TranscriptChunk) proto.TranscriptAck
 }
 
@@ -777,9 +778,18 @@ func (h *Hub) handle(ctx context.Context, s *session, env proto.Envelope) error 
 			return err
 		}
 		rep = rep.ForMinor(s.minor)
-		if h.Usage != nil {
-			h.spawn(func() { h.Usage.Report(context.WithoutCancel(ctx), s.nodeID, rep) })
-		}
+		// From minor 18 a final report is answered once it is settled (ADR-0112); a report that failed in a way that may
+		// pass is not, so the node sends it again. Idle reports are never answered.
+		answer := rep.Final && s.minor >= proto.MinorUsageAck
+		h.spawn(func() {
+			ack, settled := proto.UsageAck{RunID: rep.RunID, Error: "central does not store usage"}, true
+			if h.Usage != nil {
+				ack, settled = h.Usage.Report(context.WithoutCancel(ctx), s.nodeID, rep)
+			}
+			if answer && settled {
+				_ = s.send(proto.TypeUsageAck, svc.now(), ack)
+			}
+		})
 		return nil
 	case proto.TypeTranscript:
 		var ch proto.TranscriptChunk

@@ -8894,6 +8894,52 @@
   than the healthy turn that proves it (at the next turn's start), and an episode's count can outlive a clean turn that
   central saw no ordered start after.
 
+### ADR-0112 — Final usage reports are acknowledged and sent again; a report that changes nothing writes nothing
+
+- **Status:** Accepted, 2026-12-01 (v0.1.21), design approved by control (`docs/plans/2026-12-01-usage-final-ack.md`,
+  amendments M1–M4). Implemented and tested with simulated evidence only (agent, fleet, usage and `internal/app` tests
+  with a fake runner). Not security-relevant: nothing is relaxed, and the ack carries only a run ID, a flag and a
+  refusal reason.
+- **Context:** the node sent a run's final `usage.report` once, fire-and-forget. A final report lost with the
+  connection, or one whose transaction failed at central, was never made up: `run_usage.final` stayed 0 and the growth
+  since the last idle report was never booked into the ledger (ADR-0090). Separately, every report wrote a `run updated`
+  change entry, also an identical repeat, so open pages refetched the run for nothing.
+- **Decision:**
+  1. **Protocol minor 18: `usage.ack`** (central → node, `proto.UsageAck{RunID, Final, Error}`). Central answers a
+     *final* report once it is settled: stored (also "already final, nothing kept") or refused for good. Idle reports
+     stay unanswered (the next one makes up a lost one). `Error` is set only when the refusal is certain: a malformed
+     run ID, an unknown run (`sql.ErrNoRows`), another node's run, an invalid source, too many models or too long a
+     note. Any other failure (reading the run, the transaction) is not answered, so the node sends the report again.
+     `usage.Service.Report` returns `(ack, settled)`; `usage.owned` now tells an unknown or foreign run apart from a
+     read that failed (for transcript chunks the latter is answered as an internal error).
+  2. **Node journal** `usage_finals` (migration `0011`): the first final report of a run is stored before it is sent
+     (`ON CONFLICT DO NOTHING`) and the stored JSON is what is sent again, so a resend never depends on the transcript
+     and never reports more than the first final report did. It is sent after every welcome at minor ≥ 18 and, while
+     connected, on one agent-wide timer at the earliest due row (1 min, doubling, capped at 30 min). The timer stops
+     when the connection ends; a stale timer of an ended connection sends nothing. `usage.ack` marks the row acked,
+     with or without `Error` (a refusal is logged once); an ack for an unknown run is ignored.
+  3. **Mixed fleet.** A node below 18 never gets an ack and central never sends one to it. Against a central below 18
+     the node sends fire-and-forget, as before, and marks the row acked at once, so it never holds the run for an ack
+     that cannot come; a run that ends while disconnected stays unacked and the next welcome decides.
+  4. **Retention.** An unacked row holds its ended run in the node journal (like an unfinished transcript upload); the
+     acked row is deleted with the run. An unacked row whose `created_at` is 30 days old is dropped, with one warning
+     per prune pass, so a node that can never reach central does not keep it for ever.
+  5. **No change entry for a report that changes nothing.** `UpsertRunUsage`'s `WHERE` is now
+     `((A) OR (B)) AND (source, models_json, estimate_json, transcript_bytes, final, note) IS NOT (excluded …)`, where (A)
+     is "the row is not final" and (B) the Harbor Pilot replacement; `IS NOT` compares NULLs as values. An unchanged
+     report is not written (`updated_at` stays), books nothing and records no change entry. `kept = 0` is ambiguous
+     (final row, Harbor Pilot kept, or unchanged), so the transaction reads the row's `final`: a non-final row still
+     records the report's account windows (a repeat whose windows moved), a final one records nothing. Windows now
+     count whatever the usage source (`validWindow` still applies).
+- **Consequences:** a late resend books its growth into the hour it arrives in, under the run's launch account
+  (`runAccount`), so an hourly series can show a run's last growth later than it happened; totals are right. A node
+  killed between the run's end and the journal write still loses the report (the end hooks did not run), and runs that
+  ended before the upgrade are not backfilled. Two encodings of the same models in a different order would cost one
+  change entry, never a wrong total (`claudeUsage` sorts by model).
+- **Rejected:** central asking the node for a missing report on a deadline (a new command, and the node may no longer
+  have the transcript); central deriving final usage from the uploaded transcript (a second parser, Claude Code only,
+  64 MiB cap, double counting with a report that did arrive).
+
 ## 2. Open items and unresolved contracts
 
 | ID | Item | Blocks | Plan |

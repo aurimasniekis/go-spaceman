@@ -38,8 +38,8 @@ const (
 	// limit's reset time on run reports, account-switching plan §3.9); 14: role rename (the memory.rename command,
 	// memory.renamed reports and memory.renamed.ack, ADR-0093); 15: terminal dialogs (run.dialog, ADR-0102); 16: worktree
 	// removal (the space.worktree.remove command and worktree.removed reports, ADR-0107); 17: agent attachment uploads
-	// (attachment.stage and attachment.stage_ack, ADR-0109)
-	MaxMinor = 17
+	// (attachment.stage and attachment.stage_ack, ADR-0109); 18: acknowledged final usage reports (usage.ack, ADR-0112)
+	MaxMinor = 18
 	// ConnectPath is the WebSocket endpoint on central.
 	ConnectPath = "/agent/v1/connect"
 	// MaxMessage bounds one envelope (recording chunks travel in their own bounded messages).

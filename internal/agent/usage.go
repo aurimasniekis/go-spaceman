@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/harness"
+	"github.com/aurimasniekis/go-spaceman/internal/obs"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 )
@@ -199,8 +201,16 @@ func (a *Agent) usageFinal(ctx context.Context, r runRow) {
 		v.(*time.Timer).Stop()
 	}
 	rep := a.usageReport(ctx, r, true)
-	if a.protocolAtLeast(proto.MinorMemory) {
-		_ = a.send(ctx, proto.TypeUsage, rep)
+	// Journaled first, then sent until central acknowledges it (usagefinal.go). A run whose final report is already
+	// journaled (run-end work repeated after a restart) sends the stored one.
+	if row, err := a.j.journalUsageFinal(ctx, rep, a.now()); err != nil {
+		a.log.Warn("final usage report not journaled", slog.String(obs.FieldRunID, r.RunID), obs.Err(err))
+		if a.protocolAtLeast(proto.MinorMemory) {
+			_ = a.send(ctx, proto.TypeUsage, rep)
+		}
+	} else if !row.Acked {
+		a.sendUsageFinal(ctx, row)
+		a.armUsageResend(a.connContext()) //nolint:contextcheck // the timer belongs to the connection, not to this run's end
 	}
 	abs, rel := a.transcriptOf(ctx, r)
 	if abs == "" {
