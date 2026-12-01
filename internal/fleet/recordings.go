@@ -229,19 +229,20 @@ func (r *Recordings) archivedTail(ctx context.Context, runID string) (int, uint6
 // the next chunk reopens the recording from what is durably on disk, and until the node re-ships, a chunk on the same
 // connection that starts past Stored()+1 (records sent behind the failed ones) is not stored: it is acked Stored().
 func (r *Recordings) apply(conn uint64, c proto.RecordingChunk) (uint64, error) {
-	return r.applyRun(conn, c, false)
+	seq, _, err := r.applyRun(conn, c, false)
+	return seq, err
 }
 
 // applyRun is apply for a run whose database row says its recording was deleted (durable): such a chunk is dropped and
 // acked like one for a run in the in-memory deleted mark, so a node's catch-up after the mark expired or central
-// restarted does not bring the recording back.
-func (r *Recordings) applyRun(conn uint64, c proto.RecordingChunk, durablyDeleted bool) (uint64, error) {
+// restarted does not bring the recording back. gone reports that the run's recording was deleted (nothing stored).
+func (r *Recordings) applyRun(conn uint64, c proto.RecordingChunk, durablyDeleted bool) (uint64, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
 		// A chunk from a connection the hub has not finished tearing down must not open a writer, and so create the
 		// run's folder, after Close flushed the writers and the data directory is being removed.
-		return 0, errRecordingsClosed
+		return 0, false, errRecordingsClosed
 	}
 	now := r.now()
 	r.pruneLocked(now)
@@ -256,7 +257,7 @@ func (r *Recordings) applyRun(conn uint64, c proto.RecordingChunk, durablyDelete
 				high = max(high, rec.Seq)
 			}
 		}
-		return high, nil
+		return high, true, nil
 	}
 	if f, ok := r.failed[c.RunID]; ok && r.w[c.RunID] == nil {
 		if now.Before(f.retry) {
@@ -264,9 +265,9 @@ func (r *Recordings) applyRun(conn uint64, c proto.RecordingChunk, durablyDelete
 			// storage one, so the connection is closed (once) for it.
 			r.touched[c.RunID] = now
 			if f.storage {
-				return f.stored, r.closeLocked(conn, c.RunID, errReopenBackoff)
+				return f.stored, false, r.closeLocked(conn, c.RunID, errReopenBackoff)
 			}
-			return f.stored, errReopenBackoff
+			return f.stored, false, errReopenBackoff
 		}
 	}
 	w, err := r.writer(c.RunID)
@@ -279,9 +280,9 @@ func (r *Recordings) applyRun(conn uint64, c proto.RecordingChunk, durablyDelete
 		r.touched[c.RunID] = now
 		r.log.Warn("recording not opened; chunk not stored, the node keeps it", slog.String("run.id", c.RunID), obs.Err(err))
 		if f.storage {
-			return f.stored, r.closeLocked(conn, c.RunID, err)
+			return f.stored, false, r.closeLocked(conn, c.RunID, err)
 		}
-		return f.stored, err
+		return f.stored, false, err
 	}
 	recs := make([]recording.Record, 0, len(c.Records))
 	for _, raw := range c.Records {
@@ -301,7 +302,7 @@ func (r *Recordings) applyRun(conn uint64, c proto.RecordingChunk, durablyDelete
 		case first == 0:
 			// Only repeats: nothing to store.
 		case first > stored+1:
-			return stored, nil
+			return stored, false, nil
 		default:
 			delete(r.resync, c.RunID)
 		}
@@ -310,7 +311,7 @@ func (r *Recordings) applyRun(conn uint64, c proto.RecordingChunk, durablyDelete
 	for _, rec := range recs {
 		stored, err := w.Append(rec)
 		if err != nil {
-			return r.dropFailedLocked(conn, c.RunID, w), r.closeLocked(conn, c.RunID, err)
+			return r.dropFailedLocked(conn, c.RunID, w), false, r.closeLocked(conn, c.RunID, err)
 		}
 		if !stored {
 			continue
@@ -327,7 +328,7 @@ func (r *Recordings) applyRun(conn uint64, c proto.RecordingChunk, durablyDelete
 		}
 	}
 	if err := w.Flush(); err != nil {
-		return r.dropFailedLocked(conn, c.RunID, w), r.closeLocked(conn, c.RunID, err)
+		return r.dropFailedLocked(conn, c.RunID, w), false, r.closeLocked(conn, c.RunID, err)
 	}
 	seq := w.Stored()
 	delete(r.failed, c.RunID)
@@ -339,7 +340,7 @@ func (r *Recordings) applyRun(conn uint64, c proto.RecordingChunk, durablyDelete
 		delete(r.touched, c.RunID)
 		r.archiveLater(c.RunID)
 	}
-	return seq, nil
+	return seq, false, nil
 }
 
 // closeLocked wraps a storage failure on connection conn as the error that makes the hub close the connection, once per

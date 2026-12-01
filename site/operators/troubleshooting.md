@@ -125,6 +125,13 @@ re-ships all history once, because there is no `recording-acked` yet; that re-sh
 output. Until central answers, a restarted agent holds a run's new output (up to 4 MiB) before numbering it, and drops
 output past that with a `gap` (`sequence-unknown`). So "fill within moments" holds once central is reachable.
 
+Before v0.1.21, live output could also stall for tens of minutes after an outage when central had deleted many runs'
+recordings (retention) or refused runs that aren't this node's. Each deleted run made the agent hold back every live
+run's output until its catch-up pass had gone through all runs again. Refused runs were asked about every 2 s and kept
+the pass from ending. Now only the deleted run is caught up again. With central and the agent both at v0.1.21 (node
+protocol minor 19), central says which runs it will never store, and the agent stops asking about them and prunes
+their local recordings with the journal. The agent logs "central will not store this run's recording" once per run.
+
 ## Memory checkout refused
 
 The node refuses to use a memory checkout whose git state is unsafe (see

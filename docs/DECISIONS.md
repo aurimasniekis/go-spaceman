@@ -9023,6 +9023,49 @@
   have the transcript); central deriving final usage from the uploaded transcript (a second parser, Claude Code only,
   64 MiB cap, double counting with a report that did arrive).
 
+### ADR-0114 — Central says when it will never store a run's recording; a lowered acknowledgement re-catches only its run
+
+- **Status:** Accepted, 2026-12-01 (v0.1.21). Reported by Infra after a long outage delayed live terminal output for 35 to
+  50 minutes. Implemented and tested with simulated evidence only (agent tests with a fake central, fleet hub tests).
+  Not security-relevant: nothing is relaxed. Central already refused these recordings; it now says so, and the node
+  stops sending data central would drop anyway.
+- **Context:** central refuses a `recording` message for a run that does not exist, is another node's or is in another
+  space (`CodeForbidden`, logged), and sends nothing back. The node took the silence for "not answered yet" (ADR-0097
+  addendum): the run's recorder probed every 2 s, each catch-up sweep waited `seqKnownWait` (10 s) for the run and kept
+  it marked, so the pass never ended, and the run's recording stayed pending, so the journal prune never removed it.
+  Separately, a recording central deleted (retention, an operator) is acked with the chunk's highest sequence, so a
+  probe gets 0. After a restart that is below the acknowledgement the node restored, so the node lowered it and called
+  `startCatchUpLocked`, which marked **every** run not caught up. A live run the sweep had already served then held its
+  output back until the sweep ended. With hundreds of deleted and refused runs, each sweep took minutes and the next
+  lowering came before it ended.
+- **Decision:**
+  1. **Protocol minor 19: `recording.ack` with `gone`** (`proto.RecordingAck.Gone`, `proto.MinorRecordingGone`).
+     At minor 19 or later, central answers a refused run with `{run_id, seq: 0, gone: "refused"}`, but only when the
+     refusal is certain: `sql.ErrNoRows`, another node, or another space. A failed read is still not answered, so the
+     node asks again. A run whose recording was deleted (the in-memory mark or `recording_deleted_at`) is acked as
+     before, with the chunk's highest sequence and nothing stored, and `gone: "deleted"` is added.
+  2. **The node stops shipping a gone run** (`recordingGoneLocked`, in memory only). Its sequence counts as known, so
+     the recorder numbers into the local recording without probing. Its marks and kept-back records are dropped, and
+     `shipLive`, `ship`, `holdLocked` and `markUnshippedLocked` ignore it. The catch-up sweep skips it and its
+     `catchUpRun` returns after the answer. `recordingPending` is false once no recorder runs, so the journal prune and
+     the orphan sweep can remove it. After an agent restart the first probe gets the same answer again.
+  3. **A lowered acknowledgement re-catches only its run** (`catchUpRunAgainLocked`). The run is marked unshipped and
+     dropped from `caughtUp`. A running pass is woken and serves the run before its next run (`catchUpWaiting`) or in
+     another sweep. When no pass is running, one starts on the current connection and keeps what was caught up.
+     `startCatchUpLocked` (reset everything) stays for a new connection and a relocation, where records sent on the old
+     connection may be lost.
+  4. **Mixed fleet.** Central sends `gone` only at minor 19 or later, so an older node gets exactly what it got before.
+     A new node against an older central never gets `gone`: a refused run is still probed with the pass's backoff and
+     stays pending, as before (LIMITATIONS, Recordings). Decision 3 needs no protocol change and applies against any
+     central. The agent advertises 19 (`agentMaxMinor`).
+- **Consequences:** a node no longer ships output of a live run central refuses. The local recording keeps it, within
+  the run's quota. A deleted recording's local copy is no longer re-shipped in full after a restart against a central
+  at minor 19 or later. Against an older central it still is, paced and behind live output. Nothing about a gone run
+  is persisted on the node.
+- **Rejected:** a node-side timeout that gives up on an unanswered run (the node can't tell a refusal from a slow or
+  restarting central, and giving up would lose records central would have stored); a separate `recording.refused`
+  message type (the ack already carries the run and every node version decodes it, ignoring the new field).
+
 ## 2. Open items and unresolved contracts
 
 | ID | Item | Blocks | Plan |

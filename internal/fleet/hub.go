@@ -934,18 +934,30 @@ func (h *Hub) handle(ctx context.Context, s *session, env proto.Envelope) error 
 		}
 		r, err := svc.s.R().GetRun(ctx, c.RunID)
 		if err != nil || r.NodeID != s.nodeID || r.SpaceID != c.SpaceID {
+			// From minor 19 a refusal that is certain (no such run, another node's or another space's) is answered, so
+			// the node stops shipping the run (ADR-0114); a failed read is not, and the node asks again. Below 19 the
+			// node gets no answer, as before.
+			if s.minor >= proto.MinorRecordingGone && (errors.Is(err, sql.ErrNoRows) || err == nil) {
+				_ = s.send(proto.TypeRecordingAck, svc.now(), proto.RecordingAck{RunID: c.RunID, Gone: proto.RecordingRefused})
+			}
 			return apperr.New(apperr.CodeForbidden, "recording for a run not assigned to this node")
 		}
 		if svc.opts.RecordingsDir == "" {
 			return nil
 		}
-		seq, err := svc.rec.applyRun(s.seq, c, r.RecordingDeletedAt.Valid)
+		seq, gone, err := svc.rec.applyRun(s.seq, c, r.RecordingDeletedAt.Valid)
 		// A message that could not be applied at all and leaves nothing known of what central holds (the recording
 		// could not be opened, nothing stored before) is not acknowledged: a node that probes for central's sequence
 		// would take an ack of 0 for one (ADR-0097, addendum). It asks again. Any other outcome is acked with what is
 		// durably stored (Recordings.apply), before a storage failure closes the connection.
+		// A deleted recording is acked with the chunk's highest sequence; from minor 19 the ack also says it is gone,
+		// so the node stops shipping the run instead of re-shipping its whole recording (ADR-0114).
 		if err == nil || seq > 0 {
-			_ = s.send(proto.TypeRecordingAck, svc.now(), proto.RecordingAck{RunID: c.RunID, Seq: seq})
+			ack := proto.RecordingAck{RunID: c.RunID, Seq: seq}
+			if gone && s.minor >= proto.MinorRecordingGone {
+				ack.Gone = proto.RecordingDeleted
+			}
+			_ = s.send(proto.TypeRecordingAck, svc.now(), ack)
 		}
 		return svc.rec.refused(s, err)
 	default:
