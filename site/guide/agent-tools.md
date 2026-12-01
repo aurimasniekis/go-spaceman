@@ -98,7 +98,9 @@ call is refused as invalid. The attachments show in the web UI with the item, an
 - A repeated `dedup_key` returns the existing item and ignores any new `attachment_ids`.
 - A human response's attachments are part of the response: a run unrelated to the action sees the request and its
   attachments, never the response or its attachments (`response_hidden`). `spaceman_attachment_get` and
-  `spaceman_attachment_save` answer not found for a file that only such a response or comment refers to.
+  `spaceman_attachment_save` answer not found for a file that only such a response or comment refers to. Any other
+  reference (an inbox item, a task, a message, the request) unhides a file, so `attachment_ids` refuses such a hidden
+  file with the error of an attachment that is not in the space.
 
 ## Large attachments and images
 

@@ -13,6 +13,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/human"
 	"github.com/aurimasniekis/go-spaceman/internal/inbox"
 	"github.com/aurimasniekis/go-spaceman/internal/queue"
+	"github.com/aurimasniekis/go-spaceman/internal/store"
 )
 
 func TestAttachmentIDsOnHumanAskAndTaskCreate(t *testing.T) {
@@ -186,4 +187,67 @@ func TestAttachmentGetHiddenResponseAttachments(t *testing.T) {
 	}
 	must(t, get(f.diag, shared.ID)) // also on the visible request
 	must(t, get(f.diag, loose.ID))  // unreferenced
+}
+
+// hiddenResponseFile answers an action f.wrk asked with an attachment, so only f.wrk (and control) may read the file.
+func hiddenResponseFile(t *testing.T, f *fx) (actionID string, att *attachments.Attachment) {
+	t.Helper()
+	att, err := f.d.Attachments.Upload(f.ctx, audit.System, "spc_a", "secret.txt", strings.NewReader("secret"))
+	must(t, err)
+	var ask struct {
+		ActionID string `json:"action_id"`
+	}
+	must(t, f.call(f.wrk, "spaceman_human_ask", map[string]any{"type": "question", "title": "Which?"}, &ask))
+	_, err = f.d.Human.Respond(f.ctx, audit.System, "spc_a", ask.ActionID, 0, human.RespondInput{Outcome: "answered", Response: human.Response{Answer: "this"}, AttachmentIDs: []string{att.ID}})
+	must(t, err)
+	return ask.ActionID, att
+}
+
+// A run cannot unhide a file by attaching it to something of its own: every tool taking attachment_ids refuses a hidden
+// ID with the error of a foreign or unknown attachment, and the file stays not found.
+func TestHiddenAttachmentCannotBeUnhiddenByAttaching(t *testing.T) {
+	f := newFx(t)
+	_, att := hiddenResponseFile(t, f)
+	other, err := f.d.Attachments.Upload(f.ctx, audit.System, "spc_b", "other.txt", strings.NewReader("o"))
+	must(t, err)
+	get := func() error {
+		return f.call(f.diag, "spaceman_attachment_get", map[string]any{"attachment": att.ID}, nil)
+	}
+	code(t, get(), apperr.CodeNotFound)
+
+	refuse := func(tool string, args map[string]any) {
+		t.Helper()
+		hidden := f.call(f.diag, tool, args, nil)
+		code(t, hidden, apperr.CodeInvalid)
+		args["attachment_ids"] = []string{other.ID}
+		foreign := f.call(f.diag, tool, args, nil)
+		code(t, foreign, apperr.CodeInvalid)
+		// Same wording, so the refusal does not confirm the file exists.
+		if strings.ReplaceAll(hidden.Error(), att.ID, "X") != strings.ReplaceAll(foreign.Error(), other.ID, "X") {
+			t.Fatalf("%s: hidden %q differs from foreign %q", tool, hidden, foreign)
+		}
+	}
+	refuse("spaceman_human_ask", map[string]any{"type": "question", "title": "x", "attachment_ids": []string{att.ID}})
+	refuse("spaceman_human_ask", map[string]any{"type": "question", "title": "x", "attachment_ids": []string{attachments.URIScheme + att.ID}})
+	code(t, get(), apperr.CodeNotFound)
+
+	// The requester itself and control still read it.
+	must(t, f.call(f.wrk, "spaceman_attachment_get", map[string]any{"attachment": att.ID}, nil))
+	must(t, f.call(f.ctrl, "spaceman_attachment_get", map[string]any{"attachment": att.ID}, nil))
+}
+
+// A reference whose action or comment is gone shows nothing, so a file left only with orphaned references stays hidden.
+func TestOrphanedReferenceStaysHidden(t *testing.T) {
+	f := newFx(t)
+	actionID, att := hiddenResponseFile(t, f)
+	must(t, f.s.W().TxNamed(f.ctx, "orphan", func(tx *store.Tx) error {
+		_, err := tx.SQL.ExecContext(f.ctx, `DELETE FROM human_actions WHERE id = ?`, actionID)
+		return err
+	}))
+	hidden, err := f.d.Human.AttachmentHidden(f.ctx, "spc_a", human.Viewer{RunID: "run_d", InstanceID: "ins_run_d"}, att.ID)
+	must(t, err)
+	if !hidden {
+		t.Fatal("a file with only an orphaned reference became readable")
+	}
+	code(t, f.call(f.diag, "spaceman_attachment_get", map[string]any{"attachment": att.ID}, nil), apperr.CodeNotFound)
 }

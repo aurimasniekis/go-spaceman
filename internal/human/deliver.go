@@ -394,8 +394,10 @@ func (svc *Service) related(ctx context.Context, a *Action, v Viewer, notified m
 }
 
 // AttachmentHidden reports whether an attachment is readable only through what ForViewer hides from the run: it is
-// referenced, and every reference is a response or a comment of an action the run is not related to. An attachment
-// with no reference, or with any reference the run can see (an inbox item, a task, a message, a request), is not hidden.
+// referenced, and every reference is a response or a comment of an action the run is not related to (an orphaned reference,
+// whose action is gone, counts as one). An attachment with no reference, or with any other reference (an inbox item, a task,
+// a message, a request), is not hidden: a reference the run made itself would unhide it, so the tools that take
+// attachment_ids from a run refuse a hidden ID before they reference it.
 func (svc *Service) AttachmentHidden(ctx context.Context, spaceID string, v Viewer, attachmentID string) (bool, error) {
 	refs, err := svc.s.R().ListAttachmentRefs(ctx, attachmentID)
 	if err != nil || len(refs) == 0 || v.Control {

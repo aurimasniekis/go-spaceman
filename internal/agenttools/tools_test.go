@@ -30,6 +30,7 @@ type fx struct {
 	ctx  context.Context
 	r    *Registry
 	d    Deps
+	s    *store.Store
 	ctrl *fleet.RunPrincipal
 	wrk  *fleet.RunPrincipal
 	diag *fleet.RunPrincipal
@@ -60,7 +61,7 @@ func newFx(t *testing.T) *fx {
 	p := func(id, kind, role string) *fleet.RunPrincipal {
 		return &fleet.RunPrincipal{RunID: id, SpaceID: "spc_a", Kind: kind, Role: role, InstanceID: "ins_" + id}
 	}
-	return &fx{t: t, ctx: context.Background(), r: New(d), d: d, ctrl: p("run_c", KindControl, "control"), wrk: p("run_w", KindWorker, "implementor"),
+	return &fx{t: t, ctx: context.Background(), r: New(d), d: d, s: s, ctrl: p("run_c", KindControl, "control"), wrk: p("run_w", KindWorker, "implementor"),
 		diag: p("run_d", KindDiagnostic, "diagnostic")}
 }
 

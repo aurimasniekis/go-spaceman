@@ -188,8 +188,12 @@ func (r *Registry) registerTasks() {
 			}
 			// An incident's trigger is where the request came from (SM-QUEUE-009): control itself, or the source of the
 			// inbox item it acts on (an event's subscription and template, an operator, …).
+			attIDs, err := r.RunAttachmentIDs(ctx, p, in.AttachmentIDs)
+			if err != nil {
+				return nil, err
+			}
 			ci := queue.CreateInput{Title: in.Title, Objective: in.Objective, Acceptance: in.Acceptance, Priority: in.Priority, Kind: in.Kind, Status: status,
-				ParentID: in.ParentID, DependsOn: in.DependsOn, Exclusions: in.Exclusions, AssigneeRole: in.AssigneeRole, DedupKey: in.DedupKey, AttachmentIDs: AttachmentIDs(in.AttachmentIDs),
+				ParentID: in.ParentID, DependsOn: in.DependsOn, Exclusions: in.Exclusions, AssigneeRole: in.AssigneeRole, DedupKey: in.DedupKey, AttachmentIDs: attIDs,
 				Triggers: []string{queue.TriggerControl}}
 			var item *inbox.Item
 			if in.FromInboxItem != "" {
@@ -418,6 +422,10 @@ func (r *Registry) registerHuman() {
 			if err != nil {
 				return nil, err
 			}
+			attIDs, err := r.RunAttachmentIDs(ctx, p, in.AttachmentIDs)
+			if err != nil {
+				return nil, err
+			}
 			var exp *time.Time
 			if in.ExpiresInMins > 0 {
 				t := time.Now().Add(time.Duration(in.ExpiresInMins) * time.Minute)
@@ -429,7 +437,7 @@ func (r *Registry) registerHuman() {
 			a, created, err := r.d.Human.Create(ctx, actor(p), p.SpaceID, human.CreateInput{Type: in.Type, TypeSlug: in.CustomType, Title: in.Title, Body: in.Body, Request: req,
 				Requester: human.Requester{Kind: "agent", ID: p.InstanceID, Role: p.Role, Run: p.RunID, Label: label(p)}, TaskID: in.TaskID,
 				BlocksTask: in.BlocksTask, Priority: in.Priority, ExpiresAt: exp, DedupKey: in.DedupKey, CorrelationID: in.CorrelationID,
-				AttachmentIDs: AttachmentIDs(in.AttachmentIDs)})
+				AttachmentIDs: attIDs})
 			if err != nil {
 				return nil, err
 			}

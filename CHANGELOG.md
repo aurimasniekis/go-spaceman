@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Security
 
-- **A run can no longer read, by ID, a file only a hidden human response refers to.** `spaceman_attachment_get` (and so `spaceman_attachment_save`) answers not found for an attachment whose every reference is a response or comment of a human action the run is not related to, the same rule that hides the response itself. Files with any visible reference (an inbox item, task, message or the request) or none are unchanged.
+- **A run can no longer read, by ID, a file only a hidden human response refers to.** `spaceman_attachment_get` (and so `spaceman_attachment_save`) answers not found for an attachment whose every reference is a response or comment of a human action the run is not related to, the same rule that hides the response itself. A file with any other reference (an inbox item, task, message or the request) or none is unchanged, and `attachment_ids` (`spaceman_human_ask`, `spaceman_message_send`, `spaceman_message_reply`, `spaceman_task_create`) refuses such a hidden file with the error of an attachment not in the space, so a run cannot unhide it by attaching it. Operators and control are not restricted, and a file referenced elsewhere before this release stays readable.
 
 ### Upgrade notes
 

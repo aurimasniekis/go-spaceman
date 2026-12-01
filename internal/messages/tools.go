@@ -98,9 +98,13 @@ func Tools(svc *Service) func(r *agenttools.Registry) {
 			if err != nil {
 				return nil, err
 			}
+			attIDs, err := r.RunAttachmentIDs(ctx, p, in.AttachmentIDs)
+			if err != nil {
+				return nil, err
+			}
 			m, _, err := svc.Send(ctx, agentActor(p), p.SpaceID, From{Kind: "run", ID: p.RunID, Label: p.Role + " (" + p.Kind + ")"},
 				SendInput{To: in.To, Kind: kind, Subject: in.Subject, Body: in.Body, CorrelationID: in.CorrelationID, DedupKey: in.DedupKey, DeliverAt: at, Delay: d,
-					AttachmentIDs: agenttools.AttachmentIDs(in.AttachmentIDs)})
+					AttachmentIDs: attIDs})
 			return m, err
 		})
 		agenttools.Add(r, "spaceman_message_scheduled", "List the messages scheduled for control that are not yet due (sent with deliver_at or delay), earliest first.",
@@ -133,8 +137,12 @@ func Tools(svc *Service) func(r *agenttools.Registry) {
 				case "system":
 					return nil, apperr.New(apperr.CodeInvalid, "system notifications cannot be replied to")
 				}
+				attIDs, err := r.RunAttachmentIDs(ctx, p, in.AttachmentIDs)
+				if err != nil {
+					return nil, err
+				}
 				m, _, err := svc.Send(ctx, agentActor(p), p.SpaceID, From{Kind: "run", ID: p.RunID, Label: p.Role + " (" + p.Kind + ")"},
-					SendInput{To: to, Kind: "reply", Subject: "Re: " + orig.Subject, Body: in.Body, ReplyTo: orig.ID, AttachmentIDs: agenttools.AttachmentIDs(in.AttachmentIDs)})
+					SendInput{To: to, Kind: "reply", Subject: "Re: " + orig.Subject, Body: in.Body, ReplyTo: orig.ID, AttachmentIDs: attIDs})
 				return m, err
 			})
 		agenttools.Add(r, "spaceman_message_ack", "Acknowledge a message or a human response you received (only you can; nothing is acknowledged for you).",
