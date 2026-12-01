@@ -8904,13 +8904,13 @@
   run code or redirect traffic need approval: Claude Code stops at "Managed settings require approval" with "1. Yes, I
   trust these settings" and "2. No, exit Claude Code". Two layouts were captured from live runs:
   - 2.1.323 (2026-11-23), telemetry only: an intro ("… send telemetry to the destination below …"), "Telemetry
-    destination: · OTEL_EXPORTER_OTLP_ENDPOINT=<url>", "Only accept if you recognize this as your organization's
+    destination: · `OTEL_EXPORTER_OTLP_ENDPOINT=<url>`", "Only accept if you recognize this as your organization's
     telemetry collector.", "Approving applies: env var ×1 — this redirects where telemetry from this machine is sent."
     (fixture `internal/dialog/testdata/claude-2.1.323-managed-settings-telemetry.txt`);
   - 2.1.330 (2026-12-01), once the organisation also listed a marketplace's mods: an intro ("… could allow execution of
     arbitrary code or interception of your prompts and responses."), "Settings requiring approval:
-    · extraKnownMarketplaces["<name>"].listedMods: code from your organization will run
-    · OTEL_EXPORTER_OTLP_ENDPOINT=<url>", "Only accept if you trust your organization's IT administration …",
+    · `extraKnownMarketplaces["<name>"].listedMods`: code from your organization will run
+    · `OTEL_EXPORTER_OTLP_ENDPOINT=<url>`", "Only accept if you trust your organization's IT administration …",
     "Approving applies: command setting ×1, env var ×1 — these can run code or redirect traffic on this machine."
     (fixture `claude-2.1.330-managed-settings.txt`, names replaced).
 
@@ -8936,7 +8936,7 @@
      and every setting it lists is trusted: the title; at least one intro line; one list heading ("Settings requiring
      approval:" or "Telemetry destination(s):"); at least one "· " setting (a setting wrapped onto following lines is
      joined); then, only in that position, the one "Only accept if …" sentence of the layout (one of the two captured
-     sentences, exactly) and exactly one "Approving applies: <kind> ×N[, <kind> ×N …] — <closing sentence>" summary:
+     sentences, exactly) and exactly one "`Approving applies: <kind> ×N[, <kind> ×N …] — <closing sentence>`" summary:
      every part has a count of 1 to 100, the counts add up to the number of listed settings, and the closing sentence
      is one of the two captured ones. Any other prose, list or heading, an "Approving applies:" line anywhere else (the
      intro included), a second summary or a line after the options rejects the dialog; then only the options and footer. Each listed setting must
