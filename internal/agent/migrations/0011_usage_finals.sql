@@ -1,4 +1,4 @@
--- 0011_usage_finals: the node's journal of final usage reports (ADR-0112, protocol minor 18). One row per ended run: the
+-- 0011_usage_finals: the node's journal of final usage reports (ADR-0113, protocol minor 18). One row per ended run: the
 -- first final usage.report built for it (report_json, sent again as stored), how often it was sent (attempts) and when
 -- the next resend is due (next_at, Unix microseconds) while the connection stays up, and whether central acknowledged it
 -- (acked, also set at once when the connection's central is below minor 18 and will never answer). An unacknowledged row

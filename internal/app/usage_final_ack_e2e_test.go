@@ -10,7 +10,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 )
 
-// ADR-0112: a final usage report central failed to store is not acknowledged; the node keeps it journaled and sends it
+// ADR-0113: a final usage report central failed to store is not acknowledged; the node keeps it journaled and sends it
 // again after the next welcome, and central stores it then: the run's usage becomes final and the node's row is
 // acknowledged.
 func TestLostFinalUsageReportRecovered(t *testing.T) {

@@ -1,7 +1,7 @@
 -- name: UpsertRunUsage :execrows
 -- account_id, role and harness are set when the row is created and never change; the rows affected say whether the report
 -- was kept (0: a final row, usage a harness already reported was not replaced, or the report changes nothing), which the
--- ledger and the run's change entry need. A report equal to the stored row is not written (ADR-0112): updated_at stays.
+-- ledger and the run's change entry need. A report equal to the stored row is not written (ADR-0113): updated_at stays.
 INSERT INTO run_usage (run_id, space_id, source, models_json, estimate_json, transcript_bytes, final, note, updated_at, account_id, role, harness)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (run_id) DO UPDATE SET source = excluded.source, models_json = excluded.models_json, estimate_json = excluded.estimate_json,

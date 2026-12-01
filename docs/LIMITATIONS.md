@@ -226,7 +226,7 @@
 - **A final usage report can still be lost** when the node agent dies between the run's end and journaling it, and is
   given up after 30 days without central's acknowledgement. A late one is booked in the hour it arrives, so hourly
   series can show a run's last growth late; totals are right. Runs that ended before protocol minor 18 are not
-  backfilled (ADR-0112).
+  backfilled (ADR-0113).
 
 ## Limits and schedules
 - **Budgets are windows over runs started in the last 24 hours**, not calendar days or billing periods.

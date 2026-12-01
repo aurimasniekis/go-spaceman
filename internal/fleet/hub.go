@@ -778,7 +778,7 @@ func (h *Hub) handle(ctx context.Context, s *session, env proto.Envelope) error 
 			return err
 		}
 		rep = rep.ForMinor(s.minor)
-		// From minor 18 a final report is answered once it is settled (ADR-0112); a report that failed in a way that may
+		// From minor 18 a final report is answered once it is settled (ADR-0113); a report that failed in a way that may
 		// pass is not, so the node sends it again. Idle reports are never answered.
 		answer := rep.Final && s.minor >= proto.MinorUsageAck
 		h.spawn(func() {

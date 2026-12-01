@@ -21,7 +21,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 ### Fixed
 
 - **A run's final usage report is no longer lost with the connection.** The node agent journals it and sends it again
-  until central has stored it (node protocol minor 18, ADR-0112): after every reconnect, and while connected every 1 to
+  until central has stored it (node protocol minor 18, ADR-0113): after every reconnect, and while connected every 1 to
   30 minutes, so the run's usage becomes final and its last growth is booked. A report central refuses for good (an
   unknown run, another node's run) is not sent again; one it never acknowledges is dropped after 30 days.
 - **A usage report that changes nothing no longer makes open pages refetch the run.** An identical repeat writes no

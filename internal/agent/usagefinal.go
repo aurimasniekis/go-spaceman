@@ -13,7 +13,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 )
 
-// Acknowledged final usage reports (ADR-0112). A run's final usage report is journaled before it is sent and sent again
+// Acknowledged final usage reports (ADR-0113). A run's final usage report is journaled before it is sent and sent again
 // until central answers it with usage.ack (minor ≥ 18): after every welcome, and while the connection stays up on a
 // backoff (usageResendMin doubling up to usageResendMax), which covers a frame lost on a live connection and a report
 // whose transaction failed at central. The stored report is what is resent, so a resend does not depend on the transcript
@@ -254,7 +254,11 @@ func (a *Agent) armUsageResend(ctx context.Context) {
 	if err != nil || len(rows) == 0 {
 		return
 	}
-	wait := max(time.Duration(rows[0].NextAt-a.now().UnixMicro())*time.Microsecond, 0)
+	wait := time.Duration(rows[0].NextAt-a.now().UnixMicro()) * time.Microsecond
+	if wait <= 0 {
+		// Already due after a send: the journal write of its backoff failed. Wait the minimum instead of sending in a loop.
+		wait = usageResendMin
+	}
 	a.usageResend = time.AfterFunc(wait, func() { a.track(func() { a.resendDueUsageFinals(ctx) }) })
 }
 

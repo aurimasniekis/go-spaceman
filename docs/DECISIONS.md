@@ -8894,7 +8894,7 @@
   than the healthy turn that proves it (at the next turn's start), and an episode's count can outlive a clean turn that
   central saw no ordered start after.
 
-### ADR-0112 — Final usage reports are acknowledged and sent again; a report that changes nothing writes nothing
+### ADR-0113 — Final usage reports are acknowledged and sent again; a report that changes nothing writes nothing
 
 - **Status:** Accepted, 2026-12-01 (v0.1.21), design approved by control (`docs/plans/2026-12-01-usage-final-ack.md`,
   amendments M1–M4). Implemented and tested with simulated evidence only (agent, fleet, usage and `internal/app` tests
@@ -8923,7 +8923,9 @@
      that cannot come; a run that ends while disconnected stays unacked and the next welcome decides.
   4. **Retention.** An unacked row holds its ended run in the node journal (like an unfinished transcript upload); the
      acked row is deleted with the run. An unacked row whose `created_at` is 30 days old is dropped, with one warning
-     per prune pass, so a node that can never reach central does not keep it for ever.
+     per prune pass, so a node that can never reach central does not keep it for ever. A report whose transaction fails
+     the same way every time (a deterministic failure at central) is therefore sent again for up to those 30 days, and
+     no longer: the resend is bounded by the backoff cap and the age limit.
   5. **No change entry for a report that changes nothing.** `UpsertRunUsage`'s `WHERE` is now
      `((A) OR (B)) AND (source, models_json, estimate_json, transcript_bytes, final, note) IS NOT (excluded …)`, where (A)
      is "the row is not final" and (B) the Harbor Pilot replacement; `IS NOT` compares NULLs as values. An unchanged

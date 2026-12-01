@@ -1,7 +1,7 @@
 # Design note: acknowledged final usage reports, and no change entry for a repeat report
 
 - **Status:** amended after the Opus review, 2026-12-01 (§6 answered). Phase 1 of the task from the #461 review: no code changes yet.
-- **Phase 2:** implemented as ADR-0112. One deviation: `usage_finals` also has `created_at`, because `updated_at` moves
+- **Phase 2:** implemented as ADR-0113. One deviation: `usage_finals` also has `created_at`, because `updated_at` moves
   with every resend and could never reach the 30-day drop.
 - **Base:** `next/v0.1.21` at 533dc643. Every **[code]** fact below was read there.
 - **Outcome wanted:** (1) a lost final usage report is recovered, so `run_usage.final` becomes 1 and the run's last

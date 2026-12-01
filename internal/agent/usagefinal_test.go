@@ -17,9 +17,10 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/harness"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/runner/runnertest"
+	"github.com/aurimasniekis/go-spaceman/internal/store"
 )
 
-// Acknowledged final usage reports on the node (ADR-0112).
+// Acknowledged final usage reports on the node (ADR-0113).
 
 // ufCentral welcomes the node at minor, forwards what it sends and can drop the connection (the node reconnects).
 type ufCentral struct {
@@ -380,5 +381,81 @@ func TestPruneHoldsUnackedUsageFinal(t *testing.T) {
 	}
 	if n := a.pruneRuns(ctx); n != 1 {
 		t.Fatalf("pruned %d after the ack", n)
+	}
+}
+
+// A send whose journal write fails leaves next_at in the past; the re-arm must not then send in a loop: it waits at
+// least usageResendMin.
+func TestUsageFinalJournalWriteFailureDoesNotSpin(t *testing.T) {
+	shortResend(t, 200*time.Millisecond, 200*time.Millisecond)
+	a := ufAgent(t, nil)
+	ctx := context.Background()
+	if _, err := a.j.journalUsageFinal(ctx, proto.UsageReport{RunID: "run_uf_spin", Source: proto.UsageUnavailable, Final: true}, a.now()); err != nil {
+		t.Fatal(err)
+	}
+	// Every write of the send's bookkeeping fails.
+	if err := a.j.s.W().TxNamed(ctx, "test.trigger", func(tx *store.Tx) error {
+		_, err := tx.SQL.ExecContext(ctx, `CREATE TRIGGER usage_finals_fail BEFORE UPDATE ON usage_finals BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fc := newUFCentral(t, proto.MinorUsageAck)
+	runAgent2(t, a, fc.srv.URL)
+	n := 0
+	deadline := time.After(time.Second)
+loop:
+	for {
+		select {
+		case <-deadline:
+			break loop
+		default:
+		}
+		if _, ok := fc.usageReport(t, 20*time.Millisecond); ok {
+			n++
+		}
+	}
+	// One at the welcome, then one per 200 ms: about 5 in a second; a spin sends thousands.
+	if n < 2 || n > 8 {
+		t.Fatalf("%d reports in 1s with a failing journal write, want a few (one per usageResendMin)", n)
+	}
+}
+
+// A report created 31 days ago and sent just now (updated_at is new) is still dropped: the age is created_at.
+func TestDropStaleUsageFinalUsesCreatedAt(t *testing.T) {
+	a := ufAgent(t, nil)
+	ctx := context.Background()
+	now := a.now()
+	if _, err := a.j.journalUsageFinal(ctx, proto.UsageReport{RunID: "run_uf_old", Source: proto.UsageUnavailable, Final: true}, now.Add(-31*day)); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.j.usageFinalSent(ctx, "run_uf_old", 5, now.Add(time.Hour), now); err != nil {
+		t.Fatal(err)
+	}
+	n, err := a.j.dropStaleUsageFinals(ctx, now.Add(-usageFinalMaxAge))
+	if err != nil || n != 1 {
+		t.Fatalf("dropped %d (%v), want the 31-day-old report though it was sent just now", n, err)
+	}
+}
+
+// A report not yet due is not sent by the timer's pass.
+func TestResendDueSkipsReportsNotYetDue(t *testing.T) {
+	shortResend(t, time.Hour, time.Hour)
+	a := ufAgent(t, nil)
+	ctx := context.Background()
+	fc := newUFCentral(t, proto.MinorUsageAck)
+	runAgent2(t, a, fc.srv.URL)
+	waitUntil(t, "connected", func() bool { c, _ := a.connMinor(); return c })
+	now := a.now()
+	if _, err := a.j.journalUsageFinal(ctx, proto.UsageReport{RunID: "run_uf_future", Source: proto.UsageUnavailable, Final: true}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.j.usageFinalSent(ctx, "run_uf_future", 1, now.Add(time.Hour), now); err != nil {
+		t.Fatal(err)
+	}
+	a.resendDueUsageFinals(a.connContext())
+	fc.noUsageReport(t, 300*time.Millisecond, "not yet due")
+	if n, _ := ufState(t, a, "run_uf_future"); n != 1 {
+		t.Fatalf("attempts %d, want 1", n)
 	}
 }

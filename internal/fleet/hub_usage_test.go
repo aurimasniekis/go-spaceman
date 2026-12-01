@@ -27,7 +27,7 @@ func (f *fakeUsage) Chunk(context.Context, string, proto.TranscriptChunk) proto.
 	return proto.TranscriptAck{}
 }
 
-// ADR-0112: from minor 18 the hub answers a final usage report once it is settled (stored or refused for good); an idle
+// ADR-0113: from minor 18 the hub answers a final usage report once it is settled (stored or refused for good); an idle
 // report, a report that failed in a way that may pass, and any report of a session below minor 18 get no usage.ack.
 func TestUsageAckOnlyForSettledFinalReportsAtMinor18(t *testing.T) {
 	e := ulEnv(t)

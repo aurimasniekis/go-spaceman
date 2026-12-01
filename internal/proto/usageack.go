@@ -1,6 +1,6 @@
 package proto
 
-// Acknowledged final usage reports (ADR-0112). From minor 18 central answers a run's final usage.report with a
+// Acknowledged final usage reports (ADR-0113). From minor 18 central answers a run's final usage.report with a
 // usage.ack once the report is settled: stored (also when the run's usage was already final and nothing was kept), or
 // refused for good (Error says why: the run is unknown or not this node's, or the report is invalid). The node journals
 // each final report before it sends it and sends it again until the ack comes. Idle reports stay unacknowledged: the

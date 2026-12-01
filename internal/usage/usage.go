@@ -160,7 +160,7 @@ func (svc *Service) owned(ctx context.Context, nodeID, runID string) (db.Run, er
 }
 
 // Report stores a run's usage from its node. Once a final report is stored, later reports change nothing, and a report
-// equal to the stored usage writes nothing (no change entry, ADR-0112). settled is true when the report is stored or
+// equal to the stored usage writes nothing (no change entry, ADR-0113). settled is true when the report is stored or
 // refused for good (ack.Error says why); false when storing it failed in a way that may pass, so a final report is left
 // unanswered and the node sends it again. ack.Final says whether central now holds the run's usage as final.
 func (svc *Service) Report(ctx context.Context, nodeID string, rep proto.UsageReport) (ack proto.UsageAck, settled bool) {

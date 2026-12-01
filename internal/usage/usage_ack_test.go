@@ -12,7 +12,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 )
 
-// Acknowledged final usage reports and change entries (ADR-0112).
+// Acknowledged final usage reports and change entries (ADR-0113).
 
 func (f *ledgerFx) exec(t *testing.T, q string, args ...any) {
 	t.Helper()

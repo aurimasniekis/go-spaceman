@@ -215,7 +215,7 @@ type UpsertRunUsageParams struct {
 
 // account_id, role and harness are set when the row is created and never change; the rows affected say whether the report
 // was kept (0: a final row, usage a harness already reported was not replaced, or the report changes nothing), which the
-// ledger and the run's change entry need. A report equal to the stored row is not written (ADR-0112): updated_at stays.
+// ledger and the run's change entry need. A report equal to the stored row is not written (ADR-0113): updated_at stays.
 // A harness's own figures replace usage Harbor Pilot filled in (even when final); "unavailable" never replaces it.
 // The equality test wraps both branches; IS NOT compares NULLs as values (a NULL transcript_bytes is a change).
 func (q *Queries) UpsertRunUsage(ctx context.Context, arg UpsertRunUsageParams) (int64, error) {
