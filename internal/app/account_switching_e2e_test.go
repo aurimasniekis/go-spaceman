@@ -93,11 +93,9 @@ func TestAccountSwitchEndToEnd(t *testing.T) {
 	reset := clk.Now().Add(3 * time.Hour)
 	n.send(t, proto.TypeRunReport, proto.RunReport{RunID: w1.ID, SpaceID: sp.ID, Generation: gen, State: proto.RunRunning, Status: "working", Turn: 1,
 		SessionID: session, ObservedAt: time.Now().UTC()})
-	repA := usageOf(w1.ID, 1000, 100, proto.UsageWindow{Kind: proto.WindowFiveHour, UsedPct: 96, ResetsAt: &reset, ObservedAt: clk.Now()})
-	n.send(t, proto.TypeUsage, repA)
+	n.send(t, proto.TypeUsage, usageOf(w1.ID, 1000, 100, proto.UsageWindow{Kind: proto.WindowFiveHour, UsedPct: 96, ResetsAt: &reset, ObservedAt: clk.Now()}))
 	other, _ := launchGen(t, e, n, sp.ID, fleet.LaunchInput{Role: "scribe", Kind: "worker", Harness: "claude-code", Prompt: "write", AccountRef: accA})
-	repOther := usageOf(other.ID, 400, 40)
-	n.send(t, proto.TypeUsage, repOther)
+	n.send(t, proto.TypeUsage, usageOf(other.ID, 400, 40))
 	eventually(t, "A's usage booked", func() bool {
 		s, err := e.c.Usage.SpaceSeries(ctx, sp.ID, usage.SeriesQuery{GroupBy: "account"})
 		return err == nil && tokens(t, s, accA) == 1100+440
@@ -130,8 +128,7 @@ func TestAccountSwitchEndToEnd(t *testing.T) {
 	})
 
 	// The resumed run's transcript is the same session: its totals include what A's run had used. Only the growth is B's.
-	repB := usageOf(resumed.ID, 1500, 150, proto.UsageWindow{Kind: proto.WindowFiveHour, UsedPct: 12, ObservedAt: clk.Now()})
-	n.send(t, proto.TypeUsage, repB)
+	n.send(t, proto.TypeUsage, usageOf(resumed.ID, 1500, 150, proto.UsageWindow{Kind: proto.WindowFiveHour, UsedPct: 12, ObservedAt: clk.Now()}))
 	eventually(t, "B's usage booked", func() bool {
 		s, err := e.c.Usage.SpaceSeries(ctx, sp.ID, usage.SeriesQuery{GroupBy: "account"})
 		return err == nil && tokens(t, s, accB) == 550

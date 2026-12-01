@@ -99,8 +99,9 @@ func (e *fleetEnv) progress() string {
 		`SELECT count(*) || '/' || coalesce(sum(version), 0) || '/' || coalesce(group_concat(observed), '') FROM runs`,
 		`SELECT count(*) FROM changes WHERE resource_type = 'run'`,
 		`SELECT count(*) || '/' || coalesce(sum(attempts), 0) || '/' || coalesce(group_concat(state), '') FROM node_commands`,
-		// A booked usage report (a run_usage row, a ledger mark) is progress: central applies a report on its own goroutine,
-		// so one queued behind the single writer changes nothing else until it lands.
+		// A booked usage report (a run_usage row, a ledger mark) counts as progress. The dump now shows these usage rows for
+		// diagnosis. The fingerprint columns are belt-and-braces: usage.Report already records a run change in the same
+		// transaction. The cause of the 11-30 flake is unconfirmed.
 		`SELECT count(*) || '/' || coalesce(sum(updated_at), 0) || '/' || coalesce(sum(length(models_json)), 0) FROM run_usage`,
 		`SELECT count(*) || '/' || coalesce(sum(updated_at), 0) || '/' || coalesce(sum(length(counted_json)), 0) FROM usage_ledger_marks`,
 	} {
