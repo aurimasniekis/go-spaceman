@@ -188,8 +188,12 @@ func (r *Registry) registerTasks() {
 			}
 			// An incident's trigger is where the request came from (SM-QUEUE-009): control itself, or the source of the
 			// inbox item it acts on (an event's subscription and template, an operator, …).
+			attIDs, err := r.RunAttachmentIDs(ctx, p, in.AttachmentIDs)
+			if err != nil {
+				return nil, err
+			}
 			ci := queue.CreateInput{Title: in.Title, Objective: in.Objective, Acceptance: in.Acceptance, Priority: in.Priority, Kind: in.Kind, Status: status,
-				ParentID: in.ParentID, DependsOn: in.DependsOn, Exclusions: in.Exclusions, AssigneeRole: in.AssigneeRole, DedupKey: in.DedupKey, AttachmentIDs: AttachmentIDs(in.AttachmentIDs),
+				ParentID: in.ParentID, DependsOn: in.DependsOn, Exclusions: in.Exclusions, AssigneeRole: in.AssigneeRole, DedupKey: in.DedupKey, AttachmentIDs: attIDs,
 				Triggers: []string{queue.TriggerControl}}
 			var item *inbox.Item
 			if in.FromInboxItem != "" {
@@ -199,9 +203,10 @@ func (r *Registry) registerTasks() {
 				}
 				item, ci.OriginKind, ci.OriginID = it, "inbox_item", it.ID
 				ci.Triggers = queue.InboxTriggers(it.SourceKind, it.SourceID, it.Subscription, it.Trusted)
-				// The item's attachments travel with the task, merged with the given ones (at most 20, no duplicates), as in the REST API.
+				// The item's attachments travel with the task, merged with the given ones (no duplicates), as in the REST API. More
+				// than 20 in all is refused by Queue.Create, never cut silently.
 				for _, att := range it.Attachments {
-					if !slices.Contains(ci.AttachmentIDs, att.ID) && len(ci.AttachmentIDs) < 20 {
+					if !slices.Contains(ci.AttachmentIDs, att.ID) {
 						ci.AttachmentIDs = append(ci.AttachmentIDs, att.ID)
 					}
 				}
@@ -308,6 +313,14 @@ func (r *Registry) registerAttachments() {
 				limit = min(in.Length, limit)
 			}
 			id := strings.TrimPrefix(in.Attachment, attachments.URIScheme)
+			// A file only a response or comment the run may not read refers to is hidden like that response: not found.
+			if r.d.Human != nil {
+				if hidden, err := r.d.Human.AttachmentHidden(ctx, p.SpaceID, viewer(p), id); err != nil {
+					return nil, err
+				} else if hidden {
+					return nil, apperr.New(apperr.CodeNotFound, "attachment not found")
+				}
+			}
 			a, rc, err := r.d.Attachments.Open(ctx, p.SpaceID, id)
 			if err != nil {
 				return nil, err
@@ -409,6 +422,10 @@ func (r *Registry) registerHuman() {
 			if err != nil {
 				return nil, err
 			}
+			attIDs, err := r.RunAttachmentIDs(ctx, p, in.AttachmentIDs)
+			if err != nil {
+				return nil, err
+			}
 			var exp *time.Time
 			if in.ExpiresInMins > 0 {
 				t := time.Now().Add(time.Duration(in.ExpiresInMins) * time.Minute)
@@ -420,7 +437,7 @@ func (r *Registry) registerHuman() {
 			a, created, err := r.d.Human.Create(ctx, actor(p), p.SpaceID, human.CreateInput{Type: in.Type, TypeSlug: in.CustomType, Title: in.Title, Body: in.Body, Request: req,
 				Requester: human.Requester{Kind: "agent", ID: p.InstanceID, Role: p.Role, Run: p.RunID, Label: label(p)}, TaskID: in.TaskID,
 				BlocksTask: in.BlocksTask, Priority: in.Priority, ExpiresAt: exp, DedupKey: in.DedupKey, CorrelationID: in.CorrelationID,
-				AttachmentIDs: AttachmentIDs(in.AttachmentIDs)})
+				AttachmentIDs: attIDs})
 			if err != nil {
 				return nil, err
 			}

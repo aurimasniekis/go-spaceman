@@ -25,6 +25,12 @@ DELETE FROM attachments WHERE attachments.created_at < sqlc.arg(before)
 -- name: CountAttachmentsBySHA :one
 SELECT count(*) FROM attachments WHERE sha256 = ?;
 
+-- name: ListAttachmentRefs :many
+-- Every reference to an attachment; for a comment reference, the action the comment belongs to.
+SELECT r.owner_kind, r.owner_id, coalesce(c.action_id, '') AS comment_action_id
+FROM attachment_refs r LEFT JOIN human_comments c ON r.owner_kind = 'human_comment' AND c.id = r.owner_id
+WHERE r.attachment_id = ?;
+
 -- name: ListAttachmentsByOwners :many
 SELECT r.owner_id, a.id, a.space_id, a.sha256, a.size, a.mime, a.name, a.uploaded_by, a.created_at
 FROM attachments a JOIN attachment_refs r ON r.attachment_id = a.id

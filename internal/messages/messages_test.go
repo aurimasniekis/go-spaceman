@@ -17,6 +17,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/changefeed"
 	"github.com/aurimasniekis/go-spaceman/internal/clock"
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
+	"github.com/aurimasniekis/go-spaceman/internal/human"
 	"github.com/aurimasniekis/go-spaceman/internal/keyring"
 	"github.com/aurimasniekis/go-spaceman/internal/keyring/keyringtest"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
@@ -393,6 +394,35 @@ func TestToolsAttachmentIDs(t *testing.T) {
 		many[i] = mine.ID
 	}
 	code(t, call(pw, "spaceman_message_send", map[string]any{"to": "control", "subject": "x", "attachment_ids": many}, nil), apperr.CodeInvalid)
+}
+
+// A run cannot unhide a file only a response it may not read refers to by attaching it to a message: the refusal reads as an
+// unknown attachment's.
+func TestToolsRefuseHiddenAttachment(t *testing.T) {
+	f := newFx(t)
+	att := attachments.New(f.s, attachments.NewLocal(t.TempDir()), audit.NewWriter(f.kr), attachments.Options{MaxBytes: 1 << 20, QuotaBytes: 8 << 20, Clock: f.clk})
+	hum := human.New(f.s, audit.NewWriter(f.kr), changefeed.New(nil), f.clk)
+	a, err := att.Upload(f.ctx, audit.System, "spc_a", "secret.txt", strings.NewReader("secret"))
+	must(t, err)
+	act, _, err := hum.Create(f.ctx, audit.System, "spc_a", human.CreateInput{Type: human.TypeQuestion, Title: "Which?",
+		Requester: human.Requester{Kind: "agent", ID: "ins_w", Role: "implementor", Run: wrkRun, Label: "w"}})
+	must(t, err)
+	_, err = hum.Respond(f.ctx, audit.System, "spc_a", act.ID, 0, human.RespondInput{Outcome: "answered", Response: human.Response{Answer: "x"}, AttachmentIDs: []string{a.ID}})
+	must(t, err)
+
+	r := agenttools.New(agenttools.Deps{Human: hum, Attachments: att, Extra: []func(*agenttools.Registry){Tools(f.svc)}})
+	stranger := &fleet.RunPrincipal{RunID: "run_01cccccccccccccccccccccccc", SpaceID: "spc_a", Kind: "worker", Role: "implementor", InstanceID: "ins_x"}
+	send := func(p *fleet.RunPrincipal, id string) error {
+		b, _ := json.Marshal(map[string]any{"to": "control", "subject": "x", "attachment_ids": []string{id}})
+		_, err := r.Dispatch(f.ctx, p, "spaceman_message_send", b)
+		return err
+	}
+	err = send(stranger, a.ID)
+	code(t, err, apperr.CodeInvalid)
+	if want := send(stranger, "att_missing"); strings.ReplaceAll(err.Error(), a.ID, "X") != strings.ReplaceAll(want.Error(), "att_missing", "X") {
+		t.Fatalf("hidden refusal %q differs from unknown %q", err, want)
+	}
+	must(t, send(&fleet.RunPrincipal{RunID: wrkRun, SpaceID: "spc_a", Kind: "worker", Role: "implementor", InstanceID: "ins_w"}, a.ID)) // the requester may
 }
 
 func TestTools(t *testing.T) {
