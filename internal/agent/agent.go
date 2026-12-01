@@ -144,6 +144,10 @@ type Agent struct {
 	seqKnown map[string]bool
 	seqFloor map[string]uint64
 	lowers   map[string]uint64
+	// recordingGone marks runs central said it will never store a recording of (recording.ack with gone, ADR-0114):
+	// nothing of them is shipped or probed any more, and their local recording is not pending for the prune. Memory
+	// only: after a restart the run's first probe gets the same answer.
+	recordingGone map[string]bool
 	// Recording shipping (record.go). sentSeq is the last sequence a send of each run went out for (above acked: on
 	// its way, or lost with a connection). held are records a live shipment kept back while it waited for a catch-up.
 	// catching is set while the catch-up pass runs, on catchUpConn with catchUpCtx (the newest connection's);
@@ -269,8 +273,9 @@ type Agent struct {
 // together with the code that handles the new minor. 16 is proto.MinorWorktreeRemove (space.worktree.remove, handled in
 // worktree_cmd.go); below it central refuses every worktree removal for this node. 17 is proto.MinorAttachmentUpload
 // (attachment.stage parts of spaceman_attachment_upload, upload.go). 18 is proto.MinorUsageAck (final usage reports
-// journaled and sent again until usage.ack, usagefinal.go).
-const agentMaxMinor = 18
+// journaled and sent again until usage.ack, usagefinal.go). 19 is proto.MinorRecordingGone (a recording.ack with gone
+// ends the run's shipping, recordingGoneLocked in record.go).
+const agentMaxMinor = 19
 
 // helloMaxMinor is the minor the hello advertises; a variable only so a test can tell it apart from proto.MaxMinor.
 var helloMaxMinor = agentMaxMinor

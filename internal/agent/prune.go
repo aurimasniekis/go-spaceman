@@ -330,6 +330,7 @@ func (a *Agent) pruneRuns(ctx context.Context) int {
 		delete(a.sentSeq, r.RunID)
 		delete(a.closeNumbered, r.RunID)
 		delete(a.caughtUp, r.RunID)
+		delete(a.recordingGone, r.RunID)
 		a.mu.Unlock()
 	}
 	if n > 0 {
@@ -340,15 +341,20 @@ func (a *Agent) pruneRuns(ctx context.Context) int {
 
 // recordingPending reports whether a run's recording may still have something to ship: a live recorder, records central
 // has not acknowledged, kept-back records, or segments on disk while central's acknowledgement is unknown (the same test
-// the relocation check uses).
+// the relocation check uses). A run central said it will never store a recording of (ADR-0114) has nothing pending once
+// its recorder ended.
 func (a *Agent) recordingPending(runID string) bool {
 	a.mu.Lock()
 	_, live := a.recorders[runID]
 	dirty := a.unshipped[runID] || a.held[runID] != nil
 	acked, known := a.acked[runID]
+	gone := a.recordingGone[runID]
 	a.mu.Unlock()
 	if live || dirty {
 		return true
+	}
+	if gone {
+		return false // central will never store it (ADR-0114): nothing left to ship
 	}
 	dir := a.RecordingDir(runID)
 	if _, err := os.Stat(dir); err != nil {

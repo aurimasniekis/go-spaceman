@@ -17,9 +17,17 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   older central the node agent answers "upgrade central".
 - **Node protocol minor 18.** Acknowledged final usage reports need both central and the node agent from this release.
   With either side older, final reports are sent once, as before.
+- **Node protocol minor 19.** Central's answer for a recording it will never store needs both central and the node agent
+  from this release. With either side older, a node keeps asking about such a run, as before. The fix for the
+  stalled live output (below) needs only the new node agent.
 
 ### Fixed
 
+- **Live terminal output no longer stalls for many minutes after an outage.** When central had deleted many runs'
+  recordings, each one's first answer after a reconnect made the node agent hold back every live run's output until
+  its catch-up pass had gone through all runs again. Now only the affected run is caught up again (ADR-0114). Runs
+  central refuses (not this node's, or unknown to it) are answered as such from node protocol minor 19: the node stops
+  asking about them every 2 s, its catch-up pass ends, and their local recordings can be pruned.
 - **A run's final usage report is no longer lost with the connection.** The node agent journals it and sends it again
   until central has stored it (node protocol minor 18, ADR-0113): after every reconnect, and while connected every 1 to
   30 minutes, so the run's usage becomes final and its last growth is booked. A report central refuses for good (an
