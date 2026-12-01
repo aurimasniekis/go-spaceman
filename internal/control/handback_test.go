@@ -25,6 +25,8 @@ type hbEnv struct {
 	told      []string
 	subjects  []string
 	dedups    []string
+	moving    bool // SpaceMan already moves the run (limit wait or armed account switch)
+	gone      bool // the run is missing from the space's list
 }
 
 func newHBEnv(t *testing.T) *hbEnv {
@@ -42,8 +44,12 @@ func (e *hbEnv) wire() {
 	e.w.spaces = func(context.Context) ([]string, error) { return []string{"spc_a"}, nil }
 	e.w.workers = func(context.Context, string) ([]*fleet.Run, map[string]*queue.Task, error) {
 		r, t := *e.run, *e.task
+		if e.gone {
+			return nil, map[string]*queue.Task{}, nil
+		}
 		return []*fleet.Run{&r}, map[string]*queue.Task{t.AssigneeRun: &t}, nil
 	}
+	e.w.moving = func(context.Context, string) (bool, error) { return e.moving, nil }
 	e.w.waits = func(context.Context, string, string) (workerWait, error) { return e.wait, nil }
 	e.w.remind = func(_ context.Context, r *fleet.Run, text string, details map[string]any) error {
 		if e.refuse != nil {
@@ -67,6 +73,7 @@ func (e *hbEnv) wire() {
 func (e *hbEnv) restart() {
 	e.w = NewWatchdog(e.w.sv)
 	e.w.started = e.clk.Now()
+	e.w.limited = func(context.Context, string) {}
 	e.wire()
 }
 

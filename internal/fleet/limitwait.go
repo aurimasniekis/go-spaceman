@@ -31,7 +31,8 @@ import (
 // resumes at most limitResumeBatch waits; when more are due, the next round waits limitResumeSpacing, so a reset that
 // frees many runs at once doesn't start them all at once. A wait that cannot resume yet (node away, space paused or
 // full, account still held) moves its resume time on with a fixed reason, so it never makes the timer spin; the node's
-// hello and the space's resume bring such waits forward at once.
+// hello and the space's resume bring such waits forward at once, and so, with failover on, does a change that gives the
+// wait's pool an eligible account (PoolChanged, poolwiden.go).
 
 // Wait states.
 const (
@@ -66,6 +67,10 @@ const (
 	DefaultLimitMaxWait = 7 * 24 * time.Hour
 	// limitResumeSlack is how long after a known reset a parked run resumes.
 	limitResumeSlack = 2 * time.Minute
+	// limitRunResetGrace is how long after its own known reset a live run may still hold a limit before it is parked:
+	// Claude Code's auto-continue normally clears the limit within a minute or two, so a limit still open after the
+	// grace means the run idles at an empty prompt (ADR-0079 decision 4, amended).
+	limitRunResetGrace = 10 * time.Minute
 	// limitGatewayKeepAlive is how long a gateway run whose reset is unknown is kept alive before it is parked.
 	limitGatewayKeepAlive = 30 * time.Minute
 	// limitResumeBatch bounds the resumes per round; limitResumeSpacing is the pause before the next round when more are due.
@@ -174,7 +179,9 @@ func (svc *Service) ulSettings(ctx context.Context, q *db.Queries, spaceID strin
 }
 
 // parkAt is when a live run at its limit is parked (ADR-0079 decision 4): at once when its known reset is further away
-// than the keep-alive, after 30 minutes for a gateway limit with no reset, otherwise when it has waited the keep-alive.
+// than the keep-alive; otherwise, with a known reset, at the reset plus limitRunResetGrace (the run's own auto-continue
+// had its chance) or when it has waited the keep-alive, whichever is first; after 30 minutes for a gateway limit with no
+// reset; for an unknown reset when it has waited the keep-alive.
 func parkAt(r db.Run, keepAliveMax time.Duration) time.Time {
 	since := time.UnixMicro(r.UpdatedAt)
 	if r.LimitSince.Valid {
@@ -183,10 +190,19 @@ func parkAt(r db.Run, keepAliveMax time.Duration) time.Time {
 	switch {
 	case r.LimitResetsAt.Valid && time.UnixMicro(r.LimitResetsAt.Int64).Sub(since) > keepAliveMax:
 		return since
+	case r.LimitResetsAt.Valid:
+		return minTime(since.Add(keepAliveMax), time.UnixMicro(r.LimitResetsAt.Int64).Add(limitRunResetGrace))
 	case !r.LimitResetsAt.Valid && gatewayLimit(r.LimitKind):
 		return since.Add(limitGatewayKeepAlive)
 	}
 	return since.Add(keepAliveMax)
+}
+
+func minTime(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
 }
 
 // waitResumeAt is when a new wait resumes: after the known reset; else at the hold's probe; else with backoff from 1 h,
@@ -232,7 +248,8 @@ func (svc *Service) parkTx(ctx context.Context, tx *store.Tx, r db.Run, lim limi
 // time and attempts, and holds no usage limit.
 func (svc *Service) parkWithTx(ctx context.Context, tx *store.Tx, r db.Run, lim limitState, why string, sw *db.AccountSwitch) (*db.LimitWait, error) {
 	back := sw != nil && sw.Cause == SwitchCauseSwitchBack
-	if !parkKind(r.Kind) || lim.kind == "" && !back {
+	refused := sw != nil && sw.Cause == SwitchCauseAccountFailure // ADR-0111: no limit either
+	if !parkKind(r.Kind) || lim.kind == "" && !back && !refused {
 		return nil, nil
 	}
 	if _, err := tx.Q.GetLimitWaitByRun(ctx, r.ID); err == nil {
@@ -275,6 +292,9 @@ func (svc *Service) parkWithTx(ctx context.Context, tx *store.Tx, r db.Run, lim 
 	if back {
 		w.Cause = WaitCauseSwitchBack
 	}
+	if refused {
+		w.Cause = WaitCauseAccountFailure
+	}
 	prev, err := tx.Q.GetLimitWaitResumedInto(ctx, db.GetLimitWaitResumedIntoParams{SpaceID: r.SpaceID, NewRunID: r.ID})
 	repark := err == nil
 	switch {
@@ -306,7 +326,7 @@ func (svc *Service) parkWithTx(ctx context.Context, tx *store.Tx, r db.Run, lim 
 	} else if sw != nil {
 		// A switch keeps the session a resumed run was given, even before its first turn (limited at once), and a
 		// usage-limit switch the session of a fresh run whose first turn ended at the limit.
-		if sw.Cause == SwitchCauseUsageLimit {
+		if sw.Cause != SwitchCauseSwitchBack {
 			w.SessionID, _, err = limitSwitchSession(ctx, tx.Q, r)
 		} else {
 			w.SessionID, err = resumableSession(ctx, tx.Q, r)
@@ -550,6 +570,10 @@ func (svc *Service) deferWaitTx(ctx context.Context, tx *store.Tx, w db.LimitWai
 	}
 	return svc.record(ctx, tx, w.SpaceID, "limit_wait", w.ID, "updated", w.Version+1)
 }
+
+// LimitResetGrace is how long after its known reset a live run may still hold a limit before SpaceMan parks it. The
+// control watchdog flags a run still limited only after this plus its own threshold, so it never races the park.
+const LimitResetGrace = limitRunResetGrace
 
 // NextLimitWait is when the limit-wait job is next due: a wait to resume (no earlier than the stampede spacing allows),
 // a wait to release, a limited run to park, or the recovery of stuck resumes.
@@ -797,6 +821,10 @@ func (svc *Service) parkDueRuns(ctx context.Context, now time.Time) (int, error)
 		} else if sw {
 			continue // an armed switch parks it at its idle point (parkArmedRuns)
 		}
+		why := "keep_alive_max"
+		if r.LimitResetsAt.Valid && !time.UnixMicro(r.LimitResetsAt.Int64).Add(limitRunResetGrace).After(now) {
+			why = "reset_passed"
+		}
 		parked := false
 		err := svc.s.W().TxNamed(ctx, "fleet.limit_park", func(tx *store.Tx) error {
 			parked = false
@@ -808,7 +836,7 @@ func (svc *Service) parkDueRuns(ctx context.Context, now time.Time) (int, error)
 			if cur.Version != r.Version || cur.Desired != "running" || !Live(cur.Observed) || cur.LimitKind == "" {
 				return nil
 			}
-			w, err := svc.parkTx(ctx, tx, cur, storedLimit(cur), "keep_alive_max")
+			w, err := svc.parkTx(ctx, tx, cur, storedLimit(cur), why)
 			if err != nil || w == nil {
 				return err
 			}
@@ -820,7 +848,7 @@ func (svc *Service) parkDueRuns(ctx context.Context, now time.Time) (int, error)
 				// No wait row is written for it (another wait of the instance stays), so nothing else audits the give-up; a
 				// written one is audited as cancelled (a switch's is audited with the switch).
 				if _, err := svc.audit.Append(ctx, tx, audit.Event{Actor: LimitWaitActor, Action: "limit_wait.park_given_up", Target: audit.Target{Type: "run", ID: cur.ID},
-					Details: map[string]any{"space_id": cur.SpaceID, "run_id": cur.ID, "kind": cur.LimitKind, "why": "keep_alive_max", "task_id": w.TaskID, "reason": WaitTaskMoved}}); err != nil {
+					Details: map[string]any{"space_id": cur.SpaceID, "run_id": cur.ID, "kind": cur.LimitKind, "why": why, "task_id": w.TaskID, "reason": WaitTaskMoved}}); err != nil {
 					return err
 				}
 			}

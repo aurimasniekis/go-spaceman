@@ -37,8 +37,9 @@ const (
 	// in a run's transcript on run reports, ADR-0079); 13: account usage (a run's StopFailure class and the source of a
 	// limit's reset time on run reports, account-switching plan §3.9); 14: role rename (the memory.rename command,
 	// memory.renamed reports and memory.renamed.ack, ADR-0093); 15: terminal dialogs (run.dialog, ADR-0102); 16: worktree
-	// removal (the space.worktree.remove command and worktree.removed reports, ADR-0107)
-	MaxMinor = 16
+	// removal (the space.worktree.remove command and worktree.removed reports, ADR-0107); 17: agent attachment uploads
+	// (attachment.stage and attachment.stage_ack, ADR-0109)
+	MaxMinor = 17
 	// ConnectPath is the WebSocket endpoint on central.
 	ConnectPath = "/agent/v1/connect"
 	// MaxMessage bounds one envelope (recording chunks travel in their own bounded messages).
@@ -497,6 +498,9 @@ type StopPayload struct {
 type InputPayload struct {
 	Text  string `json:"text"`
 	Force bool   `json:"force,omitempty"`
+	// Working also lets safe input be typed while a Claude Code program reports working with no kind: Claude Code
+	// queues it until the turn's next boundary (ADR-0110). A node that does not know the field keeps idle gating.
+	Working bool `json:"working,omitempty"`
 }
 
 var (

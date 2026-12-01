@@ -220,7 +220,7 @@ func TestRealTakeoverTypesAndDetaches(t *testing.T) {
 	}
 	defer obs.Close()
 	start := time.Now()
-	if err := r.Send(ctx, p.ID, "after-release", false); err != nil {
+	if err := r.Send(ctx, p.ID, "after-release", runner.GateNone); err != nil {
 		t.Fatal(err)
 	}
 	var seen strings.Builder
@@ -260,7 +260,7 @@ func TestRealSendIdleOrDone(t *testing.T) {
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
-		err = r.Send(ctx, p.ID, "hello-"+state, true)
+		err = r.Send(ctx, p.ID, "hello-"+state, runner.GateIdle)
 		if want && err != nil {
 			t.Fatalf("%s: send refused: %v", state, err)
 		}
@@ -418,7 +418,7 @@ func TestRealTerminalSizeHold(t *testing.T) {
 	waitOutput("25 90")
 	// A held attach types nothing and does not hold back automated input: terminal.send is delivered (the terminal
 	// echoes it).
-	if err := r.Send(ctx, p.ID, "sent-while-held", false); err != nil {
+	if err := r.Send(ctx, p.ID, "sent-while-held", runner.GateNone); err != nil {
 		t.Fatal(err)
 	}
 	waitOutput("sent-while-held")

@@ -200,14 +200,15 @@ func (f *Fake) Interrupt(_ context.Context, id string) (string, error) {
 }
 
 // Send implements runner.Runner.
-func (f *Fake) Send(_ context.Context, id, text string, ifIdle bool) error {
+func (f *Fake) Send(_ context.Context, id, text string, gate runner.Gate) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	fp, ok := f.procs[id]
 	if !ok {
 		return runner.ErrNotFound
 	}
-	if ifIdle && fp.p.Status.State == "working" && fp.p.Status.Kind != runner.KindBackground { // like hc.Runner.Send
+	if gate != runner.GateNone && fp.p.Status.State == "working" && fp.p.Status.Kind != runner.KindBackground && // like hc.Runner.Send
+		(gate != runner.GateQueued || !fp.p.Status.TakesQueuedNotice()) {
 		return runner.ErrBusy
 	}
 	fp.inputs = append(fp.inputs, text)

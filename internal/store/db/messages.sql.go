@@ -88,7 +88,7 @@ func (q *Queries) ClearRefusedMessageNotice(ctx context.Context, command string)
 }
 
 const clearRefusedNotificationNotice = `-- name: ClearRefusedNotificationNotice :exec
-UPDATE human_notifications SET noticed_at = NULL WHERE notice_command = ?1 AND state = 'pending'
+UPDATE human_notifications SET noticed_at = NULL WHERE notice_command = ?1 AND state IN ('pending', 'delivered')
 `
 
 func (q *Queries) ClearRefusedNotificationNotice(ctx context.Context, command string) error {
@@ -309,7 +309,7 @@ func (q *Queries) InsertMessage(ctx context.Context, arg InsertMessageParams) er
 }
 
 const listHumanNotificationsFor = `-- name: ListHumanNotificationsFor :many
-SELECT n.id, n.action_id, n.kind, n.created_at, n.notice_command, n.noticed_at, n.state, n.delivered_at, n.wake, n.target_kind, n.original_run, n.routed_from, n.route_reason,
+SELECT n.id, n.action_id, n.kind, n.created_at, n.notice_command, n.noticed_at, n.wake, n.state, n.delivered_at, n.target_kind, n.original_run, n.routed_from, n.route_reason,
   a.title, a.type, a.outcome, a.status, a.requester_role
 FROM human_notifications n JOIN human_actions a ON a.id = n.action_id
 WHERE n.space_id = ?1 AND n.state IN ('pending', 'delivered')
@@ -331,9 +331,9 @@ type ListHumanNotificationsForRow struct {
 	CreatedAt     int64
 	NoticeCommand string
 	NoticedAt     sql.NullInt64
+	Wake          int64
 	State         string
 	DeliveredAt   sql.NullInt64
-	Wake          int64
 	TargetKind    string
 	OriginalRun   string
 	RoutedFrom    string
@@ -366,9 +366,9 @@ func (q *Queries) ListHumanNotificationsFor(ctx context.Context, arg ListHumanNo
 			&i.CreatedAt,
 			&i.NoticeCommand,
 			&i.NoticedAt,
+			&i.Wake,
 			&i.State,
 			&i.DeliveredAt,
-			&i.Wake,
 			&i.TargetKind,
 			&i.OriginalRun,
 			&i.RoutedFrom,
@@ -499,23 +499,28 @@ func (q *Queries) ListMessagesFor(ctx context.Context, arg ListMessagesForParams
 }
 
 const listNoticeCandidates = `-- name: ListNoticeCandidates :many
-SELECT id, space_id, kind, role, harness, status, coalesce(started_at, created_at) AS since FROM runs
+SELECT id, space_id, kind, role, harness, status, status_kind, turn, coalesce(started_at, created_at) AS since FROM runs
 WHERE desired = 'running' AND observed = 'running' AND limit_kind = ''
-  AND (status IN ('idle', 'done') OR (status = 'working' AND status_kind = 'background'))
+  AND (status IN ('idle', 'done') OR (status = 'working' AND status_kind = 'background')
+    OR (status = 'working' AND status_kind = '' AND harness = 'claude-code'))
 `
 
 type ListNoticeCandidatesRow struct {
-	ID      string
-	SpaceID string
-	Kind    string
-	Role    string
-	Harness string
-	Status  string
-	Since   int64
+	ID         string
+	SpaceID    string
+	Kind       string
+	Role       string
+	Harness    string
+	Status     string
+	StatusKind string
+	Turn       int64
+	Since      int64
 }
 
 // A candidate's program takes a notice (runner.Status.TakesNotice): it is idle or done, or it reports working only
-// because background tasks still run after its turn finished (status_kind 'background', ADR-0100). A run waiting for
+// because background tasks still run after its turn finished (status_kind 'background', ADR-0100), or it is a Claude
+// Code run in the middle of a turn (working, no kind), which the notifier keeps only where the space's
+// notice_while_working is on (ADR-0110: the notice is queued into the turn). A run waiting for
 // its usage limit to reset (limit_kind set) is no candidate: a notice would start a turn that fails at once. Its items
 // wait for the clear (ADR-0079 decision 3).
 func (q *Queries) ListNoticeCandidates(ctx context.Context) ([]ListNoticeCandidatesRow, error) {
@@ -534,6 +539,8 @@ func (q *Queries) ListNoticeCandidates(ctx context.Context) ([]ListNoticeCandida
 			&i.Role,
 			&i.Harness,
 			&i.Status,
+			&i.StatusKind,
+			&i.Turn,
 			&i.Since,
 		); err != nil {
 			return nil, err

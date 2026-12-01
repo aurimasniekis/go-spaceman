@@ -16,13 +16,19 @@ const KIND_LABEL: Record<LimitKind, string> = {
   gateway_quota: 'gateway quota',
   gateway_budget: 'gateway budget',
   unknown: 'usage limit',
+  // ADR-0111: the account was refused (a StopFailure class), not limited.
+  authentication_failed: 'credential refused',
+  oauth_org_not_allowed: 'organization not allowed',
+  account_on_hold: 'account on hold',
+  billing_error: 'billing problem',
 }
 
 /** "5-hour limit", "weekly Opus limit"; an unknown kind (Claude Code's wrap-up path names none) is "usage limit". */
 export const limitKindLabel = (k: string) => KIND_LABEL[k as LimitKind] ?? 'usage limit'
 
 /** The kinds clear-account-usage-limits accepts (gateway holds are cleared per space). */
-export const ACCOUNT_KINDS: readonly string[] = ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet', 'seven_day_overage_included', 'overage', 'unknown']
+export const ACCOUNT_KINDS: readonly string[] = ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet', 'seven_day_overage_included', 'overage', 'unknown',
+  'authentication_failed', 'oauth_org_not_allowed', 'account_on_hold', 'billing_error']
 
 const valid = (iso: string | undefined | null): iso is string => !!iso && !Number.isNaN(Date.parse(iso))
 

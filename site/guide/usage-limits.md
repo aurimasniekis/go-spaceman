@@ -100,6 +100,12 @@ session** there:
 - It doesn't move when no other account of the pool is free, when the run never finished a turn (there is no session
   to resume), or when the instance has already moved **6 times** in 24 hours (`usage_limit_switch_max_per_day`). It
   waits instead.
+- **Adding an account helps at once.** When you bind another account to the space, enable one, add one to the role's
+  pool, change the pool's order, clear an account's hold, or turn failover on (runs that hit their limit while it was off
+  have no move recorded), SpaceMan re-checks the space's runs at their limit right
+  away: a parked run resumes on the newly usable account within seconds instead of at its reset, and a run kept alive
+  at its limit moves to it at its idle point. The same rules apply as for any move (the role's pool, the daily budget,
+  a reset that is within the wait window, holds, the headroom gate), and nothing moves with failover off. Control gets one message saying why.
 - Control gets one message per move, naming both runs and both accounts, instead of the "parked" and "resumed"
   messages. Control itself is moved like any other run.
 - If the new run ends before its first turn, it is started once more in a fresh session on the new account. If the
@@ -139,6 +145,29 @@ preferred account, applies again and the stand-in isn't used up too. It is on by
   (`account.switch_*`, with the cause), the `fleet.account_switch.*` events with `cause`, and one message to control.
   People aren't told. In the web UI the account switches list shows it as "Switched back", and `spaceman limits
   switches` has a `CAUSE` column.
+
+## A refused account or an API error
+
+Claude Code says why a turn stopped. Besides usage limits, SpaceMan acts on these (ADR-0111):
+
+- **The account was refused**: `authentication_failed` (for example an expired or revoked OAuth token),
+  `oauth_org_not_allowed`, `account_on_hold` or `billing_error`. With failover on, SpaceMan puts the account on hold (no
+  run starts or resumes on it, in any space) and moves the run to another eligible account of its pool, the same way as
+  at a usage limit: the role's pool, the daily switch budget, holds and the headroom gate apply. Control hears about it
+  once. When no account can take the run, the run stays idle where it is, and control and the space's people are told.
+  The hold ends when an operator clears it, when the account's secret is rotated (edit the account with a new secret),
+  when another run on the account shows it works (its next turn starts at least 30 seconds after a turn that stopped
+  with no error), or after 6 hours at the latest. The refused run's own turns never end it, so when the refused run is
+  the only run on the account, the hold waits for the 6-hour expiry, a secret rotation or an operator. When the hold
+  ends, waiting runs that need the account are rechecked at once, and a refused run waiting because no account could
+  take it resumes as soon as its pool gains one. With failover off nothing is held or moved: control is only told. Runs
+  through Harbor Pilot are not affected.
+- **A temporary API error**: `overloaded` or `server_error`. Nothing is held or moved; these are usually the provider's.
+  A run still idle `usage_limit_failure_retry_after_minutes` (default 5) later gets one prompt asking it to continue,
+  typed when it is idle; at most two per episode, after which control is told once. An episode ends only when a turn
+  is seen to finish without an error (the next turn starts with none stored); a retry turn that fails again continues
+  the same episode.
+- **A verification is needed**: `verification_required`. Only a person can do it; control is told once.
 
 ## When the whole pool is at its limit
 
@@ -276,7 +305,8 @@ run is parked, saying when it resumes and when its task would be given back; and
 Don't relaunch or reassign a parked run's task: its wait brings it back. See
 [Control and workers](./control).
 
-**People** are told about two things: a long wait for one account, and a whole pool at its limit (see
+**People** are also told when a control run stays at an open limit 15 minutes after its known reset with no park, wait or
+account switch scheduled: one notice per limit window (see [Control and workers](./control)). **People** are otherwise told about two things: a long wait for one account, and a whole pool at its limit (see
 [above](#when-the-whole-pool-is-at-its-limit)). For a long wait, when an account (or the Harbor Pilot gateway) is held until a reset more
 than **12 hours** away (`usage_limit_notify_after_hours`), typically a weekly limit, the space gets one **human action**:
 an informational message from SpaceMan ("Usage limits") with normal priority, in the space's Needs-you list. It names
@@ -353,6 +383,7 @@ each is audited. `spaceman limits holds`, `spaceman limits waits` and `spaceman 
 | `usage_limit_wait_if_reset_within` | 15 | 0–1,440 minutes | a reset this near is waited for instead of moving the run |
 | `usage_limit_switch_max_per_day` | 6 | 0–50 (0: never move) | moves per agent instance in 24 hours |
 | `usage_limit_switch_back` | on (1) | 0 off, 1 on | move a run that a usage limit moved away back to its original account once that has reset, at an idle point; applies only with failover on. At most one per instance in 6 hours; counts toward `usage_limit_switch_max_per_day` |
+| `usage_limit_failure_retry_after_minutes` | 5 | 0–240 (0: never) | how long a run stays idle after a temporary API error before SpaceMan types one prompt asking it to continue (see [A refused account or an API error](#a-refused-account-or-an-api-error)) |
 | `usage_limit_min_headroom_percent` | 0 (off) | 0–100 | a new agent does not start on an account when a window with known usage has less than this percentage free: it takes the next eligible account of its pool, or the launch is refused until the earliest reset. An account with no known usage is not refused, and running agents are never moved for it |
 
 They are space limits like any other: installation defaults in the `limits:` section of the configuration file,
