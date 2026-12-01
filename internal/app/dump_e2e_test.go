@@ -99,6 +99,10 @@ func (e *fleetEnv) progress() string {
 		`SELECT count(*) || '/' || coalesce(sum(version), 0) || '/' || coalesce(group_concat(observed), '') FROM runs`,
 		`SELECT count(*) FROM changes WHERE resource_type = 'run'`,
 		`SELECT count(*) || '/' || coalesce(sum(attempts), 0) || '/' || coalesce(group_concat(state), '') FROM node_commands`,
+		// A booked usage report (a run_usage row, a ledger mark) is progress: central applies a report on its own goroutine,
+		// so one queued behind the single writer changes nothing else until it lands.
+		`SELECT count(*) || '/' || coalesce(sum(updated_at), 0) || '/' || coalesce(sum(length(models_json)), 0) FROM run_usage`,
+		`SELECT count(*) || '/' || coalesce(sum(updated_at), 0) || '/' || coalesce(sum(length(counted_json)), 0) FROM usage_ledger_marks`,
 	} {
 		var v string
 		if err := db.QueryRowContext(ctx, q).Scan(&v); err != nil {
@@ -137,6 +141,8 @@ func (e *fleetEnv) dump() string {
 		{"leases", `SELECT space_id, node_id, generation, state, expires_at FROM execution_leases`},
 		{"runs", `SELECT id, kind, role, generation, desired, observed, terminal_id, end_reason, error, ended_at FROM runs ORDER BY created_at`},
 		{"node commands (last 30)", `SELECT id, kind, run_id, generation, state, reason, attempts FROM node_commands ORDER BY created_at DESC LIMIT 30`},
+		{"run usage", `SELECT run_id, source, final, length(models_json) AS models_len, updated_at FROM run_usage ORDER BY run_id`},
+		{"usage ledger marks", `SELECT space_id, mark_key, counted_json, updated_at FROM usage_ledger_marks`},
 		{"human notifications", `SELECT id, action_id, target_kind, target_run, state, route_count FROM human_notifications ORDER BY created_at`},
 	} {
 		fmt.Fprintf(&b, "%s:\n", q.name)

@@ -55,29 +55,6 @@ func stopAtIdle(t *testing.T, n *rawNode, r *fleet.Run, spaceID string, gen int6
 		SessionID: session, Limit: l, ObservedAt: time.Now().UTC()})
 }
 
-// resendUntil waits for cond, sending the usage report again every few seconds until it holds. A node resends its
-// cumulative usage (a debounced report after each idle, a final one at the end) and the ledger counts only growth, so
-// a repeat is harmless; central also applies a report on its own goroutine and drops one whose transaction stays busy
-// (it only logs), which under -race and load can leave a single report unbooked for the whole stall window.
-func resendUntil(t *testing.T, n *rawNode, reps []proto.UsageReport, what string, cond func() bool) {
-	t.Helper()
-	next := time.Now().Add(resendEvery)
-	eventually(t, what, func() bool {
-		if cond() {
-			return true
-		}
-		if time.Now().After(next) {
-			for _, rep := range reps {
-				n.send(t, proto.TypeUsage, rep)
-			}
-			next = time.Now().Add(resendEvery)
-		}
-		return false
-	})
-}
-
-const resendEvery = 5 * time.Second
-
 func tokens(t *testing.T, s *usage.Series, group string) int64 {
 	t.Helper()
 	var n int64
@@ -121,7 +98,7 @@ func TestAccountSwitchEndToEnd(t *testing.T) {
 	other, _ := launchGen(t, e, n, sp.ID, fleet.LaunchInput{Role: "scribe", Kind: "worker", Harness: "claude-code", Prompt: "write", AccountRef: accA})
 	repOther := usageOf(other.ID, 400, 40)
 	n.send(t, proto.TypeUsage, repOther)
-	resendUntil(t, n, []proto.UsageReport{repA, repOther}, "A's usage booked", func() bool {
+	eventually(t, "A's usage booked", func() bool {
 		s, err := e.c.Usage.SpaceSeries(ctx, sp.ID, usage.SeriesQuery{GroupBy: "account"})
 		return err == nil && tokens(t, s, accA) == 1100+440
 	})
@@ -155,7 +132,7 @@ func TestAccountSwitchEndToEnd(t *testing.T) {
 	// The resumed run's transcript is the same session: its totals include what A's run had used. Only the growth is B's.
 	repB := usageOf(resumed.ID, 1500, 150, proto.UsageWindow{Kind: proto.WindowFiveHour, UsedPct: 12, ObservedAt: clk.Now()})
 	n.send(t, proto.TypeUsage, repB)
-	resendUntil(t, n, []proto.UsageReport{repB}, "B's usage booked", func() bool {
+	eventually(t, "B's usage booked", func() bool {
 		s, err := e.c.Usage.SpaceSeries(ctx, sp.ID, usage.SeriesQuery{GroupBy: "account"})
 		return err == nil && tokens(t, s, accB) == 550
 	})
