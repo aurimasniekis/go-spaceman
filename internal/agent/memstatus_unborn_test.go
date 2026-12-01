@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // unbornHead needs positive evidence: an initialised checkout without commits is unborn; one whose branch exists (as
@@ -87,7 +88,31 @@ func TestUnbornHeadWarnsOnUnexpectedRevParseExit(t *testing.T) {
 	if m.unbornHead(ctx, dir) {
 		t.Fatal("a checkout whose HEAD rev-parse exited 128 read as unborn")
 	}
-	if got := logs.String(); !strings.Contains(got, "level=WARN") || !strings.Contains(got, "exit_code=128") {
+	if got := logs.String(); !strings.Contains(got, "level=WARN") || !strings.Contains(got, "exit_code=128") || !strings.Contains(got, "memory.instance=ins_1") {
 		t.Fatalf("no warning for an unexpected rev-parse exit:\n%s", got)
+	}
+	// A rev-parse still running when the context ends is killed by it: that is the end of the context, not an unexpected
+	// exit, so it is not logged as a warning.
+	blocked := &lockedBuffer{}
+	a.log = slog.New(slog.NewTextHandler(blocked, nil))
+	hang := t.TempDir()
+	hangScript := "#!/bin/sh\ncase \" $* \" in *\" rev-parse \"*\" HEAD \"*) exec sleep 30;; esac\nexec '" + real + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(hang, "git"), []byte(hangScript), 0o700); err != nil { //nolint:gosec // test wrapper
+		t.Fatal(err)
+	}
+	m.git.Bin = filepath.Join(hang, "git")
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	timer := time.AfterFunc(200*time.Millisecond, cancel)
+	defer timer.Stop()
+	start := time.Now()
+	if m.unbornHead(cctx, dir) {
+		t.Fatal("a checkout whose HEAD rev-parse was cancelled read as unborn")
+	}
+	if d := time.Since(start); d > 20*time.Second {
+		t.Fatalf("the cancelled rev-parse was not stopped by its context (%v)", d)
+	}
+	if got := blocked.String(); strings.Contains(got, "level=WARN") {
+		t.Fatalf("a rev-parse killed by an ended context was logged as an unexpected exit:\n%s", got)
 	}
 }

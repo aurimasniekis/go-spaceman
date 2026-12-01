@@ -269,7 +269,7 @@ func (m *memManager) unbornHead(ctx context.Context, inst string) bool {
 		return false
 	}
 	if ee.ExitCode() != 1 {
-		m.a.log.Warn("memory checkout HEAD did not resolve", slog.Int("exit_code", ee.ExitCode()))
+		m.a.log.Warn("memory checkout HEAD did not resolve", slog.String("memory.instance", filepath.Base(inst)), slog.Int("exit_code", ee.ExitCode()))
 		return false
 	}
 	out, err := m.git.RunCheckout(ctx, inst, nil, "symbolic-ref", "-q", "HEAD")
