@@ -9059,7 +9059,9 @@
      stays pending, as before (LIMITATIONS, Recordings). Decision 3 needs no protocol change and applies against any
      central. The agent advertises 19 (`agentMaxMinor`).
 - **Consequences:** a node no longer ships output of a live run central refuses. The local recording keeps it, within
-  the run's quota. A deleted recording's local copy is no longer re-shipped in full after a restart against a central
+  the run's quota. A central restored from a backup older than a run has no row for it and answers "refused": the
+  node's local recording, then the only copy, becomes prunable with the journal after `journal_retention` (before, it
+  was kept for ever but never stored either). A central with no recordings directory still answers nothing. A deleted recording's local copy is no longer re-shipped in full after a restart against a central
   at minor 19 or later. Against an older central it still is, paced and behind live output. Nothing about a gone run
   is persisted on the node.
 - **Rejected:** a node-side timeout that gives up on an unanswered run (the node can't tell a refusal from a slow or

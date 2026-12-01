@@ -74,6 +74,49 @@ func TestRefusedRunLeavesTheCatchUp(t *testing.T) {
 	}
 }
 
+// Central's gone answer can come while the run's catch-up ships its history (a deleted recording of a run whose sequence
+// is known): the catch-up stops reading, sending and pacing the run's history at once.
+func TestGoneDuringTheCatchUpStopsIt(t *testing.T) {
+	e := newShipEnv(t)
+	e.run("run_g")
+	e.add("run_g", 1024) // four batches
+	endShipRun(t, e.a, "run_g")
+	batches := 0
+	shipBatchHook = func(id string, batch int) {
+		if id != "run_g" {
+			return
+		}
+		batches = batch
+		if batch == 1 {
+			e.a.recordingAck(proto.RecordingAck{RunID: id, Gone: proto.RecordingDeleted})
+		}
+	}
+	e.connect()
+	e.idle()
+	if batches != 1 || e.gotRecs["run_g"] != 256 {
+		t.Fatalf("%d batches and %d records of the run after central said it is gone, want the first batch only", batches, e.gotRecs["run_g"])
+	}
+	if e.a.recordingPending("run_g") {
+		t.Fatal("the gone run's recording is still pending")
+	}
+}
+
+// A failed send of a catch-up puts what it could not send back (putBack); for a run central said is gone nothing is
+// kept, or the run's recording would stay pending for as long as the process lives.
+func TestPutBackKeepsNothingForAGoneRun(t *testing.T) {
+	e := newShipEnv(t)
+	e.run("run_g")
+	recs := e.add("run_g", 3)
+	e.a.recordingAck(proto.RecordingAck{RunID: "run_g", Gone: proto.RecordingDeleted})
+	e.a.putBack("run_g", recs, 0, true)
+	e.a.mu.Lock()
+	held := e.a.held["run_g"]
+	e.a.mu.Unlock()
+	if held != nil {
+		t.Fatal("records of a gone run were kept back")
+	}
+}
+
 // Mixed fleet: a central below minor 19 never answers a refused run. The new agent keeps asking with its backoff, as
 // before, and the live run's output is not held back by it.
 func TestRefusedRunWithAnOlderCentralDoesNotHoldLiveOutput(t *testing.T) {
@@ -118,6 +161,12 @@ func TestRefusedRecorderStopsProbing(t *testing.T) {
 		defer a.mu.Unlock()
 		return !a.catching
 	})
+	a.mu.Lock()
+	gone := a.recordingGone["run_refused"]
+	a.mu.Unlock()
+	if !gone {
+		t.Fatal("central's gone answer was not taken: the run is still shipped")
+	}
 }
 
 // A central that deleted runs' recordings answers each first probe with 0 (holds=0), below the acknowledgement the

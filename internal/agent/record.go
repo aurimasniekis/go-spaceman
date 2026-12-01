@@ -882,8 +882,11 @@ func (a *Agent) catchUpRun(ctx context.Context, conn *websocket.Conn, gen uint64
 	send := func(recs []recording.Record) error {
 		for start := 0; start < len(recs); start += 256 {
 			a.mu.Lock()
-			lowered := loweredLocked()
+			lowered, gone := loweredLocked(), a.recordingGone[r.RunID]
 			a.mu.Unlock()
+			if gone {
+				return nil // central said meanwhile it will never store the run: nothing more is read, sent or paced
+			}
 			if lowered {
 				return errLowered
 			}
@@ -1084,6 +1087,9 @@ func paceCatchUp(ctx context.Context, began time.Time, sent int64, others func()
 func (a *Agent) putBack(runID string, recs []recording.Record, from uint64, lost bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.recordingGone[runID] {
+		return // central will never store it (ADR-0114): kept back, it would stay pending for ever
+	}
 	back := &heldRecords{lost: lost}
 	var older []recording.Record
 	for _, r := range recs {
