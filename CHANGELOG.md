@@ -8,12 +8,12 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [0.1.21] - 2026-12-02
 
-Agents can upload files and attach them to what they create. A node can answer Claude Code's managed-settings approval for settings its operator trusts, and a run whose account is refused moves to another eligible account. Final usage reports and recordings that central will never store no longer get lost or stall live output after a reconnect. **Upgrade central first, then the node agents.** Migrations `0074_account_failure` (central) and `0011_usage_finals` (node journal) are forward-only, and node protocol minors 17 to 19 are new; mixed versions are safe.
+Agents can upload files and attach them to what they create. A node can answer Claude Code's managed-settings approval for settings its operator trusts, and a run whose account is refused moves to another eligible account. A run's final usage report is no longer lost with the connection, and recordings central will never store no longer stall live output after a reconnect. **Upgrade central first, then the node agents.** Migrations `0074_account_failure` (central) and `0011_usage_finals` (node journal) are forward-only, and node protocol minors 17 to 19 are new; mixed versions are safe.
 
 ### Upgrade notes
 
-- **Upgrade central before the node agents.** Mixed versions are safe: each feature below needs both sides, and with an
-  older side it keeps the old behaviour (the upload tool says which side to upgrade).
+- **Upgrade central before the node agents.** Mixed versions are safe: each protocol minor below needs both sides, and with an
+  older side its feature keeps the old behaviour (the upload tool says which side to upgrade).
 - **Schema migrations are forward-only.** Central applies `0074_account_failure` on start, for the account failover
   of ADR-0111. The node agent's journal applies `0011_usage_finals` on its first start, for final usage reports that
   wait for central's acknowledgement. Take a backup before upgrading, as always.
@@ -39,7 +39,7 @@ Agents can upload files and attach them to what they create. A node can answer C
   telemetry collector, a marketplace's listed mods) stop every new run at "Managed settings require approval". List
   each setting, exactly as the dialog shows it, in the agent's `harness.claude.trusted_managed_settings`, and the node
   answers "Yes, I trust these settings" when every setting the dialog lists is on the list; any other setting still
-  flags the run `blocked_on_dialog` (ADR-0112).
+  flags the run `blocked_on_dialog` (ADR-0112, **security-relevant**).
   The summary line must end in one of the two known closing sentences, every count must be 1 to 100, and any other
   prose between the list and the options rejects the dialog.
 - **Operators are told when control stays at a usage limit past its reset.** The control watchdog ignores a limited
@@ -69,8 +69,8 @@ Agents can upload files and attach them to what they create. A node can answer C
   reads the file without following links and never from an instance's harness configuration, and streams it to central
   over its own connection, so the bytes never pass through the model. The space's upload limit and quota apply, plus a
   per-run rate limit (30 uploads and 256 MiB per 10 minutes); the type is sniffed from the content, and the upload is
-  audited as the run. Control, worker, KB and dreamer runs have the tool. An upload nothing references is removed after
-  24 hours, as from the web UI.
+  audited as the run (**security-relevant**). Control, worker, KB and dreamer runs have the tool. An upload nothing
+  references is removed after 24 hours, as from the web UI.
 - **Agents can attach files to what they create.** `spaceman_human_ask`, `spaceman_message_send`, `spaceman_message_reply` and `spaceman_task_create` take an optional `attachment_ids` array (bare IDs or `spaceman://attachment/<id>`). It goes through the same checks as the REST API: at most 20, each an attachment of the agent's own space. The attachments are listed by `spaceman_human_get`, `spaceman_messages` and `spaceman_task_get` and show in the web UI like any other attachment. `spaceman_task_create` with `from_inbox_item` also copies the item's attachments. A response's attachments are hidden from runs unrelated to the action, like the response itself (fix: they were returned before).
 - **A run whose account is refused moves to another account.** With usage-limit failover on, a run whose turn stops
   because Claude Code's account was refused (StopFailure `authentication_failed`, `oauth_org_not_allowed`,
@@ -81,7 +81,7 @@ Agents can upload files and attach them to what they create. A node can answer C
   is rotated, when another run on the account shows it works (its next turn starts a while after a turn that stopped
   with no error), or after 6 hours at the latest; the run that was refused never ends it itself. Each of these ends,
   the expiry included, rechecks the pools the account is in, and a refused run waiting for an account resumes as soon
-  as its pool gains one. With failover off, control is only told. Harbor Pilot runs are unaffected (ADR-0111).
+  as its pool gains one. With failover off, control is only told. Harbor Pilot runs are unaffected (ADR-0111, **security-relevant**).
 - **A run stopped by a temporary API error is nudged to continue.** A run still idle 5 minutes after its turn stopped
   with `overloaded` or `server_error` gets one prompt asking it to continue, at most two per episode (a retry turn that
   fails again doesn't start a new one); after that, control is told once. New space limit `usage_limit_failure_retry_after_minutes` (default 5, 0: never). A run that
@@ -109,11 +109,11 @@ Agents can upload files and attach them to what they create. A node can answer C
   failover on, a run whose limit found no free account waited for its reset, or for the next probe (an hour or more)
   when the reset was unknown, even after an operator bound another account; a run kept alive at its limit was never
   moved. Now binding an account, enabling one, adding one to a role's pool, changing the pool's order or clearing an
-  account's hold, or turning failover on in the space's limits (runs that hit their limit with it off), re-checks the space right away: a parked run resumes on the new account within seconds, and a run kept
+  account's hold, or loosening a switch guard in the space's limits (turning failover on, for runs that hit their limit with it off; lowering or turning off the headroom gate; raising the daily switch budget; narrowing the near-reset window), re-checks the space right away: a parked run resumes on the new account within seconds, and a run kept
   alive at its limit moves to it at its idle point. Every guard of a switch still applies, to parked runs too (the
   role's pool, the daily switch budget, a reset within the wait window, holds, the headroom gate), nothing moves with failover off, and Harbor Pilot runs are unaffected. The
   change is audited (`account.pool_widened`) and control gets one message per re-check that moved something (ADR-0090
-  amendment).
+  amendment, **security-relevant**).
 - **The node agent warns when Claude Code stops at a rate limit that the usage-limit scan doesn't recognise.** A
   StopFailure hook with `rate_limit` whose transcript scan finds no usage-limit record now logs a warning with the run
   ID and the harness version. Before, a field renamed by a newer Claude Code would have stopped limit detection
@@ -130,13 +130,17 @@ Agents can upload files and attach them to what they create. A node can answer C
   or is between turns, and never through a symlinked `.git`. The memory status report and the fast-forward checks no
   longer take `index.lock` (`GIT_OPTIONAL_LOCKS=0`), so they no longer make a concurrent checkpoint fail.
 - **A human response that was already delivered is no longer typed into the terminal again.** A delivered one (accepted by the terminal or fetched by the run) is not typed again every 5 minutes until it is acknowledged. Only a pending one (neither accepted nor fetched yet) is re-noticed on the timer, a refused notice about a delivered response is retried, and a new run that started after it was delivered is noticed once.
-- **A blocked task stays blocked when the run of its stopped worker ends.** Ending that run no longer moves the task on.
-- **A delivered wake notification with no notice time no longer keeps control from idle-stopping.** A wake fetched before
-  it was noticed, or a late reject, no longer counts as a pending notice.
+- **A human response control has already fetched no longer keeps it from idle-stopping.** A waking response fetched
+  before its notice was typed, or whose notice was rejected late, no longer counts as waiting for control; one inherited
+  from an earlier run and never acknowledged still does.
 - **An unresolvable checkout HEAD is logged.** When an instance checkout's `HEAD` cannot be resolved for a reason other than an unborn checkout, a warning naming the instance is logged, so the problem is visible.
 
 ### Security
 
+- **A node can accept an organisation's managed settings on a run's behalf** (ADR-0112, security-relevant change).
+  Only with `harness.claude.trusted_managed_settings` set, and only when every setting the dialog lists is on that
+  list: Claude Code then applies those settings, which can run code or redirect telemetry. A setting or intro line with
+  a word on ADR-0102's never-answer list still flags the dialog. Unset, nothing changes.
 - **A run can no longer read, by ID, a file only a hidden human response refers to.** `spaceman_attachment_get` (and so `spaceman_attachment_save`) answers not found for an attachment whose every reference is a response or comment of a human action the run is not related to, the same rule that hides the response itself. A file with any other reference (an inbox item, task, message or the request) or none is unchanged, and `attachment_ids` (`spaceman_human_ask`, `spaceman_message_send`, `spaceman_message_reply`, `spaceman_task_create`) refuses such a hidden file with the error of an attachment not in the space, so a run cannot unhide it by attaching it. Operators and control are not restricted, and a file referenced elsewhere before this release stays readable.
 
 ## [0.1.20] - 2026-11-28
