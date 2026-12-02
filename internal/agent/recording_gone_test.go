@@ -120,6 +120,13 @@ func TestGoneDuringTheCatchUpStopsIt(t *testing.T) {
 	}
 	e.connect()
 	e.idle()
+	// The pass can end before central has read the batch it sent (the socket write returns first, and idle stops
+	// applying as soon as the pass ends): keep applying until the batch is in, then a while longer, so a second batch
+	// sent despite the gone mark would show.
+	for deadline := time.Now().Add(10 * time.Second); e.gotRecs["run_g"] < 256 && time.Now().Before(deadline); {
+		e.applyFor(5 * time.Millisecond)
+	}
+	e.applyFor(200 * time.Millisecond)
 	if batches != 1 || e.gotRecs["run_g"] != 256 {
 		t.Fatalf("%d batches and %d records of the run after central said it is gone, want the first batch only", batches, e.gotRecs["run_g"])
 	}
