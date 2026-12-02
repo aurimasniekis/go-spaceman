@@ -37,8 +37,10 @@ const (
 	// in a run's transcript on run reports, ADR-0079); 13: account usage (a run's StopFailure class and the source of a
 	// limit's reset time on run reports, account-switching plan §3.9); 14: role rename (the memory.rename command,
 	// memory.renamed reports and memory.renamed.ack, ADR-0093); 15: terminal dialogs (run.dialog, ADR-0102); 16: worktree
-	// removal (the space.worktree.remove command and worktree.removed reports, ADR-0107)
-	MaxMinor = 16
+	// removal (the space.worktree.remove command and worktree.removed reports, ADR-0107); 17: agent attachment uploads
+	// (attachment.stage and attachment.stage_ack, ADR-0109); 18: acknowledged final usage reports (usage.ack, ADR-0113);
+	// 19: recordings central will never store (recording.ack with gone, ADR-0114)
+	MaxMinor = 19
 	// ConnectPath is the WebSocket endpoint on central.
 	ConnectPath = "/agent/v1/connect"
 	// MaxMessage bounds one envelope (recording chunks travel in their own bounded messages).
@@ -379,10 +381,12 @@ type RecordingChunk struct {
 	Records []json.RawMessage `json:"records"`
 }
 
-// RecordingAck confirms the highest stored sequence of a run's recording.
+// RecordingAck confirms the highest stored sequence of a run's recording. Gone (minor ≥ 19, ADR-0114), when set, says
+// central will never store the run's recording (RecordingRefused, RecordingDeleted): the node stops shipping it.
 type RecordingAck struct {
 	RunID string `json:"run_id"`
 	Seq   uint64 `json:"seq"`
+	Gone  string `json:"gone,omitempty"`
 }
 
 // Error is a fatal protocol error; the receiver closes the connection.
@@ -497,6 +501,9 @@ type StopPayload struct {
 type InputPayload struct {
 	Text  string `json:"text"`
 	Force bool   `json:"force,omitempty"`
+	// Working also lets safe input be typed while a Claude Code program reports working with no kind: Claude Code
+	// queues it until the turn's next boundary (ADR-0110). A node that does not know the field keeps idle gating.
+	Working bool `json:"working,omitempty"`
 }
 
 var (

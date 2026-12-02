@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
@@ -23,7 +24,7 @@ func TestLimitWaitingRunGetsNoNotices(t *testing.T) {
 	notice := func() (queued error, worker bool) {
 		t.Helper()
 		if err := e.s.W().TxNamed(e.ctx, "notice", func(tx *store.Tx) error {
-			_, queued = e.svc.QueueNotice(e.ctx, tx, "run_a", "SpaceMan: 1 new message")
+			_, queued = e.svc.QueueNotice(e.ctx, tx, "run_a", "SpaceMan: 1 new message", false)
 			var err error
 			worker, err = e.svc.NoticeWorkerTx(e.ctx, tx, "spc_a", "run_a", "SpaceMan: incident")
 			return err
@@ -154,5 +155,44 @@ func TestOnRunTakesNoticeKick(t *testing.T) {
 	rep("idle", "")
 	if k := take(); len(k) != 0 {
 		t.Fatalf("done/idle kicked: %v", k)
+	}
+}
+
+// ADR-0110: a notice queued with working carries the working flag to the node only for a Claude Code run; another
+// harness, or a notice queued without it, keeps idle gating.
+func TestQueueNoticeWorkingFlag(t *testing.T) {
+	e := ulEnv(t)
+	e.runOn("run_a", "spc_a", "acc_1", "")
+	flag := func(harness string, working bool) bool {
+		t.Helper()
+		e.exec(`DELETE FROM node_commands WHERE run_id = 'run_a'`)
+		e.exec(`UPDATE runs SET harness = ? WHERE id = 'run_a'`, harness)
+		if err := e.s.W().TxNamed(e.ctx, "notice", func(tx *store.Tx) error {
+			_, err := e.svc.QueueNotice(e.ctx, tx, "run_a", "SpaceMan: 1 new message", working)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var raw string
+		if err := e.s.ReadDB().QueryRowContext(e.ctx, `SELECT payload_json FROM node_commands WHERE run_id = 'run_a' AND kind = ?`, proto.CmdInput).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var p proto.InputPayload
+		if err := json.Unmarshal([]byte(raw), &p); err != nil {
+			t.Fatal(err)
+		}
+		if p.Force {
+			t.Fatalf("a notice was forced: %s", raw)
+		}
+		return p.Working
+	}
+	if !flag("claude-code", true) {
+		t.Fatal("claude-code notice queued with working lost the flag")
+	}
+	if flag("claude-code", false) {
+		t.Fatal("a notice queued without working carries the flag")
+	}
+	if flag("codex", true) {
+		t.Fatal("a codex notice carries the working flag")
 	}
 }

@@ -31,7 +31,7 @@ export function RunSwitchNotice({ spaceId, runId }: { spaceId: string; runId: st
                   {from.state === 'failed' && from.reason ? `. It failed because ${reasonLabel(from.reason, from.cause)}` : ''}.</>
               )
             ) : from.state === 'fell_back' ? (
-              <>No switch: this run waited at its limit instead{from.reason ? ` because ${reasonLabel(from.reason, from.cause)}` : ''}.</>
+              <>No switch: {from.cause === 'account_failure' ? `this run stayed on its account, which the provider refused (${limitKindLabel(from.limit_kind)}),` : 'this run waited at its limit instead'}{from.reason ? ` because ${reasonLabel(from.reason, from.cause)}` : ''}.</>
             ) : from.state === 'cancelled' ? (
               <>A switch to another account was cancelled{from.reason ? ` because ${reasonLabel(from.reason, from.cause)}` : ''}.</>
             ) : (
@@ -46,7 +46,7 @@ export function RunSwitchNotice({ spaceId, runId }: { spaceId: string; runId: st
       {into && (
         <Alert color="owlBlue" variant="light" icon={<IconArrowsExchange size={16} />}>
           <Text size="sm">
-            Continued from <AnchorLink to="/spaces/$spaceId/runs/$runId" params={{ spaceId, runId: into.from_run_id }} size="sm">the run</AnchorLink> on account <b>{name(into.from_account_id)}</b>{isSwitchBack(into) ? ', switched back to its original account after its reset.' : <>, which reached its {limitKindLabel(into.limit_kind)}.</>}
+            Continued from <AnchorLink to="/spaces/$spaceId/runs/$runId" params={{ spaceId, runId: into.from_run_id }} size="sm">the run</AnchorLink> on account <b>{name(into.from_account_id)}</b>{isSwitchBack(into) ? ', switched back to its original account after its reset.' : into.cause === 'account_failure' ? <>, which the provider refused ({limitKindLabel(into.limit_kind)}).</> : <>, which reached its {limitKindLabel(into.limit_kind)}.</>}
           </Text>
         </Alert>
       )}

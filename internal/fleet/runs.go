@@ -492,7 +492,7 @@ var ErrLimitWaiting = apperr.New(apperr.CodePrecondition, "the run is waiting fo
 
 // QueueNotice queues safe (idle-gated) input for a running run inside the caller's transaction and returns the
 // command ID; the node refuses it while the program is busy (SM-COMM-003). Call KickRun after the commit.
-func (svc *Service) QueueNotice(ctx context.Context, tx *store.Tx, runID, text string) (string, error) {
+func (svc *Service) QueueNotice(ctx context.Context, tx *store.Tx, runID, text string, working bool) (string, error) {
 	r, err := tx.Q.GetRun(ctx, runID)
 	if err != nil {
 		return "", err
@@ -507,13 +507,15 @@ func (svc *Service) QueueNotice(ctx context.Context, tx *store.Tx, runID, text s
 	if err := refuseIfTakenOver(ctx, tx, r.ID); err != nil {
 		return "", err
 	}
-	return svc.queueCommandID(ctx, tx, r.NodeID, r.SpaceID, r.ID, r.Generation, proto.CmdInput, "notice:"+ids.New(ids.Message), proto.InputPayload{Text: text})
+	return svc.queueCommandID(ctx, tx, r.NodeID, r.SpaceID, r.ID, r.Generation, proto.CmdInput, "notice:"+ids.New(ids.Message),
+		// working: the node may also type it into a Claude Code turn, which queues it (ADR-0110); only Claude Code is verified.
+		proto.InputPayload{Text: text, Working: working && r.Harness == "claude-code"})
 }
 
 // NudgeRun types an idle-gated notice into a running run's terminal and audits it as action, in one transaction, then
 // wakes the run's node (the control watchdog, ADR-0099). It is refused like every notice: the run is not running, is
 // waiting for its usage limit to reset (ErrLimitWaiting) or an operator has taken over its terminal (ErrTakenOver).
-func (svc *Service) NudgeRun(ctx context.Context, actor audit.Actor, runID, text, action string, details map[string]any) error {
+func (svc *Service) NudgeRun(ctx context.Context, actor audit.Actor, runID, text string, working bool, action string, details map[string]any) error {
 	var nodeID string
 	err := svc.s.W().TxNamed(ctx, "fleet.nudge_run", func(tx *store.Tx) error {
 		r, err := tx.Q.GetRun(ctx, runID)
@@ -523,7 +525,7 @@ func (svc *Service) NudgeRun(ctx context.Context, actor audit.Actor, runID, text
 			return err
 		}
 		nodeID = r.NodeID
-		if _, err := svc.QueueNotice(ctx, tx, runID, text); err != nil {
+		if _, err := svc.QueueNotice(ctx, tx, runID, text, working); err != nil {
 			return err
 		}
 		_, err = svc.audit.Append(ctx, tx, audit.Event{Actor: actor, Action: action, Target: audit.Target{Type: "run", ID: runID},
@@ -1006,6 +1008,20 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 			// When the run is parked depends on its limit (the limit-wait job's next due time).
 			tx.AfterCommit(svc.wakeDeadlines)
 		}
+		if failureChanged {
+			// An account-level class holds the account and moves the run; one that ended cancels its move (ADR-0111).
+			fr := r
+			if rep.SessionID != "" {
+				fr.SessionID = rep.SessionID
+			}
+			fr.Turn = max(fr.Turn, int64(min(rep.Turn, math.MaxInt64))) //nolint:gosec // saturated
+			if err := svc.accountFailureTx(ctx, tx, fr, r.Failure, failure, !ended(rep.State)); err != nil {
+				return err
+			}
+			if err := svc.runFailureTx(ctx, tx, r, failure); err != nil {
+				return err
+			}
+		}
 		if sweep != nil {
 			// Nothing for the run may reach the node any more, and the node is no longer told to keep it (sendReconcile).
 			if _, err := tx.Q.CancelAllRunCommands(ctx, db.CancelAllRunCommandsParams{Reason: "run ended by the stale-run sweeper", RunID: sql.NullString{String: r.ID, Valid: true}}); err != nil {
@@ -1040,6 +1056,28 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 		if err := svc.switchTurnTx(ctx, tx, r, int64(min(rep.Turn, math.MaxInt64)), nextLimit); err != nil { //nolint:gosec // saturated
 			return err
 		}
+		// A report that advances the turn counter is when the turn ended: the evidence below is ordered after it.
+		if int64(min(rep.Turn, math.MaxInt64)) > r.Turn { //nolint:gosec // saturated
+			if err := tx.Q.SetRunTurnEnded(ctx, db.SetRunTurnEndedParams{Now: sql.NullInt64{Int64: tx.NowMicros(), Valid: true}, ID: r.ID}); err != nil {
+				return err
+			}
+		}
+		// The previous turn finished without a failure (ADR-0111): never decided at that turn's own idle report, whose
+		// StopFailure class may still be on its way, only when the next turn starts a settle time later with no class.
+		if sweep == nil && cleanTurnEvidence(r, rep, failure, tx.Now) {
+			// It ends an episode of transient failures: its retries start again.
+			if r.FailureRetries != 0 || r.FailureSince.Valid {
+				n, err := tx.Q.ResetRunFailureEpisode(ctx, db.ResetRunFailureEpisodeParams{Now: tx.NowMicros(), ID: r.ID})
+				if err != nil {
+					return err
+				}
+				version += n
+			}
+			// And the run's account works, so its account-failure holds end (never on a run its account refused).
+			if err := svc.accountWorksTx(ctx, tx, r); err != nil {
+				return err
+			}
+		}
 		// A limit that clears while the program is idle counts as turning idle: the notices held for it go out and
 		// control's idle stop is armed again (ADR-0079 decision 3).
 		limitCleared := limitChanged && curLimit.kind != "" && nextLimit.kind == ""
@@ -1047,6 +1085,10 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 		takesNotice = !ended(rep.State) && rep.Status == "working" && rep.StatusKind == proto.StatusKindBackground &&
 			(r.Status != rep.Status || r.StatusKind != rep.StatusKind || r.Observed != rep.State || limitCleared)
 		justEnded = ended(rep.State) && !ended(r.Observed)
+		// A run that turns idle at a transient API error is due for its retry prompt after a while (ADR-0111).
+		if stored := r.Failure; becameIdle && (TransientFailureClass(stored) && !failureChanged || failureChanged && TransientFailureClass(failure)) {
+			tx.AfterCommit(svc.wakeDeadlines)
+		}
 		if !r.StartedAt.Valid && (rep.State == proto.RunRunning || (justEnded && rep.State == proto.RunExited)) {
 			if err := svc.runEvent(ctx, tx, r, outbox.RunStarted{Run: outboxRun(r), Adopted: rep.Adopted}); err != nil {
 				return err

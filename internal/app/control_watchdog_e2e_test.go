@@ -56,7 +56,8 @@ func TestControlWatchdog(t *testing.T) {
 	// The watchdog on, with "1 minute" = 150 ms: one unanswered reminder escalates, and the restart is off at first.
 	unit := 150 * time.Millisecond
 	e.c.Supervisor.IdleUnit = unit
-	if _, err := e.c.Limits.Set(ctx, admin, sp.ID, 0, limits.Input{Values: map[string]int64{limits.ControlWatchdog: 1, limits.ControlWatchdogNudges: 1}}); err != nil {
+	if _, err := e.c.Limits.Set(ctx, admin, sp.ID, 0, limits.Input{Values: map[string]int64{limits.ControlWatchdog: 1, limits.ControlWatchdogNudges: 1,
+		limits.NoticeWhileWorking: 0}}); err != nil {
 		t.Fatal(err)
 	}
 	nudges := func() []string {
@@ -69,7 +70,7 @@ func TestControlWatchdog(t *testing.T) {
 		return out
 	}
 
-	// Busy: nothing is typed, however long it waits.
+	// Busy (notice_while_working off, ADR-0110): nothing is typed, however long it waits.
 	e.run.SetStatus(term(ctrl.ID), "working")
 	eventually(t, "control working", func() bool { return e.run1(ctrl.ID).Status == "working" })
 	for range 3 {
@@ -102,7 +103,17 @@ func TestControlWatchdog(t *testing.T) {
 	}
 
 	// A tool call is activity, so control gets the full quiet time again, but the message still waits: the episode and
-	// its count go on (ADR-0099 decision 6).
+	// its count go on (ADR-0099 decision 6). The quiet time is widened to 8 units (1.2 s) for this step: with 1 unit
+	// (150 ms) a loaded machine can stall the test between the call and the pass for longer than that, so the pass
+	// sees control quiet again and legitimately sends the second reminder and escalates. The backlog counts only
+	// messages older than the quiet time, so wait until the message (older than the first nudge) is. The space-level
+	// setting below brings the quiet time back to 1 unit.
+	const wide = 8
+	if _, err := e.c.Limits.Set(ctx, admin, sp.ID, 1, limits.Input{Values: map[string]int64{limits.ControlWatchdog: wide, limits.ControlWatchdogNudges: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	first, _ := e.c.Watchdog.State(sp.ID)
+	time.Sleep(time.Until(first.LastNudge.Add(wide*unit + 50*time.Millisecond)))
 	if res := e.bridgeCall(ctrl.ID, e.runToken(ctrl.ID), "spaceman_messages", nil); !res.OK {
 		t.Fatalf("messages: %+v", res)
 	}
@@ -113,7 +124,7 @@ func TestControlWatchdog(t *testing.T) {
 
 	// Reminders that leave the backlog escalate: people are told, and with the restart on control starts again (no
 	// reminder goes into the terminal that is being stopped).
-	if _, err := e.c.Limits.Set(ctx, admin, sp.ID, 1, limits.Input{Values: map[string]int64{limits.ControlWatchdog: 1, limits.ControlWatchdogNudges: 1,
+	if _, err := e.c.Limits.Set(ctx, admin, sp.ID, 2, limits.Input{Values: map[string]int64{limits.ControlWatchdog: 1, limits.ControlWatchdogNudges: 1,
 		limits.ControlWatchdogRestart: 1}}); err != nil {
 		t.Fatal(err)
 	}

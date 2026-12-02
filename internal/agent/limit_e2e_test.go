@@ -332,7 +332,9 @@ func TestUsageLimitReportBeforeWelcomeIsHeld(t *testing.T) {
 	startAgent(t, a, fc, clock.NewFake(time.Now().UTC().Truncate(time.Second)))
 	fc.next(t, proto.TypeHello) // sent: the connection is set, the welcome is held
 	ccLaunchEarlier(t, a, "run_held")
-	fc.collectAtLeast(t, "run_held", 2, 100*time.Millisecond)
+	// The launch's reports are held with the welcome, so nothing arrives yet: wait out the quiet period rather than for
+	// reports that cannot come (collectAtLeast would sit out its 15 s cap).
+	fc.collect(t, "run_held", 100*time.Millisecond)
 	if err := a.j.setRunLimit(context.Background(), "run_held", runLimit{Kind: proto.LimitFiveHour, ResetsAt: &reset, Since: &at, Offset: 1}); err != nil {
 		t.Fatal(err)
 	}

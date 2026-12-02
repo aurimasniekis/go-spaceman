@@ -82,6 +82,8 @@ type Hub struct {
 	RepoStatus func(ctx context.Context, nodeID string, rep proto.RepoStatusReport)
 	// WorktreeRemoved receives the outcomes of space.worktree.remove commands (ADR-0107); nil drops them.
 	WorktreeRemoved func(ctx context.Context, nodeID string, rep proto.WorktreeRemoved)
+	// Stage receives one part of a file a run uploads, after the hub authenticated the run (ADR-0109); nil refuses uploads.
+	Stage func(ctx context.Context, p *RunPrincipal, st proto.AttachmentStage) proto.AttachmentStageAck
 	// OnConnected is called (on its own goroutine) once a node's connection is set up and its leases granted.
 	OnConnected func(ctx context.Context, nodeID string)
 
@@ -262,7 +264,8 @@ func (h *Hub) dropMint(runID string, j *mintJob) {
 
 // UsageStore is central's usage and transcript storage as the hub sees it.
 type UsageStore interface {
-	Report(ctx context.Context, nodeID string, rep proto.UsageReport)
+	// Report stores a usage report; settled is false when it failed in a way that may pass (no usage.ack is sent).
+	Report(ctx context.Context, nodeID string, rep proto.UsageReport) (ack proto.UsageAck, settled bool)
 	Chunk(ctx context.Context, nodeID string, ch proto.TranscriptChunk) proto.TranscriptAck
 }
 
@@ -775,9 +778,18 @@ func (h *Hub) handle(ctx context.Context, s *session, env proto.Envelope) error 
 			return err
 		}
 		rep = rep.ForMinor(s.minor)
-		if h.Usage != nil {
-			h.spawn(func() { h.Usage.Report(context.WithoutCancel(ctx), s.nodeID, rep) })
-		}
+		// From minor 18 a final report is answered once it is settled (ADR-0113); a report that failed in a way that may
+		// pass is not, so the node sends it again. Idle reports are never answered.
+		answer := rep.Final && s.minor >= proto.MinorUsageAck
+		h.spawn(func() {
+			ack, settled := proto.UsageAck{RunID: rep.RunID, Error: "central does not store usage"}, true
+			if h.Usage != nil {
+				ack, settled = h.Usage.Report(context.WithoutCancel(ctx), s.nodeID, rep)
+			}
+			if answer && settled {
+				_ = s.send(proto.TypeUsageAck, svc.now(), ack)
+			}
+		})
 		return nil
 	case proto.TypeTranscript:
 		var ch proto.TranscriptChunk
@@ -850,6 +862,8 @@ func (h *Hub) handle(ctx context.Context, s *session, env proto.Envelope) error 
 				Code: string(apperr.CodeRateLimited)})
 		}
 		return nil
+	case proto.TypeAttachmentStage:
+		return h.attachmentStageMessage(ctx, s, env)
 	case proto.TypeRelocationReport:
 		var rep proto.RelocationReport
 		if err := env.Decode(&rep); err != nil {
@@ -920,18 +934,30 @@ func (h *Hub) handle(ctx context.Context, s *session, env proto.Envelope) error 
 		}
 		r, err := svc.s.R().GetRun(ctx, c.RunID)
 		if err != nil || r.NodeID != s.nodeID || r.SpaceID != c.SpaceID {
+			// From minor 19 a refusal that is certain (no such run, another node's or another space's) is answered, so
+			// the node stops shipping the run (ADR-0114); a failed read is not, and the node asks again. Below 19 the
+			// node gets no answer, as before.
+			if s.minor >= proto.MinorRecordingGone && (errors.Is(err, sql.ErrNoRows) || err == nil) {
+				_ = s.send(proto.TypeRecordingAck, svc.now(), proto.RecordingAck{RunID: c.RunID, Gone: proto.RecordingRefused})
+			}
 			return apperr.New(apperr.CodeForbidden, "recording for a run not assigned to this node")
 		}
 		if svc.opts.RecordingsDir == "" {
 			return nil
 		}
-		seq, err := svc.rec.applyRun(s.seq, c, r.RecordingDeletedAt.Valid)
+		seq, gone, err := svc.rec.applyRun(s.seq, c, r.RecordingDeletedAt.Valid)
 		// A message that could not be applied at all and leaves nothing known of what central holds (the recording
 		// could not be opened, nothing stored before) is not acknowledged: a node that probes for central's sequence
 		// would take an ack of 0 for one (ADR-0097, addendum). It asks again. Any other outcome is acked with what is
 		// durably stored (Recordings.apply), before a storage failure closes the connection.
+		// A deleted recording is acked with the chunk's highest sequence; from minor 19 the ack also says it is gone,
+		// so the node stops shipping the run instead of re-shipping its whole recording (ADR-0114).
 		if err == nil || seq > 0 {
-			_ = s.send(proto.TypeRecordingAck, svc.now(), proto.RecordingAck{RunID: c.RunID, Seq: seq})
+			ack := proto.RecordingAck{RunID: c.RunID, Seq: seq}
+			if gone && s.minor >= proto.MinorRecordingGone {
+				ack.Gone = proto.RecordingDeleted
+			}
+			_ = s.send(proto.TypeRecordingAck, svc.now(), ack)
 		}
 		return svc.rec.refused(s, err)
 	default:

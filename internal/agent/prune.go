@@ -287,13 +287,14 @@ func (a *Agent) finalAck(ctx context.Context, rec proto.Reconcile) {
 // stays while any of these holds: it is not ended (live and adoptable runs, and so the versions GC's in-use set reads);
 // its final state is not acknowledged by central (or changed since); it ended within the retention (never below the pin
 // window: the cache's pins read the journal); its recording is not fully acknowledged or is still being written; a
-// transcript upload or a dream's evidence positions for it are pending. A pruned run's recording directory is removed
+// transcript upload, an unacknowledged final usage report or a dream's evidence positions for it are pending. A pruned run's recording directory is removed
 // with it (only reached once the recording is fully acknowledged).
 func (a *Agent) pruneRuns(ctx context.Context) int {
 	runs, err := a.j.runs(ctx, false)
 	if err != nil {
 		return 0
 	}
+	a.pruneUsageFinals(ctx)
 	cutoff := a.now().Add(-a.retention()).UnixMicro()
 	n := 0
 	for _, r := range runs {
@@ -329,6 +330,7 @@ func (a *Agent) pruneRuns(ctx context.Context) int {
 		delete(a.sentSeq, r.RunID)
 		delete(a.closeNumbered, r.RunID)
 		delete(a.caughtUp, r.RunID)
+		delete(a.recordingGone, r.RunID)
 		a.mu.Unlock()
 	}
 	if n > 0 {
@@ -339,15 +341,20 @@ func (a *Agent) pruneRuns(ctx context.Context) int {
 
 // recordingPending reports whether a run's recording may still have something to ship: a live recorder, records central
 // has not acknowledged, kept-back records, or segments on disk while central's acknowledgement is unknown (the same test
-// the relocation check uses).
+// the relocation check uses). A run central said it will never store a recording of (ADR-0114) has nothing pending once
+// its recorder ended.
 func (a *Agent) recordingPending(runID string) bool {
 	a.mu.Lock()
 	_, live := a.recorders[runID]
 	dirty := a.unshipped[runID] || a.held[runID] != nil
 	acked, known := a.acked[runID]
+	gone := a.recordingGone[runID]
 	a.mu.Unlock()
 	if live || dirty {
 		return true
+	}
+	if gone {
+		return false // central will never store it (ADR-0114): nothing left to ship
 	}
 	dir := a.RecordingDir(runID)
 	if _, err := os.Stat(dir); err != nil {
@@ -368,15 +375,17 @@ func (a *Agent) recordingPending(runID string) bool {
 // readRecording decodes a recording directory; tests replace it to see whether a decode happened.
 var readRecording = recording.Read
 
-// deleteEndedRun deletes an ended run's row and its finished transcript upload row, and reports whether it deleted the
-// run: the row must still be ended and unchanged since r was read, no transcript upload may be unfinished and no dream's
-// evidence positions may reference it.
+// deleteEndedRun deletes an ended run's row, its finished transcript upload row and its acknowledged final usage report,
+// and reports whether it deleted the run: the row must still be ended and unchanged since r was read, no transcript
+// upload may be unfinished, no final usage report unacknowledged (pruneUsageFinals drops one after usageFinalMaxAge) and
+// no dream's evidence positions may reference it.
 func (j *Journal) deleteEndedRun(ctx context.Context, r runRow) (bool, error) {
 	deleted := false
 	err := j.s.W().TxNamed(ctx, "journal.prune_run", func(tx *store.Tx) error {
 		var held int
 		if err := tx.SQL.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM dream_pending WHERE run_id = ?)
-			+ (SELECT COUNT(*) FROM transcript_uploads WHERE run_id = ? AND done = 0)`, r.RunID, r.RunID).Scan(&held); err != nil {
+			+ (SELECT COUNT(*) FROM transcript_uploads WHERE run_id = ? AND done = 0)
+			+ (SELECT COUNT(*) FROM usage_finals WHERE run_id = ? AND acked = 0)`, r.RunID, r.RunID, r.RunID).Scan(&held); err != nil {
 			return err
 		}
 		if held > 0 {
@@ -389,7 +398,9 @@ func (j *Journal) deleteEndedRun(ctx context.Context, r runRow) (bool, error) {
 		}
 		c, _ := res.RowsAffected()
 		if deleted = c == 1; deleted {
-			_, err = tx.SQL.ExecContext(ctx, `DELETE FROM transcript_uploads WHERE run_id = ? AND done = 1`, r.RunID)
+			if _, err = tx.SQL.ExecContext(ctx, `DELETE FROM transcript_uploads WHERE run_id = ? AND done = 1`, r.RunID); err == nil {
+				_, err = tx.SQL.ExecContext(ctx, `DELETE FROM usage_finals WHERE run_id = ? AND acked = 1`, r.RunID)
+			}
 		}
 		return err
 	})

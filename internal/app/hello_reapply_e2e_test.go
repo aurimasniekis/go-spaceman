@@ -72,13 +72,16 @@ func TestHelloReapplyOfUnchangedRunsWritesNothing(t *testing.T) {
 		return out
 	}
 	var changes, versions int64
+	// The version sum covers the journal's runs only. The launched run is not in the journal, and the node's disconnect
+	// handler (it runs after the connection drops, which the hub reports before that transaction commits) marks it
+	// unknown with a version bump and no change entry, at a moment the test does not control.
 	counts := func() (int64, int64) {
 		t.Helper()
 		var c, v int64
 		if err := e.c.Store.ReadDB().QueryRowContext(ctx, `SELECT count(*) FROM changes WHERE resource_type = 'run'`).Scan(&c); err != nil {
 			t.Fatal(err)
 		}
-		if err := e.c.Store.ReadDB().QueryRowContext(ctx, `SELECT coalesce(sum(version), 0) FROM runs`).Scan(&v); err != nil {
+		if err := e.c.Store.ReadDB().QueryRowContext(ctx, `SELECT coalesce(sum(version), 0) FROM runs WHERE id LIKE 'run_01m7hello%'`).Scan(&v); err != nil {
 			t.Fatal(err)
 		}
 		return c, v

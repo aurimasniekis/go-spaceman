@@ -93,6 +93,10 @@ type Agent struct {
 	log          *slog.Logger
 	// fetchChunk reads one range of an attachment from central for a save (forwardTool; tests replace it).
 	fetchChunk func(context.Context, bridgeRequest) bridgeResponse
+	// stagePart sends one part of an upload to central and recordUpload forwards the upload's tool call (sendStagePart
+	// and forwardTool; tests replace them).
+	stagePart    func(context.Context, proto.AttachmentStage) proto.AttachmentStageAck
+	recordUpload func(context.Context, bridgeRequest) bridgeResponse
 
 	mu        sync.Mutex
 	loginMu   sync.Mutex // shared harness logins (login.go)
@@ -140,6 +144,10 @@ type Agent struct {
 	seqKnown map[string]bool
 	seqFloor map[string]uint64
 	lowers   map[string]uint64
+	// recordingGone marks runs central said it will never store a recording of (recording.ack with gone, ADR-0114):
+	// nothing of them is shipped or probed any more, and their local recording is not pending for the prune. Memory
+	// only: after a restart the run's first probe gets the same answer.
+	recordingGone map[string]bool
 	// Recording shipping (record.go). sentSeq is the last sequence a send of each run went out for (above acked: on
 	// its way, or lost with a connection). held are records a live shipment kept back while it waited for a catch-up.
 	// catching is set while the catch-up pass runs, on catchUpConn with catchUpCtx (the newest connection's);
@@ -166,10 +174,16 @@ type Agent struct {
 	// (helloRuns): the follow-up reports it, so the connection's reconcile does not report it inline (finalAck).
 	followSnap map[string]int64
 	connCtx    context.Context
+	// usageResend is the one timer that resends unacknowledged final usage reports while connected (usagefinal.go),
+	// guarded by usageResendMu.
+	usageResendMu sync.Mutex
+	usageResend   *time.Timer
 	// minor is the negotiated protocol minor version of the current connection.
 	minor int
 	// toolCalls are the agent tool calls waiting for central's result, by call ID.
 	toolCalls map[string]chan proto.ToolResult
+	// stageAcks are the upload parts waiting for central's answer, by stage ID (one part per stage at a time).
+	stageAcks map[string]chan proto.AttachmentStageAck
 	// mem keeps role memory (ADR-0025).
 	mem *memManager
 	// bg tracks background work (memory checkpoints, usage, transcript uploads, KB acceptance, dream commits) that Run
@@ -257,8 +271,11 @@ type Agent struct {
 // agentMaxMinor is the newest protocol minor this agent implements, advertised in the hello. It is a literal on purpose:
 // advertising proto.MaxMinor would claim every minor central adds later, before this agent speaks it (ADR-0093). Raise it
 // together with the code that handles the new minor. 16 is proto.MinorWorktreeRemove (space.worktree.remove, handled in
-// worktree_cmd.go); below it central refuses every worktree removal for this node.
-const agentMaxMinor = 16
+// worktree_cmd.go); below it central refuses every worktree removal for this node. 17 is proto.MinorAttachmentUpload
+// (attachment.stage parts of spaceman_attachment_upload, upload.go). 18 is proto.MinorUsageAck (final usage reports
+// journaled and sent again until usage.ack, usagefinal.go). 19 is proto.MinorRecordingGone (a recording.ack with gone
+// ends the run's shipping, recordingGoneLocked in record.go).
+const agentMaxMinor = 19
 
 // helloMaxMinor is the minor the hello advertises; a variable only so a test can tell it apart from proto.MaxMinor.
 var helloMaxMinor = agentMaxMinor
@@ -549,6 +566,7 @@ func (a *Agent) session(ctx context.Context) error {
 		a.mu.Lock()
 		a.conn, a.connected, a.lostAt, a.heldReports = nil, false, a.now(), nil
 		a.mu.Unlock()
+		a.stopUsageResend()
 		a.poke()
 	}()
 	hbCtx, hbCancel := context.WithCancel(ctx)
@@ -596,6 +614,7 @@ func (a *Agent) session(ctx context.Context) error {
 			go a.resendRelocationReports(hbCtx)
 			go a.resendRoleRenames(hbCtx)
 			go a.resendDialogs(hbCtx)
+			a.goTrack(func() { a.resendUsageFinals(hbCtx) })
 			a.goTrack(func() { a.capsAfterHello(hbCtx, helloCaps) })
 			go a.reportAllHookData(hbCtx)
 			if len(follow) > 0 {
@@ -637,6 +656,11 @@ func (a *Agent) session(ctx context.Context) error {
 			if err := env.Decode(&res); err == nil {
 				a.toolResult(res)
 			}
+		case proto.TypeAttachmentStageAck:
+			var ack proto.AttachmentStageAck
+			if err := env.Decode(&ack); err == nil {
+				a.attachmentStageAck(ack)
+			}
 		case proto.TypeTakeoverState:
 			var st proto.TakeoverState
 			if err := env.Decode(&st); err == nil {
@@ -676,6 +700,11 @@ func (a *Agent) session(ctx context.Context) error {
 			var ack proto.MemoryRenamedAck
 			if err := env.Decode(&ack); err == nil {
 				go a.track(func() { a.roleRenamedAck(context.WithoutCancel(ctx), ack) })
+			}
+		case proto.TypeUsageAck:
+			var ack proto.UsageAck
+			if err := env.Decode(&ack); err == nil {
+				go a.track(func() { a.usageAcked(context.WithoutCancel(ctx), ack) })
 			}
 		case proto.TypeMemoryFlush:
 			var req proto.MemoryFlush

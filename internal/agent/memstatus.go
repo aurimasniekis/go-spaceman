@@ -6,6 +6,7 @@ import (
 	"errors"
 	"hash/fnv"
 	"io/fs"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -194,7 +195,9 @@ func (m *memManager) instanceStatus(ctx context.Context, inst, head string) (unc
 
 // readInstanceStatus runs git in the checkout (instanceStatus holds the checkout's reader slot).
 func (m *memManager) readInstanceStatus(ctx context.Context, inst, head string, pre uint64, cacheable bool) (uncheckpointed, localCommits int, ok bool) {
-	out, err := m.git.RunCheckout(ctx, inst, nil, "status", "--porcelain")
+	// No index.lock: this read runs outside the collection lock, beside a checkpoint's git add or commit (and the
+	// stale-lock backstop relies on no SpaceMan git holding the lock outside the collection lock).
+	out, err := m.git.RunCheckoutNoLocks(ctx, inst, "status", "--porcelain")
 	if err != nil {
 		m.statusMu.Lock()
 		delete(m.instStatus, inst)
@@ -254,14 +257,19 @@ func (m *memManager) readInstanceStatus(ctx context.Context, inst, head string, 
 // initialised). Only positive evidence counts, never an error: the context must not have ended, git must have run and
 // answered "no such commit" (rev-parse --verify exit 1), HEAD must be a symbolic ref to a branch, and that branch must be
 // neither a loose nor a packed ref. Anything else (an ended context, a refused, killed or failed git, a detached HEAD, an
-// unreadable ref store) is not unborn, so the caller keeps counting the checkout as unpublished.
+// unreadable ref store) is not unborn, so the caller keeps counting the checkout as unpublished. Any rev-parse exit other
+// than 1 is logged as a warning: the outcome is the same, but it is not the "no commit" answer and should be visible.
 func (m *memManager) unbornHead(ctx context.Context, inst string) bool {
 	if ctx.Err() != nil {
 		return false
 	}
 	_, err := m.git.RunCheckout(ctx, inst, nil, "rev-parse", "--verify", "-q", "HEAD")
 	var ee *exec.ExitError
-	if err == nil || !errors.As(err, &ee) || ee.ExitCode() != 1 || ctx.Err() != nil {
+	if err == nil || !errors.As(err, &ee) || ctx.Err() != nil {
+		return false
+	}
+	if ee.ExitCode() != 1 {
+		m.a.log.Warn("memory checkout HEAD did not resolve", slog.String("memory.instance", filepath.Base(inst)), slog.Int("exit_code", ee.ExitCode()))
 		return false
 	}
 	out, err := m.git.RunCheckout(ctx, inst, nil, "symbolic-ref", "-q", "HEAD")

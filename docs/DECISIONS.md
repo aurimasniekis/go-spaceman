@@ -5779,6 +5779,63 @@
     explicit ref names any enabled account bound to the space, inside the role's pool or not. `accounts.Resolve` itself is
     unchanged. The claim-time check of T10 stays as an early decision; this one closes the window after it.
   - Evidence: simulated (`internal/fleet/launchpool_test.go`), with a mutation check: removing the check fails the tests.
+- **Amendment (2026-11-30, v0.1.21): a wider pool re-evaluates limited runs and waits at once (security-relevant change).**
+  - **Problem (operator report, 2026-11-30).** A switch was decided only in the report transaction that opened the run's
+    limit window. With no eligible account it fell back (`no_eligible_account`) and the run waited: a parked wait until
+    its account's reset, the pool's earliest reset, or the probe backoff (1 h, 2 h, 4 h …) when the reset is unknown.
+    Only a node's hello and a space's resume brought a wait forward. So an account bound to the space afterwards was used
+    only when that time came, possibly hours later, and a live run kept alive at its limit was never re-armed.
+  - **Decision.** Every change that can widen a pool re-evaluates the affected spaces right after its commit: the
+    space's bindings or their priorities (`accounts.SetBindings`), a role's pool (`SetRolePool`), an account enabled
+    (every space it is bound to), and an operator clearing a hold (space or account clear; every space the account is
+    bound to). The re-evaluation (`fleet.PoolChanged`) runs only with `usage_limit_failover` on, in one transaction per
+    space, at most 50 waits and 50 runs a space, and reads first: nothing is written when nothing can move.
+    - A **waiting limit wait** of an account limit (a direct launch, not a gateway's; cause usage limit, not an agent
+      restart or a switch-back; not yet due; waiting for its limit, not put off as `node_offline`, `space_paused` and
+      the like) is made due now when its pool has an eligible account other than the limited one, by the switch's own
+      rules: bound, enabled, in the role's pool when it has one (never widened), no open hold in any space (a probe-due
+      account is not a new member), and through the headroom gate, and only when the limit's reset is not within
+      `usage_limit_wait_if_reset_within` (a near reset is waited for) and the instance still has daily switch budget
+      (`usage_limit_switch_max_per_day`). Waits that can't qualify (another cause, put off, no limit, already due) are
+      left out by the selection's SQL, so they don't use the 50-wait batch. The wait job's claim and launch transactions then
+      resolve the account as they always do (the launch's failover and `RequirePoolMember`), so the resume runs on the
+      new account with its session.
+    - A **live run at its account limit** (control, worker, diagnostic; still wanted) whose instance has no active
+      switch is decided again exactly as its report decided it (`decideSwitchTx`: failover, a reset within
+      `usage_limit_wait_if_reset_within`, a session to resume, the daily budget, the pool and role pool), and a switch
+      is armed only when that names an eligible account with no open hold. A run at an idle point (its last status idle,
+      done or error) is parked for the switch at once; a busy one at its next idle point or after 10 minutes, as any
+      armed switch. A switch that fell back for any reason doesn't block this; one that is armed, parked or resuming is
+      left alone.
+    - Gateway (Harbor Pilot) runs and waits are never touched: they have no account to move from.
+    - **Runs that hit a limit while failover was off** have no switch record and no wait, only the run's own limit
+      (`limit_kind` stays set, and a switch that fell back never clears it: the run is kept alive at it), so the same
+      selection finds them, as it does runs whose switch fell back for `no_eligible_account`.
+  - **Trigger from the space's limits.** Saving a space's limits that turn `usage_limit_failover` on, lower the headroom
+    gate (or turn it off), raise the daily switch budget or narrow the near-reset window re-evaluates the space the same
+    way (cause `limits`), after the commit: an operator who bound an account while failover was off, then turned it on,
+    gets the move at that point.
+  - **Audit and control.** A re-evaluation that moved something writes one audit event `account.pool_widened` (actor
+    `account-switch`, target the space, the cause from a fixed set, the wait and switch IDs), and control gets one
+    message in the same transaction, deduplicated by the first wait or switch it names (`account-pool-widened:` plus
+    the ID, a wait with its version), so the same work is never announced twice and a wait woken again later is
+    announced again. Each switch is still audited and announced as before
+    (`account.switch_*`, one message per switch at its resume). A repeated bind finds nothing left to move, writes
+    nothing and says nothing.
+  - **Security-relevant because** an operator's configuration change (bindings, pools, enabling an account, clearing a
+    hold) now stops and resumes runs on another credential at once, where it used to take effect at the next reset.
+    Every guard of the switch applies unchanged (failover, the daily budget, the role pool, `RequirePoolMember` at
+    launch, the headroom gate), nothing moves with failover off, and the credential still reaches a run only through
+    the launch path. Not covered: a hold that resets on its own (its time passing) is still found by the wait's own
+    resume time, not by this re-evaluation.
+  - **Evidence:** simulated only (fake clock, scripted node), mutation-checked: `internal/fleet` `TestPoolWidened*`
+    (an unknown-reset wait resumes on the bound account in the same job round; kept-alive runs armed, parked when idle;
+    failover off, an account outside the role's pool, a spent budget and a gateway run move nothing; an operator's hold
+    clear; the wait guards (budget, near reset), each filter of the wait selection, the headroom gate on waits, a held
+    target, runs being stopped, the account scope of cleared holds, isolation between spaces; failover turned on after
+    runs limited with it off), `internal/accounts` `TestPoolChangeHook`, `internal/limits` `TestSwitchLoosenedHook`,
+    `internal/control` `TestPoolWidenedNotice*`, `internal/app` `TestUsageLimitPoolWidenedSwitches` and
+    `TestUsageLimitFailoverTurnedOnSwitches` (central's wiring). Real evidence is K-17.
 - **Known limitation (T6 usage ledger):** a run's growth is booked when its report arrives, to the account the run was launched with. If the final report of run A is lost or arrives late, A's last tokens are booked with a later report of the session, which is the next run's (the account after a switch). The tokens are misattributed to that account, never counted twice: the per-session high-water marks (`usage_ledger_marks`) guarantee each token is booked once.
 - **Security-relevant because:**
   - it amends SM-ACCT-003 ("No automatic rotation or budget arbitration");
@@ -6086,6 +6143,17 @@
        - **When.** A live run at its limit is parked when its known reset is more than `keep_alive_max` after its
          `since` (at once), when a gateway limit has no reset after 30 min, and otherwise when the limit is still open
          `keep_alive_max` after its `since`.
+       - **Amended 2026-11-30 (idle after the reset).** A live run whose known reset is within `keep_alive_max` is
+         parked 10 minutes after that reset (a fixed grace, not a setting) when its limit is still open, if that is
+         earlier than `since` + `keep_alive_max`. Claude Code's auto-continue timer can stop (login changed,
+         continuation blocked, repeated limit hits, auto-continue off, a relaunch during the wait) and leave the
+         process idle at an empty prompt; nothing cleared the limit and the run sat for up to 6 h. The park is the
+         ordinary one: the wait is due at the reset plus slack, so it resumes at once with the session. Every guard
+         is unchanged (armed switch, only the run as read, parkable kinds). A run whose limit cleared in the meantime
+         is not parked, and an unknown reset keeps `keep_alive_max`. SpaceMan does not type "continue" into the run:
+         it cannot tell the empty prompt from a dialog (a dialog was seen about 10 s after a limit), and typing into a
+         dialog is never safe. The audit records the park's `why` as `reset_passed` instead of `keep_alive_max`
+         where it names one.
        - **How.** The limit-wait job stops the run (interrupt, `desired = stopped`) and writes its wait in the same
          transaction. The run's later end is recorded as `usage_limit`, because the run has a wait.
        - **Ended, lost or swept runs.** A run that ends, is lost or is swept while at its limit, and that nobody asked to
@@ -6141,7 +6209,8 @@
          session with its original prompt and a fixed note; control's message says so, or a resumed control's own
          prompt does.
        - **Brought forward.** The node's hello (after its leases are granted) and a space's resume bring waits put off
-         for that reason forward; they read first and write only when such a wait exists.
+         for that reason forward; they read first and write only when such a wait exists. With failover on, a change
+         that widens the wait's account pool brings it forward too (ADR-0090 amendment of 2026-11-30, pool widening).
        - **The parked run** is set to `desired = stopped` in the claim, so a parked control releases the single-control
          slot even if the supervisor didn't settle it.
        - **Auto-start** leaves a space whose control has an active wait alone; the wait brings control back.
@@ -7609,7 +7678,9 @@
      - when the run started, and when this central started (so a restart never makes a quiet control look stalled
        sooner than `N` minutes).
   4. **False-positive guards.** No nudge is sent, and the backoff does not advance, while:
-     - **control is busy:** its program reports `working`, or one of its tool calls is still running (a call waiting
+     - **control is busy:** its program reports `working` (since ADR-0110, not when the kind is `background`, nor for
+       a Claude Code control working with no kind while `notice_while_working` is on), or one of its tool calls is
+       still running (a call waiting
        for an approval included); the notice would be refused by the node anyway (safe input is idle-gated);
      - **control is at a usage limit:** the run has an open limit, a limit wait, or the space's control is parked
        (ADR-0079). It is waiting for the reset, and typing into it would start a turn that fails at once;
@@ -7722,6 +7793,20 @@
 - **`spaceman_runs_list`** shows `turn` only; the earlier `not_started` flag used turn 0 alone and is dropped.
 - **Not a security-relevant change.**
 
+#### ADR-0099 addendum — a control left at its usage limit past the reset
+
+- **Why.** The watchdog leaves a limited control alone (the guard of decision 4), so a control idling at an open limit
+  long after its known reset, with nothing scheduled to bring it back, was reported by nothing. Complements ADR-0079
+  (park a live run a grace after its known reset: `fleet.LimitResetGrace`).
+- **What.** Every pass, for a space's live control run (desired and observed `running`) whose limit has a known reset
+  that passed by `fleet.LimitResetGrace` plus 5 minutes, and with no limit wait for the run, no active control wait in
+  the space and no armed account switch, the space's people get one informational human action naming the space, the
+  account and the limit kind (an unknown kind reads "a usage limit"). It does not depend on `control_watchdog_nudges`.
+- **Restarts.** Dedup is durable per run and limit window (`control-limited:<run>:<limit since>`), so a restart of
+  central raises nothing twice. Also, the notice waits until 5 minutes after central started (as the worker checks do),
+  so a run the limit-wait job parks on its first round after downtime is not reported.
+- **Not covered.** A limit with no known reset (the keep-alive and probes own it).
+
 #### ADR-0099 addendum — worker hand-back check (`worker_idle_watchdog_minutes`)
 
 - **Why.** Workers, smaller models especially, end their turn without calling `spaceman_task_set_status` or messaging
@@ -7776,6 +7861,18 @@
   is acknowledged or resolved; control starting again reads it through its inbox, so the worker is not reminded in the
   meantime. Not changed.
 - The query for a run's messages to control uses `ix_messages_from` (migration 0066).
+- **Stuck runs (limited past the reset, or idle with an account failure).** The same limit also drives a second check,
+  with the same `N` and the same pass. A live worker run whose open usage limit has a known reset that passed `N` minutes plus the park grace (10 minutes, `fleet.LimitResetGrace`, after which SpaceMan parks the run itself, so the two never race)
+  ago, or that is idle for `N` minutes with an account-level failure class (`authentication_failed`,
+  `oauth_org_not_allowed`, `account_on_hold`, `billing_error`, `cloud_credential_error`, `verification_required`) and no
+  running task, gets control one notice naming the run, its task, the class and the time. The hand-back check skips a run
+  with an open limit, so nothing else covers it. A run whose task is running is the hand-back check's: its second-stage
+  notice now names the run's failure class, and the stuck check stays out, so control gets one message for one failure. The
+  transient classes (`overloaded`, `server_error`, `max_output_tokens`, `unknown`) and the request-shaped ones never flag a
+  run; a limit with no known reset never does. A run already parked in a limit wait or with an armed account switch is
+  left to SpaceMan. Dedup keys are built from the run's durable data (the limit's first sighting; the failure class and the
+  run's finished turns), so a restart of central repeats nothing; the in-memory episode only times the failure's `N`
+  minutes, which start again after a restart. A new finished turn that fails again is a new failure and a new notice.
 - **Not a security-relevant change:** no requirement, guarantee or default is relaxed. The reminder is safe input with
   only the task's ID, refused during takeovers and usage limits like every notice.
 
@@ -7822,6 +7919,8 @@
     known wordings, and a harness bump should check the contract note.
   - The watchdog still counts control as busy while it waits on background tasks, so it does not nudge it then. With
     notices delivered, new items reach control; nudging for older backlog in that state is left as a follow-up.
+    *(Changed by ADR-0110: the watchdog nudges a control waiting on background tasks, and with `notice_while_working`
+    on, a Claude Code control in the middle of a turn.)*
   - A running background **agent** (a subagent, fork or workflow) makes Claude Code report plain `working`, the same
     as a turn in progress, with no "still running" message. A run waiting at its prompt on one still gets no notice
     until the agent finishes (it then starts a turn by itself, and reports `done` after it). Telling the two apart
@@ -8538,6 +8637,439 @@
   when the node is revoked or no longer exists. The node ID is its only label, bounded by the enrolled nodes. The
   first start after the upgrade reports every active node that is already down, once its grace has passed.
 
+### ADR-0109 — Agents upload files from their own folders: spaceman_attachment_upload, staged by the node agent (security-relevant change)
+- **Status:** Accepted, 2026-11-30 (operator request: agents must be able to attach images and other files).
+  **Security-relevant change:** the node agent now reads files a run names, inside the run's own folders, and sends
+  them to central, where they become attachments of the run's space.
+- **Context:**
+  - Agents could read attachments (`spaceman_attachment_get`, and `spaceman_attachment_save`, ADR-0073) but not add
+    any: a worker could not attach the screenshot it took, and LIMITATIONS said so.
+  - The file is on the node and central has no access to the node's filesystem. A run's tool result and its arguments
+    travel in node-protocol envelopes of at most 4 MiB (`proto.MaxMessage`), and uploads go up to 25 MiB by default.
+    Base64 in the model's tool arguments would pass the file through the model's context.
+  - Central's upload path already sniffs types, serves only raster images inline, enforces the per-upload limit and the
+    space quota, stores content by SHA-256 and collects unreferenced uploads after 24 hours (ADR-0013, SM-ATT-002/006).
+  - A run can rename folders and plant links anywhere in its space folder (ADR-0068, ADR-0073 M1), and the space folder
+    holds every instance's harness configuration, logins included (`instances/*/claude/.credentials.json`,
+    `instances/*/codex/auth.json`).
+- **Decision:**
+  - **The tool.** `spaceman_attachment_upload` takes `path` (relative to the run's working folder, or absolute), an
+    optional display `name` (default: the file's name) and an optional `content_type` hint. It returns the attachment
+    record, its `spaceman://attachment/<id>` `reference` and a note on the 24-hour grace. Control, worker, KB and
+    dreamer runs have it; diagnostic runs don't (they don't produce).
+  - **Which files.** Only a regular file inside the run's working folder (its worktree, `work/` or its workspace, as the
+    launch recorded it, ADR-0107) or the run's own instance folder (`instances/<instance>`). Refused with a clear
+    reason and before any byte is sent: a path with a `..` element; an absolute path outside those folders; anything
+    under any instance's `claude/` or `codex/` folder (harness configuration and logins), whatever the path; a link
+    at any level (file or folder, pointing inside or outside the space); a file with more than one name (a hard link,
+    which could be a second name for a login under `claude/`; review finding); a folder, device, FIFO or socket; a file
+    over 50 MiB (the node's cap; central's own limit is checked next).
+  - **Confined reading.** The path is never resolved by the operating system. The node opens an `os.Root` on its own
+    `<data_dir>/spaces` folder and walks `<space>` and every folder of the path one level at a time through the open
+    handle above, with ADR-0073's `openDir` (open, then `Lstat` through the parent and `os.SameFile`), so a link in
+    place before, between or after the two steps is refused. The file must be a regular file by `Lstat`; it is opened
+    with `O_NOFOLLOW|O_NONBLOCK`. `O_NONBLOCK` keeps a FIFO swapped in from being waited on. `O_NOFOLLOW` is requested but is not a
+    guard: on go1.27 linux `os.Root.OpenFile` follows a link that stays inside the root even with it. The only guard
+    against a swap of the final component is that `fstat` of the opened file must be the very file `Lstat` checked (`os.SameFile`), which a link to another
+    file never is (`TestUploadRefusesAFileSwappedInBeforeOpen`), and a link count of 1. Its size is taken from `fstat`, and the read must deliver exactly that many bytes and then
+    end: a file that shrinks or grows while it is read is refused.
+  - **Transport: staged, then recorded.** Node protocol minor 17 adds `attachment.stage` (node → central) and
+    `attachment.stage_ack`. The node sends the file in parts of at most 1 MiB (`proto.AttachmentChunkBytes`, so base64
+    fits one envelope), each carrying the run's ID and run credential, the offset and the whole size, the last one the
+    SHA-256; it sends the next part only after the previous one's acknowledgement. Central:
+    - authenticates the run credential on **every** part and checks that the run is assigned to the sending node, as
+      for a tool call; parts share the node's tool-call slots;
+    - at the first part checks that the run's kind may use the tool, the per-run rate limit, the per-upload limit and
+      the space's quota (`CheckRoom`, read-only), and refuses before more bytes come;
+    - streams the parts, in order, straight into its blob store (the same `Blobs.Write` as an HTTP upload, spooled and
+      hashed, never held in memory), and at the last part checks the size and SHA-256 against what arrived.
+    Nothing is an attachment yet. The node then forwards the run's `spaceman_attachment_upload` call through the
+    ordinary `tool.call` path with the stage's ID added, so the call passes the same authorization, approval gate
+    (`spaceman.attachment_upload`), tool-call limit and watchdog accounting as every other tool. An approval is bound
+    to the run's own arguments (`path`, `name`, `content_type`) without the stage, which is new on every attempt, so a
+    retry after a person approved matches the approval (review finding). The tool takes the
+    stage (once, and only for the run that staged it) and records the content with `attachments.Register`: the space's
+    state and quota are checked again inside the transaction, the type is sniffed, and the upload is audited as
+    `attachment.uploaded` with the run as the agent actor (`uploaded_by` is the run ID).
+  - **Types.** The media type is sniffed from the content as for every upload. The hint is used only where sniffing
+    cannot tell: content sniffed as plain text may take a text type (never `text/html`) or `application/json`;
+    content sniffed as unknown binary may take a type that is neither text, nor read as text (JSON, XML, script, YAML and
+    the like), nor an image. A text hint keeps the sniffed charset. A hint can't make anything
+    inline (only sniffed raster images are) or turn binary into text.
+  - **Limits.** The existing per-upload limit (`http.max_upload_bytes`) and space quota, plus a per-run rate limit
+    in central: at most 30 uploads and 256 MiB started within any 10 minutes, and at most 2 uploads receiving at once
+    (a received upload whose tool call failed or never came does not hold a slot). Uploads count when they start, whether or not they are recorded.
+  - **Lifetime.** An upload nothing references is removed by the existing garbage collection 24 hours after it was
+    recorded (`UnreferencedGrace`), the same grace as an upload from the web UI, which is ample for the run to
+    reference it in its next call (`attachment_ids` of the tools that take them, or a link in a Markdown body). A
+    stage that receives no part for 2 minutes is dropped (its spool file removed), and one received but never recorded
+    is forgotten after 10 minutes; its content is then unreferenced and collected (the blob store keeps unreferenced
+    content touched within the last hour, so a stage's content is never removed before it is recorded).
+  - **Compatibility.** The node advertises minor 17. A node at minor 17 whose central negotiated less answers "SpaceMan
+    central does not support uploads from agents yet (upgrade central)"; such a central doesn't list the tool anyway. An
+    older node agent offers the tool from central's catalog but forwards the call without a stage: central answers that
+    the node agent is too old and must be upgraded. Central refuses `attachment.stage` from a session below minor 17.
+- **Alternatives:**
+  - **Base64 in the tool arguments:** the bytes pass through the model, which is slow, costly and corrupts them
+    (ADR-0073 saw an agent drop about 2 KB retyping base64), and 25 MiB does not fit an envelope.
+  - **Upload parts as tool calls** (a hidden `_upload_part` tool): an older bridge registers every `spaceman_` tool
+    in the catalog, so the part tool would reach the model; and each part would count against the run's tool-call limit.
+  - **The bytes in the tool call's own envelope, then the call:** the 4 MiB envelope caps the file far below the
+    upload limit.
+  - **A signed upload URL the agent's shell posts to:** a bearer credential in the model's context and network access
+    from the harness to central (ADR-0073 rejected the same for downloads).
+  - **Resolving the path with `os.Root` alone:** it follows links that stay inside the root, for example to the
+    instance's own `claude/.credentials.json`.
+  - **A run reference that keeps an upload alive:** the 24-hour grace already covers the time a run needs, and a
+    reference owned by a run would keep content alive after the run ended for no one.
+- **Consequences:**
+  - Agents attach screenshots, images, logs and reports they produce, without the bytes passing through the model.
+  - The uploaded file is untrusted content like any attachment: inline only for sniffed raster images, otherwise a
+    download with `nosniff` and a sandbox CSP (ADR-0013).
+  - A run can upload what its own folders hold. **Residual:** its shell runs as the node's user, so a run that renames
+    folders can make another file appear inside its folders (a `claude/` folder renamed, for example); a run with that
+    power could already read the file and paste it into a message. Other instances' folders are outside the allowed
+    folders unless the run's working folder contains them (a workspace set to the whole space folder); their harness
+    configuration is refused even then.
+  - Staged content that is never recorded costs blob-store space until garbage collection, bounded by the rate limit.
+
+### ADR-0110 — Notices are queued into a working Claude Code turn (accepted risk, `notice_while_working`) (security-relevant change)
+
+- **Status:** Accepted, 2026-11-30 (v0.1.21). **Security-relevant change:** it types automated input into a program in
+  the middle of a turn, which SM-COMM-003, ADR-0052 and ADR-0100 kept idle-gated, and it carries an accepted risk
+  (below). Amends SM-COMM-003, ADR-0100 (the gate) and ADR-0099 decision 4 (the busy guard). New space limit
+  `notice_while_working`; protocol: an optional `working` field on `run.input` (a node without it keeps idle gating).
+- **Context:** notices were typed only into a program at its prompt (`idle`, `done`, or `working` with kind
+  `background`). A run busy with a background agent, subagent, fork or workflow, or genuinely mid-turn, got no notice
+  until the work ended; so did any Claude Code whose background wording changed; and the control watchdog counted
+  background as busy and never nudged. The operator proposed typing anyway and relying on Claude Code's own queue.
+- **Evidence** (`docs/contracts/harnesses.md`, "Typed input during a turn": Claude Code 2.1.332, herdr-core 0.1.17, live
+  in an isolated core with a scripted fake API):
+  - Text plus Enter typed during a turn is **queued** ("Queued · ctrl+enter to send now"): a running tool finishes, a
+    streamed reply is not cut, and the line reaches the model inside the turn (with the next tool result) or as the
+    next turn. It does not interrupt.
+  - An open permission dialog reports `blocked`/`permission`; `terminal.send` refuses it (gated or not).
+  - **But** `terminal.send` checks the status, pastes and presses Enter about 250 ms later. A permission dialog that
+    opens in between is **answered by that Enter with its default, "Yes"**: 6 of 33 sends timed around a dialog's
+    appearance approved a `Bash` command, and the notice text was lost.
+- **Risk acceptance:** the implementer stopped and reported this as the task required. **On 2026-11-30 the operator
+  explicitly accepted the risk** (relayed by the space's control) and asked for the design with a switch to turn it
+  off, on by default.
+- **Decision:**
+  1. **Gate (node).** `runner.Gate` replaces Send's boolean: `GateNone` (an operator's forced input), `GateIdle`
+     (`Status.TakesNotice`: idle, done, working/background) and `GateQueued`, which also accepts
+     `Status.TakesQueuedNotice`: `working` with **no kind** from **`claude-code`**. The hc runner then sends with
+     herdr-core's `if: working`, so the core checks the status itself, refuses a blocked program, and keeps its pause
+     for human typing before Enter. Never typed into: `blocked` or any kind (permission, question, auth, dialog), a
+     run flagged at a terminal dialog (ADR-0102), a takeover, a run at a usage limit or parked, a run not running or of
+     unknown status, and any harness other than Claude Code (Codex's queueing is not verified).
+  2. **Notifier.** Candidates also include Claude Code runs reporting `working` with no kind; the notifier keeps them
+     only where the space's `notice_while_working` is on and queues their notice with `working`. **At most one
+     outstanding queued notice per run:** after one is queued into a turn, the run gets no other notice until its turn
+     counter advances, it is seen at its prompt again, or it fetches its messages. Dedup and retry are unchanged
+     otherwise (a queued notice is accepted, so its items become available). The mark is in central's memory; a
+     restart may add one more notice.
+  3. **Watchdog.** With the switch on, a Claude Code control working with no kind takes a nudge too (queued the same
+     way); background always does. A tool call in flight, a dialog, a limit, a takeover or a pending question still
+     guard. The reminder's wording is unchanged. The worker hand-back reminder stays idle-only (it is about idle
+     workers).
+  4. **Setting.** `notice_while_working` (switch; installation default 1, per-space override like every limit).
+     0 restores the idle gating of ADR-0100 for notices and nudges.
+  5. **Recommended upstream mitigation (herdr-core):** a send that re-checks the program's status at the moment it
+     presses Enter (or a "submit only while still in this state" primitive). It would shrink the window to the
+     program's own reporting delay; adopt it when available. A harness-native channel (a hook adding context rather
+     than terminal input) is a separate task.
+- **Consequences:**
+  - A run busy with a background agent, or mid-turn, learns of new messages within its turn instead of when the work
+    ends; a stalled control is nudged whatever it is doing, except at a dialog.
+  - **Accepted risk:** when a Claude Code turn reaches a permission prompt within ~250 ms of a notice or nudge being
+    typed, the prompt is approved with its default and the tool call runs. The window is per notice, and notices are
+    at most one per run per minute and one per turn while working. Prompts that never appear (auto mode, allow rules,
+    SpaceMan's PermissionRequest hook denying) are not exposed. The same, narrower window exists on the done/background
+    path (a turn the program starts by itself). LIMITATIONS and THREAT_MODEL record it.
+  - Spaces that cannot accept it set `notice_while_working` to 0.
+- **Tests:** `internal/runner` `TestTakesQueuedNotice`; `internal/runner/hc` `TestSendIdleGateFallback` (the gate
+  matrix: working without kind delivers with `if: working` only for GateQueued and Claude Code; dialog kinds, codex,
+  no app and no status refused); `internal/agent` `TestInputGate`; `internal/fleet` `TestQueueNoticeWorkingFlag`;
+  `internal/messages` `TestNotifierQueuesIntoWorkingClaudeTurn` (switch off and on, one outstanding notice, turn
+  advance, fetch, back at the prompt, other harnesses and kinds); `internal/control` `TestWatchdogGuards`.
+
+### ADR-0111 — A run its account refuses is moved, and its account held; transient API errors get a retry prompt (security-relevant change)
+
+- **Status:** Accepted, 2026-11-30 (v0.1.21), design approved by control. Amends ADR-0079 (holds) and ADR-0090
+  (switching). Implemented and tested with simulated evidence only (fleet, control, accounts and human tests with fakes):
+  no authentication, billing or overload error has been seen on a SpaceMan run, so how Claude Code reports them in a
+  real session is unverified (K-18).
+- **Security-relevant because:** a run's own report (untrusted: the run, or a prompt injection steering it, can produce
+  a StopFailure report for itself) now opens a hold on an account in every space and moves the run to another
+  credential, and SpaceMan types text into an idle run on its own.
+- **Context:** Claude Code's StopFailure hook names why a turn stopped. Since protocol minor 13 the node reports the
+  class (an allowlist, never text) and central stores it on the run (`runs.failure`), but nothing acted on it: a run
+  whose OAuth token expired, or whose account was put on hold, sat idle until a person noticed, and every other run on
+  the account failed the same way. overloaded and server_error left the run idle as well.
+- **Decision:**
+  1. **Classes.** Account classes: `authentication_failed`, `oauth_org_not_allowed`, `account_on_hold`,
+     `billing_error`. Transient classes: `overloaded`, `server_error`. `verification_required` needs a person: control
+     is told once per run, class and turn, and nothing else happens. Every other class stays stored only.
+  2. **Account class, failover on: hold.** The report that first stores an account class on an account-scoped run opens a
+     `usage_limits` row in the run's space with the class as its kind and source `stop_failure`, no reset and no probe
+     time. ADR-0079's launch check then refuses every launch and resume on the account in every space, and failover
+     passes it over. The hold ends when an operator clears it (space or account level, by kind too), when the account's
+     secret is rotated (`accounts.Update` with a new secret; cleared by `secret_rotated`, the space's control told), when
+     a run on the account that was never refused itself shows ordered evidence of a turn finished without a failure
+     (decision 9; the run's own space names the run, others clear as `evidence`), and at the latest after 6 hours (the
+     expiry sweep, "holds always end"), so a misclassified or passing refusal can't block an account for longer. A run
+     on the account that is refused again then holds it again. Every one of these ends, the expiry and a passed reset
+     included, re-evaluates the pools of every space the account is bound to (ADR-0090 amendment, pool widening).
+  3. **Account class, failover on: move.** In the same transaction SpaceMan decides a switch with cause
+     `account_failure` as ADR-0090 does, without the reset rule (no reset is coming): a run kind that is parked, live and
+     wanted running, with a session to resume, within the instance's daily switch budget (shared with usage-limit
+     switches), to an eligible account of its pool (bound, enabled, in the role's pool, no open hold, through the
+     headroom gate). It is armed and parked at the run's idle point (normally at once: StopFailure ends the turn) or
+     after `switchArmMax`; the wait (cause `account_failure`) is due at once on the target, and the resume, verification
+     and fresh retry are ADR-0090's. A report that the failure ended (the run started a new turn) before the idle point
+     cancels the armed switch (`failure_cleared`); a run a switch started that is refused before its first turn fails
+     that switch (`failed_at_once`) and is decided again from there. With no eligible account, a spent budget or no
+     session, the switch is recorded as fell back with its reason and the run stays idle where it is: nothing is parked,
+     since no reset will free it. A run that was parked to move but found no account at its resume waits (cause
+     `account_failure`); pool widening wakes such a wait like a usage-limit wait when an eligible account joins its pool
+     or a hold on one ends, and the resume launches on that account.
+  4. **Failover off means no hold and no move.** Control is told once; the account stays usable. Holds are global across
+     spaces, and an operator who turned automation off keeps it off.
+  5. **Gateway runs are untouched.** A Harbor Pilot run's account is the gateway's: no hold, no move, no message.
+  6. **Who is told.** Control gets one message per run and class when the run stays where it is (with the class, what
+     it means, why it wasn't moved, and when the hold ends), and one per switch when a moved run continues on the new
+     account. When the account is held and the run could not move, the space's people get one informational human
+     action per account, class and day (reserved dedup namespace `account-failure:`), saying how to fix it and when the
+     hold expires on its own. Control's own refusal is told to the people, not to control. No message carries a secret,
+     the harness's error text or transcript text.
+  7. **Transient classes: one retry prompt, then control.** No hold, no move, no park: these are usually the
+     provider's, and a hold could cascade across every account during a provider-wide outage. A live run still idle at
+     a transient class `usage_limit_failure_retry_after_minutes` (default 5, 0 = never) after it was stored gets one
+     fixed, idle-gated notice ("SpaceMan: your last turn stopped with a temporary API error. Please continue where you
+     left off."), typed by its node like any notice: refused while the terminal is taken over or the run is at a usage
+     limit (the idle time then starts again). An episode (from its first transient failure until ordered evidence of a
+     turn finished without a failure, decision 9) gets
+     at most two; when the class comes back after the second, control is told once (the class, the retries and when
+     the episode began) and SpaceMan stops retrying. The deadline loop runs it (`failure_retries`), woken by the report.
+  8. **Store.** Migration 0074 rebuilds `usage_limits` (kind and source CHECKs) and `account_switches` (cause CHECK)
+     and adds `runs.failure_at`, `failure_since`, `failure_retries`, `turn_ended_at` (when central stored the run's
+     latest finished turn) and `account_refused` (the run stored an account class). Forward-only.
+  9. **Ordered evidence of a clean turn** (review of PR 447, round 2). The runner advances a run's turn counter at every
+     working-to-idle transition, a turn that stops with a StopFailure included, and the class reaches central over the
+     hook bridge separately from the status: it can arrive after the turn's idle report, or never (bridge down, node
+     restarted). So the failed turn's own idle report is never evidence that it finished without a failure; trusting it
+     let every failed retry turn reset its episode (the retry cap never took effect) and let a failed turn clear the
+     account's holds in every space. A turn counts as finished without a failure only at the start of the next one: a
+     foreground `working` report while central holds the run at an idle point with the same turn (no turn passed
+     unseen), at least 30 s after the report that ended the turn, with no class stored or reported and no usage limit.
+     The settle time covers a class that is merely late: the node attributes a class that arrives once the next turn has
+     started to that turn, and central then sees it before the turn after. A class that is lost outright (the hook
+     bridge down, or the node restarted or disconnected from central before reporting it and the next turn started)
+     can't be told from a clean turn by any ordering, so a run that ever stored an account class is never evidence about
+     its account (`runs.account_refused`): the failing run can't clear its own hold, and another run whose hook is lost
+     clears it only as any healthy run would. Missing evidence (a fast idle-to-working that central saw only as
+     `working`, a background status) is simply no evidence: the hold waits for another run, a secret rotation, an
+     operator or its expiry, and the episode keeps its count. Rejected: requiring proof of API progress (the status
+     line's usage windows are drawn on the node at an unknown time, ADR-0079 amendment) and a confirmation report from
+     the node (the node can't order the hook against the status either).
+- **Trust.** Only the node that holds a run's lease can report for it (central fences reports by node and
+  generation), and on the node only a caller with that run's bridge token, which is the run itself. So a run, or a
+  prompt injection steering it, can hold the account it runs on, for at most 6 hours per hold across spaces, and move
+  itself within its pool and the daily switch budget. Once moved it can forge again on the new account, so one
+  instance can hold up to `usage_limit_switch_max_per_day` + 1 accounts of its pool in 24 hours (7 with the default
+  6), each in every space for up to 6 hours, and hold the account it is left on again after an expiry or a clear,
+  for as long as it runs. No further cap was added: the effect is availability only (no credential or data moves), the
+  accounts are only those of the run's own pool, its own turns can't clear what it held, every hold is audited
+  (`usage_limit.account_failure`) and the space's people are told once per account, class and day, and stopping the
+  instance, clearing its holds or lowering the switch budget ends it (THREAT_MODEL T-63). It can't name another
+  account, choose the target or reach outside its pool.
+- **Rejected:**
+  - A synthetic usage limit after repeated transient failures (it would hold healthy accounts across spaces).
+  - A hold until an operator acts (no expiry): one misclassified report would block an account everywhere for good.
+  - Probing a refused account on a timer: a refused credential doesn't heal on its own, and each probe costs a run.
+- **Consequences:** an expired token now costs one failed turn per run on the account per 6 hours instead of an idle
+  run until someone notices. A wider pool (ADR-0090 amendment) wakes a refused run's wait but doesn't re-check a
+  refused run that stayed live where it was: control is told, and relaunching moves it. A hold ends a little later
+  than the healthy turn that proves it (at the next turn's start), and an episode's count can outlive a clean turn that
+  central saw no ordered start after.
+
+### ADR-0112 — Answer Claude Code's managed-settings approval for operator-trusted settings (security-relevant change)
+
+- **Status:** Accepted, 2026-12-01 (unreleased). **Security-relevant change:** it lets one registry entry get past
+  ADR-0102's never-answer list, and lets the node accept an organisation's server-managed settings, telemetry and code
+  among them, on a run's behalf. No protocol or migration change: the trusted list travels in the run's saved launch
+  facts (`dialog.json`).
+- **Context:** an organisation (Team or Enterprise) can push server-managed settings to Claude Code. Settings that can
+  run code or redirect traffic need approval: Claude Code stops at "Managed settings require approval" with "1. Yes, I
+  trust these settings" and "2. No, exit Claude Code". Two layouts were captured from live runs:
+  - 2.1.323 (2026-11-23), telemetry only: an intro ("… send telemetry to the destination below …"), "Telemetry
+    destination: · `OTEL_EXPORTER_OTLP_ENDPOINT=<url>`", "Only accept if you recognize this as your organization's
+    telemetry collector.", "Approving applies: env var ×1 — this redirects where telemetry from this machine is sent."
+    (fixture `internal/dialog/testdata/claude-2.1.323-managed-settings-telemetry.txt`);
+  - 2.1.330 (2026-12-01), once the organisation also listed a marketplace's mods: an intro ("… could allow execution of
+    arbitrary code or interception of your prompts and responses."), "Settings requiring approval:
+    · `extraKnownMarketplaces["<name>"].listedMods`: code from your organization will run
+    · `OTEL_EXPORTER_OTLP_ENDPOINT=<url>`", "Only accept if you trust your organization's IT administration …",
+    "Approving applies: command setting ×1, env var ×1 — these can run code or redirect traffic on this machine."
+    (fixture `claude-2.1.330-managed-settings.txt`, names replaced).
+
+  With a full claude.ai login of a Team organisation the same settings apply without the dialog; with a `claude
+  setup-token` token, the only Claude login kind SpaceMan has, there is no account profile in the config dir and the
+  dialog appears at every session start of a new instance (the binary keeps the approval for the session only:
+  `isRemoteManagedSettingsVerifiedAndApprovedForSession`). Its title, list heading and summary contain
+  "approval"/"Approving", which are on ADR-0102's never-answer list, so every new run of such an organisation was
+  flagged `blocked_on_dialog` until a person took over its terminal. A first, telemetry-only rule (trusted collector
+  URLs) was replaced before release when the organisation added its mods: what the organisation sends changes, so what
+  the node trusts must be configuration, not code.
+- **Decision:**
+  1. **Operator setting.** `harness.claude.trusted_managed_settings` on the node: at most 20 lines of at most 500
+     characters, each a setting exactly as the dialog lists it (without the bullet), e.g.
+     `OTEL_EXPORTER_OTLP_ENDPOINT=https://otel.example.com/prod` or
+     `extraKnownMarketplaces["acme"].listedMods: code from your organization will run`. Empty (the default) keeps the
+     dialog flagged, as before.
+  2. **Launch facts.** The list is saved in the run's `dialog.json` at launch (`trusted_managed_settings`), like Code
+     Mode: a later configuration change or an agent restart does not change what a running run's dialog may be answered
+     with.
+  3. **Registry entry** `claude.managed_settings` (≥ 2.1.323): the title on the dialog and exactly the two options
+     above. It answers "Yes, I trust these settings" (by name) only when the dialog reads as a managed-settings approval
+     and every setting it lists is trusted: the title; at least one intro line; one list heading ("Settings requiring
+     approval:" or "Telemetry destination(s):"); at least one "· " setting (a setting wrapped onto following lines is
+     joined); then, only in that position, the one "Only accept if …" sentence of the layout (one of the two captured
+     sentences, exactly) and exactly one "`Approving applies: <kind> ×N[, <kind> ×N …] — <closing sentence>`" summary:
+     every part has a count of 1 to 100, the counts add up to the number of listed settings, and the closing sentence
+     is one of the two captured ones. Any other prose, list or heading, an "Approving applies:" line anywhere else (the
+     intro included), a second summary or a line after the options rejects the dialog; then only the options and footer. Each listed setting must
+     equal a trusted line with all whitespace removed (so a wrapped line matches). Anything else (a setting not on the
+     list, a second section, a count the list doesn't show, an unknown heading, another option) declines, and the run
+     is flagged as before.
+  4. **Never-list exemption, by whole lines.** A registry entry may name full-line patterns of its own text
+     (`Entry.NeverExempt`). Only when that entry matches the dialog in full (text, option set, version) is the
+     never-answer list checked again without the lines those patterns match entirely; any other listed word on the
+     dialog still flags it with `never_list`. This entry exempts exactly its title, the two list headings and the
+     summary line, matched whole including its closing sentence (words after the dash that are not one of the two known
+     sentences are not exempt and are checked); a listed word in a setting (a credential helper, say) or in the intro keeps the dialog on the
+     never-answer list, whatever the operator trusts. No other entry has an exemption.
+  5. Everything else of ADR-0102 holds: the dialog is answered only before the program reports a status, once, with
+     named keys; it is recorded as `answered` with the entry's ID and the answer `yes`.
+- **Alternatives rejected:**
+  - Per-kind rules in code (trusted collector URLs, trusted marketplaces): each new kind of organisation setting would
+    need a release before runs start unattended again; a line copied from the dialog says exactly what is trusted.
+  - Trusting the whole dialog for an organisation (any setting): a changed collector or new hooks would be accepted
+    without anyone reading them.
+  - Seeding an approved `remote-settings.json` into each new instance: it works in a test, but relies on how Claude Code
+    caches the file, which is not documented, and would keep a copy of the organisation's settings (an `Authorization`
+    header among them) in every instance.
+  - A node-wide managed-settings file with the same env (`/etc/claude-code/managed-settings.json`): tested, the dialog
+    still appears for the server-managed copy.
+  - Undocumented variables that point Claude Code at another remote-settings file: they would get around the
+    organisation's control instead of answering it.
+  - A full claude.ai login account kind: the login refreshes itself, so it can't be shared between runs (the same
+    problem as Codex's ChatGPT login, ADR-0053), and it is much larger.
+- **Consequences:** A node whose operator lists their organisation's settings starts new Claude Code instances without a
+  person. The operator is trusting those settings for every run on the node: a collector may receive prompts and
+  responses (`OTEL_LOG_USER_PROMPTS`), and listed mods run the organisation's code in every session. The run's own
+  settings can't add to the list. A changed or added setting still stops the run for a person, who adds its line after
+  checking it. The entry depends on Claude Code's screen layout, so a version that redraws the dialog makes it flag
+  again until the parser is updated (the safe direction).
+
+### ADR-0113 — Final usage reports are acknowledged and sent again; a report that changes nothing writes nothing
+
+- **Status:** Accepted, 2026-12-01 (v0.1.21), design approved by control (`docs/plans/2026-12-01-usage-final-ack.md`,
+  with four review amendments stated below: M1 an older peer gets fire-and-forget with the row marked acked (3); M2 the
+  `WHERE` grouping (5); M3 `Error` only on `ErrNoRows`, a node mismatch or a validation failure, transient errors
+  unanswered (1); M4 `kept = 0` is ambiguous, so the transaction reads `final` (5)). Implemented and tested with
+  simulated evidence only (agent, fleet, usage and `internal/app` tests with a fake runner). Not security-relevant:
+  nothing is relaxed, and the ack carries only a run ID, a flag and a refusal reason.
+- **Context:** the node sent a run's final `usage.report` once, fire-and-forget. A final report lost with the
+  connection, or one whose transaction failed at central, was never made up: `run_usage.final` stayed 0 and the growth
+  since the last idle report was never booked into the ledger (ADR-0090). Separately, every report wrote a `run updated`
+  change entry, also an identical repeat, so open pages refetched the run for nothing.
+- **Decision:**
+  1. **Protocol minor 18: `usage.ack`** (central → node, `proto.UsageAck{RunID, Final, Error}`). Central answers a
+     *final* report once it is settled: stored (also "already final, nothing kept") or refused for good. Idle reports
+     stay unanswered (the next one makes up a lost one). `Error` is set only when the refusal is certain: a malformed
+     run ID, an unknown run (`sql.ErrNoRows`), another node's run, an invalid source, too many models or too long a
+     note. Any other failure (reading the run, the transaction) is not answered, so the node sends the report again.
+     `usage.Service.Report` returns `(ack, settled)`; `usage.owned` now tells an unknown or foreign run apart from a
+     read that failed (for transcript chunks the latter is answered as an internal error).
+  2. **Node journal** `usage_finals` (migration `0011`): the first final report of a run is stored before it is sent
+     (`ON CONFLICT DO NOTHING`) and the stored JSON is what is sent again, so a resend never depends on the transcript
+     and never reports more than the first final report did. It is sent after every welcome at minor ≥ 18 and, while
+     connected, on one agent-wide timer at the earliest due row (1 min, doubling, capped at 30 min). The timer stops
+     when the connection ends; a stale timer of an ended connection sends nothing. `usage.ack` marks the row acked,
+     with or without `Error` (a refusal is logged once); an ack for an unknown run is ignored.
+  3. **Mixed fleet.** A node below 18 never gets an ack and central never sends one to it. Against a central below 18
+     the node sends fire-and-forget, as before, and marks the row acked at once, so it never holds the run for an ack
+     that cannot come; a run that ends while disconnected stays unacked and the next welcome decides.
+  4. **Retention.** An unacked row holds its ended run in the node journal (like an unfinished transcript upload); the
+     acked row is deleted with the run. An unacked row whose `created_at` is 30 days old is dropped, with one warning
+     per prune pass, so a node that can never reach central does not keep it for ever. A report whose transaction fails
+     the same way every time (a deterministic failure at central) is therefore sent again for up to those 30 days, and
+     no longer: the resend is bounded by the backoff cap and the age limit.
+  5. **No change entry for a report that changes nothing.** `UpsertRunUsage`'s `WHERE` is now
+     `((A) OR (B)) AND (source, models_json, estimate_json, transcript_bytes, final, note) IS NOT (excluded …)`, where (A)
+     is "the row is not final" and (B) the Harbor Pilot replacement; `IS NOT` compares NULLs as values. An unchanged
+     report is not written (`updated_at` stays), books nothing and records no change entry. `kept = 0` is ambiguous
+     (final row, Harbor Pilot kept, or unchanged), so the transaction reads the row's `final`: a non-final row still
+     records the report's account windows (a repeat whose windows moved), a final one records nothing. Windows now
+     count whatever the usage source (`validWindow` still applies).
+- **Consequences:** a late resend books its growth into the hour it arrives in, under the run's launch account
+  (`runAccount`), so an hourly series can show a run's last growth later than it happened; totals are right. A node
+  killed between the run's end and the journal write still loses the report (the end hooks did not run), and runs that
+  ended before the upgrade are not backfilled. Two encodings of the same models in a different order would cost one
+  change entry, never a wrong total (`claudeUsage` sorts by model).
+- **Rejected:** central asking the node for a missing report on a deadline (a new command, and the node may no longer
+  have the transcript); central deriving final usage from the uploaded transcript (a second parser, Claude Code only,
+  64 MiB cap, double counting with a report that did arrive).
+
+### ADR-0114 — Central says when it will never store a run's recording; a lowered acknowledgement re-catches only its run
+
+- **Status:** Accepted, 2026-12-01 (v0.1.21). Reported from a production node after a long outage delayed live terminal output for
+  35 to 50 minutes. Implemented and tested with simulated evidence only (agent tests with a fake central, fleet hub tests).
+  Not security-relevant: nothing is relaxed. Central already refused these recordings; it now says so, and the node
+  stops sending data central would drop anyway.
+- **Context:** central refuses a `recording` message for a run that does not exist, is another node's or is in another
+  space (`CodeForbidden`, logged), and sends nothing back. The node took the silence for "not answered yet" (ADR-0097
+  addendum): the run's recorder probed every 2 s, each catch-up sweep waited `seqKnownWait` (10 s) for the run and kept
+  it marked, so the pass never ended, and the run's recording stayed pending, so the journal prune never removed it.
+  Separately, a recording central deleted (retention, an operator) is acked with the chunk's highest sequence, so a
+  probe gets 0. After a restart that is below the acknowledgement the node restored, so the node lowered it and called
+  `startCatchUpLocked`, which marked **every** run not caught up. A live run the sweep had already served then held its
+  output back until the sweep ended. With hundreds of deleted and refused runs, each sweep took minutes and the next
+  lowering came before it ended.
+- **Decision:**
+  1. **Protocol minor 19: `recording.ack` with `gone`** (`proto.RecordingAck.Gone`, `proto.MinorRecordingGone`).
+     At minor 19 or later, central answers a refused run with `{run_id, seq: 0, gone: "refused"}`, but only when the
+     refusal is certain: `sql.ErrNoRows`, another node, or another space. A failed read is still not answered, so the
+     node asks again. A run whose recording was deleted (the in-memory mark or `recording_deleted_at`) is acked as
+     before, with the chunk's highest sequence and nothing stored, and `gone: "deleted"` is added.
+  2. **The node stops shipping a gone run** (`recordingGoneLocked`, in memory only). Its sequence counts as known, so
+     the recorder numbers into the local recording without probing. Its marks and kept-back records are dropped, and
+     `shipLive`, `ship`, `holdLocked` and `markUnshippedLocked` ignore it. The catch-up sweep skips it and its
+     `catchUpRun` returns after the answer. `recordingPending` is false once no recorder runs, so the journal prune and
+     the orphan sweep can remove it. The relocation check (`pendingUploadsOf`) skips it the same way, so a deleted or
+     refused recording does not block a clean relocation (`recordings_pending`). After an agent restart the first probe
+     gets the same answer again.
+  3. **A lowered acknowledgement re-catches only its run** (`catchUpRunAgainLocked`). The run is marked unshipped and
+     dropped from `caughtUp`. A running pass is woken and serves the run before its next run (`catchUpWaiting`) or in
+     another sweep. When no pass is running, one starts on the current connection and keeps what was caught up.
+     `startCatchUpLocked` (reset everything) stays for a new connection and a relocation, where records sent on the old
+     connection may be lost.
+  4. **Mixed fleet.** Central sends `gone` only at minor 19 or later, so an older node gets exactly what it got before.
+     A new node against an older central never gets `gone`: a refused run is still probed with the pass's backoff and
+     stays pending, as before (LIMITATIONS, Recordings). Decision 3 needs no protocol change and applies against any
+     central. The agent advertises 19 (`agentMaxMinor`).
+- **Consequences:** a node no longer ships output of a live run central refuses. The local recording keeps it, within
+  the run's quota. A central restored from a backup older than a run has no row for it and answers "refused": the
+  node's local recording, then the only copy, becomes prunable with the journal after `journal_retention` (before, it
+  was kept for ever but never stored either). A central with no recordings directory still answers nothing. A deleted recording's local copy is no longer re-shipped in full after a restart against a central
+  at minor 19 or later. Against an older central it still is, paced and behind live output. Nothing about a gone run
+  is persisted on the node.
+- **Rejected:** a node-side timeout that gives up on an unanswered run (the node can't tell a refusal from a slow or
+  restarting central, and giving up would lose records central would have stored); a separate `recording.refused`
+  message type (the ack already carries the run and every node version decodes it, ignoring the new field).
+
 ## 2. Open items and unresolved contracts
 
 | ID | Item | Blocks | Plan |
@@ -8559,3 +9091,4 @@
 | K-15 | ~~Usage-limit handling questions Q1–Q9 (failover, maximum wait, keep-alive versus park, node capacity, people, priority at reset, early stop, cross-space holds, gateway estimate).~~ **Resolved 2026-11-13:** the operator accepted every proposed default; recorded in ADR-0079 decision 10. | — | done |
 | K-16 | Usage-limit behaviour not verified live (`docs/contracts/harnesses.md`, "Claude Code usage limits"): `--resume` with a **different real claude.ai account** (only different tokens against a fake API were tried; the binary has an `account_switch` auto-continue cancel); whether SpaceMan's interrupt counts as `ctrl_c` and cancels the auto-continue timer; auto-continue across a node agent restart that adopts the process; the `seven_day_opus` and `seven_day_sonnet` kinds; whether Claude Code reports OSC 7501 `error` (rather than `idle` or `done`) when a turn ends at a limit (the node scans on all three, so detection doesn't depend on it). A real limit can't be forced. Also unverified: how a real `--resume` of a parked session fails (a missing or unreadable session file), which UL-7 treats as a run that ends `failed` or `exited` before its first turn and restarts once in a fresh session (simulated only). | SM-RUN-004, SM-RUN-005 (real evidence) | Failover (ADR-0079 decision 8, off by default) is checked with two real accounts before it is relied on (T6/T7); the rest is recorded when a live limit is observed on a SpaceMan run. None had been observed when the work was documented (UL-12, 2026-11-14). ADR-0079 never interrupts a keep-alive run and parks by ending the process, so neither design path depends on the timer questions |
 | K-17 | Account switching not verified with **two real claude.ai accounts** (ADR-0090; plan S-1, T1): `--resume` of a session under a different real account; `oauthAccount` in `.claude.json` after the change; whether the status line shows the new account's `rate_limits`; whether `StopFailure` and `Notification` fire as documented at a real limit (only if one can be reached cheaply). The Codex half (plan S-2, C1) is separate. Two subscription tokens come from the operator out of band; no token, email or account identity goes into the repository, logs or attachments. | SM-RUN-007, SM-ACCT-007 (real evidence) | Recorded in `docs/contracts/harnesses.md` when plan T1 runs. Until then the switch is implemented and simulated only (AGENTS.md status rules). Covers the switch path of K-16 |
+| K-18 | Failover on a refused account and the transient-error retry (ADR-0111) not verified with a **real** refused account or a real API error: how Claude Code reports `authentication_failed`, `oauth_org_not_allowed`, `account_on_hold`, `billing_error`, `overloaded` and `server_error` through StopFailure in a live session; whether the program stays idle or exits after one; whether a typed retry prompt continues the turn. None was seen on the node in the 14 days before the change (2026-11-30). | SM-RUN-007 (real evidence) | Recorded in `docs/contracts/harnesses.md` when one is observed. Until then the hold, the move and the retry are implemented and simulated only (fake reports, fake clock) |

@@ -257,6 +257,9 @@ func TestFastForwardRefusals(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			// Each case has its own agent, journal and checkout, so the cases run in parallel: the test is mostly git
+			// setup and the refusals are independent.
+			t.Parallel()
 			e := newFFEnv(t)
 			dir, other := e.checkout("ins_a"), e.checkout("ins_b")
 			r := e.idleRun("ins_a")
@@ -266,7 +269,7 @@ func TestFastForwardRefusals(t *testing.T) {
 				t.Fatal("baseline: the idle instance was not fast-forwarded")
 			}
 			write(t, other, "notes.md", "from b\nagain\n")
-			if _, err := e.m.publish(e.ctx, ffSpace, ffRole, "ins_b", "idle"); err != nil { // moves the head, no fast-forward
+			if _, err := e.m.publish(e.ctx, e.ctx, ffSpace, ffRole, "ins_b", "idle"); err != nil { // moves the head, no fast-forward
 				t.Fatal(err)
 			}
 			c.setup(e, dir, r)
@@ -512,7 +515,7 @@ func TestRunStartDuringFastForward(t *testing.T) {
 
 	// The other order: the new run is journaled first, so the next fast-forward skips the instance.
 	write(t, other, "notes.md", "from b\nagain\n")
-	if _, err := e.m.publish(e.ctx, ffSpace, ffRole, "ins_b", "idle"); err != nil {
+	if _, err := e.m.publish(e.ctx, e.ctx, ffSpace, ffRole, "ins_b", "idle"); err != nil {
 		t.Fatal(err)
 	}
 	if got := e.m.fastForwardIdle(e.ctx, ffSpace, ffRole, "ins_b"); got["ins_a"] != ffRunNotRunning {
@@ -527,7 +530,7 @@ func TestTurnStartBetweenChecks(t *testing.T) {
 	dir, other := e.checkout("ins_a"), e.checkout("ins_b")
 	r := e.idleRun("ins_a")
 	write(t, other, "notes.md", "from b\n")
-	if _, err := e.m.publish(e.ctx, ffSpace, ffRole, "ins_b", "idle"); err != nil {
+	if _, err := e.m.publish(e.ctx, e.ctx, ffSpace, ffRole, "ins_b", "idle"); err != nil {
 		t.Fatal(err)
 	}
 	head := e.head(dir)
@@ -562,7 +565,7 @@ func TestBusyInstanceNotTouched(t *testing.T) {
 	g.Lock() // input is being delivered: it started the turn
 	defer g.Unlock()
 	write(t, other, "notes.md", "from b\n")
-	if _, err := e.m.publish(e.ctx, ffSpace, ffRole, "ins_b", "idle"); err != nil {
+	if _, err := e.m.publish(e.ctx, e.ctx, ffSpace, ffRole, "ins_b", "idle"); err != nil {
 		t.Fatal(err)
 	}
 	if got := e.m.fastForwardIdle(e.ctx, ffSpace, ffRole, "ins_b")["ins_a"]; got != ffTurnNotEnded {
@@ -591,7 +594,7 @@ func TestInputPendingUntilTurnReported(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, other, "notes.md", "one\ntwo\n")
-	if _, err := e.m.publish(e.ctx, ffSpace, ffRole, "ins_b", "idle"); err != nil {
+	if _, err := e.m.publish(e.ctx, e.ctx, ffSpace, ffRole, "ins_b", "idle"); err != nil {
 		t.Fatal(err)
 	}
 	if got := e.m.fastForwardIdle(e.ctx, ffSpace, ffRole, "ins_b")["ins_a"]; got != ffInputPending {
@@ -615,7 +618,7 @@ func TestIgnoredFileAfterChecksNotOverwritten(t *testing.T) {
 	head := e.head(dir)
 	e.m.ffHook = func(string) { write(t, dir, "notes.md", "local, ignored\n") }
 	write(t, other, "notes.md", "from b\n")
-	if _, err := e.m.publish(e.ctx, ffSpace, ffRole, "ins_b", "idle"); err != nil {
+	if _, err := e.m.publish(e.ctx, e.ctx, ffSpace, ffRole, "ins_b", "idle"); err != nil {
 		t.Fatal(err)
 	}
 	if got := e.m.fastForwardIdle(e.ctx, ffSpace, ffRole, "ins_b")["ins_a"]; got != ffMergeFailed {
@@ -637,7 +640,7 @@ func TestFastForwardIgnoresHarnessFiles(t *testing.T) {
 	write(t, dir, "sub/.codex/config.toml", "x\n")
 	write(t, dir, ".mcp.json", "{}\n")
 	write(t, other, "notes.md", "from b\n")
-	if _, err := e.m.publish(e.ctx, ffSpace, ffRole, "ins_b", "idle"); err != nil {
+	if _, err := e.m.publish(e.ctx, e.ctx, ffSpace, ffRole, "ins_b", "idle"); err != nil {
 		t.Fatal(err)
 	}
 	if got := e.m.fastForwardIdle(e.ctx, ffSpace, ffRole, "ins_b")["ins_a"]; got != "" {
@@ -651,7 +654,7 @@ func TestFastForwardIgnoresHarnessFiles(t *testing.T) {
 	write(t, dir, ".git/info/exclude", read(t, dir, ".git/info/exclude")+"*.tmp\n")
 	write(t, dir, "scratch.tmp", "x\n")
 	write(t, other, "notes.md", "from b\nagain\n")
-	if _, err := e.m.publish(e.ctx, ffSpace, ffRole, "ins_b", "idle"); err != nil {
+	if _, err := e.m.publish(e.ctx, e.ctx, ffSpace, ffRole, "ins_b", "idle"); err != nil {
 		t.Fatal(err)
 	}
 	if got := e.m.fastForwardIdle(e.ctx, ffSpace, ffRole, "ins_b")["ins_a"]; got != ffIgnored {
@@ -815,7 +818,7 @@ func TestFastForwardRefusesRedirectedGitDir(t *testing.T) {
 			write(t, other, "notes.md", "from b\n")
 			e.checkpoint("ins_b", "idle")
 			write(t, other, "notes.md", "from b\nagain\n")
-			if _, err := e.m.publish(e.ctx, ffSpace, ffRole, "ins_b", "idle"); err != nil {
+			if _, err := e.m.publish(e.ctx, e.ctx, ffSpace, ffRole, "ins_b", "idle"); err != nil {
 				t.Fatal(err)
 			}
 			victim := t.TempDir()
@@ -989,7 +992,7 @@ func TestFileWhereDirectoryNeededNotOverwritten(t *testing.T) {
 	// Created after the idle checks, the way a running agent could: a plain file at "notes", ignored so status is clean.
 	e.m.ffHook = func(string) { write(t, dir, "notes", "local file\n") }
 	write(t, other, "notes/a.md", "from b\n")
-	if _, err := e.m.publish(e.ctx, ffSpace, ffRole, "ins_b", "idle"); err != nil {
+	if _, err := e.m.publish(e.ctx, e.ctx, ffSpace, ffRole, "ins_b", "idle"); err != nil {
 		t.Fatal(err)
 	}
 	if got := e.m.fastForwardIdle(e.ctx, ffSpace, ffRole, "ins_b")["ins_a"]; got != ffMergeFailed {

@@ -272,6 +272,8 @@ var LimitRanges = map[string][2]int64{
 	"control_watchdog_minutes": {0, 1440},
 	"control_watchdog_nudges":  {0, 20},
 	"control_watchdog_restart": {0, 1},
+	// Notices while working (ADR-0110): a switch.
+	"notice_while_working": {0, 1},
 	// Worker start watchdog: minutes a worker's program may go without connecting to SpaceMan before control is told (0: off).
 	"worker_start_watchdog_minutes": {0, 1440},
 	// Worker hand-back watchdog: minutes an idle worker may keep its task running before it is reminded (0: off).
@@ -295,6 +297,8 @@ var LimitRanges = map[string][2]int64{
 	"usage_limit_min_headroom_percent": {0, 100},
 	// Switch back to the original account after its reset (ADR-0105).
 	"usage_limit_switch_back": {0, 1},
+	// Minutes a run idles at a transient API error before its retry prompt (ADR-0111; 0: never).
+	"usage_limit_failure_retry_after_minutes": {0, 240},
 }
 
 // TerminalLimitFloor is the smallest value other than 0 that the terminal_cols and terminal_rows limits accept.
@@ -315,12 +319,13 @@ func (c *Config) LimitValues() map[string]int64 {
 		"recording_quota_bytes": l.RecordingQuotaBytes, "export_max_bytes": l.ExportMaxBytes,
 		"control_autostart": l.ControlAutostart, "control_idle_stop_minutes": l.ControlIdleStopMinutes,
 		"control_watchdog_minutes": l.ControlWatchdogMinutes, "control_watchdog_nudges": l.ControlWatchdogNudges,
-		"control_watchdog_restart": l.ControlWatchdogRestart, "worker_start_watchdog_minutes": l.WorkerStartWatchdogMinutes,
+		"control_watchdog_restart": l.ControlWatchdogRestart, "notice_while_working": l.NoticeWhileWorking, "worker_start_watchdog_minutes": l.WorkerStartWatchdogMinutes,
 		"worker_idle_watchdog_minutes": l.WorkerIdleWatchdogMinutes, "terminal_cols": l.TerminalCols, "terminal_rows": l.TerminalRows,
 		"usage_limit_failover": l.UsageLimitFailover, "usage_limit_keep_alive_max_minutes": l.UsageLimitKeepAliveMaxMinutes,
 		"usage_limit_max_wait_hours": l.UsageLimitMaxWaitHours, "usage_limit_notify_after_hours": l.UsageLimitNotifyAfterHours,
 		"usage_limit_wait_if_reset_within": l.UsageLimitWaitIfResetWithin, "usage_limit_switch_max_per_day": l.UsageLimitSwitchMaxPerDay,
-		"usage_limit_min_headroom_percent": l.UsageLimitMinHeadroomPercent, "usage_limit_switch_back": l.UsageLimitSwitchBack}
+		"usage_limit_min_headroom_percent": l.UsageLimitMinHeadroomPercent, "usage_limit_switch_back": l.UsageLimitSwitchBack,
+		"usage_limit_failure_retry_after_minutes": l.UsageLimitFailureRetryAfterMinutes}
 }
 
 func (v *validator) limits(c *Config) {
@@ -405,6 +410,14 @@ func (v *validator) claudeCode(c ClaudeCodeConfig) {
 	v.durationRange("harness.claude.download_timeout", c.DownloadTimeout, 30*time.Second, 2*time.Hour)
 	if c.Manage && c.SelfUpdate {
 		v.add("harness.claude.self_update can't be on with harness.claude.manage: managed runs never update themselves")
+	}
+	if n := len(c.TrustedManagedSettings); n > 20 {
+		v.add("harness.claude.trusted_managed_settings holds at most 20 settings, got %d", n)
+	}
+	for _, s := range c.TrustedManagedSettings {
+		if strings.TrimSpace(s) == "" || len(s) > 500 || strings.ContainsFunc(s, unicode.IsControl) {
+			v.add("harness.claude.trusted_managed_settings: %q must be one non-empty line of at most 500 characters", s)
+		}
 	}
 }
 

@@ -401,8 +401,9 @@ func (a *Agent) limitRearm(ctx context.Context, runID string) {
 }
 
 // limitScan scans a run's transcript from its journaled offset, journals the limit and the new offset, and sends one
-// run report when the limit changed. final is the scan at run end: it replaces a pending one.
-func (a *Agent) limitScan(ctx context.Context, runID string, final bool) {
+// run report when the limit changed. final is the scan at run end: it replaces a pending one. It reports whether the
+// transcript was read (false: no transcript yet, a stat error or a scan error).
+func (a *Agent) limitScan(ctx context.Context, runID string, final bool) bool {
 	if final {
 		a.mu.Lock()
 		if t, ok := a.limitTimers[runID]; ok {
@@ -415,7 +416,7 @@ func (a *Agent) limitScan(ctx context.Context, runID string, final bool) {
 	defer a.limitMu.Unlock()
 	r, err := a.j.getRun(ctx, runID)
 	if err != nil || r.Harness != harness.KindClaude || (!final && ended(r.State)) {
-		return
+		return false
 	}
 	if !final {
 		// A run that is working with a limit still open is scanned again: its turn may be the auto-continuation that
@@ -424,11 +425,11 @@ func (a *Agent) limitScan(ctx context.Context, runID string, final bool) {
 	}
 	abs, _ := a.transcriptOf(ctx, r)
 	if abs == "" {
-		return
+		return false
 	}
 	fi, err := os.Stat(abs)
 	if err != nil {
-		return
+		return false
 	}
 	prev, seen := a.limitFiles[runID]
 	replaced := seen && !os.SameFile(prev, fi)
@@ -436,7 +437,7 @@ func (a *Agent) limitScan(ctx context.Context, runID string, final bool) {
 	p, err := scanLimit(abs, r.Limit, replaced, now, time.UnixMicro(r.CreatedAt))
 	if err != nil {
 		a.log.Debug("usage-limit scan failed", slog.String(obs.FieldRunID, runID))
-		return
+		return false
 	}
 	if final {
 		delete(a.limitFiles, runID)
@@ -448,12 +449,12 @@ func (a *Agent) limitScan(ctx context.Context, runID string, final bool) {
 	}
 	next := p.lim.normalized(now)
 	if next.same(r.Limit) && next.Offset == r.Limit.Offset {
-		return
+		return true
 	}
 	a.limitSend.Lock()
 	defer a.limitSend.Unlock()
 	if err := a.j.setRunLimit(ctx, runID, next); err != nil || next.same(r.Limit) {
-		return
+		return true
 	}
 	// Shapes and counts only: never the transcript's text.
 	a.log.Info("usage limit changed", slog.String(obs.FieldRunID, runID), slog.Bool("open", next.Kind != ""),
@@ -467,9 +468,10 @@ func (a *Agent) limitScan(ctx context.Context, runID string, final bool) {
 				a.sendReport(ctx, cur)
 			}
 		}
-		return
+		return true
 	}
 	if cur, err := a.j.getRun(ctx, runID); err == nil {
 		a.sendReport(ctx, cur)
 	}
+	return true
 }

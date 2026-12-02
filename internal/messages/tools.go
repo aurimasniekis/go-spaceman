@@ -11,14 +11,15 @@ import (
 )
 
 type sendIn struct {
-	To            string `json:"to" jsonschema:"control, operators, role:<role name> or run:<run id>"`
-	Subject       string `json:"subject"`
-	Body          string `json:"body,omitempty" jsonschema:"Markdown"`
-	Request       bool   `json:"request,omitempty" jsonschema:"a request expects a reply; replying resolves it"`
-	CorrelationID string `json:"correlation_id,omitempty"`
-	DedupKey      string `json:"dedup_key,omitempty" jsonschema:"repeating a key returns the original message; for a scheduled message, the pending one with that key from any control run, and a conflict if the key was already used by a delivered or plain message"`
-	DeliverAt     string `json:"deliver_at,omitempty" jsonschema:"control only, to control: deliver at this RFC 3339 time (1 minute to 30 days ahead) instead of now"`
-	Delay         string `json:"delay,omitempty" jsonschema:"control only, to control: deliver after this Go duration (1m to 720h), e.g. 6h"`
+	To            string   `json:"to" jsonschema:"control, operators, role:<role name> or run:<run id>"`
+	Subject       string   `json:"subject"`
+	Body          string   `json:"body,omitempty" jsonschema:"Markdown"`
+	Request       bool     `json:"request,omitempty" jsonschema:"a request expects a reply; replying resolves it"`
+	CorrelationID string   `json:"correlation_id,omitempty"`
+	DedupKey      string   `json:"dedup_key,omitempty" jsonschema:"repeating a key returns the original message; for a scheduled message, the pending one with that key from any control run, and a conflict if the key was already used by a delivered or plain message"`
+	AttachmentIDs []string `json:"attachment_ids,omitempty" jsonschema:"attachments of your space to attach (at most 20): IDs or spaceman://attachment/<id> references"`
+	DeliverAt     string   `json:"deliver_at,omitempty" jsonschema:"control only, to control: deliver at this RFC 3339 time (1 minute to 30 days ahead) instead of now"`
+	Delay         string   `json:"delay,omitempty" jsonschema:"control only, to control: deliver after this Go duration (1m to 720h), e.g. 6h"`
 }
 
 type cancelIn struct {
@@ -26,8 +27,9 @@ type cancelIn struct {
 }
 
 type replyIn struct {
-	MessageID string `json:"message_id"`
-	Body      string `json:"body" jsonschema:"Markdown"`
+	MessageID     string   `json:"message_id"`
+	Body          string   `json:"body" jsonschema:"Markdown"`
+	AttachmentIDs []string `json:"attachment_ids,omitempty" jsonschema:"attachments of your space to attach (at most 20): IDs or spaceman://attachment/<id> references"`
 }
 
 type idIn struct {
@@ -87,7 +89,7 @@ func Tools(svc *Service) func(r *agenttools.Registry) {
 			})
 		agenttools.Add(r, "spaceman_message_send", "Send a durable message to control, the operators, every run of a role, or one run. It returns at once; "+
 			"the recipient is notified when idle. Control can schedule a message to control (a reminder to itself) with deliver_at or delay: "+
-			"it stays hidden until due, then wakes control, or starts it if none is running and auto-start allows.", all, false, func(ctx context.Context, p *fleet.RunPrincipal, in sendIn) (any, error) {
+			"it stays hidden until due, then wakes control, or starts it if none is running and auto-start allows. attachment_ids attaches files of your space (at most 20).", all, false, func(ctx context.Context, p *fleet.RunPrincipal, in sendIn) (any, error) {
 			kind := "message"
 			if in.Request {
 				kind = "request"
@@ -96,8 +98,13 @@ func Tools(svc *Service) func(r *agenttools.Registry) {
 			if err != nil {
 				return nil, err
 			}
+			attIDs, err := r.RunAttachmentIDs(ctx, p, in.AttachmentIDs)
+			if err != nil {
+				return nil, err
+			}
 			m, _, err := svc.Send(ctx, agentActor(p), p.SpaceID, From{Kind: "run", ID: p.RunID, Label: p.Role + " (" + p.Kind + ")"},
-				SendInput{To: in.To, Kind: kind, Subject: in.Subject, Body: in.Body, CorrelationID: in.CorrelationID, DedupKey: in.DedupKey, DeliverAt: at, Delay: d})
+				SendInput{To: in.To, Kind: kind, Subject: in.Subject, Body: in.Body, CorrelationID: in.CorrelationID, DedupKey: in.DedupKey, DeliverAt: at, Delay: d,
+					AttachmentIDs: attIDs})
 			return m, err
 		})
 		agenttools.Add(r, "spaceman_message_scheduled", "List the messages scheduled for control that are not yet due (sent with deliver_at or delay), earliest first.",
@@ -130,8 +137,12 @@ func Tools(svc *Service) func(r *agenttools.Registry) {
 				case "system":
 					return nil, apperr.New(apperr.CodeInvalid, "system notifications cannot be replied to")
 				}
+				attIDs, err := r.RunAttachmentIDs(ctx, p, in.AttachmentIDs)
+				if err != nil {
+					return nil, err
+				}
 				m, _, err := svc.Send(ctx, agentActor(p), p.SpaceID, From{Kind: "run", ID: p.RunID, Label: p.Role + " (" + p.Kind + ")"},
-					SendInput{To: to, Kind: "reply", Subject: "Re: " + orig.Subject, Body: in.Body, ReplyTo: orig.ID})
+					SendInput{To: to, Kind: "reply", Subject: "Re: " + orig.Subject, Body: in.Body, ReplyTo: orig.ID, AttachmentIDs: attIDs})
 				return m, err
 			})
 		agenttools.Add(r, "spaceman_message_ack", "Acknowledge a message or a human response you received (only you can; nothing is acknowledged for you).",

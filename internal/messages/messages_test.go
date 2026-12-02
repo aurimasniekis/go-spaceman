@@ -12,14 +12,18 @@ import (
 
 	"github.com/aurimasniekis/go-spaceman/internal/agenttools"
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
+	"github.com/aurimasniekis/go-spaceman/internal/attachments"
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/changefeed"
 	"github.com/aurimasniekis/go-spaceman/internal/clock"
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
+	"github.com/aurimasniekis/go-spaceman/internal/human"
 	"github.com/aurimasniekis/go-spaceman/internal/keyring"
 	"github.com/aurimasniekis/go-spaceman/internal/keyring/keyringtest"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
+	"github.com/aurimasniekis/go-spaceman/internal/queue"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
+	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 	"github.com/aurimasniekis/go-spaceman/internal/store/storetest"
 )
 
@@ -29,14 +33,19 @@ var op = audit.Actor{Type: audit.ActorUser, ID: "usr_op"}
 type fakeQueue struct {
 	mu      sync.Mutex
 	notices map[string][]string // run → texts
+	working map[string][]bool   // run → each notice's working flag (ADR-0110)
 	n       int
 }
 
-func (q *fakeQueue) QueueNotice(_ context.Context, _ *store.Tx, runID, text string) (string, error) {
+func (q *fakeQueue) QueueNotice(_ context.Context, _ *store.Tx, runID, text string, working bool) (string, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.n++
 	q.notices[runID] = append(q.notices[runID], text)
+	if q.working == nil {
+		q.working = map[string][]bool{}
+	}
+	q.working[runID] = append(q.working[runID], working)
 	return "cmd_" + runID + "_" + string(rune('a'+q.n)), nil
 }
 
@@ -339,6 +348,136 @@ func TestNotifierNewRunInheritsUnacknowledged(t *testing.T) {
 }
 
 // The messaging tools enforce sender and recipient identity from the run credential.
+func TestToolsAttachmentIDs(t *testing.T) {
+	f := newFx(t)
+	f.exec(`INSERT INTO spaces (id, slug, name, node_id, state, workdir, created_at, created_by, updated_at) VALUES ('spc_b', 'bbb', 'B', 'nod_1', 'active', 'b', 0, 't', 0)`)
+	att := attachments.New(f.s, attachments.NewLocal(t.TempDir()), audit.NewWriter(f.kr), attachments.Options{MaxBytes: 1 << 20, QuotaBytes: 8 << 20, Clock: f.clk})
+	up := func(space, name string) *attachments.Attachment {
+		a, err := att.Upload(f.ctx, audit.System, space, name, strings.NewReader("content of "+name))
+		must(t, err)
+		return a
+	}
+	mine, other := up("spc_a", "a.txt"), up("spc_b", "b.txt")
+	r := agenttools.New(agenttools.Deps{Extra: []func(*agenttools.Registry){Tools(f.svc)}})
+	pc := &fleet.RunPrincipal{RunID: ctrlRun, SpaceID: "spc_a", Kind: "control", Role: "control"}
+	pw := &fleet.RunPrincipal{RunID: wrkRun, SpaceID: "spc_a", Kind: "worker", Role: "implementor"}
+	call := func(p *fleet.RunPrincipal, tool string, args any, out any) error {
+		b, _ := json.Marshal(args)
+		raw, err := r.Dispatch(f.ctx, p, tool, b)
+		if err == nil && out != nil {
+			must(t, json.Unmarshal(raw, out))
+		}
+		return err
+	}
+	var sent, rep Message
+	must(t, call(pw, "spaceman_message_send", map[string]any{"to": "control", "subject": "see", "request": true,
+		"attachment_ids": []string{attachments.URIScheme + mine.ID}}, &sent))
+	got, err := f.svc.Get(f.ctx, "spc_a", sent.ID)
+	must(t, err)
+	if len(got.Attachments) != 1 || got.Attachments[0].ID != mine.ID {
+		t.Fatalf("sent attachments %+v", got.Attachments)
+	}
+	must(t, call(pc, "spaceman_message_reply", map[string]any{"message_id": sent.ID, "body": "ok", "attachment_ids": []string{mine.ID}}, &rep))
+	got, err = f.svc.Get(f.ctx, "spc_a", rep.ID)
+	must(t, err)
+	if len(got.Attachments) != 1 {
+		t.Fatalf("reply attachments %+v", got.Attachments)
+	}
+	var inbox Inbox
+	must(t, call(pw, "spaceman_messages", nil, &inbox))
+	if len(inbox.Messages) != 1 || len(inbox.Messages[0].Attachments) != 1 || inbox.Messages[0].Attachments[0].ID != mine.ID {
+		t.Fatalf("spaceman_messages attachments %+v", inbox)
+	}
+	code(t, call(pc, "spaceman_message_reply", map[string]any{"message_id": sent.ID, "body": "x", "attachment_ids": []string{other.ID}}, nil), apperr.CodeInvalid)
+	code(t, call(pw, "spaceman_message_send", map[string]any{"to": "control", "subject": "x", "attachment_ids": []string{other.ID}}, nil), apperr.CodeInvalid)
+	many := make([]string, 21)
+	for i := range many {
+		many[i] = mine.ID
+	}
+	code(t, call(pw, "spaceman_message_send", map[string]any{"to": "control", "subject": "x", "attachment_ids": many}, nil), apperr.CodeInvalid)
+}
+
+// A run cannot unhide a file only a response it may not read refers to by attaching it to a message: the refusal reads as an
+// unknown attachment's.
+func TestToolsRefuseHiddenAttachment(t *testing.T) {
+	f := newFx(t)
+	att := attachments.New(f.s, attachments.NewLocal(t.TempDir()), audit.NewWriter(f.kr), attachments.Options{MaxBytes: 1 << 20, QuotaBytes: 8 << 20, Clock: f.clk})
+	hum := human.New(f.s, audit.NewWriter(f.kr), changefeed.New(nil), f.clk)
+	a, err := att.Upload(f.ctx, audit.System, "spc_a", "secret.txt", strings.NewReader("secret"))
+	must(t, err)
+	act, _, err := hum.Create(f.ctx, audit.System, "spc_a", human.CreateInput{Type: human.TypeQuestion, Title: "Which?",
+		Requester: human.Requester{Kind: "agent", ID: "ins_w", Role: "implementor", Run: wrkRun, Label: "w"}})
+	must(t, err)
+	_, err = hum.Respond(f.ctx, audit.System, "spc_a", act.ID, 0, human.RespondInput{Outcome: "answered", Response: human.Response{Answer: "x"}, AttachmentIDs: []string{a.ID}})
+	must(t, err)
+
+	r := agenttools.New(agenttools.Deps{Human: hum, Attachments: att, Queue: queue.New(f.s, audit.NewWriter(f.kr), changefeed.New(nil)),
+		Extra: []func(*agenttools.Registry){Tools(f.svc)}})
+	stranger := &fleet.RunPrincipal{RunID: "run_01cccccccccccccccccccccccc", SpaceID: "spc_a", Kind: "worker", Role: "implementor", InstanceID: "ins_x"}
+	send := func(p *fleet.RunPrincipal, id string) error {
+		b, _ := json.Marshal(map[string]any{"to": "control", "subject": "x", "attachment_ids": []string{id}})
+		_, err := r.Dispatch(f.ctx, p, "spaceman_message_send", b)
+		return err
+	}
+	err = send(stranger, a.ID)
+	code(t, err, apperr.CodeInvalid)
+	if want := send(stranger, "att_missing"); strings.ReplaceAll(err.Error(), a.ID, "X") != strings.ReplaceAll(want.Error(), "att_missing", "X") {
+		t.Fatalf("hidden refusal %q differs from unknown %q", err, want)
+	}
+	wrkP := &fleet.RunPrincipal{RunID: wrkRun, SpaceID: "spc_a", Kind: "worker", Role: "implementor", InstanceID: "ins_w"}
+
+	// message_reply: the stranger is a recipient (its role), so only the attachment check can refuse it.
+	orig, _, err := f.svc.Send(f.ctx, op, "spc_a", From{Kind: "run", ID: ctrlRun}, SendInput{To: "role:implementor", Subject: "Status?"})
+	must(t, err)
+	reply := func(p *fleet.RunPrincipal, id string) error {
+		b, _ := json.Marshal(map[string]any{"message_id": orig.ID, "body": "x", "attachment_ids": []string{id}})
+		_, err := r.Dispatch(f.ctx, p, "spaceman_message_reply", b)
+		return err
+	}
+	code(t, reply(stranger, a.ID), apperr.CodeInvalid)
+	if strings.ReplaceAll(reply(stranger, a.ID).Error(), a.ID, "X") != strings.ReplaceAll(reply(stranger, "att_missing").Error(), "att_missing", "X") {
+		t.Fatal("message_reply: hidden refusal differs from an unknown attachment's")
+	}
+	must(t, reply(wrkP, a.ID)) // the requester reads it, so it may reply with it
+
+	// task_create is control's, and control sees every file: the spaceman:// form of an attachment reaches the task only
+	// through RunAttachmentIDs, so a hidden file is accepted for control and must be on the task.
+	ctrlP := &fleet.RunPrincipal{RunID: ctrlRun, SpaceID: "spc_a", Kind: "control", Role: "control", InstanceID: "ins_c"}
+	call := func(p *fleet.RunPrincipal, tool string, args map[string]any, out any) error {
+		b, _ := json.Marshal(args)
+		raw, err := r.Dispatch(f.ctx, p, tool, b)
+		if err == nil && out != nil {
+			must(t, json.Unmarshal(raw, out))
+		}
+		return err
+	}
+	var task queue.Task
+	must(t, call(ctrlP, "spaceman_task_create", map[string]any{"title": "With a hidden file", "attachment_ids": []string{attachments.URIScheme + a.ID}}, &task))
+	var got queue.Task
+	must(t, call(ctrlP, "spaceman_task_get", map[string]any{"task_id": task.ID}, &got))
+	if len(got.Attachments) != 1 || got.Attachments[0].ID != a.ID {
+		t.Fatalf("task attachments %+v", got.Attachments)
+	}
+
+	// A comment's file is hidden from a run its action is unrelated to. Once the comment is deleted, its reference is
+	// orphaned, and the file stays hidden.
+	c, err := att.Upload(f.ctx, audit.System, "spc_a", "note.txt", strings.NewReader("note"))
+	must(t, err)
+	_, err = hum.Comment(f.ctx, audit.System, "spc_a", act.ID, human.CommentInput{Body: "see the file", AttachmentIDs: []string{c.ID}})
+	must(t, err)
+	code(t, send(stranger, c.ID), apperr.CodeInvalid)
+	must(t, f.s.W().TxNamed(f.ctx, "orphan-comment", func(tx *store.Tx) error {
+		_, err := tx.SQL.ExecContext(f.ctx, `DELETE FROM human_comments WHERE action_id = ?`, act.ID)
+		return err
+	}))
+	if hidden, err := hum.AttachmentHidden(f.ctx, "spc_a", human.Viewer{RunID: "run_01cccccccccccccccccccccccc", InstanceID: "ins_x"}, c.ID); err != nil || !hidden {
+		t.Fatalf("a file left with a deleted comment's orphaned reference: hidden %v, %v", hidden, err)
+	}
+	code(t, send(stranger, c.ID), apperr.CodeInvalid)
+	// The requester may still attach it (a file's own references never hide it from its requester).
+	must(t, send(wrkP, a.ID))
+}
+
 func TestTools(t *testing.T) {
 	f := newFx(t)
 	r := agenttools.New(agenttools.Deps{Extra: []func(*agenttools.Registry){Tools(f.svc)}})
@@ -466,10 +605,10 @@ func TestControlWantedAndWaiting(t *testing.T) {
 	f.n.ControlWanted = func(_ context.Context, spaceID string) { wanted = append(wanted, spaceID) }
 	m, _, err := f.svc.Send(f.ctx, op, "spc_a", From{Kind: "system", Label: "SpaceMan"}, SendInput{To: "control", Kind: "notification", Subject: "New task"})
 	must(t, err)
-	if w, err := f.svc.Waiting(f.ctx, "spc_a", ctrlRun, "control", true); err != nil || !w {
+	if w, err := f.svc.Waiting(f.ctx, "spc_a", ctrlRun, "control", true, time.Time{}); err != nil || !w {
 		t.Fatalf("stored message not waiting: %v %v", w, err)
 	}
-	if w, _ := f.svc.Waiting(f.ctx, "spc_a", wrkRun, "implementor", false); w {
+	if w, _ := f.svc.Waiting(f.ctx, "spc_a", wrkRun, "implementor", false, time.Time{}); w {
 		t.Fatal("a control message waits for a worker")
 	}
 	must(t, f.n.Sweep(f.ctx))
@@ -490,19 +629,58 @@ func TestControlWantedAndWaiting(t *testing.T) {
 	// Once seen (available), it no longer waits and no longer asks for control.
 	f.exec(`UPDATE spaces SET state = 'active' WHERE id = 'spc_a'`, `UPDATE messages SET state = 'available' WHERE id = '`+m.ID+`'`)
 	must(t, f.n.Sweep(f.ctx))
-	if w, _ := f.svc.Waiting(f.ctx, "spc_a", ctrlRun, "control", true); w || len(wanted) != 1 {
+	if w, _ := f.svc.Waiting(f.ctx, "spc_a", ctrlRun, "control", true, time.Time{}); w || len(wanted) != 1 {
 		t.Fatalf("a seen message: waiting %v, wanted %v", w, wanted)
 	}
 	// A human response that wakes control and was never noticed waits too.
 	f.exec(`INSERT INTO human_actions (id, space_id, type, title, requester_kind, requester_run, rank, status, outcome, created_at, created_by, updated_at)
 	        VALUES ('hum_2', 'spc_a', 'question', 'Which?', 'agent', '`+ctrlRun+`', 1, 'resolved', 'answered', 0, 't', 0)`,
 		`INSERT INTO human_notifications (id, action_id, space_id, target_kind, kind, created_at) VALUES ('hnt_2', 'hum_2', 'spc_a', 'control', 'resolved', 0)`)
-	if w, _ := f.svc.Waiting(f.ctx, "spc_a", ctrlRun, "control", true); !w {
+	if w, _ := f.svc.Waiting(f.ctx, "spc_a", ctrlRun, "control", true, time.Time{}); !w {
 		t.Fatal("an unnoticed human response does not wait")
 	}
 	must(t, f.n.Sweep(f.ctx))
 	if len(wanted) != 2 {
 		t.Fatalf("a human response did not ask for control: %v", wanted)
+	}
+}
+
+// Waiting uses the notifier's predicate: a human response fetched before it was noticed, or whose notice was rejected
+// after it was delivered, has been shown and does not wait; a pending one that is due (never noticed, or its notice was
+// refused) does, and one noticed a moment ago does not.
+func TestWaitingHumanResponseFollowsNoticePredicate(t *testing.T) {
+	f := newFx(t)
+	f.exec(`INSERT INTO human_actions (id, space_id, type, title, requester_kind, requester_run, rank, status, outcome, created_at, created_by, updated_at)
+	        VALUES ('hum_w', 'spc_a', 'question', 'Which?', 'agent', '`+ctrlRun+`', 1, 'resolved', 'answered', 0, 't', 0)`,
+		`INSERT INTO human_notifications (id, action_id, space_id, target_kind, kind, created_at) VALUES ('hnt_w', 'hum_w', 'spc_a', 'control', 'resolved', 0)`)
+	waiting := func(label string, want bool) {
+		t.Helper()
+		if w, err := f.svc.Waiting(f.ctx, "spc_a", ctrlRun, "control", true, time.Time{}); err != nil || w != want {
+			t.Fatalf("%s: waiting %v (%v), want %v", label, w, err, want)
+		}
+	}
+	waiting("never noticed", true)
+	nowMicros := f.clk.Now().UnixMicro()
+	f.exec(fmt.Sprintf(`UPDATE human_notifications SET notice_command = 'cmd_1', noticed_at = %d WHERE id = 'hnt_w'`, nowMicros))
+	waiting("noticed a moment ago", false)
+	f.exec(`UPDATE human_notifications SET noticed_at = NULL WHERE id = 'hnt_w'`)
+	waiting("refused notice cleared", true)
+	// Fetched before it was noticed: delivered with no notice time.
+	if _, err := f.svc.Fetch(f.ctx, Recipient{SpaceID: "spc_a", RunID: ctrlRun, Role: "control", Control: true}); err != nil {
+		t.Fatal(err)
+	}
+	waiting("fetched before noticed", false)
+	// A late reject of a notice for an item that was already delivered clears its notice time again.
+	f.exec(`UPDATE human_notifications SET notice_command = 'cmd_2', noticed_at = NULL WHERE id = 'hnt_w'`)
+	waiting("late reject", false)
+	// The inherit case: a run that started after the response was fetched, and never saw it, still waits for it.
+	since := f.clk.Now().Add(time.Hour)
+	if w, err := f.svc.Waiting(f.ctx, "spc_a", ctrlRun, "control", true, since); err != nil || !w {
+		t.Fatalf("inherited by a later run: waiting %v (%v), want true", w, err)
+	}
+	f.exec(fmt.Sprintf(`UPDATE human_notifications SET noticed_at = %d WHERE id = 'hnt_w'`, since.UnixMicro()+1))
+	if w, err := f.svc.Waiting(f.ctx, "spc_a", ctrlRun, "control", true, since); err != nil || w {
+		t.Fatalf("inherited and noticed by that run: waiting %v (%v), want false", w, err)
 	}
 }
 
@@ -587,6 +765,76 @@ func TestNotifierNoticesRunWaitingOnBackgroundTasks(t *testing.T) {
 	}
 }
 
+// ADR-0110: with notice_while_working on, a Claude Code run in the middle of a turn (working, no kind) is noticed with
+// the working flag (the node queues the notice into the turn), at most once until its turn advances, it is at its
+// prompt again or it fetches its messages. Off, another harness or a kind: no notice.
+func TestNotifierQueuesIntoWorkingClaudeTurn(t *testing.T) {
+	f := newFx(t)
+	on := false
+	f.n.WhileWorking = func(_ context.Context, spaceID string) bool { return on && spaceID == "spc_a" }
+	f.exec(`UPDATE runs SET status = 'working', status_kind = '', harness = 'claude-code', turn = 3 WHERE id = '` + ctrlRun + `'`)
+	send := func(subject string) {
+		t.Helper()
+		_, _, err := f.svc.Send(f.ctx, op, "spc_a", From{Kind: "run", ID: wrkRun}, SendInput{To: "control", Subject: subject})
+		must(t, err)
+	}
+	sweep := func() { t.Helper(); f.clk.Advance(10 * time.Minute); must(t, f.n.Sweep(f.ctx)) }
+	send("one")
+	sweep()
+	if f.q.count(ctrlRun) != 0 {
+		t.Fatalf("noticed with notice_while_working off: %+v", f.q.notices)
+	}
+	on = true
+	sweep()
+	if f.q.count(ctrlRun) != 1 || !f.q.working[ctrlRun][0] {
+		t.Fatalf("working Claude Code run with the switch on: %+v %+v", f.q.notices, f.q.working)
+	}
+	// One outstanding: neither the retry of the stored message nor a new message adds a second queued notice.
+	send("two")
+	sweep()
+	sweep()
+	if f.q.count(ctrlRun) != 1 {
+		t.Fatalf("a second notice was queued into the same turn: %+v", f.q.notices)
+	}
+	// A later turn: the queued notice was taken; one more may go.
+	f.exec(`UPDATE runs SET turn = 4 WHERE id = '` + ctrlRun + `'`)
+	sweep()
+	if f.q.count(ctrlRun) != 2 {
+		t.Fatalf("no notice after the turn advanced: %+v", f.q.notices)
+	}
+	sweep()
+	if f.q.count(ctrlRun) != 2 {
+		t.Fatalf("a second notice in turn 4: %+v", f.q.notices)
+	}
+	// A fetch reads them: the next message gets a notice in the same turn.
+	_, err := f.svc.Fetch(f.ctx, Recipient{SpaceID: "spc_a", RunID: ctrlRun, Control: true})
+	must(t, err)
+	send("three")
+	sweep()
+	if f.q.count(ctrlRun) != 3 {
+		t.Fatalf("no notice after a fetch: %+v", f.q.notices)
+	}
+	// At its prompt again: an ordinary notice, without the working flag.
+	f.exec(`UPDATE runs SET status = 'done', turn = 5 WHERE id = '` + ctrlRun + `'`)
+	sweep()
+	if n := f.q.count(ctrlRun); n != 4 || f.q.working[ctrlRun][3] {
+		t.Fatalf("done run: %+v %+v", f.q.notices, f.q.working)
+	}
+	// Other harnesses and kinds are never typed into while working.
+	for _, set := range []string{"harness = 'codex', status = 'working', status_kind = '', turn = 6",
+		"harness = 'claude-code', status = 'working', status_kind = 'permission', turn = 7",
+		"harness = 'claude-code', status = 'blocked', status_kind = 'permission', turn = 8",
+		"harness = 'claude-code', status = 'blocked', status_kind = 'dialog', turn = 9",
+		"harness = 'claude-code', status = '', status_kind = '', turn = 10"} {
+		f.exec(`UPDATE runs SET ` + set + ` WHERE id = '` + ctrlRun + `'`)
+		send("x " + set)
+		sweep()
+		if f.q.count(ctrlRun) != 4 {
+			t.Fatalf("noticed with %s: %+v", set, f.q.notices)
+		}
+	}
+}
+
 func TestNotifierSkipsLimitRefusal(t *testing.T) {
 	f := newFx(t)
 	q := &refusingQueue{}
@@ -601,7 +849,7 @@ func TestNotifierSkipsLimitRefusal(t *testing.T) {
 
 type refusingQueue struct{ calls int }
 
-func (q *refusingQueue) QueueNotice(context.Context, *store.Tx, string, string) (string, error) {
+func (q *refusingQueue) QueueNotice(context.Context, *store.Tx, string, string, bool) (string, error) {
 	q.calls++
 	return "", fleet.ErrLimitWaiting
 }
@@ -718,4 +966,79 @@ func TestFromRunToControl(t *testing.T) {
 	_, _, err = f.svc.Send(f.ctx, op, "spc_a", worker, SendInput{To: "run:" + ctrlRun, Kind: "reply", Subject: "Half done", ReplyTo: ask.ID})
 	must(t, err)
 	check(f.clk.Now(), true)
+}
+
+// A human response is re-noticed on the retry timer only while it is pending (not yet delivered). Once delivered
+// (its notice accepted or the response fetched) and not acknowledged, the retry timer leaves it alone, because the run has read it and a repeated notice
+// would be a phantom; a new control run that started after it was delivered is noticed once (and noticed again if that notice is refused), and then not again.
+func TestHumanNoticeRetryOnlyWhilePending(t *testing.T) {
+	f := newFx(t)
+	f.exec(
+		`UPDATE runs SET status = 'idle' WHERE id = '`+ctrlRun+`'`,
+		`INSERT INTO human_actions (id, space_id, type, title, requester_kind, requester_run, requester_role, rank, status, outcome, created_at, created_by, updated_at)
+		 VALUES ('hum_1', 'spc_a', 'question', 'Which?', 'agent', '`+wrkRun+`', 'implementor', 1, 'resolved', 'answered', 0, 't', 0)`,
+		`INSERT INTO human_notifications (id, action_id, space_id, target_kind, target_run, kind, created_at) VALUES ('hnt_1', 'hum_1', 'spc_a', 'control', '', 'resolved', 0)`,
+	)
+	must(t, f.n.Sweep(f.ctx))
+	if f.q.count(ctrlRun) != 1 {
+		t.Fatalf("first notice %d", f.q.count(ctrlRun))
+	}
+	// Pending (not delivered): noticed again once the retry interval passes.
+	f.clk.Advance(6 * time.Minute)
+	must(t, f.n.Sweep(f.ctx))
+	if f.q.count(ctrlRun) != 2 {
+		t.Fatalf("pending not re-noticed: %d", f.q.count(ctrlRun))
+	}
+	// Fetched by the run, so delivered, still unacknowledged. No more notices on the timer.
+	in, err := f.svc.Fetch(f.ctx, Recipient{SpaceID: "spc_a", RunID: ctrlRun, Role: "control", Control: true})
+	must(t, err)
+	if len(in.Human) != 1 {
+		t.Fatalf("fetch %+v", in.Human)
+	}
+	for range 4 {
+		f.clk.Advance(6 * time.Minute)
+		must(t, f.n.Sweep(f.ctx))
+	}
+	if f.q.count(ctrlRun) != 2 {
+		t.Fatalf("delivered human response re-noticed: %d", f.q.count(ctrlRun))
+	}
+
+	// The control run ends; a new one starts later and never saw it: noticed once, then not again.
+	const ctrl2 = "run_01cccccccccccccccccccccccc"
+	at := f.clk.Now().UnixMicro()
+	f.exec(`UPDATE runs SET desired = 'stopped', observed = 'exited' WHERE id = '`+ctrlRun+`'`,
+		fmt.Sprintf(`INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, desired, observed, status, launch_json, created_at, created_by, updated_at, started_at)
+		 VALUES ('%s', 'spc_a', 'nod_1', 1, 'control', 'control', 'claude-code', 'ins_c2', 'running', 'running', 'idle', '{}', %d, 't', %d, %d)`, ctrl2, at, at, at))
+	must(t, f.n.Sweep(f.ctx))
+	if f.q.count(ctrl2) != 1 || !strings.Contains(f.q.notices[ctrl2][0], "1 human response") {
+		t.Fatalf("inheriting run notices %+v", f.q.notices)
+	}
+	// A refused inherit notice is tried again at the next sweep.
+	noticeCmd := func() (cmd string) {
+		must(t, f.s.W().TxNamed(f.ctx, "q", func(tx *store.Tx) error {
+			ns, err := tx.Q.ListHumanNotificationsFor(f.ctx, db.ListHumanNotificationsForParams{SpaceID: "spc_a", RunID: ctrl2, IsControl: 1, Lim: 10})
+			if err == nil && len(ns) == 1 {
+				cmd = ns[0].NoticeCommand
+			}
+			return err
+		}))
+		return cmd
+	}
+	ack := func(cmd, result string) {
+		must(t, f.s.W().TxNamed(f.ctx, "ack", func(tx *store.Tx) error { return f.n.OnCommandAck(f.ctx, tx, cmd, result) }))
+	}
+	ack(noticeCmd(), proto.AckRejected)
+	f.clk.Advance(2 * time.Minute)
+	must(t, f.n.Sweep(f.ctx))
+	if f.q.count(ctrl2) != 2 {
+		t.Fatalf("refused inherit notice not retried: %d", f.q.count(ctrl2))
+	}
+	ack(noticeCmd(), proto.AckAccepted)
+	for range 3 {
+		f.clk.Advance(6 * time.Minute)
+		must(t, f.n.Sweep(f.ctx))
+	}
+	if f.q.count(ctrl2) != 2 {
+		t.Fatalf("inheriting run noticed twice: %d", f.q.count(ctrl2))
+	}
 }
