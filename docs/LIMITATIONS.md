@@ -630,7 +630,9 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   `.git/config` would make Git run a program: filter, merge or diff drivers, SSH or proxy commands, credential
   helpers, includes, URL rewrites. This covers memory checkouts, KB and writer worktrees, and relocation (ADR-0039). A
   repository with Git LFS installed per repository (`git lfs install --local`) is therefore refused. Install LFS in
-  the node's global Git configuration instead. Hooks never run for the daemon. Agents' own Git use inside their
+  the node's global Git configuration instead. Relocation downloads LFS files after the checkout with the clone's
+  authentication, pinned to the remote's own URL; a failure is a warning on the prepared repository, and the files stay
+  pointers. LFS objects held only on the source are not exported. Hooks never run for the daemon. Agents' own Git use inside their
   terminal is not affected.
 - **The control watchdog reminds; it does not make control act** (ADR-0099). A reminder is a line typed into control's
   terminal, naming counts only; whether control acts on it is up to the agent. The watchdog's state is in central's

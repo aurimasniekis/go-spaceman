@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Relocation no longer fails Prepare on a repository that uses Git LFS.** Checkouts, worktrees and restores run with the
+  LFS smudge filter off, so objects the destination cannot download no longer block the move. The destination then runs
+  `git lfs pull` with the clone's own authentication (the repository's SpaceMan key, else the node's), pinned to the URL
+  the repository was cloned from so a committed `.lfsconfig` cannot redirect credentials. A missing `git lfs` or a failed
+  download is a warning in the prepared repository's `warnings` (new optional field), and the files stay pointers.
+- **Relocation keeps the cause of a Git error.** Git's stderr was cut to its first 300 bytes; it now keeps up to 4 KB
+  (the beginning and the end), credentials in URLs are removed, and the relocation's error text keeps its end when it is
+  shortened to 2000 bytes.
+
 ## [0.1.21] - 2026-12-02
 
 Agents can upload files and attach them to what they create. A node can answer Claude Code's managed-settings approval for settings its operator trusts, and a run whose account is refused moves to another eligible account. A run's final usage report is no longer lost with the connection, and recordings central will never store no longer stall live output after a reconnect. **Upgrade central first, then the node agents.** Migrations `0074_account_failure` (central) and `0011_usage_finals` (node journal) are forward-only, and node protocol minors 17 to 19 are new; mixed versions are safe.
