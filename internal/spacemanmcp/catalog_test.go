@@ -425,6 +425,20 @@ func TestReachableOwnClauseNeedsOwnPermission(t *testing.T) {
 			t.Errorf("%s not reachable with inbox:read_own", name)
 		}
 	}
+	// set_inbox_status is own-scoped too: inbox:write with inbox:read_own reaches it, and neither permission alone does.
+	set, ok := c.Tool("set_inbox_status")
+	if !ok {
+		t.Fatal("no tool set_inbox_status")
+	}
+	if spacemanmcp.Reachable(set, g("inbox:write")) {
+		t.Error("set_inbox_status reachable with inbox:write alone")
+	}
+	if spacemanmcp.Reachable(set, g("inbox:read_own")) {
+		t.Error("set_inbox_status reachable with inbox:read_own alone")
+	}
+	if !spacemanmcp.Reachable(set, g("inbox:write", "inbox:read_own")) {
+		t.Error("set_inbox_status not reachable with inbox:write and inbox:read_own")
+	}
 	sel, err := c.Select(spacemanmcp.Selection{Tools: []string{"list_inbox", "create_inbox_item"}}, g("inbox:write"))
 	if err != nil {
 		t.Fatal(err)

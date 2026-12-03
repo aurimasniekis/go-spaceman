@@ -82,6 +82,10 @@ items are not found, including items another token of the same user filed), and 
 those items are linked to. With `inbox:read` or `queue:read` a token reads everything, as before. Linking an inbox item
 to a task needs `queue:read`.
 
+A narrowed list that holds `object:write` without `object:read` can still read and change any `object` through the write
+operations that need only `object:write`. Only `set-inbox-status` is own-scoped, and it also needs `inbox:read` or
+`inbox:read_own`.
+
 A token for a service that files inbox items in every space and reads back only its own:
 
 ```sh

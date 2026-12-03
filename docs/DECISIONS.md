@@ -9231,6 +9231,7 @@
        read it.
      - Holding `inbox:read` or `queue:read` still gives full access. Every other operation that needs `inbox:read` or
        `queue:read` (attention, Telegram notifications, `queue-next`, `queue-decisions`) refuses an own-items-only token.
+     - A narrowed list that holds X:write without X:read can still read and change any X through the write operations that need only X:write; only set-inbox-status is own-scoped, and it also needs inbox:read or inbox:read_own.
   7. **Surfaces.** HTTP and OpenAPI (`permissions` on token grants, `source_token_id` on inbox items), the generated web
      client, the CLI (`spaceman token create --grant ROLE[:SPACE]+PERMISSION...`, shown the same way by `token list`),
      and the external MCP endpoint, whose catalog offers a tool when a grant holds its permission or, for these reads,

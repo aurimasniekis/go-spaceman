@@ -183,6 +183,83 @@ func TestScopedTokenSetStatusOwnItemsOnly(t *testing.T) {
 	}
 }
 
+// ADR-0117: a token holding inbox:write and inbox:read_own (not inbox:read) changes the status of the items it filed only
+// while its user also holds inbox:write. Downgrading the user to viewer, who keeps inbox:read_own, refuses set-status on
+// the token's own item, and the item does not change. The token still reads that item.
+func TestScopedTokenSetStatusNeedsUserWrite(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := context.Background()
+	rootSecret, _, err := h.c.Auth.IssueRootToken(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := h.client()
+	root.bearer = rootSecret
+	actor := audit.Actor{Type: audit.ActorUser, ID: "usr_test"}
+	en, _ := h.c.Fleet.CreateNode(ctx, actor, fleet.CreateNodeInput{Name: "node-a"})
+	sp, err := h.c.Fleet.CreateSpace(ctx, actor, fleet.CreateSpaceInput{Slug: "alpha", Name: "Alpha", NodeID: en.Node.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "/spaces/" + sp.ID
+
+	// An enabled global administrator keeps SetGrants allowed on the operator below.
+	userToken(t, h.c.Auth, "ada@example.com", []auth.GrantInput{{Role: authz.RoleAdmin, Domain: authz.Global}})
+	full := h.client()
+	full.bearer = userToken(t, h.c.Auth, "olga@example.com", []auth.GrantInput{{Role: authz.RoleOperator, Domain: authz.Global}})
+	fp, err := h.c.Auth.AuthenticateAPIToken(ctx, full.bearer, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := full.do("POST", "/tokens", map[string]any{"name": "intake", "expires_in_days": 30,
+		"grants": []map[string]any{{"role": "operator", "domain": "*", "permissions": []string{"inbox:write", "inbox:read_own"}}}})
+	expect(t, r, 201)
+	var out struct {
+		Secret string `json:"secret"`
+	}
+	r.json(t, &out)
+	a := h.client()
+	a.bearer = out.Secret
+
+	type item struct {
+		ID      string `json:"id"`
+		Status  string `json:"status"`
+		Version int64  `json:"version"`
+	}
+	r = a.do("POST", base+"/inbox", map[string]any{"body": "filed by the intake token"})
+	expect(t, r, 201)
+	var it item
+	r.json(t, &it)
+	ifm := func(v int64) []string { return []string{"If-Match", strconv.Quote(strconv.FormatInt(v, 10))} }
+	setStatus := func(st string, v int64) resp {
+		return a.do("POST", base+"/inbox/"+it.ID+"/status", map[string]any{"status": st}, ifm(v)...)
+	}
+
+	// While the user holds inbox:write, the token changes its own item.
+	r = setStatus("in_progress", it.Version)
+	expect(t, r, 200)
+	var moved item
+	r.json(t, &moved)
+
+	// The user is downgraded to viewer, who keeps inbox:read_own.
+	if _, err := h.c.Auth.SetGrants(ctx, audit.System, fp.User.ID, []auth.GrantInput{{Role: authz.RoleViewer, Domain: authz.Global}}); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, a.do("GET", base+"/inbox/"+it.ID, nil), 200)
+
+	// Refused: the token's own item is not enough without inbox:write on the user. The token cannot read the space, so the
+	// refusal is the same 404 a missing space gives (SM-HUI-003).
+	expect(t, setStatus("rejected", moved.Version), 404)
+	after := item{}
+	r = root.do("GET", base+"/inbox/"+it.ID, nil)
+	expect(t, r, 200)
+	r.json(t, &after)
+	if after != moved {
+		t.Fatalf("refused set-status changed the item: %+v -> %+v", moved, after)
+	}
+}
+
 func contains(b []byte, s string) bool { return len(s) > 0 && indexOf(string(b), s) >= 0 }
 
 func indexOf(h, n string) int {
