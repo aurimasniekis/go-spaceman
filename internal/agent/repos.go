@@ -203,7 +203,7 @@ func (a *Agent) ensureRepo(ctx context.Context, log *slog.Logger, runID, spaceID
 	dir := filepath.Join(space, filepath.FromSlash(r.Path))
 	// present, or never cloned by SpaceMan: the worktree step reports a missing repository
 	done := func() bool { return isRepoDir(dir) || r.URL == "" || r.ClonePolicy == proto.CloneManual }
-	if !a.isCloning(dir) && done() {
+	if done() && !a.isCloning(dir) {
 		return nil
 	}
 	l := a.repoLock(spaceID)
@@ -261,34 +261,29 @@ func (a *Agent) isCloning(dir string) bool {
 // worktreeIdle returns the sync's check of whether it may refresh a worktree's index (wtBudget.refreshOK): no live or
 // launching run of the space works in the worktree, inside it or around it. A live run without a recorded work folder
 // (still launching, or started by an older agent), or a journal that cannot be read, allows no refresh at all.
+//
+// The runs are read on every call, right before the refresh of that worktree, not once when the sync starts: a sync
+// can take minutes, and a run that launches into a worktree meanwhile must not have its index rewritten under it.
 func (a *Agent) worktreeIdle(ctx context.Context, spaceID string) func(path string) bool {
-	none := func(string) bool { return false }
-	if a.j == nil {
-		return none
-	}
-	runs, err := a.j.runs(ctx, true)
-	if err != nil {
-		return none
-	}
-	var dirs []string
-	for _, r := range runs {
-		if r.SpaceID != spaceID {
-			continue
-		}
-		b, err := os.ReadFile(filepath.Join(a.runDir(r.RunID), workdirFile)) //nolint:gosec // a fixed name in the run's own directory
-		if err != nil {
-			return none
-		}
-		w := strings.TrimSpace(string(b))
-		if w == "" || !filepath.IsAbs(w) {
-			return none
-		}
-		dirs = append(dirs, filepath.Clean(w))
-	}
 	return func(path string) bool {
+		if a.j == nil {
+			return false
+		}
+		runs, err := a.j.runs(ctx, true)
+		if err != nil {
+			return false
+		}
 		p := realPath(path)
-		for _, d := range dirs {
-			if pathsOverlap(d, p) {
+		for _, r := range runs {
+			if r.SpaceID != spaceID {
+				continue
+			}
+			b, err := os.ReadFile(filepath.Join(a.runDir(r.RunID), workdirFile)) //nolint:gosec // a fixed name in the run's own directory
+			if err != nil {
+				return false
+			}
+			w := strings.TrimSpace(string(b))
+			if w == "" || !filepath.IsAbs(w) || pathsOverlap(filepath.Clean(w), p) {
 				return false
 			}
 		}

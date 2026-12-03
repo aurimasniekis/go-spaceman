@@ -311,3 +311,39 @@ func TestSyncRefreshesIdleWorktreeIndex(t *testing.T) {
 		t.Fatalf("the busy worktree's index was touched: %q", got)
 	}
 }
+
+// A run that launches into a worktree after the sync started must not get its index refreshed: whether a worktree is
+// idle is decided right before its refresh, not when the sync starts.
+func TestWorktreeIdleEvaluatedPerWorktree(t *testing.T) {
+	a, _, space, _ := lockEnv(t, true)
+	wt := filepath.Join(space, "worktrees", "late")
+	check := a.worktreeIdle(context.Background(), ccSpace) // taken when the sync starts
+	if !check(wt) {
+		t.Fatal("no run: the worktree is idle")
+	}
+	if err := a.j.insertRun(context.Background(), runRow{RunID: "run_late", SpaceID: ccSpace, Generation: 1, TerminalName: RunName("run_late"),
+		InstanceID: "ins_late", Desired: "running", State: proto.RunRunning}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.recordWorkdir("run_late", space, wt); err != nil {
+		t.Fatal(err)
+	}
+	if check(wt) {
+		t.Fatal("a run launched into the worktree after the sync started: no refresh")
+	}
+	if !check(filepath.Join(space, "worktrees", "other")) {
+		t.Fatal("a run elsewhere does not block the refresh")
+	}
+}
+
+// A launching run that has not recorded its work folder yet may be about to work anywhere: no refresh at all.
+func TestWorktreeIdleBlockedByLaunchingRunWithoutWorkdir(t *testing.T) {
+	a, _, space, _ := lockEnv(t, true)
+	if err := a.j.insertRun(context.Background(), runRow{RunID: "run_new", SpaceID: ccSpace, Generation: 1, TerminalName: RunName("run_new"),
+		InstanceID: "ins_new", Desired: "running", State: proto.RunRunning}); err != nil {
+		t.Fatal(err)
+	}
+	if a.worktreeIdle(context.Background(), ccSpace)(filepath.Join(space, "worktrees", "any")) {
+		t.Fatal("a run without a workdir file must block the refresh")
+	}
+}

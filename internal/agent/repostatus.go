@@ -192,7 +192,7 @@ func (g *projectGit) wtRun(ctx context.Context, b *wtBudget, w *proto.WorktreeCh
 	// activity stamp it is cached against nor contends with the worktree's own git commands. A status that never
 	// refreshes the index hashes again, every time, each file whose stat data no longer matches it: after a relocation
 	// rewrote every file, that is every file of every worktree on every sync (with LFS, its clean filter over each one).
-	// So a worktree no run uses gets its index refreshed first, as a separate step that takes index.lock (it changes
+	// So a worktree no run uses (checked right then, per worktree: a run may have launched since the sync began) gets its index refreshed first, as a separate step that takes index.lock (it changes
 	// no content, only the stat data, and writes the index only when that changed); the activity stamp is read again
 	// after it. A worktree a run uses is left to the run's own git commands.
 	if b != nil && b.refreshOK != nil && b.refreshOK(p.path) {
