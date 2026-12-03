@@ -85,7 +85,7 @@
   (`TestRealHarborPilotGatewayRuns`, 2026-11-08). They show the launch through the shim, a model turn and a second
   prompt by safe input, but not an API-key or ChatGPT login.
 - **Claude first-run keys are observed, not documented.** SpaceMan seeds `.claude.json` keys seen in Claude Code
-  2.1.316 (ADR-0021); a Claude Code upgrade must be re-checked with the opt-in real suite.
+  2.1.316 (ADR-0021); the `lspRecommendationDisabled` seed was read from the 2.1.336 binary, not run against a live dialog; a Claude Code upgrade must be re-checked with the opt-in real suite.
 
 ## Harness distribution
 - **Managed Claude Code is opt-in.** With `harness.claude.manage` off (the default) a run executes whatever `claude`

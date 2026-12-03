@@ -12,6 +12,14 @@ const themeDefault = "Auto (match terminal)"
 // Registry is the known dialogs SpaceMan answers (ADR-0102). An entry is added only for a dialog whose screen text was
 // seen or read from the harness, with an answer that grants nothing SpaceMan did not already provision. The never-answer
 // list (Never) is checked before any entry, so an entry can never answer a permission, tool-approval or login dialog.
+// The options of Claude Code's LSP plugin recommendation, as the dialog shows them (numbers stripped).
+const (
+	lspYes     = "Yes"
+	lspNotNow  = "Not now"
+	lspNever   = "Never for this plugin"
+	lspDisable = "Disable all LSP recommendations"
+)
+
 var Registry = []Entry{
 	{
 		// Claude Code's first-run theme picker (a fresh config directory). SpaceMan seeds a theme (ADR-0021), so this is
@@ -56,6 +64,21 @@ var Registry = []Entry{
 			}
 			keys, ok := d.Select("No, start without it")
 			return Answer{Choice: "no", Keys: keys}, ok
+		},
+	},
+	{
+		// "LSP plugin recommendation" (a file of a language with an LSP plugin was opened): Claude Code offers to install
+		// the plugin, and this is the safety net for the .claude.json lspRecommendationDisabled seed. It answers "Not now",
+		// the one choice that installs nothing and stores nothing; never "Yes" (it installs a plugin), "Never" or
+		// "Disable" (they write the config). The fixed choice does not depend on screen text, and no never-answer line is
+		// exempted. It classifies the dialog as known mid-session, but dialogCheck still withholds answers while a status
+		// is shown, so it may not be answered there.
+		ID: "claude.lsp_plugin_recommendation", Harness: "claude-code", MinVersion: "2.1.317",
+		Text:    []string{"LSP plugin recommendation"},
+		Options: []string{lspYes, lspNotNow, lspNever, lspDisable},
+		Answer: func(d Dialog, _ Context) (Answer, bool) {
+			keys, ok := d.Select(lspNotNow)
+			return Answer{Choice: "not_now", Keys: keys}, ok
 		},
 	},
 	{

@@ -137,7 +137,7 @@ func TestClaudeBuild(t *testing.T) {
 	seed := l.MergeJSON["/data/spaces/spc_a/instances/ins_1/claude/.claude.json"]
 	projects, _ := seed["projects"].(map[string]any)
 	if len(l.MergeJSON) != 1 || seed["hasCompletedOnboarding"] != true || len(projects) != 1 ||
-		projects["/data/spaces/spc_a/work"].(map[string]any)["hasTrustDialogAccepted"] != true {
+		projects["/data/spaces/spc_a/work"].(map[string]any)["hasTrustDialogAccepted"] != true || seed["lspRecommendationDisabled"] != true {
 		t.Fatalf("claude state %v", l.MergeJSON)
 	}
 	// The profile's settings.json keys are owned at every launch (ADR-0059), plus the classic renderer when the profile
@@ -690,6 +690,9 @@ func TestClaudeCodeModeSeed(t *testing.T) {
 			}
 			if seed["hasCompletedOnboarding"] != true {
 				t.Fatalf("seed lost first-run state: %v", seed)
+			}
+			if seed["lspRecommendationDisabled"] != true {
+				t.Fatalf("seed does not disable LSP recommendations: %v", seed)
 			}
 			for _, k := range ClaudeCodeModeAcceptedKeys {
 				if got := seed[k] == true; got != tc.want {
