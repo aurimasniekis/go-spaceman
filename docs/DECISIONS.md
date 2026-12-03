@@ -9070,6 +9070,37 @@
   restarting central, and giving up would lose records central would have stored); a separate `recording.refused`
   message type (the ack already carries the run and every node version decodes it, ignoring the new field).
 
+### ADR-0115 — A launch never waits for a repository sync it doesn't need; syncs refresh idle worktrees' indexes; launches log long waits
+
+- **Status:** Accepted, 2026-12-03 (v0.1.22). Seen on a production node after a relocation (v0.1.21): Claude Code launches
+  sat in `starting` for 5 to 15 minutes each. Implemented and tested with simulated evidence (agent tests with a slow git
+  wrapper and the in-memory runner). Not security-relevant: nothing is relaxed.
+- **Context:** a launch took the space's guard lock, then the repository lock (`ensureRepo`), which a sync holds across
+  ls-remote, fetch and the status of the repository and each worktree. The worktree statuses run with
+  `GIT_OPTIONAL_LOCKS=0` (so they never take `index.lock` from a run's own git), which also means they never refresh the
+  index's stat data: after a relocation rewrote every file, every sync hashed every file of every worktree again (with
+  LFS, its clean filter over each one). Every launch of the space queued behind those syncs, and while one waited for
+  the repository lock under the guard lock, the others waited for the guard lock.
+- **Decision:**
+  1. **Lock order guard, then repository, and never nested by a launch.** `ensureRepo` runs before the guard lock is
+     taken, and takes the repository lock only to clone: a repository that is there is used without it. A clone this
+     agent is still writing (its `.git` exists early) is marked (`whileCloning`), and a launch that finds the mark waits
+     for the lock and checks again. After a clone the launch checks again that the run is still wanted.
+  2. **A sync refreshes the index of a worktree no run uses** (`git update-index -q --refresh`, a separate step that takes
+     `index.lock`, changes no content and writes the index only when stat data changed; 10 min bound) before its status,
+     which keeps `GIT_OPTIONAL_LOCKS=0`. "No run uses it": no live or launching run of the space has its recorded work
+     folder in, inside or around the worktree; a live run with no recorded folder, or an unreadable journal, allows no
+     refresh in that pass. The activity stamp is read again after the refresh. A launch that starts in the worktree
+     during the refresh can find `index.lock` taken for that moment (git then says so and the command can be repeated);
+     the first refresh after a relocation is the long one.
+  3. **Launch waits are logged.** One Info line `launch waiting` with the stage once a wait lasts 30 s (the Claude Code
+     channel: 5 s; the Claude Code download: when it begins), naming the holder of the space's guard, repository and
+     worktree locks (`held_by`), and `launch wait over` when a logged wait ends. Stages: guard, repository, worktree and
+     role memory locks, the role rename ack, the Claude Code channel, cache lock and download (`obs.Wait` on the launch's
+     context for the packages outside the agent).
+- **Rejected:** a per-pass status time budget (it bounds the cost but keeps paying it on every sync and leaves worktrees
+  unchecked); refreshing under the worktree lock (it would block launches for the length of a refresh).
+
 ## 2. Open items and unresolved contracts
 
 | ID | Item | Blocks | Plan |

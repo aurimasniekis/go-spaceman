@@ -31,6 +31,9 @@ var (
 	repoStatusMaxAge = 7 * 24 * time.Hour
 )
 
+// indexRefreshTimeout bounds a worktree's index refresh: the first one after its files were rewritten hashes all of them.
+const indexRefreshTimeout = 10 * time.Minute
+
 // wtCacheKeep is how long an unrefreshed entry is kept before eviction (worktrees that were removed).
 const wtCacheKeep = 30 * 24 * time.Hour
 
@@ -105,6 +108,8 @@ type wtBudget struct {
 	max   int
 	idle  time.Duration
 	now   func() time.Time
+	// refreshOK says whether the index of the worktree at path may be refreshed before its status (wtRun); nil: never.
+	refreshOK func(path string) bool
 
 	recent, idle2, refresh []wtJob
 }
@@ -184,7 +189,16 @@ type wtPending struct {
 // wtRun runs git status for one pending worktree and records the result.
 func (g *projectGit) wtRun(ctx context.Context, b *wtBudget, w *proto.WorktreeCheck, p wtPending, stamp time.Time, stampOK bool) {
 	// GIT_OPTIONAL_LOCKS=0: the status does not refresh (rewrite) the worktree's index, so it neither changes the
-	// activity stamp it is cached against nor contends with the worktree's own git commands.
+	// activity stamp it is cached against nor contends with the worktree's own git commands. A status that never
+	// refreshes the index hashes again, every time, each file whose stat data no longer matches it: after a relocation
+	// rewrote every file, that is every file of every worktree on every sync (with LFS, its clean filter over each one).
+	// So a worktree no run uses gets its index refreshed first, as a separate step that takes index.lock (it changes
+	// no content, only the stat data, and writes the index only when that changed); the activity stamp is read again
+	// after it. A worktree a run uses is left to the run's own git commands.
+	if b != nil && b.refreshOK != nil && b.refreshOK(p.path) {
+		_, _ = g.runEnv(ctx, p.path, indexRefreshTimeout, nil, "update-index", "-q", "--refresh")
+		stamp, stampOK = worktreeStamp(p.path)
+	}
 	d, u, _, err := g.statusEnv(ctx, p.path, []string{"GIT_OPTIONAL_LOCKS=0"})
 	if b != nil {
 		b.cache.attempted(p.path, b.now())

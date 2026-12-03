@@ -15,6 +15,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/aurimasniekis/go-spaceman/internal/obs"
 )
 
 // Defaults.
@@ -406,6 +408,7 @@ func (m *Manager) Channel(ctx context.Context, channel string) (string, error) {
 	if ok && m.now().Sub(e.ResolvedAt) < m.refresh && !e.ResolvedAt.After(m.now()) {
 		return e.Version, nil
 	}
+	defer obs.Wait(ctx, "claude code channel", slog.String("channel", channel))()
 	return m.refreshChannel(ctx, channel)
 }
 

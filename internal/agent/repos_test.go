@@ -163,13 +163,13 @@ func TestEnsureRepo(t *testing.T) {
 	a := testAgent()
 	ctx := context.Background()
 	src := proto.RepoSource{ID: "rep_api", Name: "api", Path: "api", URL: bare, DefaultBranch: "main", ClonePolicy: proto.CloneOnDemand}
-	if err := a.ensureRepo(ctx, "spc_1", space, src); err != nil {
+	if err := a.ensureRepo(ctx, a.log, "run_1", "spc_1", space, src); err != nil {
 		t.Fatal(err)
 	}
 	if !isRepoDir(filepath.Join(space, "api")) {
 		t.Fatal("not cloned")
 	}
-	if err := a.ensureRepo(ctx, "spc_1", space, src); err != nil {
+	if err := a.ensureRepo(ctx, a.log, "run_1", "spc_1", space, src); err != nil {
 		t.Fatalf("second time: %v", err)
 	}
 	dir, err := prepareWorktree(ctx, space, proto.Worktree{Repo: "api", Branch: "spaceman/tsk_2"})
@@ -177,7 +177,7 @@ func TestEnsureRepo(t *testing.T) {
 		t.Fatalf("worktree %q %v", dir, err)
 	}
 	manual := proto.RepoSource{ID: "rep_m", Name: "m", Path: "m", URL: bare, DefaultBranch: "main", ClonePolicy: proto.CloneManual}
-	if err := a.ensureRepo(ctx, "spc_1", space, manual); err != nil || isRepoDir(filepath.Join(space, "m")) {
+	if err := a.ensureRepo(ctx, a.log, "run_1", "spc_1", space, manual); err != nil || isRepoDir(filepath.Join(space, "m")) {
 		t.Fatalf("manual cloned: %v", err)
 	}
 }

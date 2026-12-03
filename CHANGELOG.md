@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Launches no longer queue behind repository syncs** (ADR-0115). A launch of a repository that is already cloned no
+  longer waits for a sync of the space's repositories, and a launch that has to clone waits without blocking the space's
+  other launches. A sync now refreshes the index of each worktree no run uses before its status, so a repository whose
+  files were rewritten (after a relocation, and above all with Git LFS) is no longer hashed in full on every sync.
+- **A launch says what it waits for.** The node agent logs `launch waiting` at Info, with the stage and, for the space's
+  locks, what holds them, once a launch has waited 30 s (the Claude Code channel after 5 s, the Claude Code download
+  when it begins), and `launch wait over` when that wait ends.
+
 ## [0.1.21] - 2026-12-02
 
 Agents can upload files and attach them to what they create. A node can answer Claude Code's managed-settings approval for settings its operator trusts, and a run whose account is refused moves to another eligible account. A run's final usage report is no longer lost with the connection, and recordings central will never store no longer stall live output after a reconnect. **Upgrade central first, then the node agents.** Migrations `0074_account_failure` (central) and `0011_usage_finals` (node journal) are forward-only, and node protocol minors 17 to 19 are new; mixed versions are safe.
