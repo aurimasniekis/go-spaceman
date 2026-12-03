@@ -10815,6 +10815,8 @@ export interface components {
             stashes: number;
             /** Format: int64 */
             untracked: number;
+            /** @description Problems that did not stop the preparation, such as Git LFS files that could not be downloaded and stay pointers */
+            warnings?: string[];
             /** Format: int64 */
             worktrees: number;
         };

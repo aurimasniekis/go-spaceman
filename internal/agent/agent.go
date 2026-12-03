@@ -199,6 +199,10 @@ type Agent struct {
 	guardLocks map[string]*sync.Mutex
 	// repoLocks serialize each space's repository syncs and clones (ADR-0044), by space ID.
 	repoLocks map[string]*sync.Mutex
+	// holders name what holds a space lock (setHolder), for the launch wait log, by lock key; guarded by mu.
+	holders map[string]string
+	// cloning counts the clones in progress by repository folder (markCloning), guarded by mu.
+	cloning map[string]int
 	// takeovers are the runs whose terminal an operator has taken over (SM-UI-004), by run ID.
 	takeovers map[string]*takeover
 	// dlg is the terminal dialog watch (ADR-0102).

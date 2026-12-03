@@ -243,14 +243,15 @@ type RelocateReleasePayload struct {
 
 // PreparedRepo is one materialized repository.
 type PreparedRepo struct {
-	Path      string `json:"path"`
-	Head      string `json:"head,omitempty"`
-	Branch    string `json:"branch,omitempty"`
-	Exported  bool   `json:"exported" doc:"Restored from the exported bundle rather than cloned"`
-	Worktrees int    `json:"worktrees"`
-	Dirty     int    `json:"dirty" doc:"Changed tracked files after restoring"`
-	Untracked int    `json:"untracked"`
-	Stashes   int    `json:"stashes"`
+	Path      string   `json:"path"`
+	Head      string   `json:"head,omitempty"`
+	Branch    string   `json:"branch,omitempty"`
+	Exported  bool     `json:"exported" doc:"Restored from the exported bundle rather than cloned"`
+	Worktrees int      `json:"worktrees"`
+	Dirty     int      `json:"dirty" doc:"Changed tracked files after restoring"`
+	Untracked int      `json:"untracked"`
+	Stashes   int      `json:"stashes"`
+	Warnings  []string `json:"warnings,omitempty" doc:"Problems that did not stop the preparation, such as Git LFS files that could not be downloaded and stay pointers"`
 }
 
 // PreparedMemory is one restored collection.

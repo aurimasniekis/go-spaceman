@@ -6,6 +6,48 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+## [0.1.22] - 2026-12-03
+
+This release merges #472, #473, #474 and #475. It is agent-side plus the web UI: the node agent carries the relocation and launch fixes, and central's image carries a relocation card that lists the warnings a relocation reports. **Upgrade the node agents, and upgrade central for the relocation warnings in the UI.** There are no migrations. There is no protocol bump: `internal/proto` has no new minor since v0.1.21 (`MaxMinor` stays 19), and the only wire change is an optional, additive `warnings` list on a relocation's prepared repositories.
+
+### Upgrade notes
+
+- **Upgrade the node agents.** The relocation and launch fixes need only the new node agent.
+- **Upgrade central for the relocation warnings in the UI.** The relocation card ships in central's web bundle, so central is
+  optional: without it the agent's fixes still apply, but the warnings are not shown in the web UI.
+- **No schema migrations.** Neither central nor the node agent's journal changes schema.
+- **No node protocol bump.** The protocol minors are unchanged (the highest is still 19). A relocation's prepared repositories
+  gain an optional `warnings` list, which is additive.
+
+### Added
+
+- **Relocation warnings are listed on the space's relocation card.** A problem the destination hit that did not stop Prepare,
+  such as a Git LFS file that could not be downloaded and stays a pointer, is shown under the relocation with the repository's
+  path and Git's own message. The prepared result carries it as the repository's `warnings` (see the Git LFS entry below).
+
+### Fixed
+
+- **Launches no longer queue behind repository syncs** (ADR-0115). A launch of a repository that is already cloned no
+  longer waits for a sync of the space's repositories, and a launch that has to clone waits without blocking the space's
+  other launches. A sync now refreshes the index of each worktree no run uses before its status, so a repository whose
+  files were rewritten (after a relocation, and above all with Git LFS) is no longer hashed in full on every sync.
+- **A launch says what it waits for.** The node agent logs `launch waiting` at Info, with the stage and, for the space's
+  locks, what holds them, once a launch has waited 30 s (the Claude Code channel after 5 s, the Claude Code download
+  when it begins), and `launch wait over` when that wait ends.
+- **Relocation no longer fails Prepare on a repository that uses Git LFS.** Checkouts, worktrees and restores run with the
+  LFS smudge filter off, so objects the destination cannot download no longer block the move. The destination then runs
+  `git lfs pull` with the clone's own authentication (the repository's SpaceMan key, else the node's), pinned to the URL
+  the repository was cloned from so a committed `.lfsconfig` cannot redirect credentials. A missing `git lfs` or a failed
+  download is a warning in the prepared repository's `warnings` (new optional field), and the files stay pointers.
+- **Relocation keeps the cause of a Git error.** Git's stderr was cut to its first 300 bytes; it now keeps up to 4 KB
+  (the beginning and the end), credentials in URLs are removed, and the relocation's error text keeps its end when it is
+  shortened to 2000 bytes.
+
+### Security
+
+- **Build dependencies pinned to patched versions.** `vite` and `esbuild` in the docs site, and `katex` in both the docs
+  site and the web UI, are pinned through pnpm overrides to patched versions (#473).
+
 ## [0.1.21] - 2026-12-02
 
 Agents can upload files and attach them to what they create. A node can answer Claude Code's managed-settings approval for settings its operator trusts, and a run whose account is refused moves to another eligible account. A run's final usage report is no longer lost with the connection, and recordings central will never store no longer stall live output after a reconnect. **Upgrade central first, then the node agents.** Migrations `0074_account_failure` (central) and `0011_usage_finals` (node journal) are forward-only, and node protocol minors 17 to 19 are new; mixed versions are safe.
@@ -2924,7 +2966,8 @@ First release candidate (pre-release; not production-ready, see docs/RELEASE_REA
 - Product contract (`docs/GOAL.md`), architectural decisions, execution plan, requirement traceability matrix and verified dependency
   contracts for herdr-core, Pulse, go-pulse-github, Porch, Hallpass, Claude Code and Codex.
 
-[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.21...HEAD
+[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.22...HEAD
+[0.1.22]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.21...v0.1.22
 [0.1.21]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.20...v0.1.21
 [0.1.20]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.19...v0.1.20
 [0.1.19]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.18...v0.1.19

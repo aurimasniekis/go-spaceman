@@ -60,6 +60,15 @@ stateDiagram-v2
    command, logged or audited. Other repositories are cloned with the destination's own Git authentication. Keyed
    repositories the source never cloned are cloned by the first repository sync after the move. Central compares every repository's commit and every
    memory head with what it sent. A folder of the same space already on the destination is moved aside, never deleted.
+   **Git LFS.** Checkouts, worktrees and restores run with the LFS smudge filter off, so an LFS object the destination
+   cannot download never blocks Prepare. When a repository (or one of its worktrees) has `filter=lfs` rules, the
+   destination then runs `git lfs pull` (15 minutes at most per checkout) with the same authentication as the clone: the
+   repository's SpaceMan SSH key when it has one, else the node's own Git authentication. The pull is pinned to the URL
+   the repository was cloned from, so a committed `.lfsconfig` that names another endpoint cannot receive the key or
+   the node's credentials; it is ignored and reported. If `git lfs` is missing or the download fails, the relocation
+   still completes and the repository's entry in the relocation's *prepared* result carries a warning that names the
+   repository and ends with Git LFS's own error; the files stay LFS pointers until you run `git lfs pull` there. The space's relocation card lists these warnings. Git
+   errors in a relocation keep their beginning and their end (the cause), within about 4 KB.
 6. **Finalize.** In one database transaction the space's node becomes the destination and its execution lease moves there
    with a higher generation. The source can no longer run, report or sync anything for the space: whatever it still has is
    fenced and stopped.
@@ -107,4 +116,6 @@ refused, as *denied*), `relocation.checked`, `relocation.refused`, `relocation.b
 - An older destination agent ignores a repository's SpaceMan SSH key and clones with its own Git authentication.
 - For a repository with a SpaceMan SSH key, the destination receives the key at Prepare, before the lease moves: the
   destination of a cancelled or failed relocation has held the key in memory. Nothing is stored on that node.
+- LFS objects are not part of an export: a changed LFS file's content, and LFS objects that exist only on the source, do not
+  move (the export carries the pointers). Carrying `.git/lfs/objects` is a possible follow-up.
 - See [Known limitations](/reference/limitations) for the rest.

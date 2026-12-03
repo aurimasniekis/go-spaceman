@@ -14,6 +14,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+
+	"github.com/aurimasniekis/go-spaceman/internal/obs"
 )
 
 var sha256Re = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -40,6 +42,7 @@ func (m *Manager) Ensure(ctx context.Context, version string) (Installed, error)
 		return inst, nil
 	}
 	c := m.start(version) //nolint:contextcheck // the shared install runs on the manager's context, not one caller's
+	defer obs.Wait(ctx, "claude code download", slog.String("version", version))()
 	select {
 	case <-c.done:
 		return c.inst, c.err

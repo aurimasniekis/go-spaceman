@@ -201,6 +201,8 @@ func (a *Agent) command(ctx context.Context, c proto.Command) {
 func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPayload) {
 	log := a.log.With(slog.String(obs.FieldRunID, c.RunID), slog.String(obs.FieldSpaceID, c.SpaceID))
 	defer a.launchInFlight(c.RunID)()
+	// The cache and role memory report their long waits through the context (launchwait.go).
+	ctx = obs.WithWaitReporter(ctx, launchWaits(log))
 	l, ok := a.lease(c.SpaceID, c.Generation)
 	row := runRow{RunID: c.RunID, SpaceID: c.SpaceID, Generation: c.Generation, Kind: p.Kind, Role: p.Role, Harness: p.Harness, InstanceID: p.InstanceID,
 		TerminalName: RunName(c.RunID), Desired: "running", State: proto.RunPending, SessionID: p.SessionID}
@@ -379,17 +381,36 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 			return
 		}
 	}
+	space := a.spaceDir(l.Workdir)
+	if p.Worktree != nil && p.Repository != nil && p.Repository.Path == p.Worktree.Repo {
+		// A configured repository is cloned at its first use when its policy allows it (ADR-0044). This happens before
+		// the guard lock is taken: the lock order is guard, then repository, and a launch never waits for the space's
+		// repository lock (a sync, a clone) while it holds the guard lock, which every launch of the space needs.
+		if err := a.ensureRepo(ctx, log, c.RunID, c.SpaceID, space, *p.Repository); err != nil {
+			fail("clone the repository", err)
+			return
+		}
+		if !stillWanted() {
+			return
+		}
+		space = a.spaceDir(l.Workdir)
+	}
 	// The space's guard lock is held until the run is started under the guard, so retiring an idle space's guard
 	// (retireGuard) never ends it under a starting run.
 	if a.beforeEnsureGuard != nil {
 		a.beforeEnsureGuard() // test hook: a stop may land (and retire the guard) here
 	}
 	gl := a.guardLock(c.SpaceID)
-	gl.Lock()
+	lockGuard := func() { a.waitLock(log, stageGuardLock, guardKey(c.SpaceID), "launch of run "+c.RunID, gl.Lock) }
+	unlockGuard := func() {
+		a.setHolder(guardKey(c.SpaceID), "")
+		gl.Unlock()
+	}
+	lockGuard()
 	locked := true
 	defer func() {
 		if locked {
-			gl.Unlock()
+			unlockGuard()
 		}
 	}()
 	guard, err := a.ensureGuard(ctx, c.SpaceID)
@@ -398,21 +419,13 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 		fail("lease guard unavailable", err)
 		return
 	}
-	space := a.spaceDir(l.Workdir)
 	work := filepath.Join(space, "work")
 	if p.Workspace != "" {
 		work = filepath.Join(space, filepath.Clean("/"+p.Workspace))
 	}
-	if p.Worktree != nil && p.Repository != nil && p.Repository.Path == p.Worktree.Repo {
-		// A configured repository is cloned at its first use when its policy allows it (ADR-0044).
-		if err := a.ensureRepo(ctx, c.SpaceID, space, *p.Repository); err != nil {
-			fail("clone the repository", err)
-			return
-		}
-	}
 	// The worktree is prepared and the run's work folder recorded under the space's worktree lock, so a worktree removal
 	// (ADR-0107) either finishes before this launch looks at the worktree or sees this run using it.
-	unlockWorktrees := a.worktreeLock(c.SpaceID)
+	unlockWorktrees := a.launchWorktreeLock(log, c.SpaceID, c.RunID)
 	if p.Worktree != nil {
 		if a.workBeingRemoved(space, worktreeDir(space, *p.Worktree)) {
 			unlockWorktrees()
@@ -466,7 +479,7 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 	}
 	// The folder was recorded and checked before it was created and resolved; a symlink planted in between could have
 	// pointed it into a worktree a removal has since claimed. Check the final folder and record it, under the lock.
-	unlockWorktrees = a.worktreeLock(c.SpaceID)
+	unlockWorktrees = a.launchWorktreeLock(log, c.SpaceID, c.RunID)
 	if a.workBeingRemoved(space, work) {
 		unlockWorktrees()
 		fail("prepare the work folder", errors.New("a worktree in or around it is being removed; launch again when that is done"))
@@ -526,7 +539,7 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 				return
 			}
 			log.Info("claude code: the version waited for is no longer usable; waiting again", slog.String("version", want.Version), obs.Err(err))
-			gl.Unlock()
+			unlockGuard()
 			locked = false
 			a.stage("unlocked", want)
 			if want, err = a.waitClaude(wctx, waitLimit, requested); err != nil {
@@ -537,7 +550,7 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 			if !stillWanted() {
 				return
 			}
-			gl.Lock()
+			lockGuard()
 			locked = true
 			// The guard may have been retired while the lock was released (no live run in the space).
 			guard, err = a.ensureGuard(ctx, c.SpaceID)
@@ -1250,9 +1263,7 @@ func (a *Agent) guardLock(spaceID string) *sync.Mutex {
 // space without runs keeps no process polling its lease file. The guard has nothing left to end, and the next launch
 // starts a new one before its run.
 func (a *Agent) retireGuard(ctx context.Context, spaceID string) {
-	gl := a.guardLock(spaceID)
-	gl.Lock()
-	defer gl.Unlock()
+	defer a.lockHeld(a.guardLock(spaceID), guardKey(spaceID), "guard retirement")()
 	live, err := a.o.Runner.List(ctx, map[string]string{"spaceman.managed": "1", "spaceman.space": spaceID}, false)
 	if err != nil || len(live) > 0 {
 		return
