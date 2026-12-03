@@ -1037,7 +1037,8 @@
     role templates) leave Terraform's state with a warning; knowledge bases and dream configurations are disabled;
     spaces are archived, and purged only with `purge_on_destroy = true`.
   - **Scope of phase 1.** Resources for everything the API supports today (20) and data sources for nodes, spaces and
-    event templates. Not managed: runtime state, nodes (one-time enrollment secret), API tokens (secret shown once).
+    event templates. Not managed: runtime state, nodes (one-time enrollment secret), API tokens (secret shown once; reversed by
+    ADR-0116, which adds `spaceman_api_token` with the secret in the state).
     Phase 2: limits, schedules, cross-space configuration and relocation (after M4-02/05/06), space repositories (no API),
     backup target and schedule (configuration file only), users and role grants.
   - **Docs.** `tfplugindocs` is not available offline in this environment, so `docs/` (registry layout) is rendered from
@@ -9104,6 +9105,65 @@
 - **Rejected:** a per-pass status time budget (it bounds the cost but keeps paying it on every sync and leaves worktrees
   unchecked); refreshing under the worktree lock (it would block launches for the length of a refresh).
 
+### ADR-0116 — Terraform issues API tokens for external services, with the secret in the state (security-relevant change)
+
+- **Status:** Accepted, 2026-12-03 (operator decision; terraform-provider-spaceman `spaceman_api_token`, released after
+  provider v0.1.13). **Security-relevant change**: it reverses ADR-0035's "Not managed: … API tokens (secret shown once)"
+  and puts a bearer secret into Terraform state. No central API change.
+- **Context:** another team needs a SpaceMan API token for an external service that adds inbox items in every space, and
+  wants it issued, rotated and revoked from the same Terraform configuration that manages the rest. ADR-0035 kept API
+  tokens out of Terraform because the secret is shown once and would have to live in the state. Write-only arguments
+  don't help (the secret comes from SpaceMan, not from the configuration), and an ephemeral resource would issue a new
+  token on every run with no way to revoke the previous one. The operator chose state storage and accepted its risk.
+- **Decision:**
+  - **Resource.** `spaceman_api_token` uses the existing operations: `POST /tokens` (create, with an `Idempotency-Key`),
+    `GET /tokens` and, for a token of another user, `GET /admin/tokens` (read), `DELETE /tokens/{id}` or
+    `DELETE /admin/tokens/{id}` (revoke). Attributes: `name`, `grants` (role grants), optional `expires_in_days` (left
+    out: never expires), `rotation`, and computed `token` (sensitive), `hint`, `user_id`, `parent_token_id`,
+    `created_at`, `expires_at`, `never_expires`. SpaceMan tokens have no description, so the resource has none.
+  - **Owner.** A token belongs to the user whose API token the provider uses, and that token is its parent (`parent_token_id`),
+    so revoking the provider's token revokes the tokens it issued (the next plan creates them again). The root token
+    issues none (ADR-0019) and neither does a token issued by a token. SpaceMan has no service principals and
+    no operation that issues a token for another user. For a service, the recommended owner is a dedicated user
+    (`spaceman_user` and `spaceman_user_grants` with only what the service needs), whose own first token is created
+    once by signing in as that user and is used by a provider alias. The service's actions are then attributed to that
+    user and don't depend on the Terraform user's credential.
+  - **Grants are roles**, as today (ADR-0019): each grant is `viewer`, `operator` or `admin` in a space ID or `*`.
+    The provider refuses at plan time, with a diagnostic naming the grant, the root token, a token issued by a token, and
+    a grant not covered by the provider user's grants or by the provider token's own grants (`authz.Covers` rules).
+    Narrower grants (single permissions, "only the items this token filed") are a separate central change, followed by
+    a separate provider change.
+  - **The secret.** `token` is set only by create, from the create response. Read, import and plan never fetch it
+    (SpaceMan cannot return it), and the provider never logs it or puts it in a diagnostic; an acceptance test scans
+    TRACE logs of Terraform, the provider and central for every secret it created.
+  - **Lifecycle.** Nothing is updated in place: a change of `name`, `grants`, `expires_in_days` or `rotation`
+    replaces the token, and `lifecycle { create_before_destroy = true }` creates the new token before the old one is
+    revoked. Destroy revokes. A token revoked or expired outside Terraform leaves the state at refresh with a warning,
+    so the plan creates a new one. An internal token (ADR-0063) is refused.
+  - **Import** takes the token ID and adopts metadata only; `token` stays empty and the docs say so. The first apply
+    after an import adopts `rotation` and a configured `expires_in_days` without replacing the token; a later
+    replacement (for example `terraform apply -replace`) puts a secret into the state.
+- **Security consequences:**
+  - Whoever can read the state, or a saved plan file, can act as the token. The provider docs (resource page and the
+    "Secrets in the state" section of the index) say to keep such a state in a backend encrypted at rest and readable only
+    by whoever may hold the token, never to commit a local state, and to prefer a separate state for token resources.
+  - The token acts with its own grants and its user's (`AllowedAll`), so it loses whatever the user loses, and is audited
+    as `api_token.created` / `api_token.revoked` with the provider's token as `via`.
+  - Rotation is replacement: `time_rotating` (hashicorp/time) can feed `rotation` for scheduled rotation.
+- **Alternatives:** keep tokens out of Terraform and create them by hand (the operator rejected it: no rotation or revoke
+  from configuration); an ephemeral resource (a new token on every run, nothing revokes the previous one); writing the
+  secret straight into an external secret store from the provider (couples the provider to one store; the state still
+  needs the token's identity to revoke it).
+- **Not yet available (for the requester):** "add inbox items in every space" needs `inbox:write`, which today only
+  the `operator` role holds, so the grant is `{ role = "operator", domain = "*" }` and it also allows running and
+  steering agents. "Read only the inbox items and tasks it filed" does not exist: `viewer` (`inbox:read`,
+  `queue:read`) reads every item and task in its domain. Both wait for the scoped-grants change.
+- *Amended 2026-12-03 (ADR-0117):* central now enforces the issuing-token coverage the provider checked at plan time
+  (before, `POST /tokens` checked only the user's grants), and token grants may carry `permissions`, including
+  `inbox:read_own` and `queue:read_own`, so the requester's grant can be
+  `{ role = "operator", domain = "*", permissions = ["inbox:write", "inbox:read_own", "queue:read_own"] }` once the
+  provider passes `permissions` through.
+
 ### ADR-0117 — Scoped API token grants and own-item reads (`inbox:read_own`, `queue:read_own`) (security-relevant change)
 
 - **Status:** Accepted, 2026-12-03 (v0.1.23; the operator approved the change). Implemented and tested with simulated
@@ -9111,12 +9171,14 @@
   adds a way to hold *less* than a role, closes a token-minting gap, and records the token-parenting rules that had no
   ADR. Nothing an existing grant allows changes.
 - **Context:**
-  - An external service needs an API token that files inbox items in every space and reads back only what it filed. A
+  - An external service needs an API token that files inbox items in every space and reads back only what it filed
+    (ADR-0116 issues it from Terraform and lists this as not yet available). A
     grant was a role (viewer < operator < admin) in a domain (ADR-0004, ADR-0019), so the nearest grant was operator in
     `*`, which also allows run control, queue writes, messages and more.
   - **Gap found while designing this:** `CreateAPIToken` checked a new token's grants against its user's grants only.
     `create-api-token` skips step-up for bearer tokens, so any (top-level) API token could mint a token with its user's
-    full grants, broader than itself. `CreateInternalTokenTx` (ADR-0063) already checked the issuing token's grants too.
+    full grants, broader than itself. `CreateInternalTokenTx` (ADR-0063) already checked the issuing token's grants too,
+    and ADR-0116's Terraform provider checks it at plan time; until this change central itself did not enforce it.
   - **Token parenting had no ADR** (code comments cited ADR-0058, which is about shared Git SSH keys). The rules, in
     place since the token table was created (migration 0002, `parent_token_id`): a user's top-level API token may issue
     tokens, which it parents; a token issued by a token may not issue tokens; revoking a token revokes the tokens it
