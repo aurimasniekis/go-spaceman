@@ -140,7 +140,7 @@ func (a *Agent) runRelocation(ctx context.Context, c proto.Command) proto.Reloca
 	_ = json.Unmarshal(c.Payload, &head)
 	rep := proto.RelocationReport{RelocationID: head.RelocationID}
 	fail := func(err error) proto.RelocationReport {
-		rep.OK, rep.Error = false, truncateStr(err.Error(), 2000)
+		rep.OK, rep.Error = false, clipMiddle(err.Error(), 2000)
 		a.log.Warn("relocation step failed", slog.String("relocation.id", head.RelocationID), slog.String("kind", c.Kind), obs.Err(err))
 		return rep
 	}

@@ -15,6 +15,14 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - **A launch says what it waits for.** The node agent logs `launch waiting` at Info, with the stage and, for the space's
   locks, what holds them, once a launch has waited 30 s (the Claude Code channel after 5 s, the Claude Code download
   when it begins), and `launch wait over` when that wait ends.
+- **Relocation no longer fails Prepare on a repository that uses Git LFS.** Checkouts, worktrees and restores run with the
+  LFS smudge filter off, so objects the destination cannot download no longer block the move. The destination then runs
+  `git lfs pull` with the clone's own authentication (the repository's SpaceMan key, else the node's), pinned to the URL
+  the repository was cloned from so a committed `.lfsconfig` cannot redirect credentials. A missing `git lfs` or a failed
+  download is a warning in the prepared repository's `warnings` (new optional field), and the files stay pointers.
+- **Relocation keeps the cause of a Git error.** Git's stderr was cut to its first 300 bytes; it now keeps up to 4 KB
+  (the beginning and the end), credentials in URLs are removed, and the relocation's error text keeps its end when it is
+  shortened to 2000 bytes.
 
 ## [0.1.21] - 2026-12-02
 
