@@ -346,14 +346,14 @@ func TestAddWorktreesRefusesEscapes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range []string{"../escape", "/abs/path", "instances/ins_1/x", "dreams/run_x", "proj/sub/git"} {
-		if err := g.addWorktrees(ctx, space, repo, []proto.ExportedWorktree{{Path: p, Branch: "side"}}); err == nil {
+		if _, err := g.addWorktrees(ctx, space, repo, []proto.ExportedWorktree{{Path: p, Branch: "side"}}); err == nil {
 			t.Errorf("worktree path %q accepted", p)
 		}
 	}
 	if ents, _ := os.ReadDir(outside); len(ents) != 0 {
 		t.Fatal("a worktree was created outside the space folder")
 	}
-	if err := g.addWorktrees(ctx, space, repo, []proto.ExportedWorktree{{Path: "worktrees/side", Branch: "side"}}); err != nil {
+	if _, err := g.addWorktrees(ctx, space, repo, []proto.ExportedWorktree{{Path: "worktrees/side", Branch: "side"}}); err != nil {
 		t.Fatalf("a normal worktree path: %v", err)
 	}
 }

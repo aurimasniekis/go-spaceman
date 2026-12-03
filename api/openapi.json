@@ -14680,6 +14680,13 @@
             "format": "int64",
             "type": "integer"
           },
+          "warnings": {
+            "description": "Problems that did not stop the preparation, such as Git LFS files that could not be downloaded and stay pointers",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "worktrees": {
             "format": "int64",
             "type": "integer"
