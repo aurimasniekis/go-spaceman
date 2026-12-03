@@ -67,7 +67,7 @@ stateDiagram-v2
    the repository was cloned from, so a committed `.lfsconfig` that names another endpoint cannot receive the key or
    the node's credentials; it is ignored and reported. If `git lfs` is missing or the download fails, the relocation
    still completes and the repository's entry in the relocation's *prepared* result carries a warning that names the
-   repository and ends with Git LFS's own error; the files stay LFS pointers until you run `git lfs pull` there. Git
+   repository and ends with Git LFS's own error; the files stay LFS pointers until you run `git lfs pull` there. The space's relocation card lists these warnings. Git
    errors in a relocation keep their beginning and their end (the cause), within about 4 KB.
 6. **Finalize.** In one database transaction the space's node becomes the destination and its execution lease moves there
    with a higher generation. The source can no longer run, report or sync anything for the space: whatever it still has is

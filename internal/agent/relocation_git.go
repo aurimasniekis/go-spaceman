@@ -104,9 +104,27 @@ const maxGitErr = 4096
 // credInURL matches the user information of a URL inside free text (scheme://user:password@host).
 var credInURL = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s@]+@`)
 
+// urlQuery matches a URL's query string or fragment (signed links, access_token) inside free text.
+var urlQuery = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^\s'"?#]*)[?#][^\s'"]*`)
+
+// lfsEndpoint is the Git LFS endpoint git-lfs derives from a remote URL: for http(s), the URL with ".git" added when
+// missing plus "/info/lfs". Other remotes (SSH) are passed through: git-lfs asks the SSH host itself.
+func lfsEndpoint(remote string) string {
+	l := strings.ToLower(remote)
+	if !strings.HasPrefix(l, "http://") && !strings.HasPrefix(l, "https://") {
+		return remote
+	}
+	u := strings.TrimRight(remote, "/")
+	if !strings.HasSuffix(u, ".git") {
+		u += ".git"
+	}
+	return u + "/info/lfs"
+}
+
 // redactText removes credentials from URLs in a message before it is kept or shown. An SSH user name without a
 // password (ssh://git@host) is not a credential and stays.
 func redactText(s string) string {
+	s = urlQuery.ReplaceAllString(s, "$1")
 	return credInURL.ReplaceAllStringFunc(s, func(m string) string {
 		sub := credInURL.FindStringSubmatch(m)
 		if !strings.Contains(m[len(sub[1]):], ":") && strings.HasPrefix(strings.ToLower(sub[1]), "ssh") {
@@ -558,8 +576,9 @@ func (g *projectGit) exportRepo(ctx context.Context, space, rel, out string) (pr
 // cloneRepo materializes a repository whose state is pushed: a clone from its remote at the source's commit, with the
 // source's local branches and worktrees. A repository with a SpaceMan SSH key (rr.Source carries it) is cloned from its
 // configured URL with that key and its pinned host keys, as a normal clone is (ADR-0057); any other repository with the
-// destination node's own Git authentication. The clone is the only step that reaches the remote: the checkout,
-// branches, upstreams and worktrees that follow are local.
+// destination node's own Git authentication. The clone is the only step that reaches the remote for git objects: the
+// checkout, branches, upstreams and worktrees that follow are local (their LFS smudge is skipped), and the Git LFS
+// download that follows them is pinned to the remote's own endpoint (pullLFS).
 func (g *projectGit) cloneRepo(ctx context.Context, space string, rr proto.RelocateRepo) (proto.PreparedRepo, error) {
 	dir := filepath.Join(space, filepath.FromSlash(rr.Path))
 	if len(rr.Remotes) == 0 {
@@ -759,7 +778,7 @@ func (g *projectGit) pullLFS(ctx context.Context, repoPath, dir string, wdirs []
 		return append(warnings, warn("%v", err))
 	}
 	defer auth.Close()
-	env := append(auth.Env(), "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=lfs.url", "GIT_CONFIG_VALUE_0="+remoteURL)
+	env := append(auth.Env(), "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=lfs.url", "GIT_CONFIG_VALUE_0="+lfsEndpoint(remoteURL))
 	for _, d := range todo {
 		if _, err := g.runEnv(ctx, d, lfsPullTimeout, env, "lfs", "pull"); err != nil {
 			where := ""

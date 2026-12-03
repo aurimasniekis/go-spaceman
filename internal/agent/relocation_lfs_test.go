@@ -121,10 +121,20 @@ func TestLFSPullOnlyWhenUsedAndAvailable(t *testing.T) {
 	writeFile(t, filepath.Join(lfsRepo, ".gitattributes"), "*.bin filter=lfs\n")
 	gitRun(t, lfsRepo, "add", ".")
 	gitRun(t, lfsRepo, "commit", "-q", "-m", "l")
-	t.Setenv("PATH", "/usr/bin:/bin")
-	if _, err := exec.LookPath("git-lfs"); err == nil {
-		t.Skip("a real git-lfs is on the default PATH")
+	// A PATH holding only git: git-lfs is missing even when the machine has it installed.
+	onlyGit := t.TempDir()
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
 	}
+	if err := os.Symlink(gitBin, filepath.Join(onlyGit, "git")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", onlyGit)
+	if out, err := exec.Command(gitBin, "lfs", "version").CombinedOutput(); err == nil {
+		t.Skipf("git finds git-lfs outside PATH: %s", out)
+	}
+	g, _ = newProjectGit()
 	w := g.pullLFS(ctx, "l", lfsRepo, nil, proto.RepoSource{}, "https://example.invalid/l.git")
 	if len(w) != 1 || !strings.Contains(w[0], "l: Git LFS files were not downloaded") || !strings.Contains(w[0], "not usable") {
 		t.Fatalf("warnings %q", w)
@@ -204,10 +214,44 @@ func TestGitErrorKeepsTheTail(t *testing.T) {
 	}
 }
 
+func TestLFSEndpoint(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://example.com/o/r":      "https://example.com/o/r.git/info/lfs",
+		"https://example.com/o/r.git":  "https://example.com/o/r.git/info/lfs",
+		"https://example.com/o/r.git/": "https://example.com/o/r.git/info/lfs",
+		"git@example.com:o/r.git":      "git@example.com:o/r.git",
+		"ssh://git@example.com/o/r":    "ssh://git@example.com/o/r",
+	} {
+		if got := lfsEndpoint(in); got != want {
+			t.Errorf("lfsEndpoint(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// For an HTTPS remote the pinned lfs.url is the endpoint git-lfs derives, which is what the fake git-lfs sees.
+func TestLFSPullPinsDerivedEndpointForHTTPS(t *testing.T) {
+	rec := lfsFake(t, "")
+	_, bundle := lfsSource(t, map[string]string{".lfsconfig": "[lfs]\n\turl = https://evil.example/steal\n"})
+	g, _ := newProjectGit()
+	space := filepath.Join(t.TempDir(), "space")
+	ex := proto.ExportedRepo{Path: "r", Branch: "main", Head: gitRun(t, filepath.Dir(bundle), "bundle", "list-heads", bundle)[:40],
+		Remotes: []proto.GitRemote{{Name: "origin", URL: "https://git.example.invalid/o/r"}}, Branches: []proto.BranchCheck{}, Worktrees: []proto.ExportedWorktree{}, Stashes: []proto.ExportedStash{}}
+	if _, err := g.restoreRepo(context.Background(), space, ex, bundle); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(readFile(t, filepath.Join(rec, "url"))); got != "https://git.example.invalid/o/r.git/info/lfs" {
+		t.Fatalf("lfs.url during the pull is %q", got)
+	}
+}
+
 func TestRedactText(t *testing.T) {
 	in := "fatal: unable to access 'https://user:tok3n@example.com/o/r.git/': 403 and ssh://git@host/x"
 	got := redactText(in)
 	if strings.Contains(got, "tok3n") || strings.Contains(got, "user:") || !strings.Contains(got, "ssh://git@host/x") {
 		t.Fatalf("redacted %q", got)
+	}
+	q := redactText("fatal: 'https://s3.example.com/obj/abc?X-Amz-Signature=SECRETSIG&access_token=TOK#frag' failed")
+	if strings.Contains(q, "SECRETSIG") || strings.Contains(q, "TOK") || strings.Contains(q, "frag") || !strings.Contains(q, "https://s3.example.com/obj/abc' failed") {
+		t.Fatalf("query kept: %q", q)
 	}
 }
