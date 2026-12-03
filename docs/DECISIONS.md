@@ -9193,7 +9193,9 @@
      every name must be in the permission catalog (`authz.PermissionByName`, kept complete by
      `TestCatalogListsEveryPermission`), be held by the grant's role (`RoleHas`), and be effective in the grant's domain
      (a global-only permission only in `*`). No wildcards. Two different entries for the same role and domain are
-     refused (one grant per role and domain); identical entries merge.
+     refused (one grant per role and domain); identical entries merge. A list may name admin-level permissions (`user:write`, `token:admin`, `secret:write`) only when the
+     role is admin, and narrowing never adds to the role: a narrowed admin grant holding such a permission is as strong
+     as the permission itself, so narrowing to one of them reduces little.
   3. **Enforcement.** A narrowed grant is loaded into Casbin as a synthetic role (`scoped:<role>/<list>`) whose policy
      rows are exactly the listed permissions. It is never a built-in role, so `RolesIn`, `HoldsRole` (human-action type
      permissions, Telegram view roles) and `Cap` never count it as its role. A stored list that does not validate (now)
@@ -9210,7 +9212,13 @@
      (`api.InSpaceOwn`): an **API token** that lacks the permission but holds the own-items one may call the operation, and
      the middleware gives the handler an own read scope (user and token); with the full permission the scope is full.
      A handler refuses a request without a scope. Only `list-inbox`, `get-inbox-item`, `list-tasks` and `get-task` have
-     one (`TestOwnRulesFilter`).
+     one (`TestOwnRulesFilter`), plus `set-inbox-status` (below).
+     - **Set status.** `set-inbox-status` needs `inbox:write` in every case; the full scope also needs `inbox:read`
+       (`Rule.Full`). A caller with `inbox:write` and `inbox:read_own` but without `inbox:read` may change the status only of
+       items it filed (the same filer rule as the reads). The check runs inside the `SetStatus` transaction on the row it
+       reads, before the version check, so any other item is 404 for the right and a wrong If-Match alike (no 404/409
+       oracle), nothing about it changes, and the response never carries a foreign item. Otherwise a token could read an
+       item through the response, learn its version from a 409, and wipe control's task link by changing its status.
      - **Inbox:** only items with `source_kind = 'operator'`, `source_id` = the token's user and the new
        `inbox_items.source_token_id` = the token, recorded when an item is created with a token (migration 0075). Two
        tokens of one user are therefore kept apart; items from before the migration, and items filed from a session,

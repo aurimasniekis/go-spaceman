@@ -466,6 +466,17 @@ type StatusInput struct {
 
 // SetStatus changes an item's status, based on the version the caller saw (a concurrent change is a conflict).
 func (svc *Service) SetStatus(ctx context.Context, actor audit.Actor, spaceID, id string, version int64, in StatusInput) (*Item, error) {
+	return svc.setStatus(ctx, actor, spaceID, id, version, in, nil)
+}
+
+// SetStatusFiled is SetStatus for a caller limited to the items it filed (ADR-0117). The filer check runs on the row
+// the transaction reads and comes before the version check, so any other item is not found, never a conflict that would
+// reveal it, and the response never carries a foreign item.
+func (svc *Service) SetStatusFiled(ctx context.Context, actor audit.Actor, spaceID, id string, version int64, in StatusInput, f Filer) (*Item, error) {
+	return svc.setStatus(ctx, actor, spaceID, id, version, in, &f)
+}
+
+func (svc *Service) setStatus(ctx context.Context, actor audit.Actor, spaceID, id string, version int64, in StatusInput, f *Filer) (*Item, error) {
 	v := &apperr.Validation{}
 	if !statuses[in.Status] {
 		v.Add("status", "unknown status")
@@ -487,7 +498,7 @@ func (svc *Service) SetStatus(ctx context.Context, actor audit.Actor, spaceID, i
 	}
 	err := svc.s.W().TxNamed(ctx, "inbox.status", func(tx *store.Tx) error {
 		r, err := tx.Q.GetInboxItem(ctx, id)
-		if errors.Is(err, sql.ErrNoRows) || (err == nil && r.SpaceID != spaceID) {
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && (r.SpaceID != spaceID || f != nil && !f.filed(r))) {
 			return errNotFound
 		} else if err != nil {
 			return err
@@ -513,7 +524,7 @@ func (svc *Service) SetStatus(ctx context.Context, actor audit.Actor, spaceID, i
 	if err != nil {
 		return nil, err
 	}
-	return svc.Get(ctx, spaceID, id)
+	return svc.get(ctx, spaceID, id, f)
 }
 
 func b2i(b bool) int64 {

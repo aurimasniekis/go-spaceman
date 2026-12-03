@@ -120,7 +120,13 @@ func Reachable(t *Tool, grants []authz.Grant) bool {
 	}
 	for _, g := range grants {
 		own := t.Rule.Space && t.Rule.Own != (authz.Permission{}) && authz.GrantHolds(g, t.Rule.Own)
-		if !authz.GrantHolds(g, t.Rule.Perm) && !own {
+		held := authz.GrantHolds(g, t.Rule.Perm)
+		if t.Rule.Full != (authz.Permission{}) {
+			// A write with an own-items scope (set-inbox-status): Perm is needed in every case, then Full or Own.
+			if !held || !authz.GrantHolds(g, t.Rule.Full) && !own {
+				continue
+			}
+		} else if !held && !own {
 			continue
 		}
 		if g.Domain == authz.Global || (t.Rule.Space && !t.Rule.Perm.GlobalOnly) {

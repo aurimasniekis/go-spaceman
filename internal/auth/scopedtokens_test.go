@@ -119,6 +119,31 @@ func TestScopedAPITokens(t *testing.T) {
 // A token can never mint a token broader than itself (ADR-0019, ADR-0117): every grant is checked against the issuing
 // token's own grants too, not only its user's. Before this check a narrowed (or any) token could mint a token with
 // its user's full grants.
+// The issuing token's grants are read inside the minting transaction, not taken from the request's authentication: a
+// token revoked after its request authenticated (its grant rows gone) mints nothing, although its user still could.
+func TestStaleIssuerTokenCannotMint(t *testing.T) {
+	t.Parallel()
+	f := newFx(t)
+	admin := f.bootstrap()
+	sys := audit.Actor{Type: audit.ActorUser, ID: admin.ID}
+	op, err := f.svc.Create(f.ctx, sys, CreateInput{Email: "olga@example.com", DisplayName: "Olga",
+		Grants: []GrantInput{{Role: authz.RoleOperator, Domain: authz.Global}}})
+	must(t, err)
+	_, raw, err := f.svc.CreateScopedAPIToken(f.ctx, &Principal{User: op}, "intake", []TokenGrantInput{{Role: authz.RoleOperator, Domain: authz.Global, Permissions: intakePerms}}, 24*time.Hour, false)
+	must(t, err)
+	tp, err := f.svc.AuthenticateAPIToken(f.ctx, raw, "")
+	must(t, err)
+	want := []TokenGrantInput{{Role: authz.RoleOperator, Domain: spaceX, Permissions: []string{"inbox:write"}}}
+	if _, _, err := f.svc.CreateScopedAPIToken(f.ctx, tp, "child", want, 24*time.Hour, false); err != nil {
+		t.Fatalf("live token: %v", err)
+	}
+	_, err = f.svc.RevokeAPIToken(f.ctx, sys, tp.TokenID)
+	must(t, err)
+	if _, _, err := f.svc.CreateScopedAPIToken(f.ctx, tp, "late", want, 24*time.Hour, false); !errors.Is(err, apperr.ErrInvalid) {
+		t.Fatalf("revoked token minted: %v", err)
+	}
+}
+
 func TestTokenCannotMintBroaderToken(t *testing.T) {
 	t.Parallel()
 	f := newFx(t)

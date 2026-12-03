@@ -18,7 +18,8 @@ var InboxRules = map[string]Rule{
 	"list-inbox":        InSpaceOwn(authz.InboxRead, authz.InboxReadOwn),
 	"get-inbox-item":    InSpaceOwn(authz.InboxRead, authz.InboxReadOwn),
 	"create-inbox-item": InSpace(authz.InboxWrite),
-	"set-inbox-status":  InSpace(authz.InboxWrite),
+	// Without inbox:read the caller changes only the items it filed; the full scope needs inbox:write and inbox:read.
+	"set-inbox-status": InSpaceOwn(authz.InboxWrite, authz.InboxReadOwn).WithFull(authz.InboxRead),
 }
 
 // InboxItemPath identifies an inbox item.
@@ -155,8 +156,18 @@ func RegisterInbox(svc *inbox.Service) func(api huma.API, d *Deps) {
 						return nil, d.fail(ctx, "inbox.status", apperr.New(apperr.CodeForbidden, "linking an item to a task needs queue:read"))
 					}
 				}
-				it, err := svc.SetStatus(ctx, Actor(ctx), in.SpaceID, in.ItemID, v, inbox.StatusInput{Status: in.Body.Status, Reason: in.Body.Reason,
-					DeferUntil: in.Body.DeferUntil, LinkedKind: in.Body.LinkedKind, LinkedID: in.Body.LinkedID})
+				sc, err := ReadScopeFrom(ctx)
+				if err != nil {
+					return nil, d.fail(ctx, "inbox.status", err)
+				}
+				si := inbox.StatusInput{Status: in.Body.Status, Reason: in.Body.Reason,
+					DeferUntil: in.Body.DeferUntil, LinkedKind: in.Body.LinkedKind, LinkedID: in.Body.LinkedID}
+				var it *inbox.Item
+				if sc.Full {
+					it, err = svc.SetStatus(ctx, Actor(ctx), in.SpaceID, in.ItemID, v, si)
+				} else {
+					it, err = svc.SetStatusFiled(ctx, Actor(ctx), in.SpaceID, in.ItemID, v, si, inbox.Filer{UserID: sc.UserID, TokenID: sc.TokenID})
+				}
 				if err != nil {
 					return nil, d.fail(ctx, "inbox.status", err)
 				}
