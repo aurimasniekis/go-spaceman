@@ -45,8 +45,8 @@ This release merges #472, #473, #474 and #475. It is agent-side plus the web UI:
 
 ### Security
 
-- **Build dependencies pinned to patched versions.** `vite` and `esbuild` in the docs site, and `katex` in the web UI, are
-  pinned through pnpm overrides to patched versions (#473).
+- **Build dependencies pinned to patched versions.** `vite` and `esbuild` in the docs site, and `katex` in both the docs
+  site and the web UI, are pinned through pnpm overrides to patched versions (#473).
 
 ## [0.1.21] - 2026-12-02
 
