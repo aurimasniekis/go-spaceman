@@ -443,9 +443,9 @@ func TestResendDueSkipsReportsNotYetDue(t *testing.T) {
 	shortResend(t, time.Hour, time.Hour)
 	a := ufAgent(t, nil)
 	ctx := context.Background()
-	fc := newUFCentral(t, proto.MinorUsageAck)
-	runAgent2(t, a, fc.srv.URL)
-	waitUntil(t, "connected", func() bool { c, _ := a.connMinor(); return c })
+	// Journal the report before connecting. The welcome resends every unacknowledged report whether due or not, on a
+	// goroutine that starts after the connection is marked up; a row journaled after "connected" would be sent by
+	// that pass or not depending on scheduling. So consume the welcome's send first, then check the timer's pass.
 	now := a.now()
 	if _, err := a.j.journalUsageFinal(ctx, proto.UsageReport{RunID: "run_uf_future", Source: proto.UsageUnavailable, Final: true}, now); err != nil {
 		t.Fatal(err)
@@ -453,9 +453,17 @@ func TestResendDueSkipsReportsNotYetDue(t *testing.T) {
 	if err := a.j.usageFinalSent(ctx, "run_uf_future", 1, now.Add(time.Hour), now); err != nil {
 		t.Fatal(err)
 	}
+	fc := newUFCentral(t, proto.MinorUsageAck)
+	runAgent2(t, a, fc.srv.URL)
+	if _, ok := fc.usageReport(t, 10*time.Second); !ok {
+		t.Fatal("the welcome did not resend the unacknowledged report")
+	}
+	if n, _ := ufState(t, a, "run_uf_future"); n != 2 {
+		t.Fatalf("attempts %d after the welcome resend, want 2", n)
+	}
 	a.resendDueUsageFinals(a.connContext())
 	fc.noUsageReport(t, 300*time.Millisecond, "not yet due")
-	if n, _ := ufState(t, a, "run_uf_future"); n != 1 {
-		t.Fatalf("attempts %d, want 1", n)
+	if n, _ := ufState(t, a, "run_uf_future"); n != 2 {
+		t.Fatalf("attempts %d, want 2 (the timer's pass sent nothing)", n)
 	}
 }
