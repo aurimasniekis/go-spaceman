@@ -6,7 +6,9 @@ protects and what it does not.
 - **Trusted teams, not hostile multi-tenancy.** Operators and node operators are trusted. See the
   [boundaries](#what-spaceman-does-not-protect) below and the [known limitations](/reference/limitations).
 - **Least privilege by default.** Roles are granted per space; global grants are separate. Spaces you cannot read look
-  like missing ones. API tokens are limited to their own grants and to their creator's.
+  like missing ones. API tokens are limited to their own grants and to their creator's, and a grant can be narrowed to a few
+  permissions, such as filing inbox items and reading back only your own
+  ([scoped grants](/operators/access#narrowed-grants-and-own-item-reads), ADR-0117).
 - **Strong sign-in.** Argon2id passwords, mandatory TOTP for privileged accounts, recovery codes, throttling, step-up for
   sensitive actions, CSRF protection and same-origin checks for browser sessions.
 - **Revocation is immediate and bounded.** Revoking a session, token or grant ends open terminals and live updates as

@@ -93,8 +93,18 @@ spaceman token create intake --grant 'operator:*+inbox:write+inbox:read_own+queu
 ```
 
 Over the API, the same grant is `{"role": "operator", "domain": "*", "permissions": ["inbox:write", "inbox:read_own",
-"queue:read_own"]}` in `POST /api/v1/tokens`. Narrowed tokens are created through the API and the CLI for now; the
-**API tokens** page lists them with their permissions.
+"queue:read_own"]}` in `POST /api/v1/tokens`. In the web UI, the **New token** dialog has an optional
+permission list under each grant. It offers only the permissions the grant's role holds (and global-only ones only for
+"All spaces"), and leaving it empty keeps the whole role. It allows at most 32 permissions per grant. If a role or scope
+change leaves none of the picked permissions valid, the grant stays narrowed and empty: the dialog says so, lists what
+was dropped and blocks **Create token** until you pick permissions again or choose **Use the whole role**. The **API tokens** page lists narrowed grants with their
+permissions. A token the creator's own grants don't cover is refused when you create it.
+
+::: warning Write without read
+A grant with `X:write` but without `X:read` can still read and change any `X` through write responses and `409`
+version errors (they carry the item). Only `set-inbox-status` is own-scoped, for a token holding `inbox:read_own`. Don't
+treat a write permission as write-only: grant `X:read` knowingly, or accept that `X:write` implies reading `X`.
+:::
 
 <Shot name="auth-tokens" alt="API tokens page listing terraform-ci and grafana-readonly with their grants" caption="Scoped API tokens" />
 

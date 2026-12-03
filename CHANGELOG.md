@@ -13,6 +13,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **Permission picker in the web token form.** Each grant of a new API token can be narrowed to some permissions in the
+  **New token** dialog; it offers only what the grant's role holds, and global-only permissions only in all spaces.
 - **Scoped API token grants and own-item reads** (ADR-0117, security-relevant). A token grant may list `permissions` to
   narrow its role to them, for example `{"role": "operator", "domain": "*", "permissions": ["inbox:write",
   "inbox:read_own", "queue:read_own"]}`. Unknown permissions, permissions the role does not hold, and global-only
