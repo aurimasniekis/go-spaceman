@@ -69,6 +69,7 @@ type Item struct {
 	SourceKind    string         `json:"source_kind" enum:"operator,worker,human_response,dreamer,kb,cross_space,event,webhook,schedule"`
 	SourceID      string         `json:"source_id,omitempty" doc:"The authenticated source: a user, run, subscription or space ID"`
 	SourceLabel   string         `json:"source_label,omitempty"`
+	SourceTokenID string         `json:"source_token_id,omitempty" doc:"The API token an operator item was filed with (ADR-0117)"`
 	Title         string         `json:"title"`
 	ContentType   string         `json:"content_type" enum:"text/markdown,application/json"`
 	Body          string         `json:"body" doc:"Untrusted content: Markdown (with spaceman://attachment/<id> references) or JSON"`
@@ -99,11 +100,14 @@ type Item struct {
 // CreateInput is a new inbox item. Source fields come from the caller's authenticated identity, never from users' input.
 type CreateInput struct {
 	SourceKind, SourceID, SourceLabel string
-	Title, ContentType, Body          string
-	PayloadRef, CorrelationID         string
-	DedupKey, Subscription, Urgency   string
-	Trusted                           map[string]any
-	AttachmentIDs                     []string
+	// SourceTokenID is the API token an operator filed the item with ("" for a session): own-item reads tell two
+	// tokens of one user apart by it (ADR-0117).
+	SourceTokenID                   string
+	Title, ContentType, Body        string
+	PayloadRef, CorrelationID       string
+	DedupKey, Subscription, Urgency string
+	Trusted                         map[string]any
+	AttachmentIDs                   []string
 	// CausationID is what caused the item (the inbound Pulse event ID); it is published as the item event's causation.
 	CausationID string
 	// AutomationDepth is the item's automation depth (ADR-0049): the inbound event's spaceman-depth plus one for an event, else 0.
@@ -263,7 +267,8 @@ func (svc *Service) create(ctx context.Context, tx *store.Tx, actor audit.Actor,
 	n, err := tx.Q.InsertInboxItem(ctx, db.InsertInboxItemParams{ID: id, SpaceID: spaceID, SourceKind: in.SourceKind, SourceID: in.SourceID,
 		SourceLabel: in.SourceLabel, Title: in.Title, ContentType: in.ContentType, Body: in.Body, PayloadRef: in.PayloadRef,
 		CorrelationID: in.CorrelationID, DedupKey: in.DedupKey, TrustedJson: string(trusted), SubscriptionID: in.Subscription,
-		Urgency: in.Urgency, ReceivedAt: tx.NowMicros(), CreatedBy: actor.ID, UpdatedAt: tx.NowMicros(), NoticeDeferred: b2i(deferred), Depth: in.AutomationDepth})
+		Urgency: in.Urgency, ReceivedAt: tx.NowMicros(), CreatedBy: actor.ID, UpdatedAt: tx.NowMicros(), NoticeDeferred: b2i(deferred), Depth: in.AutomationDepth,
+		SourceTokenID: in.SourceTokenID})
 	if err != nil {
 		return "", false, err
 	}
@@ -298,7 +303,7 @@ func (svc *Service) create(ctx context.Context, tx *store.Tx, actor audit.Actor,
 }
 
 func fromRow(r db.InboxItem) *Item {
-	it := &Item{ID: r.ID, SpaceID: r.SpaceID, SourceKind: r.SourceKind, SourceID: r.SourceID, SourceLabel: r.SourceLabel, Title: r.Title,
+	it := &Item{ID: r.ID, SpaceID: r.SpaceID, SourceKind: r.SourceKind, SourceID: r.SourceID, SourceLabel: r.SourceLabel, SourceTokenID: r.SourceTokenID, Title: r.Title,
 		ContentType: r.ContentType, Body: r.Body, PayloadRef: r.PayloadRef, CorrelationID: r.CorrelationID, DedupKey: r.DedupKey,
 		Subscription: r.SubscriptionID, Urgency: r.Urgency, Status: r.Status, StatusReason: r.StatusReason, LinkedKind: r.LinkedKind,
 		LinkedID: r.LinkedID, ReceivedAt: time.UnixMicro(r.ReceivedAt).UTC(), UpdatedAt: time.UnixMicro(r.UpdatedAt).UTC(), CreatedBy: r.CreatedBy,
@@ -311,10 +316,33 @@ func fromRow(r db.InboxItem) *Item {
 	return it
 }
 
+// Filer names who filed items for own-item reads (ADR-0117): one user through one API token. Only operator items
+// whose source is the user and whose source token is the token are theirs; the token ID is never empty.
+type Filer struct {
+	UserID, TokenID string
+}
+
+func (f Filer) valid() bool { return f.UserID != "" && f.TokenID != "" }
+
+// filed reports whether row r was filed by f.
+func (f Filer) filed(r db.InboxItem) bool {
+	return f.valid() && r.SourceKind == "operator" && r.SourceID == f.UserID && r.SourceTokenID == f.TokenID
+}
+
 // Get returns an item of a space with its attachments.
 func (svc *Service) Get(ctx context.Context, spaceID, id string) (*Item, error) {
+	return svc.get(ctx, spaceID, id, nil)
+}
+
+// GetFiled returns an item of a space only when f filed it (ADR-0117); any other item is not found, exactly like a
+// missing one.
+func (svc *Service) GetFiled(ctx context.Context, spaceID, id string, f Filer) (*Item, error) {
+	return svc.get(ctx, spaceID, id, &f)
+}
+
+func (svc *Service) get(ctx context.Context, spaceID, id string, f *Filer) (*Item, error) {
 	r, err := svc.s.R().GetInboxItem(ctx, id)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && r.SpaceID != spaceID) {
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (r.SpaceID != spaceID || f != nil && !f.filed(r))) {
 		return nil, errNotFound
 	} else if err != nil {
 		return nil, err
@@ -334,6 +362,18 @@ type Page struct {
 
 // List returns a page of a space's inbox, optionally filtered by status.
 func (svc *Service) List(ctx context.Context, spaceID, status, cursor string, limit int) (*Page, error) {
+	return svc.list(ctx, spaceID, nil, status, cursor, limit)
+}
+
+// ListFiled returns a page of the items of a space's inbox that f filed (ADR-0117), optionally filtered by status.
+func (svc *Service) ListFiled(ctx context.Context, spaceID string, f Filer, status, cursor string, limit int) (*Page, error) {
+	return svc.list(ctx, spaceID, &f, status, cursor, limit)
+}
+
+func (svc *Service) list(ctx context.Context, spaceID string, f *Filer, status, cursor string, limit int) (*Page, error) {
+	if f != nil && !f.valid() {
+		return nil, errNotFound
+	}
 	if status != "" && !statuses[status] {
 		return nil, apperr.New(apperr.CodeInvalid, "unknown status %q", status)
 	}
@@ -353,8 +393,15 @@ func (svc *Service) List(ctx context.Context, spaceID, status, cursor string, li
 		}
 		beforeID = id
 	}
-	rows, err := svc.s.R().ListInboxItems(ctx, db.ListInboxItemsParams{SpaceID: spaceID, Status: status, BeforeAt: beforeAt, BeforeID: beforeID,
-		Lim: int64(limit + 1)})
+	var rows []db.InboxItem
+	var err error
+	if f == nil {
+		rows, err = svc.s.R().ListInboxItems(ctx, db.ListInboxItemsParams{SpaceID: spaceID, Status: status, BeforeAt: beforeAt, BeforeID: beforeID,
+			Lim: int64(limit + 1)})
+	} else {
+		rows, err = svc.s.R().ListOwnInboxItems(ctx, db.ListOwnInboxItemsParams{SpaceID: spaceID, UserID: f.UserID, TokenID: f.TokenID,
+			Status: status, BeforeAt: beforeAt, BeforeID: beforeID, Lim: int64(limit + 1)})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -381,6 +428,31 @@ func (svc *Service) Counts(ctx context.Context, spaceID string) (map[string]int6
 		out[r.Status] = r.N
 	}
 	return out, nil
+}
+
+// CountsFiled returns the number of items per status among those f filed (ADR-0117).
+func (svc *Service) CountsFiled(ctx context.Context, spaceID string, f Filer) (map[string]int64, error) {
+	if !f.valid() {
+		return nil, errNotFound
+	}
+	rows, err := svc.s.R().CountOwnInboxByStatus(ctx, db.CountOwnInboxByStatusParams{SpaceID: spaceID, UserID: f.UserID, TokenID: f.TokenID})
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]int64{StatusNew: 0, StatusInProgress: 0, StatusDeferred: 0, StatusRejected: 0, StatusDone: 0}
+	for _, r := range rows {
+		out[r.Status] = r.N
+	}
+	return out, nil
+}
+
+// FiledTaskIDs returns the IDs of the tasks that the items f filed in a space are linked to (linked_kind task,
+// ADR-0117): what queue:read_own may read.
+func (svc *Service) FiledTaskIDs(ctx context.Context, spaceID string, f Filer) ([]string, error) {
+	if !f.valid() {
+		return nil, errNotFound
+	}
+	return svc.s.R().ListOwnLinkedTaskIDs(ctx, db.ListOwnLinkedTaskIDsParams{SpaceID: spaceID, UserID: f.UserID, TokenID: f.TokenID})
 }
 
 // StatusInput changes an item's processing status.

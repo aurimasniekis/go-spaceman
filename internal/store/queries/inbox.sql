@@ -1,7 +1,7 @@
 -- name: InsertInboxItem :execrows
 INSERT INTO inbox_items (id, space_id, source_kind, source_id, source_label, title, content_type, body, payload_ref, correlation_id,
-  dedup_key, trusted_json, subscription_id, urgency, received_at, created_by, updated_at, notice_deferred, depth)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  dedup_key, trusted_json, subscription_id, urgency, received_at, created_by, updated_at, notice_deferred, depth, source_token_id)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT DO NOTHING;
 
 -- name: GetInboxItem :one
@@ -20,6 +20,30 @@ LIMIT sqlc.arg(lim);
 
 -- name: CountInboxByStatus :many
 SELECT status, count(*) AS n FROM inbox_items WHERE space_id = ? GROUP BY status;
+
+-- Own-item reads (ADR-0117): only the operator items one user filed with one API token. The token ID is never empty
+-- here (the API grants the own scope only to API tokens).
+
+-- name: ListOwnInboxItems :many
+SELECT * FROM inbox_items
+WHERE space_id = sqlc.arg(space_id) AND source_kind = 'operator' AND source_id = sqlc.arg(user_id)
+  AND source_token_id = sqlc.arg(token_id) AND source_token_id <> ''
+  AND (sqlc.arg(status) = '' OR status = sqlc.arg(status))
+  AND (sqlc.arg(before_at) = 0 OR received_at < sqlc.arg(before_at) OR (received_at = sqlc.arg(before_at) AND id < sqlc.arg(before_id)))
+ORDER BY received_at DESC, id DESC
+LIMIT sqlc.arg(lim);
+
+-- name: CountOwnInboxByStatus :many
+SELECT status, count(*) AS n FROM inbox_items
+WHERE space_id = sqlc.arg(space_id) AND source_kind = 'operator' AND source_id = sqlc.arg(user_id)
+  AND source_token_id = sqlc.arg(token_id) AND source_token_id <> ''
+GROUP BY status;
+
+-- name: ListOwnLinkedTaskIDs :many
+SELECT DISTINCT linked_id FROM inbox_items
+WHERE space_id = sqlc.arg(space_id) AND source_kind = 'operator' AND source_id = sqlc.arg(user_id)
+  AND source_token_id = sqlc.arg(token_id) AND source_token_id <> '' AND linked_kind = 'task' AND linked_id <> ''
+ORDER BY linked_id;
 
 -- name: UpdateInboxStatus :execrows
 UPDATE inbox_items SET status = sqlc.arg(status), status_reason = sqlc.arg(status_reason), defer_until = sqlc.arg(defer_until),

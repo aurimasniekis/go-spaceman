@@ -2739,7 +2739,7 @@ export interface paths {
         };
         /**
          * List a space's inbox
-         * @description Newest first. Bodies are untrusted content.
+         * @description Newest first. Bodies are untrusted content. An API token with inbox:read_own instead of inbox:read gets only the items it filed, and counts of those.
          */
         get: operations["list-inbox"];
         put?: never;
@@ -2761,7 +2761,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get an inbox item with its attachments */
+        /**
+         * Get an inbox item with its attachments
+         * @description An API token with inbox:read_own instead of inbox:read gets only an item it filed; any other is not found.
+         */
         get: operations["get-inbox-item"];
         put?: never;
         post?: never;
@@ -4102,7 +4105,7 @@ export interface paths {
         };
         /**
          * A space's queue in its effective order
-         * @description Ready tasks carry the reasons they are not eligible now (waiting).
+         * @description Ready tasks carry the reasons they are not eligible now (waiting). An API token with queue:read_own instead of queue:read gets only the tasks the inbox items it filed are linked to, and no queue policy.
          */
         get: operations["list-tasks"];
         put?: never;
@@ -4124,7 +4127,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** A task */
+        /**
+         * A task
+         * @description An API token with queue:read_own instead of queue:read gets only a task an inbox item it filed is linked to; any other is not found.
+         */
         get: operations["get-task"];
         /** Edit a task */
         put: operations["update-task"];
@@ -4950,7 +4956,7 @@ export interface paths {
         put?: never;
         /**
          * Create an API token
-         * @description The token acts for you with the given grants, each of which must be within your own grants. Requests are authorized as both the token and you, so the token loses anything you lose.
+         * @description The token acts for you with the given grants, each of which must be within your own grants and, when you use a token, within that token's grants. A grant may list permissions of its role to narrow it to them (for example inbox:write, inbox:read_own and queue:read_own). Requests are authorized as both the token and you, so the token loses anything you lose.
          */
         post: operations["create-api-token"];
         delete?: never;
@@ -5845,6 +5851,14 @@ export interface components {
             last_seen_at: string;
             user_agent: string;
         };
+        AuthTokenGrantInput: {
+            /** @description A space ID, or "*" for every space and global administration */
+            domain: string;
+            /** @description Narrows the grant to these permissions of its role ("object:action", such as inbox:write or inbox:read_own). Each must be held by the role and effective in the domain; unknown names are refused. Omit for the whole role. */
+            permissions?: string[];
+            /** @enum {string} */
+            role: "viewer" | "operator" | "admin";
+        };
         AuthUser: {
             /**
              * Format: uri
@@ -5874,6 +5888,8 @@ export interface components {
         };
         AuthzGrant: {
             domain: string;
+            /** @description Set when the grant is narrowed to these permissions of its role (API tokens only) */
+            permissions?: string[];
             role: string;
             source: string;
             source_ref?: string;
@@ -6439,7 +6455,7 @@ export interface components {
             readonly $schema?: string;
             /** Format: int64 */
             expires_in_days?: number;
-            grants: components["schemas"]["AuthGrantInput"][];
+            grants: components["schemas"]["AuthTokenGrantInput"][];
             name: string;
             never_expires?: boolean;
         };
@@ -8908,6 +8924,8 @@ export interface components {
             /** @enum {string} */
             source_kind: "operator" | "worker" | "human_response" | "dreamer" | "kb" | "cross_space" | "event" | "webhook" | "schedule";
             source_label?: string;
+            /** @description The API token an operator item was filed with (ADR-0117) */
+            source_token_id?: string;
             space_id: string;
             /** @enum {string} */
             status: "new" | "in_progress" | "deferred" | "rejected" | "done";

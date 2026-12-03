@@ -115,17 +115,21 @@ func TestTelegramLinkFromSSOSessionHonoursLinkSSOGrants(t *testing.T) {
 			if l.MaxRole != "operator" {
 				t.Fatalf("link cap %q", l.MaxRole)
 			}
-			got := map[authz.Grant]bool{}
-			for _, g := range l.Grants {
-				got[authz.Grant{Role: g.Role, Domain: g.Domain}] = true
+			type grantKey struct {
+				Role   authz.Role
+				Domain string
 			}
-			viewerAll := authz.Grant{Role: authz.RoleViewer, Domain: "*"}
+			got := map[grantKey]bool{}
+			for _, g := range l.Grants {
+				got[grantKey{Role: g.Role, Domain: g.Domain}] = true
+			}
+			viewerAll := grantKey{Role: authz.RoleViewer, Domain: "*"}
 			if on {
 				if !l.ViaSSO || l.SSOUntil == nil || !l.SSOUntil.Equal(s.me.ExpiresAt) {
 					t.Fatalf("SSO link %+v, want via_sso until the session's absolute expiry %s", l, s.me.ExpiresAt)
 				}
-				want := map[authz.Grant]bool{viewerAll: true, {Role: authz.RoleOperator, Domain: s.space}: true}
-				if len(got) != 2 || !got[viewerAll] || !got[authz.Grant{Role: authz.RoleOperator, Domain: s.space}] {
+				want := map[grantKey]bool{viewerAll: true, {Role: authz.RoleOperator, Domain: s.space}: true}
+				if len(got) != 2 || !got[viewerAll] || !got[grantKey{Role: authz.RoleOperator, Domain: s.space}] {
 					t.Fatalf("link grants %v, want %v (SSO admin capped at operator)", got, want)
 				}
 				return

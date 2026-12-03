@@ -3,6 +3,7 @@ package authz
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -284,7 +285,7 @@ func TestCap(t *testing.T) {
 			t.Fatalf("Cap(%s) = %v, want %v", c.max, got, c.want)
 		}
 		for i := range got {
-			if got[i] != c.want[i] {
+			if !reflect.DeepEqual(got[i], c.want[i]) {
 				t.Fatalf("Cap(%s) = %v, want %v", c.max, got, c.want)
 			}
 			if !Covers(holder, got[i]) {
@@ -292,7 +293,7 @@ func TestCap(t *testing.T) {
 			}
 		}
 	}
-	if got := Cap([]Grant{{Role: RoleAdmin, Domain: Global}}, RoleOperator); len(got) != 1 || got[0] != (Grant{Role: RoleOperator, Domain: Global}) {
+	if got := Cap([]Grant{{Role: RoleAdmin, Domain: Global}}, RoleOperator); len(got) != 1 || !reflect.DeepEqual(got[0], Grant{Role: RoleOperator, Domain: Global}) {
 		t.Fatalf("a global admin capped to operator: %v", got)
 	}
 }

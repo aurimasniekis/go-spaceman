@@ -6,6 +6,32 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **Migration 0075** adds `role_grants.permissions` and `inbox_items.source_token_id`. Existing grants stay whole roles,
+  and existing inbox items are not any token's own items.
+
+### Added
+
+- **Scoped API token grants and own-item reads** (ADR-0117, security-relevant). A token grant may list `permissions` to
+  narrow its role to them, for example `{"role": "operator", "domain": "*", "permissions": ["inbox:write",
+  "inbox:read_own", "queue:read_own"]}`. Unknown permissions, permissions the role does not hold, and global-only
+  permissions in a space are refused. A narrowed grant counts as covered when its creator holds every listed permission
+  there. The new permissions `inbox:read_own` and `queue:read_own` let a token read only the inbox items it filed
+  itself (list, counts and get; any other item is not found) and only the tasks those items are linked to. Inbox items
+  record the token they were filed with (`source_token_id`), so two tokens of one user are kept apart. The CLI takes
+  `--grant ROLE[:SPACE]+PERMISSION...` on `spaceman token create`, and the web token list shows narrowed grants.
+  Grants without `permissions` behave as before.
+
+### Security
+
+- **A token can no longer mint a token broader than itself.** `POST /tokens` checked the new token's grants against
+  the user's grants only, so an API token could issue a token with its user's full grants. The grants are now also
+  checked against the issuing token's own grants, as SpaceMan MCP server tokens already were, and against the user's
+  grants as they are when the token is created (ADR-0117).
+- **Linking an inbox item to a task needs `queue:read`** in the space (`set-inbox-status` with `linked_kind: task`), so
+  a link cannot be used to read a task through `queue:read_own`.
+
 ## [0.1.22] - 2026-12-03
 
 This release merges #472, #473, #474 and #475. It is agent-side plus the web UI: the node agent carries the relocation and launch fixes, and central's image carries a relocation card that lists the warnings a relocation reports. **Upgrade the node agents, and upgrade central for the relocation warnings in the UI.** There are no migrations. There is no protocol bump: `internal/proto` has no new minor since v0.1.21 (`MaxMinor` stays 19), and the only wire change is an optional, additive `warnings` list on a relocation's prepared repositories.

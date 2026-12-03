@@ -109,16 +109,18 @@ func (c *Catalog) Select(sel Selection, grants []authz.Grant) ([]*Tool, error) {
 	return out, nil
 }
 
-// Reachable reports whether some grant could ever satisfy the tool's rule: the role holds the permission, in "*" for a
-// global rule or a global-only permission, in any domain for a space rule. The API still checks every call (token and
-// owner); this only keeps tools the token can never use out of the catalog.
+// Reachable reports whether some grant could ever satisfy the tool's rule: the grant holds the permission (its role, or
+// for a narrowed grant its list, ADR-0117), or a space rule's own-items permission, in "*" for a global rule or a
+// global-only permission, in any domain for a space rule. The API still checks every call (token and owner); this only
+// keeps tools the token can never use out of the catalog.
 func Reachable(t *Tool, grants []authz.Grant) bool {
 	if t.Rule.Session {
 		// A read filtered by the principal's grants (api.FilteredRead): any grant reaches it.
 		return len(grants) > 0
 	}
 	for _, g := range grants {
-		if !authz.RoleHas(g.Role, t.Rule.Perm) {
+		own := t.Rule.Space && t.Rule.Own != (authz.Permission{}) && authz.GrantHolds(g, t.Rule.Own)
+		if !authz.GrantHolds(g, t.Rule.Perm) && !own {
 			continue
 		}
 		if g.Domain == authz.Global || (t.Rule.Space && !t.Rule.Perm.GlobalOnly) {

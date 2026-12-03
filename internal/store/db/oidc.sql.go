@@ -12,7 +12,7 @@ import (
 
 const countSSOAdmins = `-- name: CountSSOAdmins :one
 SELECT count(DISTINCT u.id) FROM users u
-JOIN role_grants g ON g.subject = 'user:' || u.id AND g.role = 'admin' AND g.domain = '*'
+JOIN role_grants g ON g.subject = 'user:' || u.id AND g.role = 'admin' AND g.domain = '*' AND g.permissions = ''
 JOIN user_identities i ON i.user_id = u.id
 JOIN oidc_providers p ON p.id = i.provider_id AND p.enabled = 1
 WHERE u.enabled = 1

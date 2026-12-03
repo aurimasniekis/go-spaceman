@@ -16,7 +16,7 @@ Aliases: `tokens`.
 
 Create an API token for yourself; the secret is shown once.
 
-The token acts for you with the given grants, each within your own; it loses anything you lose. The root token cannot create API tokens (it is not a user).
+The token acts for you with the given grants, each within your own (and within the token you use, if any); it loses anything you lose. A grant may be narrowed to some permissions of its role with +PERMISSION: inbox:read_own and queue:read_own read only the inbox items the token filed and the tasks they are linked to. The root token cannot create API tokens (it is not a user).
 
 ```sh
 spaceman token create <name> [flags]
@@ -28,13 +28,14 @@ Example:
 
 ```sh
 spaceman token create terraform --grant admin --expires-in-days 90 --secret-file ~/.config/spaceman/terraform.token
+spaceman token create intake --grant 'operator:*+inbox:write+inbox:read_own+queue:read_own' --expires-in-days 90
 ```
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--expires-in-days` | integer |  | expiry in days, 1-366 (required unless --never-expires) |
 | `-f`, `--file` | string |  | request body as a JSON or YAML file (- reads standard input); flags override its fields |
-| `--grant` | string, repeatable |  | grant ROLE[:SPACE] (viewer, operator or admin; SPACE an ID or slug, default * = every space and global administration) (required) (repeatable or comma-separated) |
+| `--grant` | string, repeatable |  | grant ROLE[:SPACE][+PERMISSION...] (viewer, operator or admin; SPACE an ID or slug, default * = every space and global administration; +PERMISSION narrows the grant to those permissions of the role, e.g. operator:*+inbox:write+inbox:read_own) (required) (repeatable or comma-separated) |
 | `--idempotency-key` | string |  | Idempotency-Key to send (default: a fresh random key); reuse it to retry this create safely |
 | `--never-expires` | bool |  | no expiry |
 | `--secret-file` | string |  | write the one-time secret to this new file (mode 0600) instead of printing it |

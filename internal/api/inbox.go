@@ -7,14 +7,16 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 	"github.com/aurimasniekis/go-spaceman/internal/authz"
 	"github.com/aurimasniekis/go-spaceman/internal/inbox"
 )
 
 // InboxRules are the authorization rules of the inbox operations.
 var InboxRules = map[string]Rule{
-	"list-inbox":        InSpace(authz.InboxRead),
-	"get-inbox-item":    InSpace(authz.InboxRead),
+	// An API token holding inbox:read_own instead of inbox:read reads only the items it filed (ADR-0117).
+	"list-inbox":        InSpaceOwn(authz.InboxRead, authz.InboxReadOwn),
+	"get-inbox-item":    InSpaceOwn(authz.InboxRead, authz.InboxReadOwn),
 	"create-inbox-item": InSpace(authz.InboxWrite),
 	"set-inbox-status":  InSpace(authz.InboxWrite),
 }
@@ -52,27 +54,51 @@ func RegisterInbox(svc *inbox.Service) func(api huma.API, d *Deps) {
 	return func(api huma.API, d *Deps) {
 		tags := []string{"inbox"}
 		huma.Register(api, huma.Operation{OperationID: "list-inbox", Method: http.MethodGet, Path: "/spaces/{space_id}/inbox", Summary: "List a space's inbox",
-			Description: "Newest first. Bodies are untrusted content.", Tags: tags},
+			Description: "Newest first. Bodies are untrusted content. An API token with inbox:read_own instead of inbox:read gets only the items it filed, and counts of those.", Tags: tags},
 			func(ctx context.Context, in *struct {
 				SpacePath
 				Status string `query:"status" enum:"new,in_progress,deferred,rejected,done" required:"false"`
 				Cursor string `query:"cursor" maxLength:"200"`
 				Limit  int    `query:"limit" minimum:"1" maximum:"200" default:"50"`
 			}) (*struct{ Body InboxPage }, error) {
-				p, err := svc.List(ctx, in.SpaceID, in.Status, in.Cursor, in.Limit)
+				sc, err := ReadScopeFrom(ctx)
 				if err != nil {
 					return nil, d.fail(ctx, "inbox.list", err)
 				}
-				counts, err := svc.Counts(ctx, in.SpaceID)
+				var p *inbox.Page
+				var counts map[string]int64
+				if sc.Full {
+					p, err = svc.List(ctx, in.SpaceID, in.Status, in.Cursor, in.Limit)
+				} else {
+					p, err = svc.ListFiled(ctx, in.SpaceID, inbox.Filer{UserID: sc.UserID, TokenID: sc.TokenID}, in.Status, in.Cursor, in.Limit)
+				}
+				if err != nil {
+					return nil, d.fail(ctx, "inbox.list", err)
+				}
+				if sc.Full {
+					counts, err = svc.Counts(ctx, in.SpaceID)
+				} else {
+					counts, err = svc.CountsFiled(ctx, in.SpaceID, inbox.Filer{UserID: sc.UserID, TokenID: sc.TokenID})
+				}
 				if err != nil {
 					return nil, d.fail(ctx, "inbox.counts", err)
 				}
 				return &struct{ Body InboxPage }{Body: InboxPage{Items: p.Items, NextCursor: p.NextCursor, Counts: counts}}, nil
 			})
 		huma.Register(api, huma.Operation{OperationID: "get-inbox-item", Method: http.MethodGet, Path: "/spaces/{space_id}/inbox/{item_id}",
-			Summary: "Get an inbox item with its attachments", Tags: tags},
+			Summary: "Get an inbox item with its attachments", Description: "An API token with inbox:read_own instead of inbox:read gets only an item it filed; any other is not found.",
+			Tags: tags},
 			func(ctx context.Context, in *InboxItemPath) (*inboxItemOut, error) {
-				it, err := svc.Get(ctx, in.SpaceID, in.ItemID)
+				sc, err := ReadScopeFrom(ctx)
+				if err != nil {
+					return nil, d.fail(ctx, "inbox.get", err)
+				}
+				var it *inbox.Item
+				if sc.Full {
+					it, err = svc.Get(ctx, in.SpaceID, in.ItemID)
+				} else {
+					it, err = svc.GetFiled(ctx, in.SpaceID, in.ItemID, inbox.Filer{UserID: sc.UserID, TokenID: sc.TokenID})
+				}
 				if err != nil {
 					return nil, d.fail(ctx, "inbox.get", err)
 				}
@@ -93,7 +119,7 @@ func RegisterInbox(svc *inbox.Service) func(api huma.API, d *Deps) {
 				}
 				it, _, err := Idempotent(ctx, d, "create-inbox-item", in.IdempotencyKey, map[string]any{"space": in.SpaceID, "body": in.Body}, false,
 					func() (*inbox.Item, error) {
-						it, _, err := svc.Create(ctx, Actor(ctx), in.SpaceID, inbox.CreateInput{SourceKind: "operator", SourceID: Actor(ctx).ID, SourceLabel: label,
+						it, _, err := svc.Create(ctx, Actor(ctx), in.SpaceID, inbox.CreateInput{SourceKind: "operator", SourceID: Actor(ctx).ID, SourceLabel: label, SourceTokenID: p.TokenID,
 							Title: in.Body.Title, ContentType: in.Body.ContentType, Body: in.Body.Body, Urgency: in.Body.Urgency,
 							AttachmentIDs: in.Body.AttachmentIDs, CorrelationID: in.Body.CorrelationID,
 							Trusted: map[string]any{"via": p.Method}})
@@ -121,6 +147,13 @@ func RegisterInbox(svc *inbox.Service) func(api huma.API, d *Deps) {
 				v, err := in.Version()
 				if err != nil {
 					return nil, d.fail(ctx, "inbox.status", err)
+				}
+				// Linking an item to a task makes the task readable to queue:read_own holders who filed the item (ADR-0117),
+				// so only a principal that can read the whole queue may set such a link.
+				if in.Body.LinkedKind == "task" {
+					if p := PrincipalFrom(ctx); d.Authz == nil || p == nil || !d.Authz.AllowedAll(p.Subjects(), in.SpaceID, authz.QueueRead) {
+						return nil, d.fail(ctx, "inbox.status", apperr.New(apperr.CodeForbidden, "linking an item to a task needs queue:read"))
+					}
 				}
 				it, err := svc.SetStatus(ctx, Actor(ctx), in.SpaceID, in.ItemID, v, inbox.StatusInput{Status: in.Body.Status, Reason: in.Body.Reason,
 					DeferUntil: in.Body.DeferUntil, LinkedKind: in.Body.LinkedKind, LinkedID: in.Body.LinkedID})

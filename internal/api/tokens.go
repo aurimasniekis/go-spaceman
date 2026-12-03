@@ -51,20 +51,21 @@ func registerTokens(api huma.API, d *Deps) {
 		})
 
 	huma.Register(api, huma.Operation{OperationID: "create-api-token", Method: http.MethodPost, Path: "/tokens", Summary: "Create an API token",
-		Description: "The token acts for you with the given grants, each of which must be within your own grants. Requests are " +
-			"authorized as both the token and you, so the token loses anything you lose.",
+		Description: "The token acts for you with the given grants, each of which must be within your own grants and, when you use a token, " +
+			"within that token's grants. A grant may list permissions of its role to narrow it to them (for example inbox:write, inbox:read_own " +
+			"and queue:read_own). Requests are authorized as both the token and you, so the token loses anything you lose.",
 		Tags: tags, DefaultStatus: http.StatusCreated},
 		func(ctx context.Context, in *struct {
 			IdempotencyKey
 			Body struct {
-				Name          string            `json:"name" minLength:"1" maxLength:"100"`
-				Grants        []auth.GrantInput `json:"grants" minItems:"1" maxItems:"64"`
-				ExpiresInDays int               `json:"expires_in_days,omitempty" minimum:"0" maximum:"366"`
-				NeverExpires  bool              `json:"never_expires,omitempty"`
+				Name          string                 `json:"name" minLength:"1" maxLength:"100"`
+				Grants        []auth.TokenGrantInput `json:"grants" minItems:"1" maxItems:"64"`
+				ExpiresInDays int                    `json:"expires_in_days,omitempty" minimum:"0" maximum:"366"`
+				NeverExpires  bool                   `json:"never_expires,omitempty"`
 			}
 		}) (*struct{ Body CreatedToken }, error) {
 			res, _, err := Idempotent(ctx, d, "create-api-token", in.IdempotencyKey, in.Body, true, func() (*CreatedToken, error) {
-				t, secret, err := d.Auth.CreateAPIToken(ctx, PrincipalFrom(ctx), in.Body.Name, in.Body.Grants,
+				t, secret, err := d.Auth.CreateScopedAPIToken(ctx, PrincipalFrom(ctx), in.Body.Name, in.Body.Grants,
 					time.Duration(in.Body.ExpiresInDays)*24*time.Hour, in.Body.NeverExpires)
 				if err != nil {
 					return nil, err

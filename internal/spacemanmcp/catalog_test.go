@@ -3,6 +3,7 @@ package spacemanmcp_test
 import (
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -386,7 +387,7 @@ func TestPresetsAreDeterministic(t *testing.T) {
 	if len(admin) <= len(operate) || len(operate) <= len(read) || !slices.Contains(read, "get_space") || slices.Contains(read, "create_task") {
 		t.Errorf("read %d, operate %d, admin %d", len(read), len(operate), len(admin))
 	}
-	if spacemanmcp.DefaultPreset != spacemanmcp.PresetAdmin || spacemanmcp.PresetAdmin.Grants("")[0] != global[0] {
+	if spacemanmcp.DefaultPreset != spacemanmcp.PresetAdmin || !reflect.DeepEqual(spacemanmcp.PresetAdmin.Grants("")[0], global[0]) {
 		t.Error("the default preset is not admin@*")
 	}
 	custom := sel(spacemanmcp.Selection{Preset: spacemanmcp.PresetCustom, Tools: []string{"save_harness_profile", "get_space"}})

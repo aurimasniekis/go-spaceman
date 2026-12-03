@@ -302,6 +302,9 @@
   - **What root cannot do.** Root cannot issue API tokens, since it is not a user. Root authority does not bypass service-level invariants.
   - **API tokens.** Each token carries its own grant set, and each grant must be covered by the creator's grants (`authz.Covers`). Requests are
     authorized as both token and creator (`AllowedAll`), so a token loses whatever its creator loses.
+    *Amended 2026-12-03 (ADR-0117):* a token grant may be narrowed to some permissions of its role, and is then covered
+    when the creator holds every listed permission there; when a token issues a token, its grants must also be covered
+    by the issuing token's own grants.
   - **MFA.** TOTP is mandatory for local accounts holding any operator or admin grant, and for all local accounts when `auth.require_totp` is on
     (the production default).
 - **Consequences:**
@@ -9100,6 +9103,81 @@
      context for the packages outside the agent).
 - **Rejected:** a per-pass status time budget (it bounds the cost but keeps paying it on every sync and leaves worktrees
   unchecked); refreshing under the worktree lock (it would block launches for the length of a refresh).
+
+### ADR-0117 — Scoped API token grants and own-item reads (`inbox:read_own`, `queue:read_own`) (security-relevant change)
+
+- **Status:** Accepted, 2026-12-03 (v0.1.23; the operator approved the change). Implemented and tested with simulated
+  evidence (unit tests, HTTP and external-MCP-endpoint tests against a real central). **Security-relevant change**: it
+  adds a way to hold *less* than a role, closes a token-minting gap, and records the token-parenting rules that had no
+  ADR. Nothing an existing grant allows changes.
+- **Context:**
+  - An external service needs an API token that files inbox items in every space and reads back only what it filed. A
+    grant was a role (viewer < operator < admin) in a domain (ADR-0004, ADR-0019), so the nearest grant was operator in
+    `*`, which also allows run control, queue writes, messages and more.
+  - **Gap found while designing this:** `CreateAPIToken` checked a new token's grants against its user's grants only.
+    `create-api-token` skips step-up for bearer tokens, so any (top-level) API token could mint a token with its user's
+    full grants, broader than itself. `CreateInternalTokenTx` (ADR-0063) already checked the issuing token's grants too.
+  - **Token parenting had no ADR** (code comments cited ADR-0058, which is about shared Git SSH keys). The rules, in
+    place since the token table was created (migration 0002, `parent_token_id`): a user's top-level API token may issue
+    tokens, which it parents; a token issued by a token may not issue tokens; revoking a token revokes the tokens it
+    issued (`RevokeAPITokenTx`); internal tokens (ADR-0063) also never outlive the token that issued them. This ADR is
+    their reference from now on.
+- **Decision:**
+  1. **Scoped grants.** An API token grant may carry `permissions`, a list of `object:action` names that narrows its role
+     to those permissions. It is stored in `role_grants.permissions` (migration 0075; comma-separated, sorted, `''` for
+     the whole role). Only `POST /tokens` (`auth.TokenGrantInput`) accepts a list: user, SSO, Telegram and internal
+     token grants stay whole roles.
+  2. **Validation fails closed** (`authz.ScopePermissions`): the list names at least one and at most 32 permissions;
+     every name must be in the permission catalog (`authz.PermissionByName`, kept complete by
+     `TestCatalogListsEveryPermission`), be held by the grant's role (`RoleHas`), and be effective in the grant's domain
+     (a global-only permission only in `*`). No wildcards. Two different entries for the same role and domain are
+     refused (one grant per role and domain); identical entries merge.
+  3. **Enforcement.** A narrowed grant is loaded into Casbin as a synthetic role (`scoped:<role>/<list>`) whose policy
+     rows are exactly the listed permissions. It is never a built-in role, so `RolesIn`, `HoldsRole` (human-action type
+     permissions, Telegram view roles) and `Cap` never count it as its role. A stored list that does not validate (now)
+     loads as no grant at all. Requests stay authorized as both token and user (`AllowedAll`).
+  4. **Coverage (ADR-0019, amended).** A whole-role grant is covered as before, by a whole-role grant of an equal or
+     stronger role in the same domain or `*`; a narrowed grant never covers one. A narrowed grant is covered when, for
+     every listed permission, some holder grant in the same domain or `*` holds it (a whole role that has it, or a
+     narrowed grant that lists it). The role of a narrowed grant is only an upper bound on what it may list.
+  5. **Issuing token coverage (the gap).** `CreateAPIToken` now checks every grant, inside its transaction, against the
+     user's grants as they are now and, when a token issues the new one, against that token's own grants, exactly as
+     `CreateInternalTokenTx` does. A token can never mint a token broader than itself.
+  6. **Own-item reads.** New viewer permissions `inbox:read_own` and `queue:read_own` (so every role holds them and a
+     narrowed grant of any role may list them). A rule may name an own-items permission next to its permission
+     (`api.InSpaceOwn`): an **API token** that lacks the permission but holds the own-items one may call the operation, and
+     the middleware gives the handler an own read scope (user and token); with the full permission the scope is full.
+     A handler refuses a request without a scope. Only `list-inbox`, `get-inbox-item`, `list-tasks` and `get-task` have
+     one (`TestOwnRulesFilter`).
+     - **Inbox:** only items with `source_kind = 'operator'`, `source_id` = the token's user and the new
+       `inbox_items.source_token_id` = the token, recorded when an item is created with a token (migration 0075). Two
+       tokens of one user are therefore kept apart; items from before the migration, and items filed from a session,
+       have no token and are nobody's own items. List, counts and get are filtered; any other item is **404 not found**,
+       exactly like a missing one.
+     - **Queue:** only tasks the token's own items are linked to (`linked_kind = 'task'`); any other task is 404. The
+       queue policy is not returned to an own scope.
+     - **Linking needs `queue:read`.** `set-inbox-status` with `linked_kind = task` is refused without `queue:read` in
+       the space: otherwise a token holding `inbox:write` and `queue:read_own` could link its own item to any task and
+       read it.
+     - Holding `inbox:read` or `queue:read` still gives full access. Every other operation that needs `inbox:read` or
+       `queue:read` (attention, Telegram notifications, `queue-next`, `queue-decisions`) refuses an own-items-only token.
+  7. **Surfaces.** HTTP and OpenAPI (`permissions` on token grants, `source_token_id` on inbox items), the generated web
+     client, the CLI (`spaceman token create --grant ROLE[:SPACE]+PERMISSION...`, shown the same way by `token list`),
+     and the external MCP endpoint, whose catalog offers a tool when a grant holds its permission or, for these reads,
+     its own-items permission (calls go through the same rules). The web UI shows narrowed grants; creating them there
+     is a follow-up.
+- **Example:** `{"role": "operator", "domain": "*", "permissions": ["inbox:write", "inbox:read_own", "queue:read_own"]}`
+  files inbox items in every space, reads back only those, and reads the tasks they became. It cannot read the space,
+  runs, other items or tasks, write tasks or messages, or mint a broader token.
+- **Consequences and residual risk:**
+  - `inbox:write` still changes the status of any item of the space (`set-inbox-status`), not only the token's own; an
+    own-write permission would be a separate change.
+  - Task fields can name other tasks (parent, dependencies) by ID; an own-scope reader sees those IDs, not the tasks.
+  - A token issued by an API token may expire after it (only internal tokens are capped at their parent's expiry);
+    revocation still cascades. Unchanged by this ADR.
+- **Rejected:** a separate permission-only grant type without a role (the role keeps the existing ceiling and display);
+  filtering tasks by their origin item only (it misses an item linked to existing work); hand-written checks in the
+  handlers instead of a rule (the middleware sets the scope from Casbin, and the handler only applies it).
 
 ## 2. Open items and unresolved contracts
 
