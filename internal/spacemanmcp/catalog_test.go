@@ -3,6 +3,7 @@ package spacemanmcp_test
 import (
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -386,7 +387,7 @@ func TestPresetsAreDeterministic(t *testing.T) {
 	if len(admin) <= len(operate) || len(operate) <= len(read) || !slices.Contains(read, "get_space") || slices.Contains(read, "create_task") {
 		t.Errorf("read %d, operate %d, admin %d", len(read), len(operate), len(admin))
 	}
-	if spacemanmcp.DefaultPreset != spacemanmcp.PresetAdmin || spacemanmcp.PresetAdmin.Grants("")[0] != global[0] {
+	if spacemanmcp.DefaultPreset != spacemanmcp.PresetAdmin || !reflect.DeepEqual(spacemanmcp.PresetAdmin.Grants("")[0], global[0]) {
 		t.Error("the default preset is not admin@*")
 	}
 	custom := sel(spacemanmcp.Selection{Preset: spacemanmcp.PresetCustom, Tools: []string{"save_harness_profile", "get_space"}})
@@ -401,6 +402,35 @@ func TestPresetsAreDeterministic(t *testing.T) {
 		if _, err := c.Select(bad, global); err == nil {
 			t.Errorf("selection %+v accepted", bad)
 		}
+	}
+}
+
+// A narrowed grant reaches an operation through its own-items permission only when it holds it (ADR-0117): inbox:write
+// alone gives no list_inbox or get_inbox_item, adding inbox:read_own does.
+func TestReachableOwnClauseNeedsOwnPermission(t *testing.T) {
+	t.Parallel()
+	c := catalog(t)
+	g := func(perms ...string) []authz.Grant {
+		return []authz.Grant{{Role: authz.RoleOperator, Domain: authz.Global, Permissions: perms}}
+	}
+	for _, name := range []string{"list_inbox", "get_inbox_item"} {
+		tl, ok := c.Tool(name)
+		if !ok {
+			t.Fatalf("no tool %s", name)
+		}
+		if spacemanmcp.Reachable(tl, g("inbox:write")) {
+			t.Errorf("%s reachable with inbox:write alone", name)
+		}
+		if !spacemanmcp.Reachable(tl, g("inbox:write", "inbox:read_own")) {
+			t.Errorf("%s not reachable with inbox:read_own", name)
+		}
+	}
+	sel, err := c.Select(spacemanmcp.Selection{Tools: []string{"list_inbox", "create_inbox_item"}}, g("inbox:write"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := names(sel); slices.Contains(n, "list_inbox") || !slices.Contains(n, "create_inbox_item") {
+		t.Errorf("catalog for inbox:write alone: %v", n)
 	}
 }
 

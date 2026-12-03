@@ -643,6 +643,7 @@ type InboxItem struct {
 	Version        int64
 	NoticeDeferred int64
 	Depth          int64
+	SourceTokenID  string
 }
 
 type KbProposal struct {
@@ -1126,13 +1127,14 @@ type RetentionPass struct {
 }
 
 type RoleGrant struct {
-	Subject   string
-	Role      string
-	Domain    string
-	Source    string
-	SourceRef string
-	CreatedAt int64
-	CreatedBy string
+	Subject     string
+	Role        string
+	Domain      string
+	Source      string
+	SourceRef   string
+	CreatedAt   int64
+	CreatedBy   string
+	Permissions string
 }
 
 type RoleTemplate struct {

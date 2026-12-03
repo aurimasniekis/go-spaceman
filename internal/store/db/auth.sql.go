@@ -29,7 +29,7 @@ func (q *Queries) AdvanceTOTPStep(ctx context.Context, arg AdvanceTOTPStepParams
 
 const countEnabledGlobalAdmins = `-- name: CountEnabledGlobalAdmins :one
 SELECT count(DISTINCT u.id) FROM users u JOIN role_grants g ON g.subject = 'user:' || u.id
-WHERE u.enabled = 1 AND g.role = 'admin' AND g.domain = '*'
+WHERE u.enabled = 1 AND g.role = 'admin' AND g.domain = '*' AND g.permissions = ''
 `
 
 func (q *Queries) CountEnabledGlobalAdmins(ctx context.Context) (int64, error) {
@@ -498,18 +498,19 @@ func (q *Queries) InsertRecoveryCode(ctx context.Context, arg InsertRecoveryCode
 }
 
 const insertRoleGrant = `-- name: InsertRoleGrant :exec
-INSERT INTO role_grants (subject, role, domain, source, source_ref, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)
+INSERT INTO role_grants (subject, role, domain, source, source_ref, created_at, created_by, permissions) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT DO NOTHING
 `
 
 type InsertRoleGrantParams struct {
-	Subject   string
-	Role      string
-	Domain    string
-	Source    string
-	SourceRef string
-	CreatedAt int64
-	CreatedBy string
+	Subject     string
+	Role        string
+	Domain      string
+	Source      string
+	SourceRef   string
+	CreatedAt   int64
+	CreatedBy   string
+	Permissions string
 }
 
 func (q *Queries) InsertRoleGrant(ctx context.Context, arg InsertRoleGrantParams) error {
@@ -521,6 +522,7 @@ func (q *Queries) InsertRoleGrant(ctx context.Context, arg InsertRoleGrantParams
 		arg.SourceRef,
 		arg.CreatedAt,
 		arg.CreatedBy,
+		arg.Permissions,
 	)
 	return err
 }
@@ -810,7 +812,7 @@ func (q *Queries) ListPendingInvitations(ctx context.Context, now int64) ([]OneT
 }
 
 const listRoleGrants = `-- name: ListRoleGrants :many
-SELECT subject, role, domain, source, source_ref, created_at, created_by FROM role_grants ORDER BY subject, domain, role
+SELECT subject, role, domain, source, source_ref, created_at, created_by, permissions FROM role_grants ORDER BY subject, domain, role
 `
 
 func (q *Queries) ListRoleGrants(ctx context.Context) ([]RoleGrant, error) {
@@ -830,6 +832,7 @@ func (q *Queries) ListRoleGrants(ctx context.Context) ([]RoleGrant, error) {
 			&i.SourceRef,
 			&i.CreatedAt,
 			&i.CreatedBy,
+			&i.Permissions,
 		); err != nil {
 			return nil, err
 		}
@@ -845,7 +848,7 @@ func (q *Queries) ListRoleGrants(ctx context.Context) ([]RoleGrant, error) {
 }
 
 const listRoleGrantsBySubject = `-- name: ListRoleGrantsBySubject :many
-SELECT subject, role, domain, source, source_ref, created_at, created_by FROM role_grants WHERE subject = ? ORDER BY domain, role, source
+SELECT subject, role, domain, source, source_ref, created_at, created_by, permissions FROM role_grants WHERE subject = ? ORDER BY domain, role, source
 `
 
 func (q *Queries) ListRoleGrantsBySubject(ctx context.Context, subject string) ([]RoleGrant, error) {
@@ -865,6 +868,7 @@ func (q *Queries) ListRoleGrantsBySubject(ctx context.Context, subject string) (
 			&i.SourceRef,
 			&i.CreatedAt,
 			&i.CreatedBy,
+			&i.Permissions,
 		); err != nil {
 			return nil, err
 		}

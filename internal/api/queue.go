@@ -15,8 +15,10 @@ import (
 
 // QueueRules are the authorization rules of the queue operations.
 var QueueRules = map[string]Rule{
-	"list-tasks":            InSpace(authz.QueueRead),
-	"get-task":              InSpace(authz.QueueRead),
+	// An API token holding queue:read_own instead of queue:read reads only the tasks its own inbox items are linked to
+	// (ADR-0117).
+	"list-tasks":            InSpaceOwn(authz.QueueRead, authz.QueueReadOwn),
+	"get-task":              InSpaceOwn(authz.QueueRead, authz.QueueReadOwn),
 	"queue-next":            InSpace(authz.QueueRead),
 	"queue-decisions":       InSpace(authz.QueueRead),
 	"create-task":           InSpace(authz.QueueWrite),
@@ -31,6 +33,25 @@ var QueueRules = map[string]Rule{
 	// Confirming an incident proposal and resuming preempted work are operator decisions (SM-QUEUE-009, ADR-0050).
 	"decide-incident": InSpace(authz.QueueWrite),
 	"resume-task":     InSpace(authz.QueueWrite),
+}
+
+// errTaskNotFound is how a task outside an own-items read scope is refused: exactly like a missing one (ADR-0117).
+var errTaskNotFound = apperr.New(apperr.CodeNotFound, "task not found")
+
+// filedTasks returns the IDs of the tasks the inbox items of an own read scope are linked to (ADR-0117).
+func filedTasks(ctx context.Context, ib *inbox.Service, spaceID string, sc ReadScope) (map[string]bool, error) {
+	if ib == nil {
+		return nil, errTaskNotFound
+	}
+	ids, err := ib.FiledTaskIDs(ctx, spaceID, inbox.Filer{UserID: sc.UserID, TokenID: sc.TokenID})
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out, nil
 }
 
 // TaskPath identifies a task.
@@ -80,16 +101,44 @@ func RegisterQueue(svc *queue.Service, ib *inbox.Service) func(api huma.API, d *
 	return func(api huma.API, d *Deps) {
 		tags := []string{"queue"}
 		huma.Register(api, huma.Operation{OperationID: "list-tasks", Method: http.MethodGet, Path: "/spaces/{space_id}/tasks", Summary: "A space's queue in its effective order",
-			Description: "Ready tasks carry the reasons they are not eligible now (waiting).", Tags: tags},
+			Description: "Ready tasks carry the reasons they are not eligible now (waiting). An API token with queue:read_own instead of " +
+				"queue:read gets only the tasks the inbox items it filed are linked to, and no queue policy.", Tags: tags},
 			func(ctx context.Context, in *SpacePath) (*struct{ Body QueueOut }, error) {
+				sc, err := ReadScopeFrom(ctx)
+				if err != nil {
+					return nil, d.fail(ctx, "queue.list", err)
+				}
 				l, p, err := svc.List(ctx, in.SpaceID)
 				if err != nil {
 					return nil, d.fail(ctx, "queue.list", err)
 				}
+				if !sc.Full {
+					own, err := filedTasks(ctx, ib, in.SpaceID, sc)
+					if err != nil {
+						return nil, d.fail(ctx, "queue.list", err)
+					}
+					l = slices.DeleteFunc(l, func(t *queue.Task) bool { return !own[t.ID] })
+					p = queue.Policy{}
+				}
 				return &struct{ Body QueueOut }{Body: QueueOut{Tasks: l, Policy: p}}, nil
 			})
-		huma.Register(api, huma.Operation{OperationID: "get-task", Method: http.MethodGet, Path: "/spaces/{space_id}/tasks/{task_id}", Summary: "A task", Tags: tags},
+		huma.Register(api, huma.Operation{OperationID: "get-task", Method: http.MethodGet, Path: "/spaces/{space_id}/tasks/{task_id}", Summary: "A task",
+			Description: "An API token with queue:read_own instead of queue:read gets only a task an inbox item it filed is linked to; any other is not found.",
+			Tags:        tags},
 			func(ctx context.Context, in *TaskPath) (*taskOut, error) {
+				sc, err := ReadScopeFrom(ctx)
+				if err != nil {
+					return nil, d.fail(ctx, "queue.get", err)
+				}
+				if !sc.Full {
+					own, err := filedTasks(ctx, ib, in.SpaceID, sc)
+					if err != nil {
+						return nil, d.fail(ctx, "queue.get", err)
+					}
+					if !own[in.TaskID] {
+						return nil, d.fail(ctx, "queue.get", errTaskNotFound)
+					}
+				}
 				t, err := svc.Get(ctx, in.SpaceID, in.TaskID)
 				if err != nil {
 					return nil, d.fail(ctx, "queue.get", err)

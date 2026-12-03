@@ -67,7 +67,30 @@ Every edit is audited (`user.profile_updated`, with the old and new email).
 
 Users create API tokens (`spaceman_at_…`) on the **API tokens** page. Each token has its own grants, every one of which
 must be within the creator's own grants, and an expiry (or none). A request with a token is allowed only when both the
-token and its creator are allowed, so a token loses whatever its creator loses. Tokens are shown once.
+token and its creator are allowed, so a token loses whatever its creator loses. Tokens are shown once. A token used to
+create another token limits it too: every grant must also be within that token's own grants.
+
+### Narrowed grants and own-item reads
+
+A token grant can list `permissions` to narrow its role to those permissions only (ADR-0117). Each name is
+`object:action` and must be a permission the role holds; global-only permissions such as `node:read` work only in `*`.
+Unknown names are refused. A narrowed grant is within the creator's grants when the creator holds every listed
+permission in that domain.
+
+Two permissions exist for narrowed grants: `inbox:read_own` reads only the inbox items the token filed itself (other
+items are not found, including items another token of the same user filed), and `queue:read_own` reads only the tasks
+those items are linked to. With `inbox:read` or `queue:read` a token reads everything, as before. Linking an inbox item
+to a task needs `queue:read`.
+
+A token for a service that files inbox items in every space and reads back only its own:
+
+```sh
+spaceman token create intake --grant 'operator:*+inbox:write+inbox:read_own+queue:read_own' --expires-in-days 90
+```
+
+Over the API, the same grant is `{"role": "operator", "domain": "*", "permissions": ["inbox:write", "inbox:read_own",
+"queue:read_own"]}` in `POST /api/v1/tokens`. Narrowed tokens are created through the API and the CLI for now; the
+**API tokens** page lists them with their permissions.
 
 <Shot name="auth-tokens" alt="API tokens page listing terraform-ci and grafana-readonly with their grants" caption="Scoped API tokens" />
 

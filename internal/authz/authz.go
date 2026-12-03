@@ -55,7 +55,33 @@ type Grant struct {
 	Domain    string `json:"domain"`
 	Source    string `json:"source"`
 	SourceRef string `json:"source_ref,omitempty"`
+	// Permissions narrows the role to these permissions ("object:action", sorted) when set (ADR-0117): only API token
+	// grants carry one. Empty means the whole role.
+	Permissions []string `json:"permissions,omitempty" doc:"Set when the grant is narrowed to these permissions of its role (API tokens only)"`
 }
+
+// Narrowed reports whether the grant is limited to a permission list (ADR-0117).
+func (g Grant) Narrowed() bool { return len(g.Permissions) > 0 }
+
+// scopedPrefix starts the name of the synthetic Casbin role a narrowed grant is loaded as. It is never a built-in role,
+// so RolesIn, HoldsRole and anything else that asks for a role never count a narrowed grant as its role.
+const scopedPrefix = "scoped:"
+
+// scopedRole names the synthetic role of a grant of r narrowed to perms (sorted, validated).
+func scopedRole(r Role, perms []string) string {
+	return scopedPrefix + string(r) + "/" + strings.Join(perms, ",")
+}
+
+// SplitPermissions parses a stored permission list (role_grants.permissions: comma-separated, "" for none).
+func SplitPermissions(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, ",")
+}
+
+// JoinPermissions renders a permission list for storage (role_grants.permissions).
+func JoinPermissions(perms []string) string { return strings.Join(perms, ",") }
 
 // GrantLoader reads every grant (the store reader in production).
 type GrantLoader interface {
@@ -159,11 +185,13 @@ func (en *Engine) Domains(subject string) []string {
 	return out
 }
 
-// RolesIn returns subject's roles effective in domain (grants in the domain plus global grants).
+// RolesIn returns subject's roles effective in domain (grants in the domain plus global grants). Narrowed grants
+// (ADR-0117) are not roles and are left out.
 func (en *Engine) RolesIn(subject, domain string) []Role {
 	var out []Role
 	for _, r := range en.grouping(subject) {
-		if len(r) >= 3 && (r[2] == domain || r[2] == Global) && !slices.Contains(out, Role(r[1])) {
+		// A narrowed grant's synthetic role is not a role (ADR-0117): it never counts as one.
+		if len(r) >= 3 && Role(r[1]).Valid() && (r[2] == domain || r[2] == Global) && !slices.Contains(out, Role(r[1])) {
 			out = append(out, Role(r[1]))
 		}
 	}
@@ -199,14 +227,53 @@ func (en *Engine) grouping(subject string) [][]string {
 }
 
 // Covers reports whether holder's grants include every permission of want (used to keep token scopes within their
-// creator's grants): for each wanted grant, holder must hold an equal or stronger role in the same domain or in "*".
+// creator's grants, ADR-0019). A whole-role grant is covered by a whole-role grant of an equal or stronger role in the
+// same domain or in "*"; a narrowed grant never covers it. A narrowed grant (ADR-0117) is covered when, for each
+// permission it lists, some holder grant in the same domain or in "*" holds that permission: a whole-role grant whose
+// role has it, or a narrowed grant that lists it. Anything malformed (an unknown role, a list that does not validate)
+// is not covered.
 func Covers(holder []Grant, want Grant) bool {
-	for _, h := range holder {
-		if (h.Domain == want.Domain || h.Domain == Global) && h.Role.atLeast(want.Role) {
-			return true
+	if !want.Narrowed() {
+		for _, h := range holder {
+			if !h.Narrowed() && (h.Domain == want.Domain || h.Domain == Global) && h.Role.atLeast(want.Role) {
+				return true
+			}
+		}
+		return false
+	}
+	perms, err := ScopePermissions(want.Role, want.Domain, want.Permissions)
+	if err != nil || !slices.Equal(perms, want.Permissions) {
+		return false // only a canonical (sorted, de-duplicated) list, as it is stored
+	}
+	for _, name := range perms {
+		p, _ := PermissionByName(name)
+		if !slices.ContainsFunc(holder, func(h Grant) bool { return (h.Domain == want.Domain || h.Domain == Global) && holds(h, p) }) {
+			return false
 		}
 	}
-	return false
+	return true
+}
+
+// GrantHolds reports whether grant h holds permission p: its role has it and, for a narrowed grant (ADR-0117), its
+// list names it (a narrowed grant whose list or domain does not validate holds nothing). Like RoleHas, it does not ask
+// whether p is effective in h's domain.
+func GrantHolds(h Grant, p Permission) bool {
+	if !h.Narrowed() {
+		return RoleHas(h.Role, p)
+	}
+	return holds(h, p)
+}
+
+// holds reports whether grant h holds permission p (in its own domain).
+func holds(h Grant, p Permission) bool {
+	if !h.Role.Valid() || !ValidDomain(h.Domain) {
+		return false
+	}
+	if !h.Narrowed() {
+		return RoleHas(h.Role, p)
+	}
+	perms, err := ScopePermissions(h.Role, h.Domain, h.Permissions)
+	return err == nil && slices.Contains(perms, p.String())
 }
 
 // Cap lowers holder's grants to at most max (a Telegram link's cap, ADR-0083 decision 3): one grant per domain the
@@ -218,8 +285,8 @@ func Cap(holder []Grant, maxRole Role) []Grant {
 	}
 	best := map[string]Role{}
 	for _, h := range holder {
-		if !h.Role.Valid() || !ValidDomain(h.Domain) {
-			continue
+		if !h.Role.Valid() || !ValidDomain(h.Domain) || h.Narrowed() {
+			continue // a narrowed grant is not its role (ADR-0117); capping never turns it into one
 		}
 		r := h.Role
 		if !maxRole.atLeast(r) {
@@ -264,11 +331,32 @@ func (a *adapter) LoadPolicy(m model.Model) error {
 	if err != nil {
 		return fmt.Errorf("load grants: %w", err)
 	}
+	scoped := map[string]bool{}
 	for _, r := range rows {
 		if !Role(r.Role).Valid() || !ValidDomain(r.Domain) {
 			continue // the schema CHECK and service validation make this unreachable; never widen on bad data
 		}
-		if err := persist.LoadPolicyArray([]string{"g", r.Subject, r.Role, r.Domain}, m); err != nil {
+		role := r.Role
+		if r.Permissions != "" {
+			// A narrowed grant (ADR-0117) is loaded as a synthetic role holding only its listed permissions. A list that
+			// does not validate (now) loads nothing: never widen on bad data.
+			stored := SplitPermissions(r.Permissions)
+			perms, err := ScopePermissions(Role(r.Role), r.Domain, stored)
+			if err != nil || !slices.Equal(perms, stored) {
+				continue
+			}
+			role = scopedRole(Role(r.Role), perms)
+			if !scoped[role] {
+				scoped[role] = true
+				for _, name := range perms {
+					p, _ := PermissionByName(name)
+					if err := persist.LoadPolicyArray([]string{"p", role, p.Object, p.Action}, m); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		if err := persist.LoadPolicyArray([]string{"g", r.Subject, role, r.Domain}, m); err != nil {
 			return err
 		}
 	}
