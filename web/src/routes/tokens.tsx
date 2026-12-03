@@ -91,7 +91,7 @@ function TokenTable({ tokens, revoke }: { tokens: APIToken[]; revoke: 'mine' | '
                   ? <Text size="xs" c="dimmed">No secret: it can’t be copied or sent as a bearer token. Revoking it stops its MCP server.</Text>
                   : <Text size="xs" c="dimmed" className="mono">…{t.hint}</Text>}
               </Table.Td>
-              <Table.Td><Group gap={4}>{t.grants.map((g) => <Badge key={`${g.role}@${g.domain}`} color="gray" tt="none">{g.role} · {g.domain === '*' ? 'all' : g.domain}{g.permissions?.length ? ` · only ${g.permissions.join(', ')}` : ''}</Badge>)}</Group></Table.Td>
+              <Table.Td><Group gap={4}>{t.grants.map((g) => <Badge key={`${g.role}@${g.domain}`} color="gray">{g.role} · {g.domain === '*' ? 'all' : g.domain}{g.permissions?.length ? ` · only ${g.permissions.join(', ')}` : ''}</Badge>)}</Group></Table.Td>
               <Table.Td><Text size="xs">{t.never_expires ? 'never' : datetime(t.expires_at)}</Text></Table.Td>
               <Table.Td><Text size="xs" c="dimmed">{isSet(t.last_used_at) ? `${ago(t.last_used_at)}${t.last_used_ip ? ` from ${t.last_used_ip}` : ''}` : 'never'}</Text></Table.Td>
               <Table.Td>{isSet(t.revoked_at) ? <Badge color="gray">revoked</Badge> : <Button size="compact-xs" color="owlRed" variant="light" onClick={() => void doRevoke(t)}>Revoke</Button>}</Table.Td>
