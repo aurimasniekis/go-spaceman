@@ -89,8 +89,10 @@ spaceman token create intake --grant 'operator:*+inbox:write+inbox:read_own+queu
 ```
 
 Over the API, the same grant is `{"role": "operator", "domain": "*", "permissions": ["inbox:write", "inbox:read_own",
-"queue:read_own"]}` in `POST /api/v1/tokens`. Narrowed tokens are created through the API and the CLI for now; the
-**API tokens** page lists them with their permissions.
+"queue:read_own"]}` in `POST /api/v1/tokens`. In the web UI, the **New token** dialog has an optional
+permission list under each grant. It offers only the permissions the grant's role holds (and global-only ones only for
+"All spaces"), and leaving it empty keeps the whole role. The **API tokens** page lists narrowed grants with their
+permissions. A token the creator's own grants don't cover is refused when you create it.
 
 <Shot name="auth-tokens" alt="API tokens page listing terraform-ci and grafana-readonly with their grants" caption="Scoped API tokens" />
 

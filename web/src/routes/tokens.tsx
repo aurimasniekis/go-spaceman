@@ -4,7 +4,7 @@ import { useForm } from '@tanstack/react-form'
 import { useQueryClient } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import { useState } from 'react'
-import { api, idempotencyKey, unwrap, type APIToken, type GrantInput } from '@/api/client'
+import { api, idempotencyKey, unwrap, type APIToken, type TokenGrantInput } from '@/api/client'
 import { useAllTokens, useMe, useMyTokens } from '@/api/queries'
 import { ErrorAlert, errorMessage } from '@/components/ErrorAlert'
 import { GrantsEditor } from '@/components/GrantsEditor'
@@ -109,7 +109,7 @@ function CreateTokenModal({ opened, onClose, onCreated }: { opened: boolean; onC
   const [error, setError] = useState('')
   const [key, setKey] = useState(idempotencyKey)
   const form = useForm({
-    defaultValues: { name: '', expires_in_days: 30, never_expires: false, grants: [{ role: 'viewer', domain: '*' }] as GrantInput[] },
+    defaultValues: { name: '', expires_in_days: 30, never_expires: false, grants: [{ role: 'viewer', domain: '*' }] as TokenGrantInput[] },
     onSubmit: async ({ value }) => {
       setError('')
       try {
@@ -143,7 +143,7 @@ function CreateTokenModal({ opened, onClose, onCreated }: { opened: boolean; onC
               {(f) => <Checkbox label="Never expires" mb={6} checked={f.state.value} onChange={(e) => f.handleChange(e.currentTarget.checked)} />}
             </form.Field>
           </Group>
-          <form.Field name="grants">{(f) => <GrantsEditor value={f.state.value} onChange={f.handleChange} />}</form.Field>
+          <form.Field name="grants">{(f) => <GrantsEditor scoped value={f.state.value} onChange={f.handleChange} />}</form.Field>
           {error && <Text c="owlRed" size="sm" role="alert">{error}</Text>}
           <Group justify="flex-end">
             <Button variant="default" onClick={onClose}>Cancel</Button>
