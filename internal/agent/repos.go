@@ -97,12 +97,11 @@ func (a *Agent) sendRepoStatus(ctx context.Context, rep proto.RepoStatusReport) 
 
 // syncRepos clones and fetches what central asked for and inspects every configured repository.
 func (a *Agent) syncRepos(ctx context.Context, spaceID, space string, p proto.ReposSyncPayload) proto.RepoStatusReport {
-	l := a.repoLock(spaceID)
-	l.Lock()
-	defer l.Unlock()
+	defer a.lockHeld(a.repoLock(spaceID), repoKey(spaceID), "repository sync")()
 	rep := proto.RepoStatusReport{SpaceID: spaceID, Repositories: []proto.RepoState{}}
 	g, gerr := newProjectGit()
 	budget := a.newWtBudget()
+	budget.refreshOK = a.worktreeIdle(ctx, spaceID)
 	configured := map[string]bool{}
 	// The repositories only queue their worktrees for status; the shared allowance is spent once below, over all of them.
 	states := make([]proto.RepoState, len(p.Repositories))
@@ -161,7 +160,7 @@ func (a *Agent) syncRepo(ctx context.Context, g *projectGit, space string, r pro
 	present := isRepoDir(dir)
 	switch {
 	case !present && clone && r.URL != "" && r.ClonePolicy != proto.CloneManual:
-		if err := g.cloneSource(ctx, space, r, st.Remote, env); err != nil {
+		if err := a.whileCloning(dir, func() error { return g.cloneSource(ctx, space, r, st.Remote, env) }); err != nil {
 			st.Error = truncateStr(err.Error(), 500)
 			a.log.Warn("repository clone failed", slog.String("repository.id", r.ID), obs.Err(err))
 		} else {
@@ -191,16 +190,30 @@ func (a *Agent) syncRepo(ctx context.Context, g *projectGit, space string, r pro
 }
 
 // ensureRepo clones a launch's configured repository when its folder is missing and its policy allows it (first use).
-func (a *Agent) ensureRepo(ctx context.Context, spaceID, space string, r proto.RepoSource) error {
+//
+// A launch takes the space's repository lock only to clone: a repository that is there (and that no clone of this agent
+// is still writing) is used without it, so a launch never waits behind a sync's fetch and status of a repository it
+// already has. The lock is checked again once it is taken, as a sync may have cloned the repository meanwhile. The
+// caller holds no other space lock here (the guard lock is taken after ensureRepo), so the repository lock is never
+// waited for under the guard lock.
+func (a *Agent) ensureRepo(ctx context.Context, log *slog.Logger, runID, spaceID, space string, r proto.RepoSource) error {
 	if !validRepoPath(r.Path) || !validRef(r.DefaultBranch) {
 		return errors.New("invalid repository folder or default branch")
 	}
-	l := a.repoLock(spaceID)
-	l.Lock()
-	defer l.Unlock()
 	dir := filepath.Join(space, filepath.FromSlash(r.Path))
-	if isRepoDir(dir) || r.URL == "" || r.ClonePolicy == proto.CloneManual {
-		return nil // present, or never cloned by SpaceMan: the worktree step reports a missing repository
+	// present, or never cloned by SpaceMan: the worktree step reports a missing repository
+	done := func() bool { return isRepoDir(dir) || r.URL == "" || r.ClonePolicy == proto.CloneManual }
+	if done() && !a.isCloning(dir) {
+		return nil
+	}
+	l := a.repoLock(spaceID)
+	a.waitLock(log, stageRepoLock, repoKey(spaceID), "clone for the launch of run "+runID, l.Lock)
+	defer func() {
+		a.setHolder(repoKey(spaceID), "")
+		l.Unlock()
+	}()
+	if done() {
+		return nil
 	}
 	if err := proto.ValidateRepoURL(r.URL, true); err != nil {
 		return fmt.Errorf("repository %s: url %w", r.Name, err)
@@ -214,7 +227,68 @@ func (a *Agent) ensureRepo(ctx context.Context, spaceID, space string, r proto.R
 		return err
 	}
 	defer auth.Close()
-	return g.cloneSource(ctx, space, r, g.remoteState(ctx, space, r.URL, r.DefaultBranch, auth.Env()), auth.Env())
+	return a.whileCloning(dir, func() error {
+		return g.cloneSource(ctx, space, r, g.remoteState(ctx, space, r.URL, r.DefaultBranch, auth.Env()), auth.Env())
+	})
+}
+
+// whileCloning runs clone with dir marked as being cloned: git creates the .git folder long before the clone is
+// usable, so a launch that finds it (ensureRepo, without the repository lock) must not take it for a repository yet.
+// Clones run under the space's repository lock, which such a launch then waits for.
+func (a *Agent) whileCloning(dir string, clone func() error) error {
+	a.mu.Lock()
+	if a.cloning == nil {
+		a.cloning = map[string]int{}
+	}
+	a.cloning[dir]++
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		if a.cloning[dir]--; a.cloning[dir] <= 0 {
+			delete(a.cloning, dir)
+		}
+		a.mu.Unlock()
+	}()
+	return clone()
+}
+
+func (a *Agent) isCloning(dir string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.cloning[dir] > 0
+}
+
+// worktreeIdle returns the sync's check of whether it may refresh a worktree's index (wtBudget.refreshOK): no live or
+// launching run of the space works in the worktree, inside it or around it. A live run without a recorded work folder
+// (still launching, or started by an older agent), or a journal that cannot be read, allows no refresh at all.
+//
+// The runs are read on every call, right before the refresh of that worktree, not once when the sync starts: a sync
+// can take minutes, and a run that launches into a worktree meanwhile must not have its index rewritten under it.
+func (a *Agent) worktreeIdle(ctx context.Context, spaceID string) func(path string) bool {
+	return func(path string) bool {
+		if a.j == nil {
+			return false
+		}
+		runs, err := a.j.runs(ctx, true)
+		if err != nil {
+			return false
+		}
+		p := realPath(path)
+		for _, r := range runs {
+			if r.SpaceID != spaceID {
+				continue
+			}
+			b, err := os.ReadFile(filepath.Join(a.runDir(r.RunID), workdirFile)) //nolint:gosec // a fixed name in the run's own directory
+			if err != nil {
+				return false
+			}
+			w := strings.TrimSpace(string(b))
+			if w == "" || !filepath.IsAbs(w) || pathsOverlap(filepath.Clean(w), p) {
+				return false
+			}
+		}
+		return true
+	}
 }
 
 // isRepoDir reports whether dir is a repository's main folder (a .git directory, not a linked worktree's .git file).

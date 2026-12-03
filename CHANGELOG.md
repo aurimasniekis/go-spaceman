@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **Launches no longer queue behind repository syncs** (ADR-0115). A launch of a repository that is already cloned no
+  longer waits for a sync of the space's repositories, and a launch that has to clone waits without blocking the space's
+  other launches. A sync now refreshes the index of each worktree no run uses before its status, so a repository whose
+  files were rewritten (after a relocation, and above all with Git LFS) is no longer hashed in full on every sync.
+- **A launch says what it waits for.** The node agent logs `launch waiting` at Info, with the stage and, for the space's
+  locks, what holds them, once a launch has waited 30 s (the Claude Code channel after 5 s, the Claude Code download
+  when it begins), and `launch wait over` when that wait ends.
 - **Relocation no longer fails Prepare on a repository that uses Git LFS.** Checkouts, worktrees and restores run with the
   LFS smudge filter off, so objects the destination cannot download no longer block the move. The destination then runs
   `git lfs pull` with the clone's own authentication (the repository's SpaceMan key, else the node's), pinned to the URL

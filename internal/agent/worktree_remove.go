@@ -486,7 +486,11 @@ func (a *Agent) worktreeInUse(ctx context.Context, spaceID, dir string) (string,
 // launching run uses dir, or another removal has it, and otherwise marks dir so launches onto it fail until released.
 func (a *Agent) claimWorktree(ctx context.Context, spaceID, dir string) (func(), error) {
 	unlock := a.worktreeLock(spaceID)
-	defer unlock()
+	a.setHolder(worktreeKey(spaceID), "worktree removal")
+	defer func() {
+		a.setHolder(worktreeKey(spaceID), "")
+		unlock()
+	}()
 	if who, err := a.worktreeInUse(ctx, spaceID, dir); err != nil {
 		return nil, refuse(RefuseLiveRun, "the runs using the worktree are not known: %s", truncateStr(err.Error(), 300))
 	} else if who != "" {
@@ -605,9 +609,7 @@ func (a *Agent) removeWorktree(ctx context.Context, spaceID, space string, src p
 			return nil, err
 		}
 		defer auth.Close()
-		l := a.repoLock(spaceID)
-		l.Lock()
-		defer l.Unlock()
+		defer a.lockHeld(a.repoLock(spaceID), repoKey(spaceID), "worktree removal")()
 		name := g.remoteName(ctx, repoDir, src.URL)
 		// The fetch brings the remote's commits into the repository (as fetchSource does: tracking refs only, nothing
 		// pruned); the remote's own list of its branches then says what it has. A branch pushed after the fetch names a

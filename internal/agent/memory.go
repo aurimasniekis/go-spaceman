@@ -133,8 +133,14 @@ func (m *memManager) prepare(ctx context.Context, spaceID, role, instance string
 	if !validMemoryKey(spaceID, role, instance) {
 		return "", errors.New("invalid memory collection")
 	}
+	// A launch's long waits here are logged through its context (launchwait.go).
+	endWait := obs.Wait(ctx, stageMemoryRename)
 	m.a.j.awaitRenameAck(ctx, spaceID, role)
-	defer m.lock(colKey(spaceID, role))()
+	endWait()
+	endWait = obs.Wait(ctx, stageMemoryLock)
+	unlock := m.lock(colKey(spaceID, role))
+	endWait()
+	defer unlock()
 	if m.a.j.renameFrom(ctx, spaceID, role) {
 		return "", fmt.Errorf("role %s is being renamed; its memory moves to the new name", role)
 	}
