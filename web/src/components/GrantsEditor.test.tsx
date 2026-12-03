@@ -3,7 +3,8 @@ import { useState } from 'react'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { TokenGrantInput } from '@/api/client'
-import { GrantsEditor, hasEmptyNarrowing } from './GrantsEditor'
+import { grantablePermissions } from '@/lib/permissions'
+import { GrantsEditor, hasEmptyNarrowing, MAX_GRANT_PERMISSIONS } from './GrantsEditor'
 
 vi.mock('@/api/queries', () => ({ useSpaces: () => ({ data: [{ id: 'spc_1', name: 'Alpha' }] }) }))
 
@@ -67,6 +68,30 @@ describe('GrantsEditor narrowing never widens', () => {
     fireEvent.click(screen.getByRole('option', { name: 'Alpha', hidden: true }))
     expect((spy.mock.calls.at(-1)![0] as TokenGrantInput[])[0].permissions).toEqual(['inbox:write'])
     expect(screen.getByText(/Dropped .*user:write/)).toBeTruthy()
+  })
+  it('clearing a narrowed picker gives [] (stays narrowed), never undefined', () => {
+    const spy = vi.fn()
+    render(<MantineProvider><Harness initial={[{ role: 'operator', domain: '*', permissions: ['inbox:write', 'inbox:read_own'] }]} spy={spy} /></MantineProvider>)
+    const clear = document.querySelector('.mantine-InputClearButton-root') as HTMLElement
+    fireEvent.click(clear)
+    const last = spy.mock.calls.at(-1)![0] as TokenGrantInput[]
+    expect(last[0].permissions).toEqual([])
+    expect(hasEmptyNarrowing(last)).toBe(true)
+  })
+  it('caps a grant at 32 permissions (maxValues): the 32nd pick is taken, the 33rd refused', () => {
+    expect(MAX_GRANT_PERMISSIONS).toBe(32)
+    const all = grantablePermissions('admin', '*')
+    expect(all.length).toBeGreaterThan(33)
+    const pick = (name: string) => fireEvent.click(screen.getByRole('option', { name, hidden: true }))
+    const spy = vi.fn()
+    const { unmount } = render(<MantineProvider><Harness initial={[{ role: 'admin', domain: '*', permissions: all.slice(0, 31) }]} spy={spy} /></MantineProvider>)
+    pick(all[31])
+    expect((spy.mock.calls.at(-1)![0] as TokenGrantInput[])[0].permissions).toHaveLength(32)
+    unmount()
+    const spy2 = vi.fn()
+    render(<MantineProvider><Harness initial={[{ role: 'admin', domain: '*', permissions: all.slice(0, 32) }]} spy={spy2} /></MantineProvider>)
+    pick(all[32])
+    expect(spy2).not.toHaveBeenCalled()
   })
   it('hasEmptyNarrowing is false for whole-role and narrowed grants', () => {
     expect(hasEmptyNarrowing([{ role: 'viewer', domain: '*' }, { role: 'admin', domain: '*', permissions: ['user:write'] }])).toBe(false)
