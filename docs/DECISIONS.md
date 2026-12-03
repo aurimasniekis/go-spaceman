@@ -9234,12 +9234,16 @@
   7. **Surfaces.** HTTP and OpenAPI (`permissions` on token grants, `source_token_id` on inbox items), the generated web
      client, the CLI (`spaceman token create --grant ROLE[:SPACE]+PERMISSION...`, shown the same way by `token list`),
      and the external MCP endpoint, whose catalog offers a tool when a grant holds its permission or, for these reads,
-     its own-items permission (calls go through the same rules). The web UI shows narrowed grants; creating them there
-     is a follow-up.
+     its own-items permission (calls go through the same rules). The web UI shows narrowed grants and creates them (*amended 2026-12-03*): the New token dialog has a permission
+     picker per grant, limited to the permissions the role holds (global-only ones only in `*`) and to 32 entries. A
+     role or scope change that drops every pick leaves the grant narrowed and empty, which blocks submit until the
+     user picks again or explicitly chooses the whole role; it never silently becomes the whole role.
 - **Example:** `{"role": "operator", "domain": "*", "permissions": ["inbox:write", "inbox:read_own", "queue:read_own"]}`
   files inbox items in every space, reads back only those, and reads the tasks they became. It cannot read the space,
   runs, other items or tasks, write tasks or messages, or mint a broader token.
 - **Consequences and residual risk:**
+  - **Write without read:** a grant with `X:write` but without `X:read` can still read and change any `X` through write
+    responses and `409` version errors; only `set-inbox-status` is own-scoped. A write permission is not write-only.
   - `inbox:write` still changes the status of any item of the space (`set-inbox-status`), not only the token's own; an
     own-write permission would be a separate change.
   - Task fields can name other tasks (parent, dependencies) by ID; an own-scope reader sees those IDs, not the tasks.

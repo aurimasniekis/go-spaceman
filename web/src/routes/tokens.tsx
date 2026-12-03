@@ -7,7 +7,7 @@ import { useState } from 'react'
 import { api, idempotencyKey, unwrap, type APIToken, type TokenGrantInput } from '@/api/client'
 import { useAllTokens, useMe, useMyTokens } from '@/api/queries'
 import { ErrorAlert, errorMessage } from '@/components/ErrorAlert'
-import { GrantsEditor } from '@/components/GrantsEditor'
+import { GrantsEditor, hasEmptyNarrowing } from '@/components/GrantsEditor'
 import { PageHeader } from '@/components/PageHeader'
 import { SecretModal } from '@/components/SecretModal'
 import { hasGlobal } from '@/lib/access'
@@ -112,6 +112,7 @@ function CreateTokenModal({ opened, onClose, onCreated }: { opened: boolean; onC
     defaultValues: { name: '', expires_in_days: 30, never_expires: false, grants: [{ role: 'viewer', domain: '*' }] as TokenGrantInput[] },
     onSubmit: async ({ value }) => {
       setError('')
+      if (hasEmptyNarrowing(value.grants)) { setError('A grant has no permissions left: pick some, or use the whole role.'); return }
       try {
         const res = unwrap(await api.POST('/tokens', { params: { header: { 'Idempotency-Key': key } }, body: { ...value, expires_in_days: value.never_expires ? undefined : value.expires_in_days } }))
         void qc.invalidateQueries({ queryKey: ['tokens'] })
@@ -147,7 +148,7 @@ function CreateTokenModal({ opened, onClose, onCreated }: { opened: boolean; onC
           {error && <Text c="owlRed" size="sm" role="alert">{error}</Text>}
           <Group justify="flex-end">
             <Button variant="default" onClick={onClose}>Cancel</Button>
-            <form.Subscribe selector={(s) => s.isSubmitting}>{(busy) => <Button type="submit" loading={busy}>Create token</Button>}</form.Subscribe>
+            <form.Subscribe selector={(s) => [s.isSubmitting, hasEmptyNarrowing(s.values.grants)] as const}>{([busy, blocked]) => <Button type="submit" loading={busy} disabled={blocked}>Create token</Button>}</form.Subscribe>
           </Group>
         </Stack>
       </form>
