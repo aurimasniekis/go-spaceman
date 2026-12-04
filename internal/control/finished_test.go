@@ -1,11 +1,11 @@
 package control
 
 import (
-	"github.com/aurimasniekis/go-spaceman/internal/fleet"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/aurimasniekis/go-spaceman/internal/fleet"
 	"github.com/aurimasniekis/go-spaceman/internal/limits"
 	"github.com/aurimasniekis/go-spaceman/internal/queue"
 )
