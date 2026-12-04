@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   messages. Now the mark lasts only until the node answers: a refused notice is sent again, and each new batch gets its
   own notice, still at most one per run per minute, never while one is unanswered and never into a dialog or a blocked
   program.
+- A repeated stop of a run is no longer dropped (central and node idempotency keys).
 
 ### Added
 
