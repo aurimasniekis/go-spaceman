@@ -53,7 +53,8 @@ func New(s *store.Store, o Options) *Service {
 type Result struct {
 	// Stored is false when the report was ignored because central holds a scan that finished at or after it.
 	Stored bool
-	// Dropped counts the categories central did not know (or that were not allowed at their level).
+	// Dropped counts the entries central dropped: categories it did not know (or that were not allowed at their level), and
+	// invalid entries (a bad workdir, space ID or figure). The rest of the report is stored.
 	Dropped int
 	// Unattributed counts the space entries central could not attribute to a space.
 	Unattributed int
@@ -189,7 +190,7 @@ func (svc *Service) Report(ctx context.Context, nodeID string, rep proto.DiskUsa
 		return Result{}, err
 	}
 	if res.Dropped > 0 {
-		svc.o.Log.Warn("disk usage report carried unknown categories", slog.String("node.id", nodeID), slog.Int("dropped", res.Dropped))
+		svc.o.Log.Warn("disk usage report dropped invalid entries", slog.String("node.id", nodeID), slog.Int("dropped", res.Dropped))
 	}
 	return res, nil
 }
