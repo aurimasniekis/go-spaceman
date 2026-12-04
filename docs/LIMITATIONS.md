@@ -779,8 +779,11 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   accepted this on 2026-11-30; set `notice_while_working` to 0 for a space that cannot. The same, narrower window
   exists for a program at its prompt that starts a turn by itself (a background task's notification). Closing it needs
   a send in herdr-core that re-checks the status at Enter. While a run works, a notice goes out for each new batch of
-  messages, at most one per run per minute and none while the node has not answered the last one (ADR-0119); the
-  mark is in central's memory, so a restart may add one more. Claude Code holds a queued notice until the running tool
+  messages, at most one per run per minute and none while the node has not answered the last one (ADR-0119). That is
+  up to 60 typed sends in a 60-minute working turn (ADR-0110 allowed 1 per turn), each with the race window of about
+  250 ms above; the operator accepted this cadence explicitly on 2026-12-04. It does not apply where prompts cannot
+  appear (auto mode, allow rules, SpaceMan's PermissionRequest hook denying), and `notice_while_working: 0` turns it
+  off. The mark is in central's memory, so a restart may add one more. Claude Code holds a queued notice until the running tool
   returns: a single tool call that runs for 20 minutes delays it that long.
 - **Idle workers with a finished task are reported, not stopped (ADR-0119).** Control gets one notice when a worker
   run sits idle for `worker_idle_watchdog_minutes` while its task is done, failed or cancelled, and one reminder as

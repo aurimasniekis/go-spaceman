@@ -36,11 +36,21 @@ type fakeQueue struct {
 	working map[string][]bool   // run → each notice's working flag (ADR-0110)
 	cmds    map[string][]string // run → each notice's command ID
 	n       int
+	// afterCommit, when set, runs in the queueing transaction's AfterCommit with the new command ID (the node's ack
+	// landing right after the commit).
+	afterCommit func(tx *store.Tx, cmd string)
 }
 
-func (q *fakeQueue) QueueNotice(_ context.Context, _ *store.Tx, runID, text string, working bool) (string, error) {
+func (q *fakeQueue) QueueNotice(_ context.Context, tx *store.Tx, runID, text string, working bool) (string, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	defer func() {
+		if q.afterCommit != nil {
+			cmd := q.cmds[runID][len(q.cmds[runID])-1]
+			hook := q.afterCommit
+			tx.AfterCommit(func() { hook(tx, cmd) })
+		}
+	}()
 	q.n++
 	q.notices[runID] = append(q.notices[runID], text)
 	if q.working == nil {
@@ -906,6 +916,35 @@ func TestNotifierQueuesEachNewBatchIntoAWorkingTurn(t *testing.T) {
 	send("five")
 	sweepAfter(2 * time.Minute)
 	want(4, "blocked at a permission prompt")
+}
+
+// The node's ack can land right after the commit that queued the notice, before Sweep returns: the one-outstanding mark
+// must already be set (inside the transaction), or it would hold an answered command for the rest of the turn.
+func TestNotifierAckInAfterCommitDoesNotLeaveMark(t *testing.T) {
+	f := newFx(t)
+	f.n.WhileWorking = func(context.Context, string) bool { return true }
+	f.exec(`UPDATE runs SET status = 'working', status_kind = '', harness = 'claude-code', turn = 3 WHERE id = '` + ctrlRun + `'`)
+	f.q.afterCommit = func(_ *store.Tx, cmd string) {
+		must(t, f.s.W().TxNamed(f.ctx, "ack", func(tx *store.Tx) error { return f.n.OnCommandAck(f.ctx, tx, cmd, proto.AckRejected, "busy") }))
+	}
+	_, _, err := f.svc.Send(f.ctx, op, "spc_a", From{Kind: "run", ID: wrkRun}, SendInput{To: "control", Subject: "one"})
+	must(t, err)
+	must(t, f.n.Sweep(f.ctx))
+	if f.q.count(ctrlRun) != 1 {
+		t.Fatalf("first notice: %+v", f.q.notices)
+	}
+	f.n.mu.Lock()
+	left := len(f.n.queued)
+	f.n.mu.Unlock()
+	if left != 0 {
+		t.Fatalf("an answered notice left its mark: %+v", f.n.queued)
+	}
+	// Refused: the same items are noticed again after the minute.
+	f.clk.Advance(2 * time.Minute)
+	must(t, f.n.Sweep(f.ctx))
+	if f.q.count(ctrlRun) != 2 {
+		t.Fatalf("refused notice not retried: %+v", f.q.notices)
+	}
 }
 
 // ADR-0119: a message that arrives after a notice was typed into a working turn and accepted gets a notice of its own

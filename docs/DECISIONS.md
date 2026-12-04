@@ -9342,6 +9342,12 @@
      releases it when the node answers (`OnCommandAck`, after commit), as well as on a new turn, the run at its prompt,
      or a fetch. A refused notice is retried at the next sweep; after an accepted one, the next **new** batch is noticed.
      Items an accepted notice announced are available and are not noticed again, so a turn gets one notice per new batch.
+     The mark is set inside the queueing transaction, so a node ack cannot land before it. **Accepted exposure
+     (operator's explicit decision, 2026-12-04, "accept one per minute"):** the cadence stays at most one typed notice per
+     run per minute, so up to 60 typed sends in a 60-minute working turn (ADR-0110: at most 1 per turn), each with a
+     race window of about 250 ms (6 of 33 timed sends in the live test) onto a permission prompt (THREAT_MODEL T-62,
+     LIMITATIONS). It does not apply where prompts cannot appear (auto mode, allow rules, SpaceMan's PermissionRequest
+     hook denying). `notice_while_working: 0` is the off switch.
      Unchanged: at most one notice per run per minute, never while one is unanswered, and every ADR-0110 guard (Claude
      Code only, `working` with no kind, herdr-core `if: working`, never blocked, a dialog kind or flag, a takeover, a
      usage-limit wait, a run not running; the switch `notice_while_working`).
@@ -9351,8 +9357,9 @@
      `spaceman_worker_stop` or give it its next step, and reminds it once more when the run is still open and idle as
      long again (message keys per run, task and status). The notices are messages, so they reach a working control as
      queued notices too. A task in review is left out: it is already backlog for control, and its worker may be needed
-     for changes. Nothing is typed into the worker. Where a run has several tasks, an open one wins over a finished one
-     for every worker check.
+     for changes. Nothing is typed into the worker. Where a run has several tasks, a running one wins, then any other open
+     one, then a finished one, for every worker check. A run idle with an account-level failure class gets the stuck notice
+     only, not this one. The notice is not yet gated on `worker_stop_after_handback_minutes` (feat/worker-autostop must add that).
   4. **Diagnosable notices.** Central logs each queued notice (run, command, working flag, counts; Info), each input
      the node refused with the node's fixed reason (Info), and, at Debug, why a candidate was held (rate limit, in
      flight, mid-turn with the switch off). The node logs each refused `run.input` with its reason. Never the text.

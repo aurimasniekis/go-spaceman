@@ -194,7 +194,7 @@ func (n *Notifier) Sweep(ctx context.Context) error {
 				slog.Bool("working", working))
 			continue
 		}
-		cmd, err := n.notify(ctx, r, now, working)
+		cmd, err := n.notify(ctx, r, now, working) // marks the run's notice in flight inside its transaction
 		if errors.Is(err, fleet.ErrTakenOver) {
 			continue // an operator has taken over the terminal: the notice waits until the takeover ends (SM-UI-004)
 		}
@@ -208,9 +208,6 @@ func (n *Notifier) Sweep(ctx context.Context) error {
 		if cmd != "" {
 			n.mu.Lock()
 			n.last[r.ID] = now
-			if working {
-				n.queued[r.ID] = queuedNotice{turn: r.Turn, cmd: cmd}
-			}
 			n.mu.Unlock()
 			n.q.KickRun(ctx, r.ID)
 		}
@@ -293,12 +290,23 @@ func (n *Notifier) notify(ctx context.Context, r db.ListNoticeCandidatesRow, now
 			}
 		}
 		sent = cmd
+		if working {
+			// Marked before the commit: the node cannot answer a command that is not committed yet, so its ack always
+			// finds the mark (a mark stored after the commit could outlive an ack that landed in between).
+			n.mu.Lock()
+			n.queued[r.ID] = queuedNotice{turn: r.Turn, cmd: cmd}
+			n.mu.Unlock()
+		}
 		tx.AfterCommit(func() {
 			n.log.Info("notice queued", slog.String(obs.FieldRunID, r.ID), slog.String("command.id", cmd), slog.Bool("working", working),
 				slog.Int("messages", len(mids)), slog.Int("human", len(nids)))
 		})
 		return nil
 	})
+	if err != nil && sent != "" {
+		n.answered(sent) // the transaction failed or rolled back: the command never existed
+		sent = ""
+	}
 	return sent, err
 }
 

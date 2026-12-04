@@ -686,14 +686,33 @@ func (w *Watchdog) readWorkers(ctx context.Context, spaceID string) ([]*fleet.Ru
 	if err != nil {
 		return nil, nil, err
 	}
+	return runs, tasksByRun(tasks), nil
+}
+
+// taskRank orders a run's tasks for the checks that look at one: a running task first (the hand-back check's), then
+// any other open one (review, queued), then a finished one (the finished-worker check, ADR-0119).
+func taskRank(status string) int {
+	switch {
+	case status == queue.Running:
+		return 0
+	case !finishedTask(status):
+		return 1
+	}
+	return 2
+}
+
+// tasksByRun maps each run to the one task the checks judge it by: the best-ranked one, the first listed on a tie.
+func tasksByRun(tasks []*queue.Task) map[string]*queue.Task {
 	by := map[string]*queue.Task{}
 	for _, t := range tasks {
-		// A run's open task wins over a finished one it had before (the finished-worker check, ADR-0119).
-		if prev := by[t.AssigneeRun]; t.AssigneeRun != "" && (prev == nil || finishedTask(prev.Status)) {
+		if t.AssigneeRun == "" {
+			continue
+		}
+		if prev := by[t.AssigneeRun]; prev == nil || taskRank(t.Status) < taskRank(prev.Status) {
 			by[t.AssigneeRun] = t
 		}
 	}
-	return runs, by, nil
+	return by
 }
 
 // prune forgets the activity of runs not seen for a day.

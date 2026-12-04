@@ -35,6 +35,10 @@ func finishedTask(status string) bool {
 	return status == queue.Done || status == queue.Failed || status == queue.Cancelled
 }
 
+// TODO(worker_stop_after_handback_minutes, feat/worker-autostop): once that limit exists on the base, suppress this notice
+// (or word it "will be stopped automatically") while the limit is > 0, and keep the reminder from racing the stop. The
+// limit is not on this branch yet; the autostop branch must add the gate here.
+
 // finishedRun advances one live worker run's finished stretch.
 func (w *Watchdog) finishedRun(ctx context.Context, spaceID string, r *fleet.Run, t *queue.Task, n time.Duration, now time.Time) {
 	w.mu.Lock()
@@ -42,7 +46,8 @@ func (w *Watchdog) finishedRun(ctx context.Context, spaceID string, r *fleet.Run
 	if a := w.acts[r.ID]; a != nil && a.inflight > 0 {
 		idle = false
 	}
-	if !idle || t == nil || !finishedTask(t.Status) {
+	// An account-level failure on an idle run is the stuck notice's (stuckRun): one notice, not two.
+	if !idle || t == nil || !finishedTask(t.Status) || accountClasses[r.Failure] {
 		delete(w.finished, r.ID) // working again, limited, or its task is not finished: the stretch is over
 		w.mu.Unlock()
 		return
