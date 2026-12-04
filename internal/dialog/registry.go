@@ -9,6 +9,16 @@ const CodeModeEnv = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"
 // themeDefault is the theme picker's default option (2.1.328), the one SpaceMan selects.
 const themeDefault = "Auto (match terminal)"
 
+// The options of Claude Code's LSP plugin recommendation, as the dialog shows them (numbers stripped), read from the
+// strings of the 2.1.317 and 2.1.336 binaries. "Not now" is worded "No, not now" on 2.1.317 and "Not now" on 2.1.336.
+const (
+	lspYes       = "Yes, install"
+	lspNotNow    = "Not now"
+	lspNotNowOld = "No, not now"
+	lspNever     = "Never for this plugin"
+	lspDisable   = "Disable all LSP recommendations"
+)
+
 // Registry is the known dialogs SpaceMan answers (ADR-0102). An entry is added only for a dialog whose screen text was
 // seen or read from the harness, with an answer that grants nothing SpaceMan did not already provision. The never-answer
 // list (Never) is checked before any entry, so an entry can never answer a permission, tool-approval or login dialog.
@@ -58,6 +68,8 @@ var Registry = []Entry{
 			return Answer{Choice: "no", Keys: keys}, ok
 		},
 	},
+	lspEntry(lspNotNowOld),
+	lspEntry(lspNotNow),
 	{
 		// "Managed settings require approval" for an organisation's server-managed settings (ADR-0112, managed.go).
 		// Accepted only when every setting it lists is one the node's operator trusts
@@ -78,4 +90,24 @@ var Registry = []Entry{
 			return Answer{Choice: "yes", Keys: keys}, ok
 		},
 	},
+}
+
+// lspEntry is the LSP plugin recommendation entry for one wording of the "not now" option (2.1.317 says "No, not now",
+// 2.1.336 "Not now"; the Options check tells the two apart), answered with that option.
+func lspEntry(notNow string) Entry {
+	return Entry{
+		// "LSP plugin recommendation" (a file of a language with an LSP plugin was opened): Claude Code offers to install
+		// the plugin, and this is the safety net for the .claude.json lspRecommendationDisabled seed. It answers "not
+		// now", the one choice that installs nothing and stores nothing; never "Yes, install" (it installs a plugin),
+		// "Never" or "Disable" (they write the config). The fixed choice does not depend on screen text, and no
+		// never-answer line is exempted. It classifies the dialog as known mid-session, but dialogCheck still withholds
+		// answers while a status is shown, so it may not be answered there.
+		ID: "claude.lsp_plugin_recommendation", Harness: "claude-code", MinVersion: "2.1.317",
+		Text:    []string{"LSP plugin recommendation"},
+		Options: []string{lspYes, notNow, lspNever, lspDisable},
+		Answer: func(d Dialog, _ Context) (Answer, bool) {
+			keys, ok := d.Select(notNow)
+			return Answer{Choice: "not_now", Keys: keys}, ok
+		},
+	}
 }

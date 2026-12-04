@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Claude Code runs no longer stop at the "LSP plugin recommendation" dialog.** Opening a file of a language with an LSP plugin (a `.rs` file, say) asked "Install this LSP plugin?" mid-session, which SpaceMan classified as an unknown dialog. SpaceMan now seeds `lspRecommendationDisabled: true` in the run's `.claude.json`, and the dialog registry knows the dialog (`claude.lsp_plugin_recommendation`, answering "Not now" / "No, not now" for either wording). The dialog check still withholds answers while Claude Code shows a status, so the seed is the fix and the entry only avoids a false `unknown`.
+
 ### Upgrade notes
 
 - **Migration 0075** adds `role_grants.permissions` and `inbox_items.source_token_id`. Existing grants stay whole roles,

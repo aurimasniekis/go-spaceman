@@ -9,6 +9,8 @@ Screens as `terminal.read` returns them (the visible screen, no history), one fi
 | `claude-2.1.328-add-dir.txt` | Captured the same way with `--add-dir` naming an untrusted directory; the path was replaced with a generic one. |
 | `claude-2.1.328-main-idle.txt` | Captured the same way after the add-dir dialog was answered: the main prompt, not a dialog. |
 | `claude-2.1.328-code-mode.txt` | Reconstructed from the screen text recorded on a live run ("Code Mode (experimental) … ❯ No, start without it / Yes, turn on Code Mode … Enter to confirm · Esc to start without it"); the body line is a placeholder. |
+| `claude-2.1.336-lsp-recommendation.txt` | Reconstructed from the labels in the Claude Code 2.1.336 binary ("LSP plugin recommendation", question "Install this LSP plugin?", options "Yes, install", "Not now", "Never for this plugin", "Disable all LSP recommendations"); the explanatory lines and the layout are placeholders, not a capture. |
+| `claude-2.1.317-lsp-recommendation.txt` | The same, from the Claude Code 2.1.317 binary: question "Would you like to install this LSP plugin?", option 2 "No, not now"; the other lines and the layout are placeholders, not a capture. |
 | `claude-permission.txt` | Constructed in the layout of a Claude Code tool-permission dialog: it must never be answered. |
 | `claude-unknown.txt` | Constructed: a dialog the registry does not know. |
 | `claude-2.1.323-managed-settings-telemetry.txt` | Captured from a live Claude Code 2.1.323 run (`claude setup-token` login of an organisation with server-managed telemetry settings), from the dialog's top rule down; the collector URL was replaced with `https://telemetry.example.com/prod`. |
