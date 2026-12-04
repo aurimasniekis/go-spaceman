@@ -9416,23 +9416,24 @@
      `worker_idle_watchdog_minutes`), overridable per space, shown on the Limits page and in the API and docs.
   2. **A sweep in the control watchdog.** After the hand-back check, each pass looks at the space's live worker runs
      (kind `worker`; control, dreamer and KB runs are never touched). A run is in a *finished stretch* while all of
-     these hold: it is wanted and observed `running`; its program is `idle` or `done` with none of its SpaceMan
-     tool calls in flight (the hand-back check's notion; a dialog reports blocked and counts as working); it has
-     finished at least one turn; it has no open usage limit, no open human action it asked and no takeover; no unanswered question to control while its task is `blocked`; and its
-     task is in `review`, `blocked`, `done`, `failed` or `cancelled`, or no task is assigned to it any more (deleted or
-     reassigned). **Review is deliberate:** a worker whose task waits in review is stopped too. This was approved by the
-     operator (human action hum_01m911mkgfetn9ny6myrnkvpeh); the cost is that a reviewer who wants changes launches a
-     worker again, which the review notice and the consequences below say.
-     With several tasks assigned to one run, the run is judged by the one `tasksByRun` picks (a running task wins, so a run
-     holding a running task and a review task is not stopped). A task that is `running` again, or any other status (a preempted task is ready again), is not a hand-back.
+     these hold: it is wanted and observed `running`; its program is `idle` or `done` with none of its SpaceMan tool
+     calls in flight (the hand-back check's notion; a dialog reports blocked and counts as working); it has finished at
+     least one turn; it has no open usage limit, no open human action it asked and no takeover; no unanswered question
+     to control while its task is `blocked`; and its task is in `review`, `blocked`, `done`, `failed` or `cancelled`, or
+     no task is assigned to it any more (deleted or reassigned). **Review is deliberate:** a worker whose task waits in
+     review is stopped too. This was approved by the operator (human action hum_01m911mkgfetn9ny6myrnkvpeh); the cost is
+     that a reviewer who wants changes launches a worker again, which the review notice and the consequences below say.
+     With several tasks assigned to one run, the run is judged by the one `tasksByRun` picks (a running task wins, so a
+     run holding a running task and a review task is not stopped). A task that is `running` again, or any other status
+     (a preempted task is ready again), is not a hand-back.
   3. **The stretch ends** when any of these change: the task, its status or version; the run's finished turns; or a
      guard stops holding. The clock starts at the first pass that sees the stretch (after a restart of central it
      starts over: nothing is stored).
-  4. **The stop.** At `N` minutes the watchdog reads the run again (it must still be idle at the same turn, unlimited
-     and not taken over, with its task still handed back: a task that is running again keeps the run), and not while
-     SpaceMan is already moving the run (an armed account switch or a limit wait; the stretch stays) and calls `fleet.StopRun` in mode `interrupt` with the reason "auto-stop: task handed back",
-     as actor `system:worker-autostop`, so the stop is audited, counted and published like any stop. The worktree and
-     the session stay.
+   4. **The stop.** At `N` minutes the watchdog reads the run again (it must still be idle at the same turn, unlimited
+      and not taken over, with its task still handed back: a task that is running again keeps the run), and not while
+      SpaceMan is already moving the run (an armed account switch or a limit wait; the stretch stays) and calls
+      `fleet.StopRun` in mode `interrupt` with the reason "auto-stop: task handed back", as actor `system:worker-autostop`,
+      so the stop is audited, counted and published like any stop. The worktree and the session stay.
   5. **One notification per pass.** Control gets one message, "Stopped N finished worker runs", listing each run, its
      role and its task and status; it is not sent when nothing was stopped.
   6. **Every finished worker is stopped or reported.** The finished-worker notice (ADR-0119: done, failed, cancelled)
@@ -9444,9 +9445,11 @@
   (the watchdog's pass already reads the state, and a timer would not see a task change); `kill` (an interrupt
   lets the program leave cleanly).
 - **Consequences:** the default of 5 minutes means a handed-back worker disappears from the live list shortly after
-  review. A reviewer that wants to ask the worker something has about five minutes, then launches a worker for the
-  task again. A blocked worker with an open question to control is held (the clock starts once the answer is delivered or the question is no longer open), so it is not stopped while waiting for its answer. Setting the limit to 0 restores the old behavior. A provider that lists the limits explicitly needs a
-  follow-up to expose the new key.
+  review. A reviewer that wants to ask the worker something has about five minutes, then launches a worker for the task
+  again. A blocked worker with an open question to control is held (the clock starts once the answer is delivered or the
+  question is no longer open), so it is not stopped while waiting for its answer. A blocked worker whose question is
+  never answered (or a request that is only read) is never auto-stopped. Setting the limit to 0 restores the old
+  behavior. A provider that lists the limits explicitly needs a follow-up to expose the new key.
 
 ### ADR-0121 — Disk usage per space and node: an hourly node scan, reported to central and shown on the Usage page
 

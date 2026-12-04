@@ -234,8 +234,6 @@ func TestAcknowledge(t *testing.T) {
 	code(t, f.svc.AckRun(f.ctx, op, wrk, "hnt_nope"), apperr.CodeNotFound)
 }
 
-// SM-COMM-003: the notifier types a content-free notice into idle recipients only, throttles, retries later, and an
-// accepted notice makes the items available. Human responses for the requester ride the same path.
 // A notice transaction that fails on SQLITE_BUSY runs again from the start. The first attempt queued a notice into a
 // working turn (marking it in flight) and then failed to commit; another writer noticed the message meanwhile, so the
 // attempt that commits has nothing to notice. The caller must not be told that a notice was sent, and no notice may be
@@ -297,6 +295,8 @@ func TestNotifyBusyRetryDropsStaleMark(t *testing.T) {
 	}
 }
 
+// SM-COMM-003: the notifier types a content-free notice into idle recipients only, throttles, retries later, and an
+// accepted notice makes the items available. Human responses for the requester ride the same path.
 func TestNotifier(t *testing.T) {
 	f := newFx(t)
 	m, _, err := f.svc.Send(f.ctx, op, "spc_a", From{Kind: "operator", ID: "usr_op"}, SendInput{To: "role:implementor", Subject: "Secret plan", Body: "do X"})
