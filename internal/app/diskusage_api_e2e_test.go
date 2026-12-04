@@ -3,6 +3,7 @@ package app_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/auth"
 	"github.com/aurimasniekis/go-spaceman/internal/authz"
+	"github.com/aurimasniekis/go-spaceman/internal/clock"
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 )
@@ -367,5 +369,187 @@ func TestDiskUsageAPIStale(t *testing.T) {
 	send("off", now, 0)
 	if it := read(); !it.Scan.Off || it.Scan.IntervalSeconds != 0 || it.Scan.Stale {
 		t.Fatalf("interval 0 must read as off and not stale: %+v", it.Scan)
+	}
+}
+
+// diskFoldFixture is a node that reported three spaces in worktrees: A (100 bytes), B (1000, incomplete when incompleteB)
+// and C (10). It returns the node and the spaces' IDs in that order.
+func diskFoldFixture(t *testing.T, incompleteB bool) (*fleetEnv, string, []string) {
+	t.Helper()
+	e := newFleetEnv(t)
+	e.enroll()
+	ctx := context.Background()
+	nodes, _ := e.c.Fleet.ListNodes(ctx)
+	nodeID := nodes[0].ID
+	var ids []string
+	for _, s := range []struct{ slug, name string }{{"fold-a", "Fold A"}, {"fold-b", "Fold B"}, {"fold-c", "Fold C"}} {
+		sp, err := e.c.Fleet.CreateSpace(ctx, admin, fleet.CreateSpaceInput{Slug: s.slug, Name: s.name, NodeID: nodeID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, sp.ID)
+	}
+	now := time.Now().UTC()
+	rep := proto.DiskUsageReport{ScanID: "fold", StartedAt: now.Add(-time.Minute), FinishedAt: now.Add(-time.Second), Complete: true, IntervalNS: int64(time.Hour),
+		Spaces: []proto.DiskSpace{
+			{SpaceID: ids[0], Categories: map[string]proto.DiskFigure{"worktrees": {Bytes: 100, Files: 1, Complete: true}}},
+			{SpaceID: ids[1], Categories: map[string]proto.DiskFigure{"worktrees": {Bytes: 1000, Files: 1, Complete: !incompleteB}}},
+			{SpaceID: ids[2], Categories: map[string]proto.DiskFigure{"worktrees": {Bytes: 10, Files: 1, Complete: true}}},
+		}}
+	if res, err := e.c.DiskUsage.Report(ctx, nodeID, rep); err != nil || !res.Stored {
+		t.Fatalf("report: %+v %v", res, err)
+	}
+	return e, nodeID, ids
+}
+
+// foldToken is a token of an admin user with node:read in "*" and space:read in one space only.
+func foldToken(t *testing.T, e *fleetEnv, email, spaceID string) string {
+	t.Helper()
+	ctx := context.Background()
+	u, err := e.c.Auth.Create(ctx, audit.System, auth.CreateInput{Email: email, DisplayName: email, Grants: []auth.GrantInput{{Role: authz.RoleAdmin, Domain: authz.Global}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ = e.c.Auth.Get(ctx, u.ID)
+	_, tok, err := e.c.Auth.CreateScopedAPIToken(ctx, &auth.Principal{User: u}, "dk", []auth.TokenGrantInput{
+		{Role: authz.RoleAdmin, Domain: authz.Global, Permissions: []string{"node:read"}},
+		{Role: authz.RoleViewer, Domain: spaceID},
+	}, 24*time.Hour, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
+func foldGet(t *testing.T, e *fleetEnv, tok, path string, q url.Values) (int, string) {
+	t.Helper()
+	u := e.srv.URL + api.Prefix + path
+	if len(q) > 0 {
+		u += "?" + q.Encode()
+	}
+	req, _ := http.NewRequest(http.MethodGet, u, nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	var raw json.RawMessage
+	_ = json.NewDecoder(res.Body).Decode(&raw)
+	return res.StatusCode, string(raw)
+}
+
+type foldView struct {
+	Spaces []struct {
+		SpaceID    string `json:"space_id"`
+		Name       string `json:"name"`
+		TotalBytes int64  `json:"total_bytes"`
+		Complete   bool   `json:"complete"`
+		Other      bool   `json:"other"`
+	} `json:"spaces"`
+}
+
+// A node:read token that reads space A by space:read (not every space) sees A by name, and the bytes of the spaces it
+// cannot read folded into one other=true entry. A's row must not fold with the rest just because node:read is in "*".
+func TestDiskUsageNodeViewPartialRead(t *testing.T) {
+	t.Parallel()
+	e, nodeID, ids := diskFoldFixture(t, false)
+	tok := foldToken(t, e, "dkfold@example.com", ids[0])
+	st, body := foldGet(t, e, tok, "/nodes/"+nodeID+"/disk-usage", nil)
+	var v foldView
+	if err := json.Unmarshal([]byte(body), &v); err != nil {
+		t.Fatal(err)
+	}
+	if st != http.StatusOK || len(v.Spaces) != 2 {
+		t.Fatalf("partial read: %d %s", st, body)
+	}
+	a, other := v.Spaces[0], v.Spaces[1]
+	if a.SpaceID != ids[0] || a.Name != "Fold A" || a.Other || a.TotalBytes != 100 {
+		t.Errorf("space A must be named with its own bytes: %+v", a)
+	}
+	// B (1000) and C (10) are folded: no ID, no name, the sum, complete because both are complete.
+	if !other.Other || other.SpaceID != "" || other.Name != "" || other.TotalBytes != 1010 || !other.Complete {
+		t.Errorf("the folded entry: %+v", other)
+	}
+	if strings.Contains(body, ids[1]) || strings.Contains(body, ids[2]) || strings.Contains(body, "Fold B") || strings.Contains(body, "Fold C") {
+		t.Errorf("unreadable spaces leak: %s", body)
+	}
+}
+
+// other.complete is the AND of the folded spaces: one folded space that is incomplete makes the entry incomplete.
+func TestDiskUsageNodeViewFoldCompleteAnd(t *testing.T) {
+	t.Parallel()
+	e, nodeID, ids := diskFoldFixture(t, true)
+	tok := foldToken(t, e, "dkfoldinc@example.com", ids[0])
+	st, body := foldGet(t, e, tok, "/nodes/"+nodeID+"/disk-usage", nil)
+	var v foldView
+	if err := json.Unmarshal([]byte(body), &v); err != nil {
+		t.Fatal(err)
+	}
+	if st != http.StatusOK || len(v.Spaces) != 2 || !v.Spaces[1].Other {
+		t.Fatalf("fold: %d %s", st, body)
+	}
+	if v.Spaces[1].Complete || v.Spaces[1].TotalBytes != 1010 {
+		t.Errorf("an incomplete folded space must make the entry incomplete: %+v", v.Spaces[1])
+	}
+	if !v.Spaces[0].Complete || v.Spaces[0].Name != "Fold A" {
+		t.Errorf("space A: %+v", v.Spaces[0])
+	}
+}
+
+// The history's days parameter selects the days: with daily rows over six days, days=2 returns two, days=30 and the
+// default return all six.
+func TestDiskUsageHistoryDaysTakeEffect(t *testing.T) {
+	t.Parallel()
+	clk := clock.NewFake(time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC))
+	e := newFleetEnvClock(t, clk)
+	e.enroll()
+	ctx := context.Background()
+	nodes, _ := e.c.Fleet.ListNodes(ctx)
+	nodeID := nodes[0].ID
+	sp, err := e.c.Fleet.CreateSpace(ctx, admin, fleet.CreateSpaceInput{Slug: "dkd", Name: "Disk D", NodeID: nodeID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 6 {
+		fin := clk.Now().Add(-time.Minute)
+		rep := proto.DiskUsageReport{ScanID: fmt.Sprintf("day%d", i), StartedAt: fin.Add(-time.Minute), FinishedAt: fin, Complete: true, IntervalNS: int64(time.Hour),
+			Spaces: []proto.DiskSpace{{SpaceID: sp.ID, Categories: map[string]proto.DiskFigure{"worktrees": {Bytes: int64(10 + i), Files: 1, Complete: true}}}}}
+		if res, err := e.c.DiskUsage.Report(ctx, nodeID, rep); err != nil || !res.Stored {
+			t.Fatalf("report day %d: %+v %v", i, res, err)
+		}
+		if i < 5 {
+			clk.Advance(24 * time.Hour)
+		}
+	}
+	// The token is made after the clock moved, so its 24 hours start at the last day.
+	u, err := e.c.Auth.Create(ctx, audit.System, auth.CreateInput{Email: "dkd@example.com", DisplayName: "dkd", Grants: []auth.GrantInput{{Role: authz.RoleViewer, Domain: sp.ID}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ = e.c.Auth.Get(ctx, u.ID)
+	_, tok, err := e.c.Auth.CreateAPIToken(ctx, &auth.Principal{User: u}, "dk", []auth.GrantInput{{Role: authz.RoleViewer, Domain: sp.ID}}, 24*time.Hour, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := func(q url.Values) int {
+		t.Helper()
+		st, body := foldGet(t, e, tok, "/spaces/"+sp.ID+"/disk-usage/history", q)
+		var h struct {
+			Items []json.RawMessage `json:"items"`
+		}
+		if err := json.Unmarshal([]byte(body), &h); err != nil || st != http.StatusOK {
+			t.Fatalf("history %v: %d %s", q, st, body)
+		}
+		return len(h.Items)
+	}
+	if n := rows(url.Values{"days": {"2"}}); n != 2 {
+		t.Errorf("days=2: %d rows, want 2", n)
+	}
+	if n := rows(url.Values{"days": {"30"}}); n != 6 {
+		t.Errorf("days=30: %d rows, want 6", n)
+	}
+	if n := rows(nil); n != 6 {
+		t.Errorf("default days: %d rows, want 6", n)
 	}
 }
