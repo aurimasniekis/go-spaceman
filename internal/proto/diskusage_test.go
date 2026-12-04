@@ -1,6 +1,7 @@
 package proto
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -34,10 +35,6 @@ func TestDiskUsageReportRoundTripAndMinor(t *testing.T) {
 func TestDiskUsageReportValidate(t *testing.T) {
 	now := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
 	big := DiskMaxValue + 1
-	many := map[string]DiskFigure{}
-	for i := 0; i <= DiskMaxCategories; i++ {
-		many["c"+strings.Repeat("x", i%5)+string(rune('a'+i%26))+string(rune('a'+i/26))] = DiskFigure{}
-	}
 	manySpaces := make([]DiskSpace, DiskMaxSpaces+1)
 	for i := range manySpaces {
 		manySpaces[i] = DiskSpace{Workdir: "w", Categories: map[string]DiskFigure{}}
@@ -47,17 +44,9 @@ func TestDiskUsageReportValidate(t *testing.T) {
 		"scan id chars":    func(r *DiskUsageReport) { r.ScanID = "a b" },
 		"times ordered":    func(r *DiskUsageReport) { r.FinishedAt = r.StartedAt.Add(-time.Second) },
 		"zero time":        func(r *DiskUsageReport) { r.StartedAt = time.Time{} },
-		"negative bytes":   func(r *DiskUsageReport) { r.Node[DiskJournal] = DiskFigure{Bytes: -1} },
-		"huge bytes":       func(r *DiskUsageReport) { r.Node[DiskJournal] = DiskFigure{Bytes: big} },
-		"huge files":       func(r *DiskUsageReport) { r.Node[DiskJournal] = DiskFigure{Files: big} },
 		"huge fs":          func(r *DiskUsageReport) { r.FS.TotalBytes = big },
 		"negative entries": func(r *DiskUsageReport) { r.Entries = -1 },
 		"interval":         func(r *DiskUsageReport) { r.IntervalNS = int64(DiskMaxInterval) + 1 },
-		"space id":         func(r *DiskUsageReport) { r.Spaces[0].SpaceID = "spc_x" },
-		"workdir":          func(r *DiskUsageReport) { r.Spaces[0].Workdir = "../x" },
-		"no identity":      func(r *DiskUsageReport) { r.Spaces[0].SpaceID, r.Spaces[0].Workdir = "", "" },
-		"category name":    func(r *DiskUsageReport) { r.Node["Bad Name"] = DiskFigure{} },
-		"too many cats":    func(r *DiskUsageReport) { r.Node = many },
 		"too many spaces":  func(r *DiskUsageReport) { r.Spaces = manySpaces },
 	}
 	for name, mut := range cases {
@@ -79,5 +68,42 @@ func TestDiskUsageReportValidate(t *testing.T) {
 	}
 	if !IsDiskSpaceCategory(DiskRuns) || IsDiskSpaceCategory(DiskJournal) || !IsDiskNodeCategory(DiskJournal) || IsDiskNodeCategory(DiskWork) {
 		t.Error("category allowlists")
+	}
+}
+
+// A bad entry or category is dropped and counted; the rest of the report survives and the report stays valid.
+func TestDiskUsageReportSanitize(t *testing.T) {
+	now := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+	many := map[string]DiskFigure{}
+	for i := 0; i <= DiskMaxCategories; i++ {
+		many[fmt.Sprintf("c%d", i)] = DiskFigure{}
+	}
+	r := goodDiskReport(now)
+	good := r.Spaces[0]
+	r.Spaces = append(r.Spaces,
+		DiskSpace{SpaceID: "spc_x", Categories: map[string]DiskFigure{DiskWork: {Bytes: 1}}},
+		DiskSpace{Workdir: "../x", Categories: map[string]DiskFigure{DiskWork: {Bytes: 1}}},
+		DiskSpace{Categories: map[string]DiskFigure{DiskWork: {Bytes: 1}}},
+		DiskSpace{Workdir: "many", Categories: many},
+		DiskSpace{Workdir: "cats", Categories: map[string]DiskFigure{"Bad Name": {}, "neg": {Bytes: -1}, "huge": {Files: DiskMaxValue + 1}, DiskWork: {Bytes: 2}}})
+	r.Node["Bad Name"] = DiskFigure{}
+	r.Node["huge"] = DiskFigure{Bytes: DiskMaxValue + 1}
+	r.Node["future_category"] = DiskFigure{}
+	if err := r.Validate(); err != nil {
+		t.Fatalf("a report with bad entries must stay valid: %v", err)
+	}
+	out, dropped := r.Sanitize()
+	// 3 bad entries, then 65 categories of "many" counted (kept entry has none), 3 bad categories, 2 bad node categories.
+	if dropped != 3+(DiskMaxCategories+1)+3+2 {
+		t.Errorf("dropped %d", dropped)
+	}
+	if len(out.Spaces) != 3 || out.Spaces[0].SpaceID != good.SpaceID || len(out.Spaces[1].Categories) != 0 || len(out.Spaces[2].Categories) != 1 {
+		t.Errorf("spaces %+v", out.Spaces)
+	}
+	if _, ok := out.Node["future_category"]; !ok || len(out.Node) != 2 {
+		t.Errorf("node %+v", out.Node)
+	}
+	if len(r.Spaces) != 6 || len(r.Node) != 4 {
+		t.Error("Sanitize changed its receiver")
 	}
 }

@@ -21,6 +21,20 @@ func (q *Queries) DeleteDiskUsageDailyBefore(ctx context.Context, day int64) (in
 	return result.RowsAffected()
 }
 
+const deleteDiskUsageDailyForNodeDay = `-- name: DeleteDiskUsageDailyForNodeDay :exec
+DELETE FROM disk_usage_daily WHERE node_id = ? AND day = ?
+`
+
+type DeleteDiskUsageDailyForNodeDayParams struct {
+	NodeID string
+	Day    int64
+}
+
+func (q *Queries) DeleteDiskUsageDailyForNodeDay(ctx context.Context, arg DeleteDiskUsageDailyForNodeDayParams) error {
+	_, err := q.db.ExecContext(ctx, deleteDiskUsageDailyForNodeDay, arg.NodeID, arg.Day)
+	return err
+}
+
 const deleteDiskUsageForNode = `-- name: DeleteDiskUsageForNode :exec
 DELETE FROM disk_usage WHERE node_id = ?
 `
@@ -30,12 +44,21 @@ func (q *Queries) DeleteDiskUsageForNode(ctx context.Context, nodeID string) err
 	return err
 }
 
-const diskUsageSpaceExists = `-- name: DiskUsageSpaceExists :one
-SELECT count(*) FROM spaces WHERE id = ?
+const diskUsageSpaceOnNode = `-- name: DiskUsageSpaceOnNode :one
+SELECT count(*) FROM spaces s WHERE s.id = ?1 AND (
+  s.node_id = ?2 OR s.desired_node_id = ?2
+  OR EXISTS (SELECT 1 FROM runs r WHERE r.space_id = s.id AND r.node_id = ?2)
+  OR EXISTS (SELECT 1 FROM space_repository_reports p WHERE p.space_id = s.id AND p.node_id = ?2))
 `
 
-func (q *Queries) DiskUsageSpaceExists(ctx context.Context, id string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, diskUsageSpaceExists, id)
+type DiskUsageSpaceOnNodeParams struct {
+	SpaceID string
+	NodeID  string
+}
+
+// A space is known on a node when it is placed there (or moving there), has a run there, or the node reported its repositories.
+func (q *Queries) DiskUsageSpaceOnNode(ctx context.Context, arg DiskUsageSpaceOnNodeParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, diskUsageSpaceOnNode, arg.SpaceID, arg.NodeID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err

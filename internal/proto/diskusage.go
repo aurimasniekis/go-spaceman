@@ -118,26 +118,8 @@ func validDiskValue(name string, v int64) error {
 	return nil
 }
 
-func validDiskCategories(where string, cats map[string]DiskFigure) error {
-	if len(cats) > DiskMaxCategories {
-		return fmt.Errorf("%s: more than %d categories", where, DiskMaxCategories)
-	}
-	for name, f := range cats {
-		if !reDiskCategory.MatchString(name) {
-			return fmt.Errorf("%s: invalid category name", where)
-		}
-		if err := validDiskValue(where+" bytes", f.Bytes); err != nil {
-			return err
-		}
-		if err := validDiskValue(where+" files", f.Files); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// Validate checks a report's bounds. Unknown category names are not an error (central drops and counts them), but a
-// name must be a short identifier.
+// Validate checks the report as a whole: its header and the bounds of the list. A bad entry or category does not make
+// the report invalid; Sanitize drops those.
 func (r DiskUsageReport) Validate() error {
 	switch {
 	case !reDiskScanID.MatchString(r.ScanID):
@@ -156,18 +138,44 @@ func (r DiskUsageReport) Validate() error {
 			return err
 		}
 	}
-	for i, s := range r.Spaces {
-		switch {
-		case s.SpaceID != "" && !reSpace.MatchString(s.SpaceID):
-			return fmt.Errorf("spaces[%d]: invalid space_id", i)
-		case s.Workdir != "" && !reDiskWorkdir.MatchString(s.Workdir):
-			return fmt.Errorf("spaces[%d]: invalid workdir", i)
-		case s.SpaceID == "" && s.Workdir == "":
-			return fmt.Errorf("spaces[%d]: space_id or workdir is required", i)
-		}
-		if err := validDiskCategories(fmt.Sprintf("spaces[%d]", i), s.Categories); err != nil {
-			return err
-		}
+	return nil
+}
+
+// sanitizeDiskCategories keeps the categories with a well-formed name and in-range values; it returns how many it dropped.
+// A map with more than DiskMaxCategories entries is dropped whole.
+func sanitizeDiskCategories(cats map[string]DiskFigure) (map[string]DiskFigure, int) {
+	if len(cats) > DiskMaxCategories {
+		return map[string]DiskFigure{}, len(cats)
 	}
-	return validDiskCategories("node", r.Node)
+	out, dropped := make(map[string]DiskFigure, len(cats)), 0
+	for name, f := range cats {
+		if !reDiskCategory.MatchString(name) || validDiskValue("bytes", f.Bytes) != nil || validDiskValue("files", f.Files) != nil {
+			dropped++
+			continue
+		}
+		out[name] = f
+	}
+	return out, dropped
+}
+
+// Sanitize returns a copy of a report (one that passed Validate) without its bad parts, and how many it dropped: a space
+// entry with an invalid space_id or workdir (or neither) goes whole, a category with a malformed name or an out-of-range
+// value goes alone. The rest of the report stays usable.
+func (r DiskUsageReport) Sanitize() (DiskUsageReport, int) {
+	dropped := 0
+	out := r
+	out.Spaces = make([]DiskSpace, 0, len(r.Spaces))
+	for _, s := range r.Spaces {
+		if (s.SpaceID != "" && !reSpace.MatchString(s.SpaceID)) || (s.Workdir != "" && !reDiskWorkdir.MatchString(s.Workdir)) || (s.SpaceID == "" && s.Workdir == "") {
+			dropped++
+			continue
+		}
+		var d int
+		s.Categories, d = sanitizeDiskCategories(s.Categories)
+		dropped += d
+		out.Spaces = append(out.Spaces, s)
+	}
+	var d int
+	out.Node, d = sanitizeDiskCategories(r.Node)
+	return out, dropped + d
 }

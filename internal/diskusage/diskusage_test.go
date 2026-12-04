@@ -89,7 +89,7 @@ func TestReportStoresAndReadsBack(t *testing.T) {
 	if err != nil || !res.Stored || res.Dropped != 0 || res.Unattributed != 0 {
 		t.Fatalf("report: %+v %v", res, err)
 	}
-	us, err := f.svc.ForSpace(f.ctx, spcA)
+	us, err := f.svc.ForSpace(f.ctx, spcA, true)
 	if err != nil || len(us) != 1 {
 		t.Fatalf("for space: %+v %v", us, err)
 	}
@@ -111,14 +111,14 @@ func TestReportStoresAndReadsBack(t *testing.T) {
 	if _, err := f.svc.ForNode(f.ctx, "nod_2"); !errors.Is(err, ErrNoScan) {
 		t.Errorf("node without a scan: %v", err)
 	}
-	if empty, err := f.svc.ForSpace(f.ctx, "spc_none"); err != nil || len(empty) != 0 {
+	if empty, err := f.svc.ForSpace(f.ctx, "spc_none", true); err != nil || len(empty) != 0 {
 		t.Errorf("unknown space: %v %v", empty, err)
 	}
 }
 
 func (f *fx) mustFor(space string) SpaceUsage {
 	f.t.Helper()
-	us, err := f.svc.ForSpace(f.ctx, space)
+	us, err := f.svc.ForSpace(f.ctx, space, true)
 	if err != nil || len(us) != 1 {
 		f.t.Fatalf("for space %s: %v %v", space, us, err)
 	}
@@ -145,7 +145,7 @@ func TestReportReplaces(t *testing.T) {
 	if got := total(f.mustFor(spcA)); len(got) != 1 || got[proto.DiskWorktrees] != 20 {
 		t.Errorf("space A after replace: %v", got)
 	}
-	if us, _ := f.svc.ForSpace(f.ctx, spcB); len(us) != 0 {
+	if us, _ := f.svc.ForSpace(f.ctx, spcB, true); len(us) != 0 {
 		t.Errorf("space B kept: %+v", us)
 	}
 	if nu, _ := f.svc.ForNode(f.ctx, "nod_1"); len(nu.Categories) != 1 || nu.Categories[0].Name != proto.DiskOther || nu.Scan.ScanID != "s2" {
@@ -191,7 +191,7 @@ func TestFutureFinishedAtClamped(t *testing.T) {
 		t.Fatalf("%+v %v", res, err)
 	}
 	f.clk.Advance(time.Hour)
-	if res, err := f.svc.Report(f.ctx, "nod_1", f.report("later", 48*time.Hour, nil, nil)); err != nil || !res.Stored {
+	if res, err := f.svc.Report(f.ctx, "nod_1", f.report("later", 0, nil, nil)); err != nil || !res.Stored {
 		t.Fatalf("a later report was refused: %+v %v", res, err)
 	}
 }
@@ -294,6 +294,7 @@ func TestStaleAndIncomplete(t *testing.T) {
 
 func TestListScope(t *testing.T) {
 	f := newFx(t)
+	f.exec("INSERT INTO space_repository_reports (space_id, node_id) VALUES ('" + spcA + "', 'nod_2')")
 	f.exec(`INSERT INTO spaces (id, slug, name, node_id, state, workdir, created_at, created_by, updated_at) VALUES ('` + spcC + `', 'ccc', 'C', 'nod_2', 'active', 'ccc', 0, 't', 0)`)
 	for node, sp := range map[string][]proto.DiskSpace{
 		"nod_1": {{SpaceID: spcA, Categories: map[string]proto.DiskFigure{proto.DiskWork: fig(10)}}, {SpaceID: spcB, Categories: map[string]proto.DiskFigure{proto.DiskWork: fig(20)}}},
@@ -367,6 +368,7 @@ func TestDailyTotalsAndHistory(t *testing.T) {
 // Deleting a node removes its figures, scan and daily totals through the foreign keys.
 func TestNodeDeleteCascades(t *testing.T) {
 	f := newFx(t)
+	f.exec("INSERT INTO space_repository_reports (space_id, node_id) VALUES ('" + spcA + "', 'nod_2')")
 	if _, err := f.svc.Report(f.ctx, "nod_2", f.report("s", 0, []proto.DiskSpace{{SpaceID: spcA, Categories: map[string]proto.DiskFigure{proto.DiskWork: fig(10)}}}, map[string]proto.DiskFigure{proto.DiskJournal: fig(1)})); err != nil {
 		t.Fatal(err)
 	}
@@ -386,5 +388,103 @@ func TestUnknownNodeRefused(t *testing.T) {
 	f := newFx(t)
 	if _, err := f.svc.Report(f.ctx, "nod_none", f.report("s", 0, nil, nil)); err == nil {
 		t.Error("a report for an unknown node was stored")
+	}
+}
+
+// Without node:read the listing carries no node-level scan fields; with it they are there.
+func TestListStripsNodeLevelFieldsWithoutNodeRead(t *testing.T) {
+	f := newFx(t)
+	rep := f.report("s1", 0, []proto.DiskSpace{{SpaceID: spcA, Categories: map[string]proto.DiskFigure{"future": fig(1), proto.DiskWork: fig(10)}}}, nil)
+	rep.SkippedMounts = 3
+	if _, err := f.svc.Report(f.ctx, "nod_1", rep); err != nil {
+		t.Fatal(err)
+	}
+	for _, nodeLevel := range []bool{false, true} {
+		l, err := f.svc.List(f.ctx, Scope{AllSpaces: true, NodeLevel: nodeLevel})
+		if err != nil || len(l.Spaces) != 1 {
+			t.Fatalf("%v %+v", err, l)
+		}
+		fs, err := f.svc.ForSpace(f.ctx, spcA, nodeLevel)
+		if err != nil || len(fs) != 1 {
+			t.Fatalf("%v %+v", err, fs)
+		}
+		for name, sc := range map[string]Scan{"list": l.Spaces[0].Scan, "for space": fs[0].Scan} {
+			has := sc.FSTotal != 0 || sc.FSFree != 0 || sc.Entries != 0 || sc.Dropped != 0 || sc.SkippedMounts != 0
+			if has != nodeLevel {
+				t.Errorf("%s with nodeLevel=%v: %+v", name, nodeLevel, sc)
+			}
+			if sc.ScanID != "s1" || sc.Interval != time.Hour || !sc.FinishedAt.Equal(rep.FinishedAt) {
+				t.Errorf("%s: the space-level scan fields were lost: %+v", name, sc)
+			}
+		}
+	}
+}
+
+// A space ID is attributed only when the space is known on the reporting node: placed there, with a run there, or with
+// repositories it reported. Anything else is counted as unattributed.
+func TestSpaceIDScopedToReportingNode(t *testing.T) {
+	f := newFx(t)
+	f.exec("INSERT INTO spaces (id, slug, name, node_id, state, workdir, created_at, created_by, updated_at) VALUES ('"+spcC+"', 'ccc', 'C', 'nod_1', 'active', 'ccc-cccccccc', 0, 't', 0)",
+		"INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, desired, observed, launch_json, created_at, created_by, updated_at, observed_at) VALUES ('run_1', '"+spcB+"', 'nod_2', 1, 'worker', 'implementor', 'claude-code', 'ins_1', 'running', 'running', '{}', 0, 't', 0, 0)",
+		"INSERT INTO space_repository_reports (space_id, node_id) VALUES ('"+spcC+"', 'nod_2')")
+	res, err := f.svc.Report(f.ctx, "nod_2", f.report("s1", 0, []proto.DiskSpace{
+		{SpaceID: spcA, Categories: map[string]proto.DiskFigure{proto.DiskWork: fig(10)}},         // placed on nod_1 only
+		{SpaceID: spcB, Categories: map[string]proto.DiskFigure{proto.DiskWork: fig(20)}},         // has a run on nod_2
+		{SpaceID: spcC, Categories: map[string]proto.DiskFigure{proto.DiskRepositories: fig(30)}}, // reported repositories from nod_2
+	}, nil))
+	if err != nil || res.Unattributed != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if us, _ := f.svc.ForSpace(f.ctx, spcA, true); len(us) != 0 {
+		t.Errorf("space A attributed through another node: %+v", us)
+	}
+	if f.mustFor(spcB).Total != 20 || f.mustFor(spcC).Total != 30 {
+		t.Error("spaces known on the node were not attributed")
+	}
+	if nu, _ := f.svc.ForNode(f.ctx, "nod_2"); len(nu.Categories) != 1 || nu.Categories[0].Name != proto.DiskUnattributed || nu.Categories[0].Bytes != 10 {
+		t.Errorf("node: %+v", nu)
+	}
+}
+
+// One bad entry or category does not refuse the report: it is dropped and counted, and the rest is stored.
+func TestBadEntryDroppedRestStored(t *testing.T) {
+	f := newFx(t)
+	res, err := f.svc.Report(f.ctx, "nod_1", f.report("s1", 0, []proto.DiskSpace{
+		{SpaceID: spcA, Categories: map[string]proto.DiskFigure{proto.DiskWork: fig(10), "Bad Name": fig(1), proto.DiskRuns: {Bytes: -5}}},
+		{Workdir: "../escape", Categories: map[string]proto.DiskFigure{proto.DiskWork: fig(99)}},
+		{SpaceID: "spc_x", Categories: map[string]proto.DiskFigure{proto.DiskWork: fig(98)}},
+		{Categories: map[string]proto.DiskFigure{proto.DiskWork: fig(97)}},
+		{SpaceID: spcB, Categories: map[string]proto.DiskFigure{proto.DiskMemory: fig(20)}},
+	}, map[string]proto.DiskFigure{proto.DiskJournal: fig(7), proto.DiskTmp: {Files: -1}}))
+	if err != nil || !res.Stored || res.Dropped != 3+2+1 || res.Unattributed != 0 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if got := total(f.mustFor(spcA)); len(got) != 1 || got[proto.DiskWork] != 10 {
+		t.Errorf("space A: %v", got)
+	}
+	if f.mustFor(spcB).Total != 20 {
+		t.Error("space B lost")
+	}
+	if nu, _ := f.svc.ForNode(f.ctx, "nod_1"); len(nu.Categories) != 1 || nu.Categories[0].Bytes != 7 || nu.Scan.Dropped != 6 {
+		t.Errorf("node: %+v", nu)
+	}
+}
+
+// The day's total is the latest report's: a space that a later report of the same day no longer carries keeps no daily row.
+func TestDailyTotalDroppedWhenSpaceLeavesSameDay(t *testing.T) {
+	f := newFx(t)
+	both := []proto.DiskSpace{{SpaceID: spcA, Categories: map[string]proto.DiskFigure{proto.DiskWork: fig(10)}}, {SpaceID: spcB, Categories: map[string]proto.DiskFigure{proto.DiskWork: fig(20)}}}
+	if _, err := f.svc.Report(f.ctx, "nod_1", f.report("a", 0, both, nil)); err != nil {
+		t.Fatal(err)
+	}
+	f.clk.Advance(time.Hour)
+	if _, err := f.svc.Report(f.ctx, "nod_1", f.report("b", 0, both[:1], nil)); err != nil {
+		t.Fatal(err)
+	}
+	if h, _ := f.svc.History(f.ctx, spcB, 30); len(h) != 0 {
+		t.Errorf("space B kept an earlier total of the day: %+v", h)
+	}
+	if h, _ := f.svc.History(f.ctx, spcA, 30); len(h) != 1 || h[0].Bytes != 10 {
+		t.Errorf("space A: %+v", h)
 	}
 }

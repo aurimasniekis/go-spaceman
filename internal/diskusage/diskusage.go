@@ -80,13 +80,15 @@ func satAdd(a, b int64) int64 {
 }
 
 // Report stores a node's report (ADR-0121 §5): one write transaction replaces the node's figures, unless central holds
-// a scan that finished at or after this one. Categories outside the allowlist are dropped and counted; a space entry
-// whose ID does not exist and whose workdir central cannot resolve goes to the node's "unattributed" category.
+// a scan that finished at or after this one. Invalid entries and categories outside the allowlist are dropped and
+// counted; a space entry whose ID is not a space known on the reporting node and whose workdir central cannot resolve
+// goes to the node's "unattributed" category.
 func (svc *Service) Report(ctx context.Context, nodeID string, rep proto.DiskUsageReport) (Result, error) {
 	var res Result
 	if err := rep.Validate(); err != nil {
 		return res, fmt.Errorf("diskusage: %w", err)
 	}
+	rep, sanitized := rep.Sanitize()
 	now := svc.o.Clock.Now().UTC()
 	// A node whose clock is ahead must not pin a future time that makes every later report look old.
 	finished, started := rep.FinishedAt.UTC(), rep.StartedAt.UTC()
@@ -98,6 +100,7 @@ func (svc *Service) Report(ctx context.Context, nodeID string, rep proto.DiskUsa
 	}
 	err := svc.s.W().TxNamed(ctx, "diskusage.report", func(tx *store.Tx) error {
 		res = Result{}
+		res.Dropped = sanitized
 		prev, err := tx.Q.GetDiskUsageScan(ctx, nodeID)
 		if err == nil && finished.UnixMicro() <= prev.FinishedAt {
 			return nil
@@ -170,6 +173,10 @@ func (svc *Service) Report(ctx context.Context, nodeID string, rep proto.DiskUsa
 			return err
 		}
 		today := now.Truncate(day).UnixMicro()
+		// The day's total is the latest report's: a space missing from it keeps no earlier total of the day.
+		if err := tx.Q.DeleteDiskUsageDailyForNodeDay(ctx, db.DeleteDiskUsageDailyForNodeDayParams{NodeID: nodeID, Day: today}); err != nil {
+			return err
+		}
 		for space, total := range totals {
 			if err := tx.Q.UpsertDiskUsageDaily(ctx, db.UpsertDiskUsageDailyParams{NodeID: nodeID, SpaceID: space, Day: today, Bytes: total}); err != nil {
 				return err
@@ -194,11 +201,12 @@ func (svc *Service) OnReport(ctx context.Context, nodeID string, rep proto.DiskU
 	}
 }
 
-// resolve returns the space an entry belongs to, or "" when central knows none: the reported ID if the space exists,
-// else the space with the reported workdir on this node.
+// resolve returns the space an entry belongs to, or "" when central knows none: the reported ID if the space is known on
+// the reporting node (placed there, moving there, with a run there or with repositories it reported), else the space
+// with the reported workdir on this node.
 func (svc *Service) resolve(ctx context.Context, tx *store.Tx, nodeID string, sp proto.DiskSpace) (string, error) {
 	if sp.SpaceID != "" {
-		n, err := tx.Q.DiskUsageSpaceExists(ctx, sp.SpaceID)
+		n, err := tx.Q.DiskUsageSpaceOnNode(ctx, db.DiskUsageSpaceOnNodeParams{SpaceID: sp.SpaceID, NodeID: nodeID})
 		if err != nil {
 			return "", err
 		}
@@ -332,8 +340,9 @@ func (svc *Service) scanMap(ctx context.Context, nodeID string) (map[string]Scan
 	return m, list, nil
 }
 
-// ForSpace returns the space's figures on every node that reported it (the nodes' latest scans), ordered by node.
-func (svc *Service) ForSpace(ctx context.Context, spaceID string) ([]SpaceUsage, error) {
+// ForSpace returns the space's figures on every node that reported it (the nodes' latest scans), ordered by node. Without
+// nodeLevel (node:read) the scans carry no node-level fields.
+func (svc *Service) ForSpace(ctx context.Context, spaceID string, nodeLevel bool) ([]SpaceUsage, error) {
 	rows, err := svc.s.R().ListDiskUsageSpaceRows(ctx, db.ListDiskUsageSpaceRowsParams{NodeID: "", SpaceID: spaceID})
 	if err != nil {
 		return nil, err
@@ -342,7 +351,19 @@ func (svc *Service) ForSpace(ctx context.Context, spaceID string) ([]SpaceUsage,
 	if err != nil {
 		return nil, err
 	}
-	return svc.groupSpaces(rows, scans), nil
+	return stripNodeLevel(svc.groupSpaces(rows, scans), nodeLevel), nil
+}
+
+// stripNodeLevel clears the scan fields that describe the node rather than the space (the file system, the entry count,
+// the skipped mounts and the dropped count) unless the caller may read node-level figures.
+func stripNodeLevel(us []SpaceUsage, nodeLevel bool) []SpaceUsage {
+	if nodeLevel {
+		return us
+	}
+	for i := range us {
+		us[i].Scan.FSTotal, us[i].Scan.FSFree, us[i].Scan.Entries, us[i].Scan.SkippedMounts, us[i].Scan.Dropped = 0, 0, 0, 0, 0
+	}
+	return us
 }
 
 // ErrNoScan means the node has not reported disk usage.
@@ -427,7 +448,7 @@ func (svc *Service) List(ctx context.Context, sc Scope) (Listing, error) {
 			allowed = append(allowed, row)
 		}
 	}
-	out := Listing{Spaces: svc.groupSpaces(allowed, scans)}
+	out := Listing{Spaces: stripNodeLevel(svc.groupSpaces(allowed, scans), sc.NodeLevel)}
 	if out.Spaces == nil {
 		out.Spaces = []SpaceUsage{}
 	}

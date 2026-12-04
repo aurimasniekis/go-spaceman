@@ -2,7 +2,9 @@ package fleet
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -79,5 +81,86 @@ func TestPurgeSpaceDeletesDiskUsage(t *testing.T) {
 	}
 	if n := e.count(`SELECT count(*) FROM disk_usage_daily`); n != 1 {
 		t.Errorf("daily rows left: %d", n)
+	}
+}
+
+func diskEnvelope(t *testing.T, e *staleEnv, scan string) proto.Envelope {
+	t.Helper()
+	rep := proto.DiskUsageReport{ScanID: scan, StartedAt: e.t0.Add(-time.Minute), FinishedAt: e.t0, IntervalNS: int64(time.Hour)}
+	b, err := proto.Encode(ids.New(ids.Message), proto.TypeDiskUsage, e.t0, rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := proto.Decode(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return env
+}
+
+// A node that floods reports gets one in flight and one pending per session; the newest pending report replaces the
+// older ones.
+func TestDiskUsageFloodKeepsOneInFlightAndNewest(t *testing.T) {
+	e := ulEnv(t)
+	e.svc.hub.diskUsageMinGap = -1 // no gap: this test is about the in-flight bound
+	var mu sync.Mutex
+	var seen []string
+	entered, release := make(chan struct{}, 8), make(chan struct{})
+	e.svc.hub.DiskUsage = func(_ context.Context, _ string, rep proto.DiskUsageReport) {
+		mu.Lock()
+		seen = append(seen, rep.ScanID)
+		mu.Unlock()
+		entered <- struct{}{}
+		<-release
+	}
+	s := &session{nodeID: "nod_1", seq: 1, minor: proto.MinorDiskUsage, log: slog.New(slog.DiscardHandler)}
+	if err := e.svc.hub.handle(e.ctx, s, diskEnvelope(t, e, "scan-0")); err != nil {
+		t.Fatal(err)
+	}
+	<-entered // scan-0 is in flight
+	for i := 1; i <= 50; i++ {
+		if err := e.svc.hub.handle(e.ctx, s, diskEnvelope(t, e, fmt.Sprintf("scan-%d", i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(release)
+	e.svc.hub.work.Wait()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 2 || seen[0] != "scan-0" || seen[1] != "scan-50" {
+		t.Fatalf("handled %v, want the first and the newest only", seen)
+	}
+}
+
+// Reports closer than the minimum gap to the last accepted one are dropped and counted; a later one is accepted.
+func TestDiskUsageMinGap(t *testing.T) {
+	e := ulEnv(t)
+	var mu sync.Mutex
+	var seen []string
+	e.svc.hub.DiskUsage = func(_ context.Context, _ string, rep proto.DiskUsageReport) {
+		mu.Lock()
+		seen = append(seen, rep.ScanID)
+		mu.Unlock()
+	}
+	s := &session{nodeID: "nod_1", seq: 1, minor: proto.MinorDiskUsage, log: slog.New(slog.DiscardHandler)}
+	send := func(scan string) {
+		t.Helper()
+		if err := e.svc.hub.handle(e.ctx, s, diskEnvelope(t, e, scan)); err != nil {
+			t.Fatal(err)
+		}
+		e.svc.hub.work.Wait()
+	}
+	send("a")
+	e.clk.Advance(DiskUsageMinGap - time.Second)
+	send("b")
+	if n := e.svc.hub.diskUsageDropped.Load(); n != 1 {
+		t.Errorf("dropped %d, want 1", n)
+	}
+	e.clk.Advance(time.Second)
+	send("c")
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 2 || seen[0] != "a" || seen[1] != "c" {
+		t.Fatalf("handled %v", seen)
 	}
 }

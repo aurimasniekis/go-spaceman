@@ -29,6 +29,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/backup"
 	"github.com/aurimasniekis/go-spaceman/internal/changefeed"
 	"github.com/aurimasniekis/go-spaceman/internal/clock"
+	"github.com/aurimasniekis/go-spaceman/internal/diskusage"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/limits"
 	"github.com/aurimasniekis/go-spaceman/internal/obs"
@@ -72,7 +73,7 @@ const (
 )
 
 // DiskUsageDailyDays is how long the daily disk usage totals are kept (ADR-0121 §9 Q3).
-const DiskUsageDailyDays = 90
+const DiskUsageDailyDays = diskusage.DailyDays
 
 // Bounds of the worktree step of a pass (ADR-0107 decision 4): at most WorktreeBatchPerSpace removals are asked for one
 // space and WorktreeBatchPerPass in the whole pass; what is left is picked up by the next daily pass.

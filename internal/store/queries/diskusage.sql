@@ -21,8 +21,15 @@ ON CONFLICT (node_id, space_id, day) DO UPDATE SET bytes = excluded.bytes;
 -- name: ResolveDiskUsageWorkdir :one
 SELECT id FROM spaces WHERE node_id = ? AND workdir = ?;
 
--- name: DiskUsageSpaceExists :one
-SELECT count(*) FROM spaces WHERE id = ?;
+-- name: DiskUsageSpaceOnNode :one
+-- A space is known on a node when it is placed there (or moving there), has a run there, or the node reported its repositories.
+SELECT count(*) FROM spaces s WHERE s.id = sqlc.arg(space_id) AND (
+  s.node_id = sqlc.arg(node_id) OR s.desired_node_id = sqlc.arg(node_id)
+  OR EXISTS (SELECT 1 FROM runs r WHERE r.space_id = s.id AND r.node_id = sqlc.arg(node_id))
+  OR EXISTS (SELECT 1 FROM space_repository_reports p WHERE p.space_id = s.id AND p.node_id = sqlc.arg(node_id)));
+
+-- name: DeleteDiskUsageDailyForNodeDay :exec
+DELETE FROM disk_usage_daily WHERE node_id = ? AND day = ?;
 
 -- name: ListDiskUsageSpaceRows :many
 SELECT node_id, space_id, category, bytes, files, complete FROM disk_usage
