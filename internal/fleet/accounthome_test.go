@@ -397,3 +397,85 @@ func TestRestartResumeStaysWithFailoverOff(t *testing.T) {
 		t.Fatalf("resumed on %q, want acc_2 (failover off)", r.Launch.AccountRef)
 	}
 }
+
+// ReturnHome's gated(home) (ADR-0118): the home account has a hold whose probe is due, so the last-resort pass of
+// switchTargetTx (which counts only the holds that still refuse) would take home. Only gated(home), which refuses an
+// account that any open hold still counts, keeps the restart on the stand-in; otherwise the manifest would record an
+// account_home and the launch would claim acc_1's probe.
+func TestRestartResumeStaysOnStandInWhenHomeProbeDue(t *testing.T) {
+	e := newHomeEnv(t)
+	run := e.failedOverControl()
+	// acc_1's hold loses its reset and its probe comes due: a launch on acc_1 would claim the probe.
+	e.exec(`UPDATE usage_limits SET resets_at = NULL, check_at = ? WHERE id = 'ulm_home'`, e.clk.Now().UnixMicro())
+	w := waitRow(WaitCauseRestart, "")
+	w.InstanceID, w.RunKind, w.Role, w.LaunchJson = e.instance(run), "control", "control", `{"account_ref":"acc_2","prompt":"go"}`
+	in, _ := waitLaunch(w, false)
+	e.exec(`UPDATE runs SET observed = 'exited', desired = 'stopped' WHERE id = ?`, run)
+	r, err := e.svc.LaunchRun(e.ctx, LimitWaitActor, "spc_a", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Launch.AccountRef != "acc_2" {
+		t.Fatalf("resumed on %q, want the stand-in acc_2 while home's probe is due", r.Launch.AccountRef)
+	}
+	var manifest string
+	_ = e.s.ReadDB().QueryRowContext(e.ctx, `SELECT manifest_json FROM runs WHERE id = ?`, r.ID).Scan(&manifest)
+	if strings.Contains(manifest, "account_home") || strings.Contains(manifest, "usage_limit_probe") || !strings.Contains(manifest, `"from":"acc_1"`) {
+		t.Fatalf("manifest %s, want failover from acc_1 and no account_home", manifest)
+	}
+}
+
+// ReturnHome also needs usage_limit_switch_back: with it off, a restart of a control on the stand-in stays there (even
+// though home is eligible) and records no account_home (the CHANGELOG's "with switching back off").
+func TestRestartResumeStaysWithSwitchBackOff(t *testing.T) {
+	e := newHomeEnv(t)
+	e.back = false
+	run := e.failedOverControl()
+	e.afterReset()
+	e.exec(`UPDATE usage_limits SET cleared_at = ?`, e.clk.Now().UnixMicro())
+	w := waitRow(WaitCauseRestart, "")
+	w.InstanceID, w.RunKind, w.Role, w.LaunchJson = e.instance(run), "control", "control", `{"account_ref":"acc_2","prompt":"go"}`
+	in, _ := waitLaunch(w, false)
+	e.exec(`UPDATE runs SET observed = 'exited', desired = 'stopped' WHERE id = ?`, run)
+	r, err := e.svc.LaunchRun(e.ctx, LimitWaitActor, "spc_a", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Launch.AccountRef != "acc_2" {
+		t.Fatalf("resumed on %q, want the stand-in acc_2 (switch-back off)", r.Launch.AccountRef)
+	}
+	var manifest string
+	_ = e.s.ReadDB().QueryRowContext(e.ctx, `SELECT manifest_json FROM runs WHERE id = ?`, r.ID).Scan(&manifest)
+	if strings.Contains(manifest, "account_home") || strings.Contains(manifest, "account_failover") {
+		t.Fatalf("manifest %s, want no evidence of a home account", manifest)
+	}
+}
+
+// namedSince counts a launch on the account itself: a person's launch on another account after a switch to this one
+// doesn't say this account was chosen, so the switch still names its origin as home.
+func TestHomeAccountIgnoresNamedLaunchOnAnotherAccount(t *testing.T) {
+	e := newHomeEnv(t)
+	newID := e.movedAway()
+	e.exec(`INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, turn, desired, observed, launch_json,
+		manifest_json, created_at, created_by, updated_at, observed_at)
+		SELECT 'run_p', space_id, node_id, 1, kind, role, harness, instance_id, session_id, turn, 'stopped', 'exited', ?, '{}', ?, 'usr_1', 0, 0
+		FROM runs WHERE id = ?`, `{"account_ref":"acc_3","prompt":"go"}`, e.us(time.Minute), newID)
+	if got := e.homeOf(newID, "acc_2"); got != "acc_1" {
+		t.Fatalf("home %q, want acc_1: a person's launch on acc_3 doesn't name the stand-in acc_2", got)
+	}
+}
+
+// namedSince's time test is strict: a launch made at the instant of the switch is not after it.
+func TestNamedSinceIsAfterTheSwitch(t *testing.T) {
+	at := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC).UnixMicro()
+	for _, c := range []struct {
+		name      string
+		createdAt int64
+		want      bool
+	}{{"before", at - 1, false}, {"at", at, false}, {"after", at + 1, true}} {
+		runs := []db.Run{{ID: "run_x", CreatedAt: c.createdAt, CreatedBy: "usr_1", LaunchJson: `{"account_ref":"acc_2","prompt":"go"}`}}
+		if got := namedSince(runs, "acc_2", at); got != c.want {
+			t.Errorf("%s: namedSince %v, want %v", c.name, got, c.want)
+		}
+	}
+}
