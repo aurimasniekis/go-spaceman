@@ -76,7 +76,7 @@ const (
 	// to hand the task back, and as long again before control is told (0: off).
 	WorkerIdleWatchdog = "worker_idle_watchdog_minutes"
 	// Worker auto-stop: the minutes a live worker run may sit idle at its prompt after its task left running (review,
-	// blocked, done, or gone) before SpaceMan stops it (0: never; ADR-0119).
+	// blocked, done, or gone) before SpaceMan stops it (0: never; ADR-0120).
 	WorkerStopAfterHandback = "worker_stop_after_handback_minutes"
 	// A new run's terminal size (ADR-0075).
 	TerminalCols = "terminal_cols"

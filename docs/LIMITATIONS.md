@@ -312,10 +312,10 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   older evidence stays there until its next limit or an operator's relaunch. The same 25 runs bound the check for a
   person's launch on the stand-in after a switch to it (`namedSince`): a named launch more than 25 of the instance's runs
   old is not seen, so the switch's origin counts as home again and a restart can go there.
-- **Worker auto-stop is a time guess (ADR-0119).** A handed-back worker run idle at its prompt is stopped after
+- **Worker auto-stop is a time guess (ADR-0120).** A handed-back worker run idle at its prompt is stopped after
   `worker_stop_after_handback_minutes` (5 by default). The idle notion is the hand-back check's, so a program that
   reports plain idle while background work it started still runs can be stopped (the interrupt ends that work); set the
-  limit to 0 for a space where workers do that. A reviewer that wants to talk to the worker after hand-back must do it
+  limit to 0 for a space where workers do that. Workers whose task is in review are stopped too (deliberate, operator-approved). A reviewer that wants to talk to the worker after hand-back must do it
   within the time or launch a worker again. Timers are in memory, so a restart of central starts every clock over.
   Simulated evidence only (fake clock, scripted node).
 - **A move ends the old process.** Background shells and subagents end with it, and the new run's prompt cache starts
@@ -784,8 +784,17 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   that Enter with its default ("Yes"), and the tool call runs (6 of 33 timed sends in a live check). The operator
   accepted this on 2026-11-30; set `notice_while_working` to 0 for a space that cannot. The same, narrower window
   exists for a program at its prompt that starts a turn by itself (a background task's notification). Closing it needs
-  a send in herdr-core that re-checks the status at Enter. At most one notice is queued per run while it works (until
-  its turn advances or it fetches its messages); the mark is in central's memory, so a restart may add one more.
+  a send in herdr-core that re-checks the status at Enter. While a run works, a notice goes out for each new batch of
+  messages, at most one per run per minute and none while the node has not answered the last one (ADR-0119). That is
+  up to 60 typed sends in a 60-minute working turn (ADR-0110 allowed 1 per turn), each with the race window of about
+  250 ms above; the operator accepted this cadence explicitly on 2026-12-04. It does not apply where prompts cannot
+  appear (auto mode, allow rules, SpaceMan's PermissionRequest hook denying), and `notice_while_working: 0` turns it
+  off. The mark is in central's memory, so a restart may add one more. Claude Code holds a queued notice until the running tool
+  returns: a single tool call that runs for 20 minutes delays it that long.
+- **Idle workers with a finished task are reported when auto-stop is off (ADR-0119, gated by ADR-0120).** With `worker_stop_after_handback_minutes` above 0 auto-stop stops them instead. Control gets one notice when a worker
+  run sits idle for `worker_idle_watchdog_minutes` while its task is done, failed or cancelled, and one reminder as
+  long again; stopping it is control's call. A worker whose task is in review is not reported (it is in control's review backlog). Simulated
+  evidence only.
 - **Native harness messaging is not used.** Claude Code's and Codex's own messaging features are not verified across
   standalone runs, so SpaceMan does not rely on them (SM-COMM-003).
 - **Schema forms cover common fields.** Strings (with formats and enums), numbers, booleans and string lists render as

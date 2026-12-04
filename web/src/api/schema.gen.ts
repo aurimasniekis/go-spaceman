@@ -4412,7 +4412,7 @@ export interface paths {
         };
         /**
          * A space's control watchdog state
-         * @description What the control watchdog (ADR-0099) saw at its last pass over the space: why it left control alone, or how many reminders it sent and whether it escalated, with the waiting work as counts. Read-only; the watchdog is configured with the control_watchdog_minutes, control_watchdog_nudges, control_watchdog_restart, worker_start_watchdog_minutes and worker_idle_watchdog_minutes limits (the last two watch workers: one whose program never connected to SpaceMan, and an idle one whose task is still running).
+         * @description What the control watchdog (ADR-0099) saw at its last pass over the space: why it left control alone, or how many reminders it sent and whether it escalated, with the waiting work as counts. Read-only; the watchdog is configured with the control_watchdog_minutes, control_watchdog_nudges, control_watchdog_restart, worker_start_watchdog_minutes and worker_idle_watchdog_minutes limits (the last two watch workers: one whose program never connected to SpaceMan, and an idle one whose task is still running) and worker_stop_after_handback_minutes (stops a finished worker run after it sat idle past its hand-back, ADR-0120).
          */
         get: operations["get-space-watchdog"];
         put?: never;

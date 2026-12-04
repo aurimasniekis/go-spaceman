@@ -34,19 +34,35 @@ type fakeQueue struct {
 	mu      sync.Mutex
 	notices map[string][]string // run → texts
 	working map[string][]bool   // run → each notice's working flag (ADR-0110)
+	cmds    map[string][]string // run → each notice's command ID
 	n       int
+	// afterCommit, when set, runs in the queueing transaction's AfterCommit with the new command ID (the node's ack
+	// landing right after the commit).
+	afterCommit func(tx *store.Tx, cmd string)
 }
 
-func (q *fakeQueue) QueueNotice(_ context.Context, _ *store.Tx, runID, text string, working bool) (string, error) {
+func (q *fakeQueue) QueueNotice(_ context.Context, tx *store.Tx, runID, text string, working bool) (string, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	defer func() {
+		if q.afterCommit != nil {
+			cmd := q.cmds[runID][len(q.cmds[runID])-1]
+			hook := q.afterCommit
+			tx.AfterCommit(func() { hook(tx, cmd) })
+		}
+	}()
 	q.n++
 	q.notices[runID] = append(q.notices[runID], text)
 	if q.working == nil {
 		q.working = map[string][]bool{}
 	}
 	q.working[runID] = append(q.working[runID], working)
-	return "cmd_" + runID + "_" + string(rune('a'+q.n)), nil
+	id := "cmd_" + runID + "_" + string(rune('a'+q.n))
+	if q.cmds == nil {
+		q.cmds = map[string][]string{}
+	}
+	q.cmds[runID] = append(q.cmds[runID], id)
+	return id, nil
 }
 
 func (q *fakeQueue) KickRun(context.Context, string) {}
@@ -253,7 +269,7 @@ func TestNotifier(t *testing.T) {
 		return err
 	}))
 	ack := func(result string) {
-		must(t, f.s.W().TxNamed(f.ctx, "ack", func(tx *store.Tx) error { return f.n.OnCommandAck(f.ctx, tx, cmd, result) }))
+		must(t, f.s.W().TxNamed(f.ctx, "ack", func(tx *store.Tx) error { return f.n.OnCommandAck(f.ctx, tx, cmd, result, "") }))
 	}
 	ack(proto.AckRejected)
 	if got, _ := f.svc.Get(f.ctx, "spc_a", m.ID); got.State != Stored {
@@ -313,7 +329,7 @@ func TestNotifierNewRunInheritsUnacknowledged(t *testing.T) {
 		return cmd
 	}
 	ack := func(cmd, result string) {
-		must(t, f.s.W().TxNamed(f.ctx, "ack", func(tx *store.Tx) error { return f.n.OnCommandAck(f.ctx, tx, cmd, result) }))
+		must(t, f.s.W().TxNamed(f.ctx, "ack", func(tx *store.Tx) error { return f.n.OnCommandAck(f.ctx, tx, cmd, result, "") }))
 	}
 	ack(noticeCmd(), proto.AckAccepted)
 	if got, _ := f.svc.Get(f.ctx, "spc_a", m.ID); got.State != Available {
@@ -766,8 +782,9 @@ func TestNotifierNoticesRunWaitingOnBackgroundTasks(t *testing.T) {
 }
 
 // ADR-0110: with notice_while_working on, a Claude Code run in the middle of a turn (working, no kind) is noticed with
-// the working flag (the node queues the notice into the turn), at most once until its turn advances, it is at its
-// prompt again or it fetches its messages. Off, another harness or a kind: no notice.
+// the working flag (the node queues the notice into the turn). While the node has not answered it (no ack here), no
+// other notice goes out until its turn advances, it is at its prompt again or it fetches its messages (ADR-0119: the
+// answer releases it too). Off, another harness or a kind: no notice.
 func TestNotifierQueuesIntoWorkingClaudeTurn(t *testing.T) {
 	f := newFx(t)
 	on := false
@@ -789,7 +806,7 @@ func TestNotifierQueuesIntoWorkingClaudeTurn(t *testing.T) {
 	if f.q.count(ctrlRun) != 1 || !f.q.working[ctrlRun][0] {
 		t.Fatalf("working Claude Code run with the switch on: %+v %+v", f.q.notices, f.q.working)
 	}
-	// One outstanding: neither the retry of the stored message nor a new message adds a second queued notice.
+	// One unanswered: neither the retry of the stored message nor a new message adds a second queued notice.
 	send("two")
 	sweep()
 	sweep()
@@ -832,6 +849,120 @@ func TestNotifierQueuesIntoWorkingClaudeTurn(t *testing.T) {
 		if f.q.count(ctrlRun) != 4 {
 			t.Fatalf("noticed with %s: %+v", set, f.q.notices)
 		}
+	}
+}
+
+// ADR-0119 (amends ADR-0110): the one-notice-per-turn mark held back every later notice for the rest of a long turn. A
+// notice the node refused (the program turned blocked, or herdr-core's if: working refused it) was never sent again
+// in that turn, and once a notice was accepted, messages that arrived afterwards were not announced until the turn
+// ended or the run fetched. Now the mark lasts only until the node answers: a refused notice is sent again, and each new
+// batch gets its own notice, still at most one per run per minute and never while one waits for the node's answer.
+func TestNotifierQueuesEachNewBatchIntoAWorkingTurn(t *testing.T) {
+	f := newFx(t)
+	f.n.WhileWorking = func(context.Context, string) bool { return true }
+	f.exec(`UPDATE runs SET status = 'working', status_kind = '', harness = 'claude-code', turn = 3 WHERE id = '` + ctrlRun + `'`)
+	send := func(subject string) {
+		t.Helper()
+		_, _, err := f.svc.Send(f.ctx, op, "spc_a", From{Kind: "run", ID: wrkRun}, SendInput{To: "control", Subject: subject})
+		must(t, err)
+	}
+	sweepAfter := func(d time.Duration) { t.Helper(); f.clk.Advance(d); must(t, f.n.Sweep(f.ctx)) }
+	ack := func(result string) {
+		t.Helper()
+		cmds := f.q.cmds[ctrlRun]
+		cmd := cmds[len(cmds)-1]
+		must(t, f.s.W().TxNamed(f.ctx, "ack", func(tx *store.Tx) error { return f.n.OnCommandAck(f.ctx, tx, cmd, result, "") }))
+	}
+	want := func(n int, why string) {
+		t.Helper()
+		if got := f.q.count(ctrlRun); got != n {
+			t.Fatalf("%s: %d notices, want %d: %+v", why, got, n, f.q.notices)
+		}
+	}
+	send("one")
+	sweepAfter(0)
+	want(1, "first batch")
+	// While the node has not answered, nothing else goes out, even for a new message.
+	send("two")
+	sweepAfter(2 * time.Minute)
+	want(1, "a notice still waits for the node")
+	// The node refused it (still the same turn): the items are noticed again.
+	ack(proto.AckRejected)
+	sweepAfter(0)
+	want(2, "after a refused notice, same turn")
+	if !f.q.working[ctrlRun][1] || !strings.Contains(f.q.notices[ctrlRun][1], "2 new messages") {
+		t.Fatalf("retry %q working %v", f.q.notices[ctrlRun][1], f.q.working[ctrlRun])
+	}
+	// Accepted: the announced items are not noticed again in the turn...
+	ack(proto.AckAccepted)
+	sweepAfter(2 * time.Minute)
+	want(2, "nothing new after an accepted notice")
+	// ...but a new batch is, in the same turn, after the minute.
+	send("three")
+	sweepAfter(0)
+	want(3, "a new batch in the same turn")
+	if !strings.HasPrefix(f.q.notices[ctrlRun][2], noticePrefix+" 1 new message ") {
+		t.Fatalf("new batch notice %q", f.q.notices[ctrlRun][2])
+	}
+	ack(proto.AckAccepted)
+	send("four")
+	sweepAfter(20 * time.Second)
+	want(3, "rate limit: one notice per run per minute")
+	sweepAfter(41 * time.Second)
+	want(4, "the next batch after the minute")
+	// Never into a dialog: a blocked run or a kind gets nothing, whatever waits.
+	ack(proto.AckAccepted)
+	f.exec(`UPDATE runs SET status = 'blocked', status_kind = 'permission' WHERE id = '` + ctrlRun + `'`)
+	send("five")
+	sweepAfter(2 * time.Minute)
+	want(4, "blocked at a permission prompt")
+}
+
+// The node's ack can land right after the commit that queued the notice, before Sweep returns: the one-outstanding mark
+// must already be set (inside the transaction), or it would hold an answered command for the rest of the turn.
+func TestNotifierAckInAfterCommitDoesNotLeaveMark(t *testing.T) {
+	f := newFx(t)
+	f.n.WhileWorking = func(context.Context, string) bool { return true }
+	f.exec(`UPDATE runs SET status = 'working', status_kind = '', harness = 'claude-code', turn = 3 WHERE id = '` + ctrlRun + `'`)
+	f.q.afterCommit = func(_ *store.Tx, cmd string) {
+		must(t, f.s.W().TxNamed(f.ctx, "ack", func(tx *store.Tx) error { return f.n.OnCommandAck(f.ctx, tx, cmd, proto.AckRejected, "busy") }))
+	}
+	_, _, err := f.svc.Send(f.ctx, op, "spc_a", From{Kind: "run", ID: wrkRun}, SendInput{To: "control", Subject: "one"})
+	must(t, err)
+	must(t, f.n.Sweep(f.ctx))
+	if f.q.count(ctrlRun) != 1 {
+		t.Fatalf("first notice: %+v", f.q.notices)
+	}
+	f.n.mu.Lock()
+	left := len(f.n.queued)
+	f.n.mu.Unlock()
+	if left != 0 {
+		t.Fatalf("an answered notice left its mark: %+v", f.n.queued)
+	}
+	// Refused: the same items are noticed again after the minute.
+	f.clk.Advance(2 * time.Minute)
+	must(t, f.n.Sweep(f.ctx))
+	if f.q.count(ctrlRun) != 2 {
+		t.Fatalf("refused notice not retried: %+v", f.q.notices)
+	}
+}
+
+// ADR-0119: a message that arrives after a notice was typed into a working turn and accepted gets a notice of its own
+// in the same turn (the run had not fetched: before, nothing more went out until the turn ended).
+func TestNotifierNoticesANewBatchAfterAnAcceptedNotice(t *testing.T) {
+	f := newFx(t)
+	f.n.WhileWorking = func(context.Context, string) bool { return true }
+	f.exec(`UPDATE runs SET status = 'working', status_kind = '', harness = 'claude-code', turn = 3 WHERE id = '` + ctrlRun + `'`)
+	for i, subject := range []string{"first", "second"} {
+		_, _, err := f.svc.Send(f.ctx, op, "spc_a", From{Kind: "run", ID: wrkRun}, SendInput{To: "control", Subject: subject})
+		must(t, err)
+		f.clk.Advance(2 * time.Minute)
+		must(t, f.n.Sweep(f.ctx))
+		if got := f.q.count(ctrlRun); got != i+1 {
+			t.Fatalf("after %q: %d notices, want %d", subject, got, i+1)
+		}
+		cmd := f.q.cmds[ctrlRun][i]
+		must(t, f.s.W().TxNamed(f.ctx, "ack", func(tx *store.Tx) error { return f.n.OnCommandAck(f.ctx, tx, cmd, proto.AckAccepted, "") }))
 	}
 }
 
@@ -1025,7 +1156,7 @@ func TestHumanNoticeRetryOnlyWhilePending(t *testing.T) {
 		return cmd
 	}
 	ack := func(cmd, result string) {
-		must(t, f.s.W().TxNamed(f.ctx, "ack", func(tx *store.Tx) error { return f.n.OnCommandAck(f.ctx, tx, cmd, result) }))
+		must(t, f.s.W().TxNamed(f.ctx, "ack", func(tx *store.Tx) error { return f.n.OnCommandAck(f.ctx, tx, cmd, result, "") }))
 	}
 	ack(noticeCmd(), proto.AckRejected)
 	f.clk.Advance(2 * time.Minute)

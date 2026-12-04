@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
 	"github.com/aurimasniekis/go-spaceman/internal/limits"
 	"github.com/aurimasniekis/go-spaceman/internal/queue"
@@ -47,7 +48,7 @@ func (e *asEnv) wantStops(n, told int) {
 // A worker idle with its task in review, blocked or done is stopped N minutes after the first pass that saw it, once,
 // through interrupt's reason, and control gets one batched notice.
 func TestAutoStopAfterHandback(t *testing.T) {
-	for _, st := range []string{queue.Review, queue.Blocked, queue.Done} {
+	for _, st := range []string{queue.Review, queue.Blocked, queue.Done, queue.Failed, queue.Cancelled} {
 		e := newASEnv(t)
 		e.task.Status = st
 		e.pass(0)
@@ -199,4 +200,129 @@ func TestAutoStopRestartStartsOver(t *testing.T) {
 	e.wantStops(0, 0)
 	e.pass(time.Minute)
 	e.wantStops(1, 1)
+}
+
+// The real stopFinished reads the run and its task again, and calls StopRun in mode interrupt as the auto-stop actor.
+type stopCall struct {
+	actor        audit.Actor
+	id, mode, rs string
+}
+
+func (e *asEnv) realStop() *[]stopCall {
+	var calls []stopCall
+	e.w.stop = e.w.stopFinished
+	e.w.reread = func(context.Context, *fleet.Run) (*fleet.Run, *queue.Task, error) {
+		r, t := *e.run, *e.task
+		return &r, &t, nil
+	}
+	e.w.stopRun = func(_ context.Context, a audit.Actor, id, mode, reason string) error {
+		calls = append(calls, stopCall{a, id, mode, reason})
+		return nil
+	}
+	return &calls
+}
+
+func TestStopFinishedRereads(t *testing.T) {
+	// Each change after the pass read the run (the pass's copy is idle at turn 1 with its task in review) refuses the stop.
+	changes := map[string]func(e *asEnv){
+		"turn advanced":      func(e *asEnv) { e.run.Turn++ },
+		"began working":      func(e *asEnv) { e.run.Status = "working" },
+		"limit hit":          func(e *asEnv) { e.run.Limit = &fleet.RunLimit{Kind: "session"} },
+		"taken over":         func(e *asEnv) { e.run.Takeover = &fleet.Takeover{} },
+		"no longer observed": func(e *asEnv) { e.run.Observed = "exited" },
+		"stop requested":     func(e *asEnv) { e.run.Desired = "stopped" },
+		"task running again": func(e *asEnv) { e.task.Status = queue.Running },
+		"task ready again":   func(e *asEnv) { e.task.Status = queue.Ready },
+	}
+	for name, change := range changes {
+		e := newASEnv(t)
+		calls := e.realStop()
+		e.pass(0)
+		stale := *e.run
+		change(e)
+		if err := e.w.stop(context.Background(), &stale, autoStopReason); err == nil || len(*calls) != 0 {
+			t.Fatalf("%s: err %v, %d stops", name, err, len(*calls))
+		}
+	}
+	// Unchanged: one stop, interrupt, as the auto-stop actor, with the reason.
+	e := newASEnv(t)
+	calls := e.realStop()
+	e.pass(0)
+	e.pass(5 * time.Minute)
+	if len(*calls) != 1 || (*calls)[0] != (stopCall{AutoStopActor, "run_w", "interrupt", autoStopReason}) {
+		t.Fatalf("calls %+v", *calls)
+	}
+	// A run that went from idle to done is still stoppable.
+	e = newASEnv(t)
+	calls = e.realStop()
+	stale := *e.run
+	e.run.Status = "done"
+	if err := e.w.stop(context.Background(), &stale, autoStopReason); err != nil || len(*calls) != 1 {
+		t.Fatalf("done: %v %d", err, len(*calls))
+	}
+}
+
+// A run with a running task and a review task is judged by the running one (tasksByRun) and not stopped.
+func TestAutoStopSeveralTasksPerRun(t *testing.T) {
+	e := newASEnv(t)
+	e.w.workers = func(context.Context, string) ([]*fleet.Run, map[string]*queue.Task, error) {
+		r := *e.run
+		review := &queue.Task{ID: "tsk_review", Title: "Reviewed", Status: queue.Review, AssigneeRun: "run_w", Version: 1}
+		running := &queue.Task{ID: "tsk_running", Title: "Active", Status: queue.Running, AssigneeRun: "run_w", Version: 1}
+		return []*fleet.Run{&r}, tasksByRun([]*queue.Task{review, running}), nil
+	}
+	e.pass(0)
+	e.pass(time.Hour)
+	e.pass(time.Hour)
+	e.wantStops(0, 0)
+}
+
+// An armed account switch or a limit wait keeps the stop back, and the stretch stays for the next pass.
+func TestAutoStopWhileMoving(t *testing.T) {
+	e := newASEnv(t)
+	e.moving = true
+	e.pass(0)
+	e.pass(time.Hour)
+	e.wantStops(0, 0)
+	e.moving = false
+	e.pass(time.Minute)
+	e.wantStops(1, 1)
+}
+
+// The limit going to 0 in the middle of a stretch forgets it; raising it again starts a full clock.
+func TestAutoStopLimitZeroMidStretch(t *testing.T) {
+	e := newASEnv(t)
+	e.pass(0)
+	e.pass(4 * time.Minute)
+	e.lim[limits.WorkerStopAfterHandback] = 0
+	e.pass(time.Minute)
+	e.wantStops(0, 0)
+	e.lim[limits.WorkerStopAfterHandback] = 5
+	e.pass(time.Minute) // a new stretch
+	e.pass(4 * time.Minute)
+	e.wantStops(0, 0)
+	e.pass(time.Minute)
+	e.wantStops(1, 1)
+}
+
+// Every finished worker is stopped or reported: with auto-stop on, no finished-worker notice for a status it stops;
+// with the limit at 0, the notice is back.
+func TestFinishedNoticeGatedByAutoStop(t *testing.T) {
+	for _, st := range []string{queue.Done, queue.Failed, queue.Cancelled} {
+		e := newASEnv(t)
+		e.lim[limits.WorkerIdleWatchdog] = 10
+		e.lim[limits.WorkerStopAfterHandback] = 30 // later than the notice would come
+		e.task.Status = st
+		e.pass(0)
+		e.pass(20 * time.Minute)
+		if len(e.told) != 0 {
+			t.Fatalf("%s: noticed while auto-stop is on: %q", st, e.told)
+		}
+		e.lim[limits.WorkerStopAfterHandback] = 0
+		e.pass(0)
+		e.pass(10 * time.Minute)
+		if len(e.told) != 1 || !strings.Contains(e.subjects[0], "idle with its task "+st) {
+			t.Fatalf("%s: with the limit at 0: %q", st, e.subjects)
+		}
+	}
 }

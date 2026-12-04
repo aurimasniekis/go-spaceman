@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,7 +17,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/queue"
 )
 
-// ADR-0119: a worker that handed its task back and sits idle is stopped through StopRun after
+// ADR-0120: a worker that handed its task back and sits idle is stopped through StopRun after
 // worker_stop_after_handback_minutes, and control keeps running.
 func TestWorkerAutoStopEndToEnd(t *testing.T) {
 	t.Parallel()
@@ -88,9 +89,27 @@ func TestWorkerAutoStopEndToEnd(t *testing.T) {
 		return r.Desired == "stopped"
 	})
 	eventually(t, "worker exited", func() bool { return e.run1(out.RunID).Observed == "exited" })
-	if n := e.auditCount("run.stop_requested", audit.OutcomeSuccess); n < 1 {
-		t.Fatalf("%d stop audit events", n)
+	// The stop is audited as the auto-stop actor, in mode interrupt, with its reason.
+	var actor, details string
+	if err := e.c.Store.ReadDB().QueryRowContext(ctx, `SELECT actor_id, details_json FROM audit_events WHERE action = 'run.stop_requested' AND outcome = ? AND target_id = ? AND actor_type = 'system'`,
+		audit.OutcomeSuccess, out.RunID).Scan(&actor, &details); err != nil {
+		t.Fatalf("no auto-stop audit event: %v", err)
 	}
+	var d map[string]any
+	_ = json.Unmarshal([]byte(details), &d)
+	if actor != "worker-autostop" || d["mode"] != "interrupt" || d["reason"] != "auto-stop: task handed back" {
+		t.Fatalf("stop audited as %q %v", actor, d)
+	}
+	// Control got the one notice naming the run.
+	eventually(t, "control told", func() bool {
+		l, _ := e.c.Messages.List(ctx, sp.ID, 100)
+		for _, m := range l {
+			if m.ToKind == "control" && m.FromKind == "system" && strings.HasPrefix(m.Subject, "Stopped 1 finished worker run") && strings.Contains(m.Body, out.RunID) {
+				return true
+			}
+		}
+		return false
+	})
 	// Control stays: only the finished worker was stopped.
 	if r := e.run1(ctrl.ID); r.Desired != "running" {
 		t.Fatalf("control desired %s", r.Desired)

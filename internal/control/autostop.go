@@ -17,7 +17,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/queue"
 )
 
-// Worker auto-stop after hand-back (ADR-0119, limit worker_stop_after_handback_minutes): a live worker run that sits idle
+// Worker auto-stop after hand-back (ADR-0120, limit worker_stop_after_handback_minutes): a live worker run that sits idle
 // at its prompt after it handed its task back (review, blocked or done) or lost it (the task is gone or assigned to
 // another run) for N minutes is stopped through the normal StopRun path in mode interrupt, and control gets one
 // notification per pass naming the runs stopped. A run in the middle of a turn, at a dialog, at a usage limit, under
@@ -41,9 +41,20 @@ type stopMark struct {
 }
 
 // handedBack reports whether a run's task no longer needs its worker: the task is gone or assigned to another run, or
-// it is in review, blocked or done.
+// it is in review, blocked, done, failed or cancelled. Review is deliberate (ADR-0120): the operator approved stopping a
+// worker whose task waits in review. The statuses are the finished-worker notice's complement: see autoStopCovers.
 func handedBack(t *queue.Task) bool {
-	return t == nil || t.Status == queue.Review || t.Status == queue.Blocked || t.Status == queue.Done
+	return t == nil || autoStopCovers(t.Status)
+}
+
+// autoStopCovers reports whether auto-stop stops a worker whose task has this status. The finished-worker notice
+// (finishedRun) covers done, failed and cancelled only while auto-stop is off, so a finished worker is stopped or reported.
+func autoStopCovers(status string) bool {
+	switch status {
+	case queue.Review, queue.Blocked, queue.Done, queue.Failed, queue.Cancelled:
+		return true
+	}
+	return false
 }
 
 // autoStopWorkers runs the auto-stop over one space's live worker runs.
@@ -60,7 +71,7 @@ func (w *Watchdog) autoStopWorkers(ctx context.Context, spaceID string) {
 	}
 	now := w.sv.clock.Now()
 	live := map[string]bool{}
-	var stopped []string
+	var stopped, stoppedIDs []string
 	for _, r := range runs {
 		if r.Kind != agenttools.KindWorker || r.Desired != "running" || r.Observed != "running" {
 			continue
@@ -71,6 +82,7 @@ func (w *Watchdog) autoStopWorkers(ctx context.Context, spaceID string) {
 		}
 		if line := w.autoStopRun(ctx, spaceID, r, tasks[r.ID], n, now); line != "" {
 			stopped = append(stopped, line)
+			stoppedIDs = append(stoppedIDs, r.ID)
 			delete(live, r.ID) // being stopped: no stretch to keep
 		}
 	}
@@ -79,11 +91,12 @@ func (w *Watchdog) autoStopWorkers(ctx context.Context, spaceID string) {
 		return
 	}
 	sort.Strings(stopped)
+	sort.Strings(stoppedIDs)
 	noun := "worker run"
 	if len(stopped) > 1 {
 		noun = "worker runs"
 	}
-	dedup := fmt.Sprintf("worker-autostop:%s:%d:%s", spaceID, now.UnixMicro(), strings.Join(stopped, ","))
+	dedup := fmt.Sprintf("worker-autostop:%s:%d:%s", spaceID, now.UnixMicro(), strings.Join(stoppedIDs, ",")) // run IDs only: a task title in the key would make it unstable
 	w.tell(ctx, spaceID, dedup, fmt.Sprintf("Stopped %d finished %s", len(stopped), noun),
 		fmt.Sprintf("SpaceMan stopped %d finished %s that sat idle after handing their task back (limit worker_stop_after_handback_minutes): %s. "+
 			"Nothing is lost: a stopped run keeps its worktree and session, and control can launch a worker again for its task if more work is needed.",
@@ -130,6 +143,12 @@ func (w *Watchdog) autoStopRun(ctx context.Context, spaceID string, r *fleet.Run
 	if now.Sub(since) < n {
 		return ""
 	}
+	if moving, err := w.moving(ctx, r.ID); err != nil {
+		w.sv.log.Warn("watchdog: read a worker's moves", slog.String(obs.FieldRunID, r.ID), obs.Err(err))
+		return ""
+	} else if moving {
+		return "" // a limit wait or an armed account switch already moves it; the stretch stays and the next pass asks again
+	}
 	if err := w.stop(ctx, r, autoStopReason); err != nil {
 		w.sv.log.Info("watchdog: finished worker not stopped", slog.String(obs.FieldRunID, r.ID), obs.Err(err))
 		return ""
@@ -162,17 +181,30 @@ func (w *Watchdog) forgetStops(spaceID string, live map[string]bool) {
 	}
 }
 
-// stopFinished stops a finished worker run through StopRun (mode interrupt). It reads the run again first: one that
-// began a turn, hit a limit, was taken over or ended since the pass read it is left alone.
+// stopFinished stops a finished worker run through StopRun (mode interrupt). It reads the run and its task again first:
+// one that began a turn, hit a limit, was taken over or ended since the pass read it, or whose task is running (or
+// otherwise not handed back) again, is left alone.
 func (w *Watchdog) stopFinished(ctx context.Context, r *fleet.Run, reason string) error {
-	cur, err := w.sv.fl.GetRun(ctx, r.ID)
+	cur, t, err := w.reread(ctx, r)
 	if err != nil {
 		return err
 	}
 	if cur.Desired != "running" || cur.Observed != "running" || cur.Turn != r.Turn || (cur.Status != "idle" && cur.Status != "done") ||
-		cur.Limit != nil || cur.Takeover != nil {
+		cur.Limit != nil || cur.Takeover != nil || !handedBack(t) {
 		return apperr.New(apperr.CodePrecondition, "the run is not idle any more")
 	}
-	_, err = w.sv.fl.StopRun(ctx, AutoStopActor, r.ID, "interrupt", reason)
-	return err
+	return w.stopRun(ctx, AutoStopActor, r.ID, "interrupt", reason)
+}
+
+// readAgain reads a run and the task it is judged by (nil: none), for stopFinished.
+func (w *Watchdog) readAgain(ctx context.Context, r *fleet.Run) (*fleet.Run, *queue.Task, error) {
+	cur, err := w.sv.fl.GetRun(ctx, r.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	tasks, _, err := w.sv.q.List(ctx, cur.SpaceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return cur, tasksByRun(tasks)[r.ID], nil
 }

@@ -459,10 +459,10 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 				}
 				return c.Dreams.OnCommitAck(ctx, tx, commandID, result, reason)
 			}
-			if c.Notifier == nil {
-				return nil
+			if c.Notifier == nil || kind != proto.CmdInput {
+				return nil // notices are run.input commands; nothing else carries one
 			}
-			return c.Notifier.OnCommandAck(ctx, tx, commandID, result)
+			return c.Notifier.OnCommandAck(ctx, tx, commandID, result, reason)
 		},
 		Outbox: c.Outbox, Admit: c.Limits.Admit, Gateway: c.HarborPilotRuns, OnGatewayRevocation: wakeDeadlines,
 		// ADR-0079: failover and the probe backoff cap are space limits.
