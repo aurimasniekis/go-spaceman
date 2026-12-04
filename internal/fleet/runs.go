@@ -317,6 +317,15 @@ func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID st
 					if homeAvoided, err = gated(home); err != nil {
 						return err
 					}
+					// Home must also be what a switch would pick with it preferred: bound, enabled and in the role's pool, so
+					// ResolveAccount accepts it. Otherwise the restart stays on the stand-in.
+					if !homeAvoided {
+						target, err := svc.switchTargetTx(ctx, tx, spaceID, in.Harness, in.Role, ref, home)
+						if err != nil {
+							return err
+						}
+						homeAvoided = target != home
+					}
 					if !homeAvoided {
 						if resolved == nil {
 							resolved = map[string]any{}

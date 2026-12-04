@@ -156,13 +156,13 @@ func (svc *Service) switchBackTx(ctx context.Context, tx *store.Tx, r db.Run, wh
 	if r.Observed != proto.RunRunning || r.Desired != "running" || !betweenTurns(r.Status) || r.LimitKind != "" {
 		return false, nil
 	}
-	origin, current, err := switchBackOrigin(ctx, tx.Q, r)
-	if err != nil || origin == "" {
-		return false, err
-	}
 	ul := svc.ulSettings(ctx, tx.Q, r.SpaceID)
 	if !ul.Failover || !ul.SwitchBack {
 		return false, nil
+	}
+	origin, current, err := switchBackOrigin(ctx, tx.Q, r)
+	if err != nil || origin == "" {
+		return false, err
 	}
 	if session, err := resumableSession(ctx, tx.Q, r); err != nil || session == "" {
 		return false, err

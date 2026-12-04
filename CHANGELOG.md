@@ -16,7 +16,15 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   `usage_limit_switch_back` on, an idle run on a stand-in account (moved by a switch, or given it by failover at its
   launch) goes back to its home account at an idle point once that has reset, and SpaceMan's own restarts and resumes
   start on the home account when it can take them (not held, through the headroom gate). When it can't, they stay on
-  the stand-in, recorded as failover from home. Never mid-turn; an account a person or an agent chose is kept.
+  the stand-in, recorded as failover from home. Never mid-turn; an account a person or an agent chose is kept, including
+  one a person named after a usage-limit switch to it. A home account that is unbound or disabled is never returned to
+  (the restart stays on the stand-in). With switching back off, restarts record no evidence of a home account.
+
+### Upgrade notes
+
+- **Upgrade central and take a backup first.** Migration `0076_runs_instance_index` is forward-only: central applies it
+  on start. It adds the index `ix_runs_instance` on `runs (space_id, instance_id, created_at, id)`, which the home
+  account lookup reads. No data changes. To go back, restore the pre-migration snapshot.
 
 ## [0.1.23] - 2026-12-04
 

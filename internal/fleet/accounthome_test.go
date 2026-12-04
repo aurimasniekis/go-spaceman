@@ -1,12 +1,15 @@
 package fleet
 
 import (
+	"context"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/accounts"
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
+	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 )
 
@@ -231,5 +234,166 @@ func TestAutomaticLaunch(t *testing.T) {
 		if got := automaticLaunch(in); got != want {
 			t.Errorf("automaticLaunch(%q) = %v, want %v", in, got, want)
 		}
+	}
+}
+
+// homeOf is homeAccount of an instance's runs on account, read outside a transaction.
+func (e *backEnv) homeOf(run, account string) string {
+	e.t.Helper()
+	home, err := homeAccount(e.ctx, e.s.R(), "spc_a", e.instance(run), account)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return home
+}
+
+// A usage-limit switch of a control that failover put on the stand-in at its launch records the account it stands in
+// for (the chain's origin), not the stand-in (chainOriginTx uses homeAccount).
+func TestChainOriginOfFailedOverRun(t *testing.T) {
+	e := newHomeEnv(t)
+	run := e.failedOverControl()
+	for _, c := range []struct{ from, want string }{{"acc_2", "acc_1"}, {"acc_1", "acc_1"}, {"acc_3", "acc_3"}} {
+		var got string
+		err := e.s.W().TxNamed(e.ctx, "test", func(tx *store.Tx) error {
+			r, err := tx.Q.GetRun(e.ctx, run)
+			if err != nil {
+				return err
+			}
+			got, err = chainOriginTx(e.ctx, tx, r, c.from)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != c.want {
+			t.Errorf("origin of a switch from %s: %q, want %q", c.from, got, c.want)
+		}
+	}
+}
+
+// Only a settled usage-limit switch to the account names its home: a pending or cancelled one doesn't.
+func TestHomeAccountSwitchState(t *testing.T) {
+	for _, c := range []struct {
+		state string
+		want  string
+	}{{SwitchSucceeded, "acc_1"}, {SwitchFailed, "acc_1"}, {SwitchPending, ""}, {SwitchParked, ""}, {SwitchCancelled, ""}} {
+		t.Run(c.state, func(t *testing.T) {
+			e := newHomeEnv(t)
+			newID := e.movedAway()
+			e.exec(`UPDATE account_switches SET state = ? WHERE from_run_id = 'run_w'`, c.state)
+			if got := e.homeOf(newID, "acc_2"); got != c.want {
+				t.Fatalf("home %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// An account a person (or an agent) named when launching the instance after a usage-limit switch to it is kept: the
+// switch no longer says what it stands in for. SpaceMan's own later launches don't change that.
+func TestHomeAccountKeepsAccountNamedAfterSwitch(t *testing.T) {
+	for _, c := range []struct{ createdBy, want string }{{"system:limit-wait", "acc_1"}, {"usr_1", ""}, {"agent:run_x", ""}} {
+		t.Run(c.createdBy, func(t *testing.T) {
+			e := newHomeEnv(t)
+			newID := e.movedAway()
+			if got := e.homeOf(newID, "acc_2"); got != "acc_1" {
+				t.Fatalf("before: home %q, want acc_1", got)
+			}
+			e.exec(`UPDATE runs SET created_by = ?, created_at = ? WHERE id = ?`, c.createdBy, e.us(time.Minute), newID)
+			if got := e.homeOf(newID, "acc_2"); got != c.want {
+				t.Fatalf("home %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// The job's candidates are the runs on a stand-in only: an idle run on its own account is left out.
+func TestSwitchBackCandidatesOnlyStandIns(t *testing.T) {
+	e := newHomeEnv(t)
+	newID := e.movedAway()
+	e.running("run_own", "worker", 2)
+	e.exec(`UPDATE runs SET status = 'idle' WHERE id = 'run_own'`)
+	got, err := e.svc.switchBackCandidates(e.ctx, e.s.R())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].RunID != newID || got[0].OriginAccountID != "acc_1" {
+		t.Fatalf("candidates %+v, want only %s", got, newID)
+	}
+}
+
+// A restart of a control on the stand-in goes home only when home is eligible: bound, enabled, not held and with headroom;
+// otherwise it stays on the stand-in as failover from home. It never fails the launch (an unbound or disabled home
+// would refuse in the resolver).
+func TestRestartResumeStaysWhenHomeIneligible(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		break_ func(e *backEnv, usage map[string]float64)
+	}{
+		{"unbound", func(e *backEnv, _ map[string]float64) {
+			e.exec(`DELETE FROM space_accounts WHERE space_id = 'spc_a' AND account_id = 'acc_1'`)
+		}},
+		{"disabled", func(e *backEnv, _ map[string]float64) { e.exec(`UPDATE accounts SET enabled = 0 WHERE id = 'acc_1'`) }},
+		{"held", func(e *backEnv, _ map[string]float64) {
+			e.hold("ulm_again", "spc_a", "acc_1", "", proto.LimitFiveHour, dur(5*time.Hour), nil)
+		}},
+		{"below headroom", func(_ *backEnv, usage map[string]float64) { usage["acc_1"] = 95 }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newHomeEnv(t)
+			usage := map[string]float64{}
+			e.svc.opts.UsageLimitSettings = func(context.Context, *db.Queries, string) UsageLimitSettings {
+				return UsageLimitSettings{Failover: true, SwitchBack: true, MinHeadroomPercent: 20, SwitchMaxPerDay: e.budget}
+			}
+			e.svc.opts.AccountHeadroom = func(_ context.Context, _ *db.Queries, id string) (float64, time.Time, bool, error) {
+				u, ok := usage[id]
+				return u, time.Time{}, ok, nil
+			}
+			run := e.failedOverControl()
+			e.afterReset()
+			e.exec(`UPDATE usage_limits SET cleared_at = ?`, e.clk.Now().UnixMicro())
+			c.break_(e, usage)
+			w := waitRow(WaitCauseRestart, "")
+			w.InstanceID, w.RunKind, w.Role, w.LaunchJson = e.instance(run), "control", "control", `{"account_ref":"acc_2","prompt":"go"}`
+			in, _ := waitLaunch(w, false)
+			e.exec(`UPDATE runs SET observed = 'exited', desired = 'stopped' WHERE id = ?`, run)
+			r, err := e.svc.LaunchRun(e.ctx, LimitWaitActor, "spc_a", in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.Launch.AccountRef != "acc_2" {
+				t.Fatalf("resumed on %q, want the stand-in acc_2", r.Launch.AccountRef)
+			}
+			var manifest string
+			_ = e.s.ReadDB().QueryRowContext(e.ctx, `SELECT manifest_json FROM runs WHERE id = ?`, r.ID).Scan(&manifest)
+			if strings.Contains(manifest, "account_home") || !strings.Contains(manifest, `"from":"acc_1"`) {
+				t.Fatalf("manifest %s", manifest)
+			}
+		})
+	}
+}
+
+// With failover off, the headroom gate alone doesn't send a restart home: ReturnHome needs failover and switching back.
+func TestRestartResumeStaysWithFailoverOff(t *testing.T) {
+	e := newHomeEnv(t)
+	e.svc.opts.UsageLimitSettings = func(context.Context, *db.Queries, string) UsageLimitSettings {
+		return UsageLimitSettings{Failover: e.failoverOn, SwitchBack: true, MinHeadroomPercent: 20, SwitchMaxPerDay: e.budget}
+	}
+	e.svc.opts.AccountHeadroom = func(context.Context, *db.Queries, string) (float64, time.Time, bool, error) {
+		return 10, time.Time{}, true, nil
+	}
+	run := e.failedOverControl()
+	e.afterReset()
+	e.exec(`UPDATE usage_limits SET cleared_at = ?`, e.clk.Now().UnixMicro())
+	e.failoverOn = false
+	w := waitRow(WaitCauseRestart, "")
+	w.InstanceID, w.RunKind, w.Role, w.LaunchJson = e.instance(run), "control", "control", `{"account_ref":"acc_2","prompt":"go"}`
+	in, _ := waitLaunch(w, false)
+	e.exec(`UPDATE runs SET observed = 'exited', desired = 'stopped' WHERE id = ?`, run)
+	r, err := e.svc.LaunchRun(e.ctx, LimitWaitActor, "spc_a", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Launch.AccountRef != "acc_2" {
+		t.Fatalf("resumed on %q, want acc_2 (failover off)", r.Launch.AccountRef)
 	}
 }

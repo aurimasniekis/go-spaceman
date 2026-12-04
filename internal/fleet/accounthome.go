@@ -33,18 +33,18 @@ func homeAccount(ctx context.Context, q *db.Queries, spaceID, instanceID, curren
 	if current == "" || instanceID == "" {
 		return "", nil
 	}
+	runs, err := q.ListRecentRunsOfInstance(ctx, db.ListRecentRunsOfInstanceParams{SpaceID: spaceID, InstanceID: instanceID, Limit: homeWalkMax})
+	if err != nil {
+		return "", err
+	}
 	sw, err := q.GetNewestAccountSwitchOfInstance(ctx, db.GetNewestAccountSwitchOfInstanceParams{SpaceID: spaceID, InstanceID: instanceID})
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 	case err != nil:
 		return "", err
 	case sw.Cause == SwitchCauseUsageLimit && (sw.State == SwitchSucceeded || sw.State == SwitchFailed) && sw.ToAccountID == current &&
-		sw.OriginAccountID != "" && sw.OriginAccountID != current:
+		sw.OriginAccountID != "" && sw.OriginAccountID != current && !namedSince(runs, current, sw.CreatedAt):
 		return sw.OriginAccountID, nil
-	}
-	runs, err := q.ListRecentRunsOfInstance(ctx, db.ListRecentRunsOfInstanceParams{SpaceID: spaceID, InstanceID: instanceID, Limit: homeWalkMax})
-	if err != nil {
-		return "", err
 	}
 	for _, r := range runs {
 		scope, account, _, ok := limitScope(r, "")
@@ -59,6 +59,17 @@ func homeAccount(ctx context.Context, q *db.Queries, spaceID, instanceID, curren
 		}
 	}
 	return "", nil
+}
+
+// namedSince reports whether a person or an agent launched a run on account after at (Unix microseconds): the account
+// was chosen then, so a switch before it no longer says what the account stands in for.
+func namedSince(runs []db.Run, account string, at int64) bool {
+	for _, r := range runs {
+		if scope, a, _, ok := limitScope(r, ""); ok && scope == LimitScopeAccount && a == account && r.CreatedAt > at && !automaticLaunch(r.CreatedBy) {
+			return true
+		}
+	}
+	return false
 }
 
 // launchFailoverFrom is the account a run's launch resolved to before failover or the headroom gate put it on to, from
