@@ -514,13 +514,16 @@ const ClaudeCodeModeEnv = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"
 var ClaudeCodeModeAcceptedKeys = []string{"codeModeCaveatsAcceptedV1", "codeModeAutoModeCaveatAcceptedV1"}
 
 // claudeSeed is what SpaceMan merges into the run's .claude.json before a launch: first-run done, a theme, trust for the
-// directories it provisions and, when the profile's settings env turns Code Mode on, the Code Mode caveats accepted.
+// directories it provisions, LSP plugin recommendations disabled and, when the profile's settings env turns Code Mode on, the Code Mode caveats accepted.
 // The operator opted in by setting the env, so the run starts in Code Mode instead of waiting at its opt-in dialog.
 func claudeSeed(c Context, own map[string]any) map[string]any {
 	seed := map[string]any{
 		"hasCompletedOnboarding": true,
 		"theme":                  "dark",
 		"projects":               trustedProjects(c),
+		// Claude Code's "LSP plugin recommendation" dialog (a .rs, .go ... file opened) stops an unattended run mid-session.
+		// Option 4 of the dialog stores this key; it is read as `=== true` (strings of 2.1.336, not documented).
+		"lspRecommendationDisabled": true,
 	}
 	if claudeCodeModeOn(own) {
 		for _, k := range ClaudeCodeModeAcceptedKeys {

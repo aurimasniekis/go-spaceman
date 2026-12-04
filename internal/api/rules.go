@@ -19,6 +19,13 @@ type Rule struct {
 	Limited bool
 	// Space takes the Casbin domain from the {space_id} path parameter instead of "*".
 	Space bool
+	// Own is the permission of an own-items-only read (ADR-0117): an API token that lacks Perm but holds Own may call
+	// the operation, and the handler then returns only what that token filed (ReadScopeFrom). Only read operations
+	// whose handlers filter by the scope set it (TestOwnRulesFilter).
+	Own authz.Permission
+	// Full, when set, narrows the full read scope: Perm is then needed in every case, the full scope needs Full as well,
+	// and Own (with Perm) gives the own-items scope. Used by writes whose caller without Full may touch only its own items.
+	Full authz.Permission
 	// Reauth requires authentication within the re-auth window; MFA additionally a fresh second factor (step-up).
 	Reauth, MFA bool
 	// UserOnly refuses the root token (operations that act on the caller's own user account).
@@ -44,6 +51,13 @@ func Global(p authz.Permission) Rule { return Rule{Perm: p} }
 
 // InSpace is the rule of a space-scoped operation: the Casbin domain is the {space_id} path parameter.
 func InSpace(p authz.Permission) Rule { return Rule{Perm: p, Space: true} }
+
+// InSpaceOwn is a space-scoped read open in full to holders of p and, limited to what the API token filed, to tokens
+// holding own (ADR-0117).
+func InSpaceOwn(p, own authz.Permission) Rule { return Rule{Perm: p, Space: true, Own: own} }
+
+// WithFull makes full the permission of the full scope, on top of the rule's Perm (see Rule.Full).
+func (r Rule) WithFull(full authz.Permission) Rule { r.Full = full; return r }
 
 // StepUp is a global rule that also requires a recent re-authentication with MFA.
 func StepUp(p authz.Permission) Rule { return Rule{Perm: p, Reauth: true, MFA: true} }
@@ -157,7 +171,21 @@ func (d *Deps) authorizeOps(api huma.API) func(huma.Context, func(huma.Context))
 					return
 				}
 			}
-			if d.Authz == nil || !d.Authz.AllowedAll(p.Subjects(), domain, rl.Perm) {
+			baseOK := d.Authz != nil && d.Authz.AllowedAll(p.Subjects(), domain, rl.Perm)
+			fullOK := baseOK && (rl.Full == (authz.Permission{}) || d.Authz.AllowedAll(p.Subjects(), domain, rl.Full))
+			ownHeld := func() bool {
+				return d.Authz != nil && rl.Own != (authz.Permission{}) && p.TokenID != "" && p.User != nil &&
+					d.Authz.AllowedAll(p.Subjects(), domain, rl.Own)
+			}
+			switch {
+			case fullOK:
+				if rl.Own != (authz.Permission{}) {
+					ctx = huma.WithValue(ctx, readScopeKey{}, ReadScope{Full: true})
+				}
+			case (baseOK || rl.Full == (authz.Permission{})) && ownHeld():
+				// Only what this token filed (ADR-0117); the handler filters by the scope.
+				ctx = huma.WithValue(ctx, readScopeKey{}, ReadScope{UserID: p.User.ID, TokenID: p.TokenID})
+			default:
 				// A space the caller cannot read is indistinguishable from a missing one (SM-HUI-003).
 				if rl.Space && (d.Authz == nil || !d.Authz.AllowedAll(p.Subjects(), domain, authz.SpaceRead)) {
 					writeHumaProblem(ctx, newProblem(404, apperr.CodeNotFound, "space not found", nil))

@@ -765,6 +765,15 @@ func TestBuiltBodies(t *testing.T) {
 		t.Fatalf("secret file %q", b)
 	}
 	e.code(t, ExitUsage, "token", "create", "ci", "--grant", "root")
+	// A narrowed token grant (ADR-0117): ROLE[:SPACE]+PERMISSION...; user grants refuse the suffix.
+	e.ok(t, "token", "create", "intake", "--grant", "operator+inbox:write+inbox:read_own,viewer:pay+queue:read_own", "--expires-in-days", "30")
+	gs = f.last("POST", "/tokens").body["grants"].([]any)
+	if g0, g1 := gs[0].(map[string]any), gs[1].(map[string]any); g0["domain"] != "*" || g0["role"] != "operator" ||
+		!slicesEqualAny(g0["permissions"], "inbox:write", "inbox:read_own") || g1["domain"] != spaceID || !slicesEqualAny(g1["permissions"], "queue:read_own") {
+		t.Fatalf("narrowed grants %v", gs)
+	}
+	e.code(t, ExitUsage, "token", "create", "ci", "--grant", "operator+", "--expires-in-days", "30")
+	e.code(t, ExitUsage, "user", "create", "--display-name", "Ada", "--grant", "operator+inbox:write")
 	file := writeFile(t, "grants.json", `{"grants":[{"role":"viewer","domain":"*"}]}`, 0o644)
 	e.ok(t, "token", "create", "ci", "-f", file)
 	f.json("GET /tokens", 200, map[string]any{"items": []any{}})
@@ -774,6 +783,11 @@ func TestBuiltBodies(t *testing.T) {
 	}
 	if out := e.ok(t, "token", "list", "--all-users"); !strings.Contains(out, "admin:*") {
 		t.Fatalf("all tokens %s", out)
+	}
+	f.json("GET /tokens", 200, map[string]any{"items": []any{map[string]any{"id": "atk_2", "grants": []any{map[string]any{"role": "operator", "domain": "*",
+		"permissions": []any{"inbox:read_own", "inbox:write"}}}}}})
+	if out := e.ok(t, "token", "list"); !strings.Contains(out, "operator:*+inbox:read_own+inbox:write") {
+		t.Fatalf("narrowed grant not shown: %s", out)
 	}
 	f.json("DELETE /admin/tokens/atk_1", 200, map[string]any{"id": "atk_1"})
 	e.ok(t, "token", "revoke", "atk_1", "--any")
@@ -917,4 +931,18 @@ func TestHintFor(t *testing.T) {
 			t.Errorf("%s: hint %q, want it to contain %q", c.name, got, c.want)
 		}
 	}
+}
+
+// slicesEqualAny reports whether a decoded JSON list holds exactly want, in order.
+func slicesEqualAny(v any, want ...string) bool {
+	l, ok := v.([]any)
+	if !ok || len(l) != len(want) {
+		return false
+	}
+	for i, w := range want {
+		if l[i] != w {
+			return false
+		}
+	}
+	return true
 }

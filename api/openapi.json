@@ -1638,6 +1638,37 @@
         ],
         "type": "object"
       },
+      "AuthTokenGrantInput": {
+        "additionalProperties": false,
+        "properties": {
+          "domain": {
+            "description": "A space ID, or \"*\" for every space and global administration",
+            "type": "string"
+          },
+          "permissions": {
+            "description": "Narrows the grant to these permissions of its role (\"object:action\", such as inbox:write or inbox:read_own). Each must be held by the role and effective in the domain; unknown names are refused. Omit for the whole role.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "type": "array"
+          },
+          "role": {
+            "enum": [
+              "viewer",
+              "operator",
+              "admin"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "domain"
+        ],
+        "type": "object"
+      },
       "AuthUser": {
         "additionalProperties": false,
         "properties": {
@@ -1725,6 +1756,13 @@
         "properties": {
           "domain": {
             "type": "string"
+          },
+          "permissions": {
+            "description": "Set when the grant is narrowed to these permissions of its role (API tokens only)",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "role": {
             "type": "string"
@@ -3297,7 +3335,7 @@
           },
           "grants": {
             "items": {
-              "$ref": "#/components/schemas/AuthGrantInput"
+              "$ref": "#/components/schemas/AuthTokenGrantInput"
             },
             "maxItems": 64,
             "minItems": 1,
@@ -9630,6 +9668,10 @@
             "type": "string"
           },
           "source_label": {
+            "type": "string"
+          },
+          "source_token_id": {
+            "description": "The API token an operator item was filed with (ADR-0117)",
             "type": "string"
           },
           "space_id": {
@@ -31362,7 +31404,7 @@
     },
     "/spaces/{space_id}/inbox": {
       "get": {
-        "description": "Newest first. Bodies are untrusted content.",
+        "description": "Newest first. Bodies are untrusted content. An API token with inbox:read_own instead of inbox:read gets only the items it filed, and counts of those.",
         "operationId": "list-inbox",
         "parameters": [
           {
@@ -31508,6 +31550,7 @@
     },
     "/spaces/{space_id}/inbox/{item_id}": {
       "get": {
+        "description": "An API token with inbox:read_own instead of inbox:read gets only an item it filed; any other is not found.",
         "operationId": "get-inbox-item",
         "parameters": [
           {
@@ -36534,7 +36577,7 @@
     },
     "/spaces/{space_id}/tasks": {
       "get": {
-        "description": "Ready tasks carry the reasons they are not eligible now (waiting).",
+        "description": "Ready tasks carry the reasons they are not eligible now (waiting). An API token with queue:read_own instead of queue:read gets only the tasks the inbox items it filed are linked to, and no queue policy.",
         "operationId": "list-tasks",
         "parameters": [
           {
@@ -36644,6 +36687,7 @@
     },
     "/spaces/{space_id}/tasks/{task_id}": {
       "get": {
+        "description": "An API token with queue:read_own instead of queue:read gets only a task an inbox item it filed is linked to; any other is not found.",
         "operationId": "get-task",
         "parameters": [
           {
@@ -39347,7 +39391,7 @@
         ]
       },
       "post": {
-        "description": "The token acts for you with the given grants, each of which must be within your own grants. Requests are authorized as both the token and you, so the token loses anything you lose.",
+        "description": "The token acts for you with the given grants, each of which must be within your own grants and, when you use a token, within that token's grants. A grant may list permissions of its role to narrow it to them (for example inbox:write, inbox:read_own and queue:read_own). Requests are authorized as both the token and you, so the token loses anything you lose.",
         "operationId": "create-api-token",
         "parameters": [
           {

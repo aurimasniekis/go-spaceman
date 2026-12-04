@@ -62,6 +62,7 @@ redirect with the token.
 | Limits and schedules | `spaceman_space_limits`, `spaceman_space_queue_policy`, `spaceman_schedule` |
 | Cross-space | `spaceman_space_xspace_settings`, `spaceman_xspace_peer` |
 | Users and sign-in | `spaceman_user`, `spaceman_user_grants`, `spaceman_user_identity`, `spaceman_oidc_provider`, `spaceman_oidc_group_mapping` |
+| API tokens | `spaceman_api_token` (the secret is kept in the state) |
 
 Data sources read nodes (`spaceman_node`, `spaceman_nodes`), spaces (`spaceman_space`, `spaceman_spaces`), catalog
 templates such as the built-in GitHub presets (`spaceman_event_template`), a space's effective limits
@@ -70,8 +71,10 @@ templates such as the built-in GitHub presets (`spaceman_event_template`), a spa
 Terraform never manages runtime state: runs, tasks, inbox items, messages, schedule occurrences, the node's repository
 reports and syncs, cross-space requests,
 human-action requests and responses, approvals and recordings stay in SpaceMan. A node's connection, capacity and agent
-version are runtime state too, read with the node data sources. API tokens, password reset tokens and SSO link
-invitations are shown once and are never handled by Terraform, and neither are passwords or MFA enrollment.
+version are runtime state too, read with the node data sources. Password reset tokens and SSO link invitations are
+shown once and are never handled by Terraform, and neither are passwords or MFA enrollment. API tokens for external
+services can be issued with `spaceman_api_token` (ADR-0116), which keeps the secret in the Terraform state: see
+[API tokens](#api-tokens) below.
 
 ## Nodes
 
@@ -211,6 +214,35 @@ effect, including what policy forces) change in place. Changing a password user'
 The user then signs in through the provider, or sets a password with a reset token an administrator issues in the UI.
 Grants from OIDC group mappings are separate and are not part of `spaceman_user_grants`. SpaceMan ends a user's sessions
 when their grants change and always keeps one enabled global administrator.
+
+## API tokens
+
+`spaceman_api_token` issues an API token for an external service (ADR-0116). The token belongs to the user whose API token
+the provider uses: the root token can't issue one. For a service, use a dedicated user with only the grants the service
+needs, create that user's first token once by signing in as them, and give it to a provider alias. Each grant must be
+covered by the grants of that user and of the provider's token: the plan says so otherwise.
+
+```hcl
+resource "spaceman_api_token" "intake" {
+  name     = "intake-service"
+  grants   = [{ role = "operator", domain = "*" }] # inbox:write in every space (operator also runs agents)
+  rotation = "1"                                    # change it to rotate (or feed it time_rotating.<name>.id)
+
+  lifecycle {
+    create_before_destroy = true # the new token exists before the old one is revoked
+  }
+}
+```
+
+- **The secret is in the state.** `token` is sensitive, so the plan and the CLI hide it, but whoever can read the state
+  (or a saved plan) can use it. Keep the state in an encrypted backend that only the people and pipelines allowed to
+  hold the token can read; don't commit a local state file.
+- A change of `name`, `grants`, `expires_in_days` or `rotation` replaces the token. Destroying it revokes it. A token
+  revoked or expired outside Terraform is created again at the next apply. Revoking the provider's own token revokes
+  the tokens it issued too.
+- Import takes the token ID and never brings a secret: `token` stays empty until the token is replaced.
+- Grants are roles. There is no grant yet for a single permission, or for reading only the inbox items and tasks the
+  token filed: `viewer` reads every item and task in its domain.
 
 ## Human-action type permissions
 

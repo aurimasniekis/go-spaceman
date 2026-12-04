@@ -257,7 +257,7 @@ func (q *Queries) ExportHumanStats(ctx context.Context, spaceID string) (ExportH
 }
 
 const exportInboxItems = `-- name: ExportInboxItems :many
-SELECT id, space_id, source_kind, source_id, source_label, title, content_type, body, payload_ref, correlation_id, dedup_key, trusted_json, subscription_id, urgency, status, status_reason, defer_until, linked_kind, linked_id, received_at, created_by, updated_at, version, notice_deferred, depth FROM inbox_items WHERE space_id = ?1 AND id > ?2 ORDER BY id LIMIT ?3
+SELECT id, space_id, source_kind, source_id, source_label, title, content_type, body, payload_ref, correlation_id, dedup_key, trusted_json, subscription_id, urgency, status, status_reason, defer_until, linked_kind, linked_id, received_at, created_by, updated_at, version, notice_deferred, depth, source_token_id FROM inbox_items WHERE space_id = ?1 AND id > ?2 ORDER BY id LIMIT ?3
 `
 
 type ExportInboxItemsParams struct {
@@ -301,6 +301,7 @@ func (q *Queries) ExportInboxItems(ctx context.Context, arg ExportInboxItemsPara
 			&i.Version,
 			&i.NoticeDeferred,
 			&i.Depth,
+			&i.SourceTokenID,
 		); err != nil {
 			return nil, err
 		}

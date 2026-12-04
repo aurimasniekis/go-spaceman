@@ -126,6 +126,76 @@ type GrantInput struct {
 	Domain string     `json:"domain" doc:"A space ID, or \"*\" for every space and global administration"`
 }
 
+// TokenGrantInput is one requested grant of an API token: a role in a domain, optionally narrowed to some of the
+// role's permissions (ADR-0117). Only API tokens take a permission list; user grants are always whole roles.
+type TokenGrantInput struct {
+	Role        authz.Role `json:"role" enum:"viewer,operator,admin"`
+	Domain      string     `json:"domain" doc:"A space ID, or \"*\" for every space and global administration"`
+	Permissions []string   `json:"permissions,omitempty" minItems:"1" maxItems:"32" doc:"Narrows the grant to these permissions of its role (\"object:action\", such as inbox:write or inbox:read_own). Each must be held by the role and effective in the domain; unknown names are refused. Omit for the whole role."`
+}
+
+// validTokenGrants checks roles, domains and permission lists of an API token's grants and returns them sorted, with
+// canonical (sorted, de-duplicated) permission lists and identical entries merged. It fails closed: an unknown or
+// over-broad permission, an empty list, or two different entries for the same role and domain are refused.
+func validTokenGrants(in []TokenGrantInput) ([]TokenGrantInput, error) {
+	v := &apperr.Validation{}
+	out := make([]TokenGrantInput, 0, len(in))
+	for i, g := range in {
+		ok := true
+		if !g.Role.Valid() {
+			v.Add("grants", "entry %d: unknown role %q", i, g.Role)
+			ok = false
+		}
+		if !authz.ValidDomain(g.Domain) {
+			v.Add("grants", "entry %d: domain must be a space ID or \"*\"", i)
+			ok = false
+		}
+		if !ok {
+			continue
+		}
+		c := TokenGrantInput{Role: g.Role, Domain: g.Domain}
+		if g.Permissions != nil {
+			perms, err := authz.ScopePermissions(g.Role, g.Domain, g.Permissions)
+			if err != nil {
+				v.Add("grants", "entry %d (%s in %s): %s", i, g.Role, g.Domain, err.Error())
+				continue
+			}
+			c.Permissions = perms
+		}
+		out = append(out, c)
+	}
+	if err := v.Err(); err != nil {
+		return nil, err
+	}
+	slices.SortFunc(out, func(a, b TokenGrantInput) int {
+		if c := strings.Compare(a.Domain, b.Domain); c != 0 {
+			return c
+		}
+		if c := strings.Compare(string(a.Role), string(b.Role)); c != 0 {
+			return c
+		}
+		return slices.Compare(a.Permissions, b.Permissions)
+	})
+	out = slices.CompactFunc(out, func(a, b TokenGrantInput) bool {
+		return a.Role == b.Role && a.Domain == b.Domain && slices.Equal(a.Permissions, b.Permissions)
+	})
+	for i := 1; i < len(out); i++ {
+		if out[i].Role == out[i-1].Role && out[i].Domain == out[i-1].Domain {
+			// One grant per role and domain (the role_grants key): two different lists for the same pair are ambiguous.
+			v.Add("grants", "two different entries for %s in %s: merge their permissions into one", out[i].Role, out[i].Domain)
+		}
+	}
+	if err := v.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// Grant returns the grant the input asks for (no subject or source).
+func (g TokenGrantInput) Grant() authz.Grant {
+	return authz.Grant{Role: g.Role, Domain: g.Domain, Permissions: g.Permissions}
+}
+
 // ErrInvalidCredentials is the single response for every failed login.
 var ErrInvalidCredentials = apperr.New(apperr.CodeUnauthorized, "invalid credentials")
 
@@ -198,7 +268,8 @@ func (svc *Service) List(ctx context.Context) ([]*User, error) {
 func grantsFromRows(rows []db.RoleGrant) []authz.Grant {
 	out := make([]authz.Grant, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, authz.Grant{Subject: r.Subject, Role: authz.Role(r.Role), Domain: r.Domain, Source: r.Source, SourceRef: r.SourceRef})
+		out = append(out, authz.Grant{Subject: r.Subject, Role: authz.Role(r.Role), Domain: r.Domain, Source: r.Source, SourceRef: r.SourceRef,
+			Permissions: authz.SplitPermissions(r.Permissions)})
 	}
 	return out
 }
@@ -311,9 +382,19 @@ func (svc *Service) create(ctx context.Context, actor audit.Actor, in CreateInpu
 }
 
 func (svc *Service) insertGrants(ctx context.Context, tx *store.Tx, subject string, grants []GrantInput, source string, actor audit.Actor) error {
+	rows := make([]TokenGrantInput, len(grants))
+	for i, g := range grants {
+		rows[i] = TokenGrantInput{Role: g.Role, Domain: g.Domain}
+	}
+	return svc.insertGrantRows(ctx, tx, subject, rows, source, actor)
+}
+
+// insertGrantRows writes grants, with their permission lists (validated by validTokenGrants), and reloads the engine
+// after the commit.
+func (svc *Service) insertGrantRows(ctx context.Context, tx *store.Tx, subject string, grants []TokenGrantInput, source string, actor audit.Actor) error {
 	for _, g := range grants {
 		if err := tx.Q.InsertRoleGrant(ctx, db.InsertRoleGrantParams{Subject: subject, Role: string(g.Role), Domain: g.Domain, Source: source,
-			CreatedAt: tx.NowMicros(), CreatedBy: actorRef(actor)}); err != nil {
+			CreatedAt: tx.NowMicros(), CreatedBy: actorRef(actor), Permissions: authz.JoinPermissions(g.Permissions)}); err != nil {
 			return err
 		}
 	}

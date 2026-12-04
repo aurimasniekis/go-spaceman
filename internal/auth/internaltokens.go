@@ -132,7 +132,7 @@ func (svc *Service) CreateInternalTokenTx(ctx context.Context, tx *store.Tx, p *
 	}
 	if p.TokenID != "" {
 		// A child never outlives the token that issued it: its expiry is capped at the parent's (revocation already
-		// cascades, ADR-0058).
+		// cascades, ADR-0117).
 		parent, err := tx.Q.GetAPIToken(ctx, p.TokenID)
 		if err != nil {
 			return "", err

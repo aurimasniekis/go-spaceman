@@ -85,7 +85,7 @@
   (`TestRealHarborPilotGatewayRuns`, 2026-11-08). They show the launch through the shim, a model turn and a second
   prompt by safe input, but not an API-key or ChatGPT login.
 - **Claude first-run keys are observed, not documented.** SpaceMan seeds `.claude.json` keys seen in Claude Code
-  2.1.316 (ADR-0021); a Claude Code upgrade must be re-checked with the opt-in real suite.
+  2.1.316 (ADR-0021); the `lspRecommendationDisabled` seed was read from the 2.1.336 binary, not run against a live dialog; a Claude Code upgrade must be re-checked with the opt-in real suite.
 
 ## Harness distribution
 - **Managed Claude Code is opt-in.** With `harness.claude.manage` off (the default) a run executes whatever `claude`
@@ -437,7 +437,7 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
 - **Simulated evidence only.** Servers are managed through the API, the CLI and the web UI, runs use
   the tools over the agent bridge and the external endpoint is served. All of it is tested in process with the real
   agent and bridge and a fake runner (`TestSpacemanMCPOverBridge`); no real harness has driven the tools through a
-  model yet. The Terraform resource is in terraform-provider-spaceman PR #12, not yet released.
+  model yet. The Terraform resource is `spaceman_admin_mcp_server` in terraform-provider-spaceman (released in v0.1.0).
 - **Full admin by default, by design.** The default preset is `admin` on every space and the token never expires
   (operator decisions for a trusted infra space). An agent with these tools can do what its owner can, short of the
   hard exclusions; prompt injection into that space is accepted risk T-33.

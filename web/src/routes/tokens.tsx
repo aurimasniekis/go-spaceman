@@ -4,10 +4,10 @@ import { useForm } from '@tanstack/react-form'
 import { useQueryClient } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import { useState } from 'react'
-import { api, idempotencyKey, unwrap, type APIToken, type GrantInput } from '@/api/client'
+import { api, idempotencyKey, unwrap, type APIToken, type TokenGrantInput } from '@/api/client'
 import { useAllTokens, useMe, useMyTokens } from '@/api/queries'
 import { ErrorAlert, errorMessage } from '@/components/ErrorAlert'
-import { GrantsEditor } from '@/components/GrantsEditor'
+import { GrantsEditor, hasEmptyNarrowing } from '@/components/GrantsEditor'
 import { PageHeader } from '@/components/PageHeader'
 import { SecretModal } from '@/components/SecretModal'
 import { hasGlobal } from '@/lib/access'
@@ -91,7 +91,7 @@ function TokenTable({ tokens, revoke }: { tokens: APIToken[]; revoke: 'mine' | '
                   ? <Text size="xs" c="dimmed">No secret: it can’t be copied or sent as a bearer token. Revoking it stops its MCP server.</Text>
                   : <Text size="xs" c="dimmed" className="mono">…{t.hint}</Text>}
               </Table.Td>
-              <Table.Td><Group gap={4}>{t.grants.map((g) => <Badge key={`${g.role}@${g.domain}`} color="gray">{g.role} · {g.domain === '*' ? 'all' : g.domain}</Badge>)}</Group></Table.Td>
+              <Table.Td><Group gap={4}>{t.grants.map((g) => <Badge key={`${g.role}@${g.domain}`} color="gray">{g.role} · {g.domain === '*' ? 'all' : g.domain}{g.permissions?.length ? ` · only ${g.permissions.join(', ')}` : ''}</Badge>)}</Group></Table.Td>
               <Table.Td><Text size="xs">{t.never_expires ? 'never' : datetime(t.expires_at)}</Text></Table.Td>
               <Table.Td><Text size="xs" c="dimmed">{isSet(t.last_used_at) ? `${ago(t.last_used_at)}${t.last_used_ip ? ` from ${t.last_used_ip}` : ''}` : 'never'}</Text></Table.Td>
               <Table.Td>{isSet(t.revoked_at) ? <Badge color="gray">revoked</Badge> : <Button size="compact-xs" color="owlRed" variant="light" onClick={() => void doRevoke(t)}>Revoke</Button>}</Table.Td>
@@ -109,9 +109,10 @@ function CreateTokenModal({ opened, onClose, onCreated }: { opened: boolean; onC
   const [error, setError] = useState('')
   const [key, setKey] = useState(idempotencyKey)
   const form = useForm({
-    defaultValues: { name: '', expires_in_days: 30, never_expires: false, grants: [{ role: 'viewer', domain: '*' }] as GrantInput[] },
+    defaultValues: { name: '', expires_in_days: 30, never_expires: false, grants: [{ role: 'viewer', domain: '*' }] as TokenGrantInput[] },
     onSubmit: async ({ value }) => {
       setError('')
+      if (hasEmptyNarrowing(value.grants)) { setError('A grant has no permissions left: pick some, or use the whole role.'); return }
       try {
         const res = unwrap(await api.POST('/tokens', { params: { header: { 'Idempotency-Key': key } }, body: { ...value, expires_in_days: value.never_expires ? undefined : value.expires_in_days } }))
         void qc.invalidateQueries({ queryKey: ['tokens'] })
@@ -143,11 +144,11 @@ function CreateTokenModal({ opened, onClose, onCreated }: { opened: boolean; onC
               {(f) => <Checkbox label="Never expires" mb={6} checked={f.state.value} onChange={(e) => f.handleChange(e.currentTarget.checked)} />}
             </form.Field>
           </Group>
-          <form.Field name="grants">{(f) => <GrantsEditor value={f.state.value} onChange={f.handleChange} />}</form.Field>
+          <form.Field name="grants">{(f) => <GrantsEditor scoped value={f.state.value} onChange={f.handleChange} />}</form.Field>
           {error && <Text c="owlRed" size="sm" role="alert">{error}</Text>}
           <Group justify="flex-end">
             <Button variant="default" onClick={onClose}>Cancel</Button>
-            <form.Subscribe selector={(s) => s.isSubmitting}>{(busy) => <Button type="submit" loading={busy}>Create token</Button>}</form.Subscribe>
+            <form.Subscribe selector={(s) => [s.isSubmitting, hasEmptyNarrowing(s.values.grants)] as const}>{([busy, blocked]) => <Button type="submit" loading={busy} disabled={blocked}>Create token</Button>}</form.Subscribe>
           </Group>
         </Stack>
       </form>
