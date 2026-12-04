@@ -668,6 +668,32 @@ func TestRepeatStopWhileUndeliveredQueuesNothing(t *testing.T) {
 	}
 }
 
+// A repeat stop while the first is sent but not yet acknowledged queues nothing either: a sent stop is still on its way to
+// the node, so it is undelivered like a pending one. Only a stop the node acknowledged gets a successor, and so does a
+// reconcile report.
+func TestRepeatStopWhileSentQueuesNothing(t *testing.T) {
+	t.Parallel()
+	e := newGWEnv(t)
+	ctx := context.Background()
+	e.run("run_sent", proto.RunRunning)
+	if _, err := e.svc.StopRun(ctx, audit.System, "run_sent", "interrupt", "first"); err != nil {
+		t.Fatal(err)
+	}
+	e.exec(`UPDATE node_commands SET state = 'sent' WHERE run_id = 'run_sent'`)
+	for i := 0; i < 2; i++ {
+		if _, err := e.svc.StopRun(ctx, audit.System, "run_sent", "interrupt", "retry"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report := proto.RunReport{RunID: "run_sent", SpaceID: "spc_a", Generation: 1, State: proto.RunRunning}
+	if _, err := e.svc.applyRunReport(ctx, "nod_1", report, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.count(`SELECT COUNT(*) FROM node_commands WHERE run_id = 'run_sent' AND kind = ?`, proto.CmdStop); n != 1 {
+		t.Fatalf("%d stop commands after repeats of a sent stop, want 1", n)
+	}
+}
+
 // Review of PR #492: the reconcile stop of a live run gets a key of its own for each attempt, so a run that survives one
 // stop is stopped again, and no stop is queued while an undelivered one is pending (a report stream does not flood the node).
 func TestReconcileStopHasKeyPerAttemptAndDoesNotFlood(t *testing.T) {

@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- A repeated stop of a run is no longer dropped (central stop idempotency keys).
 - A repeated stop of a run is no longer dropped (central and node idempotency keys).
 
 - **A long working turn gets a notice for each new batch of messages** (ADR-0119, amends ADR-0110). With
