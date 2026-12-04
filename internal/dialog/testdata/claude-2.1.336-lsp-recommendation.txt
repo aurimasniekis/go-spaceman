@@ -8,7 +8,7 @@
 
  Install this LSP plugin?
 
- ❯ 1. Yes
+ ❯ 1. Yes, install
    2. Not now
    3. Never for this plugin
    4. Disable all LSP recommendations

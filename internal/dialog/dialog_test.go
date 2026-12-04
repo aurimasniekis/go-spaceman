@@ -44,6 +44,8 @@ func TestReplayRecordedScreens(t *testing.T) {
 		{"code mode: opted in", "claude-2.1.328-code-mode.txt", optIn, Known, "claude.code_mode_optin", SignalKnown, []string{"down", "enter"}, "yes"},
 		{"code mode: other harness", "claude-2.1.328-code-mode.txt", Context{Harness: "codex", Version: "2.1.328"}, Unknown, UnknownID, SignalPrompt, nil, ""},
 		{"lsp recommendation", "claude-2.1.336-lsp-recommendation.txt", claude("2.1.336"), Known, "claude.lsp_plugin_recommendation", SignalKnown, []string{"down", "enter"}, "not_now"},
+		{"lsp recommendation 2.1.317", "claude-2.1.317-lsp-recommendation.txt", claude("2.1.317"), Known, "claude.lsp_plugin_recommendation", SignalKnown, []string{"down", "enter"}, "not_now"},
+		{"lsp recommendation 2.1.317: too old to know", "claude-2.1.317-lsp-recommendation.txt", claude("2.1.316"), Unknown, UnknownID, SignalPrompt, nil, ""},
 		{"lsp recommendation: too old to know", "claude-2.1.336-lsp-recommendation.txt", claude("2.1.316"), Unknown, UnknownID, SignalPrompt, nil, ""},
 		{"login: never", "claude-2.1.328-login.txt", claude("2.1.328"), Unknown, UnknownID, SignalNever, nil, ""},
 		{"permission: never", "claude-permission.txt", claude("2.1.328"), Unknown, UnknownID, SignalNever, nil, ""},

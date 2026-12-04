@@ -34,11 +34,13 @@ for this inspection. Real-run evidence is recorded in `docs/TRACEABILITY.md` onc
     `codeModeCaveatsAcceptedV1: true` and `codeModeAutoModeCaveatAcceptedV1: true`, which SpaceMan seeds only when the
     profile's settings env sets the variable. A resumed session started without Code Mode keeps running without it.
     Gateway runs refuse the variable (it is not in the gateway's safe env list), so they never start in Code Mode.
-  - A `.rs` (or other LSP-plugin language) file opens "LSP plugin recommendation: rust-analyzer-lsp … Install this LSP plugin? 1. Yes
-    2. Not now 3. Never for this plugin 4. Disable all LSP recommendations" mid-session (seen on 2.1.317). Option 4 stores
+  - A `.rs` (or other LSP-plugin language) file opens "LSP plugin recommendation: rust-analyzer-lsp …" mid-session (seen on 2.1.317). Labels read from the binaries: 2.1.317 asks
+    "Would you like to install this LSP plugin?" with "1. Yes, install 2. No, not now 3. Never for this plugin 4. Disable all LSP
+    recommendations"; 2.1.336 asks "Install this LSP plugin?" with "2. Not now" (the other options are the same). Claude Code also
+    stops showing it after N ignored prompts (`lspRecommendationIgnoredCount`) and the dialog times out on its own when unanswered. Option 4 stores
     `lspRecommendationDisabled` in `.claude.json`, not settings.json; there is no env var. The value is `true` (read from the
     strings of the 2.1.336 binary: `h.lspRecommendationDisabled===!0`, and option 4 writes `lspRecommendationDisabled:!0`). SpaceMan
-    seeds it. The registry also knows the dialog (`claude.lsp_plugin_recommendation`, answer "Not now"), but the dialog check
+    seeds it. The registry also knows the dialog (`claude.lsp_plugin_recommendation`, one entry per "not now" wording, answer that option), but the dialog check
     withholds answers while Claude Code shows a status, so mid-session it only classifies the dialog.
   - With a `claude setup-token` token (no account profile in the config dir) of an organisation that pushes
     server-managed settings that can run code or redirect traffic, every session of a new config dir first stops at
