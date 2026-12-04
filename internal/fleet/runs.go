@@ -143,6 +143,11 @@ type LaunchInput struct {
 	// and the launch can't widen the pool (ADR-0090). A ref that left a scoped pool is dropped and the pool picks.
 	// Operator- and API-launched runs that name an account leave it unset and keep the named account.
 	RequirePoolMember bool `json:"-"`
+	// ReturnHome is set by SpaceMan's own restarts and resumes of an instance (not part of the API, ADR-0118): with
+	// failover and switching back on, a named AccountRef that stands in for the instance's home account (homeAccount) is
+	// replaced by the home account when that one can take the launch (not held, through the headroom gate). When it
+	// can't, the stand-in stays and the launch records it as failover from the home account, so the evidence carries on.
+	ReturnHome bool `json:"-"`
 	// RecordingMaxBytes is the space's recording quota, filled by launch resolution (not part of the API).
 	RecordingMaxBytes int64 `json:"-"`
 	// TerminalSize is the size the run's terminal is held at from the start: the space's terminal_cols and
@@ -301,6 +306,35 @@ func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID st
 			// the launch. Running agents are never moved for it.
 			gated := svc.withHeadroom(ctx, tx.Q, ul, avoid)
 			ref := in.AccountRef
+			// A restart or resume of an instance on a stand-in account goes home when the home account can take it
+			// (ADR-0118); otherwise it stays on the stand-in, recorded as failover from home below.
+			home, homeAvoided := "", false
+			if in.ReturnHome && ref != "" && gated != nil && ul.Failover && ul.SwitchBack {
+				if home, err = homeAccount(ctx, tx.Q, spaceID, in.InstanceID, ref); err != nil {
+					return err
+				}
+				if home != "" {
+					if homeAvoided, err = gated(home); err != nil {
+						return err
+					}
+					// Home must also be what a switch would pick with it preferred: bound, enabled and in the role's pool, so
+					// ResolveAccount accepts it. Otherwise the restart stays on the stand-in.
+					if !homeAvoided {
+						target, err := svc.switchTargetTx(ctx, tx, spaceID, in.Harness, in.Role, ref, home)
+						if err != nil {
+							return err
+						}
+						homeAvoided = target != home
+					}
+					if !homeAvoided {
+						if resolved == nil {
+							resolved = map[string]any{}
+						}
+						resolved["account_home"] = map[string]any{"from": ref, "to": home}
+						ref = home
+					}
+				}
+			}
 			// Role pools apply only while failover or the headroom gate is on (ADR-0090 decisions 3 and 4): with both off the
 			// resolver ignores them, so a run launched on the space default outside the pool keeps its account. With the
 			// gate on the pool governs, and a ref outside it is dropped so the gate picks within the pool.
@@ -320,7 +354,12 @@ func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID st
 			}
 			avoid = gated
 			if avoid != nil {
-				if base, err := svc.opts.ResolveAccount(ctx, tx, spaceID, in.Harness, in.Role, ref, func(string) (bool, error) { return false, nil }); err == nil && base != in.AccountRef {
+				base, err := svc.opts.ResolveAccount(ctx, tx, spaceID, in.Harness, in.Role, ref, func(string) (bool, error) { return false, nil })
+				if homeAvoided {
+					// The home account couldn't take the restart: the stand-in is failover from home (ADR-0118).
+					base, err = home, nil
+				}
+				if err == nil && base != in.AccountRef {
 					if resolved == nil {
 						resolved = map[string]any{}
 					}

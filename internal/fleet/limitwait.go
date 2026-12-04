@@ -1253,6 +1253,9 @@ func waitLaunch(w db.LimitWait, fresh bool) (LaunchInput, error) {
 	case WaitCauseSwitchBack:
 		in.Prompt, again = switchBackStayPrompt, switchBackStayFreshPrompt
 	}
+	// A resume that isn't a move goes home when the parked run's account stood in for another that can take it now
+	// (ADR-0118). A switch-back that fell back resumes where it was (ADR-0105 decision 5).
+	in.ReturnHome = w.SwitchToAccountID == "" && w.Cause != WaitCauseSwitchBack
 	if w.SwitchToAccountID != "" {
 		// An account switch (ADR-0090): the launch names the target; the launch transaction still resolves it.
 		in.AccountRef, in.Prompt, again = w.SwitchToAccountID, switchPrompt, switchFreshPrompt

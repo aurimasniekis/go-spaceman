@@ -15,8 +15,9 @@ import (
 
 // Switching back (ADR-0105). A run that a usage limit moved to another account of its pool (ADR-0090) goes back to
 // the account its chain of usage-limit switches started from (the origin) once that account has reset, at an idle point
-// between turns, never mid-turn. Only a run whose current account came from a usage-limit switch qualifies: the
-// instance's newest switch that moved something is a usage-limit switch that put it on the account it runs on now. The
+// between turns, never mid-turn. Only a run whose current account stands in for another qualifies: the instance's
+// newest switch that moved something is a usage-limit switch that put it on the account it runs on now, or failover
+// chose that account at the launch of the instance's runs on it (ADR-0118, homeAccount). The
 // origin must have no open hold whose reset plus limitResumeSlack is still ahead (an unknown reset blocks), and must be
 // what switchTargetTx returns with it preferred (bound, enabled, in the role's pool, not held, through the headroom
 // gate). The move is ADR-0090's park with an immediate resume, decided and parked in the transaction that sees the idle
@@ -40,10 +41,10 @@ const (
 // betweenTurns is a program status at which a run may be switched back: its turn ended without an error.
 func betweenTurns(s string) bool { return s == "idle" || s == "done" }
 
-// switchBackOrigin returns the origin account a run would go back to and the account it is on, or "" when the run is
-// not one a usage limit moved: its instance's newest switch that moved something must be a usage-limit switch, settled
-// (succeeded, or failed with the run resumed fresh or waiting there), that put it on the account its launch names now.
-// Gateway runs, runs of kinds that aren't parked, and runs moved for any other cause never qualify.
+// switchBackOrigin returns the origin account a run would go back to and the account it is on, or "" when the run's
+// account stands in for no other: its instance's home account (homeAccount), which a settled usage-limit switch to its
+// account (ADR-0105) or failover at the launch of its account's runs (ADR-0118) names. Gateway runs, runs of kinds that
+// aren't parked, and runs on an account a person, an agent or another cause of switch chose never qualify.
 func switchBackOrigin(ctx context.Context, q *db.Queries, r db.Run) (origin, current string, err error) {
 	if !parkKind(r.Kind) {
 		return "", "", nil
@@ -52,17 +53,11 @@ func switchBackOrigin(ctx context.Context, q *db.Queries, r db.Run) (origin, cur
 	if !ok || scope != LimitScopeAccount {
 		return "", "", nil
 	}
-	sw, err := q.GetNewestAccountSwitchOfInstance(ctx, db.GetNewestAccountSwitchOfInstanceParams{SpaceID: r.SpaceID, InstanceID: r.InstanceID})
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", nil
-	} else if err != nil {
+	origin, err = homeAccount(ctx, q, r.SpaceID, r.InstanceID, account)
+	if err != nil || origin == "" {
 		return "", "", err
 	}
-	if sw.Cause != SwitchCauseUsageLimit || sw.State != SwitchSucceeded && sw.State != SwitchFailed || sw.OriginAccountID == "" ||
-		sw.ToAccountID != account || sw.OriginAccountID == account {
-		return "", "", nil
-	}
-	return sw.OriginAccountID, account, nil
+	return origin, account, nil
 }
 
 // originReadyAt is when an account's usage limits allow a switch back to it: the latest reset plus limitResumeSlack of
@@ -161,13 +156,13 @@ func (svc *Service) switchBackTx(ctx context.Context, tx *store.Tx, r db.Run, wh
 	if r.Observed != proto.RunRunning || r.Desired != "running" || !betweenTurns(r.Status) || r.LimitKind != "" {
 		return false, nil
 	}
-	origin, current, err := switchBackOrigin(ctx, tx.Q, r)
-	if err != nil || origin == "" {
-		return false, err
-	}
 	ul := svc.ulSettings(ctx, tx.Q, r.SpaceID)
 	if !ul.Failover || !ul.SwitchBack {
 		return false, nil
+	}
+	origin, current, err := switchBackOrigin(ctx, tx.Q, r)
+	if err != nil || origin == "" {
+		return false, err
 	}
 	if session, err := resumableSession(ctx, tx.Q, r); err != nil || session == "" {
 		return false, err
@@ -216,26 +211,32 @@ func (svc *Service) switchBackAtIdleTx(ctx context.Context, tx *store.Tx, runID,
 	return err
 }
 
+// switchBackCandidate is a live run between turns whose account stands in for its origin account.
+type switchBackCandidate struct {
+	RunID           string
+	OriginAccountID string
+}
+
 // switchBackCandidates lists the runs that may go back to their origin account, in spaces with switching back on.
 // The setting is per space, so it is applied page by page: pages of maxLimitRows are read until maxLimitRows candidates
 // of spaces with it on are found, so spaces with it off never use up the limit.
-func (svc *Service) switchBackCandidates(ctx context.Context, q *db.Queries) ([]db.ListSwitchBackCandidatesRow, error) {
+func (svc *Service) switchBackCandidates(ctx context.Context, q *db.Queries) ([]switchBackCandidate, error) {
 	return svc.switchBackCandidatesPage(ctx, q, maxLimitRows)
 }
 
-// switchBackCandidatesPage reads the candidates page by page, a page of page rows at a time, and returns at most
-// maxLimitRows of them.
-func (svc *Service) switchBackCandidatesPage(ctx context.Context, q *db.Queries, page int64) ([]db.ListSwitchBackCandidatesRow, error) {
+// switchBackCandidatesPage reads the live runs between turns page by page, a page of page rows at a time, and returns
+// at most maxLimitRows of those on a stand-in account.
+func (svc *Service) switchBackCandidatesPage(ctx context.Context, q *db.Queries, page int64) ([]switchBackCandidate, error) {
 	on := map[string]bool{}
-	var out []db.ListSwitchBackCandidatesRow
+	var out []switchBackCandidate
 	after := ""
 	for {
 		rows, err := q.ListSwitchBackCandidates(ctx, db.ListSwitchBackCandidatesParams{ID: after, Limit: page})
 		if err != nil {
 			return nil, err
 		}
-		for _, c := range rows {
-			r, err := q.GetRun(ctx, c.RunID)
+		for _, id := range rows {
+			r, err := q.GetRun(ctx, id)
 			if errors.Is(err, sql.ErrNoRows) {
 				continue
 			} else if err != nil {
@@ -247,17 +248,25 @@ func (svc *Service) switchBackCandidatesPage(ctx context.Context, q *db.Queries,
 				v = ul.Failover && ul.SwitchBack
 				on[r.SpaceID] = v
 			}
-			if v {
-				out = append(out, c)
-				if int64(len(out)) >= maxLimitRows {
-					return out, nil
-				}
+			if !v {
+				continue
+			}
+			origin, _, err := switchBackOrigin(ctx, q, r)
+			if err != nil {
+				return nil, err
+			}
+			if origin == "" {
+				continue
+			}
+			out = append(out, switchBackCandidate{RunID: id, OriginAccountID: origin})
+			if int64(len(out)) >= maxLimitRows {
+				return out, nil
 			}
 		}
 		if len(rows) == 0 || int64(len(rows)) < page {
 			return out, nil
 		}
-		after = rows[len(rows)-1].RunID
+		after = rows[len(rows)-1]
 	}
 }
 

@@ -303,7 +303,8 @@ func (sv *Supervisor) restartStalled(ctx context.Context, r *fleet.Run) {
 }
 
 // relaunch starts a control run again as the supervisor (counted in its restart budget): same role, harness, instance,
-// model, settings, account and workspace, resuming the session when it finished a turn.
+// model, settings, account and workspace, resuming the session when it finished a turn. An account that stood in for
+// the instance's home account gives way to home when that can take it (ADR-0118).
 func (sv *Supervisor) relaunch(ctx context.Context, r *fleet.Run, prompt string) {
 	role, err := sv.currentRole(ctx, r.SpaceID, r.Role) // the role may have been renamed since it launched (ADR-0093)
 	if err != nil {
@@ -312,7 +313,7 @@ func (sv *Supervisor) relaunch(ctx context.Context, r *fleet.Run, prompt string)
 	}
 	li := fleet.LaunchInput{Kind: agenttools.KindControl, Role: role, Harness: r.Harness, InstanceID: r.InstanceID, SessionID: resumable(r),
 		Model: r.Launch.Model, Settings: r.Launch.Settings, AccountRef: r.Launch.AccountRef, Workspace: r.Launch.Workspace, RequirePoolMember: true,
-		Prompt: prompt}
+		ReturnHome: true, Prompt: prompt}
 	if li.SessionID == "" {
 		li.Prompt = r.Launch.Prompt + "\n\n" + li.Prompt
 	}

@@ -121,6 +121,12 @@ reset, SpaceMan moves the run **back** to it (cause `switch_back`, shown as "Swi
 preferred account, applies again and the stand-in isn't used up too. It is on by default; turn it off per space with
 `usage_limit_switch_back` (see [Settings](#settings)). It only applies while failover is on.
 
+The same goes for a run that **started** on a stand-in because its account was held when it launched (failover chose
+another account of the pool): typically control, started for waiting work while the default account was at its limit.
+And when SpaceMan itself starts control again (after its session ended, or for new work) or resumes a parked run, it
+starts on the original account if that can take it (not held, through the headroom gate); otherwise it stays on the
+stand-in until it can go back. An account a person or an agent named for the launch is kept.
+
 - **Only between turns.** A run is moved back only at an idle point: its turn has ended and it is not working, waiting
   on background tasks or at a dialog. A busy run is never interrupted for it. A run that sits idle goes home within
   10 minutes of its original account becoming usable, and right at the reset (plus 2 minutes) when that was the last
@@ -134,7 +140,8 @@ preferred account, applies again and the stand-in isn't used up too. It is on by
   original isn't ready, the run stays where it is. If it stops being ready after the run was parked, the move falls
   back and the run resumes at once on the account it was on.
 - **What never triggers it.** A run an operator moved, a run a switch-back already brought home, a run that was
-  started on another account since, and a run through Harbor Pilot are never moved back. Nor is a run that is busy,
+  started on another account since, a run on an account a person or an agent named, and a run through Harbor Pilot
+  are never moved back. Nor is a run that is busy,
   at a limit of its own (the ordinary switch away applies), without a session to resume, at an open dialog, or under
   a terminal takeover.
 - **No ping-pong.** One switch-back per agent instance in **6 hours**, longer than a five-hour window, counted from its
@@ -382,7 +389,7 @@ each is audited. `spaceman limits holds`, `spaceman limits waits` and `spaceman 
 | `usage_limit_failover` | off (0) | 0 off, 1 on | use another unheld account of the same harness, and move a limited run to one |
 | `usage_limit_wait_if_reset_within` | 15 | 0–1,440 minutes | a reset this near is waited for instead of moving the run |
 | `usage_limit_switch_max_per_day` | 6 | 0–50 (0: never move) | moves per agent instance in 24 hours |
-| `usage_limit_switch_back` | on (1) | 0 off, 1 on | move a run that a usage limit moved away back to its original account once that has reset, at an idle point; applies only with failover on. At most one per instance in 6 hours; counts toward `usage_limit_switch_max_per_day` |
+| `usage_limit_switch_back` | on (1) | 0 off, 1 on | move a run that a usage limit moved away (or that failover started elsewhere) back to its original account once that has reset, at an idle point, and restart control there; applies only with failover on. At most one per instance in 6 hours; counts toward `usage_limit_switch_max_per_day` |
 | `usage_limit_failure_retry_after_minutes` | 5 | 0–240 (0: never) | how long a run stays idle after a temporary API error before SpaceMan types one prompt asking it to continue (see [A refused account or an API error](#a-refused-account-or-an-api-error)) |
 | `usage_limit_min_headroom_percent` | 0 (off) | 0–100 | a new agent does not start on an account when a window with known usage has less than this percentage free: it takes the next eligible account of its pool, or the launch is refused until the earliest reset. An account with no known usage is not refused, and running agents are never moved for it |
 
