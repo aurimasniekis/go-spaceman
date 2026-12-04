@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- A repeated stop of a run is no longer dropped (central and node idempotency keys).
+
 - **A long working turn gets a notice for each new batch of messages** (ADR-0119, amends ADR-0110). With
   `notice_while_working` on, the notifier held back every notice for the rest of a Claude Code turn after its first
   one: a notice the node refused (the program turned blocked between the checks, say) was never sent again in that
@@ -27,6 +29,16 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - **Notice logging** (ADR-0119). Central logs each queued notice and each input the node refused (with the node's
   reason), and at debug level why a notice was held; the node agent logs each refused input with its reason. No text is
   logged.
+- **Finished worker runs are stopped automatically.** A live worker run that sits idle at its prompt after its task was
+  handed back (review, blocked, done, failed or cancelled) or is gone or reassigned is now stopped (interrupt, reason
+  "auto-stop: task handed back") after the new space limit `worker_stop_after_handback_minutes` (installation default 5,
+  `0` turns it off, at most 1,440; ADR-0120, amends ADR-0119). Workers whose task waits in review are stopped too
+  (operator-approved). The idle-worker notice above now fires only for statuses auto-stop does not stop, or when the
+  limit is 0, so every finished worker is stopped or reported; no stop while an account switch or limit wait moves the run. A run mid-turn, at a dialog or usage limit, waiting for a person or taken over is never
+  stopped, and neither is one whose task runs again. Control gets one notification per pass naming the runs stopped.
+  Upgrade note: the default is on, so after upgrading, idle handed-back workers are stopped five minutes after
+  their task leaves `running`; set `limits.worker_stop_after_handback_minutes: 0` (or the space's limit) to keep the old
+  behavior. A Terraform provider that lists the limits explicitly needs a follow-up to expose the new key.
 
 ## [0.1.24] - 2026-12-04
 

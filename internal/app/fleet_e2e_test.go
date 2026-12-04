@@ -85,6 +85,8 @@ func newFleetEnvClock(t *testing.T, clk clock.Clock, opts ...func(*config.Config
 	cfg.Limits.ControlWatchdogMinutes = 0
 	// Nor into workers' terminals (the hand-back check).
 	cfg.Limits.WorkerIdleWatchdogMinutes = 0
+	// Nor does it stop workers that handed back.
+	cfg.Limits.WorkerStopAfterHandbackMinutes = 0
 	for _, o := range opts {
 		o(cfg)
 	}

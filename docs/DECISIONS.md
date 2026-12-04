@@ -9366,8 +9366,9 @@
      The node's "accepted" means herdr-core pasted the line and pressed Enter, not that the model read it: Claude Code
      shows a line taken mid-turn as a `❯ SpaceMan:` prompt line and hands it to the model with the next tool result.
 - **Alternatives:** keeping one notice per turn and only releasing the mark on a refusal: messages arriving later in a
-  long turn would still wait for its end. Stopping finished workers automatically: control may still want them (a
-  follow-up on the same branch), so it is told instead.
+  long turn would still wait for its end. Stopping finished workers automatically: control may still want them, so it
+  is told instead. *(Amended by ADR-0120: auto-stop is added, on by default; the notice remains for the statuses auto-stop
+  does not stop, and for every finished worker when `worker_stop_after_handback_minutes` is 0.)*
 - **Consequences:** a long working turn learns of each new batch within about a minute of it arriving (once the running
   tool returns). The accepted risk of ADR-0110 now applies per new batch rather than per turn, still at most once a
   minute per run; `notice_while_working: 0` turns it off. Control hears of idle finished workers once per task status.
@@ -9398,3 +9399,51 @@
 | K-16 | Usage-limit behaviour not verified live (`docs/contracts/harnesses.md`, "Claude Code usage limits"): `--resume` with a **different real claude.ai account** (only different tokens against a fake API were tried; the binary has an `account_switch` auto-continue cancel); whether SpaceMan's interrupt counts as `ctrl_c` and cancels the auto-continue timer; auto-continue across a node agent restart that adopts the process; the `seven_day_opus` and `seven_day_sonnet` kinds; whether Claude Code reports OSC 7501 `error` (rather than `idle` or `done`) when a turn ends at a limit (the node scans on all three, so detection doesn't depend on it). A real limit can't be forced. Also unverified: how a real `--resume` of a parked session fails (a missing or unreadable session file), which UL-7 treats as a run that ends `failed` or `exited` before its first turn and restarts once in a fresh session (simulated only). | SM-RUN-004, SM-RUN-005 (real evidence) | Failover (ADR-0079 decision 8, off by default) is checked with two real accounts before it is relied on (T6/T7); the rest is recorded when a live limit is observed on a SpaceMan run. None had been observed when the work was documented (UL-12, 2026-11-14). ADR-0079 never interrupts a keep-alive run and parks by ending the process, so neither design path depends on the timer questions |
 | K-17 | Account switching not verified with **two real claude.ai accounts** (ADR-0090; plan S-1, T1): `--resume` of a session under a different real account; `oauthAccount` in `.claude.json` after the change; whether the status line shows the new account's `rate_limits`; whether `StopFailure` and `Notification` fire as documented at a real limit (only if one can be reached cheaply). The Codex half (plan S-2, C1) is separate. Two subscription tokens come from the operator out of band; no token, email or account identity goes into the repository, logs or attachments. | SM-RUN-007, SM-ACCT-007 (real evidence) | Recorded in `docs/contracts/harnesses.md` when plan T1 runs. Until then the switch is implemented and simulated only (AGENTS.md status rules). Covers the switch path of K-16 |
 | K-18 | Failover on a refused account and the transient-error retry (ADR-0111) not verified with a **real** refused account or a real API error: how Claude Code reports `authentication_failed`, `oauth_org_not_allowed`, `account_on_hold`, `billing_error`, `overloaded` and `server_error` through StopFailure in a live session; whether the program stays idle or exits after one; whether a typed retry prompt continues the turn. None was seen on the node in the 14 days before the change (2026-11-30). | SM-RUN-007 (real evidence) | Recorded in `docs/contracts/harnesses.md` when one is observed. Until then the hold, the move and the retry are implemented and simulated only (fake reports, fake clock) |
+
+### ADR-0120 — SpaceMan stops a finished worker run after it sat idle past hand-back (`worker_stop_after_handback_minutes`)
+
+- **Status:** Accepted, 2026-12-04 (operator decision: "build it, default 5 minutes"). Implemented and tested with simulated
+  evidence (control unit tests with a fake clock, an app-level test with a scripted node).
+- **Context:** SpaceMan never ended a worker run after its task left `running`. Workers that handed back (review,
+  blocked, done) sat idle at their prompt until control called `worker_stop`; in one space eight accumulated, each
+  holding a slot of `max_concurrent_runs` and a live program.
+- **Amends:** ADR-0119, whose alternatives rejected "stopping finished workers automatically" (control may still want
+  them). That stays true for the time before the limit: a worker is stopped only after it sat idle N minutes with its
+  task handed back, the stop is an interrupt that keeps the worktree and session, and control can launch the worker
+  again. The finished-worker notice of ADR-0119 is gated by this ADR (decision 6).
+- **Decision:**
+  1. **A limit.** `worker_stop_after_handback_minutes`: installation default 5, 0 turns it off, range 0–1,440 (like
+     `worker_idle_watchdog_minutes`), overridable per space, shown on the Limits page and in the API and docs.
+  2. **A sweep in the control watchdog.** After the hand-back check, each pass looks at the space's live worker runs
+     (kind `worker`; control, dreamer and KB runs are never touched). A run is in a *finished stretch* while all of
+     these hold: it is wanted and observed `running`; its program is `idle` or `done` with none of its SpaceMan
+     tool calls in flight (the hand-back check's notion; a dialog reports blocked and counts as working); it has
+     finished at least one turn; it has no open usage limit, no open human action it asked and no takeover; and its
+     task is in `review`, `blocked`, `done`, `failed` or `cancelled`, or no task is assigned to it any more (deleted or
+     reassigned). **Review is deliberate:** a worker whose task waits in review is stopped too. This was approved by the
+     operator (human action hum_01m911mkgfetn9ny6myrnkvpeh); the cost is that a reviewer who wants changes launches a
+     worker again, which the review notice and the consequences below say.
+     With several tasks assigned to one run, the run is judged by the one `tasksByRun` picks (a running task wins, so a run
+     holding a running task and a review task is not stopped). A task that is `running` again, or any other status (a preempted task is ready again), is not a hand-back.
+  3. **The stretch ends** when any of these change: the task, its status or version; the run's finished turns; or a
+     guard stops holding. The clock starts at the first pass that sees the stretch (after a restart of central it
+     starts over: nothing is stored).
+  4. **The stop.** At `N` minutes the watchdog reads the run again (it must still be idle at the same turn, unlimited
+     and not taken over, with its task still handed back: a task that is running again keeps the run), and not while
+     SpaceMan is already moving the run (an armed account switch or a limit wait; the stretch stays) and calls `fleet.StopRun` in mode `interrupt` with the reason "auto-stop: task handed back",
+     as actor `system:worker-autostop`, so the stop is audited, counted and published like any stop. The worktree and
+     the session stay.
+  5. **One notification per pass.** Control gets one message, "Stopped N finished worker runs", listing each run, its
+     role and its task and status; it is not sent when nothing was stopped.
+  6. **Every finished worker is stopped or reported.** The finished-worker notice (ADR-0119: done, failed, cancelled)
+     fires only for a status auto-stop does not stop, or when `worker_stop_after_handback_minutes` is 0; with auto-stop
+     on, those statuses are covered, so the notice stays quiet and the stop's own notice is sent instead. A worker held
+     back by a guard (a dialog, a takeover, a limit) is reported by neither: it is not finished from SpaceMan's view.
+- **Rejected:** stopping on the task's status change itself (a worker often still writes its closing message after
+  setting review, and control may send it back to `running`); a separate timer per run like control's idle stop
+  (the watchdog's pass already reads the state, and a timer would not see a task change); `kill` (an interrupt
+  lets the program leave cleanly).
+- **Consequences:** the default of 5 minutes means a handed-back worker disappears from the live list shortly after
+  review. A reviewer that wants to ask the worker something has about five minutes, then launches a worker for the
+  task again. Setting the limit to 0 restores the old behavior. A provider that lists the limits explicitly needs a
+  follow-up to expose the new key.

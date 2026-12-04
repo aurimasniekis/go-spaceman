@@ -213,6 +213,9 @@ type LimitsConfig struct {
 	// Also how long a run may stay at a usage limit past its known reset and the park grace, or idle with an account-level failure class
 	// and no running task, before control is notified (0: off; default 10; at most 1440).
 	WorkerIdleWatchdogMinutes int64 `yaml:"worker_idle_watchdog_minutes"`
+	// WorkerStopAfterHandbackMinutes is how long a live worker run may sit idle at its prompt after its task left running
+	// (review, blocked, done, or gone) before SpaceMan stops it and tells control (0: never; default 5; at most 1440).
+	WorkerStopAfterHandbackMinutes int64 `yaml:"worker_stop_after_handback_minutes"`
 	// TerminalCols is the width new runs' terminals are held at (ADR-0075): 40-400 columns, or 0 (the default) for the
 	// node's runner.terminal_size. A size applies only when terminal_rows is set too.
 	TerminalCols int64 `yaml:"terminal_cols"`

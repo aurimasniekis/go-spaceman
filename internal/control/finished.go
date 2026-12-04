@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
+	"github.com/aurimasniekis/go-spaceman/internal/limits"
 	"github.com/aurimasniekis/go-spaceman/internal/obs"
 	"github.com/aurimasniekis/go-spaceman/internal/queue"
 )
@@ -16,7 +17,8 @@ import (
 // and has nothing left to do. Control is told once per run and task status, so it stops the run or gives it more work,
 // and reminded once more when the run is still open and idle as long again. The notices are messages to control, so
 // they reach it like any message: at its prompt, or queued into a working turn (notice_while_working, ADR-0110).
-// A task in review is not covered: it is already waiting on control (the watchdog's backlog), and its worker may be
+// While auto-stop is on (worker_stop_after_handback_minutes > 0) it stops these workers, so the notice is only for
+// them when it is off (ADR-0120). A task in review is not covered: it is already waiting on control (the watchdog's backlog), and its worker may be
 // needed for changes. Nothing is typed into the worker.
 
 // finishedMark is one idle stretch of a worker run whose task is finished. In memory only: after a restart of central
@@ -35,19 +37,18 @@ func finishedTask(status string) bool {
 	return status == queue.Done || status == queue.Failed || status == queue.Cancelled
 }
 
-// TODO(worker_stop_after_handback_minutes, feat/worker-autostop): once that limit exists on the base, suppress this notice
-// (or word it "will be stopped automatically") while the limit is > 0, and keep the reminder from racing the stop. The
-// limit is not on this branch yet; the autostop branch must add the gate here.
-
 // finishedRun advances one live worker run's finished stretch.
 func (w *Watchdog) finishedRun(ctx context.Context, spaceID string, r *fleet.Run, t *queue.Task, n time.Duration, now time.Time) {
+	// Every finished worker is either stopped or reported (ADR-0120): while auto-stop is on, it stops a worker whose task
+	// has a status it covers, so only a status it does not cover is reported; with the limit at 0, all are.
+	stopsIt := t != nil && autoStopCovers(t.Status) && w.limit(ctx, spaceID, limits.WorkerStopAfterHandback) > 0
 	w.mu.Lock()
 	idle := (r.Status == "idle" || r.Status == "done") && r.Limit == nil
 	if a := w.acts[r.ID]; a != nil && a.inflight > 0 {
 		idle = false
 	}
 	// An account-level failure on an idle run is the stuck notice's (stuckRun): one notice, not two.
-	if !idle || t == nil || !finishedTask(t.Status) || accountClasses[r.Failure] {
+	if !idle || t == nil || !finishedTask(t.Status) || stopsIt || accountClasses[r.Failure] {
 		delete(w.finished, r.ID) // working again, limited, or its task is not finished: the stretch is over
 		w.mu.Unlock()
 		return

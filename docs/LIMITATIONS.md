@@ -312,6 +312,12 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   older evidence stays there until its next limit or an operator's relaunch. The same 25 runs bound the check for a
   person's launch on the stand-in after a switch to it (`namedSince`): a named launch more than 25 of the instance's runs
   old is not seen, so the switch's origin counts as home again and a restart can go there.
+- **Worker auto-stop is a time guess (ADR-0120).** A handed-back worker run idle at its prompt is stopped after
+  `worker_stop_after_handback_minutes` (5 by default). The idle notion is the hand-back check's, so a program that
+  reports plain idle while background work it started still runs can be stopped (the interrupt ends that work); set the
+  limit to 0 for a space where workers do that. Workers whose task is in review are stopped too (deliberate, operator-approved). A reviewer that wants to talk to the worker after hand-back must do it
+  within the time or launch a worker again. Timers are in memory, so a restart of central starts every clock over.
+  Simulated evidence only (fake clock, scripted node).
 - **A move ends the old process.** Background shells and subagents end with it, and the new run's prompt cache starts
   cold (an extra uncached request).
 - **A move can misattribute the last tokens of the old run.** A report that is lost or late is booked with the next
@@ -785,7 +791,7 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   appear (auto mode, allow rules, SpaceMan's PermissionRequest hook denying), and `notice_while_working: 0` turns it
   off. The mark is in central's memory, so a restart may add one more. Claude Code holds a queued notice until the running tool
   returns: a single tool call that runs for 20 minutes delays it that long.
-- **Idle workers with a finished task are reported, not stopped (ADR-0119).** Control gets one notice when a worker
+- **Idle workers with a finished task are reported when auto-stop is off (ADR-0119, gated by ADR-0120).** With `worker_stop_after_handback_minutes` above 0 auto-stop stops them instead. Control gets one notice when a worker
   run sits idle for `worker_idle_watchdog_minutes` while its task is done, failed or cancelled, and one reminder as
   long again; stopping it is control's call. A worker whose task is in review is not reported (it is in control's review backlog). Simulated
   evidence only.

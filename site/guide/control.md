@@ -163,10 +163,19 @@ this and reminds control.
   runs, SpaceMan cannot tell, so such a worker can get a reminder (which says so) and control a notice; the worker
   answers by messaging control. After a restart, a message the worker sent control counts as its last act.
 
+- **Finished workers are stopped.** A live worker run that sits idle at its prompt after its task was handed back (review,
+  blocked, done, failed or cancelled) or is gone or reassigned is stopped (interrupt) after `worker_stop_after_handback_minutes` (5 by
+  default, 0 never), audited as `worker-autostop` with the reason "auto-stop: task handed back". Control gets one
+  notification per pass naming the runs stopped. A run in the middle of a turn, at a dialog or usage limit, waiting for a
+  person or taken over is never stopped, and its clock starts over when its task runs again, its turn advances or the
+  task changes. The worktree and session stay, so control can launch a worker for the task again. After central
+  restarts, the clock starts again.
+
 - **Workers left open after their task is finished.** A live worker run that has been idle for
   `worker_idle_watchdog_minutes` while its task is done, failed or cancelled gets control one notification naming the
   run and the task, asking it to stop the run with `spaceman_worker_stop` or give it its next step, and one reminder
-  if the run is still open and idle as long again. It comes once per task status; a worker whose task is in review is not reported (the review is already waiting for control), and nothing
+  if the run is still open and idle as long again. Only while `worker_stop_after_handback_minutes` is 0: with it on, the run
+  is stopped instead (done, failed and cancelled are among the statuses it stops, and so is review, on purpose). It comes once per task status; a worker whose task is in review is not reported (the review is already waiting for control), and nothing
   is typed into the worker.
 
 - **Workers stuck at a limit or an account failure.** A live worker whose usage limit has a known reset that passed
