@@ -761,6 +761,8 @@ func (svc *Service) StopRun(ctx context.Context, actor audit.Actor, runID, mode,
 	return svc.GetRun(ctx, runID)
 }
 
+// Each stop request carries its own idempotency key: a fixed key per run and mode made a repeat stop (a second
+// interrupt after the first was delivered and acted on) a silent no-op, so the run was never stopped again.
 func (svc *Service) stopRunTx(ctx context.Context, tx *store.Tx, r db.Run, mode, reason string) error {
 	if _, err := tx.Q.SetRunDesired(ctx, db.SetRunDesiredParams{Desired: "stopped", UpdatedAt: tx.NowMicros(), ID: r.ID}); err != nil {
 		return err
@@ -769,7 +771,7 @@ func (svc *Service) stopRunTx(ctx context.Context, tx *store.Tx, r db.Run, mode,
 	if _, err := tx.Q.CancelRunCommands(ctx, db.CancelRunCommandsParams{Reason: "stop requested before delivery", RunID: sql.NullString{String: r.ID, Valid: true}}); err != nil {
 		return err
 	}
-	if err := svc.queueCommand(ctx, tx, r.NodeID, r.SpaceID, r.ID, r.Generation, proto.CmdStop, "stop:"+r.ID+":"+mode,
+	if err := svc.queueCommand(ctx, tx, r.NodeID, r.SpaceID, r.ID, r.Generation, proto.CmdStop, "stop:"+r.ID+":"+mode+":"+ids.New(ids.Command),
 		proto.StopPayload{Mode: mode, Grace: 15, Reason: reason}); err != nil {
 		return err
 	}

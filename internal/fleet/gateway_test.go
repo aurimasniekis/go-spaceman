@@ -613,6 +613,30 @@ func TestSpaceChangesPublishTelegramSettingsEvents(t *testing.T) {
 	expect("purge", true)
 }
 
+// A second stop of the same mode queues a fresh command: the idempotency key was fixed per run and mode, so the insert
+// of a repeat interrupt was dropped and a run that survived the first one (an idle, handed-back program) never got another.
+func TestRepeatStopRunQueuesNewCommand(t *testing.T) {
+	t.Parallel()
+	e := newGWEnv(t)
+	ctx := context.Background()
+	e.run("run_idle", proto.RunRunning)
+	for i := 1; i <= 2; i++ {
+		if _, err := e.svc.StopRun(ctx, audit.System, "run_idle", "interrupt", "again"); err != nil {
+			t.Fatal(err)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM node_commands WHERE run_id = 'run_idle' AND kind = 'run.stop' AND state != 'cancelled'`); n < 1 {
+			t.Fatalf("stop %d: no live stop command queued", i)
+		}
+		if i == 1 {
+			// The node took the first one.
+			e.exec(`UPDATE node_commands SET state = 'accepted' WHERE run_id = 'run_idle'`)
+		}
+	}
+	if n := e.count(`SELECT COUNT(*) FROM node_commands WHERE run_id = 'run_idle' AND kind = 'run.stop' AND state IN ('pending','sent')`); n != 1 {
+		t.Fatalf("%d undelivered stop commands after the second stop, want 1", n)
+	}
+}
+
 // Review of PR #270 (round 2): stopping a run that already exited or failed queues nothing and changes nothing, so a
 // node's "exited, stopped before start" cannot overwrite the real end; a lost run is still stopped.
 func TestStopRunOfEndedRunIsNoOp(t *testing.T) {
