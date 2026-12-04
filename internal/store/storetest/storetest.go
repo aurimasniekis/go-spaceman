@@ -77,6 +77,12 @@ const Readers = 2
 // WithReaders sets the store's reader pool size (store.Options.Readers; 0 means the production default).
 func WithReaders(n int) Option { return func(o *store.Options) { o.Readers = n } }
 
+// WithCommitFault sets store.Options.CommitFault: a non-nil error fails the commit as a busy writer would. Tests only.
+func WithCommitFault(f func() error) Option { return func(o *store.Options) { o.CommitFault = f } }
+
+// WithBusyRetry sets store.Options.BusyRetry: it runs after each attempt that failed with ErrBusy. Tests only.
+func WithBusyRetry(f func()) Option { return func(o *store.Options) { o.BusyRetry = f } }
+
 // Open opens a store in a new temporary data directory and closes it at test cleanup. Any write transaction that holds
 // the write lock for longer than MaxTxDuration fails the test, whether it committed or failed, unless its context was
 // canceled or timed out (a canceled callback may hold the lock until it notices).

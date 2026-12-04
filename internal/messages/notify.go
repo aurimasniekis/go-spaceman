@@ -231,6 +231,7 @@ func humanNoticeable(x db.ListHumanNotificationsForRow, now time.Time, since int
 func (n *Notifier) notify(ctx context.Context, r db.ListNoticeCandidatesRow, now time.Time, working bool) (bool, error) {
 	sent := false
 	err := n.svc.s.W().TxNamed(ctx, "messages.notice", func(tx *store.Tx) error {
+		sent = false // a retry after ErrBusy starts over: a mark from an attempt that did not commit must not count
 		msgs, err := tx.Q.ListMessagesFor(ctx, db.ListMessagesForParams{SpaceID: r.SpaceID, Now: micros(n.svc.now()), RunID: r.ID, Role: r.Role, IsControl: b2i(r.Kind == "control"), Lim: 100})
 		if err != nil {
 			return err

@@ -73,10 +73,10 @@ const (
 	wrkRun  = "run_01bbbbbbbbbbbbbbbbbbbbbbbb"
 )
 
-func newFx(t *testing.T) *fx {
+func newFx(t *testing.T, opts ...storetest.Option) *fx {
 	t.Helper()
 	clk := clock.NewFake(time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC))
-	s := storetest.Open(t, storetest.WithClock(clk))
+	s := storetest.Open(t, append([]storetest.Option{storetest.WithClock(clk)}, opts...)...)
 	kr := keyringtest.Load(t, s)
 	svc := New(s, audit.NewWriter(kr), changefeed.New(nil))
 	q := &fakeQueue{notices: map[string][]string{}}
@@ -220,6 +220,60 @@ func TestAcknowledge(t *testing.T) {
 
 // SM-COMM-003: the notifier types a content-free notice into idle recipients only, throttles, retries later, and an
 // accepted notice makes the items available. Human responses for the requester ride the same path.
+// A notice transaction that fails on SQLITE_BUSY runs again from the start. The first attempt queued a notice and then
+// failed to commit; another writer noticed the message meanwhile, so the attempt that commits has nothing to notice and
+// the caller must not be told that it sent one.
+func TestNotifyBusyRetryClearsSentMark(t *testing.T) {
+	var (
+		f       *fx
+		armed   bool // the faults start after the fixtures are written
+		commits int
+	)
+	f = newFx(t,
+		storetest.WithCommitFault(func() error {
+			if !armed {
+				return nil
+			}
+			commits++
+			if commits == 1 {
+				return store.ErrBusy
+			}
+			return nil
+		}),
+		storetest.WithBusyRetry(func() {
+			if !armed {
+				return
+			}
+			armed = false // the fixture write below is not a commit under test
+			f.exec(fmt.Sprintf(`UPDATE messages SET noticed_at = %d WHERE state = 'stored'`, micros(f.clk.Now()).Int64))
+			armed = true
+		}),
+	)
+	_, _, err := f.svc.Send(f.ctx, op, "spc_a", From{Kind: "operator", ID: "usr_op"}, SendInput{To: "role:implementor", Subject: "Hi", Body: "x"})
+	must(t, err)
+	armed = true
+	runs, err := f.s.R().ListNoticeCandidates(f.ctx)
+	must(t, err)
+	var row db.ListNoticeCandidatesRow
+	found := false
+	for _, r := range runs {
+		if r.ID == wrkRun {
+			row, found = r, true
+		}
+	}
+	if !found {
+		t.Fatal("the implementor run is not a notice candidate")
+	}
+	sent, err := f.n.notify(f.ctx, row, f.clk.Now(), false)
+	must(t, err)
+	if commits != 2 {
+		t.Fatalf("commit attempts %d, want the busy one and one retry", commits)
+	}
+	if sent {
+		t.Fatal("notify reports a notice from the attempt that was rolled back")
+	}
+}
+
 func TestNotifier(t *testing.T) {
 	f := newFx(t)
 	m, _, err := f.svc.Send(f.ctx, op, "spc_a", From{Kind: "operator", ID: "usr_op"}, SendInput{To: "role:implementor", Subject: "Secret plan", Body: "do X"})
