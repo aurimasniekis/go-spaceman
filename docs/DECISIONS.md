@@ -9245,8 +9245,6 @@
 - **Consequences and residual risk:**
   - **Write without read:** a grant with `X:write` but without `X:read` can still read and change any `X` through write
     responses and `409` version errors; only `set-inbox-status` is own-scoped. A write permission is not write-only.
-  - `inbox:write` still changes the status of any item of the space (`set-inbox-status`), not only the token's own; an
-    own-write permission would be a separate change.
   - Task fields can name other tasks (parent, dependencies) by ID; an own-scope reader sees those IDs, not the tasks.
   - A token issued by an API token may expire after it (only internal tokens are capped at their parent's expiry);
     revocation still cascades. Unchanged by this ADR.
