@@ -123,7 +123,9 @@ func (w *Watchdog) autoStopRun(ctx context.Context, spaceID string, r *fleet.Run
 		w.sv.log.Warn("watchdog: read a worker's waits", slog.String(obs.FieldRunID, r.ID), obs.Err(err))
 		return ""
 	}
-	if wt.HumanOpen > 0 || wt.TakenOver {
+	// A blocked worker with a question to control still open waits for the answer: the stretch starts once it is
+	// answered (or no longer open).
+	if wt.HumanOpen > 0 || wt.TakenOver || (t != nil && t.Status == queue.Blocked && wt.MsgOpen) {
 		w.dropStop(r.ID)
 		return ""
 	}

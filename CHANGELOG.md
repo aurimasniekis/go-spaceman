@@ -10,7 +10,6 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 - A repeated stop of a run is no longer dropped (central stop idempotency keys).
 - A repeated stop of a run is no longer dropped (central and node idempotency keys).
-
 - **A long working turn gets a notice for each new batch of messages** (ADR-0119, amends ADR-0110). With
   `notice_while_working` on, the notifier held back every notice for the rest of a Claude Code turn after its first
   one: a notice the node refused (the program turned blocked between the checks, say) was never sent again in that

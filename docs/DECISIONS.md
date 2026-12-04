@@ -9418,7 +9418,7 @@
      (kind `worker`; control, dreamer and KB runs are never touched). A run is in a *finished stretch* while all of
      these hold: it is wanted and observed `running`; its program is `idle` or `done` with none of its SpaceMan
      tool calls in flight (the hand-back check's notion; a dialog reports blocked and counts as working); it has
-     finished at least one turn; it has no open usage limit, no open human action it asked and no takeover; and its
+     finished at least one turn; it has no open usage limit, no open human action it asked and no takeover; no unanswered question to control while its task is `blocked`; and its
      task is in `review`, `blocked`, `done`, `failed` or `cancelled`, or no task is assigned to it any more (deleted or
      reassigned). **Review is deliberate:** a worker whose task waits in review is stopped too. This was approved by the
      operator (human action hum_01m911mkgfetn9ny6myrnkvpeh); the cost is that a reviewer who wants changes launches a
@@ -9445,5 +9445,5 @@
   lets the program leave cleanly).
 - **Consequences:** the default of 5 minutes means a handed-back worker disappears from the live list shortly after
   review. A reviewer that wants to ask the worker something has about five minutes, then launches a worker for the
-  task again. Setting the limit to 0 restores the old behavior. A provider that lists the limits explicitly needs a
+  task again. A blocked worker with an open question to control is held (the clock starts once the answer is delivered or the question is no longer open), so it is not stopped while waiting for its answer. Setting the limit to 0 restores the old behavior. A provider that lists the limits explicitly needs a
   follow-up to expose the new key.

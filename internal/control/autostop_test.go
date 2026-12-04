@@ -96,19 +96,20 @@ func TestAutoStopBatchesNotice(t *testing.T) {
 // Every guard keeps a run alive and starts its clock over.
 func TestAutoStopGuards(t *testing.T) {
 	guards := map[string]func(e *asEnv){
-		"task running":    func(e *asEnv) { e.task.Status = queue.Running },
-		"mid-turn":        func(e *asEnv) { e.run.Status = "working" },
-		"at a dialog":     func(e *asEnv) { e.run.Status = "blocked" },
-		"usage limit":     func(e *asEnv) { e.run.Limit = &fleet.RunLimit{Kind: "session"} },
-		"human open":      func(e *asEnv) { e.wait.HumanOpen = 1 },
-		"takeover":        func(e *asEnv) { e.wait.TakenOver = true },
-		"never took turn": func(e *asEnv) { e.run.Turn = 0 },
-		"control run":     func(e *asEnv) { e.run.Kind = "control" },
-		"dreamer run":     func(e *asEnv) { e.run.Kind = "dreamer" },
-		"kb run":          func(e *asEnv) { e.run.Kind = "kb" },
-		"not running yet": func(e *asEnv) { e.run.Observed = "starting" },
-		"stopping":        func(e *asEnv) { e.run.Desired = "stopped" },
-		"task ready":      func(e *asEnv) { e.task.Status = queue.Ready },
+		"task running":           func(e *asEnv) { e.task.Status = queue.Running },
+		"mid-turn":               func(e *asEnv) { e.run.Status = "working" },
+		"at a dialog":            func(e *asEnv) { e.run.Status = "blocked" },
+		"usage limit":            func(e *asEnv) { e.run.Limit = &fleet.RunLimit{Kind: "session"} },
+		"human open":             func(e *asEnv) { e.wait.HumanOpen = 1 },
+		"takeover":               func(e *asEnv) { e.wait.TakenOver = true },
+		"blocked, question open": func(e *asEnv) { e.task.Status = queue.Blocked; e.wait.MsgOpen = true },
+		"never took turn":        func(e *asEnv) { e.run.Turn = 0 },
+		"control run":            func(e *asEnv) { e.run.Kind = "control" },
+		"dreamer run":            func(e *asEnv) { e.run.Kind = "dreamer" },
+		"kb run":                 func(e *asEnv) { e.run.Kind = "kb" },
+		"not running yet":        func(e *asEnv) { e.run.Observed = "starting" },
+		"stopping":               func(e *asEnv) { e.run.Desired = "stopped" },
+		"task ready":             func(e *asEnv) { e.task.Status = queue.Ready },
 	}
 	for name, g := range guards {
 		e := newASEnv(t)
@@ -120,6 +121,28 @@ func TestAutoStopGuards(t *testing.T) {
 			t.Fatalf("%s: stopped %v, told %d", name, e.stopped, len(e.told))
 		}
 	}
+}
+
+// A blocked worker with an open question to control is held; the countdown starts once the question is closed.
+func TestAutoStopBlockedQuestionOpen(t *testing.T) {
+	e := newASEnv(t)
+	e.task.Status = queue.Blocked
+	e.wait.MsgOpen = true
+	e.pass(0)
+	e.pass(time.Hour)
+	e.wantStops(0, 0)
+	e.wait.MsgOpen = false
+	e.pass(time.Minute) // the stretch starts here
+	e.pass(4 * time.Minute)
+	e.wantStops(0, 0)
+	e.pass(time.Minute)
+	e.wantStops(1, 1)
+	// An open message does not hold a task in review.
+	e = newASEnv(t)
+	e.wait.MsgOpen = true
+	e.pass(0)
+	e.pass(5 * time.Minute)
+	e.wantStops(1, 1)
 }
 
 // A guard that lifts mid-stretch restarts the clock: the full N minutes count from the next pass that sees the run

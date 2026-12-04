@@ -317,7 +317,8 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   reports plain idle while background work it started still runs can be stopped (the interrupt ends that work); set the
   limit to 0 for a space where workers do that. Workers whose task is in review are stopped too (deliberate, operator-approved). A reviewer that wants to talk to the worker after hand-back must do it
   within the time or launch a worker again. Timers are in memory, so a restart of central starts every clock over.
-  Simulated evidence only (fake clock, scripted node).
+  Simulated evidence only (fake clock, scripted node). A race remains: a notice or message typed into the worker between
+  stopFinished's re-read and StopRun (or just before, while the run still reports idle at the same turn) is interrupted by the stop.
 - **A move ends the old process.** Background shells and subagents end with it, and the new run's prompt cache starts
   cold (an extra uncached request).
 - **A move can misattribute the last tokens of the old run.** A report that is lost or late is booked with the next
