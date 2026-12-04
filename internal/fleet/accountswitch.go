@@ -272,16 +272,19 @@ func (svc *Service) switchTargetAvoiding(ctx context.Context, tx *store.Tx, spac
 }
 
 // chainOriginTx returns the account a usage-limit switch of r away from from belongs to (ADR-0105 decision 2): the
-// origin of the chain when the instance's newest switch is a usage-limit switch that moved it to from, otherwise from.
+// instance's home account when from stands in for one (the origin of the chain when the instance's newest switch is a
+// usage-limit switch that moved it to from, or the account failover replaced at launch, ADR-0118), otherwise from.
 func chainOriginTx(ctx context.Context, tx *store.Tx, r db.Run, from string) (string, error) {
 	prev, err := tx.Q.GetNewestAccountSwitchOfInstance(ctx, db.GetNewestAccountSwitchOfInstanceParams{SpaceID: r.SpaceID, InstanceID: r.InstanceID})
-	if errors.Is(err, sql.ErrNoRows) {
-		return from, nil
-	} else if err != nil {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", err
 	}
-	if prev.Cause == SwitchCauseUsageLimit && prev.ToAccountID == from && prev.OriginAccountID != "" {
+	if err == nil && prev.Cause == SwitchCauseUsageLimit && prev.ToAccountID == from && prev.OriginAccountID != "" {
 		return prev.OriginAccountID, nil
+	}
+	home, err := homeAccount(ctx, tx.Q, r.SpaceID, r.InstanceID, from)
+	if err != nil || home != "" {
+		return home, err
 	}
 	return from, nil
 }

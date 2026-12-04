@@ -8211,6 +8211,7 @@
 ### ADR-0105 — A run moved at a usage limit goes back to its original account when that account has reset (security-relevant change)
 
 - **Status:** Accepted, 2026-11-20 (v0.1.16), the operator's choice "switch back when idle" (option 1). Amends ADR-0090.
+  Decision 1 is amended by ADR-0118 (a stand-in chosen by failover at launch also qualifies; restarts go home).
   The core is implemented and tested with simulated evidence only (fleet tests): the decision, the park and resume,
   the setting, the store and the control message. The API, OpenAPI, CLI, web, guide and CHANGELOG are a follow-up
   task. Real two-account evidence stays open as K-17.
@@ -9251,6 +9252,53 @@
 - **Rejected:** a separate permission-only grant type without a role (the role keeps the existing ceiling and display);
   filtering tasks by their origin item only (it misses an item linked to existing work); hand-written checks in the
   handlers instead of a rule (the middleware sets the scope from Casbin, and the handler only applies it).
+
+### ADR-0118 — A stand-in account chosen at launch counts for switch-back, and SpaceMan's own restarts start on the home account (security-relevant change)
+
+- **Status:** Accepted, 2026-12-04 (v0.1.24). Amends ADR-0105 decision 1 and ADR-0079's restart and resume launches.
+  Implemented and tested with simulated evidence only (fleet and control tests). Real two-account evidence stays K-17.
+- **Security-relevant because:** SpaceMan moves more runs between credentials than before: a run that failover put on a
+  stand-in account at its launch now goes back like one a usage-limit switch moved, and SpaceMan's own restarts no
+  longer keep a stand-in account by name. The target is still only the account the configuration chose (the home
+  account), never one the run picks, and only while failover and `usage_limit_switch_back` are on.
+- **Context (operator report, 2026-12-04, v0.1.23):** control runs stayed on the fallback account after the default
+  account had reset, while new workers started on the default. Two causes in the code:
+  1. **Restarts named the stand-in.** The control supervisor's relaunch (`internal/control/supervisor.go` `relaunch`)
+     and the control auto-start for waiting work (`lifecycle.go` `ControlWanted`) launch with the last control run's
+     `account_ref`. `accounts.Resolve` keeps a named, bound, unheld account, so once a control was on the fallback
+     every later control session started there, however long ago the default had reset. Worker launches name no
+     account, so they resolved the default. ADR-0079's wait resumes (agent restart, a plain usage-limit park) also
+     name the parked run's account.
+  2. **Switch-back only knew switch rows.** ADR-0105 decision 1 qualifies only a run whose instance's newest switch is
+     a usage-limit switch to its account. A control started while the default was held is put on the fallback by
+     failover inside the launch (recorded only as the run manifest's `account_failover`), with no `account_switches`
+     row, so it never qualified, at an idle point or in the limit-wait job's pass.
+- **Decision:**
+  1. **Home account.** An instance's home account, for the account `current` its runs are on, is: the origin of the
+     instance's newest switch that moved something when that is a settled usage-limit switch to `current` (ADR-0105
+     unchanged); otherwise the `from` of the `account_failover` record of the newest run on `current` that has one,
+     walking the instance's runs newest first (at most 25), stopping at the first run on another account (or through a
+     gateway) and after the first run on `current` that a person, a token or an agent launched (its account was
+     chosen; only SpaceMan's own launches carry a stand-in forward). None found: `current` is not a stand-in.
+  2. **Switch-back (amends ADR-0105 decision 1).** A run qualifies when its account has a home account by rule 1. All
+     of ADR-0105's other rules apply unchanged: only between turns, origin ready (reset plus slack, eligible through
+     `switchTargetTx`), no dialog, takeover, active switch or wait, ping-pong guard, daily budget, the setting. The
+     limit-wait job's pass reads the live idle runs of the parked kinds and applies rule 1 per run (the SQL no longer
+     joins the switch row). A usage-limit switch away from a stand-in records the home account as its chain origin.
+  3. **Restarts and resumes go home.** The supervisor's relaunch, the control auto-start and ADR-0079 wait resumes that
+     are not moves (no switch target, not a switch-back that fell back) set `ReturnHome`. With failover and switching
+     back on, the launch transaction replaces a named stand-in by its home account when the home account passes the
+     launch's own avoid rules (not held, through the headroom gate); then the pool rules apply as before
+     (`RequirePoolMember`). When home can't take it, the stand-in stays, and the launch records `account_failover`
+     from home to the stand-in, so the next restart still knows where home is. The manifest records `account_home`
+     when a restart went home.
+- **Rejected:** dropping the account from control restarts altogether: an operator who launched control on a named
+  account would lose it. Walking the whole history: bounded at 25 runs, and every restart on a stand-in now records the
+  evidence itself.
+- **Consequences:** an idle control on a stand-in goes home within 10 minutes of its home account becoming eligible (one
+  extra turn for the note), and a control restarted or started for waiting work starts on its home account once that
+  can take it. A control already pinned on a stand-in by an earlier version goes home when the evidence is within its
+  instance's last 25 runs on that account; otherwise it stays until its next limit or an operator's relaunch.
 
 ## 2. Open items and unresolved contracts
 

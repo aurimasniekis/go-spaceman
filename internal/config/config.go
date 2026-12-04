@@ -246,8 +246,9 @@ type LimitsConfig struct {
 	// are never moved because of it.
 	UsageLimitMinHeadroomPercent int64 `yaml:"usage_limit_min_headroom_percent"`
 	// UsageLimitSwitchBack moves a run that a usage limit moved to another account back to the account it was moved
-	// away from once that account has reset, at the run's next idle point (1: on, the default; 0: off; applies only with
-	// usage_limit_failover on; ADR-0105).
+	// away from once that account has reset, at the run's next idle point, and the same for a run that failover started
+	// on another account; SpaceMan's own restarts and resumes start on the original account when it can take them (1: on,
+	// the default; 0: off; applies only with usage_limit_failover on; ADR-0105, ADR-0118).
 	UsageLimitSwitchBack int64 `yaml:"usage_limit_switch_back"`
 	// UsageLimitFailureRetryAfterMinutes is how long a run stays idle after a turn stopped with a transient API error
 	// (StopFailure overloaded or server_error) before SpaceMan types one retry prompt into it; after two retries control
