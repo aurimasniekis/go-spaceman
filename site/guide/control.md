@@ -125,7 +125,7 @@ this and reminds control.
   Each reminder is audited.
 - **Left alone.** The watchdog never reminds a control that is working (except a control waiting only on background
   shells or monitors, and, with `notice_while_working` on, a Claude Code control in the middle of a turn, which queues
-  the reminder), waiting for a person, at a usage limit or
+  the reminder; message notices reach such a turn once per new batch, at most one a minute), waiting for a person, at a usage limit or
   taken over, nor in a space that is paused or archived.
 - **A control stuck at its limit.** A limited control gets no reminder, but the space's people get one notice, "Control
   is still at its usage limit in …", when its limit's known reset passed 15 minutes ago (the 10-minute park grace and a
@@ -162,6 +162,12 @@ this and reminds control.
   shells or monitors running") is busy and not reminded. Where the program reports plain idle while background work
   runs, SpaceMan cannot tell, so such a worker can get a reminder (which says so) and control a notice; the worker
   answers by messaging control. After a restart, a message the worker sent control counts as its last act.
+
+- **Workers left open after their task is finished.** A live worker run that has been idle for
+  `worker_idle_watchdog_minutes` while its task is done, failed or cancelled gets control one notification naming the
+  run and the task, asking it to stop the run with `spaceman_worker_stop` or give it its next step, and one reminder
+  if the run is still open and idle as long again. It comes once per task status; a worker whose task is in review is not reported (the review is already waiting for control), and nothing
+  is typed into the worker.
 
 - **Workers stuck at a limit or an account failure.** A live worker whose usage limit has a known reset that passed
   `worker_idle_watchdog_minutes` plus SpaceMan's own 10-minute park grace ago and is still open, or that sits idle that long with an account-level failure class

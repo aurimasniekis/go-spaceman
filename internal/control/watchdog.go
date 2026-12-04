@@ -377,11 +377,12 @@ type Watchdog struct {
 	acts      map[string]*activity // by run
 	eps       map[string]*episode  // by space
 	state     map[string]WatchState
-	restarts  map[string]bool       // control runs the watchdog stopped to restart
-	unstarted map[string]bool       // worker runs control was already told never left turn 0 (guarded by mu)
-	idle      map[string]*handback  // worker runs idle with their task still running, by run (guarded by mu)
-	busy      map[string]busyMark   // when a pass last saw each live worker run working, by run (guarded by mu)
-	stuck     map[string]*stuckMark // worker runs limited past their reset or idle with a failure class, by run (guarded by mu)
+	restarts  map[string]bool          // control runs the watchdog stopped to restart
+	unstarted map[string]bool          // worker runs control was already told never left turn 0 (guarded by mu)
+	idle      map[string]*handback     // worker runs idle with their task still running, by run (guarded by mu)
+	busy      map[string]busyMark      // when a pass last saw each live worker run working, by run (guarded by mu)
+	stuck     map[string]*stuckMark    // worker runs limited past their reset or idle with a failure class, by run (guarded by mu)
+	finished  map[string]*finishedMark // worker runs idle with their task finished, by run (guarded by mu)
 
 	// Seams for tests; NewWatchdog points them at the supervisor's services.
 	turnOf   func(ctx context.Context, runID string) (int64, bool)
@@ -400,7 +401,8 @@ type Watchdog struct {
 // NewWatchdog returns the supervisor's watchdog (sv.Watchdog); Run starts it.
 func NewWatchdog(sv *Supervisor) *Watchdog {
 	w := &Watchdog{sv: sv, wake: make(chan struct{}, 1), kicked: map[string]bool{}, started: sv.clock.Now(), acts: map[string]*activity{}, eps: map[string]*episode{},
-		state: map[string]WatchState{}, restarts: map[string]bool{}, unstarted: map[string]bool{}, idle: map[string]*handback{}, busy: map[string]busyMark{}, stuck: map[string]*stuckMark{}}
+		state: map[string]WatchState{}, restarts: map[string]bool{}, unstarted: map[string]bool{}, idle: map[string]*handback{}, busy: map[string]busyMark{}, stuck: map[string]*stuckMark{},
+		finished: map[string]*finishedMark{}}
 	w.turnOf, w.spaces, w.observe, w.nudge, w.escalate = w.runTurn, w.activeSpaces, w.read, w.deliver, w.raise
 	w.waits, w.remind, w.limited = w.readWait, w.deliverWorker, w.checkLimited
 	w.moving = func(ctx context.Context, runID string) (bool, error) { return sv.fl.RunMoving(ctx, runID) }
@@ -684,13 +686,33 @@ func (w *Watchdog) readWorkers(ctx context.Context, spaceID string) ([]*fleet.Ru
 	if err != nil {
 		return nil, nil, err
 	}
+	return runs, tasksByRun(tasks), nil
+}
+
+// taskRank orders a run's tasks for the checks that look at one: a running task first (the hand-back check's), then
+// any other open one (review, queued), then a finished one (the finished-worker check, ADR-0119).
+func taskRank(status string) int {
+	switch {
+	case status == queue.Running:
+		return 0
+	case !finishedTask(status):
+		return 1
+	}
+	return 2
+}
+
+// tasksByRun maps each run to the one task the checks judge it by: the best-ranked one, the first listed on a tie.
+func tasksByRun(tasks []*queue.Task) map[string]*queue.Task {
 	by := map[string]*queue.Task{}
 	for _, t := range tasks {
-		if t.AssigneeRun != "" {
+		if t.AssigneeRun == "" {
+			continue
+		}
+		if prev := by[t.AssigneeRun]; prev == nil || taskRank(t.Status) < taskRank(prev.Status) {
 			by[t.AssigneeRun] = t
 		}
 	}
-	return runs, by, nil
+	return by
 }
 
 // prune forgets the activity of runs not seen for a day.

@@ -166,18 +166,24 @@ func (a *Agent) command(ctx context.Context, c proto.Command) {
 		var p proto.InputPayload
 		_ = json.Unmarshal(c.Payload, &p)
 		r, err := a.j.getRun(ctx, c.RunID)
+		// A refused input is logged with its reason, never its text (ADR-0119: notices into a working turn).
+		refuse := func(reason string) {
+			a.log.Info("input not delivered", slog.String(obs.FieldRunID, c.RunID), slog.String("reason", reason),
+				slog.Bool("force", p.Force), slog.Bool("working", p.Working))
+			a.ack(ctx, c, proto.AckRejected, reason)
+		}
 		if err != nil || r.TerminalID == "" || ended(r.State) {
-			a.ack(ctx, c, proto.AckRejected, "run is not running")
+			refuse("run is not running")
 			return
 		}
 		// Automated input is paused while an operator has taken over the terminal (SM-UI-004).
 		if a.takenOver(c.RunID) {
-			a.ack(ctx, c, proto.AckRejected, "an operator has taken over the terminal; input is paused")
+			refuse("an operator has taken over the terminal; input is paused")
 			return
 		}
 		// Safe input never goes into a dialog the run is flagged at (ADR-0102): it would answer it.
 		if !p.Force && a.dialogBlocked(c.RunID) {
-			a.ack(ctx, c, proto.AckRejected, "the program waits at a dialog; input not delivered (safe input)")
+			refuse("the program waits at a dialog; input not delivered (safe input)")
 			return
 		}
 		// Under the instance's input gate: a fast-forward of its memory checkout (ADR-0094) finishes first.
@@ -186,7 +192,7 @@ func (a *Agent) command(ctx context.Context, c proto.Command) {
 			if errors.Is(err, runner.ErrBusy) {
 				reason = "the program is busy; input not delivered (safe input)"
 			}
-			a.ack(ctx, c, proto.AckRejected, reason)
+			refuse(reason)
 			return
 		}
 		a.ack(ctx, c, proto.AckAccepted, "")

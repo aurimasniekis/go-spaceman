@@ -50,12 +50,13 @@ func handbackText(taskID string) string {
 		"saying so: SpaceMan cannot always tell.)"
 }
 
-// checkWorkers runs the hand-back check and the stuck-run check over one space's live worker runs, reading the space once.
+// checkWorkers runs the hand-back check, the stuck-run check and the finished-worker check over one space's live worker runs, reading the space once.
 func (w *Watchdog) checkWorkers(ctx context.Context, spaceID string) {
 	n := time.Duration(w.limit(ctx, spaceID, limits.WorkerIdleWatchdog)) * w.sv.IdleUnit
 	if n <= 0 {
 		w.forgetHandbacks(spaceID, nil)
 		w.forgetStuck(spaceID, nil)
+		w.forgetFinished(spaceID, nil)
 		return
 	}
 	runs, tasks, err := w.workers(ctx, spaceID)
@@ -75,9 +76,11 @@ func (w *Watchdog) checkWorkers(ctx context.Context, spaceID string) {
 		}
 		w.handbackRun(ctx, spaceID, r, tasks[r.ID], n, now)
 		w.stuckRun(ctx, spaceID, r, tasks[r.ID], n, now)
+		w.finishedRun(ctx, spaceID, r, tasks[r.ID], n, now)
 	}
 	w.forgetHandbacks(spaceID, live)
 	w.forgetStuck(spaceID, live)
+	w.forgetFinished(spaceID, live)
 }
 
 // forgetHandbacks drops a space's stretches and working times of runs not in live (all of them when live is nil).
