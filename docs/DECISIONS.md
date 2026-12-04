@@ -8768,7 +8768,9 @@
      for human typing before Enter. Never typed into: `blocked` or any kind (permission, question, auth, dialog), a
      run flagged at a terminal dialog (ADR-0102), a takeover, a run at a usage limit or parked, a run not running or of
      unknown status, and any harness other than Claude Code (Codex's queueing is not verified).
-  2. **Notifier.** Candidates also include Claude Code runs reporting `working` with no kind; the notifier keeps them
+  2. **Notifier.** *(Amended by ADR-0119: the one-outstanding mark lasts only until the node answers the notice, so a
+     refused notice is retried and each new batch gets a notice, still at most one per run per minute.)* Candidates also
+     include Claude Code runs reporting `working` with no kind; the notifier keeps them
      only where the space's `notice_while_working` is on and queues their notice with `working`. **At most one
      outstanding queued notice per run:** after one is queued into a turn, the run gets no other notice until its turn
      counter advances, it is seen at its prompt again, or it fetches its messages. Dedup and retry are unchanged
@@ -9299,6 +9301,80 @@
   extra turn for the note), and a control restarted or started for waiting work starts on its home account once that
   can take it. A control already pinned on a stand-in by an earlier version goes home when the evidence is within its
   instance's last 25 runs on that account; otherwise it stays until its next limit or an operator's relaunch.
+
+### ADR-0119 — A working turn gets a notice per new batch; finished workers left open are reported to control (security-relevant change)
+
+- **Status:** Accepted, 2026-12-04 (after v0.1.24). **Security-relevant change:** it relaxes ADR-0110 decision 2 ("at most one
+  outstanding queued notice per run" until the turn advances), so a long Claude Code turn can take more than one notice,
+  each with ADR-0110's accepted permission-prompt window. Asked for by the task that investigated the operator's report
+  (relayed by the space's control): "at least one per new batch, still rate-limited, never into a dialog". Amends
+  ADR-0110 decision 2 and ADR-0099's worker checks.
+- **Context:** the operator reported (2026-12-04, v0.1.23) a control working for about 30 minutes while workers sat idle,
+  with no notice typed into its turn. The investigation checked each hypothesis:
+  1. **Status gate: holds open.** A live read of a Claude Code 2.1.336 run (herdr-core 0.1.17) in the middle of a turn,
+     while a tool call ran, showed `status {app: claude-code, state: working}`, no kind, no msg, `reported: true`, turn
+     0 (the counter advances when a turn ends). That is exactly `Status.TakesQueuedNotice`. Notices were typed into that
+     run mid-turn and reached the model with the next tool result, three times during the investigation, and a control
+     on the same node shows mid-turn notices too (each a `❯ SpaceMan:` line in its terminal, with no turn end before it).
+     Per-task background reports now arrive as herdr-core `records` and leave the main status alone.
+  2. **Candidates and limit: correct.** `ListNoticeCandidates` takes any kind of run (control included) that is working
+     with no kind on Claude Code; `notice_while_working` resolves through the limits service (installation default 1).
+  3. **The one-outstanding mark: a real gap.** The notifier set its per-run mark when it queued the notice, not when the
+     node took it, and released it only on a new turn, the run at its prompt, or a fetch. So (a) a notice the node
+     **refused** (herdr-core's `if: working` refusing a program that turned blocked, or any send failure) left its items
+     due again but the mark held, and nothing more went out for the rest of the turn; and (b) after an **accepted**
+     notice, messages arriving later in the same turn were never announced until it ended, unless the agent fetched.
+     A 30-minute turn is the case where this matters. Regression tests that fail on v0.1.23:
+     `TestNotifierQueuesEachNewBatchIntoAWorkingTurn` (refused) and `TestNotifierNoticesANewBatchAfterAnAcceptedNotice`.
+  4. **Watchdog: not the cause.** Its "tool call in flight" guard counts SpaceMan tool calls only (the MCP dispatcher),
+     not Bash or other local tools, and a control making tool calls is not stalled; it nudges once per working turn.
+  5. **Node: honours `working`.** `inputGate` maps it to `GateQueued`; a refusal is acknowledged as rejected with a
+     reason, which central treated as "due again" for the items but (3) kept the run's mark.
+  That space's central rows (read for the investigation) then showed: notices to its control were typed and accepted at
+  the turn's start (16:10Z) and mid-turn (16:21Z); **no message to control was created** from 16:21Z until after the
+  turn; later messages became available 52–77 s after they were created, which fits the one-per-turn mark and the
+  minute. The reported waste was the workers: they had **finished** between 15:10Z and 15:55Z (tasks control set to
+  done) and sat idle with their runs open until control stopped them at 16:34Z, and nothing told control about them.
+  The hand-back check (ADR-0099 addendum) covers only a task still `running`. No log line recorded queued, held or
+  refused notices, so refusals could not be confirmed either way.
+- **Decision:**
+  1. **The mark lasts only while the notice is in flight.** The notifier records the notice's command with the mark and
+     releases it when the node answers (`OnCommandAck`, after commit), as well as on a new turn, the run at its prompt,
+     or a fetch. A refused notice is retried at the next sweep; after an accepted one, the next **new** batch is noticed.
+     Items an accepted notice announced are available and are not noticed again, so a turn gets one notice per new batch.
+     The mark is set inside the queueing transaction, so a node ack cannot land before it. **Accepted exposure
+     (operator's explicit decision, 2026-12-04, "accept one per minute"):** the cadence stays at most one typed notice per
+     run per minute, so up to 60 typed sends in a 60-minute working turn (ADR-0110: at most 1 per turn), each with a
+     race window of about 250 ms (6 of 33 timed sends in the live test) onto a permission prompt (THREAT_MODEL T-62,
+     LIMITATIONS). It does not apply where prompts cannot appear (auto mode, allow rules, SpaceMan's PermissionRequest
+     hook denying). `notice_while_working: 0` is the off switch.
+     Unchanged: at most one notice per run per minute, never while one is unanswered, and every ADR-0110 guard (Claude
+     Code only, `working` with no kind, herdr-core `if: working`, never blocked, a dialog kind or flag, a takeover, a
+     usage-limit wait, a run not running; the switch `notice_while_working`).
+  2. **The watchdog's nudges are unchanged** (one per working turn, released by a SpaceMan tool call).
+  3. **Finished workers left open.** The watchdog tells control when a live worker run has sat idle for
+     `worker_idle_watchdog_minutes` while its task is done, failed or cancelled, asking it to stop the run with
+     `spaceman_worker_stop` or give it its next step, and reminds it once more when the run is still open and idle as
+     long again (message keys per run, task and status). The notices are messages, so they reach a working control as
+     queued notices too. A task in review is left out: it is already backlog for control, and its worker may be needed
+     for changes. Nothing is typed into the worker. Where a run has several tasks, a running one wins, then any other open
+     one, then a finished one, for every worker check. A run idle with an account-level failure class gets the stuck notice
+     only, not this one. The notice is not yet gated on `worker_stop_after_handback_minutes` (feat/worker-autostop must add that).
+  4. **Diagnosable notices.** Central logs each queued notice (run, command, working flag, counts; Info), each input
+     the node refused with the node's fixed reason (Info), and, at Debug, why a candidate was held (rate limit, in
+     flight, mid-turn with the switch off). The node logs each refused `run.input` with its reason. Never the text.
+     The node's "accepted" means herdr-core pasted the line and pressed Enter, not that the model read it: Claude Code
+     shows a line taken mid-turn as a `❯ SpaceMan:` prompt line and hands it to the model with the next tool result.
+- **Alternatives:** keeping one notice per turn and only releasing the mark on a refusal: messages arriving later in a
+  long turn would still wait for its end. Stopping finished workers automatically: control may still want them (a
+  follow-up on the same branch), so it is told instead.
+- **Consequences:** a long working turn learns of each new batch within about a minute of it arriving (once the running
+  tool returns). The accepted risk of ADR-0110 now applies per new batch rather than per turn, still at most once a
+  minute per run; `notice_while_working: 0` turns it off. Control hears of idle finished workers once per task status.
+  The mark is still in central's memory: a restart may add one more notice.
+- **Tests:** `internal/messages` `TestNotifierQueuesEachNewBatchIntoAWorkingTurn`,
+  `TestNotifierNoticesANewBatchAfterAnAcceptedNotice`, `TestNotifierQueuesIntoWorkingClaudeTurn` (unchanged: one notice
+  while unanswered); `internal/control` `TestFinishedWorkerToldOnce`, `TestFinishedWorkerGuards`. Simulated only.
 
 ## 2. Open items and unresolved contracts
 
