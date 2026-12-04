@@ -309,7 +309,9 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   switch-back per instance in 6 hours. A run that failover put on a stand-in account at its launch counts too, and
   SpaceMan's own restarts and resumes start on the home account when it can take them (ADR-0118). The home account is
   found from the instance's last 25 runs on the stand-in: a control pinned on a stand-in by v0.1.23 or earlier with
-  older evidence stays there until its next limit or an operator's relaunch.
+  older evidence stays there until its next limit or an operator's relaunch. The same 25 runs bound the check for a
+  person's launch on the stand-in after a switch to it (`namedSince`): a named launch more than 25 of the instance's runs
+  old is not seen, so the switch's origin counts as home again and a restart can go there.
 - **A move ends the old process.** Background shells and subagents end with it, and the new run's prompt cache starts
   cold (an extra uncached request).
 - **A move can misattribute the last tokens of the old run.** A report that is lost or late is booked with the next

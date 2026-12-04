@@ -9304,7 +9304,7 @@
 
 ### ADR-0119 — A working turn gets a notice per new batch; finished workers left open are reported to control (security-relevant change)
 
-- **Status:** Accepted, 2026-12-04 (v0.1.24). **Security-relevant change:** it relaxes ADR-0110 decision 2 ("at most one
+- **Status:** Accepted, 2026-12-04 (after v0.1.24). **Security-relevant change:** it relaxes ADR-0110 decision 2 ("at most one
   outstanding queued notice per run" until the turn advances), so a long Claude Code turn can take more than one notice,
   each with ADR-0110's accepted permission-prompt window. Asked for by the task that investigated the operator's report
   (relayed by the space's control): "at least one per new batch, still rate-limited, never into a dialog". Amends
