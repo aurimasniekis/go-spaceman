@@ -8,6 +8,25 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **A long working turn gets a notice for each new batch of messages** (ADR-0119, amends ADR-0110). With
+  `notice_while_working` on, the notifier held back every notice for the rest of a Claude Code turn after its first
+  one: a notice the node refused (the program turned blocked between the checks, say) was never sent again in that
+  turn, and messages that arrived after an accepted notice waited until the turn ended, unless the agent fetched its
+  messages. Now the mark lasts only until the node answers: a refused notice is sent again, and each new batch gets its
+  own notice, still at most one per run per minute, never while one is unanswered and never into a dialog or a blocked
+  program.
+
+### Added
+
+- **Control hears about idle workers whose task is finished** (ADR-0119). A live worker run that sits idle for
+  `worker_idle_watchdog_minutes` (10 by default) while its task is done, failed or cancelled gets control one
+  notification asking it to stop the run (`spaceman_worker_stop`) or give it its next step, and one reminder when the
+  run is still open as long again. Tasks in review are left out (they already wait on control). Nothing is typed into
+  the worker.
+- **Notice logging** (ADR-0119). Central logs each queued notice and each input the node refused (with the node's
+  reason), and at debug level why a notice was held; the node agent logs each refused input with its reason. No text is
+  logged.
+
 - **Control returns to the default account after its usage limit resets** (ADR-0118, amends ADR-0105). Control stayed on
   the fallback account after the default had reset, while new workers started on the default. Two causes: control's
   restarts (the supervisor's relaunch and the auto-start for waiting work) named the last run's account, so a control
