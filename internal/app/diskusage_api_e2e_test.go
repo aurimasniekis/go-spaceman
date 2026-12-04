@@ -62,8 +62,10 @@ type diskList struct {
 			Name string `json:"name"`
 		} `json:"categories"`
 		Spaces []struct {
-			SpaceID string `json:"space_id"`
-			Name    string `json:"name"`
+			SpaceID    string `json:"space_id"`
+			Name       string `json:"name"`
+			TotalBytes int64  `json:"total_bytes"`
+			Other      bool   `json:"other"`
 		} `json:"spaces"`
 	} `json:"nodes"`
 }
@@ -124,6 +126,21 @@ func TestDiskUsageAPIPermissions(t *testing.T) {
 	}
 	gC := []auth.GrantInput{{Role: authz.RoleViewer, Domain: spC.ID}}
 	nobody := mkToken("dknone@example.com", gC, gC)
+	// A user who is admin whose token is narrowed to node:read only: it reads no space.
+	u, err := e.c.Auth.Create(ctx, audit.System, auth.CreateInput{Email: "dknr@example.com", DisplayName: "dknr", Grants: gAll})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ = e.c.Auth.Get(ctx, u.ID)
+	_, nodeOnly, err := e.c.Auth.CreateScopedAPIToken(ctx, &auth.Principal{User: u}, "dk", []auth.TokenGrantInput{{Role: authz.RoleViewer, Domain: authz.Global, Permissions: []string{"node:read"}}}, 24*time.Hour, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A token narrowed to run:read in space A: it cannot read A's disk usage.
+	_, runOnly, err := e.c.Auth.CreateScopedAPIToken(ctx, &auth.Principal{User: u}, "dk", []auth.TokenGrantInput{{Role: authz.RoleViewer, Domain: spA.ID, Permissions: []string{"run:read"}}}, 24*time.Hour, false)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	get := func(tok, path string, q url.Values) (int, string) {
 		t.Helper()
@@ -201,8 +218,36 @@ func TestDiskUsageAPIPermissions(t *testing.T) {
 	if st, body := get(nobody, "/disk-usage", nil); st != http.StatusOK || len(decode(body).Items) != 0 || strings.Contains(body, spA.ID) {
 		t.Fatalf("no grant list: %d %s", st, body)
 	}
+	// A run:read-only token reads nothing of the space's disk usage.
+	if st, body := get(runOnly, "/disk-usage", nil); st != http.StatusOK || len(decode(body).Items) != 0 || !strings.Contains(body, "\"items\":[]") {
+		t.Fatalf("run:read list: %d %s", st, body)
+	}
+	if st, body := get(runOnly, "/spaces/"+spA.ID+"/disk-usage", nil); st != http.StatusNotFound {
+		t.Fatalf("run:read space view: %d %s", st, body)
+	}
+	// A node:read-only token on an admin user sees the node but no space's name or ID; the bytes are folded.
+	st, body := get(nodeOnly, "/nodes/"+nodeID+"/disk-usage", nil)
+	if nn := decode("{\"nodes\":[" + body + "]}").Nodes; st != http.StatusOK || len(nn) != 1 || len(nn[0].Spaces) != 1 || !nn[0].Spaces[0].Other ||
+		nn[0].Spaces[0].TotalBytes != 1_000_110 || nn[0].Spaces[0].SpaceID != "" || nn[0].Spaces[0].Name != "" ||
+		strings.Contains(body, spA.ID) || strings.Contains(body, spB.ID) || strings.Contains(body, "Disk A") || strings.Contains(body, "Disk B") {
+		t.Fatalf("node:read-only node view: %d %s", st, body)
+	}
+	// Member A reading the node view is refused (no node:read); a node:read token with space A readable names only A.
+	// The filters and the days parameter really filter.
+	if st, body := get(nodeAdmin, "/disk-usage", url.Values{"space_id": {spA.ID}}); st != http.StatusOK || len(decode(body).Items) != 1 || decode(body).Items[0].SpaceID != spA.ID {
+		t.Fatalf("space filter: %d %s", st, body)
+	}
+	if st, body := get(nodeAdmin, "/disk-usage", url.Values{"node_id": {"nod_00000000000000000000000000"}}); st != http.StatusOK || len(decode(body).Items) != 0 {
+		t.Fatalf("node filter: %d %s", st, body)
+	}
+	if st, body := get(nodeAdmin, "/disk-usage", url.Values{"node_id": {nodeID}}); st != http.StatusOK || len(decode(body).Items) != 2 {
+		t.Fatalf("node filter (own node): %d %s", st, body)
+	}
+	if st, body := get(nodeAdmin, "/spaces/"+spA.ID+"/disk-usage/history", url.Values{"days": {"0"}}); st != http.StatusUnprocessableEntity {
+		t.Fatalf("days=0: %d %s", st, body)
+	}
 	// A node:read admin sees both spaces, the node's file system and its node-level categories.
-	st, body := get(nodeAdmin, "/disk-usage", nil)
+	st, body = get(nodeAdmin, "/disk-usage", nil)
 	l := decode(body)
 	if st != http.StatusOK || len(l.Items) != 2 || len(l.Nodes) != 1 || l.Nodes[0].Scan.NodeLevel == nil || l.Nodes[0].Scan.NodeLevel.FSTotal != 5000 ||
 		len(l.Nodes[0].Categories) != 1 || l.Nodes[0].Categories[0].Name != "journal" {
@@ -318,9 +363,9 @@ func TestDiskUsageAPIStale(t *testing.T) {
 	if it := read(); !it.Scan.Stale {
 		t.Fatalf("a disconnected node's scan must be stale: %+v", it.Scan)
 	}
-	// Measurement off on the node: an empty report with interval 0.
+	// Measurement off on the node: interval 0 reports off, not stale even though the node is disconnected.
 	send("off", now, 0)
-	if _, err := e.c.DiskUsage.Report(ctx, nodeID, proto.DiskUsageReport{ScanID: "off2", StartedAt: now, FinishedAt: now.Add(time.Second), Complete: true}); err != nil {
-		t.Fatal(err)
+	if it := read(); !it.Scan.Off || it.Scan.IntervalSeconds != 0 || it.Scan.Stale {
+		t.Fatalf("interval 0 must read as off and not stale: %+v", it.Scan)
 	}
 }

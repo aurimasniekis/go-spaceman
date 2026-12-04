@@ -3935,7 +3935,12 @@
             "type": "boolean"
           },
           "name": {
+            "description": "Empty for a deleted space (its figures remain until the next scan) and for the 'other spaces' entry",
             "type": "string"
+          },
+          "other": {
+            "description": "The entry folds the spaces the caller cannot read into one total, with no ID and no name",
+            "type": "boolean"
           },
           "space_id": {
             "type": "string"
@@ -27338,7 +27343,7 @@
     },
     "/nodes/{node_id}/disk-usage": {
       "get": {
-        "description": "From the node's latest periodic scan. A node that has not reported returns reported=false (an agent without disk usage reporting, or no scan yet).",
+        "description": "From the node's latest periodic scan. A node that has not reported returns reported=false (an agent without disk usage reporting, or no scan yet). Only the spaces the caller can read (space:read) are listed by ID and name; the bytes of all other spaces are folded into one entry with other=true, no ID and no name, so the totals still add up. A deleted space's row has an empty name.",
         "operationId": "get-node-disk-usage",
         "parameters": [
           {
@@ -29873,7 +29878,7 @@
               "description": "How many days back, at most 90",
               "format": "int64",
               "maximum": 90,
-              "minimum": 0,
+              "minimum": 1,
               "type": "integer"
             }
           }

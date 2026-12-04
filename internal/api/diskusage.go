@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -76,9 +77,10 @@ type NodeDiskUsage struct {
 // DiskSpaceTotal is a space's total on a node.
 type DiskSpaceTotal struct {
 	SpaceID    string `json:"space_id"`
-	Name       string `json:"name"`
+	Name       string `json:"name" doc:"Empty for a deleted space (its figures remain until the next scan) and for the 'other spaces' entry"`
 	TotalBytes int64  `json:"total_bytes"`
 	Complete   bool   `json:"complete"`
+	Other      bool   `json:"other,omitempty" doc:"The entry folds the spaces the caller cannot read into one total, with no ID and no name"`
 }
 
 // DiskUsageList is the spaces' figures the caller may read, and the nodes' figures with node:read.
@@ -159,7 +161,7 @@ func RegisterDiskUsage(svc *diskusage.Service, f *fleet.Service) func(api huma.A
 			Description: "One total per node and UTC day, kept 90 days.", Tags: tags},
 			func(ctx context.Context, in *struct {
 				SpacePath
-				Days int `query:"days" minimum:"0" maximum:"90" default:"30" doc:"How many days back, at most 90"`
+				Days int `query:"days" minimum:"1" maximum:"90" default:"30" doc:"How many days back, at most 90"`
 			}) (*struct{ Body *DiskUsageHistory }, error) {
 				ds, err := svc.History(ctx, in.SpaceID, in.Days)
 				if err != nil {
@@ -202,7 +204,8 @@ func RegisterDiskUsage(svc *diskusage.Service, f *fleet.Service) func(api huma.A
 		huma.Register(api, huma.Operation{OperationID: "get-node-disk-usage", Method: http.MethodGet, Path: "/nodes/{node_id}/disk-usage",
 			Summary: "A node's disk usage: file system, node-level categories and the total per space",
 			Description: "From the node's latest periodic scan. A node that has not reported returns reported=false (an agent without disk " +
-				"usage reporting, or no scan yet).", Tags: []string{"nodes"}},
+				"usage reporting, or no scan yet). Only the spaces the caller can read (space:read) are listed by ID and name; the bytes of " +
+				"all other spaces are folded into one entry with other=true, no ID and no name, so the totals still add up. A deleted space's row has an empty name.", Tags: []string{"nodes"}},
 			func(ctx context.Context, in *NodePath) (*struct{ Body *NodeDiskUsage }, error) {
 				if _, err := f.GetNode(ctx, in.NodeID); err != nil {
 					return nil, d.fail(ctx, "diskusage.node", err)
@@ -215,8 +218,21 @@ func RegisterDiskUsage(svc *diskusage.Service, f *fleet.Service) func(api huma.A
 				}
 				scan := diskScan(n.Scan, true, connected(in.NodeID))
 				out := &NodeDiskUsage{NodeID: in.NodeID, Reported: true, Scan: &scan, Categories: diskCategories(n.Categories), Spaces: make([]DiskSpaceTotal, 0, len(n.Spaces))}
+				all, ids := d.spaceReadScope(PrincipalFrom(ctx))
+				var other *DiskSpaceTotal
 				for _, s := range n.Spaces {
-					out.Spaces = append(out.Spaces, DiskSpaceTotal{SpaceID: s.SpaceID, Name: s.Name, TotalBytes: s.Total, Complete: s.Complete})
+					if all || slices.Contains(ids, s.SpaceID) {
+						out.Spaces = append(out.Spaces, DiskSpaceTotal{SpaceID: s.SpaceID, Name: s.Name, TotalBytes: s.Total, Complete: s.Complete})
+						continue
+					}
+					if other == nil {
+						other = &DiskSpaceTotal{Other: true, Complete: true}
+					}
+					other.TotalBytes += s.Total
+					other.Complete = other.Complete && s.Complete
+				}
+				if other != nil {
+					out.Spaces = append(out.Spaces, *other)
 				}
 				return &struct{ Body *NodeDiskUsage }{Body: out}, nil
 			})

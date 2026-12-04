@@ -1601,7 +1601,7 @@ export interface paths {
         };
         /**
          * A node's disk usage: file system, node-level categories and the total per space
-         * @description From the node's latest periodic scan. A node that has not reported returns reported=false (an agent without disk usage reporting, or no scan yet).
+         * @description From the node's latest periodic scan. A node that has not reported returns reported=false (an agent without disk usage reporting, or no scan yet). Only the spaces the caller can read (space:read) are listed by ID and name; the bytes of all other spaces are folded into one entry with other=true, no ID and no name, so the totals still add up. A deleted space's row has an empty name.
          */
         get: operations["get-node-disk-usage"];
         put?: never;
@@ -6764,7 +6764,10 @@ export interface components {
         };
         DiskSpaceTotal: {
             complete: boolean;
+            /** @description Empty for a deleted space (its figures remain until the next scan) and for the 'other spaces' entry */
             name: string;
+            /** @description The entry folds the spaces the caller cannot read into one total, with no ID and no name */
+            other?: boolean;
             space_id: string;
             /** Format: int64 */
             total_bytes: number;
