@@ -2,6 +2,7 @@ package diskusage
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -107,7 +108,7 @@ func TestReportStoresAndReadsBack(t *testing.T) {
 		nu.Spaces[0].SpaceID != spcA || nu.Spaces[0].Name != "Alpha" || nu.Spaces[0].Total != 605 || nu.Scan.ScanID != "s1" || !nu.Scan.FinishedAt.Equal(rep.FinishedAt) {
 		t.Fatalf("for node: %+v %v", nu, err)
 	}
-	if _, err := f.svc.ForNode(f.ctx, "nod_2"); err != ErrNoScan {
+	if _, err := f.svc.ForNode(f.ctx, "nod_2"); !errors.Is(err, ErrNoScan) {
 		t.Errorf("node without a scan: %v", err)
 	}
 	if empty, err := f.svc.ForSpace(f.ctx, "spc_none"); err != nil || len(empty) != 0 {
