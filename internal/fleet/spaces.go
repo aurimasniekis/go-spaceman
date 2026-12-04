@@ -341,6 +341,8 @@ func (svc *Service) PurgeSpace(ctx context.Context, actor audit.Actor, id string
 		}
 		for _, q := range []string{
 			`DELETE FROM node_commands WHERE space_id = ?`,
+			`DELETE FROM disk_usage WHERE space_id = ?`,
+			`DELETE FROM disk_usage_daily WHERE space_id = ?`,
 			`DELETE FROM run_credentials WHERE run_id IN (SELECT id FROM runs WHERE space_id = ?)`,
 			`DELETE FROM runs WHERE space_id = ?`,
 		} {

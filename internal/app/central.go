@@ -34,6 +34,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/clock"
 	"github.com/aurimasniekis/go-spaceman/internal/config"
 	"github.com/aurimasniekis/go-spaceman/internal/control"
+	"github.com/aurimasniekis/go-spaceman/internal/diskusage"
 	"github.com/aurimasniekis/go-spaceman/internal/dream"
 	"github.com/aurimasniekis/go-spaceman/internal/eventbus"
 	"github.com/aurimasniekis/go-spaceman/internal/events"
@@ -163,6 +164,8 @@ type Central struct {
 	Schedules *schedule.Service
 	// Repos is a space's configured repositories and the node's reports of them (ADR-0044).
 	Repos *repos.Service
+	// DiskUsage stores the nodes' disk usage reports (ADR-0121).
+	DiskUsage *diskusage.Service
 	// Worktrees is the worktree lifecycle service (ADR-0107).
 	Worktrees *worktrees.Service
 	// Retention deletes what is older than its retention period in one daily pass (ADR-0045).
@@ -608,6 +611,8 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 	c.Fleet.Hub().RepoKey = c.Repos.Key // repository SSH keys go only onto the wire message of a clone or fetch (ADR-0057)
 	c.KB.ResolveRepo = c.Repos.ForKB
 	c.Fleet.Hub().RepoStatus = c.Repos.OnStatus
+	c.DiskUsage = diskusage.New(st, diskusage.Options{Clock: o.Clock, Log: obs.Component(log, "diskusage")})
+	c.Fleet.Hub().DiskUsage = c.DiskUsage.OnReport
 	c.Worktrees = worktrees.New(st, c.Audit, c.Fleet, c.Repos, c.Queue, o.Clock, obs.Component(log, "worktrees"))
 	c.Worktrees.Control = c.Messages
 	c.Fleet.Hub().WorktreeRemoved = c.Worktrees.OnRemoved

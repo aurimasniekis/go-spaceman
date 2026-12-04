@@ -80,6 +80,12 @@ type Hub struct {
 	Usage UsageStore
 	// RepoStatus receives the node's reports of a space's configured repositories (ADR-0044); nil drops them.
 	RepoStatus func(ctx context.Context, nodeID string, rep proto.RepoStatusReport)
+	// DiskUsage receives the node's disk usage reports (ADR-0121); nil drops them.
+	DiskUsage func(ctx context.Context, nodeID string, rep proto.DiskUsageReport)
+	// diskUsageMinGap overrides DiskUsageMinGap when non-zero (negative: no gap; tests); diskUsageDropped counts the
+	// reports the gap dropped.
+	diskUsageMinGap  time.Duration
+	diskUsageDropped atomic.Int64
 	// WorktreeRemoved receives the outcomes of space.worktree.remove commands (ADR-0107); nil drops them.
 	WorktreeRemoved func(ctx context.Context, nodeID string, rep proto.WorktreeRemoved)
 	// Stage receives one part of a file a run uploads, after the hub authenticated the run (ADR-0109); nil refuses uploads.
@@ -118,6 +124,61 @@ func (h *Hub) workAdd() {
 func (h *Hub) workDone() {
 	h.working.Add(-1)
 	h.work.Done()
+}
+
+// DiskUsageMinGap is the shortest time between two disk.usage reports central accepts from one node session (the node's
+// own interval is far longer; this bounds a node that floods).
+const DiskUsageMinGap = time.Minute
+
+// diskGate is a session's disk.usage state: at most one report in flight and one pending (the newest wins).
+type diskGate struct {
+	mu       sync.Mutex
+	inflight bool
+	pending  *proto.DiskUsageReport
+	last     time.Time // when the last report was accepted
+}
+
+// dispatchDiskUsage hands a report to the DiskUsage hook without letting a node pile up work: a report that comes within
+// the minimum gap of the last accepted one is dropped and counted; otherwise it runs at once, or, while another report
+// of the session is in flight, replaces the one pending behind it.
+func (h *Hub) dispatchDiskUsage(ctx context.Context, s *session, rep proto.DiskUsageReport) {
+	gap := h.diskUsageMinGap
+	if gap == 0 {
+		gap = DiskUsageMinGap
+	} else if gap < 0 {
+		gap = 0
+	}
+	now := h.svc.opts.Clock.Now()
+	g := &s.disk
+	g.mu.Lock()
+	if !g.last.IsZero() && now.Sub(g.last) < gap {
+		g.mu.Unlock()
+		h.diskUsageDropped.Add(1)
+		s.log.Debug("disk usage report dropped: too soon after the last one")
+		return
+	}
+	g.last = now
+	if g.inflight {
+		g.pending = &rep
+		g.mu.Unlock()
+		return
+	}
+	g.inflight = true
+	g.mu.Unlock()
+	ctx = context.WithoutCancel(ctx)
+	h.spawn(func() {
+		for {
+			h.DiskUsage(ctx, s.nodeID, rep)
+			g.mu.Lock()
+			if g.pending == nil {
+				g.inflight = false
+				g.mu.Unlock()
+				return
+			}
+			rep, g.pending = *g.pending, nil
+			g.mu.Unlock()
+		}
+	})
 }
 
 // spawn runs f on its own goroutine as work Shutdown waits for. Only called while a connection is tracked (its count
@@ -286,6 +347,8 @@ type session struct {
 	log    *slog.Logger
 	// tools bounds concurrent agent tool calls from this node.
 	tools chan struct{}
+	// disk bounds this node's disk.usage handling (ADR-0121): one report in flight, one pending, a minimum gap between accepted reports.
+	disk diskGate
 	// memory serializes this node's memory syncs (git runs outside any transaction, one at a time per node).
 	memory chan struct{}
 	// minor is the negotiated protocol minor version (set before the session is registered).
@@ -820,6 +883,21 @@ func (h *Hub) handle(ctx context.Context, s *session, env proto.Envelope) error 
 		}
 		if h.RepoStatus != nil {
 			h.spawn(func() { h.RepoStatus(context.WithoutCancel(ctx), s.nodeID, rep) })
+		}
+		return nil
+	case proto.TypeDiskUsage:
+		if s.minor < proto.MinorDiskUsage {
+			return apperr.New(apperr.CodeInvalid, "disk.usage needs protocol minor %d", proto.MinorDiskUsage)
+		}
+		var rep proto.DiskUsageReport
+		if err := env.Decode(&rep); err != nil {
+			return err
+		}
+		if err := rep.Validate(); err != nil {
+			return apperr.New(apperr.CodeInvalid, "disk.usage: %s", err.Error())
+		}
+		if h.DiskUsage != nil {
+			h.dispatchDiskUsage(ctx, s, rep)
 		}
 		return nil
 	case proto.TypeWorktreeRemoved:
