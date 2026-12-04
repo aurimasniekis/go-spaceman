@@ -8,9 +8,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
-- `worker_stop` in mode `interrupt` ends a run again after an earlier stop of the same mode: central keyed every stop
-  command by run and mode, so a repeat interrupt was dropped by the idempotency check and an idle, handed-back run stayed
-  `done`/running until it was killed. Each stop request now carries its own key. Central only.
+- A repeated stop of a run is no longer dropped (central and node idempotency keys).
 
 ## [0.1.24] - 2026-12-04
 
