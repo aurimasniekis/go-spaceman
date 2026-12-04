@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Added
+
+- **Finished worker runs are stopped automatically.** A live worker run that sits idle at its prompt after its task was
+  handed back (review, blocked or done) or is gone or reassigned is now stopped (interrupt, reason "auto-stop: task
+  handed back") after the new space limit `worker_stop_after_handback_minutes` (installation default 5, `0` turns it
+  off, at most 1,440; ADR-0119). A run mid-turn, at a dialog or usage limit, waiting for a person or taken over is never
+  stopped, and neither is one whose task runs again. Control gets one notification per pass naming the runs stopped.
+  Upgrade note: the default is on, so after upgrading, idle handed-back workers are stopped five minutes after
+  their task leaves `running`; set `limits.worker_stop_after_handback_minutes: 0` (or the space's limit) to keep the old
+  behavior. A Terraform provider that lists the limits explicitly needs a follow-up to expose the new key.
+
 ## [0.1.24] - 2026-12-04
 
 This release merges #487 (ADR-0118, amends ADR-0105): the control switch-back fix for a control that stayed on its

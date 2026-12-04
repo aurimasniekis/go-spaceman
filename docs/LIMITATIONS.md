@@ -312,6 +312,12 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   older evidence stays there until its next limit or an operator's relaunch. The same 25 runs bound the check for a
   person's launch on the stand-in after a switch to it (`namedSince`): a named launch more than 25 of the instance's runs
   old is not seen, so the switch's origin counts as home again and a restart can go there.
+- **Worker auto-stop is a time guess (ADR-0119).** A handed-back worker run idle at its prompt is stopped after
+  `worker_stop_after_handback_minutes` (5 by default). The idle notion is the hand-back check's, so a program that
+  reports plain idle while background work it started still runs can be stopped (the interrupt ends that work); set the
+  limit to 0 for a space where workers do that. A reviewer that wants to talk to the worker after hand-back must do it
+  within the time or launch a worker again. Timers are in memory, so a restart of central starts every clock over.
+  Simulated evidence only (fake clock, scripted node).
 - **A move ends the old process.** Background shells and subagents end with it, and the new run's prompt cache starts
   cold (an extra uncached request).
 - **A move can misattribute the last tokens of the old run.** A report that is lost or late is booked with the next

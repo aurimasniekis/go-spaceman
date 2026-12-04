@@ -75,6 +75,9 @@ const (
 	// Worker hand-back watchdog: the minutes a live worker may sit idle with its task still running before it is reminded
 	// to hand the task back, and as long again before control is told (0: off).
 	WorkerIdleWatchdog = "worker_idle_watchdog_minutes"
+	// Worker auto-stop: the minutes a live worker run may sit idle at its prompt after its task left running (review,
+	// blocked, done, or gone) before SpaceMan stops it (0: never; ADR-0119).
+	WorkerStopAfterHandback = "worker_stop_after_handback_minutes"
 	// A new run's terminal size (ADR-0075).
 	TerminalCols = "terminal_cols"
 	TerminalRows = "terminal_rows"
@@ -218,6 +221,9 @@ var Defs = []Def{
 	{Key: WorkerIdleWatchdog, Label: "Worker hand-back watchdog", Unit: "minutes", ZeroNone: true,
 		Scope:    "how long a live worker run may sit idle (its turn ended) with its task still running, without handing it back (review or blocked) or messaging control, before SpaceMan types one reminder into its terminal; as long again unanswered and control gets one notification (0: off)",
 		Enforced: "control watchdog (never while the worker is working, waiting for a person, at a usage limit or taken over; once per idle stretch)", OnLower: "Applies from the watchdog's next pass.", Overridable: true},
+	{Key: WorkerStopAfterHandback, Label: "Stop finished workers", Unit: "minutes", ZeroNone: true,
+		Scope:    "how long a live worker run may sit idle at its prompt after its task was handed back (review, blocked or done) or is gone or reassigned before SpaceMan stops it (interrupt; its worktree and session stay) and control gets one notification (0: never stop)",
+		Enforced: "control watchdog (never while the worker is mid-turn, at a dialog or usage limit, waiting for a person or taken over, nor once its task runs again)", OnLower: "Applies from the watchdog's next pass; a run already idle longer than the new value is stopped then.", Overridable: true},
 	{Key: TerminalCols, Label: "Terminal columns", Unit: "columns",
 		Scope: "the width new runs' terminals are held at (40-400; 0: the node's default size); applies only with terminal rows set too", ZeroNone: true,
 		Enforced: "run launch (the node holds the size)", OnLower: terminalLower, Overridable: true},
