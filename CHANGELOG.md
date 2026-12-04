@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
-- A repeated stop of a run is no longer dropped (central and node idempotency keys).
+- A repeated stop of a run is no longer dropped (central stop idempotency keys).
 
 ## [0.1.24] - 2026-12-04
 
