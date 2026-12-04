@@ -483,6 +483,11 @@ var Table = map[string]Entry{
 	"get-space-usage": {Read, rRead},
 	// The cross-space ledger series (ADR-0103): filtered to the spaces the token reads.
 	"get-usage-series": {Read, rFiltered},
+	// Disk usage (ADR-0121): sizes per category; the cross-space list returns only the spaces the token reads.
+	"get-space-disk-usage":         {Read, rRead},
+	"get-space-disk-usage-history": {Read, rRead},
+	"list-disk-usage":              {Read, rFiltered},
+	"get-node-disk-usage":          {Read, rRead},
 	// The usage ledger (ADR-0090): numbers and IDs only.
 	"get-space-usage-series":     {Read, rRead},
 	"get-account-usage":          {Read, rRead},

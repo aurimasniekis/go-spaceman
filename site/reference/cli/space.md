@@ -10,6 +10,8 @@ Aliases: `spaces`.
 |---|---|
 | [`spaceman space archive`](#spaceman-space-archive) | Archive a space (needs no active runs) |
 | [`spaceman space create`](#spaceman-space-create) | Create a space pinned to a node |
+| [`spaceman space disk-usage`](#spaceman-space-disk-usage) | A space's disk usage on each node, by category (the latest scan, not live) |
+| [`spaceman space disk-usage-history`](#spaceman-space-disk-usage-history) | A space's daily disk usage totals per node (90 days) |
 | [`spaceman space export`](#spaceman-space-export) | A space's records and files as one plaintext ZIP archive (space admins only) |
 | [`spaceman space get`](#spaceman-space-get) | Show a space (ID or slug) |
 | [`spaceman space list`](#spaceman-space-list) | List the spaces you can see |
@@ -66,6 +68,30 @@ spaceman space create payments --name Payments --node build-01 --starter-roles
 | `--standing-instructions` | string |  | standing instructions for the space's agents |
 | `--standing-instructions-file` | string |  | read --standing-instructions from a file (- reads standard input) |
 | `--starter-roles` | bool |  | also give the space the starter roles (control, planner, implementor, reviewer, kb, dreamer) |
+
+## spaceman space disk-usage
+
+A space's disk usage on each node, by category (the latest scan, not live).
+
+```sh
+spaceman space disk-usage <space> [flags]
+```
+
+API: `get-space-disk-usage` ([HTTP API](../api)).
+
+## spaceman space disk-usage-history
+
+A space's daily disk usage totals per node (90 days).
+
+```sh
+spaceman space disk-usage-history <space> [flags]
+```
+
+API: `get-space-disk-usage-history` ([HTTP API](../api)).
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--days` | string |  | how many days back (default 30, at most 90) |
 
 ## spaceman space export
 

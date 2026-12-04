@@ -26,6 +26,8 @@ func (a *App) nodeCmd() *cobra.Command {
 	return group("node", "Nodes: list, enroll, edit, disable, enable and revoke", []string{"nodes"},
 		a.cmd(opts{use: "list", short: "List nodes", op: "list-nodes", alias: []string{"ls"}, view: view{items: "items", cols: nodeCols, empty: "No nodes."}}),
 		a.cmd(opts{use: "get", short: "Show a node (ID or name)", op: "get-node", args: []arg{{"node", aNode}}}),
+		a.cmd(opts{use: "disk-usage", short: "A node's disk usage: file system, node-level categories and the total per space (latest scan, not live)", op: "get-node-disk-usage",
+			args: []arg{{"node", aNode}}}),
 		a.cmd(opts{use: "create", short: "Register a node and issue its one-time enrollment token", op: "create-node", bodyArgs: []string{"name"}, idem: true,
 			secret: "token",
 			long: "Registers a node and prints its enrollment token once (or writes it with --secret-file). Start `spaceman-agent enroll` on " +
