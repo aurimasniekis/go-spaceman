@@ -80,6 +80,8 @@ type Hub struct {
 	Usage UsageStore
 	// RepoStatus receives the node's reports of a space's configured repositories (ADR-0044); nil drops them.
 	RepoStatus func(ctx context.Context, nodeID string, rep proto.RepoStatusReport)
+	// DiskUsage receives the node's disk usage reports (ADR-0121); nil drops them.
+	DiskUsage func(ctx context.Context, nodeID string, rep proto.DiskUsageReport)
 	// WorktreeRemoved receives the outcomes of space.worktree.remove commands (ADR-0107); nil drops them.
 	WorktreeRemoved func(ctx context.Context, nodeID string, rep proto.WorktreeRemoved)
 	// Stage receives one part of a file a run uploads, after the hub authenticated the run (ADR-0109); nil refuses uploads.
@@ -820,6 +822,21 @@ func (h *Hub) handle(ctx context.Context, s *session, env proto.Envelope) error 
 		}
 		if h.RepoStatus != nil {
 			h.spawn(func() { h.RepoStatus(context.WithoutCancel(ctx), s.nodeID, rep) })
+		}
+		return nil
+	case proto.TypeDiskUsage:
+		if s.minor < proto.MinorDiskUsage {
+			return apperr.New(apperr.CodeInvalid, "disk.usage needs protocol minor %d", proto.MinorDiskUsage)
+		}
+		var rep proto.DiskUsageReport
+		if err := env.Decode(&rep); err != nil {
+			return err
+		}
+		if err := rep.Validate(); err != nil {
+			return apperr.New(apperr.CodeInvalid, "disk.usage: %s", err.Error())
+		}
+		if h.DiskUsage != nil {
+			h.spawn(func() { h.DiskUsage(context.WithoutCancel(ctx), s.nodeID, rep) })
 		}
 		return nil
 	case proto.TypeWorktreeRemoved:

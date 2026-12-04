@@ -219,6 +219,37 @@ type Change struct {
 	Version      int64
 }
 
+type DiskUsage struct {
+	NodeID   string
+	SpaceID  string
+	Category string
+	Bytes    int64
+	Files    int64
+	Complete int64
+}
+
+type DiskUsageDaily struct {
+	NodeID  string
+	SpaceID string
+	Day     int64
+	Bytes   int64
+}
+
+type DiskUsageScan struct {
+	NodeID        string
+	ScanID        string
+	StartedAt     int64
+	FinishedAt    int64
+	ReportedAt    int64
+	Complete      int64
+	IntervalUs    int64
+	FsTotal       int64
+	FsFree        int64
+	Entries       int64
+	SkippedMounts int64
+	Dropped       int64
+}
+
 type DreamConfig struct {
 	ID                  string
 	SpaceID             string

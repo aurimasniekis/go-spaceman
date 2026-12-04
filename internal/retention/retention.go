@@ -66,7 +66,13 @@ const (
 	KindUsageLimits     = "usage_limits"
 	KindLimitWaits      = "limit_waits"
 	KindAccountSwitches = "account_switches"
+
+	// KindDiskUsageDaily counts the daily disk usage totals deleted (ADR-0121).
+	KindDiskUsageDaily = "disk_usage_daily"
 )
+
+// DiskUsageDailyDays is how long the daily disk usage totals are kept (ADR-0121 §9 Q3).
+const DiskUsageDailyDays = 90
 
 // Bounds of the worktree step of a pass (ADR-0107 decision 4): at most WorktreeBatchPerSpace removals are asked for one
 // space and WorktreeBatchPerPass in the whole pass; what is left is picked up by the next daily pass.
@@ -466,6 +472,11 @@ func (svc *Service) work(ctx context.Context) (Counts, error) {
 		errs = append(errs, err)
 	}
 	if err := svc.pruneUsageLedger(ctx, counts); err != nil {
+		errs = append(errs, err)
+	}
+	n, err = svc.pruneDiskUsageDaily(ctx)
+	counts[KindDiskUsageDaily] += n
+	if err != nil {
 		errs = append(errs, err)
 	}
 	return counts, errors.Join(errs...)

@@ -39,8 +39,8 @@ const (
 	// memory.renamed reports and memory.renamed.ack, ADR-0093); 15: terminal dialogs (run.dialog, ADR-0102); 16: worktree
 	// removal (the space.worktree.remove command and worktree.removed reports, ADR-0107); 17: agent attachment uploads
 	// (attachment.stage and attachment.stage_ack, ADR-0109); 18: acknowledged final usage reports (usage.ack, ADR-0113);
-	// 19: recordings central will never store (recording.ack with gone, ADR-0114)
-	MaxMinor = 19
+	// 19: recordings central will never store (recording.ack with gone, ADR-0114); 20: disk usage reports (disk.usage, ADR-0121)
+	MaxMinor = 20
 	// ConnectPath is the WebSocket endpoint on central.
 	ConnectPath = "/agent/v1/connect"
 	// MaxMessage bounds one envelope (recording chunks travel in their own bounded messages).
@@ -69,6 +69,7 @@ const (
 	TypeTakeoverEnded    = "takeover.ended"    // minor ≥ 6: the node could not hold a takeover (attach failed, terminal closed)
 	TypeNodeCapabilities = "node.capabilities" // minor ≥ 11: the node's current capabilities, re-reported between hellos
 	TypeMemoryRenamed    = "memory.renamed"    // minor ≥ 14: the outcome of a memory.rename command
+	TypeDiskUsage        = "disk.usage"        // minor ≥ 20: the node's disk usage by space and category (diskusage.go)
 
 	// central → node
 	TypeWelcome             = "welcome"
