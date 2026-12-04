@@ -9447,3 +9447,65 @@
   review. A reviewer that wants to ask the worker something has about five minutes, then launches a worker for the
   task again. A blocked worker with an open question to control is held (the clock starts once the answer is delivered or the question is no longer open), so it is not stopped while waiting for its answer. Setting the limit to 0 restores the old behavior. A provider that lists the limits explicitly needs a
   follow-up to expose the new key.
+
+### ADR-0121 — Disk usage per space and node: an hourly node scan, reported to central and shown on the Usage page
+
+- **Status:** Proposed, 2026-12-04 (design only; nothing implemented). Operator request: "list how much disk each space
+  uses on a node; a periodic calculation, for example hourly, is enough; also in the usage would be great to see" (the
+  message was cut off there; read as "show it on the Usage page"). Plan and task breakdown:
+  `docs/plans/2026-12-04-space-disk-usage.md`. The open questions in its §9 go to the operator before the build starts.
+- **Context:** a node keeps each space's data in several places under its data directory: the space folder
+  (`spaces/<workdir>/`: configured repositories, `worktrees/`, `work/`, `dreams/`, and `instances/<id>/` with each
+  instance's Claude Code and Codex folders and saved attachments), role memory (`memory/<space_id>/`), Claude Code auto
+  memory (`automemory/<space_id>/`), run folders (`runs/<run_id>/`) and Claude Code scratch folders under `tmp/`. The
+  rest is the node's own (managed harness versions, journal, retained copies of moved spaces, relocation spools). Nothing
+  measures any of it: the only size SpaceMan reports is the managed Claude Code cache (`HarnessInfo.CacheBytes`).
+- **Decision:**
+  1. **What counts per space.** Eight categories, each attributed by path, never by content: `repositories` (the space
+     folder minus the reserved folders below), `worktrees`, `work` (`work/` and `dreams/`), `sessions` (each instance's
+     `claude/projects` and `codex/sessions`: transcripts), `harness` (the rest of each instance's `claude` and `codex`
+     folders: caches, plugins, file history, shell snapshots), `attachments`, `memory` (`memory/<space_id>` plus
+     `automemory/<space_id>`) and `runs` (`runs/<run_id>` of the space's runs in the node journal, plus the space's
+     Claude Code scratch folders in `tmp/` when the folder name maps to exactly one space). Everything else is
+     **node-level** and reported separately: `harness_versions`, `journal`, `retained`, `relocations`, `tmp` (what
+     maps to no single space), `unattributed` (space folders, memory and run folders no known space owns) and `other`
+     (top-level folders SpaceMan does not create, such as an operator's tool caches), plus the file system's size and
+     free space. Every figure is allocated bytes (`st_blocks`, what `du` shows) with a file count.
+  2. **How the node measures.** One node-wide timer (not one per space, SM-ARCH-004): a scan every
+     `disk_usage.interval` (agent config, default 1 h, 0 turns it off, 10 min to 24 h), the first one 2–7 minutes after
+     the agent starts. The walk is one goroutine locked to its OS thread with idle I/O priority (`ioprio_set`
+     `IOPRIO_CLASS_IDLE` on Linux; throttling only elsewhere) and the lowest CPU priority for that thread, an entry rate
+     limit, and a time budget (`disk_usage.budget`, default 10 min). It uses `lstat` only and never opens a file or
+     follows a symbolic link, counts an inode with several links once per scan (by device and inode), does not cross
+     into another file system (device number differs from the data directory's), and uses an explicit stack, not
+     recursion. A scan that runs out of budget, or hits an unreadable folder, reports what it measured and marks the
+     affected categories incomplete; a timer never starts a scan while one runs.
+  3. **Protocol.** Minor 20: `disk.usage` (node → central), a snapshot of the whole node, sent only on a session that
+     negotiated minor ≥ 20, unacknowledged. The node keeps the latest snapshot in memory and sends it again after each
+     welcome when it is younger than the interval, so a reconnect or a central restart does not wait for the next scan.
+     Older nodes never send it; older centrals never receive it. Unknown categories are dropped by central (counted, not
+     stored), so a newer node can add one without breaking an older central.
+  4. **Storage.** Central keeps the latest value per (node, space, category), plus per node the last scan's times,
+     completeness and file system size and free space. A snapshot replaces all of that node's rows in one transaction.
+     A small history, one total per (node, space) per day kept 90 days, is optional (plan §9, Q3).
+  5. **API.** `GET /spaces/{space_id}/disk-usage` (space:read in the space), `GET /disk-usage` (every space the caller
+     can read, like the Usage page's scope), `GET /nodes/{node_id}/disk-usage` (node:read; node-level categories and
+     file system figures are only shown with node:read). Read-only; CLI commands, Telegram and admin MCP classes as for
+     every operation.
+  6. **Web.** The Usage page gets a Disk view (per space and node, a breakdown by category, the age of the measurement,
+     incomplete and stale marks); a space's Usage page shows its own disk usage; node-level figures show for node:read.
+  7. **No Terraform data source** (plan §7).
+- **Security:** a report is untrusted node data, like a repository report: central validates the IDs, the categories
+  (allowlist) and the bounds (non-negative sizes, at most 1,000 spaces per report, 4 MiB envelope) and never logs a
+  path. The scan reads only metadata, as the agent's own user, under the data directory, so it reaches nothing a run
+  could not already read; folder trees an agent builds (millions of files, deep nesting, hard links, symbolic links,
+  FIFOs, mount points) can only make one scan incomplete. Disk figures reveal only sizes, and node-level figures need
+  node:read. Not a relaxation of any requirement.
+- **Rejected:** central polling nodes (a command per space per hour, against SM-ARCH-004 and more traffic); `du` as a
+  subprocess (no hard-link set across folders, no budget, and its output is paths); live or inotify-based tracking (the
+  operator asked for a periodic value; inotify cannot watch large trees cheaply); measuring apparent size (sparse and
+  compressed files would mislead; allocated bytes is what fills a disk); per-file or per-folder detail beyond the
+  categories (plan §9, Q4).
+- **Consequences:** an extra metadata walk per hour per node, bounded by the budget and at idle I/O priority. The figures
+  are up to one interval old (the UI shows the age), and a file hard-linked between two spaces counts for the first one
+  walked (fixed order, documented).
