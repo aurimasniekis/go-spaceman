@@ -26,6 +26,13 @@ import (
 func diskAgent(t *testing.T, edit func(*DiskUsageOptions)) (*Agent, string) {
 	t.Helper()
 	root := dskTree(t)
+	// The journal refuses a folder others can read (dskTree's folders follow the umask).
+	if err := os.Chmod(filepath.Join(root, "journal"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(root, "journal", "journal.db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	j, err := OpenJournal(context.Background(), filepath.Join(root, "journal"), nil, nil)
 	if err != nil {
 		t.Fatal(err)
