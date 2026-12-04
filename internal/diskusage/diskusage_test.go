@@ -446,6 +446,38 @@ func TestSpaceIDScopedToReportingNode(t *testing.T) {
 	}
 }
 
+// A space with a run and a repository report on nod_1 is not known on nod_2: bytes nod_2 reports for it are unattributed.
+func TestSpaceRunAndReportsOnOtherNodeUnattributed(t *testing.T) {
+	f := newFx(t)
+	f.exec("INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, desired, observed, launch_json, created_at, created_by, updated_at, observed_at) VALUES ('run_a', '"+spcA+"', 'nod_1', 1, 'worker', 'implementor', 'claude-code', 'ins_a', 'running', 'running', '{}', 0, 't', 0, 0)",
+		"INSERT INTO space_repository_reports (space_id, node_id) VALUES ('"+spcA+"', 'nod_1')")
+	res, err := f.svc.Report(f.ctx, "nod_2", f.report("s1", 0, []proto.DiskSpace{
+		{SpaceID: spcA, Categories: map[string]proto.DiskFigure{proto.DiskWork: fig(10), proto.DiskRepositories: fig(20)}}}, nil))
+	if err != nil || !res.Stored || res.Unattributed != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if us, _ := f.svc.ForSpace(f.ctx, spcA, true); len(us) != 0 {
+		t.Errorf("space A attributed to nod_2 through its figures on nod_1: %+v", us)
+	}
+	if nu, err := f.svc.ForNode(f.ctx, "nod_2"); err != nil || len(nu.Categories) != 1 || nu.Categories[0].Name != proto.DiskUnattributed || nu.Categories[0].Bytes != 30 {
+		t.Errorf("node nod_2: %+v %v", nu, err)
+	}
+}
+
+// A space that is moving to nod_2 (desired_node_id) is known there: bytes nod_2 reports for it are attributed to it.
+func TestSpaceMovingToReportingNodeAttributed(t *testing.T) {
+	f := newFx(t)
+	f.exec("UPDATE spaces SET desired_node_id = 'nod_2' WHERE id = '" + spcA + "'")
+	res, err := f.svc.Report(f.ctx, "nod_2", f.report("s1", 0, []proto.DiskSpace{
+		{SpaceID: spcA, Categories: map[string]proto.DiskFigure{proto.DiskWork: fig(10)}}}, nil))
+	if err != nil || !res.Stored || res.Unattributed != 0 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if u := f.mustFor(spcA); u.NodeID != "nod_2" || u.Total != 10 {
+		t.Errorf("space A moving to nod_2: node %s total %d, want the bytes attributed to it", u.NodeID, u.Total)
+	}
+}
+
 // One bad entry or category does not refuse the report: it is dropped and counted, and the rest is stored.
 func TestBadEntryDroppedRestStored(t *testing.T) {
 	f := newFx(t)
