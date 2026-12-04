@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Fixed
+
+- A repeated stop of a run is no longer dropped (central and node idempotency keys).
+
 ## [0.1.24] - 2026-12-04
 
 This release merges #487 (ADR-0118, amends ADR-0105): the control switch-back fix for a control that stayed on its
