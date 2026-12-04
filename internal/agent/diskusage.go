@@ -28,8 +28,10 @@ import (
 // and the lowest CPU priority for that thread (Linux), and attributes every file to a space category or a node-level
 // category by its path alone. It never opens a file and never follows a symbolic link, counts an inode with several
 // links once per scan, stays on the data directory's file system and mount, and uses an explicit stack. A scan that runs
-// out of budget, meets an unreadable folder or a tree that changed under it reports what it measured, with the affected
-// categories marked incomplete: a figure is complete only when every folder that could add to it was read.
+// out of budget, meets an unreadable folder or a folder replaced under it (another inode, a link, a mount) reports what
+// it measured, with the affected categories marked incomplete: a figure is complete only when every folder that could add
+// to it was read. Like any walk without a snapshot, it does not notice a file moved between two folders during the scan
+// (counted twice or not at all).
 //
 // The latest report is kept in memory only (a lost one is replaced by the next scan): it is sent when the scan ends, on a
 // connection that negotiated minor 20, and again after each welcome while it is younger than the interval.
@@ -112,7 +114,7 @@ func (a *Agent) diskLoop(ctx context.Context) {
 		rep := proto.DiskUsageReport{ScanID: newScanID(), StartedAt: now, FinishedAt: now, Complete: true, Spaces: []proto.DiskSpace{},
 			Node: map[string]proto.DiskFigure{}}
 		rep.FS = diskFS(a.o.DataDir)
-		a.setDiskReport(ctx, rep)
+		a.setDiskReport(rep)
 		return
 	}
 	delay := o.FirstDelay
@@ -202,7 +204,7 @@ func (a *Agent) runDiskScan(ctx context.Context) bool {
 	if ctx.Err() != nil {
 		return true // shutdown: nothing is sent
 	}
-	a.setDiskReport(ctx, rep)
+	a.setDiskReport(rep)
 	return true
 }
 
@@ -249,15 +251,15 @@ func (a *Agent) walkOnLockedThread(ctx context.Context, in diskInput) diskResult
 }
 
 // setDiskReport keeps the report and sends it.
-func (a *Agent) setDiskReport(ctx context.Context, rep proto.DiskUsageReport) {
+func (a *Agent) setDiskReport(rep proto.DiskUsageReport) {
 	a.disk.mu.Lock()
 	a.disk.report = &rep
 	a.disk.mu.Unlock()
-	a.sendDiskUsage(ctx)
+	a.sendDiskUsage()
 }
 
 // resendDiskUsage sends the kept report after a welcome when it is younger than the interval (an "off" report always).
-func (a *Agent) resendDiskUsage(ctx context.Context) {
+func (a *Agent) resendDiskUsage() {
 	a.disk.mu.Lock()
 	rep := a.disk.report
 	a.disk.mu.Unlock()
@@ -267,16 +269,18 @@ func (a *Agent) resendDiskUsage(ctx context.Context) {
 	if rep.IntervalNS > 0 && a.now().Sub(rep.FinishedAt) >= time.Duration(rep.IntervalNS) {
 		return
 	}
-	a.sendDiskUsage(ctx)
+	a.sendDiskUsage()
 }
 
 // sendDiskUsage sends the kept report on the current connection when it negotiated minor 20, at least diskSendGap after
-// the last report sent on it (a send within the gap waits for it on a timer).
-func (a *Agent) sendDiskUsage(ctx context.Context) {
+// the last report sent on it (a send within the gap waits for it on a timer). The write runs under that connection's
+// context, never a caller's: a timer armed for an earlier connection must not write with that connection's ended
+// context (which would close the newer one).
+func (a *Agent) sendDiskUsage() {
 	a.mu.Lock()
-	conn, ok := a.conn, a.connected && a.minor >= proto.MinorDiskUsage
+	conn, ctx, ok := a.conn, a.connCtx, a.connected && a.minor >= proto.MinorDiskUsage
 	a.mu.Unlock()
-	if !ok || conn == nil {
+	if !ok || conn == nil || ctx == nil || ctx.Err() != nil {
 		return // sent after the next welcome (resendDiskUsage)
 	}
 	a.disk.mu.Lock()
@@ -292,7 +296,7 @@ func (a *Agent) sendDiskUsage(ctx context.Context) {
 					a.disk.mu.Lock()
 					a.disk.timer = nil
 					a.disk.mu.Unlock()
-					a.track(func() { a.sendDiskUsage(ctx) })
+					a.track(a.sendDiskUsage)
 				})
 			}
 			a.disk.mu.Unlock()

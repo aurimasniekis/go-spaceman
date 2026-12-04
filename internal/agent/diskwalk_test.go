@@ -324,7 +324,25 @@ func TestDiskWalkSkipsOtherDevice(t *testing.T) {
 // number of entries, every figure reported complete equals the full walk's.
 func TestDiskWalkStopNeverWrongComplete(t *testing.T) {
 	root := dskTree(t)
-	full, _ := dskScan(t, dskTreeInput(root))
+	dskStopsNeverWrongComplete(t, func() diskInput { return dskTreeInput(root) })
+}
+
+// The same on a tree deeper than the descriptor window with side folders the walk comes back to: stops land in the
+// reopening of closed folders too.
+func TestDiskWalkStopDuringReopenNeverWrongComplete(t *testing.T) {
+	root := dskTree(t)
+	dskDeep(t, filepath.Join(root, "spaces", "alpha", "worktrees"), 3*diskOpenWindow, 5)
+	dskStopsNeverWrongComplete(t, func() diskInput { return dskTreeInput(root) })
+}
+
+// dskStopsNeverWrongComplete stops the walk at every check (diskCheckEvery 1) in turn and compares every figure reported
+// complete with the full walk's.
+func dskStopsNeverWrongComplete(t *testing.T, input func() diskInput) {
+	t.Helper()
+	full, _ := dskScan(t, input())
+	if !full.Complete {
+		t.Fatal("the full walk is incomplete")
+	}
 	old := diskCheckEvery
 	diskCheckEvery = 1
 	t.Cleanup(func() { diskCheckEvery = old })
@@ -332,9 +350,9 @@ func TestDiskWalkStopNeverWrongComplete(t *testing.T) {
 	for _, s := range full.Spaces {
 		fullSpaces[s.SpaceID+"/"+s.Workdir] = s
 	}
-	sawComplete := 0
-	for k := 0; k <= int(full.Entries)+1; k++ {
-		in := dskTreeInput(root)
+	sawComplete, stops := 0, 0
+	for k := 0; ; k++ {
+		in := input()
 		base, calls := time.Now(), 0
 		in.now = func() time.Time {
 			calls++
@@ -347,6 +365,10 @@ func TestDiskWalkStopNeverWrongComplete(t *testing.T) {
 		if (rep.Entries < full.Entries || !res.complete) && rep.Complete {
 			t.Fatalf("stopped after %d of %d entries but complete", rep.Entries, full.Entries)
 		}
+		if res.complete {
+			break // k is past the walk's last check
+		}
+		stops++
 		for _, s := range rep.Spaces {
 			fs, ok := fullSpaces[s.SpaceID+"/"+s.Workdir]
 			for c, f := range s.Categories {
@@ -365,9 +387,54 @@ func TestDiskWalkStopNeverWrongComplete(t *testing.T) {
 			}
 		}
 	}
-	if sawComplete == 0 {
-		t.Fatal("no stop left any figure complete: the check proves nothing")
+	if sawComplete == 0 || stops < int(full.Entries)-1 {
+		t.Fatalf("%d stops, %d complete figures seen: the check proves nothing", stops, sawComplete)
 	}
+}
+
+// A folder that can be listed but not searched: every child's lstat fails, so every figure a child folder could have fed
+// is incomplete (not a complete zero). The same for spaces/ itself, where an unknown space folder also leaves the tmp
+// attribution open.
+func TestDiskWalkUnsearchableFolder(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root searches every folder")
+	}
+	t.Run("space folder", func(t *testing.T) {
+		root := dskTree(t)
+		a := filepath.Join(root, "spaces", "alpha")
+		if err := os.Chmod(a, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(a, 0o755) })
+		rep, _ := dskScan(t, dskTreeInput(root))
+		alpha := dskSpace(t, rep, dskSpaceA, "alpha")
+		for _, c := range []string{proto.DiskRepositories, proto.DiskWorktrees, proto.DiskWork, proto.DiskSessions, proto.DiskHarness, proto.DiskAttachments} {
+			if alpha.Categories[c].Complete {
+				t.Errorf("%s complete: %+v", c, alpha.Categories[c])
+			}
+		}
+		if !alpha.Categories[proto.DiskMemory].Complete || rep.Complete {
+			t.Errorf("memory %+v, report complete %v", alpha.Categories[proto.DiskMemory], rep.Complete)
+		}
+	})
+	t.Run("spaces", func(t *testing.T) {
+		root := dskTree(t)
+		s := filepath.Join(root, "spaces")
+		if err := os.Chmod(s, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(s, 0o755) })
+		rep, _ := dskScan(t, dskTreeInput(root))
+		alpha := dskSpace(t, rep, dskSpaceA, "alpha")
+		for _, c := range []string{proto.DiskRepositories, proto.DiskRuns} {
+			if alpha.Categories[c].Complete {
+				t.Errorf("%s complete: %+v", c, alpha.Categories[c])
+			}
+		}
+		if rep.Node[proto.DiskTmp].Complete || rep.Node[proto.DiskUnattributed].Complete {
+			t.Errorf("tmp %+v unattributed %+v", rep.Node[proto.DiskTmp], rep.Node[proto.DiskUnattributed])
+		}
+	})
 }
 
 // A real budget expiry: the report is incomplete.
@@ -379,7 +446,7 @@ func TestDiskWalkBudgetExpiry(t *testing.T) {
 	in := dskTreeInput(root)
 	in.budget = time.Nanosecond
 	rep, res := dskScan(t, in)
-	if rep.Complete || res.complete || rep.Entries != 5 {
+	if rep.Complete || res.complete || rep.Entries > 6 {
 		t.Fatalf("complete %v entries %d", rep.Complete, rep.Entries)
 	}
 }

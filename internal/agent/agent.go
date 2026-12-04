@@ -629,7 +629,7 @@ func (a *Agent) session(ctx context.Context) error {
 			a.goTrack(func() { a.resendUsageFinals(hbCtx) })
 			a.goTrack(func() { a.capsAfterHello(hbCtx, helloCaps) })
 			go a.reportAllHookData(hbCtx)
-			go a.resendDiskUsage(hbCtx)
+			go a.resendDiskUsage()
 			if len(follow) > 0 {
 				go a.sendFollowUp(hbCtx, conn, follow)
 			}

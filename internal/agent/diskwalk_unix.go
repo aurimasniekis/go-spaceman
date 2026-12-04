@@ -48,14 +48,16 @@ type diskWalker struct {
 	statDev  func(name string, dev uint64) uint64
 
 	entries, skippedMounts int64
-	stopped, failed        bool
-	pendingKids            int
-	links                  map[[2]uint64]struct{}
-	rootDev, rootMnt       uint64
-	rootHasMnt             bool
-	errs                   map[string]int
-	buf                    []byte
-	names                  []string
+	// ops counts entries and folder reopens: the budget, the rate cap and cancellation are checked every diskCheckEvery ops.
+	ops              int64
+	stopped, failed  bool
+	pendingKids      int
+	links            map[[2]uint64]struct{}
+	rootDev, rootMnt uint64
+	rootHasMnt       bool
+	errs             map[string]int
+	buf              []byte
+	names            []string
 }
 
 // walkDisk walks the data directory once (see diskusage.go). It returns when the walk ends, the budget runs out or ctx
@@ -135,6 +137,10 @@ func (w *diskWalker) walk() {
 		w.pendingKids--
 		var ok bool
 		if stack, ok = w.ensureOpen(stack); !ok {
+			if w.stopped {
+				w.a.reach(k.mode, k.fig, k.e, func(f *diskFig) { f.incomplete = true })
+				return
+			}
 			w.lost(k, errChanged)
 			continue
 		}
@@ -203,6 +209,9 @@ func (w *diskWalker) ensureOpen(stack []*diskFrame) ([]*diskFrame, bool) {
 	}
 	for j := i + 1; j <= top; j++ {
 		f := stack[j]
+		if w.op() {
+			return stack, false // stopped: what is left stays pending
+		}
 		fd, err := diskOpenat(stack[j-1].fd, f.name, dirOpenFlags)
 		if err == nil {
 			st, serr := fstatFd(fd)
@@ -280,9 +289,16 @@ func (w *diskWalker) readDir(f *diskFrame) bool {
 func (w *diskWalker) entry(f *diskFrame, name string) {
 	st, err := lstatAt(f.fd, name)
 	if err != nil {
-		// Vanished between the listing and the stat, or unreadable: the folder's figure misses it.
+		// Vanished between the listing and the stat, or unreadable (a folder that can be listed but not searched): it
+		// may have been a file or a folder, so every figure either could have fed is incomplete.
 		_, fig, e := w.a.classify(f.mode, f.fig, f.e, name, false)
 		fig.incomplete = true
+		dm, dfig, de := w.a.classify(f.mode, f.fig, f.e, name, true)
+		w.a.reach(dm, dfig, de, func(g *diskFig) { g.incomplete = true })
+		if f.mode == mSpaces {
+			// An unknown space folder has no Claude Code key: a scratch folder of it in tmp/ would go to the node's tmp.
+			w.a.wild[catRuns].incomplete, w.a.node[nodeTmp].incomplete = true, true
+		}
 		w.note(w.catName(mPlain, fig, e), err)
 		return
 	}
@@ -328,7 +344,13 @@ var errTooMany = errors.New("too many folders waiting")
 // rate under the cap. True when the walk must stop.
 func (w *diskWalker) tick() bool {
 	w.entries++
-	if w.entries%diskCheckEvery != 0 {
+	return w.op()
+}
+
+// op counts one operation (an entry read, or a folder opened again) and does tick's checks every diskCheckEvery of them.
+func (w *diskWalker) op() bool {
+	w.ops++
+	if w.ops%diskCheckEvery != 0 {
 		return false
 	}
 	if w.ctx.Err() != nil || !w.now().Before(w.deadline) {
@@ -336,7 +358,7 @@ func (w *diskWalker) tick() bool {
 		return true
 	}
 	if w.rate > 0 {
-		want := time.Duration(float64(w.entries) / float64(w.rate) * float64(time.Second))
+		want := time.Duration(float64(w.ops) / float64(w.rate) * float64(time.Second))
 		if ahead := want - w.now().Sub(w.start); ahead > 0 {
 			t := time.NewTimer(min(ahead, w.deadline.Sub(w.now())))
 			select {
