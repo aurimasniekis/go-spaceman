@@ -469,12 +469,91 @@ func (q *Queries) ListArmedAccountSwitchesDue(ctx context.Context, arg ListArmed
 	return items, nil
 }
 
+const listRecentRunsOfInstance = `-- name: ListRecentRunsOfInstance :many
+SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused FROM runs WHERE space_id = ? AND instance_id = ? ORDER BY created_at DESC, id DESC LIMIT ?
+`
+
+type ListRecentRunsOfInstanceParams struct {
+	SpaceID    string
+	InstanceID string
+	Limit      int64
+}
+
+// An instance's runs, newest first (ADR-0118: where its account came from).
+func (q *Queries) ListRecentRunsOfInstance(ctx context.Context, arg ListRecentRunsOfInstanceParams) ([]Run, error) {
+	rows, err := q.db.QueryContext(ctx, listRecentRunsOfInstance, arg.SpaceID, arg.InstanceID, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Run{}
+	for rows.Next() {
+		var i Run
+		if err := rows.Scan(
+			&i.ID,
+			&i.SpaceID,
+			&i.NodeID,
+			&i.Generation,
+			&i.Kind,
+			&i.Role,
+			&i.Harness,
+			&i.InstanceID,
+			&i.SessionID,
+			&i.Desired,
+			&i.Observed,
+			&i.TerminalID,
+			&i.CoreID,
+			&i.Identity,
+			&i.Pid,
+			&i.ExitCode,
+			&i.EndReason,
+			&i.Error,
+			&i.Status,
+			&i.StatusKind,
+			&i.Turn,
+			&i.Adopted,
+			&i.LaunchJson,
+			&i.ManifestJson,
+			&i.Version,
+			&i.CreatedAt,
+			&i.CreatedBy,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.ObservedAt,
+			&i.UpdatedAt,
+			&i.RecordingDeletedAt,
+			&i.TerminalCols,
+			&i.TerminalRows,
+			&i.HarnessVersion,
+			&i.HarnessRequested,
+			&i.HarnessFallback,
+			&i.LimitKind,
+			&i.LimitResetsAt,
+			&i.LimitSince,
+			&i.Failure,
+			&i.FailureAt,
+			&i.FailureSince,
+			&i.FailureRetries,
+			&i.TurnEndedAt,
+			&i.AccountRefused,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSwitchBackCandidates = `-- name: ListSwitchBackCandidates :many
-SELECT r.id AS run_id, s.origin_account_id FROM runs r
-JOIN account_switches s ON s.id = (SELECT s2.id FROM account_switches s2 WHERE s2.space_id = r.space_id AND s2.instance_id = r.instance_id
-    AND s2.state NOT IN ('fell_back', 'cancelled') ORDER BY s2.created_at DESC, s2.id DESC LIMIT 1)
+SELECT r.id FROM runs r
 WHERE r.id > ? AND r.observed = 'running' AND r.desired = 'running' AND r.status IN ('idle', 'done') AND r.limit_kind = ''
-  AND s.cause = 'usage_limit' AND s.state IN ('succeeded', 'failed') AND s.origin_account_id <> '' AND s.origin_account_id <> s.to_account_id
+  AND r.kind IN ('control', 'worker', 'diagnostic')
 ORDER BY r.id LIMIT ?
 `
 
@@ -483,26 +562,22 @@ type ListSwitchBackCandidatesParams struct {
 	Limit int64
 }
 
-type ListSwitchBackCandidatesRow struct {
-	RunID           string
-	OriginAccountID string
-}
-
-// Live runs between turns whose instance's newest switch moved it at a usage limit: the runs that may go back to their
-// chain's origin account (ADR-0105), after the run id given, a page at a time. The rest of the decision is made per run.
-func (q *Queries) ListSwitchBackCandidates(ctx context.Context, arg ListSwitchBackCandidatesParams) ([]ListSwitchBackCandidatesRow, error) {
+// Live runs between turns, at no limit of their own, of the kinds a usage limit parks: the runs that may go back to
+// their home account (ADR-0105, ADR-0118), after the run id given, a page at a time. Whether a run's account stands in
+// for another (a usage-limit switch, or failover at its launch) is decided per run.
+func (q *Queries) ListSwitchBackCandidates(ctx context.Context, arg ListSwitchBackCandidatesParams) ([]string, error) {
 	rows, err := q.db.QueryContext(ctx, listSwitchBackCandidates, arg.ID, arg.Limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListSwitchBackCandidatesRow{}
+	items := []string{}
 	for rows.Next() {
-		var i ListSwitchBackCandidatesRow
-		if err := rows.Scan(&i.RunID, &i.OriginAccountID); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		items = append(items, i)
+		items = append(items, id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

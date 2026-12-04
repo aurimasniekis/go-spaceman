@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Control returns to the default account after its usage limit resets** (ADR-0118, amends ADR-0105). Control stayed on
+  the fallback account after the default had reset, while new workers started on the default. Two causes: control's
+  restarts (the supervisor's relaunch and the auto-start for waiting work) named the last run's account, so a control
+  on the fallback kept it from session to session; and switching back only knew runs that a usage-limit switch had
+  moved, not a control that failover put on the fallback when it was started. Now, with failover and
+  `usage_limit_switch_back` on, an idle run on a stand-in account (moved by a switch, or given it by failover at its
+  launch) goes back to its home account at an idle point once that has reset, and SpaceMan's own restarts and resumes
+  start on the home account when it can take them (not held, through the headroom gate). When it can't, they stay on
+  the stand-in, recorded as failover from home. Never mid-turn; an account a person or an agent chose is kept.
+
 ## [0.1.23] - 2026-12-04
 
 This release merges #478, #479, #480, #481, #482, #483 and #484. It adds scoped API token grants and own-item reads (ADR-0117) to central, with the web token form that narrows a grant, and it stops Claude Code's LSP plugin recommendation dialog from stopping a run on the node agent. Terraform's guide gains the ADR-0116 section for API tokens (docs only). **Upgrade central and the node agents.** Central has migration `0075_scoped_grants` (forward-only: take a backup first). The node agents carry the harness change in #483 (the `lspRecommendationDisabled` seed and the dialog registry entry). There is no protocol bump: `internal/proto` has no new minor since v0.1.22 (`MaxMinor` stays 19), and no configuration key is added.
