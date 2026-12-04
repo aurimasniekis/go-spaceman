@@ -6,6 +6,26 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+## [0.1.24] - 2026-12-04
+
+This release merges #487 (ADR-0118, amends ADR-0105): the control switch-back fix for a control that stayed on its
+fallback account after the default had reset. It is a central-only change. **Upgrade central and take a backup first.**
+Central has migration `0076_runs_instance_index` (forward-only). There is no protocol bump, no node agent change, no new
+configuration key and no journal migration.
+
+### Upgrade notes
+
+- **Upgrade central and take a backup first.** Migration `0076_runs_instance_index` is forward-only: central applies it
+  on start. It adds the index `ix_runs_instance` on `runs (space_id, instance_id, created_at DESC, id DESC)`, which the home
+  account lookup reads. No data changes. To go back, restore the pre-migration snapshot.
+- **Central only: no node agent change.** The change is in central's fleet and control code. The node agents need no
+  upgrade and nothing on the node changes.
+- **No protocol bump.** `internal/proto` is unchanged (`MaxMinor` stays 19) and no wire message changed.
+- **No new configuration keys.** `usage_limit_switch_back` keeps its name and default, but its meaning widens (see the
+  fix below): with failover and switch-back on, a run that failover started on a stand-in account goes back home too, and
+  SpaceMan's own restarts start on home when it can take them.
+- **No journal migration.** The node journal's schema is unchanged.
+
 ### Fixed
 
 - **Control returns to the default account after its usage limit resets** (ADR-0118, amends ADR-0105). Control stayed on
@@ -19,12 +39,6 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   the stand-in, recorded as failover from home. Never mid-turn; an account a person or an agent chose is kept, including
   one a person named after a usage-limit switch to it. A home account that is unbound or disabled is never returned to
   (the restart stays on the stand-in). With switching back off, restarts record no evidence of a home account.
-
-### Upgrade notes
-
-- **Upgrade central and take a backup first.** Migration `0076_runs_instance_index` is forward-only: central applies it
-  on start. It adds the index `ix_runs_instance` on `runs (space_id, instance_id, created_at, id)`, which the home
-  account lookup reads. No data changes. To go back, restore the pre-migration snapshot.
 
 ## [0.1.23] - 2026-12-04
 
@@ -3031,7 +3045,8 @@ First release candidate (pre-release; not production-ready, see docs/RELEASE_REA
 - Product contract (`docs/GOAL.md`), architectural decisions, execution plan, requirement traceability matrix and verified dependency
   contracts for herdr-core, Pulse, go-pulse-github, Porch, Hallpass, Claude Code and Codex.
 
-[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.23...HEAD
+[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.24...HEAD
+[0.1.24]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.23...v0.1.24
 [0.1.23]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.22...v0.1.23
 [0.1.22]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.21...v0.1.22
 [0.1.21]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.20...v0.1.21
