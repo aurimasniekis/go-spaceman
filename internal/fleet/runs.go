@@ -761,6 +761,8 @@ func (svc *Service) StopRun(ctx context.Context, actor audit.Actor, runID, mode,
 	return svc.GetRun(ctx, runID)
 }
 
+// Each stop request carries its own idempotency key: a fixed key per run and mode made a repeat stop (a second
+// interrupt after the first was delivered and acted on) a silent no-op, so the run was never stopped again.
 func (svc *Service) stopRunTx(ctx context.Context, tx *store.Tx, r db.Run, mode, reason string) error {
 	if _, err := tx.Q.SetRunDesired(ctx, db.SetRunDesiredParams{Desired: "stopped", UpdatedAt: tx.NowMicros(), ID: r.ID}); err != nil {
 		return err
@@ -769,9 +771,17 @@ func (svc *Service) stopRunTx(ctx context.Context, tx *store.Tx, r db.Run, mode,
 	if _, err := tx.Q.CancelRunCommands(ctx, db.CancelRunCommandsParams{Reason: "stop requested before delivery", RunID: sql.NullString{String: r.ID, Valid: true}}); err != nil {
 		return err
 	}
-	if err := svc.queueCommand(ctx, tx, r.NodeID, r.SpaceID, r.ID, r.Generation, proto.CmdStop, "stop:"+r.ID+":"+mode,
-		proto.StopPayload{Mode: mode, Grace: 15, Reason: reason}); err != nil {
+	// An undelivered stop of the same mode is already queued and still carries this request: a second one would only be
+	// a second stop for the node, so a burst of retries queues one.
+	modes, err := undeliveredStopModes(ctx, tx, r.ID)
+	if err != nil {
 		return err
+	}
+	if !slices.Contains(modes, mode) {
+		if err := svc.queueCommand(ctx, tx, r.NodeID, r.SpaceID, r.ID, r.Generation, proto.CmdStop, "stop:"+r.ID+":"+mode+":"+ids.New(ids.Command),
+			proto.StopPayload{Mode: mode, Grace: 15, Reason: reason}); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.Q.RevokeRunCredentials(ctx, db.RevokeRunCredentialsParams{RevokedAt: sql.NullInt64{Int64: tx.NowMicros(), Valid: true}, RunID: r.ID}); err != nil {
 		return err
@@ -780,6 +790,43 @@ func (svc *Service) stopRunTx(ctx context.Context, tx *store.Tx, r db.Run, mode,
 		return err
 	}
 	return svc.record(ctx, tx, r.SpaceID, "run", r.ID, "updated", r.Version+1)
+}
+
+// undeliveredStopModes lists the mode of each stop command of a run that the node has not acknowledged (pending or sent):
+// the stops still on their way to it.
+func undeliveredStopModes(ctx context.Context, tx *store.Tx, runID string) ([]string, error) {
+	cmds, err := tx.Q.ListCommandsByRun(ctx, sql.NullString{String: runID, Valid: true})
+	if err != nil {
+		return nil, err
+	}
+	var modes []string
+	for _, c := range cmds {
+		if c.Kind != proto.CmdStop || (c.State != "pending" && c.State != "sent") {
+			continue
+		}
+		var p proto.StopPayload
+		if err := json.Unmarshal([]byte(c.PayloadJson), &p); err != nil {
+			return nil, err
+		}
+		modes = append(modes, p.Mode)
+	}
+	return modes, nil
+}
+
+// queueReconcileStop queues the stop a live run that central wants stopped needs, when a report of it arrives. Each
+// attempt has its own key: a fixed key fired once per run, so a run that survived its first stop never got another. It
+// queues nothing while an undelivered stop is pending for the run, so the reports that keep arriving while that stop is
+// on its way do not pile up stops.
+func (svc *Service) queueReconcileStop(ctx context.Context, tx *store.Tx, r db.Run) error {
+	modes, err := undeliveredStopModes(ctx, tx, r.ID)
+	if err != nil {
+		return err
+	}
+	if len(modes) > 0 {
+		return nil
+	}
+	return svc.queueCommand(ctx, tx, r.NodeID, r.SpaceID, r.ID, r.Generation, proto.CmdStop, "stop:"+r.ID+":reconcile:"+ids.New(ids.Command),
+		proto.StopPayload{Mode: "interrupt", Grace: 15, Reason: "central wants this run stopped"})
 }
 
 // SendInput queues safe input for a run (delivered only when the program reports idle, unless forced).
@@ -950,8 +997,7 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 					slog.String(obs.FieldRunID, r.ID), slog.String("run.recorded_state", r.Observed), slog.String("run.reported_state", rep.State))
 			})
 			if r.Desired == "stopped" {
-				return svc.queueCommand(ctx, tx, r.NodeID, r.SpaceID, r.ID, r.Generation, proto.CmdStop, "stop:"+r.ID+":reconcile",
-					proto.StopPayload{Mode: "interrupt", Grace: 15, Reason: "central wants this run stopped"})
+				return svc.queueReconcileStop(ctx, tx, r)
 			}
 			return nil
 		}
@@ -1086,8 +1132,7 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 			}
 		}
 		if r.Desired == "stopped" && !ended(rep.State) {
-			if err := svc.queueCommand(ctx, tx, r.NodeID, r.SpaceID, r.ID, r.Generation, proto.CmdStop, "stop:"+r.ID+":reconcile",
-				proto.StopPayload{Mode: "interrupt", Grace: 15, Reason: "central wants this run stopped"}); err != nil {
+			if err := svc.queueReconcileStop(ctx, tx, r); err != nil {
 				return err
 			}
 		}
