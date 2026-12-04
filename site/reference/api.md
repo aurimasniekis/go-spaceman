@@ -122,6 +122,7 @@ Administrative API for SpaceMan. Browser sessions use a session cookie and send 
 | `POST` | `/nodes` | `create-node` | Register a node and issue its enrollment token |
 | `GET` | `/nodes/{node_id}` | `get-node` | Get a node |
 | `PUT` | `/nodes/{node_id}` | `update-node` | Edit a node's name, description and labels |
+| `GET` | `/nodes/{node_id}/disk-usage` | `get-node-disk-usage` | A node's disk usage: file system, node-level categories and the total per space |
 | `POST` | `/nodes/{node_id}/enrollment` | `reissue-enrollment` | Issue a new enrollment token (re-enrollment replaces the node's credentials) |
 | `POST` | `/nodes/{node_id}/state` | `set-node-state` | Enable, disable or revoke a node (disable and revoke close its connection) |
 
@@ -586,7 +587,10 @@ Administrative API for SpaceMan. Browser sessions use a session cookie and send 
 
 | Method | Path | Operation | Summary |
 |---|---|---|---|
+| `GET` | `/disk-usage` | `list-disk-usage` | Disk usage across the spaces you can read |
 | `GET` | `/spaces/{space_id}/account-windows` | `list-space-account-windows` | The latest rate-limit windows of the accounts bound to a space |
+| `GET` | `/spaces/{space_id}/disk-usage` | `get-space-disk-usage` | A space's disk usage on each node that reported it |
+| `GET` | `/spaces/{space_id}/disk-usage/history` | `get-space-disk-usage-history` | A space's daily disk usage totals per node |
 | `DELETE` | `/spaces/{space_id}/runs/{run_id}/transcript` | `delete-transcript` | Delete a run's stored transcript |
 | `GET` | `/spaces/{space_id}/runs/{run_id}/usage` | `get-run-usage` | A run's usage |
 | `GET` | `/spaces/{space_id}/usage` | `get-space-usage` | A space's usage |

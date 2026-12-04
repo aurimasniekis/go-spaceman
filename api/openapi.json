@@ -3808,6 +3808,231 @@
         ],
         "type": "object"
       },
+      "DiskCategory": {
+        "additionalProperties": false,
+        "properties": {
+          "bytes": {
+            "description": "Disk blocks in use (not the apparent size)",
+            "format": "int64",
+            "type": "integer"
+          },
+          "complete": {
+            "description": "False when the scan stopped or could not read part of the category: the figure is a lower bound",
+            "type": "boolean"
+          },
+          "files": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "description": "Category: repositories, worktrees, work, sessions, harness, attachments, memory or runs for a space; harness_versions, journal, retained, relocations, tmp, unattributed or other for a node",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "bytes",
+          "files",
+          "complete"
+        ],
+        "type": "object"
+      },
+      "DiskNodeLevel": {
+        "additionalProperties": false,
+        "properties": {
+          "dropped": {
+            "description": "Entries of the report that central dropped as invalid or unknown",
+            "format": "int64",
+            "type": "integer"
+          },
+          "entries": {
+            "description": "Directory entries the scan visited",
+            "format": "int64",
+            "type": "integer"
+          },
+          "fs_free_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "fs_total_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "skipped_mounts": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "fs_total_bytes",
+          "fs_free_bytes",
+          "entries",
+          "skipped_mounts",
+          "dropped"
+        ],
+        "type": "object"
+      },
+      "DiskScan": {
+        "additionalProperties": false,
+        "properties": {
+          "complete": {
+            "type": "boolean"
+          },
+          "finished_at": {
+            "description": "When the figures were measured",
+            "format": "date-time",
+            "type": "string"
+          },
+          "interval_seconds": {
+            "description": "The node's scan interval; 0 means the measurement is off on this node",
+            "format": "int64",
+            "type": "integer"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "node_level": {
+            "$ref": "#/components/schemas/DiskNodeLevel",
+            "description": "Present only with node:read"
+          },
+          "off": {
+            "description": "The measurement is switched off on the node (interval 0)",
+            "type": "boolean"
+          },
+          "reported_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "scan_id": {
+            "type": "string"
+          },
+          "stale": {
+            "description": "The scan finished more than three intervals ago, or the node is disconnected",
+            "type": "boolean"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "scan_id",
+          "started_at",
+          "finished_at",
+          "reported_at",
+          "complete",
+          "interval_seconds",
+          "off",
+          "stale"
+        ],
+        "type": "object"
+      },
+      "DiskSpaceTotal": {
+        "additionalProperties": false,
+        "properties": {
+          "complete": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "total_bytes": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "space_id",
+          "name",
+          "total_bytes",
+          "complete"
+        ],
+        "type": "object"
+      },
+      "DiskUsageDay": {
+        "additionalProperties": false,
+        "properties": {
+          "day": {
+            "description": "Start of the UTC day",
+            "format": "date-time",
+            "type": "string"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "total_bytes": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "node_id",
+          "day",
+          "total_bytes"
+        ],
+        "type": "object"
+      },
+      "DiskUsageHistory": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/DiskUsageHistory.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "description": "Oldest first",
+            "items": {
+              "$ref": "#/components/schemas/DiskUsageDay"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "DiskUsageList": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/DiskUsageList.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "description": "One entry per (space, node), spaces with space:read only",
+            "items": {
+              "$ref": "#/components/schemas/SpaceDiskUsage"
+            },
+            "type": "array"
+          },
+          "nodes": {
+            "description": "Present only with node:read: one entry per node that reported",
+            "items": {
+              "$ref": "#/components/schemas/NodeDiskUsage"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "Dream-runsResponse": {
         "additionalProperties": false,
         "properties": {
@@ -12825,6 +13050,49 @@
         },
         "type": "object"
       },
+      "NodeDiskUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/NodeDiskUsage.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "categories": {
+            "items": {
+              "$ref": "#/components/schemas/DiskCategory"
+            },
+            "type": "array"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "reported": {
+            "description": "False when the node has not reported disk usage yet (no measurement, or an agent too old to report)",
+            "type": "boolean"
+          },
+          "scan": {
+            "$ref": "#/components/schemas/DiskScan"
+          },
+          "spaces": {
+            "description": "Per-space totals with the space's name as a label",
+            "items": {
+              "$ref": "#/components/schemas/DiskSpaceTotal"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "node_id",
+          "reported",
+          "categories"
+        ],
+        "type": "object"
+      },
       "NotificationPrefs": {
         "additionalProperties": false,
         "properties": {
@@ -18997,6 +19265,67 @@
         ],
         "type": "object"
       },
+      "SpaceDiskUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "categories": {
+            "items": {
+              "$ref": "#/components/schemas/DiskCategory"
+            },
+            "type": "array"
+          },
+          "complete": {
+            "description": "False when the scan or any of the space's categories is incomplete",
+            "type": "boolean"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "scan": {
+            "$ref": "#/components/schemas/DiskScan"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "total_bytes": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "space_id",
+          "node_id",
+          "total_bytes",
+          "complete",
+          "categories",
+          "scan"
+        ],
+        "type": "object"
+      },
+      "SpaceDiskUsageList": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/SpaceDiskUsageList.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SpaceDiskUsage"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "SpaceRoleInput": {
         "additionalProperties": false,
         "properties": {
@@ -23875,6 +24204,62 @@
         ]
       }
     },
+    "/disk-usage": {
+      "get": {
+        "description": "One entry per space and node for the spaces where the caller has space:read; never another space's figures. With node:read the response also holds each node's file system and node-level categories.",
+        "operationId": "list-disk-usage",
+        "parameters": [
+          {
+            "description": "Only this node",
+            "explode": false,
+            "in": "query",
+            "name": "node_id",
+            "schema": {
+              "description": "Only this node",
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only this space",
+            "explode": false,
+            "in": "query",
+            "name": "space_id",
+            "schema": {
+              "description": "Only this space",
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiskUsageList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Disk usage across the spaces you can read",
+        "tags": [
+          "usage"
+        ]
+      }
+    },
     "/event-connections": {
       "get": {
         "operationId": "list-event-connections",
@@ -26951,6 +27336,49 @@
         ]
       }
     },
+    "/nodes/{node_id}/disk-usage": {
+      "get": {
+        "description": "From the node's latest periodic scan. A node that has not reported returns reported=false (an agent without disk usage reporting, or no scan yet).",
+        "operationId": "get-node-disk-usage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "node_id",
+            "required": true,
+            "schema": {
+              "pattern": "^nod_[0-9a-z]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeDiskUsage"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "A node's disk usage: file system, node-level categories and the total per space",
+        "tags": [
+          "nodes"
+        ]
+      }
+    },
     "/nodes/{node_id}/enrollment": {
       "post": {
         "operationId": "reissue-enrollment",
@@ -29375,6 +29803,106 @@
         "summary": "Attachment metadata",
         "tags": [
           "attachments"
+        ]
+      }
+    },
+    "/spaces/{space_id}/disk-usage": {
+      "get": {
+        "description": "Figures from each node's latest periodic scan (not live): bytes of disk blocks per category, when they were measured, whether the measurement is complete and whether it is stale. The file system and scan counters of the node are included only with node:read.",
+        "operationId": "get-space-disk-usage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space_id",
+            "required": true,
+            "schema": {
+              "pattern": "^spc_[0-9a-z]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpaceDiskUsageList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "A space's disk usage on each node that reported it",
+        "tags": [
+          "usage"
+        ]
+      }
+    },
+    "/spaces/{space_id}/disk-usage/history": {
+      "get": {
+        "description": "One total per node and UTC day, kept 90 days.",
+        "operationId": "get-space-disk-usage-history",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space_id",
+            "required": true,
+            "schema": {
+              "pattern": "^spc_[0-9a-z]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "How many days back, at most 90",
+            "explode": false,
+            "in": "query",
+            "name": "days",
+            "schema": {
+              "default": 30,
+              "description": "How many days back, at most 90",
+              "format": "int64",
+              "maximum": 90,
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiskUsageHistory"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "A space's daily disk usage totals per node",
+        "tags": [
+          "usage"
         ]
       }
     },

@@ -724,6 +724,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/disk-usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Disk usage across the spaces you can read
+         * @description One entry per space and node for the spaces where the caller has space:read; never another space's figures. With node:read the response also holds each node's file system and node-level categories.
+         */
+        get: operations["list-disk-usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/event-connections": {
         parameters: {
             query?: never;
@@ -1572,6 +1592,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/nodes/{node_id}/disk-usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A node's disk usage: file system, node-level categories and the total per space
+         * @description From the node's latest periodic scan. A node that has not reported returns reported=false (an agent without disk usage reporting, or no scan yet).
+         */
+        get: operations["get-node-disk-usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/nodes/{node_id}/enrollment": {
         parameters: {
             query?: never;
@@ -2241,6 +2281,46 @@ export interface paths {
         };
         /** Attachment metadata */
         get: operations["get-attachment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/spaces/{space_id}/disk-usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A space's disk usage on each node that reported it
+         * @description Figures from each node's latest periodic scan (not live): bytes of disk blocks per category, when they were measured, whether the measurement is complete and whether it is stale. The file system and scan counters of the node are included only with node:read.
+         */
+        get: operations["get-space-disk-usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/spaces/{space_id}/disk-usage/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A space's daily disk usage totals per node
+         * @description One total per node and UTC day, kept 90 days.
+         */
+        get: operations["get-space-disk-usage-history"];
         put?: never;
         post?: never;
         delete?: never;
@@ -6626,6 +6706,101 @@ export interface components {
             readonly $schema?: string;
             lines: components["schemas"]["CatalogDiffLine"][];
         };
+        DiskCategory: {
+            /**
+             * Format: int64
+             * @description Disk blocks in use (not the apparent size)
+             */
+            bytes: number;
+            /** @description False when the scan stopped or could not read part of the category: the figure is a lower bound */
+            complete: boolean;
+            /** Format: int64 */
+            files: number;
+            /** @description Category: repositories, worktrees, work, sessions, harness, attachments, memory or runs for a space; harness_versions, journal, retained, relocations, tmp, unattributed or other for a node */
+            name: string;
+        };
+        DiskNodeLevel: {
+            /**
+             * Format: int64
+             * @description Entries of the report that central dropped as invalid or unknown
+             */
+            dropped: number;
+            /**
+             * Format: int64
+             * @description Directory entries the scan visited
+             */
+            entries: number;
+            /** Format: int64 */
+            fs_free_bytes: number;
+            /** Format: int64 */
+            fs_total_bytes: number;
+            /** Format: int64 */
+            skipped_mounts: number;
+        };
+        DiskScan: {
+            complete: boolean;
+            /**
+             * Format: date-time
+             * @description When the figures were measured
+             */
+            finished_at: string;
+            /**
+             * Format: int64
+             * @description The node's scan interval; 0 means the measurement is off on this node
+             */
+            interval_seconds: number;
+            node_id: string;
+            /** @description Present only with node:read */
+            node_level?: components["schemas"]["DiskNodeLevel"];
+            /** @description The measurement is switched off on the node (interval 0) */
+            off: boolean;
+            /** Format: date-time */
+            reported_at: string;
+            scan_id: string;
+            /** @description The scan finished more than three intervals ago, or the node is disconnected */
+            stale: boolean;
+            /** Format: date-time */
+            started_at: string;
+        };
+        DiskSpaceTotal: {
+            complete: boolean;
+            name: string;
+            space_id: string;
+            /** Format: int64 */
+            total_bytes: number;
+        };
+        DiskUsageDay: {
+            /**
+             * Format: date-time
+             * @description Start of the UTC day
+             */
+            day: string;
+            node_id: string;
+            /** Format: int64 */
+            total_bytes: number;
+        };
+        DiskUsageHistory: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/DiskUsageHistory.json
+             */
+            readonly $schema?: string;
+            /** @description Oldest first */
+            items: components["schemas"]["DiskUsageDay"][];
+        };
+        DiskUsageList: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/DiskUsageList.json
+             */
+            readonly $schema?: string;
+            /** @description One entry per (space, node), spaces with space:read only */
+            items: components["schemas"]["SpaceDiskUsage"][];
+            /** @description Present only with node:read: one entry per node that reported */
+            nodes?: components["schemas"]["NodeDiskUsage"][];
+        };
         "Dream-runsResponse": {
             /**
              * Format: uri
@@ -10141,6 +10316,21 @@ export interface components {
             /** @enum {string} */
             to?: "top" | "bottom";
         };
+        NodeDiskUsage: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/NodeDiskUsage.json
+             */
+            readonly $schema?: string;
+            categories: components["schemas"]["DiskCategory"][];
+            node_id: string;
+            /** @description False when the node has not reported disk usage yet (no measurement, or an agent too old to report) */
+            reported: boolean;
+            scan?: components["schemas"]["DiskScan"];
+            /** @description Per-space totals with the space's name as a label */
+            spaces?: components["schemas"]["DiskSpaceTotal"][];
+        };
         NotificationPrefs: {
             /**
              * Format: uri
@@ -12612,6 +12802,25 @@ export interface components {
              */
             accounts_version: number;
             items: components["schemas"]["AccountsBinding"][];
+        };
+        SpaceDiskUsage: {
+            categories: components["schemas"]["DiskCategory"][];
+            /** @description False when the scan or any of the space's categories is incomplete */
+            complete: boolean;
+            node_id: string;
+            scan: components["schemas"]["DiskScan"];
+            space_id: string;
+            /** Format: int64 */
+            total_bytes: number;
+        };
+        SpaceDiskUsageList: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/SpaceDiskUsageList.json
+             */
+            readonly $schema?: string;
+            items: components["schemas"]["SpaceDiskUsage"][];
         };
         SpaceRoleInput: {
             /**
@@ -15197,6 +15406,40 @@ export interface operations {
             };
         };
     };
+    "list-disk-usage": {
+        parameters: {
+            query?: {
+                /** @description Only this node */
+                node_id?: string;
+                /** @description Only this space */
+                space_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiskUsageList"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "list-event-connections": {
         parameters: {
             query?: never;
@@ -17303,6 +17546,37 @@ export interface operations {
             };
         };
     };
+    "get-node-disk-usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeDiskUsage"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "reissue-enrollment": {
         parameters: {
             query?: never;
@@ -18976,6 +19250,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AttachmentOut"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-space-disk-usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceDiskUsageList"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-space-disk-usage-history": {
+        parameters: {
+            query?: {
+                /** @description How many days back, at most 90 */
+                days?: number;
+            };
+            header?: never;
+            path: {
+                space_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiskUsageHistory"];
                 };
             };
             /** @description Error */
