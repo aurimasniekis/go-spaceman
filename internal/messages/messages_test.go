@@ -236,10 +236,11 @@ func TestAcknowledge(t *testing.T) {
 
 // SM-COMM-003: the notifier types a content-free notice into idle recipients only, throttles, retries later, and an
 // accepted notice makes the items available. Human responses for the requester ride the same path.
-// A notice transaction that fails on SQLITE_BUSY runs again from the start. The first attempt queued a notice and then
-// failed to commit; another writer noticed the message meanwhile, so the attempt that commits has nothing to notice and
-// the caller must not be told that it sent one.
-func TestNotifyBusyRetryClearsSentMark(t *testing.T) {
+// A notice transaction that fails on SQLITE_BUSY runs again from the start. The first attempt queued a notice into a
+// working turn (marking it in flight) and then failed to commit; another writer noticed the message meanwhile, so the
+// attempt that commits has nothing to notice. The caller must not be told that a notice was sent, and no notice may be
+// left in flight for a command that never committed.
+func TestNotifyBusyRetryDropsStaleMark(t *testing.T) {
 	var (
 		f       *fx
 		armed   bool // the faults start after the fixtures are written
@@ -280,13 +281,19 @@ func TestNotifyBusyRetryClearsSentMark(t *testing.T) {
 	if !found {
 		t.Fatal("the implementor run is not a notice candidate")
 	}
-	sent, err := f.n.notify(f.ctx, row, f.clk.Now(), false)
+	sent, err := f.n.notify(f.ctx, row, f.clk.Now(), true)
 	must(t, err)
 	if commits != 2 {
 		t.Fatalf("commit attempts %d, want the busy one and one retry", commits)
 	}
-	if sent {
-		t.Fatal("notify reports a notice from the attempt that was rolled back")
+	if sent != "" {
+		t.Fatalf("notify reports command %q from the attempt that was rolled back", sent)
+	}
+	f.n.mu.Lock()
+	_, inFlight := f.n.queued[wrkRun]
+	f.n.mu.Unlock()
+	if inFlight {
+		t.Fatal("a notice is left in flight for the command of the rolled-back attempt")
 	}
 }
 
