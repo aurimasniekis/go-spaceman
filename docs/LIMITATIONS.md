@@ -350,6 +350,22 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
 - **Harbor Pilot routing per role isn't built.** Harbor Pilot is for third-party models only; no role is routed through
   it to pick a cheaper model.
 
+## Disk usage (ADR-0121)
+- **Figures are up to one interval old.** The default interval is one hour, plus the scan time, so nothing is live. Central keeps only the latest report per node, and a lost report is replaced by the next scan. A measurement older than three intervals, or from a disconnected node, is marked stale.
+- **Hard links count once, for the first space walked.** A file linked from two spaces counts under the first place the walk reaches: space folders in name order, then memory, auto memory, runs, `tmp`, and the node's own folders. The other space shows less.
+- **Scratch folders in `tmp/` match by key, not by owner.** A Claude Code scratch folder counts for a space only when its project key matches exactly one space folder; otherwise it is node-level `tmp`. Keys are not always decodable to a path, so a match is a best guess.
+- **Allocated bytes, not apparent size.** A sparse or compressed file shows the space it takes on disk.
+- **A file moved during a scan may be counted twice or not at all.** The walk takes no snapshot.
+- **Incomplete figures are lower bounds, not guesses.** A scan that exceeds `disk_usage.budget` (default 10 minutes, about 12 million entries at the default rate cap), meets an unreadable folder, or hits a memory cap marks the affected categories incomplete. A tree larger than the budget stays incomplete on every scan until the budget or the rate cap is raised.
+- **Walk memory grows with folder depth.** The walk keeps one frame per folder level, a few hundred bytes each. The set of hard-linked files and the queue of folders waiting to be read are each capped at 1,000,000 entries; past a cap the scan is incomplete.
+- **Non-Linux nodes have no I/O priority.** On Linux the walk runs at idle I/O priority and the lowest CPU priority for its thread. Other Unix systems only throttle it by the entry rate. The agent does not build on other systems today, so the non-Linux walk is untested.
+- **The scan metrics are not served.** `spaceman_agent_disk_scan_seconds`, `spaceman_agent_disk_scan_entries_total` and `spaceman_agent_disk_scan_incomplete_total` are recorded on a private registry. The node agent has no metrics endpoint, so they are not in the [metric catalog](/operators/observability).
+- **Invalid entries are dropped, the report is not.** Central drops entries with an unknown category or an invalid space ID or workdir, counts them (`dropped`, shown with `node:read`) and stores the rest.
+- **At most one report per node per minute.** Central accepts one disk report per node per minute, with one in flight and one pending (the newest wins). A node sends at most one every 90 seconds, so only a burst of resends is affected.
+- **No alerts, quotas or agent tool.** Disk usage raises no alert and no event, no quota acts on it, and no agent or control tool reads it.
+- **Categories only.** There are no per-worktree, per-instance or per-file sizes.
+- **Daily totals are kept 90 days.** The trend keeps one total per node per UTC day. A day is marked incomplete while a node that reported the day before has not yet reported it.
+
 ## Dreams
 - **Token budgets are advisory.** The dreamer is told its token budget; SpaceMan enforces only the time budget (by
   stopping the run) and the evidence budget.
