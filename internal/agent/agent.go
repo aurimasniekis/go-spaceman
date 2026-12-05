@@ -81,6 +81,9 @@ type Options struct {
 	// NoMemoryFastForward turns ADR-0094's fast-forward of idle memory checkouts off (memory.fast_forward: false); run
 	// start then refreshes a checkout as before.
 	NoMemoryFastForward bool
+	// DiskUsage configures the disk usage measurement (ADR-0121, diskusage.go); nil leaves it out entirely (no scan, no
+	// report), which is what tests that do not exercise it get.
+	DiskUsage *DiskUsageOptions
 }
 
 // Agent is a running node agent.
@@ -270,6 +273,8 @@ type Agent struct {
 	statusSnaps    map[string]StatusObservation
 	failureClasses map[string]string
 	stopScans      map[string]time.Time
+	// disk is the disk usage measurement (diskusage.go).
+	disk diskState
 }
 
 // agentMaxMinor is the newest protocol minor this agent implements, advertised in the hello. It is a literal on purpose:
@@ -278,8 +283,9 @@ type Agent struct {
 // worktree_cmd.go); below it central refuses every worktree removal for this node. 17 is proto.MinorAttachmentUpload
 // (attachment.stage parts of spaceman_attachment_upload, upload.go). 18 is proto.MinorUsageAck (final usage reports
 // journaled and sent again until usage.ack, usagefinal.go). 19 is proto.MinorRecordingGone (a recording.ack with gone
-// ends the run's shipping, recordingGoneLocked in record.go).
-const agentMaxMinor = 19
+// ends the run's shipping, recordingGoneLocked in record.go). 20 is proto.MinorDiskUsage (disk.usage reports of the
+// node's disk usage scan, diskusage.go).
+const agentMaxMinor = 20
 
 // helloMaxMinor is the minor the hello advertises; a variable only so a test can tell it apart from proto.MaxMinor.
 var helloMaxMinor = agentMaxMinor
@@ -395,6 +401,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	go func() { defer close(monitorDone); a.monitor(ctx) }()
 	go a.enforce(ctx)
 	a.goTrack(func() { a.capsLoop(ctx) })
+	a.goTrack(func() { a.diskLoop(ctx) })
 	go a.pruneLoop(ctx)
 	go func() {
 		if err := a.ServeBridge(ctx); err != nil {
@@ -428,6 +435,7 @@ func (a *Agent) Run(ctx context.Context) error {
 // recorder attached when the next one adopts the run, so none starts once they stopped, not even from a launch that
 // finishes during the drain.
 func (a *Agent) shutdown(limit time.Duration) {
+	a.stopDiskTimer()
 	a.stopHolds()
 	a.stopTakeovers()
 	a.stopRecorders()
@@ -621,6 +629,7 @@ func (a *Agent) session(ctx context.Context) error {
 			a.goTrack(func() { a.resendUsageFinals(hbCtx) })
 			a.goTrack(func() { a.capsAfterHello(hbCtx, helloCaps) })
 			go a.reportAllHookData(hbCtx)
+			go a.resendDiskUsage()
 			if len(follow) > 0 {
 				go a.sendFollowUp(hbCtx, conn, follow)
 			}

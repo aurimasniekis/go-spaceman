@@ -77,6 +77,13 @@ var (
 	reDiskScanID   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 )
 
+// ValidDiskWorkdir reports whether a space folder name can be a disk usage entry's workdir (Sanitize drops others; the
+// node reports such folders as unattributed instead).
+func ValidDiskWorkdir(s string) bool { return reDiskWorkdir.MatchString(s) }
+
+// ValidSpaceID reports whether s is a well-formed space ID.
+func ValidSpaceID(s string) bool { return reSpace.MatchString(s) }
+
 // DiskFigure is the size of one category: allocated bytes (blocks), files, and whether the walk finished it.
 type DiskFigure struct {
 	Bytes    int64 `json:"bytes"`

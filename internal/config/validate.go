@@ -391,8 +391,25 @@ func (c *AgentConfig) Validate() error {
 	}
 	v.claudeCode(c.Harness.Claude)
 	v.envPassthrough(c.Harness.EnvPassthrough)
+	v.diskUsage(c.DiskUsage)
 	v.logConfig(c.Log)
 	return v.err()
+}
+
+// MaxDiskEntriesPerSecond bounds disk_usage.max_entries_per_second.
+const MaxDiskEntriesPerSecond = 10_000_000
+
+func (v *validator) diskUsage(c DiskUsageConfig) {
+	if c.Interval != 0 {
+		v.durationRange("disk_usage.interval", c.Interval, 10*time.Minute, 24*time.Hour)
+	}
+	v.durationRange("disk_usage.budget", c.Budget, time.Minute, time.Hour)
+	if c.Interval != 0 && c.Budget > c.Interval {
+		v.add("disk_usage.budget (%s) must be at most disk_usage.interval (%s)", c.Budget.D(), c.Interval.D())
+	}
+	if c.MaxEntriesPerSecond < 0 || c.MaxEntriesPerSecond > MaxDiskEntriesPerSecond {
+		v.add("disk_usage.max_entries_per_second must be within 0..%d, got %d", MaxDiskEntriesPerSecond, c.MaxEntriesPerSecond)
+	}
 }
 
 func (v *validator) claudeCode(c ClaudeCodeConfig) {

@@ -96,5 +96,10 @@ func DefaultAgent() *AgentConfig {
 		Capacity:         4,
 		JournalRetention: Duration(30 * 24 * time.Hour),
 		Memory:           AgentMemoryConfig{FastForward: true},
+		DiskUsage: DiskUsageConfig{
+			Interval:            Duration(time.Hour),
+			Budget:              Duration(10 * time.Minute),
+			MaxEntriesPerSecond: 20000,
+		},
 	}
 }
