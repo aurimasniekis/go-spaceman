@@ -10,6 +10,7 @@ Aliases: `nodes`.
 |---|---|
 | [`spaceman node create`](#spaceman-node-create) | Register a node and issue its one-time enrollment token |
 | [`spaceman node disable`](#spaceman-node-disable) | Disable a node (no new runs; its lease stays) |
+| [`spaceman node disk-usage`](#spaceman-node-disk-usage) | A node's disk usage: file system, node-level categories and the total per space (latest scan, not live) |
 | [`spaceman node enable`](#spaceman-node-enable) | Enable a disabled node |
 | [`spaceman node enrollment`](#spaceman-node-enrollment) | Issue a new one-time enrollment token for a pending node |
 | [`spaceman node get`](#spaceman-node-get) | Show a node (ID or name) |
@@ -52,6 +53,16 @@ spaceman node disable <node> [flags]
 ```
 
 API: `set-node-state` ([HTTP API](../api)).
+
+## spaceman node disk-usage
+
+A node's disk usage: file system, node-level categories and the total per space (latest scan, not live).
+
+```sh
+spaceman node disk-usage <node> [flags]
+```
+
+API: `get-node-disk-usage` ([HTTP API](../api)).
 
 ## spaceman node enable
 
