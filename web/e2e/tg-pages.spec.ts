@@ -4,6 +4,8 @@ import { createReadStream, existsSync, statSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { extname, join, normalize } from 'node:path'
 
+import { settleAnimations } from './settle'
+
 /**
  * The Mini App's pages (TG-10-2) at a phone's width (390 px), in a real browser without a bot: the built `dist/tg.html` is
  * served locally, Telegram's loader is a stub and the API is mocked at the network. Each page is checked for sideways
@@ -129,6 +131,7 @@ async function launch(page: Page, o: Fixtures) {
 }
 
 async function clean(page: Page) {
+  await settleAnimations(page) // axe samples colors: a fade in mid-flight gives blended ones
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
   expect(overflow, 'no sideways page scroll').toBeLessThanOrEqual(0)
   const res = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze()
