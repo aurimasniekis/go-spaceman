@@ -1,4 +1,4 @@
-import { Alert, Badge, Card, CloseButton, Group, Loader, SegmentedControl, Stack, Table, Text, Title, Anchor } from '@mantine/core'
+import { Badge, Card, CloseButton, Group, Loader, SegmentedControl, Stack, Table, Text, Title, Anchor } from '@mantine/core'
 import { useMemo } from 'react'
 import type { NodeDiskUsage, SpaceDiskUsage } from '@/api/client'
 import { useDiskUsage, useNodes, useSpaces } from '@/api/queries'
@@ -87,14 +87,14 @@ export function DiskUsageView({ search, onSearch }: { search: DiskSearch; onSear
 function DiskRow({ r, spaceName, nodeName, onSpace, onNode }: { r: SpaceDiskUsage; spaceName: string; nodeName: string; onSpace: () => void; onNode: () => void }) {
   return (
     <Table.Tr data-testid="disk-row">
-      <Table.Td>
+      <Table.Td style={{ whiteSpace: 'nowrap' }}>
         <Group gap={6} wrap="nowrap">
-          <Anchor component="button" type="button" size="sm" onClick={onSpace} aria-label={`Filter by space ${spaceName}`}>{spaceName}</Anchor>
-          <AnchorLink to="/spaces/$spaceId/usage" params={{ spaceId: r.space_id }} size="xs" aria-label={`Usage of ${spaceName}`}>usage</AnchorLink>
+          <Anchor component="button" type="button" ta="left" size="sm" onClick={onSpace} aria-label={`Filter by space ${spaceName}`}>{spaceName}</Anchor>
+          <AnchorLink to="/spaces/$spaceId/usage" params={{ spaceId: r.space_id }} size="xs" ta="left" aria-label={`Usage of ${spaceName}`}>usage</AnchorLink>
         </Group>
       </Table.Td>
-      <Table.Td><Anchor component="button" type="button" size="sm" onClick={onNode} aria-label={`Filter by node ${nodeName}`}>{nodeName}</Anchor></Table.Td>
-      <Table.Td ta="right" fw={600} style={{ whiteSpace: 'nowrap' }}>{bytes(r.total_bytes)}</Table.Td>
+      <Table.Td style={{ whiteSpace: 'nowrap' }}><Anchor component="button" type="button" ta="left" size="sm" onClick={onNode} aria-label={`Filter by node ${nodeName}`}>{nodeName}</Anchor></Table.Td>
+      <Table.Td ta="right" fw={600} style={{ whiteSpace: 'nowrap' }}>{r.scan.off ? '—' : bytes(r.total_bytes)}</Table.Td>
       <Table.Td miw={220}>
         {r.scan.off ? <Text size="sm" c="dimmed">{OFF_TEXT}</Text> : <DiskBar categories={r.categories} label={`${spaceName} on ${nodeName}`} />}
         {!r.scan.off && <DiskLegend categories={r.categories.filter((c) => c.bytes > 0)} label={`${spaceName} on ${nodeName}, categories`} />}
@@ -136,8 +136,4 @@ function NodeCard({ node, name, items }: { node: NodeDiskUsage; name: string; it
       )}
     </Card>
   )
-}
-
-export function DiskNotice({ children }: { children: React.ReactNode }) {
-  return <Alert color="owlBlue" variant="light">{children}</Alert>
 }
