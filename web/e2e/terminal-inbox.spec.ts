@@ -67,6 +67,9 @@ test('an operator sends the terminal message box to the inbox', async ({ page })
 
     // On a phone both are icons that fit beside the other actions, with no sideways scrolling.
     await page.setViewportSize({ width: 390, height: 844 })
+    // The narrow layout renders after the resize (a media-query listener): wait for the icon form (no visible text) before measuring.
+    await expect(sendAs).toHaveText('')
+    await expect(sendAs).toBeVisible()
     for (const b of [page.getByTestId('run-header-actions').getByRole('button', { name: 'New inbox item' }), sendAs, page.getByRole('button', { name: 'Send', exact: true })]) {
       const bb = await boxOf(b)
       expect(bb.x + bb.width).toBeLessThanOrEqual(390)
