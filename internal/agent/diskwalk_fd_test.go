@@ -146,7 +146,11 @@ func TestDiskWalkMountOverFolderAfterListing(t *testing.T) {
 		}
 		return m
 	}
+	before := openFds(t)
 	rep, res := dskScan(t, in)
+	if after := openFds(t); after != before {
+		t.Errorf("descriptors: %d before the walk, %d after (the refused folder's descriptor leaked)", before, after)
+	}
 	wt := dskSpace(t, rep, dskSpaceA, "alpha").Categories[proto.DiskWorktrees]
 	if rep.Complete || wt.Complete || res.errs["worktrees/changed"] != 1 {
 		t.Fatalf("complete %v worktrees %+v errors %v", rep.Complete, wt, res.errs)

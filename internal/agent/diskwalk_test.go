@@ -638,7 +638,11 @@ func TestDiskWalkTreeChangedUnderTheWalk(t *testing.T) {
 					dskFile(t, filepath.Join(victim, "other"), 1<<20)
 				}
 			}
+			before := openFds(t)
 			rep, res := dskScan(t, in)
+			if after := openFds(t); after != before {
+				t.Errorf("descriptors: %d before the walk, %d after (the refused folder's descriptor leaked)", before, after)
+			}
 			wt := dskSpace(t, rep, dskSpaceA, "alpha").Categories[proto.DiskWorktrees]
 			if rep.Complete || wt.Complete || wt.Bytes >= 1<<20 {
 				t.Fatalf("complete %v worktrees %+v", rep.Complete, wt)

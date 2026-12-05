@@ -183,6 +183,50 @@ func TestDiskUsageSendGap(t *testing.T) {
 	}
 }
 
+// A newer report that is set while a write is in flight waits for it and then for the gap, counted from the end of the
+// write: exactly two reports arrive, the second at least the gap after the first.
+func TestDiskUsageSendGapHeldWrite(t *testing.T) {
+	old := diskSendGap
+	diskSendGap = 400 * time.Millisecond
+	t.Cleanup(func() { diskSendGap = old })
+	a, _ := diskAgent(t, func(o *DiskUsageOptions) { o.FirstDelay = time.Hour })
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	a.disk.beforeWrite = func() {
+		once.Do(func() { close(entered); <-release })
+	}
+	fc := newWSCentral(t, proto.MinorDiskUsage)
+	runAgent(t, a, fc)
+	waitUntil(t, "connected", func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.connected && a.minor >= proto.MinorDiskUsage
+	})
+	mk := func() proto.DiskUsageReport {
+		now := time.Now()
+		return proto.DiskUsageReport{ScanID: newScanID(), StartedAt: now, FinishedAt: now, Complete: true,
+			Spaces: []proto.DiskSpace{}, Node: map[string]proto.DiskFigure{}}
+	}
+	r1, r2 := mk(), mk()
+	done := make(chan struct{})
+	go func() { a.setDiskReport(r1); close(done) }()
+	<-entered
+	go a.setDiskReport(r2) // the first write is in flight: this one waits (in its own goroutine: a mutant may block it)
+	time.Sleep(250 * time.Millisecond)
+	close(release)
+	first := fc.nextDisk(t, 10*time.Second)
+	firstAt := time.Now()
+	<-done
+	second := fc.nextDisk(t, 10*time.Second)
+	if first.ScanID != r1.ScanID || second.ScanID != r2.ScanID {
+		t.Fatalf("reports %s then %s, want %s then %s", first.ScanID, second.ScanID, r1.ScanID, r2.ScanID)
+	}
+	if d := time.Since(firstAt); d < diskSendGap-100*time.Millisecond {
+		t.Fatalf("the newer report came %s after the first, want at least %s", d, diskSendGap)
+	}
+	fc.none(t, proto.TypeDiskUsage, diskSendGap+400*time.Millisecond) // a third one would be a stale resend
+}
+
 // A scan never starts while one runs (the timer's skip): a second start returns at once without scanning.
 func TestDiskUsageNoOverlap(t *testing.T) {
 	a, _ := diskAgent(t, func(o *DiskUsageOptions) { o.FirstDelay = time.Hour })

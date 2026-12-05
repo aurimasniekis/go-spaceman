@@ -83,6 +83,8 @@ type diskState struct {
 	statMnt func(name string, mnt uint64) uint64
 	// walkStarted, when set, runs on the walk's locked thread before it reads anything (tests).
 	walkStarted func()
+	// beforeWrite, when set, runs before each report is written, outside the lock (tests hold a write in flight).
+	beforeWrite func()
 
 	mu     sync.Mutex
 	report *proto.DiskUsageReport
@@ -317,6 +319,9 @@ func (a *Agent) sendDiskUsage() {
 	a.disk.sending = true
 	body := *rep
 	a.disk.mu.Unlock()
+	if a.disk.beforeWrite != nil {
+		a.disk.beforeWrite()
+	}
 	err := a.sendOn(ctx, conn, proto.TypeDiskUsage, body)
 	a.disk.mu.Lock()
 	a.disk.sending = false
