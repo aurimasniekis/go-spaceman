@@ -312,6 +312,14 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   older evidence stays there until its next limit or an operator's relaunch. The same 25 runs bound the check for a
   person's launch on the stand-in after a switch to it (`namedSince`): a named launch more than 25 of the instance's runs
   old is not seen, so the switch's origin counts as home again and a restart can go there.
+- **Worker auto-stop is a time guess (ADR-0120).** A handed-back worker run idle at its prompt is stopped after
+  `worker_stop_after_handback_minutes` (5 by default). The idle notion is the hand-back check's, so a program that
+  reports plain idle while background work it started still runs can be stopped (the interrupt ends that work); set the
+  limit to 0 for a space where workers do that. Workers whose task is in review are stopped too (deliberate,
+  operator-approved). A reviewer that wants to talk to the worker after hand-back must do it within the time or launch a
+  worker again. Timers are in memory, so a restart of central starts every clock over. Simulated evidence only (fake
+  clock, scripted node). A race remains: a notice or message typed into the worker between stopFinished's re-read and
+  StopRun (or just before, while the run still reports idle at the same turn) is interrupted by the stop.
 - **A move ends the old process.** Background shells and subagents end with it, and the new run's prompt cache starts
   cold (an extra uncached request).
 - **A move can misattribute the last tokens of the old run.** A report that is lost or late is booked with the next
@@ -341,6 +349,22 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   available through the API and the CLI.
 - **Harbor Pilot routing per role isn't built.** Harbor Pilot is for third-party models only; no role is routed through
   it to pick a cheaper model.
+
+## Disk usage (ADR-0121)
+- **Figures are up to one interval old.** The default interval is one hour, plus the scan time, so nothing is live. Central keeps only the latest report per node, and a lost report is replaced by the next scan. A measurement older than three intervals, or from a disconnected node, is marked stale.
+- **Hard links count once, for the first space walked.** A file linked from two spaces counts under the first place the walk reaches: space folders in name order, then memory, auto memory, runs, `tmp`, and the node's own folders. The other space shows less.
+- **Scratch folders in `tmp/` match by key, not by owner.** A Claude Code scratch folder counts for a space only when its project key matches exactly one space folder; otherwise it is node-level `tmp`. Keys are not always decodable to a path, so a match is a best guess.
+- **Allocated bytes, not apparent size.** A sparse or compressed file shows the space it takes on disk.
+- **A file moved during a scan may be counted twice or not at all.** The walk takes no snapshot.
+- **Incomplete figures are lower bounds, not guesses.** A scan that exceeds `disk_usage.budget` (default 10 minutes, about 12 million entries at the default rate cap), meets an unreadable folder, or hits a memory cap marks the affected categories incomplete. A tree larger than the budget stays incomplete on every scan until the budget or the rate cap is raised.
+- **Walk memory grows with folder depth.** The walk keeps one frame per folder level, a few hundred bytes each. The set of hard-linked files and the queue of folders waiting to be read are each capped at 1,000,000 entries; past a cap the scan is incomplete.
+- **Non-Linux nodes have no I/O priority.** On Linux the walk runs at idle I/O priority and the lowest CPU priority for its thread. Other Unix systems only throttle it by the entry rate. The agent does not build on other systems today, so the non-Linux walk is untested.
+- **The scan metrics are not served.** `spaceman_agent_disk_scan_seconds`, `spaceman_agent_disk_scan_entries_total` and `spaceman_agent_disk_scan_incomplete_total` are recorded on a private registry. The node agent has no metrics endpoint, so they are not in the [metric catalog](/operators/observability).
+- **Invalid entries are dropped, the report is not.** Central drops entries with an unknown category or an invalid space ID or workdir, counts them (`dropped`, shown with `node:read`) and stores the rest.
+- **At most one report per node per minute.** Central accepts one disk report per node per minute, with one in flight and one pending (the newest wins). A node sends at most one every 90 seconds, so only a burst of resends is affected.
+- **No alerts, quotas or agent tool.** Disk usage raises no alert and no event, no quota acts on it, and no agent or control tool reads it.
+- **Categories only.** There are no per-worktree, per-instance or per-file sizes.
+- **Daily totals are kept 90 days.** The trend keeps one total per node per UTC day. A day is marked incomplete while a node that reported the day before has not yet reported it.
 
 ## Dreams
 - **Token budgets are advisory.** The dreamer is told its token budget; SpaceMan enforces only the time budget (by
@@ -778,8 +802,17 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   that Enter with its default ("Yes"), and the tool call runs (6 of 33 timed sends in a live check). The operator
   accepted this on 2026-11-30; set `notice_while_working` to 0 for a space that cannot. The same, narrower window
   exists for a program at its prompt that starts a turn by itself (a background task's notification). Closing it needs
-  a send in herdr-core that re-checks the status at Enter. At most one notice is queued per run while it works (until
-  its turn advances or it fetches its messages); the mark is in central's memory, so a restart may add one more.
+  a send in herdr-core that re-checks the status at Enter. While a run works, a notice goes out for each new batch of
+  messages, at most one per run per minute and none while the node has not answered the last one (ADR-0119). That is
+  up to 60 typed sends in a 60-minute working turn (ADR-0110 allowed 1 per turn), each with the race window of about
+  250 ms above; the operator accepted this cadence explicitly on 2026-12-04. It does not apply where prompts cannot
+  appear (auto mode, allow rules, SpaceMan's PermissionRequest hook denying), and `notice_while_working: 0` turns it
+  off. The mark is in central's memory, so a restart may add one more. Claude Code holds a queued notice until the running tool
+  returns: a single tool call that runs for 20 minutes delays it that long.
+- **Idle workers with a finished task are reported when auto-stop is off (ADR-0119, gated by ADR-0120).** With `worker_stop_after_handback_minutes` above 0 auto-stop stops them instead. Control gets one notice when a worker
+  run sits idle for `worker_idle_watchdog_minutes` while its task is done, failed or cancelled, and one reminder as
+  long again; stopping it is control's call. A worker whose task is in review is not reported (it is in control's review backlog). Simulated
+  evidence only.
 - **Native harness messaging is not used.** Claude Code's and Codex's own messaging features are not verified across
   standalone runs, so SpaceMan does not rely on them (SM-COMM-003).
 - **Schema forms cover common fields.** Strings (with formats and enums), numbers, booleans and string lists render as

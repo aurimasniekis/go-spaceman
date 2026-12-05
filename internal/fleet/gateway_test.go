@@ -613,6 +613,130 @@ func TestSpaceChangesPublishTelegramSettingsEvents(t *testing.T) {
 	expect("purge", true)
 }
 
+// A second stop of the same mode queues a fresh command: the idempotency key was fixed per run and mode, so the insert
+// of a repeat interrupt was dropped and a run that survived the first one (an idle, handed-back program) never got another.
+func TestRepeatStopRunQueuesNewCommand(t *testing.T) {
+	t.Parallel()
+	e := newGWEnv(t)
+	ctx := context.Background()
+	e.run("run_idle", proto.RunRunning)
+	for i := 1; i <= 2; i++ {
+		if _, err := e.svc.StopRun(ctx, audit.System, "run_idle", "interrupt", "again"); err != nil {
+			t.Fatal(err)
+		}
+		if n := e.count(`SELECT COUNT(*) FROM node_commands WHERE run_id = 'run_idle' AND kind = 'run.stop' AND state != 'cancelled'`); n < 1 {
+			t.Fatalf("stop %d: no live stop command queued", i)
+		}
+		if i == 1 {
+			// The node took the first one.
+			e.exec(`UPDATE node_commands SET state = 'accepted' WHERE run_id = 'run_idle'`)
+		}
+	}
+	if n := e.count(`SELECT COUNT(*) FROM node_commands WHERE run_id = 'run_idle' AND kind = 'run.stop' AND state IN ('pending','sent')`); n != 1 {
+		t.Fatalf("%d undelivered stop commands after the second stop, want 1", n)
+	}
+}
+
+// Review of PR #492: a repeat stop of the same mode while the first is still undelivered queues nothing, so retries do not
+// pile up stops on the node. Once the node has acknowledged the first, the next stop is queued; a stop of another mode is
+// queued alongside it.
+func TestRepeatStopWhileUndeliveredQueuesNothing(t *testing.T) {
+	t.Parallel()
+	e := newGWEnv(t)
+	ctx := context.Background()
+	e.run("run_retry", proto.RunRunning)
+	for i := 0; i < 3; i++ {
+		if _, err := e.svc.StopRun(ctx, audit.System, "run_retry", "interrupt", "retry"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := e.count(`SELECT COUNT(*) FROM node_commands WHERE run_id = 'run_retry' AND kind = ?`, proto.CmdStop); n != 1 {
+		t.Fatalf("%d stop commands after three retries of an undelivered stop, want 1", n)
+	}
+	e.exec(`UPDATE node_commands SET state = 'accepted' WHERE run_id = 'run_retry'`)
+	if _, err := e.svc.StopRun(ctx, audit.System, "run_retry", "interrupt", "again"); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.count(`SELECT COUNT(*) FROM node_commands WHERE run_id = 'run_retry' AND kind = ? AND state IN ('pending','sent')`, proto.CmdStop); n != 1 {
+		t.Fatalf("%d undelivered stops after a repeat once the first was acknowledged, want 1", n)
+	}
+	if _, err := e.svc.StopRun(ctx, audit.System, "run_retry", "kill", "now"); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.count(`SELECT COUNT(*) FROM node_commands WHERE run_id = 'run_retry' AND kind = ? AND state IN ('pending','sent')`, proto.CmdStop); n != 2 {
+		t.Fatalf("%d undelivered stops after a kill of another mode, want 2", n)
+	}
+}
+
+// A repeat stop while the first is sent but not yet acknowledged queues nothing either: a sent stop is still on its way to
+// the node, so it is undelivered like a pending one. Only a stop the node acknowledged gets a successor, and so does a
+// reconcile report.
+func TestRepeatStopWhileSentQueuesNothing(t *testing.T) {
+	t.Parallel()
+	e := newGWEnv(t)
+	ctx := context.Background()
+	e.run("run_sent", proto.RunRunning)
+	if _, err := e.svc.StopRun(ctx, audit.System, "run_sent", "interrupt", "first"); err != nil {
+		t.Fatal(err)
+	}
+	e.exec(`UPDATE node_commands SET state = 'sent' WHERE run_id = 'run_sent'`)
+	for i := 0; i < 2; i++ {
+		if _, err := e.svc.StopRun(ctx, audit.System, "run_sent", "interrupt", "retry"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report := proto.RunReport{RunID: "run_sent", SpaceID: "spc_a", Generation: 1, State: proto.RunRunning}
+	if _, err := e.svc.applyRunReport(ctx, "nod_1", report, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.count(`SELECT COUNT(*) FROM node_commands WHERE run_id = 'run_sent' AND kind = ?`, proto.CmdStop); n != 1 {
+		t.Fatalf("%d stop commands after repeats of a sent stop, want 1", n)
+	}
+}
+
+// Review of PR #492: the reconcile stop of a live run gets a key of its own for each attempt, so a run that survives one
+// stop is stopped again, and no stop is queued while an undelivered one is pending (a report stream does not flood the node).
+func TestReconcileStopHasKeyPerAttemptAndDoesNotFlood(t *testing.T) {
+	t.Parallel()
+	e := newGWEnv(t)
+	ctx := context.Background()
+	e.run("run_live", proto.RunRunning)
+	if _, err := e.svc.StopRun(ctx, audit.System, "run_live", "interrupt", "idle"); err != nil {
+		t.Fatal(err)
+	}
+	report := proto.RunReport{RunID: "run_live", SpaceID: "spc_a", Generation: 1, State: proto.RunRunning}
+	if fenced, err := e.svc.applyRunReport(ctx, "nod_1", report, nil); err != nil || fenced {
+		t.Fatalf("report while the stop is pending: fenced %v, %v", fenced, err)
+	}
+	if n := e.count(`SELECT COUNT(*) FROM node_commands WHERE run_id = 'run_live' AND kind = ?`, proto.CmdStop); n != 1 {
+		t.Fatalf("%d stops after a report with the first stop pending, want 1", n)
+	}
+	// The node took the first stop and the program is still live: the next report queues a stop with its own key.
+	e.exec(`UPDATE node_commands SET state = 'accepted' WHERE run_id = 'run_live'`)
+	if _, err := e.svc.applyRunReport(ctx, "nod_1", report, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.applyRunReport(ctx, "nod_1", report, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.count(`SELECT COUNT(*) FROM node_commands WHERE run_id = 'run_live' AND kind = ? AND state IN ('pending','sent')`, proto.CmdStop); n != 1 {
+		t.Fatalf("%d undelivered stops after two reports, want 1", n)
+	}
+	if n := e.count(`SELECT COUNT(DISTINCT idempotency_key) FROM node_commands WHERE run_id = 'run_live' AND kind = ? AND idempotency_key LIKE '%:reconcile:%'`, proto.CmdStop); n != 1 {
+		t.Fatalf("%d reconcile stops with a key of their own, want 1", n)
+	}
+	if n := e.count(`SELECT COUNT(*) FROM node_commands WHERE run_id = 'run_live' AND kind = ? AND idempotency_key LIKE '%:reconcile:%'`, proto.CmdStop); n != 1 {
+		t.Fatalf("%d reconcile stops after two reports, want 1", n)
+	}
+	e.exec(`UPDATE node_commands SET state = 'accepted' WHERE run_id = 'run_live' AND idempotency_key LIKE '%:reconcile:%'`)
+	if _, err := e.svc.applyRunReport(ctx, "nod_1", report, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.count(`SELECT COUNT(DISTINCT idempotency_key) FROM node_commands WHERE run_id = 'run_live' AND kind = ?`, proto.CmdStop); n != 3 {
+		t.Fatalf("%d distinct stop keys after the run survived a second reconcile stop, want 3 (stop, reconcile, reconcile)", n)
+	}
+}
+
 // Review of PR #270 (round 2): stopping a run that already exited or failed queues nothing and changes nothing, so a
 // node's "exited, stopped before start" cannot overwrite the real end; a lost run is still stopped.
 func TestStopRunOfEndedRunIsNoOp(t *testing.T) {

@@ -278,6 +278,8 @@ var LimitRanges = map[string][2]int64{
 	"worker_start_watchdog_minutes": {0, 1440},
 	// Worker hand-back watchdog: minutes an idle worker may keep its task running before it is reminded (0: off).
 	"worker_idle_watchdog_minutes": {0, 1440},
+	// Worker auto-stop: minutes a handed-back worker may sit idle before it is stopped (0: never).
+	"worker_stop_after_handback_minutes": {0, 1440},
 	// A new run's terminal size (ADR-0075): 0 is the node's runner.terminal_size; otherwise the terminal size bounds
 	// (TerminalLimitFloor).
 	"terminal_cols": {0, proto.TerminalMaxCols},
@@ -320,7 +322,7 @@ func (c *Config) LimitValues() map[string]int64 {
 		"control_autostart": l.ControlAutostart, "control_idle_stop_minutes": l.ControlIdleStopMinutes,
 		"control_watchdog_minutes": l.ControlWatchdogMinutes, "control_watchdog_nudges": l.ControlWatchdogNudges,
 		"control_watchdog_restart": l.ControlWatchdogRestart, "notice_while_working": l.NoticeWhileWorking, "worker_start_watchdog_minutes": l.WorkerStartWatchdogMinutes,
-		"worker_idle_watchdog_minutes": l.WorkerIdleWatchdogMinutes, "terminal_cols": l.TerminalCols, "terminal_rows": l.TerminalRows,
+		"worker_idle_watchdog_minutes": l.WorkerIdleWatchdogMinutes, "worker_stop_after_handback_minutes": l.WorkerStopAfterHandbackMinutes, "terminal_cols": l.TerminalCols, "terminal_rows": l.TerminalRows,
 		"usage_limit_failover": l.UsageLimitFailover, "usage_limit_keep_alive_max_minutes": l.UsageLimitKeepAliveMaxMinutes,
 		"usage_limit_max_wait_hours": l.UsageLimitMaxWaitHours, "usage_limit_notify_after_hours": l.UsageLimitNotifyAfterHours,
 		"usage_limit_wait_if_reset_within": l.UsageLimitWaitIfResetWithin, "usage_limit_switch_max_per_day": l.UsageLimitSwitchMaxPerDay,
@@ -389,8 +391,25 @@ func (c *AgentConfig) Validate() error {
 	}
 	v.claudeCode(c.Harness.Claude)
 	v.envPassthrough(c.Harness.EnvPassthrough)
+	v.diskUsage(c.DiskUsage)
 	v.logConfig(c.Log)
 	return v.err()
+}
+
+// MaxDiskEntriesPerSecond bounds disk_usage.max_entries_per_second.
+const MaxDiskEntriesPerSecond = 10_000_000
+
+func (v *validator) diskUsage(c DiskUsageConfig) {
+	if c.Interval != 0 {
+		v.durationRange("disk_usage.interval", c.Interval, 10*time.Minute, 24*time.Hour)
+	}
+	v.durationRange("disk_usage.budget", c.Budget, time.Minute, time.Hour)
+	if c.Interval != 0 && c.Budget > c.Interval {
+		v.add("disk_usage.budget (%s) must be at most disk_usage.interval (%s)", c.Budget.D(), c.Interval.D())
+	}
+	if c.MaxEntriesPerSecond < 0 || c.MaxEntriesPerSecond > MaxDiskEntriesPerSecond {
+		v.add("disk_usage.max_entries_per_second must be within 0..%d, got %d", MaxDiskEntriesPerSecond, c.MaxEntriesPerSecond)
+	}
 }
 
 func (v *validator) claudeCode(c ClaudeCodeConfig) {

@@ -1,7 +1,19 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Locator } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 
 import { Api, env, startAgent } from './stack'
+
+/**
+ * The box of a control after a viewport change. The page swaps between its wide and narrow layouts from a media-query
+ * listener, a React render after setViewportSize returns, and renders different elements for the same control (a button
+ * with a label, an icon). `boundingBox()` doesn't wait: asked in that gap, or while a loaded machine is still
+ * re-rendering, it answers null for the element that is just being replaced. Wait for the control to be visible first.
+ */
+async function boxOf(l: Locator) {
+  await expect(l).toBeVisible()
+  await expect.poll(async () => (await l.boundingBox()) !== null).toBe(true)
+  return (await l.boundingBox())!
+}
 
 /**
  * "Send as inbox item" in a run's terminal view (operator request, 2026-11-13): an operator of the space, who may not
@@ -55,8 +67,11 @@ test('an operator sends the terminal message box to the inbox', async ({ page })
 
     // On a phone both are icons that fit beside the other actions, with no sideways scrolling.
     await page.setViewportSize({ width: 390, height: 844 })
+    // The narrow layout renders after the resize (a media-query listener): wait for the icon form (no visible text) before measuring.
+    await expect(sendAs).toHaveText('')
+    await expect(sendAs).toBeVisible()
     for (const b of [page.getByTestId('run-header-actions').getByRole('button', { name: 'New inbox item' }), sendAs, page.getByRole('button', { name: 'Send', exact: true })]) {
-      const bb = (await b.boundingBox())!
+      const bb = await boxOf(b)
       expect(bb.x + bb.width).toBeLessThanOrEqual(390)
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0)
@@ -64,7 +79,7 @@ test('an operator sends the terminal message box to the inbox', async ({ page })
     for (const width of [375, 414]) {
       await page.setViewportSize({ width, height: 844 })
       const boxes = []
-      for (const c of [box, sendAs, page.getByRole('button', { name: 'Send', exact: true })]) boxes.push((await c.boundingBox())!)
+      for (const c of [box, sendAs, page.getByRole('button', { name: 'Send', exact: true })]) boxes.push(await boxOf(c))
       for (const bb of boxes) {
         expect(Math.abs(bb.height - boxes[0].height)).toBeLessThanOrEqual(1)
         expect(Math.abs(bb.y - boxes[0].y)).toBeLessThanOrEqual(1)

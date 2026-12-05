@@ -8768,7 +8768,9 @@
      for human typing before Enter. Never typed into: `blocked` or any kind (permission, question, auth, dialog), a
      run flagged at a terminal dialog (ADR-0102), a takeover, a run at a usage limit or parked, a run not running or of
      unknown status, and any harness other than Claude Code (Codex's queueing is not verified).
-  2. **Notifier.** Candidates also include Claude Code runs reporting `working` with no kind; the notifier keeps them
+  2. **Notifier.** *(Amended by ADR-0119: the one-outstanding mark lasts only until the node answers the notice, so a
+     refused notice is retried and each new batch gets a notice, still at most one per run per minute.)* Candidates also
+     include Claude Code runs reporting `working` with no kind; the notifier keeps them
      only where the space's `notice_while_working` is on and queues their notice with `working`. **At most one
      outstanding queued notice per run:** after one is queued into a turn, the run gets no other notice until its turn
      counter advances, it is seen at its prompt again, or it fetches its messages. Dedup and retry are unchanged
@@ -9300,6 +9302,81 @@
   can take it. A control already pinned on a stand-in by an earlier version goes home when the evidence is within its
   instance's last 25 runs on that account; otherwise it stays until its next limit or an operator's relaunch.
 
+### ADR-0119 — A working turn gets a notice per new batch; finished workers left open are reported to control (security-relevant change)
+
+- **Status:** Accepted, 2026-12-04 (after v0.1.24). **Security-relevant change:** it relaxes ADR-0110 decision 2 ("at most one
+  outstanding queued notice per run" until the turn advances), so a long Claude Code turn can take more than one notice,
+  each with ADR-0110's accepted permission-prompt window. Asked for by the task that investigated the operator's report
+  (relayed by the space's control): "at least one per new batch, still rate-limited, never into a dialog". Amends
+  ADR-0110 decision 2 and ADR-0099's worker checks.
+- **Context:** the operator reported (2026-12-04, v0.1.23) a control working for about 30 minutes while workers sat idle,
+  with no notice typed into its turn. The investigation checked each hypothesis:
+  1. **Status gate: holds open.** A live read of a Claude Code 2.1.336 run (herdr-core 0.1.17) in the middle of a turn,
+     while a tool call ran, showed `status {app: claude-code, state: working}`, no kind, no msg, `reported: true`, turn
+     0 (the counter advances when a turn ends). That is exactly `Status.TakesQueuedNotice`. Notices were typed into that
+     run mid-turn and reached the model with the next tool result, three times during the investigation, and a control
+     on the same node shows mid-turn notices too (each a `❯ SpaceMan:` line in its terminal, with no turn end before it).
+     Per-task background reports now arrive as herdr-core `records` and leave the main status alone.
+  2. **Candidates and limit: correct.** `ListNoticeCandidates` takes any kind of run (control included) that is working
+     with no kind on Claude Code; `notice_while_working` resolves through the limits service (installation default 1).
+  3. **The one-outstanding mark: a real gap.** The notifier set its per-run mark when it queued the notice, not when the
+     node took it, and released it only on a new turn, the run at its prompt, or a fetch. So (a) a notice the node
+     **refused** (herdr-core's `if: working` refusing a program that turned blocked, or any send failure) left its items
+     due again but the mark held, and nothing more went out for the rest of the turn; and (b) after an **accepted**
+     notice, messages arriving later in the same turn were never announced until it ended, unless the agent fetched.
+     A 30-minute turn is the case where this matters. Regression tests that fail on v0.1.23:
+     `TestNotifierQueuesEachNewBatchIntoAWorkingTurn` (refused) and `TestNotifierNoticesANewBatchAfterAnAcceptedNotice`.
+  4. **Watchdog: not the cause.** Its "tool call in flight" guard counts SpaceMan tool calls only (the MCP dispatcher),
+     not Bash or other local tools, and a control making tool calls is not stalled; it nudges once per working turn.
+  5. **Node: honours `working`.** `inputGate` maps it to `GateQueued`; a refusal is acknowledged as rejected with a
+     reason, which central treated as "due again" for the items but (3) kept the run's mark.
+  That space's central rows (read for the investigation) then showed: notices to its control were typed and accepted at
+  the turn's start (16:10Z) and mid-turn (16:21Z); **no message to control was created** from 16:21Z until after the
+  turn; later messages became available 52–77 s after they were created, which fits the one-per-turn mark and the
+  minute. The reported waste was the workers: they had **finished** between 15:10Z and 15:55Z (tasks control set to
+  done) and sat idle with their runs open until control stopped them at 16:34Z, and nothing told control about them.
+  The hand-back check (ADR-0099 addendum) covers only a task still `running`. No log line recorded queued, held or
+  refused notices, so refusals could not be confirmed either way.
+- **Decision:**
+  1. **The mark lasts only while the notice is in flight.** The notifier records the notice's command with the mark and
+     releases it when the node answers (`OnCommandAck`, after commit), as well as on a new turn, the run at its prompt,
+     or a fetch. A refused notice is retried at the next sweep; after an accepted one, the next **new** batch is noticed.
+     Items an accepted notice announced are available and are not noticed again, so a turn gets one notice per new batch.
+     The mark is set inside the queueing transaction, so a node ack cannot land before it. **Accepted exposure
+     (operator's explicit decision, 2026-12-04, "accept one per minute"):** the cadence stays at most one typed notice per
+     run per minute, so up to 60 typed sends in a 60-minute working turn (ADR-0110: at most 1 per turn), each with a
+     race window of about 250 ms (6 of 33 timed sends in the live test) onto a permission prompt (THREAT_MODEL T-62,
+     LIMITATIONS). It does not apply where prompts cannot appear (auto mode, allow rules, SpaceMan's PermissionRequest
+     hook denying). `notice_while_working: 0` is the off switch.
+     Unchanged: at most one notice per run per minute, never while one is unanswered, and every ADR-0110 guard (Claude
+     Code only, `working` with no kind, herdr-core `if: working`, never blocked, a dialog kind or flag, a takeover, a
+     usage-limit wait, a run not running; the switch `notice_while_working`).
+  2. **The watchdog's nudges are unchanged** (one per working turn, released by a SpaceMan tool call).
+  3. **Finished workers left open.** The watchdog tells control when a live worker run has sat idle for
+     `worker_idle_watchdog_minutes` while its task is done, failed or cancelled, asking it to stop the run with
+     `spaceman_worker_stop` or give it its next step, and reminds it once more when the run is still open and idle as
+     long again (message keys per run, task and status). The notices are messages, so they reach a working control as
+     queued notices too. A task in review is left out: it is already backlog for control, and its worker may be needed
+     for changes. Nothing is typed into the worker. Where a run has several tasks, a running one wins, then any other open
+     one, then a finished one, for every worker check. A run idle with an account-level failure class gets the stuck notice
+     only, not this one. The notice is not yet gated on `worker_stop_after_handback_minutes` (feat/worker-autostop must add that).
+  4. **Diagnosable notices.** Central logs each queued notice (run, command, working flag, counts; Info), each input
+     the node refused with the node's fixed reason (Info), and, at Debug, why a candidate was held (rate limit, in
+     flight, mid-turn with the switch off). The node logs each refused `run.input` with its reason. Never the text.
+     The node's "accepted" means herdr-core pasted the line and pressed Enter, not that the model read it: Claude Code
+     shows a line taken mid-turn as a `❯ SpaceMan:` prompt line and hands it to the model with the next tool result.
+- **Alternatives:** keeping one notice per turn and only releasing the mark on a refusal: messages arriving later in a
+  long turn would still wait for its end. Stopping finished workers automatically: control may still want them, so it
+  is told instead. *(Amended by ADR-0120: auto-stop is added, on by default; the notice remains for the statuses auto-stop
+  does not stop, and for every finished worker when `worker_stop_after_handback_minutes` is 0.)*
+- **Consequences:** a long working turn learns of each new batch within about a minute of it arriving (once the running
+  tool returns). The accepted risk of ADR-0110 now applies per new batch rather than per turn, still at most once a
+  minute per run; `notice_while_working: 0` turns it off. Control hears of idle finished workers once per task status.
+  The mark is still in central's memory: a restart may add one more notice.
+- **Tests:** `internal/messages` `TestNotifierQueuesEachNewBatchIntoAWorkingTurn`,
+  `TestNotifierNoticesANewBatchAfterAnAcceptedNotice`, `TestNotifierQueuesIntoWorkingClaudeTurn` (unchanged: one notice
+  while unanswered); `internal/control` `TestFinishedWorkerToldOnce`, `TestFinishedWorkerGuards`. Simulated only.
+
 ## 2. Open items and unresolved contracts
 
 | ID | Item | Blocks | Plan |
@@ -9322,3 +9399,117 @@
 | K-16 | Usage-limit behaviour not verified live (`docs/contracts/harnesses.md`, "Claude Code usage limits"): `--resume` with a **different real claude.ai account** (only different tokens against a fake API were tried; the binary has an `account_switch` auto-continue cancel); whether SpaceMan's interrupt counts as `ctrl_c` and cancels the auto-continue timer; auto-continue across a node agent restart that adopts the process; the `seven_day_opus` and `seven_day_sonnet` kinds; whether Claude Code reports OSC 7501 `error` (rather than `idle` or `done`) when a turn ends at a limit (the node scans on all three, so detection doesn't depend on it). A real limit can't be forced. Also unverified: how a real `--resume` of a parked session fails (a missing or unreadable session file), which UL-7 treats as a run that ends `failed` or `exited` before its first turn and restarts once in a fresh session (simulated only). | SM-RUN-004, SM-RUN-005 (real evidence) | Failover (ADR-0079 decision 8, off by default) is checked with two real accounts before it is relied on (T6/T7); the rest is recorded when a live limit is observed on a SpaceMan run. None had been observed when the work was documented (UL-12, 2026-11-14). ADR-0079 never interrupts a keep-alive run and parks by ending the process, so neither design path depends on the timer questions |
 | K-17 | Account switching not verified with **two real claude.ai accounts** (ADR-0090; plan S-1, T1): `--resume` of a session under a different real account; `oauthAccount` in `.claude.json` after the change; whether the status line shows the new account's `rate_limits`; whether `StopFailure` and `Notification` fire as documented at a real limit (only if one can be reached cheaply). The Codex half (plan S-2, C1) is separate. Two subscription tokens come from the operator out of band; no token, email or account identity goes into the repository, logs or attachments. | SM-RUN-007, SM-ACCT-007 (real evidence) | Recorded in `docs/contracts/harnesses.md` when plan T1 runs. Until then the switch is implemented and simulated only (AGENTS.md status rules). Covers the switch path of K-16 |
 | K-18 | Failover on a refused account and the transient-error retry (ADR-0111) not verified with a **real** refused account or a real API error: how Claude Code reports `authentication_failed`, `oauth_org_not_allowed`, `account_on_hold`, `billing_error`, `overloaded` and `server_error` through StopFailure in a live session; whether the program stays idle or exits after one; whether a typed retry prompt continues the turn. None was seen on the node in the 14 days before the change (2026-11-30). | SM-RUN-007 (real evidence) | Recorded in `docs/contracts/harnesses.md` when one is observed. Until then the hold, the move and the retry are implemented and simulated only (fake reports, fake clock) |
+
+### ADR-0120 — SpaceMan stops a finished worker run after it sat idle past hand-back (`worker_stop_after_handback_minutes`)
+
+- **Status:** Accepted, 2026-12-04 (operator decision: "build it, default 5 minutes"). Implemented and tested with simulated
+  evidence (control unit tests with a fake clock, an app-level test with a scripted node).
+- **Context:** SpaceMan never ended a worker run after its task left `running`. Workers that handed back (review,
+  blocked, done) sat idle at their prompt until control called `worker_stop`; in one space eight accumulated, each
+  holding a slot of `max_concurrent_runs` and a live program.
+- **Amends:** ADR-0119, whose alternatives rejected "stopping finished workers automatically" (control may still want
+  them). That stays true for the time before the limit: a worker is stopped only after it sat idle N minutes with its
+  task handed back, the stop is an interrupt that keeps the worktree and session, and control can launch the worker
+  again. The finished-worker notice of ADR-0119 is gated by this ADR (decision 6).
+- **Decision:**
+  1. **A limit.** `worker_stop_after_handback_minutes`: installation default 5, 0 turns it off, range 0–1,440 (like
+     `worker_idle_watchdog_minutes`), overridable per space, shown on the Limits page and in the API and docs.
+  2. **A sweep in the control watchdog.** After the hand-back check, each pass looks at the space's live worker runs
+     (kind `worker`; control, dreamer and KB runs are never touched). A run is in a *finished stretch* while all of
+     these hold: it is wanted and observed `running`; its program is `idle` or `done` with none of its SpaceMan tool
+     calls in flight (the hand-back check's notion; a dialog reports blocked and counts as working); it has finished at
+     least one turn; it has no open usage limit, no open human action it asked and no takeover; no unanswered question
+     to control while its task is `blocked`; and its task is in `review`, `blocked`, `done`, `failed` or `cancelled`, or
+     no task is assigned to it any more (deleted or reassigned). **Review is deliberate:** a worker whose task waits in
+     review is stopped too. This was approved by the operator (human action hum_01m911mkgfetn9ny6myrnkvpeh); the cost is
+     that a reviewer who wants changes launches a worker again, which the review notice and the consequences below say.
+     With several tasks assigned to one run, the run is judged by the one `tasksByRun` picks (a running task wins, so a
+     run holding a running task and a review task is not stopped). A task that is `running` again, or any other status
+     (a preempted task is ready again), is not a hand-back.
+  3. **The stretch ends** when any of these change: the task, its status or version; the run's finished turns; or a
+     guard stops holding. The clock starts at the first pass that sees the stretch (after a restart of central it
+     starts over: nothing is stored).
+   4. **The stop.** At `N` minutes the watchdog reads the run again (it must still be idle at the same turn, unlimited
+      and not taken over, with its task still handed back: a task that is running again keeps the run), and not while
+      SpaceMan is already moving the run (an armed account switch or a limit wait; the stretch stays) and calls
+      `fleet.StopRun` in mode `interrupt` with the reason "auto-stop: task handed back", as actor `system:worker-autostop`,
+      so the stop is audited, counted and published like any stop. The worktree and the session stay.
+  5. **One notification per pass.** Control gets one message, "Stopped N finished worker runs", listing each run, its
+     role and its task and status; it is not sent when nothing was stopped.
+  6. **Every finished worker is stopped or reported.** The finished-worker notice (ADR-0119: done, failed, cancelled)
+     fires only for a status auto-stop does not stop, or when `worker_stop_after_handback_minutes` is 0; with auto-stop
+     on, those statuses are covered, so the notice stays quiet and the stop's own notice is sent instead. A worker held
+     back by a guard (a dialog, a takeover, a limit) is reported by neither: it is not finished from SpaceMan's view.
+- **Rejected:** stopping on the task's status change itself (a worker often still writes its closing message after
+  setting review, and control may send it back to `running`); a separate timer per run like control's idle stop
+  (the watchdog's pass already reads the state, and a timer would not see a task change); `kill` (an interrupt
+  lets the program leave cleanly).
+- **Consequences:** the default of 5 minutes means a handed-back worker disappears from the live list shortly after
+  review. A reviewer that wants to ask the worker something has about five minutes, then launches a worker for the task
+  again. A blocked worker with an open question to control is held (the clock starts once the answer is delivered or the
+  question is no longer open), so it is not stopped while waiting for its answer. A blocked worker whose question is
+  never answered (or a request that is only read) is never auto-stopped. Setting the limit to 0 restores the old
+  behavior. A provider that lists the limits explicitly needs a follow-up to expose the new key.
+
+### ADR-0121 — Disk usage per space and node: an hourly node scan, reported to central and shown on the Usage page
+
+- **Status:** Accepted, 2026-12-05. The operator answered plan §9 on 2026-12-04 with the proposed defaults. Implemented in #499, #500, #501, #502 and #503; this decision's documentation is T5. Operator request: "list how much disk each space
+  uses on a node; a periodic calculation, for example hourly, is enough; also in the usage would be great to see" (the
+  message was cut off there; read as "show it on the Usage page"). Plan and task breakdown:
+  `docs/plans/2026-12-04-space-disk-usage.md`. Its §9 questions were answered on 2026-12-04; the answers are below.
+- **Operator answers (2026-12-04):** every §9 question took its proposed default. (Q1) a Disk view on `/usage` and a card on each space's Usage page, with no alerts or quotas; (Q2) the interval in node agent config, `disk_usage.interval`, default 1 h; (Q3) one daily total per (node, space), kept 90 days, shown as a trend line; (Q4) categories only; (Q5) space:read for the per-space view, node:read for node-level figures; (Q6) retained copies node-level; (Q7) no control tool; (Q8) no alerts.
+- **Context:** a node keeps each space's data in several places under its data directory: the space folder
+  (`spaces/<workdir>/`: configured repositories, `worktrees/`, `work/`, `dreams/`, and `instances/<id>/` with each
+  instance's Claude Code and Codex folders and saved attachments), role memory (`memory/<space_id>/`), Claude Code auto
+  memory (`automemory/<space_id>/`), run folders (`runs/<run_id>/`) and Claude Code scratch folders under `tmp/`. The
+  rest is the node's own (managed harness versions, journal, retained copies of moved spaces, relocation spools). Nothing
+  measures any of it: the only size SpaceMan reports is the managed Claude Code cache (`HarnessInfo.CacheBytes`).
+- **Decision:**
+  1. **What counts per space.** Eight categories, each attributed by path, never by content: `repositories` (the space
+     folder minus the reserved folders below), `worktrees`, `work` (`work/` and `dreams/`), `sessions` (each instance's
+     `claude/projects` and `codex/sessions`: transcripts), `harness` (the rest of each instance's `claude` and `codex`
+     folders: caches, plugins, file history, shell snapshots), `attachments`, `memory` (`memory/<space_id>` plus
+     `automemory/<space_id>`) and `runs` (`runs/<run_id>` of the space's runs in the node journal, plus the space's
+     Claude Code scratch folders in `tmp/` when the folder name maps to exactly one space). Everything else is
+     **node-level** and reported separately: `harness_versions`, `journal`, `retained`, `relocations`, `tmp` (what
+     maps to no single space), `unattributed` (space folders, memory and run folders no known space owns) and `other`
+     (top-level folders SpaceMan does not create, such as an operator's tool caches), plus the file system's size and
+     free space. Every figure is allocated bytes (`st_blocks`, what `du` shows) with a file count.
+  2. **How the node measures.** One node-wide timer (not one per space, SM-ARCH-004): a scan every
+     `disk_usage.interval` (agent config, default 1 h, 0 turns it off, 10 min to 24 h), the first one 2–7 minutes after
+     the agent starts. The walk is one goroutine locked to its OS thread with idle I/O priority (`ioprio_set`
+     `IOPRIO_CLASS_IDLE` on Linux; throttling only elsewhere) and the lowest CPU priority for that thread, an entry rate
+     limit, and a time budget (`disk_usage.budget`, default 10 min). It uses `lstat` only and never opens a file or
+     follows a symbolic link, counts an inode with several links once per scan (by device and inode), does not cross
+     into another file system (device number differs from the data directory's), and uses an explicit stack, not
+     recursion. A scan that runs out of budget, or hits an unreadable folder, reports what it measured and marks the
+     affected categories incomplete; a timer never starts a scan while one runs.
+  3. **Protocol.** Minor 20: `disk.usage` (node → central), a snapshot of the whole node, sent only on a session that
+     negotiated minor ≥ 20, unacknowledged. The node keeps the latest snapshot in memory and sends it again after each
+     welcome when it is younger than the interval, so a reconnect or a central restart does not wait for the next scan.
+     Older nodes never send it; older centrals never receive it. Unknown categories are dropped by central (counted, not
+     stored), so a newer node can add one without breaking an older central.
+  4. **Storage.** Central keeps the latest value per (node, space, category), plus per node the last scan's times,
+     completeness and file system size and free space. A snapshot replaces all of that node's rows in one transaction.
+     Built: one total per (node, space) per UTC day, kept 90 days (`disk_usage_daily`, pruned by retention).
+  5. **API.** Read-only operations: `get-space-disk-usage` (`GET /spaces/{space_id}/disk-usage`, space:read), `get-space-disk-usage-history` (`GET /spaces/{space_id}/disk-usage/history?days=`, space:read), `list-disk-usage` (`GET /disk-usage`: the spaces the caller can read, and nothing else), and `get-node-disk-usage` (`GET /nodes/{node_id}/disk-usage`, node:read: node-level categories, file system figures, and the spaces the caller can read by name, with the rest folded into one "Other spaces" total with no ID or name). CLI commands (`spaceman disk-usage`, `space disk-usage`, `space disk-usage-history`, `node disk-usage`), Telegram and admin MCP classes as for every operation. No agent tool (Q7).
+  6. **Web.** The Usage page gets a Disk view (per space and node, a breakdown by category, the age of the measurement,
+     incomplete and stale marks); a space's Usage page shows its own disk usage; node-level figures show for node:read.
+  7. **No Terraform data source** (plan §7).
+- **Security:** a report is untrusted node data, like a repository report: central validates the IDs, the categories
+  (allowlist) and the bounds (non-negative sizes, at most 1,000 spaces per report, 4 MiB envelope) and never logs a
+  path. The scan reads only metadata, as the agent's own user, under the data directory, so it reaches nothing a run
+  could not already read; folder trees an agent builds (millions of files, deep nesting, hard links, symbolic links,
+  FIFOs, mount points) can only make one scan incomplete. Disk figures reveal only sizes, and node-level figures need
+  node:read. Not a relaxation of any requirement.
+- **Rejected:** central polling nodes (a command per space per hour, against SM-ARCH-004 and more traffic); `du` as a
+  subprocess (no hard-link set across folders, no budget, and its output is paths); live or inotify-based tracking (the
+  operator asked for a periodic value; inotify cannot watch large trees cheaply); measuring apparent size (sparse and
+  compressed files would mislead; allocated bytes is what fills a disk); per-file or per-folder detail beyond the
+  categories (plan §9, Q4).
+- **Consequences:** an extra metadata walk per hour per node, bounded by the budget and at idle I/O priority. The figures
+  are up to one interval old (the UI shows the age), and a file hard-linked between two spaces counts for the first one
+  walked (fixed order, documented).
+- **Refined while building (review of #499–#503; the decisions are unchanged):** central accepts at most one disk report per node per minute (`fleet.DiskUsageMinGap`), with one in flight and one pending, the newest wins; the node sends at most one every 90 s, measured from the end of the write (`diskSendGap`). Central drops invalid entries and counts them (`dropped`) instead of refusing the report. A space's bytes count for it only while it is placed on, moving to, or has runs or repositories on the reporting node; otherwise they are `unattributed`. `get-node-disk-usage` folds the spaces the caller cannot read into one "Other spaces" entry with no ID and no name. The newest trend day is incomplete until every node that reported the day before has reported it. Interval 0 sends one empty `off` report, which replaces the node's figures. The walk keeps one frame per folder level, so its memory grows with depth. The scan metrics are on a private registry and are not served.
+- **Evidence (Accepted):** #499 (T1: protocol minor 20, store, service, hub dispatch, retention): `internal/proto` `TestDiskUsageReportValidate`; `internal/diskusage` `TestReportReplaces`, `TestOlderReportIgnored`, `TestUnknownCategoriesDropped`, `TestUnknownWorkdirGoesToUnattributed`; `internal/fleet` `TestPurgeSpaceDeletesDiskUsage`, `TestDiskUsageReportDispatch`, `TestDiskUsageMinGap`, `TestDiskUsageFloodKeepsOneInFlightAndNewest`; `internal/retention` `diskusage_test.go`. #501 (T2: scanner, walk, attribution, send and resend, config): `internal/agent` `TestDiskWalkCategories`, `TestDiskWalkSkipsOtherMount`, `TestDiskWalkStopNeverWrongComplete`, `TestDiskWalkStopDuringReopenNeverWrongComplete`, `TestDiskWalkThreadPriority`, `TestDiskUsageOff`, `TestDiskUsageSendGap`, `TestDiskUsageNoOverlap`, `TestDiskUsageShutdownCancels`; `internal/app` `TestDiskUsageEndToEnd`; `BenchmarkDiskWalk`. #500 (T3: operations, permissions, stale, empty states): `internal/app` `TestDiskUsageAPIPermissions`, `TestDiskUsageAPIStale`, `TestDiskUsageNodeViewPartialRead`, `TestDiskUsageHistoryDaysTakeEffect`, `TestDiskUsageRules`. #502 (test-only follow-ups for #500). #503 (T4: web): `web/src/features/usage/DiskUsage.test.tsx`, `SpaceUsage.test.tsx`, `web/e2e/usage-disk.spec.ts`. T5 (this documentation): `make site-verify` (generated API, CLI and configuration references have no drift; Mermaid check) and `make traceability`.
+- **Not verified:** a run on a real node or with a real harness (the tests use an in-process agent or fakes); the non-Linux walk (not built or tested); the scan metrics (not served, so not checked end to end).

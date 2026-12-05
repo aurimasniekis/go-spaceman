@@ -111,6 +111,7 @@ export default withMermaid(
             { text: 'Upgrade and rollback', link: '/operators/upgrade' },
             { text: 'Sign-in and access', link: '/operators/access' },
             { text: 'Nodes and leases', link: '/operators/nodes' },
+            { text: 'Disk usage', link: '/operators/disk-usage' },
             { text: 'Relocating a space', link: '/operators/relocation' },
             { text: 'Accounts', link: '/operators/accounts' },
             { text: 'Managed Claude Code', link: '/operators/claude-code' },

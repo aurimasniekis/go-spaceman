@@ -118,3 +118,15 @@ func (svc *Service) rollUpBuckets(ctx context.Context, now time.Time) (int64, er
 	}
 	return total, ctx.Err()
 }
+
+// pruneDiskUsageDaily deletes the daily disk usage totals of whole UTC days older than DiskUsageDailyDays (ADR-0121).
+func (svc *Service) pruneDiskUsageDaily(ctx context.Context) (int64, error) {
+	cut := svc.o.Clock.Now().UTC().Add(-DiskUsageDailyDays * day).Truncate(day).UnixMicro()
+	var n int64
+	err := svc.s.W().TxNamed(ctx, "retention.disk_usage_daily", func(tx *store.Tx) error {
+		var err error
+		n, err = tx.Q.DeleteDiskUsageDailyBefore(ctx, cut)
+		return err
+	})
+	return n, err
+}

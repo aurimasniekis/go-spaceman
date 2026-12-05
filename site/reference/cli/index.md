@@ -43,6 +43,7 @@ Every command accepts these.
 | [`spaceman attachment`](./attachment) | A space's attachments: upload, show and download (--space) |
 | [`spaceman audit`](./audit) | The audit log: list and verify the hash chain |
 | [`spaceman backup`](./backup) | Create, list, verify and restore sealed backups (docs: site/operators/backup.md) |
+| [`spaceman disk-usage`](./disk-usage) | Disk usage per space and node from the nodes' latest scans (not live) |
 | [`spaceman docs`](./docs) | Generate documentation |
 | [`spaceman dream`](./dream) | Dream configurations of a space: list, create, update, start and runs (--space) |
 | [`spaceman event`](./event) | Events: Pulse connections, templates and subscriptions |

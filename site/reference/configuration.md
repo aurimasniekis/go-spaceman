@@ -197,6 +197,7 @@ Holds the installation defaults of the limits model (SM-LIMIT-001, ADR-0036). Sp
 | `limits.notice_while_working` | `1` | `SPACEMAN_LIMITS_NOTICE_WHILE_WORKING` | Also types notices and watchdog reminders into a Claude Code run in the middle of a turn, which queues them (ADR-0110; 1: on, the default; 0: only at the prompt). Accepted risk: a permission prompt that opens just as a notice is typed is answered by it. |
 | `limits.worker_start_watchdog_minutes` | `10` | `SPACEMAN_LIMITS_WORKER_START_WATCHDOG_MINUTES` | How long a running worker run's program may go without connecting to SpaceMan (loading its SpaceMan tools or calling one) after it started before control is notified (0: off; default 10; at most 1440). |
 | `limits.worker_idle_watchdog_minutes` | `10` | `SPACEMAN_LIMITS_WORKER_IDLE_WATCHDOG_MINUTES` | How long a live worker run may sit idle with its task still running, without handing it back or messaging control, before SpaceMan reminds it in its terminal; as long again and control is notified. Also how long a run may stay at a usage limit past its known reset and the park grace, or idle with an account-level failure class and no running task, before control is notified (0: off; default 10; at most 1440). |
+| `limits.worker_stop_after_handback_minutes` | `5` | `SPACEMAN_LIMITS_WORKER_STOP_AFTER_HANDBACK_MINUTES` | How long a live worker run may sit idle at its prompt after its task left running (review, blocked, done, or gone) before SpaceMan stops it and tells control (0: never; default 5; at most 1440). |
 | `limits.terminal_cols` | `0` | `SPACEMAN_LIMITS_TERMINAL_COLS` | The width new runs' terminals are held at (ADR-0075): 40-400 columns, or 0 (the default) for the node's runner.terminal_size. A size applies only when terminal_rows is set too. |
 | `limits.terminal_rows` | `0` | `SPACEMAN_LIMITS_TERMINAL_ROWS` | The height new runs' terminals are held at: 10-200 rows, or 0 (the default) for the node's runner.terminal_size. A size applies only when terminal_cols is set too. |
 | `limits.usage_limit_failover` | `0` | `SPACEMAN_LIMITS_USAGE_LIMIT_FAILOVER` | Lets a launch or resume whose account is held at a usage limit use another account bound to the space for the same harness that is not held (1: on; 0: off, the default). A space routed through an LLM gateway never falls back to a direct account (ADR-0079 decision 8). |
@@ -303,4 +304,14 @@ Configures role memory on the node (ADR-0025).
 | Key | Default | Environment | Description |
 |---|---|---|---|
 | `memory.fast_forward` | `true` | `SPACEMAN_AGENT_MEMORY_FAST_FORWARD` | Moves the memory checkouts of live runs that are between turns onto the role's newest shared memory after another instance or a dream published, and refreshes a checkout at run start under the same checks (ADR-0094). Off: neither, and run start refreshes as before. Default on. |
+
+### `disk_usage`
+
+Configures the node's disk usage measurement (ADR-0121): one walk of the data directory per interval, at idle I/O priority, reporting each space's size by category to central.
+
+| Key | Default | Environment | Description |
+|---|---|---|---|
+| `disk_usage.interval` | `1h0m0s` | `SPACEMAN_AGENT_DISK_USAGE_INTERVAL` | How often the node measures its data directory: the next scan starts this long after the previous one started (10m to 24h; default 1h). 0 turns the measurement off; central then shows it as off for this node. |
+| `disk_usage.budget` | `10m0s` | `SPACEMAN_AGENT_DISK_USAGE_BUDGET` | Bounds one scan: a scan still running after it stops and reports what it measured, marked incomplete (1m to 1h and at most interval; default 10m). |
+| `disk_usage.max_entries_per_second` | `20000` | `SPACEMAN_AGENT_DISK_USAGE_MAX_ENTRIES_PER_SECOND` | Caps how many files and folders a scan reads per second, to keep its load low (0: no cap; default 20000). |
 
