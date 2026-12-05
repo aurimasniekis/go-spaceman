@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+## [0.1.25] - 2026-12-05
+
+This release merges the per-space and per-node disk usage measurement (ADR-0121), the worker auto-stop after hand-back (ADR-0120) and the notice fix for a working turn (ADR-0119). **Upgrade central and the node agents: both need it.** Central applies migration `0077_disk_usage` on start (forward-only; it adds the tables `disk_usage`, `disk_usage_scans` and `disk_usage_daily`, so take a backup first). Node protocol minor 20 carries `disk.usage`, and a node reports disk usage only to a central that negotiates it. The node agents have the new configuration keys `disk_usage.*` (`interval` is 1h by default; 0 turns the measurement off), and the new space limit `worker_stop_after_handback_minutes` (installation default 5; 0 turns it off) stops a finished worker run five minutes after its task leaves `running`.
+
 ### Fixed
 
 - A repeated stop of a run is no longer dropped: every stop request, including each reconcile stop, gets its own
@@ -3081,7 +3085,8 @@ First release candidate (pre-release; not production-ready, see docs/RELEASE_REA
 - Product contract (`docs/GOAL.md`), architectural decisions, execution plan, requirement traceability matrix and verified dependency
   contracts for herdr-core, Pulse, go-pulse-github, Porch, Hallpass, Claude Code and Codex.
 
-[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.24...HEAD
+[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.25...HEAD
+[0.1.25]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.24...v0.1.25
 [0.1.24]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.23...v0.1.24
 [0.1.23]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.22...v0.1.23
 [0.1.22]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.21...v0.1.22
