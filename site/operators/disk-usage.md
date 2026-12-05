@@ -86,16 +86,16 @@ disk_usage:
   max_entries_per_second: 20000
 ```
 
-The agent reads its configuration when it starts, so restart it after a change. With `interval: 0` the node sends one empty
-report marked off. Central then shows the measurement as off for that node, and the report replaces the node's earlier
+`max_entries_per_second: 0` means no cap. The agent reads its configuration when it starts, so restart it after a change. With `interval: 0` the node sends one empty report marked off, and again after each reconnect. Central then shows the measurement as off for that node, and the report replaces the node's earlier
 figures, so none are shown. The interval must be between 10 minutes and 24 hours when it is not 0; the budget must be
 between 1 minute and 1 hour and no more than the interval.
 
 ## Who sees what
 
 - **One space**: `space:read` in that space shows its own figures, on its Usage page and in `get-space-disk-usage`.
-- **Across spaces**: the Disk view and `list-disk-usage` show the spaces you can read. The spaces you cannot read are folded
-  into one **Other spaces** entry with no ID and no name, so the totals still add up.
+- **Across spaces**: `list-disk-usage` and the Disk view's space rows show the spaces you can read, and nothing else.
+  `get-node-disk-usage` and the node cards (`node:read`) list the spaces you can read by name and fold the rest into one
+  **Other spaces** total, with no ID and no name, so the node's total still adds up.
 - **Node-level figures**: the categories that belong to no space, the file system figures and the scan's counters need
   `node:read`, as on the node card and in `get-node-disk-usage`.
 - **Deleted spaces** keep their figures until the next scan, with an empty name.
