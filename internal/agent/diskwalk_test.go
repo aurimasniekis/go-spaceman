@@ -435,6 +435,30 @@ func TestDiskWalkUnsearchableFolder(t *testing.T) {
 			t.Errorf("tmp %+v unattributed %+v", rep.Node[proto.DiskTmp], rep.Node[proto.DiskUnattributed])
 		}
 	})
+	// spaces/ itself cannot be opened: no scratch folder in tmp/ can be told from a space's, so the node's tmp and every
+	// space's runs are incomplete too.
+	t.Run("spaces cannot be opened", func(t *testing.T) {
+		root := dskTree(t)
+		s := filepath.Join(root, "spaces")
+		if err := os.Chmod(s, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(s, 0o755) })
+		rep, res := dskScan(t, dskTreeInput(root))
+		alpha := dskSpace(t, rep, dskSpaceA, "alpha")
+		if alpha.Categories[proto.DiskRuns].Complete || alpha.Categories[proto.DiskRepositories].Complete {
+			t.Errorf("runs %+v repositories %+v", alpha.Categories[proto.DiskRuns], alpha.Categories[proto.DiskRepositories])
+		}
+		if rep.Node[proto.DiskTmp].Complete || rep.Node[proto.DiskUnattributed].Complete || rep.Complete {
+			t.Errorf("tmp %+v unattributed %+v complete %v", rep.Node[proto.DiskTmp], rep.Node[proto.DiskUnattributed], rep.Complete)
+		}
+		if !rep.Node[proto.DiskJournal].Complete {
+			t.Errorf("journal %+v", rep.Node[proto.DiskJournal])
+		}
+		if len(res.errs) == 0 {
+			t.Error("no error counted")
+		}
+	})
 }
 
 // A real budget expiry: the report is incomplete.

@@ -46,6 +46,7 @@ type diskWalker struct {
 	deadline time.Time
 	rate     int
 	statDev  func(name string, dev uint64) uint64
+	statMnt  func(name string, mnt uint64) uint64
 
 	entries, skippedMounts int64
 	// ops counts entries and folder reopens: the budget, the rate cap and cancellation are checked every diskCheckEvery ops.
@@ -67,7 +68,7 @@ func walkDisk(ctx context.Context, in diskInput) diskResult {
 	if now == nil {
 		now = time.Now
 	}
-	w := &diskWalker{ctx: ctx, a: newDiskAttr(in), now: now, rate: in.rate, statDev: in.statDev,
+	w := &diskWalker{ctx: ctx, a: newDiskAttr(in), now: now, rate: in.rate, statDev: in.statDev, statMnt: in.statMnt,
 		links: map[[2]uint64]struct{}{}, errs: map[string]int{}, buf: make([]byte, 32<<10)}
 	w.start = now()
 	w.deadline = w.start.Add(in.budget)
@@ -102,6 +103,8 @@ func (w *diskWalker) walk() {
 	w.rootDev, w.rootMnt, w.rootHasMnt = st.dev, st.mnt, st.hasMnt
 	w.entries++
 	root := &diskFrame{fd: fd, mode: mRoot, fig: &w.a.node[nodeOther], dev: st.dev, ino: st.ino}
+	// The path of the walk is kept as frames, one per level of depth: memory grows with the depth of the tree (a few
+	// hundred bytes a level; the 10,000-level test covers it), not with a path length, and the depth is not bounded.
 	stack := []*diskFrame{root}
 	defer func() {
 		for _, f := range stack {
@@ -181,7 +184,7 @@ func (w *diskWalker) open(parent int, k diskKid) (*diskFrame, error) {
 		return nil, err
 	}
 	st, err := fstatFd(fd)
-	if err == nil && (st.dev != k.dev || st.ino != k.ino || !st.dir || w.otherMount(st)) {
+	if err == nil && (st.dev != k.dev || st.ino != k.ino || !st.dir || w.otherMount(k.name, st)) {
 		err = errChanged
 	}
 	if err != nil {
@@ -191,7 +194,10 @@ func (w *diskWalker) open(parent int, k diskKid) (*diskFrame, error) {
 	return &diskFrame{name: k.name, dev: k.dev, ino: k.ino, fd: fd, mode: k.mode, fig: k.fig, e: k.e}, nil
 }
 
-func (w *diskWalker) otherMount(st dstat) bool {
+func (w *diskWalker) otherMount(name string, st dstat) bool {
+	if w.statMnt != nil && st.hasMnt {
+		st.mnt = w.statMnt(name, st.mnt)
+	}
 	return st.hasMnt && w.rootHasMnt && st.mnt != w.rootMnt
 }
 
@@ -215,7 +221,7 @@ func (w *diskWalker) ensureOpen(stack []*diskFrame) ([]*diskFrame, bool) {
 		fd, err := diskOpenat(stack[j-1].fd, f.name, dirOpenFlags)
 		if err == nil {
 			st, serr := fstatFd(fd)
-			if serr != nil || st.dev != f.dev || st.ino != f.ino || w.otherMount(st) {
+			if serr != nil || st.dev != f.dev || st.ino != f.ino || w.otherMount(f.name, st) {
 				_ = unix.Close(fd)
 				err = errChanged
 			}
@@ -306,7 +312,7 @@ func (w *diskWalker) entry(f *diskFrame, name string) {
 	if w.statDev != nil {
 		dev = w.statDev(name, dev)
 	}
-	if dev != w.rootDev || w.otherMount(st) {
+	if dev != w.rootDev || w.otherMount(name, st) {
 		w.skippedMounts++ // another file system or mount: not this disk's, and never crossed
 		return
 	}

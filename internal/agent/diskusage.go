@@ -52,8 +52,10 @@ type DiskUsageOptions struct {
 
 // diskSendGap is the shortest time between two disk.usage reports on one connection: central drops a report that comes
 // within a minute of the last one it accepted from the session (fleet.DiskUsageMinGap), so a scan that ends right after
-// the resend that followed a welcome waits out the gap instead. A variable for tests.
-var diskSendGap = 61 * time.Second
+// the resend that followed a welcome waits out the gap instead. The gap is measured from the end of the write (central
+// stamps a report when it reads it), and is 90 s so that a slow write or a clock step never lands a report inside
+// central's minute. A variable for tests.
+var diskSendGap = 90 * time.Second
 
 // diskCheckEvery is how many entries the walk reads between two looks at the clock (budget, rate, cancellation).
 var diskCheckEvery int64 = 1000
@@ -77,6 +79,8 @@ type diskState struct {
 	scans atomic.Int64
 	// statDev, when set, replaces an entry's device number (tests simulate a mount point with it).
 	statDev func(name string, dev uint64) uint64
+	// statMnt, when set, replaces a folder's mount ID where the kernel gives one (tests simulate a bind mount with it).
+	statMnt func(name string, mnt uint64) uint64
 	// walkStarted, when set, runs on the walk's locked thread before it reads anything (tests).
 	walkStarted func()
 
@@ -86,6 +90,8 @@ type diskState struct {
 	sentConn *websocket.Conn
 	sentAt   time.Time
 	timer    *time.Timer
+	// sending is a write in flight (sentAt is taken when it ends); sendAgain asks for another send once it has.
+	sending, sendAgain bool
 }
 
 func (a *Agent) diskMetrics() *metrics.AgentDisk {
@@ -229,7 +235,7 @@ func (a *Agent) diskInputs(ctx context.Context) (diskInput, error) {
 	for _, r := range runs {
 		in.runs[r.RunID] = r.SpaceID
 	}
-	in.statDev = a.disk.statDev
+	in.statDev, in.statMnt = a.disk.statDev, a.disk.statMnt
 	in.started = a.disk.walkStarted
 	return in, nil
 }
@@ -289,6 +295,11 @@ func (a *Agent) sendDiskUsage() {
 		a.disk.mu.Unlock()
 		return
 	}
+	if a.disk.sending {
+		a.disk.sendAgain = true // a newer report waits for the write in flight, then for the gap
+		a.disk.mu.Unlock()
+		return
+	}
 	if a.disk.sentConn == conn {
 		if wait := time.Until(a.disk.sentAt.Add(diskSendGap)); wait > 0 {
 			if a.disk.timer == nil {
@@ -303,11 +314,23 @@ func (a *Agent) sendDiskUsage() {
 			return
 		}
 	}
-	a.disk.sentConn, a.disk.sentAt = conn, time.Now()
+	a.disk.sending = true
 	body := *rep
 	a.disk.mu.Unlock()
-	if err := a.sendOn(ctx, conn, proto.TypeDiskUsage, body); err != nil {
+	err := a.sendOn(ctx, conn, proto.TypeDiskUsage, body)
+	a.disk.mu.Lock()
+	a.disk.sending = false
+	again := a.disk.sendAgain
+	a.disk.sendAgain = false
+	if err == nil {
+		a.disk.sentConn, a.disk.sentAt = conn, time.Now() // after the write: the gap counts from when central can have read it
+	}
+	a.disk.mu.Unlock()
+	if err != nil {
 		a.log.Debug("disk usage report not sent; sent again after the next welcome", obs.Err(err))
+	}
+	if again {
+		a.sendDiskUsage()
 	}
 }
 
@@ -388,6 +411,7 @@ type diskInput struct {
 	budget   time.Duration
 	rate     int
 	statDev  func(name string, dev uint64) uint64
+	statMnt  func(name string, mnt uint64) uint64
 	started  func()
 	now      func() time.Time // nil: time.Now
 	// beforeOpen, when set, runs before the walk opens a subfolder it listed (tests change the tree there).
@@ -626,6 +650,10 @@ func (d *diskAttr) reach(m dmode, fig *diskFig, e *diskEntry, f func(*diskFig)) 
 			f(&d.wild[c])
 		}
 		f(&d.node[nodeUnattributed])
+		// A space folder that cannot be listed hides its Claude Code scratch folders too: tmp/ can no longer tell whose
+		// they are, so they go to the node's tmp, and each space's runs lack that share.
+		f(&d.wild[catRuns])
+		f(&d.node[nodeTmp])
 	case mSpace:
 		for _, c := range []int{catRepositories, catWorktrees, catWork, catSessions, catHarness, catAttachments} {
 			f(&e.cats[c])
