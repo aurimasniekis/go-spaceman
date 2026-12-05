@@ -12,7 +12,7 @@ const LABELS: Record<string, string> = {
 }
 export const categoryLabel = (name: string) => LABELS[name] ?? name
 
-/** Runs sit past the shared slots, so they get a colour of their own, apart from the neutral one of an unknown category. 4.2:1 on the light and 7.5:1 on the dark surface. */
+/** Runs sit past the shared slots, so they get a colour of their own, apart from the neutral one of an unknown category. 4.35:1 on the light card and 6.09:1 on the dark card. */
 export const RUNS_SLOT = ['#00859b', '#2bb5cc'] as const
 
 /** The colour of a category by its place in the fixed order; a category the page does not know is neutral. The legend always names it. */
@@ -46,20 +46,25 @@ const DAY_MS = 86_400_000
 /**
  * The daily totals of a space summed over its nodes, one point per day, oldest first. A day on which a node that reported
  * both before and after it is missing is marked incomplete: its sum would dip by that node's share, so it is not drawn.
+ * The newest day is also incomplete when a node reported the day before but not yet this one: its scan of today is still
+ * to come, so the sum would dip the same way until it lands.
  */
 export function dailyTotals(days: DiskUsageDay[]): { day: string; bytes: number; complete: boolean }[] {
   const m = new Map<string, number>()
-  const byNode = new Map<string, Set<string>>()
+  const byNode = new Map<string, Set<number>>()
   for (const d of days) {
     m.set(d.day, (m.get(d.day) ?? 0) + d.total_bytes)
-    const s = byNode.get(d.node_id) ?? new Set<string>()
-    s.add(d.day)
+    const s = byNode.get(d.node_id) ?? new Set<number>()
+    s.add(Date.parse(d.day))
     byNode.set(d.node_id, s)
   }
-  const spans = [...byNode.values()].map((s) => { const l = [...s].map((x) => Date.parse(x)); return { s, lo: Math.min(...l), hi: Math.max(...l) } })
+  const newest = Math.max(...[...m.keys()].map((x) => Date.parse(x)))
+  const spans = [...byNode.values()].map((s) => ({ s, lo: Math.min(...s), hi: Math.max(...s) }))
+  const scanningToday = spans.some((n) => n.s.has(newest - DAY_MS) && !n.s.has(newest))
   return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([day, bytes]) => {
     const t = Date.parse(day)
-    return { day, bytes, complete: spans.every((n) => t < n.lo || t > n.hi || n.s.has(day)) }
+    const missing = spans.some((n) => t >= n.lo && t <= n.hi && !n.s.has(t))
+    return { day, bytes, complete: !missing && !(t === newest && scanningToday) }
   })
 }
 

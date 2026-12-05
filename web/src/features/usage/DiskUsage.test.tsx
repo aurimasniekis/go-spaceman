@@ -58,8 +58,9 @@ describe('disk helpers', () => {
     expect(ids('node')).toEqual(['spc_anod_1', 'spc_bnod_1', 'spc_anod_2'])
   })
   it('sums the daily totals over nodes, oldest first', () => {
+    // b reported day 1 but not day 2 yet, so day 2 is incomplete (not drawn) rather than a dip.
     expect(dailyTotals([{ day: '2026-11-02T00:00:00Z', node_id: 'a', total_bytes: 5 }, { day: '2026-11-01T00:00:00Z', node_id: 'a', total_bytes: 1 }, { day: '2026-11-01T00:00:00Z', node_id: 'b', total_bytes: 2 }]))
-      .toEqual([{ day: '2026-11-01T00:00:00Z', bytes: 3, complete: true }, { day: '2026-11-02T00:00:00Z', bytes: 5, complete: true }])
+      .toEqual([{ day: '2026-11-01T00:00:00Z', bytes: 3, complete: true }, { day: '2026-11-02T00:00:00Z', bytes: 5, complete: false }])
   })
   it('reads the URL defensively', () => {
     expect(parseDiskSearch({ sort: 'bogus', node: ' a, a,b ', space: 5 })).toEqual({ node: 'a,b' })
@@ -156,7 +157,19 @@ describe('disk helpers, gaps and colours', () => {
   it('marks a day a node is missing from as incomplete, but not days before a node started or after it stopped', () => {
     const days = [...hist('a', [1, 2, 3]), ...hist('b', [1, 3]), ...hist('c', [3])]
     expect(dailyTotals(days).map((p) => [p.day.slice(8, 10), p.complete])).toEqual([['01', true], ['02', false], ['03', true]])
-    expect(dailyTotals([...hist('a', [1, 2, 3]), ...hist('b', [2])]).every((p) => p.complete)).toBe(true)
+    // b stopped after day 2: the days after its last one are not missing, and the newest day only counts a node that reported the day before it.
+    expect(dailyTotals([...hist('a', [1, 2, 3, 4]), ...hist('b', [2])]).every((p) => p.complete)).toBe(true)
+    expect(dailyTotals([...hist('a', [1, 2, 3]), ...hist('b', [2])]).map((p) => p.complete)).toEqual([true, true, false])
+  })
+  it('leaves the newest day incomplete while a node that reported the day before has not reported it yet', () => {
+    const gib = (d: number, node: string) => ({ day: DAY(d), node_id: node, total_bytes: 10 * GiB })
+    const pts = dailyTotals([gib(1, 'a'), gib(1, 'b'), gib(2, 'a'), gib(2, 'b'), gib(3, 'a')])
+    expect(pts.map((p) => [p.day.slice(8, 10), p.bytes / GiB, p.complete])).toEqual([['01', 20, true], ['02', 20, true], ['03', 10, false]])
+    // The last point is not drawn: the line ends at day 2 instead of dipping to 10 GiB on day 3.
+    const { container } = renderTrend([gib(1, 'a'), gib(1, 'b'), gib(2, 'a'), gib(2, 'b'), gib(3, 'a')])
+    const segs = within(container).getAllByTestId('disk-trend-segment')
+    expect(segs).toHaveLength(1)
+    expect(segs[0]!.getAttribute('points')!.split(' ')).toHaveLength(2)
   })
   it('splits the trend at a missing or incomplete day', () => {
     const pt = (d: number, complete = true) => ({ day: DAY(d), bytes: d, complete })
