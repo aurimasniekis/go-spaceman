@@ -172,6 +172,8 @@ func TestDiskUsageSendGap(t *testing.T) {
 	runAgent(t, a, fc)
 	first := fc.nextDisk(t, 10*time.Second)
 	sentAt := time.Now()
+	// The first scan sends its report before it clears its running flag.
+	waitUntil(t, "the first scan ended", func() bool { return !a.disk.scanning.Load() })
 	if !a.runDiskScan(context.Background()) {
 		t.Fatal("scan skipped")
 	}
