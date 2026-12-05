@@ -55,6 +55,9 @@ export const keys = {
   accountWindows: (space: string) => ['account-windows', space] as const,
   usageSeries: (space: string, params: string) => ['usage-series', space, params] as const,
   allAccountWindows: ['account-windows', 'all'] as const,
+  diskUsage: ['disk-usage'] as const,
+  spaceDiskUsage: (space: string) => ['disk-usage', 'space', space] as const,
+  spaceDiskHistory: (space: string) => ['disk-usage', 'history', space] as const,
   /** Messages to operators across every readable space (Needs you → Messages); the change feed refreshes it. */
   operatorMessages: ['operator-messages'] as const,
   messages: (space: string) => ['messages', space] as const,
@@ -492,6 +495,30 @@ async function usagePage(space: string | undefined, q: UsageQuery, cursor: strin
   }
   return unwrap(await api.GET('/usage/series', { params: { query: { ...q, cursor, limit: 200 } }, signal }))
 }
+
+/** Disk usage per (space, node) the caller can read, with the per-node view for node:read (ADR-0121). Hourly data: refetched every few minutes. */
+export const useDiskUsage = () =>
+  useQuery({
+    queryKey: keys.diskUsage,
+    queryFn: async ({ signal }) => unwrap(await api.GET('/disk-usage', { signal })),
+    refetchInterval: 5 * 60_000,
+  })
+
+/** A space's disk usage on each node that reported it. */
+export const useSpaceDiskUsage = (space: string) =>
+  useQuery({
+    queryKey: keys.spaceDiskUsage(space),
+    queryFn: async ({ signal }) => unwrap(await api.GET('/spaces/{space_id}/disk-usage', { params: { path: { space_id: space } }, signal })).items ?? [],
+    refetchInterval: 5 * 60_000,
+  })
+
+/** A space's daily disk usage totals per node, oldest first (90 days at most). */
+export const useSpaceDiskHistory = (space: string) =>
+  useQuery({
+    queryKey: keys.spaceDiskHistory(space),
+    queryFn: async ({ signal }) => unwrap(await api.GET('/spaces/{space_id}/disk-usage/history', { params: { path: { space_id: space }, query: { days: 90 } }, signal })).items ?? [],
+    refetchInterval: 5 * 60_000,
+  })
 
 /** The latest windows and open usage limits of every account bound to a space the caller reads. */
 export const useAllAccountWindows = (enabled = true) =>

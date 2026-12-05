@@ -215,12 +215,20 @@ func runCmd(g *globals) *cobra.Command {
 				AgentBinary:     self, BridgeSocket: filepath.Join(filepath.Dir(cfg.Runner.Socket), "bridge.sock"), Capacity: cfg.Capacity, JournalRetention: cfg.JournalRetention.D(),
 				NoMemoryFastForward: noMemoryFastForward(cfg), EnvPassthrough: cfg.Harness.EnvPassthrough,
 				ReconnectMax: cfg.Central.ReconnectMax.D(), Log: log, DefaultCols: defCols, DefaultRows: defRows, Claude: claude,
+				DiskUsage: diskUsageOptions(cfg),
 			})
 			log.Info("spaceman-agent starting", slog.String("central", cfg.Central.URL), slog.String("hc_core", client.Hello().Core.ID),
 				slog.String("hc_version", client.Hello().Version))
 			return a.Run(ctx)
 		},
 	}
+}
+
+// diskUsageOptions maps disk_usage (ADR-0121) to the agent option; interval 0 keeps the option, so the node reports the
+// measurement as off.
+func diskUsageOptions(cfg *config.AgentConfig) *agent.DiskUsageOptions {
+	return &agent.DiskUsageOptions{Interval: cfg.DiskUsage.Interval.D(), Budget: cfg.DiskUsage.Budget.D(),
+		MaxEntriesPerSecond: cfg.DiskUsage.MaxEntriesPerSecond}
 }
 
 // noMemoryFastForward maps memory.fast_forward (ADR-0094's kill switch) to the agent option, which is its negation.

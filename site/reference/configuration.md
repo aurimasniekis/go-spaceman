@@ -305,3 +305,13 @@ Configures role memory on the node (ADR-0025).
 |---|---|---|---|
 | `memory.fast_forward` | `true` | `SPACEMAN_AGENT_MEMORY_FAST_FORWARD` | Moves the memory checkouts of live runs that are between turns onto the role's newest shared memory after another instance or a dream published, and refreshes a checkout at run start under the same checks (ADR-0094). Off: neither, and run start refreshes as before. Default on. |
 
+### `disk_usage`
+
+Configures the node's disk usage measurement (ADR-0121): one walk of the data directory per interval, at idle I/O priority, reporting each space's size by category to central.
+
+| Key | Default | Environment | Description |
+|---|---|---|---|
+| `disk_usage.interval` | `1h0m0s` | `SPACEMAN_AGENT_DISK_USAGE_INTERVAL` | How often the node measures its data directory: the next scan starts this long after the previous one started (10m to 24h; default 1h). 0 turns the measurement off; central then shows it as off for this node. |
+| `disk_usage.budget` | `10m0s` | `SPACEMAN_AGENT_DISK_USAGE_BUDGET` | Bounds one scan: a scan still running after it stops and reports what it measured, marked incomplete (1m to 1h and at most interval; default 10m). |
+| `disk_usage.max_entries_per_second` | `20000` | `SPACEMAN_AGENT_DISK_USAGE_MAX_ENTRIES_PER_SECOND` | Caps how many files and folders a scan reads per second, to keep its load low (0: no cap; default 20000). |
+

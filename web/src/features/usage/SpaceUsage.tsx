@@ -1,5 +1,7 @@
+import { Stack } from '@mantine/core'
 import { useMemo, useState } from 'react'
 import { useSpaceAccounts } from '@/api/queries'
+import { SpaceDiskCard } from './SpaceDiskCard'
 import { UsageExplorer } from './UsageExplorer'
 import type { UsageSearch } from './state'
 
@@ -11,5 +13,10 @@ export function SpaceUsage({ spaceId }: { spaceId: string }) {
   const [search, setSearch] = useState<UsageSearch>({})
   const accounts = useSpaceAccounts(spaceId)
   const names = useMemo(() => Object.fromEntries((accounts.data ?? []).map((a) => [a.account_id, a.name ?? ''])), [accounts.data])
-  return <UsageExplorer spaceId={spaceId} search={search} onSearch={setSearch} names={names} />
+  return (
+    <Stack gap="md">
+      <UsageExplorer spaceId={spaceId} search={search} onSearch={setSearch} names={names} />
+      <SpaceDiskCard spaceId={spaceId} />
+    </Stack>
+  )
 }

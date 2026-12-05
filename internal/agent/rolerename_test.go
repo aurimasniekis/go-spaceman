@@ -667,8 +667,8 @@ func TestRoleRenameLateCheckpointWritesNothing(t *testing.T) {
 
 // The hello advertises the minor this agent implements, not whatever proto.MaxMinor becomes after a later central-side bump.
 func TestAgentMaxMinorPinned(t *testing.T) {
-	if agentMaxMinor != proto.MinorRecordingGone {
-		t.Fatalf("agentMaxMinor %d, want %d (raise it with the code that speaks the new minor, never set it to proto.MaxMinor)", agentMaxMinor, proto.MinorRecordingGone)
+	if agentMaxMinor != proto.MinorDiskUsage {
+		t.Fatalf("agentMaxMinor %d, want %d (raise it with the code that speaks the new minor, never set it to proto.MaxMinor)", agentMaxMinor, proto.MinorDiskUsage)
 	}
 	if agentMaxMinor > proto.MaxMinor {
 		t.Fatalf("agentMaxMinor %d above proto.MaxMinor %d", agentMaxMinor, proto.MaxMinor)
@@ -678,9 +678,7 @@ func TestAgentMaxMinorPinned(t *testing.T) {
 // centralOnlyMinors lists protocol minors above agentMaxMinor that central speaks and this agent deliberately does not.
 // Add a minor here, with the reason, only when the agent has no work for it; otherwise raise agentMaxMinor with the code.
 // An empty list is the norm: a central bump without the agent bump (the 0.1.17 worktree-removal outage) must fail here.
-var centralOnlyMinors = map[int]string{
-	proto.MinorDiskUsage: "disk usage scanner (ADR-0121 T2) is not built yet; T2 raises agentMaxMinor and removes this entry",
-}
+var centralOnlyMinors = map[int]string{}
 
 // Every minor central accepts is either advertised by the agent or explicitly declared central-only.
 func TestAgentMaxMinorCoversCentralMinors(t *testing.T) {

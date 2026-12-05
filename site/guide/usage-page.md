@@ -21,11 +21,27 @@ page adds the view across spaces.
 The range, grouping and filters are in the page's address. A view can be linked to and survives a reload. When grouped by
 space, a space row opens that space's [Usage page](/guide/usage), which also offers the 90-day range.
 
+## Disk
+
+`/usage?view=disk` (the **Disk** switch) shows the disk space each space uses on each node, from the node's own periodic
+scan: figures are up to one scan interval old, never live. A row has the total, the categories as a bar with a legend,
+how long ago it was measured, and an **off**, **stale** or **incomplete** flag where one applies. Sort by total, space or node;
+selecting a space or node filters by it. With `node:read`, one card per node adds the file system, the node-level
+categories and the total of the spaces you cannot read, shown as "Other spaces". A space's own Usage page has a Disk card
+with a 90-day trend.
+
+<Shot name="usage-disk" alt="The Disk view of the Usage page: one row per space and node with the category bar, the measurement age and a stale flag, and a node card with the file system and the other-spaces total" caption="Disk usage per space and node" />
+
 ## Who sees what
 
 Anyone with `run:read` in at least one space can open the page. Rows and totals cover only the spaces you can read, and
 an account's name appears only when it is bound to one of them, directly or through a role pool. The API and the CLI
 follow the same rule.
+
+The Disk view follows its own rule: a space's figures need `space:read` in that space, and its space rows show only the spaces
+you can read, and nothing else. The node-level figures need `node:read`: the node cards list the spaces you can read and fold
+the rest into one "Other spaces" total with no ID or name. See
+[Disk usage](/operators/disk-usage).
 
 <Shot name="usage-page" alt="The Usage page across spaces: tokens per day stacked by space, totals with the estimated cost, the not-counted runs note, the table and the accounts' usage windows" caption="Usage across the spaces you can read" />
 

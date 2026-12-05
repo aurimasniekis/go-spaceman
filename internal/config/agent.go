@@ -27,6 +27,21 @@ type AgentConfig struct {
 	// (30 days to 1 year; default 30 days, the harness pin window of ADR-0077).
 	JournalRetention Duration          `yaml:"journal_retention"`
 	Memory           AgentMemoryConfig `yaml:"memory"`
+	DiskUsage        DiskUsageConfig   `yaml:"disk_usage"`
+}
+
+// DiskUsageConfig configures the node's disk usage measurement (ADR-0121): one walk of the data directory per interval,
+// at idle I/O priority, reporting each space's size by category to central.
+type DiskUsageConfig struct {
+	// Interval is how often the node measures its data directory: the next scan starts this long after the previous one
+	// started (10m to 24h; default 1h). 0 turns the measurement off; central then shows it as off for this node.
+	Interval Duration `yaml:"interval"`
+	// Budget bounds one scan: a scan still running after it stops and reports what it measured, marked incomplete (1m to
+	// 1h and at most interval; default 10m).
+	Budget Duration `yaml:"budget"`
+	// MaxEntriesPerSecond caps how many files and folders a scan reads per second, to keep its load low (0: no cap;
+	// default 20000).
+	MaxEntriesPerSecond int `yaml:"max_entries_per_second"`
 }
 
 // AgentMemoryConfig configures role memory on the node (ADR-0025).
