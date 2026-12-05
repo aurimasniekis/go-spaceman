@@ -98,6 +98,13 @@ async function launch(page: Page, path: string, enforced = true) {
 }
 
 async function clean(page: Page) {
+  // Wait for CSS transitions and animations to finish: axe samples colors, and a fade in mid-flight gives blended ones
+  // (a contrast ratio between 3.8 and 4.5 that changes from run to run).
+  await page.waitForFunction(async () => {
+    const running = document.getAnimations().filter((a) => a.playState === 'running')
+    await Promise.all(running.map((a) => a.finished.catch(() => undefined)))
+    return document.getAnimations().every((a) => a.playState !== 'running')
+  })
   const res = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze()
   expect(res.violations.map((v) => `${v.id}: ${v.nodes.slice(0, 2).map((n) => n.target.join(' ') + ' ' + (n.any[0]?.message ?? '')).join(' | ')}`)).toEqual([])
   // No sideways scrolling of the page at 390 px.
