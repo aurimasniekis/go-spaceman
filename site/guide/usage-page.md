@@ -38,6 +38,10 @@ Anyone with `run:read` in at least one space can open the page. Rows and totals 
 an account's name appears only when it is bound to one of them, directly or through a role pool. The API and the CLI
 follow the same rule.
 
+The Disk view follows its own rule: a space's figures need `space:read` in that space, the node-level figures need
+`node:read`, and the spaces you cannot read are folded into one "Other spaces" total with no ID or name. See
+[Disk usage](/operators/disk-usage).
+
 <Shot name="usage-page" alt="The Usage page across spaces: tokens per day stacked by space, totals with the estimated cost, the not-counted runs note, the table and the accounts' usage windows" caption="Usage across the spaces you can read" />
 
 ## API and CLI

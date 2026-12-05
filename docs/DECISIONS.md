@@ -9453,10 +9453,11 @@
 
 ### ADR-0121 — Disk usage per space and node: an hourly node scan, reported to central and shown on the Usage page
 
-- **Status:** Proposed, 2026-12-04 (design only; nothing implemented). Operator request: "list how much disk each space
+- **Status:** Accepted, 2026-12-05. The operator answered plan §9 on 2026-12-04 with the proposed defaults. Implemented in #499, #500, #501, #502 and #503; this decision's documentation is T5. Operator request: "list how much disk each space
   uses on a node; a periodic calculation, for example hourly, is enough; also in the usage would be great to see" (the
   message was cut off there; read as "show it on the Usage page"). Plan and task breakdown:
-  `docs/plans/2026-12-04-space-disk-usage.md`. The open questions in its §9 go to the operator before the build starts.
+  `docs/plans/2026-12-04-space-disk-usage.md`. Its §9 questions were answered on 2026-12-04; the answers are below.
+- **Operator answers (2026-12-04):** every §9 question took its proposed default. (Q1) a Disk view on `/usage` and a card on each space's Usage page, with no alerts or quotas; (Q2) the interval in node agent config, `disk_usage.interval`, default 1 h; (Q3) one daily total per (node, space), kept 90 days, shown as a trend line; (Q4) categories only; (Q5) space:read for the per-space view, node:read for node-level figures; (Q6) retained copies node-level; (Q7) no control tool; (Q8) no alerts.
 - **Context:** a node keeps each space's data in several places under its data directory: the space folder
   (`spaces/<workdir>/`: configured repositories, `worktrees/`, `work/`, `dreams/`, and `instances/<id>/` with each
   instance's Claude Code and Codex folders and saved attachments), role memory (`memory/<space_id>/`), Claude Code auto
@@ -9490,11 +9491,8 @@
      stored), so a newer node can add one without breaking an older central.
   4. **Storage.** Central keeps the latest value per (node, space, category), plus per node the last scan's times,
      completeness and file system size and free space. A snapshot replaces all of that node's rows in one transaction.
-     A small history, one total per (node, space) per day kept 90 days, is optional (plan §9, Q3).
-  5. **API.** `GET /spaces/{space_id}/disk-usage` (space:read in the space), `GET /disk-usage` (every space the caller
-     can read, like the Usage page's scope), `GET /nodes/{node_id}/disk-usage` (node:read; node-level categories and
-     file system figures are only shown with node:read). Read-only; CLI commands, Telegram and admin MCP classes as for
-     every operation.
+     Built: one total per (node, space) per UTC day, kept 90 days (`disk_usage_daily`, pruned by retention).
+  5. **API.** Read-only operations: `get-space-disk-usage` (`GET /spaces/{space_id}/disk-usage`, space:read), `get-space-disk-usage-history` (`GET /spaces/{space_id}/disk-usage/history?days=`, space:read), `list-disk-usage` (`GET /disk-usage`: the spaces the caller can read, the others folded into one "Other spaces" entry), and `get-node-disk-usage` (`GET /nodes/{node_id}/disk-usage`, node:read: node-level categories and file system figures). CLI commands (`spaceman disk-usage`, `space disk-usage`, `space disk-usage-history`, `node disk-usage`), Telegram and admin MCP classes as for every operation. No agent tool (Q7).
   6. **Web.** The Usage page gets a Disk view (per space and node, a breakdown by category, the age of the measurement,
      incomplete and stale marks); a space's Usage page shows its own disk usage; node-level figures show for node:read.
   7. **No Terraform data source** (plan §7).
@@ -9512,3 +9510,6 @@
 - **Consequences:** an extra metadata walk per hour per node, bounded by the budget and at idle I/O priority. The figures
   are up to one interval old (the UI shows the age), and a file hard-linked between two spaces counts for the first one
   walked (fixed order, documented).
+- **Refined while building (review of #499–#503; the decisions are unchanged):** central accepts at most one disk report per node per minute (`fleet.DiskUsageMinGap`), with one in flight and one pending, the newest wins; the node sends at most one every 90 s, measured from the end of the write (`diskSendGap`). Central drops invalid entries and counts them (`dropped`) instead of refusing the report. A space's bytes count for it only while it is placed on, moving to, or has runs or repositories on the reporting node; otherwise they are `unattributed`. `get-node-disk-usage` folds the spaces the caller cannot read into one "Other spaces" entry with no ID and no name. The newest trend day is incomplete until every node that reported the day before has reported it. Interval 0 sends one empty `off` report, which replaces the node's figures. The walk keeps one frame per folder level, so its memory grows with depth. The scan metrics are on a private registry and are not served.
+- **Evidence (Accepted):** #499 (T1: protocol minor 20, store, service, hub dispatch, retention): `internal/proto` `TestDiskUsageReportValidate`; `internal/diskusage` `TestReportReplaces`, `TestOlderReportIgnored`, `TestUnknownCategoriesDropped`, `TestUnknownWorkdirGoesToUnattributed`; `internal/fleet` `TestPurgeSpaceDeletesDiskUsage`, `TestDiskUsageReportDispatch`, `TestDiskUsageMinGap`, `TestDiskUsageFloodKeepsOneInFlightAndNewest`; `internal/retention` `diskusage_test.go`. #501 (T2: scanner, walk, attribution, send and resend, config): `internal/agent` `TestDiskWalkCategories`, `TestDiskWalkSkipsOtherMount`, `TestDiskWalkStopNeverWrongComplete`, `TestDiskWalkStopDuringReopenNeverWrongComplete`, `TestDiskWalkThreadPriority`, `TestDiskUsageOff`, `TestDiskUsageSendGap`, `TestDiskUsageNoOverlap`, `TestDiskUsageShutdownCancels`; `internal/app` `TestDiskUsageEndToEnd`; `BenchmarkDiskWalk`. #500 (T3: operations, permissions, stale, empty states): `internal/app` `TestDiskUsageAPIPermissions`, `TestDiskUsageAPIStale`, `TestDiskUsageNodeViewPartialRead`, `TestDiskUsageHistoryDaysTakeEffect`, `TestDiskUsageRules`. #502 (test-only follow-ups for #500). #503 (T4: web): `web/src/features/usage/DiskUsage.test.tsx`, `SpaceUsage.test.tsx`, `web/e2e/usage-disk.spec.ts`. T5 (this documentation): `make site-verify` (generated API, CLI and configuration references have no drift; Mermaid check) and `make traceability`.
+- **Not verified:** a run on a real node or with a real harness (the tests use an in-process agent or fakes); the non-Linux walk (not built or tested); the scan metrics (not served, so not checked end to end).

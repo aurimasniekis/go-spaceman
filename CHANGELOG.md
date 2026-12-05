@@ -20,6 +20,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **Disk usage per space and node** (ADR-0121). Each node agent measures its data directory once per `disk_usage.interval` (1 hour by default; 0 turns it off), at idle I/O priority on Linux, and reports the allocated bytes of each space by category (repositories, worktrees, work, sessions, harness, attachments, memory, runs) and the node-level figures to central. The Usage page has a Disk view (`/usage?view=disk`), each space's Usage page a Disk card with a 90-day trend, and the read-only `list-disk-usage`, `get-space-disk-usage`, `get-space-disk-usage-history` and `get-node-disk-usage` operations have CLI commands. Figures are up to one interval old. A node sends its report only to a central that negotiates protocol minor 20 (this release); older pairs are unaffected. See [Disk usage](/operators/disk-usage).
 - **Control hears about idle workers whose task is finished** (ADR-0119). A live worker run that sits idle for
   `worker_idle_watchdog_minutes` (10 by default) while its task is done, failed or cancelled gets control one
   notification asking it to stop the run (`spaceman_worker_stop`) or give it its next step, and one reminder when the
