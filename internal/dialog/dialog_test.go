@@ -47,6 +47,8 @@ func TestReplayRecordedScreens(t *testing.T) {
 		{"lsp recommendation 2.1.317", "claude-2.1.317-lsp-recommendation.txt", claude("2.1.317"), Known, "claude.lsp_plugin_recommendation", SignalKnown, []string{"down", "enter"}, "not_now"},
 		{"lsp recommendation 2.1.317: too old to know", "claude-2.1.317-lsp-recommendation.txt", claude("2.1.316"), Unknown, UnknownID, SignalPrompt, nil, ""},
 		{"lsp recommendation: too old to know", "claude-2.1.336-lsp-recommendation.txt", claude("2.1.316"), Unknown, UnknownID, SignalPrompt, nil, ""},
+		{"auto mode environment teaching", "claude-2.1.317-auto-mode-env.txt", claude("2.1.317"), Known, "claude.auto_mode_env_onboarding", SignalKnown, []string{"down", "enter"}, "not_now"},
+		{"auto mode environment teaching: too old to know", "claude-2.1.317-auto-mode-env.txt", claude("2.1.316"), Unknown, UnknownID, SignalPrompt, nil, ""},
 		{"login: never", "claude-2.1.328-login.txt", claude("2.1.328"), Unknown, UnknownID, SignalNever, nil, ""},
 		{"permission: never", "claude-permission.txt", claude("2.1.328"), Unknown, UnknownID, SignalNever, nil, ""},
 		{"unknown dialog", "claude-unknown.txt", claude("9.9.9"), Unknown, UnknownID, SignalPrompt, nil, ""},
@@ -228,6 +230,24 @@ func TestEntryNeedsItsOptions(t *testing.T) {
 	s := strings.Replace(screen(t, "claude-2.1.328-code-mode.txt"), "   Yes, turn on Code Mode\n", "   Yes, turn on Code Mode\n   Yes, and allow everything\n", 1)
 	if r := Classify(s, c); r.Kind != Unknown || r.ID != UnknownID || r.Signal != SignalPrompt {
 		t.Fatalf("an extra option: %+v", r)
+	}
+}
+
+// The environment-teaching dialog is answered only with exactly its three options, and only ever with "Not now".
+func TestAutoModeEnvDialogNearMiss(t *testing.T) {
+	c := claude("2.1.317")
+	base := screen(t, "claude-2.1.317-auto-mode-env.txt")
+	for name, s := range map[string]string{
+		"an extra option":    strings.Replace(base, "   3. Don't show again\n", "   3. Don't show again\n   4. Always allow\n", 1),
+		"a different option": strings.Replace(base, "Not now", "Later", 1),
+		"another title":      strings.Replace(base, "Teach auto mode about your environment?", "Teach auto mode about your wallet?", 1),
+	} {
+		if r := Classify(s, c); r.Kind == Known || len(r.Keys) != 0 {
+			t.Fatalf("%s: answered: %+v", name, r)
+		}
+	}
+	if r := Classify(base, c); len(r.Keys) != 2 || r.Keys[0] != "down" || r.Keys[1] != "enter" {
+		t.Fatalf("keys must select option 2 only: %+v", r)
 	}
 }
 
