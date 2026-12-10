@@ -524,6 +524,10 @@ func claudeSeed(c Context, own map[string]any) map[string]any {
 		// Claude Code's "LSP plugin recommendation" dialog (a .rs, .go ... file opened) stops an unattended run mid-session.
 		// Option 4 of the dialog stores this key; it is read as `=== true` (strings of 2.1.336, not documented).
 		"lspRecommendationDisabled": true,
+		// Claude Code's "Teach auto mode about your environment?" dialog (auto mode, after repeated denials) stops an
+		// unattended run. "Don't show again" stores autoModeEnvSetup.dismissed, read as truthy (strings of 2.1.317, not
+		// documented). Only the dismissed flag is seeded, so the dialog's counters are kept.
+		"autoModeEnvSetup": map[string]any{"dismissed": true},
 	}
 	if claudeCodeModeOn(own) {
 		for _, k := range ClaudeCodeModeAcceptedKeys {

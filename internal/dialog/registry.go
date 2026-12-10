@@ -71,6 +71,20 @@ var Registry = []Entry{
 	lspEntry(lspNotNowOld),
 	lspEntry(lspNotNow),
 	{
+		// "Teach auto mode about your environment?" (auto mode, after repeated denials; strings of the 2.1.317 binary).
+		// A safety net for the .claude.json autoModeEnvSetup.dismissed seed. It answers "Not now", the one choice that
+		// starts nothing and stores only a snooze; never "Yes" (it starts the interactive environment-teaching flow, which
+		// scans sessions and the repo) or "Don't show again" (it writes the config). Esc also means "Not now". The fixed
+		// choice does not depend on screen text, and no never-answer line is exempted.
+		ID: "claude.auto_mode_env_onboarding", Harness: "claude-code", MinVersion: "2.1.317",
+		Text:    []string{"Teach auto mode about your environment?"},
+		Options: []string{"Yes ✔", "Not now", "Don't show again"}, // the default option carries a trailing check mark
+		Answer: func(d Dialog, _ Context) (Answer, bool) {
+			keys, ok := d.Select("Not now")
+			return Answer{Choice: "not_now", Keys: keys}, ok
+		},
+	},
+	{
 		// "Managed settings require approval" for an organisation's server-managed settings (ADR-0112, managed.go).
 		// Accepted only when every setting it lists is one the node's operator trusts
 		// (harness.claude.trusted_managed_settings) and the dialog is exactly a managed-settings approval; otherwise it
