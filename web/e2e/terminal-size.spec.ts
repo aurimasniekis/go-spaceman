@@ -63,6 +63,8 @@ test('resizing a live run terminal', async ({ page, browser, baseURL }) => {
   await page.setViewportSize({ width: 1280, height: 900 })
   await page.goto(runPath)
   await expect(page.getByText('Live · watch-only')).toBeVisible({ timeout: 20_000 })
+  // The run header names the account the run is on (the space default, so no stand-in mark).
+  await expect(page.getByTestId('run-header-account')).toHaveText('termsize-stub')
   const control = page.getByTestId('terminal-size')
   await expect(control).toHaveText(/Node default/)
   await expect(control).toBeEnabled()

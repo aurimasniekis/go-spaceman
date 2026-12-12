@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Added
+
+- **The run header shows the Claude account the run is on.** A chip with the account's display name (never its ID) sits
+  next to the state in the run and terminal header. A run on an account that is not the space's default for its harness
+  (a failover or switch stand-in) reads "name · stand-in", with a tooltip saying so. It follows an account switch and a
+  switch back without a reload, and shows nothing for other harnesses, runs without a named account, or viewers who
+  can't read the space's account names. No API change.
+
 ### Fixed
 
 - **Claude Code's "Teach auto mode about your environment?" dialog no longer stalls an unattended run.** The dialog
