@@ -303,3 +303,71 @@ func TestRolePoolRefusalNamesTheWayOut(t *testing.T) {
 		t.Fatalf("refusal %q", err)
 	}
 }
+
+// Preferred (ADR-0122): what a launch naming no account would choose with nothing avoided; homeAccount sends
+// an instance SpaceMan alone carried onto another account back there.
+func TestPreferred(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		bind     []Binding
+		pool     map[string][]string
+		disabled []string
+		role     string
+		want     []string
+	}{
+		{name: "the space default", bind: []Binding{{Name: "a"}, {Name: "b", Default: true}}, want: []string{"b"}},
+		{name: "equal priorities: still the default", bind: []Binding{{Name: "a", Default: true, Priority: 100}, {Name: "b", Priority: 100}}, want: []string{"a"}},
+		{name: "the only usable account", bind: []Binding{{Name: "a"}}, want: []string{"a"}},
+		{name: "several and no default: none", bind: []Binding{{Name: "a"}, {Name: "b"}}, want: nil},
+		{name: "disabled default: none", bind: []Binding{{Name: "a", Default: true}, {Name: "b"}, {Name: "c"}}, disabled: []string{"a"}, want: nil},
+		{name: "role pool: its best tier in binding order", bind: []Binding{{Name: "a", Default: true}, {Name: "b"}, {Name: "c"}, {Name: "d"}},
+			pool: map[string][]string{"rev": {"d=10", "b=10", "c=20"}}, role: "rev", want: []string{"b", "d"}},
+		{name: "role pool of disabled accounts: none", bind: []Binding{{Name: "a", Default: true}, {Name: "c"}},
+			pool: map[string][]string{"rev": {"c"}}, disabled: []string{"c"}, role: "rev", want: nil},
+		{name: "another role: the default", bind: []Binding{{Name: "a", Default: true}, {Name: "c"}}, pool: map[string][]string{"rev": {"c"}}, role: "dev",
+			want: []string{"a"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFx(t)
+			ids := map[string]string{}
+			var bs []Binding
+			for _, b := range c.bind {
+				a := f.add(b.Name, "claude_oauth_token", "tok-"+b.Name)
+				ids[b.Name] = a.ID
+				b.AccountID = a.ID
+				bs = append(bs, b)
+			}
+			_, err := f.svc.SetBindings(f.ctx, admin, "spc_a", bs)
+			must(t, err)
+			for role, names := range c.pool {
+				var es []PoolEntry
+				for _, n := range names {
+					nm, prio, _ := strings.Cut(n, "=")
+					p := 0
+					if prio != "" {
+						p, err = strconv.Atoi(prio)
+						must(t, err)
+					}
+					es = append(es, PoolEntry{AccountID: ids[nm], Priority: p})
+				}
+				_, err := f.svc.SetRolePool(f.ctx, admin, "spc_a", role, es, 0)
+				must(t, err)
+			}
+			for _, n := range c.disabled {
+				a, err := f.svc.Get(f.ctx, ids[n])
+				must(t, err)
+				_, err = f.svc.Update(f.ctx, admin, a.ID, a.Version, Input{Name: a.Name, Enabled: false})
+				must(t, err)
+			}
+			got, err := Preferred(f.ctx, f.s.R(), "spc_a", "claude-code", c.role)
+			must(t, err)
+			var names []string
+			for _, id := range got {
+				names = append(names, name(ids, id))
+			}
+			if fmt.Sprint(names) != fmt.Sprint(c.want) {
+				t.Fatalf("preferred %v, want %v", names, c.want)
+			}
+		})
+	}
+}

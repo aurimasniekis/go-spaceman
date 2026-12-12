@@ -6,6 +6,44 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+## [0.1.26] - 2026-12-12
+
+This release merges the run's Claude account chip in the run header, the control switch-back fix for an instance that stays on a second account (ADR-0122), the answer to Claude Code's auto-mode environment dialog, and the Go 1.27.5 and golang.org/x/net v0.64.0 security build. **Upgrade central and the node agents: both need it.** There are no migrations and no new configuration keys. The node protocol is unchanged (minor 20, as in v0.1.25), so a node and central keep negotiating as they did before.
+
+### Added
+
+- **The run header shows the Claude account the run is on.** A chip with the account's display name (never its ID) sits
+  next to the state in the run and terminal header. A run on an account that is not the space's default for its harness
+  (a failover or switch stand-in) reads "name · stand-in", with a tooltip saying so. A switch or failover parks the run and
+  starts a new run on the target account, so each run's chip shows the account that run is on: the new run shows the new
+  account, and the switch notice links to it. The chip shows nothing for other harnesses, runs without a named account, or
+  viewers who can't read the space's account names. No API change.
+
+### Fixed
+
+- **A control that SpaceMan kept on the second Claude account goes back to the default** (ADR-0122, amends ADR-0118).
+  The control auto-start, the supervisor's relaunch and limit-wait resumes name the last run's account. ADR-0118 looked
+  only at the instance's newest 25 runs. A control auto-started more often than that kept the stand-in for good, and so
+  did its idle switch-back, even though the failover was recorded. Now the walk pages back (50 runs a page, at most
+  2000). An instance whose every run, from its first, is SpaceMan's own launch on one account with no record has the
+  space's default (or the role pool's best accounts) as its home. Changing the space's default or a pool's best tier
+  therefore moves such an instance too. Central now logs each launch's account choice (`run account chosen`) and each
+  switch-back.
+- **Claude Code's "Teach auto mode about your environment?" dialog no longer stalls an unattended run.** The dialog
+  (options "Yes", "Not now", "Don't show again"; strings of Claude Code 2.1.317) appears in auto mode after repeated
+  denials. SpaceMan now seeds `autoModeEnvSetup.dismissed` in the run's `.claude.json`, and the dialog registry
+  answers "Not now" as a safety net: never "Yes" (it starts an environment-scanning flow) or "Don't show again".
+
+### Security
+
+- **Built with Go 1.27.5 and golang.org/x/net v0.64.0**, which fix the govulncheck findings GO-2026-7037, GO-2026-7038,
+  GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052 (HTTP/2 and `net/http`, `encoding/json`, `mime/multipart`
+  in the standard library; `ReverseProxy` trailers in `golang.org/x/net`). `govulncheck ./...` reports no
+  vulnerabilities again. If you build from source, use Go 1.27.5 or later.
+- **golang.org/x/crypto v0.60.0 no longer supports DSA (`ssh-dss`) keys.** The `ssh` package deprecated DSA keys and
+  certificates in v0.58 and removes them in v0.60, so an operator-supplied DSA key (a deploy key or a pinned host key, say)
+  no longer works. SpaceMan generates its repository keys as Ed25519, so nothing it creates is affected.
+
 ## [0.1.25] - 2026-12-05
 
 This release merges the per-space and per-node disk usage measurement (ADR-0121), the worker auto-stop after hand-back (ADR-0120) and the notice fix for a working turn (ADR-0119). **Upgrade central and the node agents: both need it.** Central applies migration `0077_disk_usage` on start (forward-only; it adds the tables `disk_usage`, `disk_usage_scans` and `disk_usage_daily`, so take a backup first). Node protocol minor 20 carries `disk.usage`, and a node reports disk usage only to a central that negotiates it. The node agents have the new configuration keys `disk_usage.*` (`interval` is 1h by default; 0 turns the measurement off), and the new space limit `worker_stop_after_handback_minutes` (installation default 5; 0 turns it off) stops a finished worker run five minutes after its task leaves `running`.
@@ -3085,7 +3123,8 @@ First release candidate (pre-release; not production-ready, see docs/RELEASE_REA
 - Product contract (`docs/GOAL.md`), architectural decisions, execution plan, requirement traceability matrix and verified dependency
   contracts for herdr-core, Pulse, go-pulse-github, Porch, Hallpass, Claude Code and Codex.
 
-[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.25...HEAD
+[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.26...HEAD
+[0.1.26]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.25...v0.1.26
 [0.1.25]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.24...v0.1.25
 [0.1.24]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.23...v0.1.24
 [0.1.23]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.22...v0.1.23

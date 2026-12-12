@@ -21,6 +21,7 @@ import { notifications } from '@mantine/notifications'
 import { changeListeners, type Change } from '@/api/watch'
 import { closeButtonProps, notifyError, notifyOk } from '@/lib/notify'
 import { RunLimitBadge } from '@/features/limits/LimitTime'
+import { RunAccountBadge } from './RunAccountBadge'
 import { RunDialogBadge } from './RunDialogBadge'
 import { harnessLabel, isBlockedOnDialog, isEnded, kindLabel, RunDot, runDuration, runStateText, agentMessageBody } from './runInfo'
 import { type Dependency, dependencyText, runHarnessVersion } from './harnessVersion'
@@ -138,6 +139,7 @@ export function RunWorkbench({ spaceId, run: r, mode, onMode, crumbs, inspectorD
           {isBlockedOnDialog(r)
             ? <RunDialogBadge run={r} testId="run-header-state" />
             : <Text size="sm" data-testid="run-header-state" style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>{runStateText(r, now)}</Text>}
+          <RunAccountBadge run={r} testId="run-header-account" />
           {!narrow && <RunLimitBadge run={r} now={now} />}
           {r.adopted && <Tooltip label="Adopted from the node after a restart"><Badge color="gray" variant="outline" style={{ flexShrink: 0 }}>adopted</Badge></Tooltip>}
         </Group>

@@ -694,6 +694,9 @@ func TestClaudeCodeModeSeed(t *testing.T) {
 			if seed["lspRecommendationDisabled"] != true {
 				t.Fatalf("seed does not disable LSP recommendations: %v", seed)
 			}
+			if env, _ := seed["autoModeEnvSetup"].(map[string]any); env["dismissed"] != true {
+				t.Fatalf("seed does not dismiss the auto mode environment dialog: %v", seed)
+			}
 			for _, k := range ClaudeCodeModeAcceptedKeys {
 				if got := seed[k] == true; got != tc.want {
 					t.Fatalf("%s = %v, want accepted=%v (seed %v)", k, seed[k], tc.want, seed)

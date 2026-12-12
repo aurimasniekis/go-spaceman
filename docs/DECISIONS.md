@@ -9259,6 +9259,7 @@
 
 - **Status:** Accepted, 2026-12-04 (v0.1.24). Amends ADR-0105 decision 1 and ADR-0079's restart and resume launches.
   Implemented and tested with simulated evidence only (fleet and control tests). Real two-account evidence stays K-17.
+  Decision 1 and its consequence are amended by ADR-0122 (the walk pages back; no record means the preferred account).
 - **Security-relevant because:** SpaceMan moves more runs between credentials than before: a run that failover put on a
   stand-in account at its launch now goes back like one a usage-limit switch moved, and SpaceMan's own restarts no
   longer keep a stand-in account by name. The target is still only the account the configuration chose (the home
@@ -9513,3 +9514,65 @@
 - **Refined while building (review of #499–#503; the decisions are unchanged):** central accepts at most one disk report per node per minute (`fleet.DiskUsageMinGap`), with one in flight and one pending, the newest wins; the node sends at most one every 90 s, measured from the end of the write (`diskSendGap`). Central drops invalid entries and counts them (`dropped`) instead of refusing the report. A space's bytes count for it only while it is placed on, moving to, or has runs or repositories on the reporting node; otherwise they are `unattributed`. `get-node-disk-usage` folds the spaces the caller cannot read into one "Other spaces" entry with no ID and no name. The newest trend day is incomplete until every node that reported the day before has reported it. Interval 0 sends one empty `off` report, which replaces the node's figures. The walk keeps one frame per folder level, so its memory grows with depth. The scan metrics are on a private registry and are not served.
 - **Evidence (Accepted):** #499 (T1: protocol minor 20, store, service, hub dispatch, retention): `internal/proto` `TestDiskUsageReportValidate`; `internal/diskusage` `TestReportReplaces`, `TestOlderReportIgnored`, `TestUnknownCategoriesDropped`, `TestUnknownWorkdirGoesToUnattributed`; `internal/fleet` `TestPurgeSpaceDeletesDiskUsage`, `TestDiskUsageReportDispatch`, `TestDiskUsageMinGap`, `TestDiskUsageFloodKeepsOneInFlightAndNewest`; `internal/retention` `diskusage_test.go`. #501 (T2: scanner, walk, attribution, send and resend, config): `internal/agent` `TestDiskWalkCategories`, `TestDiskWalkSkipsOtherMount`, `TestDiskWalkStopNeverWrongComplete`, `TestDiskWalkStopDuringReopenNeverWrongComplete`, `TestDiskWalkThreadPriority`, `TestDiskUsageOff`, `TestDiskUsageSendGap`, `TestDiskUsageNoOverlap`, `TestDiskUsageShutdownCancels`; `internal/app` `TestDiskUsageEndToEnd`; `BenchmarkDiskWalk`. #500 (T3: operations, permissions, stale, empty states): `internal/app` `TestDiskUsageAPIPermissions`, `TestDiskUsageAPIStale`, `TestDiskUsageNodeViewPartialRead`, `TestDiskUsageHistoryDaysTakeEffect`, `TestDiskUsageRules`. #502 (test-only follow-ups for #500). #503 (T4: web): `web/src/features/usage/DiskUsage.test.tsx`, `SpaceUsage.test.tsx`, `web/e2e/usage-disk.spec.ts`. T5 (this documentation): `make site-verify` (generated API, CLI and configuration references have no drift; Mermaid check) and `make traceability`.
 - **Not verified:** a run on a real node or with a real harness (the tests use an in-process agent or fakes); the non-Linux walk (not built or tested); the scan metrics (not served, so not checked end to end).
+
+### ADR-0122 — Paging the home walk back through an instance's runs, with a narrow fallback to the preferred account (security-relevant change)
+
+- **Status:** Accepted, 2026-12-12 (next/v0.1.26). Amends ADR-0118 decision 1 and its consequence ("otherwise it stays
+  until its next limit or an operator's relaunch"). Implemented and tested with simulated evidence only (fleet, control
+  and accounts tests). Real two-account evidence stays K-17.
+- **Security-relevant because:** SpaceMan moves more runs between credentials than before. An instance that SpaceMan
+  alone kept on a non-preferred account, with no record of why, now goes back to the account the configuration prefers
+  (the space's default, or the role pool's best tier). The target is still only an account the configuration chose,
+  and the move still needs failover and `usage_limit_switch_back` on, an eligible target and an idle point.
+- **Context (operator report, 2026-12-12, v0.1.25):** a space's control run (created by `system:control-autostart`)
+  ran on the space's second account. The default account, bound at the same priority
+  with no role pools, had two seven-day holds. The first, seen 2026-12-01 02:02:18Z from a run in another space, cleared
+  2026-12-03 19:02Z; that hold caused the 2026-12-01 failover. The second was seen 2026-12-09 10:01Z and cleared 2026-12-10
+  19:02Z. The control stayed on the second account after both. Every control auto-start of the instance since at least
+  2026-12-04 (81 runs) named the last run's account, the second one. None of their manifests has `account_failover` or
+  `account_home`. The instance's newest switch is the 2026-11-30 switch-back *to* the default account, so it names no
+  origin for the second one. The move itself *was* recorded: the first run on the second account (a control auto-start,
+  2026-12-01 02:02Z) carries `account_failover` {default → second, `usage_limit`}, a legitimate failover while another
+  space's run held the default account's seven-day limit. Only the later auto-starts, each naming the last run's account,
+  carry no record, and the 25-run walk could not see back to the first one. Central logged nothing about the account
+  choice. In the code:
+  1. `homeAccount` (`internal/fleet/accounthome.go`) read only the instance's newest 25 runs. All of them were
+     auto-starts with no evidence, so it returned "no home". `LaunchRun`'s `ReturnHome` (`runs.go`) then kept the named
+     stand-in, and the idle switch-back and the limit-wait job's pass (`switchBackOrigin`) never qualified the run.
+  2. ADR-0118 treated "no evidence" as "not a stand-in", so a stand-in carried forward by name pinned the instance
+     once the record was out of reach (the failover record was about 100 runs back, well within the cap below).
+  3. `namedSince` saw only the walk's first page, so a person's launch after a switch, more than 25 runs back, was
+     missed.
+- **Decision:**
+  1. **The walk pages back** (50 runs a page, at most 2000) through the instance's runs on `current`, newest first, with
+     ADR-0118's evidence and stops unchanged. `namedSince` reads every run since the switch. This alone fixes the
+     reported incident.
+  2. **No record at all means the preferred account (defence in depth, narrow).** Only when the walk reaches the
+     instance's *first* run, every run of the instance is on `current`, and each was SpaceMan's own launch (system or
+     policy actor) with no failover record: the account was carried forward by SpaceMan from the very start, with
+     nothing recording a choice. The home is then the account the pool prefers when nothing is avoided
+     (`accounts.Preferred`): the space's default for the harness, or its only usable account, when the role has no
+     pool; otherwise the role pool's usable accounts at its best priority. If `current` is one of those, it is not a
+     stand-in. A walk that hits its cap keeps the account.
+     It is safe because every sign of a choice still ends the walk with "no home": a run on another account (a
+     usage-limit round trip and its switch-back, an operator's switch, a person's relaunch elsewhere), a person's, a
+     token's or an agent's launch on `current`, and the operator's switch to it. An earlier draft also applied it when
+     the walk reached a run on another account; that overrode an account a person or operator had chosen after a
+     usage-limit round trip, and was dropped.
+  3. **The walk is bounded where it cannot matter.** The preferred accounts are computed first. When `current` is
+     one of them (an instance that never left its preferred account), decision 2 cannot apply and only one page of
+     runs, with only the columns the walk reads, is looked at.
+  4. A person's, a token's or an agent's launch on `current` is still a choice, and so is an operator switch to it.
+  5. **Central logs the account choice.** Every launch logs `run account chosen` with the account, the account the
+     launch named, and, when they differ, `account.home_from` or `account.failover_from` and its reason. A switch-back
+     logs `run switched back to its home account`.
+- **Rejected:** storing a home account per instance. It is new state to migrate, and it would have to be inferred from
+  the same history anyway. Dropping the account from SpaceMan's restarts was rejected again for the same reason as in
+  ADR-0118: an account a person named would be lost.
+- **Consequences:** such a control goes back to the default account at its next idle point after the upgrade, or within 10 minutes
+  through the job's pass, and later auto-starts start there. An instance moved off a non-preferred account by an
+  ADR-0111 account-failure switch stays where the switch put it: the walk reaches its run on the old account, which ends
+  it with no home. Changing the space's default account, or a role pool's best tier, moves an instance whose whole history
+  is SpaceMan's own auto-starts on one account to the new preferred account, at its next idle point or relaunch
+  (failover and switch-back on). Role pools with equal priorities keep their load spreading: every account of the best
+  tier is preferred.

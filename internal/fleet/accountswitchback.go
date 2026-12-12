@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 	"time"
 
+	"github.com/aurimasniekis/go-spaceman/internal/obs"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
@@ -193,7 +195,11 @@ func (svc *Service) switchBackTx(ctx context.Context, tx *store.Tx, r db.Run, wh
 	if err := svc.stopRunTx(ctx, tx, r, "interrupt", msg); err != nil {
 		return false, err
 	}
-	tx.AfterCommit(func() { svc.hub.Kick(r.NodeID) })
+	tx.AfterCommit(func() {
+		svc.opts.Log.Info("run switched back to its home account", slog.String(obs.FieldSpaceID, r.SpaceID), slog.String(obs.FieldRunID, r.ID),
+			slog.String("account.from", current), slog.String("account.to", origin), slog.String("reason", why))
+		svc.hub.Kick(r.NodeID)
+	})
 	return true, nil
 }
 

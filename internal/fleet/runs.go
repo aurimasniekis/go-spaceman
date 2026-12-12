@@ -222,6 +222,7 @@ func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID st
 	if in.InstanceID == "" {
 		in.InstanceID = ids.New(ids.Instance)
 	}
+	requestedAccount := in.AccountRef
 	runID := ids.New(ids.Run)
 	var nodeID string
 	err := svc.s.W().TxNamed(ctx, "fleet.launch_run", func(tx *store.Tx) error {
@@ -462,10 +463,28 @@ func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID st
 		return nil, err
 	}
 	svc.hub.Kick(nodeID)
+	svc.logLaunchAccount(spaceID, runID, actor, requestedAccount, in.AccountRef, resolved)
 	if svc.opts.OnRunLaunched != nil {
 		svc.opts.OnRunLaunched(runID)
 	}
 	return svc.GetRun(ctx, runID)
+}
+
+// logLaunchAccount logs the account a launch resolved to, what it named, and why they differ (going home, failover), so
+// an account choice can be traced from central's log. Account IDs only: no secret, no prompt.
+func (svc *Service) logLaunchAccount(spaceID, runID string, actor audit.Actor, requested, chosen string, resolved map[string]any) {
+	if chosen == "" {
+		return
+	}
+	attrs := []any{slog.String(obs.FieldSpaceID, spaceID), slog.String(obs.FieldRunID, runID), slog.String("launch.actor", actorRef(actor)),
+		slog.String("account.id", chosen), slog.String("account.requested", requested)}
+	if h, ok := resolved["account_home"].(map[string]any); ok {
+		attrs = append(attrs, slog.Any("account.home_from", h["from"]))
+	}
+	if f, ok := resolved["account_failover"].(map[string]any); ok {
+		attrs = append(attrs, slog.Any("account.failover_from", f["from"]), slog.Any("account.failover_reason", f["reason"]))
+	}
+	svc.opts.Log.Info("run account chosen", attrs...)
 }
 
 // ReasonRoleRenamePending names a launch held by a role rename whose memory move the node has not reported done yet
