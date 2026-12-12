@@ -22,12 +22,13 @@ This release merges the run's Claude account chip in the run header, the control
 ### Fixed
 
 - **A control that SpaceMan kept on the second Claude account goes back to the default** (ADR-0122, amends ADR-0118).
-  The control auto-start, the supervisor's relaunch and limit-wait resumes name the last run's account. ADR-0118 sent
-  them home only when the instance's newest 25 runs recorded why they were on a stand-in. A control auto-started more
-  often than that, or moved with no record, stayed on the stand-in for good, and so did its idle switch-back. Now the
-  walk pages back, and an account that only SpaceMan's own launches carried forward, with no record of why, has the
-  space's default (or the role pool's best accounts) as its home. Central now logs each launch's account choice
-  (`run account chosen`) and each switch-back.
+  The control auto-start, the supervisor's relaunch and limit-wait resumes name the last run's account. ADR-0118 looked
+  only at the instance's newest 25 runs. A control auto-started more often than that kept the stand-in for good, and so
+  did its idle switch-back, even though the failover was recorded. Now the walk pages back (50 runs a page, at most
+  2000). An instance whose every run, from its first, is SpaceMan's own launch on one account with no record has the
+  space's default (or the role pool's best accounts) as its home. Changing the space's default or a pool's best tier
+  therefore moves such an instance too. Central now logs each launch's account choice (`run account chosen`) and each
+  switch-back.
 - **Claude Code's "Teach auto mode about your environment?" dialog no longer stalls an unattended run.** The dialog
   (options "Yes", "Not now", "Don't show again"; strings of Claude Code 2.1.317) appears in auto mode after repeated
   denials. SpaceMan now seeds `autoModeEnvSetup.dismissed` in the run's `.claude.json`, and the dialog registry
