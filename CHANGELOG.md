@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+## [0.1.26] - 2026-12-12
+
+This release merges the run's Claude account chip in the run header, the control switch-back fix for an instance that stays on a second account (ADR-0122), the answer to Claude Code's auto-mode environment dialog, and the Go 1.27.5 and golang.org/x/net v0.64.0 security build. **Upgrade central and the node agents: both need it.** There are no migrations and no new configuration keys. The node protocol is unchanged (minor 20, as in v0.1.25), so a node and central keep negotiating as they did before.
+
 ### Added
 
 - **The run header shows the Claude account the run is on.** A chip with the account's display name (never its ID) sits
@@ -35,6 +39,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052 (HTTP/2 and `net/http`, `encoding/json`, `mime/multipart`
   in the standard library; `ReverseProxy` trailers in `golang.org/x/net`). `govulncheck ./...` reports no
   vulnerabilities again. If you build from source, use Go 1.27.5 or later.
+- **golang.org/x/crypto v0.60.0 no longer supports DSA (`ssh-dss`) keys.** The `ssh` package deprecated DSA keys and
+  certificates in v0.58 and removes them in v0.60, so an operator-supplied DSA key (a deploy key or a pinned host key, say)
+  no longer works. SpaceMan generates its repository keys as Ed25519, so nothing it creates is affected.
 
 ## [0.1.25] - 2026-12-05
 
@@ -3115,7 +3122,8 @@ First release candidate (pre-release; not production-ready, see docs/RELEASE_REA
 - Product contract (`docs/GOAL.md`), architectural decisions, execution plan, requirement traceability matrix and verified dependency
   contracts for herdr-core, Pulse, go-pulse-github, Porch, Hallpass, Claude Code and Codex.
 
-[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.25...HEAD
+[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.26...HEAD
+[0.1.26]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.25...v0.1.26
 [0.1.25]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.24...v0.1.25
 [0.1.24]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.23...v0.1.24
 [0.1.23]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.22...v0.1.23
