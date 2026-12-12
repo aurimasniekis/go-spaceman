@@ -236,6 +236,33 @@ func TestHomeAccount(t *testing.T) {
 	}
 }
 
+// A role pool's best tier is the home of a carried-forward stand-in for that role (ADR-0122): homeAccount asks
+// accounts.Preferred with the run's role, so a pool naming acc_3 gives acc_3 (passing "" would give the default acc_1).
+func TestHomeAccountRolePool(t *testing.T) {
+	for _, c := range []struct{ name, best, other, current, want string }{
+		{"best tier elsewhere", "acc_3", "acc_2", "acc_2", "acc_3"},
+		{"stand-in is the best tier", "acc_2", "acc_3", "acc_2", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newHomeEnv(t)
+			e.exec(`INSERT INTO space_accounts (space_id, account_id, harness, created_at, created_by) VALUES ('spc_a', 'acc_3', 'claude-code', 1, 't')`)
+			e.exec(`INSERT INTO space_role_accounts (space_id, role, account_id, priority, created_at, created_by) VALUES ('spc_a', 'control', ?, 10, 0, 't'),
+				('spc_a', 'control', ?, 100, 0, 't')`, c.best, c.other)
+			// The instance's only run: SpaceMan's own auto-start on acc_2, with no record of a choice.
+			e.exec(`INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, turn, desired, observed, launch_json,
+				manifest_json, created_at, created_by, updated_at, observed_at) VALUES ('run_p1', 'spc_a', 'nod_1', 1, 'control', 'control', 'claude-code', 'ins_p', 's', 1,
+				'stopped', 'exited', '{"account_ref":"acc_2"}', '{}', ?, 'system:control-autostart', 0, 0)`, e.us(time.Minute))
+			h, err := homeAccount(e.ctx, e.s.R(), "spc_a", "ins_p", c.current)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if h != c.want {
+				t.Fatalf("home %q, want %q", h, c.want)
+			}
+		})
+	}
+}
+
 func TestLaunchFailoverFrom(t *testing.T) {
 	for _, c := range []struct{ manifest, to, want string }{
 		{`{"account_failover":{"from":"acc_1","to":"acc_2"}}`, "acc_2", "acc_1"},

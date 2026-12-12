@@ -9515,7 +9515,7 @@
 - **Evidence (Accepted):** #499 (T1: protocol minor 20, store, service, hub dispatch, retention): `internal/proto` `TestDiskUsageReportValidate`; `internal/diskusage` `TestReportReplaces`, `TestOlderReportIgnored`, `TestUnknownCategoriesDropped`, `TestUnknownWorkdirGoesToUnattributed`; `internal/fleet` `TestPurgeSpaceDeletesDiskUsage`, `TestDiskUsageReportDispatch`, `TestDiskUsageMinGap`, `TestDiskUsageFloodKeepsOneInFlightAndNewest`; `internal/retention` `diskusage_test.go`. #501 (T2: scanner, walk, attribution, send and resend, config): `internal/agent` `TestDiskWalkCategories`, `TestDiskWalkSkipsOtherMount`, `TestDiskWalkStopNeverWrongComplete`, `TestDiskWalkStopDuringReopenNeverWrongComplete`, `TestDiskWalkThreadPriority`, `TestDiskUsageOff`, `TestDiskUsageSendGap`, `TestDiskUsageNoOverlap`, `TestDiskUsageShutdownCancels`; `internal/app` `TestDiskUsageEndToEnd`; `BenchmarkDiskWalk`. #500 (T3: operations, permissions, stale, empty states): `internal/app` `TestDiskUsageAPIPermissions`, `TestDiskUsageAPIStale`, `TestDiskUsageNodeViewPartialRead`, `TestDiskUsageHistoryDaysTakeEffect`, `TestDiskUsageRules`. #502 (test-only follow-ups for #500). #503 (T4: web): `web/src/features/usage/DiskUsage.test.tsx`, `SpaceUsage.test.tsx`, `web/e2e/usage-disk.spec.ts`. T5 (this documentation): `make site-verify` (generated API, CLI and configuration references have no drift; Mermaid check) and `make traceability`.
 - **Not verified:** a run on a real node or with a real harness (the tests use an in-process agent or fakes); the non-Linux walk (not built or tested); the scan metrics (not served, so not checked end to end).
 
-### ADR-0122 — An account SpaceMan carried forward with no record of why is a stand-in for the pool's preferred account (security-relevant change)
+### ADR-0122 — Paging the home walk back through an instance's runs, with a narrow fallback to the preferred account (security-relevant change)
 
 - **Status:** Accepted, 2026-12-12 (next/v0.1.26). Amends ADR-0118 decision 1 and its consequence ("otherwise it stays
   until its next limit or an operator's relaunch"). Implemented and tested with simulated evidence only (fleet, control
@@ -9526,7 +9526,9 @@
   and the move still needs failover and `usage_limit_switch_back` on, an eligible target and an idle point.
 - **Context (operator report, 2026-12-12, v0.1.25):** a space's control run (created by `system:control-autostart`)
   ran on the space's second account. The default account, bound at the same priority
-  with no role pools, had had no hold since 2026-12-10 19:02Z. Every control auto-start of the instance since at least
+  with no role pools, had two seven-day holds. The first, seen 2026-12-01 02:02:18Z from a run in another space, cleared
+  2026-12-03 19:02Z; that hold caused the 2026-12-01 failover. The second was seen 2026-12-09 10:01Z and cleared 2026-12-10
+  19:02Z. The control stayed on the second account after both. Every control auto-start of the instance since at least
   2026-12-04 (81 runs) named the last run's account, the second one. None of their manifests has `account_failover` or
   `account_home`. The instance's newest switch is the 2026-11-30 switch-back *to* the default account, so it names no
   origin for the second one. The move itself *was* recorded: the first run on the second account (a control auto-start,
@@ -9569,5 +9571,8 @@
   ADR-0118: an account a person named would be lost.
 - **Consequences:** such a control goes back to the default account at its next idle point after the upgrade, or within 10 minutes
   through the job's pass, and later auto-starts start there. An instance moved off a non-preferred account by an
-  ADR-0111 account-failure switch now returns to the preferred account rather than staying. Role pools with equal
-  priorities keep their load spreading: every account of the best tier is preferred.
+  ADR-0111 account-failure switch stays where the switch put it: the walk reaches its run on the old account, which ends
+  it with no home. Changing the space's default account, or a role pool's best tier, moves an instance whose whole history
+  is SpaceMan's own auto-starts on one account to the new preferred account, at its next idle point or relaunch
+  (failover and switch-back on). Role pools with equal priorities keep their load spreading: every account of the best
+  tier is preferred.
