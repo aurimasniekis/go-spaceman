@@ -769,6 +769,50 @@ func PoolAccountsQ(ctx context.Context, q *db.Queries, spaceID, harness, role st
 	return out, nil
 }
 
+// Preferred returns the accounts a launch of role that names no account would choose with none avoided (ADR-0122): the space's default for the harness, or its only usable account, when role has no pool of its own;
+// otherwise the role pool's usable accounts at its best priority, in binding order. Fewer live runs only break ties
+// among those, so any of them is as good as another. It is empty when nothing would be chosen (no default among
+// several, no usable account).
+func Preferred(ctx context.Context, q *db.Queries, spaceID, harness, role string) ([]string, error) {
+	bs, err := bindings(ctx, q, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	var usable []Binding
+	for _, b := range bs {
+		if b.Harness == harness && b.Enabled {
+			usable = append(usable, b)
+		}
+	}
+	cands, scoped, err := candidates(ctx, q, spaceID, harness, role, bs, usable)
+	if err != nil {
+		return nil, err
+	}
+	if scoped {
+		slices.SortStableFunc(cands, func(a, b candidate) int { return a.order - b.order })
+		best := 0
+		for i, c := range cands {
+			if i == 0 || c.priority < best {
+				best = c.priority
+			}
+		}
+		var out []string
+		for _, c := range cands {
+			if c.priority == best {
+				out = append(out, c.AccountID)
+			}
+		}
+		return out, nil
+	}
+	id, err := pick(usable, harness, "")
+	if apperr.CodeOf(err) == apperr.CodePrecondition {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	return []string{id}, nil
+}
+
 // candidate is an account of the pool in play: its priority there and its place in the space's binding order.
 type candidate struct {
 	Binding

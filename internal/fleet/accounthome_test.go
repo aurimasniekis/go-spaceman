@@ -2,7 +2,10 @@ package fleet
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -185,12 +188,29 @@ func TestHomeAccount(t *testing.T) {
 	if h := home("ins_b", "acc_2"); h != "" {
 		t.Errorf("operator-chosen account: home %q, want none", h)
 	}
-	// A run on another account in between breaks the chain.
+	// A run on another account in between ends the walk: SpaceMan alone moved the instance to acc_2 with no record of
+	// why, so the space's default is home; a person's launch on acc_2 since is a choice.
 	seed("run_c1", "ins_c", "acc_2", "system:usage-limit", fo, 1*time.Minute)
 	seed("run_c2", "ins_c", "acc_1", "system:usage-limit", "{}", 2*time.Minute)
 	seed("run_c3", "ins_c", "acc_2", "system:control-supervisor", "{}", 3*time.Minute)
+	if h := home("ins_c", "acc_2"); h != "acc_1" {
+		t.Errorf("moved with no record: home %q, want the default acc_1", h)
+	}
+	seed("run_c4", "ins_c", "acc_2", "user:usr_op", "{}", 4*time.Minute)
 	if h := home("ins_c", "acc_2"); h != "" {
-		t.Errorf("chain broken by another account: home %q, want none", h)
+		t.Errorf("chosen since: home %q, want none", h)
+	}
+	// An instance never on the account says nothing about it.
+	if h := home("ins_c", "acc_3"); h != "" {
+		t.Errorf("not on acc_3: home %q, want none", h)
+	}
+	// Carried forward from the instance's first run, which SpaceMan launched on acc_2 by itself (no record): the default.
+	seed("run_n1", "ins_n", "acc_2", "system:control-autostart", "{}", 1*time.Minute)
+	if h := home("ins_n", "acc_2"); h != "acc_1" {
+		t.Errorf("first run automatic on acc_2: home %q, want the default acc_1", h)
+	}
+	if h := home("ins_n", "acc_1"); h != "" {
+		t.Errorf("on the default: home %q, want none", h)
 	}
 	// A person's launch with failover is evidence (it is checked before the launcher).
 	seed("run_d1", "ins_d", "acc_2", "user:usr_op", fo, 1*time.Minute)
@@ -271,16 +291,17 @@ func TestChainOriginOfFailedOverRun(t *testing.T) {
 	}
 }
 
-// Only a settled usage-limit switch to the account names its home: a pending or cancelled one doesn't.
+// Only a settled usage-limit switch to the account names its home (here acc_3): a pending or cancelled one doesn't, and
+// the run, which SpaceMan alone moved to acc_2, has the space's default acc_1 as home.
 func TestHomeAccountSwitchState(t *testing.T) {
 	for _, c := range []struct {
 		state string
 		want  string
-	}{{SwitchSucceeded, "acc_1"}, {SwitchFailed, "acc_1"}, {SwitchPending, ""}, {SwitchParked, ""}, {SwitchCancelled, ""}} {
+	}{{SwitchSucceeded, "acc_3"}, {SwitchFailed, "acc_3"}, {SwitchPending, "acc_1"}, {SwitchParked, "acc_1"}, {SwitchCancelled, "acc_1"}} {
 		t.Run(c.state, func(t *testing.T) {
 			e := newHomeEnv(t)
 			newID := e.movedAway()
-			e.exec(`UPDATE account_switches SET state = ? WHERE from_run_id = 'run_w'`, c.state)
+			e.exec(`UPDATE account_switches SET state = ?, origin_account_id = 'acc_3' WHERE from_run_id = 'run_w'`, c.state)
 			if got := e.homeOf(newID, "acc_2"); got != c.want {
 				t.Fatalf("home %q, want %q", got, c.want)
 			}
@@ -477,5 +498,125 @@ func TestNamedSinceIsAfterTheSwitch(t *testing.T) {
 		if got := namedSince(runs, "acc_2", at); got != c.want {
 			t.Errorf("%s: namedSince %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// Regression (operator report 2026-12-12): an instance relaunched by SpaceMan more times than one page of its runs since
+// failover put it on the stand-in still goes home. The reported control had been auto-started 81 times on the stand-in, each
+// naming the last run's account, and homeAccount read only the newest 25 runs, so the evidence was out of reach, every
+// auto-start kept the stand-in and the idle switch-back never found the run.
+func TestHomeAccountPastOnePage(t *testing.T) {
+	e := newHomeEnv(t)
+	seed := func(id, inst, account, createdBy, manifest string, at time.Duration) {
+		e.exec(`INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, turn, desired, observed, launch_json,
+			manifest_json, created_at, created_by, updated_at, observed_at) VALUES (?, 'spc_a', 'nod_1', 1, 'control', 'control', 'claude-code', ?, 's', 1,
+			'stopped', 'exited', ?, ?, ?, ?, 0, 0)`, id, inst, `{"account_ref":"`+account+`"}`, manifest, e.us(at), createdBy)
+	}
+	home := func(inst string) string {
+		t.Helper()
+		h, err := homeAccount(e.ctx, e.s.R(), "spc_a", inst, "acc_2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	const relaunches = homeWalkPage + 7
+	fo := `{"account_failover":{"from":"acc_1","to":"acc_2","reason":"usage_limit"}}`
+	// Failover at the first launch, then many auto-starts carrying acc_2 by name.
+	seed("run_f0", "ins_f", "acc_1", "system:control-autostart", "{}", 0)
+	seed("run_f1", "ins_f", "acc_2", "system:control-autostart", fo, time.Minute)
+	for i := range relaunches {
+		seed(fmt.Sprintf("run_f%03d", i+2), "ins_f", "acc_2", "system:control-autostart", "{}", time.Duration(i+2)*time.Minute)
+	}
+	if h := home("ins_f"); h != "acc_1" {
+		t.Errorf("stand-in after %d relaunches: home %q, want acc_1", relaunches, h)
+	}
+	// The same chain with a person's launch on acc_2 right after the failover: chosen, however far back.
+	seed("run_g1", "ins_g", "acc_2", "system:control-autostart", fo, time.Minute)
+	seed("run_g2", "ins_g", "acc_2", "user:usr_op", "{}", 2*time.Minute)
+	for i := range relaunches {
+		seed(fmt.Sprintf("run_g%03d", i+3), "ins_g", "acc_2", "system:control-autostart", "{}", time.Duration(i+3)*time.Minute)
+	}
+	if h := home("ins_g"); h != "" {
+		t.Errorf("chosen by a person %d runs back: home %q, want none", relaunches, h)
+	}
+	// A usage-limit switch to acc_2 names its origin unless a person launched on acc_2 after it, even more than a page
+	// of runs back.
+	e.exec(`INSERT INTO account_switches (id, space_id, instance_id, role, run_kind, harness, from_run_id, from_account_id, to_account_id, cause, limit_kind,
+		state, origin_account_id, created_at, updated_at) VALUES ('asw_h', 'spc_a', 'ins_h', 'control', 'control', 'claude-code', 'run_x', 'acc_1', 'acc_2',
+		'usage_limit', 'five_hour', 'succeeded', 'acc_1', ?, 0)`, e.us(30*time.Second))
+	seed("run_h1", "ins_h", "acc_2", "system:usage-limit", "{}", time.Minute)
+	seed("run_h2", "ins_h", "acc_2", "user:usr_op", "{}", 2*time.Minute)
+	for i := range relaunches {
+		seed(fmt.Sprintf("run_h%03d", i+3), "ins_h", "acc_2", "system:control-autostart", "{}", time.Duration(i+3)*time.Minute)
+	}
+	if h := home("ins_h"); h != "" {
+		t.Errorf("named after the switch %d runs back: home %q, want none", relaunches, h)
+	}
+	e.exec(`UPDATE runs SET created_by = 'system:control-autostart' WHERE id = 'run_h2'`)
+	if h := home("ins_h"); h != "acc_1" {
+		t.Errorf("switched, then relaunched: home %q, want acc_1", h)
+	}
+}
+
+// lockedBuf is a log sink safe for the service's goroutines.
+type lockedBuf struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+func (l *lockedBuf) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }
+
+// Central logs the account a launch chose and why (the investigation found nothing about it in the log): a restart that goes home
+// names the stand-in it left; a launch that fails over names the account it replaced and the reason.
+func TestLaunchLogsAccountChoice(t *testing.T) {
+	e := newHomeEnv(t)
+	buf := &lockedBuf{}
+	e.svc.opts.Log = slog.New(slog.NewJSONHandler(buf, nil))
+	run := e.failedOverControl()
+	if s := buf.String(); !strings.Contains(s, `"msg":"run account chosen"`) || !strings.Contains(s, `"account.id":"acc_2"`) ||
+		!strings.Contains(s, `"account.failover_from":"acc_1"`) || !strings.Contains(s, `"account.failover_reason":"usage_limit"`) {
+		t.Fatalf("failover launch log: %s", s)
+	}
+	e.afterReset()
+	e.exec(`UPDATE usage_limits SET cleared_at = ?`, e.clk.Now().UnixMicro())
+	w := waitRow(WaitCauseRestart, "")
+	w.InstanceID, w.RunKind, w.Role, w.LaunchJson = e.instance(run), "control", "control", `{"account_ref":"acc_2","prompt":"go"}`
+	in, _ := waitLaunch(w, false)
+	e.exec(`UPDATE runs SET observed = 'exited', desired = 'stopped' WHERE id = ?`, run)
+	r, err := e.svc.LaunchRun(e.ctx, LimitWaitActor, "spc_a", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := buf.String(); !strings.Contains(s, `"spaceman.run_id":"`+r.ID+`"`) || !strings.Contains(s, `"account.requested":"acc_2"`) ||
+		!strings.Contains(s, `"account.home_from":"acc_2"`) {
+		t.Fatalf("restart log: %s", s)
+	}
+}
+
+// The idle switch-back finds a control relaunched on the stand-in more times than one page of runs.
+func TestSwitchBackAfterManyRelaunches(t *testing.T) {
+	e := newHomeEnv(t)
+	run := e.failedOverControl()
+	inst := e.instance(run)
+	// Older runs of the instance, auto-started on acc_2 after the failover: move the failed-over run back in time and
+	// put the relaunches between it and the live run.
+	e.exec(`UPDATE runs SET created_at = 1 WHERE id = ?`, run)
+	live := run
+	for i := range homeWalkPage + 3 {
+		e.exec(`INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, turn, desired, observed, launch_json,
+			manifest_json, created_at, created_by, updated_at, observed_at) VALUES (?, 'spc_a', 'nod_1', 1, 'control', 'control', 'claude-code', ?, 'ses_ctl', 1,
+			'stopped', 'exited', '{"account_ref":"acc_2"}', '{}', ?, 'system:control-autostart', 0, 0)`, fmt.Sprintf("run_r%03d", i), inst, 2+i)
+	}
+	e.afterReset()
+	e.report(live, "working", 1, nil)
+	e.report(live, "idle", 2, nil)
+	if sw := e.switchOf(live); sw.Cause != SwitchCauseSwitchBack || sw.ToAccountID != "acc_1" {
+		t.Fatalf("switch-back %+v", sw)
 	}
 }

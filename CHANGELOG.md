@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **A control that SpaceMan kept on the second Claude account goes back to the default** (ADR-0122, amends ADR-0118).
+  The control auto-start, the supervisor's relaunch and limit-wait resumes name the last run's account. ADR-0118 sent
+  them home only when the instance's newest 25 runs recorded why they were on a stand-in. A control auto-started more
+  often than that, or moved with no record, stayed on the stand-in for good, and so did its idle switch-back. Now the
+  walk pages back, and an account that only SpaceMan's own launches carried forward, with no record of why, has the
+  space's default (or the role pool's best accounts) as its home. Central now logs each launch's account choice
+  (`run account chosen`) and each switch-back.
 - **Claude Code's "Teach auto mode about your environment?" dialog no longer stalls an unattended run.** The dialog
   (options "Yes", "Not now", "Don't show again"; strings of Claude Code 2.1.317) appears in auto mode after repeated
   denials. SpaceMan now seeds `autoModeEnvSetup.dismissed` in the run's `.claude.json`, and the dialog registry

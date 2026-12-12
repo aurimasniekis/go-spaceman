@@ -550,6 +550,98 @@ func (q *Queries) ListRecentRunsOfInstance(ctx context.Context, arg ListRecentRu
 	return items, nil
 }
 
+const listRunsOfInstanceBefore = `-- name: ListRunsOfInstanceBefore :many
+SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused FROM runs WHERE space_id = ?1 AND instance_id = ?2
+  AND (created_at, id) < (CAST(?3 AS INTEGER), CAST(?4 AS TEXT))
+ORDER BY created_at DESC, id DESC LIMIT ?5
+`
+
+type ListRunsOfInstanceBeforeParams struct {
+	SpaceID      string
+	InstanceID   string
+	AfterCreated int64
+	AfterID      string
+	Lim          int64
+}
+
+// The next page of an instance's runs, newest first, older than (after_created, after_id): homeAccount walks back past
+// one page.
+func (q *Queries) ListRunsOfInstanceBefore(ctx context.Context, arg ListRunsOfInstanceBeforeParams) ([]Run, error) {
+	rows, err := q.db.QueryContext(ctx, listRunsOfInstanceBefore,
+		arg.SpaceID,
+		arg.InstanceID,
+		arg.AfterCreated,
+		arg.AfterID,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Run{}
+	for rows.Next() {
+		var i Run
+		if err := rows.Scan(
+			&i.ID,
+			&i.SpaceID,
+			&i.NodeID,
+			&i.Generation,
+			&i.Kind,
+			&i.Role,
+			&i.Harness,
+			&i.InstanceID,
+			&i.SessionID,
+			&i.Desired,
+			&i.Observed,
+			&i.TerminalID,
+			&i.CoreID,
+			&i.Identity,
+			&i.Pid,
+			&i.ExitCode,
+			&i.EndReason,
+			&i.Error,
+			&i.Status,
+			&i.StatusKind,
+			&i.Turn,
+			&i.Adopted,
+			&i.LaunchJson,
+			&i.ManifestJson,
+			&i.Version,
+			&i.CreatedAt,
+			&i.CreatedBy,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.ObservedAt,
+			&i.UpdatedAt,
+			&i.RecordingDeletedAt,
+			&i.TerminalCols,
+			&i.TerminalRows,
+			&i.HarnessVersion,
+			&i.HarnessRequested,
+			&i.HarnessFallback,
+			&i.LimitKind,
+			&i.LimitResetsAt,
+			&i.LimitSince,
+			&i.Failure,
+			&i.FailureAt,
+			&i.FailureSince,
+			&i.FailureRetries,
+			&i.TurnEndedAt,
+			&i.AccountRefused,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSwitchBackCandidates = `-- name: ListSwitchBackCandidates :many
 SELECT r.id FROM runs r
 WHERE r.id > ? AND r.observed = 'running' AND r.desired = 'running' AND r.status IN ('idle', 'done') AND r.limit_kind = ''

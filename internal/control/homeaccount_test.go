@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -57,6 +58,27 @@ func chosenByAPerson(e *peopleEnv, _ string) {
 	e.exec(`UPDATE runs SET created_by = 'user:usr_op' WHERE id = 'run_ctl'`)
 }
 
+// noRecord: nothing says why run_ctl is on acc_2; SpaceMan launched it there by itself (ADR-0122).
+func noRecord(*peopleEnv, string) {}
+
+// longChain is the shape of the control in the operator's report (2026-12-12): a switch-back put the instance on acc_1,
+// then something moved it to acc_2 with no record, and every auto-start since named the last run's account, more times
+// than homeAccount used to read.
+func longChain(e *peopleEnv, instance string) {
+	e.exec(`INSERT INTO account_switches (id, space_id, instance_id, role, run_kind, harness, from_run_id, from_account_id, to_account_id, cause, limit_kind,
+		state, origin_account_id, created_at, updated_at) VALUES ('asw_back', 'spc_a', ?, 'control', 'control', 'claude-code', 'run_older', 'acc_2', 'acc_1',
+		'switch_back', '', 'succeeded', 'acc_1', -2000, 0)`, instance)
+	e.exec(`INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, turn, desired, observed, launch_json,
+		created_at, created_by, updated_at, observed_at) VALUES ('run_home', 'spc_a', 'nod_1', 1, 'control', 'control', 'claude-code', ?, 'ses_ctl', 3,
+		'stopped', 'exited', '{"account_ref":"acc_1","prompt":"p"}', -1000, 'system:usage-limit', 0, 0)`, instance)
+	for i := range 90 {
+		e.exec(`INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, turn, desired, observed, launch_json,
+			created_at, created_by, updated_at, observed_at) VALUES (?, 'spc_a', 'nod_1', 1, 'control', 'control', 'claude-code', ?, 'ses_ctl', 3,
+			'stopped', 'exited', '{"account_ref":"acc_2","prompt":"p"}', ?, 'system:control-autostart', 0, 0)`, fmt.Sprintf("run_auto%02d", i), instance, -900+i)
+	}
+	e.exec(`UPDATE runs SET created_by = 'system:control-autostart' WHERE id = 'run_ctl'`)
+}
+
 func TestControlRestartGoesHome(t *testing.T) {
 	for _, c := range []struct {
 		name     string
@@ -70,6 +92,9 @@ func TestControlRestartGoesHome(t *testing.T) {
 		{"home still held stays", true, failedOverAtLaunch, true, "acc_2"},
 		{"switch-back off stays", false, failedOverAtLaunch, false, "acc_2"},
 		{"chosen by a person stays", true, chosenByAPerson, false, "acc_2"},
+		{"no record, relaunch", true, noRecord, false, "acc_1"},
+		{"long auto-start chain, relaunch", true, longChain, false, "acc_1"},
+		{"long auto-start chain, home held stays", true, longChain, true, "acc_2"},
 	} {
 		for _, how := range []string{"supervisor", "autostart"} {
 			t.Run(c.name+"/"+how, func(t *testing.T) {
