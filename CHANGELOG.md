@@ -13,6 +13,13 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   denials. SpaceMan now seeds `autoModeEnvSetup.dismissed` in the run's `.claude.json`, and the dialog registry
   answers "Not now" as a safety net: never "Yes" (it starts an environment-scanning flow) or "Don't show again".
 
+### Security
+
+- **Built with Go 1.27.5 and golang.org/x/net v0.64.0**, which fix the govulncheck findings GO-2026-7037, GO-2026-7038,
+  GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052 (HTTP/2 and `net/http`, `encoding/json`, `mime/multipart`
+  in the standard library; `ReverseProxy` trailers in `golang.org/x/net`). `govulncheck ./...` reports no
+  vulnerabilities again. If you build from source, use Go 1.27.5 or later.
+
 ## [0.1.25] - 2026-12-05
 
 This release merges the per-space and per-node disk usage measurement (ADR-0121), the worker auto-stop after hand-back (ADR-0120) and the notice fix for a working turn (ADR-0119). **Upgrade central and the node agents: both need it.** Central applies migration `0077_disk_usage` on start (forward-only; it adds the tables `disk_usage`, `disk_usage_scans` and `disk_usage_daily`, so take a backup first). Node protocol minor 20 carries `disk.usage`, and a node reports disk usage only to a central that negotiates it. The node agents have the new configuration keys `disk_usage.*` (`interval` is 1h by default; 0 turns the measurement off), and the new space limit `worker_stop_after_handback_minutes` (installation default 5; 0 turns it off) stops a finished worker run five minutes after its task leaves `running`.
