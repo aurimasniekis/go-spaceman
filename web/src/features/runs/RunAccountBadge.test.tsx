@@ -1,6 +1,6 @@
 import { MantineProvider } from '@mantine/core'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Run } from '@/api/client'
 import { keys } from '@/api/queries'
@@ -26,7 +26,7 @@ function mount(r: Run, items: unknown = bindings) {
   if (items) qc.setQueryData(keys.spaceAccounts('spc_1'), items)
   const ui = (x: Run) => <MantineProvider><QueryClientProvider client={qc}><RunAccountBadge run={x} /></QueryClientProvider></MantineProvider>
   const view = render(ui(r))
-  return { qc, rerender: (x: Run) => view.rerender(ui(x)) }
+  return { qc, container: view.container, rerender: (x: Run) => view.rerender(ui(x)) }
 }
 
 describe('RunAccountBadge', () => {
@@ -43,12 +43,11 @@ describe('RunAccountBadge', () => {
     expect(b).toHaveTextContent('claude-b · stand-in')
     expect(b).toHaveAttribute('data-fallback', 'true')
   })
-  it('follows an account switch and a switch back without a reload', () => {
-    const { rerender } = mount(run({ account_ref: 'acc_a' }))
-    rerender(run({ account_ref: 'acc_b' }))
-    expect(screen.getByTestId('run-account-badge')).toHaveTextContent('claude-b · stand-in')
-    rerender(run({ account_ref: 'acc_a' }))
-    expect(screen.getByTestId('run-account-badge')).toHaveTextContent(/^claude-a$/)
+  it('keeps each run on its own account: a switch starts a new run whose chip shows the target account', () => {
+    const before = mount(run({ id: 'run_1', account_ref: 'acc_a' }))
+    const after = mount(run({ id: 'run_2', account_ref: 'acc_b' }))
+    expect(within(before.container).getByTestId('run-account-badge')).toHaveTextContent(/^claude-a$/)
+    expect(within(after.container).getByTestId('run-account-badge')).toHaveTextContent('claude-b · stand-in')
   })
   it('follows a rename of the account', async () => {
     const { qc } = mount(run({ account_ref: 'acc_a' }))
