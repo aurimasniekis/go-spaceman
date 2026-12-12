@@ -47,7 +47,23 @@ func homeAccount(ctx context.Context, q *db.Queries, spaceID, instanceID, curren
 	if current == "" || instanceID == "" {
 		return "", nil
 	}
-	w := &instanceRuns{q: q, spaceID: spaceID, instanceID: instanceID}
+	w := &instanceRuns{q: q, spaceID: spaceID, instanceID: instanceID, limit: homeWalkMax}
+	// The instance's newest run says which pool it is in. When current is among the preferred accounts there is no
+	// stand-in to find a "no record" home for, so only the evidence a recent run carries matters: one page, as before
+	// ADR-0122 (the common case of an instance that never left its preferred account).
+	first, ok, err := w.next(ctx)
+	if err != nil || !ok {
+		return "", err
+	}
+	pref, err := accounts.Preferred(ctx, q, spaceID, first.Harness, first.Role)
+	if err != nil {
+		return "", err
+	}
+	if len(pref) == 0 || slices.Contains(pref, current) {
+		pref = nil
+		w.limit = homeWalkPage
+	}
+	w.pos, w.read = 0, 0 // read the first page again from the page already held
 	sw, err := q.GetNewestAccountSwitchOfInstance(ctx, db.GetNewestAccountSwitchOfInstanceParams{SpaceID: spaceID, InstanceID: instanceID})
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -72,7 +88,7 @@ func homeAccount(ctx context.Context, q *db.Queries, spaceID, instanceID, curren
 			return "", err
 		}
 		if !ok {
-			if w.read >= homeWalkMax {
+			if w.read >= w.limit {
 				return "", nil // too far back to tell: keep the account
 			}
 			break // the instance's first run: SpaceMan launched it on current by itself
@@ -82,7 +98,11 @@ func homeAccount(ctx context.Context, q *db.Queries, spaceID, instanceID, curren
 			return "", nil
 		}
 		if account != current {
-			break // moved here with no record of why (or the instance isn't on current: newest is nil)
+			// The walk left current for another account: the instance came here from it by a switch, a failover or a
+			// person's launch, and a run the walk passed on current may be a chosen account's own restart (a usage-limit
+			// round trip and its switch-back ends here). Only an instance whose every run is SpaceMan's own on current
+			// has no account of its own to keep (ADR-0122).
+			return "", nil
 		}
 		if newest == nil {
 			newest = &r
@@ -94,10 +114,10 @@ func homeAccount(ctx context.Context, q *db.Queries, spaceID, instanceID, curren
 			return "", nil
 		}
 	}
-	if newest == nil {
+	if newest == nil || pref == nil {
 		return "", nil
 	}
-	return preferredHome(ctx, q, spaceID, newest.Harness, newest.Role, current)
+	return pref[0], nil
 }
 
 // switchCauseOperator is the API's cause of a switch a person made (AccountSwitch.Cause).
@@ -105,16 +125,6 @@ const switchCauseOperator = "operator"
 
 // settledSwitch is a switch that moved the run (it resumed on its target, verified or not).
 func settledSwitch(state string) bool { return state == SwitchSucceeded || state == SwitchFailed }
-
-// preferredHome is the home of an instance on current that nothing recorded a reason for: the account the pool prefers
-// (accounts.Preferred) when current is not among those, otherwise none.
-func preferredHome(ctx context.Context, q *db.Queries, spaceID, harness, role, current string) (string, error) {
-	pref, err := accounts.Preferred(ctx, q, spaceID, harness, role)
-	if err != nil || len(pref) == 0 || slices.Contains(pref, current) {
-		return "", err
-	}
-	return pref[0], nil
-}
 
 // instanceRuns walks an instance's runs newest first, a page at a time, at most homeWalkMax of them.
 type instanceRuns struct {
@@ -125,19 +135,29 @@ type instanceRuns struct {
 	done                bool
 	lastCreated         int64
 	lastID              string
+	limit               int // runs read at most (homeWalkMax, or one page when current is preferred)
 }
 
 func (w *instanceRuns) next(ctx context.Context) (db.Run, bool, error) {
 	if w.pos == len(w.page) {
-		if w.done || w.read >= homeWalkMax {
+		if w.done || w.read >= w.limit {
 			return db.Run{}, false, nil
 		}
 		var err error
+		w.page = w.page[:0]
 		if w.read == 0 {
-			w.page, err = w.q.ListRecentRunsOfInstance(ctx, db.ListRecentRunsOfInstanceParams{SpaceID: w.spaceID, InstanceID: w.instanceID, Limit: homeWalkPage})
+			var rows []db.ListRecentRunsOfInstanceRow
+			rows, err = w.q.ListRecentRunsOfInstance(ctx, db.ListRecentRunsOfInstanceParams{SpaceID: w.spaceID, InstanceID: w.instanceID, Limit: homeWalkPage})
+			for _, r := range rows {
+				w.page = append(w.page, db.Run{ID: r.ID, Harness: r.Harness, Role: r.Role, LaunchJson: r.LaunchJson, ManifestJson: r.ManifestJson, CreatedAt: r.CreatedAt, CreatedBy: r.CreatedBy})
+			}
 		} else {
-			w.page, err = w.q.ListRunsOfInstanceBefore(ctx, db.ListRunsOfInstanceBeforeParams{SpaceID: w.spaceID, InstanceID: w.instanceID,
+			var rows []db.ListRunsOfInstanceBeforeRow
+			rows, err = w.q.ListRunsOfInstanceBefore(ctx, db.ListRunsOfInstanceBeforeParams{SpaceID: w.spaceID, InstanceID: w.instanceID,
 				AfterCreated: w.lastCreated, AfterID: w.lastID, Lim: homeWalkPage})
+			for _, r := range rows {
+				w.page = append(w.page, db.Run{ID: r.ID, Harness: r.Harness, Role: r.Role, LaunchJson: r.LaunchJson, ManifestJson: r.ManifestJson, CreatedAt: r.CreatedAt, CreatedBy: r.CreatedBy})
+			}
 		}
 		if err != nil {
 			return db.Run{}, false, err
@@ -172,7 +192,7 @@ func (w *instanceRuns) namedSince(ctx context.Context, account string, at int64)
 }
 
 func (w *instanceRuns) reset() {
-	*w = instanceRuns{q: w.q, spaceID: w.spaceID, instanceID: w.instanceID}
+	*w = instanceRuns{q: w.q, spaceID: w.spaceID, instanceID: w.instanceID, limit: w.limit}
 }
 
 // namedSince reports whether a person or an agent launched one of runs on account after at (Unix microseconds).

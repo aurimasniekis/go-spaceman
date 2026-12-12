@@ -61,16 +61,9 @@ func chosenByAPerson(e *peopleEnv, _ string) {
 // noRecord: nothing says why run_ctl is on acc_2; SpaceMan launched it there by itself (ADR-0122).
 func noRecord(*peopleEnv, string) {}
 
-// longChain is the shape of the control in the operator's report (2026-12-12): a switch-back put the instance on acc_1,
-// then something moved it to acc_2 with no record, and every auto-start since named the last run's account, more times
-// than homeAccount used to read.
+// longChain: SpaceMan launched the instance on acc_2 from its very first run, with no record, and every auto-start
+// since named the last run's account, more times than one page of runs (ADR-0122 decision 2, the narrow case).
 func longChain(e *peopleEnv, instance string) {
-	e.exec(`INSERT INTO account_switches (id, space_id, instance_id, role, run_kind, harness, from_run_id, from_account_id, to_account_id, cause, limit_kind,
-		state, origin_account_id, created_at, updated_at) VALUES ('asw_back', 'spc_a', ?, 'control', 'control', 'claude-code', 'run_older', 'acc_2', 'acc_1',
-		'switch_back', '', 'succeeded', 'acc_1', -2000, 0)`, instance)
-	e.exec(`INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, turn, desired, observed, launch_json,
-		created_at, created_by, updated_at, observed_at) VALUES ('run_home', 'spc_a', 'nod_1', 1, 'control', 'control', 'claude-code', ?, 'ses_ctl', 3,
-		'stopped', 'exited', '{"account_ref":"acc_1","prompt":"p"}', -1000, 'system:usage-limit', 0, 0)`, instance)
 	for i := range 90 {
 		e.exec(`INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, turn, desired, observed, launch_json,
 			created_at, created_by, updated_at, observed_at) VALUES (?, 'spc_a', 'nod_1', 1, 'control', 'control', 'claude-code', ?, 'ses_ctl', 3,

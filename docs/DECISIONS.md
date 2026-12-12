@@ -9529,28 +9529,39 @@
   with no role pools, had had no hold since 2026-12-10 19:02Z. Every control auto-start of the instance since at least
   2026-12-04 (81 runs) named the last run's account, the second one. None of their manifests has `account_failover` or
   `account_home`. The instance's newest switch is the 2026-11-30 switch-back *to* the default account, so it names no
-  origin for the second one. Central logged nothing about the account choice. In the code:
+  origin for the second one. The move itself *was* recorded: the first run on the second account (a control auto-start,
+  2026-12-01 02:02Z) carries `account_failover` {default → second, `usage_limit`}, a legitimate failover while another
+  space's run held the default account's seven-day limit. Only the later auto-starts, each naming the last run's account,
+  carry no record, and the 25-run walk could not see back to the first one. Central logged nothing about the account
+  choice. In the code:
   1. `homeAccount` (`internal/fleet/accounthome.go`) read only the instance's newest 25 runs. All of them were
      auto-starts with no evidence, so it returned "no home". `LaunchRun`'s `ReturnHome` (`runs.go`) then kept the named
      stand-in, and the idle switch-back and the limit-wait job's pass (`switchBackOrigin`) never qualified the run.
-  2. Even an unbounded walk ends with "no home" when the move to the second account left no record (it happened between
-     2026-11-30 23:06Z and 2026-12-04 07:08Z, beyond what the API lists), or when it ends at a run on another account.
-     ADR-0118 treated "no evidence" as "not a stand-in", so a stand-in carried forward by name pinned the instance for
-     good.
+  2. ADR-0118 treated "no evidence" as "not a stand-in", so a stand-in carried forward by name pinned the instance
+     once the record was out of reach (the failover record was about 100 runs back, well within the cap below).
   3. `namedSince` saw only the walk's first page, so a person's launch after a switch, more than 25 runs back, was
      missed.
 - **Decision:**
   1. **The walk pages back** (50 runs a page, at most 2000) through the instance's runs on `current`, newest first, with
-     ADR-0118's evidence and stops unchanged. `namedSince` reads every run since the switch.
-  2. **No record means the preferred account.** When the walk ends with neither evidence nor a choice, the account was
-     carried forward by SpaceMan alone. That happens when the walk reaches a run on another account or the instance's
-     first run, and every run on `current` before that was SpaceMan's own launch (system or policy actor), with no
-     operator switch to `current`. The home is then the account the pool prefers when nothing is avoided
+     ADR-0118's evidence and stops unchanged. `namedSince` reads every run since the switch. This alone fixes the
+     reported incident.
+  2. **No record at all means the preferred account (defence in depth, narrow).** Only when the walk reaches the
+     instance's *first* run, every run of the instance is on `current`, and each was SpaceMan's own launch (system or
+     policy actor) with no failover record: the account was carried forward by SpaceMan from the very start, with
+     nothing recording a choice. The home is then the account the pool prefers when nothing is avoided
      (`accounts.Preferred`): the space's default for the harness, or its only usable account, when the role has no
      pool; otherwise the role pool's usable accounts at its best priority. If `current` is one of those, it is not a
      stand-in. A walk that hits its cap keeps the account.
-  3. A person's, a token's or an agent's launch on `current` is still a choice, and so is an operator switch to it.
-  4. **Central logs the account choice.** Every launch logs `run account chosen` with the account, the account the
+     It is safe because every sign of a choice still ends the walk with "no home": a run on another account (a
+     usage-limit round trip and its switch-back, an operator's switch, a person's relaunch elsewhere), a person's, a
+     token's or an agent's launch on `current`, and the operator's switch to it. An earlier draft also applied it when
+     the walk reached a run on another account; that overrode an account a person or operator had chosen after a
+     usage-limit round trip, and was dropped.
+  3. **The walk is bounded where it cannot matter.** The preferred accounts are computed first. When `current` is
+     one of them (an instance that never left its preferred account), decision 2 cannot apply and only one page of
+     runs, with only the columns the walk reads, is looked at.
+  4. A person's, a token's or an agent's launch on `current` is still a choice, and so is an operator switch to it.
+  5. **Central logs the account choice.** Every launch logs `run account chosen` with the account, the account the
      launch named, and, when they differ, `account.home_from` or `account.failover_from` and its reason. A switch-back
      logs `run switched back to its home account`.
 - **Rejected:** storing a home account per instance. It is new state to migrate, and it would have to be inferred from

@@ -470,7 +470,7 @@ func (q *Queries) ListArmedAccountSwitchesDue(ctx context.Context, arg ListArmed
 }
 
 const listRecentRunsOfInstance = `-- name: ListRecentRunsOfInstance :many
-SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused FROM runs WHERE space_id = ? AND instance_id = ? ORDER BY created_at DESC, id DESC LIMIT ?
+SELECT id, harness, role, launch_json, manifest_json, created_at, created_by FROM runs WHERE space_id = ? AND instance_id = ? ORDER BY created_at DESC, id DESC LIMIT ?
 `
 
 type ListRecentRunsOfInstanceParams struct {
@@ -479,63 +479,34 @@ type ListRecentRunsOfInstanceParams struct {
 	Limit      int64
 }
 
+type ListRecentRunsOfInstanceRow struct {
+	ID           string
+	Harness      string
+	Role         string
+	LaunchJson   string
+	ManifestJson string
+	CreatedAt    int64
+	CreatedBy    string
+}
+
 // An instance's runs, newest first (ADR-0118: where its account came from).
-func (q *Queries) ListRecentRunsOfInstance(ctx context.Context, arg ListRecentRunsOfInstanceParams) ([]Run, error) {
+func (q *Queries) ListRecentRunsOfInstance(ctx context.Context, arg ListRecentRunsOfInstanceParams) ([]ListRecentRunsOfInstanceRow, error) {
 	rows, err := q.db.QueryContext(ctx, listRecentRunsOfInstance, arg.SpaceID, arg.InstanceID, arg.Limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Run{}
+	items := []ListRecentRunsOfInstanceRow{}
 	for rows.Next() {
-		var i Run
+		var i ListRecentRunsOfInstanceRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.SpaceID,
-			&i.NodeID,
-			&i.Generation,
-			&i.Kind,
-			&i.Role,
 			&i.Harness,
-			&i.InstanceID,
-			&i.SessionID,
-			&i.Desired,
-			&i.Observed,
-			&i.TerminalID,
-			&i.CoreID,
-			&i.Identity,
-			&i.Pid,
-			&i.ExitCode,
-			&i.EndReason,
-			&i.Error,
-			&i.Status,
-			&i.StatusKind,
-			&i.Turn,
-			&i.Adopted,
+			&i.Role,
 			&i.LaunchJson,
 			&i.ManifestJson,
-			&i.Version,
 			&i.CreatedAt,
 			&i.CreatedBy,
-			&i.StartedAt,
-			&i.EndedAt,
-			&i.ObservedAt,
-			&i.UpdatedAt,
-			&i.RecordingDeletedAt,
-			&i.TerminalCols,
-			&i.TerminalRows,
-			&i.HarnessVersion,
-			&i.HarnessRequested,
-			&i.HarnessFallback,
-			&i.LimitKind,
-			&i.LimitResetsAt,
-			&i.LimitSince,
-			&i.Failure,
-			&i.FailureAt,
-			&i.FailureSince,
-			&i.FailureRetries,
-			&i.TurnEndedAt,
-			&i.AccountRefused,
 		); err != nil {
 			return nil, err
 		}
@@ -551,7 +522,7 @@ func (q *Queries) ListRecentRunsOfInstance(ctx context.Context, arg ListRecentRu
 }
 
 const listRunsOfInstanceBefore = `-- name: ListRunsOfInstanceBefore :many
-SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused FROM runs WHERE space_id = ?1 AND instance_id = ?2
+SELECT id, harness, role, launch_json, manifest_json, created_at, created_by FROM runs WHERE space_id = ?1 AND instance_id = ?2
   AND (created_at, id) < (CAST(?3 AS INTEGER), CAST(?4 AS TEXT))
 ORDER BY created_at DESC, id DESC LIMIT ?5
 `
@@ -564,9 +535,19 @@ type ListRunsOfInstanceBeforeParams struct {
 	Lim          int64
 }
 
+type ListRunsOfInstanceBeforeRow struct {
+	ID           string
+	Harness      string
+	Role         string
+	LaunchJson   string
+	ManifestJson string
+	CreatedAt    int64
+	CreatedBy    string
+}
+
 // The next page of an instance's runs, newest first, older than (after_created, after_id): homeAccount walks back past
 // one page.
-func (q *Queries) ListRunsOfInstanceBefore(ctx context.Context, arg ListRunsOfInstanceBeforeParams) ([]Run, error) {
+func (q *Queries) ListRunsOfInstanceBefore(ctx context.Context, arg ListRunsOfInstanceBeforeParams) ([]ListRunsOfInstanceBeforeRow, error) {
 	rows, err := q.db.QueryContext(ctx, listRunsOfInstanceBefore,
 		arg.SpaceID,
 		arg.InstanceID,
@@ -578,56 +559,17 @@ func (q *Queries) ListRunsOfInstanceBefore(ctx context.Context, arg ListRunsOfIn
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Run{}
+	items := []ListRunsOfInstanceBeforeRow{}
 	for rows.Next() {
-		var i Run
+		var i ListRunsOfInstanceBeforeRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.SpaceID,
-			&i.NodeID,
-			&i.Generation,
-			&i.Kind,
-			&i.Role,
 			&i.Harness,
-			&i.InstanceID,
-			&i.SessionID,
-			&i.Desired,
-			&i.Observed,
-			&i.TerminalID,
-			&i.CoreID,
-			&i.Identity,
-			&i.Pid,
-			&i.ExitCode,
-			&i.EndReason,
-			&i.Error,
-			&i.Status,
-			&i.StatusKind,
-			&i.Turn,
-			&i.Adopted,
+			&i.Role,
 			&i.LaunchJson,
 			&i.ManifestJson,
-			&i.Version,
 			&i.CreatedAt,
 			&i.CreatedBy,
-			&i.StartedAt,
-			&i.EndedAt,
-			&i.ObservedAt,
-			&i.UpdatedAt,
-			&i.RecordingDeletedAt,
-			&i.TerminalCols,
-			&i.TerminalRows,
-			&i.HarnessVersion,
-			&i.HarnessRequested,
-			&i.HarnessFallback,
-			&i.LimitKind,
-			&i.LimitResetsAt,
-			&i.LimitSince,
-			&i.Failure,
-			&i.FailureAt,
-			&i.FailureSince,
-			&i.FailureRetries,
-			&i.TurnEndedAt,
-			&i.AccountRefused,
 		); err != nil {
 			return nil, err
 		}

@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -188,13 +189,14 @@ func TestHomeAccount(t *testing.T) {
 	if h := home("ins_b", "acc_2"); h != "" {
 		t.Errorf("operator-chosen account: home %q, want none", h)
 	}
-	// A run on another account in between ends the walk: SpaceMan alone moved the instance to acc_2 with no record of
-	// why, so the space's default is home; a person's launch on acc_2 since is a choice.
+	// A run on another account in between ends the walk with no home: the move onto acc_2 may be a choice, and a
+	// person's launch on acc_2 since is one (ADR-0122: only an instance SpaceMan launched on acc_2 from its first run
+	// has the default as home).
 	seed("run_c1", "ins_c", "acc_2", "system:usage-limit", fo, 1*time.Minute)
 	seed("run_c2", "ins_c", "acc_1", "system:usage-limit", "{}", 2*time.Minute)
 	seed("run_c3", "ins_c", "acc_2", "system:control-supervisor", "{}", 3*time.Minute)
-	if h := home("ins_c", "acc_2"); h != "acc_1" {
-		t.Errorf("moved with no record: home %q, want the default acc_1", h)
+	if h := home("ins_c", "acc_2"); h != "" {
+		t.Errorf("moved with no record: home %q, want none", h)
 	}
 	seed("run_c4", "ins_c", "acc_2", "user:usr_op", "{}", 4*time.Minute)
 	if h := home("ins_c", "acc_2"); h != "" {
@@ -297,7 +299,7 @@ func TestHomeAccountSwitchState(t *testing.T) {
 	for _, c := range []struct {
 		state string
 		want  string
-	}{{SwitchSucceeded, "acc_3"}, {SwitchFailed, "acc_3"}, {SwitchPending, "acc_1"}, {SwitchParked, "acc_1"}, {SwitchCancelled, "acc_1"}} {
+	}{{SwitchSucceeded, "acc_3"}, {SwitchFailed, "acc_3"}, {SwitchPending, ""}, {SwitchParked, ""}, {SwitchCancelled, ""}} {
 		t.Run(c.state, func(t *testing.T) {
 			e := newHomeEnv(t)
 			newID := e.movedAway()
@@ -618,5 +620,104 @@ func TestSwitchBackAfterManyRelaunches(t *testing.T) {
 	e.report(live, "idle", 2, nil)
 	if sw := e.switchOf(live); sw.Cause != SwitchCauseSwitchBack || sw.ToAccountID != "acc_1" {
 		t.Fatalf("switch-back %+v", sw)
+	}
+}
+
+// countingDB counts the queries a homeAccount call makes, by sqlc query name.
+type countingDB struct {
+	db.DBTX
+	names map[string]int
+}
+
+func (c *countingDB) QueryContext(ctx context.Context, q string, args ...any) (*sql.Rows, error) {
+	if i := strings.Index(q, "-- name: "); i >= 0 {
+		name, _, _ := strings.Cut(q[i+len("-- name: "):], " ")
+		c.names[name]++
+	}
+	return c.DBTX.QueryContext(ctx, q, args...)
+}
+
+func (c *countingDB) QueryRowContext(ctx context.Context, q string, args ...any) *sql.Row {
+	if i := strings.Index(q, "-- name: "); i >= 0 {
+		name, _, _ := strings.Cut(q[i+len("-- name: "):], " ")
+		c.names[name]++
+	}
+	return c.DBTX.QueryRowContext(ctx, q, args...)
+}
+
+// Regression (review of ADR-0122): after a usage-limit round trip (away, then switch-back) the account the instance
+// is back on was chosen, by a person or an operator. The walk reaches the excursion's run on the other account, and
+// must not take that for "moved with no record" and send the instance to the preferred account.
+func TestHomeAccountKeepsChosenAccountAfterRoundTrip(t *testing.T) {
+	e := newHomeEnv(t)
+	seed := func(id, inst, account, createdBy string, at time.Duration) {
+		e.exec(`INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, turn, desired, observed, launch_json,
+			manifest_json, created_at, created_by, updated_at, observed_at) VALUES (?, 'spc_a', 'nod_1', 1, 'control', 'control', 'claude-code', ?, 's', 1,
+			'stopped', 'exited', ?, '{}', ?, ?, 0, 0)`, id, inst, `{"account_ref":"`+account+`"}`, e.us(at), createdBy)
+	}
+	sw := func(id, inst, from, to, cause, origin string, at time.Duration) {
+		e.exec(`INSERT INTO account_switches (id, space_id, instance_id, role, run_kind, harness, from_run_id, from_account_id, to_account_id, cause,
+			limit_kind, state, origin_account_id, created_at, updated_at) VALUES (?, 'spc_a', ?, 'control', 'control', 'claude-code', 'run_x', ?, ?, ?,
+			'five_hour', 'succeeded', ?, ?, 0)`, id, inst, from, to, cause, origin, e.us(at))
+	}
+	home := func(inst string) string {
+		t.Helper()
+		h, err := homeAccount(e.ctx, e.s.R(), "spc_a", inst, "acc_2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	// A: a person launched on acc_2 (not the default); acc_2 limited, a usage-limit switch to acc_1, then back.
+	seed("run_a1", "ins_a", "acc_2", "user:usr_op", time.Minute)
+	seed("run_a2", "ins_a", "acc_1", "system:usage-limit", 2*time.Minute)
+	seed("run_a3", "ins_a", "acc_2", "system:usage-limit", 3*time.Minute)
+	sw("asw_a1", "ins_a", "acc_2", "acc_1", "usage_limit", "acc_2", 90*time.Second)
+	sw("asw_a2", "ins_a", "acc_1", "acc_2", "switch_back", "acc_2", 150*time.Second)
+	if h := home("ins_a"); h != "" {
+		t.Errorf("person's account after a round trip: home %q, want none", h)
+	}
+	// B: an operator switched the instance to acc_2, then the same round trip.
+	seed("run_b1", "ins_b", "acc_1", "system:control-autostart", time.Minute)
+	seed("run_b2", "ins_b", "acc_2", "system:usage-limit", 2*time.Minute)
+	seed("run_b3", "ins_b", "acc_1", "system:usage-limit", 3*time.Minute)
+	seed("run_b4", "ins_b", "acc_2", "system:usage-limit", 4*time.Minute)
+	sw("asw_b1", "ins_b", "acc_1", "acc_2", "operator", "acc_1", 90*time.Second)
+	sw("asw_b2", "ins_b", "acc_2", "acc_1", "usage_limit", "acc_2", 150*time.Second)
+	sw("asw_b3", "ins_b", "acc_1", "acc_2", "switch_back", "acc_2", 210*time.Second)
+	if h := home("ins_b"); h != "" {
+		t.Errorf("operator's account after a round trip: home %q, want none", h)
+	}
+}
+
+// An instance on its preferred account reads one page of runs, however long its history: the idle report, the job's
+// candidates and ReturnHome call homeAccount for every such instance.
+func TestHomeAccountBoundedOnPreferredAccount(t *testing.T) {
+	e := newHomeEnv(t)
+	for i := range 3 * homeWalkPage {
+		e.exec(`INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, turn, desired, observed, launch_json,
+			manifest_json, created_at, created_by, updated_at, observed_at) VALUES (?, 'spc_a', 'nod_1', 1, 'control', 'control', 'claude-code', 'ins_p', 's', 1,
+			'stopped', 'exited', '{"account_ref":"acc_1"}', '{}', ?, 'system:control-autostart', 0, 0)`, fmt.Sprintf("run_p%03d", i), e.us(time.Duration(i)*time.Minute))
+	}
+	cdb := &countingDB{DBTX: e.s.ReadDB(), names: map[string]int{}}
+	h, err := homeAccount(e.ctx, db.New(cdb), "spc_a", "ins_p", "acc_1")
+	if err != nil || h != "" {
+		t.Fatalf("home %q (%v), want none", h, err)
+	}
+	if n := cdb.names["ListRunsOfInstanceBefore"]; n != 0 {
+		t.Errorf("read %d further pages on the preferred account, want none: %v", n, cdb.names)
+	}
+	if n := cdb.names["ListRecentRunsOfInstance"]; n != 1 {
+		t.Errorf("first page read %d times, want once: %v", n, cdb.names)
+	}
+	// On a stand-in the same history is walked page by page back to the first run (the default is home).
+	cdb.names = map[string]int{}
+	e.exec(`UPDATE runs SET launch_json = '{"account_ref":"acc_2"}' WHERE instance_id = 'ins_p'`)
+	h, err = homeAccount(e.ctx, db.New(cdb), "spc_a", "ins_p", "acc_2")
+	if err != nil || h != "acc_1" {
+		t.Fatalf("stand-in: home %q (%v), want acc_1", h, err)
+	}
+	if n := cdb.names["ListRunsOfInstanceBefore"]; n != 3 {
+		t.Errorf("stand-in walk read %d further pages, want 3: %v", n, cdb.names)
 	}
 }

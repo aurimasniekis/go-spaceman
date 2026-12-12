@@ -67,11 +67,11 @@ ORDER BY r.id LIMIT ?;
 
 -- An instance's runs, newest first (ADR-0118: where its account came from).
 -- name: ListRecentRunsOfInstance :many
-SELECT * FROM runs WHERE space_id = ? AND instance_id = ? ORDER BY created_at DESC, id DESC LIMIT ?;
+SELECT id, harness, role, launch_json, manifest_json, created_at, created_by FROM runs WHERE space_id = ? AND instance_id = ? ORDER BY created_at DESC, id DESC LIMIT ?;
 
 -- The next page of an instance's runs, newest first, older than (after_created, after_id): homeAccount walks back past
 -- one page.
 -- name: ListRunsOfInstanceBefore :many
-SELECT * FROM runs WHERE space_id = sqlc.arg(space_id) AND instance_id = sqlc.arg(instance_id)
+SELECT id, harness, role, launch_json, manifest_json, created_at, created_by FROM runs WHERE space_id = sqlc.arg(space_id) AND instance_id = sqlc.arg(instance_id)
   AND (created_at, id) < (CAST(sqlc.arg(after_created) AS INTEGER), CAST(sqlc.arg(after_id) AS TEXT))
 ORDER BY created_at DESC, id DESC LIMIT sqlc.arg(lim);
