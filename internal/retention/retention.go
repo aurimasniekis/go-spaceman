@@ -74,6 +74,8 @@ const (
 	KindEventFacts = "event_facts"
 	// KindEventWaitCoverage counts the event-wait repository coverage rows deleted after 30 days (ADR-0123).
 	KindEventWaitCoverage = "event_wait_coverage"
+	// KindEventWaits counts the agents' event waits deleted 30 days after they resolved (ADR-0123).
+	KindEventWaits = "event_waits"
 )
 
 // DiskUsageDailyDays is how long the daily disk usage totals are kept (ADR-0121 §9 Q3).
@@ -124,6 +126,8 @@ type Options struct {
 	// PruneEventFacts deletes the event-wait facts and coverage past their retention (eventwaits.Service.Prune,
 	// ADR-0123). Nil: they are kept.
 	PruneEventFacts func(ctx context.Context) (facts, coverage int64, err error)
+	// PruneEventWaits deletes event waits resolved more than 30 days ago (eventwaits.Service.PruneWaits). Nil: kept.
+	PruneEventWaits func(ctx context.Context) (int64, error)
 	Clock           clock.Clock
 	Log             *slog.Logger
 }
@@ -491,6 +495,13 @@ func (svc *Service) work(ctx context.Context) (Counts, error) {
 		facts, coverage, err := svc.o.PruneEventFacts(ctx)
 		counts[KindEventFacts] += facts
 		counts[KindEventWaitCoverage] += coverage
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if svc.o.PruneEventWaits != nil {
+		n, err := svc.o.PruneEventWaits(ctx)
+		counts[KindEventWaits] += n
 		if err != nil {
 			errs = append(errs, err)
 		}

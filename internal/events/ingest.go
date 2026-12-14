@@ -225,7 +225,7 @@ func (svc *Service) observeWaits(ctx context.Context, r db.EventSubscription, bo
 	err := svc.hookAfterDeliver
 	if err == nil {
 		err = svc.o.Waits.Observe(ctx, eventwaits.Observation{SpaceID: r.SpaceID, SubscriptionID: r.ID, Event: e, Outcome: outcome, InboxItemID: itemID,
-			InScope: bound.InScope(e), AccountWide: bound.AccountWide()})
+			InScope: bound.InScope(e), AccountWide: bound.AccountWide(), Origin: o.Kind})
 	}
 	if err == nil {
 		return nil

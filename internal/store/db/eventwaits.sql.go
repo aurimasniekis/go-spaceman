@@ -7,7 +7,49 @@ package db
 
 import (
 	"context"
+	"database/sql"
 )
+
+const countOpenEventWaitsOfInstance = `-- name: CountOpenEventWaitsOfInstance :one
+SELECT count(*) FROM event_waits WHERE space_id = ? AND instance_id = ? AND state = 'open'
+`
+
+type CountOpenEventWaitsOfInstanceParams struct {
+	SpaceID    string
+	InstanceID string
+}
+
+func (q *Queries) CountOpenEventWaitsOfInstance(ctx context.Context, arg CountOpenEventWaitsOfInstanceParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countOpenEventWaitsOfInstance, arg.SpaceID, arg.InstanceID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countOpenEventWaitsOfSpace = `-- name: CountOpenEventWaitsOfSpace :one
+SELECT count(*) FROM event_waits WHERE space_id = ? AND state = 'open'
+`
+
+func (q *Queries) CountOpenEventWaitsOfSpace(ctx context.Context, spaceID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countOpenEventWaitsOfSpace, spaceID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const deleteEventWaitCoverageOf = `-- name: DeleteEventWaitCoverageOf :exec
+DELETE FROM event_wait_coverage WHERE space_id = ? AND subscription_id = ?
+`
+
+type DeleteEventWaitCoverageOfParams struct {
+	SpaceID        string
+	SubscriptionID string
+}
+
+func (q *Queries) DeleteEventWaitCoverageOf(ctx context.Context, arg DeleteEventWaitCoverageOfParams) error {
+	_, err := q.db.ExecContext(ctx, deleteEventWaitCoverageOf, arg.SpaceID, arg.SubscriptionID)
+	return err
+}
 
 const firstEventDeliveryAt = `-- name: FirstEventDeliveryAt :one
 SELECT CAST(COALESCE(MIN(d.at), 0) AS INTEGER) AS at FROM event_deliveries d
@@ -71,6 +113,457 @@ func (q *Queries) GetEventFact(ctx context.Context, arg GetEventFactParams) (Eve
 	return i, err
 }
 
+const getEventWait = `-- name: GetEventWait :one
+SELECT id, space_id, instance_id, created_run_id, run_kind, kind, repository, matcher_json, matcher_hash, covered_by, note, lookback, after_attempts, progress_json, deadline, state, outcome_json, end_reason, message_id, created_by, created_at, resolved_at, version FROM event_waits WHERE id = ?
+`
+
+func (q *Queries) GetEventWait(ctx context.Context, id string) (EventWait, error) {
+	row := q.db.QueryRowContext(ctx, getEventWait, id)
+	var i EventWait
+	err := row.Scan(
+		&i.ID,
+		&i.SpaceID,
+		&i.InstanceID,
+		&i.CreatedRunID,
+		&i.RunKind,
+		&i.Kind,
+		&i.Repository,
+		&i.MatcherJson,
+		&i.MatcherHash,
+		&i.CoveredBy,
+		&i.Note,
+		&i.Lookback,
+		&i.AfterAttempts,
+		&i.ProgressJson,
+		&i.Deadline,
+		&i.State,
+		&i.OutcomeJson,
+		&i.EndReason,
+		&i.MessageID,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.ResolvedAt,
+		&i.Version,
+	)
+	return i, err
+}
+
+const getEventWaitCoverage = `-- name: GetEventWaitCoverage :one
+SELECT CAST(COALESCE(MAX(seen_at), 0) AS INTEGER) AS seen_at FROM event_wait_coverage
+WHERE space_id = ?1 AND subscription_id = ?2 AND lower(repository) = ?3
+`
+
+type GetEventWaitCoverageParams struct {
+	SpaceID        string
+	SubscriptionID string
+	Repository     string
+}
+
+func (q *Queries) GetEventWaitCoverage(ctx context.Context, arg GetEventWaitCoverageParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getEventWaitCoverage, arg.SpaceID, arg.SubscriptionID, arg.Repository)
+	var seen_at int64
+	err := row.Scan(&seen_at)
+	return seen_at, err
+}
+
+const getOpenEventWaitByMatcher = `-- name: GetOpenEventWaitByMatcher :one
+SELECT id, space_id, instance_id, created_run_id, run_kind, kind, repository, matcher_json, matcher_hash, covered_by, note, lookback, after_attempts, progress_json, deadline, state, outcome_json, end_reason, message_id, created_by, created_at, resolved_at, version FROM event_waits WHERE space_id = ? AND instance_id = ? AND matcher_hash = ? AND state = 'open'
+`
+
+type GetOpenEventWaitByMatcherParams struct {
+	SpaceID     string
+	InstanceID  string
+	MatcherHash string
+}
+
+func (q *Queries) GetOpenEventWaitByMatcher(ctx context.Context, arg GetOpenEventWaitByMatcherParams) (EventWait, error) {
+	row := q.db.QueryRowContext(ctx, getOpenEventWaitByMatcher, arg.SpaceID, arg.InstanceID, arg.MatcherHash)
+	var i EventWait
+	err := row.Scan(
+		&i.ID,
+		&i.SpaceID,
+		&i.InstanceID,
+		&i.CreatedRunID,
+		&i.RunKind,
+		&i.Kind,
+		&i.Repository,
+		&i.MatcherJson,
+		&i.MatcherHash,
+		&i.CoveredBy,
+		&i.Note,
+		&i.Lookback,
+		&i.AfterAttempts,
+		&i.ProgressJson,
+		&i.Deadline,
+		&i.State,
+		&i.OutcomeJson,
+		&i.EndReason,
+		&i.MessageID,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.ResolvedAt,
+		&i.Version,
+	)
+	return i, err
+}
+
+const insertEventWait = `-- name: InsertEventWait :exec
+
+INSERT INTO event_waits (id, space_id, instance_id, created_run_id, run_kind, kind, repository, matcher_json, matcher_hash, covered_by, note,
+  lookback, after_attempts, progress_json, deadline, state, outcome_json, end_reason, created_by, created_at, resolved_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`
+
+type InsertEventWaitParams struct {
+	ID            string
+	SpaceID       string
+	InstanceID    string
+	CreatedRunID  string
+	RunKind       string
+	Kind          string
+	Repository    string
+	MatcherJson   string
+	MatcherHash   string
+	CoveredBy     string
+	Note          string
+	Lookback      int64
+	AfterAttempts string
+	ProgressJson  string
+	Deadline      int64
+	State         string
+	OutcomeJson   string
+	EndReason     string
+	CreatedBy     string
+	CreatedAt     int64
+	ResolvedAt    sql.NullInt64
+}
+
+// Event waits, part 2 (ADR-0123): the waits themselves.
+func (q *Queries) InsertEventWait(ctx context.Context, arg InsertEventWaitParams) error {
+	_, err := q.db.ExecContext(ctx, insertEventWait,
+		arg.ID,
+		arg.SpaceID,
+		arg.InstanceID,
+		arg.CreatedRunID,
+		arg.RunKind,
+		arg.Kind,
+		arg.Repository,
+		arg.MatcherJson,
+		arg.MatcherHash,
+		arg.CoveredBy,
+		arg.Note,
+		arg.Lookback,
+		arg.AfterAttempts,
+		arg.ProgressJson,
+		arg.Deadline,
+		arg.State,
+		arg.OutcomeJson,
+		arg.EndReason,
+		arg.CreatedBy,
+		arg.CreatedAt,
+		arg.ResolvedAt,
+	)
+	return err
+}
+
+const listDueEventWaits = `-- name: ListDueEventWaits :many
+SELECT id, space_id, instance_id, created_run_id, run_kind, kind, repository, matcher_json, matcher_hash, covered_by, note, lookback, after_attempts, progress_json, deadline, state, outcome_json, end_reason, message_id, created_by, created_at, resolved_at, version FROM event_waits WHERE state = 'open' AND deadline <= ?1 ORDER BY deadline, id LIMIT ?2
+`
+
+type ListDueEventWaitsParams struct {
+	Now int64
+	Lim int64
+}
+
+func (q *Queries) ListDueEventWaits(ctx context.Context, arg ListDueEventWaitsParams) ([]EventWait, error) {
+	rows, err := q.db.QueryContext(ctx, listDueEventWaits, arg.Now, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []EventWait{}
+	for rows.Next() {
+		var i EventWait
+		if err := rows.Scan(
+			&i.ID,
+			&i.SpaceID,
+			&i.InstanceID,
+			&i.CreatedRunID,
+			&i.RunKind,
+			&i.Kind,
+			&i.Repository,
+			&i.MatcherJson,
+			&i.MatcherHash,
+			&i.CoveredBy,
+			&i.Note,
+			&i.Lookback,
+			&i.AfterAttempts,
+			&i.ProgressJson,
+			&i.Deadline,
+			&i.State,
+			&i.OutcomeJson,
+			&i.EndReason,
+			&i.MessageID,
+			&i.CreatedBy,
+			&i.CreatedAt,
+			&i.ResolvedAt,
+			&i.Version,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listEventFactsByRepository = `-- name: ListEventFactsByRepository :many
+SELECT space_id, repository, kind, object_key, head_sha, name, path, pull_requests, status, conclusion, attempt, pr_state, html_url, subscription_id, event_id, inbox_item_id, received_at FROM event_facts WHERE space_id = ?1 AND lower(repository) = ?2 AND kind = ?3
+ORDER BY received_at, object_key
+`
+
+type ListEventFactsByRepositoryParams struct {
+	SpaceID    string
+	Repository string
+	Kind       string
+}
+
+// The facts of a repository and kind for a lookback; the repository is compared in lower case.
+func (q *Queries) ListEventFactsByRepository(ctx context.Context, arg ListEventFactsByRepositoryParams) ([]EventFact, error) {
+	rows, err := q.db.QueryContext(ctx, listEventFactsByRepository, arg.SpaceID, arg.Repository, arg.Kind)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []EventFact{}
+	for rows.Next() {
+		var i EventFact
+		if err := rows.Scan(
+			&i.SpaceID,
+			&i.Repository,
+			&i.Kind,
+			&i.ObjectKey,
+			&i.HeadSha,
+			&i.Name,
+			&i.Path,
+			&i.PullRequests,
+			&i.Status,
+			&i.Conclusion,
+			&i.Attempt,
+			&i.PrState,
+			&i.HtmlUrl,
+			&i.SubscriptionID,
+			&i.EventID,
+			&i.InboxItemID,
+			&i.ReceivedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listEventWaits = `-- name: ListEventWaits :many
+SELECT id, space_id, instance_id, created_run_id, run_kind, kind, repository, matcher_json, matcher_hash, covered_by, note, lookback, after_attempts, progress_json, deadline, state, outcome_json, end_reason, message_id, created_by, created_at, resolved_at, version FROM event_waits WHERE space_id = ?1
+  AND (CAST(?2 AS TEXT) = '' OR instance_id = ?2)
+  AND (CAST(?3 AS TEXT) = '' OR created_run_id = ?3)
+  AND (CAST(?4 AS INTEGER) = 0 OR state = 'open')
+ORDER BY created_at DESC, id DESC LIMIT ?5
+`
+
+type ListEventWaitsParams struct {
+	SpaceID    string
+	InstanceID string
+	RunID      string
+	OpenOnly   int64
+	Lim        int64
+}
+
+func (q *Queries) ListEventWaits(ctx context.Context, arg ListEventWaitsParams) ([]EventWait, error) {
+	rows, err := q.db.QueryContext(ctx, listEventWaits,
+		arg.SpaceID,
+		arg.InstanceID,
+		arg.RunID,
+		arg.OpenOnly,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []EventWait{}
+	for rows.Next() {
+		var i EventWait
+		if err := rows.Scan(
+			&i.ID,
+			&i.SpaceID,
+			&i.InstanceID,
+			&i.CreatedRunID,
+			&i.RunKind,
+			&i.Kind,
+			&i.Repository,
+			&i.MatcherJson,
+			&i.MatcherHash,
+			&i.CoveredBy,
+			&i.Note,
+			&i.Lookback,
+			&i.AfterAttempts,
+			&i.ProgressJson,
+			&i.Deadline,
+			&i.State,
+			&i.OutcomeJson,
+			&i.EndReason,
+			&i.MessageID,
+			&i.CreatedBy,
+			&i.CreatedAt,
+			&i.ResolvedAt,
+			&i.Version,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOpenEventWaitsFor = `-- name: ListOpenEventWaitsFor :many
+SELECT id, space_id, instance_id, created_run_id, run_kind, kind, repository, matcher_json, matcher_hash, covered_by, note, lookback, after_attempts, progress_json, deadline, state, outcome_json, end_reason, message_id, created_by, created_at, resolved_at, version FROM event_waits WHERE space_id = ? AND repository = ? AND kind = ? AND state = 'open' ORDER BY created_at, id
+`
+
+type ListOpenEventWaitsForParams struct {
+	SpaceID    string
+	Repository string
+	Kind       string
+}
+
+// The open waits an event of this repository and kind may resolve (ix_event_waits_match).
+func (q *Queries) ListOpenEventWaitsFor(ctx context.Context, arg ListOpenEventWaitsForParams) ([]EventWait, error) {
+	rows, err := q.db.QueryContext(ctx, listOpenEventWaitsFor, arg.SpaceID, arg.Repository, arg.Kind)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []EventWait{}
+	for rows.Next() {
+		var i EventWait
+		if err := rows.Scan(
+			&i.ID,
+			&i.SpaceID,
+			&i.InstanceID,
+			&i.CreatedRunID,
+			&i.RunKind,
+			&i.Kind,
+			&i.Repository,
+			&i.MatcherJson,
+			&i.MatcherHash,
+			&i.CoveredBy,
+			&i.Note,
+			&i.Lookback,
+			&i.AfterAttempts,
+			&i.ProgressJson,
+			&i.Deadline,
+			&i.State,
+			&i.OutcomeJson,
+			&i.EndReason,
+			&i.MessageID,
+			&i.CreatedBy,
+			&i.CreatedAt,
+			&i.ResolvedAt,
+			&i.Version,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOpenEventWaitsOfSpace = `-- name: ListOpenEventWaitsOfSpace :many
+SELECT id, space_id, instance_id, created_run_id, run_kind, kind, repository, matcher_json, matcher_hash, covered_by, note, lookback, after_attempts, progress_json, deadline, state, outcome_json, end_reason, message_id, created_by, created_at, resolved_at, version FROM event_waits WHERE space_id = ? AND state = 'open' ORDER BY created_at, id
+`
+
+func (q *Queries) ListOpenEventWaitsOfSpace(ctx context.Context, spaceID string) ([]EventWait, error) {
+	rows, err := q.db.QueryContext(ctx, listOpenEventWaitsOfSpace, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []EventWait{}
+	for rows.Next() {
+		var i EventWait
+		if err := rows.Scan(
+			&i.ID,
+			&i.SpaceID,
+			&i.InstanceID,
+			&i.CreatedRunID,
+			&i.RunKind,
+			&i.Kind,
+			&i.Repository,
+			&i.MatcherJson,
+			&i.MatcherHash,
+			&i.CoveredBy,
+			&i.Note,
+			&i.Lookback,
+			&i.AfterAttempts,
+			&i.ProgressJson,
+			&i.Deadline,
+			&i.State,
+			&i.OutcomeJson,
+			&i.EndReason,
+			&i.MessageID,
+			&i.CreatedBy,
+			&i.CreatedAt,
+			&i.ResolvedAt,
+			&i.Version,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const nextEventWaitDeadline = `-- name: NextEventWaitDeadline :one
+SELECT CAST(COALESCE(MIN(deadline), 0) AS INTEGER) AS deadline FROM event_waits WHERE state = 'open'
+`
+
+func (q *Queries) NextEventWaitDeadline(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, nextEventWaitDeadline)
+	var deadline int64
+	err := row.Scan(&deadline)
+	return deadline, err
+}
+
 const pruneEventFacts = `-- name: PruneEventFacts :execrows
 DELETE FROM event_facts WHERE (space_id, kind, repository, object_key) IN (
   SELECT f.space_id, f.kind, f.repository, f.object_key FROM event_facts f WHERE f.received_at < ?1 LIMIT ?2)
@@ -107,6 +600,70 @@ func (q *Queries) PruneEventWaitCoverage(ctx context.Context, arg PruneEventWait
 	return result.RowsAffected()
 }
 
+const pruneEventWaits = `-- name: PruneEventWaits :execrows
+DELETE FROM event_waits WHERE id IN (
+  SELECT w.id FROM event_waits w WHERE w.resolved_at IS NOT NULL AND w.resolved_at < ?1 LIMIT ?2)
+`
+
+type PruneEventWaitsParams struct {
+	Cutoff sql.NullInt64
+	Lim    int64
+}
+
+func (q *Queries) PruneEventWaits(ctx context.Context, arg PruneEventWaitsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, pruneEventWaits, arg.Cutoff, arg.Lim)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const resolveEventWait = `-- name: ResolveEventWait :execrows
+UPDATE event_waits SET state = ?1, outcome_json = ?2, progress_json = ?3,
+  end_reason = ?4, resolved_at = ?5, version = version + 1
+WHERE id = ?6 AND version = ?7 AND state = 'open'
+`
+
+type ResolveEventWaitParams struct {
+	State        string
+	OutcomeJson  string
+	ProgressJson string
+	EndReason    string
+	Now          sql.NullInt64
+	ID           string
+	Version      int64
+}
+
+func (q *Queries) ResolveEventWait(ctx context.Context, arg ResolveEventWaitParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, resolveEventWait,
+		arg.State,
+		arg.OutcomeJson,
+		arg.ProgressJson,
+		arg.EndReason,
+		arg.Now,
+		arg.ID,
+		arg.Version,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setEventWaitMessage = `-- name: SetEventWaitMessage :exec
+UPDATE event_waits SET message_id = ? WHERE id = ?
+`
+
+type SetEventWaitMessageParams struct {
+	MessageID string
+	ID        string
+}
+
+func (q *Queries) SetEventWaitMessage(ctx context.Context, arg SetEventWaitMessageParams) error {
+	_, err := q.db.ExecContext(ctx, setEventWaitMessage, arg.MessageID, arg.ID)
+	return err
+}
+
 const touchEventWaitCoverage = `-- name: TouchEventWaitCoverage :exec
 INSERT INTO event_wait_coverage (space_id, subscription_id, repository, seen_at) VALUES (?, ?, ?, ?)
 ON CONFLICT (space_id, subscription_id, repository) DO UPDATE SET seen_at = excluded.seen_at
@@ -129,6 +686,44 @@ func (q *Queries) TouchEventWaitCoverage(ctx context.Context, arg TouchEventWait
 		arg.SeenAt,
 	)
 	return err
+}
+
+const updateEventWaitCoveredBy = `-- name: UpdateEventWaitCoveredBy :execrows
+UPDATE event_waits SET covered_by = ?1, version = version + 1
+WHERE id = ?2 AND version = ?3 AND state = 'open'
+`
+
+type UpdateEventWaitCoveredByParams struct {
+	CoveredBy string
+	ID        string
+	Version   int64
+}
+
+func (q *Queries) UpdateEventWaitCoveredBy(ctx context.Context, arg UpdateEventWaitCoveredByParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateEventWaitCoveredBy, arg.CoveredBy, arg.ID, arg.Version)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const updateEventWaitProgress = `-- name: UpdateEventWaitProgress :execrows
+UPDATE event_waits SET progress_json = ?1, version = version + 1
+WHERE id = ?2 AND version = ?3 AND state = 'open'
+`
+
+type UpdateEventWaitProgressParams struct {
+	ProgressJson string
+	ID           string
+	Version      int64
+}
+
+func (q *Queries) UpdateEventWaitProgress(ctx context.Context, arg UpdateEventWaitProgressParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateEventWaitProgress, arg.ProgressJson, arg.ID, arg.Version)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const upsertEventFact = `-- name: UpsertEventFact :exec

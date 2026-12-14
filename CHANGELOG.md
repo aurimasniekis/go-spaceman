@@ -15,6 +15,14 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   pruned after 72 hours and coverage after 30 days by the retention pass. A failing observation is retried by redelivery
   up to 5 times and then acknowledged; `spaceman_event_wait_observe_failures_total` counts the ones given up on. Nothing
   reads the facts yet, and no wait can be created.
+- **Durable event waits, matched by ingestion (ADR-0123, T1b).** Migration `0079_event_waits_part2` (forward-only) adds
+  `event_waits`. Central can now hold a wait for a GitHub workflow run, check suite, pull request or review, or for any
+  accepted event on a subject, with a timeout. A wait is accepted only when an enabled subscription of the space covers
+  its subject and repository. It is answered at once from the facts SpaceMan already holds when it names a commit, a run
+  or a closed or merged pull request, and otherwise by the next matching event ingestion records. Every wait resolves
+  exactly once: matched, timed out (on the shared deadline timer), uncovered (its subscription was disabled, deleted or
+  narrowed, also by a template publish), cancelled, or error. Resolved waits are deleted after 30 days by the retention
+  pass. No agent tool, API or message delivery yet (later tasks), so nothing creates waits in a running installation.
 
 ## [0.1.26] - 2026-12-12
 

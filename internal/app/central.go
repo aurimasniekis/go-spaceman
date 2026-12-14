@@ -645,9 +645,13 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 	c.Schedules.Kick = c.Human.Kick
 	c.Limits.OnChange = c.Human.Kick
 	c.Limits.AuditDays = cfg.Retention.AuditDays
-	c.EventWaits = eventwaits.New(st, eventwaits.Options{Clock: o.Clock, Log: obs.Component(log, "eventwaits")})
+	// Event waits (ADR-0123): the result delivery hook (Deliver) and the limit keys come with the messages and limits work
+	// (plan T2a, T4); until then a resolved wait writes no result and the default limits apply.
+	c.EventWaits = eventwaits.New(st, eventwaits.Options{Clock: o.Clock, Log: obs.Component(log, "eventwaits"), Audit: c.Audit, Changes: c.Changes,
+		Kick: c.Human.Kick})
 	c.Retention = retention.New(st, c.Audit, c.Changes, c.Limits, retention.Options{AuditDays: cfg.Retention.AuditDays, Clock: o.Clock, PruneEventFacts: c.EventWaits.Prune,
-		Log: obs.Component(log, "retention"), DeleteRecording: c.Fleet.DeleteRecording, DeleteTranscript: c.Usage.DeleteTranscript, PruneWorktrees: c.Worktrees.PruneSpace, NotifyWorktreeCleanup: c.Worktrees.NotifyCleanup,
+		PruneEventWaits: c.EventWaits.PruneWaits,
+		Log:             obs.Component(log, "retention"), DeleteRecording: c.Fleet.DeleteRecording, DeleteTranscript: c.Usage.DeleteTranscript, PruneWorktrees: c.Worktrees.PruneSpace, NotifyWorktreeCleanup: c.Worktrees.NotifyCleanup,
 		AfterPass: func(ctx context.Context) {
 			if _, _, err := c.Attachments.GC(ctx); err != nil && ctx.Err() == nil {
 				log.Warn("attachment garbage collection after retention", obs.Err(err))
@@ -1038,6 +1042,8 @@ func (c *Central) Serve(ctx context.Context) error {
 		human.Deadline{Name: "limit_waits", Next: c.Fleet.NextLimitWait, Due: c.Fleet.LimitWaitsDue},
 		// Runs idle at a transient API error: one retry prompt after a while, at most two per episode (ADR-0111).
 		human.Deadline{Name: "failure_retries", Next: c.Fleet.NextFailureRetry, Due: c.Fleet.FailureRetriesDue},
+		// Agents' event waits past their timeout resolve as timed out, up to 100 a round (ADR-0123 §6.1).
+		human.Deadline{Name: "event_waits", Next: c.EventWaits.Next, Due: c.EventWaits.Due},
 		// Gateway usage-limit holds: their reset estimated from Harbor Pilot, re-read every 15 minutes (ADR-0079 decision 9).
 		human.Deadline{Name: "gateway_waits", Next: c.HarborPilotWaits.Next, Due: c.HarborPilotWaits.Due},
 		// Holds whose reset is far away: the space's people get one human action each (ADR-0079 Q5). A limit report wakes it.

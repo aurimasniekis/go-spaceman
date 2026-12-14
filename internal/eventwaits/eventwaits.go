@@ -1,6 +1,6 @@
-// Package eventwaits holds what SpaceMan knows of GitHub CI objects and pull requests from the events it receives, so an
-// agent can later wait for them instead of polling (ADR-0123). This part records facts and repository coverage only; it
-// creates no waits.
+// Package eventwaits lets an agent wait on an external event instead of polling (ADR-0123): it holds what SpaceMan knows
+// of GitHub CI objects and pull requests from the events it receives (facts), which repositories account-wide
+// subscriptions delivered (coverage), and the durable waits, matched by ingestion and resolved exactly once.
 package eventwaits
 
 import (
@@ -14,6 +14,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/aurimasniekis/go-spaceman/internal/audit"
+	"github.com/aurimasniekis/go-spaceman/internal/changefeed"
 	"github.com/aurimasniekis/go-spaceman/internal/clock"
 	"github.com/aurimasniekis/go-spaceman/internal/events/template"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
@@ -48,12 +50,26 @@ const (
 type Options struct {
 	Clock clock.Clock
 	Log   *slog.Logger
+	// Audit and Changes record waits' creation and resolution (nil: not recorded, tests only).
+	Audit   *audit.Writer
+	Changes *changefeed.Recorder
+	// Deliver, when set, writes a resolved wait's result (the result message, ADR-0123 §6) inside the resolving
+	// transaction and returns its ID. It is called once per resolution, never for a cancel or a wait answered at
+	// creation. Nil: no result is written.
+	Deliver func(ctx context.Context, tx *store.Tx, w *Wait) (messageID string, err error)
+	// Kick wakes the deadline timer after a commit that may have changed the earliest deadline (nil: none).
+	Kick func()
+	// LimitsFor returns a space's wait limits; a zero field keeps its default (nil: DefaultLimits).
+	LimitsFor func(ctx context.Context, spaceID string) Limits
 }
 
-// Service records facts.
+// Service records facts and holds waits.
 type Service struct {
-	s *store.Store
-	o Options
+	s     *store.Store
+	o     Options
+	rates rates
+	// hookBeforeInsert, set by tests only, runs inside Create's transaction after the lookback read and before the insert.
+	hookBeforeInsert func()
 }
 
 // New returns the service.
@@ -81,6 +97,9 @@ type Observation struct {
 	// AccountWide is Bound.AccountWide: the subscription has no repository or owner filter. Only such subscriptions leave
 	// coverage rows (ADR-0123 §4 (3)); a repository- or owner-scoped one proves its scope by its filters.
 	AccountWide bool
+	// Origin is the delivery origin (live, redelivery, replay, reprocess). Forward-only waits count live events and
+	// redeliveries only.
+	Origin string
 }
 
 // ghEvent is the part of a go-pulse-github envelope facts read. Every value is untrusted.
@@ -253,23 +272,40 @@ func trunc(s string) string {
 }
 
 // Observe records what an event says about its object (the newest state per object wins, ADR-0123 §7) and the
-// repository's coverage. The caller has already recorded the delivery and applied the depth check. Observe is idempotent:
-// a redelivery, or a retry after an earlier failure, leaves the same state. It writes nothing for an event outside the
-// subscription's repository scope, for a kind that has no fact, or for an outcome other than accepted, duplicate, replayed
-// or filtered.
+// repository's coverage, then offers the event to the space's open waits (§5) in the same transaction. The caller has
+// already recorded the delivery and applied the depth check. Observe is idempotent: a redelivery, or a retry after an
+// earlier failure, leaves the same state, and a resolved wait is never resolved again.
+//
+// The fixed GitHub kinds take an accepted, duplicate, replayed or filtered event inside the subscription's repository
+// scope; they are matched only when the event's fact replaced the stored one, since an older or repeated state was
+// already offered when it arrived and a wait created since looked it up. The event kind takes only an accepted or
+// duplicate event: the subscription's full filter set passed.
 func (svc *Service) Observe(ctx context.Context, o Observation) error {
+	var (
+		f     fact
+		repo  string
+		fixed bool
+	)
 	switch o.Outcome {
 	case outcomeAccepted, outcomeDuplicate, outcomeFiltered, outcomeReplayed:
-	default:
+		if o.InScope {
+			f, repo, fixed = parse(o.Event)
+		}
+	}
+	var generic []db.EventWait
+	if (o.Outcome == outcomeAccepted || o.Outcome == outcomeDuplicate) && !strings.HasPrefix(o.Event.Subject, "evt.spaceman.") {
+		// Read outside the transaction: a wait created after this read was created after the delivery was recorded, so
+		// this event could not count for it anyway. The rows are read again inside.
+		rows, err := svc.s.R().ListOpenEventWaitsFor(ctx, db.ListOpenEventWaitsForParams{SpaceID: o.SpaceID, Repository: "", Kind: KindEvent})
+		if err != nil {
+			return err
+		}
+		generic = rows
+	}
+	if !fixed && len(generic) == 0 {
 		return nil
 	}
-	if !o.InScope {
-		return nil
-	}
-	f, repo, ok := parse(o.Event)
-	if !ok {
-		return nil
-	}
+	_, action, _ := subjectParts(o.Event.Subject)
 	return svc.s.W().TxNamed(ctx, "eventwaits.observe", func(tx *store.Tx) error {
 		first, err := tx.Q.FirstEventDeliveryAt(ctx, db.FirstEventDeliveryAtParams{EventID: o.Event.ID, SpaceID: o.SpaceID})
 		if err != nil {
@@ -278,21 +314,44 @@ func (svc *Service) Observe(ctx context.Context, o Observation) error {
 		if first == 0 {
 			first = tx.NowMicros()
 		}
-		cur, err := tx.Q.GetEventFact(ctx, db.GetEventFactParams{SpaceID: o.SpaceID, Kind: f.kind, Repository: repo, ObjectKey: f.key})
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-		case err != nil:
-			return err
-		case !newer(f, o.Event.ID, first, cur):
-			return svc.coverage(ctx, tx, o, repo)
+		e := event{o: o, first: first, action: action}
+		if fixed {
+			if err := svc.fact(ctx, tx, e, f, repo); err != nil {
+				return err
+			}
 		}
-		if err := tx.Q.UpsertEventFact(ctx, db.UpsertEventFactParams{SpaceID: o.SpaceID, Repository: repo, Kind: f.kind, ObjectKey: f.key,
-			HeadSha: f.headSHA, Name: f.name, Path: f.path, PullRequests: f.prs, Status: f.status, Conclusion: f.conclusion, Attempt: f.attempt,
-			PrState: f.prState, HtmlUrl: f.htmlURL, SubscriptionID: o.SubscriptionID, EventID: o.Event.ID, InboxItemID: o.InboxItemID, ReceivedAt: first}); err != nil {
-			return err
+		if len(generic) > 0 {
+			rows, err := tx.Q.ListOpenEventWaitsFor(ctx, db.ListOpenEventWaitsForParams{SpaceID: o.SpaceID, Repository: "", Kind: KindEvent})
+			if err != nil {
+				return err
+			}
+			return svc.matchEvent(ctx, tx, e, rows)
 		}
-		return svc.coverage(ctx, tx, o, repo)
+		return nil
 	})
+}
+
+// fact upserts the event's fact when it is newer than the stored one, touches coverage, and matches the waits when the
+// fact changed.
+func (svc *Service) fact(ctx context.Context, tx *store.Tx, e event, f fact, repo string) error {
+	o := e.o
+	cur, err := tx.Q.GetEventFact(ctx, db.GetEventFactParams{SpaceID: o.SpaceID, Kind: f.kind, Repository: repo, ObjectKey: f.key})
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return err
+	case !newer(f, o.Event.ID, e.first, cur):
+		return svc.coverage(ctx, tx, o, repo)
+	}
+	if err := tx.Q.UpsertEventFact(ctx, db.UpsertEventFactParams{SpaceID: o.SpaceID, Repository: repo, Kind: f.kind, ObjectKey: f.key,
+		HeadSha: f.headSHA, Name: f.name, Path: f.path, PullRequests: f.prs, Status: f.status, Conclusion: f.conclusion, Attempt: f.attempt,
+		PrState: f.prState, HtmlUrl: f.htmlURL, SubscriptionID: o.SubscriptionID, EventID: o.Event.ID, InboxItemID: o.InboxItemID, ReceivedAt: e.first}); err != nil {
+		return err
+	}
+	if err := svc.coverage(ctx, tx, o, repo); err != nil {
+		return err
+	}
+	return svc.matchFact(ctx, tx, e, f, repo)
 }
 
 func (svc *Service) coverage(ctx context.Context, tx *store.Tx, o Observation, repo string) error {
