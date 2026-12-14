@@ -13314,6 +13314,8 @@ export interface components {
         TemplateDefinition: {
             body: string;
             correlation?: string;
+            /** @description Events are recorded and feed event waits, but never make an inbox item */
+            facts_only?: boolean;
             filters: components["schemas"]["TemplateFilter"][];
             input_schema?: unknown;
             /** @description Rendered guidance for control, stored with the item */

@@ -42,6 +42,7 @@ its `issues_opened` fixture.
 | `github-pr-review` | `pull_request_review.submitted` | submitted reviews: approved, changes requested, commented | normal | `github:<repo>#<number>` |
 | `github-pr-review-comment` | `pull_request_review_comment.created` | new inline comments on a pull request's diff | normal | `github:<repo>#<number>` |
 | `github-workflow-run` | `workflow_run.completed` | completed GitHub Actions runs; by default only `failure`, `timed_out`, `cancelled`, `startup_failure` | high | `github:<repo>@<head sha>` |
+| `github-workflow-run-progress` | `workflow_run.*` | every workflow run action (requested, in_progress, completed), **facts only**: it never makes an inbox item; it only tells event waits (`spaceman_wait_for`) that a re-run is underway, so a wait does not report the previous attempt's conclusion. Subscribe it next to `github-workflow-run` | none | none |
 | `github-check-suite` | `check_suite.completed` | completed check suites of any CI app; the same default conclusions | high | `github:<repo>@<head sha>` |
 
 Variables:
@@ -213,7 +214,10 @@ patterns, every placeholder of a variable (`vars.<name>` in double braces) must 
 operator. **Copy from a template** starts from a published template's definition. **Test against a sample event**
 runs the server's preview (the same validation the subscription gets) with a sample subject and payload and shows the
 resulting inbox item or why the event would be filtered or quarantined. The subscription page shows a custom
-definition read-only under **Definition**. The editor is a validated JSON text editor, not a field-by-field form.
+definition read-only under **Definition**. A definition may set `"facts_only": true`: its events are still recorded
+(they feed event waits for pull requests and CI runs) but never make an inbox item, and each delivery shows as filtered
+with the reason "facts only (event waits)". A facts-only subscription cannot satisfy a wait on a plain `event` subject,
+which needs accepted deliveries. The editor is a validated JSON text editor, not a field-by-field form.
 
 <Shot name="events-subscribe-custom" alt="Subscribe dialog in custom-definition mode: a JSON definition, a variable value and an accepted sample-event preview" caption="Subscribing with a custom definition" />
 

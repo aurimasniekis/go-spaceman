@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 import { expect, test, type Page } from '@playwright/test'
 
-import { env, nextTotpWindow, startAgent } from './stack'
+import { Api, env, nextTotpWindow, startAgent } from './stack'
 import { totp } from './totp'
 
 /**
@@ -298,6 +298,35 @@ test('first run: setup, sign-in, node, space, live run, replay', async ({ page }
   await page.keyboard.press('Escape')
   await expect(page.getByText('Nothing is waiting for you.')).toBeVisible()
   await expect(page.getByRole('link', { name: 'Needs you', exact: true })).toBeVisible()
+
+  // A questions action (created through the API; the New action dialog has no form for it) is answered on one form: the
+  // textareas are named after their question, an optional single choice can be cleared, and one button sends everything.
+  const asRoot = new Api(page.request, env('SM_URL'), readFileSync(env('SM_ROOT_TOKEN_FILE'), 'utf8').trim())
+  await asRoot.call('POST', `/spaces/${spaceId}/human-actions`, {
+    type: 'questions',
+    title: 'Release checklist questions',
+    request: { questions: [
+      { id: 'db', prompt: 'Which database?', options: ['sqlite', 'postgres'], required: true },
+      { id: 'zone', prompt: 'Which zone?', options: ['eu', 'us'] },
+      { id: 'why', prompt: 'Why that database?' },
+    ] },
+  })
+  await page.reload() // the page is on the global Needs you view; the new action shows up in it
+  await page.getByRole('listitem').filter({ hasText: 'Release checklist questions' }).click()
+  const qf = page.getByTestId('questions-form')
+  const sendAnswers = qf.getByRole('button', { name: 'Send answers' })
+  await expect(sendAnswers).toBeDisabled()
+  await qf.getByRole('radio', { name: 'eu', exact: true }).check()
+  await qf.getByRole('button', { name: 'Clear the choice for question 2' }).click()
+  await expect(qf.getByRole('radio', { name: 'eu', exact: true })).not.toBeChecked()
+  await qf.getByRole('radio', { name: 'postgres' }).check()
+  await qf.getByRole('textbox', { name: 'Answer to question 3: Why that database?' }).fill('Row-level locking')
+  await sendAnswers.click()
+  await expect(page.getByText('Response: answered')).toBeVisible()
+  await expect(page.getByTestId('answer-db')).toContainText('postgres')
+  await expect(page.getByTestId('answer-zone')).toContainText('Not answered')
+  await expect(page.getByTestId('answer-why')).toContainText('Row-level locking')
+  await page.keyboard.press('Escape')
 
   // Prompts: a role prompt is created as a draft and published as version 1.
   await openHubTab(page, 'Configuration', 'Prompts')

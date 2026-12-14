@@ -70,6 +70,7 @@ const (
 	MaxQuestions       = 50
 	MaxQuestionOptions = 20
 	maxQuestionPrompt  = 2000
+	maxQuestionDefault = 2000
 	maxQuestionOption  = 500
 	maxAnswerText      = 20_000
 )

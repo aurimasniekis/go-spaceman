@@ -66,6 +66,9 @@ func coverage(ctx context.Context, q *db.Queries, spaceID string, m *Matcher, no
 		if err != nil {
 			continue // a subscription that no longer binds delivers nothing (its events are quarantined)
 		}
+		if m.Kind == KindEvent && b.Def.FactsOnly {
+			continue // the event kind takes accepted deliveries only, and a facts-only subscription accepts none
+		}
 		var hits []string
 		for _, n := range need {
 			if intersect(b.Subject, n) {
