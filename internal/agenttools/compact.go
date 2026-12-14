@@ -20,8 +20,13 @@ import (
 // the key fields, not the whole object. The arguments are the same everywhere (embed them in a tool's input):
 //
 //   - limit and cursor page a list: next_cursor is set when more rows remain, and is passed back as cursor with the
-//     same other arguments. A cursor is opaque and anchors on the last row returned, so rows that leave or join the list
-//     between two calls are not skipped or repeated; a malformed one, or one from another space, tool or filter, is refused.
+//     same other arguments. A malformed cursor, or one from another space, tool or filter, is refused. Paging is a pure
+//     keyset walk: every list is ordered by a key a row keeps for its whole life (its id, its creation time, an
+//     immutable slug or name) and then by its id, the cursor carries the (key, id) of the last row returned, and the
+//     next page holds the rows that sort strictly after it. The guarantee: a row that matches the
+//     list from the first page to the last is returned exactly once. A row that joins the list during the walk is
+//     returned if it sorts after the cursor; one that leaves it is not returned after it left. Nothing depends on a
+//     row's place in the list (a queue position), so moving, inserting or removing other rows never skips or repeats one.
 //   - view is "summary" (the default: compact rows without the long text fields) or "full" (every field).
 //   - fields is an allow-list of top-level field names that overrides view; the row's id is always kept. A name no row
 //     of the result carries and the type does not have is refused, with the names that are available; a field of the
@@ -44,7 +49,7 @@ const (
 // Paging is the page of a list: embed it in a list tool's input.
 type Paging struct {
 	Limit  int    `json:"limit,omitempty" jsonschema:"rows per page: default 20, at most 100"`
-	Cursor string `json:"cursor,omitempty" jsonschema:"next_cursor from the previous page; use it with the same other arguments"`
+	Cursor string `json:"cursor,omitempty" jsonschema:"next_cursor from the previous page; use it with the same other arguments. Paging is stable: a row that stays in the list for the whole walk is returned exactly once, whatever changes between pages"`
 }
 
 // Select is the choice of fields for rows and acknowledgements: embed it in a tool's input.
@@ -72,8 +77,10 @@ type ListSpec struct {
 	Summary []string
 	// Scope names the space, the tool and the filters of this call: a cursor is only valid with the scope that issued it.
 	Scope string
-	// Sort is the row's sort key (strings compare bytewise: use NumKey and TimeKey); rows sort by it, then by id. Desc
-	// reverses the order. The default is the id, ascending.
+	// Sort is the row's paging key (strings compare bytewise: use NumKey and TimeKey); rows sort by it, then by id. It
+	// must never change while the row exists (an id, a creation time, an immutable slug): a key that changes, or one
+	// derived from the row's place among others (a queue position), breaks the paging guarantee. A row without an id is
+	// identified by its key, which must then be unique. Desc reverses the order. The default is the id, ascending.
 	Sort func(row map[string]any) string
 	Desc bool
 	// Capped says the tool loaded only a capped number of rows, so the count is a lower bound (total_at_least).
@@ -92,9 +99,9 @@ func (s Select) validate() error {
 	return apperr.New(apperr.CodeInvalid, "view: %q is not summary or full", s.View)
 }
 
-// cursorToken anchors a page on the last row returned: its identity (the row's id) and its sort key. The next page
-// continues after that row, or, when it is gone, after the first row that sorts after its key, so rows that leave or
-// join the list between two pages are neither skipped nor repeated.
+// cursorToken is the keyset position of a page's end: the paging key (K) and identity (A) of the last row returned. The
+// next page holds the rows whose (key, id) sorts strictly after (K, A). The row itself is never looked up, so it does
+// not matter whether it is still there.
 type cursorToken struct {
 	A string `json:"a"`
 	K string `json:"k"`
@@ -106,8 +113,8 @@ func scopeTag(scope string) string {
 	return hex.EncodeToString(h[:4])
 }
 
-func encodePageCursor(anchor, key, scope string) string {
-	b, _ := json.Marshal(cursorToken{A: anchor, K: key, S: scopeTag(scope)})
+func encodePageCursor(id, key, scope string) string {
+	b, _ := json.Marshal(cursorToken{A: id, K: key, S: scopeTag(scope)})
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
@@ -321,8 +328,8 @@ func Rows(sel Select, summary []string, items any) ([]any, string, error) {
 }
 
 // List returns one page of items (a slice of structs or maps) as {items, total, next_cursor?, view, ...}: the rows are
-// sorted by spec.Sort (and the id), shaped by the view and fields of sel, and paged with a cursor that anchors on the
-// last row returned.
+// sorted by spec.Sort (and the id), shaped by the view and fields of sel, and paged by keyset: the page holds the rows
+// that sort strictly after the cursor's (key, id).
 func List(spec ListSpec, pg Paging, sel Select, items any) (map[string]any, error) {
 	if err := sel.validate(); err != nil {
 		return nil, err
@@ -367,10 +374,10 @@ func List(spec ListSpec, pg Paging, sel Select, items any) (map[string]any, erro
 		k := sortKey(m)
 		ks[i] = keyed{k, identity(m, k), m}
 	}
-	after := func(k, id, ak, aid string) bool { // does (k, id) come after the anchor in the list's order?
-		c := strings.Compare(k, ak)
+	after := func(k, id, ck, cid string) bool { // does (k, id) come after (ck, cid) in the list's order?
+		c := strings.Compare(k, ck)
 		if c == 0 {
-			c = strings.Compare(id, aid)
+			c = strings.Compare(id, cid)
 		}
 		if spec.Desc {
 			return c < 0
@@ -379,25 +386,8 @@ func List(spec ListSpec, pg Paging, sel Select, items any) (map[string]any, erro
 	}
 	sort.SliceStable(ks, func(i, j int) bool { return after(ks[j].key, ks[j].id, ks[i].key, ks[i].id) })
 	start := 0
-	if cur != nil {
-		found := false
-		for i, x := range ks {
-			// the anchor counts only while its sort key is the one the cursor recorded: a row whose key changed
-			// (answered, moved down) has left its place, and continuing after its new place would skip rows
-			if x.id == cur.A && x.key == cur.K {
-				start, found = i+1, true
-				break
-			}
-		}
-		if !found { // the anchor is gone or moved: continue at the first row that sorts after its recorded place
-			start = len(ks)
-			for i, x := range ks {
-				if after(x.key, x.id, cur.K, cur.A) {
-					start = i
-					break
-				}
-			}
-		}
+	if cur != nil { // the first row that sorts strictly after the cursor's (key, id)
+		start = sort.Search(len(ks), func(i int) bool { return after(ks[i].key, ks[i].id, cur.K, cur.A) })
 	}
 	end := min(start+limit, len(ks))
 	page := make([]map[string]any, 0, end-start)

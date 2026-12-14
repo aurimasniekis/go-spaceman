@@ -62,9 +62,7 @@ func Tools(svc *Service, dreamRoles DreamRoles) func(r *agenttools.Registry) {
 					}
 				}
 				return agenttools.List(agenttools.ListSpec{Key: "open_conflicts", Summary: []string{"id", "role", "source", "ref", "created_at"}, Scope: p.SpaceID + "|memory|" + in.Role,
-					Sort: func(m map[string]any) string {
-						return agenttools.Str(m, "role") + "\x00" + agenttools.TimeKey(m["created_at"])
-					}},
+					Sort: func(m map[string]any) string { return agenttools.TimeKey(m["created_at"]) }}, // never changes, not even with a role rename
 					in.Paging, in.Select, out)
 			})
 		agenttools.Add(r, "spaceman_memory_conflict_resolve", "Mark one memory conflict reconciled once you merged what still matters into the shared "+

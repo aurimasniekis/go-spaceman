@@ -205,8 +205,9 @@ type taskStatusIn struct {
 }
 
 func (r *Registry) registerTasks() {
-	Add(r, "spaceman_tasks_list", "Your space's execution queue in its order, with each ready task's reasons for not being eligible, one page at a time "+
-		"(limit, default 20, at most 100; next_cursor, when more remain, goes back as cursor with the same other arguments). Unfinished tasks unless include_finished "+
+	Add(r, "spaceman_tasks_list", "Your space's execution queue, with each ready task's reasons for not being eligible, one page at a time "+
+		"(limit, default 20, at most 100; next_cursor, when more remain, goes back as cursor with the same other arguments). Rows come oldest first (creation order), "+
+		"not in queue order, so reordering the queue between pages never skips a task: position is each task's place in the queue. Unfinished tasks unless include_finished "+
 		"or status says otherwise; status and role filter. Rows are compact (id, title, status, priority, assignee, eligibility, version); the objective, acceptance and "+
 		"result are not included: use spaceman_task_get. fields picks other top-level fields (for example result), view full returns every field.",
 		allKinds, true, func(ctx context.Context, p *fleet.RunPrincipal, in tasksListIn) (any, error) {
@@ -227,8 +228,9 @@ func (r *Registry) registerTasks() {
 					out = append(out, t)
 				}
 			}
-			return List(ListSpec{Key: "tasks", Summary: taskSummary, Scope: fmt.Sprintf("%s|tasks|%s|%s|%t", p.SpaceID, in.Status, in.Role, in.IncludeFinished),
-				Sort: func(m map[string]any) string { return NumKey(Int(m, "position")) }},
+			// Paged by task id (creation order), never by position: a position is the task's place among the others,
+			// so it changes for every task below one that moves, and a keyset walk on it would skip tasks.
+			return List(ListSpec{Key: "tasks", Summary: taskSummary, Scope: fmt.Sprintf("%s|tasks|%s|%s|%t", p.SpaceID, in.Status, in.Role, in.IncludeFinished)},
 				in.Paging, in.Select, out)
 		})
 	Add(r, "spaceman_task_get", "Read one task in full (objective, acceptance, result, blockers, attachments). fields returns only those top-level fields.", allKinds, true,
@@ -565,7 +567,7 @@ func (r *Registry) registerHuman() {
 			return Narrow(in.Fields, l[0])
 		})
 	Add(r, "spaceman_human_list", "List human actions of your space: by default the ones your run asked. Responses of actions other runs asked are hidden. "+
-		"Not for waiting: you are notified of responses. One page at a time (limit, default 20, at most 100; next_cursor goes back as cursor). Rows are compact "+
+		"Not for waiting: you are notified of responses. Newest first, one page at a time (limit, default 20, at most 100; next_cursor goes back as cursor; pending lists the open ones only). Rows are compact "+
 		"(id, type, title, status, outcome, priority, task); the body, request, response and comments are not included: use spaceman_human_get. fields picks other fields, view full returns every field.", allKinds, true,
 		func(ctx context.Context, p *fleet.RunPrincipal, in humanListIn) (any, error) {
 			l, err := r.d.Human.List(ctx, p.SpaceID, human.ListFilter{Pending: in.Pending})
@@ -582,14 +584,9 @@ func (r *Registry) registerHuman() {
 			if err != nil {
 				return nil, err
 			}
+			// Newest first by creation time, which never changes: an answered action keeps its place in the walk.
 			return List(ListSpec{Key: "actions", Summary: humanSummary, Scope: humanScope(p, in),
-				Desc: true, Sort: func(m map[string]any) string { // open ones first, then newest first
-					open := "0"
-					if s := Str(m, "status"); s == "open" || s == "in_progress" {
-						open = "1"
-					}
-					return open + TimeKey(m["created_at"])
-				}}, in.Paging, in.Select, vis)
+				Desc: true, Sort: func(m map[string]any) string { return TimeKey(m["created_at"]) }}, in.Paging, in.Select, vis)
 		})
 	Add(r, "spaceman_human_reply", "Answer a clarification request on a human action you asked (a notice of kind clarification in spaceman_messages; "+
 		"the question is the action's latest clarification comment in spaceman_human_get). The action stays pending; this is not a response.", allKinds, false,

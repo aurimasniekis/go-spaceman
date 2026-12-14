@@ -22,7 +22,7 @@ Code's own question picker (`AskUserQuestion`) or plan mode (`EnterPlanMode`); s
 | `spaceman_inbox_get` | Read an item and its attachments | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_inbox_add` | Add a finding or request to the inbox | ✓ | ✓ | ✓ | |
 | `spaceman_inbox_set_status` | Defer, reject, mark done or link an item | ✓ | | | |
-| `spaceman_tasks_list` | The queue in order, with eligibility reasons | ✓ | ✓ | ✓ | ✓ |
+| `spaceman_tasks_list` | The queue's tasks with their queue position and eligibility reasons | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_task_get` | Read a task | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_queue_next` | The next eligible task and why others were skipped | ✓ | | | |
 | `spaceman_roles_list` | The space's roles: kind, description (and whether it is the space role's or the template's), template, effective harness and model; never prompts, settings, skills or accounts | ✓ | | | |
@@ -101,12 +101,23 @@ A list result is `{"<items>": [...], "total": N, "view": "summary", "next_cursor
 filters match (`total_at_least` instead when the tool loads a capped number of rows, as `spaceman_xspace_list` does at 500 and `spaceman_runs_list` does at 100),
 and `next_cursor` is missing on the last page. The array is named after what the tool lists: `items`
 (inbox, scheduled messages, discoverable spaces, custom human types, knowledge bases), `tasks`, `actions`, `runs`,
-`roles`, `worktrees`, `repositories`, `requests`, `messages` and `open_conflicts`. Paging walks the list as the tool
-orders it (the queue's order; newest first for the inbox, human actions and cross-space requests). A cursor anchors on the
-last row returned, not on a position, so rows that leave the list between two pages (a task that starts, an action that is
-answered) are not skipped, and rows inserted at the head are not repeated. When the anchor row itself moved (a task
-placed lower, an action answered, so its sort key changed), the next page continues after the place the cursor recorded,
-and the moved row shows up again where it now sorts.
+`roles`, `worktrees`, `repositories`, `requests`, `messages` and `open_conflicts`.
+
+**Paging is stable.** Each list is ordered by a key a row keeps for its whole life, then by its id: tasks oldest first
+(by id, which is creation order), the inbox, human actions, cross-space requests and runs newest first, scheduled
+messages by delivery time, memory conflicts by creation time, and the catalogs by slug or name. The cursor carries the
+key and id of the last row returned, and the next page holds the rows that sort after it. Nothing depends on a row's place
+among the others, so the guarantee is:
+
+- a row that is in the list from the first page to the last is returned **exactly once**, whatever changes between
+  pages (tasks moved in the queue, created, cancelled or moved in and out of a `status` filter; actions answered or
+  withdrawn; messages acknowledged);
+- a row that leaves the list is not returned after it left, and a row that joins it shows up only if it sorts after the
+  cursor (a new task does; a new action in a newest-first list does not).
+
+`spaceman_tasks_list` is therefore **not** in queue order: each row's `position` is its place in the queue's order (1 is
+next), and you can sort by it once you have the pages you need. A renamed role counts as removed and added again.
+
 - `spaceman_messages` has no cursor: it returns the oldest unacknowledged messages (`limit`, default 50, at most 100) and
   `more`. Acknowledge the ones you handled with `spaceman_message_ack` and call it again. Only the messages returned
   count as delivered; the rest stay waiting and are still noticed.

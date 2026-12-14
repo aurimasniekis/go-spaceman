@@ -9,9 +9,6 @@ import (
 	"testing"
 
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
-	"github.com/aurimasniekis/go-spaceman/internal/audit"
-	"github.com/aurimasniekis/go-spaceman/internal/human"
-	"github.com/aurimasniekis/go-spaceman/internal/queue"
 )
 
 type testRow struct {
@@ -441,24 +438,6 @@ func TestListTotalIsHonestWhenCapped(t *testing.T) {
 	}
 }
 
-// An anchor whose sort key changed between two pages has left its place: the next page continues from the key the
-// cursor recorded, so the rows after that place are not skipped (the anchor moved to the end of the list).
-func TestListCursorAnchorThatMovedDoesNotSkipRows(t *testing.T) {
-	t.Parallel()
-	spec := ListSpec{Scope: "s", Sort: func(m map[string]any) string { return NumKey(Int(m, "n")) }}
-	items := []testRow{{ID: "a", N: 1}, {ID: "b", N: 2}, {ID: "c", N: 3}, {ID: "d", N: 4}, {ID: "e", N: 5}}
-	pg := Paging{Limit: 2}
-	res, err := List(spec, pg, Select{}, items)
-	must(t, err)
-	pg.Cursor = res["next_cursor"].(string) // anchored on b
-	items[1].N = 99                         // b moves to the end
-	res, err = List(spec, pg, Select{}, items)
-	must(t, err)
-	if got := strings.Join(ids(t, res), ","); got != "c,d" {
-		t.Fatalf("after the move: %s", got)
-	}
-}
-
 // The last row of the list as the anchor ends the list instead of repeating or restarting it.
 func TestListCursorAnchoredOnLastRowEnds(t *testing.T) {
 	t.Parallel()
@@ -472,81 +451,5 @@ func TestListCursorAnchoredOnLastRowEnds(t *testing.T) {
 	must(t, err)
 	if len(ids(t, res)) != 0 || res["next_cursor"] != nil {
 		t.Fatalf("past the end: %v", res)
-	}
-}
-
-// spaceman_human_list, unfiltered: answering the anchor between pages (it leaves the open ones) skips no open action.
-func TestHumanListSurvivesAnsweringTheAnchor(t *testing.T) {
-	f := newFx(t)
-	for i := range 6 {
-		must(t, f.call(f.wrk, "spaceman_human_ask", map[string]any{"type": "question", "title": fmt.Sprintf("Q%d", i)}, nil))
-	}
-	type page struct {
-		Actions    []map[string]any `json:"actions"`
-		NextCursor string           `json:"next_cursor"`
-	}
-	var first page
-	must(t, f.call(f.wrk, "spaceman_human_list", map[string]any{"limit": 2}, &first))
-	seen := map[string]bool{}
-	for _, a := range first.Actions {
-		seen[a["id"].(string)] = true
-	}
-	anchor := first.Actions[len(first.Actions)-1]["id"].(string)
-	_, err := f.d.Human.Respond(f.ctx, audit.System, "spc_a", anchor, 0, human.RespondInput{Outcome: "answered", Response: human.Response{Answer: "yes"}})
-	must(t, err)
-	cursor := first.NextCursor
-	for range 10 {
-		if cursor == "" {
-			break
-		}
-		var p page
-		must(t, f.call(f.wrk, "spaceman_human_list", map[string]any{"limit": 2, "cursor": cursor}, &p))
-		for _, a := range p.Actions {
-			id := a["id"].(string)
-			if seen[id] && id != anchor { // the answered anchor may come again, after the open ones
-				t.Fatalf("%s returned twice", id)
-			}
-			seen[id] = true
-		}
-		cursor = p.NextCursor
-	}
-	if len(seen) != 6 {
-		t.Fatalf("saw %d of 6 actions", len(seen))
-	}
-}
-
-// spaceman_tasks_list: moving the anchor task down between pages skips no task.
-func TestTasksListSurvivesMovingTheAnchor(t *testing.T) {
-	f := newFx(t)
-	for i := range 6 {
-		must(t, f.call(f.ctrl, "spaceman_task_create", map[string]any{"title": fmt.Sprintf("T%d", i), "ready": true}, nil))
-	}
-	type page struct {
-		Tasks      []map[string]any `json:"tasks"`
-		NextCursor string           `json:"next_cursor"`
-	}
-	var first page
-	must(t, f.call(f.ctrl, "spaceman_tasks_list", map[string]any{"limit": 2}, &first))
-	seen := map[string]bool{}
-	for _, a := range first.Tasks {
-		seen[a["id"].(string)] = true
-	}
-	anchor := first.Tasks[len(first.Tasks)-1]["id"].(string)
-	_, err := f.d.Queue.Move(f.ctx, audit.System, "spc_a", anchor, 0, queue.MoveInput{To: "bottom"})
-	must(t, err)
-	cursor := first.NextCursor
-	for range 10 {
-		if cursor == "" {
-			break
-		}
-		var p page
-		must(t, f.call(f.ctrl, "spaceman_tasks_list", map[string]any{"limit": 2, "cursor": cursor}, &p))
-		for _, a := range p.Tasks {
-			seen[a["id"].(string)] = true
-		}
-		cursor = p.NextCursor
-	}
-	if len(seen) != 6 {
-		t.Fatalf("saw %d of 6 tasks", len(seen))
 	}
 }

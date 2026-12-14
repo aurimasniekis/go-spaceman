@@ -14,12 +14,15 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   `spaceman_tasks_list`, `spaceman_human_list`, `spaceman_human_types`, `spaceman_runs_list`, `spaceman_roles_list`,
   `spaceman_worktrees_list`, `spaceman_repos_list`, `spaceman_kb_list`, `spaceman_messages`,
   `spaceman_message_scheduled`, `spaceman_xspace_discover`, `spaceman_xspace_list` and
-  `spaceman_memory_conflict_list`) now takes `limit` (20 by default, at most 100) and `cursor` (anchored on the last row returned, so rows that leave or join the
-  list between pages are not skipped or repeated; scoped to the space, tool and filters), returns `total` and a
+  `spaceman_memory_conflict_list`) now takes `limit` (20 by default, at most 100) and `cursor` (a keyset position on a key that never changes for the row,
+  so a row that stays in the list for the whole walk is returned exactly once, whatever moves, joins or leaves between pages;
+  scoped to the space, tool and filters), returns `total` and a
   `next_cursor` while more rows remain (`spaceman_messages` has no cursor: it returns the first unacknowledged messages,
   marks only those delivered and reports `more`), and returns summary rows without the long text. `view: "full"` brings back every
   field and `fields` picks top-level fields (the `id` is kept; a name that is not a field of the object is refused with the available ones).
-  `spaceman_tasks_list` also filters by `status` (unknown statuses are refused) and `role`. The get tools accept `fields`. The tools that change
+  `spaceman_tasks_list` also filters by `status` (unknown statuses are refused) and `role`, and lists tasks oldest first (each row's
+  `position` is its place in the queue), and `spaceman_human_list` lists newest first (no longer open ones first), so that
+  reordering the queue or answering an action between pages cannot skip a row. The get tools accept `fields`. The tools that change
   something (`spaceman_task_create`, `spaceman_task_set_status`, `spaceman_task_resume`, `spaceman_inbox_add`,
   `spaceman_inbox_set_status`, `spaceman_worker_launch`, `spaceman_worker_stop`, `spaceman_human_cancel`, the message
   and cross-space tools) acknowledge with the id, the new state and the key fields; `view: "full"` returns the whole
