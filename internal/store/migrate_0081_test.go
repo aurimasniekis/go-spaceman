@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// 0080 rebuilds messages for event-wait results (ADR-0123 §6.2, §9.3): a database at 0079 upgrades and keeps its messages
+// 0081 rebuilds messages for event-wait results (ADR-0123 §6.2, §9.3): a database at 0079 upgrades and keeps its messages
 // with every column, to_kind instance is accepted and an unknown one still refused, routed_from and route_reason start
 // empty, the indexes are back (the dedup index still unique), and messages still go with their space.
 func TestMessagesInstanceMigrationFrom0079(t *testing.T) {
@@ -43,8 +43,8 @@ func TestMessagesInstanceMigrationFrom0079(t *testing.T) {
 	}
 	defer s.Close()
 	cur, latest, err := SchemaVersions(ctx, s.rdb, EmbeddedMigrations())
-	if err != nil || cur != latest || latest < 80 {
-		t.Fatalf("after the upgrade: version %d of %d, %v; want all applied, at least 0080", cur, latest, err)
+	if err != nil || cur != latest || latest < 81 {
+		t.Fatalf("after the upgrade: version %d of %d, %v; want all applied, at least 0081", cur, latest, err)
 	}
 	var (
 		fromKind, fromID, label, toKind, toID, kind, subject, body, corr, reply, dedup, state, via, cmd, by, res, routedFrom, reason string

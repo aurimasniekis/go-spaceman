@@ -1,4 +1,4 @@
--- 0080_messages_instance: messages to an agent instance, and where a routed message came from (ADR-0123 §6.2, §9.3).
+-- 0081_messages_instance: messages to an agent instance, and where a routed message came from (ADR-0123 §6.2, §9.3).
 --   to_kind 'instance'  a message to an agent instance (to_id: its instance ID), read by whichever run of the instance is
 --                       live, so a relaunch of the instance (limit-wait resume, account switch, switch-back, watchdog
 --                       restart, relocation) moves nothing. SpaceMan writes them (event-wait results); an agent cannot

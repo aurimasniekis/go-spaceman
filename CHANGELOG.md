@@ -23,7 +23,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   exactly once: matched, timed out (on the shared deadline timer), uncovered (its subscription was disabled, deleted or
   narrowed, also by a template publish), cancelled, or error. Resolved waits are deleted after 30 days by the retention
   pass. No agent tool, API or message delivery yet (later tasks), so nothing creates waits in a running installation.
-- **Event-wait results reach the agent instance (ADR-0123, T2a).** Migration `0080_messages_instance` (forward-only)
+- **Event-wait results reach the agent instance (ADR-0123, T2a).** Migration `0081_messages_instance` (forward-only)
   rebuilds `messages`: `to_kind` accepts `instance`, and new `routed_from` and `route_reason` columns (also on the
   API's `Message`) say where SpaceMan had addressed a message before it routed it, and why. A resolved wait writes one
   result message from `event-wait` (only constrained fields, free text in code spans, GitHub links only) to its agent
