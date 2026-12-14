@@ -85,9 +85,19 @@ default, with the same arguments as the agent tools:
   and a `next_cursor` while more rows remain; pass it back as `cursor` with the same other arguments. A row that
   stays in the list for the whole walk is returned exactly once, whatever changes between pages. A list the API pages
   itself (the audit log, the inbox, usage series) keeps its own `limit`, `cursor` and `next_cursor`, and only its
-  rows are shaped. `list_runs` lists the API's newest runs (its `limit` no longer applies), so `total_at_least`
-  is a lower bound.
-- The rest of an answer (counts, policy) is kept, and every simple answer carries `view`.
+  rows are shaped.
+- **How far a list reaches.** Where the API caps the rows it returns, the executor asks for the most it gives and
+  the answer holds `total_at_least` (a lower bound) instead of `total`. `list_runs` reaches the newest 500 runs;
+  `list_subscription_delivery` the newest 500 deliveries; `list_run_dialogs` and `list_relocations` 200;
+  `list_human_actions`, `list_pending_human_actions`, `list_messages`, `list_xspace_requests` and
+  `list_all_xspace_requests` 200. Narrow with the filters to reach rows beyond that.
+- **Order.** Lists keep the API's order: runs, messages and cross-space requests newest first, `list_tasks` in queue
+  order, `list_human_actions` and `list_pending_human_actions` as their `sort` says. Where the order is on keys
+  that never change (an id, a creation time) paging is by keyset, as above. The queue and a caller's `sort` can
+  change between calls, so those three lists page in their order by the last row's id and offset: if the list is
+  reordered between pages, a row may be skipped or repeated.
+- The rest of an answer (counts, policy) is kept, and every simple or `fields` answer carries `view`; an advanced
+  answer is the API's object, as it was.
 
 Every read tool's description ends with how to get more. Tools whose answer is neither a list of objects nor an object
 with an id (a recording, a file's content, a diff) are unchanged, and so is every tool that changes something.

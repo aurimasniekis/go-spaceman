@@ -177,6 +177,9 @@ func (e *Executor) request(ctx context.Context, c Call) (*http.Request, error) {
 			q.Set(name, v)
 		}
 	}
+	if t.Paged && t.APILimit > 0 {
+		q.Set(ArgLimit, strconv.Itoa(t.APILimit)) // the executor pages: take all the API gives
+	}
 	var body []byte
 	if t.Body {
 		known[ArgBody] = true

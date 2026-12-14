@@ -39,6 +39,25 @@ const (
 // shapeHint ends the description of a tool that takes the view arguments.
 const shapeHint = " Returns simple rows by default (ids, names, status and dates): pass view \"advanced\" for every field, or fields to pick some."
 
+// orderedLists are the lists the executor pages in the API's own order, which is not on keys that never change: the
+// queue order of a space's tasks, and the order a caller chooses with sort. A reorder between pages may skip or repeat
+// a row. Every other paged list is in an order of immutable keys and pages by keyset.
+var orderedLists = map[string]bool{"list-tasks": true, "list-human-actions": true, "list-pending-human-actions": true}
+
+// serviceWindow is the rows a service returns at most, where it is fewer than the schema's maximum limit.
+var serviceWindow = map[string]int{
+	"list-human-actions": 200, "list-pending-human-actions": 200, "list-messages": 200,
+	"list-xspace-requests": 200, "list-all-xspace-requests": 200,
+}
+
+// createdKey is the paging key of a list the API returns newest first by creation time.
+func createdKey(m map[string]any) string { return agenttools.TimeKey(m["created_at"]) }
+
+// sortKeys are the lists paged by a key other than the row's identity (see rowKey).
+var sortKeys = map[string]func(map[string]any) string{
+	"list-xspace-requests": createdKey, "list-all-xspace-requests": createdKey,
+}
+
 // simpleFields are the explicit simple shapes, by operation. An operation not listed uses genericSimple.
 var simpleFields = map[string][]string{
 	"list-spaces": spaceSimple, "get-space": spaceSimple,
@@ -49,15 +68,22 @@ var simpleFields = map[string][]string{
 	"list-messages": messageSimple, "get-message": messageSimple,
 	"list-nodes": nodeSimple, "get-node": nodeSimple,
 	"list-accounts": accountSimple, "get-account": accountSimple,
+	"list-audit":      auditSimple,
+	"list-disk-usage": diskSimple, "get-space-disk-usage": diskSimple,
+	"list-space-role-pools":      {"role", "items"},
+	"list-space-account-windows": windowsSimple, "list-account-windows": windowsSimple,
 }
 
 var (
 	spaceSimple   = []string{"id", "slug", "name", "description", "created_at", "updated_at"}
 	runSimple     = []string{"id", "space_id", "role", "kind", "harness", "status", "status_kind", "node_id", "created_at", "started_at", "ended_at", "end_reason", "exit_code"}
-	taskSimple    = []string{"id", "space_id", "title", "status", "kind", "priority", "assignee_role", "assignee_run", "parent_id", "position", "created_at", "updated_at", "started_at", "finished_at"}
-	actionSimple  = []string{"id", "space_id", "type_slug", "title", "status", "priority", "assignee", "requester_role", "task_id", "created_at", "updated_at", "due_at"}
-	inboxSimple   = []string{"id", "space_id", "title", "status", "source_kind", "urgency", "received_at", "updated_at"}
-	messageSimple = []string{"id", "space_id", "kind", "subject", "state", "from_kind", "from_label", "to_kind", "to_id", "created_at"}
+	auditSimple   = []string{"id", "seq", "at", "action", "outcome", "actor_type", "actor_id", "target_type", "target_id", "correlation_id"}
+	diskSimple    = []string{"space_id", "node_id", "total_bytes", "complete"}
+	windowsSimple = []string{"account_id", "name", "harness", "windows"}
+	taskSimple    = []string{"id", "space_id", "title", "status", "kind", "priority", "assignee_role", "assignee_run", "parent_id", "origin_kind", "origin_id", "position", "created_at", "updated_at", "started_at", "finished_at"}
+	actionSimple  = []string{"id", "space_id", "type_slug", "title", "status", "priority", "assignee", "requester_role", "requester_run", "task_id", "inbox_item_id", "created_at", "updated_at", "due_at"}
+	inboxSimple   = []string{"id", "space_id", "title", "status", "source_kind", "urgency", "linked_kind", "linked_id", "received_at", "updated_at"}
+	messageSimple = []string{"id", "space_id", "kind", "subject", "state", "from_kind", "from_id", "from_label", "reply_to", "to_kind", "to_id", "created_at"}
 	nodeSimple    = []string{"id", "name", "state", "connected", "agent_version", "last_seen_at", "created_at", "updated_at"}
 	accountSimple = []string{"id", "name", "kind", "harness", "enabled", "created_at", "updated_at"}
 )
@@ -66,6 +92,7 @@ var (
 var newestFirst = map[string]bool{
 	"list-runs": true, "list-human-actions": true, "list-pending-human-actions": true, "list-messages": true,
 	"list-run-dialogs": true, "list-subscription-delivery": true, "list-relocations": true,
+	"list-xspace-requests": true, "list-all-xspace-requests": true,
 }
 
 // genericSimple are the field names a simple row of an operation without an explicit shape keeps, with every scalar
@@ -74,6 +101,10 @@ var genericSimple = map[string]bool{
 	"id": true, "slug": true, "name": true, "title": true, "display_name": true, "description": true, "kind": true,
 	"type": true, "type_slug": true, "status": true, "state": true, "role": true, "harness": true, "enabled": true,
 	"version": true, "created_at": true, "updated_at": true, "priority": true,
+	// what a row of events, history and amounts is about: when, what, the outcome, how much
+	"at": true, "day": true, "action": true, "outcome": true, "from": true, "to": true, "by": true, "author": true,
+	"subject": true, "summary": true, "dialog": true, "total_bytes": true, "actor_type": true, "target_type": true,
+	"policy": true, "reason": true, "trigger": true, "stage": true, "scope": true, "label": true, "cause": true,
 }
 
 // shapeArgs are a call's view arguments.
@@ -151,6 +182,7 @@ func shapeBody(t *Tool, sa shapeArgs, args json.RawMessage, scopeExtra string, b
 		return body, nil // not an object: nothing to shape
 	}
 	sel := sa.selection()
+	sel.Known = t.Fields
 	var out map[string]any
 	if t.ListKey == "" {
 		names := simpleNames(t, []map[string]any{obj})
@@ -163,8 +195,8 @@ func shapeBody(t *Tool, sa shapeArgs, args json.RawMessage, scopeExtra string, b
 			return body, nil
 		}
 		out = m
-		if _, has := out["view"]; !has {
-			out["view"] = viewName(sa)
+		if _, has := out["view"]; !has && viewName(sa) != ViewAdvanced {
+			out["view"] = viewName(sa) // an advanced object is the API's, as it was
 		}
 		return json.Marshal(out)
 	}
@@ -180,7 +212,11 @@ func shapeBody(t *Tool, sa shapeArgs, args json.RawMessage, scopeExtra string, b
 	var err error
 	if t.Paged {
 		scope := t.Name + "|" + scopeExtra + "|" + canonical(args)
-		spec := agenttools.ListSpec{Key: t.ListKey, Summary: names, Scope: scope, Sort: rowKey, Desc: newestFirst[t.OperationID], Capped: t.Capped}
+		sortKey := rowKey
+		if f, ok := sortKeys[t.OperationID]; ok {
+			sortKey = f
+		}
+		spec := agenttools.ListSpec{Key: t.ListKey, Summary: names, Scope: scope, Sort: sortKey, Desc: newestFirst[t.OperationID], Capped: t.Capped, Ordered: t.Ordered}
 		shaped, err = agenttools.List(spec, agenttools.Paging{Limit: sa.limit, Cursor: sa.cursor}, sel, list)
 	} else {
 		var rows []any
@@ -225,7 +261,7 @@ func simpleNames(t *Tool, rows []map[string]any) []string {
 			case map[string]any, []any:
 				continue
 			}
-			if genericSimple[k] || strings.HasSuffix(k, "_id") {
+			if genericSimple[k] || strings.HasSuffix(k, "_id") || strings.HasSuffix(k, "_at") {
 				seen[k] = true
 			}
 		}
@@ -238,12 +274,22 @@ func simpleNames(t *Tool, rows []map[string]any) []string {
 	return names
 }
 
-// rowKey is a row's paging key: its id, else the first of its other identifying fields, else its JSON.
+// rowKey is a row's paging key: its id, else the first of its other identifying fields (a slug, an account or grant id, a
+// name), else its JSON. It must not change while the row exists: ids and slugs do not, and the fields that can (a name,
+// an updated_at) come last or not at all.
 func rowKey(m map[string]any) string {
-	for _, k := range []string{"id", "slug", "name", "role", "path", "key"} {
+	for _, k := range []string{"id", "slug", "grant_id", "account_id", "type_slug", "type_id", "key", "name", "role", "path", "day", "at"} {
 		if s := agenttools.Str(m, k); s != "" {
 			return s
 		}
+	}
+	if peer, ok := m["peer"].(map[string]any); ok { // a peer link: the space and its peer
+		if s := agenttools.Str(peer, "id"); s != "" {
+			return agenttools.Str(m, "space_id") + "/" + s
+		}
+	}
+	if s := agenttools.Str(m, "space_id"); s != "" {
+		return s
 	}
 	b, _ := json.Marshal(m)
 	return string(b)
@@ -262,28 +308,40 @@ func canonical(args json.RawMessage) string {
 }
 
 // responseShape reports the array key of a list response (items or tasks) and whether a response is an object with an id.
-func responseShape(op operation, components map[string]any) (listKey string, hasID bool) {
+// fields are the names the schema gives a row (the list's items, or the object).
+func responseShape(op operation, components map[string]any) (listKey string, hasID bool, fields []string) {
 	ok := op.Responses["200"]
 	media, found := ok.Content["application/json"]
 	if !found {
-		return "", false
+		return "", false, nil
 	}
 	s, err := inline(media["schema"], components, 0)
 	if err != nil {
-		return "", false
+		return "", false, nil
 	}
 	m, _ := s.(map[string]any)
 	props, _ := m["properties"].(map[string]any)
 	if m["type"] != "object" || props == nil {
-		return "", false
+		return "", false, nil
+	}
+	names := func(props map[string]any) []string {
+		var out []string
+		for k := range props {
+			if !strings.HasPrefix(k, "$") {
+				out = append(out, k)
+			}
+		}
+		sort.Strings(out)
+		return out
 	}
 	for _, k := range []string{"items", "tasks"} {
 		if p, ok := props[k].(map[string]any); ok && p["type"] == "array" {
 			if items, _ := p["items"].(map[string]any); items != nil && items["type"] == "object" {
-				return k, false
+				rowProps, _ := items["properties"].(map[string]any)
+				return k, false, names(rowProps)
 			}
 		}
 	}
 	_, hasID = props["id"]
-	return "", hasID
+	return "", hasID, names(props)
 }

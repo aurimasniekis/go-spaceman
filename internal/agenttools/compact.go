@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -56,6 +57,9 @@ type Paging struct {
 type Select struct {
 	View   string   `json:"view,omitempty" jsonschema:"summary (default: compact rows without long text such as bodies and results) or full (every field)"`
 	Fields []string `json:"fields,omitempty" jsonschema:"an allow-list of top-level field names to return instead of the view's fields (the id is always kept); unknown names are refused"`
+	// Known are field names accepted besides the item type's and the rows' own: for rows that are untyped maps, the
+	// names the API's schema declares (a field no row carries, as of an empty list, is then not refused). Not an input.
+	Known []string `json:"-"`
 }
 
 // Narrowing is the field choice of a get tool, which returns the whole object by default: embed it in the input.
@@ -77,6 +81,10 @@ type ListSpec struct {
 	Summary []string
 	// Scope names the space, the tool and the filters of this call: a cursor is only valid with the scope that issued it.
 	Scope string
+	// Ordered keeps the rows in the order given (a service's own order: a queue, a caller-chosen sort) instead of sorting
+	// them, and pages by the last row's id plus its offset: when the list is reordered between pages, a row may be
+	// skipped or repeated. Sort and Desc are ignored. Use it only where the order is not on keys that never change.
+	Ordered bool
 	// Sort is the row's paging key (strings compare bytewise: use NumKey and TimeKey); rows sort by it, then by id. It
 	// must never change while the row exists (an id, a creation time, an immutable slug): a key that changes, or one
 	// derived from the row's place among others (a queue position), breaks the paging guarantee. A row without an id is
@@ -258,8 +266,11 @@ var marshalerType = reflect.TypeOf((*json.Marshaler)(nil)).Elem()
 
 // checkFields refuses a requested field that is not a field of the type (typ: the item or object type), the summary or
 // a row. A field of the type is accepted even when no row carries it: it comes back absent.
-func checkFields(fields, summary []string, typ reflect.Type, all []map[string]any) error {
+func checkFields(fields, summary, extra []string, typ reflect.Type, all []map[string]any) error {
 	known := map[string]bool{"id": true}
+	for _, n := range extra {
+		known[n] = true
+	}
 	for _, n := range summary {
 		known[n] = true
 	}
@@ -319,7 +330,7 @@ func Rows(sel Select, summary []string, items any) ([]any, string, error) {
 		return nil, "", err
 	}
 	if len(sel.Fields) > 0 {
-		if err := checkFields(sel.Fields, summary, reflect.TypeOf(items), all); err != nil {
+		if err := checkFields(sel.Fields, summary, sel.Known, reflect.TypeOf(items), all); err != nil {
 			return nil, "", err
 		}
 	}
@@ -342,7 +353,7 @@ func List(spec ListSpec, pg Paging, sel Select, items any) (map[string]any, erro
 		return nil, err
 	}
 	if len(sel.Fields) > 0 {
-		if err := checkFields(sel.Fields, spec.Summary, reflect.TypeOf(items), all); err != nil {
+		if err := checkFields(sel.Fields, spec.Summary, sel.Known, reflect.TypeOf(items), all); err != nil {
 			return nil, err
 		}
 	}
@@ -384,10 +395,14 @@ func List(spec ListSpec, pg Paging, sel Select, items any) (map[string]any, erro
 		}
 		return c > 0
 	}
-	sort.SliceStable(ks, func(i, j int) bool { return after(ks[j].key, ks[j].id, ks[i].key, ks[i].id) })
 	start := 0
-	if cur != nil { // the first row that sorts strictly after the cursor's (key, id)
-		start = sort.Search(len(ks), func(i int) bool { return after(ks[i].key, ks[i].id, cur.K, cur.A) })
+	if spec.Ordered {
+		start = orderedStart(cur, len(ks), func(i int) string { return ks[i].id })
+	} else {
+		sort.SliceStable(ks, func(i, j int) bool { return after(ks[j].key, ks[j].id, ks[i].key, ks[i].id) })
+		if cur != nil { // the first row that sorts strictly after the cursor's (key, id)
+			start = sort.Search(len(ks), func(i int) bool { return after(ks[i].key, ks[i].id, cur.K, cur.A) })
+		}
 	}
 	end := min(start+limit, len(ks))
 	page := make([]map[string]any, 0, end-start)
@@ -406,12 +421,39 @@ func List(spec ListSpec, pg Paging, sel Select, items any) (map[string]any, erro
 		out["total"] = len(ks)
 	}
 	if end < len(ks) && end > start {
-		out["next_cursor"] = encodePageCursor(ks[end-1].id, ks[end-1].key, spec.Scope)
+		if spec.Ordered {
+			out["next_cursor"] = encodePageCursor(ks[end-1].id, strconv.Itoa(end), spec.Scope)
+		} else {
+			out["next_cursor"] = encodePageCursor(ks[end-1].id, ks[end-1].key, spec.Scope)
+		}
 	}
 	for k, v := range spec.Extra {
 		out[k] = v
 	}
 	return out, nil
+}
+
+// orderedStart is where an Ordered page starts: after the row of the cursor (its id and the offset just past it). The row
+// is looked for at its offset first, then anywhere, so a list that only gained or lost rows elsewhere still resumes
+// after it; a row that is gone resumes at the offset.
+func orderedStart(cur *cursorToken, n int, id func(i int) string) int {
+	if cur == nil {
+		return 0
+	}
+	off, err := strconv.Atoi(cur.K)
+	if err != nil || off < 0 {
+		off = 0
+	}
+	off = min(off, n)
+	if off > 0 && id(off-1) == cur.A {
+		return off
+	}
+	for i := 0; i < n; i++ {
+		if id(i) == cur.A {
+			return i + 1
+		}
+	}
+	return off
 }
 
 // Ack is a change's compact acknowledgement: the id and the summary fields of v, or the whole of v for view full, or
@@ -429,7 +471,7 @@ func Ack(sel Select, summary []string, v any) (any, error) {
 	}
 	names := summary
 	if len(sel.Fields) > 0 {
-		if err := checkFields(sel.Fields, summary, reflect.TypeOf(v), []map[string]any{m}); err != nil {
+		if err := checkFields(sel.Fields, summary, sel.Known, reflect.TypeOf(v), []map[string]any{m}); err != nil {
 			return nil, err
 		}
 		names = sel.Fields

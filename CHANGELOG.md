@@ -15,9 +15,16 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   is exactly `id`, `slug`, `name`, `description`, `created_at` and `updated_at`; the other resources keep their ids,
   name or title, status, kind, dates and the parent ids a call needs. Lists the API returns whole also take `limit` (20 by
   default, at most 100) and `cursor`, with the same keyset paging as the agent tools; a list the API pages itself
-  keeps its own cursor. **The result shapes changed:** `list_runs` no longer takes the API's `limit` (it pages with the
-  executor's `limit` and `cursor` over the API's newest runs), and a result is simple unless `view: "advanced"` is
-  passed. See the MCP gateway guide.
+  keeps its own cursor. **The result shapes changed:** a result is simple unless `view: "advanced"` is passed, and an
+  advanced object no longer carries a `view` field. A list the API caps (`list_runs`, `list_human_actions`,
+  `list_messages`, `list_xspace_requests` and a few more) is asked for the most the API gives (500 rows, or 200 for
+  run dialogs and relocations), so the executor's `limit` replaces the API's one and `total_at_least` is a lower
+  bound: `list_runs` reaches the newest 500 runs, the human actions, messages and cross-space requests the newest 200.
+  **Order:** the lists keep the API's order. `list_tasks` is in queue order, `list_human_actions` and
+  `list_pending_human_actions` follow their `sort` argument, and `list_xspace_requests` and
+  `list_all_xspace_requests` are newest first. The lists in an order of keys that never change page by keyset (a row
+  that stays is returned once); those three pages in the API's order by the last row's id and offset, so a reorder
+  between pages may skip or repeat a row (the tool descriptions say so). See the MCP gateway guide.
 
 - **The agent tools return compact, paged results.** The `spaceman_*` tools a run calls were overwhelming agents: a task
   list echoed every task's objective, acceptance criteria and result, `spaceman_worker_launch` and `spaceman_worker_stop`

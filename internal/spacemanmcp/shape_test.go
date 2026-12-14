@@ -174,7 +174,7 @@ func TestGetListExtrasAndServerPaging(t *testing.T) {
 	res, _ = call(t, ex, "get_space", `{"space_id":"spc_0001","view":"advanced"}`)
 	one = nil
 	_ = json.Unmarshal(res.Body, &one)
-	if _, ok := one["goals"]; !ok || one["view"] != "advanced" {
+	if _, ok := one["goals"]; !ok || one["view"] != nil {
 		t.Errorf("advanced get %v", keys(one))
 	}
 
