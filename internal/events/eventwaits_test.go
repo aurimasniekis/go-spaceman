@@ -385,6 +385,14 @@ type waitsFunc func(context.Context, eventwaits.Observation) error
 
 func (f waitsFunc) Observe(ctx context.Context, o eventwaits.Observation) error { return f(ctx, o) }
 
+func (waitsFunc) RecheckCoverage(context.Context, *store.Tx, eventwaits.CoverageChange) error {
+	return nil
+}
+
+func (*failingWaits) RecheckCoverage(context.Context, *store.Tx, eventwaits.CoverageChange) error {
+	return nil
+}
+
 // The owner variable scopes facts like the repository does: an event of another owner leaves nothing.
 func TestFactsStayInOwnerScope(t *testing.T) {
 	t.Parallel()

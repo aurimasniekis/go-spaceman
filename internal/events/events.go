@@ -57,9 +57,11 @@ type Options struct {
 	Waits WaitObserver
 }
 
-// WaitObserver records what a delivered event says about GitHub CI objects and pull requests.
+// WaitObserver records what a delivered event says about GitHub CI objects and pull requests and matches agents' event
+// waits (ADR-0123); RecheckCoverage runs inside a subscription write that may take a wait's coverage away.
 type WaitObserver interface {
 	Observe(ctx context.Context, o eventwaits.Observation) error
+	RecheckCoverage(ctx context.Context, tx *store.Tx, ch eventwaits.CoverageChange) error
 }
 
 // Service manages connections, templates and subscriptions, and processes delivered events.
