@@ -8,6 +8,16 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **Human action type `questions`: several questions in one action.** `spaceman_human_ask` (and the API and CLI) accept
+  `type: "questions"` with `request: {questions: [{id, prompt, options?, multi?, allow_text?, required?, default?}]}`,
+  one to 50 questions; a question without options is a free-text question. The web form shows every question with radio
+  buttons or checkboxes and an optional text field, and one **Send answers** button. The response is
+  `{answers: {<id>: {choices?, text?}}}`, validated against the request (known IDs, choices from the options, one choice
+  unless `multi`, text only where allowed, required questions answered). The answered view lists each question with its
+  answer and `spaceman_human_get` returns the structured answers. Policies, type permissions and the Needs you filter know
+  the new type. A Telegram card says to open it in the app. A migration rebuilds two small human-action tables to allow
+  the new type; the existing types and rows are unchanged. `spaceman human respond` takes `--answers-file`.
+
 - **Event facts, the groundwork for agent event waits (ADR-0123, T1a).** Migration `0078_event_waits` (forward-only) adds
   `event_facts` and `event_wait_coverage`. After an event's delivery is recorded, ingestion now notes what the event says
   about a GitHub workflow run, check suite, pull request or review inside the subscription's repository scope (also for

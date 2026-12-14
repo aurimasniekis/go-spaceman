@@ -342,6 +342,20 @@ func TestCustomComplexSchemaLinksToApp(t *testing.T) {
 	}
 }
 
+// A questions action is answered on its web form: the card says so and links to it, and offers no answer buttons.
+func TestQuestionsActionIsAnsweredInTheApp(t *testing.T) {
+	e := newEnv(t)
+	e.h.o.AppURL = func(space, id string) string { return "https://app.example.com/a/" + id }
+	e.addHuman(spA, hid('1'), "questions", "Design decisions", `{"questions":[{"id":"a","prompt":"Which?","options":["x","y"]}]}`)
+	f := e.open(spA, hid('1'))
+	if !strings.Contains(f.Text, TextOpenInApp) || !strings.Contains(f.Text, "Questions") || f.ReplyMarkup == nil || f.ReplyMarkup.InlineKeyboard[0][0].WebApp == nil {
+		t.Fatalf("%q %v", f.Text, f.ReplyMarkup)
+	}
+	if find(f, "x") != "" || e.responded() != 0 {
+		t.Fatalf("an option button on a questions card: %v", f.ReplyMarkup)
+	}
+}
+
 // SM-TG-006 (TG-7-2): an advisory approval is decided in chat. Approve shows a Confirm step and responds only from
 // it, with the card's version as If-Match; Back returns to the choice. No confirmation is armed for an advisory one.
 func TestApprovalAdvisoryApproveConfirm(t *testing.T) {

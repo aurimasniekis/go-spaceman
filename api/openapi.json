@@ -3599,7 +3599,7 @@
             "type": "string"
           },
           "request": {
-            "description": "Type-specific request: question {options, allow_text}, approval {action, details}, todo {steps}, message {requires_ack}"
+            "description": "Type-specific request: question {options, allow_text}, questions {questions: [{id, prompt, options, multi, allow_text, required, default}]}, approval {action, details}, todo {steps}, message {requires_ack}"
           },
           "task_id": {
             "maxLength": 64,
@@ -3612,6 +3612,7 @@
           "type": {
             "enum": [
               "question",
+              "questions",
               "approval",
               "todo",
               "message",
@@ -8778,6 +8779,7 @@
               "approval",
               "todo",
               "message",
+              "questions",
               "custom"
             ],
             "type": "string"
@@ -9078,6 +9080,7 @@
             "enum": [
               "all",
               "question",
+              "questions",
               "approval",
               "todo",
               "message",
@@ -9328,6 +9331,24 @@
           "rate_per_run_hour",
           "rate_per_space_hour"
         ],
+        "type": "object"
+      },
+      "HumanQuestionAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "choices": {
+            "description": "The chosen options",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "text": {
+            "description": "The typed answer",
+            "maxLength": 20000,
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "HumanSpaceType": {
@@ -16986,6 +17007,13 @@
           "answer": {
             "maxLength": 50000,
             "type": "string"
+          },
+          "answers": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/HumanQuestionAnswer"
+            },
+            "description": "Questions actions: the answer to each question, by its ID",
+            "type": "object"
           },
           "attachment_ids": {
             "description": "Attachments of this space the response references",
@@ -25541,6 +25569,7 @@
               "description": "One type",
               "enum": [
                 "question",
+                "questions",
                 "approval",
                 "todo",
                 "message",
@@ -25748,6 +25777,7 @@
               "enum": [
                 "all",
                 "question",
+                "questions",
                 "approval",
                 "todo",
                 "message",
@@ -25789,6 +25819,7 @@
               "enum": [
                 "all",
                 "question",
+                "questions",
                 "approval",
                 "todo",
                 "message",
@@ -30535,6 +30566,7 @@
               "description": "One type",
               "enum": [
                 "question",
+                "questions",
                 "approval",
                 "todo",
                 "message",
@@ -31445,6 +31477,7 @@
               "enum": [
                 "all",
                 "question",
+                "questions",
                 "approval",
                 "todo",
                 "message",
@@ -31495,6 +31528,7 @@
               "enum": [
                 "all",
                 "question",
+                "questions",
                 "approval",
                 "todo",
                 "message",
@@ -31649,12 +31683,12 @@
             }
           },
           {
-            "description": "question, approval, todo, message, or a custom type's ID or slug",
+            "description": "question, questions, approval, todo, message, or a custom type's ID or slug",
             "in": "path",
             "name": "action_type",
             "required": true,
             "schema": {
-              "description": "question, approval, todo, message, or a custom type's ID or slug",
+              "description": "question, questions, approval, todo, message, or a custom type's ID or slug",
               "maxLength": 64,
               "type": "string"
             }
@@ -31693,12 +31727,12 @@
             }
           },
           {
-            "description": "question, approval, todo, message, or a custom type's ID or slug",
+            "description": "question, questions, approval, todo, message, or a custom type's ID or slug",
             "in": "path",
             "name": "action_type",
             "required": true,
             "schema": {
-              "description": "question, approval, todo, message, or a custom type's ID or slug",
+              "description": "question, questions, approval, todo, message, or a custom type's ID or slug",
               "maxLength": 64,
               "type": "string"
             }
@@ -31752,12 +31786,12 @@
             }
           },
           {
-            "description": "question, approval, todo, message, or a custom type's ID or slug",
+            "description": "question, questions, approval, todo, message, or a custom type's ID or slug",
             "in": "path",
             "name": "action_type",
             "required": true,
             "schema": {
-              "description": "question, approval, todo, message, or a custom type's ID or slug",
+              "description": "question, questions, approval, todo, message, or a custom type's ID or slug",
               "maxLength": 64,
               "type": "string"
             }

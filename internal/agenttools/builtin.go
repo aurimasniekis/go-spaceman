@@ -379,11 +379,11 @@ func (r *Registry) registerAttachments() {
 // ---- human actions (SM-HUM-008) ----
 
 type humanAskIn struct {
-	Type          string         `json:"type" jsonschema:"question, approval, todo, message, or custom (then set custom_type)"`
+	Type          string         `json:"type" jsonschema:"question, questions (several questions in one action), approval, todo, message, or custom (then set custom_type)"`
 	CustomType    string         `json:"custom_type,omitempty" jsonschema:"a custom type's slug from spaceman_human_types; request must match its request schema"`
 	Title         string         `json:"title"`
 	Body          string         `json:"body,omitempty" jsonschema:"Markdown: context the person needs"`
-	Request       map[string]any `json:"request,omitempty" jsonschema:"depends on type, and no other field is accepted: question: {options:[...], allow_text} (allow_text is for questions only); approval: {action, details}; todo: {steps:[...]}; message: {requires_ack}"`
+	Request       map[string]any `json:"request,omitempty" jsonschema:"depends on type, and no other field is accepted: question: {options:[...], allow_text} (allow_text is for questions only); questions: {questions:[{id, prompt, options?:[...], multi?, allow_text?, required?, default?:[...]}]} with 1 to 50 questions, a question without options being free text (the response is {answers:{<id>:{choices?:[...], text?}}}, read with spaceman_human_get); approval: {action, details}; todo: {steps:[...]}; message: {requires_ack}"`
 	TaskID        string         `json:"task_id,omitempty"`
 	BlocksTask    bool           `json:"blocks_task,omitempty" jsonschema:"block that task until a person responds"`
 	Priority      string         `json:"priority,omitempty" jsonschema:"low, normal, high or urgent"`
@@ -413,7 +413,7 @@ type humanCancelIn struct {
 }
 
 func (r *Registry) registerHuman() {
-	Add(r, "spaceman_human_ask", "Ask a person: a question, a permission approval (advisory: operations that need an enforced approval request it themselves), a to-do, or a message. Returns at once with a durable ID; "+
+	Add(r, "spaceman_human_ask", "Ask a person: a question (or several at once with type questions), a permission approval (advisory: operations that need an enforced approval request it themselves), a to-do, or a message. Returns at once with a durable ID; "+
 		"do not wait in a loop or check back. People are reminded per the space's policy, and you are notified of the response (a terminal notice when you "+
 		"are idle, and in spaceman_messages); then read it with spaceman_human_get. A person's comment on a pending action you asked reaches you the same way, "+
 		"as a comment notice that does not answer it. attachment_ids attaches files of your space (at most 20). Asking too often is refused with rate_limited.", allKinds, false,

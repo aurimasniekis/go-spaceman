@@ -118,7 +118,7 @@ func (a *App) humanCmd() *cobra.Command {
 			example: "spaceman human respond --space payments hac_01... --outcome approved --note \"ok for staging\"",
 			form: func(f *form) {
 				f.str("outcome", "outcome", "outcome (required; one of the action type's outcomes)").text("answer", "answer", "answer text").
-					str("note", "note", "note").doc("data", "data", "structured response (JSON or YAML file, - for standard input)")
+					str("note", "note", "note").doc("answers", "answers", "questions actions: the answer to each question by ID (JSON or YAML file)").doc("data", "data", "structured response (JSON or YAML file, - for standard input)")
 			}}),
 		a.cmd(opts{use: "cancel", short: "Cancel a human action", op: "cancel-human-action", get: "get-human-action", scoped: true, args: pos("action"),
 			form: func(f *form) { f.str("reason", "reason", "reason") }}),
