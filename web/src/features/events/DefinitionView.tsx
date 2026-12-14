@@ -48,6 +48,7 @@ export function DefinitionView({ def }: { def: Definition }) {
       <Field label="Instructions for control" value={def.instructions} />
       <Field label="Correlation" value={def.correlation} />
       {def.input_schema != null && <Field label="Input schema" value={JSON.stringify(def.input_schema, null, 2)} />}
+      {def.facts_only && <Text size="sm"><Badge variant="light" color="grape">facts only</Badge> Recorded for event waits; never makes an inbox item.</Text>}
       {def.urgency && <Text size="sm">Urgency: <Badge variant="light">{def.urgency}</Badge></Text>}
     </Stack>
   )

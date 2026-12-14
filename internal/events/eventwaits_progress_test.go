@@ -53,3 +53,27 @@ func TestWorkflowRunProgressTemplate(t *testing.T) {
 		t.Fatalf("reason %q", reason)
 	}
 }
+
+// The progress template's repository and owner scope applies to its facts and to its coverage: an event of another
+// repository or owner writes no fact through it, and a wait on that repository is not covered by it.
+func TestWorkflowRunProgressScope(t *testing.T) {
+	t.Parallel()
+	x := newWaitsFx(t)
+	byRepo := x.sub("by-repo", "github-workflow-run-progress", map[string]string{"account_key": "example-org", "repository": "example-org/other"})
+	byOwner := x.sub("by-owner", "github-workflow-run-progress", map[string]string{"account_key": "example-org", "owner": "other-org"})
+	payload := run(t, runID, 1, headSHA, "failure", ".github/workflows/ci.yml", "CI") // example-org/tool
+	x.proc(byRepo, "e1", progressSubjectBase+"completed", payload)
+	x.proc(byOwner, "e2", progressSubjectBase+"completed", payload)
+	if n := x.factCount(); n != 0 {
+		t.Fatalf("%d facts written through a subscription scoped to another repository or owner", n)
+	}
+	if _, err := x.tryWait("ins_w", eventwaits.Matcher{Kind: "workflow_run", Repository: testRepository, RunID: runID}); err == nil {
+		t.Fatal("a workflow_run wait on a repository outside both scopes was accepted")
+	}
+	// A subscription scoped to the repository does write the fact and covers.
+	in := x.sub("in-scope", "github-workflow-run-progress", repoVars())
+	x.proc(in, "e3", progressSubjectBase+"completed", payload)
+	if _, ok := x.fact("workflow_run", "30433642"); !ok {
+		t.Fatal("no fact through the in-scope subscription")
+	}
+}
