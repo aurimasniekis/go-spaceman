@@ -87,6 +87,15 @@ func getWait(t *testing.T, c *app.Central, spaceID, id string) *eventwaits.Wait 
 // waitSpace is a space on the fake-runner node with control auto-start on, the notifier running and o/r covered.
 func waitSpace(t *testing.T, slug string) (*fleetEnv, *fleet.Space, string) {
 	t.Helper()
+	e, sp := waitSpaceUncovered(t, slug)
+	sub := coverWaits(t, e.c, sp.ID)
+	startNotifier(t, e)
+	return e, sp, sub
+}
+
+// waitSpaceUncovered is waitSpace without a subscription and without the notifier.
+func waitSpaceUncovered(t *testing.T, slug string) (*fleetEnv, *fleet.Space) {
+	t.Helper()
 	e := newFleetEnv(t, func(c *config.Config) { c.Limits.ControlAutostart = 1 })
 	e.enroll()
 	e.startAgent()
@@ -99,12 +108,16 @@ func waitSpace(t *testing.T, slug string) (*fleetEnv, *fleet.Space, string) {
 	}
 	bindStubAccounts(t, e.c, sp.ID)
 	eventually(t, "lease granted", func() bool { s, _ := e.c.Fleet.GetSpace(ctx, sp.ID); return s.Lease != nil && s.Lease.Valid })
-	sub := coverWaits(t, e.c, sp.ID)
-	nctx, stop := context.WithCancel(ctx)
+	return e, sp
+}
+
+// startNotifier runs the notifier and the human service, which Serve runs and the test central is not served for.
+func startNotifier(t *testing.T, e *fleetEnv) {
+	t.Helper()
+	nctx, stop := context.WithCancel(context.Background())
 	t.Cleanup(stop)
-	go e.c.Notifier.Run(nctx) // Serve runs both; the test central is not served
+	go e.c.Notifier.Run(nctx)
 	go e.c.Human.Run(nctx)
-	return e, sp, sub
 }
 
 // The worker waits for CI and idles at its prompt; the event arrives; the notifier types its content-free line; the
