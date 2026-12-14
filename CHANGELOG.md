@@ -23,7 +23,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   and cross-space tools) acknowledge with the id, the new state and the key fields; `view: "full"` returns the whole
   object. **The result shapes changed:** `spaceman_tasks_list`, `spaceman_human_list`, `spaceman_xspace_list`,
   `spaceman_xspace_discover` and `spaceman_kb_list` returned a bare array and now return an object holding it. The REST
-  API and the admin MCP are unchanged. See [Agent tools](site/guide/agent-tools.md).
+  API and the admin MCP are unchanged. See the Agent tools guide.
 
 ### Added
 
