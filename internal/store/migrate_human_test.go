@@ -86,13 +86,13 @@ func TestHumanTypesMigrationKeepsData(t *testing.T) {
 	}
 }
 
-// 0078 rebuilds human_actions and human_policies to allow the type 'questions': rows, their children and foreign keys
+// 0080 rebuilds human_actions and human_policies to allow the type 'questions': rows, their children and foreign keys
 // survive.
 func TestHumanQuestionsMigrationKeepsData(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	dir := filepath.Join(t.TempDir(), "data")
-	s, err := Open(ctx, Options{DataDir: dir, Migrations: embeddedUpTo(t, "0077")})
+	s, err := Open(ctx, Options{DataDir: dir, Migrations: embeddedUpTo(t, "0079")})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -324,6 +324,26 @@ type EventDelivery struct {
 	ReplayID       string
 }
 
+type EventFact struct {
+	SpaceID        string
+	Repository     string
+	Kind           string
+	ObjectKey      string
+	HeadSha        string
+	Name           string
+	Path           string
+	PullRequests   string
+	Status         string
+	Conclusion     string
+	Attempt        int64
+	PrState        string
+	HtmlUrl        string
+	SubscriptionID string
+	EventID        string
+	InboxItemID    string
+	ReceivedAt     int64
+}
+
 type EventFleetScopeGrant struct {
 	SpaceID   string
 	Reason    string
@@ -417,6 +437,39 @@ type EventTemplateVersion struct {
 	CreatedAt      int64
 	CreatedBy      string
 	PublishedAt    sql.NullInt64
+}
+
+type EventWait struct {
+	ID            string
+	SpaceID       string
+	InstanceID    string
+	CreatedRunID  string
+	RunKind       string
+	Kind          string
+	Repository    string
+	MatcherJson   string
+	MatcherHash   string
+	CoveredBy     string
+	Note          string
+	Lookback      int64
+	AfterAttempts string
+	ProgressJson  string
+	Deadline      int64
+	State         string
+	OutcomeJson   string
+	EndReason     string
+	MessageID     string
+	CreatedBy     string
+	CreatedAt     int64
+	ResolvedAt    sql.NullInt64
+	Version       int64
+}
+
+type EventWaitCoverage struct {
+	SpaceID        string
+	SubscriptionID string
+	Repository     string
+	SeenAt         int64
 }
 
 type ExecutionLease struct {

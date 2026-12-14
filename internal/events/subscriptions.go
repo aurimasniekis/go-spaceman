@@ -12,6 +12,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/events/template"
+	"github.com/aurimasniekis/go-spaceman/internal/eventwaits"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/outbox"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
@@ -447,6 +448,16 @@ func (svc *Service) UpdateSubscription(ctx context.Context, actor audit.Actor, s
 		if err := svc.changes.Record(ctx, tx, spaceID, "event_subscription", id, "updated", version+1); err != nil {
 			return err
 		}
+		// Open event waits this subscription covered are checked again: disabled, or changed so it no longer covers them,
+		// they resolve as uncovered unless another subscription still covers them (ADR-0123 decision B).
+		reason := eventwaits.ReasonSubscriptionChanged
+		if !in.Enabled {
+			reason = eventwaits.ReasonSubscriptionDisabled
+		}
+		if err := svc.recheckWaits(ctx, tx, eventwaits.CoverageChange{SpaceID: spaceID, SubscriptionID: id, Name: name, Reason: reason,
+			Rescoped: b.Subject != cur.EffectiveSubject}); err != nil {
+			return err
+		}
 		details := map[string]any{"subject": b.Subject, "enabled": in.Enabled, "while_paused": whilePaused, "ingest_own": ingestOwn, "ingest_own_scope": scope}
 		if in.Start != nil {
 			details["cursor"] = policy
@@ -488,6 +499,10 @@ func (svc *Service) DeleteSubscription(ctx context.Context, actor audit.Actor, s
 		if _, err := tx.Q.DeleteEventSubscription(ctx, id); err != nil {
 			return err
 		}
+		if err := svc.recheckWaits(ctx, tx, eventwaits.CoverageChange{SpaceID: spaceID, SubscriptionID: id, Name: cur.Name,
+			Reason: eventwaits.ReasonSubscriptionDeleted, Rescoped: true}); err != nil {
+			return err
+		}
 		if err := svc.changes.Record(ctx, tx, spaceID, "event_subscription", id, "deleted", cur.Version+1); err != nil {
 			return err
 		}
@@ -499,6 +514,15 @@ func (svc *Service) DeleteSubscription(ctx context.Context, actor audit.Actor, s
 		svc.notify()
 	}
 	return err
+}
+
+// recheckWaits re-checks the coverage of the open event waits a changed subscription covered, inside its write
+// transaction (ADR-0123 §4).
+func (svc *Service) recheckWaits(ctx context.Context, tx *store.Tx, ch eventwaits.CoverageChange) error {
+	if svc.o.Waits == nil {
+		return nil
+	}
+	return svc.o.Waits.RecheckCoverage(ctx, tx, ch)
 }
 
 func (svc *Service) subFromRow(ctx context.Context, r db.EventSubscription) (*Subscription, error) {

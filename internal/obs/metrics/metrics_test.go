@@ -141,6 +141,7 @@ func TestCatalogGolden(t *testing.T) {
 		"spaceman_ingest_connections":                    "gauge:connection_kind,state",
 		"spaceman_ingest_quarantine_open":                "gauge:",
 		"spaceman_ingest_replays_total":                  "counter:",
+		"spaceman_event_wait_observe_failures_total":     "counter:",
 		"spaceman_telegram_webhook_requests_total":       "counter:result",
 		"spaceman_telegram_updates_total":                "counter:outcome",
 		"spaceman_telegram_updates_queued":               "gauge:",

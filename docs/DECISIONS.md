@@ -9576,3 +9576,86 @@
   is SpaceMan's own auto-starts on one account to the new preferred account, at its next idle point or relaunch
   (failover and switch-back on). Role pools with equal priorities keep their load spreading: every account of the best
   tier is preferred.
+
+### ADR-0123 — Agents wait on external events through SpaceMan instead of polling (`spaceman_wait_for`)
+
+- **Status:** Accepted, 2026-12-14 (design; nothing implemented yet). Operator request: agents should be able to ask
+  SpaceMan to wait for, for example, a GitHub Actions workflow to finish "instead of looping itself and burning tokens":
+  the agent subscribes with a timeout it chooses (for example 30 minutes), idles with a waiting status, and SpaceMan sends
+  it a prompt "like it typically does" when the event arrives; default prompts should say so; and it is "only available
+  if the space has events matching the repos it's working with". Plan and task breakdown:
+  `docs/plans/2026-12-14-event-waits.md`.
+- **Operator answers (2026-12-14):** every plan §11 question took its proposed default, except Q11 (ship the
+  `github-workflow-run-progress` template) and Q12 (every role may wait: control, worker, KB, dreamer, diagnostic).
+  Decided by control on the design review: (A) the generic `event` kind ships, matching only events the subscription
+  accepted, with a fixed-field result; (B) waits resolve as `uncovered` when their covering subscription is disabled,
+  deleted or changed; (C) terminal PR states (`merged`, `closed`) get the lookback.
+- **Context:** an agent that needs to know when CI finishes keeps its turn open with a sleep loop or a watch command,
+  spending tokens on every poll, or ends its turn and is never told. Control can only schedule a reminder for a fixed time
+  (ADR-0065), and other runs cannot at all. Meanwhile SpaceMan already receives the events: go-pulse-github publishes every
+  webhook (`evt.github.<account>.webhook.<event>.<action>`), spaces subscribe through templates such as
+  `github-workflow-run` and `github-check-suite` (`internal/events/template/github.go`), and `events.Service.Process`
+  (`internal/events/ingest.go`) turns accepted ones into inbox items for control. The CI templates keep only failures by
+  default, so a successful run is received but filtered. The notifier (`internal/messages/notify.go`) already wakes an idle
+  run (or a working Claude Code turn, ADR-0110/0119) with a content-free line when a message waits; control is started for
+  waiting messages and stopped when idle (ADR-0056); a usage-limited run is parked and resumed as a new run of its instance
+  (ADR-0079); worker watchdogs remind idle workers and stop handed-back ones (ADR-0099 addendum, ADR-0120). A `run`
+  message is read only by that run ID. Central has no GitHub API client.
+- **Decision:**
+  1. **Three agent tools** for every run kind: `spaceman_wait_for` (a matcher of a fixed kind, `workflow_run`,
+     `check_suite`, `pull_request`, `pull_request_review`, or a generic `event` subject with filters; a required
+     timeout; an optional note; `fresh` / `min_attempt` for re-runs) returning a wait ID, `spaceman_waits_list` and
+     `spaceman_wait_cancel`. A run sees and cancels its own instance's waits; control any in its space. The tools appear
+     only in spaces with an enabled event subscription (the principal-aware catalog path). No node protocol change.
+  2. **Only for events the space receives.** A wait is accepted when an enabled subscription of the space covers its
+     subject and its repository (the subscription's repository or owner scope, or, for an account-wide subscription, an
+     event of that repository seen through it in the last 30 days); otherwise the call is refused with a text that names
+     the missing subscription and how to get it. When coverage goes (a subscription disabled, deleted or changed by an update or by a template publish that moves it), open waits with no other cover resolve as `uncovered`.
+  3. **Matching after the delivery is recorded.** At the end of `Process`, after the item (if any) and the delivery row
+     are written, `Observe` records the event's fact (the newest state per workflow run, check suite or pull request, ordered by attempt and status (a check suite has no attempt: §7 gives its rule), kept 72 h) and matches the space's open waits in one transaction. Quarantined events
+     never reach it; it applies the depth limit itself to filtered events. The fixed GitHub kinds see accepted and
+     filtered events inside the subscription's repository scope (so "wait for green" works with the default
+     failure-only CI subscription); the `event` kind sees only accepted events. `Observe` is idempotent under
+     redelivery and naks at most 5 times per event before it gives up on the wait side, so ingestion never stalls on it.
+  4. **Races.** A matcher pinned to a commit or a run, and a terminal PR state, is first checked against the facts in the
+     transaction that creates the wait, so an event that already arrived resolves the call at once and none falls in a gap.
+     Other matchers count only events first received by central after the wait was created (central's clock, not Pulse's). That includes CI waits keyed by a pull request number, which are forward only, with no lookback. Re-runs use `min_attempt` or `fresh`, or the progress template (facts only, never an item).
+     SpaceMan never queries GitHub.
+  5. **Durable, exactly once.** A wait is a row in central (`event_waits`), owned by the agent instance, resolved once
+     (matched, timed out, uncovered, cancelled or error) with a version check; its timeout is one deadline on the shared
+     timer, not a timer per wait (SM-ARCH-004).
+  6. **Delivery is a message to the instance.** Messages gain an `instance` target (as human notifications have), so a
+     result reaches whichever run of the instance is live next, across every SpaceMan relaunch, with nothing moved;
+     control's results go to `control`. The message is deduplicated by wait and holds only constrained fields and
+     code-quoted, truncated free text (outcome, conclusions, commit, run links, the agent's note); the `event` kind's
+     result is a fixed summary (subscription, subject, event ID, time, item ID), never payload text. The notifier types its
+     usual line and the agent reads it with `spaceman_messages` (SM-COMM-003 unchanged).
+  7. **Lifecycle.** A live idle run whose instance has an open wait shows as *waiting for an event* (a derived field;
+     `status` stays the program's) and spends no tokens; it keeps its slot (no parking). The hand-back and stuck reminders
+     and auto-stop after hand-back hold while a wait is open; control's idle stop is unchanged (the result auto-starts
+     control). An instance's waits are cancelled only when it has ended for good: no live run (`fleet.Live`, not `desired`, since a run that exits, fails or is lost keeps `desired = running`), no active limit wait, no `pending`, `parked` or `resumed` account switch, no active relocation of the space, and not control. This is checked in a transaction at every run end and at each transition that can make it true later. Unread results still addressed to the instance move to `control` at that point (`instance_ended`), so a result written and not yet read is not lost.
+  8. **Limits:** `event_wait_max_minutes` (default 24 h), `event_waits_per_instance` (10), `event_waits_per_space`
+     (100), and 60 creations per instance per hour.
+  9. **UI and API:** the run list and workbench show the waiting state, what is awaited, the deadline and a cancel
+     action; the space's Events page lists waits. `list-event-waits`, `get-event-wait` (run:read in the space),
+     `cancel-event-wait` (run:control).
+  10. **Prompts:** `builtinOrientation` (`internal/catalog/resolve.go`) tells every run in such a space to call
+      `spaceman_wait_for` and end its turn instead of polling; the starter `implementor.md`, `reviewer.md`,
+      `planner.md`, `kb.md` and `control.md` say when (new installations; existing role prompts are not changed).
+- **Security:** a wait reads only events its own space's subscriptions received, scoped by the credential's space, never
+  by arguments. For the fixed GitHub kinds, matching events that a subscription's content filters drop gives the space's
+  agents nothing outside the repository scope the space subscribed to, and only as fixed fields; the generic `event` kind
+  matches only accepted events, so it is no oracle over events the operator chose to drop. Untrusted text (workflow,
+  branch and check names) is code-quoted and truncated as in the item templates (T-03); no payload, log or secret is
+  copied. Counts and rates are bounded per instance and per space. Not a relaxation of any requirement; the build adds a
+  threat-model row with the matching work (plan T1b).
+- **Rejected:** a tool call that blocks until the event (the turn stays open and `working`, the harness's tool timeout
+  ends it, and it cannot survive a restart); central polling GitHub (no credentials, and a poll per wait is what
+  SM-ARCH-004 forbids); typing the event summary into the terminal (event text would become prompt input); scheduled
+  messages as the only answer (a fixed time, not the event); a wait or result owned by the run rather than the instance
+  (lost at every limit-wait resume or account switch); matching before `Apply` (it would let schema-invalid or too-deep
+  events match and could not name the item); time cuts on Pulse's `ce-time` (clock skew).
+- **Consequences:** agents stop polling CI; a waiting run still holds its `max_concurrent_runs` slot. "All CI green"
+  needs the agent to name the workflows it expects (paths preferred, names are not unique), since events don't say which
+  checks are required. Results for events SpaceMan never received (a core subscription's lost message, an event older
+  than 72 h) arrive as timeouts. The `messages` table is rebuilt once for the `instance` target.

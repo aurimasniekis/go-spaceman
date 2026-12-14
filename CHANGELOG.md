@@ -18,6 +18,22 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   the new type. A Telegram card says to open it in the app. A migration rebuilds two small human-action tables to allow
   the new type; the existing types and rows are unchanged. `spaceman human respond` takes `--answers-file`.
 
+- **Event facts, the groundwork for agent event waits (ADR-0123, T1a).** Migration `0078_event_waits` (forward-only) adds
+  `event_facts` and `event_wait_coverage`. After an event's delivery is recorded, ingestion now notes what the event says
+  about a GitHub workflow run, check suite, pull request or review inside the subscription's repository scope (also for
+  events the template filters out, such as a successful CI completion), keeping the newest state per object. Facts are
+  pruned after 72 hours and coverage after 30 days by the retention pass. A failing observation is retried by redelivery
+  up to 5 times and then acknowledged; `spaceman_event_wait_observe_failures_total` counts the ones given up on. Nothing
+  reads the facts yet, and no wait can be created.
+- **Durable event waits, matched by ingestion (ADR-0123, T1b).** Migration `0079_event_waits_part2` (forward-only) adds
+  `event_waits`. Central can now hold a wait for a GitHub workflow run, check suite, pull request or review, or for any
+  accepted event on a subject, with a timeout. A wait is accepted only when an enabled subscription of the space covers
+  its subject and repository. It is answered at once from the facts SpaceMan already holds when it names a commit, a run
+  or a closed or merged pull request, and otherwise by the next matching event ingestion records. Every wait resolves
+  exactly once: matched, timed out (on the shared deadline timer), uncovered (its subscription was disabled, deleted or
+  narrowed, also by a template publish), cancelled, or error. Resolved waits are deleted after 30 days by the retention
+  pass. No agent tool, API or message delivery yet (later tasks), so nothing creates waits in a running installation.
+
 ## [0.1.26] - 2026-12-12
 
 This release merges the run's Claude account chip in the run header, the control switch-back fix for an instance that stays on a second account (ADR-0122), the answer to Claude Code's auto-mode environment dialog, and the Go 1.27.5 and golang.org/x/net v0.64.0 security build. **Upgrade central and the node agents: both need it.** There are no migrations and no new configuration keys. The node protocol is unchanged (minor 20, as in v0.1.25), so a node and central keep negotiating as they did before.

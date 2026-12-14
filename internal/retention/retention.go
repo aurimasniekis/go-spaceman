@@ -70,6 +70,12 @@ const (
 
 	// KindDiskUsageDaily counts the daily disk usage totals deleted (ADR-0121).
 	KindDiskUsageDaily = "disk_usage_daily"
+	// KindEventFacts counts the event-wait facts deleted after 72 hours (ADR-0123).
+	KindEventFacts = "event_facts"
+	// KindEventWaitCoverage counts the event-wait repository coverage rows deleted after 30 days (ADR-0123).
+	KindEventWaitCoverage = "event_wait_coverage"
+	// KindEventWaits counts the agents' event waits deleted 30 days after they resolved (ADR-0123).
+	KindEventWaits = "event_waits"
 )
 
 // DiskUsageDailyDays is how long the daily disk usage totals are kept (ADR-0121 §9 Q3).
@@ -117,8 +123,13 @@ type Options struct {
 	NotifyWorktreeCleanup func(ctx context.Context, spaceID string, days int64) (bool, error)
 	// WorktreeBatchPerPass overrides WorktreeBatchPerPass (tests); 0 keeps the constant.
 	WorktreeBatchPerPass int
-	Clock                clock.Clock
-	Log                  *slog.Logger
+	// PruneEventFacts deletes the event-wait facts and coverage past their retention (eventwaits.Service.Prune,
+	// ADR-0123). Nil: they are kept.
+	PruneEventFacts func(ctx context.Context) (facts, coverage int64, err error)
+	// PruneEventWaits deletes event waits resolved more than 30 days ago (eventwaits.Service.PruneWaits). Nil: kept.
+	PruneEventWaits func(ctx context.Context) (int64, error)
+	Clock           clock.Clock
+	Log             *slog.Logger
 }
 
 // Service runs retention passes.
@@ -479,6 +490,21 @@ func (svc *Service) work(ctx context.Context) (Counts, error) {
 	counts[KindDiskUsageDaily] += n
 	if err != nil {
 		errs = append(errs, err)
+	}
+	if svc.o.PruneEventFacts != nil {
+		facts, coverage, err := svc.o.PruneEventFacts(ctx)
+		counts[KindEventFacts] += facts
+		counts[KindEventWaitCoverage] += coverage
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if svc.o.PruneEventWaits != nil {
+		n, err := svc.o.PruneEventWaits(ctx)
+		counts[KindEventWaits] += n
+		if err != nil {
+			errs = append(errs, err)
+		}
 	}
 	return counts, errors.Join(errs...)
 }

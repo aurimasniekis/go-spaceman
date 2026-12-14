@@ -1,4 +1,4 @@
--- 0078_human_questions: the built-in human action type 'questions' (several questions answered in one action).
+-- 0080_human_questions: the built-in human action type 'questions' (several questions answered in one action).
 --
 -- human_actions and human_policies are rebuilt to allow the new type (SQLite cannot alter a CHECK constraint), the way
 -- 0013 did. The writer pool has one connection, so the foreign-key pragma below applies to the statements that follow.
