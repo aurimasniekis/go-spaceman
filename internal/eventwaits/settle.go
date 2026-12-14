@@ -10,10 +10,11 @@ import (
 )
 
 // The end of an agent instance (ADR-0123 §9.3). A wait belongs to its agent instance and its result is addressed to the
-// instance, so a relaunch of the instance by SpaceMan (limit-wait resume, account switch, switch-back, watchdog restart,
-// relocation) moves nothing. Only when the instance has ended for good are its waits cancelled (end reason ended) and
-// its unread results routed to control (route reason instance_ended), in one transaction. OnRunEnded fires for every
-// end, including the stops that precede a relaunch, so the predicate is explicit; it is checked again at each
+// instance, so a relaunch of the instance by SpaceMan (limit-wait resume, account switch, switch-back, watchdog restart)
+// moves nothing. A relocation never relaunches a run: its runs end, the check waits for it to end, then checks the
+// space. Only when the instance has ended for good are its waits cancelled (end reason ended) and its unread results
+// routed to control (route reason instance_ended), in one transaction. OnRunEnded fires for every end, including the
+// stops that precede a relaunch and a relocation's, so the predicate is explicit; it is checked again at each
 // transition that can make it true later, and once at central start. No polling.
 
 // EndReasonEnded is the end reason of a wait cancelled because its instance ended for good.
@@ -48,13 +49,13 @@ func (svc *Service) deliver(ctx context.Context, tx *store.Tx, w *Wait) (string,
 }
 
 // endedTx is the §9.3 predicate: no run of the instance is live (fleet.Live), no limit wait of it is waiting or resuming,
-// no account switch of it is active, no relocation of the space is in progress, and it is not control's instance.
+// no account switch of it is active, no relocation of the space is in progress, no knowledge-base session of it is new, active or sleeping, and it is not control's instance.
 func (svc *Service) endedTx(ctx context.Context, tx *store.Tx, spaceID, instanceID string) (bool, error) {
 	c, err := tx.Q.InstanceEndCheck(ctx, db.InstanceEndCheckParams{SpaceID: spaceID, InstanceID: instanceID})
 	if err != nil {
 		return false, err
 	}
-	return c.Live == 0 && c.LimitWaits == 0 && c.Switches == 0 && c.Relocations == 0 && c.Control == 0, nil
+	return c.Live == 0 && c.LimitWaits == 0 && c.Switches == 0 && c.Relocations == 0 && c.KbSessions == 0 && c.Control == 0, nil
 }
 
 // Settled is what one end check did.
@@ -71,6 +72,9 @@ func (svc *Service) SettleInstance(ctx context.Context, spaceID, instanceID stri
 	var out Settled
 	if spaceID == "" || instanceID == "" {
 		return out, nil
+	}
+	if work, err := svc.s.R().InstanceHasSettleWork(ctx, db.InstanceHasSettleWorkParams{SpaceID: spaceID, InstanceID: instanceID}); err == nil && work == 0 {
+		return out, nil // nothing to cancel or route: no write transaction (Ended stays unset, the instance was not checked)
 	}
 	err := svc.s.W().TxNamed(ctx, "eventwaits.settle", func(tx *store.Tx) error {
 		out = Settled{}
@@ -122,12 +126,12 @@ func (svc *Service) SettleSpace(ctx context.Context, spaceID string) error {
 	for _, r := range waits {
 		keys = append(keys, key{r.SpaceID, r.InstanceID})
 	}
-	msgs, err := svc.s.R().ListInstancesWithUnreadMessages(ctx)
+	msgs, err := svc.s.R().ListInstancesWithUnreadMessages(ctx, spaceID)
 	if err != nil {
 		return err
 	}
 	for _, r := range msgs {
-		if k := (key{r.SpaceID, r.ToID}); (spaceID == "" || r.SpaceID == spaceID) && !slices.Contains(keys, k) {
+		if k := (key{r.SpaceID, r.ToID}); !slices.Contains(keys, k) {
 			keys = append(keys, k)
 		}
 	}

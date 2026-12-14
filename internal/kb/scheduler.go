@@ -182,12 +182,22 @@ func (svc *Service) running(ctx context.Context, sess db.KbSession) bool {
 }
 
 func (svc *Service) setState(ctx context.Context, sess db.KbSession, state, msg string, failure int64) {
-	_ = svc.s.W().TxNamed(ctx, "kb.session", func(tx *store.Tx) error {
+	err := svc.s.W().TxNamed(ctx, "kb.session", func(tx *store.Tx) error {
 		if err := tx.Q.SetKBSessionState(ctx, db.SetKBSessionStateParams{State: state, LastError: msg, Failures: failure, UpdatedAt: tx.NowMicros(), ID: sess.ID}); err != nil {
 			return err
 		}
 		return svc.changes.Record(ctx, tx, sess.SpaceID, "kb", sess.KbID, "updated", 0)
 	})
+	if err == nil {
+		svc.sessionEnded(sess, state)
+	}
+}
+
+// sessionEnded tells the end check of event waits that a session closed or failed: its agent instance may have ended.
+func (svc *Service) sessionEnded(sess db.KbSession, state string) {
+	if svc.OnSessionEnded != nil && (state == "closed" || state == "failed") {
+		svc.OnSessionEnded(sess.SpaceID, sess.InstanceID)
+	}
 }
 
 // sessionPrompt starts a support session: who it serves, how requests arrive and how to answer.
@@ -330,8 +340,9 @@ func (svc *Service) runEnded(ctx context.Context, runID string) {
 	if err != nil {
 		return
 	}
-	_ = svc.s.W().TxNamed(ctx, "kb.run_ended", func(tx *store.Tx) error {
-		state := sess.State
+	var state string
+	err = svc.s.W().TxNamed(ctx, "kb.run_ended", func(tx *store.Tx) error {
+		state = sess.State
 		var failure int64
 		if state == "active" {
 			state, failure = "failed", 1
@@ -348,5 +359,8 @@ func (svc *Service) runEnded(ctx context.Context, runID string) {
 		}
 		return svc.changes.Record(ctx, tx, sess.SpaceID, "kb", sess.KbID, "updated", 0)
 	})
+	if err == nil {
+		svc.sessionEnded(sess, state)
+	}
 	svc.Kick()
 }

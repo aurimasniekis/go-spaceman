@@ -2,6 +2,7 @@ package eventwaits
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -43,7 +44,7 @@ func RenderResult(w *Wait) (subject, body string) {
 	}
 	what := kind
 	if o.Result != "" && w.State == StateMatched {
-		what += " " + o.Result
+		what += " " + enumText(o.Result)
 	}
 	if rest != "" {
 		what += " · " + rest
@@ -91,7 +92,7 @@ func outcomeText(w *Wait) string {
 	case StateMatched:
 		s := "matched"
 		if o.Result != "" {
-			s += " — " + o.Result
+			s += " — " + enumText(o.Result)
 		}
 		if o.Expected > 0 {
 			s += fmt.Sprintf(" (%d of %d workflows completed)", o.Completed, o.Expected)
@@ -165,17 +166,17 @@ func seenText(s Seen) string {
 		if s.Attempt > 0 {
 			t += fmt.Sprintf(" attempt %d", s.Attempt)
 		}
-		t += ": " + orDash(s.Conclusion)
+		t += ": " + enumText(s.Conclusion)
 	case KindCheckSuite:
 		t = "check suite " + s.ObjectID
 		if s.Name != "" {
 			t += " (" + code(s.Name) + ")"
 		}
-		t += ": " + orDash(s.Conclusion)
+		t += ": " + enumText(s.Conclusion)
 	case KindPullRequest:
-		t = "pull request #" + s.ObjectID + ": " + orDash(s.PRState)
+		t = "pull request #" + s.ObjectID + ": " + enumText(s.PRState)
 	case KindPullRequestReview:
-		t = "review " + s.ObjectID + ": " + orDash(s.Conclusion)
+		t = "review " + s.ObjectID + ": " + enumText(s.Conclusion)
 	default:
 		t = s.Kind + " " + s.ObjectID
 	}
@@ -217,6 +218,19 @@ func contains(l []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// githubEnums are the conclusion, pull request and review states GitHub documents. They appear as plain words; a value
+// outside them (a payload GitHub did not shape, or a new one) is a one-line code span like any other free text.
+var githubEnums = []string{"success", "failure", "neutral", "cancelled", "skipped", "timed_out", "action_required", "stale", "startup_failure",
+	"open", "closed", "merged", "approved", "changes_requested", "commented", "dismissed", "pending"}
+
+// enumText shows a state or conclusion copied from a payload: plain when it is one of GitHub's, quoted otherwise.
+func enumText(s string) string {
+	if s == "" || slices.Contains(githubEnums, s) {
+		return orDash(s)
+	}
+	return code(s)
 }
 
 func orDash(s string) string {

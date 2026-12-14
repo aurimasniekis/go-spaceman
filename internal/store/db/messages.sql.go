@@ -400,6 +400,7 @@ func (q *Queries) ListHumanNotificationsFor(ctx context.Context, arg ListHumanNo
 
 const listInstancesWithUnreadMessages = `-- name: ListInstancesWithUnreadMessages :many
 SELECT DISTINCT space_id, to_id FROM messages WHERE to_kind = 'instance' AND state IN ('stored', 'available')
+  AND (CAST(?1 AS TEXT) = '' OR space_id = ?1)
 `
 
 type ListInstancesWithUnreadMessagesRow struct {
@@ -407,9 +408,10 @@ type ListInstancesWithUnreadMessagesRow struct {
 	ToID    string
 }
 
-// The instances with unread instance messages (the end check at central start).
-func (q *Queries) ListInstancesWithUnreadMessages(ctx context.Context) ([]ListInstancesWithUnreadMessagesRow, error) {
-	rows, err := q.db.QueryContext(ctx, listInstancesWithUnreadMessages)
+// The instances with unread instance messages (the end check at central start, and a space-wide re-check); an empty
+// space_id means every space.
+func (q *Queries) ListInstancesWithUnreadMessages(ctx context.Context, spaceID string) ([]ListInstancesWithUnreadMessagesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listInstancesWithUnreadMessages, spaceID)
 	if err != nil {
 		return nil, err
 	}

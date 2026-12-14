@@ -167,6 +167,8 @@ UPDATE messages SET to_kind = 'control', to_id = '', routed_from = sqlc.arg(rout
   available_at = NULL, delivered_via = '', notice_command = '', noticed_at = NULL, version = version + 1
 WHERE id = sqlc.arg(id) AND version = sqlc.arg(version) AND state IN ('stored', 'available');
 
--- The instances with unread instance messages (the end check at central start).
+-- The instances with unread instance messages (the end check at central start, and a space-wide re-check); an empty
+-- space_id means every space.
 -- name: ListInstancesWithUnreadMessages :many
-SELECT DISTINCT space_id, to_id FROM messages WHERE to_kind = 'instance' AND state IN ('stored', 'available');
+SELECT DISTINCT space_id, to_id FROM messages WHERE to_kind = 'instance' AND state IN ('stored', 'available')
+  AND (CAST(sqlc.arg(space_id) AS TEXT) = '' OR space_id = sqlc.arg(space_id));

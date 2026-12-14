@@ -349,7 +349,7 @@ dreamer's or diagnostic run's wait result is addressed to its **instance**; cont
 it auto-starts control, ADR-0056).
 
 So nothing has to be moved when SpaceMan relaunches the instance (limit-wait resume, account switch, switch-back, watchdog
-restart, relocation): a result written while the old run is still live but about to be replaced, while the instance is
+restart; a relocation never relaunches, §9.3): a result written while the old run is still live but about to be replaced, while the instance is
 parked, or after the new run started, is read by whichever run of the instance is live next, and noticed then. There is no
 "held" state and no re-pointing step. Migration: `messages` is rebuilt to widen its `to_kind` CHECK (the SQLite table
 rebuild pattern of migration 0071), with an index on `(space_id, to_kind, to_id, state)` that already exists
@@ -481,9 +481,10 @@ kind `background`) and its instance has an open wait: a derived field, not a new
 | Worker auto-stop (ADR-0120) and finished-worker notice (ADR-0119) | An open wait ends the *finished stretch*, like the open-question hold: a worker that set review and waits for CI is not stopped before its wait resolves (§11 Q8: operator default). The clock starts again after the result's turn |
 | Control watchdog nudges (ADR-0099) | Unchanged: a wait is not backlog. A control with backlog is nudged as before |
 | Control idle stop (ADR-0056) | **Unchanged** (§11 Q7: operator default): an idle control may be stopped. Its waits stay open, and the result, a message to `control`, auto-starts it with its session resumed |
-| KB, dreamer and diagnostic runs | No watchdog applies to them today; their waits follow the same instance rules. A KB or dream session that ends for good cancels its waits (§9.3) |
+| KB, dreamer and diagnostic runs | No watchdog applies to them today; their waits follow the same instance rules (every role may wait, §11 Q12). A KB support session that sleeps (idle sleep stops its run) is not ended for good: it wakes with its next request, so its waits stay open and a result for it stays an unread `instance` message. Nothing wakes a sleeping session for a message (only a KB request does), so the result waits for the session's next wake; it is read then, or moves to `control` when the session closes or fails (§9.3). A dream session that ends for good cancels its waits (§9.3) |
 | Limit wait (ADR-0079) | A live run at a limit keeps its waits; the notifier skips it until the clear. A parked instance keeps its waits; a result that arrives meanwhile is an `instance` message read by the resumed run. Release of a worker's limit wait (task given back) runs the end check (§9.3) |
-| Account switch, switch-back, watchdog restart, relocation | SpaceMan relaunches the same instance: waits and results stay with it (§6.2); the end check does not fire while any of these is active (§9.3) |
+| Account switch, switch-back, watchdog restart | SpaceMan relaunches the same instance: waits and results stay with it (§6.2); the end check does not fire while any of these is active (§9.3) |
+| Relocation | SpaceMan never relaunches a run after a relocation: the space's runs end and the space moves. The end check does not fire while the relocation is in progress (its runs end first, and a cancelled or failed relocation leaves the source as it was); when it ends, every instance of the space is checked, and one with no live run, no limit wait and no switch is settled (§9.3). A parked instance keeps its limit wait, which resumes after the move; its event waits survive. When an instance's waits are cancelled they get no result: control learns only about unread results (route reason `instance_ended`), not about the cancelled waits |
 | Takeover | The notice waits for the takeover to end (existing notifier rule) |
 | Space paused / archived | Paused: waits stay; subscriptions behave per `while_paused`; results are stored and noticed after resume like any message. Archived or purged: waits cancelled / deleted |
 
@@ -497,21 +498,22 @@ kind `background`) and its instance has an open wait: a derived field, not a new
 - **The wait belongs to the agent instance**, and its result is addressed to the instance (§6.2), so a relaunch of the
   instance by SpaceMan moves nothing. Control's waits go to `control`.
 - **When an instance has ended for good** (§11 Q5: its waits are cancelled). `OnRunEnded` fires for every end, including
-  the stops that park a limit wait or precede an account switch, switch-back or relocation (§1.3), so the predicate is
-  explicit. In one write transaction, `eventwaits.SettleInstance(space, instance)` cancels the instance's open waits with
+  the stops that park a limit wait or precede an account switch, switch-back or watchdog restart, and the end of
+  every run of a relocating space (§1.3), so the predicate is explicit. In one write transaction, `eventwaits.SettleInstance(space, instance)` cancels the instance's open waits with
   `end_reason ended` only when **all** of these hold:
   1. no run of the instance is live by `fleet.Live(observed)` (`internal/fleet/runs.go` :1379: observed `pending`, `starting`, `running`, `stopping` or `unknown`); `desired` is not used, because a run that exits, fails or is lost keeps `desired = running` (`runs.go` :1377–1378);
   2. no `limit_waits` row of the instance is `waiting` or `resuming`;
   3. no `account_switches` row of the instance is `pending`, `parked` or `resumed` (the states of `ux_account_switches_active`, migrations 0055, 0071, 0074);
-  4. no `relocations` row of the space is active (`state NOT IN ('done','checked','failed','cancelled')`);
-  5. the instance is not control's (control's waits end only with the space).
+  4. no `relocations` row of the space is active (`state NOT IN ('done','checked','failed','cancelled')`): a relocation never relaunches a run, so this holds the check back only until the relocation ends, and then it runs for the whole space;
+  5. no `kb_sessions` row of the instance is `new`, `active` or `sleeping` (a sleeping support session has no live run, but it wakes with its next request; nothing wakes it for a message, so a result for it stays unread on the instance until then). The KB service calls the check when a session closes or fails;
+  6. the instance is not control's (control's waits end only with the space).
 
   Unread `instance` messages of the instance at that point (a result written while the run was live and not yet read) move to `control` in the same transaction, with the route reason `instance_ended` (a new value beside `requester_ended` and `run_ended`, `internal/messages/messages.go` :440), so no result is lost. It is called from `OnRunEnded` (after commit, in its own transaction), from every transition that can make the predicate
   true later (a limit wait released, cancelled or failed; an account switch failed, fell back or cancelled; a relocation
-  finished, failed or cancelled), and once at central start for instances with open waits. A predicate that is false now
+  finished, failed or cancelled; a KB session closed or failed), and once at central start for instances with open waits or unread results. A predicate that is false now
   is re-checked at those transitions, so no polling is added. T2a tests each case with a wait open at the moment of the
-  stop: limit-wait park, account switch, switch-back, watchdog restart, relocation (each keeps the waits), and a stop by
-  control, an operator, auto-stop, an exit and a lost run with no relaunch pending (each cancels).
+  stop: limit-wait park, account switch, switch-back, watchdog restart, relocation in progress, a sleeping KB session (each keeps the waits), and a stop by
+  control, an operator, auto-stop, an exit and a lost run with nothing pending, a relocation that ended, a KB session closed or failed (each cancels).
 - **No session parking in this design** (§11 Q6). The run is not stopped while it waits.
 
 ## 10. UI, API, CLI
@@ -625,7 +627,7 @@ does not wait for T3.
   account-switch and relocation terminal transitions, and a start-up pass.
 - Tests: an `instance` message is read by a later run of the instance and by no other instance; a result written while the
   old run is stopping for an account switch is read by the new run; for each relaunch path (limit-wait park and resume,
-  account switch, switch-back, watchdog restart, relocation) a wait open at the stop survives; for each final end (stop by
+  account switch, switch-back, watchdog restart) and for a relocation in progress or a sleeping KB session, a wait open at the stop survives; for each final end (stop by
   control, operator, auto-stop, exit, lost) it is cancelled; a limit wait released later cancels then; a result unread when the instance ends moves to `control` with `instance_ended`; app e2e with a
   scripted node driving `eventwaits.Create`: the worker idles, a fake event arrives, the notice is typed,
   `spaceman_messages` returns the result; a control stopped by idle stop is auto-started by its result.

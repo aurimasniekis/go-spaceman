@@ -274,6 +274,8 @@ SELECT
     AND l.state IN ('waiting', 'resuming')) AS limit_waits,
   (SELECT count(*) FROM account_switches a WHERE a.space_id = ?1 AND a.instance_id = ?2
     AND a.state IN ('pending', 'parked', 'resumed')) AS switches,
+  (SELECT count(*) FROM kb_sessions k WHERE k.space_id = ?1 AND k.instance_id = ?2
+    AND k.state IN ('new', 'active', 'sleeping')) AS kb_sessions,
   (SELECT count(*) FROM relocations x WHERE x.space_id = ?1 AND x.state NOT IN ('done', 'checked', 'failed', 'cancelled')) AS relocations,
   (SELECT count(*) FROM runs c WHERE c.space_id = ?1 AND c.instance_id = ?2 AND c.kind = 'control')
     + (SELECT count(*) FROM event_waits w WHERE w.space_id = ?1 AND w.instance_id = ?2 AND w.run_kind = 'control')
@@ -289,6 +291,7 @@ type InstanceEndCheckRow struct {
 	Live        int64
 	LimitWaits  int64
 	Switches    int64
+	KbSessions  int64
 	Relocations int64
 	Control     int64
 }
@@ -296,7 +299,9 @@ type InstanceEndCheckRow struct {
 // The end check of an agent instance (ADR-0123 section 9.3): what still keeps it from having ended for good. live counts its
 // runs live by fleet.Live (observed pending, starting, running, stopping or unknown); limit_waits its waits still
 // waiting or resuming; switches its account switches still active (the ux_account_switches_active states);
-// relocations the space's relocations in progress; control whether it is control's instance.
+// relocations the space's relocations in progress; kb_sessions its knowledge-base sessions not closed or failed (new, active
+// or sleeping: a sleeping session's run is stopped but the session wakes with its next request); control whether it is
+// control's instance.
 func (q *Queries) InstanceEndCheck(ctx context.Context, arg InstanceEndCheckParams) (InstanceEndCheckRow, error) {
 	row := q.db.QueryRowContext(ctx, instanceEndCheck, arg.SpaceID, arg.InstanceID)
 	var i InstanceEndCheckRow
@@ -304,10 +309,31 @@ func (q *Queries) InstanceEndCheck(ctx context.Context, arg InstanceEndCheckPara
 		&i.Live,
 		&i.LimitWaits,
 		&i.Switches,
+		&i.KbSessions,
 		&i.Relocations,
 		&i.Control,
 	)
 	return i, err
+}
+
+const instanceHasSettleWork = `-- name: InstanceHasSettleWork :one
+SELECT CAST((EXISTS (SELECT 1 FROM event_waits w WHERE w.space_id = ?1 AND w.instance_id = ?2 AND w.state = 'open')
+  OR EXISTS (SELECT 1 FROM messages m WHERE m.space_id = ?1 AND m.to_kind = 'instance' AND m.to_id = ?2
+    AND m.state IN ('stored', 'available'))) AS INTEGER) AS work
+`
+
+type InstanceHasSettleWorkParams struct {
+	SpaceID    string
+	InstanceID string
+}
+
+// Whether anything is left for the end check to settle: an open wait of the instance or an unread message to it. The run-end
+// hook reads this first, so a run with nothing to settle opens no write transaction.
+func (q *Queries) InstanceHasSettleWork(ctx context.Context, arg InstanceHasSettleWorkParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, instanceHasSettleWork, arg.SpaceID, arg.InstanceID)
+	var work int64
+	err := row.Scan(&work)
+	return work, err
 }
 
 const listDueEventWaits = `-- name: ListDueEventWaits :many
