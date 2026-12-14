@@ -102,7 +102,7 @@ type HumanTypePermissions struct {
 // HumanTypePermissionPath names a type: a built-in type, or a custom type's ID or slug.
 type HumanTypePermissionPath struct {
 	SpaceID    string `path:"space_id" pattern:"^spc_[0-9a-z]{26}$"`
-	ActionType string `path:"action_type" maxLength:"64" doc:"question, approval, todo, message, or a custom type's ID or slug"`
+	ActionType string `path:"action_type" maxLength:"64" doc:"question, questions, approval, todo, message, or a custom type's ID or slug"`
 }
 
 type humanPermOut struct {

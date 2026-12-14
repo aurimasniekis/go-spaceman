@@ -438,7 +438,7 @@ func TestPolicyResolution(t *testing.T) {
 		}
 		return out
 	}
-	if e := eff("spc_a"); e[TypeQuestion].Source != "built-in" || e[TypeApproval].RemindAfterMinutes != 60 || len(e) != 5 {
+	if e := eff("spc_a"); e[TypeQuestion].Source != "built-in" || e[TypeApproval].RemindAfterMinutes != 60 || len(e) != 6 {
 		t.Fatalf("built-in %+v", e)
 	}
 	base := PolicyFields{RemindAfterMinutes: 10, MaxReminders: 2, RequesterEnded: EndedReroute, HoldMinutes: 60, WakeIdle: true, RatePerRunHour: 30, RatePerSpaceHour: 300}

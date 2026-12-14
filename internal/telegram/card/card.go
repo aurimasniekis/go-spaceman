@@ -157,6 +157,8 @@ func Label(actionType, slug string) string {
 	switch actionType {
 	case "question":
 		return "Question"
+	case "questions":
+		return "Questions"
 	case "approval":
 		return "Approval"
 	case "todo":
@@ -173,7 +175,7 @@ func Label(actionType, slug string) string {
 // Mark is the type's sign in front of the label.
 func Mark(label, actionType string) string {
 	switch actionType {
-	case "question":
+	case "question", "questions":
 		return "❓"
 	case "approval":
 		return "🔐"
