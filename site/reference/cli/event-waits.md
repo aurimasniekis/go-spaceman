@@ -4,7 +4,7 @@
 
 Agents' event waits: list, show and cancel (--space).
 
-Aliases: `event-wait`, `waits`.
+Aliases: `event-wait`.
 
 | Subcommand | Description |
 |---|---|
