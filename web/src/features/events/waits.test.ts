@@ -1,0 +1,32 @@
+import { describe, expect, it } from 'vitest'
+import { timeLeft, waitOutcome, waitProgress, waitState, type EventWait } from './waits'
+
+const wait = (p: Partial<EventWait>): EventWait => ({ id: 'ewt_1', state: 'open', label: 'workflow_run owner/repo@1a2b3c4', matcher: { kind: 'workflow_run' }, outcome: {}, progress: {},
+  covered_by: [], deadline: '2026-12-14T10:30:00Z', version: 1, ...p }) as unknown as EventWait
+
+describe('event wait wording', () => {
+  it('labels the states and keeps an unknown one readable', () => {
+    expect(waitState('open').label).toBe('Waiting')
+    expect(waitState('timed_out').label).toBe('Timed out')
+    expect(waitState('some_new_state').label).toBe('some new state')
+  })
+  it('says the time left, or overdue', () => {
+    const now = Date.parse('2026-12-14T10:06:00Z')
+    expect(timeLeft('2026-12-14T10:30:00Z', now)).toBe('24m left')
+    expect(timeLeft('2026-12-14T10:00:00Z', now)).toBe('overdue')
+    expect(timeLeft(undefined, now)).toBe('')
+  })
+  it('counts the workflows of a wait that has several', () => {
+    const m = { kind: 'workflow_run', workflows: ['ci.yml', 'lint.yml'] }
+    expect(waitProgress(wait({ matcher: m as EventWait['matcher'], progress: { entries: { 'ci.yml': { kind: 'workflow_run', object_id: '1' } } } }))).toBe('1 of 2 workflows completed')
+    expect(waitProgress(wait({ state: 'matched', matcher: m as EventWait['matcher'], outcome: { completed: 2, expected: 2 } }))).toBe('2 of 2 workflows completed')
+    expect(waitProgress(wait({}))).toBe('')
+  })
+  it('says what became of a resolved wait from its constrained fields', () => {
+    expect(waitOutcome(wait({}))).toBe('')
+    expect(waitOutcome(wait({ state: 'matched', outcome: { result: 'success' } }))).toBe('matched · success')
+    expect(waitOutcome(wait({ state: 'timed_out' }))).toBe('timed out')
+    expect(waitOutcome(wait({ state: 'uncovered', outcome: { reason: 'the subscription was removed' } }))).toBe('no longer covered: the subscription was removed')
+    expect(waitOutcome(wait({ state: 'cancelled' }))).toBe('cancelled')
+  })
+})

@@ -7,7 +7,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRouter } from '@tanstack/react-router'
 import { useEffect, useState, type ReactNode } from 'react'
 import { api, check, unwrap, type Run } from '@/api/client'
-import { keys, useHumanActions, useMe, useNodes, useQueue, useSpaceAccounts } from '@/api/queries'
+import { keys, useEventWaits, useHumanActions, useMe, useNodes, useQueue, useSpaceAccounts } from '@/api/queries'
 import { AnchorLink } from '@/components/AnchorLink'
 import { useAppForm } from '@/components/form/appForm'
 import { useCanCreateInboxItem, useNewInboxItem } from '@/features/inbox/useNewInboxItem'
@@ -21,6 +21,8 @@ import { notifications } from '@mantine/notifications'
 import { changeListeners, type Change } from '@/api/watch'
 import { closeButtonProps, notifyError, notifyOk } from '@/lib/notify'
 import { RunLimitBadge } from '@/features/limits/LimitTime'
+import { WaitRow } from '@/features/events/WaitRow'
+import { isOpenWait } from '@/features/events/waits'
 import { RunAccountBadge } from './RunAccountBadge'
 import { RunDialogBadge } from './RunDialogBadge'
 import { harnessLabel, isBlockedOnDialog, isEnded, kindLabel, RunDot, runDuration, runStateText, agentMessageBody } from './runInfo'
@@ -279,6 +281,11 @@ function Inspector({ spaceId, run: r, now }: { spaceId: string; run: Run; now: n
   const node = nodes.data?.find((x) => x.id === r.node_id)
   const account = (accounts.data ?? []).find((a) => a.account_id === r.launch.account_ref)
   const asking = (human.data?.items ?? []).filter((a) => a.requester_run === r.id && (a.status === 'open' || a.status === 'in_progress'))
+  const eventWaits = useEventWaits(spaceId)
+  const canControl = atLeast(roleIn(useMe().data, spaceId), 'operator') // run:control
+  const instanceWaits = (eventWaits.data ?? []).filter((w) => w.instance_id === r.instance_id)
+  const openWaits = instanceWaits.filter(isOpenWait)
+  const resolvedWaits = instanceWaits.filter((w) => !isOpenWait(w))
   const u = usage.data
   const tokens = u?.known ? u.models.reduce((acc, m) => ({ inp: acc.inp + (m.input_tokens ?? 0), out: acc.out + (m.output_tokens ?? 0), cr: acc.cr + (m.cache_read_tokens ?? 0) }), { inp: 0, out: 0, cr: 0 }) : null
   const m = (r.manifest ?? {}) as Manifest
@@ -291,9 +298,26 @@ function Inspector({ spaceId, run: r, now }: { spaceId: string; run: Run; now: n
             {r.status && <Row label="Agent says">{r.status}{r.status_kind ? ` (${r.status_kind})` : ''}</Row>}
             <Row label="Turn">{r.turn > 0 ? String(r.turn) : 'none yet'}</Row>
             {runDuration(r, now) && <Row label={isEnded(r) ? 'Ran for' : 'Running'}>{runDuration(r, now)!}</Row>}
-            {asking.length > 0 && (
+            {(asking.length > 0 || openWaits.length > 0) && (
               <Row label="Waiting">
-                <AnchorLink to="/spaces/$spaceId/human" params={{ spaceId }} size="sm" c="owlYellow">{asking.length} human action{asking.length > 1 ? 's' : ''} →</AnchorLink>
+                <Stack gap={6}>
+                  {asking.length > 0 && <AnchorLink to="/spaces/$spaceId/human" params={{ spaceId }} size="sm" c="owlYellow">{asking.length} human action{asking.length > 1 ? 's' : ''} →</AnchorLink>}
+                  {openWaits.map((w) => <WaitRow key={w.id} spaceId={spaceId} wait={w} canCancel={canControl} now={now} />)}
+                </Stack>
+              </Row>
+            )}
+            {resolvedWaits.length > 0 && (
+              <Row label="Past waits">
+                <Accordion variant="default" chevronPosition="right" styles={{ control: { paddingInline: 0 }, content: { paddingInline: 0 } }}>
+                  <Accordion.Item value="waits">
+                    <Accordion.Control><Text size="sm">{resolvedWaits.length} resolved</Text></Accordion.Control>
+                    <Accordion.Panel>
+                      <Stack gap={8} data-testid="resolved-waits">
+                        {resolvedWaits.map((w) => <WaitRow key={w.id} spaceId={spaceId} wait={w} canCancel={false} now={now} />)}
+                      </Stack>
+                    </Accordion.Panel>
+                  </Accordion.Item>
+                </Accordion>
               </Row>
             )}
           </Stack>

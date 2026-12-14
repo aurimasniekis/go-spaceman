@@ -226,6 +226,13 @@ export function applyChange(qc: QueryClient, c: Change) {
     case 'limit_wait':
       if (c.space_id) invalidate(qc, keys.limitWaits(c.space_id))
       break
+    case 'event_wait':
+      // A wait is also the run's "waiting for event" state and badge (Run.waits is derived on read).
+      if (c.space_id) {
+        invalidate(qc, keys.eventWaitsAll(c.space_id))
+        invalidate(qc, keys.runs(c.space_id))
+      }
+      break
     case 'schedule':
       if (c.space_id) invalidate(qc, keys.schedules(c.space_id))
       break
