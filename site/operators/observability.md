@@ -95,6 +95,7 @@ These cover [event subscriptions](/guide/events): durable JetStream consumers an
 | `spaceman_ingest_connections` | gauge | `connection_kind` (`pulse`), `state` (`connected`, `reconnecting`, `error`, `disabled`) | Event connections by state. |
 | `spaceman_ingest_quarantine_open` | gauge | | Open quarantine entries over every subscription. |
 | `spaceman_ingest_replays_total` | counter | | Explicit replays recorded: replay operations and cursor changes that deliver history again. |
+| `spaceman_event_wait_observe_failures_total` | counter | | Events whose event-wait observation (the facts agents' event waits are matched against) failed and was given up on after the retry bound, or on a core subscription; the event was acknowledged. |
 
 The gauges are refreshed after every round of the ingestion manager: on any connection or subscription change, and
 every 30 seconds. Durable pending counts take one consumer-info request per subscription and round; a consumer that
