@@ -47,6 +47,11 @@ func TestTypeCatalog(t *testing.T) {
 	if ht.Latest != 1 || len(ht.Versions) != 1 || ht.Versions[0].DefaultPriority != "high" {
 		t.Fatalf("type %+v", ht)
 	}
+	for _, slug := range []string{"questions", "question", "approval", "todo", "message", "custom"} {
+		if _, err := f.svc.CreateType(f.ctx, op, slug, "Shadow", "", TypeDraft{}); err == nil {
+			t.Errorf("slug %q is a built-in name and was accepted", slug)
+		}
+	}
 	_, err := f.svc.CreateType(f.ctx, op, "deploy-window", "Dup", "", TypeDraft{})
 	code(t, err, apperr.CodeAlreadyExists)
 	_, err = f.svc.PublishType(f.ctx, op, ht.ID, 1)

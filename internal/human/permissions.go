@@ -122,7 +122,7 @@ func resolveActionType(ctx context.Context, q *db.Queries, ref string) (string, 
 		return ref, "", nil
 	}
 	if ref == "" || ref == TypeCustom {
-		return "", "", apperr.New(apperr.CodeInvalid, "name a built-in type (question, approval, todo, message) or a custom type's ID or slug")
+		return "", "", apperr.New(apperr.CodeInvalid, "name a built-in type (question, questions, approval, todo, message) or a custom type's ID or slug")
 	}
 	var t db.HumanType
 	var err error

@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Changed
+
+- **Custom human-action type slugs can no longer be a built-in type name** (`question`, `questions`, `approval`, `todo`,
+  `message`, `custom`): creating one is refused, because type permissions and policies name the built-in types by those
+  words and a custom type with the same slug would be unreachable there. A custom type created earlier with such a slug
+  keeps working and nothing is migrated or refused at start-up; in type permissions that word now means the built-in
+  type, so rename the custom type's slug (create a new type) to give it its own permission.
+- **Questions action follow-ups.** The free-text boxes are named after their question for screen readers, an optional
+  single-choice question can be cleared after a choice is picked, a free-text default is capped at 2000 characters, and a
+  text reply to a questions card in Telegram gets a hint to use the app link instead of going to the space as a message.
+
 ### Added
 
 - **Human action type `questions`: several questions in one action.** `spaceman_human_ask` (and the API and CLI) accept

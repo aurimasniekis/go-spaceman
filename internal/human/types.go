@@ -184,11 +184,20 @@ func (svc *Service) logType(ctx context.Context, tx *store.Tx, actor audit.Actor
 	return err
 }
 
+// ReservedTypeSlug reports whether a custom type's slug is a built-in type's name (or "custom"). Type permissions and
+// policies name a built-in type by that word, so a custom type with the same slug would be unreachable there. Custom
+// types created before this rule keep working; only new ones are refused.
+func ReservedTypeSlug(slug string) bool {
+	return slug == TypeCustom || slices.Contains(BuiltinTypes, slug)
+}
+
 // CreateType adds a type with a first draft. Admins add types without code changes (SM-HTYPE-002).
 func (svc *Service) CreateType(ctx context.Context, actor audit.Actor, slug, name, description string, d TypeDraft) (*HumanType, error) {
 	v := &apperr.Validation{}
 	if !reTypeSlug.MatchString(slug) {
 		v.Add("slug", "must be 1-63 lowercase letters, digits or dashes")
+	} else if ReservedTypeSlug(slug) {
+		v.Add("slug", "%q is a built-in type name; choose another slug", slug)
 	}
 	if strings.TrimSpace(name) == "" || len(name) > 120 || len(description) > 2000 {
 		v.Add("name", "is required (at most 120 characters)")
