@@ -69,6 +69,29 @@ effective tools. The actions there are **Re-issue** (a new token owned by you, w
 To use the same tools from your own MCP client, such as Claude Code or an IDE, with your own API token, see
 [Your own MCP client](./mcp-endpoint).
 
+### Simple and advanced results
+
+The API returns whole objects, built for screens: a space carries its goals, standing instructions and lease, a run its
+launch and manifest. An agent that wants an id doesn't need them, so the read tools return **simple** results by
+default, with the same arguments as the agent tools:
+
+- `view` is `simple` (the default) or `advanced`. A simple space is exactly its `id`, `slug`, `name`,
+  `description`, `created_at` and `updated_at`. The other resources keep the equivalent: ids, name or title,
+  status, kind and the dates, with the parent ids a call needs (a run's `space_id` and `role`, a task's
+  `assignee_role`). `advanced` is the API's whole object, as before.
+- `fields` is an allow-list of top-level field names that replaces the view's fields (the `id` is always kept).
+  A name the object doesn't have is refused, with the names that are available.
+- `limit` (20 by default, at most 100) and `cursor` page a list the API returns whole. The answer holds `total`
+  and a `next_cursor` while more rows remain; pass it back as `cursor` with the same other arguments. A row that
+  stays in the list for the whole walk is returned exactly once, whatever changes between pages. A list the API pages
+  itself (the audit log, the inbox, usage series) keeps its own `limit`, `cursor` and `next_cursor`, and only its
+  rows are shaped. `list_runs` lists the API's newest runs (its `limit` no longer applies), so `total_at_least`
+  is a lower bound.
+- The rest of an answer (counts, policy) is kept, and every simple answer carries `view`.
+
+Every read tool's description ends with how to get more. Tools whose answer is neither a list of objects nor an object
+with an id (a recording, a file's content, a diff) are unchanged, and so is every tool that changes something.
+
 ## How calls are handled
 
 ```mermaid

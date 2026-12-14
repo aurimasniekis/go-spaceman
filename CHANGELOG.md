@@ -8,6 +8,17 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Changed
 
+- **The admin SpaceMan MCP returns simple results by default.** The read tools of the SpaceMan MCP (`list_spaces`,
+  `list_runs`, `get_task` and the rest) returned the API's whole objects, most of it noise for an agent looking up an
+  id. Every read tool that answers with a list of objects or one object with an id now takes `view` (`simple` by
+  default, `advanced` for the whole object as before) and `fields` (an allow-list of top-level fields). A simple space
+  is exactly `id`, `slug`, `name`, `description`, `created_at` and `updated_at`; the other resources keep their ids,
+  name or title, status, kind, dates and the parent ids a call needs. Lists the API returns whole also take `limit` (20 by
+  default, at most 100) and `cursor`, with the same keyset paging as the agent tools; a list the API pages itself
+  keeps its own cursor. **The result shapes changed:** `list_runs` no longer takes the API's `limit` (it pages with the
+  executor's `limit` and `cursor` over the API's newest runs), and a result is simple unless `view: "advanced"` is
+  passed. See the MCP gateway guide.
+
 - **The agent tools return compact, paged results.** The `spaceman_*` tools a run calls were overwhelming agents: a task
   list echoed every task's objective, acceptance criteria and result, `spaceman_worker_launch` and `spaceman_worker_stop`
   echoed the whole run, and the other changes echoed the whole object. Every list tool (`spaceman_inbox_list`,
