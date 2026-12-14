@@ -17,6 +17,8 @@ const STATE: Record<WaitState, { label: string; color: string }> = {
   error: { label: 'Error', color: 'owlRed' },
 }
 
+const CANCELLED_BY: Record<string, string> = { user: 'an operator', agent: 'the agent', control: 'control', system: 'the system' }
+
 export const waitState = (s: string) => STATE[s as WaitState] ?? { label: s.replaceAll('_', ' '), color: 'gray' }
 export const isOpenWait = (w: EventWait) => w.state === 'open'
 
@@ -31,7 +33,8 @@ export function timeLeft(deadline: string | undefined, now = Date.now()): string
 export function waitProgress(w: EventWait): string {
   const expected = w.matcher.workflows?.length ?? w.outcome.expected ?? 0
   if (expected < 2) return ''
-  const done = isOpenWait(w) ? Object.keys(w.progress.entries ?? {}).length : (w.outcome.completed ?? 0)
+  // A cancelled wait records no outcome.completed (Cancel fills none), so its progress entries are the truth.
+  const done = !isOpenWait(w) && w.outcome.expected ? (w.outcome.completed ?? 0) : Object.keys(w.progress.entries ?? {}).length
   return `${done} of ${expected} workflows completed`
 }
 
@@ -47,8 +50,11 @@ export function waitOutcome(w: EventWait): string {
       return 'timed out'
     case 'uncovered':
       return o.reason ? `no longer covered: ${o.reason}` : 'no longer covered'
-    case 'cancelled':
-      return o.reason ? `cancelled: ${o.reason}` : 'cancelled'
+    case 'cancelled': {
+      // outcome.reason is always "cancelled" here; who cancelled it is the end reason.
+      const by = w.end_reason ? (CANCELLED_BY[w.end_reason] ?? w.end_reason) : ''
+      return by ? `cancelled by ${by}` : 'cancelled'
+    }
     default:
       return o.reason ? `error: ${o.reason}` : 'error'
   }

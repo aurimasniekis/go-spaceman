@@ -21,6 +21,8 @@ describe('event wait wording', () => {
     expect(waitProgress(wait({ matcher: m as EventWait['matcher'], progress: { entries: { 'ci.yml': { kind: 'workflow_run', object_id: '1' } } } }))).toBe('1 of 2 workflows completed')
     expect(waitProgress(wait({ state: 'matched', matcher: m as EventWait['matcher'], outcome: { completed: 2, expected: 2 } }))).toBe('2 of 2 workflows completed')
     expect(waitProgress(wait({}))).toBe('')
+    // A cancelled wait has no outcome.completed: its progress entries still count.
+    expect(waitProgress(wait({ state: 'cancelled', matcher: m as EventWait['matcher'], outcome: { reason: 'cancelled' }, progress: { entries: { 'ci.yml': { kind: 'workflow_run', object_id: '1' } } } }))).toBe('1 of 2 workflows completed')
   })
   it('says what became of a resolved wait from its constrained fields', () => {
     expect(waitOutcome(wait({}))).toBe('')
@@ -28,5 +30,8 @@ describe('event wait wording', () => {
     expect(waitOutcome(wait({ state: 'timed_out' }))).toBe('timed out')
     expect(waitOutcome(wait({ state: 'uncovered', outcome: { reason: 'the subscription was removed' } }))).toBe('no longer covered: the subscription was removed')
     expect(waitOutcome(wait({ state: 'cancelled' }))).toBe('cancelled')
+    // Cancel stores outcome.reason "cancelled"; who cancelled it is the end reason.
+    expect(waitOutcome(wait({ state: 'cancelled', outcome: { reason: 'cancelled' }, end_reason: 'user' }))).toBe('cancelled by an operator')
+    expect(waitOutcome(wait({ state: 'cancelled', outcome: { reason: 'cancelled' }, end_reason: 'agent' }))).toBe('cancelled by the agent')
   })
 })

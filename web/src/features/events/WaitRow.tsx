@@ -1,7 +1,7 @@
 import { Badge, Button, Group, Modal, Stack, Text } from '@mantine/core'
 import { useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
-import { api, ifMatch, unwrap } from '@/api/client'
+import { useRef, useState } from 'react'
+import { api, ApiError, ifMatch, unwrap } from '@/api/client'
 import { keys } from '@/api/queries'
 import { AnchorLink } from '@/components/AnchorLink'
 import { errorMessage } from '@/components/ErrorAlert'
@@ -20,8 +20,10 @@ export function WaitRow({ spaceId, wait: w, canCancel, covered, now = Date.now()
   const [asking, setAsking] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const messageRef = useRef<HTMLParagraphElement>(null)
   const st = waitState(w.state)
   const progress = waitProgress(w)
+  const close = () => { setAsking(false); setError('') }
   const cancel = async () => {
     setBusy(true)
     setError('')
@@ -32,7 +34,14 @@ export function WaitRow({ spaceId, wait: w, canCancel, covered, now = Date.now()
       notifyOk('Wait cancelled: the agent gets no result')
       setAsking(false)
     } catch (e) {
-      setError(errorMessage(e))
+      if (e instanceof ApiError && e.status === 409) {
+        // Stale If-Match or already matched: refetch so a retry carries the fresh version, and keep focus in the dialog.
+        setError('This wait changed or already ended. The list is refreshed; check it and try again if it is still waiting.')
+        void qc.invalidateQueries({ queryKey: keys.eventWaitsAll(spaceId) })
+        requestAnimationFrame(() => messageRef.current?.focus())
+      } else {
+        setError(errorMessage(e))
+      }
     } finally {
       setBusy(false)
     }
@@ -50,22 +59,22 @@ export function WaitRow({ spaceId, wait: w, canCancel, covered, now = Date.now()
         ) : (
           <Text size="xs" c="dimmed">
             {waitOutcome(w)}{w.resolved_at && <> · <LimitTime at={w.resolved_at} now={now} /></>}
-            {w.message_id && <> · <AnchorLink to="/spaces/$spaceId/messages" params={{ spaceId }} size="xs">result message</AnchorLink></>}
+            {w.message_id && <> · <AnchorLink to="/spaces/$spaceId/messages" params={{ spaceId }} size="xs" underline="always">result message</AnchorLink></>}
           </Text>
         )}
         {progress && <Text size="xs" c="dimmed">{progress}</Text>}
         {covered && covered.length > 0 && <Text size="xs" c="dimmed">Covered by {covered.join(', ')}</Text>}
       </Stack>
       {canCancel && isOpenWait(w) && (
-        <Button size="xs" variant="light" color="owlRed" onClick={() => setAsking(true)}>Cancel wait</Button>
+        <Button size="xs" variant="light" color="owlRed" aria-label={`Cancel wait: ${w.label}`} onClick={() => setAsking(true)}>Cancel wait</Button>
       )}
       {asking && (
-        <Modal opened onClose={() => { setAsking(false); setError('') }} title="Cancel this wait?">
+        <Modal opened onClose={close} title="Cancel this wait?">
           <Stack gap="sm">
             <Text size="sm">The agent is not told: it gets no result message for this wait.</Text>
-            {error && <Text c="owlRed" size="sm" role="alert">{error}</Text>}
+            {error && <Text c="owlRed" size="sm" role="alert" tabIndex={-1} ref={messageRef}>{error}</Text>}
             <Group justify="flex-end">
-              <Button variant="default" onClick={() => { setAsking(false); setError('') }}>Keep waiting</Button>
+              <Button variant="default" onClick={close}>Keep waiting</Button>
               <Button color="owlRed" loading={busy} onClick={() => void cancel()}>Cancel wait</Button>
             </Group>
           </Stack>

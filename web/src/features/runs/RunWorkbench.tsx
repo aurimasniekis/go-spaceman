@@ -25,7 +25,7 @@ import { WaitRow } from '@/features/events/WaitRow'
 import { isOpenWait } from '@/features/events/waits'
 import { RunAccountBadge } from './RunAccountBadge'
 import { RunDialogBadge } from './RunDialogBadge'
-import { harnessLabel, isBlockedOnDialog, isEnded, kindLabel, RunDot, runDuration, runStateText, agentMessageBody } from './runInfo'
+import { harnessLabel, isBlockedOnDialog, isEnded, kindLabel, RunDot, runDuration, RunWaitsBadge, runStateText, agentMessageBody } from './runInfo'
 import { type Dependency, dependencyText, runHarnessVersion } from './harnessVersion'
 
 /** A clock that ticks every second, for live durations. */
@@ -143,6 +143,7 @@ export function RunWorkbench({ spaceId, run: r, mode, onMode, crumbs, inspectorD
             : <Text size="sm" data-testid="run-header-state" style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>{runStateText(r, now)}</Text>}
           <RunAccountBadge run={r} testId="run-header-account" />
           {!narrow && <RunLimitBadge run={r} now={now} />}
+          {!narrow && <RunWaitsBadge run={r} />}
           {r.adopted && <Tooltip label="Adopted from the node after a restart"><Badge color="gray" variant="outline" style={{ flexShrink: 0 }}>adopted</Badge></Tooltip>}
         </Group>
         <Group gap="xs" wrap="nowrap" data-testid="run-header-actions" style={narrow ? { flexBasis: '100%' } : { flexShrink: 0, marginLeft: 'auto' }}>
@@ -181,7 +182,7 @@ export function RunWorkbench({ spaceId, run: r, mode, onMode, crumbs, inspectorD
         </Group>
       </Group>
 
-      {narrow && <Group gap="xs"><RunLimitBadge run={r} now={now} /></Group>}
+      {narrow && <Group gap="xs"><RunLimitBadge run={r} now={now} /><RunWaitsBadge run={r} /></Group>}
       <TakeoverPanel spaceId={spaceId} runId={r.id} run={r} me={me} canTakeOver={canTakeOver} ended={ended} part="banner" />
       {r.error && <Alert color="owlRed" title="Run error" p="xs">{r.error}</Alert>}
 
@@ -281,11 +282,13 @@ function Inspector({ spaceId, run: r, now }: { spaceId: string; run: Run; now: n
   const node = nodes.data?.find((x) => x.id === r.node_id)
   const account = (accounts.data ?? []).find((a) => a.account_id === r.launch.account_ref)
   const asking = (human.data?.items ?? []).filter((a) => a.requester_run === r.id && (a.status === 'open' || a.status === 'in_progress'))
+  // Open waits come from their own state:'open' query (a space has at most 100, so it is complete); the unfiltered
+  // listing is capped at the newest 500 and serves only the resolved ones.
+  const openQuery = useEventWaits(spaceId, { state: 'open' })
   const eventWaits = useEventWaits(spaceId)
   const canControl = atLeast(roleIn(useMe().data, spaceId), 'operator') // run:control
-  const instanceWaits = (eventWaits.data ?? []).filter((w) => w.instance_id === r.instance_id)
-  const openWaits = instanceWaits.filter(isOpenWait)
-  const resolvedWaits = instanceWaits.filter((w) => !isOpenWait(w))
+  const openWaits = (openQuery.data ?? []).filter((w) => w.instance_id === r.instance_id)
+  const resolvedWaits = (eventWaits.data ?? []).filter((w) => w.instance_id === r.instance_id && !isOpenWait(w))
   const u = usage.data
   const tokens = u?.known ? u.models.reduce((acc, m) => ({ inp: acc.inp + (m.input_tokens ?? 0), out: acc.out + (m.output_tokens ?? 0), cr: acc.cr + (m.cache_read_tokens ?? 0) }), { inp: 0, out: 0, cr: 0 }) : null
   const m = (r.manifest ?? {}) as Manifest

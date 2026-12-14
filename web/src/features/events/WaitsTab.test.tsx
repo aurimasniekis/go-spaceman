@@ -1,10 +1,11 @@
 import { MantineProvider } from '@mantine/core'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, type Me } from '@/api/client'
 import { keys } from '@/api/queries'
+import { axeViolations } from '@/test/axe'
 import { WaitsTab } from './WaitsTab'
 
 const SPACE = 'spc_1'
@@ -39,6 +40,18 @@ describe('Events page: Waits tab', () => {
     expect(rows).toHaveLength(2)
     expect(rows[0]).toHaveTextContent('Covered by github-ci')
     expect(rows[1]).toHaveTextContent('Timed out')
+  })
+  it('sends the State and Run filters as query parameters', async () => {
+    const get = vi.spyOn(api, 'GET').mockImplementation(() => new Promise(() => {}))
+    show([ew({})])
+    fireEvent.click(await screen.findByRole('textbox', { name: 'State' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Timed out', hidden: true }))
+    await waitFor(() => expect(get).toHaveBeenCalledWith('/spaces/{space_id}/event-waits', expect.objectContaining({ params: { path: { space_id: SPACE }, query: { state: 'timed_out', run_id: undefined } } })))
+  })
+  it('has no axe violations with waits listed', async () => {
+    show([ew({}), ew({ id: 'ewt_2', state: 'matched', label: 'workflow_run owner/repo@abc', message_id: 'msg_1', resolved_at: '2026-11-13T09:00:00Z', outcome: { result: 'success' } })])
+    await screen.findAllByTestId('event-wait')
+    expect(await axeViolations()).toEqual([])
   })
   it('says so when there are none', async () => {
     show([])
