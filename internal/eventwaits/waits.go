@@ -467,8 +467,10 @@ type ListOptions struct {
 	InstanceID string
 	// RunID limits the list to the waits one run created.
 	RunID string
-	// OpenOnly lists open waits only.
+	// OpenOnly lists open waits only (shorthand for State "open").
 	OpenOnly bool
+	// State limits the list to waits in that state, applied before Limit ("" for any).
+	State string
 	// Limit bounds the list (default and maximum 500).
 	Limit int
 }
@@ -478,8 +480,11 @@ func (svc *Service) List(ctx context.Context, spaceID string, o ListOptions) ([]
 	if o.Limit <= 0 || o.Limit > listMax {
 		o.Limit = listMax
 	}
+	if o.OpenOnly && o.State == "" {
+		o.State = StateOpen
+	}
 	rows, err := svc.s.R().ListEventWaits(ctx, db.ListEventWaitsParams{SpaceID: spaceID, InstanceID: o.InstanceID, RunID: o.RunID,
-		OpenOnly: b2i(o.OpenOnly), Lim: int64(o.Limit)})
+		State: o.State, Lim: int64(o.Limit)})
 	if err != nil {
 		return nil, err
 	}

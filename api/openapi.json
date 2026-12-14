@@ -30768,7 +30768,7 @@
     },
     "/spaces/{space_id}/event-waits/{wait_id}/cancel": {
       "post": {
-        "description": "The agent gets no result message. A wait that is no longer open answers 412. With If-Match the cancel applies only to that version of the wait.",
+        "description": "The agent gets no result message. A wait that is no longer open answers 409. With If-Match the cancel applies only to that version of the wait.",
         "operationId": "cancel-event-wait",
         "parameters": [
           {

@@ -62,7 +62,7 @@ SELECT * FROM event_waits WHERE space_id = ? AND state = 'open' ORDER BY created
 SELECT * FROM event_waits WHERE space_id = sqlc.arg(space_id)
   AND (CAST(sqlc.arg(instance_id) AS TEXT) = '' OR instance_id = sqlc.arg(instance_id))
   AND (CAST(sqlc.arg(run_id) AS TEXT) = '' OR created_run_id = sqlc.arg(run_id))
-  AND (CAST(sqlc.arg(open_only) AS INTEGER) = 0 OR state = 'open')
+  AND (CAST(sqlc.arg(state) AS TEXT) = '' OR state = sqlc.arg(state))
 ORDER BY created_at DESC, id DESC LIMIT sqlc.arg(lim);
 
 -- name: ResolveEventWait :execrows

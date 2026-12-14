@@ -152,7 +152,7 @@ func (a *App) scheduleCmd() *cobra.Command {
 }
 
 func (a *App) eventWaitsCmd() *cobra.Command {
-	return group("event-waits", "Agents' event waits: list, show and cancel (--space)", []string{"event-wait", "waits"},
+	return group("event-waits", "Agents' event waits: list, show and cancel (--space)", []string{"event-wait"},
 		a.cmd(opts{use: "list", short: "A space's event waits (open, and resolved ones for 30 days), newest first", op: "list-event-waits", alias: []string{"ls"}, scoped: true,
 			query: []qflag{qs("run", "run_id", "only waits this run created"), qs("state", "state", "only waits in this state (open, matched, timed_out, uncovered, cancelled, error)")},
 			view:  view{items: "items", cols: eventWaitCols, empty: "No event waits."}}),

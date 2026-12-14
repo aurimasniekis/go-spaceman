@@ -45,7 +45,7 @@ func RegisterEventWaits(svc *eventwaits.Service) func(api huma.API, d *Deps) {
 					Items []*eventwaits.Wait `json:"items"`
 				}
 			}, error) {
-				ws, err := svc.List(ctx, in.SpaceID, eventwaits.ListOptions{RunID: in.RunID, OpenOnly: in.State == eventwaits.StateOpen})
+				ws, err := svc.List(ctx, in.SpaceID, eventwaits.ListOptions{RunID: in.RunID, State: in.State})
 				if err != nil {
 					return nil, d.fail(ctx, "eventwaits.list", err)
 				}
@@ -55,11 +55,7 @@ func RegisterEventWaits(svc *eventwaits.Service) func(api huma.API, d *Deps) {
 					}
 				}{}
 				out.Body.Items = make([]*eventwaits.Wait, 0, len(ws))
-				for _, w := range ws {
-					if in.State == "" || w.State == in.State {
-						out.Body.Items = append(out.Body.Items, w)
-					}
-				}
+				out.Body.Items = append(out.Body.Items, ws...)
 				return out, nil
 			})
 		huma.Register(api, huma.Operation{OperationID: "get-event-wait", Method: http.MethodGet, Path: "/spaces/{space_id}/event-waits/{wait_id}",
@@ -73,7 +69,7 @@ func RegisterEventWaits(svc *eventwaits.Service) func(api huma.API, d *Deps) {
 			})
 		huma.Register(api, huma.Operation{OperationID: "cancel-event-wait", Method: http.MethodPost, Path: "/spaces/{space_id}/event-waits/{wait_id}/cancel",
 			Summary: "Cancel an open event wait",
-			Description: "The agent gets no result message. A wait that is no longer open answers 412. With If-Match the cancel applies only " +
+			Description: "The agent gets no result message. A wait that is no longer open answers 409. With If-Match the cancel applies only " +
 				"to that version of the wait.", Tags: tags},
 			func(ctx context.Context, in *struct {
 				EventWaitPath

@@ -108,11 +108,9 @@ func TestEventWaitsOverHTTP(t *testing.T) {
 	// Cancel: run:control only; a stale If-Match is refused and changes nothing.
 	cancel := base + "/" + w.ID + "/cancel"
 	expect(t, viewer.do("POST", cancel, nil), 403)
-	if st := scoped.do("POST", cancel, nil).status; st != 403 && st != 404 { // refused either way: a token narrowed to run:read cannot cancel
-		t.Fatalf("narrowed token cancel: %d", st)
-	}
+	expect(t, scoped.do("POST", cancel, nil), 404) // a token narrowed to run:read cannot cancel: the space is not visible to it for control
 	expect(t, elsewhere.do("POST", cancel, nil), 404)
-	if r := operator.do("POST", cancel, nil, "If-Match", `"7"`); r.status != 409 && r.status != 412 {
+	if r := operator.do("POST", cancel, nil, "If-Match", `"7"`); r.status != 409 {
 		t.Fatalf("stale If-Match: %d %s", r.status, r.body)
 	}
 	if got, _ := h.c.EventWaits.Get(ctx, sp.ID, w.ID); !got.Open() {
@@ -125,7 +123,7 @@ func TestEventWaitsOverHTTP(t *testing.T) {
 	if done.State != eventwaits.StateCancelled || done.Version != 2 || r.header.Get("ETag") != `"2"` {
 		t.Fatalf("cancelled %+v", done)
 	}
-	if r := operator.do("POST", cancel, nil); r.status != 409 && r.status != 412 {
+	if r := operator.do("POST", cancel, nil); r.status != 409 {
 		t.Fatalf("second cancel: %d %s", r.status, r.body)
 	}
 	// Without If-Match a cancel applies to the wait as it is.

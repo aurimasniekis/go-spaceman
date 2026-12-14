@@ -520,3 +520,22 @@ func TestPruneLoopsPastOneBatch(t *testing.T) {
 		t.Fatalf("pruned %d facts, want %d: %v", facts, rows, err)
 	}
 }
+
+// The state filter applies before the row cap: older waits in the asked state are listed behind more than listMax newer ones.
+func TestListStateBeforeCap(t *testing.T) {
+	t.Parallel()
+	x := newWFX(t, Options{})
+	x.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 510)
+		INSERT INTO event_waits (id, space_id, instance_id, created_run_id, run_kind, kind, matcher_json, matcher_hash, lookback, deadline, state, created_by, created_at)
+		SELECT 'ewt_' || i, 'spc_a', 'ins_1', 'run_1', 'worker', 'event', '{}', 'h' || i, 0, 0,
+		  CASE WHEN i <= 10 THEN 'cancelled' ELSE 'open' END, 't', i FROM n`)
+	got, err := x.svc.List(x.ctx, "spc_a", ListOptions{State: StateCancelled})
+	if err != nil || len(got) != 10 {
+		t.Fatalf("cancelled: %d %v", len(got), err)
+	}
+	all, _ := x.svc.List(x.ctx, "spc_a", ListOptions{})
+	open, _ := x.svc.List(x.ctx, "spc_a", ListOptions{OpenOnly: true})
+	if len(all) != listMax || len(open) != listMax {
+		t.Fatalf("capped: all %d open %d", len(all), len(open))
+	}
+}

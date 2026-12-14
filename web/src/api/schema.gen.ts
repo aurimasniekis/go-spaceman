@@ -2449,7 +2449,7 @@ export interface paths {
         put?: never;
         /**
          * Cancel an open event wait
-         * @description The agent gets no result message. A wait that is no longer open answers 412. With If-Match the cancel applies only to that version of the wait.
+         * @description The agent gets no result message. A wait that is no longer open answers 409. With If-Match the cancel applies only to that version of the wait.
          */
         post: operations["cancel-event-wait"];
         delete?: never;
