@@ -2401,6 +2401,63 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/spaces/{space_id}/event-waits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The space's event waits (open, and resolved ones for 30 days), newest first
+         * @description An event wait is an agent's request to be woken when a CI result, pull request event or subscribed event arrives (ADR-0123). Filter by the run that created the wait and by state.
+         */
+        get: operations["list-event-waits"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/spaces/{space_id}/event-waits/{wait_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One event wait with its progress and outcome */
+        get: operations["get-event-wait"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/spaces/{space_id}/event-waits/{wait_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel an open event wait
+         * @description The agent gets no result message. A wait that is no longer open answers 409. With If-Match the cancel applies only to that version of the wait.
+         */
+        post: operations["cancel-event-wait"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/spaces/{space_id}/export/summary": {
         parameters: {
             query?: never;
@@ -7259,6 +7316,110 @@ export interface components {
             /** Format: int64 */
             version: number;
         };
+        EventwaitsEventSeen: {
+            event_id: string;
+            inbox_item_id?: string;
+            /** Format: int64 */
+            received_at: number;
+            subject: string;
+            subscription: string;
+            subscription_id: string;
+        };
+        EventwaitsMatcher: {
+            actions?: string[];
+            app?: string;
+            filters?: components["schemas"]["TemplateFilter"][];
+            fresh?: boolean;
+            head_sha?: string;
+            kind: string;
+            /** Format: int64 */
+            min_attempt?: number;
+            /** Format: int64 */
+            pull_request?: number;
+            repository?: string;
+            /** Format: int64 */
+            run_id?: number;
+            subject?: string;
+            workflows?: string[];
+        };
+        EventwaitsOutcome: {
+            /** Format: int64 */
+            completed?: number;
+            event?: components["schemas"]["EventwaitsEventSeen"];
+            /** Format: int64 */
+            expected?: number;
+            lookback?: boolean;
+            paused?: string[];
+            pull_request?: components["schemas"]["EventwaitsSeen"];
+            reason?: string;
+            result?: string;
+            runs?: components["schemas"]["EventwaitsSeen"][];
+            subscriptions?: string[];
+        };
+        EventwaitsProgress: {
+            entries?: {
+                [key: string]: components["schemas"]["EventwaitsSeen"];
+            };
+            paths?: {
+                [key: string]: string[];
+            };
+        };
+        EventwaitsSeen: {
+            /** Format: int64 */
+            attempt?: number;
+            conclusion?: string;
+            event_id?: string;
+            head_sha?: string;
+            html_url?: string;
+            inbox_item_id?: string;
+            kind: string;
+            name?: string;
+            object_id: string;
+            path?: string;
+            pr_state?: string;
+            pull_requests?: number[];
+            /** Format: int64 */
+            received_at?: number;
+            status?: string;
+            subscription_id?: string;
+        };
+        EventwaitsWait: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/EventwaitsWait.json
+             */
+            readonly $schema?: string;
+            after_attempts?: {
+                [key: string]: number;
+            };
+            covered_by: string[];
+            /** Format: date-time */
+            created_at: string;
+            created_by: string;
+            created_run_id: string;
+            /** Format: date-time */
+            deadline: string;
+            end_reason?: string;
+            id: string;
+            instance_id: string;
+            kind: string;
+            label: string;
+            lookback: boolean;
+            matcher: components["schemas"]["EventwaitsMatcher"];
+            message_id?: string;
+            note?: string;
+            outcome: components["schemas"]["EventwaitsOutcome"];
+            progress: components["schemas"]["EventwaitsProgress"];
+            repository?: string;
+            /** Format: date-time */
+            resolved_at?: string;
+            run_kind: string;
+            space_id: string;
+            state: string;
+            /** Format: int64 */
+            version: number;
+        };
         FleetAccountSwitch: {
             /** Format: date-time */
             armed_until?: string;
@@ -9813,6 +9974,15 @@ export interface components {
              */
             readonly $schema?: string;
             items: components["schemas"]["EventsTemplate"][];
+        };
+        "List-event-waitsResponse": {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/List-event-waitsResponse.json
+             */
+            readonly $schema?: string;
+            items: components["schemas"]["EventwaitsWait"][];
         };
         "List-git-ssh-keysResponse": {
             /**
@@ -19537,6 +19707,111 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DreamRun"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-event-waits": {
+        parameters: {
+            query?: {
+                /** @description Only waits this run created */
+                run_id?: string;
+                /** @description Only waits in this state */
+                state?: "open" | "matched" | "timed_out" | "uncovered" | "cancelled" | "error";
+            };
+            header?: never;
+            path: {
+                space_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["List-event-waitsResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-event-wait": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space_id: string;
+                wait_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventwaitsWait"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "cancel-event-wait": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The resource version this update was based on, as "<version>" (optional: without it the resource is created or overwritten) [optional] */
+                "If-Match"?: string;
+            };
+            path: {
+                space_id: string;
+                wait_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventwaitsWait"];
                 };
             };
             /** @description Error */

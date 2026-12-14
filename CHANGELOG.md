@@ -59,6 +59,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **Event wait API, CLI and limits (ADR-0123, T4).** `GET /spaces/{space_id}/event-waits` (filters `run_id` and `state`), `GET .../event-waits/{wait_id}` (`run:read`) and `POST .../event-waits/{wait_id}/cancel` (`run:control`, optional `If-Match`), and `spaceman event-waits list|get|cancel`. Three space limits: `event_wait_max_minutes` (default 1,440), `event_waits_per_instance` (10) and `event_waits_per_space` (100), with installation defaults under `limits:`. The `waits` summary on run reads is now shown on live runs only: an ended run of an instance no longer repeats the waits that belong to the run now serving it. Fixes the hand-back check's coverage of a reminded worker that answers by waiting for an event.
 - **Watchdog guards and a `waits` field for event waits (ADR-0123, T2b).** A worker whose agent instance has an open event wait is
   not reminded or reported by the hand-back check, not flagged by the stuck check's idle-failure trigger, not reported by the
   finished-worker notice and not stopped by auto-stop after hand-back: the wait's timeout bounds it, and each clock starts over

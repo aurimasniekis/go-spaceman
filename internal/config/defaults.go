@@ -55,7 +55,8 @@ func Default() *Config {
 			WorktreeCleanupMessageDays: 0, ControlWatchdogMinutes: 15, ControlWatchdogNudges: 3, NoticeWhileWorking: 1, WorkerStartWatchdogMinutes: 10, WorkerIdleWatchdogMinutes: 10, WorkerStopAfterHandbackMinutes: 5,
 			UsageLimitKeepAliveMaxMinutes: 360, UsageLimitMaxWaitHours: 168, UsageLimitNotifyAfterHours: 12,
 			UsageLimitWaitIfResetWithin: 15, UsageLimitSwitchMaxPerDay: 6, UsageLimitSwitchBack: 1,
-			UsageLimitFailureRetryAfterMinutes: 5},
+			UsageLimitFailureRetryAfterMinutes: 5,
+			EventWaitMaxMinutes:                1440, EventWaitsPerInstance: 10, EventWaitsPerSpace: 100},
 		Shutdown: ShutdownConfig{Timeout: Duration(30 * time.Second)},
 		Telegram: TelegramConfig{APIBaseURL: botapi.DefaultBaseURL},
 	}

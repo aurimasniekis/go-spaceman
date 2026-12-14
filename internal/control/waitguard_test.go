@@ -119,3 +119,31 @@ func TestAutoStopWaitingForEvent(t *testing.T) {
 	e.pass(time.Minute)
 	e.wantStops(1, 1)
 }
+
+// A reminded worker that answers the reminder by waiting for an event ends the reminded stretch: once the wait is gone
+// (timed out or cancelled, no message), control gets no "did not hand back" notice for the old reminder, and a new
+// stretch begins.
+func TestHandbackReminderAnsweredByWait(t *testing.T) {
+	e := newHBEnv(t)
+	e.pass(0)
+	e.endTurn()
+	e.pass(time.Minute) // the stretch begins
+	e.pass(10 * time.Minute)
+	e.want(1, 0)
+	// The reminder's own turn: the worker opens a wait and ends its turn.
+	e.run.Status = "working"
+	e.pass(time.Minute)
+	e.endTurn()
+	e.run.Waits = openWait()
+	e.pass(time.Minute)
+	e.pass(30 * time.Minute)
+	e.want(1, 0)
+	// The wait ends without a result turn (cancelled or timed out): the old reminder must not count against the worker.
+	e.run.Waits = nil
+	e.pass(time.Minute)
+	e.pass(15 * time.Minute)
+	e.want(2, 0) // a new stretch: its own reminder, never the notice for the old one
+	if len(e.subjects) != 0 {
+		t.Fatalf("control was told %v", e.subjects)
+	}
+}

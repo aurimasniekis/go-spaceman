@@ -102,6 +102,10 @@ const (
 	// UsageLimitFailureRetryAfter is how many minutes a run idles at a transient API error (StopFailure overloaded or
 	// server_error) before SpaceMan types one retry prompt into it (ADR-0111; 0: never).
 	UsageLimitFailureRetryAfter = "usage_limit_failure_retry_after_minutes"
+	// Event waits (ADR-0123 §8): the longest timeout of a wait, and the open waits per agent instance and per space.
+	EventWaitMaxMinutes   = "event_wait_max_minutes"
+	EventWaitsPerInstance = "event_waits_per_instance"
+	EventWaitsPerSpace    = "event_waits_per_space"
 )
 
 // RetentionKeys are the limits that delete data in the daily retention pass.
@@ -257,6 +261,15 @@ var Defs = []Def{
 	{Key: UsageLimitFailureRetryAfter, Label: "Retry after an API error", Unit: "minutes", ZeroNone: true,
 		Scope:    "a run whose turn stopped with a transient API error (overloaded or server_error) and that is still idle this many minutes later gets one prompt asking it to continue; at most two per episode, then control is told instead (0: never retry)",
 		Enforced: "the failure-retry job (deadline timer)", OnLower: "Applies to runs idle at an API error from then on.", Overridable: true},
+	{Key: EventWaitMaxMinutes, Label: "Longest event wait", Unit: "minutes",
+		Scope:    "the longest timeout an agent may ask for when it waits for a CI result, pull request event or subscribed event (1,440 is 24 hours)",
+		Enforced: "the event wait tools (a longer timeout is refused)", OnLower: "Open waits keep their deadline; only new waits are bounded.", Overridable: true},
+	{Key: EventWaitsPerInstance, Label: "Open event waits per agent", Unit: "count",
+		Scope:    "open event waits one agent instance may have at once",
+		Enforced: "the event wait tools (a new wait is refused)", OnLower: neverStops, Overridable: true},
+	{Key: EventWaitsPerSpace, Label: "Open event waits per space", Unit: "count",
+		Scope:    "open event waits all agents of the space may have at once",
+		Enforced: "the event wait tools (a new wait is refused)", OnLower: neverStops, Overridable: true},
 }
 
 const terminalLower = "Runs already started keep their size; an operator with terminal takeover can resize a live run's terminal."

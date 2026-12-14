@@ -449,7 +449,7 @@ const listEventWaits = `-- name: ListEventWaits :many
 SELECT id, space_id, instance_id, created_run_id, run_kind, kind, repository, matcher_json, matcher_hash, covered_by, note, lookback, after_attempts, progress_json, deadline, state, outcome_json, end_reason, message_id, created_by, created_at, resolved_at, version FROM event_waits WHERE space_id = ?1
   AND (CAST(?2 AS TEXT) = '' OR instance_id = ?2)
   AND (CAST(?3 AS TEXT) = '' OR created_run_id = ?3)
-  AND (CAST(?4 AS INTEGER) = 0 OR state = 'open')
+  AND (CAST(?4 AS TEXT) = '' OR state = ?4)
 ORDER BY created_at DESC, id DESC LIMIT ?5
 `
 
@@ -457,7 +457,7 @@ type ListEventWaitsParams struct {
 	SpaceID    string
 	InstanceID string
 	RunID      string
-	OpenOnly   int64
+	State      string
 	Lim        int64
 }
 
@@ -466,7 +466,7 @@ func (q *Queries) ListEventWaits(ctx context.Context, arg ListEventWaitsParams) 
 		arg.SpaceID,
 		arg.InstanceID,
 		arg.RunID,
-		arg.OpenOnly,
+		arg.State,
 		arg.Lim,
 	)
 	if err != nil {

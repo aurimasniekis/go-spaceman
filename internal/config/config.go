@@ -257,6 +257,12 @@ type LimitsConfig struct {
 	// (StopFailure overloaded or server_error) before SpaceMan types one retry prompt into it; after two retries control
 	// is told instead (0-240, default 5; 0: never retry; ADR-0111).
 	UsageLimitFailureRetryAfterMinutes int64 `yaml:"usage_limit_failure_retry_after_minutes"`
+	// EventWaitMaxMinutes is the longest timeout an agent may ask for in an event wait (1-10080, default 1440; ADR-0123).
+	EventWaitMaxMinutes int64 `yaml:"event_wait_max_minutes"`
+	// EventWaitsPerInstance is the open event waits one agent instance may have (1-100, default 10; ADR-0123).
+	EventWaitsPerInstance int64 `yaml:"event_waits_per_instance"`
+	// EventWaitsPerSpace is the open event waits a space may have (1-1000, default 100; ADR-0123).
+	EventWaitsPerSpace int64 `yaml:"event_waits_per_space"`
 }
 
 // BackupsConfig configures where central keeps backups and the backup schedule (SM-STORE-005, ADR-0031). Manual

@@ -56,9 +56,10 @@ func runWaitsOf(rows []db.EventWait) *RunWaits {
 	return &RunWaits{Open: int64(len(rows)), NextDeadline: &d, Label: waitLabel(next)}
 }
 
-// attachWaits sets Waits on one run.
+// attachWaits sets Waits on one run. An ended run has none: its instance's open waits belong to the run now serving the
+// instance, and an instance's waits are shown on its live run only.
 func (svc *Service) attachWaits(ctx context.Context, r *Run) error {
-	if r.InstanceID == "" {
+	if r.InstanceID == "" || !Live(r.Observed) {
 		return nil
 	}
 	rows, err := svc.s.R().ListOpenEventWaitsOfInstance(ctx, db.ListOpenEventWaitsOfInstanceParams{SpaceID: r.SpaceID, InstanceID: r.InstanceID})
@@ -80,7 +81,9 @@ func (svc *Service) attachWaitsOfSpace(ctx context.Context, spaceID string, runs
 		by[w.InstanceID] = append(by[w.InstanceID], w)
 	}
 	for _, r := range runs {
-		r.Waits = runWaitsOf(by[r.InstanceID])
+		if Live(r.Observed) {
+			r.Waits = runWaitsOf(by[r.InstanceID])
+		}
 	}
 	return nil
 }
