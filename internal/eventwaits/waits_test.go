@@ -14,7 +14,6 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/clock"
 	"github.com/aurimasniekis/go-spaceman/internal/events/template"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
-	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 	"github.com/aurimasniekis/go-spaceman/internal/store/storetest"
 )
 
@@ -471,18 +470,11 @@ func TestPruneLoopsPastOneBatch(t *testing.T) {
 	x := newWFX(t, Options{})
 	const rows = 2*pruneBatch + 17
 	old := x.clk.Now().Add(-FactRetention - time.Hour).UnixMicro()
-	for from := 0; from < rows; from += 200 { // seeded in small transactions: the store bounds how long one holds the lock
-		if err := x.s.W().TxNamed(x.ctx, "seed", func(tx *store.Tx) error {
-			for i := from; i < min(from+200, rows); i++ {
-				if err := tx.Q.UpsertEventFact(x.ctx, db.UpsertEventFactParams{SpaceID: "spc_a", Repository: tRepo, Kind: KindWorkflowRun, ObjectKey: fmt.Sprint(i),
-					PullRequests: "[]", SubscriptionID: "sub_ci", EventID: fmt.Sprint(i), ReceivedAt: old}); err != nil {
-					return err
-				}
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
+	// One statement per batch: the store bounds how long a transaction holds the lock, also under -race.
+	for from := 0; from < rows; from += 500 {
+		x.exec(fmt.Sprintf(`WITH RECURSIVE n(i) AS (SELECT %d UNION ALL SELECT i + 1 FROM n WHERE i + 1 < %d)
+			INSERT INTO event_facts (space_id, repository, kind, object_key, subscription_id, event_id, received_at)
+			SELECT 'spc_a', 'o/r', 'workflow_run', CAST(i AS TEXT), 'sub_ci', CAST(i AS TEXT), %d FROM n`, from, min(from+500, rows), old))
 	}
 	facts, _, err := x.svc.Prune(x.ctx)
 	if err != nil || facts != rows {
