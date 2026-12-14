@@ -278,7 +278,7 @@ func (h *Handler) needsHome(ctx context.Context, l updates.Link, c caller) {
 
 func typeMark(t string) string {
 	switch t {
-	case "question":
+	case "question", "questions":
 		return "❓ "
 	case "approval":
 		return "🔐 "
@@ -551,6 +551,9 @@ func (h *Handler) newForm(a humanAction, l updates.Link, s spaceRef) *form {
 		_ = json.Unmarshal(a.Request, &t)
 		f.big = len(t.Steps) > maxSteps
 		f.steps, f.done = t.Steps, make([]bool, len(t.Steps))
+	case "questions":
+		// Several questions are answered on one form in the web UI; the card says so and opens it.
+		f.big = true
 	case "message":
 		var m struct {
 			RequiresAck bool `json:"requires_ack"`

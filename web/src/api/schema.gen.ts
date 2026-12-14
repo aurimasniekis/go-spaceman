@@ -6625,12 +6625,12 @@ export interface components {
             follow_up_of?: string;
             /** @enum {string} */
             priority?: "low" | "normal" | "high" | "urgent";
-            /** @description Type-specific request: question {options, allow_text}, approval {action, details}, todo {steps}, message {requires_ack} */
+            /** @description Type-specific request: question {options, allow_text}, questions {questions: [{id, prompt, options, multi, allow_text, required, default}]}, approval {action, details}, todo {steps}, message {requires_ack} */
             request?: unknown;
             task_id?: string;
             title: string;
             /** @enum {string} */
-            type: "question" | "approval" | "todo" | "message" | "custom";
+            type: "question" | "questions" | "approval" | "todo" | "message" | "custom";
             /** @description For type custom: a catalog type enabled in the space */
             type_slug?: string;
         };
@@ -8654,7 +8654,7 @@ export interface components {
             task_id?: string;
             title: string;
             /** @enum {string} */
-            type: "question" | "approval" | "todo" | "message" | "custom";
+            type: "question" | "approval" | "todo" | "message" | "questions" | "custom";
             /** @description For custom types, the catalog type */
             type_slug?: string;
             type_spec?: components["schemas"]["HumanTypeSpec"];
@@ -8765,7 +8765,7 @@ export interface components {
              */
             readonly $schema?: string;
             /** @enum {string} */
-            action_type: "all" | "question" | "approval" | "todo" | "message" | "custom";
+            action_type: "all" | "question" | "questions" | "approval" | "todo" | "message" | "custom";
             /**
              * Format: int64
              * @description Escalate this long after the action was asked; 0: never
@@ -8890,6 +8890,12 @@ export interface components {
             successor_role: string;
             /** @description Wake an idle requester with a one-line terminal notice (otherwise it reads the response the next time it checks its messages) */
             wake_idle: boolean;
+        };
+        HumanQuestionAnswer: {
+            /** @description The chosen options */
+            choices?: string[];
+            /** @description The typed answer */
+            text?: string;
         };
         HumanSpaceType: {
             /** Format: int64 */
@@ -11769,6 +11775,10 @@ export interface components {
              */
             readonly $schema?: string;
             answer?: string;
+            /** @description Questions actions: the answer to each question, by its ID */
+            answers?: {
+                [key: string]: components["schemas"]["HumanQuestionAnswer"];
+            };
             /** @description Attachments of this space the response references */
             attachment_ids?: string[];
             /** @description Custom types: the response, validated against the type version's response schema */
@@ -16380,7 +16390,7 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description One type */
-                type?: "question" | "approval" | "todo" | "message" | "custom" | "";
+                type?: "question" | "questions" | "approval" | "todo" | "message" | "custom" | "";
                 /** @description Search the title and Markdown body (case-insensitive; every word must occur) */
                 q?: string;
                 /** @description One status */
@@ -16462,7 +16472,7 @@ export interface operations {
                 "If-Match"?: string;
             };
             path: {
-                action_type: "all" | "question" | "approval" | "todo" | "message" | "custom";
+                action_type: "all" | "question" | "questions" | "approval" | "todo" | "message" | "custom";
             };
             cookie?: never;
         };
@@ -16497,7 +16507,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                action_type: "all" | "question" | "approval" | "todo" | "message" | "custom";
+                action_type: "all" | "question" | "questions" | "approval" | "todo" | "message" | "custom";
             };
             cookie?: never;
         };
@@ -19705,7 +19715,7 @@ export interface operations {
             query?: {
                 pending?: boolean;
                 /** @description One type */
-                type?: "question" | "approval" | "todo" | "message" | "custom" | "";
+                type?: "question" | "questions" | "approval" | "todo" | "message" | "custom" | "";
                 /** @description Search the title and Markdown body (case-insensitive; every word must occur) */
                 q?: string;
                 /** @description One status */
@@ -20163,7 +20173,7 @@ export interface operations {
             };
             path: {
                 space_id: string;
-                action_type: "all" | "question" | "approval" | "todo" | "message" | "custom";
+                action_type: "all" | "question" | "questions" | "approval" | "todo" | "message" | "custom";
             };
             cookie?: never;
         };
@@ -20199,7 +20209,7 @@ export interface operations {
             header?: never;
             path: {
                 space_id: string;
-                action_type: "all" | "question" | "approval" | "todo" | "message" | "custom";
+                action_type: "all" | "question" | "questions" | "approval" | "todo" | "message" | "custom";
             };
             cookie?: never;
         };
@@ -20291,7 +20301,7 @@ export interface operations {
             header?: never;
             path: {
                 space_id: string;
-                /** @description question, approval, todo, message, or a custom type's ID or slug */
+                /** @description question, questions, approval, todo, message, or a custom type's ID or slug */
                 action_type: string;
             };
             cookie?: never;
@@ -20328,7 +20338,7 @@ export interface operations {
             };
             path: {
                 space_id: string;
-                /** @description question, approval, todo, message, or a custom type's ID or slug */
+                /** @description question, questions, approval, todo, message, or a custom type's ID or slug */
                 action_type: string;
             };
             cookie?: never;
@@ -20366,7 +20376,7 @@ export interface operations {
             header?: never;
             path: {
                 space_id: string;
-                /** @description question, approval, todo, message, or a custom type's ID or slug */
+                /** @description question, questions, approval, todo, message, or a custom type's ID or slug */
                 action_type: string;
             };
             cookie?: never;

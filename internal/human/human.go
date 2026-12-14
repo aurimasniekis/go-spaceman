@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -39,6 +40,8 @@ const (
 	TypeApproval = "approval"
 	TypeTodo     = "todo"
 	TypeMessage  = "message"
+	// TypeQuestions asks several questions in one action; the response answers each by ID.
+	TypeQuestions = "questions"
 
 	Open       = "open"
 	InProgress = "in_progress"
@@ -62,6 +65,39 @@ type QuestionRequest struct {
 	AllowText bool     `json:"allow_text" doc:"Free-text answers are allowed (always true without options)"`
 }
 
+// Limits of a questions request.
+const (
+	MaxQuestions       = 50
+	MaxQuestionOptions = 20
+	maxQuestionPrompt  = 2000
+	maxQuestionOption  = 500
+	maxAnswerText      = 20_000
+)
+
+var reQuestionID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+
+// QuestionItem is one question of a questions request. Without options it is a free-text question.
+type QuestionItem struct {
+	ID        string   `json:"id" maxLength:"64" doc:"Unique within the request; the key of its answer"`
+	Prompt    string   `json:"prompt" maxLength:"2000"`
+	Options   []string `json:"options,omitempty" maxItems:"20" doc:"Offered choices; none: a free-text question"`
+	Multi     bool     `json:"multi,omitempty" doc:"More than one option may be chosen"`
+	AllowText bool     `json:"allow_text,omitempty" doc:"A typed answer is allowed next to the options (always true without options)"`
+	Required  bool     `json:"required,omitempty" doc:"The question must be answered"`
+	Default   []string `json:"default,omitempty" doc:"Preselected options (one unless multi); for a free-text question the first entry prefills the text"`
+}
+
+// QuestionsRequest asks several questions at once.
+type QuestionsRequest struct {
+	Questions []QuestionItem `json:"questions" minItems:"1" maxItems:"50"`
+}
+
+// QuestionAnswer answers one question of a questions action.
+type QuestionAnswer struct {
+	Choices []string `json:"choices,omitempty" doc:"The chosen options"`
+	Text    string   `json:"text,omitempty" maxLength:"20000" doc:"The typed answer"`
+}
+
 // ApprovalRequest asks for permission to do something.
 type ApprovalRequest struct {
 	Action  string `json:"action" maxLength:"500" doc:"What would be done"`
@@ -80,16 +116,18 @@ type MessageRequest struct {
 
 // Response is a person's answer.
 type Response struct {
-	Answer string          `json:"answer,omitempty" maxLength:"50000"`
-	Note   string          `json:"note,omitempty" maxLength:"20000"`
-	Data   json.RawMessage `json:"data,omitempty" doc:"Custom types: the response, validated against the type version's response schema"`
+	Answer string `json:"answer,omitempty" maxLength:"50000"`
+	// Answers answers a questions action, by question ID.
+	Answers map[string]QuestionAnswer `json:"answers,omitempty" doc:"Questions actions: the answer to each question, by its ID"`
+	Note    string                    `json:"note,omitempty" maxLength:"20000"`
+	Data    json.RawMessage           `json:"data,omitempty" doc:"Custom types: the response, validated against the type version's response schema"`
 }
 
 // Action is one human action (SM-HUM-004).
 type Action struct {
 	ID               string          `json:"id"`
 	SpaceID          string          `json:"space_id"`
-	Type             string          `json:"type" enum:"question,approval,todo,message,custom"`
+	Type             string          `json:"type" enum:"question,approval,todo,message,questions,custom"`
 	TypeVersion      int64           `json:"type_version" doc:"For custom types, the type version number the action was created with"`
 	TypeVersionID    string          `json:"type_version_id,omitempty"`
 	TypeSlug         string          `json:"type_slug,omitempty" doc:"For custom types, the catalog type"`
@@ -305,10 +343,11 @@ var (
 
 // requestFields names the fields each built-in type's request takes, for the refusal of an unknown one.
 var requestFields = map[string]string{
-	TypeQuestion: "{options, allow_text}",
-	TypeApproval: "{action, details}",
-	TypeTodo:     "{steps}",
-	TypeMessage:  "{requires_ack}",
+	TypeQuestion:  "{options, allow_text}",
+	TypeQuestions: "{questions: [{id, prompt, options, multi, allow_text, required, default}]}",
+	TypeApproval:  "{action, details}",
+	TypeTodo:      "{steps}",
+	TypeMessage:   "{requires_ack}",
 }
 
 // validateRequest checks and normalizes a type's request.
@@ -341,6 +380,15 @@ func validateRequest(typ string, raw json.RawMessage) (json.RawMessage, bool, er
 			r.AllowText = true
 		}
 		out = r
+	case TypeQuestions:
+		var r QuestionsRequest
+		if err := dec(&r); err != nil {
+			return nil, false, err
+		}
+		if err := normalizeQuestions(&r); err != nil {
+			return nil, false, err
+		}
+		out = r
 	case TypeApproval:
 		var r ApprovalRequest
 		if err := dec(&r); err != nil {
@@ -364,7 +412,7 @@ func validateRequest(typ string, raw json.RawMessage) (json.RawMessage, bool, er
 		blocking = r.RequiresAck
 		out = r
 	default:
-		return nil, false, fmt.Errorf("unknown type %q (question, approval, todo or message)", typ)
+		return nil, false, fmt.Errorf("unknown type %q (question, questions, approval, todo or message)", typ)
 	}
 	b, _ := json.Marshal(out)
 	return b, blocking, nil

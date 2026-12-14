@@ -21,10 +21,11 @@ import (
 
 // Outcomes per type (SM-HUM-003). Each type has distinct actions so a person never "approves" a question.
 var outcomes = map[string][]string{
-	TypeQuestion: {"answered"},
-	TypeApproval: {"approved", "denied"},
-	TypeTodo:     {"completed"},
-	TypeMessage:  {"acknowledged"},
+	TypeQuestion:  {"answered"},
+	TypeQuestions: {"answered"},
+	TypeApproval:  {"approved", "denied"},
+	TypeTodo:      {"completed"},
+	TypeMessage:   {"acknowledged"},
 }
 
 // RespondInput is a person's response.
@@ -113,6 +114,19 @@ func (svc *Service) Respond(ctx context.Context, actor audit.Actor, spaceID, id 
 			if len(q.Options) > 0 && !q.AllowText && !slices.Contains(q.Options, in.Answer) {
 				return invalid("answer", "must be one of the offered options")
 			}
+		}
+		if r.Type == TypeQuestions {
+			var q QuestionsRequest
+			_ = json.Unmarshal([]byte(r.RequestJson), &q)
+			if strings.TrimSpace(in.Answer) != "" {
+				return invalid("answer", "a questions action is answered per question in answers")
+			}
+			if err := validateAnswers(q, in.Answers); err != nil {
+				return invalid("answers", "%v", err)
+			}
+			in.Answers = cleanAnswers(q, in.Answers)
+		} else if len(in.Answers) > 0 {
+			return invalid("answers", "only a questions action takes answers")
 		}
 		if r.Type == TypeApproval && in.Outcome == "denied" && strings.TrimSpace(in.Note) == "" {
 			return invalid("note", "say why the request is denied")

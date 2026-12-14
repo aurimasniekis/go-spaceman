@@ -137,11 +137,11 @@ spaceman human create --space payments --type approval --title "Deploy to produc
 | `--follow-up-of` | string |  | earlier action this corrects |
 | `--idempotency-key` | string |  | Idempotency-Key to send (default: a fresh random key); reuse it to retry this create safely |
 | `--priority` | string |  | low, normal, high or urgent |
-| `--request-file` | string |  | type-specific request (JSON or YAML file): question &#123;options, allow_text&#125;, approval &#123;action, details&#125;, todo &#123;steps&#125;, message &#123;requires_ack&#125; |
+| `--request-file` | string |  | type-specific request (JSON or YAML file): question &#123;options, allow_text&#125;, questions &#123;questions: [&#123;id, prompt, options, multi, allow_text, required, default&#125;]&#125;, approval &#123;action, details&#125;, todo &#123;steps&#125;, message &#123;requires_ack&#125; |
 | `--space` | string |  | space ID or slug (env SPACEMAN_SPACE) |
 | `--task` | string |  | task it belongs to |
 | `--title` | string |  | title (required) |
-| `--type` | string |  | question, approval, todo, message or custom (required) |
+| `--type` | string |  | question, questions, approval, todo, message or custom (required) |
 | `--type-slug` | string |  | with custom: a catalog type enabled in the space |
 
 ## spaceman human get
@@ -217,7 +217,7 @@ Aliases: `permissions`.
 
 Remove a type's permission (the defaults apply again).
 
-ACTION-TYPE is question, approval, todo, message, or a custom type's ID or slug.
+ACTION-TYPE is question, questions, approval, todo, message, or a custom type's ID or slug.
 
 ```sh
 spaceman human permission delete <action-type> [flags]
@@ -233,7 +233,7 @@ API: `delete-human-type-permission` ([HTTP API](../api)).
 
 The permission in force for a type.
 
-ACTION-TYPE is question, approval, todo, message, or a custom type's ID or slug.
+ACTION-TYPE is question, questions, approval, todo, message, or a custom type's ID or slug.
 
 ```sh
 spaceman human permission get <action-type> [flags]
@@ -265,7 +265,7 @@ API: `list-human-type-permissions` ([HTTP API](../api)).
 
 Set a type's permission (only the flags given change; the rest is the permission in force).
 
-ACTION-TYPE is question, approval, todo, message, or a custom type's ID or slug.
+ACTION-TYPE is question, questions, approval, todo, message, or a custom type's ID or slug.
 
 ```sh
 spaceman human permission set <action-type> [flags]
@@ -306,7 +306,7 @@ Aliases: `policies`.
 
 Remove a stored policy (the next less specific one applies).
 
-ACTION-TYPE is question, approval, todo, message, custom or all (every type).
+ACTION-TYPE is question, questions, approval, todo, message, custom or all (every type).
 
 ```sh
 spaceman human policy delete <action-type> [flags]
@@ -338,7 +338,7 @@ API: `list-space-human-policies`, `list-human-policies` ([HTTP API](../api)).
 
 Set the policy of a type (only the flags given change; the rest is the policy in force).
 
-ACTION-TYPE is question, approval, todo, message, custom or all (every type). The fields not given keep the stored policy of the type, or else the policy in force for it; for all without a stored policy they start from the policy in force for questions.
+ACTION-TYPE is question, questions, approval, todo, message, custom or all (every type). The fields not given keep the stored policy of the type, or else the policy in force for it; for all without a stored policy they start from the policy in force for questions.
 
 ```sh
 spaceman human policy set <action-type> [flags]
@@ -392,6 +392,7 @@ spaceman human respond --space payments hac_01... --outcome approved --note "ok 
 |---|---|---|---|
 | `--answer` | string |  | answer text |
 | `--answer-file` | string |  | read --answer from a file (- reads standard input) |
+| `--answers-file` | string |  | questions actions: the answer to each question by ID (JSON or YAML file) |
 | `--data-file` | string |  | structured response (JSON or YAML file, - for standard input) |
 | `-f`, `--file` | string |  | request body as a JSON or YAML file (- reads standard input); flags override its fields |
 | `--if-match` | string |  | expected object version (from an earlier read); default: the version read just before the change |

@@ -16,6 +16,7 @@ import { markOwnChange } from '@/features/notifications/notify'
 import { FollowUpBadges, HumanStatusBadge, isPending, notificationTarget, PriorityBadge, requesterLabel, routeReasonLabel, TypeBadge, type Resp } from './badges'
 import { EnforcedApprovalCard, useActionApproval } from './EnforcedApproval'
 import { CommentBox } from './CommentBox'
+import { QuestionsAnswers } from './QuestionsForm'
 import { RespondForm } from './RespondForm'
 import { DataView } from './SchemaForm'
 
@@ -128,6 +129,7 @@ export function ActionDetail({ action: listed, spaceName, onChanged }: { action:
         <Card withBorder>
           <Text fw={600} mb={4}>{action.status === 'resolved' ? `Response: ${action.outcome}` : action.status === 'cancelled' ? 'Withdrawn' : 'Expired without a response'}</Text>
           <Text size="sm" c="dimmed">{action.responded_by && `by ${action.responded_by} `}{action.responded_at && datetime(action.responded_at)}</Text>
+          {action.type === 'questions' && <QuestionsAnswers action={action} />}
           {resp.answer && <MarkdownView source={resp.answer} spaceId={action.space_id} />}
           {action.type === 'custom' && resp.data !== undefined && <DataView data={resp.data} schema={action.type_spec?.response_schema} ui={action.type_spec?.ui} />}
           {resp.note && <Text size="sm" mt={4}>Note: {resp.note}</Text>}
