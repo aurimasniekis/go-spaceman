@@ -232,7 +232,11 @@ func (svc *Service) Resolve(ctx context.Context, q *db.Queries, sp db.Space, in 
 		return nil, apperr.New(apperr.CodeInvalid, "a launch needs a kind and a harness, or a configured space role")
 	}
 
-	base := builtinOrientation(r.Kind, in.Role, sp.Name)
+	waits, err := spaceReceivesEvents(ctx, q, sp.ID)
+	if err != nil {
+		return nil, err
+	}
+	base := builtinOrientation(r.Kind, in.Role, sp.Name, waits)
 	all := []string{base}
 	all = append(all, sections...)
 	if g := strings.TrimSpace(sp.Goals); g != "" {
@@ -276,9 +280,25 @@ func resolvePrompt(ctx context.Context, q *db.Queries, promptID, pin, origin str
 	return &PromptRef{PromptID: p.ID, Slug: p.Slug, VersionID: v.ID, Number: v.Number, Pinned: pin != "", SHA256: hash(c), Content: c, Origin: origin}, nil
 }
 
+// spaceReceivesEvents reports whether the space has an enabled event subscription. Only then are the event wait tools
+// offered (ADR-0123 §3.4), so only then does the orientation tell a run to wait for an event.
+func spaceReceivesEvents(ctx context.Context, q *db.Queries, spaceID string) (bool, error) {
+	subs, err := q.ListEventSubscriptionsBySpace(ctx, spaceID)
+	if err != nil {
+		return false, err
+	}
+	for _, s := range subs {
+		if s.Enabled != 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // builtinOrientation is SpaceMan's own first section: who the agent is and how to work with SpaceMan. It never grants
-// anything; tools are fixed by the run kind.
-func builtinOrientation(kind, role, space string) string {
+// anything; tools are fixed by the run kind. waits says the space receives events, so the run waits for them with
+// spaceman_wait_for instead of polling (ADR-0123, T6).
+func builtinOrientation(kind, role, space string, waits bool) string {
 	who := kind
 	if role != "" && role != kind {
 		who = fmt.Sprintf("%s (%s)", role, kind)
@@ -291,6 +311,11 @@ func builtinOrientation(kind, role, space string) string {
 	if kind != "diagnostic" {
 		// ADR-0109: diagnostic runs don't have the upload tool.
 		o += " To attach a file you produced (a screenshot, a log), put it in your working folder and upload it with spaceman_attachment_upload."
+	}
+	if waits {
+		o += " To wait for CI, a check suite, a pull request or another event, call spaceman_wait_for with a timeout and end your turn: " +
+			"SpaceMan messages you when it happens, when the timeout passes or when it can no longer tell; read that message with " +
+			"spaceman_messages. Don't poll with sleep loops or watch commands such as gh run watch or gh pr checks --watch."
 	}
 	return o
 }
