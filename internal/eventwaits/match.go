@@ -143,6 +143,7 @@ func (w *Wait) progress(f fact, s Seen) (done, changed bool) {
 		p.Entries = map[string]*Seen{}
 	}
 	failed := false
+	var later []Seen // later failing runs of a path entry, which the outcome names beside the entry's first run
 	for _, e := range w.Matcher.Workflows {
 		isPath := strings.Contains(e, "/")
 		if (isPath && f.path != e) || (!isPath && f.name != e) {
@@ -161,7 +162,10 @@ func (w *Wait) progress(f fact, s Seen) (done, changed bool) {
 		if cur != nil && cur.ObjectID != f.key && isPath {
 			// A path entry keeps its first run, but any later run of the same file that fails still fails the wait
 			// (one file may run for several triggers of the same commit).
-			failed = failed || class(f.conclusion) == "failure"
+			if class(f.conclusion) == "failure" {
+				failed = true
+				later = append(later, s)
+			}
 			continue
 		}
 		if cur != nil && (cur.ObjectID != f.key || cur.Attempt > f.attempt) {
@@ -184,6 +188,7 @@ func (w *Wait) progress(f fact, s Seen) (done, changed bool) {
 	switch {
 	case failed:
 		out.Result = "failure"
+		out.Runs = append(out.Runs, later...)
 	case out.Completed == out.Expected:
 		out.Result = "success"
 	default:

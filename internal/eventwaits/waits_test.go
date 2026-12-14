@@ -306,6 +306,26 @@ func TestTimeoutAndDeadlines(t *testing.T) {
 	}
 }
 
+// A later run of a path entry's file that fails fails the wait, and the outcome names that run beside the entry's first.
+func TestPathEntryLaterFailureIsInRuns(t *testing.T) {
+	t.Parallel()
+	x := newWFX(t, Options{})
+	w := x.create("ins_1", Matcher{Kind: KindWorkflowRun, Repository: tRepo, HeadSHA: sha('a'), Workflows: []string{".github/workflows/ci.yml", ".github/workflows/lint.yml"}})
+	if w.Wait.State != StateOpen {
+		t.Fatalf("state %s", w.Wait.State)
+	}
+	for n, c := range []string{"success", "failure"} {
+		if err := x.observe(fmt.Sprintf("e%d", n+1), runJSON(n+1, 1, sha('a'), c)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := x.get(w.Wait.ID)
+	if got.State != StateMatched || got.Outcome.Result != "failure" || len(got.Outcome.Runs) != 2 ||
+		got.Outcome.Runs[0].ObjectID != "1" || got.Outcome.Runs[1].ObjectID != "2" || got.Outcome.Runs[1].Conclusion != "failure" {
+		t.Fatalf("outcome: %+v", got.Outcome)
+	}
+}
+
 // A wait whose stored matcher cannot be read is resolved as error; the event still succeeds and other waits match.
 func TestBadMatcherRowResolvesError(t *testing.T) {
 	t.Parallel()
