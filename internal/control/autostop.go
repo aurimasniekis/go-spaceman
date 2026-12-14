@@ -114,7 +114,7 @@ func (w *Watchdog) autoStopRun(ctx context.Context, spaceID string, r *fleet.Run
 		working = true
 	}
 	w.mu.Unlock()
-	if working || r.Limit != nil || r.Takeover != nil || r.Turn == 0 || !handedBack(t) {
+	if working || r.Limit != nil || r.Takeover != nil || r.Turn == 0 || !handedBack(t) || waitingForEvent(r) {
 		w.dropStop(r.ID)
 		return ""
 	}

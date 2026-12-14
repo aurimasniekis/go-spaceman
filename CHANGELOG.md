@@ -58,6 +58,11 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **Watchdog guards and a `waits` field for event waits (ADR-0123, T2b).** A worker whose agent instance has an open event wait is
+  not reminded or reported by the hand-back check, not flagged by the stuck check's idle-failure trigger, not reported by the
+  finished-worker notice and not stopped by auto-stop after hand-back: the wait's timeout bounds it, and each clock starts over
+  after the result's turn. Run reads (`GetRun`, `ListRuns`) carry a derived `waits` summary (`open`, `next_deadline`, `label`) for the run's
+  instance.
 - **`github-workflow-run-progress` template (ADR-0123, T8).** A built-in, facts-only template on `workflow_run.*`: its requested, in_progress and completed events are recorded as filtered deliveries ("facts only (event waits)") and as event facts, never as inbox items, so a re-run in progress is known to event waits. Definitions gain a `facts_only` field.
 - **Human action type `questions`: several questions in one action.** `spaceman_human_ask` (and the API and CLI) accept
   `type: "questions"` with `request: {questions: [{id, prompt, options?, multi?, allow_text?, required?, default?}]}`,

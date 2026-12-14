@@ -6380,6 +6380,10 @@
           "version": {
             "format": "int64",
             "type": "integer"
+          },
+          "waits": {
+            "$ref": "#/components/schemas/FleetRunWaits",
+            "description": "The open event waits of the run's agent instance: how many, the earliest timeout and what it waits for; absent without one"
           }
         },
         "required": [
@@ -6483,6 +6487,29 @@
         "required": [
           "kind",
           "since"
+        ],
+        "type": "object"
+      },
+      "FleetRunWaits": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "description": "What the next wait to time out waits for, built from constrained fields only",
+            "type": "string"
+          },
+          "next_deadline": {
+            "description": "The earliest timeout among them",
+            "format": "date-time",
+            "type": "string"
+          },
+          "open": {
+            "description": "Open event waits of the run's agent instance",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "open"
         ],
         "type": "object"
       },

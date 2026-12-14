@@ -7709,6 +7709,8 @@ export interface components {
             turn: number;
             /** Format: int64 */
             version: number;
+            /** @description The open event waits of the run's agent instance: how many, the earliest timeout and what it waits for; absent without one */
+            waits?: components["schemas"]["FleetRunWaits"];
         };
         FleetRunDialog: {
             answer?: string;
@@ -7738,6 +7740,20 @@ export interface components {
              * @description When the node first saw the limit
              */
             since: string;
+        };
+        FleetRunWaits: {
+            /** @description What the next wait to time out waits for, built from constrained fields only */
+            label?: string;
+            /**
+             * Format: date-time
+             * @description The earliest timeout among them
+             */
+            next_deadline?: string;
+            /**
+             * Format: int64
+             * @description Open event waits of the run's agent instance
+             */
+            open: number;
         };
         FleetScopeBody: {
             /**
