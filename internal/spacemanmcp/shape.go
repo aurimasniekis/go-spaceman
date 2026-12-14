@@ -52,8 +52,11 @@ var keysetLists = map[string]bool{
 // createdKey is the paging key of a list the API returns newest first by creation time.
 func createdKey(m map[string]any) string { return agenttools.TimeKey(m["created_at"]) }
 
-// sortKeys are the lists paged by a key other than the row's identity (see rowKey).
+// sortKeys are the lists paged by a key other than the row's identity (see rowKey). The newest-first lists page by
+// creation time, the key the API orders them by: an id is minted before the write transaction, so it can sort against
+// the creation order.
 var sortKeys = map[string]func(map[string]any) string{
+	"list-runs": createdKey, "list-relocations": createdKey, "list-messages": createdKey,
 	"list-xspace-requests": createdKey, "list-all-xspace-requests": createdKey,
 }
 

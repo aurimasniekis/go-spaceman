@@ -89,7 +89,9 @@ default, with the same arguments as the agent tools:
 - **How far a list reaches.** Where the API caps the rows it returns, the executor asks for the most it gives and
   the answer holds `total_at_least` (a lower bound) instead of `total`. `list_runs` reaches the newest 500 runs;
   `list_subscription_delivery` the newest 500 deliveries; `list_run_dialogs` and `list_relocations` 200;
-  the human actions, messages and cross-space requests the newest 500 too. Narrow with the filters to reach rows beyond that.
+  `list_messages` and the cross-space requests the newest 500 too. The human action lists ask for 500 rows out of the first
+  5,500 of the space's rank order (pending actions first), so under `sort` `newest` the 500 are the newest of those rows,
+  not necessarily the newest in the space. Narrow with the filters to reach rows beyond that.
 - **Order.** Every list keeps the API's order: by name or slug, `list_tasks` in queue order, the human action
   lists as their `sort` says, histories newest first. Only the newest-first lists on a key that never changes (runs,
   messages, cross-space requests, run dialogs, relocations, subscription deliveries) page by keyset, as above. The
