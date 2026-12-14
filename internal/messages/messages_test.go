@@ -454,7 +454,7 @@ func TestToolsAttachmentIDs(t *testing.T) {
 	if len(got.Attachments) != 1 || got.Attachments[0].ID != mine.ID {
 		t.Fatalf("sent attachments %+v", got.Attachments)
 	}
-	must(t, call(pc, "spaceman_message_reply", map[string]any{"message_id": sent.ID, "body": "ok", "attachment_ids": []string{mine.ID}}, &rep))
+	must(t, call(pc, "spaceman_message_reply", map[string]any{"view": "full", "message_id": sent.ID, "body": "ok", "attachment_ids": []string{mine.ID}}, &rep))
 	got, err = f.svc.Get(f.ctx, "spc_a", rep.ID)
 	must(t, err)
 	if len(got.Attachments) != 1 {
@@ -529,7 +529,7 @@ func TestToolsRefuseHiddenAttachment(t *testing.T) {
 		return err
 	}
 	var task queue.Task
-	must(t, call(ctrlP, "spaceman_task_create", map[string]any{"title": "With a hidden file", "attachment_ids": []string{attachments.URIScheme + a.ID}}, &task))
+	must(t, call(ctrlP, "spaceman_task_create", map[string]any{"view": "full", "title": "With a hidden file", "attachment_ids": []string{attachments.URIScheme + a.ID}}, &task))
 	var got queue.Task
 	must(t, call(ctrlP, "spaceman_task_get", map[string]any{"task_id": task.ID}, &got))
 	if len(got.Attachments) != 1 || got.Attachments[0].ID != a.ID {
@@ -555,6 +555,69 @@ func TestToolsRefuseHiddenAttachment(t *testing.T) {
 	must(t, send(wrkP, a.ID))
 }
 
+// spaceman_messages returns the first unacknowledged messages, marks only those delivered, and has no cursor: acknowledging
+// what was handled and calling again reaches the rest, however many there are.
+func TestMessagesToolPagesByAcknowledging(t *testing.T) {
+	f := newFx(t)
+	r := agenttools.New(agenttools.Deps{Extra: []func(*agenttools.Registry){Tools(f.svc)}})
+	pc := &fleet.RunPrincipal{RunID: ctrlRun, SpaceID: "spc_a", Kind: "control", Role: "control"}
+	pw := &fleet.RunPrincipal{RunID: wrkRun, SpaceID: "spc_a", Kind: "worker", Role: "implementor"}
+	call := func(p *fleet.RunPrincipal, tool string, args any, out any) error {
+		b, _ := json.Marshal(args)
+		raw, err := r.Dispatch(f.ctx, p, tool, b)
+		if err == nil && out != nil {
+			must(t, json.Unmarshal(raw, out))
+		}
+		return err
+	}
+	type page struct {
+		Messages []map[string]any `json:"messages"`
+		More     bool             `json:"more"`
+		Cursor   string           `json:"next_cursor"`
+	}
+	var empty page
+	must(t, call(pc, "spaceman_messages", map[string]any{"fields": []string{"body", "state"}}, &empty)) // known fields, no rows
+	if len(empty.Messages) != 0 || empty.More {
+		t.Fatalf("empty inbox %+v", empty)
+	}
+	sent := map[string]bool{}
+	for i := range 5 {
+		var m Message
+		must(t, call(pw, "spaceman_message_send", map[string]any{"view": "full", "to": "control", "subject": fmt.Sprintf("m%d", i)}, &m))
+		sent[m.ID] = true
+	}
+	seen := map[string]bool{}
+	for round, want := range []int{2, 2, 1} {
+		var pg page
+		must(t, call(pc, "spaceman_messages", map[string]any{"limit": 2}, &pg))
+		if len(pg.Messages) != want || pg.More != (round < 2) || pg.Cursor != "" {
+			t.Fatalf("round %d: %d messages, more %v, cursor %q", round, len(pg.Messages), pg.More, pg.Cursor)
+		}
+		for _, m := range pg.Messages {
+			id := m["id"].(string)
+			if seen[id] || !sent[id] {
+				t.Fatalf("round %d: %s repeated or foreign", round, id)
+			}
+			seen[id] = true
+		}
+		// Only the returned messages count as delivered; the rest are still waiting to be noticed.
+		stored := 0
+		for id := range sent {
+			if got, _ := f.svc.Get(f.ctx, "spc_a", id); got.State == Stored {
+				stored++
+			}
+		}
+		if stored != 5-len(seen) {
+			t.Fatalf("round %d: %d stored, want %d", round, stored, 5-len(seen))
+		}
+		for _, m := range pg.Messages {
+			must(t, call(pc, "spaceman_message_ack", map[string]any{"id": m["id"]}, nil))
+		}
+	}
+	code(t, call(pc, "spaceman_messages", map[string]any{"limit": -1}, nil), apperr.CodeInvalid)
+	code(t, call(pc, "spaceman_messages", map[string]any{"fields": []string{"nope"}}, nil), apperr.CodeInvalid)
+}
+
 func TestTools(t *testing.T) {
 	f := newFx(t)
 	r := agenttools.New(agenttools.Deps{Extra: []func(*agenttools.Registry){Tools(f.svc)}})
@@ -569,7 +632,7 @@ func TestTools(t *testing.T) {
 		return err
 	}
 	var req Message
-	must(t, call(pw, "spaceman_message_send", map[string]any{"to": "control", "subject": "Can I touch the schema?", "request": true}, &req))
+	must(t, call(pw, "spaceman_message_send", map[string]any{"view": "full", "to": "control", "subject": "Can I touch the schema?", "request": true}, &req))
 	if req.FromKind != "run" || req.FromID != wrkRun || req.Kind != "request" {
 		t.Fatalf("sent %+v", req)
 	}
@@ -581,7 +644,7 @@ func TestTools(t *testing.T) {
 	code(t, call(pw, "spaceman_message_ack", map[string]any{"id": req.ID}, nil), apperr.CodeForbidden)
 	must(t, call(pc, "spaceman_message_ack", map[string]any{"id": req.ID}, nil))
 	var rep Message
-	must(t, call(pc, "spaceman_message_reply", map[string]any{"message_id": req.ID, "body": "Yes, behind a flag."}, &rep))
+	must(t, call(pc, "spaceman_message_reply", map[string]any{"view": "full", "message_id": req.ID, "body": "Yes, behind a flag."}, &rep))
 	if rep.ToKind != "run" || rep.ToID != wrkRun {
 		t.Fatalf("reply %+v", rep)
 	}
@@ -593,11 +656,11 @@ func TestTools(t *testing.T) {
 		t.Fatalf("worker inbox %+v", in)
 	}
 	var other Message
-	must(t, call(pc, "spaceman_message_send", map[string]any{"to": "operators", "subject": "FYI"}, &other))
+	must(t, call(pc, "spaceman_message_send", map[string]any{"view": "full", "to": "operators", "subject": "FYI"}, &other))
 	code(t, call(pw, "spaceman_message_resolve", map[string]any{"message_id": other.ID}, nil), apperr.CodeForbidden)
 	// Security review SR-L05: a run that is not a recipient cannot reply to (and so resolve) another's request.
 	var opsReq Message
-	must(t, call(pc, "spaceman_message_send", map[string]any{"to": "operators", "subject": "May I deploy?", "request": true}, &opsReq))
+	must(t, call(pc, "spaceman_message_send", map[string]any{"view": "full", "to": "operators", "subject": "May I deploy?", "request": true}, &opsReq))
 	code(t, call(pw, "spaceman_message_reply", map[string]any{"message_id": opsReq.ID, "body": "sure"}, nil), apperr.CodeForbidden)
 	if got, _ := f.svc.Get(f.ctx, "spc_a", opsReq.ID); got.State == Resolved {
 		t.Fatal("a non-recipient's reply resolved the request")

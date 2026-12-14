@@ -77,9 +77,22 @@ func TestControlLaunchesWorkersInWorktrees(t *testing.T) {
 		t.Fatalf("launch: %+v", res)
 	}
 	var out struct {
-		RunID string `json:"run_id"`
+		RunID      string `json:"run_id"`
+		TaskID     string `json:"task_id"`
+		Role       string `json:"role"`
+		TaskStatus string `json:"task_status"`
+		Workspace  string `json:"workspace"`
 	}
 	_ = json.Unmarshal(res.Result, &out)
+	// The acknowledgement names the run and the task and carries none of the task's text or the run's prompt.
+	if out.TaskID != task.ID || out.Role != "implementor-backend" || out.TaskStatus != queue.Running || out.Workspace == "" ||
+		strings.Contains(string(res.Result), "Add rate limiting") || strings.Contains(string(res.Result), "Keep it small.") {
+		t.Fatalf("launch acknowledgement: %s", res.Result)
+	}
+	if started, err := e.c.Queue.Get(ctx, sp.ID, task.ID); err == nil {
+		oldShape, _ := json.Marshal(map[string]any{"run_id": out.RunID, "task": started})
+		t.Logf("worker_launch: acknowledgement %d bytes, full result %d bytes", len(res.Result), len(oldShape))
+	}
 	eventually(t, "worker running", func() bool { return e.run1(out.RunID).Observed == "running" })
 	w := e.run1(out.RunID)
 	if w.Kind != "worker" || w.Role != "implementor-backend" || !strings.Contains(w.Launch.Prompt, "Add rate limiting") || !strings.Contains(w.Launch.Prompt, "Keep it small.") {
@@ -116,8 +129,14 @@ func TestControlLaunchesWorkersInWorktrees(t *testing.T) {
 	if res := e.bridgeCall(ctrl.ID, ct, "spaceman_worker_stop", map[string]any{"run_id": ctrl.ID}); res.OK || res.Code != "forbidden" {
 		t.Fatalf("control stopping itself: %+v", res)
 	}
-	if res := e.bridgeCall(ctrl.ID, ct, "spaceman_worker_stop", map[string]any{"run_id": out.RunID, "mode": "kill", "reason": "review done"}); !res.OK {
+	res = e.bridgeCall(ctrl.ID, ct, "spaceman_worker_stop", map[string]any{"run_id": out.RunID, "mode": "kill", "reason": "review done"})
+	if !res.OK || !strings.Contains(string(res.Result), out.RunID) || strings.Contains(string(res.Result), "Keep it small.") {
 		t.Fatalf("stop worker: %+v", res)
+	}
+	oldStop, _ := json.Marshal(e.run1(out.RunID))
+	t.Logf("worker_stop: acknowledgement %d bytes, full run %d bytes", len(res.Result), len(oldStop))
+	if res := e.bridgeCall(ctrl.ID, ct, "spaceman_runs_list", map[string]any{"limit": 1, "fields": []string{"nope"}}); res.OK || res.Code != "validation_failed" {
+		t.Fatalf("runs_list with an unknown field: %+v", res)
 	}
 	eventually(t, "worker ended", func() bool { o := e.run1(out.RunID).Observed; return o == "exited" || o == "failed" })
 }

@@ -127,7 +127,7 @@ func TestAgentToolsOverBridge(t *testing.T) {
 	}
 
 	// A worker reports a finding to the inbox; control turns it into a task; the worker asks a person, blocking it.
-	res := e.bridgeCall(wrk.ID, wt, "spaceman_inbox_add", map[string]any{"body": "Flaky test in settlement\n\nTestRetry fails 1 in 20 runs."})
+	res := e.bridgeCall(wrk.ID, wt, "spaceman_inbox_add", map[string]any{"body": "Flaky test in settlement\n\nTestRetry fails 1 in 20 runs.", "view": "full"})
 	if !res.OK {
 		t.Fatalf("inbox add: %+v", res)
 	}

@@ -39,7 +39,7 @@ func TestAttachmentIDsOnHumanAskAndTaskCreate(t *testing.T) {
 
 	// task_create (control only).
 	var task queue.Task
-	must(t, f.call(f.ctrl, "spaceman_task_create", map[string]any{"title": "With files", "attachment_ids": []string{attachments.URIScheme + mine.ID}}, &task))
+	must(t, f.call(f.ctrl, "spaceman_task_create", map[string]any{"view": "full", "title": "With files", "attachment_ids": []string{attachments.URIScheme + mine.ID}}, &task))
 	var got queue.Task
 	must(t, f.call(f.ctrl, "spaceman_task_get", map[string]any{"task_id": task.ID}, &got))
 	if len(got.Attachments) != 1 || got.Attachments[0].ID != mine.ID {
@@ -79,9 +79,11 @@ func TestResponseAttachmentsHiddenFromUnrelatedRuns(t *testing.T) {
 	if !theirs.ResponseHidden || len(theirs.ResponseAttachments) != 0 {
 		t.Fatalf("unrelated run sees response attachments: %+v", theirs)
 	}
-	var list []human.Action
-	must(t, f.call(f.diag, "spaceman_human_list", map[string]any{"all": true}, &list))
-	for _, x := range list {
+	var list struct {
+		Actions []human.Action `json:"actions"`
+	}
+	must(t, f.call(f.diag, "spaceman_human_list", map[string]any{"all": true, "view": "full"}, &list))
+	for _, x := range list.Actions {
 		if x.ID == ask.ActionID && (!x.ResponseHidden || len(x.ResponseAttachments) != 0) {
 			t.Fatalf("human_list leaks response attachments: %+v", x)
 		}
@@ -100,7 +102,7 @@ func TestTaskCreateFromInboxItemCopiesAttachments(t *testing.T) {
 	it, _, err := f.d.Inbox.Create(f.ctx, audit.System, "spc_a", inbox.CreateInput{SourceKind: "operator", SourceID: "op", Body: "see files", AttachmentIDs: ids[:2]})
 	must(t, err)
 	var task queue.Task
-	must(t, f.call(f.ctrl, "spaceman_task_create", map[string]any{"title": "From item", "from_inbox_item": it.ID, "attachment_ids": []string{ids[1], ids[2]}}, &task))
+	must(t, f.call(f.ctrl, "spaceman_task_create", map[string]any{"view": "full", "title": "From item", "from_inbox_item": it.ID, "attachment_ids": []string{ids[1], ids[2]}}, &task))
 	var got queue.Task
 	must(t, f.call(f.ctrl, "spaceman_task_get", map[string]any{"task_id": task.ID}, &got))
 	var have []string
@@ -149,7 +151,7 @@ func TestTaskCreateFromInboxItemRefusesOverTheCap(t *testing.T) {
 	code(t, f.call(f.ctrl, "spaceman_task_create", map[string]any{"title": "Over", "from_inbox_item": it.ID, "attachment_ids": []string{ids[20]}}, nil), apperr.CodeInvalid)
 	// Exactly 20 in all (a duplicate adds nothing) is fine.
 	var task queue.Task
-	must(t, f.call(f.ctrl, "spaceman_task_create", map[string]any{"title": "Exact", "from_inbox_item": it.ID, "attachment_ids": []string{ids[0]}}, &task))
+	must(t, f.call(f.ctrl, "spaceman_task_create", map[string]any{"view": "full", "title": "Exact", "from_inbox_item": it.ID, "attachment_ids": []string{ids[0]}}, &task))
 	var got queue.Task
 	must(t, f.call(f.ctrl, "spaceman_task_get", map[string]any{"task_id": task.ID}, &got))
 	if len(got.Attachments) != 20 {
