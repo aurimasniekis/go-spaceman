@@ -573,7 +573,7 @@ func sortActions(l []*Action, by string) {
 	}
 }
 
-// List returns a space's actions: pending first in rank order, then the most recent final ones. Filters and sorting apply
+// List returns a space's actions: pending first in rank order, then the final ones, newest first (the cap drops the oldest). Filters and sorting apply
 // before the limit, so a search finds matches beyond the first page and a top-N view holds the first N in its order.
 func (svc *Service) List(ctx context.Context, spaceID string, f ListFilter) ([]*Action, error) {
 	if err := f.Validate(); err != nil {

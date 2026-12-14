@@ -67,6 +67,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   narrowed, also by a template publish), cancelled, or error. Resolved waits are deleted after 30 days by the retention
   pass. No agent tool, API or message delivery yet (later tasks), so nothing creates waits in a running installation.
 
+### Fixed
+
+- A space with more than 200 human actions no longer drops its newest answered actions from `spaceman_human_list`, the web list and the REST list: final actions now come newest first after the pending ones, and the tool reports `total_at_least` when it reaches its cap.
+
 ## [0.1.26] - 2026-12-12
 
 This release merges the run's Claude account chip in the run header, the control switch-back fix for an instance that stays on a second account (ADR-0122), the answer to Claude Code's auto-mode environment dialog, and the Go 1.27.5 and golang.org/x/net v0.64.0 security build. **Upgrade central and the node agents: both need it.** There are no migrations and no new configuration keys. The node protocol is unchanged (minor 20, as in v0.1.25), so a node and central keep negotiating as they did before.

@@ -471,6 +471,9 @@ type humanIn struct {
 	Narrowing
 }
 
+// humanListCap is the most actions spaceman_human_list loads: every pending one first, then the newest final ones.
+const humanListCap = 500
+
 type humanListIn struct {
 	All     bool `json:"all,omitempty" jsonschema:"list every action of the space, not only the ones you asked"`
 	Pending bool `json:"pending,omitempty" jsonschema:"only open or in-progress actions"`
@@ -570,7 +573,13 @@ func (r *Registry) registerHuman() {
 		"Not for waiting: you are notified of responses. Newest first, one page at a time (limit, default 20, at most 100; next_cursor goes back as cursor; pending lists the open ones only). Rows are compact "+
 		"(id, type, title, status, outcome, priority, task); the body, request, response and comments are not included: use spaceman_human_get. fields picks other fields, view full returns every field.", allKinds, true,
 		func(ctx context.Context, p *fleet.RunPrincipal, in humanListIn) (any, error) {
-			l, err := r.d.Human.List(ctx, p.SpaceID, human.ListFilter{Pending: in.Pending})
+			// The run filter and the cap apply in the query, so a space with many actions still lists the newest ones of
+			// this run; the load is capped at humanListCap rows, and total_at_least says so when it is reached.
+			f := human.ListFilter{Pending: in.Pending, Limit: humanListCap}
+			if !in.All {
+				f.Requester = p.RunID
+			}
+			l, err := r.d.Human.List(ctx, p.SpaceID, f)
 			if err != nil {
 				return nil, err
 			}
@@ -586,7 +595,7 @@ func (r *Registry) registerHuman() {
 			}
 			// Newest first by creation time, which never changes: an answered action keeps its place in the walk.
 			return List(ListSpec{Key: "actions", Summary: humanSummary, Scope: humanScope(p, in),
-				Desc: true, Sort: func(m map[string]any) string { return TimeKey(m["created_at"]) }}, in.Paging, in.Select, vis)
+				Desc: true, Capped: len(l) >= humanListCap, Sort: func(m map[string]any) string { return TimeKey(m["created_at"]) }}, in.Paging, in.Select, vis)
 		})
 	Add(r, "spaceman_human_reply", "Answer a clarification request on a human action you asked (a notice of kind clarification in spaceman_messages; "+
 		"the question is the action's latest clarification comment in spaceman_human_get). The action stays pending; this is not a response.", allKinds, false,

@@ -1306,7 +1306,7 @@ func (q *Queries) ListHumanActionIDsNotifiedTo(ctx context.Context, arg ListHuma
 }
 
 const listHumanActions = `-- name: ListHumanActions :many
-SELECT id, space_id, type, type_version, type_version_id, type_slug, title, body, request_json, requester_kind, requester_id, requester_role, requester_run, requester_session, requester_label, task_id, inbox_item_id, correlation_id, dedup_key, blocks_task, priority, rank, due_at, expires_at, assignee, status, outcome, response_json, responded_by, responded_at, status_reason, follow_up_of, created_at, created_by, updated_at, version, reminder_count, reminded_at, next_reminder_at, escalate_at, escalated_at, escalated_from FROM human_actions WHERE space_id = ? ORDER BY CASE WHEN status IN ('open', 'in_progress') THEN 0 ELSE 1 END, rank, created_at DESC LIMIT ?
+SELECT id, space_id, type, type_version, type_version_id, type_slug, title, body, request_json, requester_kind, requester_id, requester_role, requester_run, requester_session, requester_label, task_id, inbox_item_id, correlation_id, dedup_key, blocks_task, priority, rank, due_at, expires_at, assignee, status, outcome, response_json, responded_by, responded_at, status_reason, follow_up_of, created_at, created_by, updated_at, version, reminder_count, reminded_at, next_reminder_at, escalate_at, escalated_at, escalated_from FROM human_actions WHERE space_id = ? ORDER BY CASE WHEN status IN ('open', 'in_progress') THEN 0 ELSE 1 END, CASE WHEN status IN ('open', 'in_progress') THEN rank ELSE 0 END, created_at DESC, id DESC LIMIT ?
 `
 
 type ListHumanActionsParams struct {
