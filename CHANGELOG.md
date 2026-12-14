@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Changed
+
+- **The agent tools return compact, paged results.** The `spaceman_*` tools a run calls were overwhelming agents: a task
+  list echoed every task's objective, acceptance criteria and result, `spaceman_worker_launch` and `spaceman_worker_stop`
+  echoed the whole run, and the other changes echoed the whole object. Every list tool (`spaceman_inbox_list`,
+  `spaceman_tasks_list`, `spaceman_human_list`, `spaceman_human_types`, `spaceman_runs_list`, `spaceman_roles_list`,
+  `spaceman_worktrees_list`, `spaceman_repos_list`, `spaceman_kb_list`, `spaceman_messages`,
+  `spaceman_message_scheduled`, `spaceman_xspace_discover`, `spaceman_xspace_list` and
+  `spaceman_memory_conflict_list`) now takes `limit` (20 by default, at most 100) and `cursor`, returns `total` and a
+  `next_cursor` while more rows remain, and returns summary rows without the long text. `view: "full"` brings back every
+  field and `fields` picks top-level fields (the `id` is kept; an unknown field name is refused with the available ones).
+  `spaceman_tasks_list` also filters by `status` and `role`. The get tools accept `fields`. The tools that change
+  something (`spaceman_task_create`, `spaceman_task_set_status`, `spaceman_task_resume`, `spaceman_inbox_add`,
+  `spaceman_inbox_set_status`, `spaceman_worker_launch`, `spaceman_worker_stop`, `spaceman_human_cancel`, the message
+  and cross-space tools) acknowledge with the id, the new state and the key fields; `view: "full"` returns the whole
+  object. **The result shapes changed:** `spaceman_tasks_list`, `spaceman_human_list`, `spaceman_xspace_list`,
+  `spaceman_xspace_discover` and `spaceman_kb_list` returned a bare array and now return an object holding it. The REST
+  API and the admin MCP are unchanged. See [Agent tools](site/guide/agent-tools.md).
+
 ### Added
 
 - **Event facts, the groundwork for agent event waits (ADR-0123, T1a).** Migration `0078_event_waits` (forward-only) adds

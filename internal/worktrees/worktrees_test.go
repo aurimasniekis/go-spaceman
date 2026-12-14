@@ -209,6 +209,38 @@ func TestWorktreesList(t *testing.T) {
 	if err := f.call(agenttools.KindControl, "spaceman_worktrees_list", map[string]any{}, &viaTool); err != nil || len(viaTool.Worktrees) != 3 {
 		t.Fatalf("tool: %v %+v", err, viaTool)
 	}
+	// Paged: a page of two with a cursor, then the last one; rows are compact unless fields or view ask for more.
+	var p1, p2 struct {
+		Worktrees  []map[string]any `json:"worktrees"`
+		Total      int              `json:"total"`
+		NextCursor string           `json:"next_cursor"`
+	}
+	if err := f.call(agenttools.KindControl, "spaceman_worktrees_list", map[string]any{"limit": 2}, &p1); err != nil || len(p1.Worktrees) != 2 || p1.Total != 3 || p1.NextCursor == "" {
+		t.Fatalf("first page: %v %+v", err, p1)
+	}
+	if _, has := p1.Worktrees[0]["path"]; has {
+		t.Fatalf("a summary row carries the path: %v", p1.Worktrees[0])
+	}
+	if err := f.call(agenttools.KindControl, "spaceman_worktrees_list", map[string]any{"limit": 2, "cursor": p1.NextCursor}, &p2); err != nil || len(p2.Worktrees) != 1 || p2.NextCursor != "" {
+		t.Fatalf("last page: %v %+v", err, p2)
+	}
+	if err := f.call(agenttools.KindControl, "spaceman_worktrees_list", map[string]any{"cursor": "junk"}, nil); code(err) != apperr.CodeInvalid {
+		t.Fatalf("bad cursor: %v", err)
+	}
+	var rawSummary, rawFull json.RawMessage
+	if err := f.call(agenttools.KindControl, "spaceman_worktrees_list", map[string]any{"limit": 100}, &rawSummary); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.call(agenttools.KindControl, "spaceman_worktrees_list", map[string]any{"limit": 100, "view": "full"}, &rawFull); err != nil || len(rawSummary) >= len(rawFull) {
+		t.Fatalf("summary %d bytes, full %d: %v", len(rawSummary), len(rawFull), err)
+	}
+	t.Logf("worktrees_list, 3 worktrees: summary %d bytes, full %d bytes", len(rawSummary), len(rawFull))
+	var withPath struct {
+		Worktrees []map[string]any `json:"worktrees"`
+	}
+	if err := f.call(agenttools.KindControl, "spaceman_worktrees_list", map[string]any{"fields": []string{"path"}}, &withPath); err != nil || withPath.Worktrees[0]["path"] == nil {
+		t.Fatalf("fields: %v %+v", err, withPath)
+	}
 }
 
 // ADR-0107 decision 4: a removal is queued for the owning node with the configured repository (no key in the stored

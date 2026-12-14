@@ -26,12 +26,29 @@ type launchIn struct {
 	Repo    string `json:"repo,omitempty" jsonschema:"a repository folder inside the space; the worker then gets its own git worktree"`
 	Branch  string `json:"branch,omitempty" jsonschema:"the worktree branch (default spaceman/<task id>)"`
 	Base    string `json:"base,omitempty" jsonschema:"what a new branch starts from (default the repository's HEAD)"`
+	agenttools.Select
 }
+
+type runsListIn struct {
+	agenttools.ListArgs
+}
+
+type rolesListIn struct {
+	agenttools.ListArgs
+}
+
+// The fields of a run's summary row and of the acknowledgements.
+var (
+	runSummary  = []string{"id", "kind", "role", "harness", "observed", "status", "turn", "task_id", "limit"}
+	roleSummary = []string{"name", "kind", "description", "description_origin", "template", "harness", "model", "error"}
+	stopAck     = []string{"id", "kind", "role", "desired", "observed", "status", "end_reason", "version"}
+)
 
 type stopIn struct {
 	RunID  string `json:"run_id"`
 	Mode   string `json:"mode,omitempty" jsonschema:"interrupt (default, keeps the session resumable) or kill"`
 	Reason string `json:"reason,omitempty"`
+	agenttools.Select
 }
 
 // RunRow is a run as control sees it.
@@ -61,8 +78,9 @@ func Tools(fl *fleet.Service, q *queue.Service, roles RoleLister) func(r *agentt
 	ctrl := []string{agenttools.KindControl}
 	all := []string{agenttools.KindControl, agenttools.KindWorker, agenttools.KindKB, agenttools.KindDreamer, agenttools.KindDiagnostic}
 	return func(r *agenttools.Registry) {
-		agenttools.Add(r, "spaceman_runs_list", "List your space's active runs with their role, state, program status (blocked_on_dialog: waiting at a terminal dialog a person must answer), turn (finished turns; 0 can be a long first turn), task and usage limit (a run with a limit is waiting for it to reset).", all, true,
-			func(ctx context.Context, p *fleet.RunPrincipal, _ struct{}) (any, error) {
+		agenttools.Add(r, "spaceman_runs_list", "List your space's active runs with their role, state, program status (blocked_on_dialog: waiting at a terminal dialog a person must answer), turn (finished turns; 0 can be a long first turn), task and usage limit (a run with a limit is waiting for it to reset). "+
+			"One page at a time (limit, default 20, at most 100; next_cursor goes back as cursor); fields picks other top-level fields.", all, true,
+			func(ctx context.Context, p *fleet.RunPrincipal, in runsListIn) (any, error) {
 				runs, err := fl.ListRuns(ctx, p.SpaceID, 100)
 				if err != nil {
 					return nil, err
@@ -85,24 +103,25 @@ func Tools(fl *fleet.Service, q *queue.Service, roles RoleLister) func(r *agentt
 					out = append(out, RunRow{ID: x.ID, Kind: x.Kind, Role: x.Role, Harness: x.Harness, Observed: x.Observed, Status: fleet.StatusLabel(x.Status, x.StatusKind), Turn: x.Turn,
 						TaskID: byRun[x.ID], Limit: x.Limit})
 				}
-				return out, nil
+				return agenttools.List(agenttools.ListSpec{Key: "runs", Summary: runSummary, Scope: "runs"}, in.Paging, in.Select, out)
 			})
 		agenttools.Add(r, "spaceman_roles_list", "List your space's roles (control only): name, kind, what the role is for (description and whether it is the space role's own or the "+
-			"template's), template, and the harness and model it runs on. Use it to choose the role for spaceman_worker_launch. It never returns prompts, settings, skills or accounts.",
-			ctrl, true, func(ctx context.Context, p *fleet.RunPrincipal, _ struct{}) (any, error) {
+			"template's), template, and the harness and model it runs on. Use it to choose the role for spaceman_worker_launch. It never returns prompts, settings, skills or accounts. "+
+			"One page at a time (limit, default 20, at most 100; next_cursor goes back as cursor).",
+			ctrl, true, func(ctx context.Context, p *fleet.RunPrincipal, in rolesListIn) (any, error) {
 				l, err := roles.RoleOverviews(ctx, p.SpaceID)
 				if err != nil {
 					return nil, err
 				}
-				return map[string]any{"roles": l}, nil
+				return agenttools.List(agenttools.ListSpec{Key: "roles", Summary: roleSummary, Scope: "roles"}, in.Paging, in.Select, l)
 			})
 		agenttools.Add(r, "spaceman_worker_launch", "Start a worker run for a ready, eligible task (control only). The task becomes running and is assigned to the "+
 			"worker; with repo set, the worker gets its own git worktree so writers never share a working tree. The worker reports with "+
-			"spaceman_task_set_status (review); you decide when the task is done.", ctrl, false,
+			"spaceman_task_set_status (review); you decide when the task is done. Returns the run_id, task_id, role and the task's new status (view full: the whole task).", ctrl, false,
 			func(ctx context.Context, p *fleet.RunPrincipal, in launchIn) (any, error) {
 				return launchWorker(ctx, fl, q, p, in)
 			})
-		agenttools.Add(r, "spaceman_worker_stop", "Stop a worker, KB, dreamer or diagnostic run of your space (control only). Interrupt keeps the session resumable.",
+		agenttools.Add(r, "spaceman_worker_stop", "Stop a worker, KB, dreamer or diagnostic run of your space (control only). Interrupt keeps the session resumable. Returns the run's id, role and new state (view full: the whole run).",
 			ctrl, false, func(ctx context.Context, p *fleet.RunPrincipal, in stopIn) (any, error) {
 				run, err := fl.GetRun(ctx, in.RunID)
 				if err != nil || run.SpaceID != p.SpaceID {
@@ -111,7 +130,11 @@ func Tools(fl *fleet.Service, q *queue.Service, roles RoleLister) func(r *agentt
 				if run.Kind == agenttools.KindControl {
 					return nil, apperr.New(apperr.CodeForbidden, "control runs are stopped by operators")
 				}
-				return fl.StopRun(ctx, actor(p), in.RunID, in.Mode, in.Reason)
+				stopped, err := fl.StopRun(ctx, actor(p), in.RunID, in.Mode, in.Reason)
+				if err != nil {
+					return nil, err
+				}
+				return agenttools.Ack(in.Select, stopAck, stopped)
 			})
 	}
 }
@@ -161,7 +184,21 @@ func launchWorker(ctx context.Context, fl *fleet.Service, q *queue.Service, p *f
 		_, _ = fl.StopRun(ctx, actor(p), run.ID, "kill", "its task could not be started: "+err.Error())
 		return nil, err
 	}
-	return map[string]any{"run_id": run.ID, "task": started}, nil
+	switch {
+	case in.View == agenttools.ViewFull && len(in.Fields) == 0:
+		return map[string]any{"run_id": run.ID, "task": started}, nil
+	case len(in.Fields) > 0:
+		ack, err := agenttools.Ack(in.Select, nil, started)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"run_id": run.ID, "task": ack}, nil
+	}
+	out := map[string]any{"run_id": run.ID, "task_id": started.ID, "role": in.Role, "task_status": started.Status, "task_version": started.Version}
+	if workspace != "" {
+		out["workspace"] = workspace
+	}
+	return out, nil
 }
 
 // workerPrompt is the worker's first instruction: the task as written (operator or control content), then how to

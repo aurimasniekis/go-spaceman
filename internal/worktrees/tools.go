@@ -19,7 +19,11 @@ const (
 // ListInput is spaceman_worktrees_list's input.
 type ListInput struct {
 	Repo string `json:"repo,omitempty" maxLength:"256" doc:"Only this repository (name, ID or folder); default every repository"`
+	agenttools.ListArgs
 }
+
+// listSummary is a worktree's summary row: enough to pick one to remove or to see who owns it.
+var listSummary = []string{"repo", "name", "branch", "head", "dirty", "untracked", "owned", "run", "task", "pushed", "last_change", "prunable"}
 
 // RemoveInput is spaceman_worktree_remove's input: a worktree to remove, or the command of an earlier removal to ask about.
 type RemoveInput struct {
@@ -34,6 +38,7 @@ type PruneInput struct {
 	OlderThanDays int    `json:"older_than_days,omitempty" minimum:"0" maximum:"36500" doc:"Only worktrees whose run ended at least this many days ago (default 0: any ended run)"`
 	Limit         int    `json:"limit,omitempty" minimum:"1" maximum:"25" doc:"At most this many worktrees (default 10), the oldest first"`
 	Apply         bool   `json:"apply,omitempty" doc:"Remove them. Without it nothing is removed: the candidates are only listed (a dry run)"`
+	agenttools.Select
 }
 
 // PruneResult is spaceman_worktrees_prune's answer.
@@ -53,9 +58,23 @@ func Tools(svc *Service) func(r *agenttools.Registry) {
 		agenttools.Add(r, "spaceman_worktrees_list", "List the worktrees of your space's repositories from the node's last report: path, branch, HEAD, "+
 			"changed and untracked counts, the run and task that own each one (none: made by hand), the last change central knows of, whether "+
 			"the branch was pushed as of the last fetch, and whether the prune tool would pick it. Pull request state is always unknown: central has "+
-			"no event tied to a branch. Read only. Branch names and paths come from the repositories (untrusted).",
+			"no event tied to a branch. Read only. Branch names and paths come from the repositories (untrusted). One page at a time (limit, default 20, at most 100; "+
+			"next_cursor goes back as cursor with the same repo). Rows are compact (repo, name, branch, head, counts, owner, pushed, prunable); fields picks others "+
+			"(path, counts_from, pull_request, ...), view full returns every field.",
 			kinds, true, func(ctx context.Context, p *fleet.RunPrincipal, in ListInput) (any, error) {
-				return svc.List(ctx, p.SpaceID, in.Repo)
+				l, err := svc.List(ctx, p.SpaceID, in.Repo)
+				if err != nil {
+					return nil, err
+				}
+				extra := map[string]any{"note": l.Note}
+				if l.ReportedAt != nil {
+					extra["reported_at"] = l.ReportedAt
+				}
+				if l.Stale {
+					extra["stale"] = true
+				}
+				return agenttools.List(agenttools.ListSpec{Key: "worktrees", Summary: listSummary, Scope: "worktrees|" + in.Repo, Extra: extra},
+					in.Paging, in.Select, l.Worktrees)
 			})
 		agenttools.Add(r, "spaceman_worktree_remove", "Remove one worktree through the node's safe path: only a worktree with no change of its own, "+
 			"whose HEAD the remote has, that no live run holds and that lies directly inside worktrees/. The branch is kept. Answers with status "+
@@ -98,8 +117,11 @@ func Tools(svc *Service) func(r *agenttools.Registry) {
 				res := &PruneResult{Applied: in.Apply, Candidates: len(all),
 					Note: "Finished work only (task done or cancelled, run ended). The node checks every worktree again and refuses what has work only on the node."}
 				if !in.Apply {
-					res.Would = picked
-					return res, nil
+					rowsOut, _, err := agenttools.Rows(in.Select, listSummary, picked)
+					if err != nil {
+						return nil, err
+					}
+					return map[string]any{"applied": false, "candidates": res.Candidates, "would_remove": rowsOut, "note": res.Note}, nil
 				}
 				// Queue every removal first, then wait for the answers together.
 				pending := make([]*Outcome, 0, len(picked))

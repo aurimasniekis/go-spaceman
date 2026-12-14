@@ -84,6 +84,43 @@ Rules that apply to every tool:
 - **Nothing is accepted automatically.** A worker can mark its task ready for review; control or an operator decides
   when it is done.
 
+## Compact results, paging and field selection
+
+Agents read these results with their context, so SpaceMan keeps them small. Every list tool returns **one page of compact
+rows**, and every tool that changes something **acknowledges** it with the id, the new state and the key fields instead of
+echoing the whole object. The arguments are the same on every tool:
+
+| Argument | On | Meaning |
+|---|---|---|
+| `limit` | list tools | Rows per page: 20 by default (`spaceman_messages`: 50; `spaceman_inbox_list`: at most 50), at most 100. |
+| `cursor` | list tools | The `next_cursor` of the previous page. Pass it with the same other arguments: a cursor of another call, or a made-up one, is refused as invalid. |
+| `view` | list tools and changes | `summary` (the default) or `full`. Summary rows leave out long text (bodies, objectives, acceptance criteria, results, request and response schemas); `full` returns every field, as the tool did before. |
+| `fields` | list, get and change tools | An allow-list of top-level field names. It replaces the view's fields; the `id` is always kept. A name that no row of the result carries is refused, and the error lists the available names. |
+
+A list result is `{"<items>": [...], "total": N, "view": "summary", "next_cursor": "..."}`. `total` counts every row the
+filters match, and `next_cursor` is missing on the last page. The array is named after what the tool lists: `items`
+(inbox, scheduled messages, discoverable spaces, custom human types, knowledge bases), `tasks`, `actions`, `runs`,
+`roles`, `worktrees`, `repositories`, `requests`, `messages` and `open_conflicts`. Paging walks the list as the tool
+orders it (the queue's order, newest first for the inbox); rows added meanwhile can shift a page, so page without long
+pauses.
+
+- `spaceman_tasks_list` also takes `status` and `role`; its rows hold the id, title, status, priority, assignee,
+  eligibility reasons and version. Read the objective, acceptance criteria and result with `spaceman_task_get`, or ask
+  for them with `fields`.
+- `spaceman_inbox_list`, `spaceman_human_list`, `spaceman_xspace_list` and `spaceman_message_scheduled` leave out the
+  body, request, response and reply; `spaceman_messages` keeps each message's body, since reading it is the point of
+  the tool, and lists `human_responses` in full.
+- `spaceman_human_types` leaves out the request and response schemas: `slug` returns that one type with its schemas.
+- `spaceman_worktrees_prune` without `apply` lists its candidates as summary rows too.
+- Get tools (`spaceman_task_get`, `spaceman_inbox_get`, `spaceman_human_get`, `spaceman_xspace_get`) return the whole
+  object unless `fields` narrows it.
+- The tools that change something return a small acknowledgement: `spaceman_task_create`, `spaceman_task_set_status` and
+  `spaceman_task_resume` the task's id, title, status, assignee and version; `spaceman_inbox_add` and
+  `spaceman_inbox_set_status` the item's id, title, status, link and version; `spaceman_worker_launch` the `run_id`,
+  `task_id`, role and the task's new status (`view: "full"`: `run_id` and the whole task); `spaceman_worker_stop` the
+  run's id, role and new state; the message and cross-space tools the message's or request's id, state and version.
+  `view: "full"` returns the whole object where a caller needs it.
+
 ## Attaching files
 
 `spaceman_human_ask`, `spaceman_message_send`, `spaceman_message_reply` and `spaceman_task_create` take an optional

@@ -18,15 +18,19 @@ func Tools(svc *Service) func(r *agenttools.Registry) {
 	askers := []string{agenttools.KindControl, agenttools.KindWorker, agenttools.KindKB, agenttools.KindDreamer, agenttools.KindDiagnostic}
 	kbOnly := []string{agenttools.KindKB}
 	return func(r *agenttools.Registry) {
-		agenttools.Add(r, "spaceman_kb_list", "Knowledge bases in this space you may ask, with what they cover.", askers, true,
-			func(ctx context.Context, p *fleet.RunPrincipal, _ struct{}) (any, error) {
+		agenttools.Add(r, "spaceman_kb_list", "Knowledge bases in this space you may ask, with what they cover. One page at a time (limit, default 20, at most 100; "+
+			"next_cursor goes back as cursor).", askers, true,
+			func(ctx context.Context, p *fleet.RunPrincipal, in agenttools.ListArgs) (any, error) {
 				l, err := svc.List(ctx, p.SpaceID)
 				if err != nil {
 					return nil, err
 				}
 				type item struct {
-					Slug, Name, Description, WritePolicy string
-					Admitted                             bool
+					Slug        string `json:"slug"`
+					Name        string `json:"name"`
+					Description string `json:"description"`
+					WritePolicy string `json:"write_policy"`
+					Admitted    bool   `json:"admitted"`
 				}
 				out := []item{}
 				for _, k := range l {
@@ -39,7 +43,8 @@ func Tools(svc *Service) func(r *agenttools.Registry) {
 					}
 					out = append(out, item{Slug: k.Slug, Name: k.Name, Description: k.Description, WritePolicy: k.WritePolicy, Admitted: adm})
 				}
-				return out, nil
+				return agenttools.List(agenttools.ListSpec{Summary: []string{"slug", "name", "description", "write_policy", "admitted"}, Scope: "kb"},
+					in.Paging, in.Select, out)
 			})
 		agenttools.Add(r, "spaceman_kb_ask", "Ask a knowledge base for context, decisions, discoveries, proposals, documentation or a consistency check. "+
 			"It returns at once with a request ID; your own KB session answers and you are notified. Read the answer with spaceman_kb_get. Do not wait or poll.",
