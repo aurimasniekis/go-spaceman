@@ -102,3 +102,28 @@ WHERE space_id = sqlc.arg(space_id) AND subscription_id = sqlc.arg(subscription_
 
 -- name: DeleteEventWaitCoverageOf :exec
 DELETE FROM event_wait_coverage WHERE space_id = ? AND subscription_id = ?;
+
+-- The end check of an agent instance (ADR-0123 section 9.3): what still keeps it from having ended for good. live counts its
+-- runs live by fleet.Live (observed pending, starting, running, stopping or unknown); limit_waits its waits still
+-- waiting or resuming; switches its account switches still active (the ux_account_switches_active states);
+-- relocations the space's relocations in progress; control whether it is control's instance.
+-- name: InstanceEndCheck :one
+SELECT
+  (SELECT count(*) FROM runs r WHERE r.space_id = sqlc.arg(space_id) AND r.instance_id = sqlc.arg(instance_id)
+    AND r.observed IN ('pending', 'starting', 'running', 'stopping', 'unknown')) AS live,
+  (SELECT count(*) FROM limit_waits l WHERE l.space_id = sqlc.arg(space_id) AND l.instance_id = sqlc.arg(instance_id)
+    AND l.state IN ('waiting', 'resuming')) AS limit_waits,
+  (SELECT count(*) FROM account_switches a WHERE a.space_id = sqlc.arg(space_id) AND a.instance_id = sqlc.arg(instance_id)
+    AND a.state IN ('pending', 'parked', 'resumed')) AS switches,
+  (SELECT count(*) FROM relocations x WHERE x.space_id = sqlc.arg(space_id) AND x.state NOT IN ('done', 'checked', 'failed', 'cancelled')) AS relocations,
+  (SELECT count(*) FROM runs c WHERE c.space_id = sqlc.arg(space_id) AND c.instance_id = sqlc.arg(instance_id) AND c.kind = 'control')
+    + (SELECT count(*) FROM event_waits w WHERE w.space_id = sqlc.arg(space_id) AND w.instance_id = sqlc.arg(instance_id) AND w.run_kind = 'control')
+    AS control;
+
+-- name: ListOpenEventWaitsOfInstance :many
+SELECT * FROM event_waits WHERE space_id = ? AND instance_id = ? AND state = 'open' ORDER BY created_at, id;
+
+-- The instances with open waits (the end check at central start, and a space-wide re-check).
+-- name: ListInstancesWithOpenEventWaits :many
+SELECT DISTINCT space_id, instance_id FROM event_waits WHERE state = 'open' AND run_kind <> 'control'
+  AND (CAST(sqlc.arg(space_id) AS TEXT) = '' OR space_id = sqlc.arg(space_id));

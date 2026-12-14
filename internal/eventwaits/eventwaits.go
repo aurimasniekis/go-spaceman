@@ -57,6 +57,9 @@ type Options struct {
 	// transaction and returns its ID. It is called once per resolution, never for a cancel or a wait answered at
 	// creation. Nil: no result is written.
 	Deliver func(ctx context.Context, tx *store.Tx, w *Wait) (messageID string, err error)
+	// Messages writes the result messages (when Deliver is nil) and routes the unread results of an instance that ended
+	// for good to control (§9.3). Nil: no result is written by default and nothing is routed.
+	Messages Messages
 	// Kick wakes the deadline timer after a commit that may have changed the earliest deadline (nil: none).
 	Kick func()
 	// LimitsFor returns a space's wait limits; a zero field keeps its default (nil: DefaultLimits).
@@ -68,6 +71,8 @@ type Service struct {
 	s     *store.Store
 	o     Options
 	rates rates
+	// base is the context of the end checks fleet hooks start (they bring none of their own).
+	base context.Context
 	// hookBeforeInsert, set by tests only, runs inside Create's transaction after the lookback read and before the insert.
 	hookBeforeInsert func()
 }
@@ -80,7 +85,11 @@ func New(s *store.Store, o Options) *Service {
 	if o.Log == nil {
 		o.Log = slog.New(slog.DiscardHandler)
 	}
-	return &Service{s: s, o: o}
+	svc := &Service{s: s, o: o, base: context.Background()}
+	if svc.o.Deliver == nil && svc.o.Messages != nil {
+		svc.o.Deliver = svc.deliver
+	}
+	return svc
 }
 
 // Observation is one event that reached a subscription and whose delivery is already recorded.

@@ -10287,13 +10287,23 @@ export interface components {
             resolution?: string;
             /** Format: date-time */
             resolved_at?: string;
+            /**
+             * @description Why it was routed: instance_ended (the instance ended for good with it unread)
+             * @enum {string}
+             */
+            route_reason?: "" | "instance_ended";
+            /** @description Where the message was addressed before SpaceMan routed it, such as instance:<id> */
+            routed_from?: string;
             space_id: string;
             /** @enum {string} */
             state: "stored" | "available" | "acknowledged" | "resolved";
             subject: string;
             to_id?: string;
-            /** @enum {string} */
-            to_kind: "run" | "role" | "control" | "operators";
+            /**
+             * @description instance: to an agent instance (SpaceMan's own results, such as an event wait's), read by whichever run of it is live
+             * @enum {string}
+             */
+            to_kind: "run" | "role" | "control" | "operators" | "instance";
             /** Format: int64 */
             version: number;
         };
@@ -10620,6 +10630,13 @@ export interface components {
             resolution?: string;
             /** Format: date-time */
             resolved_at?: string;
+            /**
+             * @description Why it was routed: instance_ended (the instance ended for good with it unread)
+             * @enum {string}
+             */
+            route_reason?: "" | "instance_ended";
+            /** @description Where the message was addressed before SpaceMan routed it, such as instance:<id> */
+            routed_from?: string;
             space_id: string;
             space_name: string;
             space_slug: string;
@@ -10627,8 +10644,11 @@ export interface components {
             state: "stored" | "available" | "acknowledged" | "resolved";
             subject: string;
             to_id?: string;
-            /** @enum {string} */
-            to_kind: "run" | "role" | "control" | "operators";
+            /**
+             * @description instance: to an agent instance (SpaceMan's own results, such as an event wait's), read by whichever run of it is live
+             * @enum {string}
+             */
+            to_kind: "run" | "role" | "control" | "operators" | "instance";
             /** Format: int64 */
             version: number;
         };

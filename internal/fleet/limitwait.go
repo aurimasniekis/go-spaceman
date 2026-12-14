@@ -547,6 +547,7 @@ func (svc *Service) settleWaitTx(ctx context.Context, tx *store.Tx, w db.LimitWa
 	if err := svc.record(ctx, tx, w.SpaceID, "limit_wait", w.ID, "updated", w.Version+1); err != nil {
 		return err
 	}
+	svc.instanceMayEndTx(tx, w.SpaceID, w.InstanceID)
 	// A switch whose wait is given up ends with it, for the wait's reason.
 	if err := svc.settleSwitchTx(ctx, tx, w.AccountSwitchID, SwitchCancelled, reason); err != nil {
 		return err

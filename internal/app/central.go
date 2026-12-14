@@ -373,11 +373,19 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 			if c.Dreams != nil {
 				c.Dreams.OnRunEnded(runID)
 			}
+			if c.EventWaits != nil {
+				c.EventWaits.RunEnded(runID) // an instance that ended for good: its waits are cancelled (ADR-0123 §9.3)
+			}
 			if c.Supervisor != nil {
 				c.Supervisor.OnRunEnded(runID)
 			}
 			if c.Human != nil {
 				c.Human.Kick() // route responses the run had not acknowledged (SM-HUM-009)
+			}
+		},
+		OnInstanceMayEnd: func(spaceID, instanceID string) {
+			if c.EventWaits != nil {
+				c.EventWaits.InstanceMayEnd(spaceID, instanceID) // a limit wait, switch or relocation ended (ADR-0123 §9.3)
 			}
 		},
 		OnSpaceRenamed: func(ctx context.Context, spaceID, name string) {
@@ -645,10 +653,11 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 	c.Schedules.Kick = c.Human.Kick
 	c.Limits.OnChange = c.Human.Kick
 	c.Limits.AuditDays = cfg.Retention.AuditDays
-	// Event waits (ADR-0123): the result delivery hook (Deliver) and the limit keys come with the messages and limits work
-	// (plan T2a, T4); until then a resolved wait writes no result and the default limits apply.
+	// Event waits (ADR-0123): a resolved wait's result is a message to its agent instance, or to control for control's
+	// (T2a); the limit keys come with T4, until then the default limits apply.
 	c.EventWaits = eventwaits.New(st, eventwaits.Options{Clock: o.Clock, Log: obs.Component(log, "eventwaits"), Audit: c.Audit, Changes: c.Changes,
-		Kick: c.Human.Kick})
+		Kick: c.Human.Kick, Messages: waitMessages{c.Messages}})
+	c.Queue.OnInstanceMayEnd = c.EventWaits.InstanceMayEnd
 	c.Retention = retention.New(st, c.Audit, c.Changes, c.Limits, retention.Options{AuditDays: cfg.Retention.AuditDays, Clock: o.Clock, PruneEventFacts: c.EventWaits.Prune,
 		PruneEventWaits: c.EventWaits.PruneWaits,
 		Log:             obs.Component(log, "retention"), DeleteRecording: c.Fleet.DeleteRecording, DeleteTranscript: c.Usage.DeleteTranscript, PruneWorktrees: c.Worktrees.PruneSpace, NotifyWorktreeCleanup: c.Worktrees.NotifyCleanup,
@@ -1043,6 +1052,12 @@ func (c *Central) Serve(ctx context.Context) error {
 	go func() { _ = c.TelegramNotify.Run(ctx) }()
 	// Relocations in progress resume where they stopped; retained source folders are deleted when their retention ends.
 	go c.Fleet.RunRelocations(ctx)
+	// Event waits: the end check of every instance with open waits or unread results, for ends central did not see.
+	go func() {
+		if err := c.EventWaits.SettleSpace(ctx, ""); err != nil && ctx.Err() == nil {
+			c.Log.Warn("event waits: end check at start", obs.Err(err))
+		}
+	}()
 	// Terminal takeovers end when their holder stops renewing them (one timer; SM-UI-004).
 	go c.Fleet.RunTakeovers(ctx)
 	go c.KB.Run(ctx)

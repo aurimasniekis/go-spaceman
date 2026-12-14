@@ -12959,6 +12959,18 @@
             "format": "date-time",
             "type": "string"
           },
+          "route_reason": {
+            "description": "Why it was routed: instance_ended (the instance ended for good with it unread)",
+            "enum": [
+              "",
+              "instance_ended"
+            ],
+            "type": "string"
+          },
+          "routed_from": {
+            "description": "Where the message was addressed before SpaceMan routed it, such as instance:\u003cid\u003e",
+            "type": "string"
+          },
           "space_id": {
             "type": "string"
           },
@@ -12978,11 +12990,13 @@
             "type": "string"
           },
           "to_kind": {
+            "description": "instance: to an agent instance (SpaceMan's own results, such as an event wait's), read by whichever run of it is live",
             "enum": [
               "run",
               "role",
               "control",
-              "operators"
+              "operators",
+              "instance"
             ],
             "type": "string"
           },
@@ -13910,6 +13924,18 @@
             "format": "date-time",
             "type": "string"
           },
+          "route_reason": {
+            "description": "Why it was routed: instance_ended (the instance ended for good with it unread)",
+            "enum": [
+              "",
+              "instance_ended"
+            ],
+            "type": "string"
+          },
+          "routed_from": {
+            "description": "Where the message was addressed before SpaceMan routed it, such as instance:\u003cid\u003e",
+            "type": "string"
+          },
           "space_id": {
             "type": "string"
           },
@@ -13935,11 +13961,13 @@
             "type": "string"
           },
           "to_kind": {
+            "description": "instance: to an agent instance (SpaceMan's own results, such as an event wait's), read by whichever run of it is live",
             "enum": [
               "run",
               "role",
               "control",
-              "operators"
+              "operators",
+              "instance"
             ],
             "type": "string"
           },

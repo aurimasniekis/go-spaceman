@@ -18,6 +18,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
 	"github.com/aurimasniekis/go-spaceman/internal/human"
 	"github.com/aurimasniekis/go-spaceman/internal/limits"
+	"github.com/aurimasniekis/go-spaceman/internal/messages"
 	"github.com/aurimasniekis/go-spaceman/internal/obs"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/queue"
@@ -911,7 +912,7 @@ func (w *Watchdog) read(ctx context.Context, spaceID string) (observation, error
 	if o.HumanOpen, err = w.sv.human.PendingByRun(ctx, last.ID); err != nil {
 		return o, err
 	}
-	if o.Unacked, err = w.sv.msgs.Unacknowledged(ctx, spaceID, last.ID, last.Role, true); err != nil {
+	if o.Unacked, err = w.sv.msgs.Unacknowledged(ctx, messages.Recipient{SpaceID: spaceID, RunID: last.ID, Role: last.Role, InstanceID: last.InstanceID, Control: true}); err != nil {
 		return o, err
 	}
 	if o.Tasks, _, err = w.sv.q.List(ctx, spaceID); err != nil {

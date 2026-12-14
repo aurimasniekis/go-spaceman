@@ -688,6 +688,7 @@ func (svc *Service) endRelocationTx(ctx context.Context, tx *store.Tx, r db.Relo
 		Now: tx.NowMicros(), FinishedAt: sql.NullInt64{Int64: tx.NowMicros(), Valid: true}, ID: r.ID, Version: r.Version}); err != nil {
 		return err
 	}
+	svc.instanceMayEndTx(tx, r.SpaceID, "")
 	if r.StepCommandID != "" {
 		if _, err := tx.SQL.ExecContext(ctx, `UPDATE node_commands SET state = 'cancelled', reason = ? WHERE id = ? AND state IN ('pending', 'sent')`,
 			"relocation "+state, r.StepCommandID); err != nil {

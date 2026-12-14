@@ -81,6 +81,10 @@ type Options struct {
 	OnRunLaunched func(runID string)
 	// OnRunEnded is called after a run was recorded as ended (exited, failed or lost).
 	OnRunEnded func(runID string)
+	// OnInstanceMayEnd is called after a commit that ended something keeping an agent instance from having ended for
+	// good: a limit wait released or cancelled, an account switch ended, a relocation ended (instanceID "": every
+	// instance of the space). The event waits' end check runs then (ADR-0123 §9.3). Nil: nothing is checked.
+	OnInstanceMayEnd func(spaceID, instanceID string)
 	// OnRoleRenameDone is called after a node reported a role rename's memory move done, which lifts the rename's launch
 	// hold (ADR-0093).
 	OnRoleRenameDone func(spaceID string)

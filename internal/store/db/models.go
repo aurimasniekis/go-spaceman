@@ -950,6 +950,8 @@ type Message struct {
 	CreatedAt      int64
 	Version        int64
 	DeliverAt      sql.NullInt64
+	RoutedFrom     string
+	RouteReason    string
 }
 
 type MfaTotp struct {

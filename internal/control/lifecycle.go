@@ -14,6 +14,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
 	"github.com/aurimasniekis/go-spaceman/internal/human"
 	"github.com/aurimasniekis/go-spaceman/internal/limits"
+	"github.com/aurimasniekis/go-spaceman/internal/messages"
 	"github.com/aurimasniekis/go-spaceman/internal/obs"
 )
 
@@ -305,7 +306,7 @@ func (sv *Supervisor) idleCheck(ctx context.Context, runID string, turn int64) {
 	if r.Limit != nil {
 		return // at a usage limit since the timer was armed: the clear arms a new one (ADR-0079 decision 3)
 	}
-	waiting, err := sv.msgs.Waiting(ctx, r.SpaceID, r.ID, r.Role, true, runSince(r))
+	waiting, err := sv.msgs.Waiting(ctx, messages.Recipient{SpaceID: r.SpaceID, RunID: r.ID, Role: r.Role, InstanceID: r.InstanceID, Control: true}, runSince(r))
 	if err != nil {
 		sv.log.Warn("check waiting control items", obs.Err(err))
 		return
