@@ -256,7 +256,7 @@ func (n *Notifier) notify(ctx context.Context, r db.ListNoticeCandidatesRow, now
 			n.answered(sent)
 			sent = ""
 		}
-		msgs, err := tx.Q.ListMessagesFor(ctx, Recipient{SpaceID: r.SpaceID, RunID: r.ID, Role: r.Role, InstanceID: r.InstanceID, Control: r.Kind == "control"}.listParams(n.svc.now()))
+		msgs, err := tx.Q.ListMessagesFor(ctx, Recipient{SpaceID: r.SpaceID, RunID: r.ID, Role: r.Role, InstanceID: r.InstanceID, Control: r.Kind == "control"}.listParams(n.svc.now(), 100))
 		if err != nil {
 			return err
 		}

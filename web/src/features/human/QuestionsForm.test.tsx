@@ -36,7 +36,7 @@ describe('QuestionsForm', () => {
     expect((send as HTMLButtonElement).disabled).toBe(true)
     fireEvent.click(screen.getByLabelText('postgres'))
     fireEvent.click(screen.getByLabelText('c'))
-    fireEvent.change(screen.getByLabelText('Answer to question 3'), { target: { value: ' because ' } })
+    fireEvent.change(screen.getByLabelText('Answer to question 3: Why?'), { target: { value: ' because ' } })
     await waitFor(() => expect((send as HTMLButtonElement).disabled).toBe(false))
     fireEvent.click(send)
     await waitFor(() => expect(done).toHaveBeenCalled())
@@ -52,6 +52,33 @@ describe('QuestionsForm', () => {
     fireEvent.click(screen.getByRole('button', { name: /send answers/i }))
     await screen.findByRole('alert')
     expect(done).not.toHaveBeenCalled()
+  })
+})
+
+describe('QuestionsForm optional single choice', () => {
+  it('can be cleared after it is picked, and is then left out of the answers', async () => {
+    const opt = { ...action, request: { questions: [
+      { id: 'tz', prompt: 'Which zone?', options: ['eu', 'us'] },
+      { id: 'why', prompt: 'Why?' },
+    ] } } as unknown as HumanAction
+    post.mockResolvedValue({ ...opt, status: 'resolved' })
+    wrap(<QuestionsForm action={opt} />)
+    expect(screen.queryByRole('button', { name: /clear the choice/i })).toBeNull()
+    fireEvent.click(screen.getByLabelText('eu'))
+    fireEvent.click(screen.getByRole('button', { name: 'Clear the choice for question 1' }))
+    expect((screen.getByLabelText('eu') as HTMLInputElement).checked).toBe(false)
+    expect(screen.queryByRole('button', { name: /clear the choice/i })).toBeNull()
+    expect((screen.getByRole('button', { name: /send answers/i }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.change(screen.getByLabelText('Answer to question 2: Why?'), { target: { value: 'x' } })
+    fireEvent.click(screen.getByRole('button', { name: /send answers/i }))
+    await waitFor(() => expect(post).toHaveBeenCalled())
+    expect(post.mock.calls[0][1].body.answers).toEqual({ why: { text: 'x' } })
+  })
+
+  it('has no clear button on a required question', () => {
+    wrap(<QuestionsForm action={action} />)
+    fireEvent.click(screen.getByLabelText('sqlite'))
+    expect(screen.queryByRole('button', { name: /clear the choice for question 1/i })).toBeNull()
   })
 })
 

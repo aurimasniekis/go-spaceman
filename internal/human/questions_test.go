@@ -33,6 +33,7 @@ func TestQuestionsRequestValidation(t *testing.T) {
 		"duplicate option": `{"questions":[{"id":"a","prompt":"p","options":["x","x"]}]}`,
 		"default unknown":  `{"questions":[{"id":"a","prompt":"p","options":["x","y"],"default":["z"]}]}`,
 		"two defaults":     `{"questions":[{"id":"a","prompt":"p","options":["x","y"],"default":["x","y"]}]}`,
+		"long default":     `{"questions":[{"id":"a","prompt":"p","default":["` + strings.Repeat("x", 2001) + `"]}]}`,
 		"unknown field":    `{"questions":[{"id":"a","prompt":"p","bogus":1}]}`,
 		"other type field": `{"options":["x"]}`,
 	}

@@ -216,6 +216,9 @@ func (b *Bound) Apply(e Event) (*Result, error) {
 			return &Result{Accepted: false, SkipReason: fmt.Sprintf("filter %s %s did not match", f.Path, f.Op)}, nil
 		}
 	}
+	if b.Def.FactsOnly {
+		return &Result{Accepted: false, SkipReason: FactsOnlySkipReason}, nil
+	}
 	r := &Result{Accepted: true, Urgency: b.Def.Urgency}
 	if r.Urgency == "" {
 		r.Urgency = "normal"

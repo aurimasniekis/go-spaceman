@@ -26,9 +26,10 @@ import (
 
 // Texts of the card replies.
 const (
-	TextCardReplyResolved = "That request was already answered or closed."
-	TextCardReplyApproval = "An approval is decided with the buttons on its card, not with text. Nothing was sent."
-	TextCardReplyBig      = "This question has too many options for chat. Open it in the app to answer."
+	TextCardReplyResolved  = "That request was already answered or closed."
+	TextCardReplyApproval  = "An approval is decided with the buttons on its card, not with text. Nothing was sent."
+	TextCardReplyQuestions = "Questions are answered on one form in the app: open the link on the card. Nothing was sent."
+	TextCardReplyBig       = "This question has too many options for chat. Open it in the app to answer."
 )
 
 // cardReply handles a reply to a card. It reports whether it took the message.
@@ -86,6 +87,9 @@ func (h *Handler) cardReply(ctx context.Context, m *botapi.Message, l updates.Li
 	switch a.Type {
 	case "approval":
 		h.send(ctx, l.ChatID, reply{text: TextCardReplyApproval})
+		return true
+	case "questions":
+		h.send(ctx, l.ChatID, reply{text: TextCardReplyQuestions})
 		return true
 	case "question":
 		if text != "" {

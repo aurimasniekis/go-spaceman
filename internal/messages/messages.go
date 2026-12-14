@@ -458,23 +458,41 @@ type HumanNotice struct {
 type Inbox struct {
 	Messages []*Message    `json:"messages"`
 	Human    []HumanNotice `json:"human_responses"`
+	// More is set by FetchPage when items beyond the page may be waiting.
+	More bool `json:"-"`
 }
+
+// FetchCap is the most waiting items of each kind one fetch reads.
+const FetchCap = 100
 
 // Fetch returns a run's waiting items and marks the stored ones available (delivered by fetching).
 func (svc *Service) Fetch(ctx context.Context, rc Recipient) (*Inbox, error) {
+	return svc.FetchPage(ctx, rc, FetchCap)
+}
+
+// FetchPage is Fetch limited to the first limit messages and the first limit human responses (oldest first). Only the
+// items it returns are marked delivered: the rest stay stored (and pending), so the notifier still notices them. More
+// says items beyond the page may be waiting.
+func (svc *Service) FetchPage(ctx context.Context, rc Recipient, limit int) (*Inbox, error) {
+	limit = min(max(limit, 1), FetchCap)
 	if svc.fetched != nil && rc.RunID != "" {
 		svc.fetched(rc.RunID)
 	}
 	out := &Inbox{Messages: []*Message{}, Human: []HumanNotice{}}
 	err := svc.s.W().TxNamed(ctx, "messages.fetch", func(tx *store.Tx) error {
-		rows, err := tx.Q.ListMessagesFor(ctx, rc.listParams(svc.now()))
+		rows, err := tx.Q.ListMessagesFor(ctx, rc.listParams(svc.now(), FetchCap))
 		if err != nil {
 			return err
 		}
+		out.More = len(rows) >= FetchCap
 		var stored []string
 		for _, r := range rows {
 			if sentBy(r, rc.RunID) {
 				continue // a run never receives its own messages (role or control broadcast)
+			}
+			if len(out.Messages) >= limit {
+				out.More = true
+				break
 			}
 			if r.State == Stored {
 				stored = append(stored, r.ID)
@@ -492,12 +510,13 @@ func (svc *Service) Fetch(ctx context.Context, rc Recipient) (*Inbox, error) {
 				}
 			}
 		}
-		ns, err := tx.Q.ListHumanNotificationsFor(ctx, db.ListHumanNotificationsForParams{SpaceID: rc.SpaceID, RunID: rc.RunID, IsControl: b2i(rc.Control), Lim: 100})
+		ns, err := tx.Q.ListHumanNotificationsFor(ctx, db.ListHumanNotificationsForParams{SpaceID: rc.SpaceID, RunID: rc.RunID, IsControl: b2i(rc.Control), Lim: FetchCap})
 		if err != nil {
 			return err
 		}
+		out.More = out.More || len(ns) >= FetchCap || len(ns) > limit
 		var pending []string
-		for _, n := range ns {
+		for _, n := range ns[:min(len(ns), limit)] {
 			h := HumanNotice{ID: n.ID, ActionID: n.ActionID, Title: n.Title, Type: n.Type, Kind: n.Kind, Outcome: n.Outcome, At: time.UnixMicro(n.CreatedAt).UTC()}
 			if n.RouteReason != "" {
 				h.OriginalRun, h.RequesterRole, h.RoutedFrom, h.RouteReason = n.OriginalRun, n.RequesterRole, n.RoutedFrom, n.RouteReason
@@ -552,10 +571,10 @@ func (svc *Service) AckRun(ctx context.Context, actor audit.Actor, rc Recipient,
 	})
 }
 
-// listParams selects the due messages addressed to the recipient (at most 100).
-func (rc Recipient) listParams(now time.Time) db.ListMessagesForParams {
+// listParams selects the due messages addressed to the recipient (at most lim).
+func (rc Recipient) listParams(now time.Time, lim int64) db.ListMessagesForParams {
 	return db.ListMessagesForParams{SpaceID: rc.SpaceID, Now: micros(now), RunID: rc.RunID, Role: rc.Role, IsControl: b2i(rc.Control),
-		InstanceID: rc.InstanceID, Lim: 100}
+		InstanceID: rc.InstanceID, Lim: lim}
 }
 
 // addressedTo reports whether a run is a recipient of a message.
@@ -580,7 +599,7 @@ func addressedTo(m db.Message, rc Recipient) bool {
 func (svc *Service) Waiting(ctx context.Context, rc Recipient, since time.Time) (bool, error) {
 	spaceID, runID, control := rc.SpaceID, rc.RunID, rc.Control
 	q := svc.s.R()
-	msgs, err := q.ListMessagesFor(ctx, rc.listParams(svc.now()))
+	msgs, err := q.ListMessagesFor(ctx, rc.listParams(svc.now(), 100))
 	if err != nil {
 		return false, err
 	}
@@ -606,7 +625,7 @@ func (svc *Service) Waiting(ctx context.Context, rc Recipient, since time.Time) 
 // were created (or became due) if they never were. At most 100 are read. The control watchdog uses it (ADR-0099).
 func (svc *Service) Unacknowledged(ctx context.Context, rc Recipient) ([]time.Time, error) {
 	runID := rc.RunID
-	msgs, err := svc.s.R().ListMessagesFor(ctx, rc.listParams(svc.now()))
+	msgs, err := svc.s.R().ListMessagesFor(ctx, rc.listParams(svc.now(), 100))
 	if err != nil {
 		return nil, err
 	}

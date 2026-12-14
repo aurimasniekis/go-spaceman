@@ -22,7 +22,7 @@ Code's own question picker (`AskUserQuestion`) or plan mode (`EnterPlanMode`); s
 | `spaceman_inbox_get` | Read an item and its attachments | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_inbox_add` | Add a finding or request to the inbox | ✓ | ✓ | ✓ | |
 | `spaceman_inbox_set_status` | Defer, reject, mark done or link an item | ✓ | | | |
-| `spaceman_tasks_list` | The queue in order, with eligibility reasons | ✓ | ✓ | ✓ | ✓ |
+| `spaceman_tasks_list` | The queue's tasks with their queue position and eligibility reasons | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_task_get` | Read a task | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_queue_next` | The next eligible task and why others were skipped | ✓ | | | |
 | `spaceman_roles_list` | The space's roles: kind, description (and whether it is the space role's or the template's), template, effective harness and model; never prompts, settings, skills or accounts | ✓ | | | |
@@ -83,6 +83,61 @@ Rules that apply to every tool:
 - **Accountable.** Everything a run changes is in the audit log under the run's ID.
 - **Nothing is accepted automatically.** A worker can mark its task ready for review; control or an operator decides
   when it is done.
+
+## Compact results, paging and field selection
+
+Agents read these results with their context, so SpaceMan keeps them small. Every list tool returns **one page of compact
+rows**, and every tool that changes something **acknowledges** it with the id, the new state and the key fields instead of
+echoing the whole object. The arguments are the same on every tool:
+
+| Argument | On | Meaning |
+|---|---|---|
+| `limit` | list tools | Rows per page: 20 by default (`spaceman_messages`: 50; `spaceman_inbox_list`: at most 50), at most 100. |
+| `cursor` | list tools except `spaceman_messages` | The `next_cursor` of the previous page. Pass it with the same other arguments: a cursor of another space, tool or filter, or a made-up one, is refused as invalid. |
+| `view` | list tools and changes | `summary` (the default) or `full`. Summary rows leave out long text (bodies, objectives, acceptance criteria, results, request and response schemas); `full` returns every field, as the tool did before. |
+| `fields` | list, get and change tools | An allow-list of top-level field names. It replaces the view's fields; the `id` is always kept. A name that is not a field of the object is refused, and the error lists the available names; a field the object has but that is empty in every row is not an error, it is just absent. |
+
+A list result is `{"<items>": [...], "total": N, "view": "summary", "next_cursor": "..."}`. `total` counts every row the
+filters match (`total_at_least` instead when the tool loads a capped number of rows, as `spaceman_xspace_list` does at 500 and `spaceman_runs_list` does at 100),
+and `next_cursor` is missing on the last page. The array is named after what the tool lists: `items`
+(inbox, scheduled messages, discoverable spaces, custom human types, knowledge bases), `tasks`, `actions`, `runs`,
+`roles`, `worktrees`, `repositories`, `requests`, `messages` and `open_conflicts`.
+
+**Paging is stable.** Each list is ordered by a key a row keeps for its whole life, then by its id: tasks oldest first
+(by id, which is creation order), the inbox, human actions, cross-space requests and runs newest first, scheduled
+messages by delivery time, memory conflicts by creation time, and the catalogs by slug or name. The cursor carries the
+key and id of the last row returned, and the next page holds the rows that sort after it. Nothing depends on a row's place
+among the others, so the guarantee is:
+
+- a row that is in the list from the first page to the last is returned **exactly once**, whatever changes between
+  pages (tasks moved in the queue, created, cancelled or moved in and out of a `status` filter; actions answered or
+  withdrawn; messages acknowledged);
+- a row that leaves the list is not returned after it left, and a row that joins it shows up only if it sorts after the
+  cursor (a new task does; a new action in a newest-first list does not).
+
+`spaceman_tasks_list` is therefore **not** in queue order: each row's `position` is its place in the queue's order (1 is
+next), and you can sort by it once you have the pages you need. A renamed role counts as removed and added again.
+
+- `spaceman_messages` has no cursor: it returns the oldest unacknowledged messages (`limit`, default 50, at most 100) and
+  `more`. Acknowledge the ones you handled with `spaceman_message_ack` and call it again. Only the messages returned
+  count as delivered; the rest stay waiting and are still noticed.
+
+- `spaceman_tasks_list` also takes `status` and `role`; its rows hold the id, title, status, priority, assignee,
+  eligibility reasons and version. Read the objective, acceptance criteria and result with `spaceman_task_get`, or ask
+  for them with `fields`.
+- `spaceman_inbox_list`, `spaceman_human_list`, `spaceman_xspace_list` and `spaceman_message_scheduled` leave out the
+  body, request, response and reply; `spaceman_messages` keeps each message's body, since reading it is the point of
+  the tool, and lists `human_responses` in full.
+- `spaceman_human_types` leaves out the request and response schemas: `slug` returns that one type with its schemas.
+- `spaceman_worktrees_prune` without `apply` lists its candidates as summary rows too.
+- Get tools (`spaceman_task_get`, `spaceman_inbox_get`, `spaceman_human_get`, `spaceman_xspace_get`) return the whole
+  object unless `fields` narrows it.
+- The tools that change something return a small acknowledgement: `spaceman_task_create`, `spaceman_task_set_status` and
+  `spaceman_task_resume` the task's id, title, status, assignee and version; `spaceman_inbox_add` and
+  `spaceman_inbox_set_status` the item's id, title, status, link and version; `spaceman_worker_launch` the `run_id`,
+  `task_id`, role and the task's new status (`view: "full"`: `run_id` and the whole task); `spaceman_worker_stop` the
+  run's id, role and new state; the message and cross-space tools the message's or request's id, state and version.
+  `view: "full"` returns the whole object where a caller needs it.
 
 ## Attaching files
 
