@@ -145,7 +145,7 @@ Three tools, for **every run kind**: control, worker, KB, dreamer and diagnostic
 | `kind` | `workflow_run` \| `check_suite` \| `pull_request` \| `pull_request_review` \| `event` | What to wait for (fixed list) |
 | `repository` | `owner/name` | Required except for `event`; `GitHubRepositoryPattern` |
 | `head_sha` | 40 hex | The commit (`workflow_run`, `check_suite`); the reliable key for "CI of this push" |
-| `pull_request` | integer | The PR number: for CI kinds, runs that list this PR (weaker than `head_sha`, §5.4); for PR kinds, required |
+| `pull_request` | integer | The PR number: for CI kinds, runs that list this PR (weaker than `head_sha`, §5.4; forward only, no lookback, §5.3); for PR kinds, required |
 | `run_id` | integer | One workflow run (`workflow_run.id`): wait for that run, including a re-run of it |
 | `workflows` | up to 10 entries | `workflow_run` only: wait until **each** listed workflow has completed for the commit (§5.4). An entry with a `/` is a workflow **file path** (`.github/workflows/ci.yml`, matched against `workflow_run.path`, unique in a repository); otherwise a workflow **name** (not unique: §5.4). Empty: the first completion |
 | `app` | slug | `check_suite` only: e.g. `github-actions` |
@@ -153,7 +153,7 @@ Three tools, for **every run kind**: control, worker, KB, dreamer and diagnostic
 | `subject`, `filters` | Pulse subject, up to 10 `template.Filter` | `event` only: a generic matcher (ops eq, ne, in, exists, absent, prefix; paths under `data.`), evaluated only on events the subscription **accepted** (§5.1) |
 | `timeout` | Go duration | Required. 1 m to `event_wait_max_minutes` (§8) |
 | `note` | text, ≤ 500 chars | Shown back in the result and in the UI ("then merge and report to control") |
-| `fresh` | bool | CI kinds: ignore what is already known about the matched runs; only a new run or a higher attempt counts (§5.3). Use right after asking for a re-run |
+| `fresh` | bool | CI kinds: ignore what is already known about the matched runs; only a new run or a higher attempt counts (§5.3); `check_suite` has no attempt, so there it counts only a completion first received after the call. Use right after asking for a re-run |
 | `min_attempt` | integer | `run_id` only: count a completion only from this attempt on (an alternative to `fresh` when the agent knows the attempt) |
 
 Exactly one key among `head_sha`, `pull_request`, `run_id` is required for the CI kinds. Validation is strict (unknown fields
@@ -217,11 +217,11 @@ timeout still runs).
 
 **Coverage can change while a wait is open** (§11 B). When a subscription is **disabled**, **deleted**, or updated so that
 it no longer covers a wait (a new subject, repository or owner variable, a new definition version), the same write
-transaction (`UpdateSubscription` / `DeleteSubscription`, `internal/events/subscriptions.go` :346 / :480) re-checks
+transaction (`UpdateSubscription` / `DeleteSubscription`, `internal/events/subscriptions.go` :346 / :480, and the template publish's `moveFollowers`, `internal/events/templates.go` :366, which moves follow-latest subscriptions to the new version) re-checks
 every open wait it covered (`event_waits.covered_by`, §7) against the space's other enabled subscriptions, and resolves the
 ones no longer covered with outcome **`uncovered`**: the result says "the subscription `<name>` that delivered these
 events was disabled/deleted/changed; SpaceMan can no longer tell you; check it yourself or ask control". A wait still
-covered by another subscription stays open and its `covered_by` is updated. A space pause with `while_paused: stop` and
+covered by another subscription stays open and its `covered_by` is updated. One helper, `eventwaits.RecheckCoverage`, serves all three writers (T1b). A space pause with `while_paused: stop` and
 a failing connection are **not** loss of coverage (temporary; durable events wait in the stream): those waits run on and
 time out if nothing arrives, and the timeout result names the paused or failing subscription.
 
@@ -266,7 +266,7 @@ instead of counting twice.
 redelivery records `duplicate` and re-runs `Observe`), **at most 5 times** per event and subscription (the delivery's
 `attempt`, `ingest.go` :107–111). From the 5th attempt on, `Observe` failures are logged (event ID and subscription, no
 payload), counted (`spaceman_event_wait_observe_failures_total`) and the event is acknowledged: ingestion never stalls on
-the wait feature, and an unmatched wait at worst runs to its timeout. A failure confined to one wait (an unreadable
+the wait feature, and an unmatched wait at worst runs to its timeout. **Core subscriptions** cannot be nak'd (core NATS never redelivers, `internal/events/core.go` :115–120), so there `Observe` never returns an error to `Process`: it logs, counts and returns nil, and the event is acknowledged as usual. A failure confined to one wait (an unreadable
 matcher row) never fails the event: that wait is resolved with outcome `error` ("SpaceMan could not evaluate this wait;
 check it yourself") and the others are evaluated as usual.
 
@@ -287,17 +287,15 @@ Matching only reads fixed fields; it never renders free text.
   never in a gap. If the lookback satisfies the matcher, the call returns `matched` at once (§3.1). A PR fact whose last
   state is `closed` or `merged` answers a `closed`/`merged` wait at once; a later `reopened` event replaces the fact, so a
   reopened PR is not reported as closed.
-- **Unpinned matchers** (`pull_request` number with non-terminal actions, reviews, `event`) look forward only, cut by
-  **central's receive time**, never Pulse's `ce-time` (no clock skew between Pulse and central): an event counts when
-  its **first** delivery to this space (the earliest `event_deliveries` row of its event ID across the space's
-  subscriptions) is at or after the wait's creation, and its origin is `live` or `redelivery`. A replay or a late
+- **Unpinned matchers** (CI kinds by `pull_request` number, PR actions other than the terminal ones, reviews, `event`) look forward only, cut by
+  **central's receive time**, never Pulse's `ce-time` (no clock skew between Pulse and central): an event counts when its **first** delivery to this space is at or after the wait's creation, and its origin is `live` or `redelivery`. The first delivery is `SELECT MIN(at) FROM event_deliveries WHERE event_id = ? AND subscription_id IN (SELECT id FROM event_subscriptions WHERE space_id = ?)`: `event_deliveries` has no `space_id`, so the space's subscription list is the scope, and `ix_event_deliveries_event` (`subscription_id, event_id`, migration 0025) serves it; no index is added. `at` is central's write time. A replay or a late
   redelivery of an event first received before the wait does not resolve it.
 - **Re-runs.** The default workflow template sees only `completed`, so after a re-run the lookback would still find the
   previous attempt's conclusion. Two ways out, neither a time cut:
   - **`min_attempt`** (with `run_id`) is the precise form: count only attempt ≥ N, **through the lookback too**, so a
     re-run that already completed before the call is found at once, and one still running is waited for. The agent knows
     N from the re-run it asked for (the previous attempt + 1).
-  - **`fresh: true`** (any CI matcher) stores, at creation, the attempt of every run the matcher already knows
+  - **`fresh: true`** (any CI matcher) stores, at creation, the attempt of every run the matcher already knows (`check_suite` has no attempt: there `fresh` stores nothing and only drops the lookback, so a re-requested suite's new completion, a new event first received after the call, counts)
     (`after_attempts`, §7); a completion then counts only for a run not known at creation or with a **higher attempt**.
     Its limit: a re-run that **completed before the call** is already in the stored attempts and is not counted, and the
     wait runs to its timeout. The prompts therefore say: call right after asking for the re-run, prefer `min_attempt` with
@@ -319,7 +317,7 @@ Matching only reads fixed fields; it never renders free text.
   tell; the tool description and prompts recommend paths. "All CI green" without entries cannot be known from events
   (each GitHub Actions workflow run is its own check suite, and the set of required checks lives in branch protection,
   which events don't carry); §11 Q10.
-- `check_suite`: as `workflow_run` with `head_sha`, optional `app`.
+- `check_suite`: as `workflow_run` with `head_sha`, optional `app`; no attempt, so `fresh` and re-requests work by receive time (§5.3, §7).
 - `pull_request`: the PR's `pull_request.<action>` in `actions` (`merged` = `closed` with `pull_request.merged`); terminal
   actions also through the lookback (§5.3).
 - `pull_request_review`: a submitted review on the PR whose state is in `actions` (forward only).
@@ -441,9 +439,7 @@ CREATE TABLE event_wait_coverage (                      -- §4 (3): a repository
 
 - **Fact order.** `event_facts` is written for the four GitHub kinds only and keeps the newest state per object, ordered by
   `(attempt, status rank, received_at)` with status rank requested < in_progress < completed: a higher attempt always
-  replaces; within an attempt a later status replaces; an equal `(attempt, status)` (a redelivery) is a no-op. Pulse's
-  `ce-time` is not used. For a PR, each `pull_request` event replaces the fact (`pr_state` from `action` and
-  `pull_request.merged`), ordered by `received_at`.
+  replaces; within an attempt a later status replaces; an equal `(attempt, status)` from the **same event ID** (a redelivery) is a no-op; from a different event ID it replaces the fact when its **first** receive time (§5.3's cut) is later than the stored `received_at`, so a redelivered older event never replaces a newer one. `check_suite` has no attempt (testdata `pulse-github-check_suite-completed.json`; only `workflow_run` carries `run_attempt`), so a re-requested suite's new completion is such an event. Pulse's `ce-time` is not used. For a PR, each `pull_request` event replaces the fact (`pr_state` from `action` and `pull_request.merged`) when its first receive time is later.
 - Pruned after 72 h by `internal/retention`. Free text (`name`, `path`) is bounded (200 chars). `event_wait_coverage` is
   upserted at most once an hour per key and kept 30 days.
 - Resolved waits are kept 30 days for the UI and audit, then deleted by retention. Space purge cascades.
@@ -504,13 +500,13 @@ kind `background`) and its instance has an open wait: a derived field, not a new
   the stops that park a limit wait or precede an account switch, switch-back or relocation (§1.3), so the predicate is
   explicit. In one write transaction, `eventwaits.SettleInstance(space, instance)` cancels the instance's open waits with
   `end_reason ended` only when **all** of these hold:
-  1. no run of the instance is desired `running` or observed `pending`, `starting`, `running`, `stopping` or `unknown`;
+  1. no run of the instance is live by `fleet.Live(observed)` (`internal/fleet/runs.go` :1379: observed `pending`, `starting`, `running`, `stopping` or `unknown`); `desired` is not used, because a run that exits, fails or is lost keeps `desired = running` (`runs.go` :1377–1378);
   2. no `limit_waits` row of the instance is `waiting` or `resuming`;
-  3. no `account_switches` row of the instance is `pending` or `parked`;
+  3. no `account_switches` row of the instance is `pending`, `parked` or `resumed` (the states of `ux_account_switches_active`, migrations 0055, 0071, 0074);
   4. no `relocations` row of the space is active (`state NOT IN ('done','checked','failed','cancelled')`);
   5. the instance is not control's (control's waits end only with the space).
 
-  It is called from `OnRunEnded` (after commit, in its own transaction), from every transition that can make the predicate
+  Unread `instance` messages of the instance at that point (a result written while the run was live and not yet read) move to `control` in the same transaction, with the route reason `instance_ended` (a new value beside `requester_ended` and `run_ended`, `internal/messages/messages.go` :440), so no result is lost. It is called from `OnRunEnded` (after commit, in its own transaction), from every transition that can make the predicate
   true later (a limit wait released, cancelled or failed; an account switch failed, fell back or cancelled; a relocation
   finished, failed or cancelled), and once at central start for instances with open waits. A predicate that is false now
   is re-checked at those transitions, so no polling is added. T2a tests each case with a wait open at the moment of the
@@ -582,7 +578,7 @@ same day.
 The risky core (T1b, T2a) is kept apart from the low-risk groundwork (T1a) and the surface (T3–T6, T8). T7 (parking) is
 dropped (§11 Q6).
 
-**Dependencies.** T1a first. T1b after T1a. T8 after T1a (parallel with T1b). T2a after T1b. T3 after T1b; its unit tests
+**Dependencies.** T1a first. T1b after T1a. T8 after T1b (parallel with T2a). T3 after T1b; its unit tests
 need nothing more, and its end-to-end test ("a worker calls the tool, an event arrives, `spaceman_messages` returns the
 result") lands after T2a (if T3 is ready first, the e2e moves to T2a's follow-up, never into T2a). T2b after T2a. T4 after
 T1b and T2b (`Run.waits`). T5 after T4. T6 last. T2a's own e2e drives `eventwaits.Create` directly, not the tool, so T2a
@@ -594,7 +590,7 @@ does not wait for T3.
   and coverage only. `template.Bound.InScope`. The `Observe` call at the end of `events.Process` after the delivery is
   recorded (§5.1), with its own depth check, idempotence under redelivery and the 5-attempt failure bound and metric.
   Retention of facts and coverage.
-- Tests: fact order (attempt, status, received time; a redelivery is a no-op; an older attempt never replaces); PR state
+- Tests: fact order (attempt, status, received time; a redelivery is a no-op; an older attempt never replaces; a check-suite re-request with a new event ID replaces the fact, and a redelivered older completion does not); PR state
   (closed, merged, reopened); filtered events write facts, quarantined (invalid, too deep, bind failure) never; a too-deep
   filtered event writes nothing and its delivery outcome stays `filtered`; an `Observe` failure naks up to the bound and
   then acks; a crash between `deliver` and `Observe` (hook) recovers on redelivery.
@@ -607,17 +603,16 @@ does not wait for T3.
   terminal PR states, `fresh`/`min_attempt` and insert in one transaction), matching inside `Observe` per kind (§5.4,
   paths and names), the `event` kind on accepted events only, forward-only cut by first receive time, `Cancel`, `List`,
   `Get`; resolution (`matched`, `timed_out`, `uncovered`, `cancelled`, `error`) with the version check; the
-  `event_waits` deadline (`Next`/`Due`) wired in `app/central.go`; coverage re-check in `UpdateSubscription` and
-  `DeleteSubscription` (decision B); retention of resolved waits; audit and change feed. Resolution calls a delivery hook
+  `event_waits` deadline (`Next`/`Due`) wired in `app/central.go`; coverage re-check through `eventwaits.RecheckCoverage`, called from `UpdateSubscription`, `DeleteSubscription` and `moveFollowers` (decision B); retention of resolved waits; audit and change feed. Resolution calls a delivery hook
   that T2a fills (a test fake here). **`docs/THREAT_MODEL.md` row** (next free T-number): waits over filtered events (fixed
   kinds: repository scope, fixed fields; `event`: accepted only, fixed summary), coverage, limits.
 - Tests: every kind's matcher on derived payloads (`internal/events/template/testdata` samples); lookback race (an event
   committed between a read and the insert, injected with a hook); same event twice, through two subscriptions, as a
   replay of an old event and as a late redelivery (unpinned: no match); timeout racing a match; fail fast; `workflows`
-  progress by path and by an ambiguous name; `fresh` and `min_attempt` with a re-run completing before and after the call;
+  progress by path and by an ambiguous name; a PR-number CI wait ignores an earlier push's completed run (forward only); `check_suite` with `fresh` counts a re-requested suite's new completion, not one completed before the call; `fresh` and `min_attempt` with a re-run completing before and after the call;
   terminal PR lookback and reopen; coverage (repository var, owner var, account-wide with and without evidence, custom
   definitions, disabled and core subscriptions); `event` kind ignores filtered events and non-GitHub subjects use the full
-  filter set; `uncovered` on disable, delete and a scope change, and not when another subscription still covers; a bad
+  filter set; `uncovered` on disable, delete, a scope change and a template publish that narrows a follow-latest subscription (`moveFollowers`), and not when another subscription still covers; a bad
   matcher row resolves `error` without failing the event; limits; purge cascade.
 - **Why hard:** exactly-once resolution and the lookback/insert ordering must hold under concurrent ingestion and
   restarts, inside the ingestion path.
@@ -625,14 +620,13 @@ does not wait for T3.
 
 ### T2a — Delivery to the instance and the end of an instance (implementor-hard)
 
-- Messages: the `instance` target (migration rebuilding `messages` with the widened CHECK), `ListMessagesFor` and every
-  caller (notifier, `spaceman_messages`, unread counts) passing the run's instance; the result message (§6.3) with dedup;
+- Messages: the `instance` target (migration rebuilding `messages` with the widened CHECK), `ListMessagesFor` (a new `instance_id` argument) and every caller passing the run's instance: the notifier, `spaceman_messages`, unread counts. Every `to_kind` switch and check also takes `instance`: `ParseTo` (`internal/messages/messages.go` :151) keeps refusing it (system-only, never an agent's `to`); the reply and routing switches (`messages.go` :543, :595) and the `operators` branch (:661); the visibility predicate `isRecipient` (`internal/messages/tools.go` :74), which gates get, reply and mark-read by ID, so an instance message is visible to its instance's runs; `internal/xspace/requests.go` :997–1000 (`message` takes `toKind`; its callers choose control or run and need no change, but the enum does); the `to_kind` enum on `Message` (`messages.go` :42), `api/openapi.json` (both `to_kind` enums, :12980 and :13937; `make api`), `web/src/api/schema.gen.ts` (:10296, :10631), and the web views that show a recipient (`web/src/features/messages/MessageDetail.tsx`, `web/src/routes/spaces.$spaceId.messages.tsx`) so an `instance` message displays. the result message (§6.3) with dedup;
   control's waits to `control`. `SettleInstance` with the §9.3 predicate, called from `OnRunEnded`, the limit-wait,
   account-switch and relocation terminal transitions, and a start-up pass.
 - Tests: an `instance` message is read by a later run of the instance and by no other instance; a result written while the
   old run is stopping for an account switch is read by the new run; for each relaunch path (limit-wait park and resume,
   account switch, switch-back, watchdog restart, relocation) a wait open at the stop survives; for each final end (stop by
-  control, operator, auto-stop, exit, lost) it is cancelled; a limit wait released later cancels then; app e2e with a
+  control, operator, auto-stop, exit, lost) it is cancelled; a limit wait released later cancels then; a result unread when the instance ends moves to `control` with `instance_ended`; app e2e with a
   scripted node driving `eventwaits.Create`: the worker idles, a fake event arrives, the notice is typed,
   `spaceman_messages` returns the result; a control stopped by idle stop is auto-started by its result.
 - **Why hard:** the `messages` table rebuild and every path that ends or relaunches a run (ADR-0079, -0090, -0099, -0118,
@@ -690,8 +684,7 @@ does not wait for T3.
 ### T8 — Progress template (implementor-medium)
 
 - A built-in `github-workflow-run-progress` template on `evt.github.{{vars.account_key}}.webhook.workflow_run.*` with the
-  `repository` / `owner` scope variables, marked **facts only**: `Process` records its events as `filtered` with the
-  reason "facts only (event waits)" after `Observe` has written the fact, and never makes an item. The marker is a new
+  `repository` / `owner` scope variables, marked **facts only**: `Process` records its events as `filtered` with the reason "facts only (event waits)" in the filter step, as for any filtered event; `Observe` then runs at the end (§5.1) and writes the fact, and the event never makes an item. The marker is a new
   definition field honoured by `Apply`; template docs, the template catalog page and the coverage rule (§4) updated.
 - Tests: requested → in_progress → completed facts for a re-run; no inbox item ever; coverage of a `workflow_run` wait
   through it alone.

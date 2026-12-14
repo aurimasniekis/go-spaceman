@@ -9610,19 +9610,16 @@
   2. **Only for events the space receives.** A wait is accepted when an enabled subscription of the space covers its
      subject and its repository (the subscription's repository or owner scope, or, for an account-wide subscription, an
      event of that repository seen through it in the last 30 days); otherwise the call is refused with a text that names
-     the missing subscription and how to get it. When coverage goes (a subscription disabled, deleted or changed), open
-     waits with no other cover resolve as `uncovered`.
+     the missing subscription and how to get it. When coverage goes (a subscription disabled, deleted or changed by an update or by a template publish that moves it), open waits with no other cover resolve as `uncovered`.
   3. **Matching after the delivery is recorded.** At the end of `Process`, after the item (if any) and the delivery row
-     are written, `Observe` records the event's fact (the newest state per workflow run, check suite or pull request,
-     ordered by attempt and status, kept 72 h) and matches the space's open waits in one transaction. Quarantined events
+     are written, `Observe` records the event's fact (the newest state per workflow run, check suite or pull request, ordered by attempt and status (a check suite has no attempt: §7 gives its rule), kept 72 h) and matches the space's open waits in one transaction. Quarantined events
      never reach it; it applies the depth limit itself to filtered events. The fixed GitHub kinds see accepted and
      filtered events inside the subscription's repository scope (so "wait for green" works with the default
      failure-only CI subscription); the `event` kind sees only accepted events. `Observe` is idempotent under
      redelivery and naks at most 5 times per event before it gives up on the wait side, so ingestion never stalls on it.
   4. **Races.** A matcher pinned to a commit or a run, and a terminal PR state, is first checked against the facts in the
      transaction that creates the wait, so an event that already arrived resolves the call at once and none falls in a gap.
-     Other matchers count only events first received by central after the wait was created (central's clock, not
-     Pulse's). Re-runs use `min_attempt` or `fresh`, or the progress template (facts only, never an item).
+     Other matchers count only events first received by central after the wait was created (central's clock, not Pulse's). That includes CI waits keyed by a pull request number, which are forward only, with no lookback. Re-runs use `min_attempt` or `fresh`, or the progress template (facts only, never an item).
      SpaceMan never queries GitHub.
   5. **Durable, exactly once.** A wait is a row in central (`event_waits`), owned by the agent instance, resolved once
      (matched, timed out, uncovered, cancelled or error) with a version check; its timeout is one deadline on the shared
@@ -9636,9 +9633,7 @@
   7. **Lifecycle.** A live idle run whose instance has an open wait shows as *waiting for an event* (a derived field;
      `status` stays the program's) and spends no tokens; it keeps its slot (no parking). The hand-back and stuck reminders
      and auto-stop after hand-back hold while a wait is open; control's idle stop is unchanged (the result auto-starts
-     control). An instance's waits are cancelled only when it has ended for good: no live or wanted run, no active limit
-     wait, no pending account switch, no active relocation of the space, and not control; this is checked in a
-     transaction at every run end and at each transition that can make it true later.
+     control). An instance's waits are cancelled only when it has ended for good: no live run (`fleet.Live`, not `desired`, since a run that exits, fails or is lost keeps `desired = running`), no active limit wait, no `pending`, `parked` or `resumed` account switch, no active relocation of the space, and not control. This is checked in a transaction at every run end and at each transition that can make it true later. Unread results still addressed to the instance move to `control` at that point (`instance_ended`), so a result written and not yet read is not lost.
   8. **Limits:** `event_wait_max_minutes` (default 24 h), `event_waits_per_instance` (10), `event_waits_per_space`
      (100), and 60 creations per instance per hour.
   9. **UI and API:** the run list and workbench show the waiting state, what is awaited, the deadline and a cancel
