@@ -135,6 +135,8 @@ plain text only, so a type can never run code in the UI.
 <Shot name="human-types" alt="Deploy window type with request and response schemas, form metadata, outcomes scheduled and declined, priority high and a 24-hour expiry" caption="A custom type in the catalog" />
 
 - Types are versioned like prompts: you edit a draft and **publish** an immutable version.
+- A type's slug cannot be the name of a built-in type: `question`, `questions`, `approval`, `todo`, `message` and `custom` are reserved,
+  because type permissions name the built-in types by those words. Type permissions accept a custom type's ID or its slug.
 - A space enables a type under **Human actions → Types**: following the latest version or pinned to one, and
   optionally under its own label as a variant.
 - People choose an enabled type when creating an action; agents find them with `spaceman_human_types`.

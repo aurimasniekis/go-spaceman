@@ -1,6 +1,6 @@
 # Design note: agents wait on external events through SpaceMan (ADR-0123)
 
-- **Status:** accepted, 2026-12-14. Design only; nothing is implemented. The operator answered §11 on 2026-12-14 (every
+- **Status:** accepted, 2026-12-14; implemented in v0.1.27 (T1a to T8, §12). The evidence is TRACEABILITY SM-EVT-020. The operator answered §11 on 2026-12-14 (every
   question takes its recommended default except Q11 and Q12, see §11), and control decided the three questions raised in
   review (§11 A–C). This revision also answers the design review of the first draft.
 - **Base:** `next/v0.1.27` at f597e3b6 (v0.1.26). Every **[code]** fact below was read there.
@@ -184,7 +184,7 @@ completed") and result.
 
 ### 3.3 `spaceman_wait_cancel`
 
-Input `{wait_id}` (the `ewt_…` ID); returns `{id, state, label}`. A run cancels its own instance's waits; control any in its space. A cancelled wait sends no message.
+Input `wait_id` (the `ewt_…` ID, the same value as the `id` that `spaceman_wait_for` and `spaceman_waits_list` return); returns `id`, `state` and `label`. A run cancels its own instance's waits; control any in its space. A cancelled wait sends no message.
 
 ### 3.4 Catalog visibility
 
@@ -295,11 +295,13 @@ Matching only reads fixed fields; it never renders free text.
   - **`min_attempt`** (with `run_id`) is the precise form: count only attempt ≥ N, **through the lookback too**, so a
     re-run that already completed before the call is found at once, and one still running is waited for. The agent knows
     N from the re-run it asked for (the previous attempt + 1).
-  - **`fresh: true`** (any CI matcher) stores, at creation, the attempt of every run the matcher already knows (`check_suite` has no attempt: there `fresh` stores nothing and only drops the lookback, so a re-requested suite's new completion, a new event first received after the call, counts)
+  - **`fresh: true`** (any CI matcher) stores, at creation, the attempt of every run the matcher already knows
     (`after_attempts`, §7); a completion then counts only for a run not known at creation or with a **higher attempt**.
+    A `check_suite` has no attempt: there `fresh` stores nothing and only drops the lookback, so a re-requested suite
+    counts once its new completion is first received after the call.
     Its limit: a re-run that **completed before the call** is already in the stored attempts and is not counted, and the
     wait runs to its timeout. The prompts therefore say: call right after asking for the re-run, prefer `min_attempt` with
-    `run_id`, and the timeout result says "a newer attempt may have finished before you asked".
+    `run_id`, and the timeout result says that, with `fresh`, "a newer attempt that finished before you asked is not counted".
   - With the **progress template** (T8, §11 Q11), a re-run's `requested`/`in_progress` event moves the fact back to
     `in_progress` with the new attempt, so the plain lookback waits correctly with no flag.
 - **No query to GitHub.** Central has no GitHub credentials (§1.1); a state SpaceMan never received (an event older than
@@ -622,7 +624,7 @@ does not wait for T3.
 
 ### T2a — Delivery to the instance and the end of an instance (implementor-hard)
 
-- Messages: the `instance` target (migration rebuilding `messages` with the widened CHECK), `ListMessagesFor` (a new `instance_id` argument) and every caller passing the run's instance: the notifier, `spaceman_messages`, unread counts. Every `to_kind` switch and check also takes `instance`: `ParseTo` (`internal/messages/messages.go` :151) keeps refusing it (system-only, never an agent's `to`); the reply and routing switches (`messages.go` :543, :595) and the `operators` branch (:661); the visibility predicate `isRecipient` (`internal/messages/tools.go` :74), which gates get, reply and mark-read by ID, so an instance message is visible to its instance's runs; `internal/xspace/requests.go` :997–1000 (`message` takes `toKind`; its callers choose control or run and need no change, but the enum does); the `to_kind` enum on `Message` (`messages.go` :42), `api/openapi.json` (both `to_kind` enums, :12980 and :13937; `make api`), `web/src/api/schema.gen.ts` (:10296, :10631), and the web views that show a recipient (`web/src/features/messages/MessageDetail.tsx`, `web/src/routes/spaces.$spaceId.messages.tsx`) so an `instance` message displays. the result message (§6.3) with dedup;
+- Messages: the `instance` target (migration rebuilding `messages` with the widened CHECK), `ListMessagesFor` (a new `instance_id` argument) and every caller passing the run's instance: the notifier, `spaceman_messages`, unread counts. Every `to_kind` switch and check also takes `instance`: `ParseTo` (`internal/messages/messages.go` :151) keeps refusing it (system-only, never an agent's `to`); the reply and routing switches (`messages.go` :543, :595) and the `operators` branch (:661); the visibility predicate `isRecipient` (`internal/messages/tools.go` :74), which gates get, reply and mark-read by ID, so an instance message is visible to its instance's runs; `internal/xspace/requests.go` :997–1000 (`message` takes `toKind`; its callers choose control or run and need no change, but the enum does); the `to_kind` enum on `Message` (`messages.go` :42), `api/openapi.json` (both `to_kind` enums, :12980 and :13937; `make api`), `web/src/api/schema.gen.ts` (:10296, :10631), and the web views that show a recipient (`web/src/features/messages/MessageDetail.tsx`, `web/src/routes/spaces.$spaceId.messages.tsx`) so an `instance` message displays; the result message (§6.3) with dedup;
   control's waits to `control`. `SettleInstance` with the §9.3 predicate, called from `OnRunEnded`, the limit-wait,
   account-switch and relocation terminal transitions, and a start-up pass.
 - Tests: an `instance` message is read by a later run of the instance and by no other instance; a result written while the

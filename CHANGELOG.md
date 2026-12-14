@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Changed
 
+- **Agents wait for events instead of polling (ADR-0123, T6).** In a space with an enabled event subscription, SpaceMan's orientation tells every run to wait for CI, a check suite, a pull request or another event with `spaceman_wait_for`, end its turn, and not to poll with sleep loops or watch commands. The starter prompts for new installations (implementor, reviewer, planner, kb and control) say the same. Existing installations keep their own role prompts.
+
 - **The admin SpaceMan MCP returns simple results by default.** The read tools of the SpaceMan MCP (`list_spaces`,
   `list_runs`, `get_task` and the rest) returned the API's whole objects, most of it noise for an agent looking up an
   id. Every read tool that answers with a list of objects or one object with an id now takes `view` (`simple` by
@@ -52,20 +54,26 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   `message`, `custom`): creating one is refused, because type permissions and policies name the built-in types by those
   words and a custom type with the same slug would be unreachable there. A custom type created earlier with such a slug
   keeps working and nothing is migrated or refused at start-up; in type permissions that word now means the built-in
-  type, so rename the custom type's slug (create a new type) to give it its own permission.
+  type. To give the custom type its own permission, name it by its ID (type permissions accept an ID or a slug), so no new
+  type is needed.
 - **Questions action follow-ups.** The free-text boxes are named after their question for screen readers, an optional
   single-choice question can be cleared after a choice is picked, a free-text default is capped at 2000 characters, and a
   text reply to a questions card in Telegram gets a hint to use the app link instead of going to the space as a message.
 
 ### Added
 
+- **Agents wait for events instead of polling (ADR-0123, T3).** `spaceman_wait_for` waits for a workflow run, a check suite, a pull request or review, or a generic `event` subject, and returns a wait ID. SpaceMan messages the agent instance when the wait matches, times out or can no longer be told. `spaceman_waits_list` lists the waits (an agent sees its own instance's, control the space's), and `spaceman_wait_cancel` cancels one (its input is `wait_id`, and it returns `id`). The tools exist for every run kind, and only in a space with an enabled event subscription. See the agent event waits guide.
+- **Event waits in the web UI (ADR-0123, T5).** A run that waits for an event shows *waiting for an event* in the run list and the workbench, with what it awaits, its deadline and a cancel action. The Events page has a Waits tab.
 - **Event wait API, CLI and limits (ADR-0123, T4).** `GET /spaces/{space_id}/event-waits` (filters `run_id` and `state`), `GET .../event-waits/{wait_id}` (`run:read`) and `POST .../event-waits/{wait_id}/cancel` (`run:control`, optional `If-Match`), and `spaceman event-waits list|get|cancel`. Three space limits: `event_wait_max_minutes` (default 1,440), `event_waits_per_instance` (10) and `event_waits_per_space` (100), with installation defaults under `limits:`. The `waits` summary on run reads is now shown on live runs only: an ended run of an instance no longer repeats the waits that belong to the run now serving it. Fixes the hand-back check's coverage of a reminded worker that answers by waiting for an event.
 - **Watchdog guards and a `waits` field for event waits (ADR-0123, T2b).** A worker whose agent instance has an open event wait is
   not reminded or reported by the hand-back check, not flagged by the stuck check's idle-failure trigger, not reported by the
   finished-worker notice and not stopped by auto-stop after hand-back: the wait's timeout bounds it, and each clock starts over
   after the result's turn. Run reads (`GetRun`, `ListRuns`) carry a derived `waits` summary (`open`, `next_deadline`, `label`) for the run's
   instance.
-- **`github-workflow-run-progress` template (ADR-0123, T8).** A built-in, facts-only template on `workflow_run.*`: its requested, in_progress and completed events are recorded as filtered deliveries ("facts only (event waits)") and as event facts, never as inbox items, so a re-run in progress is known to event waits. Definitions gain a `facts_only` field.
+- **`github-workflow-run-progress` template (ADR-0123, T8).** A built-in, facts-only template on `workflow_run.*`: its
+  requested, in_progress and completed events are recorded as filtered deliveries ("facts only (event waits)") and as
+  event facts, never as inbox items, so a re-run in progress is known to event waits. Definitions gain a `facts_only`
+  field.
 - **Human action type `questions`: several questions in one action.** `spaceman_human_ask` (and the API and CLI) accept
   `type: "questions"` with `request: {questions: [{id, prompt, options?, multi?, allow_text?, required?, default?}]}`,
   one to 50 questions; a question without options is a free-text question. The web form shows every question with radio
