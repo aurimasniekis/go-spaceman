@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Added
+
+- **Human action type `questions`: several questions in one action.** `spaceman_human_ask` (and the API and CLI) accept
+  `type: "questions"` with `request: {questions: [{id, prompt, options?, multi?, allow_text?, required?, default?}]}`,
+  one to 50 questions; a question without options is a free-text question. The web form shows every question with radio
+  buttons or checkboxes and an optional text field, and one **Send answers** button. The response is
+  `{answers: {<id>: {choices?, text?}}}`, validated against the request (known IDs, choices from the options, one choice
+  unless `multi`, text only where allowed, required questions answered). The answered view lists each question with its
+  answer and `spaceman_human_get` returns the structured answers. Policies, type permissions and the Needs you filter know
+  the new type. A Telegram card says to open it in the app. A migration rebuilds two small human-action tables to allow
+  the new type; the existing types and rows are unchanged. `spaceman human respond` takes `--answers-file`.
+
 ## [0.1.26] - 2026-12-12
 
 This release merges the run's Claude account chip in the run header, the control switch-back fix for an instance that stays on a second account (ADR-0122), the answer to Claude Code's auto-mode environment dialog, and the Go 1.27.5 and golang.org/x/net v0.64.0 security build. **Upgrade central and the node agents: both need it.** There are no migrations and no new configuration keys. The node protocol is unchanged (minor 20, as in v0.1.25), so a node and central keep negotiating as they did before.

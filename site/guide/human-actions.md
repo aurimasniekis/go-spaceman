@@ -1,6 +1,6 @@
 # Human actions
 
-A **human action** is a request for a person: a question, a permission approval, a to-do, or a message. Human actions
+A **human action** is a request for a person: a question (or several at once), a permission approval, a to-do, or a message. Human actions
 are kept apart from the [inbox](./inbox) (incoming material), the [execution queue](./queue) (accepted work) and agent
 messaging, so a person always sees one list of what waits for them.
 
@@ -84,9 +84,33 @@ browser; nothing sets it without you.
 | Type | Asks for | Response |
 |---|---|---|
 | **Question** | An answer: one of the offered options, a written answer, or both | **Send answer**: outcome *answered* |
+| **Questions** | Several questions at once, each with options (one choice or several) and/or a written answer | **Send answers**: outcome *answered*, one answer per question |
 | **Approval** | Permission to do something | **Approve** or **Deny** (a denial says why) |
 | **To-do** | Something a person does outside SpaceMan, optionally as a checklist | **Mark completed** once every step is ticked |
 | **Message** | Attention. It is informational (*FYI*) unless it needs an acknowledgement | **Acknowledge** |
+
+### Questions
+
+Use `questions` when several decisions are needed at once, instead of a numbered list in one free-text question. The
+request is `{questions: [...]}` with 1 to 50 questions, each:
+
+| Field | Meaning |
+|---|---|
+| `id` | Required, unique in the request (letters, digits, `_`, `-`, `.`; at most 64 characters): the key of its answer |
+| `prompt` | Required: the question |
+| `options` | Up to 20 offered choices; none means a free-text question |
+| `multi` | More than one option may be chosen (checkboxes instead of radio buttons); needs options |
+| `allow_text` | A written answer is allowed next to the options (always on without options) |
+| `required` | The question must be answered (default: optional) |
+| `default` | Preselected options (one unless `multi`); for a free-text question the first entry prefills the text |
+
+The form shows every question and one **Send answers** button, enabled once the required questions are answered. The
+response is `{answers: {<id>: {choices?: [...], text?: "..."}}}`: SpaceMan refuses unknown IDs, choices that are not
+options, several choices without `multi`, text where it is not allowed, and a missing required answer. Unanswered
+optional questions are left out; at least one question must be answered. The answered view lists each question with its
+answer, and `spaceman_human_get` returns the same structure in `response.answers`. In Telegram a questions card says
+to open it in the app; the form is only on the web. Operators answer at the command line with
+`spaceman human respond --outcome answered --answers-file answers.yaml`.
 
 Each type has its own action, so a person never "approves" a question or "acknowledges" an approval. Comments are
 discussion: they never count as a response, and they can be added after an action is closed to explain a decision.

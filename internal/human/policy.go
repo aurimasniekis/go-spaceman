@@ -38,7 +38,7 @@ const (
 )
 
 // PolicyTypes are the action types a policy can name: 'all' (every type), the built-in types and 'custom' (every custom type).
-var PolicyTypes = []string{"all", TypeQuestion, TypeApproval, TypeTodo, TypeMessage, TypeCustom}
+var PolicyTypes = []string{"all", TypeQuestion, TypeQuestions, TypeApproval, TypeTodo, TypeMessage, TypeCustom}
 
 // Bounds of the policy fields.
 const (
@@ -74,7 +74,7 @@ type Policy struct {
 	PolicyFields
 	ID         string     `json:"id,omitempty"`
 	SpaceID    string     `json:"space_id,omitempty" doc:"Empty: the installation default"`
-	ActionType string     `json:"action_type" enum:"all,question,approval,todo,message,custom"`
+	ActionType string     `json:"action_type" enum:"all,question,questions,approval,todo,message,custom"`
 	Source     string     `json:"source,omitempty" doc:"Effective policies: where they come from (space, default or built-in, with the type it names)"`
 	UpdatedAt  *time.Time `json:"updated_at,omitempty"`
 	UpdatedBy  string     `json:"updated_by,omitempty"`
@@ -88,7 +88,7 @@ func Builtin(actionType string) PolicyFields {
 	p := PolicyFields{MaxReminders: 1, RequesterEnded: EndedReroute, HoldMinutes: 60, WakeIdle: true, RatePerRunHour: 30, RatePerSpaceHour: 300,
 		ResponseInbox: ResponseInboxOff}
 	switch actionType {
-	case TypeQuestion:
+	case TypeQuestion, TypeQuestions:
 		p.RemindAfterMinutes, p.RemindEveryMinutes, p.MaxReminders = 4*60, 24*60, 3
 		p.EscalateAfterMinutes, p.EscalatePriority = 24*60, "high"
 	case TypeApproval:
