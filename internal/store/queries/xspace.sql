@@ -57,16 +57,16 @@ SELECT * FROM xspace_requests WHERE kb_request_id = ?;
 -- name: ListXSpaceOutgoing :many
 SELECT * FROM xspace_requests WHERE source_space_id = sqlc.arg(space_id)
   AND (CAST(sqlc.arg(open_only) AS INTEGER) = 0 OR state IN ('pending', 'accepted'))
-ORDER BY created_at DESC LIMIT sqlc.arg(lim);
+ORDER BY created_at DESC, id DESC LIMIT sqlc.arg(lim);
 
 -- name: ListXSpaceIncoming :many
 SELECT * FROM xspace_requests WHERE dest_space_id = sqlc.arg(space_id)
   AND (CAST(sqlc.arg(open_only) AS INTEGER) = 0 OR state IN ('pending', 'accepted'))
-ORDER BY created_at DESC LIMIT sqlc.arg(lim);
+ORDER BY created_at DESC, id DESC LIMIT sqlc.arg(lim);
 
 -- name: ListXSpaceRequests :many
 SELECT * FROM xspace_requests WHERE (CAST(sqlc.arg(open_only) AS INTEGER) = 0 OR state IN ('pending', 'accepted'))
-ORDER BY created_at DESC LIMIT sqlc.arg(lim);
+ORDER BY created_at DESC, id DESC LIMIT sqlc.arg(lim);
 
 -- name: ListOpenXSpaceIncoming :many
 SELECT * FROM xspace_requests WHERE dest_space_id = ? AND state IN ('pending', 'accepted') ORDER BY created_at;
