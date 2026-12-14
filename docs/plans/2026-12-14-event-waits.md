@@ -159,7 +159,7 @@ Three tools, for **every run kind**: control, worker, KB, dreamer and diagnostic
 Exactly one key among `head_sha`, `pull_request`, `run_id` is required for the CI kinds. Validation is strict (unknown fields
 refused, as for every agent tool).
 
-**Returns** `{wait_id, state, deadline, covered_by, result?}`:
+**Returns** `{id, state, deadline, covered_by, result?}`:
 - `state: "waiting"` and the `ewt_…` ID: end your turn; SpaceMan messages you.
 - `state: "matched"` with `result` (the same summary as the message, §6.2): it already happened (lookback); no wait is
   left open and no message follows.
@@ -184,7 +184,7 @@ completed") and result.
 
 ### 3.3 `spaceman_wait_cancel`
 
-`{wait_id}`: a run cancels its own instance's waits; control any in its space. A cancelled wait sends no message.
+Input `{wait_id}` (the `ewt_…` ID); returns `{id, state, label}`. A run cancels its own instance's waits; control any in its space. A cancelled wait sends no message.
 
 ### 3.4 Catalog visibility
 

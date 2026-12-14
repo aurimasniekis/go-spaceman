@@ -15,6 +15,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/changefeed"
 	"github.com/aurimasniekis/go-spaceman/internal/clock"
+	"github.com/aurimasniekis/go-spaceman/internal/eventwaits"
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
 	"github.com/aurimasniekis/go-spaceman/internal/human"
 	"github.com/aurimasniekis/go-spaceman/internal/inbox"
@@ -43,12 +44,16 @@ func newFx(t *testing.T) *fx {
 	kr := keyringtest.Load(t, s)
 	aw, ch := audit.NewWriter(kr), changefeed.New(nil)
 	att := attachments.New(s, attachments.NewLocal(t.TempDir()), aw, attachments.Options{MaxBytes: 4 << 20, QuotaBytes: 64 << 20, Clock: clk})
-	d := Deps{Inbox: inbox.New(s, aw, ch, att), Queue: queue.New(s, aw, ch), Attachments: att, Human: human.New(s, aw, ch, clk)}
+	d := Deps{Inbox: inbox.New(s, aw, ch, att), Queue: queue.New(s, aw, ch), Attachments: att, Human: human.New(s, aw, ch, clk),
+		EventWaits: eventwaits.New(s, eventwaits.Options{Clock: clk, Changes: ch})}
 	if err := s.W().TxNamed(context.Background(), "seed", func(tx *store.Tx) error {
 		for _, q := range []string{
 			`INSERT INTO nodes (id, name, state, created_at, created_by, updated_at) VALUES ('nod_1', 'n1', 'active', 0, 't', 0)`,
 			`INSERT INTO spaces (id, slug, name, node_id, state, workdir, created_at, created_by, updated_at) VALUES ('spc_a', 'aaa', 'A', 'nod_1', 'active', 'a', 0, 't', 0)`,
 			`INSERT INTO spaces (id, slug, name, node_id, state, workdir, created_at, created_by, updated_at) VALUES ('spc_b', 'bbb', 'B', 'nod_1', 'active', 'b', 0, 't', 0)`,
+			`INSERT INTO event_connections (id, name, kind, url, creds_enc, client_id, created_at, created_by, updated_at) VALUES ('ecn_1', 'p', 'pulse', 'nats://x', x'00', 'c', 0, 't', 0)`,
+			`INSERT INTO event_subscriptions (id, space_id, name, connection_id, custom_json, effective_subject, durable, created_at, created_by, updated_at)
+			 VALUES ('sub_ci', 'spc_a', 'ci', 'ecn_1', '` + waitSubDef + `', '` + waitSubject + `', 'd1', 0, 't', 0)`,
 		} {
 			if _, err := tx.SQL.ExecContext(context.Background(), q); err != nil {
 				return err
