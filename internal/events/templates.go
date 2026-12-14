@@ -12,6 +12,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/events/template"
+	"github.com/aurimasniekis/go-spaceman/internal/eventwaits"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
@@ -385,6 +386,11 @@ func (svc *Service) moveFollowers(ctx context.Context, tx *store.Tx, templateID,
 			return nil, err
 		}
 		if err := svc.changes.Record(ctx, tx, s.SpaceID, "event_subscription", s.ID, "updated", s.Version+1); err != nil {
+			return nil, err
+		}
+		// The new version may narrow the subscription's scope (ADR-0123 decision B); its subject is unchanged.
+		if err := svc.recheckWaits(ctx, tx, eventwaits.CoverageChange{SpaceID: s.SpaceID, SubscriptionID: s.ID, Name: s.Name,
+			Reason: eventwaits.ReasonSubscriptionChanged}); err != nil {
 			return nil, err
 		}
 	}

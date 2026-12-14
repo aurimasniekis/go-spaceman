@@ -31,3 +31,74 @@ DELETE FROM event_facts WHERE (space_id, kind, repository, object_key) IN (
 -- name: PruneEventWaitCoverage :execrows
 DELETE FROM event_wait_coverage WHERE (space_id, subscription_id, repository) IN (
   SELECT c.space_id, c.subscription_id, c.repository FROM event_wait_coverage c WHERE c.seen_at < sqlc.arg(cutoff) LIMIT sqlc.arg(lim));
+
+-- Event waits, part 2 (ADR-0123): the waits themselves.
+
+-- name: InsertEventWait :exec
+INSERT INTO event_waits (id, space_id, instance_id, created_run_id, run_kind, kind, repository, matcher_json, matcher_hash, covered_by, note,
+  lookback, after_attempts, progress_json, deadline, state, outcome_json, end_reason, created_by, created_at, resolved_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- name: GetEventWait :one
+SELECT * FROM event_waits WHERE id = ?;
+
+-- name: GetOpenEventWaitByMatcher :one
+SELECT * FROM event_waits WHERE space_id = ? AND instance_id = ? AND matcher_hash = ? AND state = 'open';
+
+-- name: CountOpenEventWaitsOfInstance :one
+SELECT count(*) FROM event_waits WHERE space_id = ? AND instance_id = ? AND state = 'open';
+
+-- name: CountOpenEventWaitsOfSpace :one
+SELECT count(*) FROM event_waits WHERE space_id = ? AND state = 'open';
+
+-- The open waits an event of this repository and kind may resolve (ix_event_waits_match).
+-- name: ListOpenEventWaitsFor :many
+SELECT * FROM event_waits WHERE space_id = ? AND repository = ? AND kind = ? AND state = 'open' ORDER BY created_at, id;
+
+-- name: ListOpenEventWaitsOfSpace :many
+SELECT * FROM event_waits WHERE space_id = ? AND state = 'open' ORDER BY created_at, id;
+
+-- name: ListEventWaits :many
+SELECT * FROM event_waits WHERE space_id = sqlc.arg(space_id)
+  AND (CAST(sqlc.arg(instance_id) AS TEXT) = '' OR instance_id = sqlc.arg(instance_id))
+  AND (CAST(sqlc.arg(run_id) AS TEXT) = '' OR created_run_id = sqlc.arg(run_id))
+  AND (CAST(sqlc.arg(open_only) AS INTEGER) = 0 OR state = 'open')
+ORDER BY created_at DESC, id DESC LIMIT sqlc.arg(lim);
+
+-- name: ResolveEventWait :execrows
+UPDATE event_waits SET state = sqlc.arg(state), outcome_json = sqlc.arg(outcome_json), progress_json = sqlc.arg(progress_json),
+  end_reason = sqlc.arg(end_reason), resolved_at = sqlc.arg(now), version = version + 1
+WHERE id = sqlc.arg(id) AND version = sqlc.arg(version) AND state = 'open';
+
+-- name: SetEventWaitMessage :exec
+UPDATE event_waits SET message_id = ? WHERE id = ?;
+
+-- name: UpdateEventWaitProgress :execrows
+UPDATE event_waits SET progress_json = sqlc.arg(progress_json), version = version + 1
+WHERE id = sqlc.arg(id) AND version = sqlc.arg(version) AND state = 'open';
+
+-- name: UpdateEventWaitCoveredBy :execrows
+UPDATE event_waits SET covered_by = sqlc.arg(covered_by), version = version + 1
+WHERE id = sqlc.arg(id) AND version = sqlc.arg(version) AND state = 'open';
+
+-- name: NextEventWaitDeadline :one
+SELECT CAST(COALESCE(MIN(deadline), 0) AS INTEGER) AS deadline FROM event_waits WHERE state = 'open';
+
+-- name: ListDueEventWaits :many
+SELECT * FROM event_waits WHERE state = 'open' AND deadline <= sqlc.arg(now) ORDER BY deadline, id LIMIT sqlc.arg(lim);
+
+-- name: PruneEventWaits :execrows
+DELETE FROM event_waits WHERE id IN (
+  SELECT w.id FROM event_waits w WHERE w.resolved_at IS NOT NULL AND w.resolved_at < sqlc.arg(cutoff) LIMIT sqlc.arg(lim));
+
+-- The facts of a repository and kind for a lookback; the repository is compared in lower case.
+-- name: ListEventFactsByRepository :many
+SELECT * FROM event_facts WHERE space_id = sqlc.arg(space_id) AND lower(repository) = sqlc.arg(repository) AND kind = sqlc.arg(kind)
+ORDER BY received_at, object_key;
+
+-- name: GetEventWaitCoverage :one
+SELECT CAST(COALESCE(MAX(seen_at), 0) AS INTEGER) AS seen_at FROM event_wait_coverage
+WHERE space_id = sqlc.arg(space_id) AND subscription_id = sqlc.arg(subscription_id) AND lower(repository) = sqlc.arg(repository);
+
+-- name: DeleteEventWaitCoverageOf :exec
+DELETE FROM event_wait_coverage WHERE space_id = ? AND subscription_id = ?;

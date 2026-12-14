@@ -54,7 +54,7 @@ menu. Most act on a **current space**: the one named in the command (`/queue pay
 | Command | What it does |
 |---|---|
 | `/spaces`, `/space [name]` | List the spaces Telegram may show you with their counts, or switch the current space. |
-| `/needs` (also `/needsyou`) | What waits for you, across **every space you may read** when no space is picked (grouped by space, with the total), or a single space when you are in its topic or name it: `/needs <space>`: [questions, to-dos, messages, approvals and custom forms](#answer-needs-you-forms-and-approvals). |
+| `/needs` (also `/needsyou`) | What waits for you, across **every space you may read** when no space is picked (grouped by space, with the total), or a single space when you are in its topic or name it: `/needs <space>`: [questions, to-dos, messages, approvals and custom forms (a card with several questions opens the web form)](#answer-needs-you-forms-and-approvals). |
 | `/inbox` | The current space's inbox with status filters. Open an item to read it, with its first attachments. |
 | `/queue` | What runs, what is ready and what waits. |
 | `/runs` | Live runs, and **Stop** a run. |

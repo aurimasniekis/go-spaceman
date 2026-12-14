@@ -463,3 +463,67 @@ func TestInScopeIgnoresContentFilters(t *testing.T) {
 		t.Error("an undecodable payload is in scope")
 	}
 }
+
+// One definition of account-wide (ADR-0123 §4): a subscription with any filter on the repository or its owner is not
+// account-wide, and covers a repository only when an eq or in filter names it (or its owner) and no other scope filter
+// excludes it.
+func TestAccountWideAndAdmits(t *testing.T) {
+	t.Parallel()
+	bind := func(vars map[string]string) *Bound {
+		t.Helper()
+		b, err := ptr(GitHubWorkflowRun()).Bind(vars)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	wide := bind(map[string]string{"account_key": "acme"})
+	if !wide.AccountWide() || wide.Admits("acme/tool") {
+		t.Error("an account-wide subscription must cover by evidence only")
+	}
+	owner := bind(map[string]string{"account_key": "acme", "owner": "acme"})
+	if owner.AccountWide() || !owner.Admits("ACME/tool") || owner.Admits("other/tool") {
+		t.Error("owner-only scope")
+	}
+	repo := bind(map[string]string{"account_key": "acme", "repository": "acme/tool"})
+	if repo.AccountWide() || !repo.Admits("acme/tool") || repo.Admits("acme/web") || repo.Admits("tool") {
+		t.Error("repository scope")
+	}
+	custom := func(fs ...Filter) *Bound {
+		t.Helper()
+		b, err := (&Definition{Subject: "evt.github.acme.webhook.workflow_run.completed", Title: "t", Filters: fs}).Bind(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	in := custom(Filter{Path: "data.repository.full_name", Op: "in", Values: []string{"acme/a", "acme/b"}})
+	if in.AccountWide() || !in.Admits("acme/b") || in.Admits("acme/c") {
+		t.Error("in scope")
+	}
+	ne := custom(Filter{Path: "data.repository.full_name", Op: "ne", Value: "acme/a"})
+	if ne.AccountWide() || ne.Admits("acme/b") {
+		t.Error("an ne filter is neither account-wide nor naming a repository")
+	}
+	both := custom(Filter{Path: "data.repository.owner.login", Op: "eq", Value: "acme"}, Filter{Path: "data.repository.full_name", Op: "ne", Value: "acme/a"})
+	if !both.Admits("acme/b") || both.Admits("acme/a") {
+		t.Error("owner with an exclusion")
+	}
+	prefix := custom(Filter{Path: "data.repository.full_name", Op: "prefix", Value: "acme/"})
+	if prefix.AccountWide() || prefix.Admits("acme/b") {
+		t.Error("a prefix filter names no repository")
+	}
+	named := custom(Filter{Path: "data.repository.owner.login", Op: "eq", Value: "acme"}, Filter{Path: "data.repository.full_name", Op: "prefix", Value: "acme/a"})
+	if !named.Admits("acme/ab") || named.Admits("acme/b") {
+		t.Error("a prefix filter next to a named owner narrows it")
+	}
+}
+
+func TestFiltersMatch(t *testing.T) {
+	t.Parallel()
+	e := Event{ID: "e", Subject: "evt.ops.deploy", Data: []byte(`{"env":"prod","n":3}`)}
+	if !FiltersMatch(e, []Filter{{Path: "data.env", Op: "eq", Value: "prod"}, {Path: "data.n", Op: "in", Values: []string{"2", "3"}}}) ||
+		FiltersMatch(e, []Filter{{Path: "data.env", Op: "ne", Value: "prod"}}) || FiltersMatch(Event{Data: []byte("{")}, []Filter{{Path: "data.env", Op: "exists"}}) || !FiltersMatch(Event{Data: []byte("text")}, nil) {
+		t.Error("FiltersMatch")
+	}
+}
