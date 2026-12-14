@@ -147,6 +147,21 @@ describe('change-feed invalidation', () => {
     expect(stale(keys.limitWaits('spc_b'))).toBe(false)
   })
 
+  it('refreshes only that space\'s event waits and runs on a wait change', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    for (const sp of ['spc_a', 'spc_b']) {
+      qc.setQueryData(keys.eventWaits(sp, { state: 'open' }), [])
+      qc.setQueryData(keys.runs(sp), [])
+    }
+    applyChange(qc, { seq: 1, at: 0, space_id: 'spc_a', resource_type: 'event_wait', resource_id: 'ewt_1', action: 'updated' })
+    await vi.advanceTimersByTimeAsync(INVALIDATE_WINDOW_MS)
+    const stale = (k: readonly unknown[]) => qc.getQueryState(k)?.isInvalidated
+    expect(stale(keys.eventWaits('spc_a', { state: 'open' }))).toBe(true)
+    expect(stale(keys.runs('spc_a'))).toBe(true)
+    expect(stale(keys.eventWaits('spc_b', { state: 'open' }))).toBe(false)
+    expect(stale(keys.runs('spc_b'))).toBe(false)
+  })
+
   it('refetches the all-spaces usage series once per window, however many runs change', async () => {
     const qc = new QueryClient()
     qc.setQueryData(keys.usageSeries('', 'q'), {})

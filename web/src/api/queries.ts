@@ -93,6 +93,9 @@ export const keys = {
   limits: (space: string) => ['limits', space] as const,
   usageLimits: (space: string) => ['usage-limits', space] as const,
   limitWaits: (space: string) => ['limit-waits', space] as const,
+  /** Every event-wait listing of a space (any filter): what a change of a wait refreshes. */
+  eventWaitsAll: (space: string) => ['event-waits', space] as const,
+  eventWaits: (space: string, f: EventWaitQuery) => ['event-waits', space, f] as const,
   watchdog: (space: string) => ['watchdog', space] as const,
   schedules: (space: string) => ['schedules', space] as const,
   schedule: (space: string, id: string) => ['schedules', space, id] as const,
@@ -323,6 +326,16 @@ export const useLimitWaits = (space: string) =>
   useQuery({
     queryKey: keys.limitWaits(space),
     queryFn: async ({ signal }) => unwrap(await api.GET('/spaces/{space_id}/limit-waits', { params: { path: { space_id: space } }, signal })).items ?? [],
+  })
+
+/** Filters of the event-wait listing (ADR-0123 §10). */
+export interface EventWaitQuery { run_id?: string; state?: 'open' | 'matched' | 'timed_out' | 'uncovered' | 'cancelled' | 'error' }
+
+/** A space's event waits, open and resolved ones of the last 30 days, newest first. */
+export const useEventWaits = (space: string, f: EventWaitQuery = {}) =>
+  useQuery({
+    queryKey: keys.eventWaits(space, f),
+    queryFn: async ({ signal }) => unwrap(await api.GET('/spaces/{space_id}/event-waits', { params: { path: { space_id: space }, query: f }, signal })).items ?? [],
   })
 
 /** A space's control watchdog state (ADR-0099); the watchdog passes once a minute and publishes no event, so it is polled. */

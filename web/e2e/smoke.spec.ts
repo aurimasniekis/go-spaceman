@@ -236,6 +236,16 @@ test('first run: setup, sign-in, node, space, live run, replay', async ({ page }
   await expect(page.getByRole('heading', { name: 'example-org/tool#42 opened: Bug <script>' })).toBeVisible()
   await expect(page.locator('.sm-markdown script')).toHaveCount(0)
 
+  // Event waits (ADR-0123): the Events page has a Waits tab; no agent has asked to wait for anything yet.
+  await page.getByRole('navigation', { name: 'Space sections' }).getByRole('link', { name: 'Events' }).click()
+  await page.getByRole('tab', { name: 'Waits' }).click()
+  await expect(page.getByTestId('waits-tab')).toBeVisible()
+  await expect(page.getByText(/No event waits\./)).toBeVisible()
+  await shot(page, 'event-waits-empty')
+  await page.getByRole('tab', { name: 'Subscriptions' }).click()
+  await page.getByRole('link', { name: 'tool issues' }).click()
+  await page.getByRole('link', { name: 'open item' }).click()
+
   // Queue: the event becomes a task, a second task is added, the operator reorders with the keyboard and starts one.
   await page.getByRole('button', { name: 'Create task' }).click()
   await page.getByRole('button', { name: 'Add to queue' }).click()
