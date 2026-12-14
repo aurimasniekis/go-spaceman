@@ -19,7 +19,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   advanced object no longer carries a `view` field. A list the API caps (`list_runs`, `list_human_actions`,
   `list_messages`, `list_xspace_requests` and a few more) is asked for the most the API gives (500 rows, or 200 for
   run dialogs and relocations), so the executor's `limit` replaces the API's one and `total_at_least` is a lower
-  bound: `list_runs`, the human actions, messages and cross-space requests reach the newest 500 rows.
+  bound: `list_runs`, `list_messages` and cross-space requests reach the newest 500 rows; the human action lists read the
+  first 5,500 rows of the space's rank order and return up to 500 of them.
   **Order:** every list keeps the API's order (by name, slug, queue position, a caller's `sort`, newest first for
   histories and so on). Only the newest-first lists on a key that never changes (runs, messages, cross-space requests,
   run dialogs, relocations and subscription deliveries) page by keyset, where a row that stays is returned once; the

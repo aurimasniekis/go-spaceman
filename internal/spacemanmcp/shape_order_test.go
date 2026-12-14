@@ -146,6 +146,37 @@ func TestXspaceRequestsNewestFirst(t *testing.T) {
 	}
 }
 
+// Runs, relocations and messages are newest first by creation time, as the API orders them. An id is minted before the
+// write transaction, so two overlapping launches can be created in the opposite order to their ids: the walk follows
+// the creation time, not the id.
+func TestNewestFirstListsPageByCreationTime(t *testing.T) {
+	t.Parallel()
+	for tool, prefix := range map[string]string{"list_runs": "run_", "list_relocations": "rel_", "list_messages": "msg_"} {
+		// The API's order (created_at desc): the _a row was created after the _z row, though its id sorts first.
+		body := mustJSON(map[string]any{"items": []any{
+			map[string]any{"id": prefix + "a", "created_at": "2026-03-05T10:00:00Z"},
+			map[string]any{"id": prefix + "z", "created_at": "2026-03-04T10:00:00Z"},
+		}})
+		ex := &spacemanmcp.Executor{Handler: handler(func(*http.Request) string { return body })}
+		var got []string
+		cursor := ""
+		for {
+			args := map[string]any{"space_id": "spc_1", "limit": 1}
+			if cursor != "" {
+				args["cursor"] = cursor
+			}
+			p := callPage(t, ex, tool, args)
+			got = append(got, p.ids()...)
+			if cursor = p.Next; cursor == "" {
+				break
+			}
+		}
+		if !slices.Equal(got, []string{prefix + "a", prefix + "z"}) {
+			t.Errorf("%s walk %v, want the creation order %v", tool, got, []string{prefix + "a", prefix + "z"})
+		}
+	}
+}
+
 // A paged list asks the API for all it gives, and says its count is a lower bound where the API caps the rows.
 func TestCappedListsSendTheAPIMaximum(t *testing.T) {
 	t.Parallel()
