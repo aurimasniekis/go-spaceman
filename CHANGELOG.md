@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **`github-workflow-run-progress` template (ADR-0123, T8).** A built-in, facts-only template on `workflow_run.*`: its requested, in_progress and completed events are recorded as filtered deliveries ("facts only (event waits)") and as event facts, never as inbox items, so a re-run in progress is known to event waits. Definitions gain a `facts_only` field.
 - **Event facts, the groundwork for agent event waits (ADR-0123, T1a).** Migration `0078_event_waits` (forward-only) adds
   `event_facts` and `event_wait_coverage`. After an event's delivery is recorded, ingestion now notes what the event says
   about a GitHub workflow run, check suite, pull request or review inside the subscription's repository scope (also for

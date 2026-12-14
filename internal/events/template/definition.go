@@ -62,7 +62,14 @@ type Definition struct {
 	Instructions string          `json:"instructions,omitempty" maxLength:"20000" doc:"Rendered guidance for control, stored with the item"`
 	Correlation  string          `json:"correlation,omitempty" maxLength:"500"`
 	Urgency      string          `json:"urgency,omitempty" enum:"low,normal,high,urgent"`
+	// FactsOnly marks a definition whose events never become inbox items: Apply reports every event that passes the
+	// filters as filtered ("facts only (event waits)"), so the delivery is recorded and event waits still see it
+	// (ADR-0123 §5.1, T8).
+	FactsOnly bool `json:"facts_only,omitempty" doc:"Events are recorded and feed event waits, but never make an inbox item"`
 }
+
+// FactsOnlySkipReason is the filter-step reason Apply gives for an event of a facts-only definition.
+const FactsOnlySkipReason = "facts only (event waits)"
 
 var (
 	reVarName   = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)

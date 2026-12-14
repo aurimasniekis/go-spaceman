@@ -51,7 +51,7 @@ func TestSeedBuiltinsSeedsEveryTemplate(t *testing.T) {
 		bySlug[x.Slug] = x
 	}
 	want := []string{"github-issue", "github-pull-request", "github-pr-comment", "github-pr-review", "github-pr-review-comment",
-		"github-issue-comment", "github-workflow-run", "github-check-suite", "harbor-pilot-budget", "harbor-pilot-quota", "harbor-pilot-access-blocked"}
+		"github-issue-comment", "github-workflow-run", "github-workflow-run-progress", "github-check-suite", "harbor-pilot-budget", "harbor-pilot-quota", "harbor-pilot-access-blocked"}
 	if len(ts) != len(want) || len(builtins) != len(want) {
 		t.Fatalf("%d templates, %d built-ins", len(ts), len(builtins))
 	}

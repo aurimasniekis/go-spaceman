@@ -218,6 +218,20 @@ func GitHubWorkflowRun() Definition {
 	}
 }
 
+// GitHubWorkflowRunProgress is the facts-only companion of GitHubWorkflowRun (ADR-0123 §11 Q11, T8): it subscribes to every
+// workflow_run action, so a re-run's requested and in_progress events move the run's fact back to underway, and it never
+// makes an inbox item. Its title and body are never rendered; they exist because a definition must have a title.
+func GitHubWorkflowRunProgress() Definition {
+	return Definition{
+		Subject:   "evt.github.{{vars.account_key}}.webhook.workflow_run.*",
+		Variables: githubScopeVariables(),
+		Filters:   githubScopeFilters(),
+		Title:     "{{data.repository.full_name}} workflow run {{data.payload.workflow_run.status}}",
+		Body:      "Workflow run progress for {{data.repository.full_name}}; recorded for event waits only.",
+		FactsOnly: true,
+	}
+}
+
 // GitHubCheckSuite presents completed check suites of any CI app, by default only unsuccessful ones.
 func GitHubCheckSuite() Definition {
 	vars := append(githubCIVariables(), Variable{Name: "app", Pattern: `[a-z0-9][a-z0-9-]{0,99}`, Example: "github-actions",

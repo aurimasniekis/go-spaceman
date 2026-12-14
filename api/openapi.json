@@ -20513,6 +20513,10 @@
             "maxLength": 500,
             "type": "string"
           },
+          "facts_only": {
+            "description": "Events are recorded and feed event waits, but never make an inbox item",
+            "type": "boolean"
+          },
           "filters": {
             "items": {
               "$ref": "#/components/schemas/TemplateFilter"

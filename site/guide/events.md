@@ -42,6 +42,7 @@ its `issues_opened` fixture.
 | `github-pr-review` | `pull_request_review.submitted` | submitted reviews: approved, changes requested, commented | normal | `github:<repo>#<number>` |
 | `github-pr-review-comment` | `pull_request_review_comment.created` | new inline comments on a pull request's diff | normal | `github:<repo>#<number>` |
 | `github-workflow-run` | `workflow_run.completed` | completed GitHub Actions runs; by default only `failure`, `timed_out`, `cancelled`, `startup_failure` | high | `github:<repo>@<head sha>` |
+| `github-workflow-run-progress` | `workflow_run.*` | every workflow run action (requested, in_progress, completed), **facts only**: it never makes an inbox item; it only tells event waits (`spaceman_wait_for`) that a re-run is underway, so a wait does not report the previous attempt's conclusion. Subscribe it next to `github-workflow-run` | none | none |
 | `github-check-suite` | `check_suite.completed` | completed check suites of any CI app; the same default conclusions | high | `github:<repo>@<head sha>` |
 
 Variables:
