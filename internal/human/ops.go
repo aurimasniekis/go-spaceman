@@ -576,12 +576,22 @@ func sortActions(l []*Action, by string) {
 // List returns a space's actions: pending first in rank order, then the final ones, newest first (the cap drops the oldest). Filters and sorting apply
 // before the limit, so a search finds matches beyond the first page and a top-N view holds the first N in its order.
 func (svc *Service) List(ctx context.Context, spaceID string, f ListFilter) ([]*Action, error) {
+	l, _, err := svc.ListCapped(ctx, spaceID, f)
+	return l, err
+}
+
+// ListCapped is List and also reports whether the listing is capped: the rows come from a bounded read of the space's
+// order, and the result is cut at the limit. A filter that keeps few rows (the run filter) can miss matching rows past
+// the read, so capped is true whenever the read was full, not only when the result reached the limit. Then the count
+// of the returned rows is a lower bound.
+func (svc *Service) ListCapped(ctx context.Context, spaceID string, f ListFilter) ([]*Action, bool, error) {
 	if err := f.Validate(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	rows, err := svc.s.R().ListHumanActions(ctx, db.ListHumanActionsParams{SpaceID: spaceID, Limit: int64(f.limit()) + MaxPendingCeiling})
+	read := f.limit() + MaxPendingCeiling
+	rows, err := svc.s.R().ListHumanActions(ctx, db.ListHumanActionsParams{SpaceID: spaceID, Limit: int64(read)})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	now := svc.clock.Now().UnixMicro()
 	out := []*Action{}
@@ -591,7 +601,8 @@ func (svc *Service) List(ctx context.Context, spaceID string, f ListFilter) ([]*
 		}
 	}
 	sortActions(out, f.Sort)
-	return out[:min(len(out), f.limit())], nil
+	capped := len(rows) >= read || len(out) > f.limit()
+	return out[:min(len(out), f.limit())], capped, nil
 }
 
 // ListPending returns pending actions across the given spaces (the caller's authorized spaces), oldest first, for the

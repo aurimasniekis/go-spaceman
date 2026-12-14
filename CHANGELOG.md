@@ -69,7 +69,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
-- A space with more than 200 human actions no longer drops its newest answered actions from `spaceman_human_list`, the web list and the REST list: final actions now come newest first after the pending ones, and the tool reports `total_at_least` when it reaches its cap.
+- A space with more than 200 human actions no longer drops its newest answered actions from `spaceman_human_list`, the web list and the REST list: final actions now come newest first after the pending ones, and the tool reports `total_at_least` whenever its cap or its per-run read may have cut rows.
 
 ## [0.1.26] - 2026-12-12
 
