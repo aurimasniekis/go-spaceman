@@ -65,7 +65,7 @@ func Tools(svc *Service) func(r *agenttools.Registry) {
 				if ov.ReportedAt != nil {
 					extra["reported_at"] = ov.ReportedAt.Format("2006-01-02T15:04:05Z07:00")
 				}
-				return agenttools.List(agenttools.ListSpec{Key: "repositories", Summary: repoSummary, Scope: "repos", Extra: extra}, in.Paging, in.Select, repos)
+				return agenttools.List(agenttools.ListSpec{Key: "repositories", Summary: repoSummary, Scope: p.SpaceID + "|repos", Extra: extra, Sort: func(m map[string]any) string { return agenttools.Str(m, "name") }}, in.Paging, in.Select, repos)
 			})
 	}
 }

@@ -7,8 +7,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 )
@@ -18,10 +20,12 @@ import (
 // the key fields, not the whole object. The arguments are the same everywhere (embed them in a tool's input):
 //
 //   - limit and cursor page a list: next_cursor is set when more rows remain, and is passed back as cursor with the
-//     same other arguments. A cursor is opaque; a malformed one, or one from a call with other filters, is refused.
+//     same other arguments. A cursor is opaque and anchors on the last row returned, so rows that leave or join the list
+//     between two calls are not skipped or repeated; a malformed one, or one from another space, tool or filter, is refused.
 //   - view is "summary" (the default: compact rows without the long text fields) or "full" (every field).
 //   - fields is an allow-list of top-level field names that overrides view; the row's id is always kept. A name no row
-//     of the result carries is refused, with the names that are available.
+//     of the result carries and the type does not have is refused, with the names that are available; a field of the
+//     type that is empty in every row comes back absent.
 //
 // Get tools return the whole object unless fields narrows it.
 
@@ -66,8 +70,14 @@ type ListSpec struct {
 	Key string
 	// Summary are the fields a summary row carries (the long text fields are left out).
 	Summary []string
-	// Scope names the filters of this call: a cursor is only valid with the scope that issued it.
+	// Scope names the space, the tool and the filters of this call: a cursor is only valid with the scope that issued it.
 	Scope string
+	// Sort is the row's sort key (strings compare bytewise: use NumKey and TimeKey); rows sort by it, then by id. Desc
+	// reverses the order. The default is the id, ascending.
+	Sort func(row map[string]any) string
+	Desc bool
+	// Capped says the tool loaded only a capped number of rows, so the count is a lower bound (total_at_least).
+	Capped bool
 	// Default and Max override DefaultPageSize and MaxPageSize.
 	Default, Max int
 	// Extra is added to the result next to the rows (a count, a note).
@@ -82,8 +92,12 @@ func (s Select) validate() error {
 	return apperr.New(apperr.CodeInvalid, "view: %q is not summary or full", s.View)
 }
 
+// cursorToken anchors a page on the last row returned: its identity (the row's id) and its sort key. The next page
+// continues after that row, or, when it is gone, after the first row that sorts after its key, so rows that leave or
+// join the list between two pages are neither skipped nor repeated.
 type cursorToken struct {
-	O int    `json:"o"`
+	A string `json:"a"`
+	K string `json:"k"`
 	S string `json:"s"`
 }
 
@@ -92,22 +106,55 @@ func scopeTag(scope string) string {
 	return hex.EncodeToString(h[:4])
 }
 
-func encodePageCursor(offset int, scope string) string {
-	b, _ := json.Marshal(cursorToken{O: offset, S: scopeTag(scope)})
+func encodePageCursor(anchor, key, scope string) string {
+	b, _ := json.Marshal(cursorToken{A: anchor, K: key, S: scopeTag(scope)})
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-func decodePageCursor(s, scope string) (int, error) {
+func decodePageCursor(s, scope string) (*cursorToken, error) {
 	if s == "" {
-		return 0, nil
+		return nil, nil
 	}
 	bad := apperr.New(apperr.CodeInvalid, "cursor: not a cursor of this list; pass next_cursor from a previous call with the same arguments")
 	b, err := base64.RawURLEncoding.DecodeString(s)
 	var c cursorToken
-	if err != nil || json.Unmarshal(b, &c) != nil || c.O < 0 || c.S != scopeTag(scope) || encodePageCursor(c.O, scope) != s {
-		return 0, bad
+	if err != nil || json.Unmarshal(b, &c) != nil || c.S != scopeTag(scope) || encodePageCursor(c.A, c.K, scope) != s {
+		return nil, bad
 	}
-	return c.O, nil
+	return &c, nil
+}
+
+// NumKey and TimeKey make sort keys that compare right as strings: a number or an RFC 3339 time, zero padded.
+func NumKey(n int64) string { return fmt.Sprintf("%020d", n) }
+
+// TimeKey is the sort key of a JSON time value (an RFC 3339 string); a missing or unparsable one sorts first.
+func TimeKey(v any) string {
+	s, _ := v.(string)
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return NumKey(0)
+	}
+	return NumKey(t.UnixNano())
+}
+
+// Str is a row field as a string ("" when absent or not a string).
+func Str(m map[string]any, name string) string {
+	s, _ := m[name].(string)
+	return s
+}
+
+// Int is a row field as a number (0 when absent).
+func Int(m map[string]any, name string) int64 {
+	n, _ := m[name].(json.Number)
+	i, _ := n.Int64()
+	return i
+}
+
+func identity(m map[string]any, key string) string {
+	if id := Str(m, "id"); id != "" {
+		return id
+	}
+	return key
 }
 
 // rows turns a slice (or nil) into JSON objects, keeping numbers exact.
@@ -156,10 +203,60 @@ func pick(m map[string]any, names []string) map[string]any {
 	return out
 }
 
-// checkFields refuses a requested field that no row carries and the summary does not know.
-func checkFields(fields, summary []string, all []map[string]any) error {
+// fieldNames are the JSON names of the fields a value of type typ marshals with (omitempty ones included), or nil when
+// they cannot be told from the type (a map, an interface, a type with its own marshaler).
+func fieldNames(typ reflect.Type) map[string]bool {
+	for typ != nil && (typ.Kind() == reflect.Pointer || typ.Kind() == reflect.Slice || typ.Kind() == reflect.Array) {
+		typ = typ.Elem()
+	}
+	if typ == nil || typ.Kind() != reflect.Struct {
+		return nil
+	}
+	if typ.Implements(marshalerType) || reflect.PointerTo(typ).Implements(marshalerType) {
+		return nil
+	}
+	names := map[string]bool{}
+	var walk func(t reflect.Type)
+	walk = func(t reflect.Type) {
+		for i := 0; i < t.NumField(); i++ {
+			f := t.Field(i)
+			tag, hasTag := f.Tag.Lookup("json")
+			name, _, _ := strings.Cut(tag, ",")
+			switch {
+			case name == "-" && tag == "-":
+				continue
+			case f.Anonymous && name == "":
+				ft := f.Type
+				if ft.Kind() == reflect.Pointer {
+					ft = ft.Elem()
+				}
+				if ft.Kind() == reflect.Struct {
+					walk(ft)
+					continue
+				}
+			case !f.IsExported():
+				continue
+			}
+			if !hasTag || name == "" {
+				name = f.Name
+			}
+			names[name] = true
+		}
+	}
+	walk(typ)
+	return names
+}
+
+var marshalerType = reflect.TypeOf((*json.Marshaler)(nil)).Elem()
+
+// checkFields refuses a requested field that is not a field of the type (typ: the item or object type), the summary or
+// a row. A field of the type is accepted even when no row carries it: it comes back absent.
+func checkFields(fields, summary []string, typ reflect.Type, all []map[string]any) error {
 	known := map[string]bool{"id": true}
 	for _, n := range summary {
+		known[n] = true
+	}
+	for n := range fieldNames(typ) {
 		known[n] = true
 	}
 	for _, m := range all {
@@ -215,7 +312,7 @@ func Rows(sel Select, summary []string, items any) ([]any, string, error) {
 		return nil, "", err
 	}
 	if len(sel.Fields) > 0 {
-		if err := checkFields(sel.Fields, summary, all); err != nil {
+		if err := checkFields(sel.Fields, summary, reflect.TypeOf(items), all); err != nil {
 			return nil, "", err
 		}
 	}
@@ -223,8 +320,9 @@ func Rows(sel Select, summary []string, items any) ([]any, string, error) {
 	return page, view, nil
 }
 
-// List returns one page of items (a slice of structs or maps, in the order the tool lists them) as
-// {items, total, next_cursor?, view, ...}: the rows are shaped by the view and fields of sel.
+// List returns one page of items (a slice of structs or maps) as {items, total, next_cursor?, view, ...}: the rows are
+// sorted by spec.Sort (and the id), shaped by the view and fields of sel, and paged with a cursor that anchors on the
+// last row returned.
 func List(spec ListSpec, pg Paging, sel Select, items any) (map[string]any, error) {
 	if err := sel.validate(); err != nil {
 		return nil, err
@@ -237,9 +335,13 @@ func List(spec ListSpec, pg Paging, sel Select, items any) (map[string]any, erro
 		return nil, err
 	}
 	if len(sel.Fields) > 0 {
-		if err := checkFields(sel.Fields, spec.Summary, all); err != nil {
+		if err := checkFields(sel.Fields, spec.Summary, reflect.TypeOf(items), all); err != nil {
 			return nil, err
 		}
+	}
+	cur, err := decodePageCursor(pg.Cursor, spec.Scope)
+	if err != nil {
+		return nil, err
 	}
 	def, maxN := spec.Default, spec.Max
 	if def <= 0 {
@@ -252,20 +354,66 @@ func List(spec ListSpec, pg Paging, sel Select, items any) (map[string]any, erro
 	if pg.Limit > 0 {
 		limit = min(pg.Limit, maxN)
 	}
-	start, err := decodePageCursor(pg.Cursor, spec.Scope)
-	if err != nil {
-		return nil, err
+	sortKey := spec.Sort
+	if sortKey == nil {
+		sortKey = func(m map[string]any) string { return Str(m, "id") }
 	}
-	start = min(start, len(all))
-	end := min(start+limit, len(all))
-	page, view := shape(sel, spec.Summary, all[start:end])
+	type keyed struct {
+		key, id string
+		row     map[string]any
+	}
+	ks := make([]keyed, len(all))
+	for i, m := range all {
+		k := sortKey(m)
+		ks[i] = keyed{k, identity(m, k), m}
+	}
+	after := func(k, id, ak, aid string) bool { // does (k, id) come after the anchor in the list's order?
+		c := strings.Compare(k, ak)
+		if c == 0 {
+			c = strings.Compare(id, aid)
+		}
+		if spec.Desc {
+			return c < 0
+		}
+		return c > 0
+	}
+	sort.SliceStable(ks, func(i, j int) bool { return after(ks[j].key, ks[j].id, ks[i].key, ks[i].id) })
+	start := 0
+	if cur != nil {
+		start = len(ks)
+		for i, x := range ks {
+			if x.id == cur.A {
+				start = i + 1
+				break
+			}
+		}
+		if start == len(ks) { // the anchor is gone: continue at the first row that sorts after it
+			for i, x := range ks {
+				if after(x.key, x.id, cur.K, cur.A) {
+					start = i
+					break
+				}
+			}
+		}
+	}
+	end := min(start+limit, len(ks))
+	page := make([]map[string]any, 0, end-start)
+	for _, x := range ks[start:end] {
+		page = append(page, x.row)
+	}
+	shaped, view := shape(sel, spec.Summary, page)
 	key := spec.Key
 	if key == "" {
 		key = "items"
 	}
-	out := map[string]any{key: page, "total": len(all), "view": view}
-	if end < len(all) {
-		out["next_cursor"] = encodePageCursor(end, spec.Scope)
+	out := map[string]any{key: shaped, "view": view}
+	if spec.Capped {
+		out["total_at_least"] = len(ks)
+	} else {
+		out["total"] = len(ks)
+	}
+	if end < len(ks) && end > start {
+		out["next_cursor"] = encodePageCursor(ks[end-1].id, ks[end-1].key, spec.Scope)
 	}
 	for k, v := range spec.Extra {
 		out[k] = v
@@ -288,7 +436,7 @@ func Ack(sel Select, summary []string, v any) (any, error) {
 	}
 	names := summary
 	if len(sel.Fields) > 0 {
-		if err := checkFields(sel.Fields, summary, []map[string]any{m}); err != nil {
+		if err := checkFields(sel.Fields, summary, reflect.TypeOf(v), []map[string]any{m}); err != nil {
 			return nil, err
 		}
 		names = sel.Fields

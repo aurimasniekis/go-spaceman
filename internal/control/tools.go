@@ -103,7 +103,7 @@ func Tools(fl *fleet.Service, q *queue.Service, roles RoleLister) func(r *agentt
 					out = append(out, RunRow{ID: x.ID, Kind: x.Kind, Role: x.Role, Harness: x.Harness, Observed: x.Observed, Status: fleet.StatusLabel(x.Status, x.StatusKind), Turn: x.Turn,
 						TaskID: byRun[x.ID], Limit: x.Limit})
 				}
-				return agenttools.List(agenttools.ListSpec{Key: "runs", Summary: runSummary, Scope: "runs"}, in.Paging, in.Select, out)
+				return agenttools.List(agenttools.ListSpec{Key: "runs", Summary: runSummary, Scope: p.SpaceID + "|runs", Desc: true}, in.Paging, in.Select, out)
 			})
 		agenttools.Add(r, "spaceman_roles_list", "List your space's roles (control only): name, kind, what the role is for (description and whether it is the space role's own or the "+
 			"template's), template, and the harness and model it runs on. Use it to choose the role for spaceman_worker_launch. It never returns prompts, settings, skills or accounts. "+
@@ -113,7 +113,7 @@ func Tools(fl *fleet.Service, q *queue.Service, roles RoleLister) func(r *agentt
 				if err != nil {
 					return nil, err
 				}
-				return agenttools.List(agenttools.ListSpec{Key: "roles", Summary: roleSummary, Scope: "roles"}, in.Paging, in.Select, l)
+				return agenttools.List(agenttools.ListSpec{Key: "roles", Summary: roleSummary, Scope: p.SpaceID + "|roles", Sort: func(m map[string]any) string { return agenttools.Str(m, "name") }}, in.Paging, in.Select, l)
 			})
 		agenttools.Add(r, "spaceman_worker_launch", "Start a worker run for a ready, eligible task (control only). The task becomes running and is assigned to the "+
 			"worker; with repo set, the worker gets its own git worktree so writers never share a working tree. The worker reports with "+

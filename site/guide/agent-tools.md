@@ -93,16 +93,21 @@ echoing the whole object. The arguments are the same on every tool:
 | Argument | On | Meaning |
 |---|---|---|
 | `limit` | list tools | Rows per page: 20 by default (`spaceman_messages`: 50; `spaceman_inbox_list`: at most 50), at most 100. |
-| `cursor` | list tools | The `next_cursor` of the previous page. Pass it with the same other arguments: a cursor of another call, or a made-up one, is refused as invalid. |
+| `cursor` | list tools except `spaceman_messages` | The `next_cursor` of the previous page. Pass it with the same other arguments: a cursor of another space, tool or filter, or a made-up one, is refused as invalid. |
 | `view` | list tools and changes | `summary` (the default) or `full`. Summary rows leave out long text (bodies, objectives, acceptance criteria, results, request and response schemas); `full` returns every field, as the tool did before. |
-| `fields` | list, get and change tools | An allow-list of top-level field names. It replaces the view's fields; the `id` is always kept. A name that no row of the result carries is refused, and the error lists the available names. |
+| `fields` | list, get and change tools | An allow-list of top-level field names. It replaces the view's fields; the `id` is always kept. A name that is not a field of the object is refused, and the error lists the available names; a field the object has but that is empty in every row is not an error, it is just absent. |
 
 A list result is `{"<items>": [...], "total": N, "view": "summary", "next_cursor": "..."}`. `total` counts every row the
-filters match, and `next_cursor` is missing on the last page. The array is named after what the tool lists: `items`
+filters match (`total_at_least` instead when the tool loads a capped number of rows, as `spaceman_xspace_list` does at 500),
+and `next_cursor` is missing on the last page. The array is named after what the tool lists: `items`
 (inbox, scheduled messages, discoverable spaces, custom human types, knowledge bases), `tasks`, `actions`, `runs`,
 `roles`, `worktrees`, `repositories`, `requests`, `messages` and `open_conflicts`. Paging walks the list as the tool
-orders it (the queue's order, newest first for the inbox); rows added meanwhile can shift a page, so page without long
-pauses.
+orders it (the queue's order; newest first for the inbox, human actions and cross-space requests). A cursor anchors on the
+last row returned, not on a position, so rows that leave the list between two pages (a task that starts, an action that is
+answered) are not skipped, and rows inserted at the head are not repeated.
+- `spaceman_messages` has no cursor: it returns the oldest unacknowledged messages (`limit`, default 50, at most 100) and
+  `more`. Acknowledge the ones you handled with `spaceman_message_ack` and call it again. Only the messages returned
+  count as delivered; the rest stay waiting and are still noticed.
 
 - `spaceman_tasks_list` also takes `status` and `role`; its rows hold the id, title, status, priority, assignee,
   eligibility reasons and version. Read the objective, acceptance criteria and result with `spaceman_task_get`, or ask

@@ -159,6 +159,9 @@ func (r *Registry) registerInbox() {
 
 // ---- tasks (SM-QUEUE, SM-MCP-003) ----
 
+// taskStatuses are the statuses of a task, as spaceman_tasks_list's status filter takes them.
+var taskStatuses = []string{queue.Backlog, queue.Ready, queue.Running, queue.Blocked, queue.Review, queue.Done, queue.Failed, queue.Cancelled}
+
 type tasksListIn struct {
 	IncludeFinished bool   `json:"include_finished,omitempty" jsonschema:"also list done, failed and cancelled tasks"`
 	Status          string `json:"status,omitempty" jsonschema:"only tasks in this status (backlog, ready, running, blocked, review, done, failed or cancelled); a finished status needs no include_finished"`
@@ -207,6 +210,9 @@ func (r *Registry) registerTasks() {
 		"or status says otherwise; status and role filter. Rows are compact (id, title, status, priority, assignee, eligibility, version); the objective, acceptance and "+
 		"result are not included: use spaceman_task_get. fields picks other top-level fields (for example result), view full returns every field.",
 		allKinds, true, func(ctx context.Context, p *fleet.RunPrincipal, in tasksListIn) (any, error) {
+			if in.Status != "" && !slices.Contains(taskStatuses, in.Status) {
+				return nil, apperr.New(apperr.CodeInvalid, "status: %q is not one of %s", in.Status, strings.Join(taskStatuses, ", "))
+			}
 			l, _, err := r.d.Queue.List(ctx, p.SpaceID)
 			if err != nil {
 				return nil, err
@@ -221,7 +227,8 @@ func (r *Registry) registerTasks() {
 					out = append(out, t)
 				}
 			}
-			return List(ListSpec{Key: "tasks", Summary: taskSummary, Scope: fmt.Sprintf("tasks|%s|%s|%t", in.Status, in.Role, in.IncludeFinished)},
+			return List(ListSpec{Key: "tasks", Summary: taskSummary, Scope: fmt.Sprintf("%s|tasks|%s|%s|%t", p.SpaceID, in.Status, in.Role, in.IncludeFinished),
+				Sort: func(m map[string]any) string { return NumKey(Int(m, "position")) }},
 				in.Paging, in.Select, out)
 		})
 	Add(r, "spaceman_task_get", "Read one task in full (objective, acceptance, result, blockers, attachments). fields returns only those top-level fields.", allKinds, true,
@@ -468,6 +475,15 @@ type humanListIn struct {
 	ListArgs
 }
 
+// humanScope scopes a human_list cursor to the space and, without all, to the run whose actions it lists.
+func humanScope(p *fleet.RunPrincipal, in humanListIn) string {
+	run := ""
+	if !in.All {
+		run = p.RunID
+	}
+	return fmt.Sprintf("%s|human|%t|%t|%s", p.SpaceID, in.All, in.Pending, run)
+}
+
 type humanTypesIn struct {
 	Slug string `json:"slug,omitempty" jsonschema:"only this type, with its full request and response schema"`
 	ListArgs
@@ -532,7 +548,8 @@ func (r *Registry) registerHuman() {
 					in.View = ViewFull
 				}
 			}
-			return List(ListSpec{Summary: humanTypeSummary, Scope: "human_types|" + in.Slug}, in.Paging, in.Select, l)
+			return List(ListSpec{Summary: humanTypeSummary, Scope: p.SpaceID + "|human_types|" + in.Slug,
+				Sort: func(m map[string]any) string { return Str(m, "slug") }}, in.Paging, in.Select, l)
 		})
 	Add(r, "spaceman_human_get", "Read a human action of your space: its status, outcome and, for actions you asked or that were routed to you, the "+
 		"person's response. No need to call it repeatedly: you are notified when the response arrives. fields returns only those top-level fields.", allKinds, true,
@@ -565,7 +582,14 @@ func (r *Registry) registerHuman() {
 			if err != nil {
 				return nil, err
 			}
-			return List(ListSpec{Key: "actions", Summary: humanSummary, Scope: fmt.Sprintf("human|%t|%t", in.All, in.Pending)}, in.Paging, in.Select, vis)
+			return List(ListSpec{Key: "actions", Summary: humanSummary, Scope: humanScope(p, in),
+				Desc: true, Sort: func(m map[string]any) string { // open ones first, then newest first
+					open := "0"
+					if s := Str(m, "status"); s == "open" || s == "in_progress" {
+						open = "1"
+					}
+					return open + TimeKey(m["created_at"])
+				}}, in.Paging, in.Select, vis)
 		})
 	Add(r, "spaceman_human_reply", "Answer a clarification request on a human action you asked (a notice of kind clarification in spaceman_messages; "+
 		"the question is the action's latest clarification comment in spaceman_human_get). The action stays pending; this is not a response.", allKinds, false,

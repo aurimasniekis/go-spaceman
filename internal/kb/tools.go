@@ -43,7 +43,7 @@ func Tools(svc *Service) func(r *agenttools.Registry) {
 					}
 					out = append(out, item{Slug: k.Slug, Name: k.Name, Description: k.Description, WritePolicy: k.WritePolicy, Admitted: adm})
 				}
-				return agenttools.List(agenttools.ListSpec{Summary: []string{"slug", "name", "description", "write_policy", "admitted"}, Scope: "kb"},
+				return agenttools.List(agenttools.ListSpec{Summary: []string{"slug", "name", "description", "write_policy", "admitted"}, Scope: p.SpaceID + "|kb", Sort: func(m map[string]any) string { return agenttools.Str(m, "slug") }},
 					in.Paging, in.Select, out)
 			})
 		agenttools.Add(r, "spaceman_kb_ask", "Ask a knowledge base for context, decisions, discoveries, proposals, documentation or a consistency check. "+

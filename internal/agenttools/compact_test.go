@@ -3,6 +3,8 @@ package agenttools
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,6 +16,7 @@ type testRow struct {
 	Title string `json:"title"`
 	Body  string `json:"body"`
 	N     int64  `json:"n"`
+	Note  string `json:"note,omitempty"`
 }
 
 func testRows(n int) []testRow {
@@ -97,18 +100,117 @@ func TestListRefusesBadAndForeignCursors(t *testing.T) {
 	res, err := List(ListSpec{Scope: "a"}, Paging{Limit: 2}, Select{}, items)
 	must(t, err)
 	cur := res["next_cursor"].(string)
-	for _, bad := range []string{"not-a-cursor", "e30", cur + "x", encodePageCursor(-1, "a"), encodePageCursor(2, "other")} {
+	for _, bad := range []string{"not-a-cursor", "e30", cur + "x", encodePageCursor("r01", "r01", "other")} {
 		_, err := List(ListSpec{Scope: "a"}, Paging{Cursor: bad}, Select{}, items)
 		code(t, err, apperr.CodeInvalid)
 	}
-	// The same cursor with other filters is refused too.
+	// The same cursor with other filters (or in another space or tool: both are part of the scope) is refused too.
 	_, err = List(ListSpec{Scope: "b"}, Paging{Cursor: cur}, Select{}, items)
 	code(t, err, apperr.CodeInvalid)
-	// A cursor past the end is an empty last page.
-	res, err = List(ListSpec{Scope: "a"}, Paging{Cursor: encodePageCursor(99, "a")}, Select{}, items)
+	// A cursor whose row sorts after every row is an empty last page.
+	res, err = List(ListSpec{Scope: "a"}, Paging{Cursor: encodePageCursor("zzz", "zzz", "a")}, Select{}, items)
 	must(t, err)
 	if len(ids(t, res)) != 0 {
 		t.Fatalf("past the end: %v", res)
+	}
+}
+
+// walk pages through a list with limit 3, calling between(pageIndex) after each page so a test can change the list.
+func walk(t *testing.T, spec ListSpec, items *[]testRow, between func(page int, got []string)) []string {
+	t.Helper()
+	var all []string
+	pg := Paging{Limit: 3}
+	for page := 0; page < 20; page++ {
+		res, err := List(spec, pg, Select{}, *items)
+		must(t, err)
+		got := ids(t, res)
+		all = append(all, got...)
+		if between != nil {
+			between(page, got)
+		}
+		next, more := res["next_cursor"].(string)
+		if !more {
+			return all
+		}
+		pg.Cursor = next
+	}
+	t.Fatal("paging does not end")
+	return nil
+}
+
+func remove(items []testRow, drop ...string) []testRow {
+	var out []testRow
+	for _, x := range items {
+		if !slices.Contains(drop, x.ID) {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// Rows that leave the list between two pages (acknowledged, deleted, moved out of a filter) are not skipped over.
+func TestListCursorSurvivesRowsLeaving(t *testing.T) {
+	t.Parallel()
+	spec := ListSpec{Scope: "s"}
+	items := testRows(10)
+	got := walk(t, spec, &items, func(page int, got []string) {
+		if page == 0 { // the whole first page leaves, as when its messages are acknowledged
+			items = remove(items, got...)
+		}
+	})
+	if strings.Join(got, ",") != "r00,r01,r02,r03,r04,r05,r06,r07,r08,r09" {
+		t.Fatalf("saw %v", got)
+	}
+	// The anchor row itself, and the next row, leave: the walk goes on at the first row after the anchor's place.
+	items = testRows(10)
+	got = walk(t, spec, &items, func(page int, got []string) {
+		if page == 0 {
+			items = remove(items, "r02", "r03")
+		}
+	})
+	if strings.Join(got, ",") != "r00,r01,r02,r04,r05,r06,r07,r08,r09" {
+		t.Fatalf("saw %v", got)
+	}
+	// Rows added after the anchor show up; rows added before it are not repeated.
+	items = testRows(10)
+	got = walk(t, spec, &items, func(page int, got []string) {
+		if page == 0 {
+			items = append([]testRow{{ID: "a00"}, {ID: "a01"}}, items...)
+			items = append(items, testRow{ID: "z99"})
+		}
+	})
+	if strings.Join(got, ",") != "r00,r01,r02,r03,r04,r05,r06,r07,r08,r09,z99" {
+		t.Fatalf("saw %v", got)
+	}
+}
+
+// A newest-first list keeps its place when rows are inserted at the head.
+func TestListCursorSurvivesInsertAtHead(t *testing.T) {
+	t.Parallel()
+	spec := ListSpec{Scope: "s", Desc: true}
+	items := testRows(9)
+	got := walk(t, spec, &items, func(page int, got []string) {
+		if page == 0 {
+			items = append(items, testRow{ID: "r10"}, testRow{ID: "r11"})
+		}
+	})
+	if strings.Join(got, ",") != "r08,r07,r06,r05,r04,r03,r02,r01,r00" {
+		t.Fatalf("saw %v", got)
+	}
+}
+
+// A custom sort key orders the rows and survives the anchor leaving (a task moved out of the filtered status).
+func TestListCursorUsesTheSortKey(t *testing.T) {
+	t.Parallel()
+	spec := ListSpec{Scope: "s", Sort: func(m map[string]any) string { return NumKey(Int(m, "n")) }}
+	items := []testRow{{ID: "a", N: 5}, {ID: "b", N: 1}, {ID: "c", N: 4}, {ID: "d", N: 2}, {ID: "e", N: 3}}
+	got := walk(t, spec, &items, func(page int, got []string) {
+		if page == 0 {
+			items = remove(items, "e") // the anchor (the third by n) leaves
+		}
+	})
+	if strings.Join(got, ",") != "b,d,e,c,a" {
+		t.Fatalf("saw %v", got)
 	}
 }
 
@@ -140,10 +242,39 @@ func TestListFieldSelection(t *testing.T) {
 	}
 	_, err = List(spec, Paging{}, Select{View: "wide"}, testRows(2))
 	code(t, err, apperr.CodeInvalid)
-	// A summary field is accepted even when an empty list has no row to show it.
-	if _, err := List(spec, Paging{}, Select{Fields: []string{"title"}}, []testRow{}); err != nil {
-		t.Fatal(err)
+	// A field of the type is accepted when no row carries it (an omitempty field, or an empty list), and comes back absent.
+	for _, items := range [][]testRow{{}, {{ID: "x"}}} {
+		res, err := List(spec, Paging{}, Select{Fields: []string{"title", "note", "body"}}, items)
+		must(t, err)
+		for _, r := range res["items"].([]any) {
+			if _, has := r.(map[string]any)["note"]; has {
+				t.Fatalf("an empty field is present: %v", r)
+			}
+		}
 	}
+	if _, err := Narrow([]string{"note"}, testRow{ID: "x"}); err != nil {
+		t.Fatalf("a known empty field on a get: %v", err)
+	}
+	// Names come from the json tags, including embedded structs; "-" fields and unexported ones are not fields.
+	names := fieldNames(reflect.TypeOf([]*wrapped{}))
+	for _, n := range []string{"id", "note", "extra", "Plain"} {
+		if !names[n] {
+			t.Fatalf("missing %s in %v", n, names)
+		}
+	}
+	for _, n := range []string{"hidden", "_", "-"} {
+		if names[n] {
+			t.Fatalf("%s is not a field: %v", n, names)
+		}
+	}
+}
+
+type wrapped struct {
+	testRow
+	Extra  string `json:"extra,omitempty"`
+	Hidden string `json:"-"`
+	Plain  string
+	_      string
 }
 
 func TestAckAndNarrow(t *testing.T) {
@@ -223,6 +354,26 @@ func TestTasksListPagesFiltersAndShrinks(t *testing.T) {
 	if ready.Total != 15 || ready.NextCursor != "" {
 		t.Fatalf("ready tasks %d", ready.Total)
 	}
+	code(t, f.call(f.ctrl, "spaceman_tasks_list", map[string]any{"status": "in_review"}, nil), apperr.CodeInvalid)
+	// A field of the task that no listed task has set is not an error: it comes back absent.
+	var noResult page
+	must(t, f.call(f.ctrl, "spaceman_tasks_list", map[string]any{"fields": []string{"result"}, "limit": 2}, &noResult))
+	if len(noResult.Tasks) != 2 || noResult.Tasks[0]["result"] != nil {
+		t.Fatalf("result field %v", noResult.Tasks)
+	}
+	must(t, f.call(f.ctrl, "spaceman_tasks_list", map[string]any{"fields": []string{"objective"}, "status": "failed"}, nil)) // empty list
+	must(t, f.call(f.ctrl, "spaceman_task_get", map[string]any{"task_id": first.Tasks[0]["id"], "fields": []string{"result", "title"}}, nil))
+	// Tasks that leave the filtered status between two pages do not hide the rest of the walk.
+	var r1, r2, r3 page
+	must(t, f.call(f.ctrl, "spaceman_tasks_list", map[string]any{"status": "ready", "limit": 5}, &r1))
+	for _, x := range r1.Tasks {
+		must(t, f.call(f.ctrl, "spaceman_task_set_status", map[string]any{"task_id": x["id"], "status": "backlog"}, nil))
+	}
+	must(t, f.call(f.ctrl, "spaceman_tasks_list", map[string]any{"status": "ready", "limit": 5, "cursor": r1.NextCursor}, &r2))
+	must(t, f.call(f.ctrl, "spaceman_tasks_list", map[string]any{"status": "ready", "limit": 5, "cursor": r2.NextCursor}, &r3))
+	if len(r1.Tasks)+len(r2.Tasks)+len(r3.Tasks) != 15 || len(r3.Tasks) != 5 || r3.NextCursor != "" {
+		t.Fatalf("walk saw %d, %d, %d", len(r1.Tasks), len(r2.Tasks), len(r3.Tasks))
+	}
 	var withObjective page
 	must(t, f.call(f.ctrl, "spaceman_tasks_list", map[string]any{"fields": []string{"objective"}, "limit": 1}, &withObjective))
 	if len(withObjective.Tasks) != 1 || withObjective.Tasks[0]["objective"] == nil || len(withObjective.Tasks[0]) != 2 {
@@ -276,4 +427,13 @@ func TestInboxListAndMutationsAreCompact(t *testing.T) {
 	}
 	fullSt := rawCall(t, f, "spaceman_task_set_status", map[string]any{"task_id": id, "status": "review", "result": long, "view": "full"})
 	t.Logf("task_set_status: acknowledgement %d bytes, full %d bytes", len(st), len(fullSt))
+}
+
+func TestListTotalIsHonestWhenCapped(t *testing.T) {
+	t.Parallel()
+	res, err := List(ListSpec{Capped: true}, Paging{Limit: 2}, Select{}, testRows(5))
+	must(t, err)
+	if _, has := res["total"]; has || res["total_at_least"] != 5 {
+		t.Fatalf("capped total: %v", res)
+	}
 }

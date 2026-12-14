@@ -22,6 +22,9 @@ type requestIn struct {
 	DedupKey        string `json:"dedup_key,omitempty" jsonschema:"repeating a key returns the original request"`
 }
 
+// listCap is how many requests spaceman_xspace_list loads (the service's most); a result that reaches it reports total_at_least.
+const listCap = 500
+
 type listIn struct {
 	Direction string `json:"direction,omitempty" jsonschema:"outgoing (you asked), incoming (you were asked) or empty for both"`
 	All       bool   `json:"all,omitempty" jsonschema:"also list finished requests (default: open ones only)"`
@@ -95,7 +98,10 @@ func Tools(svc *Service) func(r *agenttools.Registry) {
 				if err != nil {
 					return nil, err
 				}
-				return agenttools.List(agenttools.ListSpec{Summary: destSummary, Scope: "xspace_discover"}, in.Paging, in.Select, l)
+				return agenttools.List(agenttools.ListSpec{Summary: destSummary, Scope: p.SpaceID + "|xspace_discover", Sort: func(m map[string]any) string {
+					sp, _ := m["space"].(map[string]any)
+					return agenttools.Str(sp, "slug") + "\x00" + agenttools.Str(sp, "id")
+				}}, in.Paging, in.Select, l)
 			})
 		agenttools.Add(r, "spaceman_xspace_request", "Ask another space: a question for its control, work for it to do (delegation; it decides, plans "+
 			"and runs it with its own agents), or a question for one of its knowledge bases. It returns at once with a request ID; do not wait or "+
@@ -122,11 +128,12 @@ func Tools(svc *Service) func(r *agenttools.Registry) {
 			"next_cursor goes back as cursor with the same direction and all). Rows are compact (id, kind, title, state, who, deadline); the body and reply are not "+
 			"included: use spaceman_xspace_get. fields picks other top-level fields, view full returns every field.", ctrl, true,
 			func(ctx context.Context, p *fleet.RunPrincipal, in listIn) (any, error) {
-				l, err := svc.List(ctx, p.SpaceID, in.Direction, !in.All, 50)
+				l, err := svc.List(ctx, p.SpaceID, in.Direction, !in.All, listCap)
 				if err != nil {
 					return nil, err
 				}
-				return agenttools.List(agenttools.ListSpec{Key: "requests", Summary: requestSummary, Scope: fmt.Sprintf("xspace|%s|%t", in.Direction, in.All)},
+				return agenttools.List(agenttools.ListSpec{Key: "requests", Summary: requestSummary, Scope: fmt.Sprintf("%s|xspace|%s|%t", p.SpaceID, in.Direction, in.All), Desc: true, Capped: len(l) >= listCap,
+					Sort: func(m map[string]any) string { return agenttools.TimeKey(m["created_at"]) }},
 					in.Paging, in.Select, l)
 			})
 		agenttools.Add(r, "spaceman_xspace_accept", "Accept a question or delegation another space sent yours. You own the work: optionally create a "+

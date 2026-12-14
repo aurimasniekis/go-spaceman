@@ -73,7 +73,8 @@ func Tools(svc *Service) func(r *agenttools.Registry) {
 				if l.Stale {
 					extra["stale"] = true
 				}
-				return agenttools.List(agenttools.ListSpec{Key: "worktrees", Summary: listSummary, Scope: "worktrees|" + in.Repo, Extra: extra},
+				return agenttools.List(agenttools.ListSpec{Key: "worktrees", Summary: listSummary, Scope: p.SpaceID + "|worktrees|" + in.Repo, Extra: extra,
+					Sort: func(m map[string]any) string { return agenttools.Str(m, "repo") + "\x00" + agenttools.Str(m, "name") }},
 					in.Paging, in.Select, l.Worktrees)
 			})
 		agenttools.Add(r, "spaceman_worktree_remove", "Remove one worktree through the node's safe path: only a worktree with no change of its own, "+

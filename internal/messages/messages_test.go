@@ -555,6 +555,69 @@ func TestToolsRefuseHiddenAttachment(t *testing.T) {
 	must(t, send(wrkP, a.ID))
 }
 
+// spaceman_messages returns the first unacknowledged messages, marks only those delivered, and has no cursor: acknowledging
+// what was handled and calling again reaches the rest, however many there are.
+func TestMessagesToolPagesByAcknowledging(t *testing.T) {
+	f := newFx(t)
+	r := agenttools.New(agenttools.Deps{Extra: []func(*agenttools.Registry){Tools(f.svc)}})
+	pc := &fleet.RunPrincipal{RunID: ctrlRun, SpaceID: "spc_a", Kind: "control", Role: "control"}
+	pw := &fleet.RunPrincipal{RunID: wrkRun, SpaceID: "spc_a", Kind: "worker", Role: "implementor"}
+	call := func(p *fleet.RunPrincipal, tool string, args any, out any) error {
+		b, _ := json.Marshal(args)
+		raw, err := r.Dispatch(f.ctx, p, tool, b)
+		if err == nil && out != nil {
+			must(t, json.Unmarshal(raw, out))
+		}
+		return err
+	}
+	type page struct {
+		Messages []map[string]any `json:"messages"`
+		More     bool             `json:"more"`
+		Cursor   string           `json:"next_cursor"`
+	}
+	var empty page
+	must(t, call(pc, "spaceman_messages", map[string]any{"fields": []string{"body", "state"}}, &empty)) // known fields, no rows
+	if len(empty.Messages) != 0 || empty.More {
+		t.Fatalf("empty inbox %+v", empty)
+	}
+	sent := map[string]bool{}
+	for i := range 5 {
+		var m Message
+		must(t, call(pw, "spaceman_message_send", map[string]any{"view": "full", "to": "control", "subject": fmt.Sprintf("m%d", i)}, &m))
+		sent[m.ID] = true
+	}
+	seen := map[string]bool{}
+	for round, want := range []int{2, 2, 1} {
+		var pg page
+		must(t, call(pc, "spaceman_messages", map[string]any{"limit": 2}, &pg))
+		if len(pg.Messages) != want || pg.More != (round < 2) || pg.Cursor != "" {
+			t.Fatalf("round %d: %d messages, more %v, cursor %q", round, len(pg.Messages), pg.More, pg.Cursor)
+		}
+		for _, m := range pg.Messages {
+			id := m["id"].(string)
+			if seen[id] || !sent[id] {
+				t.Fatalf("round %d: %s repeated or foreign", round, id)
+			}
+			seen[id] = true
+		}
+		// Only the returned messages count as delivered; the rest are still waiting to be noticed.
+		stored := 0
+		for id := range sent {
+			if got, _ := f.svc.Get(f.ctx, "spc_a", id); got.State == Stored {
+				stored++
+			}
+		}
+		if stored != 5-len(seen) {
+			t.Fatalf("round %d: %d stored, want %d", round, stored, 5-len(seen))
+		}
+		for _, m := range pg.Messages {
+			must(t, call(pc, "spaceman_message_ack", map[string]any{"id": m["id"]}, nil))
+		}
+	}
+	code(t, call(pc, "spaceman_messages", map[string]any{"limit": -1}, nil), apperr.CodeInvalid)
+	code(t, call(pc, "spaceman_messages", map[string]any{"fields": []string{"nope"}}, nil), apperr.CodeInvalid)
+}
+
 func TestTools(t *testing.T) {
 	f := newFx(t)
 	r := agenttools.New(agenttools.Deps{Extra: []func(*agenttools.Registry){Tools(f.svc)}})
