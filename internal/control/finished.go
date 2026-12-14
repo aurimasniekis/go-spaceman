@@ -48,7 +48,7 @@ func (w *Watchdog) finishedRun(ctx context.Context, spaceID string, r *fleet.Run
 		idle = false
 	}
 	// An account-level failure on an idle run is the stuck notice's (stuckRun): one notice, not two.
-	if !idle || t == nil || !finishedTask(t.Status) || stopsIt || accountClasses[r.Failure] {
+	if !idle || t == nil || !finishedTask(t.Status) || stopsIt || accountClasses[r.Failure] || waitingForEvent(r) {
 		delete(w.finished, r.ID) // working again, limited, or its task is not finished: the stretch is over
 		w.mu.Unlock()
 		return
