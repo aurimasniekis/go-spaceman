@@ -51,6 +51,8 @@ type tool struct {
 	gateArgs func(args json.RawMessage) json.RawMessage
 	// visible, when set, decides per run whether the catalog offers the tool (the call itself is still checked by the tool).
 	visible func(ctx context.Context, p *fleet.RunPrincipal) bool
+	// visibleGroup names the tools that share one visible answer, so a catalog fetch asks once for the group (empty: the tool alone).
+	visibleGroup string
 }
 
 // Deps are the services the tools use.
@@ -139,13 +141,29 @@ func (r *Registry) Catalog(kind string) []proto.AgentTool {
 	return out
 }
 
-// catalogFor is Catalog(kind) minus the tools hidden from this run (ADR-0123 §3.4).
+// catalogFor is Catalog(kind) minus the tools hidden from this run (ADR-0123 §3.4). Each visibility group is asked once per fetch.
 func (r *Registry) catalogFor(ctx context.Context, p *fleet.RunPrincipal) []proto.AgentTool {
 	out := []proto.AgentTool{}
+	answers := map[string]bool{}
 	for _, t := range r.tools {
-		if slices.Contains(t.kinds, p.Kind) && (t.visible == nil || t.visible(ctx, p)) {
-			out = append(out, t.info)
+		if !slices.Contains(t.kinds, p.Kind) {
+			continue
 		}
+		if t.visible != nil {
+			key := t.visibleGroup
+			if key == "" {
+				key = t.info.Name
+			}
+			ok, asked := answers[key]
+			if !asked {
+				ok = t.visible(ctx, p)
+				answers[key] = ok
+			}
+			if !ok {
+				continue
+			}
+		}
+		out = append(out, t.info)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out

@@ -167,6 +167,10 @@ func TestWaitsListAndCancelScope(t *testing.T) {
 	if l.Total != 1 || l.Waits[0]["id"] != mine.ID {
 		t.Fatalf("control by run: %+v", l)
 	}
+	must(t, f.call(f.wrk, "spaceman_waits_list", map[string]any{"state": "waiting"}, &l))
+	if l.Total != 1 || l.Waits[0]["id"] != mine.ID {
+		t.Fatalf("state waiting is the open filter: %+v", l)
+	}
 	code(t, f.call(w2, "spaceman_wait_cancel", map[string]any{"wait_id": mine.ID}, nil), apperr.CodeNotFound)
 	var ack map[string]any
 	must(t, f.call(f.wrk, "spaceman_wait_cancel", map[string]any{"wait_id": mine.ID}, &ack))
