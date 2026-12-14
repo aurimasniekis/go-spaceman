@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **`github-workflow-run-progress` template (ADR-0123, T8).** A built-in, facts-only template on `workflow_run.*`: its requested, in_progress and completed events are recorded as filtered deliveries ("facts only (event waits)") and as event facts, never as inbox items, so a re-run in progress is known to event waits. Definitions gain a `facts_only` field.
 - **Human action type `questions`: several questions in one action.** `spaceman_human_ask` (and the API and CLI) accept
   `type: "questions"` with `request: {questions: [{id, prompt, options?, multi?, allow_text?, required?, default?}]}`,
   one to 50 questions; a question without options is a free-text question. The web form shows every question with radio

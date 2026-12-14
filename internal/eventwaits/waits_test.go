@@ -400,6 +400,25 @@ func TestCoverageRefusal(t *testing.T) {
 	}
 }
 
+// The event kind takes accepted deliveries only, so a facts-only subscription on the subject does not cover it.
+func TestEventKindIgnoresFactsOnly(t *testing.T) {
+	t.Parallel()
+	x := newWFX(t, Options{})
+	const subj = "evt.ops.deploy.done"
+	x.exec(`INSERT INTO event_subscriptions (id, space_id, name, connection_id, custom_json, effective_subject, durable, created_at, created_by, updated_at)
+		 VALUES ('sub_f', 'spc_a', 'facts', 'ecn_1', '{"subject":"` + subj + `","variables":[],"title":"t","body":"","facts_only":true}', '` + subj + `', 'd2', 0, 't', 0)`)
+	m := Matcher{Kind: KindEvent, Subject: subj}
+	if _, err := x.svc.Create(x.ctx, x.input("ins_1", m)); apperr.CodeOf(err) != apperr.CodePrecondition {
+		t.Fatalf("a facts-only subscription covered an event wait: %v", err)
+	}
+	x.exec(`INSERT INTO event_subscriptions (id, space_id, name, connection_id, custom_json, effective_subject, durable, created_at, created_by, updated_at)
+		 VALUES ('sub_e', 'spc_a', 'plain', 'ecn_1', '{"subject":"` + subj + `","variables":[],"title":"t","body":""}', '` + subj + `', 'd3', 0, 't', 0)`)
+	w := x.create("ins_1", m)
+	if len(w.Wait.CoveredBy) != 1 || w.Wait.CoveredBy[0] != "sub_e" {
+		t.Fatalf("covered by %v, want only the accepting subscription", w.Wait.CoveredBy)
+	}
+}
+
 func TestCancelListGet(t *testing.T) {
 	t.Parallel()
 	x := newWFX(t, Options{})
