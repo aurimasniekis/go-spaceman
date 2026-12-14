@@ -8,6 +8,24 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Changed
 
+- **The admin SpaceMan MCP returns simple results by default.** The read tools of the SpaceMan MCP (`list_spaces`,
+  `list_runs`, `get_task` and the rest) returned the API's whole objects, most of it noise for an agent looking up an
+  id. Every read tool that answers with a list of objects or one object with an id now takes `view` (`simple` by
+  default, `advanced` for the whole object as before) and `fields` (an allow-list of top-level fields). A simple space
+  is exactly `id`, `slug`, `name`, `description`, `created_at` and `updated_at`; the other resources keep their ids,
+  name or title, status, kind, dates and the parent ids a call needs. Lists the API returns whole also take `limit` (20 by
+  default, at most 100) and `cursor`, with the same keyset paging as the agent tools; a list the API pages itself
+  keeps its own cursor. **The result shapes changed:** a result is simple unless `view: "advanced"` is passed, and an
+  advanced object no longer carries a `view` field. A list the API caps (`list_runs`, `list_human_actions`,
+  `list_messages`, `list_xspace_requests` and a few more) is asked for the most the API gives (500 rows, or 200 for
+  run dialogs and relocations), so the executor's `limit` replaces the API's one and `total_at_least` is a lower
+  bound: `list_runs`, the human actions, messages and cross-space requests reach the newest 500 rows.
+  **Order:** every list keeps the API's order (by name, slug, queue position, a caller's `sort`, newest first for
+  histories and so on). Only the newest-first lists on a key that never changes (runs, messages, cross-space requests,
+  run dialogs, relocations and subscription deliveries) page by keyset, where a row that stays is returned once; the
+  others page in the API's order by the last row's id and offset, so a reorder between pages may skip or repeat a row
+  (the tool descriptions say so). See the MCP gateway guide.
+
 - **The agent tools return compact, paged results.** The `spaceman_*` tools a run calls were overwhelming agents: a task
   list echoed every task's objective, acceptance criteria and result, `spaceman_worker_launch` and `spaceman_worker_stop`
   echoed the whole run, and the other changes echoed the whole object. Every list tool (`spaceman_inbox_list`,

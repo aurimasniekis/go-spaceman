@@ -69,6 +69,38 @@ effective tools. The actions there are **Re-issue** (a new token owned by you, w
 To use the same tools from your own MCP client, such as Claude Code or an IDE, with your own API token, see
 [Your own MCP client](./mcp-endpoint).
 
+### Simple and advanced results
+
+The API returns whole objects, built for screens: a space carries its goals, standing instructions and lease, a run its
+launch and manifest. An agent that wants an id doesn't need them, so the read tools return **simple** results by
+default, with the same arguments as the agent tools:
+
+- `view` is `simple` (the default) or `advanced`. A simple space is exactly its `id`, `slug`, `name`,
+  `description`, `created_at` and `updated_at`. The other resources keep the equivalent: ids, name or title,
+  status, kind and the dates, with the parent ids a call needs (a run's `space_id` and `role`, a task's
+  `assignee_role`). `advanced` is the API's whole object, as before.
+- `fields` is an allow-list of top-level field names that replaces the view's fields (the `id` is always kept).
+  A name the object doesn't have is refused, with the names that are available.
+- `limit` (20 by default, at most 100) and `cursor` page a list the API returns whole. The answer holds `total`
+  and a `next_cursor` while more rows remain; pass it back as `cursor` with the same other arguments. A row that
+  stays in the list for the whole walk is returned exactly once, whatever changes between pages. A list the API pages
+  itself (the audit log, the inbox, usage series) keeps its own `limit`, `cursor` and `next_cursor`, and only its
+  rows are shaped.
+- **How far a list reaches.** Where the API caps the rows it returns, the executor asks for the most it gives and
+  the answer holds `total_at_least` (a lower bound) instead of `total`. `list_runs` reaches the newest 500 runs;
+  `list_subscription_delivery` the newest 500 deliveries; `list_run_dialogs` and `list_relocations` 200;
+  the human actions, messages and cross-space requests the newest 500 too. Narrow with the filters to reach rows beyond that.
+- **Order.** Every list keeps the API's order: by name or slug, `list_tasks` in queue order, the human action
+  lists as their `sort` says, histories newest first. Only the newest-first lists on a key that never changes (runs,
+  messages, cross-space requests, run dialogs, relocations, subscription deliveries) page by keyset, as above. The
+  others page in the API's order by the last row's id and offset: if the list is reordered between pages, a row may
+  be skipped or repeated.
+- The rest of an answer (counts, policy) is kept, and every simple or `fields` answer carries `view`; an advanced
+  answer is the API's object, as it was.
+
+Every read tool's description ends with how to get more. Tools whose answer is neither a list of objects nor an object
+with an id (a recording, a file's content, a diff) are unchanged, and so is every tool that changes something.
+
 ## How calls are handled
 
 ```mermaid
