@@ -10,8 +10,8 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/store/storetest"
 )
 
-// A session that closed or failed tells the end check of event waits its instance may have ended (ADR-0123 §9.3); a
-// session that sleeps or runs does not (a sleeping session wakes with its next request, so its waits stay).
+// A session that closed tells the end check of event waits its instance may have ended (ADR-0123 §9.3); a
+// session that sleeps, runs or failed (relaunched with the same instance) does not (a sleeping session wakes with its next request, so its waits stay).
 func TestSessionStateCallsOnSessionEnded(t *testing.T) {
 	t.Parallel()
 	svc := New(storetest.Open(t), nil, changefeed.New(nil), nil, nil, nil, nil)
@@ -21,7 +21,7 @@ func TestSessionStateCallsOnSessionEnded(t *testing.T) {
 	for _, c := range []struct {
 		state string
 		told  bool
-	}{{"new", false}, {"active", false}, {"sleeping", false}, {"failed", true}, {"closed", true}} {
+	}{{"new", false}, {"active", false}, {"sleeping", false}, {"failed", false}, {"closed", true}} {
 		calls = nil
 		svc.setState(context.Background(), sess, c.state, "", 0)
 		if told := slices.Equal(calls, []string{"spc_a/ins_k"}); told != c.told || (!c.told && len(calls) != 0) {

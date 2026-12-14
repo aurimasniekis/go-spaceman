@@ -106,8 +106,8 @@ DELETE FROM event_wait_coverage WHERE space_id = ? AND subscription_id = ?;
 -- The end check of an agent instance (ADR-0123 section 9.3): what still keeps it from having ended for good. live counts its
 -- runs live by fleet.Live (observed pending, starting, running, stopping or unknown); limit_waits its waits still
 -- waiting or resuming; switches its account switches still active (the ux_account_switches_active states);
--- relocations the space's relocations in progress; kb_sessions its knowledge-base sessions not closed or failed (new, active
--- or sleeping: a sleeping session's run is stopped but the session wakes with its next request); control whether it is
+-- relocations the space's relocations in progress; kb_sessions its knowledge-base sessions not closed (a failed
+-- session is relaunched with the same instance, a sleeping one wakes with its next request); control whether it is
 -- control's instance.
 -- name: InstanceEndCheck :one
 SELECT
@@ -118,7 +118,7 @@ SELECT
   (SELECT count(*) FROM account_switches a WHERE a.space_id = sqlc.arg(space_id) AND a.instance_id = sqlc.arg(instance_id)
     AND a.state IN ('pending', 'parked', 'resumed')) AS switches,
   (SELECT count(*) FROM kb_sessions k WHERE k.space_id = sqlc.arg(space_id) AND k.instance_id = sqlc.arg(instance_id)
-    AND k.state IN ('new', 'active', 'sleeping')) AS kb_sessions,
+    AND k.state <> 'closed') AS kb_sessions,
   (SELECT count(*) FROM relocations x WHERE x.space_id = sqlc.arg(space_id) AND x.state NOT IN ('done', 'checked', 'failed', 'cancelled')) AS relocations,
   (SELECT count(*) FROM runs c WHERE c.space_id = sqlc.arg(space_id) AND c.instance_id = sqlc.arg(instance_id) AND c.kind = 'control')
     + (SELECT count(*) FROM event_waits w WHERE w.space_id = sqlc.arg(space_id) AND w.instance_id = sqlc.arg(instance_id) AND w.run_kind = 'control')

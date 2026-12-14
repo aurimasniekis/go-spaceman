@@ -275,7 +275,7 @@ SELECT
   (SELECT count(*) FROM account_switches a WHERE a.space_id = ?1 AND a.instance_id = ?2
     AND a.state IN ('pending', 'parked', 'resumed')) AS switches,
   (SELECT count(*) FROM kb_sessions k WHERE k.space_id = ?1 AND k.instance_id = ?2
-    AND k.state IN ('new', 'active', 'sleeping')) AS kb_sessions,
+    AND k.state <> 'closed') AS kb_sessions,
   (SELECT count(*) FROM relocations x WHERE x.space_id = ?1 AND x.state NOT IN ('done', 'checked', 'failed', 'cancelled')) AS relocations,
   (SELECT count(*) FROM runs c WHERE c.space_id = ?1 AND c.instance_id = ?2 AND c.kind = 'control')
     + (SELECT count(*) FROM event_waits w WHERE w.space_id = ?1 AND w.instance_id = ?2 AND w.run_kind = 'control')
@@ -299,8 +299,8 @@ type InstanceEndCheckRow struct {
 // The end check of an agent instance (ADR-0123 section 9.3): what still keeps it from having ended for good. live counts its
 // runs live by fleet.Live (observed pending, starting, running, stopping or unknown); limit_waits its waits still
 // waiting or resuming; switches its account switches still active (the ux_account_switches_active states);
-// relocations the space's relocations in progress; kb_sessions its knowledge-base sessions not closed or failed (new, active
-// or sleeping: a sleeping session's run is stopped but the session wakes with its next request); control whether it is
+// relocations the space's relocations in progress; kb_sessions its knowledge-base sessions not closed (a failed
+// session is relaunched with the same instance, a sleeping one wakes with its next request); control whether it is
 // control's instance.
 func (q *Queries) InstanceEndCheck(ctx context.Context, arg InstanceEndCheckParams) (InstanceEndCheckRow, error) {
 	row := q.db.QueryRowContext(ctx, instanceEndCheck, arg.SpaceID, arg.InstanceID)

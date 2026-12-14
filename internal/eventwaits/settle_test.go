@@ -268,14 +268,14 @@ func TestSettleSpace(t *testing.T) {
 }
 
 // A knowledge-base session's instance has no live run while the session sleeps (idle sleep stops the run), but it wakes
-// with its next request: a session that is new, active or sleeping keeps the instance and its waits; closed or failed
+// with its next request: a session that is not closed (failed included: it is relaunched with the same instance) keeps the instance and its waits; closed
 // ends it. A result for a sleeping session stays unread on the instance until the session wakes.
 func TestSettleInstanceKeepsWaitsOfKBSessions(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		state string
 		ended bool
-	}{{"new", false}, {"active", false}, {"sleeping", false}, {"failed", true}, {"closed", true}} {
+	}{{"new", false}, {"active", false}, {"sleeping", false}, {"failed", false}, {"closed", true}} {
 		t.Run(c.state, func(t *testing.T) {
 			t.Parallel()
 			x := newWFX(t, Options{})

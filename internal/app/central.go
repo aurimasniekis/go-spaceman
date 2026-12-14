@@ -658,7 +658,7 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 	c.EventWaits = eventwaits.New(st, eventwaits.Options{Clock: o.Clock, Log: obs.Component(log, "eventwaits"), Audit: c.Audit, Changes: c.Changes,
 		Kick: c.Human.Kick, Messages: waitMessages{c.Messages}})
 	c.Queue.OnInstanceMayEnd = c.EventWaits.InstanceMayEnd
-	c.KB.OnSessionEnded = c.EventWaits.InstanceMayEnd // a closed or failed support session may end its instance
+	c.KB.OnSessionEnded = c.EventWaits.InstanceMayEnd // a closed support session may end its instance
 	c.Retention = retention.New(st, c.Audit, c.Changes, c.Limits, retention.Options{AuditDays: cfg.Retention.AuditDays, Clock: o.Clock, PruneEventFacts: c.EventWaits.Prune,
 		PruneEventWaits: c.EventWaits.PruneWaits,
 		Log:             obs.Component(log, "retention"), DeleteRecording: c.Fleet.DeleteRecording, DeleteTranscript: c.Usage.DeleteTranscript, PruneWorktrees: c.Worktrees.PruneSpace, NotifyWorktreeCleanup: c.Worktrees.NotifyCleanup,

@@ -193,9 +193,9 @@ func (svc *Service) setState(ctx context.Context, sess db.KbSession, state, msg 
 	}
 }
 
-// sessionEnded tells the end check of event waits that a session closed or failed: its agent instance may have ended.
+// sessionEnded tells the end check of event waits that a session closed: its agent instance may have ended (a failed session is relaunched with the same instance, so it is not ended).
 func (svc *Service) sessionEnded(sess db.KbSession, state string) {
-	if svc.OnSessionEnded != nil && (state == "closed" || state == "failed") {
+	if svc.OnSessionEnded != nil && state == "closed" {
 		svc.OnSessionEnded(sess.SpaceID, sess.InstanceID)
 	}
 }

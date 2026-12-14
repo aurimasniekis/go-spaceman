@@ -197,8 +197,8 @@ type Service struct {
 	// space repository at that folder, or the folder registered as a new manual kb repository. It returns the folder.
 	// Nil: the folder is used as given.
 	ResolveRepo func(ctx context.Context, tx *store.Tx, actor audit.Actor, spaceID, repo, baseBranch string) (string, error)
-	// OnSessionEnded is called after a support session closed or failed (its agent instance may have ended for good: a
-	// session that is new, active or sleeping is not ended, ADR-0123 §9.3). Nil: nothing is told.
+	// OnSessionEnded is called after a support session closed (its agent instance may have ended for good: a
+	// session that is not closed, failed ones included, is relaunched with the same instance, ADR-0123 §9.3). Nil: nothing is told.
 	OnSessionEnded func(spaceID, instanceID string)
 	// base is the context of Run; hooks without a caller context use it.
 	base context.Context
