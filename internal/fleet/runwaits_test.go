@@ -22,6 +22,12 @@ func TestRunReadsCarryWaits(t *testing.T) {
 	wait("ewt_1", "ins_run_a", "open", e.us(2*time.Hour))
 	wait("ewt_2", "ins_run_a", "open", e.us(time.Hour))
 	wait("ewt_3", "ins_run_a", "matched", e.us(time.Minute))
+	// An ended run of the same instance shows no waits: they belong to the live run.
+	e.run("run_old", "spc_a", "nod_1", "exited", nil)
+	e.exec(`UPDATE runs SET instance_id = 'ins_run_a' WHERE id = 'run_old'`)
+	if r, err := e.svc.GetRun(e.ctx, "run_old"); err != nil || r.Waits != nil {
+		t.Fatalf("run_old %+v %v", r.Waits, err)
+	}
 	r, err := e.svc.GetRun(e.ctx, "run_a")
 	if err != nil || r.Waits == nil || r.Waits.Open != 2 || r.Waits.NextDeadline.UnixMicro() != e.us(time.Hour) || r.Waits.Label != "workflow_run owner/repo@1a2b3c4" {
 		t.Fatalf("run_a %+v %v", r.Waits, err)
@@ -30,7 +36,7 @@ func TestRunReadsCarryWaits(t *testing.T) {
 		t.Fatalf("run_b %+v %v", r.Waits, err)
 	}
 	runs, err := e.svc.ListRuns(e.ctx, "spc_a", 10)
-	if err != nil || len(runs) != 2 {
+	if err != nil || len(runs) != 3 {
 		t.Fatalf("list %v %v", runs, err)
 	}
 	for _, r := range runs {

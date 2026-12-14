@@ -259,6 +259,11 @@ var Table = map[string]Entry{
 	"reject-kb-proposal": {Write, rSpaceWrite},
 	"update-kb":          {Write, rSpaceWrite},
 
+	// Event waits (ADR-0123): reading is run:read, cancelling is run:control.
+	"cancel-event-wait": {Write, rSpaceWrite},
+	"get-event-wait":    {Read, rRead},
+	"list-event-waits":  {Read, rRead},
+
 	// Limits.
 	"get-space-limits": {Read, rRead},
 	"set-space-limits": {Write, rSpaceWrite},

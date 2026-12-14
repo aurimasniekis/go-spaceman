@@ -246,6 +246,14 @@ Administrative API for SpaceMan. Browser sessions use a session cookie and send 
 | `GET` | `/spaces/{space_id}/dreams/{dream_id}/runs` | `dream-runs` | Recent dreams of a configuration |
 | `POST` | `/spaces/{space_id}/dreams/{dream_id}/start` | `start-dream` | Dream now |
 
+### event-waits
+
+| Method | Path | Operation | Summary |
+|---|---|---|---|
+| `GET` | `/spaces/{space_id}/event-waits` | `list-event-waits` | The space's event waits (open, and resolved ones for 30 days), newest first |
+| `GET` | `/spaces/{space_id}/event-waits/{wait_id}` | `get-event-wait` | One event wait with its progress and outcome |
+| `POST` | `/spaces/{space_id}/event-waits/{wait_id}/cancel` | `cancel-event-wait` | Cancel an open event wait |
+
 ### events
 
 | Method | Path | Operation | Summary |

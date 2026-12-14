@@ -209,6 +209,9 @@ Holds the installation defaults of the limits model (SM-LIMIT-001, ADR-0036). Sp
 | `limits.usage_limit_min_headroom_percent` | `0` | `SPACEMAN_LIMITS_USAGE_LIMIT_MIN_HEADROOM_PERCENT` | The launch-time headroom gate: a new run does not start on an account whose known window usage leaves less than this percentage free (0-100, default 0: off; ADR-0090 decision 4). Running agents are never moved because of it. |
 | `limits.usage_limit_switch_back` | `1` | `SPACEMAN_LIMITS_USAGE_LIMIT_SWITCH_BACK` | Moves a run that a usage limit moved to another account back to the account it was moved away from once that account has reset, at the run's next idle point, and the same for a run that failover started on another account; SpaceMan's own restarts and resumes start on the original account when it can take them (1: on, the default; 0: off; applies only with usage_limit_failover on; ADR-0105, ADR-0118). |
 | `limits.usage_limit_failure_retry_after_minutes` | `5` | `SPACEMAN_LIMITS_USAGE_LIMIT_FAILURE_RETRY_AFTER_MINUTES` | How long a run stays idle after a turn stopped with a transient API error (StopFailure overloaded or server_error) before SpaceMan types one retry prompt into it; after two retries control is told instead (0-240, default 5; 0: never retry; ADR-0111). |
+| `limits.event_wait_max_minutes` | `1440` | `SPACEMAN_LIMITS_EVENT_WAIT_MAX_MINUTES` | The longest timeout an agent may ask for in an event wait (1-10080, default 1440; ADR-0123). |
+| `limits.event_waits_per_instance` | `10` | `SPACEMAN_LIMITS_EVENT_WAITS_PER_INSTANCE` | The open event waits one agent instance may have (1-100, default 10; ADR-0123). |
+| `limits.event_waits_per_space` | `100` | `SPACEMAN_LIMITS_EVENT_WAITS_PER_SPACE` | The open event waits a space may have (1-1000, default 100; ADR-0123). |
 
 ### `retention`
 
