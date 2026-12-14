@@ -628,3 +628,17 @@ func TestUncoveredWhenCoverageGoes(t *testing.T) {
 		t.Fatalf("a wait still covered was resolved: %+v", w)
 	}
 }
+
+// A failed run is accepted by the failures-only CI subscription (an inbox item is made, no filtering), and the accepted
+// delivery branch hands it to the wait observer too: the wait resolves with the inbox item recorded.
+func TestProcessResolvesWaitOnAcceptedEvent(t *testing.T) {
+	t.Parallel()
+	x := newWaitsFx(t)
+	ci := x.sub("ci", "github-workflow-run", repoVars())
+	w := x.wait(eventwaits.Matcher{Kind: "workflow_run", Repository: testRepository, HeadSHA: headSHA})
+	x.proc(ci, "e1", runSubject, run(t, runID, 1, headSHA, "failure", ".github/workflows/ci.yml", "CI"))
+	got := x.get(w.ID)
+	if got.State != "matched" || got.Outcome.Result != "failure" || len(got.Outcome.Runs) != 1 || got.Outcome.Runs[0].InboxItemID == "" || x.deliveries(w.ID) != 1 {
+		t.Fatalf("wait after an accepted event: %+v (delivered %d)", got, x.deliveries(w.ID))
+	}
+}
