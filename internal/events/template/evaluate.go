@@ -108,6 +108,17 @@ func (b *Bound) InScope(e Event) bool {
 	return true
 }
 
+// AccountWide reports whether the subscription has no repository or owner filter: it delivers every repository of its
+// account (ADR-0123 §4 (3)).
+func (b *Bound) AccountWide() bool {
+	for _, f := range b.Filters {
+		if f.Path == "data.repository.full_name" || f.Path == "data.repository.owner.login" {
+			return false
+		}
+	}
+	return true
+}
+
 // Apply validates, filters and renders an event. It returns ErrInvalid (wrapped) for events that fail the input schema;
 // a filtered event is a Result with Accepted=false.
 func (b *Bound) Apply(e Event) (*Result, error) {

@@ -72,11 +72,17 @@ func (q *Queries) GetEventFact(ctx context.Context, arg GetEventFactParams) (Eve
 }
 
 const pruneEventFacts = `-- name: PruneEventFacts :execrows
-DELETE FROM event_facts WHERE received_at < ?
+DELETE FROM event_facts WHERE (space_id, kind, repository, object_key) IN (
+  SELECT f.space_id, f.kind, f.repository, f.object_key FROM event_facts f WHERE f.received_at < ?1 LIMIT ?2)
 `
 
-func (q *Queries) PruneEventFacts(ctx context.Context, receivedAt int64) (int64, error) {
-	result, err := q.db.ExecContext(ctx, pruneEventFacts, receivedAt)
+type PruneEventFactsParams struct {
+	Cutoff int64
+	Lim    int64
+}
+
+func (q *Queries) PruneEventFacts(ctx context.Context, arg PruneEventFactsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, pruneEventFacts, arg.Cutoff, arg.Lim)
 	if err != nil {
 		return 0, err
 	}
@@ -84,11 +90,17 @@ func (q *Queries) PruneEventFacts(ctx context.Context, receivedAt int64) (int64,
 }
 
 const pruneEventWaitCoverage = `-- name: PruneEventWaitCoverage :execrows
-DELETE FROM event_wait_coverage WHERE seen_at < ?
+DELETE FROM event_wait_coverage WHERE (space_id, subscription_id, repository) IN (
+  SELECT c.space_id, c.subscription_id, c.repository FROM event_wait_coverage c WHERE c.seen_at < ?1 LIMIT ?2)
 `
 
-func (q *Queries) PruneEventWaitCoverage(ctx context.Context, seenAt int64) (int64, error) {
-	result, err := q.db.ExecContext(ctx, pruneEventWaitCoverage, seenAt)
+type PruneEventWaitCoverageParams struct {
+	Cutoff int64
+	Lim    int64
+}
+
+func (q *Queries) PruneEventWaitCoverage(ctx context.Context, arg PruneEventWaitCoverageParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, pruneEventWaitCoverage, arg.Cutoff, arg.Lim)
 	if err != nil {
 		return 0, err
 	}

@@ -124,11 +124,26 @@ func TestProcessLeavesFacts(t *testing.T) {
 	if got.Conclusion != "success" || got.Attempt != 2 || got.InboxItemID != "" || w.outcomes("spc_a", s.ID)[OutcomeFiltered] != 1 || len(w.items("spc_a")) != 1 {
 		t.Fatalf("filtered fact %+v outcomes %v", got, w.outcomes("spc_a", s.ID))
 	}
-	var cov int
-	must(t, w.s.ReadDB().QueryRowContext(w.ctx, "SELECT count(*) FROM event_wait_coverage WHERE space_id = 'spc_a' AND subscription_id = ? AND repository = ?", s.ID, testRepository).Scan(&cov))
-	if cov != 1 {
-		t.Fatalf("coverage rows = %d, want 1", cov)
+	// A repository-scoped subscription proves its scope by its filters and leaves no coverage row (§4 (3)).
+	if n := w.coverageRows(s); n != 0 {
+		t.Fatalf("coverage rows of a repository-scoped subscription = %d, want 0", n)
 	}
+	wide := w.wide("wide")
+	must(t, w.process(wide, "evt-wide", runSubject, runPayload(t, 3, "failure"), Origin{}))
+	if n := w.coverageRows(wide); n != 1 {
+		t.Fatalf("coverage rows of an account-wide subscription = %d, want 1", n)
+	}
+}
+
+func (w *waitFx) coverageRows(s *Subscription) int {
+	var n int
+	must(w.t, w.s.ReadDB().QueryRowContext(w.ctx, "SELECT count(*) FROM event_wait_coverage WHERE space_id = 'spc_a' AND subscription_id = ? AND repository = ?", s.ID, testRepository).Scan(&n))
+	return n
+}
+
+// wide is an account-wide workflow-run subscription (no repository or owner filter).
+func (w *waitFx) wide(name string) *Subscription {
+	return w.subscribeSlug("spc_a", name, "github-workflow-run", map[string]string{"account_key": "example-org"})
 }
 
 // An event outside the subscription's repository scope leaves nothing, whether or not it is filtered.
@@ -181,7 +196,7 @@ func TestFactOrder(t *testing.T) {
 	must(t, w.process(cs, "s-1", suiteSubject, suitePayload(t, "failure"), Origin{}))
 	gap()
 	must(t, w.process(cs, "s-2", suiteSubject, suitePayload(t, "success"), Origin{})) // the re-requested suite completes again
-	if f, _ := w.fact("check_suite", "118578147"); f.EventID != "s-2" || f.Conclusion != "success" || f.Attempt != 0 {
+	if f, _ := w.fact("check_suite", "118578147"); f.EventID != "s-2" || f.Conclusion != "success" || f.Attempt != 0 || f.Name != "example-ci" {
 		t.Fatalf("re-request did not replace the suite fact: %+v", f)
 	}
 	gap()
@@ -324,7 +339,7 @@ func TestCrashBetweenDeliverAndObserveRecovers(t *testing.T) {
 func TestCoverageIsThrottled(t *testing.T) {
 	t.Parallel()
 	w := newWaitFx(t)
-	s := w.ci("ci", nil)
+	s := w.wide("ci")
 	seen := func() int64 {
 		var at int64
 		must(t, w.s.ReadDB().QueryRowContext(w.ctx, "SELECT seen_at FROM event_wait_coverage WHERE subscription_id = ?", s.ID).Scan(&at))
@@ -336,5 +351,97 @@ func TestCoverageIsThrottled(t *testing.T) {
 	must(t, w.process(s, "c2", runSubject, runPayload(t, 2, "failure"), Origin{}))
 	if got := seen(); got != first {
 		t.Fatalf("coverage refreshed within the hour: %d -> %d", first, got)
+	}
+}
+
+// A cancelled handler context (a halt's drain timeout, shutdown) returns the Observe error on a durable subscription, so
+// the event is nak'd and redelivered instead of acknowledged without its fact; a core subscription returns nil. Neither
+// counts as an Observe failure.
+func TestCancelledObserveNaksDurableEvent(t *testing.T) {
+	t.Parallel()
+	w := newWaitFx(t)
+	var cancel context.CancelFunc
+	w.svc.o.Waits = waitsFunc(func(ctx context.Context, _ eventwaits.Observation) error { cancel(); return ctx.Err() })
+	s := w.ci("ci", nil)
+	data := runPayload(t, 1, "failure")
+	run := func(sub *Subscription, id string, attempt int64) error {
+		var ctx context.Context
+		ctx, cancel = context.WithCancel(w.ctx)
+		defer cancel()
+		return w.svc.Process(ctx, sub.ID, template.Event{ID: id, Subject: runSubject, Type: "github.webhook", Data: data}, 1, Origin{attempt: attempt})
+	}
+	if err := run(s, "c1", 1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("first attempt: %v, want the cancellation (nak)", err)
+	}
+	if err := run(s, "c1", maxObserveAttempts); !errors.Is(err, context.Canceled) {
+		t.Fatalf("last attempt: %v, want the cancellation (nak) even at the bound", err)
+	}
+	if err := run(w.coreSubscribe("spc_a", "core-ci"), "c2", 1); err != nil {
+		t.Fatalf("core subscription: %v, want nil", err)
+	}
+}
+
+type waitsFunc func(context.Context, eventwaits.Observation) error
+
+func (f waitsFunc) Observe(ctx context.Context, o eventwaits.Observation) error { return f(ctx, o) }
+
+// The owner variable scopes facts like the repository does: an event of another owner leaves nothing.
+func TestFactsStayInOwnerScope(t *testing.T) {
+	t.Parallel()
+	w := newWaitFx(t)
+	s := w.subscribeSlug("spc_a", "owner", "github-workflow-run", map[string]string{"account_key": "example-org", "owner": "example-org"})
+	other := ghPayload(t, "pulse-github-workflow_run-completed.json", func(m map[string]any) {
+		sub(m, "repository", "owner")["login"] = "other-org"
+	})
+	must(t, w.process(s, "o-other", runSubject, other, Origin{}))
+	if w.factCount() != 0 {
+		t.Fatalf("a fact of another owner was recorded")
+	}
+	must(t, w.process(s, "o-own", runSubject, runPayload(t, 1, "failure"), Origin{}))
+	if w.factCount() != 1 {
+		t.Fatalf("facts = %d for the subscription's own owner, want 1", w.factCount())
+	}
+}
+
+// A submitted review leaves a review fact keyed by the review ID with the lowercased state.
+func TestReviewFacts(t *testing.T) {
+	t.Parallel()
+	w := newWaitFx(t)
+	s := w.subscribeSlug("spc_a", "reviews", "github-pr-review", map[string]string{"account_key": "example-org", "repository": testRepository})
+	data := ghPayload(t, "pulse-github-pull_request_review-submitted.json", func(m map[string]any) { sub(m, "payload", "review")["state"] = "CHANGES_REQUESTED" })
+	must(t, w.process(s, "rv-1", "evt.github.example-org.webhook.pull_request_review.submitted", data, Origin{}))
+	f, ok := w.fact("pull_request_review", "6001")
+	if !ok || f.Status != "completed" || f.Conclusion != "changes_requested" || f.PullRequests != "[7]" || f.HeadSha != "6dcb09b5b57875f334f61aebed695e2e4193db5e" || f.EventID != "rv-1" {
+		t.Fatalf("review fact %+v ok=%v", f, ok)
+	}
+}
+
+// A replayed event goes through the same ordering: it writes a fact that is newer and leaves a newer one alone.
+func TestReplayedEventsObeyOrdering(t *testing.T) {
+	t.Parallel()
+	w := newWaitFx(t)
+	s := w.ci("ci", nil)
+	replay := Origin{Kind: OriginReplay}
+	must(t, w.process(s, "rp-1", runSubject, runPayload(t, 1, "failure"), replay))
+	if f, ok := w.fact("workflow_run", "30433642"); !ok || f.EventID != "rp-1" || w.outcomes("spc_a", s.ID)[OutcomeReplayed] != 1 {
+		t.Fatalf("replayed fact %+v ok=%v outcomes %v", f, ok, w.outcomes("spc_a", s.ID))
+	}
+	must(t, w.process(s, "rp-2", runSubject, runPayload(t, 2, "failure"), replay))
+	must(t, w.process(s, "rp-3", runSubject, runPayload(t, 1, "cancelled"), replay))
+	if f, _ := w.fact("workflow_run", "30433642"); f.Attempt != 2 || f.EventID != "rp-2" {
+		t.Fatalf("a replayed older attempt replaced the fact: %+v", f)
+	}
+}
+
+// An event that does not change the fact (a redelivery, an older attempt) still proves the repository is seen through
+// the subscription that carried it (§4 (3)).
+func TestNoOpEventStillTouchesCoverage(t *testing.T) {
+	t.Parallel()
+	w := newWaitFx(t)
+	first, second := w.wide("first"), w.wide("second")
+	must(t, w.process(first, "n-1", runSubject, runPayload(t, 1, "failure"), Origin{}))
+	must(t, w.process(second, "n-1", runSubject, runPayload(t, 1, "failure"), Origin{})) // the same event through another subscription
+	if w.coverageRows(second) != 1 {
+		t.Fatalf("a no-op event left no coverage row for the subscription that carried it")
 	}
 }

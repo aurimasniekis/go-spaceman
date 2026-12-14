@@ -138,6 +138,9 @@ func (svc *Service) Process(ctx context.Context, subID string, e template.Event,
 			return err
 		}
 		// A filtered event skipped the depth check above; the wait side applies it itself.
+		if svc.o.Waits == nil {
+			return nil
+		}
 		if depth, err := parseDepth(e.Depth); err == nil && (o.Kind == OriginReprocess || depth < svc.depthLimit(ctx, r.SpaceID)) {
 			return svc.observeWaits(ctx, r, bound, e, o, OutcomeFiltered, "")
 		}
@@ -222,12 +225,20 @@ func (svc *Service) observeWaits(ctx context.Context, r db.EventSubscription, bo
 	err := svc.hookAfterDeliver
 	if err == nil {
 		err = svc.o.Waits.Observe(ctx, eventwaits.Observation{SpaceID: r.SpaceID, SubscriptionID: r.ID, Event: e, Outcome: outcome, InboxItemID: itemID,
-			InScope: bound.InScope(e)})
+			InScope: bound.InScope(e), AccountWide: bound.AccountWide()})
 	}
 	if err == nil {
 		return nil
 	}
-	if r.Delivery != DeliveryCore && o.attempt < maxObserveAttempts && ctx.Err() == nil {
+	if ctx.Err() != nil {
+		// Cancelled (a halt's drain timeout, shutdown), not failed: a durable event is nak'd so it is redelivered and its fact
+		// is not lost; a core one cannot be redelivered. Neither is counted or logged.
+		if r.Delivery != DeliveryCore {
+			return err
+		}
+		return nil
+	}
+	if r.Delivery != DeliveryCore && o.attempt < maxObserveAttempts {
 		return err
 	}
 	svc.o.Metrics.EventWaitObserveFailure()

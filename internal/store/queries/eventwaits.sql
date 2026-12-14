@@ -25,7 +25,9 @@ ON CONFLICT (space_id, subscription_id, repository) DO UPDATE SET seen_at = excl
 WHERE excluded.seen_at - event_wait_coverage.seen_at >= 3600000000;
 
 -- name: PruneEventFacts :execrows
-DELETE FROM event_facts WHERE received_at < ?;
+DELETE FROM event_facts WHERE (space_id, kind, repository, object_key) IN (
+  SELECT f.space_id, f.kind, f.repository, f.object_key FROM event_facts f WHERE f.received_at < sqlc.arg(cutoff) LIMIT sqlc.arg(lim));
 
 -- name: PruneEventWaitCoverage :execrows
-DELETE FROM event_wait_coverage WHERE seen_at < ?;
+DELETE FROM event_wait_coverage WHERE (space_id, subscription_id, repository) IN (
+  SELECT c.space_id, c.subscription_id, c.repository FROM event_wait_coverage c WHERE c.seen_at < sqlc.arg(cutoff) LIMIT sqlc.arg(lim));

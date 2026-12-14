@@ -78,6 +78,9 @@ type Observation struct {
 	InboxItemID string
 	// InScope is Bound.InScope for the event: it passed the subscription's repository scope.
 	InScope bool
+	// AccountWide is Bound.AccountWide: the subscription has no repository or owner filter. Only such subscriptions leave
+	// coverage rows (ADR-0123 §4 (3)); a repository- or owner-scoped one proves its scope by its filters.
+	AccountWide bool
 }
 
 // ghEvent is the part of a go-pulse-github envelope facts read. Every value is untrusted.
@@ -293,6 +296,9 @@ func (svc *Service) Observe(ctx context.Context, o Observation) error {
 }
 
 func (svc *Service) coverage(ctx context.Context, tx *store.Tx, o Observation, repo string) error {
+	if !o.AccountWide {
+		return nil
+	}
 	return tx.Q.TouchEventWaitCoverage(ctx, db.TouchEventWaitCoverageParams{SpaceID: o.SpaceID, SubscriptionID: o.SubscriptionID, Repository: repo, SeenAt: tx.NowMicros()})
 }
 
@@ -312,16 +318,37 @@ func newer(f fact, eventID string, first int64, cur db.EventFact) bool {
 	return first >= cur.ReceivedAt
 }
 
-// Prune deletes facts older than FactRetention and coverage older than CoverageRetention.
+// pruneBatch bounds the rows one retention transaction deletes.
+const pruneBatch = 1000
+
+// Prune deletes facts older than FactRetention and coverage older than CoverageRetention, in batches of pruneBatch rows
+// per transaction.
 func (svc *Service) Prune(ctx context.Context) (facts, coverage int64, err error) {
 	now := svc.o.Clock.Now()
-	err = svc.s.W().TxNamed(ctx, "retention.event_facts", func(tx *store.Tx) error {
-		var err error
-		if facts, err = tx.Q.PruneEventFacts(ctx, now.Add(-FactRetention).UnixMicro()); err != nil {
-			return err
+	batched := func(name string, cutoff time.Time, del func(tx *store.Tx, cutoff, lim int64) (int64, error)) (total int64, err error) {
+		for ctx.Err() == nil {
+			var n int64
+			if err = svc.s.W().TxNamed(ctx, name, func(tx *store.Tx) (err error) {
+				n, err = del(tx, cutoff.UnixMicro(), pruneBatch)
+				return err
+			}); err != nil {
+				return total, err
+			}
+			total += n
+			if n < pruneBatch {
+				break
+			}
 		}
-		coverage, err = tx.Q.PruneEventWaitCoverage(ctx, now.Add(-CoverageRetention).UnixMicro())
-		return err
+		return total, ctx.Err()
+	}
+	facts, err = batched("retention.event_facts", now.Add(-FactRetention), func(tx *store.Tx, c, l int64) (int64, error) {
+		return tx.Q.PruneEventFacts(ctx, db.PruneEventFactsParams{Cutoff: c, Lim: l})
+	})
+	if err != nil {
+		return facts, 0, err
+	}
+	coverage, err = batched("retention.event_wait_coverage", now.Add(-CoverageRetention), func(tx *store.Tx, c, l int64) (int64, error) {
+		return tx.Q.PruneEventWaitCoverage(ctx, db.PruneEventWaitCoverageParams{Cutoff: c, Lim: l})
 	})
 	return facts, coverage, err
 }

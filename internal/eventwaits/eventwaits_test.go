@@ -105,6 +105,11 @@ func TestPrune(t *testing.T) {
 
 func TestNewerOrdering(t *testing.T) {
 	t.Parallel()
+	// A later status in the same attempt replaces the stored fact whatever the receive times say.
+	running := db.EventFact{Attempt: 2, Status: "in_progress", EventID: "a", ReceivedAt: 100}
+	if !newer(fact{attempt: 2, status: "completed"}, "b", 0, running) {
+		t.Error("completed did not replace in_progress at the same attempt")
+	}
 	cur := db.EventFact{Attempt: 2, Status: "completed", EventID: "a", ReceivedAt: 100}
 	for name, tc := range map[string]struct {
 		f     fact
@@ -114,7 +119,6 @@ func TestNewerOrdering(t *testing.T) {
 	}{
 		"higher attempt":          {fact{attempt: 3, status: "requested"}, "b", 1, true},
 		"lower attempt":           {fact{attempt: 1, status: "completed"}, "b", 999, false},
-		"later status":            {fact{attempt: 2, status: "completed"}, "a", 0, false},
 		"same event":              {fact{attempt: 2, status: "completed"}, "a", 999, false},
 		"other event, later":      {fact{attempt: 2, status: "completed"}, "b", 101, true},
 		"other event, earlier":    {fact{attempt: 2, status: "completed"}, "b", 99, false},

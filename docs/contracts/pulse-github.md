@@ -65,7 +65,7 @@ type Payload struct {
 - ADR-0061 templates `github-pr-comment`, `github-issue-comment` (`issue_comment.created`, split on
   `payload.issue.pull_request`), `github-pr-review` (`pull_request_review.submitted`), `github-pr-review-comment`
   (`pull_request_review_comment.created`), `github-workflow-run` (`workflow_run.completed`) and `github-check-suite`
-  (`check_suite.completed`): repository and owner are optional filters on `repository.full_name` and
+  (`check_suite.completed`; an event-wait fact records the suite's `app` as the app's slug, e.g. `github-actions`, not its display name): repository and owner are optional filters on `repository.full_name` and
   `repository.owner.login`; author and bot filters read `actor.login` and `actor.type`. Their samples
   (`internal/events/template/testdata/pulse-github-<event>-<action>*.json`) are derived, not captured.
 - `github-pull-request` version 2 (ADR-0072): the same scope filters, plus `ignore_updates`, which filters
