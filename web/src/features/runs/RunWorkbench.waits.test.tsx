@@ -106,7 +106,7 @@ describe('workbench: event waits (ADR-0123)', () => {
     expect(alert).toHaveTextContent('This wait changed or already ended')
     expect(alert).not.toHaveTextContent(/version|\d/)
     expect(invalidate).toHaveBeenCalledWith({ queryKey: keys.eventWaitsAll(SPACE) })
-    await waitFor(() => expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true))
+    await waitFor(() => expect(alert).toHaveFocus())
   })
 
   it('has no axe violations with open and resolved waits showing', async () => {

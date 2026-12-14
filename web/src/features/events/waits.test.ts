@@ -31,7 +31,12 @@ describe('event wait wording', () => {
     expect(waitOutcome(wait({ state: 'uncovered', outcome: { reason: 'the subscription was removed' } }))).toBe('no longer covered: the subscription was removed')
     expect(waitOutcome(wait({ state: 'cancelled' }))).toBe('cancelled')
     // Cancel stores outcome.reason "cancelled"; who cancelled it is the end reason.
-    expect(waitOutcome(wait({ state: 'cancelled', outcome: { reason: 'cancelled' }, end_reason: 'user' }))).toBe('cancelled by an operator')
+    // The end reasons the server writes (internal/eventwaits: Cancel and settle).
+    expect(waitOutcome(wait({ state: 'cancelled', outcome: { reason: 'cancelled' }, end_reason: 'operator' }))).toBe('cancelled by an operator')
     expect(waitOutcome(wait({ state: 'cancelled', outcome: { reason: 'cancelled' }, end_reason: 'agent' }))).toBe('cancelled by the agent')
+    expect(waitOutcome(wait({ state: 'cancelled', outcome: { reason: 'cancelled' }, end_reason: 'control' }))).toBe('cancelled by control')
+    expect(waitOutcome(wait({ state: 'cancelled', outcome: { reason: 'The agent instance ended.' }, end_reason: 'ended' }))).toBe("cancelled: the agent's session ended")
+    // An unknown reason still reads as words, never as a bare code.
+    expect(waitOutcome(wait({ state: 'cancelled', end_reason: 'some_new_reason' }))).toBe('cancelled: some new reason')
   })
 })

@@ -17,7 +17,14 @@ const STATE: Record<WaitState, { label: string; color: string }> = {
   error: { label: 'Error', color: 'owlRed' },
 }
 
-const CANCELLED_BY: Record<string, string> = { user: 'an operator', agent: 'the agent', control: 'control', system: 'the system' }
+// The end reasons a cancelled wait can carry (internal/eventwaits): operator (the HTTP API), agent and control (the agent
+// tools) and ended (the instance ended for good, settle.go). Anything else reads as its own words.
+const CANCELLED_BY: Record<string, string> = {
+  operator: 'cancelled by an operator',
+  agent: 'cancelled by the agent',
+  control: 'cancelled by control',
+  ended: "cancelled: the agent's session ended",
+}
 
 export const waitState = (s: string) => STATE[s as WaitState] ?? { label: s.replaceAll('_', ' '), color: 'gray' }
 export const isOpenWait = (w: EventWait) => w.state === 'open'
@@ -52,8 +59,8 @@ export function waitOutcome(w: EventWait): string {
       return o.reason ? `no longer covered: ${o.reason}` : 'no longer covered'
     case 'cancelled': {
       // outcome.reason is always "cancelled" here; who cancelled it is the end reason.
-      const by = w.end_reason ? (CANCELLED_BY[w.end_reason] ?? w.end_reason) : ''
-      return by ? `cancelled by ${by}` : 'cancelled'
+      if (!w.end_reason) return 'cancelled'
+      return CANCELLED_BY[w.end_reason] ?? `cancelled: ${w.end_reason.replaceAll('_', ' ')}`
     }
     default:
       return o.reason ? `error: ${o.reason}` : 'error'
