@@ -380,14 +380,17 @@ func List(spec ListSpec, pg Paging, sel Select, items any) (map[string]any, erro
 	sort.SliceStable(ks, func(i, j int) bool { return after(ks[j].key, ks[j].id, ks[i].key, ks[i].id) })
 	start := 0
 	if cur != nil {
-		start = len(ks)
+		found := false
 		for i, x := range ks {
-			if x.id == cur.A {
-				start = i + 1
+			// the anchor counts only while its sort key is the one the cursor recorded: a row whose key changed
+			// (answered, moved down) has left its place, and continuing after its new place would skip rows
+			if x.id == cur.A && x.key == cur.K {
+				start, found = i+1, true
 				break
 			}
 		}
-		if start == len(ks) { // the anchor is gone: continue at the first row that sorts after it
+		if !found { // the anchor is gone or moved: continue at the first row that sorts after its recorded place
+			start = len(ks)
 			for i, x := range ks {
 				if after(x.key, x.id, cur.K, cur.A) {
 					start = i

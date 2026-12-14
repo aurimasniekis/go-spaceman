@@ -98,13 +98,15 @@ echoing the whole object. The arguments are the same on every tool:
 | `fields` | list, get and change tools | An allow-list of top-level field names. It replaces the view's fields; the `id` is always kept. A name that is not a field of the object is refused, and the error lists the available names; a field the object has but that is empty in every row is not an error, it is just absent. |
 
 A list result is `{"<items>": [...], "total": N, "view": "summary", "next_cursor": "..."}`. `total` counts every row the
-filters match (`total_at_least` instead when the tool loads a capped number of rows, as `spaceman_xspace_list` does at 500),
+filters match (`total_at_least` instead when the tool loads a capped number of rows, as `spaceman_xspace_list` does at 500 and `spaceman_runs_list` does at 100),
 and `next_cursor` is missing on the last page. The array is named after what the tool lists: `items`
 (inbox, scheduled messages, discoverable spaces, custom human types, knowledge bases), `tasks`, `actions`, `runs`,
 `roles`, `worktrees`, `repositories`, `requests`, `messages` and `open_conflicts`. Paging walks the list as the tool
 orders it (the queue's order; newest first for the inbox, human actions and cross-space requests). A cursor anchors on the
 last row returned, not on a position, so rows that leave the list between two pages (a task that starts, an action that is
-answered) are not skipped, and rows inserted at the head are not repeated.
+answered) are not skipped, and rows inserted at the head are not repeated. When the anchor row itself moved (a task
+placed lower, an action answered, so its sort key changed), the next page continues after the place the cursor recorded,
+and the moved row shows up again where it now sorts.
 - `spaceman_messages` has no cursor: it returns the oldest unacknowledged messages (`limit`, default 50, at most 100) and
   `more`. Acknowledge the ones you handled with `spaceman_message_ack` and call it again. Only the messages returned
   count as delivered; the rest stay waiting and are still noticed.
