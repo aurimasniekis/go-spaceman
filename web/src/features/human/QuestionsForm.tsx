@@ -79,9 +79,14 @@ export function QuestionsForm({ action, onDone }: { action: HumanAction; onDone?
                   <Stack gap={6} mt={6}>{(q.options ?? []).map((o) => <Radio key={o} value={o} label={o} />)}</Stack>
                 </Radio.Group>
               ))}
+              {hasOptions(q) && !q.multi && !q.required && d.choices.length > 0 && (
+                <Button variant="subtle" size="compact-xs" style={{ alignSelf: 'flex-start' }} onClick={() => set(q.id, { choices: [] })}>
+                  {`Clear the choice for question ${i + 1}`}
+                </Button>
+              )}
               {!hasOptions(q) && label}
               {acceptsText(q) && (
-                <Textarea aria-label={`${hasOptions(q) ? 'Or write an answer to' : 'Answer to'} question ${i + 1}`} autosize minRows={hasOptions(q) ? 1 : 2}
+                <Textarea aria-label={`${hasOptions(q) ? 'Or write an answer to' : 'Answer to'} question ${i + 1}: ${q.prompt}`} autosize minRows={hasOptions(q) ? 1 : 2}
                   placeholder={hasOptions(q) ? 'Or write an answer' : 'Your answer'} value={d.text} onChange={(e) => set(q.id, { text: e.currentTarget.value })} />
               )}
             </Stack>

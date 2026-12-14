@@ -51,6 +51,9 @@ func normalizeQuestions(r *QuestionsRequest) error {
 			if len(q.Default) > 1 {
 				return fmt.Errorf("%s (%s): a free-text question takes one default (the prefilled text)", at, q.ID)
 			}
+			if len(q.Default) == 1 && utf8.RuneCountInString(q.Default[0]) > maxQuestionDefault {
+				return fmt.Errorf("%s (%s): the default text is longer than %d characters", at, q.ID, maxQuestionDefault)
+			}
 			continue
 		}
 		if q.Multi && len(q.Options) < 2 {

@@ -54,15 +54,15 @@ SELECT id, space_id, type, type_version, type_version_id, type_slug, title, body
 DROP TABLE human_actions;
 ALTER TABLE human_actions_new RENAME TO human_actions;
 
-CREATE INDEX ix_human_space_rank ON human_actions (space_id, status, rank);;
-CREATE INDEX ix_human_status ON human_actions (status, space_id);;
-CREATE INDEX ix_human_expiry ON human_actions (expires_at) WHERE expires_at IS NOT NULL AND status IN ('open', 'in_progress');;
-CREATE UNIQUE INDEX ux_human_dedup ON human_actions (space_id, dedup_key) WHERE dedup_key <> '';;
-CREATE INDEX ix_human_reminder ON human_actions (next_reminder_at) WHERE next_reminder_at IS NOT NULL AND status IN ('open', 'in_progress');;
-CREATE INDEX ix_human_escalate ON human_actions (escalate_at) WHERE escalate_at IS NOT NULL AND status IN ('open', 'in_progress');;
-CREATE INDEX ix_human_requester_created ON human_actions (requester_run, created_at) WHERE requester_run <> '';;
-CREATE INDEX ix_human_space_created ON human_actions (space_id, created_at);;
-CREATE INDEX ix_human_actions_space_updated ON human_actions (space_id, status, updated_at);;
+CREATE INDEX ix_human_space_rank ON human_actions (space_id, status, rank);
+CREATE INDEX ix_human_status ON human_actions (status, space_id);
+CREATE INDEX ix_human_expiry ON human_actions (expires_at) WHERE expires_at IS NOT NULL AND status IN ('open', 'in_progress');
+CREATE UNIQUE INDEX ux_human_dedup ON human_actions (space_id, dedup_key) WHERE dedup_key <> '';
+CREATE INDEX ix_human_reminder ON human_actions (next_reminder_at) WHERE next_reminder_at IS NOT NULL AND status IN ('open', 'in_progress');
+CREATE INDEX ix_human_escalate ON human_actions (escalate_at) WHERE escalate_at IS NOT NULL AND status IN ('open', 'in_progress');
+CREATE INDEX ix_human_requester_created ON human_actions (requester_run, created_at) WHERE requester_run <> '';
+CREATE INDEX ix_human_space_created ON human_actions (space_id, created_at);
+CREATE INDEX ix_human_actions_space_updated ON human_actions (space_id, status, updated_at);
 
 CREATE TABLE human_policies_new (
   id                     TEXT PRIMARY KEY,
@@ -93,8 +93,8 @@ SELECT id, space_id, action_type, remind_after_minutes, remind_every_minutes, ma
 DROP TABLE human_policies;
 ALTER TABLE human_policies_new RENAME TO human_policies;
 
-CREATE UNIQUE INDEX ux_human_policies_default ON human_policies (action_type) WHERE space_id IS NULL;;
-CREATE UNIQUE INDEX ux_human_policies_space ON human_policies (space_id, action_type) WHERE space_id IS NOT NULL;;
+CREATE UNIQUE INDEX ux_human_policies_default ON human_policies (action_type) WHERE space_id IS NULL;
+CREATE UNIQUE INDEX ux_human_policies_space ON human_policies (space_id, action_type) WHERE space_id IS NOT NULL;
 
 COMMIT;
 
