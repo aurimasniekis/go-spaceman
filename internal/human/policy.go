@@ -243,7 +243,7 @@ func (svc *Service) Policies(ctx context.Context, spaceID string) ([]Policy, err
 // recomputed, so a shorter delay applies at once.
 func (svc *Service) SetPolicy(ctx context.Context, actor audit.Actor, spaceID, actionType string, version int64, in PolicyFields) (*Policy, error) {
 	if !slices.Contains(PolicyTypes, actionType) {
-		return nil, invalid("action_type", "must be all, question, approval, todo, message or custom")
+		return nil, invalid("action_type", "must be all, question, questions, approval, todo, message or custom")
 	}
 	if in.ResponseInbox == "" {
 		in.ResponseInbox = ResponseInboxOff // older clients do not send it

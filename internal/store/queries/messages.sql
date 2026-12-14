@@ -9,7 +9,7 @@ SELECT * FROM messages WHERE id = ?;
 SELECT * FROM messages WHERE space_id = ? AND from_kind = ? AND from_id = ? AND dedup_key = ?;
 
 -- name: ListSpaceMessages :many
-SELECT * FROM messages WHERE space_id = ? ORDER BY created_at DESC LIMIT ?;
+SELECT * FROM messages WHERE space_id = ? ORDER BY created_at DESC, id DESC LIMIT ?;
 
 -- name: ListMessagesFor :many
 SELECT * FROM messages

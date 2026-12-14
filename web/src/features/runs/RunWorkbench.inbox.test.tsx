@@ -104,9 +104,11 @@ describe('terminal view: inbox actions', () => {
   it('opens the header dialog empty', async () => {
     await show(operator)
     fireEvent.click(within(header()).getByRole('button', { name: 'New inbox item' }))
-    const dialog = await screen.findByRole('dialog', { name: 'New inbox item' })
-    const text = await within(dialog).findByRole('textbox', { name: 'Item text' })
-    expect(text).toHaveTextContent('')
+    // The first open of the dialog in this file mounts the rich editor and the modal's transition; under parallel load that
+    // took 0.2-0.5s here, against findBy's 1s default, so the open gets the same bound the other dialog waits in the suite use.
+    const dialog = await screen.findByRole('dialog', { name: 'New inbox item' }, { timeout: 4000 })
+    const text = await within(dialog).findByRole('textbox', { name: 'Item text' }, { timeout: 4000 })
+    expect(text.textContent).toBe('')
   })
 })
 

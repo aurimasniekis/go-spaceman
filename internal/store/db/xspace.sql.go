@@ -702,7 +702,7 @@ func (q *Queries) ListXSpaceDiscoverable(ctx context.Context, peerSpaceID string
 const listXSpaceIncoming = `-- name: ListXSpaceIncoming :many
 SELECT id, source_space_id, dest_space_id, kind, title, body, kb_slug, kb_kind, requester_run, requester_role, correlation_id, caused_by, chain_json, depth, state, deadline_at, inbox_item_id, kb_request_id, local_task_id, disclosure, reply, reply_truncated, reply_basis, reply_evidence_json, reason, decided_by, decided_at, closed_at, dedup_key, created_at, updated_at, version FROM xspace_requests WHERE dest_space_id = ?1
   AND (CAST(?2 AS INTEGER) = 0 OR state IN ('pending', 'accepted'))
-ORDER BY created_at DESC LIMIT ?3
+ORDER BY created_at DESC, id DESC LIMIT ?3
 `
 
 type ListXSpaceIncomingParams struct {
@@ -770,7 +770,7 @@ func (q *Queries) ListXSpaceIncoming(ctx context.Context, arg ListXSpaceIncoming
 const listXSpaceOutgoing = `-- name: ListXSpaceOutgoing :many
 SELECT id, source_space_id, dest_space_id, kind, title, body, kb_slug, kb_kind, requester_run, requester_role, correlation_id, caused_by, chain_json, depth, state, deadline_at, inbox_item_id, kb_request_id, local_task_id, disclosure, reply, reply_truncated, reply_basis, reply_evidence_json, reason, decided_by, decided_at, closed_at, dedup_key, created_at, updated_at, version FROM xspace_requests WHERE source_space_id = ?1
   AND (CAST(?2 AS INTEGER) = 0 OR state IN ('pending', 'accepted'))
-ORDER BY created_at DESC LIMIT ?3
+ORDER BY created_at DESC, id DESC LIMIT ?3
 `
 
 type ListXSpaceOutgoingParams struct {
@@ -883,7 +883,7 @@ func (q *Queries) ListXSpacePeers(ctx context.Context, spaceID string) ([]Xspace
 
 const listXSpaceRequests = `-- name: ListXSpaceRequests :many
 SELECT id, source_space_id, dest_space_id, kind, title, body, kb_slug, kb_kind, requester_run, requester_role, correlation_id, caused_by, chain_json, depth, state, deadline_at, inbox_item_id, kb_request_id, local_task_id, disclosure, reply, reply_truncated, reply_basis, reply_evidence_json, reason, decided_by, decided_at, closed_at, dedup_key, created_at, updated_at, version FROM xspace_requests WHERE (CAST(?1 AS INTEGER) = 0 OR state IN ('pending', 'accepted'))
-ORDER BY created_at DESC LIMIT ?2
+ORDER BY created_at DESC, id DESC LIMIT ?2
 `
 
 type ListXSpaceRequestsParams struct {

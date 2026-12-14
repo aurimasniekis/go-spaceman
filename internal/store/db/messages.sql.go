@@ -749,7 +749,7 @@ func (q *Queries) ListScheduledMessages(ctx context.Context, arg ListScheduledMe
 }
 
 const listSpaceMessages = `-- name: ListSpaceMessages :many
-SELECT id, space_id, from_kind, from_id, from_label, to_kind, to_id, kind, subject, body, correlation_id, reply_to, dedup_key, state, available_at, delivered_via, notice_command, noticed_at, acknowledged_at, acknowledged_by, resolved_at, resolution, created_at, version, deliver_at, routed_from, route_reason FROM messages WHERE space_id = ? ORDER BY created_at DESC LIMIT ?
+SELECT id, space_id, from_kind, from_id, from_label, to_kind, to_id, kind, subject, body, correlation_id, reply_to, dedup_key, state, available_at, delivered_via, notice_command, noticed_at, acknowledged_at, acknowledged_by, resolved_at, resolution, created_at, version, deliver_at, routed_from, route_reason FROM messages WHERE space_id = ? ORDER BY created_at DESC, id DESC LIMIT ?
 `
 
 type ListSpaceMessagesParams struct {
