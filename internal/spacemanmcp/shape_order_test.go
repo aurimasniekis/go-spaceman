@@ -287,3 +287,62 @@ func TestNoSimpleRowIsIDsOnly(t *testing.T) {
 		t.Errorf("only %d tools checked", checked)
 	}
 }
+
+// Every list the executor pages keeps the API's order: rows fed in an order that is neither by id nor by time come back
+// in it, on every paged tool of the catalog (a new operation is covered when it appears). A keyset list is fed rows in
+// its own key order, newest first.
+func TestEveryPagedListKeepsTheAPIOrder(t *testing.T) {
+	t.Parallel()
+	checked, keyset := 0, 0
+	for _, tl := range catalog(t).Tools() {
+		if !tl.Shape || !tl.Paged || tl.ListKey == "" {
+			continue
+		}
+		order := []string{"id_c", "id_a", "id_e", "id_b", "id_d"}
+		if !tl.Ordered {
+			order = []string{"id_e", "id_d", "id_c", "id_b", "id_a"}
+			keyset++
+		}
+		rows := make([]any, len(order))
+		for i, id := range order {
+			// created_at falls with the position, so a keyset list is in its key order, and an Ordered list in none.
+			rows[i] = map[string]any{"id": id, "name": id, "slug": id, "created_at": fmt.Sprintf("2026-01-0%dT00:00:00Z", 9-i), "at": id}
+		}
+		body := mustJSON(map[string]any{tl.ListKey: rows})
+		args := map[string]any{"limit": 2}
+		var schema struct {
+			Required   []string                  `json:"required"`
+			Properties map[string]map[string]any `json:"properties"`
+		}
+		if err := json.Unmarshal(tl.InputSchema, &schema); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range schema.Required {
+			switch schema.Properties[name]["type"] {
+			case "integer", "number":
+				args[name] = 1
+			case "boolean":
+				args[name] = true
+			default:
+				args[name] = "x"
+			}
+		}
+		ex := &spacemanmcp.Executor{Handler: handler(func(*http.Request) string { return body })}
+		var got []string
+		for pages := 0; pages < 10; pages++ {
+			p := callPage(t, ex, tl.Name, args)
+			got = append(got, p.ids()...)
+			if p.Next == "" {
+				break
+			}
+			args["cursor"] = p.Next
+		}
+		if !slices.Equal(got, order) {
+			t.Errorf("%s (ordered=%v): walk %v, want the API's order %v", tl.Name, tl.Ordered, got, order)
+		}
+		checked++
+	}
+	if checked < 30 || keyset != 7 {
+		t.Errorf("%d paged tools checked, %d by keyset (want at least 30 and 7)", checked, keyset)
+	}
+}

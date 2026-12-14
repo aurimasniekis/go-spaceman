@@ -89,13 +89,12 @@ default, with the same arguments as the agent tools:
 - **How far a list reaches.** Where the API caps the rows it returns, the executor asks for the most it gives and
   the answer holds `total_at_least` (a lower bound) instead of `total`. `list_runs` reaches the newest 500 runs;
   `list_subscription_delivery` the newest 500 deliveries; `list_run_dialogs` and `list_relocations` 200;
-  `list_human_actions`, `list_pending_human_actions`, `list_messages`, `list_xspace_requests` and
-  `list_all_xspace_requests` 200. Narrow with the filters to reach rows beyond that.
-- **Order.** Lists keep the API's order: runs, messages and cross-space requests newest first, `list_tasks` in queue
-  order, `list_human_actions` and `list_pending_human_actions` as their `sort` says. Where the order is on keys
-  that never change (an id, a creation time) paging is by keyset, as above. The queue and a caller's `sort` can
-  change between calls, so those three lists page in their order by the last row's id and offset: if the list is
-  reordered between pages, a row may be skipped or repeated.
+  the human actions, messages and cross-space requests the newest 500 too. Narrow with the filters to reach rows beyond that.
+- **Order.** Every list keeps the API's order: by name or slug, `list_tasks` in queue order, the human action
+  lists as their `sort` says, histories newest first. Only the newest-first lists on a key that never changes (runs,
+  messages, cross-space requests, run dialogs, relocations, subscription deliveries) page by keyset, as above. The
+  others page in the API's order by the last row's id and offset: if the list is reordered between pages, a row may
+  be skipped or repeated.
 - The rest of an answer (counts, policy) is kept, and every simple or `fields` answer carries `view`; an advanced
   answer is the API's object, as it was.
 

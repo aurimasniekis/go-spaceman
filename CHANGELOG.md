@@ -19,12 +19,12 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   advanced object no longer carries a `view` field. A list the API caps (`list_runs`, `list_human_actions`,
   `list_messages`, `list_xspace_requests` and a few more) is asked for the most the API gives (500 rows, or 200 for
   run dialogs and relocations), so the executor's `limit` replaces the API's one and `total_at_least` is a lower
-  bound: `list_runs` reaches the newest 500 runs, the human actions, messages and cross-space requests the newest 200.
-  **Order:** the lists keep the API's order. `list_tasks` is in queue order, `list_human_actions` and
-  `list_pending_human_actions` follow their `sort` argument, and `list_xspace_requests` and
-  `list_all_xspace_requests` are newest first. The lists in an order of keys that never change page by keyset (a row
-  that stays is returned once); those three pages in the API's order by the last row's id and offset, so a reorder
-  between pages may skip or repeat a row (the tool descriptions say so). See the MCP gateway guide.
+  bound: `list_runs`, the human actions, messages and cross-space requests reach the newest 500 rows.
+  **Order:** every list keeps the API's order (by name, slug, queue position, a caller's `sort`, newest first for
+  histories and so on). Only the newest-first lists on a key that never changes (runs, messages, cross-space requests,
+  run dialogs, relocations and subscription deliveries) page by keyset, where a row that stays is returned once; the
+  others page in the API's order by the last row's id and offset, so a reorder between pages may skip or repeat a row
+  (the tool descriptions say so). See the MCP gateway guide.
 
 - **The agent tools return compact, paged results.** The `spaceman_*` tools a run calls were overwhelming agents: a task
   list echoed every task's objective, acceptance criteria and result, `spaceman_worker_launch` and `spaceman_worker_stop`

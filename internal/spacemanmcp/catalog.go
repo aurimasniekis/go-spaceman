@@ -65,7 +65,7 @@ type Tool struct {
 	// Capped when the API caps the rows it returns, so that the count is a lower bound.
 	Shape, Paged, Capped bool
 	ListKey              string
-	// Ordered is set when the executor pages the list in the API's own order (see orderedLists). APILimit is the
+	// Ordered is set when the executor pages the list in the API's own order (every paged list but the keysetLists). APILimit is the
 	// limit the executor sends the API of a Paged list that takes one (the API's maximum), and Window the rows the API
 	// returns at most: a capped list reaches no further. Fields are the names the API's schema gives a row.
 	Ordered          bool
@@ -225,14 +225,11 @@ func newTool(op operation, method, path string, rule api.Rule, e Entry, componen
 			}
 		}
 		t.Paged = t.ListKey != "" && (!queried[ArgCursor] || !queried[ArgLimit])
-		t.Ordered = t.Paged && orderedLists[op.OperationID]
+		t.Ordered = t.Paged && !keysetLists[op.OperationID]
 		if t.Paged && queried[ArgLimit] {
 			// The API returns at most its limit of rows: ask for all it can give, and count them as a lower bound.
 			t.Capped, t.APILimit = true, apiMax
 			t.Window = apiMax
-			if w, ok := serviceWindow[op.OperationID]; ok {
-				t.Window = w
-			}
 		}
 	}
 	add := func(name string, schema any, req bool) error {

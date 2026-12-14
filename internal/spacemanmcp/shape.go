@@ -39,15 +39,14 @@ const (
 // shapeHint ends the description of a tool that takes the view arguments.
 const shapeHint = " Returns simple rows by default (ids, names, status and dates): pass view \"advanced\" for every field, or fields to pick some."
 
-// orderedLists are the lists the executor pages in the API's own order, which is not on keys that never change: the
-// queue order of a space's tasks, and the order a caller chooses with sort. A reorder between pages may skip or repeat
-// a row. Every other paged list is in an order of immutable keys and pages by keyset.
-var orderedLists = map[string]bool{"list-tasks": true, "list-human-actions": true, "list-pending-human-actions": true}
-
-// serviceWindow is the rows a service returns at most, where it is fewer than the schema's maximum limit.
-var serviceWindow = map[string]int{
-	"list-human-actions": 200, "list-pending-human-actions": 200, "list-messages": 200,
-	"list-xspace-requests": 200, "list-all-xspace-requests": 200,
+// keysetLists are the only lists the executor pages by keyset: each is newest first in the API, on a key that never
+// changes (an id or a creation time) and that the executor sorts by, so a row that stays in the list for the whole walk
+// is returned exactly once. Every other list is paged in the API's own order (an offset and the last row's id), whatever
+// that order is (a name, a slug, a history's time, a queue position, a caller's sort): a reorder between pages may skip
+// or repeat a row. TestEveryPagedListKeepsTheAPIOrder holds the catalog to this.
+var keysetLists = map[string]bool{
+	"list-runs": true, "list-messages": true, "list-run-dialogs": true, "list-subscription-delivery": true,
+	"list-relocations": true, "list-xspace-requests": true, "list-all-xspace-requests": true,
 }
 
 // createdKey is the paging key of a list the API returns newest first by creation time.
@@ -87,13 +86,6 @@ var (
 	nodeSimple    = []string{"id", "name", "state", "connected", "agent_version", "last_seen_at", "created_at", "updated_at"}
 	accountSimple = []string{"id", "name", "kind", "harness", "enabled", "created_at", "updated_at"}
 )
-
-// newestFirst are the lists whose API order is newest first: they page newest first too.
-var newestFirst = map[string]bool{
-	"list-runs": true, "list-human-actions": true, "list-pending-human-actions": true, "list-messages": true,
-	"list-run-dialogs": true, "list-subscription-delivery": true, "list-relocations": true,
-	"list-xspace-requests": true, "list-all-xspace-requests": true,
-}
 
 // genericSimple are the field names a simple row of an operation without an explicit shape keeps, with every scalar
 // field ending in _id.
@@ -216,7 +208,7 @@ func shapeBody(t *Tool, sa shapeArgs, args json.RawMessage, scopeExtra string, b
 		if f, ok := sortKeys[t.OperationID]; ok {
 			sortKey = f
 		}
-		spec := agenttools.ListSpec{Key: t.ListKey, Summary: names, Scope: scope, Sort: sortKey, Desc: newestFirst[t.OperationID], Capped: t.Capped, Ordered: t.Ordered}
+		spec := agenttools.ListSpec{Key: t.ListKey, Summary: names, Scope: scope, Sort: sortKey, Desc: true, Capped: t.Capped, Ordered: t.Ordered}
 		shaped, err = agenttools.List(spec, agenttools.Paging{Limit: sa.limit, Cursor: sa.cursor}, sel, list)
 	} else {
 		var rows []any
