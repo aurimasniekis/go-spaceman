@@ -54,6 +54,10 @@
 - **Definitions are edited as JSON.** A custom definition (in the subscribe dialog) and a template draft are written as
   JSON text, checked as you type and by the server, with a sample-event preview; there is no field-by-field visual
   editor (SM-EVT-017).
+- **A pull request wait for `closed` or `merged` can be answered from a stale close.** The wait is answered from the
+  stored fact when it is created, and its coverage needs only `pull_request.closed`. When no subscription of the space
+  also delivers `pull_request.reopened`, a reopen is never seen and the fact stays `closed` for its 72 hours of
+  retention, so a new wait is answered at once from a close that a reopen has undone (ADR-0123).
 
 ## Event publication
 - **Off by default; nothing is back-filled.** Events of a period with `events.outbound.enabled: false` are never

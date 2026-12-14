@@ -116,6 +116,15 @@ func run(t *testing.T, id, attempt int, sha, conclusion, path, name string) []by
 	})
 }
 
+// runWithStatus is a workflow_run payload that has not completed.
+func runWithStatus(t *testing.T, id, attempt int, status string) []byte {
+	return ghPayload(t, "pulse-github-workflow_run-completed.json", func(m map[string]any) {
+		w := sub(m, "payload", "workflow_run")
+		w["id"], w["run_attempt"], w["head_sha"], w["conclusion"], w["status"] = id, attempt, headSHA, nil, status
+		w["path"], w["name"] = ".github/workflows/ci.yml", "CI"
+	})
+}
+
 func suite(t *testing.T, id int, sha, conclusion, app string) []byte {
 	return ghPayload(t, "pulse-github-check_suite-completed.json", func(m map[string]any) {
 		c := sub(m, "payload", "check_suite")
@@ -342,23 +351,38 @@ func TestFreshAndMinAttempt(t *testing.T) {
 	if w := x.wait(eventwaits.Matcher{Kind: "workflow_run", Repository: testRepository, RunID: runID}); w.State != "matched" || w.Outcome.Runs[0].Attempt != 3 {
 		t.Fatalf("plain lookback: %+v", w)
 	}
-	// With in-progress events (the progress template's subject), fresh stores the attempt already underway at the call:
-	// its completion is not counted, the next attempt's is; min_attempt counts the one it names.
+	// With in-progress events (the progress template's subject): an attempt requested or underway at the call is not known
+	// yet, so fresh does not store it and its completion counts; min_attempt counts the one it names.
 	progress := x.custom("progress", template.Definition{Subject: "evt.github.example-org.webhook.workflow_run.*",
 		Filters: []template.Filter{{Path: "data.repository.full_name", Op: "eq", Value: testRepository}}}, "")
-	x.proc(progress, "a4-start", "evt.github.example-org.webhook.workflow_run.in_progress", run(t, runID, 4, headSHA, "", ".github/workflows/ci.yml", "CI"))
-	fresh4 := x.wait(eventwaits.Matcher{Kind: "workflow_run", Repository: testRepository, RunID: runID, Fresh: true})
-	min4 := x.wait(eventwaits.Matcher{Kind: "workflow_run", Repository: testRepository, RunID: runID, MinAttempt: 4})
-	if fresh4.AfterAttempts["30433642"] != 4 || min4.State != "open" {
-		t.Fatalf("in progress: %+v %+v", fresh4, min4)
+	for _, c := range []struct {
+		n      int
+		status string
+	}{{4, "requested"}, {5, "in_progress"}} {
+		n, status := c.n, c.status
+		subject := "evt.github.example-org.webhook.workflow_run." + status
+		x.proc(progress, "a-"+status, subject, runWithStatus(t, runID, n, status))
+		w := x.wait(eventwaits.Matcher{Kind: "workflow_run", Repository: testRepository, RunID: runID, Fresh: true})
+		if _, known := w.AfterAttempts["30433642"]; known || w.State != "open" {
+			t.Fatalf("%s: fresh stored an attempt that has not completed: %+v", status, w)
+		}
+		x.proc(progress, "done-"+status, runSubject, run(t, runID, n, headSHA, "success", ".github/workflows/ci.yml", "CI"))
+		if w := x.get(w.ID); w.State != "matched" || w.Outcome.Runs[0].Attempt != int64(n) {
+			t.Fatalf("%s: the completion of the attempt underway did not count: %+v", status, w)
+		}
 	}
-	x.proc(progress, "a4", runSubject, run(t, runID, 4, headSHA, "success", ".github/workflows/ci.yml", "CI"))
-	if x.state(fresh4.ID) != "open" || x.state(min4.ID) != "matched" {
-		t.Fatalf("attempt 4: fresh %s, min_attempt %s", x.state(fresh4.ID), x.state(min4.ID))
+	min6 := x.wait(eventwaits.Matcher{Kind: "workflow_run", Repository: testRepository, RunID: runID, MinAttempt: 6})
+	fresh5 := x.wait(eventwaits.Matcher{Kind: "workflow_run", Repository: testRepository, RunID: runID, Fresh: true})
+	if fresh5.AfterAttempts["30433642"] != 5 {
+		t.Fatalf("a completed attempt is known to fresh: %+v", fresh5)
 	}
-	x.proc(progress, "a5", runSubject, run(t, runID, 5, headSHA, "failure", ".github/workflows/ci.yml", "CI"))
-	if w := x.get(fresh4.ID); w.State != "matched" || w.Outcome.Runs[0].Attempt != 5 || w.Outcome.Result != "failure" {
-		t.Fatalf("attempt 5: %+v", w)
+	x.proc(progress, "a5-again", runSubject, run(t, runID, 5, headSHA, "failure", ".github/workflows/ci.yml", "CI"))
+	if x.state(fresh5.ID) != "open" || x.state(min6.ID) != "open" {
+		t.Fatal("a completed attempt known at the call counted")
+	}
+	x.proc(progress, "a6", runSubject, run(t, runID, 6, headSHA, "failure", ".github/workflows/ci.yml", "CI"))
+	if w := x.get(fresh5.ID); w.State != "matched" || w.Outcome.Runs[0].Attempt != 6 || w.Outcome.Result != "failure" || x.state(min6.ID) != "matched" {
+		t.Fatalf("attempt 6: %+v", w)
 	}
 }
 

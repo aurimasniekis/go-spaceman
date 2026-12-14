@@ -389,6 +389,12 @@ func (svc *Service) Create(ctx context.Context, in CreateInput) (*Created, error
 			"deadline": w.Deadline.Format(time.RFC3339), "state": w.State, "covered_by": c.ids}); err != nil {
 			return err
 		}
+		if matched {
+			if err := svc.audit(ctx, tx, systemActor, "event_wait.resolved", w, map[string]any{"state": w.State, "end_reason": "", "result": w.Outcome.Result,
+				"lookback": true}); err != nil {
+				return err
+			}
+		}
 		if !matched && svc.o.Kick != nil {
 			tx.AfterCommit(svc.o.Kick)
 		}

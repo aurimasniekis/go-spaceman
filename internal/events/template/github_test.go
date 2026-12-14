@@ -513,6 +513,10 @@ func TestAccountWideAndAdmits(t *testing.T) {
 	if prefix.AccountWide() || prefix.Admits("acme/b") {
 		t.Error("a prefix filter names no repository")
 	}
+	named := custom(Filter{Path: "data.repository.owner.login", Op: "eq", Value: "acme"}, Filter{Path: "data.repository.full_name", Op: "prefix", Value: "acme/a"})
+	if !named.Admits("acme/ab") || named.Admits("acme/b") {
+		t.Error("a prefix filter next to a named owner narrows it")
+	}
 }
 
 func TestFiltersMatch(t *testing.T) {

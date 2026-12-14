@@ -2,10 +2,13 @@ package app_test
 
 import (
 	"context"
+	"database/sql"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/aurimasniekis/go-spaceman/internal/app"
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/events"
 	"github.com/aurimasniekis/go-spaceman/internal/events/pulsetest"
@@ -59,5 +62,33 @@ func TestEventWaitsAreWiredIntoCentral(t *testing.T) {
 	}
 	if pass.Deleted[retention.KindEventFacts] != 1 || facts() != 1 {
 		t.Fatalf("retention counts %v, facts %d (the prune hook is not wired)", pass.Deleted, facts())
+	}
+}
+
+// ADR-0123 T1b wiring: the deadline timer runs the event-wait timeouts, and the retention pass deletes waits resolved
+// more than 30 days ago.
+func TestEventWaitDeadlineAndRetentionAreWired(t *testing.T) {
+	t.Parallel()
+	nats := pulsetest.Start(t)
+	in := newInstallation(t, nats, "waitsdue", false, nil)
+	ctx := context.Background()
+	if !slices.Contains(app.DeadlineNames(in.h.c), "event_waits") {
+		t.Fatalf("the deadline timer does not run the event waits: %v", app.DeadlineNames(in.h.c))
+	}
+	resolved := in.h.clk.Now().Add(-(eventwaits.WaitRetention + time.Hour)).UnixMicro()
+	if err := in.h.c.Store.W().TxNamed(ctx, "seed", func(tx *store.Tx) error {
+		return tx.Q.InsertEventWait(ctx, db.InsertEventWaitParams{ID: "ewt_old", SpaceID: in.space.ID, InstanceID: "ins_x", CreatedRunID: "run_x", RunKind: "worker",
+			Kind: "workflow_run", Repository: "o/r", MatcherJson: "{}", MatcherHash: "h", CoveredBy: "[]", AfterAttempts: "{}", ProgressJson: "{}",
+			Deadline: resolved, State: "matched", OutcomeJson: "{}", CreatedBy: "agent:run_x", CreatedAt: resolved,
+			ResolvedAt: sql.NullInt64{Int64: resolved, Valid: true}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pass, err := in.h.c.Retention.Run(ctx, audit.Actor{Type: audit.ActorUser, ID: "usr_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pass.Deleted[retention.KindEventWaits] != 1 {
+		t.Fatalf("retention counts %v (the wait prune hook is not wired)", pass.Deleted)
 	}
 }

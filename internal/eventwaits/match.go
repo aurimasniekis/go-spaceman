@@ -158,6 +158,12 @@ func (w *Wait) progress(f fact, s Seen) (done, changed bool) {
 			}
 		}
 		cur := p.Entries[e]
+		if cur != nil && cur.ObjectID != f.key && isPath {
+			// A path entry keeps its first run, but any later run of the same file that fails still fails the wait
+			// (one file may run for several triggers of the same commit).
+			failed = failed || class(f.conclusion) == "failure"
+			continue
+		}
 		if cur != nil && (cur.ObjectID != f.key || cur.Attempt > f.attempt) {
 			continue
 		}
@@ -199,11 +205,15 @@ func (svc *Service) lookback(ctx context.Context, tx *store.Tx, w *Wait) (bool, 
 		return false, err
 	}
 	if m.Fresh {
-		// Every run the matcher already knows, at the attempt it knows (a check suite has no attempt: fresh only drops
-		// the lookback and cuts by receive time there).
+		// Every run the matcher already knows has completed, at the attempt it knows; an attempt still requested or
+		// underway is not known yet, so its completion counts (a check suite has no attempt: fresh only drops the
+		// lookback and cuts by receive time there).
 		if m.Kind == KindWorkflowRun {
 			for _, r := range facts {
 				f := factOf(r)
+				if f.status != "completed" {
+					continue
+				}
 				if (m.RunID != 0 && f.key == itoa(m.RunID)) || (m.HeadSHA != "" && strings.EqualFold(f.headSHA, m.HeadSHA)) ||
 					(m.PullRequest != 0 && slices.Contains(prList(f.prs), m.PullRequest)) {
 					w.AfterAttempts[f.key] = f.attempt

@@ -1027,38 +1027,7 @@ func (c *Central) Serve(ctx context.Context) error {
 	// One timer for the earliest human-action deadline (expiry, reminder, escalation, notification hold) and approval
 	// expiry, woken by changes; its first round routes responses stranded while central was down (SM-HUM-009/011).
 	// Schedules and task deadlines share the timer (SM-LIMIT-003): nothing polls per schedule, task or space.
-	go c.Human.Run(ctx, human.Deadline{Name: "approvals", Next: c.Approvals.NextExpiry, Due: c.Approvals.Expire},
-		human.Deadline{Name: "schedules", Next: c.Schedules.Next, Due: c.Schedules.Due},
-		human.Deadline{Name: "task_deadlines", Next: c.Limits.NextDeadline, Due: c.Limits.Deadlines},
-		human.Deadline{Name: "xspace", Next: c.XSpace.NextDeadline, Due: c.XSpace.Expire},
-		// Harbor Pilot run tokens (ADR-0060): queued revocations, and runs a node left unknown past its lease.
-		human.Deadline{Name: "gateway_revocations", Next: c.HarborPilotRuns.NextRevocation, Due: c.HarborPilotRuns.RevokeDue},
-		human.Deadline{Name: "gateway_lease_sweep", Next: c.Fleet.NextGatewayLeaseSweep, Due: c.Fleet.SweepGatewayLeases},
-		// Runs counted as live whose process is gone (a node agent restart, a lost lease) end as lost (ADR-0074).
-		human.Deadline{Name: "stale_run_sweep", Next: c.Fleet.NextStaleRunSweep, Due: c.Fleet.SweepStaleRuns},
-		// Nodes disconnected past nodes.offline_event_grace: fleet.node.disconnected, once per outage (ADR-0108).
-		human.Deadline{Name: "node_offline", Next: c.Fleet.NextNodeOffline, Due: c.Fleet.NodeOfflineDue},
-		// Runs at a usage limit: parked after the keep-alive, resumed at the reset, released after the maximum wait (ADR-0079).
-		human.Deadline{Name: "limit_waits", Next: c.Fleet.NextLimitWait, Due: c.Fleet.LimitWaitsDue},
-		// Runs idle at a transient API error: one retry prompt after a while, at most two per episode (ADR-0111).
-		human.Deadline{Name: "failure_retries", Next: c.Fleet.NextFailureRetry, Due: c.Fleet.FailureRetriesDue},
-		// Agents' event waits past their timeout resolve as timed out, up to 100 a round (ADR-0123 §6.1).
-		human.Deadline{Name: "event_waits", Next: c.EventWaits.Next, Due: c.EventWaits.Due},
-		// Gateway usage-limit holds: their reset estimated from Harbor Pilot, re-read every 15 minutes (ADR-0079 decision 9).
-		human.Deadline{Name: "gateway_waits", Next: c.HarborPilotWaits.Next, Due: c.HarborPilotWaits.Due},
-		// Holds whose reset is far away: the space's people get one human action each (ADR-0079 Q5). A limit report wakes it.
-		human.Deadline{Name: "usage_limit_people", Due: func(ctx context.Context) (int, error) {
-			// Pool-exhausted notices whose action wasn't created yet (a crash, the space's open-action cap) are raised again here.
-			n, err := c.Supervisor.TellPoolExhausted(ctx)
-			m, err2 := c.Supervisor.TellLongHolds(ctx)
-			return n + m, errors.Join(err, err2)
-		}},
-		// Ended gateway runs' usage, read back from Harbor Pilot (HP-T5).
-		human.Deadline{Name: "gateway_usage", Next: c.HarborPilotRuns.NextUsageRead, Due: c.HarborPilotRuns.ReadDueUsage},
-		// The daily retention pass (ADR-0045): one due time for the whole installation, never per space.
-		human.Deadline{Name: "retention", Next: c.Retention.Next, Due: c.Retention.Due},
-		// The Telegram digest, at each linked user's own wall-clock time: it reads memory and only enqueues (ADR-0083).
-		human.Deadline{Name: "telegram.digest", Next: c.TelegramNotify.NextDigest, Due: c.TelegramNotify.DigestDue})
+	go c.Human.Run(ctx, c.deadlines()...)
 	go c.Notifier.Run(ctx)
 	// The control watchdog: one pass a minute over the active spaces with a live control (ADR-0099).
 	go c.Watchdog.Run(ctx)
@@ -1339,5 +1308,43 @@ func (c *Central) newTelegramNotifier(log *slog.Logger) *tgnotify.Notifier {
 func (c *Central) gatewayQuotaKick(slug string, e eventtemplate.Event) {
 	if slug == "harbor-pilot-quota" && e.Subject == "evt.harborpilot.quota.window.recovered" && c.HarborPilotWaits != nil {
 		c.HarborPilotWaits.Kick()
+	}
+}
+
+// deadlines are the jobs of the one deadline timer: each names the earliest time it has work and does the work due.
+func (c *Central) deadlines() []human.Deadline {
+	return []human.Deadline{
+		{Name: "approvals", Next: c.Approvals.NextExpiry, Due: c.Approvals.Expire},
+		{Name: "schedules", Next: c.Schedules.Next, Due: c.Schedules.Due},
+		{Name: "task_deadlines", Next: c.Limits.NextDeadline, Due: c.Limits.Deadlines},
+		{Name: "xspace", Next: c.XSpace.NextDeadline, Due: c.XSpace.Expire},
+		// Harbor Pilot run tokens (ADR-0060): queued revocations, and runs a node left unknown past its lease.
+		{Name: "gateway_revocations", Next: c.HarborPilotRuns.NextRevocation, Due: c.HarborPilotRuns.RevokeDue},
+		{Name: "gateway_lease_sweep", Next: c.Fleet.NextGatewayLeaseSweep, Due: c.Fleet.SweepGatewayLeases},
+		// Runs counted as live whose process is gone (a node agent restart, a lost lease) end as lost (ADR-0074).
+		{Name: "stale_run_sweep", Next: c.Fleet.NextStaleRunSweep, Due: c.Fleet.SweepStaleRuns},
+		// Nodes disconnected past nodes.offline_event_grace: fleet.node.disconnected, once per outage (ADR-0108).
+		{Name: "node_offline", Next: c.Fleet.NextNodeOffline, Due: c.Fleet.NodeOfflineDue},
+		// Runs at a usage limit: parked after the keep-alive, resumed at the reset, released after the maximum wait (ADR-0079).
+		{Name: "limit_waits", Next: c.Fleet.NextLimitWait, Due: c.Fleet.LimitWaitsDue},
+		// Runs idle at a transient API error: one retry prompt after a while, at most two per episode (ADR-0111).
+		{Name: "failure_retries", Next: c.Fleet.NextFailureRetry, Due: c.Fleet.FailureRetriesDue},
+		// Agents' event waits past their timeout resolve as timed out, up to 100 a round (ADR-0123 §6.1).
+		{Name: "event_waits", Next: c.EventWaits.Next, Due: c.EventWaits.Due},
+		// Gateway usage-limit holds: their reset estimated from Harbor Pilot, re-read every 15 minutes (ADR-0079 decision 9).
+		{Name: "gateway_waits", Next: c.HarborPilotWaits.Next, Due: c.HarborPilotWaits.Due},
+		// Holds whose reset is far away: the space's people get one human action each (ADR-0079 Q5). A limit report wakes it.
+		{Name: "usage_limit_people", Due: func(ctx context.Context) (int, error) {
+			// Pool-exhausted notices whose action wasn't created yet (a crash, the space's open-action cap) are raised again here.
+			n, err := c.Supervisor.TellPoolExhausted(ctx)
+			m, err2 := c.Supervisor.TellLongHolds(ctx)
+			return n + m, errors.Join(err, err2)
+		}},
+		// Ended gateway runs' usage, read back from Harbor Pilot (HP-T5).
+		{Name: "gateway_usage", Next: c.HarborPilotRuns.NextUsageRead, Due: c.HarborPilotRuns.ReadDueUsage},
+		// The daily retention pass (ADR-0045): one due time for the whole installation, never per space.
+		{Name: "retention", Next: c.Retention.Next, Due: c.Retention.Due},
+		// The Telegram digest, at each linked user's own wall-clock time: it reads memory and only enqueues (ADR-0083).
+		{Name: "telegram.digest", Next: c.TelegramNotify.NextDigest, Due: c.TelegramNotify.DigestDue},
 	}
 }
