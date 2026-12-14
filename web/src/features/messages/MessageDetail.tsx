@@ -21,6 +21,7 @@ export function party(kind: string, id?: string, label?: string) {
   if (kind === 'control') return 'control'
   if (kind === 'system') return 'SpaceMan'
   if (kind === 'role') return `role ${id}`
+  if (kind === 'instance') return id ? `agent instance ${id}` : 'an agent instance'
   return label || id || kind
 }
 
@@ -64,6 +65,9 @@ export function MessageDetail({ spaceId, m, canWrite, onChange }: { spaceId: str
       <Text fw={600} size="lg">{m.subject}</Text>
       <Text size="sm" c="dimmed">From {party(m.from_kind, m.from_id, m.from_label)} to {party(m.to_kind, m.to_id)} · {datetime(m.created_at)}</Text>
       <ScheduledNote m={m} />
+      {m.route_reason === 'instance_ended' && (
+        <Text size="xs" c="dimmed">Routed here from {m.routed_from ? party(m.routed_from.split(':')[0], m.routed_from.split(':')[1]) : 'its first recipient'}: that agent instance ended before it read this.</Text>
+      )}
       <Text size="xs" c="dimmed">
         {m.available_at ? `Available ${ago(m.available_at)}${m.delivered_via ? ` (${m.delivered_via.replace('_', ' ')})` : ''}` : 'Not yet seen by a recipient'}
         {m.acknowledged_at ? ` · acknowledged ${ago(m.acknowledged_at)} by ${m.acknowledged_by}` : ''}

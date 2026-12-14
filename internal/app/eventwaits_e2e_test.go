@@ -26,6 +26,9 @@ func TestEventWaitsAreWiredIntoCentral(t *testing.T) {
 	nats := pulsetest.Start(t)
 	in := newInstallation(t, nats, "waits", false, nil)
 	ctx := context.Background()
+	if in.h.c.KB.OnSessionEnded == nil {
+		t.Fatal("KB.OnSessionEnded is not wired to the end check of event waits")
+	}
 	sub := in.subscribe(t, "ci", "evt.github.example-org.webhook.workflow_run.completed", nil)
 	raw, err := os.ReadFile("../events/template/testdata/pulse-github-workflow_run-completed.json")
 	if err != nil {

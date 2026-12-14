@@ -193,6 +193,9 @@ func (svc *Service) relocMove(ctx context.Context, tx *store.Tx, r db.Relocation
 	if n == 0 {
 		return errors.New("the relocation changed concurrently")
 	}
+	if relocEnded(state) {
+		svc.instanceMayEndTx(tx, r.SpaceID, "")
+	}
 	return svc.record(ctx, tx, r.SpaceID, "relocation", r.ID, "updated", r.Version+1)
 }
 

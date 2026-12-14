@@ -396,6 +396,10 @@ func (svc *Service) moveSwitchTx(ctx context.Context, tx *store.Tx, sw db.Accoun
 	if err := svc.record(ctx, tx, next.SpaceID, "account_switch", next.ID, "updated", next.Version); err != nil {
 		return next, true, err
 	}
+	switch next.State {
+	case SwitchSucceeded, SwitchFailed, SwitchFellBack, SwitchCancelled:
+		svc.instanceMayEndTx(tx, next.SpaceID, next.InstanceID)
+	}
 	return next, true, svc.switchEventTx(ctx, tx, next)
 }
 

@@ -90,12 +90,14 @@ func schedule(p *fleet.RunPrincipal, in sendIn) (time.Time, time.Duration, error
 }
 
 func recipient(p *fleet.RunPrincipal) Recipient {
-	return Recipient{SpaceID: p.SpaceID, RunID: p.RunID, Role: p.Role, Control: p.Kind == agenttools.KindControl}
+	return Recipient{SpaceID: p.SpaceID, RunID: p.RunID, Role: p.Role, InstanceID: p.InstanceID, Control: p.Kind == agenttools.KindControl}
 }
 
-// isRecipient reports whether the calling run is among a message's recipients (its run, its role, or control).
+// isRecipient reports whether the calling run is among a message's recipients (its run, its role, control, or its agent
+// instance: any run of the instance).
 func isRecipient(m *Message, p *fleet.RunPrincipal) bool {
-	return (m.ToKind == "run" && m.ToID == p.RunID) || (m.ToKind == "role" && m.ToID == p.Role) || (m.ToKind == "control" && p.Kind == agenttools.KindControl)
+	return (m.ToKind == "run" && m.ToID == p.RunID) || (m.ToKind == "role" && m.ToID == p.Role) || (m.ToKind == "control" && p.Kind == agenttools.KindControl) ||
+		(m.ToKind == ToInstance && p.InstanceID != "" && m.ToID == p.InstanceID)
 }
 
 func agentActor(p *fleet.RunPrincipal) audit.Actor {

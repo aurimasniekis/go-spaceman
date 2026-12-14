@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/aurimasniekis/go-spaceman/internal/store"
@@ -79,6 +80,29 @@ func TestTaskChangesSettleLimitWaits(t *testing.T) {
 	must(t, f.s.ReadDB().QueryRowContext(f.ctx, `SELECT count(*) FROM audit_events WHERE action = 'limit_wait.cancelled'`).Scan(&audits))
 	if audits != 3 {
 		t.Fatalf("%d cancel audits", audits)
+	}
+}
+
+// A wait cancelled because its task moved on tells the end check its instance may have ended (ADR-0123 §9.3), once per
+// cancelled wait and after the commit; a wait that is kept tells nothing.
+func TestSettledLimitWaitCallsInstanceMayEnd(t *testing.T) {
+	t.Parallel()
+	f := newFx(t)
+	f.svc.DefaultMaxActive = 10
+	var calls []string
+	f.svc.OnInstanceMayEnd = func(space, instance string) { calls = append(calls, space+"/"+instance) }
+	a := f.assigned("A", "run_a")
+	f.wait("lwt_a", "run_a", a.ID)
+	a, err := f.svc.SetStatus(f.ctx, op, "spc_a", a.ID, a.Version, StatusInput{Status: Blocked})
+	must(t, err)
+	if len(calls) != 0 {
+		t.Fatalf("a kept wait called the hook: %v", calls)
+	}
+	if _, err := f.svc.SetStatus(f.ctx, op, "spc_a", a.ID, a.Version, StatusInput{Status: Cancelled}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(calls, []string{"spc_a/ins_run_a"}) {
+		t.Fatalf("calls %v, want the cancelled wait's instance", calls)
 	}
 }
 

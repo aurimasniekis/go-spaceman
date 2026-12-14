@@ -15,7 +15,8 @@ SELECT * FROM messages WHERE space_id = ? ORDER BY created_at DESC LIMIT ?;
 SELECT * FROM messages
 WHERE space_id = sqlc.arg(space_id) AND state IN ('stored', 'available')
   AND (deliver_at IS NULL OR deliver_at <= sqlc.arg(now))
-  AND ((to_kind = 'run' AND to_id = sqlc.arg(run_id)) OR (to_kind = 'role' AND to_id = sqlc.arg(role)) OR (to_kind = 'control' AND sqlc.arg(is_control) = 1))
+  AND ((to_kind = 'run' AND to_id = sqlc.arg(run_id)) OR (to_kind = 'role' AND to_id = sqlc.arg(role)) OR (to_kind = 'control' AND sqlc.arg(is_control) = 1)
+    OR (to_kind = 'instance' AND to_id = CAST(sqlc.arg(instance_id) AS TEXT) AND CAST(sqlc.arg(instance_id) AS TEXT) <> ''))
 ORDER BY created_at LIMIT sqlc.arg(lim);
 
 -- name: MarkMessagesAvailable :execrows
@@ -76,7 +77,7 @@ WHERE id = sqlc.arg(id) AND space_id = sqlc.arg(space_id) AND state IN ('pending
 -- its usage limit to reset (limit_kind set) is no candidate: a notice would start a turn that fails at once. Its items
 -- wait for the clear (ADR-0079 decision 3).
 -- name: ListNoticeCandidates :many
-SELECT id, space_id, kind, role, harness, status, status_kind, turn, coalesce(started_at, created_at) AS since FROM runs
+SELECT id, space_id, kind, role, instance_id, harness, status, status_kind, turn, coalesce(started_at, created_at) AS since FROM runs
 WHERE desired = 'running' AND observed = 'running' AND limit_kind = ''
   AND (status IN ('idle', 'done') OR (status = 'working' AND status_kind = 'background')
     OR (status = 'working' AND status_kind = '' AND harness = 'claude-code'));
@@ -153,3 +154,21 @@ ORDER BY created_at DESC, id DESC LIMIT sqlc.arg(lim);
 -- name: CountOperatorMessagesIn :one
 SELECT count(*) FROM messages
 WHERE to_kind = 'operators' AND to_id = '' AND state IN ('stored', 'available') AND space_id IN (SELECT value FROM json_each(sqlc.arg(spaces)));
+
+
+-- Messages to an agent instance (ADR-0123 section 6.2) that no run of it has acknowledged yet: when the instance ended for good
+-- they are routed to control (section 9.3).
+-- name: ListUnreadInstanceMessages :many
+SELECT * FROM messages WHERE space_id = ? AND to_kind = 'instance' AND to_id = ? AND state IN ('stored', 'available') ORDER BY created_at, id;
+
+-- A routed message starts over for its new recipient: stored, not noticed, so control is noticed (or auto-started).
+-- name: RouteMessageToControl :execrows
+UPDATE messages SET to_kind = 'control', to_id = '', routed_from = sqlc.arg(routed_from), route_reason = sqlc.arg(route_reason), state = 'stored',
+  available_at = NULL, delivered_via = '', notice_command = '', noticed_at = NULL, version = version + 1
+WHERE id = sqlc.arg(id) AND version = sqlc.arg(version) AND state IN ('stored', 'available');
+
+-- The instances with unread instance messages (the end check at central start, and a space-wide re-check); an empty
+-- space_id means every space.
+-- name: ListInstancesWithUnreadMessages :many
+SELECT DISTINCT space_id, to_id FROM messages WHERE to_kind = 'instance' AND state IN ('stored', 'available')
+  AND (CAST(sqlc.arg(space_id) AS TEXT) = '' OR space_id = sqlc.arg(space_id));
