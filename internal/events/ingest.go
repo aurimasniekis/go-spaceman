@@ -22,6 +22,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/attachments"
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/events/template"
+	"github.com/aurimasniekis/go-spaceman/internal/eventwaits"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/inbox"
 	"github.com/aurimasniekis/go-spaceman/internal/obs"
@@ -133,7 +134,17 @@ func (svc *Service) Process(ctx context.Context, subID string, e template.Event,
 	}
 	if !res.Accepted {
 		outcome = OutcomeFiltered
-		return svc.deliver(ctx, r, e, seq, o, OutcomeFiltered, "", res.SkipReason)
+		if err := svc.deliver(ctx, r, e, seq, o, OutcomeFiltered, "", res.SkipReason); err != nil {
+			return err
+		}
+		// A filtered event skipped the depth check above; the wait side applies it itself.
+		if svc.o.Waits == nil {
+			return nil
+		}
+		if depth, err := parseDepth(e.Depth); err == nil && (o.Kind == OriginReprocess || depth < svc.depthLimit(ctx, r.SpaceID)) {
+			return svc.observeWaits(ctx, r, bound, e, o, OutcomeFiltered, "")
+		}
+		return nil
 	}
 	// Bounded automation (SM-EVT-016, ADR-0049): an event that already went through too many SpaceMan ingestions is
 	// quarantined, not turned into an item. Reprocessing it is an operator's decision and is not checked again.
@@ -194,6 +205,45 @@ func (svc *Service) Process(ctx context.Context, subID string, e template.Event,
 			slug = ref.TemplateSlug
 		}
 		svc.o.OnAccepted(slug, e)
+	}
+	return svc.observeWaits(ctx, r, bound, e, o, outcome, it.ID)
+}
+
+// maxObserveAttempts bounds how often a failing Observe naks one event on one subscription (ADR-0123 §5.1): from this
+// delivery attempt on, the failure is logged and counted and the event is acknowledged, so ingestion never stalls on the
+// wait feature.
+const maxObserveAttempts = 5
+
+// observeWaits hands a delivered event to the event-wait observer, which records facts. It runs after the delivery is
+// recorded, never for a quarantined event. A storage error is returned (the event is redelivered, and a redelivery
+// records a duplicate and runs this again) up to maxObserveAttempts; on a core subscription, which cannot be redelivered,
+// and from the last attempt on, it is only logged and counted.
+func (svc *Service) observeWaits(ctx context.Context, r db.EventSubscription, bound *template.Bound, e template.Event, o Origin, outcome, itemID string) error {
+	if svc.o.Waits == nil {
+		return nil
+	}
+	err := svc.hookAfterDeliver
+	if err == nil {
+		err = svc.o.Waits.Observe(ctx, eventwaits.Observation{SpaceID: r.SpaceID, SubscriptionID: r.ID, Event: e, Outcome: outcome, InboxItemID: itemID,
+			InScope: bound.InScope(e), AccountWide: bound.AccountWide()})
+	}
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		// Cancelled (a halt's drain timeout, shutdown), not failed: a durable event is nak'd so it is redelivered and its fact
+		// is not lost; a core one cannot be redelivered. Neither is counted or logged.
+		if r.Delivery != DeliveryCore {
+			return err
+		}
+		return nil
+	}
+	if r.Delivery != DeliveryCore && o.attempt < maxObserveAttempts {
+		return err
+	}
+	svc.o.Metrics.EventWaitObserveFailure()
+	if svc.o.Log != nil {
+		svc.o.Log.Warn("event wait observe failed", slog.String("subscription", r.ID), slog.String("event_id", e.ID), obs.Err(err))
 	}
 	return nil
 }

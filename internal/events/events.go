@@ -21,6 +21,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/changefeed"
 	"github.com/aurimasniekis/go-spaceman/internal/clock"
 	"github.com/aurimasniekis/go-spaceman/internal/events/template"
+	"github.com/aurimasniekis/go-spaceman/internal/eventwaits"
 	"github.com/aurimasniekis/go-spaceman/internal/inbox"
 	"github.com/aurimasniekis/go-spaceman/internal/keyring"
 	"github.com/aurimasniekis/go-spaceman/internal/obs/metrics"
@@ -51,6 +52,14 @@ type Options struct {
 	// built-in template its subscription uses ("" for a custom one). The event is untrusted: a hook may only use it as
 	// a hint (the gateway re-check reads Harbor Pilot again on quota.window.recovered, ADR-0079 decision 9).
 	OnAccepted func(templateSlug string, e template.Event)
+	// Waits, when set, observes every delivered event after its delivery is recorded (ADR-0123): it records the facts
+	// agents' event waits are matched against. Nil: none.
+	Waits WaitObserver
+}
+
+// WaitObserver records what a delivered event says about GitHub CI objects and pull requests.
+type WaitObserver interface {
+	Observe(ctx context.Context, o eventwaits.Observation) error
 }
 
 // Service manages connections, templates and subscriptions, and processes delivered events.
@@ -64,8 +73,10 @@ type Service struct {
 	o       Options
 	// changed wakes the ingestion manager after configuration changes.
 	changed chan struct{}
-	stateMu sync.Mutex
-	states  map[string]runState
+	// hookAfterDeliver, set by tests only, makes the wait observation fail as if the process crashed after the delivery.
+	hookAfterDeliver error
+	stateMu          sync.Mutex
+	states           map[string]runState
 }
 
 // New returns the service.

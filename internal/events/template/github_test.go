@@ -440,3 +440,26 @@ func TestGitHubPullRequestV2Filters(t *testing.T) {
 		t.Error("ignore_updates accepts only true")
 	}
 }
+
+// InScope applies only the repository scope filters: an event the CI template drops for its conclusion is still in scope.
+func TestInScopeIgnoresContentFilters(t *testing.T) {
+	t.Parallel()
+	b, err := ptr(GitHubWorkflowRun()).Bind(map[string]string{"account_key": "example-org", "repository": "example-org/tool"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	success := githubFixture(t, "workflow_run-completed", func(m map[string]any) { set(m, "payload.workflow_run.conclusion", "success") })
+	if res, err := b.Apply(success); err != nil || res.Accepted {
+		t.Fatalf("setup: the success should be filtered: %+v %v", res, err)
+	}
+	if !b.InScope(success) {
+		t.Error("a filtered event inside the repository is out of scope")
+	}
+	other := githubFixture(t, "workflow_run-completed", func(m map[string]any) { set(m, "repository.full_name", "example-org/other") })
+	if b.InScope(other) {
+		t.Error("another repository is in scope")
+	}
+	if b.InScope(Event{ID: "e", Data: []byte("not json")}) {
+		t.Error("an undecodable payload is in scope")
+	}
+}

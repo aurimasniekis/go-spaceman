@@ -39,6 +39,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/eventbus"
 	"github.com/aurimasniekis/go-spaceman/internal/events"
 	eventtemplate "github.com/aurimasniekis/go-spaceman/internal/events/template"
+	"github.com/aurimasniekis/go-spaceman/internal/eventwaits"
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
 	"github.com/aurimasniekis/go-spaceman/internal/gateway"
 	"github.com/aurimasniekis/go-spaceman/internal/gitkeys"
@@ -107,6 +108,8 @@ type Central struct {
 	Inbox *inbox.Service
 	// Events manages Pulse connections, templates and subscriptions (SM-EVT-*).
 	Events *events.Service
+	// EventWaits records the facts agents' event waits are matched against (ADR-0123).
+	EventWaits *eventwaits.Service
 	// Queue is each space's execution queue (SM-QUEUE-*).
 	Queue *queue.Service
 	// Messages is durable communication between agents, control and operators (SM-COMM-*); Notifier delivers notices.
@@ -642,7 +645,8 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 	c.Schedules.Kick = c.Human.Kick
 	c.Limits.OnChange = c.Human.Kick
 	c.Limits.AuditDays = cfg.Retention.AuditDays
-	c.Retention = retention.New(st, c.Audit, c.Changes, c.Limits, retention.Options{AuditDays: cfg.Retention.AuditDays, Clock: o.Clock,
+	c.EventWaits = eventwaits.New(st, eventwaits.Options{Clock: o.Clock, Log: obs.Component(log, "eventwaits")})
+	c.Retention = retention.New(st, c.Audit, c.Changes, c.Limits, retention.Options{AuditDays: cfg.Retention.AuditDays, Clock: o.Clock, PruneEventFacts: c.EventWaits.Prune,
 		Log: obs.Component(log, "retention"), DeleteRecording: c.Fleet.DeleteRecording, DeleteTranscript: c.Usage.DeleteTranscript, PruneWorktrees: c.Worktrees.PruneSpace, NotifyWorktreeCleanup: c.Worktrees.NotifyCleanup,
 		AfterPass: func(ctx context.Context) {
 			if _, _, err := c.Attachments.GC(ctx); err != nil && ctx.Err() == nil {
@@ -674,7 +678,7 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 	c.Fleet.Hub().Tools = c.Watchdog.Tools(c.Limits.ToolCalls(c.Tools.Dispatch))
 	c.Fleet.Hub().Stage = c.Tools.Stage // the bytes of agent uploads (ADR-0109)
 	c.HarborPilotWaits = harborpilot.NewGatewayWaits(c.HarborPilotBudgets, c.Fleet, wakeDeadlines)
-	evOpts := events.Options{Clock: o.Clock, Metrics: m, Log: obs.Component(log, "events"), OnAccepted: c.gatewayQuotaKick, RateFor: func(ctx context.Context, spaceID string) int64 {
+	evOpts := events.Options{Clock: o.Clock, Metrics: m, Waits: c.EventWaits, Log: obs.Component(log, "events"), OnAccepted: c.gatewayQuotaKick, RateFor: func(ctx context.Context, spaceID string) int64 {
 		return c.Limits.Value(ctx, nil, spaceID, limits.IngestPerMinute)
 	}, DepthFor: func(ctx context.Context, spaceID string) int64 {
 		return c.Limits.Value(ctx, nil, spaceID, limits.EventDepth) // bounded automation across installations (SM-EVT-016)

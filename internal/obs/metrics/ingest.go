@@ -92,6 +92,7 @@ type ingestMetrics struct {
 	conns       *prometheus.GaugeVec
 	quarantine  prometheus.Gauge
 	replays     prometheus.Counter
+	waitFails   prometheus.Counter
 }
 
 func newIngestMetrics(f factory) ingestMetrics {
@@ -108,6 +109,7 @@ func newIngestMetrics(f factory) ingestMetrics {
 		conns:       f.gaugeVec("ingest_connections", "Event connections by kind and state.", "connection_kind", "state"),
 		quarantine:  f.gauge("ingest_quarantine_open", "Open quarantine entries over every subscription."),
 		replays:     f.counter("ingest_replays_total", "Explicit replays recorded (replay operations and cursor changes that deliver history again)."),
+		waitFails:   f.counter("event_wait_observe_failures_total", "Events whose event-wait observation failed and was given up on after the retry bound (or on a core subscription); the event was acknowledged."),
 	}
 }
 
@@ -173,6 +175,14 @@ func (m *Metrics) SetIngestQuarantine(n int64) {
 		return
 	}
 	m.ingest.quarantine.Set(float64(n))
+}
+
+// EventWaitObserveFailure counts one event whose event-wait observation failed for good (ADR-0123 §5.1).
+func (m *Metrics) EventWaitObserveFailure() {
+	if m == nil {
+		return
+	}
+	m.ingest.waitFails.Inc()
 }
 
 // IngestReplay counts one recorded replay.

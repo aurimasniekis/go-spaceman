@@ -86,6 +86,39 @@ func (f Filter) match(root map[string]any) bool {
 	return false
 }
 
+// scopePaths are the payload paths that scope a subscription to a repository (the GitHub built-ins' schema_version,
+// repository and owner filters).
+var scopePaths = map[string]bool{"data.schema_version": true, "data.repository.full_name": true, "data.repository.owner.login": true}
+
+// InScope reports whether the event is inside the subscription's repository scope: it applies only the bound filters on
+// data.schema_version, data.repository.full_name and data.repository.owner.login and ignores every other filter. An event
+// the filters otherwise drop therefore still counts, which is how event waits see completions the CI templates filter
+// out by default (ADR-0123 §5.1). A payload that is not decodable JSON is not in scope.
+func (b *Bound) InScope(e Event) bool {
+	data, err := decode(e.Data)
+	if err != nil {
+		return false
+	}
+	root := Context{Event: eventMap(e), Data: data, Vars: b.Vars}.root()
+	for _, f := range b.Filters {
+		if scopePaths[f.Path] && !f.match(root) {
+			return false
+		}
+	}
+	return true
+}
+
+// AccountWide reports whether the subscription has no repository or owner filter: it delivers every repository of its
+// account (ADR-0123 §4 (3)).
+func (b *Bound) AccountWide() bool {
+	for _, f := range b.Filters {
+		if f.Path == "data.repository.full_name" || f.Path == "data.repository.owner.login" {
+			return false
+		}
+	}
+	return true
+}
+
 // Apply validates, filters and renders an event. It returns ErrInvalid (wrapped) for events that fail the input schema;
 // a filtered event is a Result with Accepted=false.
 func (b *Bound) Apply(e Event) (*Result, error) {
