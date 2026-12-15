@@ -7385,8 +7385,8 @@ export interface components {
             subscription_id?: string;
         };
         EventwaitsSourceIssue: {
+            cause?: string;
             connection?: string;
-            error?: string;
             state?: string;
             subscription: string;
         };

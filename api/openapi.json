@@ -5399,10 +5399,10 @@
       "EventwaitsSourceIssue": {
         "additionalProperties": false,
         "properties": {
-          "connection": {
+          "cause": {
             "type": "string"
           },
-          "error": {
+          "connection": {
             "type": "string"
           },
           "state": {

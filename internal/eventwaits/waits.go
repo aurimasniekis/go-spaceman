@@ -109,8 +109,8 @@ type Outcome struct {
 	// names those of them that deliver nothing while the space is paused.
 	Subscriptions []string `json:"subscriptions,omitempty"`
 	Paused        []string `json:"paused,omitempty"`
-	// Failing names the covering subscriptions (and their connections) whose event source was not delivering when the
-	// wait resolved, with the last error SpaceMan knew (ADR-0123 leftover).
+	// Failing names the covering subscriptions (and their connections) whose event source was in error or stopped when
+	// the wait timed out, with a fixed category of the last error (ADR-0123 leftover).
 	Failing []SourceIssue `json:"failing,omitempty"`
 	// Reason is SpaceMan's own explanation (uncovered, error, timed_out, cancelled).
 	Reason string `json:"reason,omitempty"`

@@ -211,13 +211,7 @@ func (svc *Service) RecheckCoverage(ctx context.Context, tx *store.Tx, ch Covera
 			if how == "" {
 				how = "changed"
 			}
-			var failing []SourceIssue
-			if s, err := tx.Q.GetEventSubscription(ctx, ch.SubscriptionID); err == nil {
-				if is, ok := svc.sourceIssue(ctx, tx, s); ok {
-					failing = append(failing, is)
-				}
-			}
-			w.Outcome = Outcome{Subscriptions: []string{ch.Name}, Failing: failing, Reason: fmt.Sprintf("The subscription %q that delivered these events was %s; "+
+			w.Outcome = Outcome{Subscriptions: []string{ch.Name}, Reason: fmt.Sprintf("The subscription %q that delivered these events was %s; "+
 				"SpaceMan can no longer tell you. Check it yourself or ask control.", ch.Name, how)}
 			if _, err := svc.resolve(ctx, tx, w, StateUncovered, ch.Reason, systemActor); err != nil {
 				return err

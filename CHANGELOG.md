@@ -14,7 +14,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Changed
 
-- **A timed-out or uncovered event wait names the failing connection.** When the event source of a covering subscription is in error or stopped, or has a last error, the wait's result and its message say `Not delivering: subscription …, connection …, state …, last error …`. Only the subscription and connection names and the redacted error text are shown; URLs in the error are replaced.
+- **A timed-out event wait names the failing connection.** When a covering subscription's event source is in error or stopped at the timeout, the wait's result and its message say `Not delivering: subscription …, connection …, state …, last error …`. Only the subscription and connection names and a fixed category of the last error are shown (connection refused, DNS failure, timeout, TLS, authentication, permission denied, throttled or other); the error text itself, with any host, address or port, never reaches the agent. A running source that only carries a warning is not listed.
 
 ## [0.1.27] - 2026-12-15
 

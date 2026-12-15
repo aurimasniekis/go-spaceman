@@ -78,8 +78,8 @@ func RenderResult(w *Wait) (subject, body string) {
 		if f.State != "" {
 			t += ", state " + code(f.State)
 		}
-		if f.Error != "" {
-			t += ", last error " + code(f.Error)
+		if f.Cause != "" {
+			t += ", last error " + code(f.Cause)
 		}
 		line("%s", t)
 	}

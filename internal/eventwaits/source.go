@@ -2,7 +2,6 @@ package eventwaits
 
 import (
 	"context"
-	"regexp"
 	"strings"
 
 	"github.com/aurimasniekis/go-spaceman/internal/store"
@@ -10,35 +9,60 @@ import (
 )
 
 // SourceIssue is a subscription whose event source was not delivering when a wait resolved: the subscription and
-// connection names (both chosen by the space's operators), the runtime state and the last error, redacted.
+// connection names (both chosen by the space's admins; connections are global and admin-managed), the runtime state and
+// a short fixed category of the last error. The raw error text is never kept: it can carry hosts, addresses and ports.
 type SourceIssue struct {
 	Subscription string `json:"subscription"`
 	Connection   string `json:"connection,omitempty"`
 	State        string `json:"state,omitempty"`
-	Error        string `json:"error,omitempty"`
+	Cause        string `json:"cause,omitempty"`
 }
 
-// sourceIssue reports a subscription whose source is failing: its state is error or stopped, or it has a last error. A
-// healthy (running, no error) or unknown source yields nothing.
+// sourceIssue reports a subscription whose source is failing: its runtime state is error or stopped. A running source
+// is not listed even when it carries a warning (a dropped core NATS message, a slow consumer), and neither is a
+// healthy or unknown one.
 func (svc *Service) sourceIssue(ctx context.Context, tx *store.Tx, s db.EventSubscription) (SourceIssue, bool) {
 	if svc.o.SourceState == nil || s.Enabled != 1 {
 		return SourceIssue{}, false
 	}
 	state, last := svc.o.SourceState(s.ID)
-	if last == "" && state != "error" && state != "stopped" {
+	if state != "error" && state != "stopped" {
 		return SourceIssue{}, false
 	}
-	is := SourceIssue{Subscription: s.Name, State: state, Error: redact(last)}
+	is := SourceIssue{Subscription: s.Name, State: state, Cause: errorCategory(last)}
 	if c, err := tx.Q.GetEventConnection(ctx, s.ConnectionID); err == nil {
 		is.Connection = c.Name
 	}
 	return is, true
 }
 
-var urlLike = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://\S*`)
+// causes maps a last error to a fixed category, first match wins; the order puts the specific before the general. An
+// empty error has no category.
+var causes = []struct {
+	cause string
+	words []string
+}{
+	{"DNS failure", []string{"no such host", "lookup ", "name resolution", "dns"}},
+	{"connection refused", []string{"connection refused"}},
+	{"TLS", []string{"x509", "tls:", "certificate", "handshake"}},
+	{"permission denied", []string{"permissions violation", "permission denied", "forbidden", "denied"}},
+	{"authentication", []string{"authorization violation", "authentication", "unauthorized", "invalid credentials", "bad credentials", "user authentication"}},
+	{"throttled", []string{"slow consumer", "rate limit", "too many requests", "maximum", "throttl"}},
+	{"timeout", []string{"timeout", "timed out", "deadline exceeded"}},
+}
 
-// redact drops what an error text may carry about the infrastructure: URLs (server addresses, credentials in them). The
-// result is one line, truncated where shown.
-func redact(s string) string {
-	return strings.Join(strings.Fields(urlLike.ReplaceAllString(s, "<url>")), " ")
+// errorCategory returns the category of a raw error text, never the text itself.
+func errorCategory(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	l := strings.ToLower(raw)
+	for _, c := range causes {
+		for _, w := range c.words {
+			if strings.Contains(l, w) {
+				return c.cause
+			}
+		}
+	}
+	return "other"
 }
