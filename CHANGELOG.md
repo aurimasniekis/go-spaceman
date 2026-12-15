@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+## [0.1.27] - 2026-12-15
+
+This release adds agents that wait for events instead of polling (ADR-0123): `spaceman_wait_for` lets a run end its turn until a workflow run, check suite, pull request or other event arrives, with a timeout, and the human-action `questions` type puts several questions in one action. The agent tools and the admin SpaceMan MCP return compact, paged results by default. **Upgrade central.** The node agents need no upgrade: there is no agent or node-protocol change (protocol minor 20, as in v0.1.26), so a node and central keep negotiating as they did before. Central applies migrations 0078 to 0081 on start; they are forward-only (they add the event-wait and event-fact tables, the questions action and the `instance` message target), so take a backup first. The event-wait limits are new space limits with installation defaults under `limits:`.
+
 ### Changed
 
 - **Agents wait for events instead of polling (ADR-0123, T6).** In a space with an enabled event subscription, SpaceMan's orientation tells every run to wait for CI, a check suite, a pull request or another event with `spaceman_wait_for`, end its turn, and not to poll with sleep loops or watch commands. The starter prompts for new installations (implementor, reviewer, planner, kb and control) say the same. Existing installations keep their own role prompts.
@@ -3231,7 +3235,8 @@ First release candidate (pre-release; not production-ready, see docs/RELEASE_REA
 - Product contract (`docs/GOAL.md`), architectural decisions, execution plan, requirement traceability matrix and verified dependency
   contracts for herdr-core, Pulse, go-pulse-github, Porch, Hallpass, Claude Code and Codex.
 
-[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.26...HEAD
+[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.27...HEAD
+[0.1.27]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.26...v0.1.27
 [0.1.26]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.25...v0.1.26
 [0.1.25]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.24...v0.1.25
 [0.1.24]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.23...v0.1.24
