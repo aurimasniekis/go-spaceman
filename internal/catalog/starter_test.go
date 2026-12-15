@@ -127,11 +127,32 @@ func TestControlRole(t *testing.T) {
 	}
 }
 
+// ADR-0123 (T6): a run in a space that receives events is told to wait for them with spaceman_wait_for and not to poll;
+// a space without one is not told, since the tool is hidden there. The starter prompts that wait say so too.
+func TestPromptsSayWaitForEvents(t *testing.T) {
+	for _, kind := range []string{"control", "worker", "kb", "dreamer", "diagnostic"} {
+		with := builtinOrientation(kind, "", "Payments", true)
+		if !strings.Contains(with, "call spaceman_wait_for with a timeout and end your turn") || !strings.Contains(with, "Don't poll with sleep loops") {
+			t.Fatalf("%s orientation in a space with events: %s", kind, with)
+		}
+		if without := builtinOrientation(kind, "", "Payments", false); strings.Contains(without, "spaceman_wait_for") {
+			t.Fatalf("%s orientation in a space without events names the wait tool: %s", kind, without)
+		}
+	}
+	for _, p := range []string{"control.md", "implementor.md", "reviewer.md", "planner.md", "kb.md"} {
+		b, err := starterFS.ReadFile("builtin/starter/" + p)
+		must(t, err)
+		if !strings.Contains(string(b), "spaceman_wait_for") || !strings.Contains(string(b), "poll") {
+			t.Errorf("starter prompt %s does not say to wait for events instead of polling", p)
+		}
+	}
+}
+
 // ADR-0066: SpaceMan's own orientation (every run kind) and every starter prompt tell the agent to ask people through
 // spaceman_human_ask, never through an interactive terminal prompt.
 func TestPromptsRouteQuestionsToHumanActions(t *testing.T) {
 	for _, kind := range []string{"control", "worker", "kb", "dreamer", "diagnostic"} {
-		o := builtinOrientation(kind, "", "Payments")
+		o := builtinOrientation(kind, "", "Payments", true)
 		if !strings.Contains(o, "Never ask through an interactive terminal prompt") || !strings.Contains(o, "use spaceman_human_ask") ||
 			!strings.Contains(o, "use spaceman_attachment_save") { // ADR-0073: large attachments and images
 			t.Fatalf("%s orientation: %s", kind, o)

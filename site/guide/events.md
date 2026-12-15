@@ -226,6 +226,25 @@ The subscription page shows the exact **Pulse grant** it needs; the Pulse operat
 
 <Shot name="events-subscription" alt="Subscription page with its subject, durable, grant and three deliveries, one filtered" caption="Deliveries: accepted and filtered events" />
 
+## Event waits and coverage
+
+[Agents can wait for events](./event-waits) that a space's subscriptions deliver. A wait is accepted only when an enabled
+subscription covers its subject and repository, and what a wait sees depends on its kind:
+
+- **The fixed GitHub kinds** (`workflow_run`, `check_suite`, `pull_request`, `pull_request_review`) see every accepted and
+  every filtered event within the subscription's repository scope. A failure-only CI subscription therefore still lets a
+  wait see a successful run. Filtered events become **facts** only: they never make an inbox item, and each delivery shows
+  as filtered.
+- **The generic `event` kind** sees only the events the subscription **accepted**, with all of its filters, so a wait
+  cannot reveal an event the subscription drops.
+
+An owner or repository scope covers its repositories. An account-wide subscription (no repository or owner variable)
+covers a repository only after the space has seen an event of that repository through it in the last 30 days.
+Disabling, deleting or changing a subscription so that it no longer covers an open wait resolves the wait as `uncovered`,
+unless another subscription still covers it. The `github-workflow-run-progress` template is facts-only: it tells event
+waits when a workflow run is underway, including a re-run, and never makes an item. A custom definition can be facts-only
+too, with `"facts_only": true`.
+
 ## Durable or core NATS delivery
 
 A subscription receives its events in one of two ways, chosen when it is created (**Delivery** in the subscribe

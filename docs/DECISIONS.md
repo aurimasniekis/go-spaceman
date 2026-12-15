@@ -9579,7 +9579,7 @@
 
 ### ADR-0123 — Agents wait on external events through SpaceMan instead of polling (`spaceman_wait_for`)
 
-- **Status:** Accepted, 2026-12-14 (design; nothing implemented yet). Operator request: agents should be able to ask
+- **Status:** Accepted, 2026-12-14 ; implemented in v0.1.27 (T1a to T8). Operator request: agents should be able to ask
   SpaceMan to wait for, for example, a GitHub Actions workflow to finish "instead of looping itself and burning tokens":
   the agent subscribes with a timeout it chooses (for example 30 minutes), idles with a waiting status, and SpaceMan sends
   it a prompt "like it typically does" when the event arrives; default prompts should say so; and it is "only available
@@ -9659,3 +9659,4 @@
   needs the agent to name the workflows it expects (paths preferred, names are not unique), since events don't say which
   checks are required. Results for events SpaceMan never received (a core subscription's lost message, an event older
   than 72 h) arrive as timeouts. The `messages` table is rebuilt once for the `instance` target.
+- **Implementation (v0.1.27):** T1a to T8 are in `next/v0.1.27`: the migrations for facts, waits and the `instance` target, `internal/eventwaits`, the three agent tools, the API, CLI and limits, the run state and the Waits tab, the watchdog guards, the progress template and the prompts (T6). The evidence is TRACEABILITY SM-EVT-020; the limits are LIMITATIONS, Event waits. No live run against Pulse or GitHub has been done for the waits: the tests use fixtures and an in-process Pulse server.

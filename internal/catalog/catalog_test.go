@@ -421,3 +421,35 @@ func TestCreatePromptDescriptionCountsRunes(t *testing.T) {
 		t.Fatal("2001 characters accepted")
 	}
 }
+
+// ADR-0123 §3.4 (T6): the orientation tells a run to wait for events only in a space with an enabled event subscription.
+func TestOrientationWaitsOnlyWithEnabledSubscription(t *testing.T) {
+	f := newFx(t)
+	orient := func() string {
+		t.Helper()
+		r, err := f.svc.Resolve(f.ctx, f.s.R(), f.space(), Launch{Role: "reviewer", Kind: "worker", Harness: "claude-code"})
+		must(t, err)
+		return r.SystemText
+	}
+	exec := func(q string) {
+		t.Helper()
+		must(t, f.s.W().TxNamed(f.ctx, "test", func(tx *store.Tx) error {
+			_, err := tx.SQL.ExecContext(f.ctx, q)
+			return err
+		}))
+	}
+	const tool = "spaceman_wait_for"
+	if strings.Contains(orient(), tool) {
+		t.Fatal("the orientation names the wait tool in a space without a subscription")
+	}
+	exec(`INSERT INTO event_connections (id, name, kind, url, creds_enc, client_id, created_at, created_by, updated_at) VALUES ('ecn_1', 'p', 'pulse', 'nats://x', x'00', 'c', 0, 't', 0)`)
+	exec(`INSERT INTO event_subscriptions (id, space_id, name, connection_id, custom_json, effective_subject, durable, enabled, created_at, created_by, updated_at)
+		VALUES ('sub_1', 'spc_a', 'ci', 'ecn_1', '{"subject":"evt.x","variables":[],"title":"t","body":""}', 'evt.x', 'd1', 0, 0, 't', 0)`)
+	if strings.Contains(orient(), tool) {
+		t.Fatal("the orientation names the wait tool with only a disabled subscription")
+	}
+	exec(`UPDATE event_subscriptions SET enabled = 1 WHERE id = 'sub_1'`)
+	if !strings.Contains(orient(), tool) {
+		t.Fatal("the orientation does not name the wait tool with an enabled subscription")
+	}
+}

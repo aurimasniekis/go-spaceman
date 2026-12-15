@@ -84,6 +84,13 @@ because the space moved node), or when SpaceMan gave up on it and its task is ba
 reassign a parked run's task: its wait brings it back. A parked control is not started for new work either; its wait
 brings it back, with its session, at the reset.
 
+## Waiting for events
+
+Control waits with [`spaceman_wait_for`](./event-waits) instead of scheduling checks: when CI finishes for a commit, or a
+pull request is merged, SpaceMan messages control with the result. Control's idle stop is unchanged, and the result starts
+it again with its session resumed. Control's waits are listed with `spaceman_waits_list` (the whole space's, or one
+run's) and dropped with `spaceman_wait_cancel`.
+
 ## Starting and stopping on its own
 
 You do not have to keep control running. When work waits for control and no control run is live, SpaceMan **starts

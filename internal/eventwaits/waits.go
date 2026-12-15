@@ -509,7 +509,12 @@ type CancelOptions struct {
 // HasSubscription reports whether the space has at least one enabled event subscription, the condition for the agent tools
 // to be offered at all (ADR-0123 §3.4).
 func (svc *Service) HasSubscription(ctx context.Context, spaceID string) (bool, error) {
-	subs, err := svc.s.R().ListEventSubscriptionsBySpace(ctx, spaceID)
+	return SpaceReceivesEvents(ctx, svc.s.R(), spaceID)
+}
+
+// SpaceReceivesEvents is the query behind HasSubscription, for callers that already hold a reader (the run orientation).
+func SpaceReceivesEvents(ctx context.Context, q *db.Queries, spaceID string) (bool, error) {
+	subs, err := q.ListEventSubscriptionsBySpace(ctx, spaceID)
 	if err != nil {
 		return false, err
 	}

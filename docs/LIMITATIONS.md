@@ -59,6 +59,32 @@
   also delivers `pull_request.reopened`, a reopen is never seen and the fact stays `closed` for its 72 hours of
   retention, so a new wait is answered at once from a close that a reopen has undone (ADR-0123).
 
+## Event waits (ADR-0123)
+
+- **No GitHub query.** SpaceMan holds no GitHub credentials and never asks GitHub. A state it never received (an event
+  older than the 72-hour retention of facts, or a core NATS message that was lost) is unknown: the wait runs to its
+  timeout, and the timeout result says what was seen.
+- **Facts are kept 72 hours.** A wait pinned to a commit or a run, and a wait for a pull request's `merged` or `closed`
+  state, is answered from the stored facts when it is created. Other waits see only events first received after they
+  were created.
+- **Re-runs need a flag or the progress template.** The default workflow template sees only completions. A re-run is
+  waited for with `min_attempt` (with `run_id`), with `fresh` (a re-run that completed before the call is not counted,
+  and the wait runs to its timeout), or with the `github-workflow-run-progress` template. A check suite has no attempt
+  number, so `fresh` counts only a completion first received after the call.
+- **Workflow names are not unique, and required checks are unknown.** Use the workflow file path (`.github/workflows/ci.yml`)
+  in `workflows`. SpaceMan does not know which checks a branch requires, so "all CI green" is only as complete as the
+  workflows the agent names.
+- **Core subscriptions can miss events.** A lost core NATS message is not replayed, so a wait on it times out.
+- **A waiting run keeps its slot.** It is not parked, so it holds one of its space's concurrent run slots until the event
+  or the timeout (at most `event_wait_max_minutes`).
+- **The stuck check's idle-failure trigger is held back while a run waits.** An account failure during the wait can go
+  unflagged until the wait's timeout.
+- **A sleeping knowledge-base session reads its results late.** Nothing wakes a sleeping session for a message, so a result
+  for it stays unread until the session wakes with its next request. If the session closes first, the unread result moves
+  to control.
+- **No live evidence yet.** The waits are tested with event fixtures and an in-process Pulse server. No live run against
+  a pulsed or GitHub has been done, so SM-EVT-020 has no real evidence.
+
 ## Event publication
 - **Off by default; nothing is back-filled.** Events of a period with `events.outbound.enabled: false` are never
   published, and rows left pending when publication is turned off are dropped after the retention (ADR-0030).
