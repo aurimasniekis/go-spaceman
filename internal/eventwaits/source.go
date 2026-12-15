@@ -43,11 +43,11 @@ var causes = []struct {
 	words []string
 }{
 	{"DNS failure", []string{"no such host", "lookup ", "name resolution", "dns"}},
-	{"connection refused", []string{"connection refused"}},
+	{"connection refused", []string{"connection refused", "no servers available"}},
 	{"TLS", []string{"x509", "tls:", "certificate", "handshake"}},
 	{"permission denied", []string{"permissions violation", "permission denied", "forbidden", "denied"}},
 	{"authentication", []string{"authorization violation", "authentication", "unauthorized", "invalid credentials", "bad credentials", "user authentication"}},
-	{"throttled", []string{"slow consumer", "rate limit", "too many requests", "maximum", "throttl"}},
+	{"throttled", []string{"slow consumer", "rate limit", "too many requests", "maximum account", "maximum connections", "maximum subscriptions", "throttl"}},
 	{"timeout", []string{"timeout", "timed out", "deadline exceeded"}},
 }
 

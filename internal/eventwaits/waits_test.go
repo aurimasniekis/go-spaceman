@@ -320,6 +320,8 @@ func TestTimedOutNamesFailingConnection(t *testing.T) {
 		{"nats: permissions violation for subscription to \"pulse.github.>\"", "permission denied"},
 		{"connection: tls: failed to verify certificate: x509: certificate signed by unknown authority", "TLS"},
 		{"nats: maximum account active connections exceeded", "throttled"},
+		{"nats: no servers available for connection", "connection refused"},
+		{"nats: maximum payload exceeded", "other"},
 		{"something with broker.example:4222 went wrong", "other"},
 	} {
 		state, last := "error", c.raw
@@ -347,6 +349,17 @@ func TestTimedOutNamesFailingConnection(t *testing.T) {
 		}
 		if !strings.Contains(body, "Not delivering: subscription `ci`, connection `p`, state `error`, last error `"+c.cause+"`") {
 			t.Fatalf("body:\n%s", body)
+		}
+
+		// A subscription of unknown state (central just started) is not listed either.
+		state, last = "unknown", ""
+		u := x.create("ins_1", bySHA('c')).Wait
+		x.clk.Advance(31 * time.Minute)
+		if _, err := x.svc.Due(x.ctx); err != nil {
+			t.Fatal(err)
+		}
+		if g := x.get(u.ID); len(g.Outcome.Failing) != 0 {
+			t.Fatalf("unknown source reported: %+v", g.Outcome.Failing)
 		}
 
 		// A running source with a warning is not listed, and neither is a healthy one.
