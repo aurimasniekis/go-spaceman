@@ -484,6 +484,7 @@ number) in TG-3a; no agent migration and no protocol change. TG-12a/b/c are in t
     Operator guide: "Managed Claude Code", Tamper policy.
 - **Security review follow-ups (M4-08).** Open low and info findings SR-L03, SR-L09…SR-L11, SR-L13, SR-L14 and SR-I01…SR-I05
   are listed in `docs/SECURITY_REVIEW.md` with their follow-ups.
+| 2026-12-15 | ADR-0107 decision 9 | Batched worktree removals share one fetch: per space, repository and URL one removal fetch at a time, reused for 60 s (`removalFetchFresh`); each removal still gets a remote branch listing started after it asked (shared only by removals waiting together), so a deleted branch stops counting at once; a listed commit the repository lacks triggers a fetch that started after the listing, failing closed as before; the final remove and prune run one at a time per repository. Simulated evidence only | `fix/worktree-remove-batch-fetch` (into `next/v0.1.28`) | `internal/agent` `TestRemoveWorktreeBatchSharesOneFetch`, `TestRemoveWorktreeStaleFetchIsRedone`, `TestRemoveWorktreeSharedFetchFailsClosed`, `TestRemoteFlightWaiterContextEnds` |
 
 ## 4. Process deviations
 
