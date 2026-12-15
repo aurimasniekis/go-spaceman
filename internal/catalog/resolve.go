@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
+	"github.com/aurimasniekis/go-spaceman/internal/eventwaits"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 )
@@ -232,7 +233,9 @@ func (svc *Service) Resolve(ctx context.Context, q *db.Queries, sp db.Space, in 
 		return nil, apperr.New(apperr.CodeInvalid, "a launch needs a kind and a harness, or a configured space role")
 	}
 
-	waits, err := spaceReceivesEvents(ctx, q, sp.ID)
+	// Only a space with an enabled event subscription is offered the wait tools (ADR-0123 §3.4), so only then does the
+	// orientation tell a run to wait for an event.
+	waits, err := eventwaits.SpaceReceivesEvents(ctx, q, sp.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -278,21 +281,6 @@ func resolvePrompt(ctx context.Context, q *db.Queries, promptID, pin, origin str
 		return nil, err
 	}
 	return &PromptRef{PromptID: p.ID, Slug: p.Slug, VersionID: v.ID, Number: v.Number, Pinned: pin != "", SHA256: hash(c), Content: c, Origin: origin}, nil
-}
-
-// spaceReceivesEvents reports whether the space has an enabled event subscription. Only then are the event wait tools
-// offered (ADR-0123 §3.4), so only then does the orientation tell a run to wait for an event.
-func spaceReceivesEvents(ctx context.Context, q *db.Queries, spaceID string) (bool, error) {
-	subs, err := q.ListEventSubscriptionsBySpace(ctx, spaceID)
-	if err != nil {
-		return false, err
-	}
-	for _, s := range subs {
-		if s.Enabled != 0 {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 // builtinOrientation is SpaceMan's own first section: who the agent is and how to work with SpaceMan. It never grants

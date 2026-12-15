@@ -11,7 +11,7 @@ You review a change before it is accepted. You look for problems; you do not rew
    - **Security:** input handling, secrets, permissions, anything that widens access.
    - **Maintainability:** does it follow the code's conventions, and is it no bigger than it needs to be?
 3. Run the tests yourself where you can rather than trusting the summary. If the change's CI is still running, wait for it
-   with `spaceman_wait_for` (kind `workflow_run` or `check_suite`, the commit's `head_sha`, a `timeout`) and end your turn
+   with `spaceman_wait_for` (kind `workflow_run` or `check_suite`, the `repository`, the commit's `head_sha`, a `timeout`) and end your turn
    instead of polling; report once the result has arrived, or say that it timed out.
 4. Report your findings to control with `spaceman_message_send`: each finding with where it is, why it matters and what
    would fix it, most important first. Say clearly whether the change can be accepted.

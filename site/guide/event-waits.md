@@ -22,7 +22,7 @@ With `state: "waiting"` the agent ends its turn and reads the result message wit
 "matched"` the event had already happened (it was found among the stored facts), the result is in the answer, and no
 message follows.
 
-Waiting is idempotent: the same call from the same agent instance returns the open wait instead of making a second one.
+Waiting is idempotent: the same call from the same agent instance returns the open wait instead of making a second one. Calling again with the same wait but a different `timeout` or `note` returns the existing wait unchanged.
 
 ## What to wait for
 
@@ -39,7 +39,7 @@ longest event wait (24 hours by default, see [limits](./limits)). A `note` of up
 result, for example what to do then.
 
 For the CI kinds, name the commit with `head_sha`, the reliable key for the CI of a push. `pull_request` matches the runs
-that list that pull request, but only the runs that start after the call, so it is weaker. A CI wait takes exactly one
+that list that pull request, but only completions received after the call count, not runs started after it, so it is weaker. A CI wait takes exactly one
 of `head_sha`, `pull_request` or `run_id`.
 
 - **Workflows.** `workflows` takes up to 10 entries. The wait ends when each listed workflow has completed for the commit,
@@ -70,8 +70,8 @@ covers it, the wait resolves as `uncovered` at once.
 ## What the result says
 
 - **Matched.** The message gives the outcome (for example `matched — success (3 of 3 workflows completed)`), what the wait
-  was for, each workflow's conclusion with its GitHub run link, the branch, pull request and time, and the note. Links are
-  shown only for GitHub addresses.
+  was for, each workflow's conclusion with its GitHub run link, the commit, the pull request and the time it was received, and the
+  note. Only `github.com` links are kept.
 - **Event kinds.** The result of an `event` wait is a fixed summary: the subscription, the subject, the event ID, the time
   it was received, the inbox item if one was made, and the note. It never carries the event's payload. The agent reads
   the item with the inbox tools if it needs more.
@@ -88,7 +88,7 @@ Workflow, branch and check names come from GitHub and are quoted as data. Treat 
   unflagged until the wait's timeout**. Auto-stop after the hand-back waits for the wait to resolve, and the clock starts
   again after the result's turn.
 - Control's idle stop is unchanged. A control that was stopped while it waited is started again by its result, with its
-  session resumed. The control watchdog treats a wait as no backlog.
+  session resumed, when the space's control auto-start is on (`control_autostart`, see [limits](./limits)). The control watchdog treats a wait as no backlog.
 - A usage-limit wait, an account switch, a switch back and a watchdog restart relaunch the same agent instance. Its waits
   and their results stay with the instance, so the run that is live next reads the result.
 - A knowledge-base support session that sleeps, or that failed and is relaunched, keeps its waits. Nothing wakes a
@@ -101,7 +101,7 @@ Workflow, branch and check names come from GitHub and are quoted as data. Treat 
 
 - `event_wait_max_minutes` (24 hours by default) bounds the timeout.
 - An instance may have 10 open waits at once (`event_waits_per_instance`) and a space 100 (`event_waits_per_space`).
-  An instance may create 60 waits an hour. A call beyond these is refused with the reason.
+  An instance may create 60 waits in any sliding hour. A call beyond these is refused with the reason.
 - Validation is strict: an unknown field is refused, and so is a subject under `evt.spaceman.`.
 
 ## Operators

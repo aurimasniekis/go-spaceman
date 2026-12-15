@@ -26,7 +26,7 @@ type waitForIn struct {
 	Kind        string            `json:"kind" jsonschema:"what to wait for: workflow_run, check_suite, pull_request, pull_request_review or event"`
 	Repository  string            `json:"repository,omitempty" jsonschema:"owner/name; required except for kind event"`
 	HeadSHA     string            `json:"head_sha,omitempty" jsonschema:"the full 40-character commit: the reliable key for the CI of a push (workflow_run, check_suite)"`
-	PullRequest int64             `json:"pull_request,omitempty" jsonschema:"a pull request number: required for the pull request kinds; for CI kinds it matches runs that list that pull request, only those that start after this call (weaker than head_sha)"`
+	PullRequest int64             `json:"pull_request,omitempty" jsonschema:"a pull request number: required for the pull request kinds; for CI kinds it matches runs that list that pull request, only completions received after this call count (weaker than head_sha)"`
 	RunID       int64             `json:"run_id,omitempty" jsonschema:"one workflow run's ID (workflow_run only), including a re-run of it"`
 	Workflows   []string          `json:"workflows,omitempty" jsonschema:"workflow_run only, up to 10: wait until each listed workflow has completed for the commit. An entry with a slash is a workflow file path such as .github/workflows/ci.yml (unique in a repository, so prefer paths); otherwise a workflow name (not unique). Empty: the first completion"`
 	App         string            `json:"app,omitempty" jsonschema:"check_suite only: the app slug, e.g. github-actions"`
