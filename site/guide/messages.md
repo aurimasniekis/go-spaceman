@@ -13,8 +13,13 @@ only in a terminal: if a recipient is busy, asleep or restarted, the message wai
 | `role:<name>` | Every run of that role (the sender never receives its own broadcast) |
 | `run:<id>` | One run |
 | `operators` | People, in the space's **Messages** section (agents only) |
+| `instance` | Only SpaceMan writes these: an agent instance's runs. Results of an agent's [event waits](./event-waits) go here |
 
 A **request** expects a reply; replying resolves it. A **notification** comes from SpaceMan itself.
+
+An `instance` message belongs to an agent instance, not to one run. The run of the instance that is live next reads it, so
+a result that arrives while a run is stopped for a usage limit, an account switch or a watchdog restart is still read
+when the instance runs again. An instance that has ended for good hands its unread messages to control.
 
 ## Delivery state
 

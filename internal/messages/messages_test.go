@@ -454,7 +454,7 @@ func TestToolsAttachmentIDs(t *testing.T) {
 	if len(got.Attachments) != 1 || got.Attachments[0].ID != mine.ID {
 		t.Fatalf("sent attachments %+v", got.Attachments)
 	}
-	must(t, call(pc, "spaceman_message_reply", map[string]any{"message_id": sent.ID, "body": "ok", "attachment_ids": []string{mine.ID}}, &rep))
+	must(t, call(pc, "spaceman_message_reply", map[string]any{"view": "full", "message_id": sent.ID, "body": "ok", "attachment_ids": []string{mine.ID}}, &rep))
 	got, err = f.svc.Get(f.ctx, "spc_a", rep.ID)
 	must(t, err)
 	if len(got.Attachments) != 1 {
@@ -529,7 +529,7 @@ func TestToolsRefuseHiddenAttachment(t *testing.T) {
 		return err
 	}
 	var task queue.Task
-	must(t, call(ctrlP, "spaceman_task_create", map[string]any{"title": "With a hidden file", "attachment_ids": []string{attachments.URIScheme + a.ID}}, &task))
+	must(t, call(ctrlP, "spaceman_task_create", map[string]any{"view": "full", "title": "With a hidden file", "attachment_ids": []string{attachments.URIScheme + a.ID}}, &task))
 	var got queue.Task
 	must(t, call(ctrlP, "spaceman_task_get", map[string]any{"task_id": task.ID}, &got))
 	if len(got.Attachments) != 1 || got.Attachments[0].ID != a.ID {
@@ -555,6 +555,69 @@ func TestToolsRefuseHiddenAttachment(t *testing.T) {
 	must(t, send(wrkP, a.ID))
 }
 
+// spaceman_messages returns the first unacknowledged messages, marks only those delivered, and has no cursor: acknowledging
+// what was handled and calling again reaches the rest, however many there are.
+func TestMessagesToolPagesByAcknowledging(t *testing.T) {
+	f := newFx(t)
+	r := agenttools.New(agenttools.Deps{Extra: []func(*agenttools.Registry){Tools(f.svc)}})
+	pc := &fleet.RunPrincipal{RunID: ctrlRun, SpaceID: "spc_a", Kind: "control", Role: "control"}
+	pw := &fleet.RunPrincipal{RunID: wrkRun, SpaceID: "spc_a", Kind: "worker", Role: "implementor"}
+	call := func(p *fleet.RunPrincipal, tool string, args any, out any) error {
+		b, _ := json.Marshal(args)
+		raw, err := r.Dispatch(f.ctx, p, tool, b)
+		if err == nil && out != nil {
+			must(t, json.Unmarshal(raw, out))
+		}
+		return err
+	}
+	type page struct {
+		Messages []map[string]any `json:"messages"`
+		More     bool             `json:"more"`
+		Cursor   string           `json:"next_cursor"`
+	}
+	var empty page
+	must(t, call(pc, "spaceman_messages", map[string]any{"fields": []string{"body", "state"}}, &empty)) // known fields, no rows
+	if len(empty.Messages) != 0 || empty.More {
+		t.Fatalf("empty inbox %+v", empty)
+	}
+	sent := map[string]bool{}
+	for i := range 5 {
+		var m Message
+		must(t, call(pw, "spaceman_message_send", map[string]any{"view": "full", "to": "control", "subject": fmt.Sprintf("m%d", i)}, &m))
+		sent[m.ID] = true
+	}
+	seen := map[string]bool{}
+	for round, want := range []int{2, 2, 1} {
+		var pg page
+		must(t, call(pc, "spaceman_messages", map[string]any{"limit": 2}, &pg))
+		if len(pg.Messages) != want || pg.More != (round < 2) || pg.Cursor != "" {
+			t.Fatalf("round %d: %d messages, more %v, cursor %q", round, len(pg.Messages), pg.More, pg.Cursor)
+		}
+		for _, m := range pg.Messages {
+			id := m["id"].(string)
+			if seen[id] || !sent[id] {
+				t.Fatalf("round %d: %s repeated or foreign", round, id)
+			}
+			seen[id] = true
+		}
+		// Only the returned messages count as delivered; the rest are still waiting to be noticed.
+		stored := 0
+		for id := range sent {
+			if got, _ := f.svc.Get(f.ctx, "spc_a", id); got.State == Stored {
+				stored++
+			}
+		}
+		if stored != 5-len(seen) {
+			t.Fatalf("round %d: %d stored, want %d", round, stored, 5-len(seen))
+		}
+		for _, m := range pg.Messages {
+			must(t, call(pc, "spaceman_message_ack", map[string]any{"id": m["id"]}, nil))
+		}
+	}
+	code(t, call(pc, "spaceman_messages", map[string]any{"limit": -1}, nil), apperr.CodeInvalid)
+	code(t, call(pc, "spaceman_messages", map[string]any{"fields": []string{"nope"}}, nil), apperr.CodeInvalid)
+}
+
 func TestTools(t *testing.T) {
 	f := newFx(t)
 	r := agenttools.New(agenttools.Deps{Extra: []func(*agenttools.Registry){Tools(f.svc)}})
@@ -569,7 +632,7 @@ func TestTools(t *testing.T) {
 		return err
 	}
 	var req Message
-	must(t, call(pw, "spaceman_message_send", map[string]any{"to": "control", "subject": "Can I touch the schema?", "request": true}, &req))
+	must(t, call(pw, "spaceman_message_send", map[string]any{"view": "full", "to": "control", "subject": "Can I touch the schema?", "request": true}, &req))
 	if req.FromKind != "run" || req.FromID != wrkRun || req.Kind != "request" {
 		t.Fatalf("sent %+v", req)
 	}
@@ -581,7 +644,7 @@ func TestTools(t *testing.T) {
 	code(t, call(pw, "spaceman_message_ack", map[string]any{"id": req.ID}, nil), apperr.CodeForbidden)
 	must(t, call(pc, "spaceman_message_ack", map[string]any{"id": req.ID}, nil))
 	var rep Message
-	must(t, call(pc, "spaceman_message_reply", map[string]any{"message_id": req.ID, "body": "Yes, behind a flag."}, &rep))
+	must(t, call(pc, "spaceman_message_reply", map[string]any{"view": "full", "message_id": req.ID, "body": "Yes, behind a flag."}, &rep))
 	if rep.ToKind != "run" || rep.ToID != wrkRun {
 		t.Fatalf("reply %+v", rep)
 	}
@@ -593,11 +656,11 @@ func TestTools(t *testing.T) {
 		t.Fatalf("worker inbox %+v", in)
 	}
 	var other Message
-	must(t, call(pc, "spaceman_message_send", map[string]any{"to": "operators", "subject": "FYI"}, &other))
+	must(t, call(pc, "spaceman_message_send", map[string]any{"view": "full", "to": "operators", "subject": "FYI"}, &other))
 	code(t, call(pw, "spaceman_message_resolve", map[string]any{"message_id": other.ID}, nil), apperr.CodeForbidden)
 	// Security review SR-L05: a run that is not a recipient cannot reply to (and so resolve) another's request.
 	var opsReq Message
-	must(t, call(pc, "spaceman_message_send", map[string]any{"to": "operators", "subject": "May I deploy?", "request": true}, &opsReq))
+	must(t, call(pc, "spaceman_message_send", map[string]any{"view": "full", "to": "operators", "subject": "May I deploy?", "request": true}, &opsReq))
 	code(t, call(pw, "spaceman_message_reply", map[string]any{"message_id": opsReq.ID, "body": "sure"}, nil), apperr.CodeForbidden)
 	if got, _ := f.svc.Get(f.ctx, "spc_a", opsReq.ID); got.State == Resolved {
 		t.Fatal("a non-recipient's reply resolved the request")
@@ -682,10 +745,10 @@ func TestControlWantedAndWaiting(t *testing.T) {
 	f.n.ControlWanted = func(_ context.Context, spaceID string) { wanted = append(wanted, spaceID) }
 	m, _, err := f.svc.Send(f.ctx, op, "spc_a", From{Kind: "system", Label: "SpaceMan"}, SendInput{To: "control", Kind: "notification", Subject: "New task"})
 	must(t, err)
-	if w, err := f.svc.Waiting(f.ctx, "spc_a", ctrlRun, "control", true, time.Time{}); err != nil || !w {
+	if w, err := f.svc.Waiting(f.ctx, Recipient{SpaceID: "spc_a", RunID: ctrlRun, Role: "control", Control: true}, time.Time{}); err != nil || !w {
 		t.Fatalf("stored message not waiting: %v %v", w, err)
 	}
-	if w, _ := f.svc.Waiting(f.ctx, "spc_a", wrkRun, "implementor", false, time.Time{}); w {
+	if w, _ := f.svc.Waiting(f.ctx, Recipient{SpaceID: "spc_a", RunID: wrkRun, Role: "implementor", Control: false}, time.Time{}); w {
 		t.Fatal("a control message waits for a worker")
 	}
 	must(t, f.n.Sweep(f.ctx))
@@ -706,14 +769,14 @@ func TestControlWantedAndWaiting(t *testing.T) {
 	// Once seen (available), it no longer waits and no longer asks for control.
 	f.exec(`UPDATE spaces SET state = 'active' WHERE id = 'spc_a'`, `UPDATE messages SET state = 'available' WHERE id = '`+m.ID+`'`)
 	must(t, f.n.Sweep(f.ctx))
-	if w, _ := f.svc.Waiting(f.ctx, "spc_a", ctrlRun, "control", true, time.Time{}); w || len(wanted) != 1 {
+	if w, _ := f.svc.Waiting(f.ctx, Recipient{SpaceID: "spc_a", RunID: ctrlRun, Role: "control", Control: true}, time.Time{}); w || len(wanted) != 1 {
 		t.Fatalf("a seen message: waiting %v, wanted %v", w, wanted)
 	}
 	// A human response that wakes control and was never noticed waits too.
 	f.exec(`INSERT INTO human_actions (id, space_id, type, title, requester_kind, requester_run, rank, status, outcome, created_at, created_by, updated_at)
 	        VALUES ('hum_2', 'spc_a', 'question', 'Which?', 'agent', '`+ctrlRun+`', 1, 'resolved', 'answered', 0, 't', 0)`,
 		`INSERT INTO human_notifications (id, action_id, space_id, target_kind, kind, created_at) VALUES ('hnt_2', 'hum_2', 'spc_a', 'control', 'resolved', 0)`)
-	if w, _ := f.svc.Waiting(f.ctx, "spc_a", ctrlRun, "control", true, time.Time{}); !w {
+	if w, _ := f.svc.Waiting(f.ctx, Recipient{SpaceID: "spc_a", RunID: ctrlRun, Role: "control", Control: true}, time.Time{}); !w {
 		t.Fatal("an unnoticed human response does not wait")
 	}
 	must(t, f.n.Sweep(f.ctx))
@@ -732,7 +795,7 @@ func TestWaitingHumanResponseFollowsNoticePredicate(t *testing.T) {
 		`INSERT INTO human_notifications (id, action_id, space_id, target_kind, kind, created_at) VALUES ('hnt_w', 'hum_w', 'spc_a', 'control', 'resolved', 0)`)
 	waiting := func(label string, want bool) {
 		t.Helper()
-		if w, err := f.svc.Waiting(f.ctx, "spc_a", ctrlRun, "control", true, time.Time{}); err != nil || w != want {
+		if w, err := f.svc.Waiting(f.ctx, Recipient{SpaceID: "spc_a", RunID: ctrlRun, Role: "control", Control: true}, time.Time{}); err != nil || w != want {
 			t.Fatalf("%s: waiting %v (%v), want %v", label, w, err, want)
 		}
 	}
@@ -752,11 +815,11 @@ func TestWaitingHumanResponseFollowsNoticePredicate(t *testing.T) {
 	waiting("late reject", false)
 	// The inherit case: a run that started after the response was fetched, and never saw it, still waits for it.
 	since := f.clk.Now().Add(time.Hour)
-	if w, err := f.svc.Waiting(f.ctx, "spc_a", ctrlRun, "control", true, since); err != nil || !w {
+	if w, err := f.svc.Waiting(f.ctx, Recipient{SpaceID: "spc_a", RunID: ctrlRun, Role: "control", Control: true}, since); err != nil || !w {
 		t.Fatalf("inherited by a later run: waiting %v (%v), want true", w, err)
 	}
 	f.exec(fmt.Sprintf(`UPDATE human_notifications SET noticed_at = %d WHERE id = 'hnt_w'`, since.UnixMicro()+1))
-	if w, err := f.svc.Waiting(f.ctx, "spc_a", ctrlRun, "control", true, since); err != nil || w {
+	if w, err := f.svc.Waiting(f.ctx, Recipient{SpaceID: "spc_a", RunID: ctrlRun, Role: "control", Control: true}, since); err != nil || w {
 		t.Fatalf("inherited and noticed by that run: waiting %v (%v), want false", w, err)
 	}
 }
@@ -1099,14 +1162,14 @@ func TestUnacknowledgedSkipsOwnMessages(t *testing.T) {
 	own := From{Kind: "run", ID: ctrlRun}
 	_, _, err := f.svc.Send(f.ctx, op, "spc_a", own, SendInput{To: "control", Subject: "to myself"})
 	must(t, err)
-	got, err := f.svc.Unacknowledged(f.ctx, "spc_a", ctrlRun, "control", true)
+	got, err := f.svc.Unacknowledged(f.ctx, Recipient{SpaceID: "spc_a", RunID: ctrlRun, Role: "control", Control: true})
 	must(t, err)
 	if len(got) != 0 {
 		t.Fatalf("control's own message to control counted: %v", got)
 	}
 	_, _, err = f.svc.Send(f.ctx, op, "spc_a", From{Kind: "run", ID: wrkRun}, SendInput{To: "control", Subject: "from a worker"})
 	must(t, err)
-	got, err = f.svc.Unacknowledged(f.ctx, "spc_a", ctrlRun, "control", true)
+	got, err = f.svc.Unacknowledged(f.ctx, Recipient{SpaceID: "spc_a", RunID: ctrlRun, Role: "control", Control: true})
 	must(t, err)
 	if len(got) != 1 {
 		t.Fatalf("the worker's message: %v", got)

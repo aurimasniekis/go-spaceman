@@ -52,7 +52,7 @@ type HumanPolicies struct {
 
 // HumanPolicyPath identifies the action type a policy names.
 type HumanPolicyPath struct {
-	ActionType string `path:"action_type" enum:"all,question,approval,todo,message,custom"`
+	ActionType string `path:"action_type" enum:"all,question,questions,approval,todo,message,custom"`
 }
 
 // optionalVersion is the If-Match version when one is sent, else 0 (create or overwrite).
@@ -107,11 +107,11 @@ type HumanActionPath struct {
 
 // CreateHumanActionInput is an operator's new human action (agents create theirs through MCP tools).
 type CreateHumanActionInput struct {
-	Type          string          `json:"type" enum:"question,approval,todo,message,custom"`
+	Type          string          `json:"type" enum:"question,questions,approval,todo,message,custom"`
 	TypeSlug      string          `json:"type_slug,omitempty" maxLength:"63" doc:"For type custom: a catalog type enabled in the space"`
 	Title         string          `json:"title" maxLength:"200"`
 	Body          string          `json:"body,omitempty" maxLength:"100000" doc:"Markdown"`
-	Request       json.RawMessage `json:"request,omitempty" doc:"Type-specific request: question {options, allow_text}, approval {action, details}, todo {steps}, message {requires_ack}"`
+	Request       json.RawMessage `json:"request,omitempty" doc:"Type-specific request: question {options, allow_text}, questions {questions: [{id, prompt, options, multi, allow_text, required, default}]}, approval {action, details}, todo {steps}, message {requires_ack}"`
 	TaskID        string          `json:"task_id,omitempty" maxLength:"64"`
 	BlocksTask    bool            `json:"blocks_task,omitempty" doc:"Block the task until a person responds"`
 	Priority      string          `json:"priority,omitempty" enum:"low,normal,high,urgent"`
@@ -125,7 +125,7 @@ type CreateHumanActionInput struct {
 
 // HumanListQuery are the search, filter and sort parameters of the human-action listings (SM-HUM-006, SM-HUI-001).
 type HumanListQuery struct {
-	Type      string `query:"type" enum:"question,approval,todo,message,custom," doc:"One type"`
+	Type      string `query:"type" enum:"question,questions,approval,todo,message,custom," doc:"One type"`
 	Q         string `query:"q" maxLength:"200" doc:"Search the title and Markdown body (case-insensitive; every word must occur)"`
 	Status    string `query:"status" enum:"open,in_progress,resolved,cancelled,expired," doc:"One status"`
 	Assignee  string `query:"assignee" maxLength:"64" doc:"A user ID, me (the signed-in user) or unassigned"`

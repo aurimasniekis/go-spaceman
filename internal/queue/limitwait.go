@@ -123,6 +123,10 @@ func (svc *Service) settleLimitWaitsTx(ctx context.Context, tx *store.Tx, actor 
 		if n == 0 {
 			continue
 		}
+		if svc.OnInstanceMayEnd != nil {
+			spaceID, instanceID := w.SpaceID, w.InstanceID
+			tx.AfterCommit(func() { svc.OnInstanceMayEnd(spaceID, instanceID) })
+		}
 		if err := svc.changes.Record(ctx, tx, w.SpaceID, "limit_wait", w.ID, "updated", w.Version+1); err != nil {
 			return err
 		}

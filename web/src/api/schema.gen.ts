@@ -2401,6 +2401,63 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/spaces/{space_id}/event-waits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The space's event waits (open, and resolved ones for 30 days), newest first
+         * @description An event wait is an agent's request to be woken when a CI result, pull request event or subscribed event arrives (ADR-0123). Filter by the run that created the wait and by state.
+         */
+        get: operations["list-event-waits"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/spaces/{space_id}/event-waits/{wait_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One event wait with its progress and outcome */
+        get: operations["get-event-wait"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/spaces/{space_id}/event-waits/{wait_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel an open event wait
+         * @description The agent gets no result message. A wait that is no longer open answers 409. With If-Match the cancel applies only to that version of the wait.
+         */
+        post: operations["cancel-event-wait"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/spaces/{space_id}/export/summary": {
         parameters: {
             query?: never;
@@ -6625,12 +6682,12 @@ export interface components {
             follow_up_of?: string;
             /** @enum {string} */
             priority?: "low" | "normal" | "high" | "urgent";
-            /** @description Type-specific request: question {options, allow_text}, approval {action, details}, todo {steps}, message {requires_ack} */
+            /** @description Type-specific request: question {options, allow_text}, questions {questions: [{id, prompt, options, multi, allow_text, required, default}]}, approval {action, details}, todo {steps}, message {requires_ack} */
             request?: unknown;
             task_id?: string;
             title: string;
             /** @enum {string} */
-            type: "question" | "approval" | "todo" | "message" | "custom";
+            type: "question" | "questions" | "approval" | "todo" | "message" | "custom";
             /** @description For type custom: a catalog type enabled in the space */
             type_slug?: string;
         };
@@ -7259,6 +7316,110 @@ export interface components {
             /** Format: int64 */
             version: number;
         };
+        EventwaitsEventSeen: {
+            event_id: string;
+            inbox_item_id?: string;
+            /** Format: int64 */
+            received_at: number;
+            subject: string;
+            subscription: string;
+            subscription_id: string;
+        };
+        EventwaitsMatcher: {
+            actions?: string[];
+            app?: string;
+            filters?: components["schemas"]["TemplateFilter"][];
+            fresh?: boolean;
+            head_sha?: string;
+            kind: string;
+            /** Format: int64 */
+            min_attempt?: number;
+            /** Format: int64 */
+            pull_request?: number;
+            repository?: string;
+            /** Format: int64 */
+            run_id?: number;
+            subject?: string;
+            workflows?: string[];
+        };
+        EventwaitsOutcome: {
+            /** Format: int64 */
+            completed?: number;
+            event?: components["schemas"]["EventwaitsEventSeen"];
+            /** Format: int64 */
+            expected?: number;
+            lookback?: boolean;
+            paused?: string[];
+            pull_request?: components["schemas"]["EventwaitsSeen"];
+            reason?: string;
+            result?: string;
+            runs?: components["schemas"]["EventwaitsSeen"][];
+            subscriptions?: string[];
+        };
+        EventwaitsProgress: {
+            entries?: {
+                [key: string]: components["schemas"]["EventwaitsSeen"];
+            };
+            paths?: {
+                [key: string]: string[];
+            };
+        };
+        EventwaitsSeen: {
+            /** Format: int64 */
+            attempt?: number;
+            conclusion?: string;
+            event_id?: string;
+            head_sha?: string;
+            html_url?: string;
+            inbox_item_id?: string;
+            kind: string;
+            name?: string;
+            object_id: string;
+            path?: string;
+            pr_state?: string;
+            pull_requests?: number[];
+            /** Format: int64 */
+            received_at?: number;
+            status?: string;
+            subscription_id?: string;
+        };
+        EventwaitsWait: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/EventwaitsWait.json
+             */
+            readonly $schema?: string;
+            after_attempts?: {
+                [key: string]: number;
+            };
+            covered_by: string[];
+            /** Format: date-time */
+            created_at: string;
+            created_by: string;
+            created_run_id: string;
+            /** Format: date-time */
+            deadline: string;
+            end_reason?: string;
+            id: string;
+            instance_id: string;
+            kind: string;
+            label: string;
+            lookback: boolean;
+            matcher: components["schemas"]["EventwaitsMatcher"];
+            message_id?: string;
+            note?: string;
+            outcome: components["schemas"]["EventwaitsOutcome"];
+            progress: components["schemas"]["EventwaitsProgress"];
+            repository?: string;
+            /** Format: date-time */
+            resolved_at?: string;
+            run_kind: string;
+            space_id: string;
+            state: string;
+            /** Format: int64 */
+            version: number;
+        };
         FleetAccountSwitch: {
             /** Format: date-time */
             armed_until?: string;
@@ -7709,6 +7870,8 @@ export interface components {
             turn: number;
             /** Format: int64 */
             version: number;
+            /** @description The open event waits of the run's agent instance: how many, the earliest timeout and what it waits for; absent without one */
+            waits?: components["schemas"]["FleetRunWaits"];
         };
         FleetRunDialog: {
             answer?: string;
@@ -7738,6 +7901,20 @@ export interface components {
              * @description When the node first saw the limit
              */
             since: string;
+        };
+        FleetRunWaits: {
+            /** @description What the next wait to time out waits for, built from constrained fields only */
+            label?: string;
+            /**
+             * Format: date-time
+             * @description The earliest timeout among them
+             */
+            next_deadline?: string;
+            /**
+             * Format: int64
+             * @description Open event waits of the run's agent instance
+             */
+            open: number;
         };
         FleetScopeBody: {
             /**
@@ -8654,7 +8831,7 @@ export interface components {
             task_id?: string;
             title: string;
             /** @enum {string} */
-            type: "question" | "approval" | "todo" | "message" | "custom";
+            type: "question" | "approval" | "todo" | "message" | "questions" | "custom";
             /** @description For custom types, the catalog type */
             type_slug?: string;
             type_spec?: components["schemas"]["HumanTypeSpec"];
@@ -8765,7 +8942,7 @@ export interface components {
              */
             readonly $schema?: string;
             /** @enum {string} */
-            action_type: "all" | "question" | "approval" | "todo" | "message" | "custom";
+            action_type: "all" | "question" | "questions" | "approval" | "todo" | "message" | "custom";
             /**
              * Format: int64
              * @description Escalate this long after the action was asked; 0: never
@@ -8890,6 +9067,12 @@ export interface components {
             successor_role: string;
             /** @description Wake an idle requester with a one-line terminal notice (otherwise it reads the response the next time it checks its messages) */
             wake_idle: boolean;
+        };
+        HumanQuestionAnswer: {
+            /** @description The chosen options */
+            choices?: string[];
+            /** @description The typed answer */
+            text?: string;
         };
         HumanSpaceType: {
             /** Format: int64 */
@@ -9792,6 +9975,15 @@ export interface components {
             readonly $schema?: string;
             items: components["schemas"]["EventsTemplate"][];
         };
+        "List-event-waitsResponse": {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/List-event-waitsResponse.json
+             */
+            readonly $schema?: string;
+            items: components["schemas"]["EventwaitsWait"][];
+        };
         "List-git-ssh-keysResponse": {
             /**
              * Format: uri
@@ -10287,13 +10479,23 @@ export interface components {
             resolution?: string;
             /** Format: date-time */
             resolved_at?: string;
+            /**
+             * @description Why it was routed: instance_ended (the instance ended for good with it unread)
+             * @enum {string}
+             */
+            route_reason?: "" | "instance_ended";
+            /** @description Where the message was addressed before SpaceMan routed it, such as instance:<id> */
+            routed_from?: string;
             space_id: string;
             /** @enum {string} */
             state: "stored" | "available" | "acknowledged" | "resolved";
             subject: string;
             to_id?: string;
-            /** @enum {string} */
-            to_kind: "run" | "role" | "control" | "operators";
+            /**
+             * @description instance: to an agent instance (SpaceMan's own results, such as an event wait's), read by whichever run of it is live
+             * @enum {string}
+             */
+            to_kind: "run" | "role" | "control" | "operators" | "instance";
             /** Format: int64 */
             version: number;
         };
@@ -10620,6 +10822,13 @@ export interface components {
             resolution?: string;
             /** Format: date-time */
             resolved_at?: string;
+            /**
+             * @description Why it was routed: instance_ended (the instance ended for good with it unread)
+             * @enum {string}
+             */
+            route_reason?: "" | "instance_ended";
+            /** @description Where the message was addressed before SpaceMan routed it, such as instance:<id> */
+            routed_from?: string;
             space_id: string;
             space_name: string;
             space_slug: string;
@@ -10627,8 +10836,11 @@ export interface components {
             state: "stored" | "available" | "acknowledged" | "resolved";
             subject: string;
             to_id?: string;
-            /** @enum {string} */
-            to_kind: "run" | "role" | "control" | "operators";
+            /**
+             * @description instance: to an agent instance (SpaceMan's own results, such as an event wait's), read by whichever run of it is live
+             * @enum {string}
+             */
+            to_kind: "run" | "role" | "control" | "operators" | "instance";
             /** Format: int64 */
             version: number;
         };
@@ -11769,6 +11981,10 @@ export interface components {
              */
             readonly $schema?: string;
             answer?: string;
+            /** @description Questions actions: the answer to each question, by its ID */
+            answers?: {
+                [key: string]: components["schemas"]["HumanQuestionAnswer"];
+            };
             /** @description Attachments of this space the response references */
             attachment_ids?: string[];
             /** @description Custom types: the response, validated against the type version's response schema */
@@ -13304,6 +13520,8 @@ export interface components {
         TemplateDefinition: {
             body: string;
             correlation?: string;
+            /** @description Events are recorded and feed event waits, but never make an inbox item */
+            facts_only?: boolean;
             filters: components["schemas"]["TemplateFilter"][];
             input_schema?: unknown;
             /** @description Rendered guidance for control, stored with the item */
@@ -16378,7 +16596,7 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description One type */
-                type?: "question" | "approval" | "todo" | "message" | "custom" | "";
+                type?: "question" | "questions" | "approval" | "todo" | "message" | "custom" | "";
                 /** @description Search the title and Markdown body (case-insensitive; every word must occur) */
                 q?: string;
                 /** @description One status */
@@ -16460,7 +16678,7 @@ export interface operations {
                 "If-Match"?: string;
             };
             path: {
-                action_type: "all" | "question" | "approval" | "todo" | "message" | "custom";
+                action_type: "all" | "question" | "questions" | "approval" | "todo" | "message" | "custom";
             };
             cookie?: never;
         };
@@ -16495,7 +16713,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                action_type: "all" | "question" | "approval" | "todo" | "message" | "custom";
+                action_type: "all" | "question" | "questions" | "approval" | "todo" | "message" | "custom";
             };
             cookie?: never;
         };
@@ -19502,6 +19720,111 @@ export interface operations {
             };
         };
     };
+    "list-event-waits": {
+        parameters: {
+            query?: {
+                /** @description Only waits this run created */
+                run_id?: string;
+                /** @description Only waits in this state */
+                state?: "open" | "matched" | "timed_out" | "uncovered" | "cancelled" | "error";
+            };
+            header?: never;
+            path: {
+                space_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["List-event-waitsResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-event-wait": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space_id: string;
+                wait_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventwaitsWait"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "cancel-event-wait": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The resource version this update was based on, as "<version>" (optional: without it the resource is created or overwritten) [optional] */
+                "If-Match"?: string;
+            };
+            path: {
+                space_id: string;
+                wait_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventwaitsWait"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "get-space-export": {
         parameters: {
             query?: never;
@@ -19703,7 +20026,7 @@ export interface operations {
             query?: {
                 pending?: boolean;
                 /** @description One type */
-                type?: "question" | "approval" | "todo" | "message" | "custom" | "";
+                type?: "question" | "questions" | "approval" | "todo" | "message" | "custom" | "";
                 /** @description Search the title and Markdown body (case-insensitive; every word must occur) */
                 q?: string;
                 /** @description One status */
@@ -20161,7 +20484,7 @@ export interface operations {
             };
             path: {
                 space_id: string;
-                action_type: "all" | "question" | "approval" | "todo" | "message" | "custom";
+                action_type: "all" | "question" | "questions" | "approval" | "todo" | "message" | "custom";
             };
             cookie?: never;
         };
@@ -20197,7 +20520,7 @@ export interface operations {
             header?: never;
             path: {
                 space_id: string;
-                action_type: "all" | "question" | "approval" | "todo" | "message" | "custom";
+                action_type: "all" | "question" | "questions" | "approval" | "todo" | "message" | "custom";
             };
             cookie?: never;
         };
@@ -20289,7 +20612,7 @@ export interface operations {
             header?: never;
             path: {
                 space_id: string;
-                /** @description question, approval, todo, message, or a custom type's ID or slug */
+                /** @description question, questions, approval, todo, message, or a custom type's ID or slug */
                 action_type: string;
             };
             cookie?: never;
@@ -20326,7 +20649,7 @@ export interface operations {
             };
             path: {
                 space_id: string;
-                /** @description question, approval, todo, message, or a custom type's ID or slug */
+                /** @description question, questions, approval, todo, message, or a custom type's ID or slug */
                 action_type: string;
             };
             cookie?: never;
@@ -20364,7 +20687,7 @@ export interface operations {
             header?: never;
             path: {
                 space_id: string;
-                /** @description question, approval, todo, message, or a custom type's ID or slug */
+                /** @description question, questions, approval, todo, message, or a custom type's ID or slug */
                 action_type: string;
             };
             cookie?: never;

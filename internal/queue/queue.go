@@ -185,6 +185,9 @@ type Service struct {
 	Workers Workers
 	// Notify tells the space's control about incident decisions (preemption, proposals, resolution), after commit.
 	Notify func(spaceID, dedup, subject, body string)
+	// OnInstanceMayEnd is called after a commit that cancelled a parked run's limit wait (its task moved on): the agent
+	// instance may have ended for good, so the event waits' end check runs (ADR-0123 §9.3). Nil: nothing is checked.
+	OnInstanceMayEnd func(spaceID, instanceID string)
 }
 
 // New returns the service.

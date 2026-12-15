@@ -92,6 +92,7 @@ export default withMermaid(
             { text: 'MCP gateway', link: '/guide/mcp-gateway' },
             { text: 'Your own MCP client', link: '/guide/mcp-endpoint' },
             { text: 'Events and subscriptions', link: '/guide/events' },
+            { text: 'Agent event waits', link: '/guide/event-waits' },
             { text: 'Schedules', link: '/guide/schedules' },
             { text: 'Limits and budgets', link: '/guide/limits' },
             { text: 'When an account runs out', link: '/guide/usage-limits' },

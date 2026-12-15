@@ -39,6 +39,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/eventbus"
 	"github.com/aurimasniekis/go-spaceman/internal/events"
 	eventtemplate "github.com/aurimasniekis/go-spaceman/internal/events/template"
+	"github.com/aurimasniekis/go-spaceman/internal/eventwaits"
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
 	"github.com/aurimasniekis/go-spaceman/internal/gateway"
 	"github.com/aurimasniekis/go-spaceman/internal/gitkeys"
@@ -107,6 +108,8 @@ type Central struct {
 	Inbox *inbox.Service
 	// Events manages Pulse connections, templates and subscriptions (SM-EVT-*).
 	Events *events.Service
+	// EventWaits records the facts agents' event waits are matched against (ADR-0123).
+	EventWaits *eventwaits.Service
 	// Queue is each space's execution queue (SM-QUEUE-*).
 	Queue *queue.Service
 	// Messages is durable communication between agents, control and operators (SM-COMM-*); Notifier delivers notices.
@@ -370,11 +373,19 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 			if c.Dreams != nil {
 				c.Dreams.OnRunEnded(runID)
 			}
+			if c.EventWaits != nil {
+				c.EventWaits.RunEnded(runID) // an instance that ended for good: its waits are cancelled (ADR-0123 §9.3)
+			}
 			if c.Supervisor != nil {
 				c.Supervisor.OnRunEnded(runID)
 			}
 			if c.Human != nil {
 				c.Human.Kick() // route responses the run had not acknowledged (SM-HUM-009)
+			}
+		},
+		OnInstanceMayEnd: func(spaceID, instanceID string) {
+			if c.EventWaits != nil {
+				c.EventWaits.InstanceMayEnd(spaceID, instanceID) // a limit wait, switch or relocation ended (ADR-0123 §9.3)
 			}
 		},
 		OnSpaceRenamed: func(ctx context.Context, spaceID, name string) {
@@ -642,8 +653,19 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 	c.Schedules.Kick = c.Human.Kick
 	c.Limits.OnChange = c.Human.Kick
 	c.Limits.AuditDays = cfg.Retention.AuditDays
-	c.Retention = retention.New(st, c.Audit, c.Changes, c.Limits, retention.Options{AuditDays: cfg.Retention.AuditDays, Clock: o.Clock,
-		Log: obs.Component(log, "retention"), DeleteRecording: c.Fleet.DeleteRecording, DeleteTranscript: c.Usage.DeleteTranscript, PruneWorktrees: c.Worktrees.PruneSpace, NotifyWorktreeCleanup: c.Worktrees.NotifyCleanup,
+	// Event waits (ADR-0123): a resolved wait's result is a message to its agent instance, or to control for control's
+	// (T2a); the limit keys come with T4, until then the default limits apply.
+	c.EventWaits = eventwaits.New(st, eventwaits.Options{Clock: o.Clock, Log: obs.Component(log, "eventwaits"), Audit: c.Audit, Changes: c.Changes,
+		Kick: c.Human.Kick, Messages: waitMessages{c.Messages},
+		LimitsFor: func(ctx context.Context, spaceID string) eventwaits.Limits {
+			return eventwaits.Limits{MaxMinutes: c.Limits.Value(ctx, nil, spaceID, limits.EventWaitMaxMinutes),
+				PerInstance: c.Limits.Value(ctx, nil, spaceID, limits.EventWaitsPerInstance), PerSpace: c.Limits.Value(ctx, nil, spaceID, limits.EventWaitsPerSpace)}
+		}})
+	c.Queue.OnInstanceMayEnd = c.EventWaits.InstanceMayEnd
+	c.KB.OnSessionEnded = c.EventWaits.InstanceMayEnd // a closed support session may end its instance
+	c.Retention = retention.New(st, c.Audit, c.Changes, c.Limits, retention.Options{AuditDays: cfg.Retention.AuditDays, Clock: o.Clock, PruneEventFacts: c.EventWaits.Prune,
+		PruneEventWaits: c.EventWaits.PruneWaits,
+		Log:             obs.Component(log, "retention"), DeleteRecording: c.Fleet.DeleteRecording, DeleteTranscript: c.Usage.DeleteTranscript, PruneWorktrees: c.Worktrees.PruneSpace, NotifyWorktreeCleanup: c.Worktrees.NotifyCleanup,
 		AfterPass: func(ctx context.Context) {
 			if _, _, err := c.Attachments.GC(ctx); err != nil && ctx.Err() == nil {
 				log.Warn("attachment garbage collection after retention", obs.Err(err))
@@ -668,13 +690,13 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 		return err
 	}
 	c.Gateway.Gate = c.Approvals
-	c.Tools = agenttools.New(agenttools.Deps{Inbox: c.Inbox, Queue: c.Queue, Attachments: c.Attachments, Human: c.Human,
+	c.Tools = agenttools.New(agenttools.Deps{Inbox: c.Inbox, Queue: c.Queue, Attachments: c.Attachments, Human: c.Human, EventWaits: c.EventWaits,
 		Extra: []func(*agenttools.Registry){messages.Tools(c.Messages), control.Tools(c.Fleet, c.Queue, c.Catalog), memory.Tools(c.Memory, c.Dreams.MemoryRolesOfRun), kb.Tools(c.KB), repos.Tools(c.Repos), worktrees.Tools(c.Worktrees), dream.Tools(c.Dreams), xspace.Tools(c.XSpace)}, Upstream: c.Gateway, Gate: c.Approvals})
 	// Every agent tool call counts as its run's activity for the control watchdog (ADR-0099).
 	c.Fleet.Hub().Tools = c.Watchdog.Tools(c.Limits.ToolCalls(c.Tools.Dispatch))
 	c.Fleet.Hub().Stage = c.Tools.Stage // the bytes of agent uploads (ADR-0109)
 	c.HarborPilotWaits = harborpilot.NewGatewayWaits(c.HarborPilotBudgets, c.Fleet, wakeDeadlines)
-	evOpts := events.Options{Clock: o.Clock, Metrics: m, Log: obs.Component(log, "events"), OnAccepted: c.gatewayQuotaKick, RateFor: func(ctx context.Context, spaceID string) int64 {
+	evOpts := events.Options{Clock: o.Clock, Metrics: m, Waits: c.EventWaits, Log: obs.Component(log, "events"), OnAccepted: c.gatewayQuotaKick, RateFor: func(ctx context.Context, spaceID string) int64 {
 		return c.Limits.Value(ctx, nil, spaceID, limits.IngestPerMinute)
 	}, DepthFor: func(ctx context.Context, spaceID string) int64 {
 		return c.Limits.Value(ctx, nil, spaceID, limits.EventDepth) // bounded automation across installations (SM-EVT-016)
@@ -817,7 +839,7 @@ func (c *Central) APIDeps() *api.Deps {
 		CatchUps: make(chan struct{}, max(1, c.Cfg.HTTP.CatchUpConcurrency)), CatchUpWait: c.Cfg.HTTP.CatchUpWait.D(),
 		Extra: []func(huma.API, *api.Deps){api.RegisterFleet(c.Fleet), api.RegisterRelocations(c.Fleet), api.RegisterRecordings(c.Fleet), api.RegisterAttachments(c.Attachments),
 			api.RegisterInbox(c.Inbox), api.RegisterEvents(c.Events),
-			api.RegisterQueue(c.Queue, c.Inbox), api.RegisterWatchdog(c.Watchdog), api.RegisterHuman(c.Human), api.RegisterAccounts(c.Accounts), api.RegisterMessages(c.Messages), api.RegisterCatalog(c.Catalog, c.Store), api.RegisterGateway(c.Gateway), api.RegisterApprovals(c.Approvals), api.RegisterMemory(c.Memory), api.RegisterKB(c.KB), api.RegisterDreams(c.Dreams), api.RegisterUsage(c.Usage), api.RegisterDiskUsage(c.DiskUsage, c.Fleet), api.RegisterOIDC(c.OIDC), api.RegisterOutbox(c.Outbox), api.RegisterBackups(c.Backups), api.RegisterLimits(c.Limits, c.Schedules), api.RegisterXSpace(c.XSpace), api.RegisterRepositories(c.Repos), api.RegisterGitKeys(c.GitKeys), api.RegisterHarborPilot(c.HarborPilot, c.HarborPilotBudgets), api.RegisterRetention(c.Retention, c.Exports), api.RegisterAttention(c.attentionSources()), api.RegisterSystemStatus(c.systemSources()), api.RegisterTelegramBot(c.TelegramBot), api.RegisterTelegramSettings(c.TelegramSettings), api.RegisterTelegramLink(c.TelegramLink), api.RegisterTelegramLinkPrefs(c.TelegramLink), api.RegisterTelegramMiniApp(c.TelegramMiniApp), api.RegisterTelegramDownloads(c.TelegramDownloads, c.Attachments, c.miniAppOrigin)},
+			api.RegisterQueue(c.Queue, c.Inbox), api.RegisterWatchdog(c.Watchdog), api.RegisterHuman(c.Human), api.RegisterAccounts(c.Accounts), api.RegisterMessages(c.Messages), api.RegisterCatalog(c.Catalog, c.Store), api.RegisterGateway(c.Gateway), api.RegisterApprovals(c.Approvals), api.RegisterMemory(c.Memory), api.RegisterKB(c.KB), api.RegisterDreams(c.Dreams), api.RegisterUsage(c.Usage), api.RegisterDiskUsage(c.DiskUsage, c.Fleet), api.RegisterOIDC(c.OIDC), api.RegisterOutbox(c.Outbox), api.RegisterBackups(c.Backups), api.RegisterLimits(c.Limits, c.Schedules), api.RegisterEventWaits(c.EventWaits), api.RegisterXSpace(c.XSpace), api.RegisterRepositories(c.Repos), api.RegisterGitKeys(c.GitKeys), api.RegisterHarborPilot(c.HarborPilot, c.HarborPilotBudgets), api.RegisterRetention(c.Retention, c.Exports), api.RegisterAttention(c.attentionSources()), api.RegisterSystemStatus(c.systemSources()), api.RegisterTelegramBot(c.TelegramBot), api.RegisterTelegramSettings(c.TelegramSettings), api.RegisterTelegramLink(c.TelegramLink), api.RegisterTelegramLinkPrefs(c.TelegramLink), api.RegisterTelegramMiniApp(c.TelegramMiniApp), api.RegisterTelegramDownloads(c.TelegramDownloads, c.Attachments, c.miniAppOrigin)},
 		Raw: rawRoutes(c.Fleet, c.Attachments, c.Usage, c.Exports),
 		Telegram: &api.TelegramPolicy{Ops: telegram.Ops, Watch: telegram.Watch, Sessions: c.TelegramMiniApp, MiniAppOrigin: c.miniAppOrigin,
 			EnforcedApproval: c.enforcedApproval, ApprovalsInChat: c.approvalsInChat, SpaceFeature: c.telegramSpaceFeature, Confirmations: c.TelegramConfirmations}}
@@ -1019,36 +1041,7 @@ func (c *Central) Serve(ctx context.Context) error {
 	// One timer for the earliest human-action deadline (expiry, reminder, escalation, notification hold) and approval
 	// expiry, woken by changes; its first round routes responses stranded while central was down (SM-HUM-009/011).
 	// Schedules and task deadlines share the timer (SM-LIMIT-003): nothing polls per schedule, task or space.
-	go c.Human.Run(ctx, human.Deadline{Name: "approvals", Next: c.Approvals.NextExpiry, Due: c.Approvals.Expire},
-		human.Deadline{Name: "schedules", Next: c.Schedules.Next, Due: c.Schedules.Due},
-		human.Deadline{Name: "task_deadlines", Next: c.Limits.NextDeadline, Due: c.Limits.Deadlines},
-		human.Deadline{Name: "xspace", Next: c.XSpace.NextDeadline, Due: c.XSpace.Expire},
-		// Harbor Pilot run tokens (ADR-0060): queued revocations, and runs a node left unknown past its lease.
-		human.Deadline{Name: "gateway_revocations", Next: c.HarborPilotRuns.NextRevocation, Due: c.HarborPilotRuns.RevokeDue},
-		human.Deadline{Name: "gateway_lease_sweep", Next: c.Fleet.NextGatewayLeaseSweep, Due: c.Fleet.SweepGatewayLeases},
-		// Runs counted as live whose process is gone (a node agent restart, a lost lease) end as lost (ADR-0074).
-		human.Deadline{Name: "stale_run_sweep", Next: c.Fleet.NextStaleRunSweep, Due: c.Fleet.SweepStaleRuns},
-		// Nodes disconnected past nodes.offline_event_grace: fleet.node.disconnected, once per outage (ADR-0108).
-		human.Deadline{Name: "node_offline", Next: c.Fleet.NextNodeOffline, Due: c.Fleet.NodeOfflineDue},
-		// Runs at a usage limit: parked after the keep-alive, resumed at the reset, released after the maximum wait (ADR-0079).
-		human.Deadline{Name: "limit_waits", Next: c.Fleet.NextLimitWait, Due: c.Fleet.LimitWaitsDue},
-		// Runs idle at a transient API error: one retry prompt after a while, at most two per episode (ADR-0111).
-		human.Deadline{Name: "failure_retries", Next: c.Fleet.NextFailureRetry, Due: c.Fleet.FailureRetriesDue},
-		// Gateway usage-limit holds: their reset estimated from Harbor Pilot, re-read every 15 minutes (ADR-0079 decision 9).
-		human.Deadline{Name: "gateway_waits", Next: c.HarborPilotWaits.Next, Due: c.HarborPilotWaits.Due},
-		// Holds whose reset is far away: the space's people get one human action each (ADR-0079 Q5). A limit report wakes it.
-		human.Deadline{Name: "usage_limit_people", Due: func(ctx context.Context) (int, error) {
-			// Pool-exhausted notices whose action wasn't created yet (a crash, the space's open-action cap) are raised again here.
-			n, err := c.Supervisor.TellPoolExhausted(ctx)
-			m, err2 := c.Supervisor.TellLongHolds(ctx)
-			return n + m, errors.Join(err, err2)
-		}},
-		// Ended gateway runs' usage, read back from Harbor Pilot (HP-T5).
-		human.Deadline{Name: "gateway_usage", Next: c.HarborPilotRuns.NextUsageRead, Due: c.HarborPilotRuns.ReadDueUsage},
-		// The daily retention pass (ADR-0045): one due time for the whole installation, never per space.
-		human.Deadline{Name: "retention", Next: c.Retention.Next, Due: c.Retention.Due},
-		// The Telegram digest, at each linked user's own wall-clock time: it reads memory and only enqueues (ADR-0083).
-		human.Deadline{Name: "telegram.digest", Next: c.TelegramNotify.NextDigest, Due: c.TelegramNotify.DigestDue})
+	go c.Human.Run(ctx, c.deadlines()...)
 	go c.Notifier.Run(ctx)
 	// The control watchdog: one pass a minute over the active spaces with a live control (ADR-0099).
 	go c.Watchdog.Run(ctx)
@@ -1064,6 +1057,12 @@ func (c *Central) Serve(ctx context.Context) error {
 	go func() { _ = c.TelegramNotify.Run(ctx) }()
 	// Relocations in progress resume where they stopped; retained source folders are deleted when their retention ends.
 	go c.Fleet.RunRelocations(ctx)
+	// Event waits: the end check of every instance with open waits or unread results, for ends central did not see.
+	go func() {
+		if err := c.EventWaits.SettleSpace(ctx, ""); err != nil && ctx.Err() == nil {
+			c.Log.Warn("event waits: end check at start", obs.Err(err))
+		}
+	}()
 	// Terminal takeovers end when their holder stops renewing them (one timer; SM-UI-004).
 	go c.Fleet.RunTakeovers(ctx)
 	go c.KB.Run(ctx)
@@ -1140,7 +1139,7 @@ func (c *Central) housekeeping(ctx context.Context) {
 func SpecDeps() *api.Deps {
 	return &api.Deps{ExtraRules: rules(), Extra: []func(huma.API, *api.Deps){api.RegisterFleet(nil), api.RegisterRelocations(nil), api.RegisterRecordings(nil),
 		api.RegisterAttachments(nil), api.RegisterInbox(nil), api.RegisterEvents(nil), api.RegisterQueue(nil, nil), api.RegisterWatchdog(nil),
-		api.RegisterHuman(nil), api.RegisterAccounts(nil), api.RegisterMessages(nil), api.RegisterCatalog(nil, nil), api.RegisterGateway(nil), api.RegisterApprovals(nil), api.RegisterMemory(nil), api.RegisterKB(nil), api.RegisterDreams(nil), api.RegisterUsage(nil), api.RegisterDiskUsage(nil, nil), api.RegisterOIDC(nil), api.RegisterOutbox(nil), api.RegisterBackups(nil), api.RegisterLimits(nil, nil), api.RegisterXSpace(nil), api.RegisterRepositories(nil), api.RegisterGitKeys(nil), api.RegisterHarborPilot(nil, nil), api.RegisterRetention(nil, nil), api.RegisterAttention(nil), api.RegisterSystemStatus(nil), api.RegisterTelegramBot(nil), api.RegisterTelegramSettings(nil), api.RegisterTelegramLink(nil), api.RegisterTelegramLinkPrefs(nil), api.RegisterTelegramMiniApp(nil), api.RegisterTelegramDownloads(nil, nil, nil)},
+		api.RegisterHuman(nil), api.RegisterAccounts(nil), api.RegisterMessages(nil), api.RegisterCatalog(nil, nil), api.RegisterGateway(nil), api.RegisterApprovals(nil), api.RegisterMemory(nil), api.RegisterKB(nil), api.RegisterDreams(nil), api.RegisterUsage(nil), api.RegisterDiskUsage(nil, nil), api.RegisterOIDC(nil), api.RegisterOutbox(nil), api.RegisterBackups(nil), api.RegisterLimits(nil, nil), api.RegisterEventWaits(nil), api.RegisterXSpace(nil), api.RegisterRepositories(nil), api.RegisterGitKeys(nil), api.RegisterHarborPilot(nil, nil), api.RegisterRetention(nil, nil), api.RegisterAttention(nil), api.RegisterSystemStatus(nil), api.RegisterTelegramBot(nil), api.RegisterTelegramSettings(nil), api.RegisterTelegramLink(nil), api.RegisterTelegramLinkPrefs(nil), api.RegisterTelegramMiniApp(nil), api.RegisterTelegramDownloads(nil, nil, nil)},
 		Raw: rawRoutes(nil, nil, nil, nil)}
 }
 
@@ -1153,7 +1152,7 @@ func rawRoutes(f *fleet.Service, att *attachments.Service, us *usage.Service, ex
 // rules merges the authorization rules of every feature's operations.
 func rules() map[string]api.Rule {
 	out := map[string]api.Rule{}
-	for _, m := range []map[string]api.Rule{api.FleetRules, api.RelocationRules, api.RecordingRules, api.AttachmentRules, api.InboxRules, api.EventRules, api.QueueRules, api.WatchdogRules, api.HumanRules, api.HumanTypePermissionRules, api.AccountRules, api.MessageRules, api.CatalogRules, api.GatewayRules, api.ApprovalRules, api.MemoryRules, api.KBRules, api.DreamRules, api.UsageRules, api.DiskUsageRules, api.OIDCRules, api.OutboxRules, api.BackupRules, api.LimitRules, api.XSpaceRules, api.RepositoryRules, api.GitKeyRules, api.HarborPilotRules, api.RetentionRules, api.AttentionRules, api.SystemStatusRules, api.TelegramBotRules, api.TelegramSettingsRules, api.TelegramLinkRules, api.TelegramLinkPrefsRules, api.TelegramMiniAppRules, api.TelegramDownloadRules} {
+	for _, m := range []map[string]api.Rule{api.FleetRules, api.RelocationRules, api.RecordingRules, api.AttachmentRules, api.InboxRules, api.EventRules, api.QueueRules, api.WatchdogRules, api.HumanRules, api.HumanTypePermissionRules, api.AccountRules, api.MessageRules, api.CatalogRules, api.GatewayRules, api.ApprovalRules, api.MemoryRules, api.KBRules, api.DreamRules, api.UsageRules, api.DiskUsageRules, api.OIDCRules, api.OutboxRules, api.BackupRules, api.LimitRules, api.EventWaitRules, api.XSpaceRules, api.RepositoryRules, api.GitKeyRules, api.HarborPilotRules, api.RetentionRules, api.AttentionRules, api.SystemStatusRules, api.TelegramBotRules, api.TelegramSettingsRules, api.TelegramLinkRules, api.TelegramLinkPrefsRules, api.TelegramMiniAppRules, api.TelegramDownloadRules} {
 		for k, v := range m {
 			out[k] = v
 		}
@@ -1329,5 +1328,43 @@ func (c *Central) newTelegramNotifier(log *slog.Logger) *tgnotify.Notifier {
 func (c *Central) gatewayQuotaKick(slug string, e eventtemplate.Event) {
 	if slug == "harbor-pilot-quota" && e.Subject == "evt.harborpilot.quota.window.recovered" && c.HarborPilotWaits != nil {
 		c.HarborPilotWaits.Kick()
+	}
+}
+
+// deadlines are the jobs of the one deadline timer: each names the earliest time it has work and does the work due.
+func (c *Central) deadlines() []human.Deadline {
+	return []human.Deadline{
+		{Name: "approvals", Next: c.Approvals.NextExpiry, Due: c.Approvals.Expire},
+		{Name: "schedules", Next: c.Schedules.Next, Due: c.Schedules.Due},
+		{Name: "task_deadlines", Next: c.Limits.NextDeadline, Due: c.Limits.Deadlines},
+		{Name: "xspace", Next: c.XSpace.NextDeadline, Due: c.XSpace.Expire},
+		// Harbor Pilot run tokens (ADR-0060): queued revocations, and runs a node left unknown past its lease.
+		{Name: "gateway_revocations", Next: c.HarborPilotRuns.NextRevocation, Due: c.HarborPilotRuns.RevokeDue},
+		{Name: "gateway_lease_sweep", Next: c.Fleet.NextGatewayLeaseSweep, Due: c.Fleet.SweepGatewayLeases},
+		// Runs counted as live whose process is gone (a node agent restart, a lost lease) end as lost (ADR-0074).
+		{Name: "stale_run_sweep", Next: c.Fleet.NextStaleRunSweep, Due: c.Fleet.SweepStaleRuns},
+		// Nodes disconnected past nodes.offline_event_grace: fleet.node.disconnected, once per outage (ADR-0108).
+		{Name: "node_offline", Next: c.Fleet.NextNodeOffline, Due: c.Fleet.NodeOfflineDue},
+		// Runs at a usage limit: parked after the keep-alive, resumed at the reset, released after the maximum wait (ADR-0079).
+		{Name: "limit_waits", Next: c.Fleet.NextLimitWait, Due: c.Fleet.LimitWaitsDue},
+		// Runs idle at a transient API error: one retry prompt after a while, at most two per episode (ADR-0111).
+		{Name: "failure_retries", Next: c.Fleet.NextFailureRetry, Due: c.Fleet.FailureRetriesDue},
+		// Agents' event waits past their timeout resolve as timed out, up to 100 a round (ADR-0123 §6.1).
+		{Name: "event_waits", Next: c.EventWaits.Next, Due: c.EventWaits.Due},
+		// Gateway usage-limit holds: their reset estimated from Harbor Pilot, re-read every 15 minutes (ADR-0079 decision 9).
+		{Name: "gateway_waits", Next: c.HarborPilotWaits.Next, Due: c.HarborPilotWaits.Due},
+		// Holds whose reset is far away: the space's people get one human action each (ADR-0079 Q5). A limit report wakes it.
+		{Name: "usage_limit_people", Due: func(ctx context.Context) (int, error) {
+			// Pool-exhausted notices whose action wasn't created yet (a crash, the space's open-action cap) are raised again here.
+			n, err := c.Supervisor.TellPoolExhausted(ctx)
+			m, err2 := c.Supervisor.TellLongHolds(ctx)
+			return n + m, errors.Join(err, err2)
+		}},
+		// Ended gateway runs' usage, read back from Harbor Pilot (HP-T5).
+		{Name: "gateway_usage", Next: c.HarborPilotRuns.NextUsageRead, Due: c.HarborPilotRuns.ReadDueUsage},
+		// The daily retention pass (ADR-0045): one due time for the whole installation, never per space.
+		{Name: "retention", Next: c.Retention.Next, Due: c.Retention.Due},
+		// The Telegram digest, at each linked user's own wall-clock time: it reads memory and only enqueues (ADR-0083).
+		{Name: "telegram.digest", Next: c.TelegramNotify.NextDigest, Due: c.TelegramNotify.DigestDue},
 	}
 }

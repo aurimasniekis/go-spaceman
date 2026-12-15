@@ -21,10 +21,11 @@ import (
 
 // Outcomes per type (SM-HUM-003). Each type has distinct actions so a person never "approves" a question.
 var outcomes = map[string][]string{
-	TypeQuestion: {"answered"},
-	TypeApproval: {"approved", "denied"},
-	TypeTodo:     {"completed"},
-	TypeMessage:  {"acknowledged"},
+	TypeQuestion:  {"answered"},
+	TypeQuestions: {"answered"},
+	TypeApproval:  {"approved", "denied"},
+	TypeTodo:      {"completed"},
+	TypeMessage:   {"acknowledged"},
 }
 
 // RespondInput is a person's response.
@@ -113,6 +114,19 @@ func (svc *Service) Respond(ctx context.Context, actor audit.Actor, spaceID, id 
 			if len(q.Options) > 0 && !q.AllowText && !slices.Contains(q.Options, in.Answer) {
 				return invalid("answer", "must be one of the offered options")
 			}
+		}
+		if r.Type == TypeQuestions {
+			var q QuestionsRequest
+			_ = json.Unmarshal([]byte(r.RequestJson), &q)
+			if strings.TrimSpace(in.Answer) != "" {
+				return invalid("answer", "a questions action is answered per question in answers")
+			}
+			if err := validateAnswers(q, in.Answers); err != nil {
+				return invalid("answers", "%v", err)
+			}
+			in.Answers = cleanAnswers(q, in.Answers)
+		} else if len(in.Answers) > 0 {
+			return invalid("answers", "only a questions action takes answers")
 		}
 		if r.Type == TypeApproval && in.Outcome == "denied" && strings.TrimSpace(in.Note) == "" {
 			return invalid("note", "say why the request is denied")
@@ -559,15 +573,25 @@ func sortActions(l []*Action, by string) {
 	}
 }
 
-// List returns a space's actions: pending first in rank order, then the most recent final ones. Filters and sorting apply
+// List returns a space's actions: pending first in rank order, then the final ones, newest first (the cap drops the oldest). Filters and sorting apply
 // before the limit, so a search finds matches beyond the first page and a top-N view holds the first N in its order.
 func (svc *Service) List(ctx context.Context, spaceID string, f ListFilter) ([]*Action, error) {
+	l, _, err := svc.ListCapped(ctx, spaceID, f)
+	return l, err
+}
+
+// ListCapped is List and also reports whether the listing is capped: the rows come from a bounded read of the space's
+// order, and the result is cut at the limit. A filter that keeps few rows (the run filter) can miss matching rows past
+// the read, so capped is true whenever the read was full, not only when the result reached the limit. Then the count
+// of the returned rows is a lower bound.
+func (svc *Service) ListCapped(ctx context.Context, spaceID string, f ListFilter) ([]*Action, bool, error) {
 	if err := f.Validate(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	rows, err := svc.s.R().ListHumanActions(ctx, db.ListHumanActionsParams{SpaceID: spaceID, Limit: int64(f.limit()) + MaxPendingCeiling})
+	read := f.limit() + MaxPendingCeiling
+	rows, err := svc.s.R().ListHumanActions(ctx, db.ListHumanActionsParams{SpaceID: spaceID, Limit: int64(read)})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	now := svc.clock.Now().UnixMicro()
 	out := []*Action{}
@@ -577,7 +601,8 @@ func (svc *Service) List(ctx context.Context, spaceID string, f ListFilter) ([]*
 		}
 	}
 	sortActions(out, f.Sort)
-	return out[:min(len(out), f.limit())], nil
+	capped := len(rows) >= read || len(out) > f.limit()
+	return out[:min(len(out), f.limit())], capped, nil
 }
 
 // ListPending returns pending actions across the given spaces (the caller's authorized spaces), oldest first, for the

@@ -6,6 +6,118 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+## [0.1.27] - 2026-12-15
+
+This release adds agents that wait for events instead of polling (ADR-0123): `spaceman_wait_for` lets a run end its turn until a workflow run, check suite, pull request or other event arrives, with a timeout, and the human-action `questions` type puts several questions in one action. The agent tools and the admin SpaceMan MCP return compact, paged results by default. **Upgrade central.** The node agents need no upgrade: there is no agent or node-protocol change (protocol minor 20, as in v0.1.26), so a node and central keep negotiating as they did before. Central applies migrations 0078 to 0081 on start; they are forward-only (they add the event-wait and event-fact tables, the questions action and the `instance` message target), so take a backup first. The event-wait limits are new space limits with installation defaults under `limits:`.
+
+### Changed
+
+- **Agents wait for events instead of polling (ADR-0123, T6).** In a space with an enabled event subscription, SpaceMan's orientation tells every run to wait for CI, a check suite, a pull request or another event with `spaceman_wait_for`, end its turn, and not to poll with sleep loops or watch commands. The starter prompts for new installations (implementor, reviewer, planner, kb and control) say the same. Existing installations keep their own role prompts.
+
+- **The admin SpaceMan MCP returns simple results by default.** The read tools of the SpaceMan MCP (`list_spaces`,
+  `list_runs`, `get_task` and the rest) returned the API's whole objects, most of it noise for an agent looking up an
+  id. Every read tool that answers with a list of objects or one object with an id now takes `view` (`simple` by
+  default, `advanced` for the whole object as before) and `fields` (an allow-list of top-level fields). A simple space
+  is exactly `id`, `slug`, `name`, `description`, `created_at` and `updated_at`; the other resources keep their ids,
+  name or title, status, kind, dates and the parent ids a call needs. Lists the API returns whole also take `limit` (20 by
+  default, at most 100) and `cursor`, with the same keyset paging as the agent tools; a list the API pages itself
+  keeps its own cursor. **The result shapes changed:** a result is simple unless `view: "advanced"` is passed, and an
+  advanced object no longer carries a `view` field. A list the API caps (`list_runs`, `list_human_actions`,
+  `list_messages`, `list_xspace_requests` and a few more) is asked for the most the API gives (500 rows, or 200 for
+  run dialogs and relocations), so the executor's `limit` replaces the API's one and `total_at_least` is a lower
+  bound: `list_runs`, `list_messages` and cross-space requests reach the newest 500 rows; the human action lists read the
+  first 5,500 rows of the space's rank order and return up to 500 of them.
+  **Order:** every list keeps the API's order (by name, slug, queue position, a caller's `sort`, newest first for
+  histories and so on). Only the newest-first lists on a key that never changes (runs, messages, cross-space requests,
+  run dialogs, relocations and subscription deliveries) page by keyset, where a row that stays is returned once; the
+  others page in the API's order by the last row's id and offset, so a reorder between pages may skip or repeat a row
+  (the tool descriptions say so). See the MCP gateway guide.
+
+- **The agent tools return compact, paged results.** The `spaceman_*` tools a run calls were overwhelming agents: a task
+  list echoed every task's objective, acceptance criteria and result, `spaceman_worker_launch` and `spaceman_worker_stop`
+  echoed the whole run, and the other changes echoed the whole object. Every list tool (`spaceman_inbox_list`,
+  `spaceman_tasks_list`, `spaceman_human_list`, `spaceman_human_types`, `spaceman_runs_list`, `spaceman_roles_list`,
+  `spaceman_worktrees_list`, `spaceman_repos_list`, `spaceman_kb_list`, `spaceman_messages`,
+  `spaceman_message_scheduled`, `spaceman_xspace_discover`, `spaceman_xspace_list` and
+  `spaceman_memory_conflict_list`) now takes `limit` (20 by default, at most 100) and `cursor` (a keyset position on a key that never changes for the row,
+  so a row that stays in the list for the whole walk is returned exactly once, whatever moves, joins or leaves between pages;
+  scoped to the space, tool and filters), returns `total` and a
+  `next_cursor` while more rows remain (`spaceman_messages` has no cursor: it returns the first unacknowledged messages,
+  marks only those delivered and reports `more`), and returns summary rows without the long text. `view: "full"` brings back every
+  field and `fields` picks top-level fields (the `id` is kept; a name that is not a field of the object is refused with the available ones).
+  `spaceman_tasks_list` also filters by `status` (unknown statuses are refused) and `role`, and lists tasks oldest first (each row's
+  `position` is its place in the queue), and `spaceman_human_list` lists newest first (no longer open ones first), so that
+  reordering the queue or answering an action between pages cannot skip a row. The get tools accept `fields`. The tools that change
+  something (`spaceman_task_create`, `spaceman_task_set_status`, `spaceman_task_resume`, `spaceman_inbox_add`,
+  `spaceman_inbox_set_status`, `spaceman_worker_launch`, `spaceman_worker_stop`, `spaceman_human_cancel`, the message
+  and cross-space tools) acknowledge with the id, the new state and the key fields; `view: "full"` returns the whole
+  object. **The result shapes changed:** `spaceman_tasks_list`, `spaceman_human_list`, `spaceman_xspace_list`,
+  `spaceman_xspace_discover` and `spaceman_kb_list` returned a bare array and now return an object holding it. The REST
+  API and the admin MCP are unchanged. See the Agent tools guide.
+- **Custom human-action type slugs can no longer be a built-in type name** (`question`, `questions`, `approval`, `todo`,
+  `message`, `custom`): creating one is refused, because type permissions and policies name the built-in types by those
+  words and a custom type with the same slug would be unreachable there. A custom type created earlier with such a slug
+  keeps working and nothing is migrated or refused at start-up; in type permissions that word now means the built-in
+  type. To give the custom type its own permission, name it by its ID (type permissions accept an ID or a slug), so no new
+  type is needed.
+- **Questions action follow-ups.** The free-text boxes are named after their question for screen readers, an optional
+  single-choice question can be cleared after a choice is picked, a free-text default is capped at 2000 characters, and a
+  text reply to a questions card in Telegram gets a hint to use the app link instead of going to the space as a message.
+
+### Added
+
+- **Agents wait for events instead of polling (ADR-0123, T3).** `spaceman_wait_for` waits for a workflow run, a check suite, a pull request or review, or a generic `event` subject, and returns a wait ID. SpaceMan messages the agent instance when the wait matches, times out or can no longer be told. `spaceman_waits_list` lists the waits (an agent sees its own instance's, control the space's), and `spaceman_wait_cancel` cancels one (its input is `wait_id`, and it returns `id`). The tools exist for every run kind, and only in a space with an enabled event subscription. See the agent event waits guide.
+- **Event waits in the web UI (ADR-0123, T5).** A run that waits for an event shows *waiting for an event* in the run list and the workbench, with what it awaits, its deadline and a cancel action. The Events page has a Waits tab.
+- **Event wait API, CLI and limits (ADR-0123, T4).** `GET /spaces/{space_id}/event-waits` (filters `run_id` and `state`), `GET .../event-waits/{wait_id}` (`run:read`) and `POST .../event-waits/{wait_id}/cancel` (`run:control`, optional `If-Match`), and `spaceman event-waits list|get|cancel`. Three space limits: `event_wait_max_minutes` (default 1,440), `event_waits_per_instance` (10) and `event_waits_per_space` (100), with installation defaults under `limits:`. The `waits` summary on run reads is now shown on live runs only: an ended run of an instance no longer repeats the waits that belong to the run now serving it. Fixes the hand-back check's coverage of a reminded worker that answers by waiting for an event.
+- **Watchdog guards and a `waits` field for event waits (ADR-0123, T2b).** A worker whose agent instance has an open event wait is
+  not reminded or reported by the hand-back check, not flagged by the stuck check's idle-failure trigger, not reported by the
+  finished-worker notice and not stopped by auto-stop after hand-back: the wait's timeout bounds it, and each clock starts over
+  after the result's turn. Run reads (`GetRun`, `ListRuns`) carry a derived `waits` summary (`open`, `next_deadline`, `label`) for the run's
+  instance.
+- **`github-workflow-run-progress` template (ADR-0123, T8).** A built-in, facts-only template on `workflow_run.*`: its
+  requested, in_progress and completed events are recorded as filtered deliveries ("facts only (event waits)") and as
+  event facts, never as inbox items, so a re-run in progress is known to event waits. Definitions gain a `facts_only`
+  field.
+- **Human action type `questions`: several questions in one action.** `spaceman_human_ask` (and the API and CLI) accept
+  `type: "questions"` with `request: {questions: [{id, prompt, options?, multi?, allow_text?, required?, default?}]}`,
+  one to 50 questions; a question without options is a free-text question. The web form shows every question with radio
+  buttons or checkboxes and an optional text field, and one **Send answers** button. The response is
+  `{answers: {<id>: {choices?, text?}}}`, validated against the request (known IDs, choices from the options, one choice
+  unless `multi`, text only where allowed, required questions answered). The answered view lists each question with its
+  answer and `spaceman_human_get` returns the structured answers. Policies, type permissions and the Needs you filter know
+  the new type. A Telegram card says to open it in the app. A migration rebuilds two small human-action tables to allow
+  the new type; the existing types and rows are unchanged. `spaceman human respond` takes `--answers-file`.
+
+- **Event facts, the groundwork for agent event waits (ADR-0123, T1a).** Migration `0078_event_waits` (forward-only) adds
+  `event_facts` and `event_wait_coverage`. After an event's delivery is recorded, ingestion now notes what the event says
+  about a GitHub workflow run, check suite, pull request or review inside the subscription's repository scope (also for
+  events the template filters out, such as a successful CI completion), keeping the newest state per object. Facts are
+  pruned after 72 hours and coverage after 30 days by the retention pass. A failing observation is retried by redelivery
+  up to 5 times and then acknowledged; `spaceman_event_wait_observe_failures_total` counts the ones given up on. Nothing
+  reads the facts yet, and no wait can be created.
+- **Durable event waits, matched by ingestion (ADR-0123, T1b).** Migration `0079_event_waits_part2` (forward-only) adds
+  `event_waits`. Central can now hold a wait for a GitHub workflow run, check suite, pull request or review, or for any
+  accepted event on a subject, with a timeout. A wait is accepted only when an enabled subscription of the space covers
+  its subject and repository. It is answered at once from the facts SpaceMan already holds when it names a commit, a run
+  or a closed or merged pull request, and otherwise by the next matching event ingestion records. Every wait resolves
+  exactly once: matched, timed out (on the shared deadline timer), uncovered (its subscription was disabled, deleted or
+  narrowed, also by a template publish), cancelled, or error. Resolved waits are deleted after 30 days by the retention
+  pass. No agent tool, API or message delivery yet (later tasks), so nothing creates waits in a running installation.
+- **Event-wait results reach the agent instance (ADR-0123, T2a).** Migration `0081_messages_instance` (forward-only)
+  rebuilds `messages`: `to_kind` accepts `instance`, and new `routed_from` and `route_reason` columns (also on the
+  API's `Message`) say where SpaceMan had addressed a message before it routed it, and why. A resolved wait writes one
+  result message from `event-wait` (only constrained fields, free text in code spans, GitHub links only) to its agent
+  instance, read and noticed by whichever run of the instance is live, so a limit-wait resume, account switch,
+  switch-back, watchdog restart or relocation moves nothing; control's waits answer to control, which auto-starts for
+  them. When an instance has ended for good (no live run, no limit wait or account switch in progress, no relocation of
+  the space in progress, not control's) its open waits are cancelled (end reason `ended`) and its unread results move
+  to control with the route reason `instance_ended`. The check runs when a run ends, when a limit wait, account switch
+  or relocation ends, and once at central start. An agent cannot address an instance.
+
+### Fixed
+
+- A space with more than 200 human actions no longer drops its newest answered actions from `spaceman_human_list`, the web list and the REST list: final actions now come newest first after the pending ones, and the tool reports `total_at_least` whenever its cap or its per-run read may have cut rows.
+
 ## [0.1.26] - 2026-12-12
 
 This release merges the run's Claude account chip in the run header, the control switch-back fix for an instance that stays on a second account (ADR-0122), the answer to Claude Code's auto-mode environment dialog, and the Go 1.27.5 and golang.org/x/net v0.64.0 security build. **Upgrade central and the node agents: both need it.** There are no migrations and no new configuration keys. The node protocol is unchanged (minor 20, as in v0.1.25), so a node and central keep negotiating as they did before.
@@ -3123,7 +3235,8 @@ First release candidate (pre-release; not production-ready, see docs/RELEASE_REA
 - Product contract (`docs/GOAL.md`), architectural decisions, execution plan, requirement traceability matrix and verified dependency
   contracts for herdr-core, Pulse, go-pulse-github, Porch, Hallpass, Claude Code and Codex.
 
-[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.26...HEAD
+[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.27...HEAD
+[0.1.27]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.26...v0.1.27
 [0.1.26]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.25...v0.1.26
 [0.1.25]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.24...v0.1.25
 [0.1.24]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.23...v0.1.24

@@ -55,6 +55,8 @@ type Run struct {
 	RecordingDeleted bool `json:"-"`
 	// Limit is the run's open usage limit (ADR-0079): a live run with one is waiting for it to reset.
 	Limit *RunLimit `json:"limit,omitempty" doc:"The run's open usage limit, as its node reported it (node protocol 1.12 or later); a live run with one is waiting for the limit to reset"`
+	// Waits is derived on read, for a live run only (ADR-0123 §9.1); an ended run of the instance has none.
+	Waits *RunWaits `json:"waits,omitempty" doc:"The open event waits of the run's agent instance: how many, the earliest timeout and what it waits for; absent without one"`
 	// Failure is the latest non-limit failure class Claude Code reported for the run (node protocol 1.13 or later).
 	Failure string `json:"failure,omitempty" enum:"authentication_failed,oauth_org_not_allowed,account_on_hold,verification_required,billing_error,overloaded,invalid_request,model_not_found,server_error,unknown,max_output_tokens,cloud_credential_error" doc:"The latest failure class Claude Code reported for the run (not a usage limit); a run health signal (node protocol 1.13 or later)"`
 	// HarnessVersion, HarnessRequested and HarnessFallback are what the node reported launching (minor ≥ 11, ADR-0077).
@@ -914,6 +916,9 @@ func (svc *Service) GetRun(ctx context.Context, id string) (*Run, error) {
 		return nil, err
 	}
 	out.TerminalSizing = svc.TerminalSizing(r.NodeID)
+	if err := svc.attachWaits(ctx, out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -947,6 +952,9 @@ func (svc *Service) ListRuns(ctx context.Context, spaceID string, limit int) ([]
 	out := make([]*Run, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, runFromRow(r))
+	}
+	if err := svc.attachWaitsOfSpace(ctx, spaceID, out); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

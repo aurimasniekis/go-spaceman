@@ -1,10 +1,10 @@
 import { Badge } from '@mantine/core'
-import { IconBell, IconChecklist, IconForms, IconHelpCircle, IconMessage, IconShieldCheck, IconTrendingUp } from '@tabler/icons-react'
+import { IconBell, IconChecklist, IconForms, IconHelpCircle, IconListCheck, IconMessage, IconShieldCheck, IconTrendingUp } from '@tabler/icons-react'
 import type { HumanAction, HumanNotification, HumanType } from '@/api/client'
 
-export const typeLabel: Record<HumanType, string> = { question: 'Question', approval: 'Approval', todo: 'To-do', message: 'Message', custom: 'Custom' }
-export const typeIcon = { question: IconHelpCircle, approval: IconShieldCheck, todo: IconChecklist, message: IconMessage, custom: IconForms } as const
-const typeColor: Record<HumanType, string> = { question: 'owlBlue', approval: 'owlRed', todo: 'owlPurple', message: 'gray', custom: 'owlGreen' }
+export const typeLabel: Record<HumanType, string> = { question: 'Question', questions: 'Questions', approval: 'Approval', todo: 'To-do', message: 'Message', custom: 'Custom' }
+export const typeIcon = { question: IconHelpCircle, questions: IconListCheck, approval: IconShieldCheck, todo: IconChecklist, message: IconMessage, custom: IconForms } as const
+const typeColor: Record<HumanType, string> = { question: 'owlBlue', questions: 'owlBlue', approval: 'owlRed', todo: 'owlPurple', message: 'gray', custom: 'owlGreen' }
 
 const statusColor: Record<HumanAction['status'], string> = { open: 'owlBlue', in_progress: 'owlPurple', resolved: 'owlGreen', cancelled: 'gray', expired: 'owlYellow' }
 export const statusLabel: Record<HumanAction['status'], string> = { open: 'Open', in_progress: 'In progress', resolved: 'Resolved', cancelled: 'Cancelled', expired: 'Expired' }
@@ -69,7 +69,10 @@ export function requesterLabel(a: HumanAction): string {
 export const isPending = (a: Pick<HumanAction, 'status'>) => a.status === 'open' || a.status === 'in_progress'
 
 export interface QuestionReq { options?: string[]; allow_text?: boolean }
+export interface QuestionItem { id: string; prompt: string; options?: string[]; multi?: boolean; allow_text?: boolean; required?: boolean; default?: string[] }
+export interface QuestionsReq { questions?: QuestionItem[] }
+export interface QuestionAnswer { choices?: string[]; text?: string }
 export interface ApprovalReq { action?: string; details?: string }
 export interface TodoReq { steps?: string[] }
 export interface MessageReq { requires_ack?: boolean }
-export interface Resp { answer?: string; note?: string; data?: unknown }
+export interface Resp { answer?: string; answers?: Record<string, QuestionAnswer>; note?: string; data?: unknown }

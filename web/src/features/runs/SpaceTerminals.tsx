@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Run } from '@/api/client'
 import { useRun, useRuns, useSpace } from '@/api/queries'
 import { RunWorkbench, useNow } from './RunWorkbench'
-import { isEnded, RunDot, runLabels, runStateText, runTitle, sortRuns } from './runInfo'
+import { isEnded, RunDot, runLabels, RunWaitsBadge, runStateText, runTitle, sortRuns } from './runInfo'
 
 const DAY = 24 * 3600 * 1000
 
@@ -138,7 +138,7 @@ function AgentTab({ run: r, label, active, now, onClick }: { run: Run; label: st
         <RunDot run={r} />
         <Text size="sm" fw={active ? 600 : 500} truncate>{label}</Text>
       </Group>
-      <Text size="xs" c="dimmed" truncate pl={14}>{runStateText(r, now)}</Text>
+      <Group gap={6} wrap="nowrap" pl={14}><Text size="xs" c="dimmed" truncate>{runStateText(r, now)}</Text><RunWaitsBadge run={r} /></Group>
     </UnstyledButton>
     </Tooltip>
   )

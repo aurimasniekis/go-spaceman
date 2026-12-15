@@ -38,9 +38,9 @@ func (a *App) humanExtra() []*cobra.Command {
 		a.cmd(opts{use: "create", short: "Ask a person for something (you are the requester)", op: "create-human-action", scoped: true, idem: true,
 			example: "spaceman human create --space payments --type approval --title \"Deploy to production?\" --request-file approval.json",
 			form: func(f *form) {
-				f.str("type", "type", "question, approval, todo, message or custom (required)").str("type-slug", "type_slug", "with custom: a catalog type enabled in the space").
+				f.str("type", "type", "question, questions, approval, todo, message or custom (required)").str("type-slug", "type_slug", "with custom: a catalog type enabled in the space").
 					str("title", "title", "title (required)").text("body", "body", "body (Markdown)").
-					doc("request", "request", "type-specific request (JSON or YAML file): question {options, allow_text}, approval {action, details}, todo {steps}, message {requires_ack}").
+					doc("request", "request", "type-specific request (JSON or YAML file): question {options, allow_text}, questions {questions: [{id, prompt, options, multi, allow_text, required, default}]}, approval {action, details}, todo {steps}, message {requires_ack}").
 					str("task", "task_id", "task it belongs to").boolean("blocks-task", "blocks_task", "block the task until a person responds").
 					str("priority", "priority", "low, normal, high or urgent").str("due-at", "due_at", "RFC 3339 due time").
 					str("expires-at", "expires_at", "RFC 3339 expiry").str("dedup-key", "dedup_key", "a repeated key returns the original action").
@@ -72,7 +72,7 @@ var typePermCols = []col{c("TYPE", "action_type"), c("SLUG", "type_slug"), c("VI
 
 // humanPermissionCmd manages who may see, create and respond to each human-action type in a space (SM-HUI-008).
 func (a *App) humanPermissionCmd() *cobra.Command {
-	const typeHelp = "ACTION-TYPE is question, approval, todo, message, or a custom type's ID or slug."
+	const typeHelp = "ACTION-TYPE is question, questions, approval, todo, message, or a custom type's ID or slug."
 	return group("permission", "Who may see, create and respond to each human-action type in a space (--space; changes need admin)", []string{"permissions"},
 		a.cmd(opts{use: "list", short: "A space's stored type permissions (types without one use the defaults)", op: "list-human-type-permissions",
 			alias: []string{"ls"}, scoped: true, view: view{items: "items", cols: typePermCols, empty: "No type permissions: viewers see, operators create and respond, any agent asks."}}),
@@ -156,7 +156,7 @@ func (a *App) humanTypeCmd() *cobra.Command {
 }
 
 func (a *App) humanPolicyCmd() *cobra.Command {
-	const atHelp = "ACTION-TYPE is question, approval, todo, message, custom or all (every type)."
+	const atHelp = "ACTION-TYPE is question, questions, approval, todo, message, custom or all (every type)."
 	const setHelp = atHelp + " The fields not given keep the stored policy of the type, or else the policy in force for it; for all " +
 		"without a stored policy they start from the policy in force for questions."
 	return group("policy", "Reminder, escalation, rate-limit and routing policies (installation defaults, or a space's with --space)", []string{"policies"},

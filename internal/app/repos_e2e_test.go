@@ -198,7 +198,7 @@ func TestSpaceRepositoriesEndToEnd(t *testing.T) {
 	}
 
 	// Agents read the same view, read only.
-	res = e.bridgeCall(ctrl.ID, ct, "spaceman_repos_list", nil)
+	res = e.bridgeCall(ctrl.ID, ct, "spaceman_repos_list", map[string]any{"view": "full"})
 	if !res.OK || !strings.Contains(string(res.Result), `"repos/api"`) || !strings.Contains(string(res.Result), upstream) {
 		t.Fatalf("repos tool: %+v", res)
 	}

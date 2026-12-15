@@ -87,8 +87,11 @@ func TestCrossSpaceRequests(t *testing.T) {
 		t.Fatalf("worker request: %+v", r)
 	}
 	res := call("alpha", "spaceman_xspace_discover", nil)
-	var ds []xspace.Destination
-	_ = json.Unmarshal(res.Result, &ds)
+	var dsPage struct {
+		Items []xspace.Destination `json:"items"`
+	}
+	_ = json.Unmarshal(res.Result, &dsPage)
+	ds := dsPage.Items
 	if !res.OK || len(ds) != 1 || ds[0].Space.ID != b.ID || !ds[0].Delegation || ds[0].Disclosure != xspace.DiscloseSummary {
 		t.Fatalf("discover: %+v", res)
 	}

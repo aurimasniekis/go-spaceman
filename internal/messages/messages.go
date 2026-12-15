@@ -39,7 +39,7 @@ type Message struct {
 	FromKind      string     `json:"from_kind" enum:"run,operator,system"`
 	FromID        string     `json:"from_id,omitempty"`
 	FromLabel     string     `json:"from_label,omitempty"`
-	ToKind        string     `json:"to_kind" enum:"run,role,control,operators"`
+	ToKind        string     `json:"to_kind" enum:"run,role,control,operators,instance" doc:"instance: to an agent instance (SpaceMan's own results, such as an event wait's), read by whichever run of it is live"`
 	ToID          string     `json:"to_id,omitempty"`
 	Kind          string     `json:"kind" enum:"message,request,reply,notification"`
 	Subject       string     `json:"subject"`
@@ -58,9 +58,20 @@ type Message struct {
 	Resolution     string     `json:"resolution,omitempty"`
 	CreatedAt      time.Time  `json:"created_at"`
 	Version        int64      `json:"version"`
+	// RoutedFrom and RouteReason say where SpaceMan had addressed the message before it routed it on, and why
+	// (ADR-0123 §9.3: an instance that ended for good with it unread).
+	RoutedFrom  string `json:"routed_from,omitempty" doc:"Where the message was addressed before SpaceMan routed it, such as instance:<id>"`
+	RouteReason string `json:"route_reason,omitempty" enum:",instance_ended" doc:"Why it was routed: instance_ended (the instance ended for good with it unread)"`
 	// Attachments are files of the space the body references (SM-ATT-001).
 	Attachments []*attachments.Attachment `json:"attachments,omitempty"`
 }
+
+// ToInstance is the to_kind of a message to an agent instance (ADR-0123 §6.2). Only SpaceMan writes one: ParseTo refuses
+// it, so an agent cannot address an instance.
+const ToInstance = "instance"
+
+// RouteInstanceEnded is the route reason of an instance message moved to control because its instance ended for good.
+const RouteInstanceEnded = "instance_ended"
 
 // OwnerKind is the attachment owner kind of messages.
 const OwnerKind = "message"
@@ -145,10 +156,12 @@ func fromRow(r db.Message) *Message {
 	return &Message{ID: r.ID, SpaceID: r.SpaceID, FromKind: r.FromKind, FromID: r.FromID, FromLabel: r.FromLabel, ToKind: r.ToKind, ToID: r.ToID,
 		Kind: r.Kind, Subject: r.Subject, Body: r.Body, CorrelationID: r.CorrelationID, ReplyTo: r.ReplyTo, State: r.State, DeliveredVia: r.DeliveredVia,
 		AvailableAt: tp(r.AvailableAt), AcknowledgedAt: tp(r.AcknowledgedAt), AcknowledgedBy: r.AcknowledgedBy, ResolvedAt: tp(r.ResolvedAt),
-		Resolution: r.Resolution, CreatedAt: time.UnixMicro(r.CreatedAt).UTC(), Version: r.Version, DeliverAt: tp(r.DeliverAt)}
+		Resolution: r.Resolution, CreatedAt: time.UnixMicro(r.CreatedAt).UTC(), Version: r.Version, DeliverAt: tp(r.DeliverAt),
+		RoutedFrom: r.RoutedFrom, RouteReason: r.RouteReason}
 }
 
-// ParseTo splits a recipient.
+// ParseTo splits a recipient an agent or operator may address. An instance is not one: only SpaceMan writes to an
+// instance (ADR-0123 §6.2).
 func ParseTo(to string) (kind, id string, err error) {
 	switch {
 	case to == "control" || to == "operators":
@@ -418,9 +431,10 @@ func (svc *Service) OperatorPending(ctx context.Context, spaceID string) (int64,
 	return svc.s.R().CountOperatorMessages(ctx, spaceID)
 }
 
-// Recipient is a run reading its messages.
+// Recipient is a run reading its messages. InstanceID is its agent instance: messages to the instance are its too.
 type Recipient struct {
 	SpaceID, RunID, Role string
+	InstanceID           string
 	Control              bool
 }
 
@@ -444,23 +458,41 @@ type HumanNotice struct {
 type Inbox struct {
 	Messages []*Message    `json:"messages"`
 	Human    []HumanNotice `json:"human_responses"`
+	// More is set by FetchPage when items beyond the page may be waiting.
+	More bool `json:"-"`
 }
+
+// FetchCap is the most waiting items of each kind one fetch reads.
+const FetchCap = 100
 
 // Fetch returns a run's waiting items and marks the stored ones available (delivered by fetching).
 func (svc *Service) Fetch(ctx context.Context, rc Recipient) (*Inbox, error) {
+	return svc.FetchPage(ctx, rc, FetchCap)
+}
+
+// FetchPage is Fetch limited to the first limit messages and the first limit human responses (oldest first). Only the
+// items it returns are marked delivered: the rest stay stored (and pending), so the notifier still notices them. More
+// says items beyond the page may be waiting.
+func (svc *Service) FetchPage(ctx context.Context, rc Recipient, limit int) (*Inbox, error) {
+	limit = min(max(limit, 1), FetchCap)
 	if svc.fetched != nil && rc.RunID != "" {
 		svc.fetched(rc.RunID)
 	}
 	out := &Inbox{Messages: []*Message{}, Human: []HumanNotice{}}
 	err := svc.s.W().TxNamed(ctx, "messages.fetch", func(tx *store.Tx) error {
-		rows, err := tx.Q.ListMessagesFor(ctx, db.ListMessagesForParams{SpaceID: rc.SpaceID, Now: micros(svc.now()), RunID: rc.RunID, Role: rc.Role, IsControl: b2i(rc.Control), Lim: 100})
+		rows, err := tx.Q.ListMessagesFor(ctx, rc.listParams(svc.now(), FetchCap))
 		if err != nil {
 			return err
 		}
+		out.More = len(rows) >= FetchCap
 		var stored []string
 		for _, r := range rows {
 			if sentBy(r, rc.RunID) {
 				continue // a run never receives its own messages (role or control broadcast)
+			}
+			if len(out.Messages) >= limit {
+				out.More = true
+				break
 			}
 			if r.State == Stored {
 				stored = append(stored, r.ID)
@@ -478,12 +510,13 @@ func (svc *Service) Fetch(ctx context.Context, rc Recipient) (*Inbox, error) {
 				}
 			}
 		}
-		ns, err := tx.Q.ListHumanNotificationsFor(ctx, db.ListHumanNotificationsForParams{SpaceID: rc.SpaceID, RunID: rc.RunID, IsControl: b2i(rc.Control), Lim: 100})
+		ns, err := tx.Q.ListHumanNotificationsFor(ctx, db.ListHumanNotificationsForParams{SpaceID: rc.SpaceID, RunID: rc.RunID, IsControl: b2i(rc.Control), Lim: FetchCap})
 		if err != nil {
 			return err
 		}
+		out.More = out.More || len(ns) >= FetchCap || len(ns) > limit
 		var pending []string
-		for _, n := range ns {
+		for _, n := range ns[:min(len(ns), limit)] {
 			h := HumanNotice{ID: n.ID, ActionID: n.ActionID, Title: n.Title, Type: n.Type, Kind: n.Kind, Outcome: n.Outcome, At: time.UnixMicro(n.CreatedAt).UTC()}
 			if n.RouteReason != "" {
 				h.OriginalRun, h.RequesterRole, h.RoutedFrom, h.RouteReason = n.OriginalRun, n.RequesterRole, n.RoutedFrom, n.RouteReason
@@ -538,9 +571,17 @@ func (svc *Service) AckRun(ctx context.Context, actor audit.Actor, rc Recipient,
 	})
 }
 
+// listParams selects the due messages addressed to the recipient (at most lim).
+func (rc Recipient) listParams(now time.Time, lim int64) db.ListMessagesForParams {
+	return db.ListMessagesForParams{SpaceID: rc.SpaceID, Now: micros(now), RunID: rc.RunID, Role: rc.Role, IsControl: b2i(rc.Control),
+		InstanceID: rc.InstanceID, Lim: lim}
+}
+
 // addressedTo reports whether a run is a recipient of a message.
 func addressedTo(m db.Message, rc Recipient) bool {
 	switch m.ToKind {
+	case ToInstance:
+		return rc.InstanceID != "" && m.ToID == rc.InstanceID
 	case "run":
 		return m.ToID == rc.RunID
 	case "role":
@@ -555,9 +596,10 @@ func addressedTo(m db.Message, rc Recipient) bool {
 // by it) or a human response that wakes it and needs a notice (the predicate notify uses: pending and due, or fetched
 // before the run started and never acknowledged). since is the run's start; zero leaves the inherit case out. Control
 // idle stop leaves such a run running (ADR-0056).
-func (svc *Service) Waiting(ctx context.Context, spaceID, runID, role string, control bool, since time.Time) (bool, error) {
+func (svc *Service) Waiting(ctx context.Context, rc Recipient, since time.Time) (bool, error) {
+	spaceID, runID, control := rc.SpaceID, rc.RunID, rc.Control
 	q := svc.s.R()
-	msgs, err := q.ListMessagesFor(ctx, db.ListMessagesForParams{SpaceID: spaceID, Now: micros(svc.now()), RunID: runID, Role: role, IsControl: b2i(control), Lim: 100})
+	msgs, err := q.ListMessagesFor(ctx, rc.listParams(svc.now(), 100))
 	if err != nil {
 		return false, err
 	}
@@ -581,8 +623,9 @@ func (svc *Service) Waiting(ctx context.Context, spaceID, runID, role string, co
 // Unacknowledged returns, oldest first, when each message waiting for a run's acknowledgement started waiting: due
 // messages to it (not sent by it) that are stored or available, from the time they became available, or from when they
 // were created (or became due) if they never were. At most 100 are read. The control watchdog uses it (ADR-0099).
-func (svc *Service) Unacknowledged(ctx context.Context, spaceID, runID, role string, control bool) ([]time.Time, error) {
-	msgs, err := svc.s.R().ListMessagesFor(ctx, db.ListMessagesForParams{SpaceID: spaceID, Now: micros(svc.now()), RunID: runID, Role: role, IsControl: b2i(control), Lim: 100})
+func (svc *Service) Unacknowledged(ctx context.Context, rc Recipient) ([]time.Time, error) {
+	runID := rc.RunID
+	msgs, err := svc.s.R().ListMessagesFor(ctx, rc.listParams(svc.now(), 100))
 	if err != nil {
 		return nil, err
 	}
@@ -813,4 +856,95 @@ func (svc *Service) OperatorUnread(ctx context.Context, spaces []string) (int64,
 func spaceList(ids []string) string {
 	b, _ := json.Marshal(ids)
 	return string(b)
+}
+
+// SystemMessage is a message SpaceMan writes itself (ADR-0123 §6.3): from the system, never from an agent.
+type SystemMessage struct {
+	// From is the sender (Kind "system"; ID and Label name the part of SpaceMan that wrote it).
+	From From
+	// ToKind is control, operators, run or instance; ToID the run or instance ID.
+	ToKind, ToID  string
+	Subject, Body string
+	// DedupKey makes it at most one per key and sender: a repeat returns the first message's ID.
+	DedupKey string
+}
+
+// SendSystemTx writes a system message inside the caller's transaction, so it exists exactly when the change it reports
+// commits, and wakes the notifier after the commit. A message with the same sender and dedup key is returned instead
+// of a new one (created=false).
+func (svc *Service) SendSystemTx(ctx context.Context, tx *store.Tx, spaceID string, m SystemMessage) (id string, created bool, err error) {
+	if m.From.Kind != "system" {
+		return "", false, errors.New("messages: a system message comes from the system")
+	}
+	switch m.ToKind {
+	case "control", "operators":
+		m.ToID = ""
+	case "run", ToInstance:
+		if m.ToID == "" {
+			return "", false, errors.New("messages: a message to a run or an instance names it")
+		}
+	default:
+		return "", false, errors.New("messages: unknown recipient kind " + m.ToKind)
+	}
+	if m.DedupKey != "" {
+		ex, err := tx.Q.GetMessageByDedup(ctx, db.GetMessageByDedupParams{SpaceID: spaceID, FromKind: m.From.Kind, FromID: m.From.ID, DedupKey: m.DedupKey})
+		if err == nil {
+			return ex.ID, false, nil
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return "", false, err
+		}
+	}
+	id = ids.New(ids.Message)
+	if err := tx.Q.InsertMessage(ctx, db.InsertMessageParams{ID: id, SpaceID: spaceID, FromKind: m.From.Kind, FromID: m.From.ID, FromLabel: m.From.Label,
+		ToKind: m.ToKind, ToID: m.ToID, Kind: "notification", Subject: m.Subject, Body: m.Body, DedupKey: m.DedupKey, CreatedAt: tx.NowMicros()}); err != nil {
+		return "", false, err
+	}
+	if err := svc.changes.Record(ctx, tx, spaceID, "message", id, "created", 1); err != nil {
+		return "", false, err
+	}
+	to := m.ToKind
+	if m.ToID != "" {
+		to += ":" + m.ToID
+	}
+	if _, err := svc.audit.Append(ctx, tx, audit.Event{Actor: audit.Actor{Type: audit.ActorSystem, ID: m.From.ID}, Action: "message.sent",
+		Target: audit.Target{Type: "message", ID: id}, Details: map[string]any{"space_id": spaceID, "to": to, "kind": "notification"}}); err != nil {
+		return "", false, err
+	}
+	if svc.Kick != nil {
+		tx.AfterCommit(svc.Kick)
+	}
+	return id, true, nil
+}
+
+// RouteInstanceToControlTx moves the messages to an agent instance that no run of it acknowledged to control, inside the
+// caller's transaction: the instance ended for good (ADR-0123 §9.3), so no run of it will read them. Each starts over
+// as stored for control, with RoutedFrom instance:<id> and the reason. It returns how many moved.
+func (svc *Service) RouteInstanceToControlTx(ctx context.Context, tx *store.Tx, spaceID, instanceID, reason string) (int, error) {
+	rows, err := tx.Q.ListUnreadInstanceMessages(ctx, db.ListUnreadInstanceMessagesParams{SpaceID: spaceID, ToID: instanceID})
+	if err != nil || len(rows) == 0 {
+		return 0, err
+	}
+	moved := 0
+	for _, m := range rows {
+		n, err := tx.Q.RouteMessageToControl(ctx, db.RouteMessageToControlParams{RoutedFrom: ToInstance + ":" + instanceID, RouteReason: reason, ID: m.ID,
+			Version: m.Version})
+		if err != nil {
+			return moved, err
+		}
+		if n == 0 {
+			continue
+		}
+		moved++
+		if err := svc.changes.Record(ctx, tx, spaceID, "message", m.ID, "updated", m.Version+1); err != nil {
+			return moved, err
+		}
+		if _, err := svc.audit.Append(ctx, tx, audit.Event{Actor: audit.System, Action: "message.routed", Target: audit.Target{Type: "message", ID: m.ID},
+			Details: map[string]any{"space_id": spaceID, "from": ToInstance + ":" + instanceID, "to": "control", "reason": reason}}); err != nil {
+			return moved, err
+		}
+	}
+	if moved > 0 && svc.Kick != nil {
+		tx.AfterCommit(svc.Kick)
+	}
+	return moved, nil
 }

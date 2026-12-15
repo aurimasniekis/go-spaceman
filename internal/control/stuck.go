@@ -21,6 +21,7 @@ import (
 //     it, or nothing woke the run);
 //   - the run is idle (its turn ended) with an account-level failure class (runs.failure) and no running task for that long.
 //
+// A run whose instance has an open event wait is not flagged for the failure (waiting_for_event, ADR-0123 §9.2); its timeout bounds it.
 // A limit with no known reset is never flagged: nothing says when it should have ended.
 
 // stuckMark is one run's current episode of either kind. It lives in the watchdog's memory only, like a hand-back
@@ -80,7 +81,7 @@ func (w *Watchdog) stuckRun(ctx context.Context, spaceID string, r *fleet.Run, t
 			l.Kind, mins(now.Sub(l.Since)), mins(now.Sub(*l.ResetsAt)))
 		// The limit's own first sighting is stored with the run: the key survives a restart of central.
 		dedup = "worker-stuck:" + r.ID + ":limit:" + class + ":" + strconv.FormatInt(since.UnixMicro(), 10)
-	case accountClasses[r.Failure] && (r.Status == "idle" || r.Status == "done") && (t == nil || t.Status != queue.Running):
+	case accountClasses[r.Failure] && (r.Status == "idle" || r.Status == "done") && (t == nil || t.Status != queue.Running) && !waitingForEvent(r):
 		// A run whose task is running is the hand-back check's: its notice names the class.
 		what, class = "failure", r.Failure
 		w.mu.Lock()

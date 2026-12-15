@@ -10,7 +10,7 @@ import { typeLabel } from './badges'
 
 type TypePermission = Schemas['HumanTypePermission']
 
-const BUILTIN = ['question', 'approval', 'todo', 'message'] as const
+const BUILTIN = ['question', 'questions', 'approval', 'todo', 'message'] as const
 const permKey = (spaceId: string) => ['human-type-permissions', spaceId] as const
 
 /**

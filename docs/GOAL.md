@@ -257,6 +257,7 @@ Each requirement is a single obligation. Its status lives in `docs/TRACEABILITY.
 - SM-EVT-017 UI: catalog, variables, custom editor, schema and prompt preview, sample-event testing, resulting-inbox preview, delivery history, quarantine, replay.
 - SM-EVT-018 API and Terraform manage connections, templates and subscriptions.
 - SM-EVT-019 Direct GitHub webhooks, if added, validate signatures and dedup. They do not replace Pulse/NATS.
+- SM-EVT-020 An agent can wait on an event its space receives, with a timeout, without polling; the wait is durable in central and resolves once (ADR-0123).
 
 ### SM-QUEUE — Execution queue and preemption
 - SM-QUEUE-001 One explicit effective order. Priority and policy set the initial insertion. Operator sorting is authoritative.

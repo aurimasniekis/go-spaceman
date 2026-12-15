@@ -301,6 +301,10 @@ var LimitRanges = map[string][2]int64{
 	"usage_limit_switch_back": {0, 1},
 	// Minutes a run idles at a transient API error before its retry prompt (ADR-0111; 0: never).
 	"usage_limit_failure_retry_after_minutes": {0, 240},
+	// Event waits (ADR-0123 §8).
+	"event_wait_max_minutes":   {1, 10080},
+	"event_waits_per_instance": {1, 100},
+	"event_waits_per_space":    {1, 1000},
 }
 
 // TerminalLimitFloor is the smallest value other than 0 that the terminal_cols and terminal_rows limits accept.
@@ -327,7 +331,8 @@ func (c *Config) LimitValues() map[string]int64 {
 		"usage_limit_max_wait_hours": l.UsageLimitMaxWaitHours, "usage_limit_notify_after_hours": l.UsageLimitNotifyAfterHours,
 		"usage_limit_wait_if_reset_within": l.UsageLimitWaitIfResetWithin, "usage_limit_switch_max_per_day": l.UsageLimitSwitchMaxPerDay,
 		"usage_limit_min_headroom_percent": l.UsageLimitMinHeadroomPercent, "usage_limit_switch_back": l.UsageLimitSwitchBack,
-		"usage_limit_failure_retry_after_minutes": l.UsageLimitFailureRetryAfterMinutes}
+		"usage_limit_failure_retry_after_minutes": l.UsageLimitFailureRetryAfterMinutes,
+		"event_wait_max_minutes":                  l.EventWaitMaxMinutes, "event_waits_per_instance": l.EventWaitsPerInstance, "event_waits_per_space": l.EventWaitsPerSpace}
 }
 
 func (v *validator) limits(c *Config) {

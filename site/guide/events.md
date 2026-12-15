@@ -42,6 +42,7 @@ its `issues_opened` fixture.
 | `github-pr-review` | `pull_request_review.submitted` | submitted reviews: approved, changes requested, commented | normal | `github:<repo>#<number>` |
 | `github-pr-review-comment` | `pull_request_review_comment.created` | new inline comments on a pull request's diff | normal | `github:<repo>#<number>` |
 | `github-workflow-run` | `workflow_run.completed` | completed GitHub Actions runs; by default only `failure`, `timed_out`, `cancelled`, `startup_failure` | high | `github:<repo>@<head sha>` |
+| `github-workflow-run-progress` | `workflow_run.*` | every workflow run action (requested, in_progress, completed), **facts only**: it never makes an inbox item; it only tells event waits (`spaceman_wait_for`) that a re-run is underway, so a wait does not report the previous attempt's conclusion. Subscribe it next to `github-workflow-run` | none | none |
 | `github-check-suite` | `check_suite.completed` | completed check suites of any CI app; the same default conclusions | high | `github:<repo>@<head sha>` |
 
 Variables:
@@ -213,7 +214,10 @@ patterns, every placeholder of a variable (`vars.<name>` in double braces) must 
 operator. **Copy from a template** starts from a published template's definition. **Test against a sample event**
 runs the server's preview (the same validation the subscription gets) with a sample subject and payload and shows the
 resulting inbox item or why the event would be filtered or quarantined. The subscription page shows a custom
-definition read-only under **Definition**. The editor is a validated JSON text editor, not a field-by-field form.
+definition read-only under **Definition**. A definition may set `"facts_only": true`: its events are still recorded
+(they feed event waits for pull requests and CI runs) but never make an inbox item, and each delivery shows as filtered
+with the reason "facts only (event waits)". A facts-only subscription cannot satisfy a wait on a plain `event` subject,
+which needs accepted deliveries. The editor is a validated JSON text editor, not a field-by-field form.
 
 <Shot name="events-subscribe-custom" alt="Subscribe dialog in custom-definition mode: a JSON definition, a variable value and an accepted sample-event preview" caption="Subscribing with a custom definition" />
 
@@ -221,6 +225,25 @@ Each subscription has its own **durable consumer**, so two spaces subscribed to 
 The subscription page shows the exact **Pulse grant** it needs; the Pulse operator adds it for SpaceMan's client.
 
 <Shot name="events-subscription" alt="Subscription page with its subject, durable, grant and three deliveries, one filtered" caption="Deliveries: accepted and filtered events" />
+
+## Event waits and coverage
+
+[Agents can wait for events](./event-waits) that a space's subscriptions deliver. A wait is accepted only when an enabled
+subscription covers its subject and repository, and what a wait sees depends on its kind:
+
+- **The fixed GitHub kinds** (`workflow_run`, `check_suite`, `pull_request`, `pull_request_review`) see every accepted and
+  every filtered event within the subscription's repository scope. A failure-only CI subscription therefore still lets a
+  wait see a successful run. Filtered events become **facts** only: they never make an inbox item, and each delivery shows
+  as filtered.
+- **The generic `event` kind** sees only the events the subscription **accepted**, with all of its filters, so a wait
+  cannot reveal an event the subscription drops.
+
+An owner or repository scope covers its repositories. An account-wide subscription (no repository or owner variable)
+covers a repository only after the space has seen an event of that repository through it in the last 30 days.
+Disabling, deleting or changing a subscription so that it no longer covers an open wait resolves the wait as `uncovered`,
+unless another subscription still covers it. The `github-workflow-run-progress` template is facts-only: it tells event
+waits when a workflow run is underway, including a re-run, and never makes an item. A custom definition can be facts-only
+too, with `"facts_only": true`.
 
 ## Durable or core NATS delivery
 

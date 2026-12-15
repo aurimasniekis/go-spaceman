@@ -69,7 +69,7 @@ func TestScheduledDelivery(t *testing.T) {
 	}
 	check := func(label string, wantWaiting bool) {
 		t.Helper()
-		if w, err := f.svc.Waiting(f.ctx, "spc_a", "run_01ffffffffffffffffffffffff", "control", true, time.Time{}); err != nil || w != wantWaiting {
+		if w, err := f.svc.Waiting(f.ctx, Recipient{SpaceID: "spc_a", RunID: "run_01ffffffffffffffffffffffff", Role: "control", Control: true}, time.Time{}); err != nil || w != wantWaiting {
 			t.Fatalf("%s: waiting %v %v", label, w, err)
 		}
 	}
@@ -260,9 +260,9 @@ func TestScheduleTools(t *testing.T) {
 	code(t, call(pc, "spaceman_message_send", map[string]any{"to": "control", "subject": "x", "deliver_at": "tomorrow"}, nil), apperr.CodeInvalid)
 	code(t, call(pc, "spaceman_message_send", map[string]any{"to": "control", "subject": "x", "delay": "30s"}, nil), apperr.CodeInvalid)
 	var a, b Message
-	must(t, call(pc, "spaceman_message_send", map[string]any{"to": "control", "subject": "In 6h", "delay": "6h"}, &a))
+	must(t, call(pc, "spaceman_message_send", map[string]any{"view": "full", "to": "control", "subject": "In 6h", "delay": "6h"}, &a))
 	at := f.clk.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)
-	must(t, call(pc, "spaceman_message_send", map[string]any{"to": "control", "subject": "At", "deliver_at": at}, &b))
+	must(t, call(pc, "spaceman_message_send", map[string]any{"view": "full", "to": "control", "subject": "At", "deliver_at": at}, &b))
 	if a.DeliverAt == nil || !a.DeliverAt.Equal(f.clk.Now().Add(6*time.Hour)) || b.DeliverAt == nil || b.DeliverAt.UTC().Format(time.RFC3339) != at {
 		t.Fatalf("scheduled %+v / %+v", a.DeliverAt, b.DeliverAt)
 	}
@@ -280,7 +280,7 @@ func TestScheduleTools(t *testing.T) {
 		}
 	}
 	var c Message
-	must(t, call(pc, "spaceman_message_cancel", map[string]any{"message_id": a.ID}, &c))
+	must(t, call(pc, "spaceman_message_cancel", map[string]any{"view": "full", "message_id": a.ID}, &c))
 	if c.State != Resolved {
 		t.Fatalf("cancel %+v", c)
 	}

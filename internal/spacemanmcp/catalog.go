@@ -15,6 +15,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/aurimasniekis/go-spaceman/internal/agenttools"
 	"github.com/aurimasniekis/go-spaceman/internal/api"
 )
 
@@ -59,6 +60,17 @@ type Tool struct {
 	Body, BodyRequired bool
 	// IfMatch is set when the operation takes If-Match; IfMatchRequired when it must.
 	IfMatch, IfMatchRequired bool
+	// Shape is set when the tool takes the view arguments (view, fields): a read of a list or of one object with an id.
+	// ListKey is the response's array key for a list. Paged is set when the executor pages the list (limit, cursor), and
+	// Capped when the API caps the rows it returns, so that the count is a lower bound.
+	Shape, Paged, Capped bool
+	ListKey              string
+	// Ordered is set when the executor pages the list in the API's own order (every paged list but the keysetLists). APILimit is the
+	// limit the executor sends the API of a Paged list that takes one (the API's maximum), and Window the rows the API
+	// returns at most: a capped list reaches no further. Fields are the names the API's schema gives a row.
+	Ordered          bool
+	APILimit, Window int
+	Fields           []string
 	// Idempotent operations take an Idempotency-Key, which the executor derives from the call.
 	Idempotent bool
 }
@@ -176,6 +188,9 @@ type operation struct {
 		Required    bool   `json:"required"`
 		Schema      any    `json:"schema"`
 	} `json:"parameters"`
+	Responses map[string]struct {
+		Content map[string]map[string]any `json:"content"`
+	} `json:"responses"`
 	RequestBody *struct {
 		Required bool                      `json:"required"`
 		Content  map[string]map[string]any `json:"content"`
@@ -193,6 +208,30 @@ func newTool(op operation, method, path string, rule api.Rule, e Entry, componen
 	}
 	props := map[string]any{}
 	var required []string
+	if method == "GET" && (e.Class == Read || e.Class == SensitiveRead) {
+		var hasID bool
+		t.ListKey, hasID, t.Fields = responseShape(op, components)
+		t.Shape = t.ListKey != "" || hasID
+		queried := map[string]bool{}
+		var apiMax int
+		for _, p := range op.Parameters {
+			if p.In == "query" {
+				queried[p.Name] = true
+				if m, _ := p.Schema.(map[string]any); p.Name == ArgLimit && m != nil {
+					if f, ok := m["maximum"].(float64); ok {
+						apiMax = int(f)
+					}
+				}
+			}
+		}
+		t.Paged = t.ListKey != "" && (!queried[ArgCursor] || !queried[ArgLimit])
+		t.Ordered = t.Paged && !keysetLists[op.OperationID]
+		if t.Paged && queried[ArgLimit] {
+			// The API returns at most its limit of rows: ask for all it can give, and count them as a lower bound.
+			t.Capped, t.APILimit = true, apiMax
+			t.Window = apiMax
+		}
+	}
 	add := func(name string, schema any, req bool) error {
 		if _, dup := props[name]; dup {
 			return fmt.Errorf("argument %q appears twice", name)
@@ -206,6 +245,9 @@ func newTool(op operation, method, path string, rule api.Rule, e Entry, componen
 	for _, p := range op.Parameters {
 		switch p.In {
 		case "path", "query":
+			if t.Paged && p.In == "query" && (p.Name == ArgLimit || p.Name == ArgCursor) {
+				continue // the executor pages the list: its limit and cursor replace the API's
+			}
 			s, err := inline(p.Schema, components, 0)
 			if err != nil {
 				return nil, err
@@ -267,6 +309,26 @@ func newTool(op operation, method, path string, rule api.Rule, e Entry, componen
 			return nil, err
 		}
 	}
+	if t.Shape {
+		if err := add(ArgView, map[string]any{"type": "string", "enum": []string{ViewSimple, ViewAdvanced}, "default": ViewSimple,
+			"description": "simple (default): ids, names, status, kind and dates only; advanced: every field of the API's object"}, false); err != nil {
+			return nil, err
+		}
+		if err := add(ArgFields, map[string]any{"type": "array", "items": map[string]any{"type": "string"},
+			"description": "an allow-list of top-level field names to return instead of the view's fields (the id is always kept); unknown names are refused"}, false); err != nil {
+			return nil, err
+		}
+	}
+	if t.Paged {
+		if err := add(ArgLimit, map[string]any{"type": "integer", "minimum": 1, "maximum": agenttools.MaxPageSize,
+			"description": "rows per page: default 20, at most 100"}, false); err != nil {
+			return nil, err
+		}
+		if err := add(ArgCursor, map[string]any{"type": "string",
+			"description": "next_cursor from the previous page; use it with the same other arguments. A row that stays in the list for the whole walk is returned exactly once"}, false); err != nil {
+			return nil, err
+		}
+	}
 	sort.Strings(required)
 	schema := map[string]any{"type": "object", "properties": props, "additionalProperties": false}
 	if len(required) > 0 {
@@ -276,11 +338,30 @@ func newTool(op operation, method, path string, rule api.Rule, e Entry, componen
 	if t.InputSchema, err = json.Marshal(schema); err != nil {
 		return nil, err
 	}
-	t.Description = describe(op, e, t.IfMatchRequired)
+	t.Description = describe(op, e, t.IfMatchRequired, t.hint())
 	return t, nil
 }
 
-func describe(op operation, e Entry, ifMatchRequired bool) string {
+// hint ends the description of a tool that takes the view arguments.
+func (t *Tool) hint() string {
+	if !t.Shape {
+		return ""
+	}
+	h := shapeHint
+	if t.Ordered {
+		h += " Pages in the API's own order (limit, cursor): if the list is reordered between pages, a row may be skipped or repeated."
+	}
+	if t.Capped {
+		if t.Window > 0 {
+			h += fmt.Sprintf(" The API returns at most %d rows, so total_at_least is a lower bound and the rest is out of reach: narrow with the filters.", t.Window)
+		} else {
+			h += " The API caps the rows it returns, so total_at_least is a lower bound: narrow with the filters."
+		}
+	}
+	return h
+}
+
+func describe(op operation, e Entry, ifMatchRequired bool, hint string) string {
 	d := strings.TrimSpace(op.Summary)
 	if desc := strings.TrimSpace(op.Description); desc != "" {
 		if d != "" {
@@ -295,10 +376,10 @@ func describe(op operation, e Entry, ifMatchRequired bool) string {
 		d += ". Requires if_match: the resource's current version (read it first), or the call is refused with 428"
 	}
 	prefix := "[SpaceMan · " + string(e.Class) + "] "
-	if len(prefix)+len(d) > maxDescription {
-		d = truncateUTF8(d, maxDescription-len(prefix)-len("…")) + "…"
+	if len(prefix)+len(d)+len(hint) > maxDescription {
+		d = truncateUTF8(d, maxDescription-len(prefix)-len(hint)-len("…")) + "…"
 	}
-	return prefix + d
+	return prefix + d + hint
 }
 
 func truncateUTF8(s string, n int) string {
