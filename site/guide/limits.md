@@ -50,7 +50,7 @@ it comes from and where SpaceMan enforces it.
 | Longest event wait (`event_wait_max_minutes`) | 1,440 (24 h) | 1–10,080 | the longest timeout an agent may ask for when it waits for a CI result, pull request event or subscribed event; open waits keep their deadline when it is lowered | the event wait tools |
 | Open event waits per agent (`event_waits_per_instance`) | 10 | 1–100 | open event waits one agent instance may have at once; a new wait beyond it is refused | the event wait tools |
 | Open event waits per space (`event_waits_per_space`) | 100 | 1–1,000 | open event waits all agents of the space may have at once | the event wait tools |
-| Event waits created per agent per hour | 60 | fixed | waits one agent instance may create in a sliding hour; beyond it the call is refused until an hour has passed | the event wait tools |
+| Event waits created per agent per hour | 60 | fixed | waits one agent instance may create in any sliding hour (at most 60 in the last 60 minutes); beyond it the call is refused until an earlier wait leaves that hour | the event wait tools |
 | Launch headroom gate (`usage_limit_min_headroom_percent`) | 0 (off) | 0–100 | a new agent (a launch or a fresh resume) does not start on an account when a window with known usage has less than this percentage free; it uses the next eligible account of its pool, or the launch is refused until the earliest reset (an account with no known usage is not refused; running agents are never moved) | launches and resumes |
 
 Some limits are set elsewhere and only shown here: the node's **capacity** (the node agent's `capacity` setting, shared
