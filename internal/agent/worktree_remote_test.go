@@ -275,3 +275,116 @@ func TestRemoteFlightWaiterContextEnds(t *testing.T) {
 		t.Fatalf("the call did not finish for the others: %v %v", c, err)
 	}
 }
+
+// ADR-0107 decision 9: removals waiting on one shared fetch that fails are each refused as fetch_failed, none is
+// removed, and the failure is not kept for a later removal.
+func TestRemoveWorktreeSharedFetchFailureRefusesEveryWaiter(t *testing.T) {
+	g := newRemoteGit(t)
+	e := newRmEnv(t)
+	const n = 4
+	dirs := make([]string, n)
+	names := make([]string, n)
+	for i := range n {
+		names[i] = "spaceman-w" + string(rune('a'+i))
+		dirs[i] = e.worktree(t, "spaceman/w"+string(rune('a'+i)), true)
+	}
+	g.reset()
+	g.set(t, "delay", "0.5", true) // every removal arrives while the one fetch runs
+	g.set(t, "fail", "", true)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() { _, errs[i] = e.remove(names[i]) })
+	}
+	wg.Wait()
+	for i := range n {
+		wantRefused(t, errs[i], RefuseFetch)
+		mustExist(t, filepath.Join(dirs[i], "work.txt"))
+	}
+	if f := g.count("fetch"); f != 1 {
+		t.Fatalf("%d removals ran %d fetches, want 1", n, f)
+	}
+
+	// The failure is not shared with a later removal: once the remote is back, it fetches again and succeeds.
+	g.set(t, "fail", "", false)
+	g.set(t, "delay", "", false)
+	if _, err := e.remove(names[0]); err != nil {
+		t.Fatalf("after the remote came back: %v", err)
+	}
+	if f := g.count("fetch"); f != 2 {
+		t.Fatalf("%d fetches, want 2", f)
+	}
+}
+
+// ADR-0107 decision 9: the last re-check, the git worktree remove and the prune run one at a time per repository, though
+// the removals reach that step together; and the removal happens inside the serial section.
+func TestRemoveWorktreeSerialHookRunsOneAtATime(t *testing.T) {
+	newRemoteGit(t)
+	e := newRmEnv(t)
+	const n = 5
+	names := make([]string, n)
+	dirs := make([]string, n)
+	for i := range n {
+		names[i] = "spaceman-s" + string(rune('a'+i))
+		dirs[i] = e.worktree(t, "spaceman/s"+string(rune('a'+i)), true)
+	}
+	g, err := newProjectGit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var (
+		mu       sync.Mutex // the serial section itself
+		meta     sync.Mutex // the bookkeeping below
+		active   int
+		maxSeen  int
+		entered  int
+		repoDirs = map[string]bool{}
+	)
+	hooks := removalHooks{
+		fetch: func(ctx context.Context, repoDir string) ([]string, error) {
+			return e.a.removalTips(ctx, g, e.spaceID, repoDir, e.src)
+		},
+		claim: func(context.Context, string) (func(), error) { return func() {}, nil },
+		serial: func(repoDir string) func() {
+			mu.Lock()
+			meta.Lock()
+			active++
+			entered++
+			maxSeen = max(maxSeen, active)
+			repoDirs[repoDir] = true
+			meta.Unlock()
+			time.Sleep(50 * time.Millisecond) // long enough for the others to pile up at the lock
+			return func() {
+				meta.Lock()
+				active--
+				meta.Unlock()
+				mu.Unlock()
+			}
+		},
+	}
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			_, errs[i] = removeWorktreeSafely(context.Background(), g, worktreeRemoval{Space: e.space, Repo: "repos/api", Name: names[i]}, hooks)
+		})
+	}
+	wg.Wait()
+	for i := range n {
+		if errs[i] != nil {
+			t.Errorf("%s: %v", names[i], errs[i])
+		}
+		if _, err := os.Lstat(dirs[i]); !os.IsNotExist(err) {
+			t.Errorf("%s is still there: %v", names[i], err)
+		}
+	}
+	if entered != n || maxSeen != 1 {
+		t.Fatalf("serial section entered %d times (want %d), at most %d at once (want 1)", entered, n, maxSeen)
+	}
+	if len(repoDirs) != 1 {
+		t.Fatalf("serial hook saw %d repository folders, want 1: %v", len(repoDirs), repoDirs)
+	}
+	if list := gitRun(t, e.repo, "worktree", "list", "--porcelain"); strings.Count(list, "worktree ") != 1 {
+		t.Fatalf("git still lists worktrees:\n%s", list)
+	}
+}
