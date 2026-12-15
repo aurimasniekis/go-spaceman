@@ -306,6 +306,47 @@ func TestTimeoutAndDeadlines(t *testing.T) {
 	}
 }
 
+// A wait that times out while its subscription's source is failing names the subscription, its connection and the last
+// error (URLs redacted) in the outcome and in the message; a healthy source adds nothing.
+func TestTimedOutNamesFailingConnection(t *testing.T) {
+	t.Parallel()
+	state, last := "error", "connection: dial nats://user:secret@broker.internal:4222: refused"
+	x := newWFX(t, Options{SourceState: func(id string) (string, string) {
+		if id != "sub_ci" {
+			return "running", ""
+		}
+		return state, last
+	}})
+	a := x.create("ins_1", bySHA('a')).Wait
+	x.clk.Advance(31 * time.Minute)
+	if n, err := x.svc.Due(x.ctx); n != 1 || err != nil {
+		t.Fatalf("due: %d %v", n, err)
+	}
+	w := x.get(a.ID)
+	if len(w.Outcome.Failing) != 1 {
+		t.Fatalf("failing: %+v", w.Outcome)
+	}
+	f := w.Outcome.Failing[0]
+	if f.Subscription != "ci" || f.Connection != "p" || f.State != "error" || strings.Contains(f.Error, "secret") || strings.Contains(f.Error, "broker") ||
+		!strings.Contains(f.Error, "<url>") {
+		t.Fatalf("issue: %+v", f)
+	}
+	_, body := RenderResult(w)
+	if !strings.Contains(body, "Not delivering: subscription `ci`, connection `p`, state `error`, last error") || strings.Contains(body, "secret") {
+		t.Fatalf("body:\n%s", body)
+	}
+
+	state, last = "running", ""
+	b := x.create("ins_1", bySHA('b')).Wait
+	x.clk.Advance(31 * time.Minute)
+	if _, err := x.svc.Due(x.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if g := x.get(b.ID); len(g.Outcome.Failing) != 0 {
+		t.Fatalf("healthy source reported: %+v", g.Outcome.Failing)
+	}
+}
+
 // A later run of a path entry's file that fails fails the wait, and the outcome names that run beside the entry's first.
 func TestPathEntryLaterFailureIsInRuns(t *testing.T) {
 	t.Parallel()

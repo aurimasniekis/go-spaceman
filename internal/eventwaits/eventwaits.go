@@ -64,6 +64,10 @@ type Options struct {
 	Kick func()
 	// LimitsFor returns a space's wait limits; a zero field keeps its default (nil: DefaultLimits).
 	LimitsFor func(ctx context.Context, spaceID string) Limits
+	// SourceState returns a subscription's runtime state (running, error, stopped, ...) and its last error text, as the
+	// ingestion manager last saw them (nil: unknown, nothing is added to a result). The error text is shown to the agent
+	// only after redact.
+	SourceState func(subscriptionID string) (state, lastError string)
 }
 
 // Service records facts and holds waits.
