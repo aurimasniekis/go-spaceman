@@ -5275,6 +5275,12 @@
             "format": "int64",
             "type": "integer"
           },
+          "failing": {
+            "items": {
+              "$ref": "#/components/schemas/EventwaitsSourceIssue"
+            },
+            "type": "array"
+          },
           "lookback": {
             "type": "boolean"
           },
@@ -5387,6 +5393,27 @@
         "required": [
           "kind",
           "object_id"
+        ],
+        "type": "object"
+      },
+      "EventwaitsSourceIssue": {
+        "additionalProperties": false,
+        "properties": {
+          "connection": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "subscription": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "subscription"
         ],
         "type": "object"
       },

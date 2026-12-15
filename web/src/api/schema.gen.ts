@@ -7348,6 +7348,7 @@ export interface components {
             event?: components["schemas"]["EventwaitsEventSeen"];
             /** Format: int64 */
             expected?: number;
+            failing?: components["schemas"]["EventwaitsSourceIssue"][];
             lookback?: boolean;
             paused?: string[];
             pull_request?: components["schemas"]["EventwaitsSeen"];
@@ -7382,6 +7383,12 @@ export interface components {
             received_at?: number;
             status?: string;
             subscription_id?: string;
+        };
+        EventwaitsSourceIssue: {
+            connection?: string;
+            error?: string;
+            state?: string;
+            subscription: string;
         };
         EventwaitsWait: {
             /**
