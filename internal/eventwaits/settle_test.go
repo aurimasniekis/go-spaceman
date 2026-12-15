@@ -274,9 +274,12 @@ func TestCancelSpace(t *testing.T) {
 	x := newWFX(t, Options{})
 	fm := &fakeMessages{}
 	x.svc.o.Messages = fm
+	x.exec(`INSERT INTO spaces (id, slug, name, node_id, state, workdir, created_at, created_by, updated_at) VALUES ('spc_b', 'bbb', 'B', 'nod_1', 'active', 'b', 0, 't', 0)`)
 	a := x.create("ins_e", bySHA('a')).Wait
 	b := x.create("ins_w", bySHA('a')).Wait
-	x.exec(runRow("run_w", "worker", "running")) // a live run does not keep a wait of an archived space
+	other := x.create("ins_o", bySHA('c'))
+	x.exec("UPDATE event_waits SET space_id = 'spc_b' WHERE id = '" + other.Wait.ID + "'") // a wait of space B, still open
+	x.exec(runRow("run_w", "worker", "running"))                                           // a live run does not keep a wait of an archived space
 	n, err := x.svc.CancelSpace(x.ctx, "spc_a")
 	if err != nil || n != 2 {
 		t.Fatalf("cancelled %d, err %v, want 2", n, err)
@@ -286,6 +289,9 @@ func TestCancelSpace(t *testing.T) {
 		if got.State != StateCancelled || got.EndReason != "space_archived" || got.MessageID != "" {
 			t.Fatalf("wait %s: state %s, end reason %q, message %q", w.ID, got.State, got.EndReason, got.MessageID)
 		}
+	}
+	if got, err := x.svc.Get(x.ctx, "spc_b", other.Wait.ID); err != nil || !got.Open() {
+		t.Fatalf("other space's wait: state %v, err %v, want still open", got, err)
 	}
 	if sent, _ := fm.snapshot(); len(sent) != 0 {
 		t.Fatalf("results sent: %v", sent)

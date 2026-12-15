@@ -18,12 +18,14 @@ const STATE: Record<WaitState, { label: string; color: string }> = {
 }
 
 // The end reasons a cancelled wait can carry (internal/eventwaits): operator (the HTTP API), agent and control (the agent
-// tools) and ended (the instance ended for good, settle.go). Anything else reads as its own words.
+// tools), ended (the instance ended for good, settle.go) and space_archived (the space was archived, settle.go). Anything
+// else reads as its own words.
 const CANCELLED_BY: Record<string, string> = {
   operator: 'cancelled by an operator',
   agent: 'cancelled by the agent',
   control: 'cancelled by control',
   ended: "cancelled: the agent's session ended",
+  space_archived: 'cancelled: the space was archived',
 }
 
 export const waitState = (s: string) => STATE[s as WaitState] ?? { label: s.replaceAll('_', ' '), color: 'gray' }
