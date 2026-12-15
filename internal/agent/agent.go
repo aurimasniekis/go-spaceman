@@ -219,6 +219,10 @@ type Agent struct {
 	runLocks map[string]*refMutex
 	// removing holds the real paths of the worktrees a removal has claimed (claimWorktree), guarded by mu.
 	removing map[string]bool
+	// rmRemotes is the remote check removals of one repository share (removalRemoteFor), guarded by mu; rmStamp
+	// orders the starts of its calls.
+	rmRemotes map[string]*removalRemote
+	rmStamp   atomic.Uint64
 	// launching counts the launches in flight by run ID, from before the run is journaled until its process is started and
 	// observed. The runner reconcile leaves those runs alone (reconcileRunner).
 	launching map[string]int

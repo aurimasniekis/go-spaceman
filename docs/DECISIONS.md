@@ -8387,7 +8387,7 @@
     show the scope or the grants yet; the API and CLI do.
 ### ADR-0107 — Worktree lifecycle: one safe removal path, auto-prune, a control-led cleanup and cheaper repository reports (security-relevant change)
 
-- **Status:** Accepted, 2026-11-21 (v0.1.17). Decisions 1 to 6 are implemented; decisions 7 and 8 are follow-ups.
+- **Status:** Accepted, 2026-11-21 (v0.1.17). Decisions 1 to 6 and 9 (v0.1.28) are implemented; decisions 7 and 8 are follow-ups.
   Decisions 1, 2 and 6 are implemented and tested against temporary repositories (`internal/agent`:
   `TestRemoveWorktreeSafely*`, `TestLaunchRefusedOntoAClaimedWorktree`,
   `TestLaunchRefusedOntoWorktreeClaimedAfterRecord`, `TestRepoReportWorktreeStatus*`). The node half of decision 4
@@ -8573,7 +8573,31 @@
   8. **Stale scratch folders (follow-up, separate).** Temporary folders a harness creates per session live outside the
      space folder. A node sweep may remove those it can attribute to a run that ended longer ago than the retention,
      and only those; it never removes a folder it cannot attribute.
+  9. **Removals of one repository share a fetch (implemented, v0.1.28).** A space's removals used to run one full fetch
+     and one `ls-remote` each, one after another under the space's repository lock, so a batch of about 80 queued
+     removals drained at about 10 an hour while the disk filled. Now the fetch is shared: per space, repository folder
+     and configured URL, at most one removal fetch runs at a time, and a fetch that succeeded and started at most
+     `removalFetchFresh` (60 s) before a removal asked counts for it, whether it is still running (the removal waits for
+     it) or done. A failed fetch counts only for the removals that waited on it (they are refused `fetch_failed`); the
+     next removal fetches again. The listing is not reused across time: every removal gets a `git ls-remote --heads`
+     that started after it asked (removals waiting together share one, which still started after each of them asked),
+     so the commits that vouch for the work are as current as before, and a branch deleted or rewritten on the remote
+     stops counting at once, as decision 1 says. The listing no longer runs under the repository lock (it does not
+     touch the repository). When the listing names a commit the repository lacks (pushed after the shared fetch), the
+     removal waits for a fetch that started after its listing did; if that fetch fails the removal is refused
+     (`fetch_failed`), and a commit still missing makes the history check fail (`git_error`), as before. This is not a
+     relaxation: the fetch only brings objects, and an object never vouches for anything by being in the repository;
+     only the remote's own listing does, and it is never older than the removal. Removals that reach the end together
+     run the final re-read, `git worktree remove` and `git worktree prune` one at a time per repository, so a prune
+     never runs beside another removal of the same repository. The other checks run side by side, as before. Tested
+     (simulated, temporary repositories and a git wrapper that counts fetches and listings): `internal/agent`
+     `TestRemoveWorktreeBatchSharesOneFetch` (eight concurrent removals, one fetch, the unpushed and dirty ones still
+     refused), `TestRemoveWorktreeStaleFetchIsRedone`, `TestRemoveWorktreeSharedFetchFailsClosed` (never pushed, a
+     branch deleted after the shared fetch, a commit pushed after it with the second fetch failing, succeeding without
+     the commit and bringing it, and a failed fetch not shared), `TestRemoteFlightWaiterContextEnds`.
 - **Rejected:**
+  - Sharing the remote's branch list for the freshness window too: within it a branch deleted or force-pushed on the
+    remote would still vouch for work, which decision 1 rules out. The listing is cheap next to the fetch.
   - `git worktree remove --force` or deleting the folder directly: both lose work git would have refused to drop.
   - Removing by age alone, or because a pull request was merged: a squash or rebase merge leaves the worktree's own
     commits off the remote, which the pushed check correctly refuses; work that matters may exist only there.
