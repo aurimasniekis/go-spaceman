@@ -450,6 +450,10 @@ type runState struct {
 	err   string
 }
 
+// SourceState is a subscription's runtime state and last error, for the result of a wait that timed out or lost its
+// subscription.
+func (svc *Service) SourceState(subID string) (string, string) { return svc.runtimeState(subID, true) }
+
 func (svc *Service) setState(subID, state, errText string) {
 	svc.stateMu.Lock()
 	defer svc.stateMu.Unlock()

@@ -660,6 +660,12 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 	// (T2a); the limit keys come with T4, until then the default limits apply.
 	c.EventWaits = eventwaits.New(st, eventwaits.Options{Clock: o.Clock, Log: obs.Component(log, "eventwaits"), Audit: c.Audit, Changes: c.Changes,
 		Kick: c.Human.Kick, Messages: waitMessages{c.Messages},
+		SourceState: func(id string) (string, string) {
+			if c.Events == nil {
+				return "", ""
+			}
+			return c.Events.SourceState(id)
+		},
 		LimitsFor: func(ctx context.Context, spaceID string) eventwaits.Limits {
 			return eventwaits.Limits{MaxMinutes: c.Limits.Value(ctx, nil, spaceID, limits.EventWaitMaxMinutes),
 				PerInstance: c.Limits.Value(ctx, nil, spaceID, limits.EventWaitsPerInstance), PerSpace: c.Limits.Value(ctx, nil, spaceID, limits.EventWaitsPerSpace)}
