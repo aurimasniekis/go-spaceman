@@ -340,36 +340,51 @@ func TestRemoveWorktreeSerialHookRunsOneAtATime(t *testing.T) {
 		entered  int
 		repoDirs = map[string]bool{}
 	)
-	hooks := removalHooks{
-		fetch: func(ctx context.Context, repoDir string) ([]string, error) {
-			return e.a.removalTips(ctx, g, e.spaceID, repoDir, e.src)
-		},
-		claim: func(context.Context, string) (func(), error) { return func() {}, nil },
-		serial: func(repoDir string) func() {
-			mu.Lock()
-			meta.Lock()
-			active++
-			entered++
-			maxSeen = max(maxSeen, active)
-			repoDirs[repoDir] = true
-			meta.Unlock()
-			time.Sleep(50 * time.Millisecond) // long enough for the others to pile up at the lock
-			return func() {
+	// Each removal has its own hooks, so the serial section knows which folder its removal is for. The folder must be
+	// there when the section is entered and gone when it is left: a removal moved out of the section (before it or after
+	// it) fails here.
+	var problems []string // guarded by meta
+	hooksFor := func(i int) removalHooks {
+		return removalHooks{
+			fetch: func(ctx context.Context, repoDir string) ([]string, error) {
+				return e.a.removalTips(ctx, g, e.spaceID, repoDir, e.src)
+			},
+			claim: func(context.Context, string) (func(), error) { return func() {}, nil },
+			serial: func(repoDir string) func() {
+				mu.Lock()
 				meta.Lock()
-				active--
+				active++
+				entered++
+				maxSeen = max(maxSeen, active)
+				repoDirs[repoDir] = true
+				if _, err := os.Lstat(dirs[i]); err != nil {
+					problems = append(problems, names[i]+" is not there when the serial section is entered: "+err.Error())
+				}
 				meta.Unlock()
-				mu.Unlock()
-			}
-		},
+				time.Sleep(50 * time.Millisecond) // long enough for the others to pile up at the lock
+				return func() {
+					meta.Lock()
+					if _, err := os.Lstat(dirs[i]); err == nil {
+						problems = append(problems, names[i]+" is still there when the serial section is left")
+					}
+					active--
+					meta.Unlock()
+					mu.Unlock()
+				}
+			},
+		}
 	}
 	errs := make([]error, n)
 	var wg sync.WaitGroup
 	for i := range n {
 		wg.Go(func() {
-			_, errs[i] = removeWorktreeSafely(context.Background(), g, worktreeRemoval{Space: e.space, Repo: "repos/api", Name: names[i]}, hooks)
+			_, errs[i] = removeWorktreeSafely(context.Background(), g, worktreeRemoval{Space: e.space, Repo: "repos/api", Name: names[i]}, hooksFor(i))
 		})
 	}
 	wg.Wait()
+	for _, p := range problems {
+		t.Error(p)
+	}
 	for i := range n {
 		if errs[i] != nil {
 			t.Errorf("%s: %v", names[i], errs[i])
