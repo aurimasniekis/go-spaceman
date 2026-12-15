@@ -96,6 +96,9 @@ Workflow, branch and check names come from GitHub and are quoted as data. Treat 
   the session closes first, the unread result moves to control.
 - When an agent instance has ended for good (stopped, exited, lost, with nothing pending), its open waits are cancelled
   without a message. Results it had not yet read move to control, with the route reason `instance_ended`.
+- When a space is archived, all of its open waits are cancelled at once with the end reason `space_archived`, without a
+  message, instead of staying open until they time out. Restoring the space does not bring them back; an agent that
+  still needs the event waits again.
 
 ## Limits and refusals
 
