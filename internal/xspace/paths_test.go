@@ -2,6 +2,7 @@ package xspace
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -138,6 +139,43 @@ func TestListings(t *testing.T) {
 	must(t, err)
 	if len(everyPeer) != 4 {
 		t.Fatalf("all peers %d", len(everyPeer))
+	}
+}
+
+// Rows that share a created_at keep a defined order: the id, descending, as the SQL queries break the tie. The
+// outgoing and incoming rows interleave here, so the merge of the two lists must reorder them, not just keep them.
+func TestListTiesOrderByID(t *testing.T) {
+	f := newFx(t)
+	f.allow("spc_a", "spc_b", Inbound{Questions: true}, all)
+	f.allow("spc_c", "spc_a", Inbound{Questions: true}, all)
+	var want []string
+	for range 3 {
+		out, err := f.ask(pa, RequestInput{To: "bravo", Kind: Question, Title: "Tie"})
+		must(t, err)
+		in, err := f.ask(pc, RequestInput{To: "alpha", Kind: Question, Title: "Tie", Independent: true})
+		must(t, err)
+		ok(t)(f.svc.Reply(f.ctx, op, "spc_a", in.ID, "", "yes")) // answered, so it is not an open incoming request
+		want = append(want, out.ID, in.ID)
+	}
+	// The fake clock does not move, so every request has the same created_at and only the id orders them.
+	slices.Sort(want)
+	slices.Reverse(want)
+	l, err := f.svc.List(f.ctx, "spc_a", "", false, 0)
+	must(t, err)
+	got := make([]string, 0, len(l))
+	for _, r := range l {
+		if r.CreatedAt != l[0].CreatedAt {
+			t.Fatalf("created_at differs: %v and %v", r.CreatedAt, l[0].CreatedAt)
+		}
+		got = append(got, r.ID)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("order %v, want %v", got, want)
+	}
+	cut, err := f.svc.List(f.ctx, "spc_a", "", false, 4)
+	must(t, err)
+	if len(cut) != 4 || cut[0].ID != want[0] || cut[3].ID != want[3] {
+		t.Fatalf("limited order: %d rows, want the first four of %v", len(cut), want)
 	}
 }
 
