@@ -9684,3 +9684,32 @@
   checks are required. Results for events SpaceMan never received (a core subscription's lost message, an event older
   than 72 h) arrive as timeouts. The `messages` table is rebuilt once for the `instance` target.
 - **Implementation (v0.1.27):** T1a to T8 are in `next/v0.1.27`: the migrations for facts, waits and the `instance` target, `internal/eventwaits`, the three agent tools, the API, CLI and limits, the run state and the Waits tab, the watchdog guards, the progress template and the prompts (T6). The evidence is TRACEABILITY SM-EVT-020; the limits are LIMITATIONS, Event waits. No live run against Pulse or GitHub has been done for the waits: the tests use fixtures and an in-process Pulse server.
+
+### ADR-0124 — The usage-limit scan reads a transcript to its end in passes (security-relevant change)
+
+- **Status:** Accepted, 2026-12-16 (next/v0.1.28). Amends ADR-0079 decision 1 (the node's transcript scan) and THREAT_MODEL
+  T-44. Implemented and tested with simulated evidence (`internal/agent` tests). The cause was established from a real
+  transcript's sizes and offsets.
+- **Security-relevant because:** it relaxes a T-44 bound. One scan read at most 64 MiB of a run's transcript, and the
+  rest waited for the next status change. A scan now reads to the end of the file. It still reads at most 64 MiB per
+  pass under the node-wide scan lock, and it journals the offset after each pass, but the total work of one scan is now
+  bounded only by the transcript's size. That file is the run's own transcript on the node's disk.
+- **Context (operator report, 2026-12-16, central v0.1.27, agent 0.1.26, Claude Code 2.1.348):** a space's control hit
+  its weekly limit. At every wake, control auto-start resumed the same session on the same account. The wake prompt was
+  refused at once with a typed `usage_limit_reached` record (`seven_day`, with a reset). Claude Code then sat at its
+  usage-limit screen prompt until auto-start killed the run and started the next one. No run was flagged. The session's
+  transcript was about 493 MiB, with each limit record in its last 200 KB. A new run's scan starts at offset 0 (ADR-0079
+  reads past a resumed session's history by timestamp). Such a run got at most two scans: the idle one at launch and the
+  one at its end. Together they read about 128 MiB and never reached the record. So no hold was placed, and failover
+  had nothing to avoid.
+- **Decision:** when a pass stops at its budget with more of the file left, and its offset moved forward, `limitScan`
+  runs another pass at once. A pass that cannot move forward is not repeated: a wrap-up turn longer than the budget
+  restarts at its note. Neither is a pass whose offset could not be journaled. This applies to the scans at a turn's
+  end, at a StopFailure and at the run's end.
+- **Rejected:** starting a resumed run's scan where the transcript ended at launch. It would also fix this case and
+  skip the history, but it needs the transcript path before the program starts and a new journal write at launch.
+  Reading on to the end costs about 0.25 s per 64 MiB locally, so it is left as a possible optimisation. Raising the
+  budget was also rejected: any fixed budget fails on a longer transcript.
+- **Consequences:** a run that resumes a long session reads the whole history at its first scan, in several passes. A
+  scan pending behind it on the same node waits between passes, not for the whole file. The limit is found at the first
+  scan of the run that hit it, including the scan when the run is killed.

@@ -38,13 +38,16 @@ import (
 const (
 	// limitLineMax is the longest record the scan decodes; longer ones (large tool results) are skipped unread.
 	limitLineMax = 1 << 20
-	// limitScanMax bounds the bytes one scan reads; the rest is read by the next scan.
-	limitScanMax = 64 << 20
 	// limitTextMax bounds the API-error text compared with Harbor Pilot's refusals.
 	limitTextMax = 512
 	// gatewayRefusal is Claude Code's prefix for an API error it shows with the gateway's own message.
 	gatewayRefusal = "API Error: Request rejected (429) · "
 )
+
+// limitScanMax bounds the bytes one pass of the scan reads while it holds the node-wide scan lock. A scan that stops
+// there with more of the file left runs another pass at once (limitScan), so a long transcript is read to its end
+// in several passes, never left for a later status change. A variable for tests.
+var limitScanMax int64 = 64 << 20
 
 // limitSettle is how long after an idle or error status the scan waits (debounced per run), so the records Claude Code
 // writes as the turn ends are on disk. A variable for tests.
@@ -146,6 +149,9 @@ type limitParser struct {
 	notBefore time.Time
 	// records counts the records decoded; skipped those that were not JSON objects or too long.
 	records, skipped int
+	// more is set when the pass stopped at limitScanMax with more of the file left and its offset moved forward: the
+	// caller scans again from the new offset.
+	more bool
 }
 
 func (p *limitParser) set(kind string, reset *time.Time, ts string) {
@@ -312,6 +318,7 @@ func scanLimit(path string, lim runLimit, replaced bool, now, notBefore time.Tim
 	if _, err := f.Seek(p.lim.Offset, io.SeekStart); err != nil {
 		return p, err
 	}
+	begin := p.lim.Offset
 	br := bufio.NewReaderSize(io.LimitReader(f, limitScanMax), 64<<10)
 	var line []byte
 	var n, read int64 // bytes of the current line, and of the whole scan
@@ -352,6 +359,9 @@ func scanLimit(path string, lim runLimit, replaced bool, now, notBefore time.Tim
 			if p.wrapUp {
 				p.lim.Offset = p.wrapAt
 			}
+			// Stopped by the budget, not the file's end. A pass that made no progress (a wrap-up turn longer than the
+			// budget restarts at its note) is not repeated: the next status change scans again.
+			p.more = read >= limitScanMax && p.lim.Offset > begin && p.lim.Offset < fi.Size()
 			return p, nil
 		}
 	}
@@ -400,10 +410,26 @@ func (a *Agent) limitRearm(ctx context.Context, runID string) {
 	}
 }
 
-// limitScan scans a run's transcript from its journaled offset, journals the limit and the new offset, and sends one
-// run report when the limit changed. final is the scan at run end: it replaces a pending one. It reports whether the
-// transcript was read (false: no transcript yet, a stat error or a scan error).
+// limitScan scans a run's transcript from its journaled offset to its end, journals the limit and the new offset, and
+// sends one run report when the limit changed. final is the scan at run end: it replaces a pending one. It reports
+// whether the transcript was read (false: no transcript yet, a stat error or a scan error).
+//
+// A transcript longer than limitScanMax past the offset is read in several passes, each under the node-wide scan lock
+// and journaled. Every pass is needed: a run that resumes a long session starts at offset 0 and reads past the whole
+// history before its own records, and a run killed at a dialog gets no other scan than its final one (a weekly limit
+// hit at the first request of a resumed session was missed this way).
 func (a *Agent) limitScan(ctx context.Context, runID string, final bool) bool {
+	for {
+		read, more := a.limitScanPass(ctx, runID, final)
+		if !read || !more || ctx.Err() != nil {
+			return read
+		}
+	}
+}
+
+// limitScanPass is one pass of limitScan: at most limitScanMax bytes. more reports that the pass stopped at the budget
+// with more of the transcript left.
+func (a *Agent) limitScanPass(ctx context.Context, runID string, final bool) (read, more bool) {
 	if final {
 		a.mu.Lock()
 		if t, ok := a.limitTimers[runID]; ok {
@@ -416,7 +442,7 @@ func (a *Agent) limitScan(ctx context.Context, runID string, final bool) bool {
 	defer a.limitMu.Unlock()
 	r, err := a.j.getRun(ctx, runID)
 	if err != nil || r.Harness != harness.KindClaude || (!final && ended(r.State)) {
-		return false
+		return false, false
 	}
 	if !final {
 		// A run that is working with a limit still open is scanned again: its turn may be the auto-continuation that
@@ -425,11 +451,11 @@ func (a *Agent) limitScan(ctx context.Context, runID string, final bool) bool {
 	}
 	abs, _ := a.transcriptOf(ctx, r)
 	if abs == "" {
-		return false
+		return false, false
 	}
 	fi, err := os.Stat(abs)
 	if err != nil {
-		return false
+		return false, false
 	}
 	prev, seen := a.limitFiles[runID]
 	replaced := seen && !os.SameFile(prev, fi)
@@ -437,7 +463,7 @@ func (a *Agent) limitScan(ctx context.Context, runID string, final bool) bool {
 	p, err := scanLimit(abs, r.Limit, replaced, now, time.UnixMicro(r.CreatedAt))
 	if err != nil {
 		a.log.Debug("usage-limit scan failed", slog.String(obs.FieldRunID, runID))
-		return false
+		return false, false
 	}
 	if final {
 		delete(a.limitFiles, runID)
@@ -449,12 +475,15 @@ func (a *Agent) limitScan(ctx context.Context, runID string, final bool) bool {
 	}
 	next := p.lim.normalized(now)
 	if next.same(r.Limit) && next.Offset == r.Limit.Offset {
-		return true
+		return true, p.more
 	}
 	a.limitSend.Lock()
 	defer a.limitSend.Unlock()
-	if err := a.j.setRunLimit(ctx, runID, next); err != nil || next.same(r.Limit) {
-		return true
+	if err := a.j.setRunLimit(ctx, runID, next); err != nil {
+		return true, false // the offset did not move: another pass would read the same bytes again
+	}
+	if next.same(r.Limit) {
+		return true, p.more
 	}
 	// Shapes and counts only: never the transcript's text.
 	a.log.Info("usage limit changed", slog.String(obs.FieldRunID, runID), slog.Bool("open", next.Kind != ""),
@@ -468,10 +497,10 @@ func (a *Agent) limitScan(ctx context.Context, runID string, final bool) bool {
 				a.sendReport(ctx, cur)
 			}
 		}
-		return true
+		return true, p.more
 	}
 	if cur, err := a.j.getRun(ctx, runID); err == nil {
 		a.sendReport(ctx, cur)
 	}
-	return true
+	return true, p.more
 }

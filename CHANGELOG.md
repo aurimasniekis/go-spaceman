@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **A usage limit at the end of a long transcript is detected (ADR-0124).** The node's usage-limit scan read at most 64 MiB of a Claude Code transcript per scan, and a new run of a resumed session starts reading at the session's beginning. A run whose session transcript was hundreds of MiB, refused at its first request (a weekly limit) and killed at Claude Code's limit prompt, ended before any scan reached its limit record. Control auto-start then relaunched it into the same account again and again. A scan now reads on to the end of the file in passes of at most 64 MiB. Node agent only.
+
 - **Batched worktree removals drain quickly (ADR-0107 decision 9).** Each worktree removal ran a full fetch of the repository and a branch listing, one removal after another, so a large batch of removals drained at about 10 an hour while the disk filled. Removals of the same repository now share one fetch (one that started within the last 60 seconds counts), and the final `git worktree remove` runs one at a time per repository. Every safety check stays: each removal still asks the remote for its current branches, so unpushed work, a branch deleted on the remote and a commit the fetch could not bring are refused as before. Node agent only.
 
 - **Merged cross-space lists keep a stable order.** `spaceman_xspace_list` with no direction merges the outgoing and incoming requests and sorts them newest first. Requests that shared a `created_at` came back in no defined order, so the row cut at the limit could change between calls. They now break the tie on id, descending, as the per-direction queries do.

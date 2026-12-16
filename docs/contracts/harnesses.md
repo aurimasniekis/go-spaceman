@@ -730,6 +730,46 @@ now logs a warning on the node ("claude stopped at a rate limit but its transcri
 the harness version only. A renamed field then shows up in the node log. A plain 429 that outlived Claude Code's retries
 also logs it.
 
+## Usage limits on 2.1.348 (2026-12-16)
+
+Re-check after an operator report: a space's control run reached its **weekly** limit, SpaceMan didn't flag it, and
+control auto-start killed the run and relaunched it into the same account at every wake. **Labels:** **transcripts** =
+typed fields of the affected session's records (keys, enum values, sizes and offsets only), read on the node that ran it
+and passed on without content; **binary** = read from the 2.1.348 binary's strings, not exercised.
+
+**The record is unchanged.** At each wake, the wake prompt (a typed user turn) was refused at its first request. The
+refusal is the error-path record above, with `rateLimitType: "seven_day"` (**transcripts**):
+
+```json
+{"type":"assistant","isApiErrorMessage":true,"error":"rate_limit","apiErrorStatus":429,"apiErrorType":"rate_limit_error",
+ "apiError":"usage_limit_reached",
+ "apiErrorParams":{"rate_limit_info":{"status":"rejected","resetsAt":<epoch s>,"rateLimitType":"seven_day",
+   "overageStatus":"rejected","overageDisabledReason":"out_of_credits","isUsingOverage":false}},
+ "quotaLimits":{"status":"rejected","resetsAt":<epoch s>,"rateLimitType":"seven_day","overageStatus":"rejected",
+   "overageDisabledReason":"out_of_credits","isUsingOverage":false,"unifiedRateLimitFallbackAvailable":false,
+   "upgradePaths":["upgrade_plan","overage"]},
+ "message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"You've hit your weekly limit · resets <date>, <time> (<zone>)"}],"usage":{<all zero>}},
+ "failedResponseHadNoToolCall":true,"madeBy":"other","perTurnEffort":"<effort>","dataFlowOn":true,
+ "requestId":"<id>","session_id":"<uuid>","sessionId":"<uuid>","timestamp":"<ISO-8601>","version":"2.1.348", …}
+```
+
+- **New, not read:** a refusal after the first one in the same session also carries a top-level
+  `supersedesLimitRefusals` (**transcripts**; its value was not recorded). The binary also lists `usageLimitDenial`,
+  `usageLimitResetsAt` and `apiErrorCode` among its record and state fields (**binary**). None of them was seen in place
+  of `apiError`, and none changes what the scan reads.
+- After the refusal, Claude Code showed a screen prompt (its usage-limit options) and reported no turn end. SpaceMan's
+  dialog watch flagged it as an unknown dialog about 10 s later. No StopFailure hook reached the node.
+- The weekly reset was about 34 h away, so auto-continue does not arm (24 h cap, above).
+
+**Why it was missed (fixed in ADR-0124):** the session's transcript was about **493 MiB**, and each limit record started
+within its last 200 KB. A new run starts its scan at offset 0, even when it resumes a session: the history before its
+start is read past, not applied. One scan read at most 64 MiB. A run that lived under a minute got its idle scan at
+launch and the scan at its end, about 128 MiB together, so it never reached its own record. Every relaunch started at 0
+again. A control with a shorter transcript, or one that lived through more turn ends, was flagged as usual. **A scan
+now reads to the end of the file in passes of at most 64 MiB** (one pass took about 0.25 s locally), each pass under
+the node's scan lock and journaled. Tests: `TestLimitScanPassesOverBudget` and
+`TestUsageLimitFoundPastLongResumedHistory` (`internal/agent`), built from these record keys with placeholder values.
+
 ## Status line and StopFailure hook (2.1.325, live, no credentials)
 
 - Print mode (`claude -p`) never runs the `statusLine` command. Interactive Claude Code under a pseudo-terminal runs it at
