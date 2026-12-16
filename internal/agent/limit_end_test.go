@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -265,4 +266,233 @@ func TestLimitScanJournalErrorEndsTheScan(t *testing.T) {
 	if got := getRun(t, a, runID).Limit; got.Offset != 0 {
 		t.Fatalf("offset %d journaled despite the error", got.Offset)
 	}
+}
+
+// Several runs that end at once (a runner restart) do not each wait the bound for a stuck end scan: the monitor's total
+// wait is at most the bound plus the time it did not wait, and every ended report still goes out.
+func TestUsageLimitEndScansOfManyRunsAreBoundedInTotal(t *testing.T) {
+	old, oldBound := limitSettle, limitEndBound
+	limitSettle, limitEndBound = time.Hour, 300*time.Millisecond
+	t.Cleanup(func() { limitSettle, limitEndBound = old, oldBound })
+	dir := t.TempDir()
+	a, f := ccAgent(t, dir, nil, nil)
+	fc := newWSCentral(t, proto.MinorUsageLimit)
+	clk := clock.NewFake(time.Now().UTC().Truncate(time.Second))
+	startAgent(t, a, fc, clk)
+	fc.next(t, proto.TypeHello)
+
+	const n = 5
+	ids := make([]string, n)
+	terms := make([]string, n)
+	for i := range n {
+		ids[i] = fmt.Sprintf("run_limit_many%d", i)
+		ccLaunchEarlier(t, a, ids[i])
+		terms[i] = getRun(t, a, ids[i]).TerminalID
+	}
+	time.Sleep(200 * time.Millisecond)
+	a.limitMu.Lock() // every end scan is stuck behind another scan
+	start := time.Now()
+	for _, term := range terms {
+		f.Exit(term, 0, "exited")
+	}
+	seen := map[string]bool{}
+	timeout := time.After(3 * time.Second)
+	for len(seen) < n {
+		select {
+		case env := <-fc.msgs:
+			var r proto.RunReport
+			if env.Type == proto.TypeRunReport && env.Decode(&r) == nil && r.State == proto.RunExited {
+				seen[r.RunID] = true
+			}
+		case <-timeout:
+			a.limitMu.Unlock()
+			t.Fatalf("only %d of %d ended reports after %v", len(seen), n, time.Since(start))
+		}
+	}
+	took := time.Since(start)
+	a.limitMu.Unlock()
+	a.endWait.mu.Lock()
+	waited := a.endWait.total
+	a.endWait.mu.Unlock()
+	// Serial waits would be n*bound (1.5 s) out of a little more than that; the budget allows one bound plus the time
+	// spent not waiting.
+	if waited > limitEndBound+(took-waited)+10*time.Millisecond {
+		t.Fatalf("the monitor waited %v of %v for %d stuck end scans; want at most the bound %v plus the %v it did not wait",
+			waited, took, n, limitEndBound, took-waited)
+	}
+}
+
+// limitInTranscript writes a weekly limit record into a run's transcript and returns its reset and since.
+func limitInTranscript(t *testing.T, a *Agent, dir string, clk *clock.Fake, runID string) (reset, at time.Time) {
+	t.Helper()
+	transcript := ccTranscript(dir, getRun(t, a, runID).SessionID)
+	if err := os.MkdirAll(filepath.Dir(transcript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	at = clk.Now().Add(-time.Minute)
+	reset = at.Add(30 * time.Hour).Truncate(time.Second)
+	if err := rt.AppendTranscript(transcript, rt.TypedRecord(at), rt.LimitRecord(proto.LimitSevenDay, reset, at), rt.NoticeRecord(at)); err != nil {
+		t.Fatal(err)
+	}
+	return reset, at
+}
+
+// endedReport waits for a run's ended report.
+func endedReport(t *testing.T, fc *wsCentral, runID string) proto.RunReport {
+	t.Helper()
+	timeout := time.After(10 * time.Second)
+	for {
+		select {
+		case env := <-fc.msgs:
+			var r proto.RunReport
+			if env.Type == proto.TypeRunReport && env.Decode(&r) == nil && r.RunID == runID && r.State == proto.RunExited {
+				return r
+			}
+		case <-timeout:
+			t.Fatalf("run %s: no ended report", runID)
+			return proto.RunReport{}
+		}
+	}
+}
+
+// Runs that end apart from each other each get their full end scan before the ended report, also when a run ends
+// within two bounds of an earlier one: a fast scan costs the budget nothing (it was a fixed window from the first end,
+// which skipped this second run's scan). The limit in each run's transcript is in its ended report.
+func TestUsageLimitEndScansOfStaggeredRunsAreNotSkipped(t *testing.T) {
+	old, oldBound := limitSettle, limitEndBound
+	limitSettle, limitEndBound = time.Hour, 500*time.Millisecond
+	t.Cleanup(func() { limitSettle, limitEndBound = old, oldBound })
+	dir := t.TempDir()
+	a, f := ccAgent(t, dir, nil, nil)
+	fc := newWSCentral(t, proto.MinorUsageLimit)
+	clk := clock.NewFake(time.Now().UTC().Truncate(time.Second))
+	startAgent(t, a, fc, clk)
+	fc.next(t, proto.TypeHello)
+
+	ids := []string{"run_limit_stag0", "run_limit_stag1"}
+	for _, id := range ids {
+		ccLaunchEarlier(t, a, id)
+		fc.collectAtLeast(t, id, 1, 100*time.Millisecond) // the launch's reports
+	}
+	for i, id := range ids {
+		if i > 0 {
+			time.Sleep(limitEndBound * 6 / 5) // the second ends 1.2x the bound after the first
+		}
+		reset, at := limitInTranscript(t, a, dir, clk, id)
+		f.Exit(getRun(t, a, id).TerminalID, 0, "exited")
+		wantOpen(t, fmt.Sprintf("run %d's ended report", i), endedReport(t, fc, id), proto.LimitSevenDay, reset, at)
+	}
+}
+
+// A burst of runs whose end scans are each slow but finish inside the bound is bounded in total too: every wait is
+// charged for the time it took, so once about one bound has been waited, the remaining runs' ended reports go without
+// waiting (and without the limit), and the limit follows from their end's own scan. Waits charged only on a timeout
+// let each scan wait its full time, the bursts' total growing with the number of runs.
+func TestUsageLimitEndScansOfSlowBurstAreBoundedInTotal(t *testing.T) {
+	old, oldBound := limitSettle, limitEndBound
+	limitSettle, limitEndBound = time.Hour, 400*time.Millisecond
+	t.Cleanup(func() { limitSettle, limitEndBound = old, oldBound })
+	dir := t.TempDir()
+	a, f := ccAgent(t, dir, nil, nil)
+	// Each end scan before the ended report takes 0.7x the bound: one fits in the bound, two do not.
+	a.beforeLimitPass = func(_ string, final, send bool) {
+		if final && !send {
+			time.Sleep(limitEndBound * 7 / 10)
+		}
+	}
+	fc := newWSCentral(t, proto.MinorUsageLimit)
+	clk := clock.NewFake(time.Now().UTC().Truncate(time.Second))
+	startAgent(t, a, fc, clk)
+	fc.next(t, proto.TypeHello)
+
+	const n = 5
+	ids := make([]string, n)
+	terms := make([]string, n)
+	type want struct{ reset, at time.Time }
+	wants := map[string]want{}
+	for i := range n {
+		ids[i] = fmt.Sprintf("run_limit_burst%d", i)
+		ccLaunchEarlier(t, a, ids[i])
+		terms[i] = getRun(t, a, ids[i]).TerminalID
+		reset, at := limitInTranscript(t, a, dir, clk, ids[i])
+		wants[ids[i]] = want{reset, at}
+	}
+	time.Sleep(200 * time.Millisecond)
+	for _, term := range terms {
+		f.Exit(term, 0, "exited")
+	}
+	ended := map[string]*proto.RunLimit{}
+	limited := map[string]bool{}
+	timeout := time.After(20 * time.Second)
+	for len(ended) < n || len(limited) < n {
+		select {
+		case env := <-fc.msgs:
+			var r proto.RunReport
+			if env.Type != proto.TypeRunReport || env.Decode(&r) != nil || wants[r.RunID] == (want{}) {
+				continue
+			}
+			if _, seen := ended[r.RunID]; !seen && r.State == proto.RunExited {
+				ended[r.RunID] = r.Limit
+			}
+			if _, seen := ended[r.RunID]; seen && r.Limit != nil {
+				w := wants[r.RunID]
+				wantOpen(t, r.RunID, r, proto.LimitSevenDay, w.reset, w.at)
+				limited[r.RunID] = true
+			}
+		case <-timeout:
+			t.Fatalf("after the burst: %d of %d ended reports, %d of %d limits", len(ended), n, len(limited), n)
+		}
+	}
+	carried := 0
+	for _, l := range ended {
+		if l != nil {
+			carried++
+		}
+	}
+	// The first scan fits in the bound; the second gets what is left (0.3x) and outlasts it; the rest get nothing.
+	if carried < 1 || carried > 2 {
+		t.Fatalf("%d of %d ended reports waited for their slow end scan; want 1 or 2 (about one bound of waiting in total)", carried, n)
+	}
+}
+
+// The budget charges what was waited and refills only while nothing is waited for.
+func TestEndWaitBudget(t *testing.T) {
+	oldBound := limitEndBound
+	limitEndBound = time.Second
+	t.Cleanup(func() { limitEndBound = oldBound })
+	ms := func(n int) time.Duration { return time.Duration(n) * time.Millisecond }
+	t0 := time.Now()
+	at := func(n int) time.Time { return t0.Add(ms(n)) }
+	check := func(what string, got, want time.Duration) {
+		t.Helper()
+		if got != want {
+			t.Fatalf("%s: %v, want %v", what, got, want)
+		}
+	}
+
+	var b endWaitBudget
+	check("first", b.take(at(0)), ms(1000))
+	b.spent(at(5), ms(5))
+	check("a fast scan costs only its wait, refilled since", b.take(at(10)), ms(1000))
+	b.spent(at(10), 0)
+	check("staggered by 1.2 bounds", b.take(at(1210)), ms(1000))
+	b.spent(at(1210), 0)
+
+	// A burst of slow scans: 700 ms waited, then the rest of the bound, then (nearly) nothing.
+	check("burst 1", b.take(at(2000)), ms(1000))
+	b.spent(at(2700), ms(700))
+	check("burst 2", b.take(at(2700)), ms(300))
+	b.spent(at(3000), ms(300))
+	check("burst 3", b.take(at(3000)), 0)
+	check("burst 4, after 2 ms of other work", b.take(at(3002)), ms(2))
+	b.spent(at(3004), ms(2))
+	check("refilled after a pause", b.take(at(3504)), ms(500))
+	b.spent(at(3504), 0)
+	check("full again", b.take(at(6000)), ms(1000))
+
+	// Concurrent waits: no refill while one is waited for, and both are charged.
+	check("concurrent 2", b.take(at(6100)), ms(1000))
+	b.spent(at(6600), ms(600))
+	b.spent(at(6600), ms(500))
+	check("after concurrent waits", b.take(at(6600)), 0)
 }
