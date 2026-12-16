@@ -244,6 +244,8 @@ type Agent struct {
 	// afterRecordWorkdir runs in a launch after it recorded its work folder and released the worktree lock.
 	afterRecordWorkdir func(work string)
 	onRunEndHooks      func(runID string)
+	// beforeLimitPass runs at the start of each limit scan pass, under the scan lock (tests).
+	beforeLimitPass func(runID string, final, send bool)
 	// beforeRecordAttach, when set, runs before each of a recorder's attachments (tests).
 	beforeRecordAttach func(runID string)
 	// claudePins are the exact Claude Code versions profiles pinned on the launches this process started, with when it
@@ -253,7 +255,7 @@ type Agent struct {
 	// report; limitTimers are the pending (debounced) scans and limitFiles the
 	// transcript each run was last scanned in (a replaced file is scanned from the start), by run ID.
 	limitMu   sync.Mutex
-	endWait   endWaitBudget // total wait of the runner monitor for run-end limit scans
+	endWait   endWaitBudget // the runner monitor's wait for run-end limit scans
 	limitSend sync.Mutex
 	// heldReports are the runs whose report came between the hello and the welcome (guarded by mu): the minor is not
 	// negotiated yet, so the report would go out stripped of what the central's minor decides. They are re-sent after the welcome.

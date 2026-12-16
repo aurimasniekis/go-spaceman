@@ -428,44 +428,74 @@ func (a *Agent) limitScan(ctx context.Context, runID string, final bool) bool {
 var limitEndBound = 5 * time.Second
 
 // endWaitBudget bounds the total time the runner monitor spends waiting for end scans. The monitor ends runs one after
-// another, so a restart that ends many runs at once would otherwise wait limitEndBound for each stuck scan in turn. Only
-// a timeout is charged: an end scan that finishes in time costs nothing, so runs that end apart from each other, however
-// close, each get their full scan. After a scan timed out, end scans do not wait for limitEndBound (the scan lock is
-// stuck, and the runs ending with it would all wait in turn). A run whose scan is skipped is scanned by runEndHooks,
-// which reports what it finds.
+// another, so a restart that ends many runs at once would otherwise wait for each run's end scan in turn, up to
+// limitEndBound each. It is a token bucket of wait time: it holds at most limitEndBound, every wait is charged for the
+// time it actually waited (a scan that finishes at once costs nothing), and it refills in real time, but only while no
+// end scan is being waited for.
+//
+// The guarantee: over any stretch of time, the time spent waiting for end scans is at most limitEndBound plus the time
+// in that stretch during which none was waited for. So runs that end together wait about limitEndBound in total,
+// however many they are and however slow each scan (a stuck scan lock, or scans that each finish just under the
+// bound), and a run that ends limitEndBound or more after the last end-scan wait finished gets the full limitEndBound
+// for its own scan, as does any run while earlier end scans finished quickly. A run that gets no wait, or whose scan
+// outlasts its share, sends its ended report without the scan's result; runEndHooks scans it again and reports a
+// limit it finds.
 type endWaitBudget struct {
-	mu       sync.Mutex
-	cooldown time.Time // end scans do not wait before this
+	mu      sync.Mutex
+	started bool          // left has been filled once
+	left    time.Duration // wait time available now
+	last    time.Time     // when left was last brought up to date
+	waiting int           // end scans being waited for: no refill while > 0
+	total   time.Duration // all the wait charged (tests)
 }
 
-// take returns how long an end scan may wait now (zero: do not wait).
+// refill brings left up to date at now (b.mu held).
+func (b *endWaitBudget) refill(now time.Time) {
+	switch {
+	case !b.started:
+		b.started, b.left = true, limitEndBound
+	case b.waiting == 0:
+		if d := now.Sub(b.last); d > 0 {
+			b.left = min(limitEndBound, b.left+d)
+		}
+	}
+	b.last = now
+}
+
+// take returns how long an end scan may wait now (zero: do not wait). A positive wait must be followed by spent.
 func (b *endWaitBudget) take(now time.Time) time.Duration {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if now.Before(b.cooldown) {
+	b.refill(now)
+	if b.left <= 0 {
 		return 0
 	}
-	return limitEndBound
+	b.waiting++
+	return b.left
 }
 
-// timedOut records that an end scan waited out its bound at now.
-func (b *endWaitBudget) timedOut(now time.Time) {
+// spent charges an end scan's wait, taken by take, that ended at now after waiting waited.
+func (b *endWaitBudget) spent(now time.Time, waited time.Duration) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.cooldown = now.Add(limitEndBound)
+	b.refill(now)
+	b.waiting--
+	b.left = max(0, b.left-waited)
+	b.total += waited
 }
 
 // limitScanBeforeEnd is the final scan of a run that just ended, run before its ended report is sent: central's
 // OnRunEnded (a relaunch after a watchdog kill, a recovery) acts on that report, and a limit that only the end's scan
 // finds (a run killed at Claude Code's limit prompt) would otherwise reach central after the relaunch was placed on
-// the same account. The scan journals the limit without reporting it; the ended report that follows carries it. It is
-// bounded, in total across the runs that end together (endWaitBudget): at the bound the report goes without it, and the
-// end's own scan (runEndHooks) repeats it and reports a limit it finds.
+// the same account. The scan journals the limit without reporting it; the ended report that follows carries it. The
+// wait is bounded by what endWaitBudget allows (at most limitEndBound): past it the report goes without the limit,
+// and the end's own scan (runEndHooks) repeats the scan and reports a limit it finds.
 func (a *Agent) limitScanBeforeEnd(ctx context.Context, runID string) {
 	wait := a.endWait.take(time.Now())
 	if wait <= 0 {
 		return
 	}
+	start := time.Now()
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wait)
 	defer cancel()
 	done := make(chan struct{})
@@ -473,13 +503,15 @@ func (a *Agent) limitScanBeforeEnd(ctx context.Context, runID string) {
 		defer close(done)
 		a.limitScanSend(sctx, runID, true, false)
 	}) {
+		a.endWait.spent(time.Now(), 0)
 		return // draining: nothing will run, so nothing to wait for
 	}
 	select {
 	case <-done:
 	case <-sctx.Done():
-		a.endWait.timedOut(time.Now())
 	}
+	now := time.Now()
+	a.endWait.spent(now, now.Sub(start))
 }
 
 // limitStartOffset starts a run's limit scan at the end of its transcript as it is before the program starts. A
@@ -526,6 +558,9 @@ func (a *Agent) limitScanPass(ctx context.Context, runID string, final, send boo
 	}
 	a.limitMu.Lock()
 	defer a.limitMu.Unlock()
+	if a.beforeLimitPass != nil {
+		a.beforeLimitPass(runID, final, send)
+	}
 	r, err := a.j.getRun(ctx, runID)
 	if err != nil || r.Harness != harness.KindClaude || (!final && ended(r.State)) {
 		return false, false
