@@ -658,6 +658,7 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 	}
 	row.State, row.SessionID = proto.RunStarting, built.SessionID
 	_ = a.j.updateRun(ctx, row)
+	a.limitStartOffset(ctx, row)
 	a.report(ctx, row)
 	proc, err := a.o.Runner.Start(ctx, runner.Spec{Name: row.TerminalName, Argv: argv, Cwd: work, Env: built.Env, Labels: labels, Parent: guard})
 	if errors.Is(err, runner.ErrNameTaken) {
@@ -800,6 +801,10 @@ func (a *Agent) observe(ctx context.Context, row runRow, p runner.Process, adopt
 		a.failureEnded(row.RunID, prev.Status != "working")
 	}
 	a.dialogObserved(ctx, prev, row)
+	if ended(row.State) && !ended(prev.State) && row.Harness == harness.KindClaude {
+		// The limit a run's end reveals is journaled before the ended report goes (limitScanBeforeEnd).
+		a.limitScanBeforeEnd(ctx, row.RunID)
+	}
 	// Read again under limitSend: of two concurrent observes, the one that sends second sends the newer journal state.
 	a.reportCurrent(ctx, row)
 	if p.State == runner.StateLive {

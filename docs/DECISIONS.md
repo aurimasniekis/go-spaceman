@@ -9706,10 +9706,25 @@
   runs another pass at once. A pass that cannot move forward is not repeated: a wrap-up turn longer than the budget
   restarts at its note. Neither is a pass whose offset could not be journaled. This applies to the scans at a turn's
   end, at a StopFailure and at the run's end.
-- **Rejected:** starting a resumed run's scan where the transcript ended at launch. It would also fix this case and
-  skip the history, but it needs the transcript path before the program starts and a new journal write at launch.
-  Reading on to the end costs about 0.25 s per 64 MiB locally, so it is left as a possible optimisation. Raising the
-  budget was also rejected: any fixed budget fails on a longer transcript.
+- **Rejected:** raising the budget: any fixed budget fails on a longer transcript. (Starting a resumed run's scan at the
+  transcript's size at launch was first left as an optimisation; the follow-up below adopts it.)
 - **Consequences:** a run that resumes a long session reads the whole history at its first scan, in several passes. A
   scan pending behind it on the same node waits between passes, not for the whole file. The limit is found at the first
   scan of the run that hit it, including the scan when the run is killed.
+- **What this fix alone did not close:** the node sent the run's ended report before the run-end scan, so a run killed
+  at the limit prompt (no turn ended, so no earlier scan) reported its limit only after central had handled the end.
+  Central's OnRunEnded (the supervisor's restart after a watchdog kill, or a recovery) relaunched on the same account
+  before the hold existed: **one wasted relaunch per limit remained.** Central itself was already correct: a limit that
+  arrives with the ended report is held in the same transaction, before OnRunEnded runs (`TestLimitFirstSeenWithEndedReportHoldsBeforeRelaunch`).
+- **Follow-up (same release), node agent only, no protocol change:**
+  1. Run end: for a Claude run the final scan runs before the ended report is sent (`limitScanBeforeEnd`). It journals
+     the limit without reporting it, and the ended report, which is built from the journal, carries it. It waits at most
+     5 s (`limitEndBound`), so a run's end is never stuck behind the scan lock or a slow disk. When the bound passes,
+     the report goes without the limit, and the limit the scan finds afterwards is sent in a report of its own.
+  2. A run's scan starts at the transcript's size at launch, taken before the program starts (`limitStartOffset`), so
+     nothing the run writes is skipped. The records before it are not applied anyway: a limit or wrap-up record older
+     than the run's start is read past (`notBefore`), and with no open limit a usage record clears nothing
+     (`TestLimitScanSkippingHistoryChangesNothing`). The passes of the fix above stay for the other cases (a long
+     transcript the run itself wrote, an agent restart at offset 0).
+  3. When the dialog watch flags a dialog the run is scanned for a limit (after `limitSettle`), so the hold is placed
+     while the run is live, before anything kills it.
