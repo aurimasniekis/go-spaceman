@@ -419,8 +419,65 @@ func (a *Agent) limitRearm(ctx context.Context, runID string) {
 // history before its own records, and a run killed at a dialog gets no other scan than its final one (a weekly limit
 // hit at the first request of a resumed session was missed this way).
 func (a *Agent) limitScan(ctx context.Context, runID string, final bool) bool {
+	return a.limitScanSend(ctx, runID, final, true)
+}
+
+// limitEndBound is how long a run's end waits for its final limit scan before the ended report goes out without it. A
+// variable for tests.
+var limitEndBound = 5 * time.Second
+
+// limitScanBeforeEnd is the final scan of a run that just ended, run before its ended report is sent: central's
+// OnRunEnded (a relaunch after a watchdog kill, a recovery) acts on that report, and a limit that only the end's scan
+// finds (a run killed at Claude Code's limit prompt) would otherwise reach central after the relaunch was placed on
+// the same account. The scan journals the limit without reporting it; the ended report that follows carries it. It is
+// bounded: at limitEndBound the report goes without it, and the scan (still running) is repeated by the end's own scan
+// (runEndHooks), which reports a limit it finds.
+func (a *Agent) limitScanBeforeEnd(ctx context.Context, runID string) {
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), limitEndBound)
+	defer cancel()
+	done := make(chan struct{})
+	a.goTrack(func() {
+		defer close(done)
+		a.limitScanSend(sctx, runID, true, false)
+	})
+	select {
+	case <-done:
+	case <-sctx.Done():
+		// Out of time: the report goes without the limit. What the scan journals after that is sent once it is done.
+		a.goTrack(func() {
+			<-done
+			if cur, err := a.j.getRun(context.WithoutCancel(ctx), runID); err == nil && cur.Limit.Kind != "" {
+				a.reportCurrent(context.WithoutCancel(ctx), cur)
+			}
+		})
+	}
+}
+
+// limitStartOffset starts a run's limit scan at the end of its transcript as it is before the program starts. A
+// resumed session shares its transcript with the runs before it, and the limit records they wrote are read past, not
+// applied (notBefore), so reading the history again changes nothing and costs a whole pass over it. Taken before the
+// program starts, so nothing the run writes is skipped. A transcript that does not exist yet starts at 0.
+func (a *Agent) limitStartOffset(ctx context.Context, row runRow) {
+	if row.Harness != harness.KindClaude || row.Limit.Offset != 0 {
+		return
+	}
+	abs, _ := a.transcriptOf(ctx, row)
+	if abs == "" {
+		return
+	}
+	fi, err := os.Stat(abs)
+	if err != nil || fi.Size() <= 0 {
+		return
+	}
+	if err := a.j.setRunLimit(ctx, row.RunID, runLimit{Offset: fi.Size()}); err != nil {
+		a.log.Debug("usage-limit start offset not journaled", slog.String(obs.FieldRunID, row.RunID))
+	}
+}
+
+// limitScanSend is limitScan; send false journals a changed limit without sending a run report.
+func (a *Agent) limitScanSend(ctx context.Context, runID string, final, send bool) bool {
 	for {
-		read, more := a.limitScanPass(ctx, runID, final)
+		read, more := a.limitScanPass(ctx, runID, final, send)
 		if !read || !more || ctx.Err() != nil {
 			return read
 		}
@@ -429,7 +486,7 @@ func (a *Agent) limitScan(ctx context.Context, runID string, final bool) bool {
 
 // limitScanPass is one pass of limitScan: at most limitScanMax bytes. more reports that the pass stopped at the budget
 // with more of the transcript left.
-func (a *Agent) limitScanPass(ctx context.Context, runID string, final bool) (read, more bool) {
+func (a *Agent) limitScanPass(ctx context.Context, runID string, final, send bool) (read, more bool) {
 	if final {
 		a.mu.Lock()
 		if t, ok := a.limitTimers[runID]; ok {
@@ -482,7 +539,7 @@ func (a *Agent) limitScanPass(ctx context.Context, runID string, final bool) (re
 	if err := a.j.setRunLimit(ctx, runID, next); err != nil {
 		return true, false // the offset did not move: another pass would read the same bytes again
 	}
-	if next.same(r.Limit) {
+	if next.same(r.Limit) || !send {
 		return true, p.more
 	}
 	// Shapes and counts only: never the transcript's text.

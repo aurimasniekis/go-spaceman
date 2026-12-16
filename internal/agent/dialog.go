@@ -387,6 +387,11 @@ func (a *Agent) dialogFlag(ctx context.Context, row runRow, res dialog.Result) {
 		slog.String("dialog", res.ID), slog.String("signal", res.Signal))
 	a.dialogQueueReport(row)
 	a.dialogQueue(d)
+	// A run stopped at Claude Code's limit prompt waits at a dialog: scan for the limit now, so its hold is placed while
+	// the run is live (not only when it ends).
+	if row.Harness == harness.KindClaude {
+		a.limitKickIn(context.WithoutCancel(ctx), row.RunID, limitSettle, true)
+	}
 }
 
 // loadOpenDialog reads the open occurrence an earlier agent process saved for this run (and generation).
