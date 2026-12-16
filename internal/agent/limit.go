@@ -11,6 +11,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/harness"
@@ -426,30 +427,51 @@ func (a *Agent) limitScan(ctx context.Context, runID string, final bool) bool {
 // variable for tests.
 var limitEndBound = 5 * time.Second
 
+// endWaitBudget bounds the total time the runner monitor spends waiting for end scans. The monitor ends runs one after
+// another, so a restart that ends many runs at once would otherwise wait limitEndBound for each stuck scan in turn. The
+// budget is limitEndBound of waiting per window; after it is spent, end scans do not wait until the cooldown of another
+// limitEndBound has passed. A run whose scan is skipped is scanned by runEndHooks, which reports what it finds.
+type endWaitBudget struct {
+	mu  sync.Mutex
+	end time.Time // the window's end; the cooldown follows it
+}
+
+// take returns how long an end scan may wait now (zero: do not wait).
+func (b *endWaitBudget) take(now time.Time) time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !now.Before(b.end.Add(limitEndBound)) { // no window, or its cooldown is over
+		b.end = now.Add(limitEndBound)
+	}
+	if rem := b.end.Sub(now); rem > 0 {
+		return rem
+	}
+	return 0
+}
+
 // limitScanBeforeEnd is the final scan of a run that just ended, run before its ended report is sent: central's
 // OnRunEnded (a relaunch after a watchdog kill, a recovery) acts on that report, and a limit that only the end's scan
 // finds (a run killed at Claude Code's limit prompt) would otherwise reach central after the relaunch was placed on
 // the same account. The scan journals the limit without reporting it; the ended report that follows carries it. It is
-// bounded: at limitEndBound the report goes without it, and the scan (still running) is repeated by the end's own scan
-// (runEndHooks), which reports a limit it finds.
+// bounded, in total across the runs that end together (endWaitBudget): at the bound the report goes without it, and the
+// end's own scan (runEndHooks) repeats it and reports a limit it finds.
 func (a *Agent) limitScanBeforeEnd(ctx context.Context, runID string) {
-	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), limitEndBound)
+	wait := a.endWait.take(time.Now())
+	if wait <= 0 {
+		return
+	}
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wait)
 	defer cancel()
 	done := make(chan struct{})
-	a.goTrack(func() {
+	if !a.goTrack(func() {
 		defer close(done)
 		a.limitScanSend(sctx, runID, true, false)
-	})
+	}) {
+		return // draining: nothing will run, so nothing to wait for
+	}
 	select {
 	case <-done:
 	case <-sctx.Done():
-		// Out of time: the report goes without the limit. What the scan journals after that is sent once it is done.
-		a.goTrack(func() {
-			<-done
-			if cur, err := a.j.getRun(context.WithoutCancel(ctx), runID); err == nil && cur.Limit.Kind != "" {
-				a.reportCurrent(context.WithoutCancel(ctx), cur)
-			}
-		})
 	}
 }
 

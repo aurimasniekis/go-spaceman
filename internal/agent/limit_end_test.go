@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -264,5 +265,54 @@ func TestLimitScanJournalErrorEndsTheScan(t *testing.T) {
 	}
 	if got := getRun(t, a, runID).Limit; got.Offset != 0 {
 		t.Fatalf("offset %d journaled despite the error", got.Offset)
+	}
+}
+
+// Several runs that end at once (a runner restart) do not each wait the bound for a stuck end scan: the monitor's total
+// wait is bounded, and every ended report still goes out.
+func TestUsageLimitEndScansOfManyRunsAreBoundedInTotal(t *testing.T) {
+	old, oldBound := limitSettle, limitEndBound
+	limitSettle, limitEndBound = time.Hour, 300*time.Millisecond
+	t.Cleanup(func() { limitSettle, limitEndBound = old, oldBound })
+	dir := t.TempDir()
+	a, f := ccAgent(t, dir, nil, nil)
+	fc := newWSCentral(t, proto.MinorUsageLimit)
+	clk := clock.NewFake(time.Now().UTC().Truncate(time.Second))
+	startAgent(t, a, fc, clk)
+	fc.next(t, proto.TypeHello)
+
+	const n = 5
+	ids := make([]string, n)
+	terms := make([]string, n)
+	for i := range n {
+		ids[i] = fmt.Sprintf("run_limit_many%d", i)
+		ccLaunchEarlier(t, a, ids[i])
+		terms[i] = getRun(t, a, ids[i]).TerminalID
+	}
+	time.Sleep(200 * time.Millisecond)
+	a.limitMu.Lock() // every end scan is stuck behind another scan
+	start := time.Now()
+	for _, term := range terms {
+		f.Exit(term, 0, "exited")
+	}
+	seen := map[string]bool{}
+	timeout := time.After(3 * time.Second)
+	for len(seen) < n {
+		select {
+		case env := <-fc.msgs:
+			var r proto.RunReport
+			if env.Type == proto.TypeRunReport && env.Decode(&r) == nil && r.State == proto.RunExited {
+				seen[r.RunID] = true
+			}
+		case <-timeout:
+			a.limitMu.Unlock()
+			t.Fatalf("only %d of %d ended reports after %v", len(seen), n, time.Since(start))
+		}
+	}
+	took := time.Since(start)
+	a.limitMu.Unlock()
+	// Serial waits would take n*bound (1.5 s); the budget keeps it near one bound.
+	if took > 3*limitEndBound {
+		t.Fatalf("the ended reports took %v for %d runs; the wait is not bounded in total", took, n)
 	}
 }
