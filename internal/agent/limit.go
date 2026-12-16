@@ -428,25 +428,31 @@ func (a *Agent) limitScan(ctx context.Context, runID string, final bool) bool {
 var limitEndBound = 5 * time.Second
 
 // endWaitBudget bounds the total time the runner monitor spends waiting for end scans. The monitor ends runs one after
-// another, so a restart that ends many runs at once would otherwise wait limitEndBound for each stuck scan in turn. The
-// budget is limitEndBound of waiting per window; after it is spent, end scans do not wait until the cooldown of another
-// limitEndBound has passed. A run whose scan is skipped is scanned by runEndHooks, which reports what it finds.
+// another, so a restart that ends many runs at once would otherwise wait limitEndBound for each stuck scan in turn. Only
+// a timeout is charged: an end scan that finishes in time costs nothing, so runs that end apart from each other, however
+// close, each get their full scan. After a scan timed out, end scans do not wait for limitEndBound (the scan lock is
+// stuck, and the runs ending with it would all wait in turn). A run whose scan is skipped is scanned by runEndHooks,
+// which reports what it finds.
 type endWaitBudget struct {
-	mu  sync.Mutex
-	end time.Time // the window's end; the cooldown follows it
+	mu       sync.Mutex
+	cooldown time.Time // end scans do not wait before this
 }
 
 // take returns how long an end scan may wait now (zero: do not wait).
 func (b *endWaitBudget) take(now time.Time) time.Duration {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !now.Before(b.end.Add(limitEndBound)) { // no window, or its cooldown is over
-		b.end = now.Add(limitEndBound)
+	if now.Before(b.cooldown) {
+		return 0
 	}
-	if rem := b.end.Sub(now); rem > 0 {
-		return rem
-	}
-	return 0
+	return limitEndBound
+}
+
+// timedOut records that an end scan waited out its bound at now.
+func (b *endWaitBudget) timedOut(now time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.cooldown = now.Add(limitEndBound)
 }
 
 // limitScanBeforeEnd is the final scan of a run that just ended, run before its ended report is sent: central's
@@ -472,6 +478,7 @@ func (a *Agent) limitScanBeforeEnd(ctx context.Context, runID string) {
 	select {
 	case <-done:
 	case <-sctx.Done():
+		a.endWait.timedOut(time.Now())
 	}
 }
 

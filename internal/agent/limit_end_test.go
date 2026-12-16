@@ -316,3 +316,52 @@ func TestUsageLimitEndScansOfManyRunsAreBoundedInTotal(t *testing.T) {
 		t.Fatalf("the ended reports took %v for %d runs; the wait is not bounded in total", took, n)
 	}
 }
+
+// Runs that end apart from each other, even closer than the bound, each get their full end scan before the ended
+// report: only a timeout is charged to the monitor's budget, not the window since an earlier run's end.
+func TestUsageLimitEndScansOfStaggeredRunsAreNotSkipped(t *testing.T) {
+	old, oldBound := limitSettle, limitEndBound
+	limitSettle, limitEndBound = time.Hour, 500*time.Millisecond
+	t.Cleanup(func() { limitSettle, limitEndBound = old, oldBound })
+	dir := t.TempDir()
+	a, f := ccAgent(t, dir, nil, nil)
+	fc := newWSCentral(t, proto.MinorUsageLimit)
+	clk := clock.NewFake(time.Now().UTC().Truncate(time.Second))
+	startAgent(t, a, fc, clk)
+	fc.next(t, proto.TypeHello)
+
+	ids := []string{"run_limit_stag0", "run_limit_stag1"}
+	terms := make([]string, len(ids))
+	for i, id := range ids {
+		ccLaunchEarlier(t, a, id)
+		terms[i] = getRun(t, a, id).TerminalID
+	}
+	time.Sleep(200 * time.Millisecond)
+	hold := limitEndBound / 4
+	for i, term := range terms {
+		if i > 0 {
+			time.Sleep(limitEndBound * 6 / 5) // the second ends 1.2x the bound after the first
+		}
+		a.limitMu.Lock() // the end scan has to wait for this
+		start := time.Now()
+		f.Exit(term, 0, "exited")
+		time.Sleep(hold)
+		a.limitMu.Unlock()
+		timeout := time.After(3 * time.Second)
+	wait:
+		for {
+			select {
+			case env := <-fc.msgs:
+				var r proto.RunReport
+				if env.Type == proto.TypeRunReport && env.Decode(&r) == nil && r.RunID == ids[i] && r.State == proto.RunExited {
+					break wait
+				}
+			case <-timeout:
+				t.Fatalf("run %d: no ended report", i)
+			}
+		}
+		if took := time.Since(start); took < hold {
+			t.Fatalf("run %d: ended report after %v, before its end scan could run (%v): the scan was skipped", i, took, hold)
+		}
+	}
+}
