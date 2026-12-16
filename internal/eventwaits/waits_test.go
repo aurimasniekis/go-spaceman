@@ -342,7 +342,8 @@ func TestTimedOutNamesFailingConnection(t *testing.T) {
 		subject, body := RenderResult(w)
 		js, _ := json.Marshal(w.Outcome)
 		all := subject + body + string(js)
-		for _, leak := range []string{"10.0.0", "4222", "53", "broker", "example", "tcp", "pulse.github", "x509", "nats://"} {
+		// Match the leaked text itself, not bare digits: wait IDs are random and can contain any "53".
+		for _, leak := range []string{"broker.example", "10.0.0.1", "10.0.0.53", ":4222", ":53", "dial tcp", "pulse.github", "x509:", "nats://"} {
 			if strings.Contains(all, leak) {
 				t.Fatalf("%s: %q leaked:\n%s", c.raw, leak, all)
 			}
@@ -486,15 +487,20 @@ func TestCreateLimitsAndIdempotence(t *testing.T) {
 func TestCreationRate(t *testing.T) {
 	t.Parallel()
 	x := newWFX(t, Options{LimitsFor: func(context.Context, string) Limits { return Limits{PerInstance: 100, PerSpace: 1000} }})
-	for i := range CreatesPerHour {
-		x.create("ins_1", Matcher{Kind: KindWorkflowRun, Repository: tRepo, RunID: int64(i + 1)})
+	// Every Create is a write transaction held under the store's lock-hold guard (HP-DB-004, 100 ms in tests). Sixty
+	// creations in a row would give a loaded node sixty chances to hold the lock too long, and the budget is in memory
+	// anyway, so it is filled directly. One real creation fills the sixtieth slot and gives the repeat check an open wait.
+	now := x.clk.Now()
+	for range CreatesPerHour - 1 {
+		x.svc.rates.note("ins_1", now)
 	}
+	open := x.create("ins_1", Matcher{Kind: KindWorkflowRun, Repository: tRepo, RunID: 1})
 	m := Matcher{Kind: KindWorkflowRun, Repository: tRepo, RunID: 1000}
 	if _, err := x.svc.Create(x.ctx, x.input("ins_1", m)); apperr.CodeOf(err) != apperr.CodeRateLimited {
 		t.Fatalf("61st creation: %v", err)
 	}
 	// A repeat of an open wait is not a creation.
-	if c := x.create("ins_1", Matcher{Kind: KindWorkflowRun, Repository: tRepo, RunID: 1}); !c.Existing {
+	if c := x.create("ins_1", Matcher{Kind: KindWorkflowRun, Repository: tRepo, RunID: 1}); !c.Existing || c.Wait.ID != open.Wait.ID {
 		t.Fatal("repeat refused")
 	}
 	x.clk.Advance(time.Hour)
