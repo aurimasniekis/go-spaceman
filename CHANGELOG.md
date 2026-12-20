@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+## [0.1.28] - 2026-12-20
+
+This release makes the node agent find usage limits reliably and drain batched worktree removals quickly, adds a *Needs you* bell and side drawer to the web UI, and names the failing connection when an event wait times out. **Upgrade central and the node agents.** Central applies no new migrations: there are none since v0.1.27, so the schema is unchanged and no backup is needed for this upgrade. The node protocol is unchanged (protocol minor 20, as in v0.1.27), so a node and central keep negotiating as they did before. The node agent did change: the usage-limit scan reads a transcript to its end and runs before a run's ended report, and batched worktree removals share one fetch. Those fixes run on the node, so a node on v0.1.27 keeps the old behaviour until its agent is upgraded.
+
 ### Added
 
 - **A Needs you bell in the web UI's top bar.** It shows how many human actions are waiting for a person, on every page, and
@@ -26,7 +30,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Changed
 
-- **A timed-out event wait names the failing connection.** When a covering subscription's event source is in error or stopped at the timeout, the wait's result and its message say `Not delivering: subscription …, connection …, state …, last error …`. Only the subscription and connection names and a fixed category of the last error are shown (connection refused, DNS failure, timeout, TLS, authentication, permission denied, throttled or other); the error text itself, with any host, address or port, never reaches the agent. A running source that only carries a warning is not listed.
+- **A timed-out or uncovered event wait names the failing connection.** When a covering subscription's event source is in error or stopped when the wait times out or is resolved as uncovered, the wait's result and its message say `Not delivering: subscription …, connection …, state …, last error …`. Only the subscription and connection names and a fixed category of the last error are shown (connection refused, DNS failure, timeout, TLS, authentication, permission denied, throttled or other); the error text itself, with any host, address or port, never reaches the agent. A running source that only carries a warning is not listed.
+- **Archiving a space cancels its open event waits.** Each open wait of the archived space ends at once with the end reason `space_archived`, without a message, instead of staying open until it times out. Restoring the space does not bring them back; an agent that still needs its event waits must create them again. Other spaces' waits are not affected.
 
 ## [0.1.27] - 2026-12-15
 
@@ -3257,7 +3262,8 @@ First release candidate (pre-release; not production-ready, see docs/RELEASE_REA
 - Product contract (`docs/GOAL.md`), architectural decisions, execution plan, requirement traceability matrix and verified dependency
   contracts for herdr-core, Pulse, go-pulse-github, Porch, Hallpass, Claude Code and Codex.
 
-[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.27...HEAD
+[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.28...HEAD
+[0.1.28]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.27...v0.1.28
 [0.1.27]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.26...v0.1.27
 [0.1.26]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.25...v0.1.26
 [0.1.25]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.24...v0.1.25
