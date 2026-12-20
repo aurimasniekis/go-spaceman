@@ -5,10 +5,17 @@ import { useState } from 'react'
 import { api, ifMatch, unwrap, type HumanAction } from '@/api/client'
 import { keys } from '@/api/queries'
 import { errorMessage } from '@/components/ErrorAlert'
+import { MarkdownView } from '@/components/MarkdownView'
 import type { QuestionAnswer, QuestionItem, QuestionsReq, Resp } from './badges'
 
 const hasOptions = (q: QuestionItem) => (q.options ?? []).length > 0
 const acceptsText = (q: QuestionItem) => !hasOptions(q) || !!q.allow_text
+
+/** A prompt as one plain line (its first non-empty line, Markdown marks dropped, cut short): the accessible name of its answer field. */
+const plainPrompt = (p: string) => {
+  const line = (p.split('\n').find((l) => l.trim() !== '') ?? '').replace(/[#*_`>[\]]/g, '').replace(/^\s*[-+]\s+/, '').trim()
+  return line.length > 80 ? `${line.slice(0, 80)}…` : line
+}
 
 type Draft = Record<string, { choices: string[]; text: string }>
 
@@ -64,18 +71,19 @@ export function QuestionsForm({ action, onDone }: { action: HumanAction; onDone?
           const d = draft[q.id] ?? { choices: [], text: '' }
           const label = (
             <Group gap={6} wrap="nowrap" align="flex-start">
-              <Text size="sm" fw={600}>{i + 1}. {q.prompt}</Text>
+              <Text size="sm" fw={600}>{i + 1}.</Text>
+              <div style={{ minWidth: 0, flex: 1 }}><MarkdownView source={q.prompt} spaceId={action.space_id} /></div>
               {q.required && <Badge size="xs" variant="light" color="owlRed">required</Badge>}
             </Group>
           )
           return (
             <Stack key={q.id} gap={6} data-testid={`question-${q.id}`}>
               {hasOptions(q) && (q.multi ? (
-                <Checkbox.Group label={label} value={d.choices} onChange={(v) => set(q.id, { choices: v })}>
+                <Checkbox.Group label={label} labelElement="div" value={d.choices} onChange={(v) => set(q.id, { choices: v })}>
                   <Stack gap={6} mt={6}>{(q.options ?? []).map((o) => <Checkbox key={o} value={o} label={o} />)}</Stack>
                 </Checkbox.Group>
               ) : (
-                <Radio.Group label={label} value={d.choices[0] ?? ''} onChange={(v) => set(q.id, { choices: [v] })}>
+                <Radio.Group label={label} labelElement="div" value={d.choices[0] ?? ''} onChange={(v) => set(q.id, { choices: [v] })}>
                   <Stack gap={6} mt={6}>{(q.options ?? []).map((o) => <Radio key={o} value={o} label={o} />)}</Stack>
                 </Radio.Group>
               ))}
@@ -86,7 +94,7 @@ export function QuestionsForm({ action, onDone }: { action: HumanAction; onDone?
               )}
               {!hasOptions(q) && label}
               {acceptsText(q) && (
-                <Textarea aria-label={`${hasOptions(q) ? 'Or write an answer to' : 'Answer to'} question ${i + 1}: ${q.prompt}`} autosize minRows={hasOptions(q) ? 1 : 2}
+                <Textarea aria-label={`${hasOptions(q) ? 'Or write an answer to' : 'Answer to'} question ${i + 1}: ${plainPrompt(q.prompt)}`} autosize minRows={hasOptions(q) ? 1 : 2}
                   placeholder={hasOptions(q) ? 'Or write an answer' : 'Your answer'} value={d.text} onChange={(e) => set(q.id, { text: e.currentTarget.value })} />
               )}
             </Stack>
@@ -113,7 +121,10 @@ export function QuestionsAnswers({ action }: { action: HumanAction }) {
         const a = answers[q.id]
         return (
           <Card key={q.id} withBorder padding="xs" data-testid={`answer-${q.id}`}>
-            <Text size="sm" fw={600}>{i + 1}. {q.prompt}</Text>
+            <Group gap={6} wrap="nowrap" align="flex-start">
+              <Text size="sm" fw={600}>{i + 1}.</Text>
+              <div style={{ minWidth: 0, flex: 1 }}><MarkdownView source={q.prompt} spaceId={action.space_id} /></div>
+            </Group>
             {a && (a.choices ?? []).length > 0 && <Text size="sm">{(a.choices ?? []).join(', ')}</Text>}
             {a?.text && <Text size="sm" style={{ whiteSpace: 'pre-wrap' }}>{a.text}</Text>}
             {!a && <Text size="sm" c="dimmed">{q.required ? 'No answer' : 'Not answered'}</Text>}
