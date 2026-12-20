@@ -1004,7 +1004,7 @@ test('documentation screenshots', async ({ page, browser }) => {
   await capture(page, 'human-policy-inbox', async () => {
     await page.goto(`/spaces/${payments.id}/human`)
     await page.getByRole('button', { name: 'Policies' }).click()
-    await page.getByRole('row', { name: /^Question/ }).getByRole('button', { name: 'Edit' }).click()
+    await page.getByRole('row', { name: /^Question(?!s)/ }).getByRole('button', { name: 'Edit' }).click()
     await page.getByRole('textbox', { name: 'Responses in the inbox' }).click()
     await page.getByRole('option', { name: 'Also an inbox item when routed to control or the operators' }).click()
     await expect(page.getByText('never the response itself')).toBeVisible()

@@ -21,7 +21,7 @@ export function NeedsDrawer() {
   return (
     <Drawer opened={!!current} onClose={close} position="right" size="lg" title="Needs you" trapFocus closeOnEscape>
       <ErrorAlert error={q.error} />
-      {q.data && <ActionDetail action={q.data} spaceName={spaces?.find((s) => s.id === q.data.space_id)?.name} />}
+      {q.data && <ActionDetail key={`${q.data.space_id}:${q.data.id}`} action={q.data} spaceName={spaces?.find((s) => s.id === q.data.space_id)?.name} />}
     </Drawer>
   )
 }
