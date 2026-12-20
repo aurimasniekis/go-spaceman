@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Added
+
+- **Question prompts of a `questions` human action render as Markdown.** A prompt of several paragraphs, a list or a code
+  block was shown as one run-on paragraph. The answer form (also in the *Needs you* drawer) and the answered view now render
+  each prompt with the same sanitised Markdown as an action body, with no raw HTML. Option labels stay plain text. The
+  server already kept line breaks and caps a prompt at 2,000 characters; `spaceman_human_ask` and the docs now say prompts
+  take Markdown.
+
 ## [0.1.28] - 2026-12-20
 
 This release makes the node agent find usage limits reliably and drain batched worktree removals quickly, adds a *Needs you* bell and side drawer to the web UI, and names the failing connection when an event wait times out. **Upgrade central and the node agents.** Central applies no new migrations: there are none since v0.1.27, so the schema is unchanged and no backup is needed for this upgrade. The node protocol is unchanged (protocol minor 20, as in v0.1.27), so a node and central keep negotiating as they did before. The node agent did change: the usage-limit scan reads a transcript to its end and runs before a run's ended report, and batched worktree removals share one fetch. Those fixes run on the node, so a node on v0.1.27 keeps the old behaviour until its agent is upgraded.

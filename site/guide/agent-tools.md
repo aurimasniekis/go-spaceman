@@ -32,7 +32,7 @@ Code's own question picker (`AskUserQuestion`) or plan mode (`EnterPlanMode`); s
 | `spaceman_attachment_get` | Fetch a `spaceman://attachment/<id>` inline (text, or base64 up to 512 KiB; `offset`/`length` read a range); a larger file is never cut silently ([Large attachments](#large-attachments-and-images)) | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_attachment_save` | Save a whole attachment of any size as a file in the run's own folder on the node, checked against its SHA-256; open it with the harness's own file tools ([Large attachments](#large-attachments-and-images)) | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_attachment_upload` | Upload a file the run produced (a screenshot, a log, a report) from its working folder or instance folder as an attachment of the space; returns its ID and `spaceman://attachment/<id>` reference ([Uploading files](#uploading-files)) | ✓ | ✓ | ✓ | |
-| `spaceman_human_ask` | Ask a person: question, several questions at once (`questions`: `{questions: [{id, prompt, options?, multi?, allow_text?, required?, default?}]}`, answered per ID in `response.answers`), approval, to-do or message; `attachment_ids` attaches files of the space | ✓ | ✓ | ✓ | ✓ |
+| `spaceman_human_ask` | Ask a person: question, several questions at once (`questions`: `{questions: [{id, prompt (Markdown), options?, multi?, allow_text?, required?, default?}]}`, answered per ID in `response.answers`), approval, to-do or message; `attachment_ids` attaches files of the space | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_human_types` | Custom human-action types enabled in the space, with schemas | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_kb_list` | Knowledge bases the run may ask | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_kb_ask` | Ask a KB a question; returns at once, the answer arrives as a notice | ✓ | ✓ | ✓ | ✓ |
