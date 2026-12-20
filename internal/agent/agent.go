@@ -219,6 +219,10 @@ type Agent struct {
 	runLocks map[string]*refMutex
 	// removing holds the real paths of the worktrees a removal has claimed (claimWorktree), guarded by mu.
 	removing map[string]bool
+	// rmRemotes is the remote check removals of one repository share (removalRemoteFor), guarded by mu; rmStamp
+	// orders the starts of its calls.
+	rmRemotes map[string]*removalRemote
+	rmStamp   atomic.Uint64
 	// launching counts the launches in flight by run ID, from before the run is journaled until its process is started and
 	// observed. The runner reconcile leaves those runs alone (reconcileRunner).
 	launching map[string]int
@@ -240,6 +244,8 @@ type Agent struct {
 	// afterRecordWorkdir runs in a launch after it recorded its work folder and released the worktree lock.
 	afterRecordWorkdir func(work string)
 	onRunEndHooks      func(runID string)
+	// beforeLimitPass runs at the start of each limit scan pass, under the scan lock (tests).
+	beforeLimitPass func(runID string, final, send bool)
 	// beforeRecordAttach, when set, runs before each of a recorder's attachments (tests).
 	beforeRecordAttach func(runID string)
 	// claudePins are the exact Claude Code versions profiles pinned on the launches this process started, with when it
@@ -249,6 +255,7 @@ type Agent struct {
 	// report; limitTimers are the pending (debounced) scans and limitFiles the
 	// transcript each run was last scanned in (a replaced file is scanned from the start), by run ID.
 	limitMu   sync.Mutex
+	endWait   endWaitBudget // the runner monitor's wait for run-end limit scans
 	limitSend sync.Mutex
 	// heldReports are the runs whose report came between the hello and the welcome (guarded by mu): the minor is not
 	// negotiated yet, so the report would go out stripped of what the central's minor decides. They are re-sent after the welcome.
@@ -303,12 +310,12 @@ func (a *Agent) track(f func()) {
 	f()
 }
 
-// goTrack is track on its own goroutine.
-func (a *Agent) goTrack(f func()) {
+// goTrack is track on its own goroutine. It reports whether f was started: false once the agent is draining.
+func (a *Agent) goTrack(f func()) bool {
 	a.bgMu.Lock()
 	if a.stopping {
 		a.bgMu.Unlock()
-		return
+		return false
 	}
 	a.bg.Add(1)
 	a.bgMu.Unlock()
@@ -316,6 +323,7 @@ func (a *Agent) goTrack(f func()) {
 		defer a.bg.Done()
 		f()
 	}()
+	return true
 }
 
 // drain stops new background work and waits (bounded) for what is running.

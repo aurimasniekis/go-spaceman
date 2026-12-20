@@ -178,7 +178,7 @@ Worktrees are removed only when control (or a person's tool call) asks. Control 
   because the node's report carries no folder times.
 - `spaceman_worktree_remove` removes one worktree. SpaceMan first declines a worktree a live run holds (`live_run`), then asks
   the space's node (node protocol 1.16 or later; an older node is refused with an upgrade hint). The node removes it only
-  when the worktree has no change of its own, its HEAD is on the remote after a fresh fetch, no run uses it and it lies directly
+  when the worktree has no change of its own, its HEAD is on the remote (the remote's own branch list, read for each removal, after a fetch that removals of the same repository share for a minute), no run uses it and it lies directly
   inside `worktrees/`; otherwise it refuses with a code (`invalid`, `outside`, `not_worktree`, `locked`, `no_remote`,
   `fetch_failed`, `live_run`, `dirty`, `untracked`, `unpushed`, `git_error`) that is passed on unchanged. Nothing forces a
   removal and the branch is kept. An answer that takes longer than a minute comes back `pending` with a `command_id`.

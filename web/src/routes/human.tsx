@@ -7,6 +7,7 @@ import { isMiniApp } from '@/api/session'
 import { ErrorAlert } from '@/components/ErrorAlert'
 import { PageHeader } from '@/components/PageHeader'
 import { ActionFilters, useActionFilters } from '@/features/human/ActionFilters'
+import { useNeedsDrawer } from '@/features/attention/needsDrawer'
 import { ActionList } from '@/features/human/ActionList'
 import { OperatorMessages } from '@/features/messages/OperatorMessages'
 import { useView } from '@/lib/viewPrefs'
@@ -45,6 +46,7 @@ function ActionsTab() {
   const [view, setView] = useView('human.global.followup', { followUp: false })
   // A phone has no room for the whole filter bar: in the Mini App it sits behind a Filter button (open while filters apply).
   const mini = isMiniApp()
+  const drawer = useNeedsDrawer()
   const [filtersOpen, filterPanel] = useDisclosure(mini && filters.active)
   const names = Object.fromEntries((spaces.data ?? []).map((s) => [s.id, s.name]))
   const overdue = (a: { reminder_count: number; escalated_at?: string }) => a.reminder_count > 0 || !!a.escalated_at
@@ -73,7 +75,7 @@ function ActionsTab() {
         </Text>
         <Checkbox size="xs" label={`Only reminded or escalated (${all.filter(overdue).length})`} checked={view.followUp} onChange={(e) => setView({ followUp: e.currentTarget.checked })} />
       </Group>
-      <ActionList actions={items} spaceNames={names} empty={filters.active ? 'Nothing matches the filters.' : 'Nothing is waiting for you.'} />
+      <ActionList actions={items} spaceNames={names} onOpen={mini ? undefined : (a) => drawer.open(a.space_id, a.id)} empty={filters.active ? 'Nothing matches the filters.' : 'Nothing is waiting for you.'} />
     </>
   )
 }

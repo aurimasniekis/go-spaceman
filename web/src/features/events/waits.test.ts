@@ -36,6 +36,7 @@ describe('event wait wording', () => {
     expect(waitOutcome(wait({ state: 'cancelled', outcome: { reason: 'cancelled' }, end_reason: 'agent' }))).toBe('cancelled by the agent')
     expect(waitOutcome(wait({ state: 'cancelled', outcome: { reason: 'cancelled' }, end_reason: 'control' }))).toBe('cancelled by control')
     expect(waitOutcome(wait({ state: 'cancelled', outcome: { reason: 'The agent instance ended.' }, end_reason: 'ended' }))).toBe("cancelled: the agent's session ended")
+    expect(waitOutcome(wait({ state: 'cancelled', outcome: { reason: 'cancelled' }, end_reason: 'space_archived' }))).toBe('cancelled: the space was archived')
     // An unknown reason still reads as words, never as a bare code.
     expect(waitOutcome(wait({ state: 'cancelled', end_reason: 'some_new_reason' }))).toBe('cancelled: some new reason')
   })

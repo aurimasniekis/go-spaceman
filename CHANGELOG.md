@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+## [0.1.28] - 2026-12-20
+
+This release makes the node agent find usage limits reliably and drain batched worktree removals quickly, adds a *Needs you* bell and side drawer to the web UI, and names the failing connection when an event wait times out. **Upgrade central and the node agents.** Central applies no new migrations: there are none since v0.1.27, so the schema is unchanged and no backup is needed for this upgrade. The node protocol is unchanged (protocol minor 20, as in v0.1.27), so a node and central keep negotiating as they did before. The node agent did change: the usage-limit scan reads a transcript to its end and runs before a run's ended report, and batched worktree removals share one fetch. Those fixes run on the node, so a node on v0.1.27 keeps the old behaviour until its agent is upgraded.
+
+### Added
+
+- **A Needs you bell in the web UI's top bar.** It shows how many human actions are waiting for a person, on every page, and
+  updates live. Click it for the newest pending actions with their type, space and age and a link to the Needs you page.
+  An item, whether clicked in the bell, in the Needs you list or on a desktop notification, now opens in a side drawer over
+  the current page instead of leaving it, with the same detail and answer form as before. The drawer is deep-linkable
+  through `?needs=<space id>:<action id>`; Esc closes it. The Mini App is unchanged.
+
+### Fixed
+
+- **A usage limit at the end of a long transcript is detected (ADR-0124).** The node's usage-limit scan read at most 64 MiB of a Claude Code transcript per scan, and a new run of a resumed session starts reading at the session's beginning. A run whose session transcript was hundreds of MiB, refused at its first request (a weekly limit) and killed at Claude Code's limit prompt, ended before any scan reached its limit record. Control auto-start then relaunched it into the same account again and again. A scan now reads on to the end of the file in passes of at most 64 MiB. Node agent only.
+
+- **A run's limit is found before its end is reported, and relaunches skip the history (ADR-0124 follow-up).** The first ADR-0124 fix still left one wasted relaunch: the node sent the ended report before its final limit scan, so central relaunched a run killed at the limit prompt (a watchdog kill, a recovery) on the same account before the hold existed. The node now runs that scan first, waiting at most 5 seconds, and the ended report carries the limit. A resumed run's scan also starts at the transcript's size at launch, so a relaunch no longer reads the whole history, and a run flagged at a dialog is scanned for a limit at once, so its hold is placed while it is live. Node agent only.
+
+- **Batched worktree removals drain quickly (ADR-0107 decision 9).** Each worktree removal ran a full fetch of the repository and a branch listing, one removal after another, so a large batch of removals drained at about 10 an hour while the disk filled. Removals of the same repository now share one fetch (one that started within the last 60 seconds counts), and the final `git worktree remove` runs one at a time per repository. Every safety check stays: each removal still asks the remote for its current branches, so unpushed work, a branch deleted on the remote and a commit the fetch could not bring are refused as before. Node agent only.
+
+- **Merged cross-space lists keep a stable order.** `spaceman_xspace_list` with no direction merges the outgoing and incoming requests and sorts them newest first. Requests that shared a `created_at` came back in no defined order, so the row cut at the limit could change between calls. They now break the tie on id, descending, as the per-direction queries do.
+
+### Changed
+
+- **A timed-out or uncovered event wait names the failing connection.** When a covering subscription's event source is in error or stopped when the wait times out or is resolved as uncovered, the wait's result and its message say `Not delivering: subscription …, connection …, state …, last error …`. Only the subscription and connection names and a fixed category of the last error are shown (connection refused, DNS failure, timeout, TLS, authentication, permission denied, throttled or other); the error text itself, with any host, address or port, never reaches the agent. A running source that only carries a warning is not listed.
+- **Archiving a space cancels its open event waits.** Each open wait of the archived space ends at once with the end reason `space_archived`, without a message, instead of staying open until it times out. Restoring the space does not bring them back; an agent that still needs its event waits must create them again. Other spaces' waits are not affected.
+
 ## [0.1.27] - 2026-12-15
 
 This release adds agents that wait for events instead of polling (ADR-0123): `spaceman_wait_for` lets a run end its turn until a workflow run, check suite, pull request or other event arrives, with a timeout, and the human-action `questions` type puts several questions in one action. The agent tools and the admin SpaceMan MCP return compact, paged results by default. **Upgrade central.** The node agents need no upgrade: there is no agent or node-protocol change (protocol minor 20, as in v0.1.26), so a node and central keep negotiating as they did before. Central applies migrations 0078 to 0081 on start; they are forward-only (they add the event-wait and event-fact tables, the questions action and the `instance` message target), so take a backup first. The event-wait limits are new space limits with installation defaults under `limits:`.
@@ -3235,7 +3262,8 @@ First release candidate (pre-release; not production-ready, see docs/RELEASE_REA
 - Product contract (`docs/GOAL.md`), architectural decisions, execution plan, requirement traceability matrix and verified dependency
   contracts for herdr-core, Pulse, go-pulse-github, Porch, Hallpass, Claude Code and Codex.
 
-[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.27...HEAD
+[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.28...HEAD
+[0.1.28]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.27...v0.1.28
 [0.1.27]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.26...v0.1.27
 [0.1.26]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.25...v0.1.26
 [0.1.25]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.24...v0.1.25

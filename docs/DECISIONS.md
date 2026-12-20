@@ -8387,7 +8387,7 @@
     show the scope or the grants yet; the API and CLI do.
 ### ADR-0107 — Worktree lifecycle: one safe removal path, auto-prune, a control-led cleanup and cheaper repository reports (security-relevant change)
 
-- **Status:** Accepted, 2026-11-21 (v0.1.17). Decisions 1 to 6 are implemented; decisions 7 and 8 are follow-ups.
+- **Status:** Accepted, 2026-11-21 (v0.1.17). Decisions 1 to 6 and 9 (v0.1.28) are implemented; decisions 7 and 8 are follow-ups.
   Decisions 1, 2 and 6 are implemented and tested against temporary repositories (`internal/agent`:
   `TestRemoveWorktreeSafely*`, `TestLaunchRefusedOntoAClaimedWorktree`,
   `TestLaunchRefusedOntoWorktreeClaimedAfterRecord`, `TestRepoReportWorktreeStatus*`). The node half of decision 4
@@ -8573,7 +8573,31 @@
   8. **Stale scratch folders (follow-up, separate).** Temporary folders a harness creates per session live outside the
      space folder. A node sweep may remove those it can attribute to a run that ended longer ago than the retention,
      and only those; it never removes a folder it cannot attribute.
+  9. **Removals of one repository share a fetch (implemented, v0.1.28).** A space's removals used to run one full fetch
+     and one `ls-remote` each, one after another under the space's repository lock, so a batch of about 80 queued
+     removals drained at about 10 an hour while the disk filled. Now the fetch is shared: per space, repository folder
+     and configured URL, at most one removal fetch runs at a time, and a fetch that succeeded and started at most
+     `removalFetchFresh` (60 s) before a removal asked counts for it, whether it is still running (the removal waits for
+     it) or done. A failed fetch counts only for the removals that waited on it (they are refused `fetch_failed`); the
+     next removal fetches again. The listing is not reused across time: every removal gets a `git ls-remote --heads`
+     that started after it asked (removals waiting together share one, which still started after each of them asked),
+     so the commits that vouch for the work are as current as before, and a branch deleted or rewritten on the remote
+     stops counting at once, as decision 1 says. The listing no longer runs under the repository lock (it does not
+     touch the repository). When the listing names a commit the repository lacks (pushed after the shared fetch), the
+     removal waits for a fetch that started after its listing did; if that fetch fails the removal is refused
+     (`fetch_failed`), and a commit still missing makes the history check fail (`git_error`), as before. This is not a
+     relaxation: the fetch only brings objects, and an object never vouches for anything by being in the repository;
+     only the remote's own listing does, and it is never older than the removal. Removals that reach the end together
+     run the final re-read, `git worktree remove` and `git worktree prune` one at a time per repository, so a prune
+     never runs beside another removal of the same repository. The other checks run side by side, as before. Tested
+     (simulated, temporary repositories and a git wrapper that counts fetches and listings): `internal/agent`
+     `TestRemoveWorktreeBatchSharesOneFetch` (eight concurrent removals, one fetch, the unpushed and dirty ones still
+     refused), `TestRemoveWorktreeStaleFetchIsRedone`, `TestRemoveWorktreeSharedFetchFailsClosed` (never pushed, a
+     branch deleted after the shared fetch, a commit pushed after it with the second fetch failing, succeeding without
+     the commit and bringing it, and a failed fetch not shared), `TestRemoteFlightWaiterContextEnds`.
 - **Rejected:**
+  - Sharing the remote's branch list for the freshness window too: within it a branch deleted or force-pushed on the
+    remote would still vouch for work, which decision 1 rules out. The listing is cheap next to the fetch.
   - `git worktree remove --force` or deleting the folder directly: both lose work git would have refused to drop.
   - Removing by age alone, or because a pull request was merged: a squash or rebase merge leaves the worktree's own
     commits off the remote, which the pushed check correctly refuses; work that matters may exist only there.
@@ -9660,3 +9684,47 @@
   checks are required. Results for events SpaceMan never received (a core subscription's lost message, an event older
   than 72 h) arrive as timeouts. The `messages` table is rebuilt once for the `instance` target.
 - **Implementation (v0.1.27):** T1a to T8 are in `next/v0.1.27`: the migrations for facts, waits and the `instance` target, `internal/eventwaits`, the three agent tools, the API, CLI and limits, the run state and the Waits tab, the watchdog guards, the progress template and the prompts (T6). The evidence is TRACEABILITY SM-EVT-020; the limits are LIMITATIONS, Event waits. No live run against Pulse or GitHub has been done for the waits: the tests use fixtures and an in-process Pulse server.
+
+### ADR-0124 — The usage-limit scan reads a transcript to its end in passes (security-relevant change)
+
+- **Status:** Accepted, 2026-12-16 (next/v0.1.28). Amends ADR-0079 decision 1 (the node's transcript scan) and THREAT_MODEL
+  T-44. Implemented and tested with simulated evidence (`internal/agent` tests). The cause was established from a real
+  transcript's sizes and offsets.
+- **Security-relevant because:** it relaxes a T-44 bound. One scan read at most 64 MiB of a run's transcript, and the
+  rest waited for the next status change. A scan now reads to the end of the file. It still reads at most 64 MiB per
+  pass under the node-wide scan lock, and it journals the offset after each pass, but the total work of one scan is now
+  bounded only by the transcript's size. That file is the run's own transcript on the node's disk.
+- **Context (operator report, 2026-12-16, central v0.1.27, agent 0.1.26, Claude Code 2.1.348):** a space's control hit
+  its weekly limit. At every wake, control auto-start resumed the same session on the same account. The wake prompt was
+  refused at once with a typed `usage_limit_reached` record (`seven_day`, with a reset). Claude Code then sat at its
+  usage-limit screen prompt until auto-start killed the run and started the next one. No run was flagged. The session's
+  transcript was about 493 MiB, with each limit record in its last 200 KB. A new run's scan starts at offset 0 (ADR-0079
+  reads past a resumed session's history by timestamp). Such a run got at most two scans: the idle one at launch and the
+  one at its end. Together they read about 128 MiB and never reached the record. So no hold was placed, and failover
+  had nothing to avoid.
+- **Decision:** when a pass stops at its budget with more of the file left, and its offset moved forward, `limitScan`
+  runs another pass at once. A pass that cannot move forward is not repeated: a wrap-up turn longer than the budget
+  restarts at its note. Neither is a pass whose offset could not be journaled. This applies to the scans at a turn's
+  end, at a StopFailure and at the run's end.
+- **Rejected:** raising the budget: any fixed budget fails on a longer transcript. (Starting a resumed run's scan at the
+  transcript's size at launch was first left as an optimisation; the follow-up below adopts it.)
+- **Consequences:** a run that resumes a long session reads the whole history at its first scan, in several passes. A
+  scan pending behind it on the same node waits between passes, not for the whole file. The limit is found at the first
+  scan of the run that hit it, including the scan when the run is killed.
+- **What this fix alone did not close:** the node sent the run's ended report before the run-end scan, so a run killed
+  at the limit prompt (no turn ended, so no earlier scan) reported its limit only after central had handled the end.
+  Central's OnRunEnded (the supervisor's restart after a watchdog kill, or a recovery) relaunched on the same account
+  before the hold existed: **one wasted relaunch per limit remained.** Central itself was already correct: a limit that
+  arrives with the ended report is held in the same transaction, before OnRunEnded runs (`TestLimitFirstSeenWithEndedReportHoldsBeforeRelaunch`).
+- **Follow-up (same release), node agent only, no protocol change:**
+  1. Run end: for a Claude run the final scan runs before the ended report is sent (`limitScanBeforeEnd`). It journals
+     the limit without reporting it, and the ended report, which is built from the journal, carries it. It waits at most
+     5 s (`limitEndBound`), so a run's end is never stuck behind the scan lock or a slow disk. When the bound passes,
+     the report goes without the limit, and the limit the scan finds afterwards is sent in a report of its own.
+  2. A run's scan starts at the transcript's size at launch, taken before the program starts (`limitStartOffset`), so
+     nothing the run writes is skipped. The records before it are not applied anyway: a limit or wrap-up record older
+     than the run's start is read past (`notBefore`), and with no open limit a usage record clears nothing
+     (`TestLimitScanSkippingHistoryChangesNothing`). The passes of the fix above stay for the other cases (a long
+     transcript the run itself wrote, an agent restart at offset 0).
+  3. When the dialog watch flags a dialog the run is scanned for a limit (after `limitSettle`), so the hold is placed
+     while the run is live, before anything kills it.

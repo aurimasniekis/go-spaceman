@@ -1,6 +1,7 @@
 package xspace
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -138,7 +139,13 @@ func (svc *Service) List(ctx context.Context, spaceID, direction string, openOnl
 	if direction != "" && direction != Outgoing && direction != Incoming {
 		return nil, apperr.New(apperr.CodeInvalid, "direction must be outgoing, incoming or empty")
 	}
-	slices.SortFunc(rows, func(a, b db.XspaceRequest) int { return int(b.CreatedAt - a.CreatedAt) })
+	// Newest first; rows that share a created_at are ordered by id, descending, as the SQL queries order them.
+	slices.SortFunc(rows, func(a, b db.XspaceRequest) int {
+		if c := cmp.Compare(b.CreatedAt, a.CreatedAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(b.ID, a.ID)
+	})
 	if len(rows) > limit {
 		rows = rows[:limit]
 	}

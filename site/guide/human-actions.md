@@ -10,6 +10,16 @@ counted.
 
 <Shot name="human-global" alt="Needs you page listing a blocking question, an approval, two to-dos and an informational message across two spaces" caption="Everything waiting for a person, across spaces" />
 
+The **bell** in the top bar shows how many actions are waiting for a person, on every page. Click it for a list of the newest
+ones with their type, space and age; **All in Needs you** opens the full page. Click an item, in the bell, in the Needs you
+list or on a desktop notification, and it opens in a **side drawer** over the page you are on, with the same request, answer
+form, assignment and comments as the space's list. Esc or the close button returns you to where you were. The drawer is in the
+address as `?needs=<space id>:<action id>`, so the link can be shared and the browser's Back and Forward buttons open and close it.
+
+<Shot name="needs-you-bell" alt="The Overview with the Needs you bell in the top bar showing a count and a dropdown of pending actions with their space and age" caption="The bell lists the newest pending actions" />
+
+<Shot name="needs-you-drawer" alt="A pending approval open in a side drawer over the Overview, with the bell's count still in the top bar" caption="An item opens in a drawer without leaving the page" />
+
 The **Messages** tab next to the list shows the messages agents sent to operators from every space you can read. Acknowledge one in place, or open it to reply or resolve; filter by unread or all, space and kind.
 
 <Shot name="human-messages" alt="Needs you, Messages tab, listing a request from a run in the payments space with its unread badge and an Acknowledge button" caption="Messages to operators from every space" />

@@ -267,6 +267,40 @@ func TestSettleSpace(t *testing.T) {
 	}
 }
 
+// Archiving a space cancels all its open waits, whoever's they are, with end reason space_archived and no result; other
+// spaces' waits are left alone.
+func TestCancelSpace(t *testing.T) {
+	t.Parallel()
+	x := newWFX(t, Options{})
+	fm := &fakeMessages{}
+	x.svc.o.Messages = fm
+	x.exec(`INSERT INTO spaces (id, slug, name, node_id, state, workdir, created_at, created_by, updated_at) VALUES ('spc_b', 'bbb', 'B', 'nod_1', 'active', 'b', 0, 't', 0)`)
+	a := x.create("ins_e", bySHA('a')).Wait
+	b := x.create("ins_w", bySHA('a')).Wait
+	other := x.create("ins_o", bySHA('c'))
+	x.exec("UPDATE event_waits SET space_id = 'spc_b' WHERE id = '" + other.Wait.ID + "'") // a wait of space B, still open
+	x.exec(runRow("run_w", "worker", "running"))                                           // a live run does not keep a wait of an archived space
+	n, err := x.svc.CancelSpace(x.ctx, "spc_a")
+	if err != nil || n != 2 {
+		t.Fatalf("cancelled %d, err %v, want 2", n, err)
+	}
+	for _, w := range []*Wait{a, b} {
+		got := x.get(w.ID)
+		if got.State != StateCancelled || got.EndReason != "space_archived" || got.MessageID != "" {
+			t.Fatalf("wait %s: state %s, end reason %q, message %q", w.ID, got.State, got.EndReason, got.MessageID)
+		}
+	}
+	if got, err := x.svc.Get(x.ctx, "spc_b", other.Wait.ID); err != nil || !got.Open() {
+		t.Fatalf("other space's wait: state %v, err %v, want still open", got, err)
+	}
+	if sent, _ := fm.snapshot(); len(sent) != 0 {
+		t.Fatalf("results sent: %v", sent)
+	}
+	if n, err := x.svc.CancelSpace(x.ctx, "spc_a"); err != nil || n != 0 {
+		t.Fatalf("second call cancelled %d, err %v", n, err)
+	}
+}
+
 // A knowledge-base session's instance has no live run while the session sleeps (idle sleep stops the run), but it wakes
 // with its next request: a session that is not closed (failed included: it is relaunched with the same instance) keeps the instance and its waits; closed
 // ends it. A result for a sleeping session stays unread on the instance until the session wakes.

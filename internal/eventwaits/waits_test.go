@@ -2,6 +2,7 @@ package eventwaits
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -306,6 +307,104 @@ func TestTimeoutAndDeadlines(t *testing.T) {
 	}
 }
 
+// A wait that times out while its subscription's source is in error names the subscription, its connection and a fixed
+// category of the last error, in the outcome and in the message; no host, address or port of the raw error reaches either.
+// A running source (even with a warning) and a healthy one add nothing.
+func TestTimedOutNamesFailingConnection(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ raw, cause string }{
+		{"connection: dial tcp 10.0.0.1:4222: i/o timeout", "timeout"},
+		{"connection: dial tcp: lookup broker.example on 10.0.0.53:53: no such host", "DNS failure"},
+		{"connection: dial tcp 10.0.0.1:4222: connect: connection refused", "connection refused"},
+		{"connection: nats: authorization violation", "authentication"},
+		{"nats: permissions violation for subscription to \"pulse.github.>\"", "permission denied"},
+		{"connection: tls: failed to verify certificate: x509: certificate signed by unknown authority", "TLS"},
+		{"nats: maximum account active connections exceeded", "throttled"},
+		{"nats: no servers available for connection", "connection refused"},
+		{"nats: maximum payload exceeded", "other"},
+		{"something with broker.example:4222 went wrong", "other"},
+	} {
+		state, last := "error", c.raw
+		x := newWFX(t, Options{SourceState: func(id string) (string, string) { return state, last }})
+		a := x.create("ins_1", bySHA('a')).Wait
+		x.clk.Advance(31 * time.Minute)
+		if n, err := x.svc.Due(x.ctx); n != 1 || err != nil {
+			t.Fatalf("due: %d %v", n, err)
+		}
+		w := x.get(a.ID)
+		if len(w.Outcome.Failing) != 1 {
+			t.Fatalf("%s: failing: %+v", c.raw, w.Outcome)
+		}
+		f := w.Outcome.Failing[0]
+		if f.Subscription != "ci" || f.Connection != "p" || f.State != "error" || f.Cause != c.cause {
+			t.Fatalf("%s: issue: %+v", c.raw, f)
+		}
+		subject, body := RenderResult(w)
+		js, _ := json.Marshal(w.Outcome)
+		all := subject + body + string(js)
+		// Match the leaked text itself, not bare digits: wait IDs are random and can contain any "53".
+		for _, leak := range []string{"broker.example", "10.0.0.1", "10.0.0.53", ":4222", ":53", "dial tcp", "pulse.github", "x509:", "nats://"} {
+			if strings.Contains(all, leak) {
+				t.Fatalf("%s: %q leaked:\n%s", c.raw, leak, all)
+			}
+		}
+		if !strings.Contains(body, "Not delivering: subscription `ci`, connection `p`, state `error`, last error `"+c.cause+"`") {
+			t.Fatalf("body:\n%s", body)
+		}
+
+		// A subscription of unknown state (central just started) is not listed either.
+		state, last = "unknown", ""
+		u := x.create("ins_1", bySHA('c')).Wait
+		x.clk.Advance(31 * time.Minute)
+		if _, err := x.svc.Due(x.ctx); err != nil {
+			t.Fatal(err)
+		}
+		if g := x.get(u.ID); len(g.Outcome.Failing) != 0 {
+			t.Fatalf("unknown source reported: %+v", g.Outcome.Failing)
+		}
+
+		// A running source with a warning is not listed, and neither is a healthy one.
+		state, last = "running", "slow consumer: messages were dropped"
+		b := x.create("ins_1", bySHA('b')).Wait
+		x.clk.Advance(31 * time.Minute)
+		if _, err := x.svc.Due(x.ctx); err != nil {
+			t.Fatal(err)
+		}
+		if g := x.get(b.ID); len(g.Outcome.Failing) != 0 {
+			t.Fatalf("running source reported: %+v", g.Outcome.Failing)
+		}
+	}
+}
+
+// With two covering subscriptions, only the one whose source is failing is named.
+func TestTimedOutNamesOnlyFailingOfTwoSubscriptions(t *testing.T) {
+	t.Parallel()
+	x := newWFX(t, Options{SourceState: func(id string) (string, string) {
+		if id == "sub_ci2" {
+			return "error", "connection: dial tcp 10.0.0.2:4222: connect: connection refused"
+		}
+		return "running", ""
+	}})
+	def := `{"subject":"` + tSubject + `","variables":[],"filters":[{"path":"data.repository.full_name","op":"eq","value":"o/r"}],"title":"t","body":""}`
+	x.exec(`INSERT INTO event_connections (id, name, kind, url, creds_enc, client_id, created_at, created_by, updated_at) VALUES ('ecn_2', 'q', 'pulse', 'nats://y', x'00', 'c', 0, 't', 0)`,
+		`INSERT INTO event_subscriptions (id, space_id, name, connection_id, custom_json, effective_subject, durable, created_at, created_by, updated_at)
+		 VALUES ('sub_ci2', 'spc_a', 'ci2', 'ecn_2', '`+def+`', '`+tSubject+`', 'd2', 0, 't', 0)`)
+	a := x.create("ins_1", bySHA('a')).Wait
+	x.clk.Advance(31 * time.Minute)
+	if _, err := x.svc.Due(x.ctx); err != nil {
+		t.Fatal(err)
+	}
+	w := x.get(a.ID)
+	if len(w.Outcome.Subscriptions) != 2 || len(w.Outcome.Failing) != 1 || w.Outcome.Failing[0].Subscription != "ci2" || w.Outcome.Failing[0].Connection != "q" ||
+		w.Outcome.Failing[0].Cause != "connection refused" {
+		t.Fatalf("outcome: %+v", w.Outcome)
+	}
+	_, body := RenderResult(w)
+	if strings.Count(body, "Not delivering") != 1 || strings.Contains(body, "10.0.0.2") {
+		t.Fatalf("body:\n%s", body)
+	}
+}
+
 // A later run of a path entry's file that fails fails the wait, and the outcome names that run beside the entry's first.
 func TestPathEntryLaterFailureIsInRuns(t *testing.T) {
 	t.Parallel()
@@ -388,15 +487,20 @@ func TestCreateLimitsAndIdempotence(t *testing.T) {
 func TestCreationRate(t *testing.T) {
 	t.Parallel()
 	x := newWFX(t, Options{LimitsFor: func(context.Context, string) Limits { return Limits{PerInstance: 100, PerSpace: 1000} }})
-	for i := range CreatesPerHour {
-		x.create("ins_1", Matcher{Kind: KindWorkflowRun, Repository: tRepo, RunID: int64(i + 1)})
+	// Every Create is a write transaction held under the store's lock-hold guard (HP-DB-004, 100 ms in tests). Sixty
+	// creations in a row would give a loaded node sixty chances to hold the lock too long, and the budget is in memory
+	// anyway, so it is filled directly. One real creation fills the sixtieth slot and gives the repeat check an open wait.
+	now := x.clk.Now()
+	for range CreatesPerHour - 1 {
+		x.svc.rates.note("ins_1", now)
 	}
+	open := x.create("ins_1", Matcher{Kind: KindWorkflowRun, Repository: tRepo, RunID: 1})
 	m := Matcher{Kind: KindWorkflowRun, Repository: tRepo, RunID: 1000}
 	if _, err := x.svc.Create(x.ctx, x.input("ins_1", m)); apperr.CodeOf(err) != apperr.CodeRateLimited {
 		t.Fatalf("61st creation: %v", err)
 	}
 	// A repeat of an open wait is not a creation.
-	if c := x.create("ins_1", Matcher{Kind: KindWorkflowRun, Repository: tRepo, RunID: 1}); !c.Existing {
+	if c := x.create("ins_1", Matcher{Kind: KindWorkflowRun, Repository: tRepo, RunID: 1}); !c.Existing || c.Wait.ID != open.Wait.ID {
 		t.Fatal("repeat refused")
 	}
 	x.clk.Advance(time.Hour)
