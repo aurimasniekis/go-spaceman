@@ -55,6 +55,29 @@ describe('QuestionsForm', () => {
   })
 })
 
+const md = 'Pick a **store**.\n\nWeigh:\n\n- speed\n- cost\n\n<script>window.__x=1</script><img src=x onerror="window.__x=1">'
+const mdAction = { ...action, request: { questions: [{ id: 'db', prompt: md, options: ['a', 'b'] }] } } as unknown as HumanAction
+
+describe('question prompts are Markdown', () => {
+  const check = (c: HTMLElement) => {
+    expect(c.querySelectorAll('p').length).toBeGreaterThanOrEqual(2)
+    expect(c.querySelectorAll('li')).toHaveLength(2)
+    expect(c.querySelector('strong')?.textContent).toBe('store')
+    expect(c.querySelector('script')).toBeNull()
+    expect(c.querySelector('img')).toBeNull()
+    expect(c.innerHTML).not.toContain('onerror')
+  }
+  it('renders in the form, and the options stay plain', () => {
+    const { container } = wrap(<QuestionsForm action={mdAction} />)
+    check(container)
+    expect(screen.getByLabelText('a')).toBeTruthy()
+  })
+  it('renders in the answered view', () => {
+    const { container } = wrap(<QuestionsAnswers action={{ ...mdAction, status: 'resolved', response: { answers: { db: { choices: ['a'] } } } } as unknown as HumanAction} />)
+    check(container)
+  })
+})
+
 describe('QuestionsForm optional single choice', () => {
   it('can be cleared after it is picked, and is then left out of the answers', async () => {
     const opt = { ...action, request: { questions: [

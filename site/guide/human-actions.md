@@ -107,12 +107,17 @@ request is `{questions: [...]}` with 1 to 50 questions, each:
 | Field | Meaning |
 |---|---|
 | `id` | Required, unique in the request (letters, digits, `_`, `-`, `.`; at most 64 characters): the key of its answer |
-| `prompt` | Required: the question |
+| `prompt` | Required: the question, written as Markdown (at most 2,000 characters; line breaks are kept) |
 | `options` | Up to 20 offered choices; none means a free-text question |
 | `multi` | More than one option may be chosen (checkboxes instead of radio buttons); needs options |
 | `allow_text` | A written answer is allowed next to the options (always on without options) |
 | `required` | The question must be answered (default: optional) |
 | `default` | Preselected options (one unless `multi`); for a free-text question the first entry prefills the text |
+
+A prompt takes Markdown: paragraphs, lists, bold, links and code blocks, so a long question can be laid out instead of
+run together. The web form and the answered view render it with the same sanitising as an action body (raw HTML is
+never rendered). Only the prompt is Markdown: option labels stay plain text. Leading and trailing blank space is
+trimmed, nothing else is changed, and a prompt over 2,000 characters is refused.
 
 The form shows every question and one **Send answers** button, enabled once the required questions are answered. The
 response is `{answers: {<id>: {choices?: [...], text?: "..."}}}`: SpaceMan refuses unknown IDs, choices that are not
