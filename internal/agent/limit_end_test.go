@@ -418,6 +418,7 @@ func TestUsageLimitEndScansOfSlowBurstAreBoundedInTotal(t *testing.T) {
 		wants[ids[i]] = want{reset, at}
 	}
 	time.Sleep(200 * time.Millisecond)
+	burstStart := time.Now()
 	for _, term := range terms {
 		f.Exit(term, 0, "exited")
 	}
@@ -443,15 +444,18 @@ func TestUsageLimitEndScansOfSlowBurstAreBoundedInTotal(t *testing.T) {
 			t.Fatalf("after the burst: %d of %d ended reports, %d of %d limits", len(ended), n, len(limited), n)
 		}
 	}
-	carried := 0
-	for _, l := range ended {
-		if l != nil {
-			carried++
-		}
-	}
-	// The first scan fits in the bound; the second gets what is left (0.3x) and outlasts it; the rest get nothing.
-	if carried < 1 || carried > 2 {
-		t.Fatalf("%d of %d ended reports waited for their slow end scan; want 1 or 2 (about one bound of waiting in total)", carried, n)
+	took := time.Since(burstStart)
+	// Which reports carried their limit depends on how loaded the machine is (a delayed scheduler refills the budget),
+	// so the test asserts the budget's guarantee on its own record of the wait instead: over the burst, the time waited
+	// is at most one bound plus the time of the burst spent not waiting. A loaded runner only grows the time not
+	// waited, so this cannot flake, while charging a wait only on timeout would let all n scans wait their full
+	// 0.7x bound (n*0.7 bounds in total, with next to nothing spent not waiting) and fail it.
+	a.endWait.mu.Lock()
+	waited := a.endWait.total
+	a.endWait.mu.Unlock()
+	if waited > limitEndBound+(took-waited)+10*time.Millisecond {
+		t.Fatalf("the monitor waited %v of %v for %d slow end scans; want at most the bound %v plus the %v it did not wait",
+			waited, took, n, limitEndBound, took-waited)
 	}
 }
 
