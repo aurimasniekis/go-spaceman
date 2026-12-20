@@ -3,10 +3,12 @@ import { useDisclosure, useLocalStorage } from '@mantine/hooks'
 import { IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconLogout, IconMoon, IconSun, IconUserCircle } from '@tabler/icons-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useRouterState } from '@tanstack/react-router'
-import type { ReactNode } from 'react'
+import { lazy, Suspense, type ReactNode } from 'react'
 import { api, check, unwrap } from '@/api/client'
 import { useHumanPending, useMe, useSystem } from '@/api/queries'
 import { useWatch } from '@/api/watch'
+import { useNeedsDrawer } from '@/features/attention/needsDrawer'
+import { NeedsYouBell } from '@/features/attention/NeedsYouBell'
 import { RestoreBanner } from '@/features/backup/RestoreBanner'
 import { NotificationWatcher } from '@/features/notifications/NotificationWatcher'
 import { hasGlobal } from '@/lib/access'
@@ -15,6 +17,9 @@ import { onPath, visibleHubs, visibleNav } from '@/lib/nav'
 import { notifyError } from '@/lib/notify'
 import { signOut } from '@/lib/signout'
 import { Logo } from './Logo'
+
+// The drawer pulls in the whole human action detail (and the Markdown renderer): load it only once an item is opened.
+const NeedsDrawer = lazy(() => import('@/features/attention/NeedsDrawer').then((m) => ({ default: m.NeedsDrawer })))
 
 function LiveIndicator() {
   const state = useWatch(true)
@@ -100,6 +105,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
   const hubItems = visibleHubs(me)
   const pending = useHumanPending(!!me && !me.limited).data?.total ?? 0
   const width = collapsed ? 52 : 200
+  const needsOpen = useNeedsDrawer().current !== null
 
   return (
     <AppShell header={{ height: 40 }} navbar={{ width, breakpoint: 'sm', collapsed: { mobile: !mobileOpen } }} padding="md">
@@ -116,6 +122,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
           </Group>
           <Group gap="sm" wrap="nowrap">
             <LiveIndicator />
+            {me && !me.limited && <NeedsYouBell />}
             <Tooltip label={scheme === 'dark' ? 'Light Owl' : 'Night Owl'}>
               <ActionIcon onClick={() => setColorScheme(scheme === 'dark' ? 'light' : 'dark')} aria-label="Toggle color scheme">
                 {scheme === 'dark' ? <IconSun size={16} /> : <IconMoon size={16} />}
@@ -168,6 +175,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
         {me && <RestoreBanner canAcknowledge={hasGlobal(me, 'admin')} />}
         {me?.user && !me.limited && <NotificationWatcher />}
         {children}
+        {me && !me.limited && needsOpen && <Suspense fallback={null}><NeedsDrawer /></Suspense>}
       </AppShell.Main>
     </AppShell>
   )

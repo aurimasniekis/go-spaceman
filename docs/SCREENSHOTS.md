@@ -56,6 +56,8 @@
 | `inbox-composer` | The inbox | TipTap composer with formatting and an attachment | current |
 | `inbox-item` | The inbox | Inbox item with rendered Markdown, inline image and file attachment | current |
 | `human-global` | Human actions | Needs you: pending actions across spaces with the nav badge and a reminded to-do | current |
+| `needs-you-bell` | Human actions | The top bar's Needs you bell with its count and the dropdown of the newest pending actions, over the Overview | current |
+| `needs-you-drawer` | Human actions | A Needs you item opened in the side drawer from the bell, over the Overview (the address carries `?needs=`) | current |
 | `human-messages` | Human actions | Needs you → Messages: messages addressed to operators from every space, with unread filter and Acknowledge | current |
 | `human-space` | Human actions | A space's human actions, including a resolved one | current |
 | `human-search` | Human actions | A space's human actions searched and sorted by priority | current |

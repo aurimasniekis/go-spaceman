@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Added
+
+- **A Needs you bell in the web UI's top bar.** It shows how many human actions are waiting for a person, on every page, and
+  updates live. Click it for the newest pending actions with their type, space and age and a link to the Needs you page.
+  An item, whether clicked in the bell, in the Needs you list or on a desktop notification, now opens in a side drawer over
+  the current page instead of leaving it, with the same detail and answer form as before. The drawer is deep-linkable
+  through `?needs=<space id>:<action id>`; Esc closes it. The Mini App is unchanged.
+
 ### Fixed
 
 - **A usage limit at the end of a long transcript is detected (ADR-0124).** The node's usage-limit scan read at most 64 MiB of a Claude Code transcript per scan, and a new run of a resumed session starts reading at the session's beginning. A run whose session transcript was hundreds of MiB, refused at its first request (a weekly limit) and killed at Claude Code's limit prompt, ended before any scan reached its limit record. Control auto-start then relaunched it into the same account again and again. A scan now reads on to the end of the file in passes of at most 64 MiB. Node agent only.

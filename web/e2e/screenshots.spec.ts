@@ -978,6 +978,19 @@ test('documentation screenshots', async ({ page, browser }) => {
     await expect(page.getByText('Review the wording of the refunds API reference')).toBeVisible()
     await expect(page.getByText('reminded', { exact: true }).first()).toBeVisible()
   })
+  // The top bar's bell lists what waits for a person; an item opens in a side drawer over the page the user is on.
+  await capture(page, 'needs-you-bell', async () => {
+    await page.goto('/')
+    await page.getByRole('button', { name: /^Needs you, \d+ pending$/ }).click()
+    await expect(page.getByText('Review the wording of the refunds API reference')).toBeVisible()
+  })
+  await capture(page, 'needs-you-drawer', async () => {
+    await page.goto('/')
+    await page.getByRole('button', { name: /^Needs you, \d+ pending$/ }).click()
+    await page.getByRole('listitem', { name: /Review the wording of the refunds API reference/ }).click()
+    await expect(page.getByRole('dialog', { name: 'Needs you' })).toBeVisible()
+    await expect(page).toHaveURL(/\/\?needs=/)
+  })
   await capture(page, 'human-messages', async () => {
     await page.goto('/human?tab=messages')
     await expect(page.getByRole('listitem', { name: /Settlement retry change is ready for your review/ })).toBeVisible()
