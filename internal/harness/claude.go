@@ -372,6 +372,13 @@ func stringsOf(v any) []string {
 // ClaudeUpdaterOffEnv are the variables set to "1" in a Claude Code run unless the node lets it update itself.
 var ClaudeUpdaterOffEnv = []string{"DISABLE_AUTOUPDATER", "DISABLE_UPDATES"}
 
+// ClaudeNoOfficialMarketplaceEnv is set to "1" in every Claude Code run. Without it, Claude Code copies Anthropic's
+// official plugin marketplace (about 23 MB) into each fresh CLAUDE_CONFIG_DIR, one copy per instance. A marketplace a
+// profile's claude_settings name (enabledPlugins, extraKnownMarketplaces) is still installed (verified with Claude
+// Code 2.1.317, docs/contracts/harnesses.md). The launcher shim scrubs inherited CLAUDE_CODE_* variables and lets this
+// one through.
+const ClaudeNoOfficialMarketplaceEnv = "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL"
+
 // Build implements Harness.
 func (Claude) Build(c Context) (Launch, error) {
 	if err := checkCommon(c); err != nil {
@@ -469,6 +476,7 @@ func (Claude) Build(c Context) (Launch, error) {
 	}
 	env := commonEnv(c)
 	env["CLAUDE_CONFIG_DIR"] = cfg
+	env[ClaudeNoOfficialMarketplaceEnv] = "1"
 	if !c.SelfUpdate {
 		// The node decides the version (ADR-0077): DISABLE_AUTOUPDATER stops the background updater, DISABLE_UPDATES also
 		// refuses an explicit `claude update` from the agent's shell (spike, docs/contracts/harnesses.md). Both are
