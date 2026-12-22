@@ -22,6 +22,15 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   list `restart_needed` on a live run: `harness_version`, `model`, `settings`, `prompt`, `skills`, `mcp` or `account`
   (a rotated secret). It only informs; SpaceMan never restarts a run for it. An open run page refreshes it when a node
   reports a new harness version. Central only: no migration, and the node protocol and agents are unchanged.
+- **Drain a node (ADR-0127).** An admin can empty a node on purpose, on the **Nodes** page, with `spaceman node drain <node>
+  --mode wait|park|stop` or `POST /nodes/{node_id}/drain`. A draining node takes no new run. Its live runs go on until they
+  end (`wait`), stop at their next idle point or after 10 minutes and resume when the drain is lifted (`park`), or are
+  stopped for good (`stop`). Nodes show `live_runs` and `drain`, and the node page says when it is safe to restart the
+  runner. No space can be relocated to a draining node; the control watchdog counts it as full and does not restart a
+  control on it. `spaceman node undrain <node>` lifts the drain, and parked runs resume a few at a time. `park` leaves
+  knowledge-base and dreamer runs, workers with a finished task, taken-over runs and runs of a relocating space alone. It needs
+  `node:write` with step-up and is audited; agents have no tool for it. **Migration 0083** adds three columns to `nodes`; it is
+  forward-only. The node protocol and agents are unchanged.
 - **Restart one run on purpose.** **Restart** on the run page, `spaceman run restart <run>` and
   `POST /spaces/{space_id}/runs/{run_id}/restart` stop a live run and continue it as a new run of the same instance, with
   its session, worktree and task, so it picks up a new harness version, model, prompt or credential. By default the run is

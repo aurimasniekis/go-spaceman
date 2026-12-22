@@ -77,6 +77,7 @@ const WAIT_REASON: Record<string, string> = {
   node_offline: 'the node is not connected',
   space_paused: 'the space is paused',
   space_relocating: 'the space is moving to another node',
+  node_draining: 'the node is being drained',
   space_full: 'the space is at its concurrent-runs limit',
   account_held: 'the account is still at its limit',
   run_not_ended: 'the parked run has not ended yet',

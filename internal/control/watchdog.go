@@ -999,6 +999,16 @@ func (w *Watchdog) raise(ctx context.Context, spaceID string, r *fleet.Run, ep *
 	}
 	restart := w.limit(ctx, spaceID, limits.ControlWatchdogRestart) == 1
 	note := "Restarting control is off for this space (limit control_watchdog_restart)."
+	// A draining node refuses the relaunch, so stopping control would leave the space without one (ADR-0127).
+	if restart {
+		switch n, err := sv.fl.GetNode(ctx, r.NodeID); {
+		case err != nil:
+			sv.log.Warn("watchdog: read control's node", obs.Err(err))
+			restart, note = false, "The watchdog could not read control's node, so it did not restart control."
+		case n.Drain != nil:
+			restart, note = false, "Control's node is being drained, so the watchdog did not restart it."
+		}
+	}
 	if restart {
 		n, err := sv.fl.CountRunsCreatedBy(ctx, spaceID, agenttools.KindControl, SupervisorActor, sv.clock.Now().Add(-sv.Window))
 		switch {

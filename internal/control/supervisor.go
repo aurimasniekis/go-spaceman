@@ -337,6 +337,11 @@ func (sv *Supervisor) relaunch(ctx context.Context, r *fleet.Run, prompt string)
 			sv.log.Info("control restart held: its role's rename waits for the node", slog.String(obs.FieldRunID, r.ID), slog.String("node.id", rp.NodeID))
 			return
 		}
+		if fleet.IsNodeDraining(err) {
+			// A person is draining the node (ADR-0127): auto-start brings control back for waiting work once the drain is lifted.
+			sv.log.Info("control restart held: the node is being drained", slog.String(obs.FieldRunID, r.ID))
+			return
+		}
 		sv.log.Warn("restart control", slog.String(obs.FieldRunID, r.ID), obs.Err(err))
 	}
 }

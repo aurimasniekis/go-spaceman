@@ -20,6 +20,8 @@ var FleetRules = map[string]Rule{
 	"create-node":        StepUp(authz.NodeEnroll),
 	"reissue-enrollment": StepUp(authz.NodeEnroll),
 	"set-node-state":     StepUp(authz.NodeWrite),
+	"drain-node":         StepUp(authz.NodeWrite),
+	"lift-node-drain":    StepUp(authz.NodeWrite),
 	"update-node":        Global(authz.NodeWrite),
 	"set-node-capacity":  Global(authz.NodeWrite),
 
@@ -190,6 +192,37 @@ func RegisterFleet(f *fleet.Service) func(api huma.API, d *Deps) {
 				n, err := f.SetNodeState(ctx, Actor(ctx), in.NodeID, in.Body.State)
 				if err != nil {
 					return nil, d.fail(ctx, "nodes.set_state", err)
+				}
+				return &struct{ Body *fleet.Node }{Body: n}, nil
+			})
+		huma.Register(api, huma.Operation{OperationID: "drain-node", Method: http.MethodPost, Path: "/nodes/{node_id}/drain",
+			Summary: "Drain a node: no new runs, and its live runs go on, are parked or are stopped",
+			Description: "Refuses every new launch on the node until the drain is lifted. With wait, live runs go on until they end. With park, they are " +
+				"parked at their next idle point, or interrupted after 10 minutes without one, and resume with their session, worktree and task when " +
+				"the drain is lifted. With stop, they are stopped and not resumed. park leaves alone, and live_runs keeps counting: knowledge-base and " +
+				"dreamer runs, runs whose task is finished, runs whose terminal is taken over and runs of a relocating space. Another mode changes a " +
+				"drain under way; runs already parked still resume when it is lifted. The node can be restarted when live_runs is 0. Audited.", Tags: tags},
+			func(ctx context.Context, in *struct {
+				NodePath
+				Body struct {
+					Mode   string `json:"mode" enum:"wait,park,stop"`
+					Reason string `json:"reason,omitempty" maxLength:"500" doc:"Why, for the audit log"`
+				}
+			}) (*struct{ Body *fleet.Node }, error) {
+				n, err := f.DrainNode(ctx, Actor(ctx), in.NodeID, in.Body.Mode, in.Body.Reason)
+				if err != nil {
+					return nil, d.fail(ctx, "nodes.drain", err)
+				}
+				return &struct{ Body *fleet.Node }{Body: n}, nil
+			})
+		huma.Register(api, huma.Operation{OperationID: "lift-node-drain", Method: http.MethodPost, Path: "/nodes/{node_id}/drain/lift",
+			Summary: "Lift a node's drain: launches are admitted again and parked runs resume",
+			Description: "Parked runs resume a few at a time, through every launch check. Runs the drain had not parked or stopped yet go on. " +
+				"Lifting no drain changes nothing. Audited.", Tags: tags},
+			func(ctx context.Context, in *NodePath) (*struct{ Body *fleet.Node }, error) {
+				n, err := f.LiftNodeDrain(ctx, Actor(ctx), in.NodeID)
+				if err != nil {
+					return nil, d.fail(ctx, "nodes.drain_lift", err)
 				}
 				return &struct{ Body *fleet.Node }{Body: n}, nil
 			})

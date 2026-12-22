@@ -594,6 +594,17 @@ func TestRelocationOverHTTP(t *testing.T) {
 	if code, _ := do(http.MethodGet, "/relocation", nil); code != http.StatusNotFound {
 		t.Fatalf("no relocation yet: %d", code)
 	}
+	// A draining node receives no space (ADR-0127): nothing could start there.
+	if _, err := e.c.Fleet.DrainNode(ctx, admin, b.id, fleet.DrainWait, ""); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := do(http.MethodPost, "/relocation", map[string]any{"destination_node_id": b.id, "precheck": true}); code != http.StatusConflict ||
+		!strings.Contains(string(out), "being drained") {
+		t.Fatalf("precheck to a draining node: %d %s", code, out)
+	}
+	if _, err := e.c.Fleet.LiftNodeDrain(ctx, admin, b.id); err != nil {
+		t.Fatal(err)
+	}
 	if code, out := do(http.MethodPost, "/relocation", map[string]any{"destination_node_id": b.id, "precheck": true}); code != http.StatusAccepted {
 		t.Fatalf("precheck: %d %s", code, out)
 	}

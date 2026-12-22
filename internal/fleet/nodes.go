@@ -47,9 +47,12 @@ type Node struct {
 	// also when a managed harness's cache or channel targets change and at least every 30 minutes (ADR-0077).
 	CapabilitiesUpdatedAt *time.Time `json:"capabilities_updated_at,omitempty"`
 	// Capacity is the effective capacity, which admission uses: CapacityOverride when set, else ReportedCapacity.
-	Capacity         int64      `json:"capacity"`
-	ReportedCapacity int64      `json:"reported_capacity" doc:"The agent's capacity setting from its last hello; 0 until it connects"`
-	CapacityOverride *int64     `json:"capacity_override,omitempty" doc:"Set by an admin in place of the reported capacity"`
+	Capacity         int64  `json:"capacity"`
+	ReportedCapacity int64  `json:"reported_capacity" doc:"The agent's capacity setting from its last hello; 0 until it connects"`
+	CapacityOverride *int64 `json:"capacity_override,omitempty" doc:"Set by an admin in place of the reported capacity"`
+	// Drain is set while the node is being emptied on purpose (ADR-0127).
+	Drain            *NodeDrain `json:"drain,omitempty" doc:"Set while the node is drained: no new run starts on it"`
+	LiveRuns         int64      `json:"live_runs" doc:"Runs of every space that have not ended on the node, as far as central knows; 0 on a draining node means its runner can be restarted"`
 	Connected        bool       `json:"connected"`
 	LastSeenAt       *time.Time `json:"last_seen_at,omitempty"`
 	LastConnectAt    *time.Time `json:"last_connect_at,omitempty"`
@@ -73,6 +76,7 @@ func (svc *Service) nodeFromRow(r db.Node) *Node {
 	if r.CapacityOverride.Valid {
 		n.Capacity, n.CapacityOverride = r.CapacityOverride.Int64, &r.CapacityOverride.Int64
 	}
+	n.Drain = drainOf(r)
 	_ = json.Unmarshal([]byte(r.LabelsJson), &n.Labels)
 	_ = json.Unmarshal([]byte(r.CapabilitiesJson), &n.Capabilities)
 	if n.Capabilities.Harnesses == nil {
@@ -481,7 +485,26 @@ func (svc *Service) GetNode(ctx context.Context, id string) (*Node, error) {
 	} else if err != nil {
 		return nil, err
 	}
-	return svc.nodeFromRow(r), nil
+	live, err := svc.liveRuns(ctx)
+	if err != nil {
+		return nil, err
+	}
+	n := svc.nodeFromRow(r)
+	n.LiveRuns = live[id]
+	return n, nil
+}
+
+// liveRuns counts the live runs of each node that has any.
+func (svc *Service) liveRuns(ctx context.Context) (map[string]int64, error) {
+	rows, err := svc.s.R().CountLiveRunsByNode(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]int64, len(rows))
+	for _, r := range rows {
+		out[r.NodeID] = r.N
+	}
+	return out, nil
 }
 
 // ListNodes returns every node.
@@ -490,9 +513,15 @@ func (svc *Service) ListNodes(ctx context.Context) ([]*Node, error) {
 	if err != nil {
 		return nil, err
 	}
+	live, err := svc.liveRuns(ctx)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]*Node, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, svc.nodeFromRow(r))
+		n := svc.nodeFromRow(r)
+		n.LiveRuns = live[r.ID]
+		out = append(out, n)
 	}
 	return out, nil
 }

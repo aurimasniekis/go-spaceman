@@ -990,6 +990,9 @@ type Node struct {
 	CapabilitiesUpdatedAt sql.NullInt64
 	OfflineReportedAt     sql.NullInt64
 	CapacityOverride      sql.NullInt64
+	DrainMode             string
+	DrainStartedAt        sql.NullInt64
+	DrainDeadline         sql.NullInt64
 }
 
 type NodeCommand struct {

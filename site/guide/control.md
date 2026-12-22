@@ -130,7 +130,8 @@ this and reminds control.
 A worker slot is free only when both the space (`max_concurrent_runs`) and its node have room: the node's [capacity](/operators/nodes#node-capacity)
 is shared by every space on the node. While the node is full, ready tasks do not remind control; when nothing else
 waits, the watchdog's state says `node_full`. It looks again every minute, so control is reminded soon after room
-appears. When only ready tasks wait and control has finished no turn since its last reminder, a full node does not
+appears. A node that is [being drained](/operators/nodes#draining-a-node) counts as full, and the watchdog does not restart a
+control on it. When only ready tasks wait and control has finished no turn since its last reminder, a full node does not
 reset the reminder count, so an unresponsive control is still escalated. A worker that handed its task back, including
 as failed or cancelled, holds its slot until it is stopped (`worker_stop_after_handback_minutes`).
 

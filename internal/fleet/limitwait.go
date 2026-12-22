@@ -137,6 +137,8 @@ type limitWaitJob struct {
 	recoverAt time.Time
 	// spacedUntil holds the next resume round back after one that hit limitResumeBatch.
 	spacedUntil time.Time
+	// drainAt is when the runs a drain could not stop yet are looked at again (drain.go); zero: now.
+	drainAt time.Time
 	// backFull is when the switch-back pass last looked at every candidate, backPass when it last ran (ADR-0105).
 	backFull, backPass time.Time
 }
@@ -580,7 +582,7 @@ func (svc *Service) deferWaitTx(ctx context.Context, tx *store.Tx, w db.LimitWai
 const LimitResetGrace = limitRunResetGrace
 
 // NextLimitWait is when the limit-wait job is next due: a wait to resume (no earlier than the stampede spacing allows),
-// a wait to release, a limited run to park, or the recovery of stuck resumes.
+// a wait to release, a limited run to park, a draining node's run to stop, or the recovery of stuck resumes.
 func (svc *Service) NextLimitWait(ctx context.Context) (time.Time, error) {
 	q := svc.s.R()
 	now := svc.opts.Clock.Now()
@@ -626,6 +628,11 @@ func (svc *Service) NextLimitWait(ctx context.Context) (time.Time, error) {
 		return time.Time{}, err
 	}
 	earlier(back)
+	drain, err := svc.nextDrain(ctx, q, now)
+	if err != nil {
+		return time.Time{}, err
+	}
+	earlier(drain)
 	expiry, err := svc.NextHoldExpiry(ctx)
 	if err != nil {
 		return time.Time{}, err
@@ -659,7 +666,7 @@ func (svc *Service) NextLimitWait(ctx context.Context) (time.Time, error) {
 }
 
 // LimitWaitsDue is the limit-wait deadline job: it recovers resumes a stopped central left behind, releases waits
-// whose maximum wait passed, parks limited runs that outlived the keep-alive, and resumes due waits, control first,
+// whose maximum wait passed, stops or parks the runs of draining nodes, parks limited runs that outlived the keep-alive, and resumes due waits, control first,
 // then the oldest (Q6), at most limitResumeBatch per round. It returns how many waits and runs it acted on.
 func (svc *Service) LimitWaitsDue(ctx context.Context) (int, error) {
 	now := svc.opts.Clock.Now()
@@ -674,6 +681,9 @@ func (svc *Service) LimitWaitsDue(ctx context.Context) (int, error) {
 		errs = append(errs, err)
 	}
 	n, err := svc.releaseDueWaits(ctx, now)
+	done += n
+	errs = append(errs, err)
+	n, err = svc.drainRuns(ctx, now)
 	done += n
 	errs = append(errs, err)
 	n, err = svc.parkArmedRuns(ctx, now)
@@ -952,6 +962,11 @@ func (svc *Service) wakeWaits(ctx context.Context, spaceIDs []string, reason str
 // the nudge for that, so it stays. (A launch refused as unavailable for another cause is upstream_unavailable and is not
 // woken by a hello.)
 func (svc *Service) wakeWaitsOnNode(ctx context.Context, nodeID string) {
+	svc.wakeNodeWaits(ctx, nodeID, WaitNodeOffline)
+}
+
+// wakeNodeWaits is wakeWaits for every space on a node.
+func (svc *Service) wakeNodeWaits(ctx context.Context, nodeID, reason string) {
 	sps, err := svc.s.R().ListSpacesByNode(ctx, nodeID)
 	if err != nil {
 		return
@@ -960,7 +975,7 @@ func (svc *Service) wakeWaitsOnNode(ctx context.Context, nodeID string) {
 	for _, sp := range sps {
 		ids = append(ids, sp.ID)
 	}
-	svc.wakeWaits(ctx, ids, WaitNodeOffline)
+	svc.wakeWaits(ctx, ids, reason)
 }
 
 // resumeOutcome classifies a refused resume: retry later with a reason, or give the wait up.
@@ -976,6 +991,9 @@ func resumeOutcome(err error, now time.Time) (at time.Time, reason string, cance
 	}
 	if errors.Is(err, errResumeAborted) {
 		return now, WaitTaskMoved, true
+	}
+	if IsNodeDraining(err) {
+		return now.Add(limitRetryNode), WaitNodeDraining, false
 	}
 	switch apperr.CodeOf(err) {
 	case apperr.CodeRateLimited:
@@ -1025,6 +1043,11 @@ func (svc *Service) resumeCheckTx(ctx context.Context, tx *store.Tx, w db.LimitW
 		return WaitSpacePaused, now.Add(limitRetryPaused), false, nil
 	case sp.DesiredNodeID.Valid:
 		return WaitSpaceRelocating, now.Add(limitRetrySoon), false, nil
+	}
+	if n, err := tx.Q.GetNode(ctx, sp.NodeID); err != nil {
+		return "", now, false, err
+	} else if n.DrainMode != "" {
+		return WaitNodeDraining, now.Add(limitRetryNode), false, nil // lifting the drain wakes it
 	}
 	if w.TaskID != "" {
 		t, err := tx.Q.GetTask(ctx, w.TaskID)
@@ -1215,6 +1238,8 @@ func waitReasonText(reason string) string {
 		return "the space is relocating"
 	case WaitNodeOffline:
 		return "the space's node is not connected"
+	case WaitNodeDraining:
+		return "the space's node is being drained"
 	case WaitUpstreamDown:
 		return "an upstream service the launch needs is unavailable"
 	}

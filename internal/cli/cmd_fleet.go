@@ -60,6 +60,18 @@ func (a *App) nodeCmd() *cobra.Command {
 			get: "get-node", args: []arg{{"node", aNode}}, static: map[string]any{"capacity_override": nil}}),
 		state("disable", "disabled", "Disable a node (no new runs; its lease stays)", ""),
 		state("enable", "active", "Enable a disabled node", ""),
+		a.cmd(opts{use: "drain", short: "Empty a node: no new runs, and its live runs go on (wait), are parked (park) or are stopped (stop)", op: "drain-node",
+			args: []arg{{"node", aNode}},
+			long: "Refuses new launches on the node until `node undrain`. wait lets live runs end by themselves. park parks each run at its next idle\n" +
+				"point, or interrupts it after 10 minutes, and resumes it when the drain is lifted. stop stops them for good. The node is empty when\n" +
+				"`node get` shows live_runs 0.",
+			example: "spaceman node drain build-01 --mode park --reason \"new runner image\"",
+			form: func(f *form) {
+				f.str("mode", "mode", "wait, park or stop (required)").str("reason", "reason", "reason, recorded in the audit log")
+			},
+			view: view{first: []string{"live_runs"}}}),
+		a.cmd(opts{use: "undrain", short: "Lift a node's drain: new runs start again and parked runs resume", op: "lift-node-drain",
+			args: []arg{{"node", aNode}}, view: view{first: []string{"live_runs"}}}),
 		state("revoke", "revoked", "Revoke a node permanently (its credentials stop working)", "revoke the node permanently"),
 	)
 }

@@ -28,6 +28,41 @@ The override applies to the next launch and stays when the agent reconnects or r
 reported value. A capacity below the number of live runs stops none of them: new launches are refused until enough have
 ended. Each change is audited as `node.capacity_set`.
 
+## Draining a node
+
+Drain a node to empty it on purpose, for example before you restart its host or change the environment its runs start in.
+A draining node takes no new run, from anyone. An admin starts the drain under **Nodes** (open the node, **Drain**) or with
+
+```sh
+spaceman node drain build-01 --mode park --reason "new toolchain"
+spaceman node get build-01      # live_runs: how many runs are left
+spaceman node undrain build-01
+```
+
+| Mode | Live runs |
+|---|---|
+| `wait` | go on until they end by themselves |
+| `park` | stop at their next idle point, or are interrupted after 10 minutes without one, and resume when the drain is lifted |
+| `stop` | are stopped now and do not resume |
+
+When no live run is left, the node page says that it is safe to restart the runner. Lift the drain afterwards: runs can start
+again, and parked runs resume a few at a time, with their session, worktree and task, through every launch check.
+
+- **`park` leaves some runs alone**, and they still count as live: knowledge-base and dreamer runs, workers whose task is
+  finished, runs whose terminal somebody has taken over and runs of a space that is relocating. Wait for them, stop them, or
+  change the mode to `stop`.
+- You can change the mode while the node drains. Runs that are already parked still resume when the drain is lifted.
+- Lifting a drain early leaves the runs it has not reached yet running.
+- A space can't be relocated to a draining node.
+- A knowledge-base request that needs a new session on a draining node is retried until its deadline, then times out.
+- A parked worker waits as long as after a usage limit (`usage_limit_max_wait_hours`, 7 days by default). After that its
+  task goes back to the queue.
+- Control is not started on a draining node, and nobody is alerted about that. Work that arrives waits for the drain to end.
+- A control that is still live (`wait`) is not reminded about ready tasks, which it could not start. If it leaves messages
+  unanswered, the [control watchdog](/guide/control) still reminds it and tells people, but does not restart it.
+- A drain survives restarts of central and of the agent. It is audited as `node.drain_started` and `node.drain_lifted`.
+  Agents have no tool for it.
+
 ## Execution leases
 
 Central grants each active space an **execution lease** for its pinned node: a generation number and an expiry. The agent
