@@ -514,6 +514,13 @@ so no model was called).
 The user skill was listed with and without the variable. The variable only stops the unasked-for install. A config
 dir that already has the marketplace was not checked; nothing removes it.
 
+**Follow-up from the review of PR #555 (not re-run here).** Two more facts about the switch, for operators:
+- A profile's `claude_settings.env.CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL="0"` works only on fresh instances.
+  A gateway run refuses it at launch: `internal/harness/gateway.go` `gatewayClaudeSettings` refuses any `env.CLAUDE_CODE_*`
+  outside `claudeSafeEnv`.
+- `claude plugin install <name>@claude-plugins-official` inside a run fails on a fresh instance. Use the profile's
+  `enabledPlugins` instead, which fetches the marketplace on demand.
+
 ## Claude Code usage limits (2.1.317–2.1.323, 2026-11-13)
 
 Evidence for ADR-0079 (usage limits). **Labels:**
