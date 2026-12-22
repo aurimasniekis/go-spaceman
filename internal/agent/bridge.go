@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"slices"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/aurimasniekis/go-spaceman/internal/buildinfo"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
+	"github.com/aurimasniekis/go-spaceman/internal/obs"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 )
 
@@ -145,6 +148,10 @@ func (a *Agent) bridgeCall(ctx context.Context, req bridgeRequest) bridgeRespons
 	// A stopping agent's journal reads fail with its context: say so, not that the run is unauthenticated.
 	if ctx.Err() != nil {
 		return restartingResponse
+	}
+	// An unknown run is an ordinary refusal; any other read error is the journal's and would otherwise be invisible.
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		a.log.Warn("journal run for a bridge call", slog.String(obs.FieldRunID, req.Run), obs.Err(err))
 	}
 	if err != nil || !r.tokenMatches(req.Token) {
 		return bridgeResponse{Error: "unauthenticated run"}

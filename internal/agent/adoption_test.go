@@ -6,8 +6,10 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/runner"
+	"github.com/aurimasniekis/go-spaceman/internal/store"
 )
 
 // ADR-0127: the journal keeps the hash of a launched run's token and never the token, a new agent on the same journal
@@ -148,6 +151,61 @@ func TestRestartedAgentKeepsPolicyAndGrace(t *testing.T) {
 	waitFor(t, "the run killed after the grace", func() bool { return !live() })
 	if k.interrupts != 0 {
 		t.Fatal("the run was interrupted, want the space's kill policy")
+	}
+}
+
+// ADR-0127, SM-NODE-007: a renewed grant replaces the journaled lease, so a restarted agent enforces the policy and
+// grace central granted last, not the first ones.
+func TestRenewedLeaseGrantIsJournaled(t *testing.T) {
+	a, _ := ccAgent(t, t.TempDir(), nil, nil)
+	ctx := context.Background()
+	space := ids.New(ids.Space)
+	expires := time.Now().UTC().Truncate(time.Second).Add(time.Minute)
+	for _, g := range []proto.LeaseGrant{
+		{SpaceID: space, Generation: 1, ExpiresAt: expires, Workdir: "adopt", DisconnectPolicy: "interrupt", Grace: 2 * time.Minute},
+		{SpaceID: space, Generation: 1, ExpiresAt: expires.Add(time.Minute), Workdir: "adopt", DisconnectPolicy: "kill", Grace: 30 * time.Second},
+	} {
+		a.grant(ctx, g)
+		a2 := New(a.j, a.o)
+		if err := a2.loadLeases(ctx); err != nil {
+			t.Fatal(err)
+		}
+		want := leaseRow{SpaceID: g.SpaceID, Generation: g.Generation, ExpiresAt: g.ExpiresAt, Workdir: g.Workdir,
+			DisconnectPolicy: g.DisconnectPolicy, Grace: g.Grace}
+		if got := a2.leases[space]; got != want {
+			t.Fatalf("journaled lease %+v, want %+v", got, want)
+		}
+	}
+}
+
+// A journal that cannot be read is logged, without the token; an unknown run is an ordinary refusal and is not.
+func TestBridgeCallLogsJournalReadError(t *testing.T) {
+	a, _ := ccAgent(t, t.TempDir(), nil, nil)
+	ctx := context.Background()
+	var logs bytes.Buffer
+	a.log = slog.New(slog.NewTextHandler(&logs, nil))
+	const token = "spaceman_rn_secret-of-this-run"
+	call := func() {
+		t.Helper()
+		res := a.bridgeCall(ctx, bridgeRequest{Run: "run_unreadable", Token: token, Tool: "whoami"})
+		if res.OK || res.Error != "unauthenticated run" {
+			t.Fatalf("%+v", res)
+		}
+	}
+	call()
+	if logs.Len() != 0 {
+		t.Fatalf("an unknown run was logged: %s", logs.String())
+	}
+	if err := a.j.s.W().TxNamed(ctx, "test.break_runs", func(tx *store.Tx) error {
+		_, err := tx.SQL.ExecContext(ctx, `ALTER TABLE runs RENAME TO runs_gone`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	call()
+	if got := logs.String(); !strings.Contains(got, "journal run for a bridge call") || !strings.Contains(got, "run_unreadable") ||
+		strings.Contains(got, token) {
+		t.Fatalf("log: %q", got)
 	}
 }
 
