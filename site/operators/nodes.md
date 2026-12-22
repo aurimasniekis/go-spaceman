@@ -53,9 +53,13 @@ again, and parked runs resume a few at a time, with their session, worktree and 
   change the mode to `stop`.
 - You can change the mode while the node drains. Runs that are already parked still resume when the drain is lifted.
 - Lifting a drain early leaves the runs it has not reached yet running.
+- A space can't be relocated to a draining node.
+- A knowledge-base request that needs a new session on a draining node is retried until its deadline, then times out.
 - A parked worker waits as long as after a usage limit (`usage_limit_max_wait_hours`, 7 days by default). After that its
   task goes back to the queue.
-- Control is not started on a draining node, and nobody is alerted about it. Work that arrives waits for the drain to end.
+- Control is not started on a draining node, and nobody is alerted about that. Work that arrives waits for the drain to end.
+- A control that is still live (`wait`) is not reminded about ready tasks, which it could not start. If it leaves messages
+  unanswered, the [control watchdog](/guide/control) still reminds it and tells people, but does not restart it.
 - A drain survives restarts of central and of the agent. It is audited as `node.drain_started` and `node.drain_lifted`.
   Agents have no tool for it.
 

@@ -170,6 +170,38 @@ func TestDrainParkDeadline(t *testing.T) {
 	}
 }
 
+// park leaves a run with an armed switch to the switch, and the runs of a relocating space to the relocation, also past
+// the deadline.
+func TestDrainParkLeavesSwitchingAndRelocating(t *testing.T) {
+	for _, c := range []struct{ name, set, unset string }{
+		{"armed switch", `INSERT INTO account_switches (id, space_id, instance_id, role, run_kind, harness, from_run_id, from_account_id, cause, limit_kind,
+			state, created_at, updated_at) VALUES ('asw_1', 'spc_a', 'ins_1', 'implementor', 'worker', 'claude-code', 'run_w', 'acc_1', 'operator', '', 'pending', 0, 0)`,
+			`UPDATE account_switches SET state = 'cancelled' WHERE id = 'asw_1'`},
+		{"relocating space", `UPDATE spaces SET desired_node_id = 'nod_1' WHERE id = 'spc_a'`,
+			`UPDATE spaces SET desired_node_id = NULL WHERE id = 'spc_a'`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newParkEnv(t)
+			e.running("run_w", "worker", "running", 2)
+			e.status("run_w", "working", 2)
+			e.exec(c.set)
+			e.drain(DrainPark)
+			e.due()
+			e.clk.Advance(restartArmMax)
+			e.due()
+			if e.stops("run_w") != 0 || e.waits() != 0 {
+				t.Fatalf("parked: %d stops, %d waits", e.stops("run_w"), e.waits())
+			}
+			e.exec(c.unset)
+			e.clk.Advance(drainEvery)
+			e.due()
+			if e.stops("run_w") != 1 {
+				t.Fatal("not parked once nothing else decides about it")
+			}
+		})
+	}
+}
+
 // stop ends every live run for good, of any kind. A drain can change its mode: runs parked before still come back.
 func TestDrainStop(t *testing.T) {
 	e := newParkEnv(t)

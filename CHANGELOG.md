@@ -26,7 +26,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   --mode wait|park|stop` or `POST /nodes/{node_id}/drain`. A draining node takes no new run. Its live runs go on until they
   end (`wait`), stop at their next idle point or after 10 minutes and resume when the drain is lifted (`park`), or are
   stopped for good (`stop`). Nodes show `live_runs` and `drain`, and the node page says when it is safe to restart the
-  runner. `spaceman node undrain <node>` lifts the drain, and parked runs resume a few at a time. `park` leaves
+  runner. No space can be relocated to a draining node; the control watchdog counts it as full and does not restart a
+  control on it. `spaceman node undrain <node>` lifts the drain, and parked runs resume a few at a time. `park` leaves
   knowledge-base and dreamer runs, workers with a finished task, taken-over runs and runs of a relocating space alone. It needs
   `node:write` with step-up and is audited; agents have no tool for it. **Migration 0083** adds three columns to `nodes`; it is
   forward-only. The node protocol and agents are unchanged.

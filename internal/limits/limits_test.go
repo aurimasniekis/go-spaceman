@@ -234,9 +234,19 @@ func TestAdmissionPoolsAndCapacity(t *testing.T) {
 	if free, capped, err := f.svc.NodeFree(f.ctx, "nod_1"); err != nil || !capped || free != 2 {
 		t.Fatalf("after runs ended: free %d capped %v: %v", free, capped, err)
 	}
+	const drain = `UPDATE nodes SET drain_mode = 'wait', drain_started_at = 1 WHERE id = 'nod_1'`
+	f.exec(drain)
+	if free, capped, err := f.svc.NodeFree(f.ctx, "nod_1"); err != nil || !capped || free != 0 {
+		t.Fatalf("draining node: free %d capped %v: %v", free, capped, err)
+	}
+	f.exec(`UPDATE nodes SET drain_mode = '', drain_started_at = NULL WHERE id = 'nod_1'`)
 	f.exec(`UPDATE nodes SET capacity = 0 WHERE id = 'nod_1'`)
 	if _, capped, err := f.svc.NodeFree(f.ctx, "nod_1"); err != nil || capped {
 		t.Fatalf("node without a capacity: capped %v: %v", capped, err)
+	}
+	f.exec(drain)
+	if free, capped, err := f.svc.NodeFree(f.ctx, "nod_1"); err != nil || !capped || free != 0 {
+		t.Fatalf("draining node without a capacity: free %d capped %v: %v", free, capped, err)
 	}
 }
 

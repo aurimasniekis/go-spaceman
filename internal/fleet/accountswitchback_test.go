@@ -315,6 +315,11 @@ func TestSwitchBackNotWhen(t *testing.T) {
 		}, func(e *backEnv, _ string) {
 			e.exec(`UPDATE execution_leases SET node_id = 'nod_1' WHERE space_id = 'spc_a'`)
 		}},
+		{"node draining", func(e *backEnv, _ string) {
+			e.exec(`UPDATE nodes SET drain_mode = 'wait', drain_started_at = 1 WHERE id = 'nod_1'`)
+		}, func(e *backEnv, _ string) {
+			e.exec(`UPDATE nodes SET drain_mode = '', drain_started_at = NULL WHERE id = 'nod_1'`)
+		}},
 		{"space paused", func(e *backEnv, _ string) { e.exec(`UPDATE spaces SET state = 'paused' WHERE id = 'spc_a'`) },
 			func(e *backEnv, _ string) { e.exec(`UPDATE spaces SET state = 'active' WHERE id = 'spc_a'`) }},
 		{"moved for another cause", func(e *backEnv, _ string) {

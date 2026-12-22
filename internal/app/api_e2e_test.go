@@ -18,6 +18,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/api"
 	"github.com/aurimasniekis/go-spaceman/internal/app"
 	"github.com/aurimasniekis/go-spaceman/internal/auth"
+	"github.com/aurimasniekis/go-spaceman/internal/authz"
 	"github.com/aurimasniekis/go-spaceman/internal/clock"
 	"github.com/aurimasniekis/go-spaceman/internal/config"
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
@@ -434,6 +435,12 @@ func TestAPINodeCapacityOverride(t *testing.T) {
 // ADR-0127: only an admin (node:write) drains a node and lifts the drain; the node shows the drain and its live runs.
 func TestAPINodeDrain(t *testing.T) {
 	t.Parallel()
+	// Both operations are step-up: a browser session needs a recent sign-in with its second factor.
+	for _, op := range []string{"drain-node", "lift-node-drain"} {
+		if r := api.FleetRules[op]; !r.Reauth || !r.MFA || r.Perm != authz.NodeWrite {
+			t.Fatalf("%s rule %+v, want StepUp(node:write)", op, r)
+		}
+	}
 	h := newHarness(t)
 	rootSecret, _, _ := h.c.Auth.IssueRootToken(context.Background())
 	root := h.client()
