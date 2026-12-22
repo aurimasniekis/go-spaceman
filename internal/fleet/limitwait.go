@@ -773,6 +773,9 @@ func (svc *Service) release(ctx context.Context, actor audit.Actor, waitID, reas
 			}
 			return nil
 		}
+		if restartArmed(w) {
+			return apperr.New(apperr.CodePrecondition, "the run is still alive and waits to be restarted; cancel the restart instead of releasing it")
+		}
 		if !manual && (!w.ReleaseAt.Valid || w.ReleaseAt.Int64 > tx.NowMicros()) {
 			return nil
 		}
@@ -1363,13 +1366,11 @@ func (svc *Service) ResumeLimitWait(ctx context.Context, actor audit.Actor, spac
 
 // ReleaseLimitWait gives up on a parked run now (an operator's release): its task, if it is still the run's, goes back
 // to the queue, ready and unassigned, and control is told. Control's wait can be released this way too: nothing then
-// brings control back but its usual start. A planned restart whose run is still alive is called off instead.
+// brings control back but its usual start. A planned restart whose run is still alive is refused: it is called off with
+// CancelRestart, so that giving up and cancelling never stand in for each other.
 func (svc *Service) ReleaseLimitWait(ctx context.Context, actor audit.Actor, spaceID, waitID string) (*LimitWait, error) {
 	if err := svc.waitInSpace(ctx, spaceID, waitID); err != nil {
 		return nil, err
-	}
-	if w, ok, err := svc.cancelRestart(ctx, actor, waitID); err != nil || ok {
-		return w, err
 	}
 	if _, err := svc.release(ctx, actor, waitID, WaitReleasedByOp, true); err != nil {
 		return nil, err

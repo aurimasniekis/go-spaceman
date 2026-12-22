@@ -24,7 +24,9 @@ import (
 // The wait is written when the restart is asked for. While it is armed (waiting, with the reason waiting_for_idle) the
 // run is still alive and resume_at is the deadline for its idle point; at an idle report, at the deadline or when the
 // run ends by itself the wait is parked: it takes the run's session and task as they are then, and the run is stopped.
-// From there it is an ordinary wait. A planned restart is not a failure and not an account switch: it counts neither
+// From there it is an ordinary wait. An armed restart does not stop its run while the run could not start again (its
+// space paused or relocating, its node not connected) or while a person has taken over its terminal: it stays armed, and
+// its deadline moves on. Only an armed restart can be cancelled (CancelRestart). A planned restart is not a failure and not an account switch: it counts neither
 // toward the cap of ADR-0098 nor toward the switch budget, and a later wait of the chain starts its own release time.
 
 const (
@@ -84,6 +86,9 @@ func (svc *Service) RestartRun(ctx context.Context, actor audit.Actor, runID, wh
 			if !restartArmed(w) || when != RestartNow || !Live(r.Observed) || r.Desired != "running" {
 				return nil // already under way
 			}
+			if refused, err := svc.restartRefusedTx(ctx, tx, r); err != nil || refused != nil {
+				return errors.Join(err, refused)
+			}
 		case err == nil && (w.State == WaitWaiting || w.State == WaitResuming):
 			return apperr.New(apperr.CodePrecondition, "SpaceMan has parked this run already and will resume it; resume its wait instead")
 		case err != nil && !errors.Is(err, sql.ErrNoRows):
@@ -101,7 +106,16 @@ func (svc *Service) RestartRun(ctx context.Context, actor audit.Actor, runID, wh
 			Details: map[string]any{"space_id": r.SpaceID, "when": when, "reason": reason, "limit_wait_id": w.ID}}); err != nil {
 			return err
 		}
-		if when == RestartNow || r.Observed == proto.RunRunning && idleStatus(r.Status) {
+		// now is a person's explicit interrupt, like a stop, so a takeover does not hold it back.
+		at := when == RestartNow
+		if !at && r.Observed == proto.RunRunning && idleStatus(r.Status) {
+			_, takenOver, err := activeTakeover(ctx, tx.Q, r.ID, tx.Now)
+			if err != nil {
+				return err
+			}
+			at = !takenOver
+		}
+		if at {
 			return svc.parkRestartTx(ctx, tx, w, r, when, false)
 		}
 		return nil
@@ -125,21 +139,39 @@ func (svc *Service) restartAllowedTx(ctx context.Context, tx *store.Tx, r db.Run
 	} else if on {
 		return apperr.New(apperr.CodePrecondition, "the run is about to move to another account, which restarts it")
 	}
-	sp, err := tx.Q.GetSpace(ctx, r.SpaceID)
+	refused, err := svc.restartRefusedTx(ctx, tx, r)
 	if err != nil {
 		return err
 	}
+	return refused
+}
+
+// restartRefusedTx says why the run could not start again if it were stopped now (refused is nil when it could).
+func (svc *Service) restartRefusedTx(ctx context.Context, tx *store.Tx, r db.Run) (refused, err error) {
+	sp, err := tx.Q.GetSpace(ctx, r.SpaceID)
+	if err != nil {
+		return nil, err
+	}
 	switch {
 	case sp.State != "active":
-		return apperr.New(apperr.CodePrecondition, "the space is %s; the run could not start again", sp.State)
+		return apperr.New(apperr.CodePrecondition, "the space is %s; the run could not start again", sp.State), nil
 	case sp.DesiredNodeID.Valid:
-		return apperr.New(apperr.CodePrecondition, "the space is relocating; the run could not start again until it finishes")
+		return apperr.New(apperr.CodePrecondition, "the space is relocating; the run could not start again until it finishes"), nil
 	}
 	lease, err := tx.Q.GetLease(ctx, r.SpaceID)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && (lease.State != "active" || !tx.Now.Before(time.UnixMicro(lease.ExpiresAt)) || lease.NodeID != sp.NodeID) {
-		return nodeNotConnectedError{apperr.New(apperr.CodeUnavailable, "the space's node is not connected; the run could not start again")}
+		return nodeNotConnectedError{apperr.New(apperr.CodeUnavailable, "the space's node is not connected; the run could not start again")}, nil
 	}
-	return err
+	return nil, err
+}
+
+// restartHeldTx reports whether an armed restart must leave its live run alone for now.
+func (svc *Service) restartHeldTx(ctx context.Context, tx *store.Tx, r db.Run) (bool, error) {
+	if _, takenOver, err := activeTakeover(ctx, tx.Q, r.ID, tx.Now); err != nil || takenOver {
+		return takenOver, err
+	}
+	refused, err := svc.restartRefusedTx(ctx, tx, r)
+	return refused != nil, err
 }
 
 // armRestartTx writes the wait of a planned restart: armed, due at the deadline for the idle point.
@@ -249,11 +281,15 @@ func (svc *Service) restartAtIdleTx(ctx context.Context, tx *store.Tx, runID, st
 	if r.Desired != "running" || !Live(r.Observed) {
 		return nil // somebody stopped it: its end cancels the restart
 	}
+	if held, err := svc.restartHeldTx(ctx, tx, r); err != nil || held {
+		return err
+	}
 	return svc.parkRestartTx(ctx, tx, *w, r, "idle", false)
 }
 
 // restartDueTx decides an armed planned restart at its deadline: a run that found no idle point is interrupted, one that
-// ended without its report settling the restart comes back, and one somebody stopped does not.
+// ended without its report settling the restart comes back, and one somebody stopped does not. A live run that must be
+// left alone gets a new deadline.
 func (svc *Service) restartDueTx(ctx context.Context, tx *store.Tx, w db.LimitWait) error {
 	r, err := tx.Q.GetRun(ctx, w.RunID)
 	if err != nil {
@@ -261,6 +297,13 @@ func (svc *Service) restartDueTx(ctx context.Context, tx *store.Tx, w db.LimitWa
 	}
 	if r.Desired != "running" {
 		return svc.settleWaitTx(ctx, tx, w, WaitCancelled, WaitRunStopped, LimitWaitActor)
+	}
+	if !ended(r.Observed) {
+		if held, err := svc.restartHeldTx(ctx, tx, r); err != nil {
+			return err
+		} else if held {
+			return svc.deferWaitTx(ctx, tx, w, tx.Now.Add(restartArmMax), WaitForIdle)
+		}
 	}
 	return svc.parkRestartTx(ctx, tx, w, r, "deadline", ended(r.Observed))
 }
@@ -288,18 +331,25 @@ func (svc *Service) restartEndTx(ctx context.Context, tx *store.Tx, r db.Run) (b
 	return true, svc.parkRestartTx(ctx, tx, w, r, "ended", true)
 }
 
-// cancelRestart calls off an armed planned restart: its run goes on as if nothing had been asked. The wait's row is
-// deleted, because a run has at most one and may still need it for a usage limit. ok is false when the wait is not an
-// armed restart (any more).
-func (svc *Service) cancelRestart(ctx context.Context, actor audit.Actor, waitID string) (out *LimitWait, ok bool, err error) {
-	err = svc.s.W().TxNamed(ctx, "fleet.restart_cancel", func(tx *store.Tx) error {
-		out, ok = nil, false
-		w, err := tx.Q.GetLimitWait(ctx, waitID)
-		if err != nil {
+// CancelRestart calls off the armed planned restart of a run: the run goes on as if nothing had been asked. It only
+// cancels: once the run is parked, being stopped or already restarted it is refused and nothing changes, so a cancel
+// that comes too late never gives the run up. The wait's row is deleted, because a run has at most one and may still need
+// it for a usage limit; the wait is returned as cancelled.
+func (svc *Service) CancelRestart(ctx context.Context, actor audit.Actor, runID string) (*LimitWait, error) {
+	var out LimitWait
+	err := svc.s.W().TxNamed(ctx, "fleet.restart_cancel", func(tx *store.Tx) error {
+		w, err := tx.Q.GetLimitWaitByRun(ctx, runID)
+		switch {
+		case errors.Is(err, sql.ErrNoRows) || err == nil && w.Cause != WaitCausePlannedRestart:
+			return apperr.New(apperr.CodePrecondition, "no restart of this run is waiting; there is nothing to cancel")
+		case err != nil:
 			return err
-		}
-		if !restartArmed(w) {
-			return nil
+		case w.State == WaitResumed:
+			return apperr.New(apperr.CodePrecondition, "the run has restarted already; it is too late to cancel")
+		case w.State == WaitReleased || w.State == WaitCancelled:
+			return apperr.New(apperr.CodePrecondition, "the restart is over already; there is nothing to cancel")
+		case !restartArmed(w):
+			return apperr.New(apperr.CodePrecondition, "the run is already restarting; it is too late to cancel")
 		}
 		if err := tx.Q.DeleteLimitWait(ctx, w.ID); err != nil {
 			return err
@@ -313,9 +363,11 @@ func (svc *Service) cancelRestart(ctx context.Context, actor audit.Actor, waitID
 			return err
 		}
 		w.State, w.LastError, w.Version, w.UpdatedAt = WaitCancelled, WaitReleasedByOp, w.Version+1, tx.NowMicros()
-		row := limitWaitFromRow(w)
-		out, ok = &row, true
+		out = limitWaitFromRow(w)
 		return nil
 	})
-	return out, ok, err
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
 }

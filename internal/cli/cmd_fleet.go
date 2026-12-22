@@ -364,5 +364,7 @@ func (a *App) runCmd() *cobra.Command {
 				f.str("when", "when", "idle (default: at the next idle point, interrupted after 10 minutes) or now").
 					str("reason", "reason", "reason, recorded in the audit log")
 			}}),
+		a.cmd(opts{use: "cancel-restart", short: "Call off a run's restart that still waits for its idle point (refused once the run is restarting)",
+			op: "cancel-run-restart", scoped: true, args: pos("run"), done: "Restart cancelled."}),
 	)
 }

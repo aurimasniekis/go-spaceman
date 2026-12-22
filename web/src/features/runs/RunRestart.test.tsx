@@ -1,5 +1,5 @@
 import { MantineProvider } from '@mantine/core'
-import { Notifications } from '@mantine/notifications'
+import { Notifications, notifications } from '@mantine/notifications'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -32,6 +32,7 @@ beforeEach(() => {
   })) as unknown as typeof window.matchMedia
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver
   window.scrollTo = () => {}
+  notifications.clean() // the store outlives a test's tree
   vi.spyOn(api, 'GET').mockImplementation(() => new Promise(() => {}))
   post = vi.spyOn(api, 'POST').mockResolvedValue({ data: wait(), response: new Response() } as never)
 })
@@ -79,7 +80,16 @@ describe('restarting a run (ADR-0127)', () => {
     expect(screen.getByTestId('run-restart')).toHaveTextContent('Restarts at its next idle point')
     expect(await axeViolations(screen.getByTestId('run-restart'))).toEqual([])
     fireEvent.click(screen.getByRole('button', { name: 'Cancel restart' }))
-    await waitFor(() => expect(post).toHaveBeenCalledWith('/spaces/{space_id}/limit-waits/{wait_id}/release', { params: { path: { space_id: SPACE, wait_id: 'lwt_1' } } }))
+    await waitFor(() => expect(post).toHaveBeenCalledWith('/spaces/{space_id}/runs/{run_id}/restart/cancel', { params: { path: { space_id: SPACE, run_id: 'run_1' } } }))
+    expect(await screen.findByText('Restart cancelled')).toBeInTheDocument()
+  })
+
+  it('claims no cancel when the run is already restarting', async () => {
+    post.mockResolvedValue({ error: { title: 'Precondition failed', status: 412, detail: 'the run is already restarting; it is too late to cancel' }, response: new Response(null, { status: 412 }) } as never)
+    await show('operator', [wait()])
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel restart' }))
+    expect(await screen.findByText('Could not cancel the restart')).toBeInTheDocument()
+    expect(screen.queryByText('Restart cancelled')).toBeNull()
   })
 
   it('links the two runs of a restart, and ignores other waits', async () => {

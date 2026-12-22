@@ -410,6 +410,7 @@ var Table = map[string]Entry{
 	"release-limit-wait":      {Write, rSpaceWrite},
 	"stop-run":                {Write, rSpaceWrite},
 	"restart-run":             {Excluded, rRestart},
+	"cancel-run-restart":      {Excluded, rRestart},
 	"start-takeover":          {Excluded, rTakeover},
 	"end-takeover":            {Excluded, rTakeover},
 	"renew-takeover":          {Excluded, rTakeover},

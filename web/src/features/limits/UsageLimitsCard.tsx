@@ -80,6 +80,17 @@ export function UsageLimitsCard({ spaceId }: { spaceId: string }) {
       putWait(unwrap(await api.POST('/spaces/{space_id}/limit-waits/{wait_id}/release', { params: { path: { space_id: spaceId, wait_id: w.id } } })))
       notifyOk(w.task_id ? `Released ${w.role}: its task is back in the queue` : `Released ${w.role}`)
     })
+  // Cancel only ever cancels: once the run is restarting it is refused, and the row is read again.
+  const cancelRestart = (w: LimitWait) =>
+    act(`cancel:${w.id}`, async () => {
+      try {
+        putWait(unwrap(await api.POST('/spaces/{space_id}/runs/{run_id}/restart/cancel', { params: { path: { space_id: spaceId, run_id: w.run_id } } })))
+        notifyOk(`Cancelled the restart of ${w.role}`)
+      } catch (e) {
+        await qc.invalidateQueries({ queryKey: keys.limitWaits(spaceId) })
+        throw e
+      }
+    })
   const clearHeld = (res: { cleared: UsageLimit[]; held_elsewhere: boolean; note?: string }) => {
     putHolds(res.cleared)
     if (res.held_elsewhere) {
@@ -201,7 +212,7 @@ export function UsageLimitsCard({ spaceId }: { spaceId: string }) {
                     {canControl && w.state === 'waiting' && (
                       <Group gap="xs" wrap="wrap">
                         {isArmedRestart(w) ? (
-                          <Button size="xs" variant="default" loading={busy === `release:${w.id}`} onClick={() => void release(w)}>Cancel restart</Button>
+                          <Button size="xs" variant="default" loading={busy === `cancel:${w.id}`} onClick={() => void cancelRestart(w)}>Cancel restart</Button>
                         ) : (
                           <>
                             <Button size="xs" loading={busy === `resume:${w.id}`} onClick={() => void resume(w)}>Resume now</Button>

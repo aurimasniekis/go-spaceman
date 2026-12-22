@@ -30,13 +30,14 @@ var FleetRules = map[string]Rule{
 	"set-space-state": InSpace(authz.SpaceWrite),
 	"purge-space":     {Perm: authz.SpacePurge, Reauth: true, MFA: true},
 
-	"list-runs":        InSpace(authz.RunRead),
-	"get-run":          InSpace(authz.RunRead),
-	"list-run-dialogs": InSpace(authz.RunRead),
-	"launch-run":       InSpace(authz.RunControl), // and run:diagnose for a diagnostic launch (checked once the kind is resolved)
-	"stop-run":         InSpace(authz.RunControl),
-	"restart-run":      InSpace(authz.RunControl),
-	"send-input":       InSpace(authz.RunControl),
+	"list-runs":          InSpace(authz.RunRead),
+	"get-run":            InSpace(authz.RunRead),
+	"list-run-dialogs":   InSpace(authz.RunRead),
+	"launch-run":         InSpace(authz.RunControl), // and run:diagnose for a diagnostic launch (checked once the kind is resolved)
+	"stop-run":           InSpace(authz.RunControl),
+	"restart-run":        InSpace(authz.RunControl),
+	"cancel-run-restart": InSpace(authz.RunControl),
+	"send-input":         InSpace(authz.RunControl),
 
 	// Usage limits (ADR-0079). A space's holds include other spaces' open holds on its accounts, redacted to what the
 	// space may know (the account and the window); the account view names every space and needs account:read.
@@ -401,8 +402,8 @@ func RegisterFleet(f *fleet.Service) func(api huma.API, d *Deps) {
 		huma.Register(api, huma.Operation{OperationID: "release-limit-wait", Method: http.MethodPost, Path: "/spaces/{space_id}/limit-waits/{wait_id}/release",
 			Summary: "Give up on a run parked at a usage limit",
 			Description: "Ends the wait without resuming the run. Its task, if it is still the parked run's, goes back to the queue, ready and " +
-				"unassigned, and control is told. For a planned restart whose run is still alive (last_error waiting_for_idle) it calls the restart off: " +
-				"the run and its task go on. Audited.", Tags: tags},
+				"unassigned, and control is told. A planned restart whose run is still alive (last_error waiting_for_idle) is refused: use " +
+				"cancel-run-restart. Audited.", Tags: tags},
 			func(ctx context.Context, in *struct {
 				SpacePath
 				WaitID string `path:"wait_id" maxLength:"64"`
@@ -544,9 +545,10 @@ func RegisterFleet(f *fleet.Service) func(api huma.API, d *Deps) {
 			Description: "Stops a live run and starts it again as a new run of the same instance, with its session (or, when it has not finished a turn, " +
 				"its original prompt), worktree and task, through every launch check. With when idle (the default) the run is stopped at its next idle " +
 				"point and interrupted after 10 minutes without one; with now it is interrupted at once. Returns the wait that brings the run back: " +
-				"follow it to new_run_id. While its last_error is waiting_for_idle the run is still alive, and releasing the wait calls the restart " +
-				"off. Repeating the request changes nothing, except that now ends the wait for the idle point. Knowledge-base and dreamer runs are " +
-				"refused. Audited.", Tags: tags, DefaultStatus: http.StatusAccepted},
+				"follow it to new_run_id. While its last_error is waiting_for_idle the run is still alive, and cancel-run-restart calls the restart " +
+				"off. Such a restart does not stop the run while the space is paused or relocating, its node is not connected or its terminal is " +
+				"taken over; its deadline moves on. now does not wait for a takeover. Repeating the request changes nothing, except that now ends " +
+				"the wait for the idle point. Knowledge-base and dreamer runs are refused. Audited.", Tags: tags, DefaultStatus: http.StatusAccepted},
 			func(ctx context.Context, in *struct {
 				RunPath
 				Body struct {
@@ -560,6 +562,21 @@ func RegisterFleet(f *fleet.Service) func(api huma.API, d *Deps) {
 				w, err := f.RestartRun(ctx, Actor(ctx), in.RunID, in.Body.When, in.Body.Reason)
 				if err != nil {
 					return nil, d.fail(ctx, "runs.restart", err)
+				}
+				return &struct{ Body *fleet.LimitWait }{Body: w}, nil
+			})
+		huma.Register(api, huma.Operation{OperationID: "cancel-run-restart", Method: http.MethodPost, Path: "/spaces/{space_id}/runs/{run_id}/restart/cancel",
+			Summary: "Cancel a run's waiting restart",
+			Description: "Calls off a restart that still waits for the run's idle point: the run and its task go on. It never gives a run up: once " +
+				"the run is being stopped or has restarted, or when no restart is waiting, it is refused with a precondition error and nothing " +
+				"changes. Returns the cancelled wait. Audited.", Tags: tags},
+			func(ctx context.Context, in *RunPath) (*struct{ Body *fleet.LimitWait }, error) {
+				if _, err := d.spaceRun(ctx, f, in.SpaceID, in.RunID); err != nil {
+					return nil, err
+				}
+				w, err := f.CancelRestart(ctx, Actor(ctx), in.RunID)
+				if err != nil {
+					return nil, d.fail(ctx, "runs.restart_cancel", err)
 				}
 				return &struct{ Body *fleet.LimitWait }{Body: w}, nil
 			})

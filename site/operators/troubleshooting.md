@@ -97,7 +97,10 @@ prompt, skill, MCP server or account credential. Use **Restart** on the run page
   checks. A run that has not finished a turn starts again with its original prompt. Background processes of the old run
   end with it.
 - Until the run is idle, the run page and the space's limit waits show the restart, and **Cancel restart** calls it off
-  (`spaceman limits release <wait>`). Stopping the run cancels it too.
+  (`spaceman run cancel-restart <run>`). A cancel that comes after the run started restarting is refused and changes nothing.
+  Stopping the run cancels the restart too.
+- A waiting restart does not stop the run while the space is paused or relocating, the node is not connected or somebody
+  has taken over the run's terminal. It waits, and its deadline moves on. **Restart now** does not wait for a takeover.
 - If the new run can't start (the account is held, the space is at its run limit, the node is away), the wait retries and
   says why, like a [parked run](/guide/usage-limits#long-waits-parked).
 - **Refused:** knowledge-base and dreamer runs (they are short, so let them end), a run that is stopping or already being

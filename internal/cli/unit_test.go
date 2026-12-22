@@ -566,6 +566,13 @@ func TestRunRestart(t *testing.T) {
 		t.Fatalf("body %v", got)
 	}
 	e.code(t, ExitUsage, "run", "restart", "--space", spaceID)
+
+	f.on("POST /spaces/"+spaceID+"/runs/run_x/restart/cancel", func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
+		reply(w, 200, map[string]any{"id": "lwt_x", "run_id": "run_x", "state": "cancelled", "cause": "planned_restart"})
+	})
+	e.ok(t, "run", "cancel-restart", "--space", spaceID, "run_x")
+	f.last("POST", "/spaces/"+spaceID+"/runs/run_x/restart/cancel")
+	e.code(t, ExitUsage, "run", "cancel-restart", "--space", spaceID)
 }
 
 // Bodies from --file (JSON or YAML) with flags on top, inputs from standard input, and the input-validation errors.

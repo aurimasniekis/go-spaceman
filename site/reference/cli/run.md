@@ -8,6 +8,7 @@ Aliases: `runs`.
 
 | Subcommand | Description |
 |---|---|
+| [`spaceman run cancel-restart`](#spaceman-run-cancel-restart) | Call off a run's restart that still waits for its idle point (refused once the run is restarting) |
 | [`spaceman run dialogs`](#spaceman-run-dialogs) | A run's terminal dialogs, newest first (answered by SpaceMan, or flagged and when cleared) |
 | [`spaceman run get`](#spaceman-run-get) | Show a run |
 | [`spaceman run input`](#spaceman-run-input) | Send input to a run (delivered only while the program is idle, unless --force) |
@@ -20,6 +21,20 @@ Aliases: `runs`.
 | [`spaceman run terminal-size`](#spaceman-run-terminal-size) | Resize a running run's terminal, or return it to the node's default (needs terminal:takeover) |
 | [`spaceman run transcript`](#spaceman-run-transcript) | A run's stored native transcript: download or delete |
 | [`spaceman run usage`](#spaceman-run-usage) | A run's token usage and cost estimate (unknown usage is reported as unknown) |
+
+## spaceman run cancel-restart
+
+Call off a run's restart that still waits for its idle point (refused once the run is restarting).
+
+```sh
+spaceman run cancel-restart <run> [flags]
+```
+
+API: `cancel-run-restart` ([HTTP API](../api)).
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--space` | string |  | space ID or slug (env SPACEMAN_SPACE) |
 
 ## spaceman run dialogs
 

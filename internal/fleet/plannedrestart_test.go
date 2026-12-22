@@ -167,7 +167,8 @@ func TestPlannedRestartRunEnds(t *testing.T) {
 	}
 }
 
-// Releasing an armed restart calls it off: the run and its task go on, and the run can be parked or restarted later.
+// Cancelling an armed restart calls it off: the run and its task go on, and the run can be parked or restarted later.
+// A release is no cancel: it is refused while the run is alive.
 func TestPlannedRestartCalledOff(t *testing.T) {
 	e := newParkEnv(t)
 	e.running("run_w", "worker", "running", 2)
@@ -177,9 +178,15 @@ func TestPlannedRestartCalledOff(t *testing.T) {
 	if _, err := e.svc.ResumeLimitWait(e.ctx, holdActor, "spc_a", w.ID); apperr.CodeOf(err) != apperr.CodePrecondition {
 		t.Fatalf("resumed a live run: %v", err)
 	}
-	got, err := e.svc.ReleaseLimitWait(e.ctx, holdActor, "spc_a", w.ID)
-	if err != nil || got.State != WaitCancelled {
-		t.Fatalf("release %+v %v", got, err)
+	if _, err := e.svc.ReleaseLimitWait(e.ctx, holdActor, "spc_a", w.ID); apperr.CodeOf(err) != apperr.CodePrecondition {
+		t.Fatalf("released a live run: %v", err)
+	}
+	got, err := e.svc.CancelRestart(e.ctx, holdActor, "run_w")
+	if err != nil || got.ID != w.ID || got.State != WaitCancelled {
+		t.Fatalf("cancel %+v %v", got, err)
+	}
+	if _, err := e.svc.CancelRestart(e.ctx, holdActor, "run_w"); apperr.CodeOf(err) != apperr.CodePrecondition {
+		t.Fatalf("cancelled nothing: %v", err)
 	}
 	e.status("run_w", "idle", 3)
 	if e.stops("run_w") != 0 || len(e.releases) != 0 {
@@ -245,4 +252,166 @@ func TestPlannedRestartRefused(t *testing.T) {
 	if e.count(`SELECT count(*) FROM limit_waits`) != 0 || e.stops("run_w") != 0 {
 		t.Error("a refused restart left something behind")
 	}
+}
+
+// A cancel that arrives after the run reached its idle point is refused: the run is resumed and keeps its task.
+func TestPlannedRestartCancelTooLate(t *testing.T) {
+	e := newParkEnv(t)
+	e.running("run_w", "worker", "running", 2)
+	e.task("tsk_1", "run_w", "running")
+	e.status("run_w", "working", 2)
+	w := e.restart("run_w", RestartWhenIdle)
+	e.status("run_w", "idle", 3)
+	tooLate := func() {
+		t.Helper()
+		if _, err := e.svc.CancelRestart(e.ctx, holdActor, "run_w"); apperr.CodeOf(err) != apperr.CodePrecondition {
+			t.Fatalf("cancelled too late: %v", err)
+		}
+	}
+	tooLate() // parked, the run still stopping
+	e.end("run_w", proto.RunExited, "interrupted")
+	tooLate() // ended, not resumed yet
+	if n := e.due(); n != 1 || len(e.releases) != 0 {
+		t.Fatalf("resumed %d, releases %v", n, e.releases)
+	}
+	tooLate()
+	if got := e.wait(w.ID); got.State != WaitResumed {
+		t.Fatalf("wait %+v", got)
+	}
+}
+
+// An armed restart leaves its run alone, at an idle report and at its deadline, while the run could not start again, and
+// goes on once it could.
+func TestPlannedRestartHeld(t *testing.T) {
+	for _, c := range []struct{ name, hold, free string }{
+		{"paused", `UPDATE spaces SET state = 'paused', pause_mode = 'hold' WHERE id = 'spc_a'`, `UPDATE spaces SET state = 'active', pause_mode = '' WHERE id = 'spc_a'`},
+		{"relocating", `UPDATE spaces SET desired_node_id = 'nod_1' WHERE id = 'spc_a'`, `UPDATE spaces SET desired_node_id = NULL WHERE id = 'spc_a'`},
+		{"lease", `UPDATE execution_leases SET state = 'revoked' WHERE space_id = 'spc_a'`, `UPDATE execution_leases SET state = 'active' WHERE space_id = 'spc_a'`},
+		{"takeover", `INSERT INTO run_takeovers (id, run_id, space_id, holder, started_at, expires_at) VALUES ('tko_1', 'run_w', 'spc_a', 'usr_1', 0, 9000000000000000)`,
+			`UPDATE run_takeovers SET ended_at = 1 WHERE id = 'tko_1'`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newParkEnv(t)
+			e.running("run_w", "worker", "running", 2)
+			e.status("run_w", "working", 2)
+			w := e.restart("run_w", RestartWhenIdle)
+			e.exec(c.hold)
+			e.status("run_w", "idle", 3)
+			e.clk.Advance(restartArmMax)
+			e.due()
+			got := e.wait(w.ID)
+			if e.stops("run_w") != 0 || got.LastError != WaitForIdle || got.ResumeAt != e.clk.Now().Add(restartArmMax).UnixMicro() {
+				t.Fatalf("held: %+v, %d stops", got, e.stops("run_w"))
+			}
+			e.exec(c.free)
+			e.status("run_w", "idle", 4)
+			if e.stops("run_w") != 1 || e.wait(w.ID).LastError != "" {
+				t.Fatalf("freed: %+v, %d stops", e.wait(w.ID), e.stops("run_w"))
+			}
+		})
+	}
+}
+
+// A takeover holds back a restart at idle, also for a run that is idle when asked; its end lets the restart go on, and
+// now does not wait for it.
+func TestPlannedRestartTakeover(t *testing.T) {
+	e := newParkEnv(t)
+	take := func(run string) {
+		e.running(run, "worker", "running", 2)
+		e.status(run, "idle", 2)
+		e.exec(`INSERT INTO run_takeovers (id, run_id, space_id, holder, started_at, expires_at) VALUES (?, ?, 'spc_a', 'usr_1', 0, 9000000000000000)`, "tko_"+run, run)
+	}
+	take("run_w")
+	if w := e.restart("run_w", RestartWhenIdle); w.LastError != WaitForIdle || e.stops("run_w") != 0 {
+		t.Fatalf("stopped under a takeover: %+v", w)
+	}
+	if _, err := e.svc.EndTakeover(e.ctx, holdActor, "run_w", "tko_run_w"); err != nil {
+		t.Fatal(err)
+	}
+	if e.stops("run_w") != 1 || e.waitOf("run_w").LastError != "" {
+		t.Fatalf("not restarted at the takeover's end: %+v", e.waitOf("run_w"))
+	}
+
+	take("run_n")
+	if w := e.restart("run_n", RestartNow); w.LastError != "" || e.stops("run_n") != 1 {
+		t.Fatalf("now %+v", w)
+	}
+}
+
+// now refuses to stop a run that could not start again, also when a restart is armed.
+func TestPlannedRestartNowHeld(t *testing.T) {
+	e := newParkEnv(t)
+	e.running("run_w", "worker", "running", 2)
+	e.status("run_w", "working", 2)
+	e.restart("run_w", RestartWhenIdle)
+	e.exec(`UPDATE spaces SET state = 'paused', pause_mode = 'hold' WHERE id = 'spc_a'`)
+	if _, err := e.svc.RestartRun(e.ctx, holdActor, "run_w", RestartNow, ""); apperr.CodeOf(err) != apperr.CodePrecondition || e.stops("run_w") != 0 {
+		t.Fatalf("now in a paused space: %v", err)
+	}
+}
+
+// Somebody stopping the run wins over its armed restart at the deadline, also without the run's end report.
+func TestPlannedRestartDueStopped(t *testing.T) {
+	e := newParkEnv(t)
+	e.running("run_w", "worker", "running", 2)
+	e.status("run_w", "working", 2)
+	w := e.restart("run_w", RestartWhenIdle)
+	e.exec(`UPDATE runs SET desired = 'stopped' WHERE id = 'run_w'`)
+	e.clk.Advance(restartArmMax)
+	e.due()
+	if got := e.wait(w.ID); got.State != WaitCancelled || got.LastError != WaitRunStopped || e.stops("run_w") != 0 {
+		t.Fatalf("%+v, %d stops", got, e.stops("run_w"))
+	}
+}
+
+// A run that is moving to another account, one parked by another wait and one whose space is relocating are not
+// restarted.
+func TestPlannedRestartRefusedElsewhere(t *testing.T) {
+	e := newParkEnv(t)
+	refused := func(run, want string) {
+		t.Helper()
+		_, err := e.svc.RestartRun(e.ctx, holdActor, run, "", "")
+		if apperr.CodeOf(err) != apperr.CodePrecondition || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", run, err, want)
+		}
+	}
+	e.running("run_m", "worker", "running", 2)
+	e.exec(`INSERT INTO account_switches (id, space_id, instance_id, role, run_kind, harness, from_run_id, from_account_id, to_account_id, cause, limit_kind,
+		state, created_at, updated_at) VALUES ('asw_1', 'spc_a', ?, 'implementor', 'worker', 'claude-code', 'run_m', 'acc_1', 'acc_2', 'operator', '', 'pending', 0, 0)`, e.instance("run_m"))
+	refused("run_m", "another account")
+
+	e.running("run_p", "worker", "running", 2)
+	e.exec(`INSERT INTO limit_waits (id, space_id, run_id, run_kind, role, node_id, instance_id, harness, launch_json, resume_at, state, created_at, updated_at)
+		VALUES ('lwt_p', 'spc_a', 'run_p', 'worker', 'implementor', 'nod_1', ?, 'claude-code', '{}', 0, 'waiting', 0, 0)`, e.instance("run_p"))
+	refused("run_p", "parked")
+
+	e.running("run_r", "worker", "running", 2)
+	e.exec(`UPDATE spaces SET desired_node_id = 'nod_1' WHERE id = 'spc_a'`)
+	refused("run_r", "relocating")
+	if e.stops("run_m")+e.stops("run_p")+e.stops("run_r") != 0 {
+		t.Error("a refused restart stopped a run")
+	}
+}
+
+// Restarting a run that was itself restarted keeps the original prompt, not the resume note it was launched with.
+func TestPlannedRestartTwiceKeepsPrompt(t *testing.T) {
+	e := newParkEnv(t)
+	e.running("run_w", "worker", "running", 0)
+	e.status("run_w", "working", 0)
+	restart := func(run string) string {
+		t.Helper()
+		e.restart(run, RestartNow)
+		e.end(run, proto.RunExited, "interrupted")
+		if n := e.due(); n != 1 {
+			t.Fatalf("resumed %d", n)
+		}
+		id, p := e.launchOf(e.instance("run_w"))
+		if !strings.HasPrefix(p.Prompt, "do the task") || strings.Count(p.Prompt, plannedRestartFreshPrompt) != 1 {
+			t.Fatalf("prompt %q", p.Prompt)
+		}
+		return id
+	}
+	next := restart("run_w")
+	e.exec(`UPDATE runs SET observed = 'running' WHERE id = ?`, next)
+	restart(next)
 }

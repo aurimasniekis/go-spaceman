@@ -55,12 +55,13 @@ export function RunRestartNotice({ spaceId, runId, canControl }: { spaceId: stri
   const cancel = async (w: LimitWait) => {
     setBusy(true)
     try {
-      unwrap(await api.POST('/spaces/{space_id}/limit-waits/{wait_id}/release', { params: { path: { space_id: spaceId, wait_id: w.id } } }))
+      unwrap(await api.POST('/spaces/{space_id}/runs/{run_id}/restart/cancel', { params: { path: { space_id: spaceId, run_id: w.run_id } } }))
       notifyOk('Restart cancelled')
-      await qc.invalidateQueries({ queryKey: keys.limitWaits(spaceId) })
     } catch (e) {
       notifyError(e, 'Could not cancel the restart')
     } finally {
+      // Also after a refusal: the run may be restarting by now.
+      await qc.invalidateQueries({ queryKey: keys.limitWaits(spaceId) })
       setBusy(false)
     }
   }
