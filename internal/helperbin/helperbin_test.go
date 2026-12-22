@@ -304,7 +304,8 @@ func TestInstallRefusesAnotherOwnersFolder(t *testing.T) {
 	r, dir, b := testRules(t)
 	r.owner++
 	if _, err := r.install(dir, b); err == nil || !strings.Contains(err.Error(), "chown root") ||
-		!strings.Contains(err.Error(), "runner.helpers_dir") || !strings.Contains(err.Error(), "data directory") {
+		!strings.Contains(err.Error(), "runner.helpers_dir") || !strings.Contains(err.Error(), "--dir") ||
+		!strings.Contains(err.Error(), "data directory") {
 		t.Fatalf("install = %v; want a refusal that says how to fix it", err)
 	}
 	if _, err := os.Lstat(filepath.Dir(dir)); !errors.Is(err, os.ErrNotExist) {

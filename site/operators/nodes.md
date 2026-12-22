@@ -174,7 +174,8 @@ Install the new binary's entry as root before you restart the agent:
 sudo ./spaceman-agent -c /etc/spaceman-agent/agent.yaml install-helper
 ```
 
-- `runner.helpers_dir` is `/usr/local/lib/spaceman-agent/helpers` by default. `--dir` names another directory.
+- `runner.helpers_dir` is `/usr/local/lib/spaceman-agent/helpers` by default. `--dir` names another directory, but the agent
+  only looks in `runner.helpers_dir`: set both to the same path.
 - The agent and the runner host must see the directory **at the same path**. The runner host, and so every run, only needs
   to read it; in containers, mount it read-only in both.
 - The agent launches with the entry whose content matches its own binary. **It refuses every launch** when there is none,
