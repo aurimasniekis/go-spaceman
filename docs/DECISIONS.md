@@ -7933,6 +7933,21 @@
 - **Not a security-relevant change:** notices carry no content, and the input stays idle-gated: a program in the
   middle of a turn is still refused.
 
+#### ADR-0099 addendum — free slots count the node's capacity
+
+- **Why.** A node's capacity is shared by every space on it. The "idle slots" signal (decision 2) looked only at
+  `max_concurrent_runs`, so a control was reminded every few minutes of ready tasks whose launch was refused because
+  other spaces filled the node.
+- **What.** Free slots are the smaller of the space's and the node's (`limits.NodeFree`, the same live runs
+  `limits.Admit` counts, those waiting for a usage limit included). With none on the node, ready tasks are not backlog:
+  no reminder, and the state's guard is `node_full` when nothing else waits. A node filling up is not control handling
+  its ready tasks, so it does not end an episode that has other backlog. A backlog of ready tasks only empties, which
+  ends the episode; the first pass that finds room starts a new one, so such a control is reminded without waiting out
+  an old backoff.
+- **Limits of it.** Several spaces may be reminded of the same free slot; the ones that launch later are refused and
+  their watchdogs then see a full node. A node that keeps filling and freeing restarts a ready-only episode each time,
+  so it does not escalate. Nothing reserves a slot (no launch queue).
+
 ### ADR-0101 — A person's plain comment on a pending action notifies the agent that asked
 
 - **Status:** Accepted, 2026-11-19 (bug fix for v0.1.12). Amends ADR-0046, which left a plain comment out of the notices.

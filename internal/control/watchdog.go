@@ -52,6 +52,7 @@ const (
 	guardHuman     = "waiting_for_person"
 	guardBusy      = "busy"
 	guardNoBacklog = "no_backlog"
+	guardNodeFull  = "node_full" // only ready tasks wait, and the space's node has no capacity left for them
 	guardActive    = "recently_active"
 )
 
@@ -63,7 +64,14 @@ type Backlog struct {
 	Exited    int `json:"exited"`     // worker or diagnostic runs that exited on their own
 	Startable int `json:"startable"`  // eligible ready tasks while worker slots are free
 	FreeSlots int `json:"free_slots"` // free worker slots (counted only with startable tasks)
+
+	// ready is the eligible ready tasks while the space has free slots, whether or not its node has room for them:
+	// Startable is 0 on a full node, and that is not control handling them.
+	ready int
 }
+
+// nodeFull reports that ready tasks wait only because the space's node has no capacity left.
+func (b Backlog) nodeFull() bool { return b.ready > 0 && b.Startable == 0 }
 
 // Empty reports whether nothing waits.
 func (b Backlog) Empty() bool { return b.Messages+b.Reviews+b.Failed+b.Exited+b.Startable == 0 }
@@ -125,6 +133,8 @@ type observation struct {
 	Tasks      []*queue.Task
 	Runs       []*fleet.Run    // the space's recent runs, live ones always included
 	MaxRuns    int64           // the space's max_concurrent_runs
+	NodeCapped bool            // the space's node has a capacity, shared by every space on it
+	NodeFree   int64           // worker and diagnostic runs the node still takes (with NodeCapped)
 	Held       map[string]bool // roles (of eligible ready tasks) no account would launch now: every one is limited
 	// WhileWorking: the space's notice_while_working is on, so a Claude Code control in the middle of a turn takes the
 	// nudge as a queued message (ADR-0110).
@@ -178,6 +188,9 @@ func assess(o observation, n time.Duration, now time.Time) verdict {
 		v.Guard = guardBusy
 	case v.Backlog.Empty():
 		v.Guard = guardNoBacklog
+		if v.Backlog.nodeFull() {
+			v.Guard = guardNodeFull
+		}
 	case now.Sub(last) < n:
 		v.Guard = guardActive
 	}
@@ -298,8 +311,15 @@ func backlog(o observation, last, cutoff time.Time) (Backlog, time.Time) {
 		}
 	}
 	if free := o.MaxRuns - live; startable > 0 && free > 0 {
-		b.Startable, b.FreeSlots = startable, int(free)
+		b.ready = startable
 		older(readySince)
+		// A launch also needs room on the node (limits.Admit), so a full one leaves control nothing to start.
+		if o.NodeCapped {
+			free = min(free, o.NodeFree)
+		}
+		if free > 0 {
+			b.Startable, b.FreeSlots = startable, int(free)
+		}
 	}
 	return b, oldest
 }
@@ -840,11 +860,12 @@ func (w *Watchdog) check(ctx context.Context, spaceID string) {
 }
 
 // progress reports whether the backlog emptied or shrank since the episode last saw it: fewer unacknowledged messages
-// or startable tasks, or the oldest of them handled. Reviews and ended runs count only until control's next activity,
-// so their dropping out is no sign of handling and is not judged; when they were all that waited, the backlog empties.
+// or ready tasks, or the oldest of them handled. A node filling up hides ready tasks from the backlog without anyone
+// handling them; when they were all that waited, the backlog empties and control is reminded afresh once there is room.
+// Reviews and ended runs count only until control's next activity, so their dropping out is no sign of handling and is not judged; when they were all that waited, the backlog empties.
 func (ep *episode) progress(v verdict) bool {
 	b := v.Backlog
-	return b.Empty() || b.Messages < ep.seen.Messages || b.Startable < ep.seen.Startable || !ep.oldest.IsZero() && v.Oldest.After(ep.oldest)
+	return b.Empty() || b.Messages < ep.seen.Messages || b.ready < ep.seen.ready || !ep.oldest.IsZero() && v.Oldest.After(ep.oldest)
 }
 
 // settle records a space's state after a pass.
@@ -922,6 +943,11 @@ func (w *Watchdog) read(ctx context.Context, spaceID string) (observation, error
 		return o, err
 	}
 	o.MaxRuns = w.limit(ctx, spaceID, limits.ConcurrentRuns)
+	if w.sv.NodeFree != nil && sp.NodeID != "" {
+		if o.NodeFree, o.NodeCapped, err = w.sv.NodeFree(ctx, sp.NodeID); err != nil {
+			return o, err
+		}
+	}
 	// Ready tasks no account would launch now (every account of their role's pool is limited) are not waiting on
 	// control: they start after a reset. Read once per role.
 	for _, t := range o.Tasks {

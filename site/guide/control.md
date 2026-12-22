@@ -124,6 +124,11 @@ A control that is alive and idle can still leave work waiting: a worker's messag
 review whose worker finished, a run that ended, or free worker slots while tasks are ready. The **watchdog** notices
 this and reminds control.
 
+A worker slot is free only when both the space (`max_concurrent_runs`) and its node have room: the node agent's capacity
+is shared by every space on the node. While the node is full, ready tasks do not remind control; when nothing else
+waits, the watchdog's state says `node_full`. It looks again every minute, so control is reminded soon after room
+appears.
+
 - **When.** Work has waited longer than the space's **Control watchdog** limit (`control_watchdog_minutes`, 15 by
   default, 0 turns it off) and control has done nothing for that long: no tool call, no new turn.
 - **The reminder.** One line typed into control's terminal, naming only counts ("3 unacknowledged messages, 1 failed
