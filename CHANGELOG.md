@@ -18,12 +18,17 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   migration.
 - **`spaceman-agent check`** tells you, before you stop a node's agent, whether a new binary can take over: configuration,
   credential, who runs herdr-core, its protocol, and a trial journal migration on a copy.
+- **A run says when a restart would change it (ADR-0127).** Run reads of the API, `spaceman run list` and the run page
+  list `restart_needed` on a live run: `harness_version`, `model`, `settings`, `prompt`, `skills`, `mcp` or `account`
+  (a rotated secret). It only informs; SpaceMan never restarts a run for it. Central only: no migration, and the node
+  protocol and agents are unchanged.
 - **Restart one run on purpose.** **Restart** on the run page, `spaceman run restart <run>` and
   `POST /spaces/{space_id}/runs/{run_id}/restart` stop a live run and continue it as a new run of the same instance, with
   its session, worktree and task, so it picks up a new harness version, model, prompt or credential. By default the run is
   stopped at its next idle point, and interrupted after 10 minutes without one; `now` interrupts it at once. A waiting
   restart can be cancelled (`spaceman run cancel-restart <run>`), which is refused once the run is restarting, and it
-  holds off while the space is paused or relocating, the node is away or the terminal is taken over. It needs `run:control` and is audited. Knowledge-base and dreamer runs are refused, and
+  holds off while the space is paused or relocating, the node is away or the terminal is taken over. A run whose task is
+  finished is refused, and one whose task finishes while its restart waits is left running and not restarted. It needs `run:control` and is audited. Knowledge-base and dreamer runs are refused, and
   agents have no tool for it. Limit waits have the new cause `planned_restart`. Central only: no migration, and the node
   protocol and agents are unchanged.
 - **A node's worker capacity can be set from central.** Admins can override the capacity a node's agent reports, on the

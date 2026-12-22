@@ -251,6 +251,8 @@ func (svc *Service) Resolve(ctx context.Context, q *db.Queries, sp db.Space, in 
 	if role != nil && strings.TrimSpace(role.Instructions) != "" {
 		all = append(all, "## Instructions for this role in this space\n\n"+role.Instructions)
 	}
+	// The text without the launch's own, so a later resolution can be compared with this one (ADR-0127).
+	manifest["role_text_sha256"] = hash(strings.Join(all, "\n\n"))
 	if strings.TrimSpace(in.SystemText) != "" {
 		all = append(all, in.SystemText)
 	}

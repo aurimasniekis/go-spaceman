@@ -3875,7 +3875,7 @@ export interface paths {
         put?: never;
         /**
          * Restart a run
-         * @description Stops a live run and starts it again as a new run of the same instance, with its session (or, when it has not finished a turn, its original prompt), worktree and task, through every launch check. With when idle (the default) the run is stopped at its next idle point and interrupted after 10 minutes without one; with now it is interrupted at once. Returns the wait that brings the run back: follow it to new_run_id. While its last_error is waiting_for_idle the run is still alive, and cancel-run-restart calls the restart off. Such a restart does not stop the run while the space is paused or relocating, its node is not connected or its terminal is taken over; its deadline moves on. now does not wait for a takeover. Repeating the request changes nothing, except that now ends the wait for the idle point. Knowledge-base and dreamer runs are refused. Audited.
+         * @description Stops a live run and starts it again as a new run of the same instance, with its session (or, when it has not finished a turn, its original prompt), worktree and task, through every launch check. With when idle (the default) the run is stopped at its next idle point and interrupted after 10 minutes without one; with now it is interrupted at once. Returns the wait that brings the run back: follow it to new_run_id. While its last_error is waiting_for_idle the run is still alive, and cancel-run-restart calls the restart off. Such a restart does not stop the run while the space is paused or relocating, its node is not connected or its terminal is taken over; its deadline moves on. now does not wait for a takeover. Repeating the request changes nothing, except that now ends the wait for the idle point. A run whose task finishes while its restart waits is left running and not restarted: the wait ends cancelled with task_moved. Knowledge-base and dreamer runs, and a run whose task is already finished, are refused. Audited.
          */
         post: operations["restart-run"];
         delete?: never;
@@ -7934,6 +7934,8 @@ export interface components {
             observed_at?: string;
             /** Format: int64 */
             pid?: number;
+            /** @description What a restart of this live run would change, compared with its launch (ADR-0127). It only informs: SpaceMan never restarts a run for it. Set on run reads */
+            restart_needed?: ("harness_version" | "model" | "settings" | "prompt" | "skills" | "mcp" | "account")[];
             role: string;
             session_id?: string;
             space_id: string;
