@@ -76,8 +76,15 @@ sudo systemctl start spaceman-agent
 
 The agent migrates its own journal (`<data_dir>/journal/spaceman.db`) at startup and first writes a snapshot to
 `<data_dir>/journal/backups/`, as central does for its database. An older agent refuses a migrated journal, so rolling an
-agent back past a journal migration means restoring that snapshot. Runs launched after the snapshot are not in it. The
-`CHANGELOG.md` entry says when a release has a journal migration.
+agent back past a journal migration means restoring that snapshot. Runs launched after the snapshot are not in it. From
+v0.1.30 on, the agent stops the programs of such runs at its start, and central resumes the workers among them that have an
+open task. The `CHANGELOG.md` entry says when a release has a journal migration.
+
+::: warning Runs started by v0.1.29 or older
+A run started by an agent of v0.1.29 or older that lives through the agent's upgrade keeps running, but its SpaceMan tool
+calls are refused (`unauthenticated run`), because that agent did not store what the new one needs to recognise them. Restart
+each such run with **Restart** on the run page or `spaceman run restart <run>`.
+:::
 
 ::: warning Ended instances' folders are deleted
 A node agent with [`instance_retention`](/guide/retention#ended-instances-folders-on-the-node) support deletes the folders of

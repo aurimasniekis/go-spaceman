@@ -231,6 +231,10 @@ type Agent struct {
 	// launching counts the launches in flight by run ID, from before the run is journaled until its process is started and
 	// observed. The runner reconcile leaves those runs alone (reconcileRunner).
 	launching map[string]int
+	// orphans are the stopped programs of runs the journal does not know, until central's reconcile lists the run, and
+	// desired is that list for the current connection, both by run ID (orphans.go), guarded by mu.
+	orphans map[string]runner.Process
+	desired map[string]proto.DesiredRun
 	// endPending holds runs whose row was ended while their adopted program was still live: the monitor's finished
 	// event for the program runs their end-of-run work (observe), as the row's end already passed.
 	endPending sync.Map
@@ -597,7 +601,7 @@ func (a *Agent) session(ctx context.Context) error {
 	a.noteSent(runs)
 	defer func() {
 		a.mu.Lock()
-		a.conn, a.connected, a.lostAt, a.heldReports = nil, false, a.now(), nil
+		a.conn, a.connected, a.lostAt, a.heldReports, a.desired = nil, false, a.now(), nil, nil
 		a.mu.Unlock()
 		a.stopUsageResend()
 		a.poke()
