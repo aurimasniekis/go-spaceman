@@ -277,6 +277,11 @@
   node's copy is the only full one. The node agent keeps the instance's whole folder, whatever `instance_retention` says,
   until someone removes it by hand.
 - **Codex instances' folders are never deleted.** Codex sessions are not uploaded.
+- **A session with transcripts in two project folders keeps the instance's folder.** Central names a stored session and its
+  size, not the file it got, so the node can't tell which of the two it holds.
+- **Old auto memory can go with the folder.** Before ADR-0068, Claude Code kept an instance's auto memory in the instance
+  folder (`claude/projects/*/memory`). It is copied to `<data_dir>/automemory` at the instance's next launch, so an
+  instance last run before ADR-0068 has no copy, and its auto memory is deleted with the folder.
 - **Subagent transcripts are deleted with the folder.** SpaceMan uploads a session's own transcript, not the files Claude
   Code keeps for its subagents, so those exist only on the node until the folder goes.
 - **A deleted instance's conversation can't be resumed.** A launch that names the instance starts with a new folder.

@@ -9773,7 +9773,8 @@
      unfinished task, and one whose last run ended within the retention by central's clock.
   4. **The node checks again** under the instance's lock, which a launch takes to journal its run: its runs, unfinished
      uploads, final usage reports and dream positions, recordings, role memory in every role, and each local transcript
-     against the size central stored.
+     against the size central stored. A session with transcripts in more than one project folder keeps the folder:
+     central names a session and a size, not which file it got.
   5. **Fails closed.** No connection, no answer in 30 seconds, an older central, an error or any doubt keeps the folder.
      The next pass asks again.
   6. **Kept because the folder holds the only full copy:** a transcript over 64 MiB (central keeps only its start), Codex

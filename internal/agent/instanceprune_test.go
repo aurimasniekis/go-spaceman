@@ -274,6 +274,11 @@ func TestInstancePruneNodeKeeps(t *testing.T) {
 			old(e)
 			write(e.T, filepath.Join(e.space, "instances", id), "claude/projects/-w/other.jsonl", ipLog)
 		}, "transcript"},
+		// Central names a session and a size, not a file: a second transcript of it may never have been uploaded.
+		{"the same session in a second project folder", func(e *ipEnv) {
+			old(e)
+			write(e.T, filepath.Join(e.space, "instances", id), "claude/projects/-other/"+ipSession+".jsonl", ipLog)
+		}, "transcript"},
 		{"a transcript that grew after the upload", func(e *ipEnv) {
 			old(e)
 			write(e.T, filepath.Join(e.space, "instances", id), "claude/projects/-w/"+ipSession+".jsonl", ipLog+ipLog)
@@ -387,6 +392,61 @@ func TestInstancePruneLaunchWins(t *testing.T) {
 	e.want(e.a.pruneInstances(context.Background()), 0, map[string]int{"active": 1})
 	if gone(dir) {
 		t.Fatal("deleted under a launch")
+	}
+}
+
+// lockRefs is the number of holders and waiters of an instance's lock.
+func (e *ipEnv) lockRefs(id string) int {
+	e.a.mu.Lock()
+	defer e.a.mu.Unlock()
+	if l := e.a.runLocks["instance/"+id]; l != nil {
+		return l.refs
+	}
+	return 0
+}
+
+// The prune checks an instance and sets its folder aside only under the instance's lock: while a launch holds it, the
+// pass waits, and then sees the run the launch journaled.
+func TestInstancePruneWaitsForInstanceLock(t *testing.T) {
+	e := newIPEnv(t, proto.MinorInstancePrune)
+	dir := e.folder(ipID(1))
+	unlock := e.a.instanceLock(ipID(1))
+	defer unlock()
+	done := make(chan instancePass, 1)
+	go func() { done <- e.a.pruneInstances(context.Background()) }()
+	waitUntil(t, "the pass to wait for the instance's lock", func() bool { return e.lockRefs(ipID(1)) == 2 })
+	if gone(dir) {
+		t.Fatal("set aside without the instance's lock")
+	}
+	e.run(ipID(1), proto.RunPending, 0)
+	unlock()
+	e.want(<-done, 0, map[string]int{"active": 1})
+	if gone(dir) {
+		t.Fatal("deleted under a launch")
+	}
+}
+
+// A launch journals its run only under the instance's lock, so it cannot land between the prune's check and its rename.
+func TestInstanceLaunchWaitsForInstanceLock(t *testing.T) {
+	e := newIPEnv(t, 0)
+	id := ipID(1)
+	run := "run_" + strings.TrimPrefix(id, "ins_")
+	unlock := e.a.instanceLock(id)
+	defer unlock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.a.launch(context.Background(), proto.Command{CommandID: "cmd_1", Kind: proto.CmdLaunch, SpaceID: ipSpace, RunID: run, Generation: 1},
+			proto.LaunchPayload{Kind: "worker", Role: "implementor", Harness: harness.KindClaude, InstanceID: id})
+	}()
+	waitUntil(t, "the launch to wait for the instance's lock", func() bool { return e.lockRefs(id) == 2 })
+	if _, err := e.a.j.getRun(context.Background(), run); err == nil {
+		t.Fatal("the run was journaled without the instance's lock")
+	}
+	unlock()
+	<-done
+	if _, err := e.a.j.getRun(context.Background(), run); err != nil {
+		t.Fatal(err)
 	}
 }
 

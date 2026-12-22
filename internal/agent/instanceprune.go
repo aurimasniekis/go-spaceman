@@ -359,9 +359,10 @@ func (a *Agent) setInstanceAside(ctx context.Context, root *os.Root, spaceID str
 }
 
 // transcriptsHeld checks the session files in an instance's folder: each Claude Code transcript must be one central
-// stored whole and must not have grown since, no Codex session may be there (they are never uploaded), and, while the
-// journal has the instance's runs (a dream finds an instance's role there, dreamEvidence), every scheduled dream that
-// reads the role must have read them to their end. It returns why the folder is kept, or "".
+// stored whole and must not have grown since, its session must have no second transcript in another project folder
+// (central names a session and a size, not which file it got), no Codex session may be there (they are never
+// uploaded), and, while the journal has the instance's runs (a dream finds an instance's role there, dreamEvidence),
+// every scheduled dream that reads the role must have read them to their end. It returns why the folder is kept, or "".
 func (a *Agent) transcriptsHeld(ctx context.Context, root *os.Root, v proto.InstanceVerdict, journaled bool, positions map[string]map[string]int64) (string, error) {
 	stored := map[string]int64{}
 	for _, t := range v.Transcripts {
@@ -379,6 +380,7 @@ func (a *Agent) transcriptsHeld(ctx context.Context, root *os.Root, v proto.Inst
 		}
 	}
 	reason := ""
+	seen := map[string]bool{} // sessions with a transcript in some project folder
 	for _, sub := range [][2]string{{"claude", "projects"}, {"codex", "sessions"}} {
 		dir := path.Join(v.InstanceID, sub[0], sub[1])
 		there, err := plainDirs(root, v.InstanceID, sub[0], sub[1])
@@ -410,7 +412,10 @@ func (a *Agent) transcriptsHeld(ctx context.Context, root *os.Root, v proto.Inst
 			// projects/<folder>/<session>.jsonl is a session's transcript; deeper files are its subagents', which SpaceMan
 			// does not upload (docs/LIMITATIONS.md).
 			if strings.Count(strings.TrimPrefix(name, dir+"/"), "/") == 1 {
-				if size, ok := stored[session]; !ok || fi.Size() > size {
+				size, ok := stored[session]
+				again := seen[session]
+				seen[session] = true
+				if !ok || again || fi.Size() > size {
 					reason = proto.PruneKeepTranscript
 					return fs.SkipAll
 				}

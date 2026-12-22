@@ -60,7 +60,8 @@ over several passes. The node asks central about each folder first. Kept, whatev
 
 - instances that may run again: a live run, a usage-limit wait, an account switch, a relocation of the space, an open
   knowledge-base session, control, a dream's own instance, or a run that holds an unfinished task;
-- instances with a transcript or recording central has not stored in full, or role memory it has not acknowledged;
+- instances with a transcript or recording central has not stored in full, a session with transcripts in two project
+  folders, or role memory it has not acknowledged;
 - instances with a transcript over 64 MiB, because central keeps only its start, and instances with Codex sessions, which
   are never uploaded;
 - instances whose transcripts a scheduled dream still has to read;
