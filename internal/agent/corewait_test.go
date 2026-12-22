@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/clock"
+	"github.com/aurimasniekis/go-spaceman/internal/harness/dist"
+	"github.com/aurimasniekis/go-spaceman/internal/harness/dist/disttest"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/recording"
@@ -28,8 +31,14 @@ func quickCore(t *testing.T) {
 // before anything starts, and the monitor ends before they are restored.
 func coreAgent(t *testing.T) (*Agent, *runnertest.Fake) {
 	t.Helper()
+	return coreAgentDist(t, t.TempDir(), nil)
+}
+
+// coreAgentDist is coreAgent with Claude Code managed by m when it is not nil.
+func coreAgentDist(t *testing.T, dir string, m *dist.Manager) (*Agent, *runnertest.Fake) {
+	t.Helper()
 	quickCore(t)
-	a, f := ccAgent(t, t.TempDir(), nil, nil)
+	a, f := ccAgent(t, dir, m, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); a.monitor(ctx) }()
@@ -180,11 +189,32 @@ func TestStopWaitingForTheCoreEndsWithTheAgent(t *testing.T) {
 // SM-NODE-007: a stop that waits behind a launch whose start got no answer, with the agent shutting down meanwhile, does
 // not end the run: its program may be live, and the next agent's reconcile has to find it.
 func TestStopOfAnUnansweredStartLeavesTheRunUnended(t *testing.T) {
-	a, f := coreAgent(t)
+	t.Run("unmanaged", func(t *testing.T) {
+		a, f := coreAgent(t)
+		stopAnUnansweredStart(t, a, f)
+	})
+	// A managed launch is marked as not yet started while its version is resolved: the mark must be gone by the time the
+	// start is made, or a stop takes the unanswered start for one that was never tried.
+	t.Run("managed", func(t *testing.T) {
+		srv := disttest.New(t)
+		srv.Add("2.1.7", disttest.StubBinary("2.1.7"))
+		srv.SetPointer(dist.ChannelLatest, "2.1.7")
+		dir := t.TempDir()
+		a, f := coreAgentDist(t, dir, srv.Manager(t, filepath.Join(dir, "cc"), nil))
+		stopAnUnansweredStart(t, a, f)
+	})
+}
+
+func stopAnUnansweredStart(t *testing.T, a *Agent, f *runnertest.Fake) {
+	t.Helper()
 	ccLaunch(a, "run_first") // the space's guard runs, so the next Start is the run's
 	f.LoseNextStart()
 	a.goTrack(func() { ccLaunch(a, "run_unanswered") })
 	waitFor(t, "the start lost", f.IsAway)
+	// The deferred delete runs only after the run's lock is released, where a waiting stop could get in first.
+	if _, waiting := a.preStart.Load("run_unanswered"); waiting {
+		t.Fatal("the run still counts as not started while its start is unanswered")
+	}
 	a.goTrack(func() { a.stop(context.Background(), "run_unanswered", "kill", 0, "test") })
 	a.drain(10 * time.Second)
 	if r := getRun(t, a, "run_unanswered"); r.State != proto.RunStarting || r.Desired != "stopped" {

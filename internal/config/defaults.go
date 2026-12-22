@@ -72,6 +72,7 @@ func DefaultAgent() *AgentConfig {
 			ReconnectMax:   Duration(30 * time.Second),
 		},
 		Runner: RunnerConfig{
+			Mode:     RunnerEmbedded,
 			HCBinary: "hc",
 			Session:  "spaceman",
 			Socket:   "/run/spaceman-agent/hc.sock",

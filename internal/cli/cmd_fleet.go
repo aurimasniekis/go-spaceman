@@ -50,8 +50,8 @@ func (a *App) nodeCmd() *cobra.Command {
 			long: "Sets the capacity central admits launches against, in place of the agent's capacity setting. Running runs are not stopped.",
 			prepare: func(_ context.Context, _ *cobra.Command, _ *call, body map[string]any) error {
 				n, err := strconv.Atoi(fmt.Sprint(body["capacity_override"]))
-				if err != nil {
-					return usageErrorf("capacity must be a number from 1 to 256")
+				if err != nil || n < minNodeCapacity || n > maxNodeCapacity {
+					return usageErrorf("capacity must be a whole number from %d to %d", minNodeCapacity, maxNodeCapacity)
 				}
 				body["capacity_override"] = n
 				return nil
@@ -75,6 +75,12 @@ func (a *App) nodeCmd() *cobra.Command {
 		state("revoke", "revoked", "Revoke a node permanently (its credentials stop working)", "revoke the node permanently"),
 	)
 }
+
+// The range a node's capacity override takes (the API enforces the same bounds).
+const (
+	minNodeCapacity = 1
+	maxNodeCapacity = 256
+)
 
 func spaceArg() []arg { return []arg{{"space", aSpace}} }
 

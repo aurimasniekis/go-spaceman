@@ -222,3 +222,15 @@ in `internal/runner/hc` (`go test -tags real`). The core was ended by `hc server
 - **`hc server start` is idempotent, also when run twice at once:** both calls succeed and report the same core PID.
 - **Unverified:** a restart into another herdr-core version, and a core that lost its state directory (a new core ID is assumed).
 → ADR-0127: `hc.NewReconnecting` dials again and requires the same core ID; the agent reconciles from the first snapshot.
+
+### S-11: `hc server stop` (2026-12-22, hc 0.1.17, Linux, isolated cores)
+Method: by hand on isolated cores with `sleep` programs and a shell loop that ignores SIGTERM and SIGHUP, then the same through
+`spaceman-agent runner-host` built from the T4 branch.
+- **It ends every program**, also one that ignores both signals, within about 1 s, and prints `{"stopped":true}`.
+- **Without a running core it does nothing:** `{"stopped":false}`, exit code 0. When the core is dead but its holder lives, the
+  programs therefore go on. `hc server start` followed by `hc server stop` ends them.
+- **Runner host:** a program survived the agent's SIGTERM and restart and a SIGKILL of the core (back after about 1.6 s, same core
+  ID), and ended when the runner host got SIGTERM. A second runner host was refused by the core lock.
+- **Unverified:** the runner host under systemd or in a container of its own, and with a real harness.
+→ ADR-0127: the runner host always ends with `server stop`, also when it can't talk to the core; what a dead core left behind ends
+with the unit or container.

@@ -11454,6 +11454,7 @@ export interface components {
             core_id: string;
             error?: string;
             kind: string;
+            mode?: string;
             version: string;
         };
         ProtoSpaceCheck: {

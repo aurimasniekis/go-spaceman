@@ -950,7 +950,9 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
 - **The central image has a shell.** Central needs `git`, so the image is Debian slim rather than distroless (ADR-0034).
 - **Restarting the agent unit ends the node's runs.** `spaceman-agent.service` uses `KillMode=control-group`. The
   agent's adoption of live runs after its own restart therefore does not apply under it. The alternative
-  (`KillMode=process`, documented in the unit) is untested.
+  (`KillMode=process`, documented in the unit) is untested. `spaceman-agent runner-host` with `runner.mode: external`
+  (ADR-0127) avoids it, but no unit or container example ships yet, and it has not run under systemd, in a container or
+  with a real harness.
 - **The agent's sandbox is looser than central's.** It allows JIT memory, namespaces, `ptrace` and the full `/proc`
   for the harnesses' tooling (ADR-0034). It does not separate spaces on the same node from each other (SM-INV-007).
 - **Accepted but unused agent settings.** `management_listen` and `harness.git_binary` in the agent configuration are

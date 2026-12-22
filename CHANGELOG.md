@@ -8,10 +8,20 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **The node agent can restart without ending runs (ADR-0127).** The new `spaceman-agent runner-host` runs herdr-core, and so
+  every run, in a unit or container of its own. With `runner.mode: external` the agent only connects to it: it waits while
+  herdr-core is away and never starts one. The default stays `runner.mode: embedded`, where the agent runs herdr-core itself
+  as before. **With `external`, stopping the agent no longer stops its runs at once:** they go on until the agent is back or
+  the lease guard ends them, by default at most about 3 minutes later; stop the runner host to stop everything. A lock in
+  `<data_dir>/hc` keeps two owners off one herdr-core. The node's capabilities report the mode, as an additional optional
+  field, so the protocol version is unchanged. Units and a container example are not included yet. Node agent only; no
+  migration.
+- **`spaceman-agent check`** tells you, before you stop a node's agent, whether a new binary can take over: configuration,
+  credential, who runs herdr-core, its protocol, and a trial journal migration on a copy.
 - **A run says when a restart would change it (ADR-0127).** Run reads of the API, `spaceman run list` and the run page
   list `restart_needed` on a live run: `harness_version`, `model`, `settings`, `prompt`, `skills`, `mcp` or `account`
-  (a rotated secret). It only informs; SpaceMan never restarts a run for it. Central only: no migration, and the node
-  protocol and agents are unchanged.
+  (a rotated secret). It only informs; SpaceMan never restarts a run for it. An open run page refreshes it when a node
+  reports a new harness version. Central only: no migration, and the node protocol and agents are unchanged.
 - **Drain a node (ADR-0127).** An admin can empty a node on purpose, on the **Nodes** page, with `spaceman node drain <node>
   --mode wait|park|stop` or `POST /nodes/{node_id}/drain`. A draining node takes no new run. Its live runs go on until they
   end (`wait`), stop at their next idle point or after 10 minutes and resume when the drain is lifted (`park`), or are
