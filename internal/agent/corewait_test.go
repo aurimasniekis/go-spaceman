@@ -3,7 +3,9 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -183,6 +185,7 @@ func TestLaunchAdoptsAStartWithoutAnAnswer(t *testing.T) {
 	f.LoseNextStart()
 	done := make(chan struct{})
 	go func() { defer close(done); ccLaunch(a, "run_lost") }()
+	waitFor(t, "the start lost", f.IsAway) // Back before that would do nothing, and the launch would wait for ever
 	select {
 	case <-done:
 		t.Fatal("the launch ended although nobody could say whether its program runs")
@@ -204,6 +207,7 @@ func TestLaunchReusesAGuardStartedWithoutAnAnswer(t *testing.T) {
 	f.LoseNextStart()
 	done := make(chan struct{})
 	go func() { defer close(done); ccLaunch(a, "run_guard") }()
+	waitFor(t, "the guard's start lost", f.IsAway)
 	time.Sleep(20 * coreRetry)
 	f.Back()
 	<-done
@@ -244,40 +248,231 @@ func TestLaunchWhileTheCoreIsAway(t *testing.T) {
 	}
 }
 
-// Input is handled on the session's reader, which also takes the lease grants: it is refused at once, with the reason.
-func TestInputWhileTheCoreIsAway(t *testing.T) {
-	a, f := coreAgent(t)
+// Input and interrupts are handled on the session's reader, which also takes the lease grants: they are refused at once,
+// with the reason, and are not delivered later.
+func TestInputAndInterruptWhileTheCoreIsAway(t *testing.T) {
+	quickCore(t)
+	a, f := ccAgent(t, t.TempDir(), nil, nil)
+	fc := newWSCentral(t, proto.MinorDialog)
+	startAgent(t, a, fc, clock.System{})
+	fc.next(t, proto.TypeHello)
 	run, space := ids.New(ids.Run), ids.New(ids.Space)
 	a.mu.Lock()
 	a.leases[space] = leaseRow{SpaceID: space, Generation: 1, ExpiresAt: time.Now().Add(time.Hour), Workdir: "cc"}
 	a.mu.Unlock()
-	p, err := f.Start(context.Background(), runner.Spec{Name: RunName(run), Argv: []string{"/bin/true"}, Labels: map[string]string{"spaceman.managed": "1", "spaceman.run": run}})
+	p := seedProgram(t, a, f, run, space, "")
+	input, _ := json.Marshal(proto.InputPayload{Text: "hello", Force: true})
+	f.Away()
+	for _, c := range []struct {
+		kind    string
+		payload json.RawMessage
+		reason  string
+	}{
+		{proto.CmdInput, input, "herdr-core is not reachable; input not delivered"},
+		{proto.CmdInterrupt, nil, "herdr-core is not reachable; interrupt not delivered"},
+	} {
+		id := ids.New(ids.Command)
+		a.command(context.Background(), proto.Command{CommandID: id, IdempotencyKey: "test:" + id, Kind: c.kind, SpaceID: space, RunID: run, Generation: 1, Payload: c.payload})
+		deadline := time.After(5 * time.Second)
+		for acked := false; !acked; {
+			select {
+			case env := <-fc.msgs:
+				var ack proto.Ack
+				if env.Type != proto.TypeAck || env.Decode(&ack) != nil || ack.CommandID != id {
+					continue
+				}
+				if acked = true; ack.Result != proto.AckRejected || ack.Reason != c.reason {
+					t.Fatalf("%s: %s (%q), want rejected (%q)", c.kind, ack.Result, ack.Reason, c.reason)
+				}
+			case <-deadline:
+				t.Fatalf("%s: not acknowledged", c.kind)
+			}
+		}
+	}
+	f.Back()
+	time.Sleep(10 * coreRetry)
+	if in := f.Inputs(p.ID); len(in) != 0 {
+		t.Fatalf("input typed: %q", in)
+	}
+	if now, err := f.Get(context.Background(), p.ID); err != nil || now.State != runner.StateLive {
+		t.Fatalf("program %+v (%v), want not interrupted", now, err)
+	}
+}
+
+// seedProgram starts a program for a run under parent and journals the run as running on it.
+func seedProgram(t *testing.T, a *Agent, f *runnertest.Fake, run, space, parent string) *runner.Process {
+	t.Helper()
+	ctx := context.Background()
+	p, err := f.Start(ctx, runner.Spec{Name: RunName(run), Argv: []string{"/bin/true"}, Parent: parent,
+		Labels: map[string]string{"spaceman.managed": "1", "spaceman.run": run, "spaceman.space": space}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	row := runRow{RunID: run, SpaceID: space, Generation: 1, Harness: "claude-code", TerminalName: RunName(run), InstanceID: "ins_cc"}
-	if err := a.j.insertRun(context.Background(), row); err != nil {
+	if err := a.j.insertRun(ctx, row); err != nil {
 		t.Fatal(err)
 	}
 	row.TerminalID, row.State, row.Desired = p.ID, proto.RunRunning, "running"
-	if err := a.j.updateRun(context.Background(), row); err != nil {
+	if err := a.j.updateRun(ctx, row); err != nil {
 		t.Fatal(err)
 	}
-	f.Away()
-	payload, _ := json.Marshal(proto.InputPayload{Text: "hello", Force: true})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		a.command(context.Background(), proto.Command{CommandID: ids.New(ids.Command), Kind: proto.CmdInput, SpaceID: space, RunID: run, Generation: 1, Payload: payload})
-	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the input waits for the core on the session's reader")
+	return p
+}
+
+// hookRunner runs a test's code right before a run's program is started, and can fail the lookups of runs by label.
+type hookRunner struct {
+	*runnertest.Fake
+	beforeRun func() // once, before the first start of a run's program
+	badLists  atomic.Int32
+}
+
+func (r *hookRunner) Start(ctx context.Context, s runner.Spec) (*runner.Process, error) {
+	if h := r.beforeRun; h != nil && s.Labels["spaceman.run"] != "" {
+		r.beforeRun = nil
+		h()
 	}
-	f.Back()
-	if in := f.Inputs(p.ID); len(in) != 0 {
-		t.Fatalf("input typed: %q", in)
+	return r.Fake.Start(ctx, s)
+}
+
+func (r *hookRunner) List(ctx context.Context, labels map[string]string, all bool) ([]runner.Process, error) {
+	if labels["spaceman.run"] != "" && r.StartCount() > 1 && r.badLists.Add(-1) >= 0 {
+		return nil, errors.New("internal error")
+	}
+	return r.Fake.List(ctx, labels, all)
+}
+
+func hookAgent(t *testing.T) (*Agent, *hookRunner) {
+	t.Helper()
+	quickCore(t)
+	r := &hookRunner{}
+	a, f := ccAgent(t, t.TempDir(), nil, func(o *Options) {
+		r.Fake = o.Runner.(*runnertest.Fake)
+		o.Runner = r
+	})
+	r.Fake = f
+	return a, r
+}
+
+func endGuard(t *testing.T, f *runnertest.Fake) {
+	t.Helper()
+	guards := f.LiveByLabel("spaceman.guard", ccSpace)
+	if len(guards) != 1 {
+		t.Errorf("%d live guards, want 1", len(guards))
+		return
+	}
+	f.Exit(guards[0].ID, 0, "exited")
+}
+
+// SM-NODE-008: a launch never starts its run under a guard that ended after the launch looked for it, be it while the
+// folders were prepared or during an outage. herdr-core would accept that guard as the parent, and nothing would end the
+// run if the agent died.
+func TestLaunchResolvesTheGuardBeforeEachStart(t *testing.T) {
+	for name, arrange := range map[string]func(*testing.T, *Agent, *hookRunner){
+		"gone before the first start": func(t *testing.T, a *Agent, r *hookRunner) {
+			a.afterRecordWorkdir = func(string) { endGuard(t, r.Fake) }
+		},
+		"gone during a retry": func(t *testing.T, _ *Agent, r *hookRunner) {
+			r.beforeRun = func() {
+				endGuard(t, r.Fake)
+				r.Away()
+				time.AfterFunc(10*coreRetry, r.Back)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, r := hookAgent(t)
+			arrange(t, a, r)
+			ccLaunch(a, "run_guarded")
+			row := getRun(t, a, "run_guarded")
+			if row.State != proto.RunRunning || starts(r.Fake, "run_guarded") != 1 {
+				t.Fatalf("run %s (%s), %d programs; want running once", row.State, row.Error, starts(r.Fake, "run_guarded"))
+			}
+			p, err := r.Get(context.Background(), row.TerminalID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if g, err := r.Get(context.Background(), p.Parent); err != nil || g.State != runner.StateLive || g.Labels["spaceman.guard"] != ccSpace {
+				t.Fatalf("the run's parent is %+v (%v), want the space's live guard", g, err)
+			}
+		})
+	}
+}
+
+// SM-NODE-008: a program that runs under a guard that is gone is stopped, whichever way the agent came to it.
+func TestUnguardedRunIsStopped(t *testing.T) {
+	wantStopped := func(t *testing.T, a *Agent, f *runnertest.Fake, run string) {
+		t.Helper()
+		waitFor(t, "the unguarded run stopped", func() bool { return ended(getRun(t, a, run).State) })
+		row := getRun(t, a, run)
+		if p, err := f.Get(context.Background(), row.TerminalID); err != nil || p.State != runner.StateFinished {
+			t.Fatalf("program %+v (%v), want ended", p, err)
+		}
+		if n := starts(f, run); n != 1 {
+			t.Fatalf("%d programs, want 1", n)
+		}
+	}
+	deadGuard := func(t *testing.T, a *Agent, f *runnertest.Fake) string {
+		t.Helper()
+		id, err := a.ensureGuard(context.Background(), ccSpace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Exit(id, 0, "exited")
+		return id
+	}
+	t.Run("guard gone as the program starts", func(t *testing.T) {
+		a, r := hookAgent(t)
+		r.beforeRun = func() { endGuard(t, r.Fake) }
+		ccLaunch(a, "run_late")
+		wantStopped(t, a, r.Fake, "run_late")
+	})
+	t.Run("adopted by a launch", func(t *testing.T) {
+		a, r := hookAgent(t)
+		if _, err := r.Fake.Start(context.Background(), runner.Spec{Name: RunName("run_found"), Argv: []string{"/bin/true"}, Parent: deadGuard(t, a, r.Fake),
+			Labels: map[string]string{"spaceman.managed": "1", "spaceman.run": "run_found", "spaceman.space": ccSpace}}); err != nil {
+			t.Fatal(err)
+		}
+		ccLaunch(a, "run_found")
+		wantStopped(t, a, r.Fake, "run_found")
+	})
+	t.Run("found by a reconcile", func(t *testing.T) {
+		a, r := hookAgent(t)
+		ccLaunch(a, "run_kept") // under a live guard of its own
+		kept := getRun(t, a, "run_kept")
+		g, err := r.Fake.Start(context.Background(), runner.Spec{Name: "other-guard", Argv: []string{"/bin/true"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Exit(g.ID, 0, "exited")
+		seedProgram(t, a, r.Fake, "run_seen", ccSpace, g.ID)
+		if err := a.reconcileRunner(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		wantStopped(t, a, r.Fake, "run_seen")
+		if p, err := r.Get(context.Background(), kept.TerminalID); err != nil || p.State != runner.StateLive {
+			t.Fatalf("the guarded run's program is %+v (%v), want live", p, err)
+		}
+	})
+}
+
+// SM-NODE-004: after a start without an answer, a core that is back but fails the lookup has not said that the program
+// does not run: the launch asks again instead of failing the run while its program goes on.
+func TestLaunchAsksAgainWhenTheLookupFails(t *testing.T) {
+	a, r := hookAgent(t)
+	r.badLists.Store(3)
+	r.beforeRun = func() {
+		r.LoseNextStart()
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); ccLaunch(a, "run_asked") }()
+	waitFor(t, "the start lost", r.IsAway)
+	r.Back()
+	<-done
+	if n := r.badLists.Load(); n >= 0 {
+		t.Fatalf("%d lookups left to fail: the launch did not ask", n)
+	}
+	if row := getRun(t, a, "run_asked"); row.State != proto.RunRunning || row.TerminalID == "" || starts(r.Fake, "run_asked") != 1 {
+		t.Fatalf("run %s (%s) on %q, %d programs; want running once", row.State, row.Error, row.TerminalID, starts(r.Fake, "run_asked"))
 	}
 }
 

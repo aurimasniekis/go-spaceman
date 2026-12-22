@@ -245,6 +245,42 @@ func TestRealLeaseGuardParent(t *testing.T) {
 	}
 }
 
+// S-2: a finished parent is accepted and the program runs on with nothing that would end it, so the agent resolves the
+// lease guard right before each start and checks it afterwards. A removed parent is refused.
+func TestRealFinishedParentIsAccepted(t *testing.T) {
+	r, _ := realCore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	guard, err := r.Start(ctx, runner.Spec{Name: "g-dead", Argv: []string{"/bin/sh", "-c", "sleep 60"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Kill(ctx, guard.ID); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "guard finished", func() bool {
+		g, err := r.Get(ctx, guard.ID)
+		return err == nil && g.State == runner.StateFinished
+	})
+	child, err := r.Start(ctx, runner.Spec{Name: "r-unguarded", Argv: []string{"/bin/sh", "-c", "sleep 60"}, Parent: guard.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Second)
+	if p, err := r.Get(ctx, child.ID); err != nil || p.State != runner.StateLive || p.Parent != guard.ID {
+		t.Fatalf("child %+v (%v), want live under %s", p, err, guard.ID)
+	}
+	if err := r.Remove(ctx, guard.ID); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := r.Get(ctx, child.ID); err != nil || p.State != runner.StateLive || p.Parent != guard.ID {
+		t.Fatalf("child %+v (%v) after its parent was removed, want live under %s", p, err, guard.ID)
+	}
+	if p, err := r.Start(ctx, runner.Spec{Name: "r-orphan", Argv: []string{"/bin/sh", "-c", "sleep 60"}, Parent: guard.ID}); !errors.Is(err, runner.ErrNotFound) {
+		t.Fatalf("started under a removed parent: %+v (%v), want ErrNotFound", p, err)
+	}
+}
+
 func TestRealEvents(t *testing.T) {
 	r, _ := realCore(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

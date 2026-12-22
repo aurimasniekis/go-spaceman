@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/aurimasniekis/go-spaceman/internal/obs"
 	"github.com/aurimasniekis/go-spaceman/internal/runner"
 )
 
@@ -62,6 +63,35 @@ func (a *Agent) listCore(ctx context.Context, limit time.Duration, labels map[st
 // getCore is Runner.Get through awaitCore, without a limit.
 func (a *Agent) getCore(ctx context.Context, id string) (p *runner.Process, err error) {
 	err = a.awaitCore(ctx, 0, func() error {
+		p, err = a.o.Runner.Get(ctx, id)
+		return err
+	})
+	return p, err
+}
+
+// answerFromCore runs op until the core answered it: also after an error of a core that is reachable, when only an answer
+// tells whether a program runs. runner.ErrNotFound is an answer; any other error means the agent is stopping. op must be
+// safe to repeat.
+func (a *Agent) answerFromCore(ctx context.Context, op func() error) error {
+	logged := false
+	for {
+		err := op()
+		if err == nil || errors.Is(err, runner.ErrNotFound) {
+			return err
+		}
+		if !logged && !errors.Is(err, runner.ErrUnavailable) {
+			logged = true
+			a.log.Warn("herdr-core did not answer; asking again", obs.Err(err))
+		}
+		if !a.pauseForCore(ctx) {
+			return err
+		}
+	}
+}
+
+// askCore is Runner.Get through answerFromCore.
+func (a *Agent) askCore(ctx context.Context, id string) (p *runner.Process, err error) {
+	err = a.answerFromCore(ctx, func() error {
 		p, err = a.o.Runner.Get(ctx, id)
 		return err
 	})

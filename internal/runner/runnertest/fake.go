@@ -69,6 +69,9 @@ func (f *Fake) Back() {
 	}
 }
 
+// IsAway reports whether the core is unreachable (Away, or a start lost by LoseNextStart).
+func (f *Fake) IsAway() bool { return f.check() != nil }
+
 // LoseNextStart makes the next Start lose the connection to the core after the program started and before the answer
 // arrived: it fails with runner.ErrUncertain and the core is away (Away) until Back.
 func (f *Fake) LoseNextStart() {
@@ -168,8 +171,10 @@ func (f *Fake) start(_ context.Context, s runner.Spec) (*runner.Process, error) 
 		}
 	}
 	if s.Parent != "" {
-		if par, ok := f.procs[s.Parent]; !ok || par.p.State != runner.StateLive {
-			return nil, fmt.Errorf("parent %s is not live", s.Parent)
+		// Like herdr-core (docs/contracts/herdr-core.md S-2), a finished parent is accepted: the program then runs with
+		// nothing that ends it. Only an unknown one is refused.
+		if _, ok := f.procs[s.Parent]; !ok {
+			return nil, fmt.Errorf("parent %s: %w", s.Parent, runner.ErrNotFound)
 		}
 	}
 	f.next++

@@ -25,7 +25,9 @@ var ErrCoreChanged = errors.New("hc: another herdr-core core answers on the sock
 // ReconnectOptions tune NewReconnecting. The zero value dials the first connection's socket and never starts a core.
 type ReconnectOptions struct {
 	// Start, when set, is used instead of dialing once the core has been away for StartAfter: it starts the core when
-	// none answers (EnsureCore). For an agent that owns its core; without it the core is only waited for.
+	// none answers (EnsureCore). Only for an agent that owns its core. It must stay unset when something else runs the core
+	// (ADR-0127, the external runner mode): a second core would then be started beside the one its owner is bringing back.
+	// Without it the core is only waited for.
 	Start      func(context.Context) (*Client, error)
 	StartAfter time.Duration
 	// MinBackoff and MaxBackoff bound the wait between attempts, which doubles (defaults 50 ms and 2 s).

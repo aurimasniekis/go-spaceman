@@ -69,6 +69,10 @@ The file mode was **0644** inside a 0700 directory. The persisted record also ha
   program ends (by default it ends too)". `no_parent` = "No parent, even when started from a terminal". `die_with_parent` = "Ignored".
 - Parent program **exited by itself** (`sleep 3`, exit 0) → child `state=finished, reason=killed, exit_code=129` (SIGHUP).
 - Parent **killed** (`terminal.kill`) → plain child `reason=killed`. A child with `outlive_parent:true` stayed `live`.
+- **A finished parent is accepted** (2026-12-22, hc 0.1.17, Linux, `TestRealFinishedParentIsAccepted`): `terminal.run` with a `parent`
+  whose program has already ended returns a live terminal, which stays live with nothing that ends it. Removing that parent changes
+  nothing for the child, which keeps naming it. A `parent` that was removed before the start is refused (`not_found`).
+→ The agent resolves the lease guard right before every start and stops a started or adopted program whose guard is not live.
 → A **lease-guard parent terminal** is a real dead-daemon mechanism:
   - The guard is a separate `spaceman-agent lease-guard` process inside hc. It reads a lease file that the daemon renews, and it exits
     when the lease expires. hc then ends every run terminal parented to it.
