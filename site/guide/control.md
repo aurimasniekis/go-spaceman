@@ -127,7 +127,9 @@ this and reminds control.
 A worker slot is free only when both the space (`max_concurrent_runs`) and its node have room: the node agent's capacity
 is shared by every space on the node. While the node is full, ready tasks do not remind control; when nothing else
 waits, the watchdog's state says `node_full`. It looks again every minute, so control is reminded soon after room
-appears.
+appears. When only ready tasks wait and control has finished no turn since its last reminder, a full node does not
+reset the reminder count, so an unresponsive control is still escalated. A worker that handed its task back, including
+as failed or cancelled, holds its slot until it is stopped (`worker_stop_after_handback_minutes`).
 
 - **When.** Work has waited longer than the space's **Control watchdog** limit (`control_watchdog_minutes`, 15 by
   default, 0 turns it off) and control has done nothing for that long: no tool call, no new turn.
