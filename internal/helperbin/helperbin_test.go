@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // testRules trusts the test's own user up to a temporary folder, and takes nothing as writable.
@@ -234,6 +236,56 @@ func TestInstallRefusesAFolderOthersCanWrite(t *testing.T) {
 	}
 }
 
+// Folders that install creates are 0755 whatever the umask: under 077 a plain mkdir would leave them unreadable to the
+// agent's user. Removing the chmod makes this test fail.
+func TestInstallCreatesFoldersWithTheRightModeUnderAnyUmask(t *testing.T) {
+	r, dir, b := testRules(t)
+	old := unix.Umask(0o077)
+	t.Cleanup(func() { unix.Umask(old) })
+	if _, err := r.install(dir, b); err != nil {
+		t.Fatal(err)
+	}
+	for _, folder := range []string{filepath.Join(r.top, "a"), dir} {
+		if info, err := os.Stat(folder); err != nil || info.Mode().Perm() != 0o755 {
+			t.Fatalf("created folder %s: %v %v; want mode 0755 under umask 077", folder, info, err)
+		}
+	}
+}
+
+// fill checks the copy's owner too: a file system that maps root to another user must not give the entry away.
+func TestInstallChecksTheCopysOwner(t *testing.T) {
+	r, dir, b := testRules(t)
+	uid := r.uid
+	r.uid = func(info os.FileInfo) (uint32, bool) {
+		id, ok := uid(info)
+		if strings.HasPrefix(info.Name(), ".install-") {
+			id++
+		}
+		return id, ok
+	}
+	if _, err := r.install(dir, b); err == nil || !strings.Contains(err.Error(), "is owned by user") {
+		t.Fatalf("install = %v; want the copy's owner refused", err)
+	}
+	if _, err := os.Lstat(b.Path(dir)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the entry exists after a refused copy: %v", err)
+	}
+	if left, err := os.ReadDir(filepath.Dir(b.Path(dir))); err != nil || len(left) != 0 {
+		t.Fatalf("the refused copy left %v (%v)", left, err)
+	}
+}
+
+// A copy that fails its checks is removed again, so the entry's folder never keeps a partial binary.
+func TestInstallRemovesItsCopyOnFailure(t *testing.T) {
+	r, dir, b := testRules(t)
+	b.Digest = strings.Repeat("0", 64)
+	if _, err := r.install(dir, b); err == nil || !strings.Contains(err.Error(), "another SHA-256") {
+		t.Fatalf("install = %v; want the copy refused", err)
+	}
+	if left, err := os.ReadDir(filepath.Dir(b.Path(dir))); err != nil || len(left) != 0 {
+		t.Fatalf("the failed copy left %v (%v)", left, err)
+	}
+}
+
 func TestInstallRefusesALinkedFolder(t *testing.T) {
 	r, dir, b := testRules(t)
 	target := filepath.Join(r.top, "target")
@@ -251,7 +303,8 @@ func TestInstallRefusesALinkedFolder(t *testing.T) {
 func TestInstallRefusesAnotherOwnersFolder(t *testing.T) {
 	r, dir, b := testRules(t)
 	r.owner++
-	if _, err := r.install(dir, b); err == nil || !strings.Contains(err.Error(), "chown root") {
+	if _, err := r.install(dir, b); err == nil || !strings.Contains(err.Error(), "chown root") ||
+		!strings.Contains(err.Error(), "runner.helpers_dir") || !strings.Contains(err.Error(), "data directory") {
 		t.Fatalf("install = %v; want a refusal that says how to fix it", err)
 	}
 	if _, err := os.Lstat(filepath.Dir(dir)); !errors.Is(err, os.ErrNotExist) {
