@@ -1,6 +1,6 @@
 # Design note: restart or upgrade the node agent without ending its runs (ADR-0127)
 
-- **Status:** proposed, 2026-12-22. Waiting for the operator's answers to §11. Nothing here is implemented.
+- **Status:** accepted, 2026-12-22 (ADR-0127), with the operator's answers to §11: Q1, Q2, Q3 and Q5 yes as proposed; Q4 still open. Nothing here is implemented yet.
 - **Base:** `next/v0.1.30` at da05f357. **[code]** facts were read there. **[spike]** facts were measured on 2026-12-22
   (§1.4). **[docs]** facts come from the systemd manual pages and were not run.
 - **Request (operator, 2026-12-22):** restart or update the node agent without closing the running agents and without
@@ -321,10 +321,12 @@ reach SpaceMan.
 
 ## 11. Questions for the operator
 
-| # | Question | Proposed |
-|---|---|---|
-| Q1 | Make the split the documented default for new installations, with `embedded` kept for existing ones? | yes |
-| Q2 | Is it acceptable that stopping only the agent leaves runs alive for up to about 3 minutes? | yes; stop the runner to stop everything |
-| Q3 | Should `restart_needed` only inform, never restart by itself? | inform only |
-| Q4 | May a control agent restart runs in its own space? Draining a node stays with people | yes |
-| Q5 | A planned restart waits up to 10 minutes for idle, then interrupts? | yes, as account switches do |
+| # | Question | Proposed | Operator answer (2026-12-22) |
+|---|---|---|---|
+| Q1 | Make the split the documented default for new installations, with `embedded` kept for existing ones? | yes | **Yes**, as proposed |
+| Q2 | Is it acceptable that stopping only the agent leaves runs alive for up to about 3 minutes? | yes; stop the runner to stop everything | **Yes**, as proposed |
+| Q3 | Should `restart_needed` only inform, never restart by itself? | inform only | **Yes**, as proposed: inform only |
+| Q4 | May a control agent restart runs in its own space? Draining a node stays with people | yes | **Open.** Not decided; until it is, no control agent gets this right under ADR-0127 |
+| Q5 | A planned restart waits up to 10 minutes for idle, then interrupts? | yes, as account switches do | **Yes**, as proposed |
+
+Q4 is the only open question. The design, tasks T1–T12 and the rejected options are unchanged by these answers.

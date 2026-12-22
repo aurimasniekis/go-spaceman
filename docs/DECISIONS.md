@@ -9750,9 +9750,9 @@
 
 ### ADR-0127 — A runner host owns herdr-core, so the node agent restarts without ending runs (security-relevant change)
 
-- **Status:** Proposed, 2026-12-22 (operator request). Not implemented. Plan, option comparison, tests and tasks:
-  `docs/plans/2026-12-22-agent-restart-keeps-runs.md`; the open questions are its §11. When accepted it amends ADR-0034
-  (the agent unit) and builds on ADR-0017 (lease guard), ADR-0090 (parking) and ADR-0098 (resume after a restart).
+- **Status:** **Accepted**, 2026-12-22 (operator request; the operator's answers to §11 of the design note are below). Not implemented yet. Plan, option comparison, tests and tasks:
+  `docs/plans/2026-12-22-agent-restart-keeps-runs.md`. It amends ADR-0034 (the agent unit) and builds on ADR-0017 (lease guard), ADR-0090 (parking) and ADR-0098 (resume after a restart).
+- **Number:** ADR-0127. ADR-0125 is kept by #554 and ADR-0126 by #557.
 - **Security-relevant because:** stopping the agent no longer ends the node's runs at once. They go on until the agent is
   back or the lease guard ends them, at most lease + grace + 10 s after the last renewal (175 s by default). The immediate
   stop moves to the runner host. The journal also starts to hold hashes of live runs' tokens.
@@ -9760,7 +9760,7 @@
   restarting the unit or the container ends them all. The adoption of ADR-0017 and SM-NODE-009 only ever worked where the
   agent is a plain process. Even there it is incomplete: run tokens are kept in memory only, so an adopted run's tool calls
   are refused, and the journal keeps neither the disconnect policy nor the grace.
-- **Decision (proposed):**
+- **Decision:**
   1. **A runner host.** `spaceman-agent runner-host` runs as its own systemd unit or container, supervises the core and does
      nothing else. The agent (`runner.mode: external`) only connects and never starts a core. `embedded` stays available.
   2. **Adoption is made complete.** The journal keeps the run token's SHA-256 and the lease's policy and grace; the
@@ -9774,6 +9774,8 @@
      before the old agent stops. A herdr-core upgrade needs a drain until adoption across versions is verified.
   6. **Runs restart only on purpose.** An operation restarts one run at its idle point, or now, by parking and resuming it
      (cause `planned_restart`). `restart_needed` shows which runs would change; it never restarts one.
+- **Operator answers (2026-12-22):** Q1 yes: the split is the documented default for new installations, and `embedded` stays for existing ones. Q2 yes: stopping only the agent leaves runs alive for up to about 3 minutes; stop the runner host to stop everything. Q3 yes: `restart_needed` only informs. Q5 yes: a planned restart waits up to 10 minutes for idle, then interrupts, as account switches do.
+  **Q4 is still open:** whether a control agent may restart runs in its own space. Until the operator answers it, this ADR gives no control agent that right; draining a node stays with people.
 - **Rejected:** `KillMode=process` (unowned processes after a stop, private `/tmp` removed under live runs, nothing for
   containers); the agent re-executing itself (a unit restart or a container recreate still ends everything); the systemd FD
   store (keeps descriptors, not processes); one scope or container per run (needs far more privilege); helpers in the
