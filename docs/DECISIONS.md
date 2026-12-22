@@ -9747,3 +9747,40 @@
      transcript the run itself wrote, an agent restart at offset 0).
   3. When the dialog watch flags a dialog the run is scanned for a limit (after `limitSettle`), so the hold is placed
      while the run is live, before anything kills it.
+
+### ADR-0127 — A runner host owns herdr-core, so the node agent restarts without ending runs (security-relevant change)
+
+- **Status:** Proposed, 2026-12-22 (operator request). Not implemented. Plan, option comparison, tests and tasks:
+  `docs/plans/2026-12-22-agent-restart-keeps-runs.md`; the open questions are its §11. When accepted it amends ADR-0034
+  (the agent unit) and builds on ADR-0017 (lease guard), ADR-0090 (parking) and ADR-0098 (resume after a restart).
+- **Security-relevant because:** stopping the agent no longer ends the node's runs at once. They go on until the agent is
+  back or the lease guard ends them, at most lease + grace + 10 s after the last renewal (175 s by default). The immediate
+  stop moves to the runner host. The journal also starts to hold hashes of live runs' tokens.
+- **Context:** the agent starts herdr-core, so the core, its holder and every run share the agent's cgroup or container, and
+  restarting the unit or the container ends them all. The adoption of ADR-0017 and SM-NODE-009 only ever worked where the
+  agent is a plain process. Even there it is incomplete: run tokens are kept in memory only, so an adopted run's tool calls
+  are refused, and the journal keeps neither the disconnect policy nor the grace.
+- **Decision (proposed):**
+  1. **A runner host.** `spaceman-agent runner-host` runs as its own systemd unit or container, supervises the core and does
+     nothing else. The agent (`runner.mode: external`) only connects and never starts a core. `embedded` stays available.
+  2. **Adoption is made complete.** The journal keeps the run token's SHA-256 and the lease's policy and grace; the
+     herdr-core client reconnects; the bridge waits for a restarting agent; a live run terminal unknown to the journal is
+     stopped and reported.
+  3. **Enforcement is unchanged.** The lease guard runs under the runner host and reads the same lease file. No bound is
+     extended for a planned restart, which has about 165 s with the default settings.
+  4. **Stop everything** means stopping the runner host. Central gets a node drain (`wait`, `park`, `stop`).
+  5. **Version skew.** Terminal names, labels, run files and the bridge protocol become an additive-only adoption contract.
+     Runs keep the helper binary they were launched with, from a root-owned versioned directory. `spaceman-agent check` runs
+     before the old agent stops. A herdr-core upgrade needs a drain until adoption across versions is verified.
+  6. **Runs restart only on purpose.** An operation restarts one run at its idle point, or now, by parking and resuming it
+     (cause `planned_restart`). `restart_needed` shows which runs would change; it never restarts one.
+- **Rejected:** `KillMode=process` (unowned processes after a stop, private `/tmp` removed under live runs, nothing for
+  containers); the agent re-executing itself (a unit restart or a container recreate still ends everything); the systemd FD
+  store (keeps descriptors, not processes); one scope or container per run (needs far more privilege); helpers in the
+  agent's data directory (a run could replace the binary that handles other spaces' secrets).
+- **Consequences:** agent upgrades and configuration changes no longer cost work. Nodes have two units to deploy and two
+  versions to track. The switch to the new layout ends a node's runs one last time. Changes to the runner's image,
+  toolchain or environment still restart all of its runs, by parking them.
+- **Evidence so far:** spike S-9 in `docs/contracts/herdr-core.md` (hc 0.1.17 on Linux): programs survive a core restart and
+  crash, and the restart and recreation of a separate agent container; the lease guard still ends them when the agent stays
+  away. Not verified: systemd, two herdr-core versions, and a real harness.
