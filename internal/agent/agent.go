@@ -233,6 +233,10 @@ type Agent struct {
 	// endPending holds runs whose row was ended while their adopted program was still live: the monitor's finished
 	// event for the program runs their end-of-run work (observe), as the row's end already passed.
 	endPending sync.Map
+	// preStart holds runs that are starting while their launch here still waits before the start (a managed Claude Code
+	// version), so no program exists yet and stop can end them at once. Changed under the run's lock, or after the
+	// launch gave up.
+	preStart sync.Map
 	// claudeStage, when set, runs at a managed Claude Code launch's stages ("acquired": the version is held;
 	// "recorded": the journal holds it and the hold is still taken; "released": the hold is released). Tests race GC
 	// and stops there.

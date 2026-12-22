@@ -383,6 +383,8 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 		}
 		row.State = proto.RunStarting
 		_ = a.j.updateRun(ctx, row)
+		a.preStart.Store(c.RunID, true)
+		defer a.preStart.Delete(c.RunID)
 		unlockStart()
 		a.report(ctx, row)
 		var cancel context.CancelFunc
@@ -682,6 +684,7 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 		_ = os.Remove(filepath.Join(rd, SecretsFile))
 		return
 	}
+	a.preStart.Delete(c.RunID)
 	row.State, row.SessionID = proto.RunStarting, built.SessionID
 	_ = a.j.updateRun(ctx, row)
 	a.limitStartOffset(ctx, row)
@@ -1043,6 +1046,15 @@ func (a *Agent) stop(ctx context.Context, runID, mode string, grace time.Duratio
 		return
 	}
 	if row.TerminalID == "" {
+		if _, waiting := a.preStart.Load(runID); row.State == proto.RunStarting && !waiting {
+			// The start was made and nothing said whether the program runs: a launch gives up its lock in this state only
+			// when the agent stops (or died). Keep the row unended so the next reconcile finds the program or marks the
+			// run lost.
+			_ = a.j.updateRun(ctx, row)
+			unlockObs()
+			unlock()
+			return
+		}
 		row.State, row.Reason = proto.RunExited, "stopped before start"
 		_ = a.j.updateRun(ctx, row)
 		unlockObs()

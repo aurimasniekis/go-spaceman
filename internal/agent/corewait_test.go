@@ -177,6 +177,28 @@ func TestStopWaitingForTheCoreEndsWithTheAgent(t *testing.T) {
 	}
 }
 
+// SM-NODE-007: a stop that waits behind a launch whose start got no answer, with the agent shutting down meanwhile, does
+// not end the run: its program may be live, and the next agent's reconcile has to find it.
+func TestStopOfAnUnansweredStartLeavesTheRunUnended(t *testing.T) {
+	a, f := coreAgent(t)
+	ccLaunch(a, "run_first") // the space's guard runs, so the next Start is the run's
+	f.LoseNextStart()
+	a.goTrack(func() { ccLaunch(a, "run_unanswered") })
+	waitFor(t, "the start lost", f.IsAway)
+	a.goTrack(func() { a.stop(context.Background(), "run_unanswered", "kill", 0, "test") })
+	a.drain(10 * time.Second)
+	if r := getRun(t, a, "run_unanswered"); r.State != proto.RunStarting || r.Desired != "stopped" {
+		t.Fatalf("run %s (%s), desired %s; want starting with a stop recorded", r.State, r.Reason, r.Desired)
+	}
+	f.Back()
+	if err := a.reconcileRunner(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if r := getRun(t, a, "run_unanswered"); r.State != proto.RunStopping || r.TerminalID == "" {
+		t.Fatalf("run %s on %q after the reconcile, want stopping on its program", r.State, r.TerminalID)
+	}
+}
+
 // SM-NODE-004: the connection is lost after the core started the program and before it said so. The run adopts that
 // program by its label; it is neither failed (the program would run unseen) nor started twice.
 func TestLaunchAdoptsAStartWithoutAnAnswer(t *testing.T) {
@@ -425,6 +447,19 @@ func TestUnguardedRunIsStopped(t *testing.T) {
 		r.beforeRun = func() { endGuard(t, r.Fake) }
 		ccLaunch(a, "run_late")
 		wantStopped(t, a, r.Fake, "run_late")
+	})
+	t.Run("guard gone before a start without an answer", func(t *testing.T) {
+		a, r := hookAgent(t) // no monitor, so no reconcile checks the guard in the launch's place
+		r.beforeRun = func() {
+			endGuard(t, r.Fake)
+			r.LoseNextStart()
+		}
+		done := make(chan struct{})
+		go func() { defer close(done); ccLaunch(a, "run_unsure") }()
+		waitFor(t, "the start lost", r.IsAway)
+		r.Back()
+		<-done
+		wantStopped(t, a, r.Fake, "run_unsure")
 	})
 	t.Run("adopted by a launch", func(t *testing.T) {
 		a, r := hookAgent(t)
