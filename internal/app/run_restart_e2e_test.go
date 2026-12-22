@@ -89,5 +89,5 @@ func TestRestartRunThroughAPI(t *testing.T) {
 	if r := e.run1(w1.ID); r.EndReason != fleet.EndPlannedRestart {
 		t.Fatalf("end reason %q", r.EndReason)
 	}
-	eventually(t, "control told", func() bool { return systemToControl(t, e, sp.ID, "restarted by an operator") == 1 })
+	eventually(t, "control told", func() bool { return systemToControl(t, e, sp.ID, "operator restart or node drain") == 1 })
 }

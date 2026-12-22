@@ -20,6 +20,8 @@ been tested either.
   without that lower one, refuses to start with `database is missing migrations lower than its schema version` and
   names it. This applies to central and to each node agent's journal. A database restored from an older backup has no
   such gap and migrates forward.
+- **Central's migration 0083** (v0.1.30, node drain) adds three columns to `nodes`. It is forward-only like the others: an
+  older central refuses the migrated database, so going back means a restore ([Rollback](#rollback)).
 - **Never run an older binary on a newer schema.** It refuses to start with `database schema is newer than this binary`.
   Do not work around this.
 - **The KEK does not change during an upgrade.** Keep it available. Snapshots and backups are useless without it.
@@ -63,10 +65,11 @@ disconnect policy ([Nodes and leases](/operators/nodes)). Keep the downtime shor
 ## Upgrade a node (systemd)
 
 Restarting `spaceman-agent.service` ends every run on the node (see
-[the agent unit](/operators/install#agent-sandbox)). Let runs finish, or pause the node's
-spaces. With `runner.mode: external`, a restart of the agent keeps the runs, and the new binary's
-[helper entry](/operators/nodes#helper-binaries) is installed first. [Check the new binary](/operators/nodes#check-before-a-restart),
-then:
+[the agent unit](/operators/install#agent-sandbox)). [Drain the node](/operators/nodes#draining-a-node) first: with `park` its
+runs stop at an idle point and resume when you lift the drain after the upgrade. With `runner.mode: external`, a restart of
+the agent keeps the runs, so no drain is needed, but install the new binary's
+[helper entry](/operators/nodes#helper-binaries) first. When the node has no live runs left, or its runner is external,
+[check the new binary](/operators/nodes#check-before-a-restart), then:
 
 ```sh
 sudo systemctl stop spaceman-agent

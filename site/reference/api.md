@@ -124,6 +124,8 @@ Administrative API for SpaceMan. Browser sessions use a session cookie and send 
 | `PUT` | `/nodes/{node_id}` | `update-node` | Edit a node's name, description and labels |
 | `PUT` | `/nodes/{node_id}/capacity` | `set-node-capacity` | Set or clear a node's capacity override |
 | `GET` | `/nodes/{node_id}/disk-usage` | `get-node-disk-usage` | A node's disk usage: file system, node-level categories and the total per space |
+| `POST` | `/nodes/{node_id}/drain` | `drain-node` | Drain a node: no new runs, and its live runs go on, are parked or are stopped |
+| `POST` | `/nodes/{node_id}/drain/lift` | `lift-node-drain` | Lift a node's drain: launches are admitted again and parked runs resume |
 | `POST` | `/nodes/{node_id}/enrollment` | `reissue-enrollment` | Issue a new enrollment token (re-enrollment replaces the node's credentials) |
 | `POST` | `/nodes/{node_id}/state` | `set-node-state` | Enable, disable or revoke a node (disable and revoke close its connection) |
 

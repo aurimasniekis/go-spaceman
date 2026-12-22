@@ -550,6 +550,26 @@ func TestInputDocuments(t *testing.T) {
 	}
 }
 
+// node drain sends the mode and the reason, node undrain lifts it (ADR-0127).
+func TestNodeDrain(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	const id = "nod_00000000000000000000000001"
+	node := func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
+		reply(w, 200, map[string]any{"id": id, "name": "n1", "live_runs": 2})
+	}
+	f.on("POST /nodes/"+id+"/drain", node)
+	f.on("POST /nodes/"+id+"/drain/lift", node)
+	e := f.env()
+	e.ok(t, "node", "drain", id, "--mode", "park", "--reason", "new image")
+	if got := f.last("POST", "/nodes/"+id+"/drain").body; got["mode"] != "park" || got["reason"] != "new image" {
+		t.Fatalf("body %v", got)
+	}
+	e.ok(t, "node", "undrain", id)
+	f.last("POST", "/nodes/"+id+"/drain/lift")
+	e.code(t, ExitUsage, "node", "drain")
+}
+
 // run restart sends when and the reason, and leaves when to central by default (ADR-0127).
 func TestRunRestart(t *testing.T) {
 	t.Parallel()

@@ -25,7 +25,7 @@ import (
 // run is still alive and resume_at is the deadline for its idle point; at an idle report, at the deadline or when the
 // run ends by itself the wait is parked: it takes the run's session and task as they are then, and the run is stopped.
 // From there it is an ordinary wait. An armed restart does not stop its run while the run could not start again (its
-// space paused or relocating, its node not connected) or while a person has taken over its terminal: it stays armed, and
+// space paused or relocating, its node draining or not connected) or while a person has taken over its terminal: it stays armed, and
 // its deadline moves on. Only an armed restart can be cancelled (CancelRestart). A planned restart is not a failure and not an account switch: it counts neither
 // toward the cap of ADR-0098 nor toward the switch budget, and a later wait of the chain starts its own release time.
 
@@ -43,6 +43,9 @@ const (
 
 	// restartArmMax is how long a planned restart waits for the idle point before the run is interrupted.
 	restartArmMax = 10 * time.Minute
+
+	// whyDrain is parkRestartTx's why for a run parked by its node's drain (drain.go).
+	whyDrain = "node_drain"
 )
 
 // restartArmed reports whether a wait is a planned restart whose run is still alive, waiting for its idle point.
@@ -175,6 +178,9 @@ func (svc *Service) restartRefusedTx(ctx context.Context, tx *store.Tx, r db.Run
 	case sp.DesiredNodeID.Valid:
 		return apperr.New(apperr.CodePrecondition, "the space is relocating; the run could not start again until it finishes"), nil
 	}
+	if refused, err := nodeDraining(ctx, tx.Q, sp.NodeID); err != nil || refused != nil {
+		return refused, err
+	}
 	lease, err := tx.Q.GetLease(ctx, r.SpaceID)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && (lease.State != "active" || !tx.Now.Before(time.UnixMicro(lease.ExpiresAt)) || lease.NodeID != sp.NodeID) {
 		return nodeNotConnectedError{apperr.New(apperr.CodeUnavailable, "the space's node is not connected; the run could not start again")}, nil
@@ -229,7 +235,7 @@ func (svc *Service) armRestartTx(ctx context.Context, tx *store.Tx, r db.Run) (d
 
 // parkRestartTx turns an armed planned restart into a wait that resumes the run: with the run's session and task as
 // they are now. A run that hasn't ended is stopped, and its end makes the wait due (restartEndTx); r carries its latest
-// session and turn. why is idle, now, deadline or ended, for the audit. A run whose task finished meanwhile is not
+// session and turn. why is idle, now, deadline, ended or node_drain, for the audit. A run whose task finished meanwhile is not
 // restarted (giveUpRestartTx): w is then returned cancelled.
 func (svc *Service) parkRestartTx(ctx context.Context, tx *store.Tx, w *db.LimitWait, r db.Run, why string, hasEnded bool) error {
 	taskID, finished, err := parkTaskOf(ctx, tx, r)
@@ -277,7 +283,11 @@ func (svc *Service) parkRestartTx(ctx context.Context, tx *store.Tx, w *db.Limit
 		}
 	}
 	if !hasEnded {
-		if err := svc.stopRunTx(ctx, tx, r, "interrupt", "SpaceMan restarts the run as asked; it continues as a new run"); err != nil {
+		msg := "SpaceMan restarts the run as asked; it continues as a new run"
+		if why == whyDrain {
+			msg = "the run's node is being drained; it continues as a new run when the drain is lifted"
+		}
+		if err := svc.stopRunTx(ctx, tx, r, "interrupt", msg); err != nil {
 			return err
 		}
 		tx.AfterCommit(func() { svc.hub.Kick(r.NodeID) })

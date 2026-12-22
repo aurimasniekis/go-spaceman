@@ -172,8 +172,8 @@ type LaunchInput struct {
 }
 
 // LaunchRun creates a run pinned to the space's node and current lease generation and queues the launch command.
-// New work is refused while the space is paused, archived or relocating, or when the node holds no valid lease
-// (it is disconnected): disconnected nodes start no new work (SM-NODE-007), and placement never changes (SM-INV-003).
+// New work is refused while the space is paused, archived or relocating, while its node is drained (ADR-0127), or when
+// the node holds no valid lease (it is disconnected): disconnected nodes start no new work (SM-NODE-007), and placement never changes (SM-INV-003).
 func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID string, in LaunchInput) (*Run, error) {
 	// Resolution replaces Model and Settings with the effective values: keep what the caller chose.
 	modelOverride, settingsOverride := in.Model, in.Settings
@@ -250,6 +250,11 @@ func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID st
 			return apperr.New(apperr.CodePrecondition, "the space is paused (%s); resume it to start work", sp.PauseMode)
 		case sp.DesiredNodeID.Valid:
 			return apperr.New(apperr.CodePrecondition, "the space is relocating; launches are blocked until it finishes")
+		}
+		if refused, err := nodeDraining(ctx, tx.Q, sp.NodeID); err != nil {
+			return err
+		} else if refused != nil {
+			return refused
 		}
 		if err := renameHold(ctx, tx.Q, spaceID, in); err != nil {
 			return err
@@ -1292,6 +1297,9 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 		// back to its original account at one once that account has reset (ADR-0105).
 		if sweep == nil && !ended(rep.State) {
 			if err := svc.restartAtIdleTx(ctx, tx, r.ID, rep.Status); err != nil { // a planned restart goes first
+				return err
+			}
+			if err := svc.drainAtIdleTx(ctx, tx, r.ID, rep.Status); err != nil { // its node is being drained
 				return err
 			}
 			if err := svc.switchAtIdleTx(ctx, tx, r.ID, rep.Status); err != nil {
