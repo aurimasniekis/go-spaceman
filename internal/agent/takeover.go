@@ -104,7 +104,9 @@ func (a *Agent) startTakeover(ctx context.Context, w proto.Takeover) {
 			_ = st.Close()
 		}()
 		// Output is drained (the recorder's own attach records it); the stream ends when the terminal ends, the
-		// takeover is released, or the connection to the core fails.
+		// takeover is released, or the connection to the core fails. A lost core ends the takeover rather than attaching
+		// again: keystrokes typed meanwhile are lost, and typing on would send the program a line with a hole in it. The
+		// operator takes over again.
 		for {
 			_, closed, err := st.Next(tctx)
 			if tctx.Err() != nil {

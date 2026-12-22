@@ -48,7 +48,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - **A running program the node agent has no record of is stopped and its run resumed.** After a node's journal was restored
   from a snapshot, the programs of runs launched since then went on unseen: neither adopted nor stopped. The agent now stops
   them at its next start, and also a program that still runs although its run has ended. It reports a run central still
-  counts as active as `stopped_by_restart`, so central resumes a worker's open task. No migration and no protocol change.
+  counts as active as `stopped_by_restart`, so central resumes a worker's open task. It only stops a program it started itself
+  (the command names its own data directory), so a second agent on the same core socket leaves the first one's runs alone.
+  No migration and no protocol change.
 - **A run that outlives a node agent restart keeps its SpaceMan tools.** The agent kept run tokens only in memory, so after
   a restart it refused every tool call, hook and status line of a run it had adopted (`unauthenticated run`). It also
   forgot each space's disconnect policy and grace until central granted the lease again, so with central away too, runs
@@ -59,6 +61,19 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   Runs started by v0.1.29 or older keep running after the upgrade, but their SpaceMan tool calls are refused until each of
   them is restarted (**Restart** on the run page or `spaceman run restart <run>`), because the old agent stored no hash.
   Central has no migration, and the node protocol is unchanged.
+- **The node agent survives a restart of herdr-core.** Its connection to herdr-core was opened once: when the core crashed
+  or was restarted, the runs went on, but the agent could no longer see, stop, record or launch anything until it was
+  restarted too. It now reconnects by itself, finds its runs by their labels and continues their recordings after a marked
+  gap. A stop or launch that meets the outage waits for the core (a launch for at most 30 seconds per step), and a start
+  whose answer was lost adopts the program instead of failing or starting it twice. That one step has no time limit: only
+  the core can say whether the program runs, so the launch waits until it answers, and the space's other launches on the node
+  wait with it. Input and interrupts sent during the outage are refused with the reason. The agent starts a core that stays
+  away for 3 seconds again. An operator's open terminal takeover ends and can be taken again. First step of ADR-0127. Node
+  agent only; no migration, no node protocol change.
+- **A run never goes on without its lease guard.** The guard ends a space's runs when the node agent is dead and the lease
+  ran out. herdr-core also starts a program under a guard that has already ended, and nothing would then stop that run. The
+  agent now looks for the guard again right before every start, and stops a run it started or found whose guard is gone.
+  Node agent only.
 - **A restarted control follows its role's and profile's model and settings.** Control auto-start, the supervisor's
   restart and the resume after a usage limit named the model and harness settings the previous run had *resolved to*, so
   after a profile moved to another model, control kept the old one while new workers took the new one. They now carry only

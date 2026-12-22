@@ -164,6 +164,9 @@ func enrollCmd(g *globals) *cobra.Command {
 	return cmd
 }
 
+// coreStartAfter is how long herdr-core may be away before the agent starts it again.
+const coreStartAfter = 3 * time.Second
+
 func runCmd(g *globals) *cobra.Command {
 	return &cobra.Command{
 		Use:   "run",
@@ -184,12 +187,22 @@ func runCmd(g *globals) *cobra.Command {
 				return err
 			}
 			hcBin := cfg.Runner.HCBinary
-			client, err := hc.EnsureCore(ctx, hc.CoreOptions{Binary: hcBin, Session: cfg.Runner.Session, Socket: cfg.Runner.Socket, Home: filepath.Join(cfg.DataDir, "hc"),
-				TerminalSize: cfg.Runner.TerminalSize})
+			core := hc.CoreOptions{Binary: hcBin, Session: cfg.Runner.Session, Socket: cfg.Runner.Socket, Home: filepath.Join(cfg.DataDir, "hc"),
+				TerminalSize: cfg.Runner.TerminalSize}
+			client, err := hc.EnsureCore(ctx, core)
 			if err != nil {
 				return fmt.Errorf("herdr-core: %w", err)
 			}
-			rn := hc.New(client)
+			// The agent owns this core, so it starts one again when the core stays away. It waits a moment first: a restart
+			// brings the core back by itself, and a service manager that stops the whole unit signals the core and the agent
+			// together, which must not start a new one. When another core answers, the agent ends with an error: its service
+			// manager starts it again, and that start reconciles every run by its label.
+			runCtx, fatal := context.WithCancelCause(ctx)
+			defer fatal(nil)
+			rn := hc.NewReconnecting(runCtx, client, hc.ReconnectOptions{
+				Start:      func(ctx context.Context) (*hc.Client, error) { return hc.EnsureCore(ctx, core) },
+				StartAfter: coreStartAfter, CoreChanged: fatal, Log: obs.Component(log, "hc"),
+			})
 			defer rn.Close()
 			j, err := agent.OpenJournal(ctx, filepath.Join(cfg.DataDir, "journal"), obs.Component(log, "journal"), nil)
 			if err != nil {
@@ -220,7 +233,15 @@ func runCmd(g *globals) *cobra.Command {
 			})
 			log.Info("spaceman-agent starting", slog.String("central", cfg.Central.URL), slog.String("hc_core", client.Hello().Core.ID),
 				slog.String("hc_version", client.Hello().Version))
-			return a.Run(ctx)
+			if err := a.Run(runCtx); err != nil {
+				return err
+			}
+			if ctx.Err() == nil {
+				if cause := context.Cause(runCtx); cause != nil {
+					return fmt.Errorf("herdr-core: %w", cause)
+				}
+			}
+			return nil
 		},
 	}
 }
