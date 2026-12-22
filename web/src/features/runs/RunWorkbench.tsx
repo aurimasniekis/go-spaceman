@@ -25,7 +25,7 @@ import { WaitRow } from '@/features/events/WaitRow'
 import { isOpenWait } from '@/features/events/waits'
 import { RunAccountBadge } from './RunAccountBadge'
 import { RunDialogBadge } from './RunDialogBadge'
-import { RestartMenu, RunRestartNotice } from './RunRestart'
+import { RestartMenu, RestartNeededNotice, RunRestartNotice } from './RunRestart'
 import { harnessLabel, isBlockedOnDialog, isEnded, kindLabel, RunDot, runDuration, RunWaitsBadge, runStateText, agentMessageBody } from './runInfo'
 import { type Dependency, dependencyText, runHarnessVersion } from './harnessVersion'
 
@@ -186,6 +186,7 @@ export function RunWorkbench({ spaceId, run: r, mode, onMode, crumbs, inspectorD
 
       {narrow && <Group gap="xs"><RunLimitBadge run={r} now={now} /><RunWaitsBadge run={r} /></Group>}
       <TakeoverPanel spaceId={spaceId} runId={r.id} run={r} me={me} canTakeOver={canTakeOver} ended={ended} part="banner" />
+      <RestartNeededNotice reasons={ended ? undefined : r.restart_needed} />
       <RunRestartNotice spaceId={spaceId} runId={r.id} canControl={operator} />
       {r.error && <Alert color="owlRed" title="Run error" p="xs">{r.error}</Alert>}
 

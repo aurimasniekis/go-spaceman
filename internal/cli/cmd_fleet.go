@@ -15,7 +15,7 @@ import (
 var (
 	nodeCols  = []col{c("ID", "id"), c("NAME", "name"), c("STATE", "state"), c("CONNECTED", "connected"), c("AGENT", "agent_version"), c("LAST SEEN", "last_seen_at")}
 	spaceCols = []col{c("ID", "id"), c("SLUG", "slug"), c("NAME", "name"), c("STATE", "state"), c("PAUSE", "pause_mode"), c("NODE", "node_id")}
-	runCols   = []col{c("ID", "id"), c("ROLE", "role"), c("KIND", "kind"), c("HARNESS", "harness"), c("OBSERVED", "observed"), c("DESIRED", "desired"), c("STATUS", "status"), c("CREATED", "created_at")}
+	runCols   = []col{c("ID", "id"), c("ROLE", "role"), c("KIND", "kind"), c("HARNESS", "harness"), c("OBSERVED", "observed"), c("DESIRED", "desired"), c("STATUS", "status"), c("RESTART NEEDED", "restart_needed"), c("CREATED", "created_at")}
 	relocCols = []col{c("ID", "id"), c("MODE", "mode"), c("STATE", "state"), c("FROM", "source_node_id"), c("TO", "destination_node_id"), c("CREATED", "created_at"), c("FINISHED", "finished_at")}
 )
 
