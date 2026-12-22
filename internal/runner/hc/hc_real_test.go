@@ -4,12 +4,14 @@ package hc
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -49,6 +51,109 @@ func realCore(t *testing.T) (*Runner, CoreOptions) {
 		t.Fatalf("hello %+v", c.Hello())
 	}
 	return New(c), o
+}
+
+// corePID is the PID of the test's own core (`hc server start` on a running core reports it and changes nothing).
+func corePID(t *testing.T, o CoreOptions) int {
+	t.Helper()
+	cmd := exec.Command(o.Binary, "server", "start", "--json") //nolint:gosec // the test's own binary
+	cmd.Env, cmd.Dir = o.env(), o.Home
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s struct {
+		PID int `json:"pid"`
+	}
+	if err := json.Unmarshal(out, &s); err != nil || s.PID <= 1 {
+		t.Fatalf("server start: %s (%v)", out, err)
+	}
+	return s.PID
+}
+
+// ADR-0127, S-10: the core is restarted, terminated and killed under a live Runner. The Runner comes back by itself (after
+// SIGTERM and SIGKILL it starts the core again), the core keeps its ID, its first answer already lists every live
+// terminal, and the programs are the same processes. Open streams end with an error, never with a program's end.
+func TestRealCoreRestart(t *testing.T) {
+	first, o := realCore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	c, err := Dial(ctx, o.Socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewReconnecting(ctx, c, ReconnectOptions{StartAfter: 300 * time.Millisecond,
+		Start: func(ctx context.Context) (*Client, error) { return EnsureCore(ctx, o) }})
+	defer r.Close()
+	labels := map[string]string{"spaceman.test": "restart"}
+	want := map[string]string{} // address -> identity and PID
+	key := func(p runner.Process) string { return fmt.Sprintf("%s pid %d", p.Identity(), p.PID) }
+	var id string
+	for i := range 5 {
+		p, err := r.Start(ctx, runner.Spec{Name: fmt.Sprintf("r-restart%d", i), Argv: []string{"/bin/sh", "-c", "while :; do echo tick; sleep 0.2; done"}, Cwd: "/tmp", Labels: labels})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want[p.ID], id = key(*p), p.ID
+	}
+	for _, how := range []string{"restart", "SIGTERM", "SIGKILL"} {
+		st, _, err := r.Attach(ctx, id, true, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		evs, err := r.Subscribe(ctx, labels)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pid := corePID(t, o)
+		switch how {
+		case "restart":
+			cmd := exec.Command(o.Binary, "server", "restart") //nolint:gosec // the test's own binary
+			cmd.Env, cmd.Dir = o.env(), o.Home
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("server restart: %v %s", err, out)
+			}
+		case "SIGTERM":
+			_ = syscall.Kill(pid, syscall.SIGTERM)
+		case "SIGKILL":
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+		for {
+			_, closed, err := st.Next(ctx)
+			if closed != nil || ctx.Err() != nil {
+				t.Fatalf("%s: stream closed %+v, err %v; want a lost connection", how, closed, err)
+			}
+			if err != nil {
+				break
+			}
+		}
+		for range evs { // ends with the connection
+		}
+		var snap runner.Event
+		eventually(t, how+": subscribed again", func() bool {
+			evs, err := r.Subscribe(ctx, labels)
+			if err != nil {
+				if !errors.Is(err, runner.ErrUnavailable) {
+					t.Fatalf("%s: subscribe: %v", how, err)
+				}
+				return false
+			}
+			snap = <-evs
+			return snap.Kind == "snapshot"
+		})
+		if len(snap.Snapshot) != len(want) {
+			t.Fatalf("%s: the first snapshot has %d terminals, want %d", how, len(snap.Snapshot), len(want))
+		}
+		for _, p := range snap.Snapshot {
+			if p.State != runner.StateLive || key(p) != want[p.ID] {
+				t.Fatalf("%s: %s is %s %s, want live %s", how, p.ID, p.State, key(p), want[p.ID])
+			}
+		}
+		if now := corePID(t, o); now == pid {
+			t.Fatalf("%s: the core still has PID %d", how, pid)
+		}
+	}
+	_ = first
 }
 
 func TestRealLaunchAdoptObserveClose(t *testing.T) {

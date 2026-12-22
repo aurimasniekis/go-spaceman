@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -162,7 +163,9 @@ func (a *Agent) startHold(ctx context.Context, w proto.TerminalSize) {
 		if err != nil {
 			close(h.ready)
 			if hctx.Err() == nil {
-				log.Warn("terminal size attach failed", obs.Err(err))
+				if !errors.Is(err, runner.ErrUnavailable) { // the runner logs an outage of its core once
+					log.Warn("terminal size attach failed", obs.Err(err))
+				}
 				a.dropHold(h, true)
 			}
 			return

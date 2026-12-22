@@ -22,6 +22,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/aurimasniekis/go-spaceman/internal/runner"
 )
 
 var timeZero time.Time
@@ -229,7 +231,7 @@ func (c *Client) readLoop(r *bufio.Reader) {
 		}
 	}
 	for id, p := range c.pending {
-		p <- rpcResponse{err: c.err}
+		p <- rpcResponse{err: uncertain(c.err)}
 		delete(c.pending, id)
 	}
 	for id, chn := range c.channels {
@@ -287,13 +289,22 @@ func (c *Client) Call(ctx context.Context, method string, params, out any) error
 	return nil
 }
 
+// unavailable marks the error of a call that was never sent because the connection has ended (runner.ErrUnavailable).
+func unavailable(err error) error { return fmt.Errorf("%w: %w", runner.ErrUnavailable, err) }
+
+// uncertain marks the error of a call that was, or may have been, sent before the connection ended: the core may have
+// acted on it (runner.ErrUncertain, which always comes with runner.ErrUnavailable).
+func uncertain(err error) error {
+	return fmt.Errorf("%w: %w: %w", runner.ErrUnavailable, runner.ErrUncertain, err)
+}
+
 func (c *Client) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	resp := make(chan rpcResponse, 1)
 	c.mu.Lock()
 	if c.err != nil {
 		err := c.err
 		c.mu.Unlock()
-		return nil, err
+		return nil, unavailable(err)
 	}
 	id := c.nextID
 	c.nextID++
@@ -304,7 +315,10 @@ func (c *Client) call(ctx context.Context, method string, params any) (json.RawM
 		return nil, err
 	}
 	if err := c.writeFrame(frame{ch: 0, kind: KindData, data: body}); err != nil {
-		return nil, err
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
+		return nil, uncertain(err)
 	}
 	select {
 	case r := <-resp:
@@ -328,13 +342,19 @@ type channel struct {
 	closed bool
 }
 
-// takeChannel returns the channel the reader registered for a response (see dispatchRPC).
+// takeChannel returns the channel the reader registered for a response (see dispatchRPC). When the connection ended since
+// the response, the reader is gone and nothing would ever end a new channel: it is returned already failed, so its
+// consumer sees the loss instead of waiting forever.
 func (c *Client) takeChannel(id uint32) *channel {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	ch := c.channels[id]
 	if ch == nil {
 		ch = &channel{c: c, id: id, frames: make(chan frame, channelBuffer)}
+		if c.err != nil {
+			ch.fail(c.err)
+			return ch
+		}
 		c.channels[id] = ch
 	}
 	return ch

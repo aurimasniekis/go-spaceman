@@ -190,3 +190,14 @@ hand. The screens are fixtures in `internal/dialog/testdata`.
   confirmed it; `enter` alone took the theme picker's default.
 → ADR-0102: the node reads the screen with `terminal.read` and answers known dialogs with `terminal.keys` only.
 
+### S-10: what a connected client sees when the core restarts (2026-12-22, hc 0.1.17, Linux, isolated cores)
+Method: a temporary probe with 8 programs, an observer, an interactive attach and a subscription open, then `TestRealCoreRestart`
+in `internal/runner/hc` (`go test -tags real`). The core was ended by `hc server restart`, by SIGTERM and by SIGKILL.
+- **Every connection ends with EOF.** No CLOSE frame arrives on an attach channel and no `finished` event on a subscription, so a
+  lost connection can't be mistaken for a program's end.
+- **The first answer is complete.** The first `terminal.list` and the first `events.subscribe` snapshot after the restart held every
+  terminal, live, with the same address, `created_ms` and PID, and the core kept its ID. Attaching again worked at once.
+- **Timing:** `hc server restart` was reachable again after about 6 ms.
+- **`hc server start` is idempotent, also when run twice at once:** both calls succeed and report the same core PID.
+- **Unverified:** a restart into another herdr-core version, and a core that lost its state directory (a new core ID is assumed).
+→ ADR-0127: `hc.NewReconnecting` dials again and requires the same core ID; the agent reconciles from the first snapshot.

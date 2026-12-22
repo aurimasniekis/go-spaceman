@@ -190,8 +190,13 @@ func (a *Agent) command(ctx context.Context, c proto.Command) {
 		// Under the instance's input gate: a fast-forward of its memory checkout (ADR-0094) finishes first.
 		if err := a.mem.deliverInput(r, func() error { return a.o.Runner.Send(ctx, r.TerminalID, p.Text, inputGate(p)) }); err != nil {
 			reason := "send failed"
-			if errors.Is(err, runner.ErrBusy) {
+			switch {
+			case errors.Is(err, runner.ErrBusy):
 				reason = "the program is busy; input not delivered (safe input)"
+			case errors.Is(err, runner.ErrUncertain):
+				reason = "herdr-core went away while the input was sent; it may or may not have been delivered"
+			case errors.Is(err, runner.ErrUnavailable):
+				reason = "herdr-core is not reachable; input not delivered"
 			}
 			refuse(reason)
 			return
@@ -238,7 +243,8 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 		return err == nil && (r.Desired == "stopped" || ended(r.State))
 	}
 	labels := map[string]string{"spaceman.managed": "1", "spaceman.run": c.RunID, "spaceman.space": c.SpaceID}
-	if found, err := a.o.Runner.List(ctx, map[string]string{"spaceman.run": c.RunID}, true); err == nil && len(found) > 0 {
+	found, listErr := a.listCore(ctx, launchCoreWait, map[string]string{"spaceman.run": c.RunID})
+	if listErr == nil && len(found) > 0 {
 		a.adopt(ctx, log, c.RunID, found[0])
 		return
 	}
@@ -318,6 +324,10 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 	}
 	if !ok {
 		fail("no valid lease for this space and generation", nil)
+		return
+	}
+	if errors.Is(listErr, runner.ErrUnavailable) {
+		fail("herdr-core is not reachable", listErr)
 		return
 	}
 	h, err := harness.Get(p.Harness)
@@ -425,7 +435,11 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 			unlockGuard()
 		}
 	}()
-	guard, err := a.ensureGuard(ctx, c.SpaceID)
+	var guard string
+	err = a.awaitCore(ctx, launchCoreWait, func() (err error) { // repeatable: it looks for the guard before it starts one
+		guard, err = a.ensureGuard(ctx, c.SpaceID)
+		return err
+	})
 	guardTried = true
 	if err != nil {
 		fail("lease guard unavailable", err)
@@ -666,11 +680,33 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 	_ = a.j.updateRun(ctx, row)
 	a.limitStartOffset(ctx, row)
 	a.report(ctx, row)
-	proc, err := a.o.Runner.Start(ctx, runner.Spec{Name: row.TerminalName, Argv: argv, Cwd: work, Env: built.Env, Labels: labels, Parent: guard})
-	if errors.Is(err, runner.ErrNameTaken) {
-		if found, lerr := a.o.Runner.List(ctx, map[string]string{"spaceman.run": c.RunID}, true); lerr == nil && len(found) > 0 {
-			a.notePin(p.HarnessVersion)
-			a.observe(ctx, row, found[0], true)
+	spec := runner.Spec{Name: row.TerminalName, Argv: argv, Cwd: work, Env: built.Env, Labels: labels, Parent: guard}
+	var proc *runner.Process
+	for began := time.Now(); ; {
+		proc, err = a.o.Runner.Start(ctx, spec)
+		if errors.Is(err, runner.ErrNameTaken) || errors.Is(err, runner.ErrUncertain) {
+			// The program exists, or the connection to the core was lost with the start under way and it may exist: its
+			// label tells. Only the core can answer, so this waits for it without a limit; failing the run instead could
+			// leave its program running unseen.
+			found, lerr := a.listCore(ctx, 0, map[string]string{"spaceman.run": c.RunID})
+			if lerr == nil && len(found) > 0 {
+				a.notePin(p.HarnessVersion)
+				a.observe(ctx, row, found[0], true)
+				return
+			}
+			if errors.Is(lerr, runner.ErrUnavailable) {
+				// The agent is stopping. The row stays starting, and the next agent's reconcile finds the program by its
+				// label or marks the run lost.
+				log.Warn("the agent stops before herdr-core said whether the run's program started", obs.Err(lerr))
+				return
+			}
+		}
+		// Not started (never sent, or the core does not have it): start it once the core is back.
+		if !errors.Is(err, runner.ErrUnavailable) || time.Since(began) >= launchCoreWait || !a.pauseForCore(ctx) {
+			break
+		}
+		if !stillWanted() {
+			_ = os.Remove(filepath.Join(rd, SecretsFile))
 			return
 		}
 	}
@@ -708,12 +744,12 @@ func (a *Agent) adopt(ctx context.Context, log *slog.Logger, runID string, found
 	if row.Desired == "stopped" || ended(row.State) {
 		log.Info("launch abandoned: the run was stopped or ended before it was adopted; stopping its program")
 		if found.State == runner.StateLive {
-			if _, err := a.o.Runner.Kill(ctx, found.ID); err != nil {
+			if err := a.killCore(ctx, found.ID); err != nil {
 				log.Warn("kill the program of a stopped run", obs.Err(err))
 			}
 			// Kill may return before the program is gone: wait briefly for it, so the row is not left live.
 			for i := 0; i < adoptKillTries; i++ {
-				p, err := a.o.Runner.Get(ctx, found.ID)
+				p, err := a.getCore(ctx, found.ID)
 				if err == nil {
 					found = *p
 				}
@@ -749,7 +785,7 @@ func (a *Agent) adopt(ctx context.Context, log *slog.Logger, runID string, found
 			// The program may have exited since the last kill-wait read, and the monitor's finished event may have
 			// been dropped before the terminal was recorded: look once more, and do the end work here if it is gone.
 			if atEnd {
-				if again, gerr := a.o.Runner.Get(ctx, found.ID); gerr == nil && again.State == runner.StateFinished {
+				if again, gerr := a.getCore(ctx, found.ID); gerr == nil && again.State == runner.StateFinished {
 					if _, ok := a.endPending.LoadAndDelete(runID); ok {
 						a.runEndHooks(ctx, row, true)
 					}
@@ -946,27 +982,34 @@ func (a *Agent) stop(ctx context.Context, runID, mode string, grace time.Duratio
 	unlock()
 	a.report(ctx, row)
 	if mode != "kill" {
-		_, _ = a.o.Runner.Interrupt(ctx, row.TerminalID)
+		a.interruptCore(ctx, row.TerminalID)
 		if grace <= 0 {
 			grace = 15 * time.Second
 		}
 		deadline := time.Now().Add(grace)
 		for time.Now().Before(deadline) {
-			p, err := a.o.Runner.Get(ctx, row.TerminalID)
+			p, err := a.getCore(ctx, row.TerminalID)
 			if err != nil || p.State == runner.StateFinished {
 				break
 			}
 			time.Sleep(250 * time.Millisecond)
 		}
 	}
-	if p, err := a.o.Runner.Get(ctx, row.TerminalID); err == nil && p.State == runner.StateLive {
-		if _, err := a.o.Runner.Kill(ctx, row.TerminalID); err != nil {
+	// A core that is away does not end the stop: the program may still run, so the kill waits for the core to come back.
+	p, err := a.getCore(ctx, row.TerminalID)
+	if err == nil && p.State == runner.StateLive {
+		err = a.killCore(ctx, row.TerminalID)
+		if err != nil {
 			a.log.Warn("kill", slog.String(obs.FieldRunID, runID), obs.Err(err))
 		}
 	}
+	if errors.Is(err, runner.ErrUnavailable) {
+		a.log.Warn("the agent stops before herdr-core could end the run; central or the lease guard ends it", slog.String(obs.FieldRunID, runID))
+		return
+	}
 	a.log.Info("run stopped", slog.String(obs.FieldRunID, runID), slog.String("reason", reason))
 	// The finished event (monitor) records the final state; record it here too in case events are delayed.
-	if p, err := a.o.Runner.Get(ctx, row.TerminalID); err == nil {
+	if p, err := a.getCore(ctx, row.TerminalID); err == nil {
 		row, _ = a.j.getRun(ctx, runID)
 		a.observe(ctx, row, *p, false)
 	}
@@ -1090,6 +1133,7 @@ func (a *Agent) reconcileRunner(ctx context.Context) error {
 			_ = a.j.updateRun(ctx, fresh)
 			unlockObs()
 			unlock()
+			a.reportCurrent(ctx, fresh) // a core that comes back under a connected agent: no hello follows to tell central
 			a.runEndHooks(ctx, fresh, false)
 		default:
 			unlock := a.runLock(r.RunID)
@@ -1110,16 +1154,28 @@ func (a *Agent) reconcileRunner(ctx context.Context) error {
 			_ = a.j.updateRun(ctx, fresh)
 			unlockObs()
 			unlock()
+			a.reportCurrent(ctx, fresh)
 			a.runEndHooks(ctx, fresh, fresh.TerminalID != "") // a program that ran: its memory flush and final usage still matter
 		}
 	}
 	return nil
 }
 
-// monitor follows runner events to keep run states and statuses current (no polling).
+// monitor follows runner events to keep run states and statuses current (no polling). A subscription ends with its
+// connection to the core; the next one starts with a snapshot, whose reconcile adopts the runs by their labels, catches up
+// on what happened meanwhile and starts recorders that ended.
 func (a *Agent) monitor(ctx context.Context) {
 	for ctx.Err() == nil {
 		evs, err := a.o.Runner.Subscribe(ctx, map[string]string{"spaceman.managed": "1"})
+		if errors.Is(err, runner.ErrUnavailable) {
+			// The runner logs the outage and reconnects by itself: follow soon after it is back.
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(coreRetry):
+			}
+			continue
+		}
 		if err != nil {
 			a.log.Warn("runner events", obs.Err(err))
 			select {

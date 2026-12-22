@@ -37,6 +37,13 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **The node agent survives a restart of herdr-core.** Its connection to herdr-core was opened once: when the core crashed
+  or was restarted, the runs went on, but the agent could no longer see, stop, record or launch anything until it was
+  restarted too. It now reconnects by itself, finds its runs by their labels and continues their recordings after a marked
+  gap. A stop or launch that meets the outage waits for the core (a launch for at most 30 seconds per step), and a start
+  whose answer was lost adopts the program instead of failing or starting it twice. The agent starts a core that stays away
+  for 3 seconds again. An operator's open terminal takeover ends and can be taken again. First step of ADR-0127. Node agent
+  only; no migration, no node protocol change.
 - **The control watchdog counts the node's shared capacity.** It worked out free worker slots from the space's own
   `max_concurrent_runs` only, so on a node filled by other spaces it kept reminding control of ready tasks that
   `worker_launch` then refused. Free slots are now the smaller of the space's and the node's. While the node is full,

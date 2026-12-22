@@ -45,7 +45,8 @@ type Options struct {
 	HTTPClient *http.Client
 	// Runner supervises programs (herdr-core in production).
 	Runner runner.Runner
-	// RunnerInfo describes the runner for the capability inventory.
+	// RunnerInfo describes the runner for the capability inventory. A runner.Versioned runner's current version replaces
+	// its Version.
 	RunnerInfo proto.RunnerInfo
 	// Harnesses maps harness kind to its binary path.
 	HarnessBinaries map[string]string
@@ -516,7 +517,11 @@ func wsURL(central string) (string, error) {
 
 // capabilities is the node inventory sent in hello (SM-NODE-002).
 func (a *Agent) capabilities(ctx context.Context) proto.Capabilities {
-	c := proto.Capabilities{OS: runtime.GOOS, Arch: runtime.GOARCH, Runner: a.o.RunnerInfo, Features: []string{"lease-guard", "launch-shim", "recording.zstd"}}
+	info := a.o.RunnerInfo
+	if v, ok := a.o.Runner.(runner.Versioned); ok {
+		info.Version = v.Version()
+	}
+	c := proto.Capabilities{OS: runtime.GOOS, Arch: runtime.GOARCH, Runner: info, Features: []string{"lease-guard", "launch-shim", "recording.zstd"}}
 	for _, kind := range []string{harness.KindClaude, harness.KindCodex} {
 		if kind == harness.KindClaude && a.managedClaude() {
 			c.Harnesses = append(c.Harnesses, a.claudeInfo(ctx))
