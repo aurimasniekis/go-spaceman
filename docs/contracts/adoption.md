@@ -21,6 +21,9 @@ ignores what it does not know and treats a missing addition as "not there".
   `--`, with this agent's own `data_dir` and the labelled run. Any other is never killed or reported, only logged as a
   warning: it may belong to a second agent that was configured with the same `runner.socket`. So a change of `data_dir`
   leaves earlier programs running.
+- Two agents with the same `data_dir` text in separate containers that share one core socket are not told apart: each
+  sees the other's `--secrets-file` path as its own, so each may kill or report the other's runs. Don't share a core socket
+  across containers.
 
 ## Files in the data directory
 

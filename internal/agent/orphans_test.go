@@ -270,3 +270,55 @@ func TestOrphanKillTakesTheRunLock(t *testing.T) {
 		t.Fatal("stopped a run that was journaled while the kill waited")
 	}
 }
+
+// A program that finished on its own (reason exited, not killed) and whose run the journal does not know is not taken up
+// again: only a killed terminal is a stopped orphan waiting for its report.
+func TestExitedOrphanWithoutJournalRowIsNotReported(t *testing.T) {
+	ctx := context.Background()
+	a, f := ccAgent(t, t.TempDir(), nil, nil)
+	p := orphanTerminal(t, a, f, "run_exited", ccSpace, "")
+	f.Exit(p.ID, 0, "exited")
+	if got, err := f.Get(ctx, p.ID); err != nil || got.State != runner.StateFinished || got.Reason != "exited" {
+		t.Fatalf("the terminal is %+v (%v), want finished with reason exited", got, err)
+	}
+	if err := a.reconcileRunner(ctx); err != nil {
+		t.Fatal(err)
+	}
+	a.drain(10 * time.Second) // waits for the background remember
+	if n := a.stoppedOrphans(); n != 0 {
+		t.Fatalf("an exited terminal without a journal row was taken up (%d orphans)", n)
+	}
+	if _, err := a.j.getRun(ctx, "run_exited"); err == nil {
+		t.Fatal("an exited terminal without a journal row was journaled")
+	}
+}
+
+// rememberOrphan does not take up a killed orphan while its run's launch is in flight: the launch journals the run
+// before it starts the program, so the row is about to appear. Once the launch is done, the same orphan is taken up.
+func TestRememberOrphanWaitsForLaunchInFlight(t *testing.T) {
+	ctx := context.Background()
+	a, f := ccAgent(t, t.TempDir(), nil, nil)
+	p := orphanTerminal(t, a, f, "run_orphan", ccSpace, "")
+	if _, err := f.Kill(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	killed, err := f.Get(ctx, p.ID)
+	if err != nil || killed.State != runner.StateFinished || killed.Reason != killedReason {
+		t.Fatalf("the terminal is %+v (%v), want finished with reason %s", killed, err, killedReason)
+	}
+
+	done := a.launchInFlight("run_orphan")
+	a.rememberOrphan(ctx, "run_orphan", *killed)
+	if n := a.stoppedOrphans(); n != 0 {
+		t.Fatalf("a launch in flight: %d orphans remembered, want none", n)
+	}
+	if _, err := a.j.getRun(ctx, "run_orphan"); err == nil {
+		t.Fatal("a launch in flight: the orphan was journaled")
+	}
+	done()
+
+	a.rememberOrphan(ctx, "run_orphan", *killed)
+	if n := a.stoppedOrphans(); n != 1 {
+		t.Fatalf("after the launch: %d orphans remembered, want 1", n)
+	}
+}
