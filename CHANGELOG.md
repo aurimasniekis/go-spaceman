@@ -45,6 +45,15 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **A run that outlives a node agent restart keeps its SpaceMan tools.** The agent kept run tokens only in memory, so after
+  a restart it refused every tool call, hook and status line of a run it had adopted (`unauthenticated run`). It also
+  forgot each space's disconnect policy and grace until central granted the lease again, so with central away too, runs
+  were stopped as soon as the lease expired, and always by interrupt. The node's journal now keeps all three. Of a token it
+  stores only the SHA-256 hash, and drops that when the run ends. **When you upgrade a node:** the agent adds a journal
+  migration (0012), and an older agent cannot open the journal afterwards, so a rollback needs the journal snapshot from
+  before the upgrade ([Upgrade and rollback](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/upgrade.md)).
+  Runs that live through the first upgrade to this version still lose their tools that one time, because the old agent
+  stored no hash. Central has no migration, and the node protocol is unchanged.
 - **A restarted control follows its role's and profile's model and settings.** Control auto-start, the supervisor's
   restart and the resume after a usage limit named the model and harness settings the previous run had *resolved to*, so
   after a profile moved to another model, control kept the old one while new workers took the new one. They now carry only
