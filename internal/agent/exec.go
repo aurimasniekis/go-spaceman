@@ -450,6 +450,12 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 			unlockGuard()
 		}
 	}()
+	// Without a helper binary nothing is started or prepared (ADR-0127).
+	helper, err := a.helperBinary()
+	if err != nil {
+		fail("find the helper binary", err)
+		return
+	}
 	// This only fails a launch early that can't have a guard. The run's parent is resolved again right before its start.
 	err = a.awaitCore(ctx, launchCoreWait, func() error { // repeatable: it looks for the guard before it starts one
 		_, err := a.ensureGuard(ctx, c.SpaceID)
@@ -612,7 +618,7 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 		log.Info("claude code version resolved", slog.String("requested", res.Requested), slog.String("version", res.Version))
 		bin = res.Path
 	}
-	built, err := h.Build(harness.Context{AgentBinary: a.o.AgentBinary, BridgeSocket: a.o.BridgeSocket, ConfigDir: filepath.Join(space, "instances", p.InstanceID),
+	built, err := h.Build(harness.Context{AgentBinary: helper, BridgeSocket: a.o.BridgeSocket, ConfigDir: filepath.Join(space, "instances", p.InstanceID),
 		SpaceDir: spaceReal, SpaceInstances: spaceInstances(space), WorkDir: work, RunID: c.RunID, SpaceID: c.SpaceID, RunDir: rd, Binary: bin, Payload: p, MemoryDir: memDir, ExtraDirs: dreamMem,
 		AutoMemoryDir: autoMem, SelfUpdate: selfUpdate})
 	if err != nil {
@@ -677,7 +683,7 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 		fail("write secret file", err)
 		return
 	}
-	argv := a.wrap(rd, built)
+	argv := a.wrap(helper, rd, built)
 	// The last check before the start, under the run's lock, which stop also takes: a stop either is seen here, or
 	// waits until the program is started and recorded and then stops it.
 	unlock := a.runLock(c.RunID)
@@ -882,11 +888,11 @@ func (a *Agent) stopUnguarded(ctx context.Context, runID string) {
 	a.stop(ctx, runID, "kill", 0, reason)
 }
 
-func (a *Agent) wrap(runDir string, l harness.Launch) []string {
+func (a *Agent) wrap(helper, runDir string, l harness.Launch) []string {
 	if a.o.Wrap != nil {
 		return a.o.Wrap(runDir, l)
 	}
-	return append([]string{a.o.AgentBinary, "launch", "--secrets-file", filepath.Join(runDir, SecretsFile), "--"}, l.Argv...)
+	return append([]string{helper, "launch", "--secrets-file", filepath.Join(runDir, SecretsFile), "--"}, l.Argv...)
 }
 
 // observe updates a run from the runner's view of its process.
@@ -1359,6 +1365,14 @@ func (a *Agent) enforce(ctx context.Context) {
 	}
 }
 
+// helperBinary is the executable a run or lease guard started now calls back into.
+func (a *Agent) helperBinary() (string, error) {
+	if a.o.Helper != nil {
+		return a.o.Helper()
+	}
+	return a.o.AgentBinary, nil
+}
+
 // ensureGuard returns the space's live lease-guard terminal, starting it if needed (ADR-0017).
 func (a *Agent) ensureGuard(ctx context.Context, spaceID string) (string, error) {
 	name := GuardName(spaceID)
@@ -1372,7 +1386,11 @@ func (a *Agent) ensureGuard(ctx context.Context, spaceID string) (string, error)
 		}
 		_ = a.o.Runner.Remove(ctx, p.ID)
 	}
-	p, err := a.o.Runner.Start(ctx, runner.Spec{Name: name, Argv: []string{a.o.AgentBinary, "lease-guard", "--lease-file", a.leaseFile(spaceID)},
+	helper, err := a.helperBinary()
+	if err != nil {
+		return "", err
+	}
+	p, err := a.o.Runner.Start(ctx, runner.Spec{Name: name, Argv: []string{helper, "lease-guard", "--lease-file", a.leaseFile(spaceID)},
 		Cwd: a.o.DataDir, Labels: map[string]string{"spaceman.guard": spaceID}})
 	if errors.Is(err, runner.ErrNameTaken) {
 		if found, lerr := a.o.Runner.List(ctx, map[string]string{"spaceman.guard": spaceID}, false); lerr == nil && len(found) > 0 {

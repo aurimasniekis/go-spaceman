@@ -72,10 +72,11 @@ func DefaultAgent() *AgentConfig {
 			ReconnectMax:   Duration(30 * time.Second),
 		},
 		Runner: RunnerConfig{
-			Mode:     RunnerEmbedded,
-			HCBinary: "hc",
-			Session:  "spaceman",
-			Socket:   "/run/spaceman-agent/hc.sock",
+			Mode:       RunnerEmbedded,
+			HelpersDir: "/usr/local/lib/spaceman-agent/helpers",
+			HCBinary:   "hc",
+			Session:    "spaceman",
+			Socket:     "/run/spaceman-agent/hc.sock",
 			// herdr-core starts programs at 200x120 when nobody is attached; agents laid out for 120 rows are far taller
 			// than a browser shows.
 			TerminalSize: "160x48",

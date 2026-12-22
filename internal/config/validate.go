@@ -397,6 +397,9 @@ func (v *validator) runner(c RunnerConfig) {
 	if c.Mode != RunnerEmbedded && c.Mode != RunnerExternal {
 		v.add("runner.mode must be %q or %q, got %q", RunnerEmbedded, RunnerExternal, c.Mode)
 	}
+	if c.Mode == RunnerExternal {
+		v.helpersDir(c.HelpersDir)
+	}
 	if c.HCBinary == "" {
 		v.add("runner.hc_binary is required")
 	}
@@ -412,6 +415,12 @@ func (v *validator) runner(c RunnerConfig) {
 	}
 	if _, _, err := ParseTerminalSize(c.TerminalSize); err != nil {
 		v.add("runner.terminal_size: %v", err)
+	}
+}
+
+func (v *validator) helpersDir(dir string) {
+	if !filepath.IsAbs(dir) {
+		v.add("runner.helpers_dir must be an absolute path")
 	}
 }
 

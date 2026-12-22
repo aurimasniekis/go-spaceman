@@ -52,6 +52,9 @@ type Options struct {
 	HarnessBinaries map[string]string
 	// AgentBinary is the spaceman-agent executable used for the launcher shim, lease guard and MCP bridge.
 	AgentBinary string
+	// Helper, when set, names that executable instead, anew for every launch and every new lease guard: with an external
+	// runner host it is the root-owned helper entry of this binary (ADR-0127). Its error refuses the launch.
+	Helper func() (string, error)
 	// BridgeSocket is the local socket the MCP bridge connects to.
 	BridgeSocket string
 	Capacity     int

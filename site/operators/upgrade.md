@@ -66,7 +66,9 @@ disconnect policy ([Nodes and leases](/operators/nodes)). Keep the downtime shor
 
 Restarting `spaceman-agent.service` ends every run on the node (see
 [the agent unit](/operators/install#agent-sandbox)). [Drain the node](/operators/nodes#draining-a-node) first: with `park` its
-runs stop at an idle point and resume when you lift the drain after the upgrade. When the node has no live runs left,
+runs stop at an idle point and resume when you lift the drain after the upgrade. With `runner.mode: external`, a restart of
+the agent keeps the runs, so no drain is needed, but install the new binary's
+[helper entry](/operators/nodes#helper-binaries) first. When the node has no live runs left, or its runner is external,
 [check the new binary](/operators/nodes#check-before-a-restart), then:
 
 ```sh

@@ -16,7 +16,7 @@ import (
 // orphanTerminal starts a run terminal as a would have, without journaling the run.
 func orphanTerminal(t *testing.T, a *Agent, r runner.Runner, runID, space, parent string) *runner.Process {
 	t.Helper()
-	p, err := r.Start(context.Background(), runner.Spec{Name: RunName(runID), Argv: a.wrap(a.runDir(runID), harness.Launch{Argv: []string{"claude"}}),
+	p, err := r.Start(context.Background(), runner.Spec{Name: RunName(runID), Argv: a.wrap(a.o.AgentBinary, a.runDir(runID), harness.Launch{Argv: []string{"claude"}}),
 		Parent: parent, Labels: map[string]string{"spaceman.managed": "1", "spaceman.run": runID, "spaceman.space": space}})
 	if err != nil {
 		t.Fatal(err)
