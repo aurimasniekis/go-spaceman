@@ -15,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/aurimasniekis/go-spaceman/internal/harness"
 )
 
 // LaunchShim is `spaceman-agent launch --secrets-file F -- argv…`: it reads the run's secret environment from F (0600,
@@ -57,9 +59,13 @@ func LaunchShim(secretsFile string, argv []string) error {
 // Code 2.1.316) and provider credentials from the node's environment, which would bypass SpaceMan accounts
 // (SM-ACCT-004) or a gateway run's own token (ADR-0060). The run's own credentials come from the secrets file, applied
 // after scrubbing: for a gateway run, ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN (Claude Code) or HARBOR_PILOT_TOKEN
-// (Codex) and nothing else, so an ANTHROPIC_* variable of the node can't point a run elsewhere.
+// (Codex) and nothing else, so an ANTHROPIC_* variable of the node can't point a run elsewhere. The one CLAUDE_CODE_*
+// variable kept is harness.ClaudeNoOfficialMarketplaceEnv, a switch with no credential or endpoint that the launch
+// itself sets.
 func inherited(name string) bool {
 	switch name {
+	case harness.ClaudeNoOfficialMarketplaceEnv:
+		return false
 	case "CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "CODEX_THREAD_ID",
 		"HARBOR_PILOT_TOKEN", "SPACEMAN_GATEWAY_TOKEN":
 		return true
