@@ -217,7 +217,8 @@ SpaceMan never restarts a run an operator stopped, and a second control run is r
 auto-start on, the next waiting work starts a stopped control again. Turn auto-start off to keep it stopped.
 
 A restart takes the model and settings the same way as auto-start above: the role's and profile's current ones, except
-what a launch chose over them. The same holds when a run resumes after a [usage limit](./usage-limits).
+what a launch chose over them. The same holds when a run resumes after a [usage limit](./usage-limits). If a profile
+has no model, a resumed Claude session keeps its last model (`--resume` without `--model`).
 
 A restart resumes the session only when the run finished at least one turn. A session with no turn was never saved,
 so it cannot be resumed.

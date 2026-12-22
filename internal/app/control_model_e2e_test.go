@@ -104,6 +104,15 @@ func TestControlRestartFollowsProfile(t *testing.T) {
 	if err != nil || !slices.Contains(p.Argv, "--resume") || second.SessionID != first.SessionID {
 		t.Fatalf("auto-start did not resume %s: %v %v", first.SessionID, p.Argv, err)
 	}
+	// A relaunch after a crash follows the profile too: nothing was chosen, so nothing is carried from the last run.
+	setProfile("model-b2", "default")
+	e.run.Exit(second.TerminalID, 1, "crashed")
+	relaunched := started(second.ID)
+	if relaunched.CreatedBy != "system:control-supervisor" {
+		t.Fatalf("relaunched by %s", relaunched.CreatedBy)
+	}
+	check(relaunched, "model-b2", "default", "", "")
+	second = relaunched
 	stop(second)
 
 	// A person's choice stays through a relaunch after a crash and through an auto-start.
