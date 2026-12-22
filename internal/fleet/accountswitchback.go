@@ -99,8 +99,8 @@ func (svc *Service) originReadyTx(ctx context.Context, tx *store.Tx, spaceID, ha
 
 // switchBackBlockedTx reports whether something about the run, its instance or its space keeps it where it is now
 // (ADR-0105 decisions 4 and 7): a blocked dialog, a takeover, an active switch or wait of the instance, a space that
-// isn't active or is relocating, a node without the space's lease, a switch-back within switchBackMinGap, or a spent
-// daily switch budget.
+// isn't active or is relocating, a draining node, a node without the space's lease, a switch-back within
+// switchBackMinGap, or a spent daily switch budget.
 func (svc *Service) switchBackBlockedTx(ctx context.Context, tx *store.Tx, r db.Run, ul UsageLimitSettings) (bool, error) {
 	if ds, err := tx.Q.ListOpenRunDialogs(ctx, r.ID); err != nil || len(ds) > 0 {
 		return true, err
@@ -126,6 +126,10 @@ func (svc *Service) switchBackBlockedTx(ctx context.Context, tx *store.Tx, r db.
 	}
 	if sp.State != "active" || sp.DesiredNodeID.Valid || sp.NodeID != r.NodeID {
 		return true, nil
+	}
+	// The run could not start again until the drain is lifted.
+	if refused, err := nodeDraining(ctx, tx.Q, sp.NodeID); err != nil || refused != nil {
+		return true, err
 	}
 	lease, err := tx.Q.GetLease(ctx, r.SpaceID)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && (lease.State != "active" || !tx.Now.Before(time.UnixMicro(lease.ExpiresAt)) || lease.NodeID != sp.NodeID) {

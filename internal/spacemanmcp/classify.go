@@ -55,6 +55,7 @@ const (
 	rApproval        = "approvals are a person's decision; an agent never reads or decides them through these tools"
 	rTakeover        = "terminal takeover and input belong to a person at the keyboard"
 	rRestart         = "whether an agent may restart runs is undecided (ADR-0127); until then a person does it"
+	rDrain           = "draining a node stays with people (ADR-0127)"
 	rUsers           = "user accounts and identities are managed by people only"
 	rTokens          = "token management: an agent never mints, lists or revokes credentials"
 	rSignIn          = "sign-in providers and settings are managed by people only"
@@ -312,6 +313,9 @@ var Table = map[string]Entry{
 	"update-node":       {Dangerous, "changes a node's labels, which decide where runs are placed"},
 	"set-node-state":    {Dangerous, "drains or disables a node, stopping its runs"},
 	"set-node-capacity": {Dangerous, "changes how many runs a node takes, across every space on it"},
+	// Step-up too; whatever their rule, never an agent's.
+	"drain-node":      {Excluded, rDrain},
+	"lift-node-drain": {Excluded, rDrain},
 	// Step-up (excluded by their rule); the fallback: they return a one-time enrollment secret.
 	"create-node":        {Excluded, "returns a one-time node enrollment secret"},
 	"reissue-enrollment": {Excluded, "returns a one-time node enrollment secret"},

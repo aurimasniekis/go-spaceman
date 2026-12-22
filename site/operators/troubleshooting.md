@@ -121,12 +121,12 @@ prompt, skill, MCP server or account credential. Use **Restart** on the run page
 - A run whose task finishes (done, failed or cancelled) while its restart waits is not restarted (`task_moved`). It is left
   running, not stopped, and the waiting restart is removed; the audit log records why. Stop it, or let
   `worker_stop_after_handback_minutes` do so.
-- A waiting restart does not stop the run while the space is paused or relocating, the node is not connected or somebody
+- A waiting restart does not stop the run while the space is paused or relocating, the node is being drained or not connected, or somebody
   has taken over the run's terminal. It waits, and its deadline moves on. **Restart now** does not wait for a takeover.
 - If the new run can't start (the account is held, the space is at its run limit, the node is away), the wait retries and
   says why, like a [parked run](/guide/usage-limits#long-waits-parked).
 - **Refused:** knowledge-base and dreamer runs (they are short, so let them end), a run that is stopping or already being
-  moved to another account, a run whose task is already finished, and any run while its space is paused or relocating or its node is not connected.
+  moved to another account, a run whose task is already finished, and any run while its space is paused or relocating or its node is being drained or not connected.
 
 ## After a node agent restart
 

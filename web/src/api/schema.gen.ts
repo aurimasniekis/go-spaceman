@@ -1632,6 +1632,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/nodes/{node_id}/drain": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Drain a node: no new runs, and its live runs go on, are parked or are stopped
+         * @description Refuses every new launch on the node until the drain is lifted. With wait, live runs go on until they end. With park, they are parked at their next idle point, or interrupted after 10 minutes without one, and resume with their session, worktree and task when the drain is lifted. With stop, they are stopped and not resumed. park leaves alone, and live_runs keeps counting: knowledge-base and dreamer runs, runs whose task is finished, runs whose terminal is taken over and runs of a relocating space. Another mode changes a drain under way; runs already parked still resume when it is lifted. The node can be restarted when live_runs is 0. Audited.
+         */
+        post: operations["drain-node"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{node_id}/drain/lift": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Lift a node's drain: launches are admitted again and parked runs resume
+         * @description Parked runs resume a few at a time, through every launch check. Runs the drain had not parked or stopped yet go on. Lifting no drain changes nothing. Audited.
+         */
+        post: operations["lift-node-drain"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/nodes/{node_id}/enrollment": {
         parameters: {
             query?: never;
@@ -6921,6 +6961,18 @@ export interface components {
             /** @description Present only with node:read: one entry per node that reported */
             nodes?: components["schemas"]["NodeDiskUsage"][];
         };
+        "Drain-nodeRequest": {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/Drain-nodeRequest.json
+             */
+            readonly $schema?: string;
+            /** @enum {string} */
+            mode: "wait" | "park" | "stop";
+            /** @description Why, for the audit log */
+            reason?: string;
+        };
         "Dream-runsResponse": {
             /**
              * Format: uri
@@ -7745,6 +7797,8 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             description: string;
+            /** @description Set while the node is drained: no new run starts on it */
+            drain?: components["schemas"]["FleetNodeDrain"];
             id: string;
             labels: {
                 [key: string]: string;
@@ -7755,6 +7809,11 @@ export interface components {
             last_disconnect_at?: string;
             /** Format: date-time */
             last_seen_at?: string;
+            /**
+             * Format: int64
+             * @description Runs of every space that have not ended on the node, as far as central knows; 0 on a draining node means its runner can be restarted
+             */
+            live_runs: number;
             name: string;
             /** Format: int64 */
             protocol_minor: number;
@@ -7767,6 +7826,20 @@ export interface components {
             state: "pending" | "active" | "disabled" | "revoked";
             /** Format: int64 */
             version: number;
+        };
+        FleetNodeDrain: {
+            /**
+             * Format: date-time
+             * @description Only with park: when runs that found no idle point are interrupted
+             */
+            deadline?: string;
+            /**
+             * @description What happens to the live runs: wait, they go on until they end; park, they are parked at their next idle point or at the deadline and resume when the drain is lifted; stop, they are stopped and not resumed
+             * @enum {string}
+             */
+            mode: "wait" | "park" | "stop";
+            /** Format: date-time */
+            started_at: string;
         };
         FleetNodeEnrollment: {
             /**
@@ -17933,6 +18006,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NodeDiskUsage"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "drain-node": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Drain-nodeRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetNode"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "lift-node-drain": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetNode"];
                 };
             };
             /** @description Error */

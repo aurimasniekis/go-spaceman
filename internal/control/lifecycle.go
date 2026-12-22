@@ -131,6 +131,11 @@ func (sv *Supervisor) ControlWanted(ctx context.Context, spaceID string) {
 			sv.log.Info("control start held: its role's rename waits for the node", slog.String("space.id", spaceID), slog.String("node.id", rp.NodeID))
 			return
 		}
+		if fleet.IsNodeDraining(err) {
+			// A person is draining the node (ADR-0127): the next sweep starts control once the drain is lifted.
+			sv.log.Info("control start held: the node is being drained", slog.String("space.id", spaceID))
+			return
+		}
 		sv.log.Warn("start control", slog.String("space.id", spaceID), obs.Err(err))
 		sv.attention(ctx, spaceID, sp.Name, "control-autostart-refused", "Work is waiting for control, but SpaceMan could not start it: "+err.Error()+". Fix the cause (control role, account, budget), then launch control or wait for the next event.")
 		return

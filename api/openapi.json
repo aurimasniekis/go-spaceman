@@ -4039,6 +4039,37 @@
         ],
         "type": "object"
       },
+      "Drain-nodeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/Drain-nodeRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "wait",
+              "park",
+              "stop"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why, for the audit log",
+            "maxLength": 500,
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "type": "object"
+      },
       "Dream-runsResponse": {
         "additionalProperties": false,
         "properties": {
@@ -6242,6 +6273,10 @@
           "description": {
             "type": "string"
           },
+          "drain": {
+            "$ref": "#/components/schemas/FleetNodeDrain",
+            "description": "Set while the node is drained: no new run starts on it"
+          },
           "id": {
             "type": "string"
           },
@@ -6262,6 +6297,11 @@
           "last_seen_at": {
             "format": "date-time",
             "type": "string"
+          },
+          "live_runs": {
+            "description": "Runs of every space that have not ended on the node, as far as central knows; 0 on a draining node means its runner can be restarted",
+            "format": "int64",
+            "type": "integer"
           },
           "name": {
             "type": "string"
@@ -6299,9 +6339,38 @@
           "capabilities",
           "capacity",
           "reported_capacity",
+          "live_runs",
           "connected",
           "version",
           "created_at"
+        ],
+        "type": "object"
+      },
+      "FleetNodeDrain": {
+        "additionalProperties": false,
+        "properties": {
+          "deadline": {
+            "description": "Only with park: when runs that found no idle point are interrupted",
+            "format": "date-time",
+            "type": "string"
+          },
+          "mode": {
+            "description": "What happens to the live runs: wait, they go on until they end; park, they are parked at their next idle point or at the deadline and resume when the drain is lifted; stop, they are stopped and not resumed",
+            "enum": [
+              "wait",
+              "park",
+              "stop"
+            ],
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode",
+          "started_at"
         ],
         "type": "object"
       },
@@ -28008,6 +28077,102 @@
           }
         },
         "summary": "A node's disk usage: file system, node-level categories and the total per space",
+        "tags": [
+          "nodes"
+        ]
+      }
+    },
+    "/nodes/{node_id}/drain": {
+      "post": {
+        "description": "Refuses every new launch on the node until the drain is lifted. With wait, live runs go on until they end. With park, they are parked at their next idle point, or interrupted after 10 minutes without one, and resume with their session, worktree and task when the drain is lifted. With stop, they are stopped and not resumed. park leaves alone, and live_runs keeps counting: knowledge-base and dreamer runs, runs whose task is finished, runs whose terminal is taken over and runs of a relocating space. Another mode changes a drain under way; runs already parked still resume when it is lifted. The node can be restarted when live_runs is 0. Audited.",
+        "operationId": "drain-node",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "node_id",
+            "required": true,
+            "schema": {
+              "pattern": "^nod_[0-9a-z]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Drain-nodeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetNode"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Drain a node: no new runs, and its live runs go on, are parked or are stopped",
+        "tags": [
+          "nodes"
+        ]
+      }
+    },
+    "/nodes/{node_id}/drain/lift": {
+      "post": {
+        "description": "Parked runs resume a few at a time, through every launch check. Runs the drain had not parked or stopped yet go on. Lifting no drain changes nothing. Audited.",
+        "operationId": "lift-node-drain",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "node_id",
+            "required": true,
+            "schema": {
+              "pattern": "^nod_[0-9a-z]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetNode"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Lift a node's drain: launches are admitted again and parked runs resume",
         "tags": [
           "nodes"
         ]
