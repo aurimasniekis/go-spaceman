@@ -214,6 +214,11 @@ to the runner's unit or container.
   10 minutes, then interrupted), and resumed as a new run of the same instance, session, worktree and task, through every
   launch check. The limit wait gets a new cause, `planned_restart`, which counts neither toward ADR-0098's cap nor toward the
   account switch budget.
+- **Finished task:** a run whose task is done, failed or cancelled has nothing for a new run to continue. The request is
+  refused; an armed restart whose task finishes meanwhile is settled as `task_moved` when it would park. The live run is
+  left running, not stopped: a restart was asked for, not a stop, and worker auto-stop (ADR-0120) already stops finished
+  workers. Its wait is deleted then, as by a cancel, because a run has one wait and may still need it for a usage limit; a
+  run that ended by itself keeps the wait, cancelled.
 - **Without a session to resume** (no finished turn) it starts again with its original prompt, as ADR-0079 does. Dreams and
   knowledge-base sessions are refused; they are short, so let them end.
 - **Restart needed:** central compares what a live run was launched with to what a launch would use now, and shows a
