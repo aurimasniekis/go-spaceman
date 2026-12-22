@@ -9825,7 +9825,8 @@
 
 ### ADR-0127 — A runner host owns herdr-core, so the node agent restarts without ending runs (security-relevant change)
 
-- **Status:** **Accepted**, 2026-12-22 (operator request; the operator's answers to §11 of the design note are below). Not implemented yet. Plan, option comparison, tests and tasks:
+- **Status:** **Accepted**, 2026-12-22 (operator request; the operator's answers to §11 of the design note are below). Implemented (plan tasks T1–T11),
+  with simulated and stand-in evidence only; the cutover of real nodes and its evidence (T12) are open, and so is Q4. Plan, option comparison, tests and tasks:
   `docs/plans/2026-12-22-agent-restart-keeps-runs.md`. It amends ADR-0034 (the agent unit) and builds on ADR-0017 (lease guard), ADR-0090 (parking) and ADR-0098 (resume after a restart).
 - **Number:** ADR-0127. ADR-0125 (#554) and ADR-0126 (#557) are the entries above it.
 - **Security-relevant because:** stopping the agent no longer ends the node's runs at once. They go on until the agent is
@@ -9860,4 +9861,6 @@
   toolchain or environment still restart all of its runs, by parking them.
 - **Evidence so far:** spike S-9 in `docs/contracts/herdr-core.md` (hc 0.1.17 on Linux): programs survive a core restart and
   crash, and the restart and recreation of a separate agent container; the lease guard still ends them when the agent stays
-  away. Not verified: systemd, two herdr-core versions, and a real harness.
+  away. S-12 (T8) swapped the core from 0.1.17 to 0.1.23 under stub programs, which stayed live. CI runs the units under
+  systemd and the example's containers with a stand-in for herdr-core. Not verified: the units or containers with a real
+  herdr-core, other version pairs, and a real harness.

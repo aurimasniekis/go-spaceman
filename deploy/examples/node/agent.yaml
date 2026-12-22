@@ -1,0 +1,23 @@
+# SpaceMan node agent configuration for deploy/examples/node/compose.yaml (site/operators/containers.md). Both the agent
+# and the runner host read it. Secret-free: the node credential is written by `spaceman-agent enroll`, never put here.
+
+mode: production
+data_dir: /var/lib/spaceman-agent               # the data volume, at this path in both containers
+
+central:
+  url: https://spaceman.example.com             # placeholder: central's public_url; https in production
+  credential_file: /var/lib/spaceman-agent/node.credential
+
+runner:
+  mode: external                                # the runner container runs herdr-core
+  helpers_dir: /usr/local/lib/spaceman-agent/helpers  # filled by the install-helper service; read-only elsewhere
+  hc_binary: hc                                 # in your runtime image
+  session: spaceman
+  socket: /run/spaceman-agent/hc.sock           # the shared socket volume, at this path in both containers
+  # terminal_size: 160x48                       # read by the runner: a change needs a runner restart, which ends runs
+
+capacity: 4
+
+log:
+  level: info
+  format: json

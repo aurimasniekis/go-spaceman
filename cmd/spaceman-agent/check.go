@@ -26,8 +26,9 @@ func checkCmd(g *globals) *cobra.Command {
 		Short: "Check that this binary can take over the node, before the running agent is stopped",
 		Long: "Run it with the new binary, as the agent's user and with the agent's configuration and environment, while the old\n" +
 			"agent still runs. It checks the configuration, the node credential, who runs herdr-core (runner.mode), its\n" +
-			"helper entry (with an external runner), that this binary speaks herdr-core's protocol, and that it can migrate the node's journal (on a copy). It changes nothing, does\n" +
-			"not contact central, and exits with 1 when a check fails.",
+			"helper entry (with an external runner), that this binary speaks herdr-core's protocol, and that it can migrate the node's journal (on a copy). It changes nothing of the\n" +
+			"node's, does not contact central, and exits with 1 when a check fails. Reading the journal can leave its -wal and\n" +
+			"-shm files behind; they belong to the journal, so don't delete them.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := config.LoadAgent(g.configPath, os.Environ())

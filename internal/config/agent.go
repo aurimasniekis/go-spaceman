@@ -93,6 +93,7 @@ type RunnerConfig struct {
 	// HelpersDir is the root-owned directory of versioned helper binaries (ADR-0127), used with mode external only:
 	// `spaceman-agent install-helper` fills it, and every run is launched with the entry of the agent's own binary. The
 	// agent refuses to launch without one, or when it could write it. The runner host must see it at the same path.
+	// install-helper refuses a path through a symbolic link: name the real folder here, or with its --dir.
 	HelpersDir string `yaml:"helpers_dir"`
 	// HCBinary is the herdr-core client binary ("hc").
 	HCBinary string `yaml:"hc_binary"`
@@ -102,7 +103,8 @@ type RunnerConfig struct {
 	Socket string `yaml:"socket"`
 	// TerminalSize is the size programs start at, COLSxROWS (default 160x48; herdr-core's own default is 200x120).
 	// Watch-only viewers never resize a program, so this is the size agents lay out for. Programs already running keep
-	// their size.
+	// their size. With mode external the runner host reads it: a change needs a restart of the runner host, which ends
+	// every run.
 	TerminalSize string `yaml:"terminal_size"`
 }
 
