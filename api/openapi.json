@@ -5921,6 +5921,10 @@
           "model": {
             "type": "string"
           },
+          "model_override": {
+            "description": "The model the launch chose over the role and profile; absent when they decided it",
+            "type": "string"
+          },
           "prompt": {
             "description": "Omitted from run lists unless include=prompt",
             "type": "string"
@@ -5929,6 +5933,13 @@
             "additionalProperties": {
               "type": "string"
             },
+            "type": "object"
+          },
+          "settings_override": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The harness settings the launch chose over the role and profile; absent when they decided them",
             "type": "object"
           },
           "system": {
@@ -6215,6 +6226,11 @@
             "format": "int64",
             "type": "integer"
           },
+          "capacity_override": {
+            "description": "Set by an admin in place of the reported capacity",
+            "format": "int64",
+            "type": "integer"
+          },
           "connected": {
             "type": "boolean"
           },
@@ -6253,6 +6269,11 @@
             "format": "int64",
             "type": "integer"
           },
+          "reported_capacity": {
+            "description": "The agent's capacity setting from its last hello; 0 until it connects",
+            "format": "int64",
+            "type": "integer"
+          },
           "state": {
             "enum": [
               "pending",
@@ -6276,6 +6297,7 @@
           "protocol_minor",
           "capabilities",
           "capacity",
+          "reported_capacity",
           "connected",
           "version",
           "created_at"
@@ -18524,6 +18546,33 @@
         ],
         "type": "object"
       },
+      "Set-node-capacityRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/Set-node-capacityRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "capacity_override": {
+            "format": "int64",
+            "maximum": 256,
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "capacity_override"
+        ],
+        "type": "object"
+      },
       "Set-node-stateRequest": {
         "additionalProperties": false,
         "properties": {
@@ -27809,6 +27858,68 @@
           }
         },
         "summary": "Edit a node's name, description and labels",
+        "tags": [
+          "nodes"
+        ]
+      }
+    },
+    "/nodes/{node_id}/capacity": {
+      "put": {
+        "description": "capacity_override replaces the capacity the node's agent reports, for every new launch; null clears it. Running runs are never stopped. Audited.",
+        "operationId": "set-node-capacity",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "node_id",
+            "required": true,
+            "schema": {
+              "pattern": "^nod_[0-9a-z]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The resource version this update was based on, as \"\u003cversion\u003e\" (required)",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "description": "The resource version this update was based on, as \"\u003cversion\u003e\" (required)",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Set-node-capacityRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetNode"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Set or clear a node's capacity override",
         "tags": [
           "nodes"
         ]

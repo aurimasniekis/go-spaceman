@@ -122,6 +122,7 @@ Administrative API for SpaceMan. Browser sessions use a session cookie and send 
 | `POST` | `/nodes` | `create-node` | Register a node and issue its enrollment token |
 | `GET` | `/nodes/{node_id}` | `get-node` | Get a node |
 | `PUT` | `/nodes/{node_id}` | `update-node` | Edit a node's name, description and labels |
+| `PUT` | `/nodes/{node_id}/capacity` | `set-node-capacity` | Set or clear a node's capacity override |
 | `GET` | `/nodes/{node_id}/disk-usage` | `get-node-disk-usage` | A node's disk usage: file system, node-level categories and the total per space |
 | `POST` | `/nodes/{node_id}/enrollment` | `reissue-enrollment` | Issue a new enrollment token (re-enrollment replaces the node's credentials) |
 | `POST` | `/nodes/{node_id}/state` | `set-node-state` | Enable, disable or revoke a node (disable and revoke close its connection) |

@@ -67,7 +67,7 @@ func (e *parkEnv) limited(id, kind, limit string, resets *time.Duration, since t
 	e.exec(`INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, turn, desired, observed, launch_json,
 		created_at, created_by, updated_at, observed_at, limit_kind, limit_resets_at, limit_since)
 		VALUES (?, 'spc_a', 'nod_1', 1, ?, 'implementor', 'claude-code', ?, ?, ?, 'running', 'running', ?, 0, 't', 0, 0, ?, ?, ?)`,
-		id, kind, e.instance(id), "ses_"+id, turn, `{"account_ref":"acc_1","prompt":"do the task","model":"m1"}`, limit, r, e.us(since))
+		id, kind, e.instance(id), "ses_"+id, turn, `{"account_ref":"acc_1","prompt":"do the task","model":"m1","model_override":"m1"}`, limit, r, e.us(since))
 }
 
 func (e *parkEnv) instance(run string) string {
