@@ -22,7 +22,10 @@ setting its plugins aren't listed in a run. Copies that instances already have a
 
 ### Overriding the switch, and installing plugins
 
-Two things don't work on a fresh instance the way they would on a machine where you run Claude Code yourself:
+Two things behave differently from a machine where you run Claude Code yourself, depending on whether an instance is fresh.
+
+A fresh instance is one that has not yet started with the switch on. Once an instance has started with `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1` (every run gets it), Claude Code records the block and doesn't retry, so a later override doesn't install the marketplace in that instance. Instances that already exist stay as they are.
+
 
 - **Overriding the switch.** A profile's `claude_settings.env` can set `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL` to `"0"` to let
   Claude Code install the marketplace again. That works only on fresh instances. A gateway run refuses it when it
