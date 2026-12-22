@@ -205,4 +205,4 @@ no test covers it yet.
   a restart and a recreation of the agent container. With the agent gone and the lease file expired, the lease guard exited
   with code 3 and its child was `killed`.
 - **Unverified:** a core restart into another herdr-core version (`hc update` says "terminals keep running"), and systemd.
-→ ADR-0127 (proposed): herdr-core moves out of the agent's unit or container.
+→ ADR-0127 (accepted): herdr-core moves out of the agent's unit or container.

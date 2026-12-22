@@ -209,7 +209,7 @@ to the runner's unit or container.
 ### 5.2 One run
 
 - **Operation:** `POST /spaces/{space}/runs/{run}/restart` with `when: idle | now` and a reason; permission `run:control`, audited.
-  Also in the CLI, the run page and as an agent tool for control within its own space.
+  Also in the CLI and the run page. An agent tool for control within its own space only if Q4 is answered yes.
 - **Mechanism:** the parking that ADR-0090 built. The run is armed, stopped at its next idle point (after at most
   10 minutes, then interrupted), and resumed as a new run of the same instance, session, worktree and task, through every
   launch check. The limit wait gets a new cause, `planned_restart`, which counts neither toward ADR-0098's cap nor toward the
@@ -261,7 +261,7 @@ only, then check that the node is connected and its run count is unchanged.
 ## 7. Migration and rollout
 
 1. **Release 1: T1 to T3.** Useful in every deployment, no deployment change.
-2. **Release 2: T4 to T7.** The runner host, new units and the container example, with `embedded` still the default.
+2. **Release 2: T4 to T7.** The runner host, new units and the container example. `embedded` stays the default for existing configurations (Q1); new installations get the split, which the install guide documents (T6).
 3. **Cutover, once per node.** Running processes cannot move into another cgroup or container, so **this step ends the node's
    runs one last time**. Pause the spaces with `hold`, let runs finish or accept ADR-0098's resume, stop the old unit, switch
    to `external`, start the runner, then the agent. Start with a node that has little work.
@@ -311,7 +311,7 @@ public CI. The systemd test needs a host whose Docker gives containers a writabl
 | **T6** | Units, container example, both smoke tests, install and upgrade guides | T4, T5 | medium |
 | **T7** | G5 orphans; the written adoption contract; golden data directory and previous-release tests | T1 | hard |
 | **T8** | Spike: herdr-core upgrade across two real versions, and record it in the contract | – | light |
-| **T9** | Restart one run: operation, `planned_restart` cause, CLI, agent tool, UI action | – | hard |
+| **T9** | Restart one run: operation, `planned_restart` cause, CLI, UI action; agent tool only if Q4 is answered yes | – | hard |
 | **T10** | Node drain with `wait`, `park` and `stop`; launch admission; node page | T9 | hard |
 | **T11** | `restart_needed` on runs, API and UI | T9 | medium |
 | **T12** | Deployment cutover per node (§6, §7), done by whoever runs the nodes; record real evidence | T6 | medium |
@@ -329,4 +329,4 @@ reach SpaceMan.
 | Q4 | May a control agent restart runs in its own space? Draining a node stays with people | yes | **Open.** Not decided; until it is, no control agent gets this right under ADR-0127 |
 | Q5 | A planned restart waits up to 10 minutes for idle, then interrupts? | yes, as account switches do | **Yes**, as proposed |
 
-Q4 is the only open question. The design, tasks T1–T12 and the rejected options are unchanged by these answers.
+Q4 is the only open question. The answers to Q1, Q2, Q3 and Q5 are the proposals as written, so the design, tasks T1–T12 and the rejected options stand. Q1 changes the rollout note in §7 only. The control agent tool in §5.2 and T9 is conditional on Q4 and stays out until Q4 is answered yes.

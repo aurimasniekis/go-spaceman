@@ -9822,6 +9822,7 @@
   An instance's old conversation can't be resumed once its folder is gone; a launch that names the
   instance again starts with a new folder. The transcripts of Claude Code's subagents, which SpaceMan never uploads, go
   with the folder. Folders with a very long transcript or a Codex session stay until someone removes them by hand.
+
 ### ADR-0127 — A runner host owns herdr-core, so the node agent restarts without ending runs (security-relevant change)
 
 - **Status:** **Accepted**, 2026-12-22 (operator request; the operator's answers to §11 of the design note are below). Not implemented yet. Plan, option comparison, tests and tasks:
