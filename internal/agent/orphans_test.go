@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -132,11 +133,17 @@ func TestLiveProgramOfAnEndedRunIsStopped(t *testing.T) {
 	}
 }
 
-// slowKill is a runner whose kills are accepted but don't end the program.
-type slowKill struct{ *runnertest.Fake }
+// slowKill is a runner whose kills, while on is set, are accepted but don't end the program.
+type slowKill struct {
+	*runnertest.Fake
+	on atomic.Bool
+}
 
-func (s slowKill) Kill(ctx context.Context, id string) (*runner.Process, error) {
-	return s.Get(ctx, id)
+func (s *slowKill) Kill(ctx context.Context, id string) (*runner.Process, error) {
+	if s.on.Load() {
+		return s.Get(ctx, id)
+	}
+	return s.Fake.Kill(ctx, id)
 }
 
 // Nothing is killed on a guess, and nothing is reported as stopped while it runs: a launch in flight, a run journaled as
@@ -145,7 +152,11 @@ func TestOrphanIsNotStoppedOrReportedOnAGuess(t *testing.T) {
 	defer func(d time.Duration) { orphanKillWait = d }(orphanKillWait)
 	orphanKillWait = 20 * time.Millisecond
 	ctx := context.Background()
-	a, f := ccAgent(t, t.TempDir(), nil, nil)
+	slow := &slowKill{}
+	a, f := ccAgent(t, t.TempDir(), nil, func(o *Options) {
+		slow.Fake = o.Runner.(*runnertest.Fake)
+		o.Runner = slow
+	})
 	p := orphanTerminal(t, f, "run_orphan", "")
 
 	done := a.launchInFlight("run_orphan")
@@ -170,11 +181,11 @@ func TestOrphanIsNotStoppedOrReportedOnAGuess(t *testing.T) {
 		t.Fatal("stopped a program although the journal could not be read")
 	}
 
-	a.o.Runner = slowKill{f}
+	slow.on.Store(true)
 	if a.killOrphan(ctx, "run_orphan", *p) || a.stoppedOrphans() != 0 {
 		t.Fatal("a program that survived its kill counts as stopped")
 	}
-	a.o.Runner = f
+	slow.on.Store(false)
 	if !a.killOrphan(ctx, "run_orphan", *p) || terminalLive(t, f, p.ID) {
 		t.Fatal("the next try did not stop the program")
 	}
