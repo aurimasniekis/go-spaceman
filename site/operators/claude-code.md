@@ -14,6 +14,12 @@ A profile's Claude Code settings `autoUpdatesChannel`, `minimumVersion` or `env.
 `env.DISABLE_UPDATES` don't choose the version the node runs while the updater is off. The node logs a warning when a
 profile sets them, unless `self_update` is on (then they take effect).
 
+Every Claude Code run also gets `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1`. Without it, Claude Code
+copies Anthropic's official plugin marketplace (`claude-plugins-official`, about 23 MB) into every instance's
+`claude/plugins/marketplaces/`, one copy per instance. The skills SpaceMan installs are not affected. A profile whose
+`claude_settings` enable a plugin from that marketplace (`enabledPlugins`) still gets it installed; without such a
+setting its plugins aren't listed in a run. Copies that instances already have are not removed.
+
 ## Unmanaged (default)
 
 ```yaml

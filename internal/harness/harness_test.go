@@ -519,6 +519,9 @@ func TestClaudeUpdaterOff(t *testing.T) {
 			t.Errorf("%s is in the secret environment", k)
 		}
 	}
+	if l.Env[ClaudeNoOfficialMarketplaceEnv] != "1" {
+		t.Errorf("%s = %q, want 1", ClaudeNoOfficialMarketplaceEnv, l.Env[ClaudeNoOfficialMarketplaceEnv])
+	}
 	c.SelfUpdate = true
 	l, err = Claude{}.Build(c)
 	if err != nil {
