@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **A node's worker capacity can be set from central.** Admins can override the capacity a node's agent reports, on the
+  **Nodes** page or with `spaceman node set-capacity <node> <n>` and `clear-capacity` (1 to 256, audited). Admission,
+  the control watchdog, the node list and the refusal messages use the override at once; a hello does not replace it,
+  and clearing it restores the reported value. Lowering it stops no running work. The node list's `capacity` is now the
+  effective value, next to the new `reported_capacity` and `capacity_override`. Migration 0082 adds a nullable column;
+  the node protocol and agents are unchanged.
 - **The node agent deletes the folders of ended agent instances (ADR-0126).** Every new instance leaves a folder with its
   harness configuration, caches and local transcripts on the node, and nothing removed it. **On by default:** once an
   instance's last run ended more than 24 hours ago, its folder is deleted. Set `instance_retention` in the node agent's

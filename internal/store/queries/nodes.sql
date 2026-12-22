@@ -14,6 +14,9 @@ SELECT * FROM nodes ORDER BY name;
 -- name: UpdateNodeMeta :execrows
 UPDATE nodes SET name = ?, description = ?, labels_json = ?, version = version + 1, updated_at = ? WHERE id = ? AND version = ?;
 
+-- name: SetNodeCapacityOverride :execrows
+UPDATE nodes SET capacity_override = ?, version = version + 1, updated_at = ? WHERE id = ? AND version = ?;
+
 -- name: SetNodeState :execrows
 UPDATE nodes SET state = ?, version = version + 1, updated_at = ? WHERE id = ?;
 

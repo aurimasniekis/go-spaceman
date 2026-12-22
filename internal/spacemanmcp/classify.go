@@ -306,10 +306,11 @@ var Table = map[string]Entry{
 	"send-message":    {Write, rSpaceWrite},
 
 	// Nodes.
-	"get-node":       {Read, rRead},
-	"list-nodes":     {Read, rRead},
-	"update-node":    {Dangerous, "changes a node's labels, which decide where runs are placed"},
-	"set-node-state": {Dangerous, "drains or disables a node, stopping its runs"},
+	"get-node":          {Read, rRead},
+	"list-nodes":        {Read, rRead},
+	"update-node":       {Dangerous, "changes a node's labels, which decide where runs are placed"},
+	"set-node-state":    {Dangerous, "drains or disables a node, stopping its runs"},
+	"set-node-capacity": {Dangerous, "changes how many runs a node takes, across every space on it"},
 	// Step-up (excluded by their rule); the fallback: they return a one-time enrollment secret.
 	"create-node":        {Excluded, "returns a one-time node enrollment secret"},
 	"reissue-enrollment": {Excluded, "returns a one-time node enrollment secret"},

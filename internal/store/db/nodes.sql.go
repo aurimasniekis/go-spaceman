@@ -235,7 +235,7 @@ func (q *Queries) GetLease(ctx context.Context, spaceID string) (ExecutionLease,
 }
 
 const getNode = `-- name: GetNode :one
-SELECT id, name, description, state, labels_json, agent_version, protocol_minor, capabilities_json, capacity, last_seen_at, last_connect_at, last_disconnect_at, last_ip, version, created_at, created_by, updated_at, capabilities_updated_at, offline_reported_at FROM nodes WHERE id = ?
+SELECT id, name, description, state, labels_json, agent_version, protocol_minor, capabilities_json, capacity, last_seen_at, last_connect_at, last_disconnect_at, last_ip, version, created_at, created_by, updated_at, capabilities_updated_at, offline_reported_at, capacity_override FROM nodes WHERE id = ?
 `
 
 func (q *Queries) GetNode(ctx context.Context, id string) (Node, error) {
@@ -261,12 +261,13 @@ func (q *Queries) GetNode(ctx context.Context, id string) (Node, error) {
 		&i.UpdatedAt,
 		&i.CapabilitiesUpdatedAt,
 		&i.OfflineReportedAt,
+		&i.CapacityOverride,
 	)
 	return i, err
 }
 
 const getNodeByName = `-- name: GetNodeByName :one
-SELECT id, name, description, state, labels_json, agent_version, protocol_minor, capabilities_json, capacity, last_seen_at, last_connect_at, last_disconnect_at, last_ip, version, created_at, created_by, updated_at, capabilities_updated_at, offline_reported_at FROM nodes WHERE name = ?
+SELECT id, name, description, state, labels_json, agent_version, protocol_minor, capabilities_json, capacity, last_seen_at, last_connect_at, last_disconnect_at, last_ip, version, created_at, created_by, updated_at, capabilities_updated_at, offline_reported_at, capacity_override FROM nodes WHERE name = ?
 `
 
 func (q *Queries) GetNodeByName(ctx context.Context, name string) (Node, error) {
@@ -292,6 +293,7 @@ func (q *Queries) GetNodeByName(ctx context.Context, name string) (Node, error) 
 		&i.UpdatedAt,
 		&i.CapabilitiesUpdatedAt,
 		&i.OfflineReportedAt,
+		&i.CapacityOverride,
 	)
 	return i, err
 }
@@ -1062,7 +1064,7 @@ func (q *Queries) ListNodeCredentials(ctx context.Context, nodeID string) ([]Nod
 }
 
 const listNodes = `-- name: ListNodes :many
-SELECT id, name, description, state, labels_json, agent_version, protocol_minor, capabilities_json, capacity, last_seen_at, last_connect_at, last_disconnect_at, last_ip, version, created_at, created_by, updated_at, capabilities_updated_at, offline_reported_at FROM nodes ORDER BY name
+SELECT id, name, description, state, labels_json, agent_version, protocol_minor, capabilities_json, capacity, last_seen_at, last_connect_at, last_disconnect_at, last_ip, version, created_at, created_by, updated_at, capabilities_updated_at, offline_reported_at, capacity_override FROM nodes ORDER BY name
 `
 
 func (q *Queries) ListNodes(ctx context.Context) ([]Node, error) {
@@ -1094,6 +1096,7 @@ func (q *Queries) ListNodes(ctx context.Context) ([]Node, error) {
 			&i.UpdatedAt,
 			&i.CapabilitiesUpdatedAt,
 			&i.OfflineReportedAt,
+			&i.CapacityOverride,
 		); err != nil {
 			return nil, err
 		}
@@ -1612,6 +1615,30 @@ type RevokeRunCredentialsParams struct {
 
 func (q *Queries) RevokeRunCredentials(ctx context.Context, arg RevokeRunCredentialsParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, revokeRunCredentials, arg.RevokedAt, arg.RunID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setNodeCapacityOverride = `-- name: SetNodeCapacityOverride :execrows
+UPDATE nodes SET capacity_override = ?, version = version + 1, updated_at = ? WHERE id = ? AND version = ?
+`
+
+type SetNodeCapacityOverrideParams struct {
+	CapacityOverride sql.NullInt64
+	UpdatedAt        int64
+	ID               string
+	Version          int64
+}
+
+func (q *Queries) SetNodeCapacityOverride(ctx context.Context, arg SetNodeCapacityOverrideParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setNodeCapacityOverride,
+		arg.CapacityOverride,
+		arg.UpdatedAt,
+		arg.ID,
+		arg.Version,
+	)
 	if err != nil {
 		return 0, err
 	}

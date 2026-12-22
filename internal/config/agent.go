@@ -20,7 +20,8 @@ type AgentConfig struct {
 	// ManagementListen is validated (host:port) but not served by this build: the node agent has no management
 	// listener yet (docs/LIMITATIONS.md).
 	ManagementListen string `yaml:"management_listen"`
-	// Capacity is the maximum number of concurrent runs this node accepts (SM-LIMIT-001; 1-256).
+	// Capacity is the maximum number of concurrent runs this node accepts (SM-LIMIT-001; 1-256). It is the default: an
+	// admin can override it on central (Nodes).
 	Capacity int `yaml:"capacity"`
 	// JournalRetention is how long the journal keeps an ended run after its final state: older ended runs are deleted once
 	// central acknowledged their final state, their recording is fully shipped and their transcript upload is finished
