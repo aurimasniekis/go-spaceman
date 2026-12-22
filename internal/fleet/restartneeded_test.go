@@ -1,6 +1,7 @@
 package fleet
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"testing"
@@ -52,6 +53,25 @@ func TestRestartNeededReasons(t *testing.T) {
 		{name: "pinned to a cached version", change: func(n *now) { n.pin = "stable" }, want: []string{RestartHarnessVersion}},
 		{name: "pinned to what runs", change: func(n *now) { n.pin = "2.1.5" }},
 		{name: "pin not cached yet", change: func(n *now) { n.pin = "latest" }, want: []string{RestartHarnessVersion}},
+		{name: "unchanged pin not cached", change: func(n *now) { n.pin = "latest" },
+			sql: `UPDATE runs SET manifest_json = json_set(manifest_json, '$.harness_version', 'latest')`},
+		{name: "node older than minor 11 ignores the pin", change: func(n *now) { n.pin = "stable" },
+			sql: `UPDATE nodes SET protocol_minor = 10; UPDATE runs SET manifest_json = json_set(manifest_json, '$.harness_version', 'stable')`},
+		{name: "no version of its own, node moved", sql: `UPDATE runs SET harness_version = '',
+				manifest_json = json_set(manifest_json, '$.dependencies', json('{"claude-code":"2.1.5"}'));
+			UPDATE nodes SET capabilities_json = json_set(capabilities_json, '$.harnesses[0].managed', json('false'), '$.harnesses[0].version', '2.1.6')`,
+			want: []string{RestartHarnessVersion}},
+		{name: "no version of its own, node unchanged", sql: `UPDATE runs SET harness_version = '',
+				manifest_json = json_set(manifest_json, '$.dependencies', json('{"claude-code":"2.1.5"}'))`},
+		{name: "codex, node moved", sql: `UPDATE runs SET harness = 'codex', harness_version = '',
+				manifest_json = json_set(manifest_json, '$.dependencies', json('{"codex":"0.1.0"}'));
+			UPDATE nodes SET capabilities_json = json_set(capabilities_json, '$.harnesses[0].kind', 'codex', '$.harnesses[0].version', '0.2.0')`,
+			want: []string{RestartHarnessVersion}},
+		{name: "managed node's default is not the run's version", sql: `UPDATE runs SET harness_version = '',
+				manifest_json = json_set(manifest_json, '$.dependencies', json('{"claude-code":{"requested":"latest","node_default":"2.1.4"}}'))`},
+		{name: "a tool granted twice", sql: `UPDATE runs SET manifest_json = json_set(manifest_json, '$.mcp_servers[0].tools', json('["b","a","a"]'))`},
+		{name: "disabled account", sql: `UPDATE accounts SET secret_rotated_at = 10, enabled = 0 WHERE id = 'acc_1'`},
+		{name: "ended run still wanted", change: func(n *now) { n.model = "m2" }, sql: `UPDATE runs SET observed = 'exited' WHERE id = 'run_w'`},
 		{name: "unresolvable role", change: func(n *now) { n.err = context.Canceled; n.model = "m2" },
 			sql: `UPDATE accounts SET secret_rotated_at = 10 WHERE id = 'acc_1'`, want: []string{RestartAccount}},
 		{name: "all, in order", change: func(n *now) {
@@ -101,5 +121,40 @@ func TestRestartNeededReasons(t *testing.T) {
 				t.Fatal("reading restart_needed wrote something")
 			}
 		})
+	}
+}
+
+// The resolver gets what waitLaunch carries over (role, the launch's own overrides), and runs that differ in any of
+// those are resolved apart within one read.
+func TestRestartNeededResolvesEachLaunch(t *testing.T) {
+	e := newParkEnv(t)
+	// The fake resolves the model and settings from its input, so a run lists nothing only when it got its own.
+	e.svc.opts.ResolveLaunch = func(_ context.Context, _ string, in *LaunchInput) (map[string]any, error) {
+		in.Model = in.Role + "/" + in.Model
+		in.Settings = map[string]string{"effort": cmp.Or(in.Settings["effort"], "default")}
+		return map[string]any{}, nil
+	}
+	var runs []*Run
+	for _, tc := range []struct{ id, role, launch string }{
+		{"run_plain", "implementor", `{"model":"implementor/","settings":{"effort":"default"}}`},
+		{"run_role", "reviewer", `{"model":"reviewer/","settings":{"effort":"default"}}`},
+		{"run_model", "implementor", `{"model":"implementor/m2","model_override":"m2","settings":{"effort":"default"}}`},
+		{"run_settings", "implementor", `{"model":"implementor/","settings":{"effort":"low"},"settings_override":{"effort":"low"}}`},
+	} {
+		e.running(tc.id, "worker", "running", 1)
+		e.exec(`UPDATE runs SET role = ?, launch_json = ? WHERE id = ?`, tc.role, tc.launch, tc.id)
+		r, err := e.svc.GetRun(e.ctx, tc.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runs = append(runs, r)
+	}
+	if err := e.svc.AttachRestartNeeded(e.ctx, runs...); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range runs {
+		if r.RestartNeeded != nil {
+			t.Errorf("%s: restart_needed %v, want none", r.ID, r.RestartNeeded)
+		}
 	}
 }

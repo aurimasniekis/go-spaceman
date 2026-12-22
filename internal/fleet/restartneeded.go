@@ -37,7 +37,9 @@ type launchManifest struct {
 	} `json:"prompt"`
 	// RoleTextSHA256 is the system text without what the launch itself added. Runs launched by an earlier version lack it.
 	RoleTextSHA256 string `json:"role_text_sha256"`
-	Skills         []struct {
+	// Dependencies holds what the node reported at launch; see dependencyVersions.
+	Dependencies map[string]any `json:"dependencies"`
+	Skills       []struct {
 		Slug   string `json:"slug"`
 		SHA256 string `json:"sha256"`
 	} `json:"skills"`
@@ -62,7 +64,8 @@ func (m launchManifest) mcpTools() map[string][]string {
 	for _, s := range m.MCPServers {
 		t := slices.Clone(s.Tools)
 		slices.Sort(t)
-		out[s.Kind+"/"+s.Slug] = t
+		// Overlapping grants can list a tool twice.
+		out[s.Kind+"/"+s.Slug] = slices.Compact(t)
 	}
 	return out
 }
@@ -141,8 +144,14 @@ func (svc *Service) restartNeeded(ctx context.Context, q *db.Queries, r db.Run, 
 	if err != nil {
 		return nil, err
 	}
+	// A node reports a run's own version only for managed or pinned launches. Otherwise the manifest's dependency entry is
+	// the node's version at launch; for managed Claude Code it isn't a string and tells nothing about this run.
+	ran := r.HarnessVersion
+	if ran == "" {
+		ran, _ = was.Dependencies[r.Harness].(string)
+	}
 	// Compare the versions themselves when both are known, else whether the profile's pin moved.
-	if version != "" && r.HarnessVersion != "" && version != r.HarnessVersion || (version == "" || r.HarnessVersion == "") && pin != was.HarnessVersion {
+	if version != "" && ran != "" && version != ran || (version == "" || ran == "") && pin != was.HarnessVersion {
 		out = append(out, RestartHarnessVersion)
 	}
 	if now.ok {
