@@ -95,7 +95,7 @@ func (sv *Supervisor) ControlWanted(ctx context.Context, spaceID string) {
 	last, err := sv.fl.LatestControlRun(ctx, spaceID)
 	switch {
 	case err == nil:
-		li.Role, li.Harness, li.InstanceID, li.Model, li.Settings = last.Role, last.Harness, last.InstanceID, last.Launch.Model, last.Launch.Settings
+		li.Role, li.Harness, li.InstanceID, li.Model, li.Settings = last.Role, last.Harness, last.InstanceID, last.Launch.ModelOverride, last.Launch.SettingsOverride
 		if li.Role, err = sv.currentRole(ctx, spaceID, li.Role); err != nil {
 			sv.log.Warn("resolve control role", obs.Err(err))
 			return

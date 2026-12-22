@@ -44,6 +44,13 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   whose answer was lost adopts the program instead of failing or starting it twice. The agent starts a core that stays away
   for 3 seconds again. An operator's open terminal takeover ends and can be taken again. First step of ADR-0127. Node agent
   only; no migration, no node protocol change.
+- **A restarted control follows its role's and profile's model and settings.** Control auto-start, the supervisor's
+  restart and the resume after a usage limit named the model and harness settings the previous run had *resolved to*, so
+  after a profile moved to another model, control kept the old one while new workers took the new one. They now carry only
+  what a launch chose over the role and profile (recorded as `model_override` and `settings_override` in a run's
+  `launch`), and resolve everything else afresh, also when they resume the session. Runs launched by an earlier version
+  record no override: after the upgrade an already pinned control takes the current model at its next start, and a model
+  or setting a person chose at such a launch has to be chosen again. Central only.
 - **The control watchdog counts the node's shared capacity.** It worked out free worker slots from the space's own
   `max_concurrent_runs` only, so on a node filled by other spaces it kept reminding control of ready tasks that
   `worker_launch` then refused. Free slots are now the smaller of the space's and the node's. While the node is full,
