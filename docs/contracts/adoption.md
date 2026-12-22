@@ -37,6 +37,15 @@ ignores what it does not know and treats a missing addition as "not there".
 The lease guard ends the space's runs when it can't read the lease file or `valid_until`, so that field is the strictest
 part of this contract.
 
+## Helper binaries
+
+With an external runner host, the program named in the run and lease guard commands above, and in the run's hooks, status
+line and MCP server, is `<runner.helpers_dir>/<version>-<sha256>/spaceman-agent`, a root-owned copy of the launching
+agent's binary. A later agent launches with its own entry and leaves the earlier ones: **an entry is never changed, and is
+removed only when no run started with it is left.** An old run therefore calls the old helper, which talks to the new agent:
+the lease file, the run's files and the bridge protocol below stay additive for that reason. With an embedded runner the
+program is the agent's own file.
+
 ## Helper commands and the bridge
 
 A running harness keeps calling the commands it was launched with, so these forms stay valid:

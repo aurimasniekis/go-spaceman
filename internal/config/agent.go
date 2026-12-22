@@ -90,6 +90,10 @@ type RunnerConfig struct {
 	// agent only connects, waits while it is away and never starts a core, so the agent can be restarted or upgraded
 	// without ending runs. Switching a node over ends its runs once.
 	Mode RunnerMode `yaml:"mode"`
+	// HelpersDir is the root-owned directory of versioned helper binaries (ADR-0127), used with mode external only:
+	// `spaceman-agent install-helper` fills it, and every run is launched with the entry of the agent's own binary. The
+	// agent refuses to launch without one, or when it could write it. The runner host must see it at the same path.
+	HelpersDir string `yaml:"helpers_dir"`
 	// HCBinary is the herdr-core client binary ("hc").
 	HCBinary string `yaml:"hc_binary"`
 	// Session is the dedicated hc session (lowercase token); never the operator's "default" core.
@@ -197,6 +201,18 @@ func LoadRunnerHost(path string, environ []string) (*AgentConfig, error) {
 		return nil, err
 	}
 	return cfg, nil
+}
+
+// LoadHelpersDir reads runner.helpers_dir for `spaceman-agent install-helper`, which runs before the node has a
+// configuration that the agent would accept, so it checks nothing else.
+func LoadHelpersDir(path string, environ []string) (string, error) {
+	cfg := DefaultAgent()
+	if err := load(path, environ, AgentEnvPrefix, nonConfigAgentEnv, cfg); err != nil {
+		return "", err
+	}
+	v := &validator{}
+	v.helpersDir(cfg.Runner.HelpersDir)
+	return cfg.Runner.HelpersDir, v.err()
 }
 
 // ParseTerminalSize reads a COLSxROWS terminal size (runner.terminal_size): 40-400 columns and 10-200 rows.

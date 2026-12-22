@@ -25,8 +25,8 @@ func checkCmd(g *globals) *cobra.Command {
 		Use:   "check",
 		Short: "Check that this binary can take over the node, before the running agent is stopped",
 		Long: "Run it with the new binary, as the agent's user and with the agent's configuration and environment, while the old\n" +
-			"agent still runs. It checks the configuration, the node credential, who runs herdr-core (runner.mode), that this\n" +
-			"binary speaks herdr-core's protocol, and that it can migrate the node's journal (on a copy). It changes nothing, does\n" +
+			"agent still runs. It checks the configuration, the node credential, who runs herdr-core (runner.mode), its\n" +
+			"helper entry (with an external runner), that this binary speaks herdr-core's protocol, and that it can migrate the node's journal (on a copy). It changes nothing, does\n" +
 			"not contact central, and exits with 1 when a check fails.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -54,6 +54,7 @@ func preflight(ctx context.Context, cfg *config.AgentConfig, out io.Writer) bool
 	}{
 		{"credential", checkCredential},
 		{"runner", checkRunner},
+		{"helper", checkHelper},
 		{"herdr-core", checkCore},
 		{"journal", checkJournal},
 	} {
@@ -96,6 +97,17 @@ func checkRunner(_ context.Context, cfg *config.AgentConfig) (string, error) {
 		return "", fmt.Errorf("runner.mode is embedded, but %s runs herdr-core: set runner.mode: external", owner)
 	}
 	return "embedded; stopping the agent's unit or container ends every run on the node", nil
+}
+
+func checkHelper(_ context.Context, cfg *config.AgentConfig) (string, error) {
+	if cfg.Runner.Mode != config.RunnerExternal {
+		return "not used; runs are launched with the agent's binary", nil
+	}
+	path, err := selfHelper(cfg.Runner.HelpersDir)
+	if err != nil {
+		return "", err
+	}
+	return "runs are launched with " + path, nil
 }
 
 func checkCore(ctx context.Context, cfg *config.AgentConfig) (string, error) {

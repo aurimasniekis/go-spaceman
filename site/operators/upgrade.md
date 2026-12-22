@@ -64,7 +64,9 @@ disconnect policy ([Nodes and leases](/operators/nodes)). Keep the downtime shor
 
 Restarting `spaceman-agent.service` ends every run on the node (see
 [the agent unit](/operators/install#agent-sandbox)). Let runs finish, or pause the node's
-spaces. [Check the new binary](/operators/nodes#check-before-a-restart) first, then:
+spaces. With `runner.mode: external`, a restart of the agent keeps the runs, and the new binary's
+[helper entry](/operators/nodes#helper-binaries) is installed first. [Check the new binary](/operators/nodes#check-before-a-restart),
+then:
 
 ```sh
 sudo systemctl stop spaceman-agent

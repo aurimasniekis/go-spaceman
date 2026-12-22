@@ -17,6 +17,7 @@ import (
 
 	"github.com/aurimasniekis/go-spaceman/internal/agent"
 	"github.com/aurimasniekis/go-spaceman/internal/config"
+	"github.com/aurimasniekis/go-spaceman/internal/helperbin"
 	"github.com/aurimasniekis/go-spaceman/internal/runner/hc"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 )
@@ -154,6 +155,8 @@ func TestPreflight(t *testing.T) {
 	}
 	t.Run("external", func(t *testing.T) {
 		cfg, hcCalled := nodeEnv(t, config.RunnerExternal)
+		cfg.Runner.HelpersDir = filepath.Join(cfg.DataDir, "helpers")
+		want(t, cfg, false, "FAIL  helper: ", "spaceman-agent install-helper")
 		want(t, cfg, false, "ok    credential", "FAIL  runner: runner.mode is external, but no runner host", "FAIL  herdr-core", "ok    journal: none yet")
 		serveCore(t, cfg.Runner.Socket, hc.Generation)
 		holdCore(t, cfg, hc.OwnerRunnerHost)
@@ -163,7 +166,10 @@ func TestPreflight(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer j.Close()
-		want(t, cfg, true, "ok    runner: external, run by runner-host v1", "ok    herdr-core: version 0.0.1", "no migration needed")
+		find := findHelper
+		t.Cleanup(func() { findHelper = find })
+		findHelper = func(dir string, b helperbin.Binary) (string, error) { return b.Path(dir), nil }
+		want(t, cfg, true, "ok    helper: runs are launched with "+cfg.Runner.HelpersDir, "ok    runner: external, run by runner-host v1", "ok    herdr-core: version 0.0.1", "no migration needed")
 		if hcCalled() {
 			t.Fatal("the check ran hc")
 		}
@@ -176,7 +182,7 @@ func TestPreflight(t *testing.T) {
 	})
 	t.Run("embedded", func(t *testing.T) {
 		cfg, hcCalled := nodeEnv(t, config.RunnerEmbedded)
-		want(t, cfg, true, "ok    runner: embedded", "ok    herdr-core: not running")
+		want(t, cfg, true, "ok    runner: embedded", "ok    helper: not used", "ok    herdr-core: not running")
 		if hcCalled() {
 			t.Fatal("the check ran hc")
 		}

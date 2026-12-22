@@ -16,6 +16,12 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   `<data_dir>/hc` keeps two owners off one herdr-core. The node's capabilities report the mode, as an additional optional
   field, so the protocol version is unchanged. Units and a container example are not included yet. Node agent only; no
   migration.
+- **Versioned helper binaries (ADR-0127).** With `runner.mode: external`, runs and lease guards are launched with a
+  copy of the agent's binary in a root-owned directory (`runner.helpers_dir`, default
+  `/usr/local/lib/spaceman-agent/helpers`), so an upgrade does not change what a live run calls back into.
+  `spaceman-agent install-helper`, run as root, adds the entry `<version>-<sha256>` of a binary. The agent refuses to
+  launch without its own entry, or when it could write it, and `spaceman-agent check` verifies it. `embedded` nodes are
+  unchanged. Node agent only; no migration, and the node protocol is unchanged.
 - **`spaceman-agent check`** tells you, before you stop a node's agent, whether a new binary can take over: configuration,
   credential, who runs herdr-core, its protocol, and a trial journal migration on a copy.
 - **A run says when a restart would change it (ADR-0127).** Run reads of the API, `spaceman run list` and the run page

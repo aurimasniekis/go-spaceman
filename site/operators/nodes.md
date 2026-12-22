@@ -119,8 +119,35 @@ capabilities in the API show it (`runner.mode`):
 - **Only one owner.** The runner host, or an `embedded` agent, holds a lock in `<data_dir>/hc`. A second one refuses to start and
   names the holder.
 - **Switching a node over ends its runs once:** they can't move to another unit or container.
+- **An `external` agent launches runs with a [helper binary](#helper-binaries)**, not with its own file.
 
 SpaceMan ships no unit or container example for the runner host yet, so the shipped unit stays `embedded`.
+
+### Helper binaries
+
+Runs call back into `spaceman-agent` (the launcher, the lease guard, the MCP bridge, hooks and the status line) through a path
+fixed when they start. With `runner.mode: external` they outlive the agent's binary, so they are launched with a copy of it
+in a versioned directory that only root can write:
+
+```text
+<runner.helpers_dir>/<version>-<sha256 of the binary>/spaceman-agent
+```
+
+Install the new binary's entry as root before you restart the agent:
+
+```sh
+sudo ./spaceman-agent -c /etc/spaceman-agent/agent.yaml install-helper
+```
+
+- `runner.helpers_dir` is `/usr/local/lib/spaceman-agent/helpers` by default. `--dir` names another directory.
+- The agent and the runner host must see the directory **at the same path**. The runner host, and so every run, only needs
+  to read it; in containers, mount it read-only in both.
+- The agent launches with the entry whose content matches its own binary. **It refuses every launch** when there is none,
+  and when the entry or a folder above it is not owned by root, is writable by its group or by everyone, or can be written
+  by the agent itself. So don't run an `external` agent as root. The agent still starts and adopts live runs.
+- Each run keeps the entry it was launched with. `install-helper` adds entries and removes none; delete an old version's
+  folder only when no run started with it is left.
+- An `embedded` agent does not use the directory.
 
 ### Check before a restart
 
@@ -131,6 +158,7 @@ sudo -u spaceman-agent HOME=/var/lib/spaceman-agent \
   ./spaceman-agent -c /etc/spaceman-agent/agent.yaml check
 ```
 
-It checks the configuration, the node credential, `runner.mode` against who really runs herdr-core, herdr-core's protocol, and
+It checks the configuration, the node credential, `runner.mode` against who really runs herdr-core, the new binary's
+[helper entry](#helper-binaries) (with `external`), herdr-core's protocol, and
 that the new binary can migrate the node's journal, which it tries on a temporary copy in the journal's folder. It changes
 nothing and does not contact central. It exits with 1 when a check fails.
