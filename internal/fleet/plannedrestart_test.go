@@ -415,3 +415,71 @@ func TestPlannedRestartTwiceKeepsPrompt(t *testing.T) {
 	e.exec(`UPDATE runs SET observed = 'running' WHERE id = ?`, next)
 	restart(next)
 }
+
+// A run whose task finished while its restart waited is not restarted: the restart is settled as task_moved, and a live
+// run is left running with no wait, so a later usage limit can still park it.
+func TestPlannedRestartTaskFinished(t *testing.T) {
+	gaveUp := func(e *parkEnv, id string) {
+		e.t.Helper()
+		if n := e.count(`SELECT count(*) FROM audit_events WHERE action = 'limit_wait.cancelled' AND json_extract(details_json, '$.reason') = 'task_moved'
+			AND json_extract(details_json, '$.task_id') = 'tsk_1'`); n != 1 || len(e.events) != 0 {
+			e.t.Fatalf("%s: %d audit events, told %+v", id, n, e.events)
+		}
+		runs := e.count(`SELECT count(*) FROM runs`)
+		e.clk.Advance(restartArmMax)
+		if n := e.due(); n != 0 || e.count(`SELECT count(*) FROM runs`) != runs {
+			e.t.Fatalf("%s: acted again: %d", id, n)
+		}
+	}
+	arm := func(t *testing.T, status string) (*parkEnv, *LimitWait) {
+		e := newParkEnv(t)
+		e.running("run_w", "worker", "running", 2)
+		e.task("tsk_1", "run_w", "running")
+		e.status("run_w", "working", 2)
+		w := e.restart("run_w", RestartWhenIdle)
+		e.exec(`UPDATE tasks SET status = ? WHERE id = 'tsk_1'`, status)
+		return e, w
+	}
+	for _, c := range []struct {
+		name, status string
+		act          func(*parkEnv)
+	}{
+		{"idle", "done", func(e *parkEnv) { e.status("run_w", "idle", 3) }},
+		{"deadline", "failed", func(e *parkEnv) { e.clk.Advance(restartArmMax); e.due() }},
+		{"now", "cancelled", func(e *parkEnv) {
+			if w := e.restart("run_w", RestartNow); w.State != WaitCancelled || w.LastError != WaitTaskMoved {
+				e.t.Fatalf("now %+v", w)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, _ := arm(t, c.status)
+			c.act(e)
+			if n := e.count(`SELECT count(*) FROM limit_waits`); n != 0 || e.stops("run_w") != 0 {
+				t.Fatalf("%d waits, %d stops", n, e.stops("run_w"))
+			}
+			gaveUp(e, "run_w")
+		})
+	}
+	t.Run("ended", func(t *testing.T) {
+		e, w := arm(t, "done")
+		e.end("run_w", proto.RunExited, "exited")
+		if got := e.wait(w.ID); got.State != WaitCancelled || got.LastError != WaitTaskMoved {
+			t.Fatalf("wait %+v", got)
+		}
+		if r := e.observed("run_w"); r.EndReason == EndPlannedRestart {
+			t.Fatalf("end reason %q", r.EndReason)
+		}
+		gaveUp(e, "run_w")
+	})
+	// Asked for only after the task finished: refused, and nothing is written.
+	t.Run("asked", func(t *testing.T) {
+		e := newParkEnv(t)
+		e.running("run_w", "worker", "running", 2)
+		e.task("tsk_1", "run_w", "done")
+		_, err := e.svc.RestartRun(e.ctx, holdActor, "run_w", RestartNow, "")
+		if apperr.CodeOf(err) != apperr.CodePrecondition || e.count(`SELECT count(*) FROM limit_waits`) != 0 || e.stops("run_w") != 0 {
+			t.Fatalf("asked: %v", err)
+		}
+	})
+}

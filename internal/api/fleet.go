@@ -548,7 +548,8 @@ func RegisterFleet(f *fleet.Service) func(api huma.API, d *Deps) {
 				"follow it to new_run_id. While its last_error is waiting_for_idle the run is still alive, and cancel-run-restart calls the restart " +
 				"off. Such a restart does not stop the run while the space is paused or relocating, its node is not connected or its terminal is " +
 				"taken over; its deadline moves on. now does not wait for a takeover. Repeating the request changes nothing, except that now ends " +
-				"the wait for the idle point. Knowledge-base and dreamer runs are refused. Audited.", Tags: tags, DefaultStatus: http.StatusAccepted},
+				"the wait for the idle point. A run whose task finishes while its restart waits is left running and not restarted: the wait ends " +
+				"cancelled with task_moved. Knowledge-base and dreamer runs, and a run whose task is already finished, are refused. Audited.", Tags: tags, DefaultStatus: http.StatusAccepted},
 			func(ctx context.Context, in *struct {
 				RunPath
 				Body struct {
