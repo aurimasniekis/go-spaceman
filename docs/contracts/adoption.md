@@ -16,7 +16,11 @@ ignores what it does not know and treats a missing addition as "not there".
 
 - A run is found by its `spaceman.run` label. The name is unique among live terminals, so a second launch can't start it twice.
 - All of them belong to the agent's own herdr-core core. Nothing else may set a `spaceman.*` label on that core: **a live
-  terminal with a `spaceman.run` label that the journal does not have as a live run is killed** (below).
+  terminal of this agent with a `spaceman.run` label that the journal does not have as a live run is killed** (below).
+- **A terminal is this agent's only if its command names `--secrets-file <data_dir>/runs/<run ID>/secrets.json`** before the
+  `--`, with this agent's own `data_dir` and the labelled run. Any other is never killed or reported, only logged as a
+  warning: it may belong to a second agent that was configured with the same `runner.socket`. So a change of `data_dir`
+  leaves earlier programs running.
 
 ## Files in the data directory
 
@@ -56,13 +60,19 @@ The run's token comes from its environment (`SPACEMAN_RUN_TOKEN`). The journal h
 |---|---|---|
 | live run | live | adopted |
 | live run | finished or missing | the run ends with the terminal's reason, or as `lost` |
-| no row, or an ended run | live | an **orphan**: killed |
+| no row, or an ended run | live, this agent's | an **orphan**: killed |
+| no row, or an ended run | live, not this agent's | left alone, with a warning |
+| no row | killed, this agent's | reported like an orphan, if central lists the run |
 
 An orphan's tool calls can't be authenticated and its lease generation is unknown, so it is never adopted. The usual cause is
 a journal restored from a snapshot older than the launch. If central still lists the run as active, the agent reports it
 `exited` with the reason `stopped_by_restart`, so central resumes a worker's open task as after any agent restart
 (ADR-0098). The agent does this once the program is gone, and with the generation central names in its reconcile. It never
 kills when the journal can't be read or while the run's launch is in progress.
+
+A report that waits for central is held in memory only. The killed terminal stays in the core, so an agent that restarted,
+or lost the core connection right after the kill, finds it again and reports it. If the core itself restarts first, the
+terminal is gone and central ends the run as `lost`, without resuming its task.
 
 ## Known exception: runs started by v0.1.29 or older
 

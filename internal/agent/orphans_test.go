@@ -7,15 +7,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aurimasniekis/go-spaceman/internal/harness"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/runner"
 	"github.com/aurimasniekis/go-spaceman/internal/runner/runnertest"
 )
 
-func orphanTerminal(t *testing.T, r runner.Runner, runID, parent string) *runner.Process {
+// orphanTerminal starts a run terminal as a would have, without journaling the run.
+func orphanTerminal(t *testing.T, a *Agent, r runner.Runner, runID, space, parent string) *runner.Process {
 	t.Helper()
-	p, err := r.Start(context.Background(), runner.Spec{Name: RunName(runID), Argv: []string{"claude"}, Parent: parent,
-		Labels: map[string]string{"spaceman.managed": "1", "spaceman.run": runID, "spaceman.space": ccSpace}})
+	p, err := r.Start(context.Background(), runner.Spec{Name: RunName(runID), Argv: a.wrap(a.runDir(runID), harness.Launch{Argv: []string{"claude"}}),
+		Parent: parent, Labels: map[string]string{"spaceman.managed": "1", "spaceman.run": runID, "spaceman.space": space}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,11 +51,7 @@ func TestOrphanStoppedAndReported(t *testing.T) {
 			t.Fatal(err)
 		}
 		ccLaunch(a, "run_known")
-		p, err := f.Start(ctx, runner.Spec{Name: RunName("run_orphan"), Argv: []string{"claude"}, Parent: guard,
-			Labels: map[string]string{"spaceman.managed": "1", "spaceman.run": "run_orphan", "spaceman.space": "spc_restored"}})
-		if err != nil {
-			t.Fatal(err)
-		}
+		p := orphanTerminal(t, a, f, "run_orphan", "spc_restored", guard)
 		rec := proto.Reconcile{Runs: []proto.DesiredRun{{RunID: "run_orphan", SpaceID: "spc_restored", Generation: 7, Desired: "running"},
 			{RunID: "run_known", SpaceID: ccSpace, Generation: 1, Desired: "running"}}}
 		if connectedFirst {
@@ -99,7 +97,7 @@ func TestOrphanStoppedAndReported(t *testing.T) {
 func TestOrphanCentralDoesNotListIsOnlyStopped(t *testing.T) {
 	ctx := context.Background()
 	a, f := ccAgent(t, t.TempDir(), nil, nil)
-	p := orphanTerminal(t, f, "run_orphan", "")
+	p := orphanTerminal(t, a, f, "run_orphan", ccSpace, "")
 	a.reconcileDesired(ctx, proto.Reconcile{})
 	if err := a.reconcileRunner(ctx); err != nil {
 		t.Fatal(err)
@@ -123,7 +121,7 @@ func TestLiveProgramOfAnEndedRunIsStopped(t *testing.T) {
 	if err := a.j.updateRun(ctx, runRow{RunID: "run_ended", Desired: "running", State: proto.RunLost, Reason: "process not found in the runner"}); err != nil {
 		t.Fatal(err)
 	}
-	p := orphanTerminal(t, f, "run_ended", "")
+	p := orphanTerminal(t, a, f, "run_ended", ccSpace, "")
 	if err := a.reconcileRunner(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +155,7 @@ func TestOrphanIsNotStoppedOrReportedOnAGuess(t *testing.T) {
 		slow.Fake = o.Runner.(*runnertest.Fake)
 		o.Runner = slow
 	})
-	p := orphanTerminal(t, f, "run_orphan", "")
+	p := orphanTerminal(t, a, f, "run_orphan", ccSpace, "")
 
 	done := a.launchInFlight("run_orphan")
 	if a.killOrphan(ctx, "run_orphan", *p) || !terminalLive(t, f, p.ID) {
@@ -188,5 +186,87 @@ func TestOrphanIsNotStoppedOrReportedOnAGuess(t *testing.T) {
 	slow.on.Store(false)
 	if !a.killOrphan(ctx, "run_orphan", *p) || terminalLive(t, f, p.ID) {
 		t.Fatal("the next try did not stop the program")
+	}
+}
+
+// Two agents on one core, as when a second one changes data_dir but not runner.socket: the second neither kills the
+// first's live runs, also one it has as ended, nor takes up its killed ones.
+func TestOrphanOfAnotherAgentIsLeftAlone(t *testing.T) {
+	ctx := context.Background()
+	first, f := ccAgent(t, t.TempDir(), nil, nil)
+	second, _ := ccAgent(t, t.TempDir(), nil, func(o *Options) { o.Runner = f })
+	ccLaunch(first, "run_a")
+	ccLaunch(first, "run_b")
+	if err := second.j.insertRun(ctx, runRow{RunID: "run_b", SpaceID: ccSpace, Generation: 1, TerminalName: RunName("run_b")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.j.updateRun(ctx, runRow{RunID: "run_b", Desired: "stopped", State: proto.RunExited}); err != nil {
+		t.Fatal(err)
+	}
+	ccLaunch(first, "run_killed")
+	if _, err := f.Kill(ctx, getRun(t, first, "run_killed").TerminalID); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.reconcileRunner(ctx); err != nil {
+		t.Fatal(err)
+	}
+	second.drain(10 * time.Second) // waits for the background kills
+	for _, id := range []string{"run_a", "run_b"} {
+		if !terminalLive(t, f, getRun(t, first, id).TerminalID) {
+			t.Fatalf("the second agent killed %s of the first", id)
+		}
+	}
+	if n := second.stoppedOrphans(); n != 0 {
+		t.Fatalf("the second agent took up %d of the first's killed runs", n)
+	}
+}
+
+// An agent restart between the kill and central's reconcile loses nothing: the finished terminal is taken up again.
+func TestKilledOrphanIsReportedAfterARestart(t *testing.T) {
+	ctx := context.Background()
+	a, f := ccAgent(t, t.TempDir(), nil, nil)
+	p := orphanTerminal(t, a, f, "run_orphan", ccSpace, "")
+	if !a.killOrphan(ctx, "run_orphan", *p) {
+		t.Fatal("the orphan was not stopped")
+	}
+	a.mu.Lock()
+	a.orphans = nil // what a restart forgets
+	a.mu.Unlock()
+	a.reconcileDesired(ctx, proto.Reconcile{Runs: []proto.DesiredRun{{RunID: "run_orphan", SpaceID: ccSpace, Generation: 7, Desired: "running"}}})
+	if err := a.reconcileRunner(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the orphan journaled", func() bool {
+		r, err := a.j.getRun(ctx, "run_orphan")
+		return err == nil && ended(r.State)
+	})
+	if r := getRun(t, a, "run_orphan"); r.State != proto.RunExited || r.Reason != orphanReason || r.Generation != 7 {
+		t.Fatalf("orphan row %+v", r)
+	}
+}
+
+// A kill takes its turn with a launch or stop of the same run: it waits for the run's lock, and judges the journal as the
+// holder left it.
+func TestOrphanKillTakesTheRunLock(t *testing.T) {
+	ctx := context.Background()
+	a, f := ccAgent(t, t.TempDir(), nil, nil)
+	p := orphanTerminal(t, a, f, "run_orphan", ccSpace, "")
+	unlock := a.runLock("run_orphan")
+	killed := make(chan bool, 1)
+	go func() { killed <- a.killOrphan(ctx, "run_orphan", *p) }()
+	select {
+	case <-killed:
+		unlock()
+		t.Fatal("did not wait for the run's lock")
+	case <-time.After(100 * time.Millisecond):
+	}
+	err := a.j.insertRun(ctx, runRow{RunID: "run_orphan", SpaceID: ccSpace, Generation: 1, TerminalName: RunName("run_orphan"),
+		Desired: "running", State: proto.RunStarting})
+	unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if <-killed || !terminalLive(t, f, p.ID) {
+		t.Fatal("stopped a run that was journaled while the kill waited")
 	}
 }
