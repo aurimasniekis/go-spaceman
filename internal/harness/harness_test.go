@@ -191,6 +191,12 @@ func TestClaudeBuild(t *testing.T) {
 	if err != nil || !slices.Contains(l.Argv, "--resume") || slices.Contains(l.Argv, "--session-id") {
 		t.Fatalf("resume argv %v %v", l.Argv, err)
 	}
+	// A resumed session takes the launch's model, so a restart can move it to another one (ADR-0125).
+	l, err = Claude{}.Build(ctxFor(proto.LaunchPayload{SessionID: "0b5e3c1e-1111-4222-8333-444455556666", Resume: true, Model: "claude-opus-5-6"}))
+	if err != nil || !strings.Contains(strings.Join(l.Argv, " "), "--resume 0b5e3c1e-1111-4222-8333-444455556666") ||
+		!strings.Contains(strings.Join(l.Argv, " "), "--model claude-opus-5-6") {
+		t.Fatalf("resume with a model: argv %v %v", l.Argv, err)
+	}
 	for _, bad := range []proto.LaunchPayload{
 		{SessionID: "not-a-uuid", Resume: true},
 		{Model: "x; rm -rf /"},
@@ -254,11 +260,11 @@ func TestCodexBuild(t *testing.T) {
 		t.Fatal("a login without its account was accepted")
 	}
 	l, err = Codex{}.Build(func() Context {
-		c := ctxFor(proto.LaunchPayload{Resume: true, SessionID: "019a2b3c-4d5e-7f00"})
+		c := ctxFor(proto.LaunchPayload{Resume: true, SessionID: "019a2b3c-4d5e-7f00", Model: "gpt-6"})
 		c.Binary = "codex"
 		return c
 	}())
-	if err != nil || !strings.Contains(strings.Join(l.Argv, " "), "resume 019a2b3c-4d5e-7f00") {
+	if err != nil || !strings.Contains(strings.Join(l.Argv, " "), "resume 019a2b3c-4d5e-7f00") || !strings.Contains(strings.Join(l.Argv, " "), "-m gpt-6") {
 		t.Fatalf("resume %v %v", l.Argv, err)
 	}
 	for _, bad := range []proto.LaunchPayload{{Resume: true}, {Settings: map[string]string{"sandbox": "root"}}, {Settings: map[string]string{"approval": "always"}}} {

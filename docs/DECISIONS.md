@@ -9743,3 +9743,20 @@
      transcript the run itself wrote, an agent restart at offset 0).
   3. When the dialog watch flags a dialog the run is scanned for a limit (after `limitSettle`), so the hold is placed
      while the run is live, before anything kills it.
+
+### ADR-0125 — SpaceMan's own restarts carry only what a launch chose over the role and profile
+- **Context:** control auto-start (ADR-0056), the supervisor's relaunch and the usage-limit wait resume (ADR-0079) named
+  the last run's `launch.model` and `launch.settings`. Those are the *resolved* values, so naming them turned a
+  profile's value into a launch override that every later restart carried on: after a profile moved to another model,
+  workers followed it and control did not.
+- **Decision:** a run's launch records `model_override` and `settings_override`, the model and the settings keys the
+  launch itself gave, beside the resolved ones. SpaceMan's own restarts and resumes name only those, so everything else
+  is resolved from the role and profile again, as for a new worker. The override is recorded again on each restart, so it
+  carries on. A resumed session takes the new `--model`. Additive fields in the stored launch JSON; no migration and no
+  node protocol change.
+- **Rejected:** reading the manifest's `effective.*.origin == "launch"`: control runs already pinned by earlier
+  restarts record exactly that origin, so they would stay pinned.
+- **Consequences:** runs launched by an earlier version record no override, so their restarts follow the profile, also
+  where a person had chosen the model. A settings change to a role or profile, a permission mode included, now applies at
+  control's next start; the policy ceiling applies to it as to any launch. A run resumed after a usage limit follows the
+  profile too.

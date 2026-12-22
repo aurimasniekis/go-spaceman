@@ -5921,6 +5921,10 @@
           "model": {
             "type": "string"
           },
+          "model_override": {
+            "description": "The model the launch chose over the role and profile; absent when they decided it",
+            "type": "string"
+          },
           "prompt": {
             "description": "Omitted from run lists unless include=prompt",
             "type": "string"
@@ -5929,6 +5933,13 @@
             "additionalProperties": {
               "type": "string"
             },
+            "type": "object"
+          },
+          "settings_override": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The harness settings the launch chose over the role and profile; absent when they decided them",
             "type": "object"
           },
           "system": {
