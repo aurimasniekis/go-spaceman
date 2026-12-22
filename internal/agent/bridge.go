@@ -7,7 +7,6 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"os"
@@ -81,6 +80,9 @@ func (a *Agent) ServeBridge(ctx context.Context) error {
 		return err
 	}
 	_ = os.Chmod(a.o.BridgeSocket, 0o600)
+	a.mu.Lock()
+	a.bridgeSince = a.now()
+	a.mu.Unlock()
 	go func() { <-ctx.Done(); _ = ln.Close() }()
 	for {
 		c, err := ln.Accept()
@@ -140,11 +142,18 @@ func (a *Agent) serveBridgeConn(ctx context.Context, c net.Conn) {
 
 func (a *Agent) bridgeCall(ctx context.Context, req bridgeRequest) bridgeResponse {
 	r, err := a.j.getRun(ctx, req.Run)
+	// A stopping agent's journal reads fail with its context: say so, not that the run is unauthenticated.
+	if ctx.Err() != nil {
+		return restartingResponse
+	}
 	if err != nil || !r.tokenMatches(req.Token) {
 		return bridgeResponse{Error: "unauthenticated run"}
 	}
 	if ended(r.State) {
 		return bridgeResponse{Error: "run is not active"}
+	}
+	if callsCentral(req.Tool) && a.starting() {
+		return restartingResponse
 	}
 	switch req.Tool {
 	default:
@@ -214,9 +223,9 @@ func (a *Agent) forwardTool(ctx context.Context, req bridgeRequest) bridgeRespon
 		}
 		return bridgeResponse{OK: true, Result: res.Result}
 	case <-t.C:
-		return bridgeResponse{Error: "SpaceMan did not answer in time; the call may or may not have taken effect, check before retrying", Code: "unavailable"}
+		return bridgeResponse{Error: "SpaceMan did not answer in time; " + callMayHaveRun, Code: "unavailable"}
 	case <-ctx.Done():
-		return bridgeResponse{Error: "the node agent is shutting down", Code: "unavailable"}
+		return bridgeResponse{Error: "the node agent is shutting down; " + callMayHaveRun, Code: "unavailable"}
 	}
 }
 
@@ -237,29 +246,18 @@ func (a *Agent) toolResult(res proto.ToolResult) {
 // only the local tools are served and spaceman_ping says why.
 func MCPBridge(ctx context.Context, in io.Reader, out io.Writer, run, socket string) error {
 	token := os.Getenv("SPACEMAN_RUN_TOKEN")
-	call := func(ctx context.Context, tool string, args json.RawMessage) (json.RawMessage, error) {
-		var d net.Dialer
-		c, err := d.DialContext(ctx, "unix", socket)
+	callWithin := func(ctx context.Context, wait time.Duration, tool string, args json.RawMessage) (json.RawMessage, error) {
+		res, err := callAgent(ctx, socket, bridgeRequest{Run: run, Token: token, Tool: tool, Args: args}, wait)
 		if err != nil {
-			return nil, fmt.Errorf("the SpaceMan node agent is not reachable: %w", err)
-		}
-		defer c.Close()
-		deadline := bridgeTimeout
-		if tool == proto.ToolAttachmentSave || tool == proto.ToolAttachmentUpload {
-			deadline = saveTimeout
-		}
-		_ = c.SetDeadline(time.Now().Add(deadline + 5*time.Second))
-		if err := json.NewEncoder(c).Encode(bridgeRequest{Run: run, Token: token, Tool: tool, Args: args}); err != nil {
-			return nil, err
-		}
-		var res bridgeResponse
-		if err := json.NewDecoder(bufio.NewReader(c)).Decode(&res); err != nil {
 			return nil, err
 		}
 		if !res.OK {
 			return nil, errors.New(res.Error)
 		}
 		return res.Result, nil
+	}
+	call := func(ctx context.Context, tool string, args json.RawMessage) (json.RawMessage, error) {
+		return callWithin(ctx, bridgeRestartWait, tool, args)
 	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "spaceman", Version: buildinfo.Get().Version}, nil)
 	mcp.AddTool(s, &mcp.Tool{Name: "spaceman_whoami", Description: "Your SpaceMan identity: run, space, role, agent kind and harness."},
@@ -282,7 +280,11 @@ func MCPBridge(ctx context.Context, in io.Reader, out io.Writer, run, socket str
 			err = json.Unmarshal(raw, &m)
 			return nil, m, err
 		})
-	catalog := fetchCatalog(ctx, call)
+	// The catalog is read before the harness's MCP handshake is answered, which it does not wait long for, so this call
+	// does not wait for a restarting agent beyond fetchCatalog's own brief retries.
+	catalog := fetchCatalog(ctx, func(ctx context.Context, tool string, args json.RawMessage) (json.RawMessage, error) {
+		return callWithin(ctx, 0, tool, args)
+	})
 	if slices.ContainsFunc(catalog, func(t proto.AgentTool) bool { return t.Name == proto.ToolAttachmentGet }) {
 		addAttachmentSave(s, call)
 	}
