@@ -7948,7 +7948,8 @@
 - **Limits of it.** Several spaces may be reminded of the same free slot; the ones that launch later are refused and
   their watchdogs then see a full node. A control that finishes a turn after each reminder but leaves ready-only work
   starts over each time the node fills, so it may not be escalated. Because the first pass with room reminds, a flapping
-  node can draw reminders closer together than the backoff. A worker that handed its task back, as failed or cancelled
+  node can draw reminders closer together than the backoff. On a node that keeps flipping, escalation and the optional
+  restart can also come sooner than the backoff implies (6 minutes at worst, against 35 on a steady node). A worker that handed its task back, as failed or cancelled
   too, still holds its slot while its run is live, until `worker_stop_after_handback_minutes` stops it (ADR-0120).
   Nothing reserves a slot (no launch queue).
 
