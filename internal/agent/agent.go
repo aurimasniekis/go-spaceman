@@ -115,6 +115,9 @@ type Agent struct {
 	recorders        map[string]*recorder
 	recordersStopped bool
 	recWG            sync.WaitGroup // every recorder goroutine, so stopRecorders can wait for the flushes it asked for
+	// welcomed is set at central's first welcome, bridgeSince when the bridge socket started to listen (starting).
+	welcomed    bool
+	bridgeSince time.Time
 	// lostAt is when central was last lost (zero while connected).
 	lostAt time.Time
 	wake   chan struct{}
@@ -618,6 +621,7 @@ func (a *Agent) session(ctx context.Context) error {
 			// (shipLive).
 			a.mu.Lock()
 			a.connected, a.lostAt, a.minor = true, time.Time{}, w.Minor
+			a.welcomed = true
 			if w.HeartbeatInterval > 0 {
 				a.heartbeat = w.HeartbeatInterval
 			}

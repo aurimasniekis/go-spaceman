@@ -44,7 +44,9 @@ statusline --run <run> --socket <socket> [--wrap <command>]
 They reach the agent on its bridge socket, whose path must stay the same: `bridge.sock` next to the core's socket. Each
 request is one JSON line, `{"run", "token", "tool", "args"}`, and so is each answer, `{"ok", "result", "error", "code"}`. The
 tools the agent answers itself are `whoami`, `ping`, `hook.stop_failure`, `hook.statusline`, `spaceman_attachment_save`
-and `spaceman_attachment_upload`; every other one goes to central.
+and `spaceman_attachment_upload`; every other one goes to central. An answer with the `code` `agent_restarting` says that the
+agent did nothing with the call: the bridge sends it again for up to 60 s, and one of v0.1.29 or older shows the `error` to
+the model.
 
 The run's token comes from its environment (`SPACEMAN_RUN_TOKEN`). The journal holds only its SHA-256.
 
