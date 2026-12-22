@@ -373,6 +373,7 @@ func TestWatchdogFluctuatingNodeEscalates(t *testing.T) {
 	e := newWDEnv(t)
 	e.o.Unacked = nil
 	e.o.NodeCapped = true
+	e.o.Control.Turn = 7 // a control that has taken turns: the episode must record the turn it was at, or it ends
 	e.o.Tasks = []*queue.Task{task("tsk_r", queue.Ready, "", ago(30*time.Minute))}
 	for i := 1; i <= 8; i++ {
 		e.o.NodeFree = 1
@@ -386,6 +387,31 @@ func TestWatchdogFluctuatingNodeEscalates(t *testing.T) {
 	}
 	if e.escalated != 1 || e.escAt[0] != 3 {
 		t.Fatalf("%d escalations at %v, want one after 3 nudges", e.escalated, e.escAt)
+	}
+}
+
+// Once a node has freed up and reminded control, steady room gives no extra reminder: the freed mark is cleared by that
+// reminder, so only the next filling and freeing (or the backoff) reminds again.
+func TestWatchdogSteadyRoomAfterFreeingNoExtraReminder(t *testing.T) {
+	e := newWDEnv(t)
+	e.o.Unacked = nil
+	e.o.NodeCapped, e.o.NodeFree = true, 1
+	e.o.Tasks = []*queue.Task{task("tsk_r", queue.Ready, "", ago(30*time.Minute))}
+	e.pass(0)
+	if len(e.nudges) != 1 {
+		t.Fatalf("first room: %d nudges", len(e.nudges))
+	}
+	e.o.NodeFree = 0
+	e.pass(time.Minute)
+	e.o.NodeFree = 1
+	if s := e.pass(time.Minute); s.Nudges != 2 || len(e.nudges) != 2 {
+		t.Fatalf("room again: %d nudges, state %+v", len(e.nudges), s)
+	}
+	// Room stays as it is, inside the gap after that reminder: no reminder.
+	for range 2 {
+		if s := e.pass(time.Minute); s.Nudges != 2 || len(e.nudges) != 2 {
+			t.Fatalf("steady room: %d nudges, state %+v", len(e.nudges), s)
+		}
 	}
 }
 

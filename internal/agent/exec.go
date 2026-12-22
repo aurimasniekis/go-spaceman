@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -214,8 +215,13 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 		TerminalName: RunName(c.RunID), Desired: "running", State: proto.RunPending, SessionID: p.SessionID}
 	// Under the run's lock, so a stop of a run this node had no record of (endUnlaunched) either finishes first (the
 	// insert below is then a no-op and the ended row is read back) or finds this row and leaves it alone.
+	// The instance's lock makes the row and a prune of the instance's folder (instanceprune.go) one after the other: the
+	// prune sees this run, or the folder is gone before the launch creates it again.
+	unlockInstance := a.instanceLock(p.InstanceID)
 	unlockRun := a.runLock(c.RunID)
-	if err := a.j.insertRun(ctx, row); err != nil {
+	err := a.j.insertRun(ctx, row)
+	unlockInstance()
+	if err != nil {
 		unlockRun()
 		log.Error("journal run intent", obs.Err(err))
 		return
@@ -1366,7 +1372,7 @@ func spaceInstances(space string) []string {
 	}
 	var out []string
 	for _, e := range entries {
-		if e.IsDir() {
+		if e.IsDir() && !strings.HasPrefix(e.Name(), prunedPrefix) {
 			out = append(out, e.Name())
 		}
 	}
