@@ -91,3 +91,8 @@ answers a repeated launch by adopting the existing terminal. Runs the restart st
 by central within a cap; see [after a node agent restart](./troubleshooting#after-a-node-agent-restart). Tests cover an
 agent killed between starting a program and recording it, a program that exits while the agent is down, and central and
 the agent restarting together.
+
+herdr-core itself may crash or be restarted (`hc server restart`) without ending the runs. The agent reconnects by itself,
+finds its runs again and continues their recordings after a marked gap. Stops wait until herdr-core is back; input sent
+meanwhile is refused, and an open terminal takeover ends. If herdr-core stays away for 3 seconds the agent starts it again,
+so stop the agent before you stop its herdr-core on purpose. `hc server stop` ends every run on the node.
