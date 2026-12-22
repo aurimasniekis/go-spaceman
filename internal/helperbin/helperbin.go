@@ -5,10 +5,12 @@
 // runner host every run is launched with a copy of the agent's own binary that stays where it is after an upgrade, and
 // that neither the agent nor a run can replace.
 //
-// The layout is <dir>/<version>-<sha256>/spaceman-agent. An entry is written once and never changed afterwards.
+// The layout is <dir>/<version>-<sha256>/spaceman-agent. An entry is written once and never changed afterwards,
+// unless Install finds it damaged.
 package helperbin
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -17,8 +19,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 // Name is the file name of the binary in an entry.
@@ -74,8 +79,12 @@ func digest(path string) (string, error) {
 		return "", err
 	}
 	defer f.Close()
+	return digestOf(f)
+}
+
+func digestOf(r io.Reader) (string, error) {
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	if _, err := io.Copy(h, r); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
@@ -86,28 +95,46 @@ type rules struct {
 	owner    uint32
 	top      string // the highest folder checked; "" checks up to the root
 	writable func(string) bool
+	uid      func(os.FileInfo) (uint32, bool)
 }
 
 func defaultRules() rules {
-	return rules{writable: func(p string) bool { return syscall.Access(p, accessWrite) == nil }}
+	return rules{
+		writable: func(p string) bool { return syscall.Access(p, accessWrite) == nil },
+		uid: func(info os.FileInfo) (uint32, bool) {
+			st, ok := info.Sys().(*syscall.Stat_t)
+			if !ok {
+				return 0, false
+			}
+			return st.Uid, true
+		},
+	}
 }
 
-// owned checks that path and every folder above it belong to root and that no group or other user may write them.
+// ownedInfo checks that p, which info describes, belongs to root and that no group or other user may write it.
+func (r rules) ownedInfo(p string, info os.FileInfo) error {
+	uid, ok := r.uid(info)
+	if !ok {
+		return fmt.Errorf("%s: its owner can't be read", p)
+	}
+	if uid != r.owner {
+		return fmt.Errorf("%s is owned by user %d, not by root", p, uid)
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("%s is writable by its group or by everyone (mode %04o)", p, info.Mode().Perm())
+	}
+	return nil
+}
+
+// owned checks path and every folder above it with ownedInfo.
 func (r rules) owned(path string) error {
 	for p := path; ; p = filepath.Dir(p) {
 		info, err := os.Lstat(p)
 		if err != nil {
 			return err
 		}
-		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok {
-			return fmt.Errorf("%s: its owner can't be read", p)
-		}
-		if st.Uid != r.owner {
-			return fmt.Errorf("%s is owned by user %d, not by root", p, st.Uid)
-		}
-		if info.Mode().Perm()&0o022 != 0 {
-			return fmt.Errorf("%s is writable by its group or by everyone (mode %04o)", p, info.Mode().Perm())
+		if err := r.ownedInfo(p, info); err != nil {
+			return err
 		}
 		if p == r.top || p == filepath.Dir(p) {
 			return nil
@@ -163,73 +190,183 @@ func (r rules) find(dir string, b Binary) (string, error) {
 	return path, nil
 }
 
-// Install puts b into dir and returns the entry's path. An entry that is already there with the same content is kept.
-// Other entries are never touched: live runs use them. It fails when the result would not be root's alone.
+// Install puts b into dir and returns the entry's path. An entry that is already there and good is kept; one with other
+// content, another owner or another mode is replaced. Other entries are never touched: live runs use them.
+//
+// It runs as root, so it writes nothing before every existing folder on the way is known to be root's alone, and it
+// refuses symbolic links there. Everything is opened relative to a folder that was checked, never again by its full path:
+// nobody but root can swap an entry of such a folder.
 func Install(dir string, b Binary) (string, error) { return defaultRules().install(dir, b) }
 
 func (r rules) install(dir string, b Binary) (string, error) {
-	path := b.Path(dir)
-	if err := mkdirAll(filepath.Dir(path)); err != nil {
-		return "", err
-	}
-	if got, err := digest(path); err != nil || got != b.Digest {
-		if err := copyBinary(path, b); err != nil {
-			return "", err
-		}
-	}
-	if err := os.Chmod(path, 0o755); err != nil { //nolint:gosec // runs of any user execute it
-		return "", err
-	}
-	resolved, err := filepath.EvalSymlinks(path)
+	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return "", err
 	}
-	if err := r.owned(resolved); err != nil {
-		return "", fmt.Errorf("installed %s, but the agent would refuse it: %w", path, err)
+	path := b.Path(dir)
+	folder, err := r.openFolder(filepath.Dir(path))
+	if err != nil {
+		return "", err
+	}
+	defer folder.Close()
+	if r.good(folder, b) {
+		return path, nil
+	}
+	if err := r.copyBinary(folder, b); err != nil {
+		return "", fmt.Errorf("install %s: %w", path, err)
 	}
 	return path, nil
 }
 
-// mkdirAll is os.MkdirAll with mode 0755 whatever the umask; folders that exist keep theirs.
-func mkdirAll(dir string) error {
-	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
-		return err
+// openFolder opens dir one folder at a time from the top, and checks each before it goes on. Missing folders are created
+// with mode 0755 whatever the umask; folders that exist keep theirs.
+func (r rules) openFolder(dir string) (*os.File, error) {
+	top := r.top
+	if top == "" {
+		top = "/"
 	}
-	if parent := filepath.Dir(dir); parent != dir {
-		if err := mkdirAll(parent); err != nil {
-			return err
+	rel, err := filepath.Rel(top, dir)
+	if err != nil {
+		return nil, err
+	}
+	folder, err := openAt(nil, top, unix.O_DIRECTORY, 0)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.checkFolder(folder); err != nil {
+		return nil, errors.Join(err, folder.Close())
+	}
+	for name := range strings.SplitSeq(rel, "/") {
+		next, err := r.enter(folder, name)
+		_ = folder.Close() // only read
+		if err != nil {
+			return nil, err
 		}
+		folder = next
 	}
-	if err := os.Mkdir(dir, 0o755); errors.Is(err, os.ErrExist) { //nolint:gosec // the agent's user reads it
-		return nil
-	} else if err != nil {
-		return err
-	}
-	return os.Chmod(dir, 0o755) //nolint:gosec // the agent's user reads it
+	return folder, nil
 }
 
-// copyBinary writes b to path atomically and checks what it wrote.
-func copyBinary(path string, b Binary) error {
+// enter opens the folder name in parent, which was checked, and creates it when it is missing.
+func (r rules) enter(parent *os.File, name string) (*os.File, error) {
+	path := filepath.Join(parent.Name(), name)
+	created := false
+	folder, err := openAt(parent, name, unix.O_DIRECTORY, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		err = unix.Mkdirat(int(parent.Fd()), name, 0o755)
+		if created = err == nil; err != nil && !errors.Is(err, os.ErrExist) {
+			return nil, &os.PathError{Op: "mkdir", Path: path, Err: err}
+		}
+		folder, err = openAt(parent, name, unix.O_DIRECTORY, 0)
+	}
+	if errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP) {
+		return nil, fmt.Errorf("refusing to install: %s is a symbolic link or not a folder; name the real folder", path)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if created {
+		err = folder.Chmod(0o755)
+	}
+	if err == nil {
+		err = r.checkFolder(folder)
+	}
+	if err != nil {
+		return nil, errors.Join(err, folder.Close())
+	}
+	return folder, nil
+}
+
+func (r rules) checkFolder(folder *os.File) error {
+	info, err := folder.Stat()
+	if err != nil {
+		return err
+	}
+	if err := r.ownedInfo(folder.Name(), info); err != nil {
+		return fmt.Errorf("refusing to install: %w; use a folder that only root can write, or run "+
+			"`chown root` and `chmod go-w` on this one", err)
+	}
+	return nil
+}
+
+// good says whether folder's entry can stay: a regular file of root's with mode 0755 and b's content.
+func (r rules) good(folder *os.File, b Binary) bool {
+	f, err := openAt(folder, Name, unix.O_NONBLOCK, 0) // doesn't wait for the writer of a named pipe
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.Mode() != 0o755 || r.ownedInfo(f.Name(), info) != nil {
+		return false
+	}
+	got, err := digestOf(f)
+	return err == nil && got == b.Digest
+}
+
+// copyBinary writes b to folder's entry atomically and checks what it wrote.
+func (r rules) copyBinary(folder *os.File, b Binary) (err error) {
 	src, err := os.Open(b.Source)
 	if err != nil {
 		return err
 	}
 	defer src.Close()
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".install-*")
+	name := ".install-" + rand.Text()
+	tmp, err := openAt(folder, name, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = os.Remove(tmp.Name()) }() // fails after the rename
-	_, err = io.Copy(tmp, src)
-	if err = errors.Join(err, tmp.Chmod(0o755), tmp.Sync(), tmp.Close()); err != nil {
+	dirFD := int(folder.Fd())
+	defer func() {
+		if err != nil {
+			_ = unix.Unlinkat(dirFD, name, 0)
+		}
+	}()
+	if err := errors.Join(r.fill(tmp, src, b), tmp.Close()); err != nil {
 		return err
 	}
-	got, err := digest(tmp.Name())
+	if err := unix.Renameat(dirFD, name, dirFD, Name); err != nil {
+		return &os.LinkError{Op: "rename", Old: tmp.Name(), New: filepath.Join(folder.Name(), Name), Err: err}
+	}
+	return nil
+}
+
+func (r rules) fill(tmp, src *os.File, b Binary) error {
+	if _, err := io.Copy(tmp, src); err != nil {
+		return err
+	}
+	if err := errors.Join(tmp.Chmod(0o755), tmp.Sync()); err != nil {
+		return err
+	}
+	info, err := tmp.Stat()
+	if err != nil {
+		return err
+	}
+	if err := r.ownedInfo(tmp.Name(), info); err != nil { // a file system that maps root to another user
+		return err
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	got, err := digestOf(tmp)
 	if err != nil {
 		return err
 	}
 	if got != b.Digest {
 		return fmt.Errorf("copy of %s has another SHA-256 than the binary", b.Source)
 	}
-	return os.Rename(tmp.Name(), path)
+	return nil
+}
+
+// openAt opens name in folder (nil: name is a full path) and never follows a symbolic link in its last part.
+func openAt(folder *os.File, name string, flags int, perm uint32) (*os.File, error) {
+	at, path := unix.AT_FDCWD, name
+	if folder != nil {
+		at, path = int(folder.Fd()), filepath.Join(folder.Name(), name)
+	}
+	fd, err := unix.Openat(at, name, flags|unix.O_NOFOLLOW|unix.O_CLOEXEC, perm)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	return os.NewFile(uintptr(fd), path), nil
 }

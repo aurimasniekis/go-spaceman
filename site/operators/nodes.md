@@ -145,6 +145,8 @@ sudo ./spaceman-agent -c /etc/spaceman-agent/agent.yaml install-helper
 - The agent launches with the entry whose content matches its own binary. **It refuses every launch** when there is none,
   and when the entry or a folder above it is not owned by root, is writable by its group or by everyone, or can be written
   by the agent itself. So don't run an `external` agent as root. The agent still starts and adopts live runs.
+- `install-helper` applies the same ownership rule before it writes anything, and also refuses a directory reached through a
+  symbolic link: name the real one. It replaces its own entry when the content, owner or mode is wrong.
 - Each run keeps the entry it was launched with. `install-helper` adds entries and removes none; delete an old version's
   folder only when no run started with it is left.
 - An `embedded` agent does not use the directory.

@@ -952,9 +952,9 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   agent's adoption of live runs after its own restart therefore does not apply under it. The alternative
   (`KillMode=process`, documented in the unit) is untested. `spaceman-agent runner-host` with `runner.mode: external`
   (ADR-0127) avoids it, but no unit or container example ships yet, and it has not run under systemd, in a container or
-  with a real harness. `install-helper` and the agent's ownership check of the helpers directory are tested only as an
-  ordinary user with the root rule replaced, never as root or on a read-only mount. The agent can't check that the runner
-  host sees the directory at the same path, and nothing removes old entries.
+  with a real harness. The tests of `install-helper` and of the agent's ownership check run as an ordinary user with the
+  root rule replaced; as root they were only tried by hand in a container, and never on a read-only mount. The agent can't
+  check that the runner host sees the directory at the same path, and nothing removes old entries.
 - **The agent's sandbox is looser than central's.** It allows JIT memory, namespaces, `ptrace` and the full `/proc`
   for the harnesses' tooling (ADR-0034). It does not separate spaces on the same node from each other (SM-INV-007).
 - **Accepted but unused agent settings.** `management_listen` and `harness.git_binary` in the agent configuration are
