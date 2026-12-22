@@ -69,6 +69,14 @@ func TestRestartNeededReasons(t *testing.T) {
 			want: []string{RestartHarnessVersion}},
 		{name: "managed node's default is not the run's version", sql: `UPDATE runs SET harness_version = '',
 				manifest_json = json_set(manifest_json, '$.dependencies', json('{"claude-code":{"requested":"latest","node_default":"2.1.4"}}'))`},
+		{name: "managed node's default moved past the run's own version",
+			sql: `UPDATE runs SET manifest_json = json_set(manifest_json, '$.dependencies', json('{"claude-code":{"requested":"latest","node_default":"2.1.5"}}'));
+				UPDATE nodes SET capabilities_json = json_set(capabilities_json, '$.harnesses[0].version', '2.1.6')`,
+			want: []string{RestartHarnessVersion}},
+		{name: "the run's own version wins over the manifest's", sql: `UPDATE runs SET
+				manifest_json = json_set(manifest_json, '$.dependencies', json('{"claude-code":"2.1.6"}'));
+			UPDATE nodes SET capabilities_json = json_set(capabilities_json, '$.harnesses[0].version', '2.1.6')`,
+			want: []string{RestartHarnessVersion}},
 		{name: "a tool granted twice", sql: `UPDATE runs SET manifest_json = json_set(manifest_json, '$.mcp_servers[0].tools', json('["b","a","a"]'))`},
 		{name: "disabled account", sql: `UPDATE accounts SET secret_rotated_at = 10, enabled = 0 WHERE id = 'acc_1'`},
 		{name: "ended run still wanted", change: func(n *now) { n.model = "m2" }, sql: `UPDATE runs SET observed = 'exited' WHERE id = 'run_w'`},

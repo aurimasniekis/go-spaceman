@@ -4,8 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
@@ -188,9 +191,35 @@ func (h *Hub) nodeCapabilities(ctx context.Context, s *session, env proto.Envelo
 		if !newest {
 			return nil
 		}
+		prev, err := tx.Q.GetNode(ctx, s.nodeID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		} else if err != nil {
+			return err
+		}
 		now := tx.NowMicros()
-		_, err := tx.Q.RecordNodeCapabilities(ctx, db.RecordNodeCapabilitiesParams{CapabilitiesJson: caps,
-			Now: sql.NullInt64{Int64: now, Valid: true}, ID: s.nodeID})
-		return err
+		if _, err := tx.Q.RecordNodeCapabilities(ctx, db.RecordNodeCapabilitiesParams{CapabilitiesJson: caps,
+			Now: sql.NullInt64{Int64: now, Valid: true}, ID: s.nodeID}); err != nil {
+			return err
+		}
+		return h.svc.recordHarnessChange(ctx, tx, prev, caps)
 	})
+}
+
+// recordHarnessChange records a node change when caps, about to replace prev's capabilities, holds other harnesses, so
+// that an open page refetches what depends on them (a run's harness_version). A reconnect or a periodic report that
+// repeats them records nothing.
+func (svc *Service) recordHarnessChange(ctx context.Context, tx *store.Tx, prev db.Node, caps string) error {
+	harnesses := func(s string) []proto.HarnessInfo {
+		var c proto.Capabilities
+		if json.Unmarshal([]byte(s), &c) != nil {
+			return nil
+		}
+		return c.Harnesses
+	}
+	if slices.EqualFunc(harnesses(prev.CapabilitiesJson), harnesses(caps),
+		func(a, b proto.HarnessInfo) bool { return reflect.DeepEqual(a, b) }) {
+		return nil
+	}
+	return svc.record(ctx, tx, "", "node", prev.ID, "updated", prev.Version)
 }
