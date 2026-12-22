@@ -6720,6 +6720,22 @@
             "format": "int64",
             "type": "integer"
           },
+          "restart_needed": {
+            "description": "What a restart of this live run would change, compared with its launch (ADR-0127). It only informs: SpaceMan never restarts a run for it. Set on run reads",
+            "items": {
+              "enum": [
+                "harness_version",
+                "model",
+                "settings",
+                "prompt",
+                "skills",
+                "mcp",
+                "account"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
           "role": {
             "type": "string"
           },

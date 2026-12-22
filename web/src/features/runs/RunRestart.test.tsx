@@ -97,6 +97,14 @@ describe('restarting a run (ADR-0127)', () => {
     expect(screen.getByRole('link', { name: 'a new run' })).toHaveAttribute('href', `/spaces/${SPACE}/runs/run_2`)
     expect(screen.getByRole('link', { name: 'an earlier run' })).toHaveAttribute('href', `/spaces/${SPACE}/runs/run_0`)
   })
+  it('says what a restart would pick up, without restarting', async () => {
+    await show('viewer', [], run({ restart_needed: ['model', 'mcp'] }))
+    const notice = screen.getByTestId('run-restart-needed')
+    expect(notice).toHaveTextContent('Changed since this run started: model, MCP servers.')
+    expect(await axeViolations(notice)).toEqual([])
+    expect(post).not.toHaveBeenCalled()
+  })
+
   it('shows nothing for a usage-limit wait', async () => {
     await show('operator', [wait({ cause: undefined, last_error: '' })])
     expect(screen.queryByTestId('run-restart')).toBeNull()

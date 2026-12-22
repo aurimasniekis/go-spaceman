@@ -303,6 +303,9 @@ func RegisterFleet(f *fleet.Service) func(api huma.API, d *Deps) {
 				if err != nil {
 					return nil, d.fail(ctx, "runs.list", err)
 				}
+				if err := f.AttachRestartNeeded(ctx, rs...); err != nil {
+					return nil, d.fail(ctx, "runs.list", err)
+				}
 				// A run's manifest and launch prompt and system text hold its resolved prompts: a list of hundreds of them is
 				// megabytes, and the UI refetches lists on every run change.
 				manifest, prompt := slices.Contains(in.Include, "manifest"), slices.Contains(in.Include, "prompt")
@@ -469,6 +472,9 @@ func RegisterFleet(f *fleet.Service) func(api huma.API, d *Deps) {
 				r, err := d.spaceRun(ctx, f, in.SpaceID, in.RunID)
 				if err != nil {
 					return nil, err
+				}
+				if err := f.AttachRestartNeeded(ctx, r); err != nil {
+					return nil, d.fail(ctx, "runs.get", err)
 				}
 				return &struct{ Body *fleet.Run }{Body: r}, nil
 			})
