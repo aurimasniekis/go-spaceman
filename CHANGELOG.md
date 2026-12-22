@@ -60,6 +60,12 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **A running program the node agent has no record of is stopped and its run resumed.** After a node's journal was restored
+  from a snapshot, the programs of runs launched since then went on unseen: neither adopted nor stopped. The agent now stops
+  them at its next start, and also a program that still runs although its run has ended. It reports a run central still
+  counts as active as `stopped_by_restart`, so central resumes a worker's open task. It only stops a program it started itself
+  (the command names its own data directory), so a second agent on the same core socket leaves the first one's runs alone.
+  No migration and no protocol change.
 - **A run that outlives a node agent restart keeps its SpaceMan tools.** The agent kept run tokens only in memory, so after
   a restart it refused every tool call, hook and status line of a run it had adopted (`unauthenticated run`). It also
   forgot each space's disconnect policy and grace until central granted the lease again, so with central away too, runs
@@ -67,8 +73,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   stores only the SHA-256 hash, and drops that when the run ends. **When you upgrade a node:** the agent adds a journal
   migration (0012), and an older agent cannot open the journal afterwards, so a rollback needs the journal snapshot from
   before the upgrade ([Upgrade and rollback](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/upgrade.md)).
-  Runs that live through the first upgrade to this version still lose their tools that one time, because the old agent
-  stored no hash. Central has no migration, and the node protocol is unchanged.
+  Runs started by v0.1.29 or older keep running after the upgrade, but their SpaceMan tool calls are refused until each of
+  them is restarted (**Restart** on the run page or `spaceman run restart <run>`), because the old agent stored no hash.
+  Central has no migration, and the node protocol is unchanged.
 - **The node agent survives a restart of herdr-core.** Its connection to herdr-core was opened once: when the core crashed
   or was restarted, the runs went on, but the agent could no longer see, stop, record or launch anything until it was
   restarted too. It now reconnects by itself, finds its runs by their labels and continues their recordings after a marked

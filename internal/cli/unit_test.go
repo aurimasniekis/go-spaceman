@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -956,6 +957,56 @@ func TestHintFor(t *testing.T) {
 		if got := hintFor(c.ae); (c.want == "") != (got == "") || (c.want != "" && !strings.Contains(got, c.want)) {
 			t.Errorf("%s: hint %q, want it to contain %q", c.name, got, c.want)
 		}
+	}
+}
+
+func TestNodeCapacityOverride(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	f.json("GET /nodes/"+nodeID, 200, map[string]any{"id": nodeID, "name": "n1", "version": 3})
+	f.json("PUT /nodes/"+nodeID+"/capacity", 200, map[string]any{"id": nodeID, "name": "n1", "version": 4})
+	route := "/nodes/" + nodeID + "/capacity"
+	e := f.env()
+
+	// set-capacity sends the number as an integer, guarded by the node's version.
+	e.ok(t, "node", "set-capacity", nodeID, "8")
+	put := f.last("PUT", route)
+	if v, ok := put.body["capacity_override"].(float64); !ok || v != 8 {
+		t.Fatalf("set body %v", put.body)
+	}
+	if !strings.Contains(put.header.Get("If-Match"), "3") {
+		t.Fatalf("set If-Match %q", put.header.Get("If-Match"))
+	}
+
+	// The bounds 1 and 256 are accepted.
+	for _, n := range []string{"1", "256"} {
+		e.ok(t, "node", "set-capacity", nodeID, n)
+		want, _ := strconv.Atoi(n)
+		if v, ok := f.last("PUT", route).body["capacity_override"].(float64); !ok || v != float64(want) {
+			t.Fatalf("set %s body %v", n, f.last("PUT", route).body)
+		}
+	}
+
+	// Anything outside 1-256, or not a whole number, is refused before a PUT is sent.
+	puts := f.count("PUT", route)
+	for _, bad := range []string{"0", "-1", "257", "1000", "abc", "1.5", ""} {
+		r := e.code(t, ExitUsage, "node", "set-capacity", nodeID, "--", bad)
+		if !strings.Contains(r.err, "from 1 to 256") {
+			t.Fatalf("set %q: err %q", bad, r.err)
+		}
+	}
+	if got := f.count("PUT", route); got != puts {
+		t.Fatalf("invalid capacity sent %d PUT(s)", got-puts)
+	}
+
+	// clear-capacity sends an explicit null, not an omitted field.
+	e.ok(t, "node", "clear-capacity", nodeID)
+	clear := f.last("PUT", route)
+	if v, ok := clear.body["capacity_override"]; !ok || v != nil {
+		t.Fatalf("clear body %v", clear.body)
+	}
+	if !strings.Contains(string(clear.raw), `"capacity_override":null`) {
+		t.Fatalf("clear raw body %s", clear.raw)
 	}
 }
 

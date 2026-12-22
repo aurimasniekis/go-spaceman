@@ -1124,6 +1124,7 @@ func (a *Agent) reconcileDesired(ctx context.Context, rec proto.Reconcile) {
 	for _, d := range rec.Runs {
 		want[d.RunID] = d
 	}
+	a.setDesired(ctx, want)
 	runs, err := a.j.runs(ctx, true)
 	if err != nil {
 		return
@@ -1165,7 +1166,8 @@ func (a *Agent) launchRunning(runID string) bool {
 	return a.launching[runID] > 0
 }
 
-// reconcileRunner re-reads every managed terminal and brings the journal up to date (startup, missed events).
+// reconcileRunner re-reads every managed terminal and brings the journal up to date (startup, missed events). A live run
+// terminal without a live run in the journal is stopped (stopOrphans).
 func (a *Agent) reconcileRunner(ctx context.Context) error {
 	procs, err := a.o.Runner.List(ctx, map[string]string{"spaceman.managed": "1"}, true)
 	if err != nil {
@@ -1252,6 +1254,7 @@ func (a *Agent) reconcileRunner(ctx context.Context) error {
 			a.runEndHooks(ctx, fresh, fresh.TerminalID != "") // a program that ran: its memory flush and final usage still matter
 		}
 	}
+	a.stopOrphans(ctx, procs, runs)
 	return nil
 }
 
