@@ -1044,9 +1044,9 @@ func (svc *Service) resumeCheckTx(ctx context.Context, tx *store.Tx, w db.LimitW
 	case sp.DesiredNodeID.Valid:
 		return WaitSpaceRelocating, now.Add(limitRetrySoon), false, nil
 	}
-	if refused, err := nodeDraining(ctx, tx.Q, sp.NodeID); err != nil {
+	if n, err := tx.Q.GetNode(ctx, sp.NodeID); err != nil {
 		return "", now, false, err
-	} else if refused != nil {
+	} else if n.DrainMode != "" {
 		return WaitNodeDraining, now.Add(limitRetryNode), false, nil // lifting the drain wakes it
 	}
 	if w.TaskID != "" {
