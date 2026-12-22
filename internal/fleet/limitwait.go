@@ -301,9 +301,12 @@ func (svc *Service) parkWithTx(ctx context.Context, tx *store.Tx, r db.Run, lim 
 	case repark:
 		// The task isn't carried: the lookup below finds it only while it is still this run's. A switch-back is not a
 		// new wait for the same limit: its release time and attempts start afresh.
-		if !back {
+		// Neither is a limit after a planned restart (ADR-0127), which control has to hear about.
+		planned := prev.Cause == WaitCausePlannedRestart
+		if !back && !planned {
 			w.Attempts, w.ReleaseAt = prev.Attempts, prev.ReleaseAt
 		}
+		repark = !planned
 		// The resumed run was launched with the resume note: a later fresh session needs the original prompt.
 		var spec, first LaunchSpec
 		if json.Unmarshal([]byte(r.LaunchJson), &spec) == nil && json.Unmarshal([]byte(prev.LaunchJson), &first) == nil {
@@ -634,10 +637,10 @@ func (svc *Service) NextLimitWait(ctx context.Context) (time.Time, error) {
 	}
 	settings := map[string]UsageLimitSettings{}
 	for _, r := range runs {
-		if sw, err := svc.armedSwitch(ctx, q, r.ID); err != nil {
+		if moving, err := svc.armedMove(ctx, q, r.ID); err != nil {
 			return time.Time{}, err
-		} else if sw {
-			continue // its switch parks it (armed_until above)
+		} else if moving {
+			continue // its switch (armed_until above) or planned restart (its wait) parks it
 		}
 		ul, ok := settings[r.SpaceID]
 		if !ok {
@@ -816,11 +819,11 @@ func (svc *Service) parkDueRuns(ctx context.Context, now time.Time) (int, error)
 		if parkAt(r, ul.KeepAliveMax).After(now) {
 			continue
 		}
-		if sw, err := svc.armedSwitch(ctx, q, r.ID); err != nil {
+		if moving, err := svc.armedMove(ctx, q, r.ID); err != nil {
 			errs = append(errs, err)
 			continue
-		} else if sw {
-			continue // an armed switch parks it at its idle point (parkArmedRuns)
+		} else if moving {
+			continue // an armed switch (parkArmedRuns) or planned restart parks it at its idle point
 		}
 		why := "keep_alive_max"
 		if r.LimitResetsAt.Valid && !time.UnixMicro(r.LimitResetsAt.Int64).Add(limitRunResetGrace).After(now) {
@@ -987,8 +990,12 @@ func resumeOutcome(err error, now time.Time) (at time.Time, reason string, cance
 }
 
 // resumableTask reports whether a task in this status is still carried on by a resumed run: running, and for an
-// agent-restart wait also blocked (the agent only restarted).
+// agent-restart wait also blocked (the agent only restarted). A planned restart (ADR-0127) brings back a run that was
+// alive, whatever it was waiting for: its task may be in review too.
 func resumableTask(status, cause string) bool {
+	if cause == WaitCausePlannedRestart {
+		return status == "running" || status == "blocked" || status == "review"
+	}
 	return status == "running" || status == "blocked" && cause == WaitCauseRestart
 }
 
@@ -1067,6 +1074,12 @@ func (svc *Service) resume(ctx context.Context, actor audit.Actor, waitID string
 		}
 		if !manual && w.ResumeAt > tx.NowMicros() {
 			return nil
+		}
+		if restartArmed(w) {
+			if manual {
+				return apperr.New(apperr.CodePrecondition, "the run is still alive and restarts at its next idle point; restart it now instead")
+			}
+			return svc.restartDueTx(ctx, tx, w)
 		}
 		reason, at, cancel, err := svc.resumeCheckTx(ctx, tx, w)
 		switch {
@@ -1147,6 +1160,8 @@ func (svc *Service) resume(ctx context.Context, actor audit.Actor, waitID string
 		switch w.Cause {
 		case WaitCauseRestart:
 			resumeKey = "agent_restart_resume"
+		case WaitCausePlannedRestart:
+			resumeKey = "planned_restart_resume"
 		case WaitCauseSwitchBack:
 			resumeKey = "switch_back_resume"
 		}
@@ -1219,6 +1234,13 @@ const (
 	restartFreshPrompt = "The node's agent restarted and stopped your previous process, and that session could not be resumed (the space moved to " +
 		"another node, or the session was never started), so this is a fresh session. Continue the task from the state of the workspace; check " +
 		"spaceman_messages first."
+	// plannedRestartPrompt and plannedRestartFreshPrompt are a planned restart's (ADR-0127).
+	plannedRestartPrompt = "SpaceMan restarted your process because an operator asked for it, and resumed your session. Nothing else changed: " +
+		"continue what you were doing from where you left off without repeating completed work (your worktree is as it was; background processes " +
+		"ended), and if you were waiting (for a reply, a review or a person), keep waiting. Check spaceman_messages first."
+	plannedRestartFreshPrompt = "SpaceMan restarted your process because an operator asked for it. Your previous session could not be resumed (it " +
+		"had no finished turn, resuming it failed, or the space moved to another node), so this is a fresh session. Continue the task from the " +
+		"state of the workspace; check spaceman_messages first."
 	// switchBackPrompt and switchBackFreshPrompt are a switch-back's (ADR-0105); switchBackStayPrompt and
 	// switchBackStayFreshPrompt a switch-back whose origin could no longer take the run, so it stays on its account.
 	switchBackPrompt = "SpaceMan moved this session back to its original subscription account, whose usage limit has reset. Nothing else " +
@@ -1251,6 +1273,8 @@ func waitLaunch(w db.LimitWait, fresh bool) (LaunchInput, error) {
 	switch w.Cause {
 	case WaitCauseRestart:
 		in.Prompt, again = restartPrompt, restartFreshPrompt
+	case WaitCausePlannedRestart:
+		in.Prompt, again = plannedRestartPrompt, plannedRestartFreshPrompt
 	case WaitCauseSwitchBack:
 		in.Prompt, again = switchBackStayPrompt, switchBackStayFreshPrompt
 	}
@@ -1339,10 +1363,13 @@ func (svc *Service) ResumeLimitWait(ctx context.Context, actor audit.Actor, spac
 
 // ReleaseLimitWait gives up on a parked run now (an operator's release): its task, if it is still the run's, goes back
 // to the queue, ready and unassigned, and control is told. Control's wait can be released this way too: nothing then
-// brings control back but its usual start.
+// brings control back but its usual start. A planned restart whose run is still alive is called off instead.
 func (svc *Service) ReleaseLimitWait(ctx context.Context, actor audit.Actor, spaceID, waitID string) (*LimitWait, error) {
 	if err := svc.waitInSpace(ctx, spaceID, waitID); err != nil {
 		return nil, err
+	}
+	if w, ok, err := svc.cancelRestart(ctx, actor, waitID); err != nil || ok {
+		return w, err
 	}
 	if _, err := svc.release(ctx, actor, waitID, WaitReleasedByOp, true); err != nil {
 		return nil, err
@@ -1396,6 +1423,8 @@ func releaseReason(w db.LimitWait) string {
 	switch w.Cause {
 	case WaitCauseRestart:
 		return "its run was stopped by an agent restart and could not be resumed"
+	case WaitCausePlannedRestart:
+		return "its run was stopped for a planned restart and could not be resumed"
 	case WaitCauseSwitchBack:
 		return "its run was stopped to move back to its original account and could not be resumed"
 	}

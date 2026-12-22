@@ -54,6 +54,7 @@ const (
 	rHuman           = "acts as a person on a human action (answers, assigns, moves, comments or routes it)"
 	rApproval        = "approvals are a person's decision; an agent never reads or decides them through these tools"
 	rTakeover        = "terminal takeover and input belong to a person at the keyboard"
+	rRestart         = "whether an agent may restart runs is undecided (ADR-0127); until then a person does it"
 	rUsers           = "user accounts and identities are managed by people only"
 	rTokens          = "token management: an agent never mints, lists or revokes credentials"
 	rSignIn          = "sign-in providers and settings are managed by people only"
@@ -408,6 +409,7 @@ var Table = map[string]Entry{
 	"resume-limit-wait":       {Write, rSpaceWrite},
 	"release-limit-wait":      {Write, rSpaceWrite},
 	"stop-run":                {Write, rSpaceWrite},
+	"restart-run":             {Excluded, rRestart},
 	"start-takeover":          {Excluded, rTakeover},
 	"end-takeover":            {Excluded, rTakeover},
 	"renew-takeover":          {Excluded, rTakeover},

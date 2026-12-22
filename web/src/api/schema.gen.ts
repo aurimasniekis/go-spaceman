@@ -3069,7 +3069,7 @@ export interface paths {
         put?: never;
         /**
          * Give up on a run parked at a usage limit
-         * @description Ends the wait without resuming the run. Its task, if it is still the parked run's, goes back to the queue, ready and unassigned, and control is told. Audited.
+         * @description Ends the wait without resuming the run. Its task, if it is still the parked run's, goes back to the queue, ready and unassigned, and control is told. For a planned restart whose run is still alive (last_error waiting_for_idle) it calls the restart off: the run and its task go on. Audited.
          */
         post: operations["release-limit-wait"];
         delete?: never;
@@ -3859,6 +3859,26 @@ export interface paths {
          * @description The run must have ended (409 otherwise). The deletion is audited and recorded in the change feed; the node's own copy is not deleted, but central then acknowledges its recording without storing it, so the node's journal prune may remove it.
          */
         delete: operations["delete-recording"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/spaces/{space_id}/runs/{run_id}/restart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restart a run
+         * @description Stops a live run and starts it again as a new run of the same instance, with its session (or, when it has not finished a turn, its original prompt), worktree and task, through every launch check. With when idle (the default) the run is stopped at its next idle point and interrupted after 10 minutes without one; with now it is interrupted at once. Returns the wait that brings the run back: follow it to new_run_id. While its last_error is waiting_for_idle the run is still alive, and releasing the wait calls the restart off. Repeating the request changes nothing, except that now ends the wait for the idle point. Knowledge-base and dreamer runs are refused. Audited.
+         */
+        post: operations["restart-run"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -7619,10 +7639,10 @@ export interface components {
             /** Format: int64 */
             attempts: number;
             /**
-             * @description Why the wait exists when it is not a usage limit: agent_restart, the run ended stopped_by_restart while wanted (ADR-0098); switch_back, the run was parked to move back to its original account (ADR-0105); account_failure, the run was parked to move off an account that refused it (ADR-0111)
+             * @description Why the wait exists when it is not a usage limit: planned_restart, somebody restarts the run on purpose (ADR-0127; while last_error is waiting_for_idle the run is still alive and resume_at is when it is interrupted); agent_restart, the run ended stopped_by_restart while wanted (ADR-0098); switch_back, the run was parked to move back to its original account (ADR-0105); account_failure, the run was parked to move off an account that refused it (ADR-0111)
              * @enum {string}
              */
-            cause?: "agent_restart" | "switch_back" | "account_failure";
+            cause?: "agent_restart" | "switch_back" | "account_failure" | "planned_restart";
             /** Format: date-time */
             created_at: string;
             /** @enum {string} */
@@ -12035,6 +12055,21 @@ export interface components {
             note?: string;
             /** @description answered, approved, denied, completed, acknowledged, or a custom type's outcome */
             outcome: string;
+        };
+        "Restart-runRequest": {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/Restart-runRequest.json
+             */
+            readonly $schema?: string;
+            /** @description Why, for the audit log */
+            reason?: string;
+            /**
+             * @description idle (default) or now
+             * @enum {string}
+             */
+            when?: "idle" | "now";
         };
         RestoreNotice: {
             /**
@@ -23097,6 +23132,42 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "restart-run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Restart-runRequest"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetLimitWait"];
+                };
             };
             /** @description Error */
             default: {

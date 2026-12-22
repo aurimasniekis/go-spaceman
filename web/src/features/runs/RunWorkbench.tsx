@@ -25,6 +25,7 @@ import { WaitRow } from '@/features/events/WaitRow'
 import { isOpenWait } from '@/features/events/waits'
 import { RunAccountBadge } from './RunAccountBadge'
 import { RunDialogBadge } from './RunDialogBadge'
+import { RestartMenu, RunRestartNotice } from './RunRestart'
 import { harnessLabel, isBlockedOnDialog, isEnded, kindLabel, RunDot, runDuration, RunWaitsBadge, runStateText, agentMessageBody } from './runInfo'
 import { type Dependency, dependencyText, runHarnessVersion } from './harnessVersion'
 
@@ -159,6 +160,7 @@ export function RunWorkbench({ spaceId, run: r, mode, onMode, crumbs, inspectorD
               <Button size="xs" variant="default" leftSection={<IconInbox size={14} />} onClick={() => newItem.open()}>New inbox item</Button>
             </Tooltip>
           ))}
+          {operator && !ended && r.desired === 'running' && r.kind !== 'kb' && r.kind !== 'dreamer' && <RestartMenu spaceId={spaceId} runId={r.id} />}
           {operator && !ended && (
             <Menu position="bottom-end">
               <Menu.Target>
@@ -184,6 +186,7 @@ export function RunWorkbench({ spaceId, run: r, mode, onMode, crumbs, inspectorD
 
       {narrow && <Group gap="xs"><RunLimitBadge run={r} now={now} /><RunWaitsBadge run={r} /></Group>}
       <TakeoverPanel spaceId={spaceId} runId={r.id} run={r} me={me} canTakeOver={canTakeOver} ended={ended} part="banner" />
+      <RunRestartNotice spaceId={spaceId} runId={r.id} canControl={operator} />
       {r.error && <Alert color="owlRed" title="Run error" p="xs">{r.error}</Alert>}
 
       {/* On a phone the inspector goes below the terminal instead of beside it. */}

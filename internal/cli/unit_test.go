@@ -549,6 +549,25 @@ func TestInputDocuments(t *testing.T) {
 	}
 }
 
+// run restart sends when and the reason, and leaves when to central by default (ADR-0127).
+func TestRunRestart(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	f.on("POST /spaces/"+spaceID+"/runs/run_x/restart", func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
+		reply(w, 202, map[string]any{"id": "lwt_x", "run_id": "run_x", "state": "waiting", "cause": "planned_restart"})
+	})
+	e := f.env()
+	e.ok(t, "run", "restart", "--space", spaceID, "run_x")
+	if got := f.last("POST", "/spaces/"+spaceID+"/runs/run_x/restart").body; got["when"] != nil {
+		t.Fatalf("default body %v", got)
+	}
+	e.ok(t, "run", "restart", "--space", spaceID, "run_x", "--when", "now", "--reason", "new version")
+	if got := f.last("POST", "/spaces/"+spaceID+"/runs/run_x/restart").body; got["when"] != "now" || got["reason"] != "new version" {
+		t.Fatalf("body %v", got)
+	}
+	e.code(t, ExitUsage, "run", "restart", "--space", spaceID)
+}
+
 // Bodies from --file (JSON or YAML) with flags on top, inputs from standard input, and the input-validation errors.
 func TestFormInputs(t *testing.T) {
 	t.Parallel()

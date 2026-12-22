@@ -10,7 +10,7 @@ import { kindLabel } from '@/features/runs/runInfo'
 import { atLeast, roleIn } from '@/lib/access'
 import { closeButtonProps, notifyOk } from '@/lib/notify'
 import { LimitTime } from './LimitTime'
-import { ACCOUNT_KINDS, clearedBy, holdTarget, isActiveWait, isOpen, limitKindLabel, waitReason, waitState, type LimitWait, type UsageLimit } from './usageLimit'
+import { ACCOUNT_KINDS, clearedBy, holdTarget, isActiveWait, isArmedRestart, isOpen, limitKindLabel, waitReason, waitState, type LimitWait, type UsageLimit } from './usageLimit'
 
 type AccountKind = NonNullable<Schemas['Clear-account-usage-limitsRequest']['kind']>
 
@@ -187,7 +187,7 @@ export function UsageLimitsCard({ spaceId }: { spaceId: string }) {
                         <Text size="xs" c="dimmed">{kindLabel(w.run_kind)}</Text>
                         <Badge color={st.color} variant="light">{st.label}</Badge>
                       </Group>
-                      <Text size="sm">Resumes at <LimitTime at={w.resume_at} /></Text>
+                      <Text size="sm">{isArmedRestart(w) ? 'Restarts at its next idle point, or at' : 'Resumes at'} <LimitTime at={w.resume_at} /></Text>
                       {w.release_at && <Text size="xs" c="dimmed">{w.task_id ? 'Its task goes back to the queue' : 'Released'} at <LimitTime at={w.release_at} /></Text>}
                       {w.task_id && <Text size="xs" c="dimmed">Task <span className="mono">{w.task_id}</span></Text>}
                       {(w.attempts > 0 || w.last_error) && (
@@ -200,8 +200,14 @@ export function UsageLimitsCard({ spaceId }: { spaceId: string }) {
                     </Stack>
                     {canControl && w.state === 'waiting' && (
                       <Group gap="xs" wrap="wrap">
-                        <Button size="xs" loading={busy === `resume:${w.id}`} onClick={() => void resume(w)}>Resume now</Button>
-                        <Button size="xs" variant="light" color="owlRed" loading={busy === `release:${w.id}`} onClick={() => setPending({ what: 'release', wait: w })}>Release</Button>
+                        {isArmedRestart(w) ? (
+                          <Button size="xs" variant="default" loading={busy === `release:${w.id}`} onClick={() => void release(w)}>Cancel restart</Button>
+                        ) : (
+                          <>
+                            <Button size="xs" loading={busy === `resume:${w.id}`} onClick={() => void resume(w)}>Resume now</Button>
+                            <Button size="xs" variant="light" color="owlRed" loading={busy === `release:${w.id}`} onClick={() => setPending({ what: 'release', wait: w })}>Release</Button>
+                          </>
+                        )}
                       </Group>
                     )}
                   </Group>

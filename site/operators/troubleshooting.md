@@ -85,6 +85,24 @@ The agent logs `central connection lost` on every disconnect and retries with ba
   account was deleted, disabled or unbound in the meantime fails with a message saying so.
 - A launch waits while the space is paused, relocating, or at its run limit ([limits](/guide/limits)).
 
+## Restart one run
+
+Restart a run when it should pick up something it only reads at launch: a new harness version, model, setting, role
+prompt, skill, MCP server or account credential. Use **Restart** on the run page, `spaceman run restart <run>`, or
+`POST /spaces/{space_id}/runs/{run_id}/restart` (`run:control`, audited).
+
+- **When idle** (the default) waits for the run's turn to end and interrupts it after 10 minutes. **Now**
+  (`--when now`) interrupts it at once.
+- The run comes back as a **new run of the same instance**, with its session, worktree and task, through the usual launch
+  checks. A run that has not finished a turn starts again with its original prompt. Background processes of the old run
+  end with it.
+- Until the run is idle, the run page and the space's limit waits show the restart, and **Cancel restart** calls it off
+  (`spaceman limits release <wait>`). Stopping the run cancels it too.
+- If the new run can't start (the account is held, the space is at its run limit, the node is away), the wait retries and
+  says why, like a [parked run](/guide/usage-limits#long-waits-parked).
+- **Refused:** knowledge-base and dreamer runs (they are short, so let them end), a run that is stopping or already being
+  moved to another account, and any run while its space is paused or relocating or its node is not connected.
+
 ## After a node agent restart
 
 A restart of the node agent ends runs that it could not keep: herdr-core reports the exit as `stopped_by_restart`.

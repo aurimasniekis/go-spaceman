@@ -335,7 +335,7 @@ func (a *App) waitRelocation(cmd *cobra.Command, spaceRef string, timeout time.D
 }
 
 func (a *App) runCmd() *cobra.Command {
-	return group("run", "Runs: list, show, launch, stop, send input; usage, recordings and transcripts (--space)", []string{"runs"},
+	return group("run", "Runs: list, show, launch, stop, restart, send input; usage, recordings and transcripts (--space)", []string{"runs"},
 		a.cmd(opts{use: "list", short: "A space's runs, newest first", op: "list-runs", alias: []string{"ls"}, scoped: true,
 			query: []qflag{limitFlag(), qs("include", "include", "also return what lists leave out: manifest, prompt (comma-separated)")},
 			view:  view{items: "items", cols: runCols, empty: "No runs."}}),
@@ -356,6 +356,13 @@ func (a *App) runCmd() *cobra.Command {
 		a.cmd(opts{use: "stop", short: "Stop a run", op: "stop-run", scoped: true, args: pos("run"),
 			form: func(f *form) {
 				f.str("mode", "mode", "interrupt (default) or kill").str("reason", "reason", "reason, recorded with the run")
+			}}),
+		a.cmd(opts{use: "restart", short: "Restart a run: stop it at its next idle point (or now) and resume it as a new run with its session, worktree and task",
+			op: "restart-run", scoped: true, args: pos("run"),
+			example: "spaceman run restart --space payments run_01... --reason \"pick up the new harness version\"",
+			form: func(f *form) {
+				f.str("when", "when", "idle (default: at the next idle point, interrupted after 10 minutes) or now").
+					str("reason", "reason", "reason, recorded in the audit log")
 			}}),
 	)
 }
