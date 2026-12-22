@@ -19,6 +19,15 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   transcripts of Claude Code's subagents, which are never uploaded, go with the folder. Node protocol minor 21: the
   deletion starts once both central and the node agent are upgraded. No migration.
 
+### Changed
+
+- **Claude Code runs no longer copy the official plugin marketplace into each instance.** Every new instance got its own
+  `claude/plugins/marketplaces/claude-plugins-official`, about 23 MB, which adds up to gigabytes in a busy space. The
+  node agent now sets `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1` in every Claude Code run, and its launcher
+  shim lets that one `CLAUDE_CODE_*` variable through. SpaceMan's skills are not affected, and a plugin a profile enables
+  from that marketplace is still installed. Existing copies stay until their instance folder is removed. It takes effect
+  once the **node agent** is upgraded.
+
 ### Fixed
 
 - **The control watchdog counts the node's shared capacity.** It worked out free worker slots from the space's own
