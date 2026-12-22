@@ -267,6 +267,7 @@ Configures the herdr-core runner (ADR-0007).
 
 | Key | Default | Environment | Description |
 |---|---|---|---|
+| `runner.mode` | `embedded` | `SPACEMAN_AGENT_RUNNER_MODE` | Says who runs herdr-core (ADR-0127). embedded (default): the agent starts it, so stopping the agent's unit or container ends every run. external: `spaceman-agent runner-host` runs it in a unit or container of its own; the agent only connects, waits while it is away and never starts a core, so the agent can be restarted or upgraded without ending runs. Switching a node over ends its runs once. |
 | `runner.hc_binary` | `hc` | `SPACEMAN_AGENT_RUNNER_HC_BINARY` | The herdr-core client binary ("hc"). |
 | `runner.session` | `spaceman` | `SPACEMAN_AGENT_RUNNER_SESSION` | The dedicated hc session (lowercase token); never the operator's "default" core. |
 | `runner.socket` | `/run/spaceman-agent/hc.sock` | `SPACEMAN_AGENT_RUNNER_SOCKET` | The hc socket path. It must be short (macOS sun_path ≤ 103 bytes); default /run or /tmp based. |

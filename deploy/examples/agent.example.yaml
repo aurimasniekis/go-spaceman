@@ -12,6 +12,7 @@ central:
   reconnect_max: 30s
 
 runner:
+  # mode: embedded                              # external: `spaceman-agent runner-host` runs herdr-core in its own unit
   hc_binary: hc                                 # herdr-core; install it yourself (not shipped with SpaceMan)
   session: spaceman                             # the agent's own core; never "default"
   socket: /run/spaceman-agent/hc.sock           # RuntimeDirectory of spaceman-agent.service; at most 103 bytes

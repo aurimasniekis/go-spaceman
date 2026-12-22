@@ -8,6 +8,16 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **The node agent can restart without ending runs (ADR-0127).** The new `spaceman-agent runner-host` runs herdr-core, and so
+  every run, in a unit or container of its own. With `runner.mode: external` the agent only connects to it: it waits while
+  herdr-core is away and never starts one. The default stays `runner.mode: embedded`, where the agent runs herdr-core itself
+  as before. **With `external`, stopping the agent no longer stops its runs at once:** they go on until the agent is back or
+  the lease guard ends them, by default at most about 3 minutes later; stop the runner host to stop everything. A lock in
+  `<data_dir>/hc` keeps two owners off one herdr-core. The node's capabilities report the mode, as an additional optional
+  field, so the protocol version is unchanged. Units and a container example are not included yet. Node agent only; no
+  migration.
+- **`spaceman-agent check`** tells you, before you stop a node's agent, whether a new binary can take over: configuration,
+  credential, who runs herdr-core, its protocol, and a trial journal migration on a copy.
 - **Restart one run on purpose.** **Restart** on the run page, `spaceman run restart <run>` and
   `POST /spaces/{space_id}/runs/{run_id}/restart` stop a live run and continue it as a new run of the same instance, with
   its session, worktree and task, so it picks up a new harness version, model, prompt or credential. By default the run is

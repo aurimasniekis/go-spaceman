@@ -74,8 +74,22 @@ type CentralConfig struct {
 	ReconnectMax Duration `yaml:"reconnect_max"`
 }
 
+// RunnerMode says who runs herdr-core on the node (ADR-0127).
+type RunnerMode string
+
+// Runner modes.
+const (
+	RunnerEmbedded RunnerMode = "embedded"
+	RunnerExternal RunnerMode = "external"
+)
+
 // RunnerConfig configures the herdr-core runner (ADR-0007).
 type RunnerConfig struct {
+	// Mode says who runs herdr-core (ADR-0127). embedded (default): the agent starts it, so stopping the agent's unit or
+	// container ends every run. external: `spaceman-agent runner-host` runs it in a unit or container of its own; the
+	// agent only connects, waits while it is away and never starts a core, so the agent can be restarted or upgraded
+	// without ending runs. Switching a node over ends its runs once.
+	Mode RunnerMode `yaml:"mode"`
 	// HCBinary is the herdr-core client binary ("hc").
 	HCBinary string `yaml:"hc_binary"`
 	// Session is the dedicated hc session (lowercase token); never the operator's "default" core.
@@ -160,6 +174,26 @@ func LoadAgent(path string, environ []string) (*AgentConfig, error) {
 		return nil, err
 	}
 	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+// LoadRunnerHost reads the configuration for `spaceman-agent runner-host`: the same file and variables as the agent, of
+// which it uses (and checks) only data_dir, runner and log. A file with just those is enough.
+func LoadRunnerHost(path string, environ []string) (*AgentConfig, error) {
+	cfg := DefaultAgent()
+	if err := load(path, environ, AgentEnvPrefix, nonConfigAgentEnv, cfg); err != nil {
+		return nil, err
+	}
+	v := &validator{}
+	v.dataDir(cfg.DataDir)
+	v.runner(cfg.Runner)
+	if cfg.Runner.Mode == RunnerEmbedded {
+		v.add("runner.mode must be \"external\" for a runner host: with \"embedded\" the agent runs herdr-core itself")
+	}
+	v.logConfig(cfg.Log)
+	if err := v.err(); err != nil {
 		return nil, err
 	}
 	return cfg, nil

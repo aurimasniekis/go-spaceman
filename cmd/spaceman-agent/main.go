@@ -47,7 +47,7 @@ func newRoot() *cobra.Command {
 	g := &globals{}
 	root := &cobra.Command{Use: "spaceman-agent", Short: "SpaceMan node agent", SilenceUsage: true, SilenceErrors: true}
 	root.PersistentFlags().StringVarP(&g.configPath, "config", "c", os.Getenv("SPACEMAN_AGENT_CONFIG"), "configuration file (env SPACEMAN_AGENT_CONFIG)")
-	root.AddCommand(versionCmd(), enrollCmd(g), runCmd(g), launchCmd(), leaseGuardCmd(), mcpBridgeCmd(), hookCmd(), statuslineCmd())
+	root.AddCommand(versionCmd(), enrollCmd(g), runCmd(g), runnerHostCmd(g), checkCmd(g), launchCmd(), leaseGuardCmd(), mcpBridgeCmd(), hookCmd(), statuslineCmd())
 	return root
 }
 
@@ -186,23 +186,20 @@ func runCmd(g *globals) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			hcBin := cfg.Runner.HCBinary
-			core := hc.CoreOptions{Binary: hcBin, Session: cfg.Runner.Session, Socket: cfg.Runner.Socket, Home: filepath.Join(cfg.DataDir, "hc"),
-				TerminalSize: cfg.Runner.TerminalSize}
-			client, err := hc.EnsureCore(ctx, core)
+			client, reconnect, release, err := openCore(ctx, cfg, obs.Component(log, "hc"))
 			if err != nil {
+				if ctx.Err() != nil {
+					return nil // stopped while it waited for the core
+				}
 				return fmt.Errorf("herdr-core: %w", err)
 			}
-			// The agent owns this core, so it starts one again when the core stays away. It waits a moment first: a restart
-			// brings the core back by itself, and a service manager that stops the whole unit signals the core and the agent
-			// together, which must not start a new one. When another core answers, the agent ends with an error: its service
-			// manager starts it again, and that start reconciles every run by its label.
+			defer release()
+			// When another core answers, the agent ends with an error: its service manager starts it again, and that start
+			// reconciles every run by its label.
 			runCtx, fatal := context.WithCancelCause(ctx)
 			defer fatal(nil)
-			rn := hc.NewReconnecting(runCtx, client, hc.ReconnectOptions{
-				Start:      func(ctx context.Context) (*hc.Client, error) { return hc.EnsureCore(ctx, core) },
-				StartAfter: coreStartAfter, CoreChanged: fatal, Log: obs.Component(log, "hc"),
-			})
+			reconnect.CoreChanged = fatal
+			rn := hc.NewReconnecting(runCtx, client, reconnect)
 			defer rn.Close()
 			j, err := agent.OpenJournal(ctx, filepath.Join(cfg.DataDir, "journal"), obs.Component(log, "journal"), nil)
 			if err != nil {
@@ -223,7 +220,8 @@ func runCmd(g *globals) *cobra.Command {
 			}
 			a := agent.New(j, agent.Options{
 				DataDir: cfg.DataDir, CentralURL: cfg.Central.URL, Credential: strings.TrimSpace(string(cred)), HTTPClient: hcl, Runner: rn,
-				RunnerInfo:      proto.RunnerInfo{Kind: "herdr-core", Version: client.Hello().Version, CoreID: client.Hello().Core.ID},
+				RunnerInfo: proto.RunnerInfo{Kind: "herdr-core", Version: client.Hello().Version, CoreID: client.Hello().Core.ID,
+					Mode: string(cfg.Runner.Mode)},
 				HarnessBinaries: map[string]string{harness.KindClaude: cfg.Harness.ClaudeBinary, harness.KindCodex: cfg.Harness.CodexBinary},
 				AgentBinary:     self, BridgeSocket: filepath.Join(filepath.Dir(cfg.Runner.Socket), "bridge.sock"), Capacity: cfg.Capacity, JournalRetention: cfg.JournalRetention.D(),
 				NoMemoryFastForward: noMemoryFastForward(cfg), EnvPassthrough: cfg.Harness.EnvPassthrough,
@@ -232,7 +230,7 @@ func runCmd(g *globals) *cobra.Command {
 				InstancePrune: &agent.InstancePruneOptions{Retention: cfg.InstanceRetention.D()},
 			})
 			log.Info("spaceman-agent starting", slog.String("central", cfg.Central.URL), slog.String("hc_core", client.Hello().Core.ID),
-				slog.String("hc_version", client.Hello().Version))
+				slog.String("hc_version", client.Hello().Version), slog.String("runner_mode", string(cfg.Runner.Mode)))
 			if err := a.Run(runCtx); err != nil {
 				return err
 			}

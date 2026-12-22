@@ -37,6 +37,19 @@ type ReconnectOptions struct {
 	Log         *slog.Logger
 }
 
+func (o ReconnectOptions) withDefaults() ReconnectOptions {
+	if o.MinBackoff <= 0 {
+		o.MinBackoff = 50 * time.Millisecond
+	}
+	if o.MaxBackoff <= 0 {
+		o.MaxBackoff = 2 * time.Second
+	}
+	if o.Log == nil {
+		o.Log = slog.New(slog.DiscardHandler)
+	}
+	return o
+}
+
 const (
 	// attemptTimeout bounds one attempt, so a core that accepts but never answers the handshake can't stop the retries.
 	attemptTimeout = 15 * time.Second
@@ -49,15 +62,7 @@ const (
 // closed. Pass the context whose end begins the agent's shutdown: a core stopped along with the agent must not be started
 // again.
 func NewReconnecting(ctx context.Context, c *Client, o ReconnectOptions) *Runner {
-	if o.MinBackoff <= 0 {
-		o.MinBackoff = 50 * time.Millisecond
-	}
-	if o.MaxBackoff <= 0 {
-		o.MaxBackoff = 2 * time.Second
-	}
-	if o.Log == nil {
-		o.Log = slog.New(slog.DiscardHandler)
-	}
+	o = o.withDefaults()
 	ctx, cancel := context.WithCancel(ctx)
 	r := New(c)
 	r.stop = cancel
@@ -101,6 +106,41 @@ func (r *Runner) keepConnected(ctx context.Context, o ReconnectOptions) {
 
 // redial tries until the same core answers; nil when ctx ended or another core answered.
 func (r *Runner) redial(ctx context.Context, o ReconnectOptions, lost time.Time, backoff *time.Duration) *Client {
+	c := dialUntil(ctx, o, r.client().socket, lost, backoff)
+	if c == nil {
+		return nil
+	}
+	if id := c.hello.Core.ID; id != r.coreID {
+		_ = c.Close()
+		o.Log.Error("another herdr-core core answers on the socket; not using it", slog.String("hc_core", id), slog.String("expected", r.coreID))
+		if o.CoreChanged != nil {
+			o.CoreChanged(ErrCoreChanged)
+		}
+		return nil
+	}
+	return c
+}
+
+// WaitCore dials socket until a core answers or ctx ends (then it returns ctx's error). It never starts a core: this is how
+// an agent with an external runner host finds its core (ADR-0127), whichever of the two starts first.
+func WaitCore(ctx context.Context, socket string, log *slog.Logger) (*Client, error) {
+	o := ReconnectOptions{Log: log}.withDefaults()
+	c, err := attempt(ctx, o, socket, 0)
+	if err == nil {
+		return c, nil
+	}
+	if ctx.Err() == nil {
+		o.Log.Warn("herdr-core does not answer; waiting for the runner host", slog.String("socket", socket), obs.Err(err))
+	}
+	backoff := o.MinBackoff
+	if c = dialUntil(ctx, o, socket, time.Now(), &backoff); c == nil {
+		return nil, ctx.Err()
+	}
+	return c, nil
+}
+
+// dialUntil tries until a core answers, whichever it is; nil when ctx ended.
+func dialUntil(ctx context.Context, o ReconnectOptions, socket string, lost time.Time, backoff *time.Duration) *Client {
 	last := ""
 	for {
 		select {
@@ -109,7 +149,7 @@ func (r *Runner) redial(ctx context.Context, o ReconnectOptions, lost time.Time,
 		case <-time.After(*backoff):
 		}
 		*backoff = min(*backoff*2, o.MaxBackoff)
-		c, err := r.attempt(ctx, o, time.Since(lost))
+		c, err := attempt(ctx, o, socket, time.Since(lost))
 		if ctx.Err() != nil {
 			if c != nil {
 				_ = c.Close()
@@ -123,23 +163,15 @@ func (r *Runner) redial(ctx context.Context, o ReconnectOptions, lost time.Time,
 			}
 			continue
 		}
-		if id := c.hello.Core.ID; id != r.coreID {
-			_ = c.Close()
-			o.Log.Error("another herdr-core core answers on the socket; not using it", slog.String("hc_core", id), slog.String("expected", r.coreID))
-			if o.CoreChanged != nil {
-				o.CoreChanged(ErrCoreChanged)
-			}
-			return nil
-		}
 		return c
 	}
 }
 
-func (r *Runner) attempt(ctx context.Context, o ReconnectOptions, away time.Duration) (*Client, error) {
+func attempt(ctx context.Context, o ReconnectOptions, socket string, away time.Duration) (*Client, error) {
 	ctx, cancel := context.WithTimeout(ctx, attemptTimeout)
 	defer cancel()
 	if o.Start != nil && away >= o.StartAfter {
 		return o.Start(ctx)
 	}
-	return Dial(ctx, r.client().socket)
+	return Dial(ctx, socket)
 }

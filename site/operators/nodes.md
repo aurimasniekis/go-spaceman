@@ -96,3 +96,38 @@ herdr-core itself may crash or be restarted (`hc server restart`) without ending
 finds its runs again and continues their recordings after a marked gap. Stops wait until herdr-core is back; input sent
 meanwhile is refused, and an open terminal takeover ends. If herdr-core stays away for 3 seconds the agent starts it again,
 so stop the agent before you stop its herdr-core on purpose. `hc server stop` ends every run on the node.
+
+### Keep runs across agent restarts
+
+Whether an agent restart ends the runs depends on who runs herdr-core. The agent's `runner.mode` says so, and the node's
+capabilities in the API show it (`runner.mode`):
+
+| `runner.mode` | Who runs herdr-core | Stopping the agent's unit or container |
+|---|---|---|
+| `embedded` (default) | the agent | ends every run on the node |
+| `external` | `spaceman-agent runner-host`, in a unit or container of its own | leaves the runs going; the restarted agent adopts them |
+
+- **The runner host** starts herdr-core, starts it again when it dies, and stops it with every run on `SIGTERM`. It reads the
+  agent's configuration file (it needs only `data_dir`, `runner` and `log`), reads no credential and opens no network
+  connection. Runs inherit its environment, such as `PATH`, instead of the agent's.
+- **To stop everything on the node at once, stop the runner host.** After stopping only an `external` agent, runs go on until
+  the agent is back or the [lease guard](#when-central-is-unreachable) ends them, at most about 3 minutes later by default.
+- **An `external` agent never starts herdr-core.** It waits for the runner host, at the start and whenever herdr-core is away.
+- **Only one owner.** The runner host, or an `embedded` agent, holds a lock in `<data_dir>/hc`. A second one refuses to start and
+  names the holder.
+- **Switching a node over ends its runs once:** they can't move to another unit or container.
+
+SpaceMan ships no unit or container example for the runner host yet, so the shipped unit stays `embedded`.
+
+### Check before a restart
+
+Run the new binary's `check` before you stop the old agent, as the agent's user and with its configuration:
+
+```sh
+sudo -u spaceman-agent HOME=/var/lib/spaceman-agent \
+  ./spaceman-agent -c /etc/spaceman-agent/agent.yaml check
+```
+
+It checks the configuration, the node credential, `runner.mode` against who really runs herdr-core, herdr-core's protocol, and
+that the new binary can migrate the node's journal, which it tries on a temporary copy in the journal's folder. It changes
+nothing and does not contact central. It exits with 1 when a check fails.

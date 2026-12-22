@@ -93,6 +93,29 @@ func TestAgentValidation(t *testing.T) {
 	}
 }
 
+// ADR-0127: existing configurations keep the embedded runner; the runner host needs only its own part of the agent's
+// configuration, and external mode.
+func TestRunnerMode(t *testing.T) {
+	central := "SPACEMAN_AGENT_CENTRAL_URL=https://c.example.com"
+	if cfg, err := LoadAgent("", []string{central}); err != nil || cfg.Runner.Mode != RunnerEmbedded {
+		t.Fatalf("default mode: %+v %v", cfg, err)
+	}
+	if cfg, err := LoadAgent("", []string{central, "SPACEMAN_AGENT_RUNNER_MODE=external"}); err != nil || cfg.Runner.Mode != RunnerExternal {
+		t.Fatalf("external: %+v %v", cfg, err)
+	}
+	if _, err := LoadAgent("", []string{central, "SPACEMAN_AGENT_RUNNER_MODE=split"}); err == nil || !strings.Contains(err.Error(), "runner.mode") {
+		t.Fatalf("unknown mode: %v", err)
+	}
+	if cfg, err := LoadRunnerHost("", []string{"SPACEMAN_AGENT_RUNNER_MODE=external"}); err != nil || cfg.Runner.Session != "spaceman" {
+		t.Fatalf("runner host without central: %+v %v", cfg, err)
+	}
+	for _, bad := range []string{"SPACEMAN_AGENT_RUNNER_MODE=embedded", "SPACEMAN_AGENT_RUNNER_SESSION=default", "SPACEMAN_AGENT_DATA_DIR=data"} {
+		if _, err := LoadRunnerHost("", []string{"SPACEMAN_AGENT_RUNNER_MODE=external", bad}); err == nil {
+			t.Errorf("runner host accepted %s", bad)
+		}
+	}
+}
+
 func TestLoadAgentEnv(t *testing.T) {
 	cfg, err := LoadAgent("", []string{"SPACEMAN_AGENT_CENTRAL_URL=https://c.example.com", "SPACEMAN_AGENT_CAPACITY=8", "SPACEMAN_HTTP_LISTEN=:1"})
 	if err != nil {

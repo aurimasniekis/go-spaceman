@@ -64,6 +64,8 @@ The [observability](./observability) page lists the metrics and suggested alerts
 | Central answers 401 `unauthorized` on connect | The node credential was revoked or the node deleted. Enroll again. |
 | `central refused the connection: incompatible: …` | Agent and central speak incompatible protocol versions. Upgrade central first, then the node ([upgrade](./upgrade)). |
 | `herdr-core: hc server start …` or `hc dial …` | `hc` is missing from `PATH`, or the socket path is wrong or too long (`runner.socket` at most 103 bytes). The agent never uses the `default` core. |
+| `another process already runs the herdr-core core` | A runner host or another agent owns this data directory's herdr-core; the message names it. With a runner host, set `runner.mode: external` ([nodes](./nodes#keep-runs-across-agent-restarts)). |
+| `herdr-core does not answer; waiting for the runner host` | `runner.mode` is `external` and nothing answers on `runner.socket`. Start `spaceman-agent runner-host` with the same configuration. |
 | TLS errors | Central's certificate is not trusted by the node: set `central.ca_file`. |
 | Binaries "not found" under systemd | The unit uses `ProtectHome=`: install `hc`, `claude` and `codex` outside `/home`, or adjust the unit. |
 
