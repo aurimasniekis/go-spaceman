@@ -8,6 +8,14 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **Restart one run on purpose.** **Restart** on the run page, `spaceman run restart <run>` and
+  `POST /spaces/{space_id}/runs/{run_id}/restart` stop a live run and continue it as a new run of the same instance, with
+  its session, worktree and task, so it picks up a new harness version, model, prompt or credential. By default the run is
+  stopped at its next idle point, and interrupted after 10 minutes without one; `now` interrupts it at once. A waiting
+  restart can be cancelled (`spaceman run cancel-restart <run>`), which is refused once the run is restarting, and it
+  holds off while the space is paused or relocating, the node is away or the terminal is taken over. It needs `run:control` and is audited. Knowledge-base and dreamer runs are refused, and
+  agents have no tool for it. Limit waits have the new cause `planned_restart`. Central only: no migration, and the node
+  protocol and agents are unchanged.
 - **A node's worker capacity can be set from central.** Admins can override the capacity a node's agent reports, on the
   **Nodes** page or with `spaceman node set-capacity <node> <n>` and `clear-capacity` (1 to 256, audited). Admission,
   the control watchdog, the node list and the refusal messages use the override at once; a hello does not replace it,

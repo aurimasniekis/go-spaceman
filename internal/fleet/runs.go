@@ -1054,16 +1054,20 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 		// The override applies to the report that ends the run; an end already recorded keeps its reason (only an end
 		// recorded as usage_limit is restored when a later report repeats the node's own reason).
 		// A run central stopped to park it at its limit (it has a limit wait) ended because of the limit too (UL-7).
-		parked := false
+		// One central stopped for a planned restart says so (ADR-0127).
+		parked, restarted := false, false
 		if sweep == nil && ended(rep.State) && !ended(r.Observed) && r.Desired == "stopped" {
-			if _, err := tx.Q.GetLimitWaitByRun(ctx, r.ID); err == nil {
-				parked = true
+			if w, err := tx.Q.GetLimitWaitByRun(ctx, r.ID); err == nil {
+				parked = w.Cause != WaitCausePlannedRestart
+				restarted = !parked && w.State != WaitCancelled && !restartArmed(w)
 			} else if !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
 		}
 		if sweep == nil && ended(rep.State) && (!ended(r.Observed) && (nextLimit.kind != "" && r.Desired != "stopped" || parked) || ended(r.Observed) && r.EndReason == EndUsageLimit) {
 			rep.Reason = EndUsageLimit
+		} else if sweep == nil && ended(rep.State) && (restarted || ended(r.Observed) && r.EndReason == EndPlannedRestart) {
+			rep.Reason = EndPlannedRestart
 		}
 		// A report that changes nothing (every hello re-reports the node's whole journal, ended runs included) writes
 		// nothing: no version, no change-feed entry, so a reconnect doesn't make every open UI refetch its runs.
@@ -1219,9 +1223,19 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 			if err := svc.clearRunDialogsTx(ctx, tx, r); err != nil {
 				return err
 			}
+			// A planned restart brings the run back however it ended (ADR-0127); no other wait is written then.
+			er := r
+			if rep.SessionID != "" {
+				er.SessionID = rep.SessionID
+			}
+			er.Turn = max(er.Turn, int64(min(rep.Turn, math.MaxInt64))) //nolint:gosec // saturated
+			restarting, err := svc.restartEndTx(ctx, tx, er)
+			if err != nil {
+				return err
+			}
 			// A run that ends, or is lost or swept, while at its limit is parked: it comes back at the reset (ADR-0079
 			// decision 4). One somebody asked to stop is not.
-			if nextLimit.kind != "" && r.Desired != "stopped" {
+			if !restarting && nextLimit.kind != "" && r.Desired != "stopped" {
 				pr := r
 				if rep.SessionID != "" {
 					pr.SessionID = rep.SessionID
@@ -1234,7 +1248,7 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 				if err := svc.parkEndedTx(ctx, tx, pr, nextLimit, why); err != nil {
 					return err
 				}
-			} else if sweep == nil && r.Desired == "running" && nodeReason == EndStoppedByRestart && rep.State == proto.RunExited {
+			} else if !restarting && sweep == nil && r.Desired == "running" && nodeReason == EndStoppedByRestart && rep.State == proto.RunExited {
 				// An agent restart stopped a run that was still wanted: resume it, or give it up after the cap (ADR-0098).
 				sid := r.SessionID
 				if rep.SessionID != "" {
@@ -1243,7 +1257,7 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 				if err := svc.restartEndedTx(ctx, tx, r, sid, max(r.Turn, int64(min(rep.Turn, math.MaxInt64)))); err != nil { //nolint:gosec // saturated
 					return err
 				}
-			} else if sweep == nil && r.Desired != "stopped" && r.Turn == 0 && rep.Turn == 0 && (rep.State == proto.RunFailed || rep.State == proto.RunExited) {
+			} else if !restarting && sweep == nil && r.Desired != "stopped" && r.Turn == 0 && rep.Turn == 0 && (rep.State == proto.RunFailed || rep.State == proto.RunExited) {
 				// A resumed run that ended before its first turn: its --resume may have failed (review S4).
 				if err := svc.resumeFailedTx(ctx, tx, r); err != nil {
 					return err
@@ -1275,6 +1289,9 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 		// An armed account switch parks the run at its idle point (ADR-0090 §3.4 step 2); a run a usage limit moved goes
 		// back to its original account at one once that account has reset (ADR-0105).
 		if sweep == nil && !ended(rep.State) {
+			if err := svc.restartAtIdleTx(ctx, tx, r.ID, rep.Status); err != nil { // a planned restart goes first
+				return err
+			}
 			if err := svc.switchAtIdleTx(ctx, tx, r.ID, rep.Status); err != nil {
 				return err
 			}

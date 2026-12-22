@@ -923,6 +923,16 @@ func (svc *Service) RunMoving(ctx context.Context, runID string) (bool, error) {
 	return svc.armedSwitch(ctx, svc.s.R(), runID)
 }
 
+// armedMove reports whether a live run is parked at its idle point by something other than its limit: an armed switch or
+// an armed planned restart.
+func (svc *Service) armedMove(ctx context.Context, q *db.Queries, runID string) (bool, error) {
+	if on, err := svc.armedSwitch(ctx, q, runID); err != nil || on {
+		return on, err
+	}
+	w, err := armedRestart(ctx, q, runID)
+	return w != nil, err
+}
+
 // armedSwitch reports whether a run has an armed switch waiting for its idle point.
 func (svc *Service) armedSwitch(ctx context.Context, q *db.Queries, runID string) (bool, error) {
 	_, err := q.GetPendingAccountSwitchByRun(ctx, runID)

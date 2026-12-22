@@ -284,6 +284,8 @@ var Ops = map[string]api.TelegramClass{
 	"save-skill-draft":              api.TelegramExcluded,
 	"save-space-role":               api.TelegramExcluded,
 	"save-template-draft":           api.TelegramExcluded,
+	"restart-run":                   api.TelegramExcluded,
+	"cancel-run-restart":            api.TelegramExcluded,
 	"send-input":                    api.TelegramExcluded,
 	"set-human-policy":              api.TelegramExcluded,
 	"set-human-type-permission":     api.TelegramExcluded,
