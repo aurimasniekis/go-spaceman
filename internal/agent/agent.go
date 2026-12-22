@@ -45,7 +45,8 @@ type Options struct {
 	HTTPClient *http.Client
 	// Runner supervises programs (herdr-core in production).
 	Runner runner.Runner
-	// RunnerInfo describes the runner for the capability inventory.
+	// RunnerInfo describes the runner for the capability inventory. A runner.Versioned runner's current version replaces
+	// its Version.
 	RunnerInfo proto.RunnerInfo
 	// Harnesses maps harness kind to its binary path.
 	HarnessBinaries map[string]string
@@ -233,6 +234,10 @@ type Agent struct {
 	// endPending holds runs whose row was ended while their adopted program was still live: the monitor's finished
 	// event for the program runs their end-of-run work (observe), as the row's end already passed.
 	endPending sync.Map
+	// preStart holds runs that are starting while their launch here still waits before the start (a managed Claude Code
+	// version), so no program exists yet and stop can end them at once. Changed under the run's lock, or after the
+	// launch gave up.
+	preStart sync.Map
 	// claudeStage, when set, runs at a managed Claude Code launch's stages ("acquired": the version is held;
 	// "recorded": the journal holds it and the hold is still taken; "released": the hold is released). Tests race GC
 	// and stops there.
@@ -511,7 +516,11 @@ func wsURL(central string) (string, error) {
 
 // capabilities is the node inventory sent in hello (SM-NODE-002).
 func (a *Agent) capabilities(ctx context.Context) proto.Capabilities {
-	c := proto.Capabilities{OS: runtime.GOOS, Arch: runtime.GOARCH, Runner: a.o.RunnerInfo, Features: []string{"lease-guard", "launch-shim", "recording.zstd"}}
+	info := a.o.RunnerInfo
+	if v, ok := a.o.Runner.(runner.Versioned); ok {
+		info.Version = v.Version()
+	}
+	c := proto.Capabilities{OS: runtime.GOOS, Arch: runtime.GOARCH, Runner: info, Features: []string{"lease-guard", "launch-shim", "recording.zstd"}}
 	for _, kind := range []string{harness.KindClaude, harness.KindCodex} {
 		if kind == harness.KindClaude && a.managedClaude() {
 			c.Harnesses = append(c.Harnesses, a.claudeInfo(ctx))

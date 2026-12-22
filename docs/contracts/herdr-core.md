@@ -69,6 +69,10 @@ The file mode was **0644** inside a 0700 directory. The persisted record also ha
   program ends (by default it ends too)". `no_parent` = "No parent, even when started from a terminal". `die_with_parent` = "Ignored".
 - Parent program **exited by itself** (`sleep 3`, exit 0) → child `state=finished, reason=killed, exit_code=129` (SIGHUP).
 - Parent **killed** (`terminal.kill`) → plain child `reason=killed`. A child with `outlive_parent:true` stayed `live`.
+- **A finished parent is accepted** (2026-12-22, hc 0.1.17, Linux, `TestRealFinishedParentIsAccepted`): `terminal.run` with a `parent`
+  whose program has already ended returns a live terminal, which stays live with nothing that ends it. Removing that parent changes
+  nothing for the child, which keeps naming it. A `parent` that was removed before the start is refused (`not_found`).
+→ The agent resolves the lease guard right before every start and stops a started or adopted program whose guard is not live.
 → A **lease-guard parent terminal** is a real dead-daemon mechanism:
   - The guard is a separate `spaceman-agent lease-guard` process inside hc. It reads a lease file that the daemon renews, and it exits
     when the lease expires. hc then ends every run terminal parented to it.
@@ -206,3 +210,15 @@ no test covers it yet.
   with code 3 and its child was `killed`.
 - **Unverified:** a core restart into another herdr-core version (`hc update` says "terminals keep running"), and systemd.
 → ADR-0127 (accepted): herdr-core moves out of the agent's unit or container.
+
+### S-10: what a connected client sees when the core restarts (2026-12-22, hc 0.1.17, Linux, isolated cores)
+Method: a temporary probe with 8 programs, an observer, an interactive attach and a subscription open, then `TestRealCoreRestart`
+in `internal/runner/hc` (`go test -tags real`). The core was ended by `hc server restart`, by SIGTERM and by SIGKILL.
+- **Every connection ends with EOF.** No CLOSE frame arrives on an attach channel and no `finished` event on a subscription, so a
+  lost connection can't be mistaken for a program's end.
+- **The first answer is complete.** The first `terminal.list` and the first `events.subscribe` snapshot after the restart held every
+  terminal, live, with the same address, `created_ms` and PID, and the core kept its ID. Attaching again worked at once.
+- **Timing:** `hc server restart` was reachable again after about 6 ms.
+- **`hc server start` is idempotent, also when run twice at once:** both calls succeed and report the same core PID.
+- **Unverified:** a restart into another herdr-core version, and a core that lost its state directory (a new core ID is assumed).
+→ ADR-0127: `hc.NewReconnecting` dials again and requires the same core ID; the agent reconciles from the first snapshot.

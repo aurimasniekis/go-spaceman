@@ -6,6 +6,7 @@ package runnertest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -36,6 +37,61 @@ type Fake struct {
 	// OnReadScreen, when set, runs after ReadScreen read a screen (outside the lock): a test changes something between
 	// the read and what the reader does next.
 	OnReadScreen func(id string)
+	// away is set while the core is unreachable (Away); gone is closed when the connection of the streams and subscriptions
+	// opened under it is lost.
+	away bool
+	gone chan struct{}
+	// loseStart makes the next Start start its program and then lose the connection before the answer (LoseNextStart).
+	loseStart bool
+}
+
+// Away makes the core unreachable, as while herdr-core restarts: every call fails with runner.ErrUnavailable, and the open
+// streams and subscriptions end. The programs run on, and Exit still ends one.
+func (f *Fake) Away() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.awayLocked()
+}
+
+func (f *Fake) awayLocked() {
+	if !f.away {
+		f.away = true
+		close(f.gone)
+	}
+}
+
+// Back makes the core reachable again.
+func (f *Fake) Back() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.away {
+		f.away, f.gone = false, make(chan struct{})
+	}
+}
+
+// IsAway reports whether the core is unreachable (Away, or a start lost by LoseNextStart).
+func (f *Fake) IsAway() bool { return f.check() != nil }
+
+// LoseNextStart makes the next Start lose the connection to the core after the program started and before the answer
+// arrived: it fails with runner.ErrUncertain and the core is away (Away) until Back.
+func (f *Fake) LoseNextStart() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.loseStart = true
+}
+
+// unavailable is the error of a call while the core is away (f.mu held).
+func (f *Fake) unavailable() error {
+	if f.away {
+		return runner.ErrUnavailable
+	}
+	return nil
+}
+
+func (f *Fake) check() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.unavailable()
 }
 
 type fakeProc struct {
@@ -79,7 +135,9 @@ func (f *Fake) resize(fp *fakeProc) {
 }
 
 // New returns an empty fake runner.
-func New() *Fake { return &Fake{procs: map[string]*fakeProc{}, CoreID: "fakecore"} }
+func New() *Fake {
+	return &Fake{procs: map[string]*fakeProc{}, CoreID: "fakecore", gone: make(chan struct{})}
+}
 
 func (f *Fake) emit(kind string, p runner.Process) {
 	f.seq++
@@ -104,14 +162,19 @@ func (f *Fake) Start(ctx context.Context, s runner.Spec) (*runner.Process, error
 func (f *Fake) start(_ context.Context, s runner.Spec) (*runner.Process, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.unavailable(); err != nil {
+		return nil, err
+	}
 	for _, fp := range f.procs {
 		if fp.p.Name == s.Name && fp.p.State == runner.StateLive {
 			return nil, runner.ErrNameTaken
 		}
 	}
 	if s.Parent != "" {
-		if par, ok := f.procs[s.Parent]; !ok || par.p.State != runner.StateLive {
-			return nil, fmt.Errorf("parent %s is not live", s.Parent)
+		// Like herdr-core (docs/contracts/herdr-core.md S-2), a finished parent is accepted: the program then runs with
+		// nothing that ends it. Only an unknown one is refused.
+		if _, ok := f.procs[s.Parent]; !ok {
+			return nil, fmt.Errorf("parent %s: %w", s.Parent, runner.ErrNotFound)
 		}
 	}
 	f.next++
@@ -127,6 +190,11 @@ func (f *Fake) start(_ context.Context, s runner.Spec) (*runner.Process, error) 
 	f.procs[fp.p.ID] = fp
 	fp.out <- []byte("\x1b[H" + strings.Join(s.Argv, " ") + "\r\n")
 	f.emit("created", fp.p)
+	if f.loseStart {
+		f.loseStart = false
+		f.awayLocked()
+		return nil, fmt.Errorf("%w: %w", runner.ErrUnavailable, runner.ErrUncertain)
+	}
 	p := fp.p
 	return &p, nil
 }
@@ -159,6 +227,9 @@ func (f *Fake) exitLocked(id string, code int, reason string) {
 func (f *Fake) Get(_ context.Context, id string) (*runner.Process, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.unavailable(); err != nil {
+		return nil, err
+	}
 	fp, ok := f.procs[id]
 	if !ok {
 		return nil, runner.ErrNotFound
@@ -171,6 +242,9 @@ func (f *Fake) Get(_ context.Context, id string) (*runner.Process, error) {
 func (f *Fake) List(_ context.Context, labels map[string]string, all bool) ([]runner.Process, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.unavailable(); err != nil {
+		return nil, err
+	}
 	var out []runner.Process
 outer:
 	for _, fp := range f.procs {
@@ -189,12 +263,18 @@ outer:
 
 // Kill implements runner.Runner.
 func (f *Fake) Kill(ctx context.Context, id string) (*runner.Process, error) {
+	if err := f.check(); err != nil {
+		return nil, err
+	}
 	f.Exit(id, 129, "killed")
 	return f.Get(ctx, id)
 }
 
 // Interrupt implements runner.Runner: the program exits as a status-reporting agent would on Esc.
 func (f *Fake) Interrupt(_ context.Context, id string) (string, error) {
+	if err := f.check(); err != nil {
+		return "", err
+	}
 	f.Exit(id, 130, "exited")
 	return "exited", nil
 }
@@ -203,6 +283,9 @@ func (f *Fake) Interrupt(_ context.Context, id string) (string, error) {
 func (f *Fake) Send(_ context.Context, id, text string, gate runner.Gate) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.unavailable(); err != nil {
+		return err
+	}
 	fp, ok := f.procs[id]
 	if !ok {
 		return runner.ErrNotFound
@@ -251,6 +334,9 @@ func (f *Fake) Inputs(id string) []string {
 func (f *Fake) Remove(_ context.Context, id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.unavailable(); err != nil {
+		return err
+	}
 	delete(f.procs, id)
 	return nil
 }
@@ -259,6 +345,9 @@ func (f *Fake) Remove(_ context.Context, id string) error {
 func (f *Fake) Attach(_ context.Context, id string, _ bool, _, _ int) (runner.Stream, *runner.Process, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.unavailable(); err != nil {
+		return nil, nil, err
+	}
 	fp, ok := f.procs[id]
 	if !ok {
 		return nil, nil, runner.ErrNotFound
@@ -268,16 +357,27 @@ func (f *Fake) Attach(_ context.Context, id string, _ bool, _, _ int) (runner.St
 	}
 	fp.observed++
 	p := fp.p
-	return &stream{f: f, fp: fp}, &p, nil
+	return &stream{f: f, fp: fp, gone: f.gone}, &p, nil
 }
 
 type stream struct {
-	f  *Fake
-	fp *fakeProc
+	f    *Fake
+	fp   *fakeProc
+	gone chan struct{}
 }
 
+// errLost ends the streams whose connection to the core was lost (Away).
+var errLost = errors.New("runnertest: connection to the core lost")
+
 func (s *stream) Next(ctx context.Context) ([]byte, *runner.CloseInfo, error) {
+	select { // a lost connection carries nothing more, not even a program's end
+	case <-s.gone:
+		return nil, nil, errLost
+	default:
+	}
 	select {
+	case <-s.gone:
+		return nil, nil, errLost
 	case d := <-s.fp.out:
 		return d, nil, nil
 	case <-s.fp.done:
@@ -306,6 +406,9 @@ func (s *stream) Close() error          { return nil }
 func (f *Fake) Takeover(_ context.Context, id string) (runner.Stream, *runner.Process, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.unavailable(); err != nil {
+		return nil, nil, err
+	}
 	fp, ok := f.procs[id]
 	if !ok {
 		return nil, nil, runner.ErrNotFound
@@ -318,7 +421,7 @@ func (f *Fake) Takeover(_ context.Context, id string) (runner.Stream, *runner.Pr
 		fp.startCols, fp.startRows = fp.p.Cols, fp.p.Rows
 	}
 	p := fp.p
-	ts := &takeoverStream{f: f, fp: fp, closed: make(chan struct{}), cols: p.Cols, rows: p.Rows}
+	ts := &takeoverStream{f: f, fp: fp, gone: f.gone, closed: make(chan struct{}), cols: p.Cols, rows: p.Rows}
 	fp.interactive = append(fp.interactive, ts)
 	return ts, &p, nil
 }
@@ -327,12 +430,20 @@ type takeoverStream struct {
 	f          *Fake
 	fp         *fakeProc
 	once       sync.Once
+	gone       chan struct{}
 	closed     chan struct{}
 	cols, rows int
 }
 
 func (s *takeoverStream) Next(ctx context.Context) ([]byte, *runner.CloseInfo, error) {
 	select {
+	case <-s.gone:
+		return nil, nil, errLost
+	default:
+	}
+	select {
+	case <-s.gone:
+		return nil, nil, errLost
 	case <-s.fp.done:
 		s.f.mu.Lock()
 		p := s.fp.p
@@ -452,6 +563,9 @@ func (f *Fake) SetScreen(id, text string) {
 
 // ReadScreen implements runner.Screen.
 func (f *Fake) ReadScreen(_ context.Context, id string) (string, error) {
+	if err := f.check(); err != nil {
+		return "", err
+	}
 	f.mu.Lock()
 	fp, ok := f.procs[id]
 	if !ok {
@@ -468,6 +582,9 @@ func (f *Fake) ReadScreen(_ context.Context, id string) (string, error) {
 
 // Keys implements runner.Screen: it records the keys (KeysPressed) and then calls OnKeys.
 func (f *Fake) Keys(_ context.Context, id string, keys []string) error {
+	if err := f.check(); err != nil {
+		return err
+	}
 	f.mu.Lock()
 	fp, ok := f.procs[id]
 	if ok {
@@ -506,11 +623,19 @@ func (f *Fake) KeysPressed(id string) [][]string {
 func (f *Fake) Subscribe(ctx context.Context, _ map[string]string) (<-chan runner.Event, error) {
 	ch := make(chan runner.Event, 256)
 	f.mu.Lock()
+	if err := f.unavailable(); err != nil {
+		f.mu.Unlock()
+		return nil, err
+	}
+	gone := f.gone
 	f.subs = append(f.subs, ch)
 	ch <- runner.Event{Kind: "snapshot"}
 	f.mu.Unlock()
 	go func() {
-		<-ctx.Done()
+		select {
+		case <-ctx.Done():
+		case <-gone:
+		}
 		f.mu.Lock()
 		for i, s := range f.subs {
 			if s == ch {

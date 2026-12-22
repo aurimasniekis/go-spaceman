@@ -6,7 +6,9 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"sync"
 	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/runner"
@@ -39,7 +41,7 @@ type terminal struct {
 }
 
 func (r *Runner) proc(t terminal) runner.Process {
-	p := runner.Process{ID: t.Address, Name: t.Name, CoreID: r.c.hello.Core.ID, PID: t.PID, State: runner.State(t.State),
+	p := runner.Process{ID: t.Address, Name: t.Name, CoreID: r.coreID, PID: t.PID, State: runner.State(t.State),
 		ExitCode: t.ExitCode, Created: time.UnixMilli(t.CreatedMs).UTC(), Labels: t.Labels, Turn: t.Turn, Cols: t.Cols, Rows: t.Rows,
 		Argv: t.Argv}
 	if p.Labels == nil {
@@ -65,17 +67,47 @@ func (r *Runner) proc(t terminal) runner.Process {
 	return p
 }
 
-// Runner implements runner.Runner over one Client.
-type Runner struct{ c *Client }
+// Runner implements runner.Runner over a connection to one core. A Runner from New ends with its connection; one from
+// NewReconnecting replaces a lost connection (reconnect.go).
+type Runner struct {
+	// coreID is the core every address this Runner handed out belongs to; it never changes (reconnect.go).
+	coreID string
+	stop   context.CancelFunc // ends the reconnect loop; nil without one
+
+	mu     sync.Mutex
+	c      *Client
+	closed bool
+}
 
 // New wraps a connected client.
-func New(c *Client) *Runner { return &Runner{c: c} }
+func New(c *Client) *Runner { return &Runner{c: c, coreID: c.hello.Core.ID} }
 
-// Client returns the underlying connection.
-func (r *Runner) Client() *Client { return r.c }
+// client returns the current connection. While the core is away it is the lost one, whose calls fail at once with
+// runner.ErrUnavailable.
+func (r *Runner) client() *Client {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.c
+}
 
-// Close closes the connection (running programs keep running; herdr-core owns them).
-func (r *Runner) Close() error { return r.c.Close() }
+func (r *Runner) call(ctx context.Context, method string, params, out any) error {
+	return r.client().Call(ctx, method, params, out)
+}
+
+// Version implements runner.Versioned: the version of the core this Runner is, or was last, connected to.
+func (r *Runner) Version() string { return r.client().hello.Version }
+
+// Close closes the connection and stops reconnecting (running programs keep running; herdr-core owns them).
+func (r *Runner) Close() error {
+	if r.stop != nil {
+		r.stop()
+	}
+	r.mu.Lock()
+	r.closed = true
+	c := r.c
+	r.mu.Unlock()
+	return c.Close()
+}
 
 func kind(err error) string {
 	var re *RPCError
@@ -118,7 +150,7 @@ func (r *Runner) Start(ctx context.Context, s runner.Spec) (*runner.Process, err
 		params["no_parent"] = true
 	}
 	var t terminal
-	if err := r.c.Call(ctx, "terminal.run", params, &t); err != nil {
+	if err := r.call(ctx, "terminal.run", params, &t); err != nil {
 		return nil, mapErr(err)
 	}
 	p := r.proc(t)
@@ -128,7 +160,7 @@ func (r *Runner) Start(ctx context.Context, s runner.Spec) (*runner.Process, err
 // Get returns one terminal.
 func (r *Runner) Get(ctx context.Context, id string) (*runner.Process, error) {
 	var t terminal
-	if err := r.c.Call(ctx, "terminal.get", map[string]any{"terminal": id}, &t); err != nil {
+	if err := r.call(ctx, "terminal.get", map[string]any{"terminal": id}, &t); err != nil {
 		return nil, mapErr(err)
 	}
 	p := r.proc(t)
@@ -144,7 +176,7 @@ func (r *Runner) List(ctx context.Context, labels map[string]string, all bool) (
 	if len(labels) > 0 {
 		params["labels"] = labels
 	}
-	if err := r.c.Call(ctx, "terminal.list", params, &out); err != nil {
+	if err := r.call(ctx, "terminal.list", params, &out); err != nil {
 		return nil, mapErr(err)
 	}
 	ps := make([]runner.Process, 0, len(out.Terminals))
@@ -157,7 +189,7 @@ func (r *Runner) List(ctx context.Context, labels map[string]string, all bool) (
 // Kill ends the program (hangup, terminate, kill).
 func (r *Runner) Kill(ctx context.Context, id string) (*runner.Process, error) {
 	var t terminal
-	if err := r.c.Call(ctx, "terminal.kill", map[string]any{"terminal": id}, &t); err != nil {
+	if err := r.call(ctx, "terminal.kill", map[string]any{"terminal": id}, &t); err != nil {
 		return nil, mapErr(err)
 	}
 	p := r.proc(t)
@@ -169,7 +201,7 @@ func (r *Runner) Interrupt(ctx context.Context, id string) (string, error) {
 	var out struct {
 		Outcome string `json:"outcome"`
 	}
-	if err := r.c.Call(ctx, "terminal.interrupt", map[string]any{"terminal": id}, &out); err != nil {
+	if err := r.call(ctx, "terminal.interrupt", map[string]any{"terminal": id}, &out); err != nil {
 		return "", mapErr(err)
 	}
 	return out.Outcome, nil
@@ -192,10 +224,10 @@ func (r *Runner) Interrupt(ctx context.Context, id string) (string, error) {
 func (r *Runner) Send(ctx context.Context, id, text string, gate runner.Gate) error {
 	params := map[string]any{"terminal": id, "text": text}
 	if gate == runner.GateNone {
-		return mapErr(r.c.Call(ctx, "terminal.send", params, nil))
+		return mapErr(r.call(ctx, "terminal.send", params, nil))
 	}
 	params["if"] = "idle"
-	err := r.c.Call(ctx, "terminal.send", params, nil)
+	err := r.call(ctx, "terminal.send", params, nil)
 	if kind(err) != "status_mismatch" {
 		return mapErr(err)
 	}
@@ -210,7 +242,7 @@ func (r *Runner) Send(ctx context.Context, id, text string, gate runner.Gate) er
 	default:
 		return mapErr(err)
 	}
-	return mapErr(r.c.Call(ctx, "terminal.send", params, nil))
+	return mapErr(r.call(ctx, "terminal.send", params, nil))
 }
 
 // ReadScreen returns the terminal's visible screen (terminal.read with no history lines, docs/contracts/herdr-core.md).
@@ -218,7 +250,7 @@ func (r *Runner) ReadScreen(ctx context.Context, id string) (string, error) {
 	var out struct {
 		Text string `json:"text"`
 	}
-	if err := r.c.Call(ctx, "terminal.read", map[string]any{"terminal": id, "lines": 0}, &out); err != nil {
+	if err := r.call(ctx, "terminal.read", map[string]any{"terminal": id, "lines": 0}, &out); err != nil {
 		return "", mapErr(err)
 	}
 	return out.Text, nil
@@ -226,17 +258,17 @@ func (r *Runner) ReadScreen(ctx context.Context, id string) (string, error) {
 
 // Keys presses named keys (terminal.keys). The core applies the same quiet rule as send: keys wait while a person types.
 func (r *Runner) Keys(ctx context.Context, id string, keys []string) error {
-	return mapErr(r.c.Call(ctx, "terminal.keys", map[string]any{"terminal": id, "keys": keys}, nil))
+	return mapErr(r.call(ctx, "terminal.keys", map[string]any{"terminal": id, "keys": keys}, nil))
 }
 
 // Remove deletes a finished terminal record.
 func (r *Runner) Remove(ctx context.Context, id string) error {
-	return mapErr(r.c.Call(ctx, "terminal.rm", map[string]any{"terminal": id}, nil))
+	return mapErr(r.call(ctx, "terminal.rm", map[string]any{"terminal": id}, nil))
 }
 
 // Label sets labels ("" values remove keys).
 func (r *Runner) Label(ctx context.Context, id string, labels map[string]string) error {
-	return mapErr(r.c.Call(ctx, "terminal.label", map[string]any{"terminal": id, "labels": labels}, nil))
+	return mapErr(r.call(ctx, "terminal.label", map[string]any{"terminal": id, "labels": labels}, nil))
 }
 
 // Attach opens an output stream. Observers never resize the terminal and their input is discarded (S-3).
@@ -248,11 +280,12 @@ func (r *Runner) Attach(ctx context.Context, id string, observe bool, cols, rows
 		Channel  uint32   `json:"channel"`
 		Terminal terminal `json:"terminal"`
 	}
-	if err := r.c.Call(ctx, "terminal.attach", map[string]any{"terminal": id, "cols": cols, "rows": rows, "observe": observe}, &out); err != nil {
+	c := r.client() // the channel belongs to the connection that answered
+	if err := c.Call(ctx, "terminal.attach", map[string]any{"terminal": id, "cols": cols, "rows": rows, "observe": observe}, &out); err != nil {
 		return nil, nil, mapErr(err)
 	}
 	p := r.proc(out.Terminal)
-	return &stream{ch: r.c.takeChannel(out.Channel)}, &p, nil
+	return &stream{ch: c.takeChannel(out.Channel)}, &p, nil
 }
 
 // Takeover attaches interactively (observe false) at the terminal's current size on a dedicated connection to the same
@@ -260,7 +293,8 @@ func (r *Runner) Attach(ctx context.Context, id string, observe bool, cols, rows
 // client-side detach frame is not part of the verified protocol, so the stream's Close ends the whole connection
 // (S-5, docs/contracts/herdr-core.md).
 func (r *Runner) Takeover(ctx context.Context, id string) (runner.Stream, *runner.Process, error) {
-	if r.c.socket == "" {
+	socket := r.client().socket
+	if socket == "" {
 		return nil, nil, errors.New("hc: takeover needs a dialed client")
 	}
 	cur, err := r.Get(ctx, id)
@@ -270,17 +304,20 @@ func (r *Runner) Takeover(ctx context.Context, id string) (runner.Stream, *runne
 	if cur.State != runner.StateLive {
 		return nil, nil, runner.ErrFinished
 	}
-	c, err := Dial(ctx, r.c.socket)
+	c, err := Dial(ctx, socket)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, unavailable(err)
 	}
-	sub := &Runner{c: c}
+	if id := c.hello.Core.ID; id != r.coreID {
+		_ = c.Close()
+		return nil, nil, unavailable(fmt.Errorf("%w: %s, was %s", ErrCoreChanged, id, r.coreID))
+	}
+	sub := New(c)
 	st, p, err := sub.Attach(ctx, id, false, cur.Cols, cur.Rows)
 	if err != nil {
 		_ = c.Close()
 		return nil, nil, err
 	}
-	p.CoreID = r.c.hello.Core.ID
 	return &ownedStream{Stream: st, c: c}, p, nil
 }
 
@@ -360,10 +397,11 @@ func (r *Runner) Subscribe(ctx context.Context, labels map[string]string) (<-cha
 		Terminals []terminal `json:"terminals"`
 		Channel   uint32     `json:"channel"`
 	}
-	if err := r.c.Call(ctx, "events.subscribe", params, &out); err != nil {
+	c := r.client() // the channel belongs to the connection that answered
+	if err := c.Call(ctx, "events.subscribe", params, &out); err != nil {
 		return nil, mapErr(err)
 	}
-	ch := r.c.takeChannel(out.Channel)
+	ch := c.takeChannel(out.Channel)
 	events := make(chan runner.Event, 64)
 	snap := make([]runner.Process, 0, len(out.Terminals))
 	for _, t := range out.Terminals {
@@ -434,5 +472,7 @@ func (r *Runner) decodeEvent(line []byte) (runner.Event, bool) {
 var (
 	_ runner.Runner = (*Runner)(nil)
 	_ runner.Screen = (*Runner)(nil)
+
+	_ runner.Versioned = (*Runner)(nil)
 )
 var _ io.Closer = (*Runner)(nil)

@@ -439,6 +439,65 @@ func TestRealNodeEndToEnd(t *testing.T) {
 	t.Logf("run terminal after dead-daemon enforcement: %s", state())
 }
 
+// TestRealCoreRestart (ADR-0127): herdr-core is restarted, then killed, under a live agent. The agent reconnects (and
+// starts the killed core again), the run keeps its terminal and process, its recording goes on after a gap, and a stop
+// still ends it.
+func TestRealCoreRestart(t *testing.T) {
+	e := newEnv(t)
+	_, spaceID, runID := e.launchRun(t)
+	term := e.getRun(spaceID, runID).TerminalID
+	hc := func(args ...string) []byte {
+		t.Helper()
+		cmd := exec.Command("hc", args...)
+		cmd.Env = append(cleanEnv(), "HC_SESSION="+e.session, "HC_SOCKET="+e.socket, "XDG_STATE_HOME="+e.hcHome+"/state", "XDG_CONFIG_HOME="+e.hcHome+"/config")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("hc %v: %v\n%s", args, err, out)
+		}
+		return out
+	}
+	pid := func(args ...string) int {
+		t.Helper()
+		var s struct{ PID int }
+		if out := hc(args...); json.Unmarshal(out, &s) != nil || s.PID <= 1 {
+			t.Fatalf("hc %v: no pid in %s", args, out)
+		}
+		return s.PID
+	}
+	program := pid("get", term, "--json")
+	gaps := func() (n int) {
+		res, err := recording.Read(filepath.Join(e.dir, "agent", "runs", runID, "recording"), 0)
+		if err != nil {
+			return 0
+		}
+		for _, r := range res.Records {
+			if r.Kind == recording.KindGap && r.Why == "reattach" {
+				n++
+			}
+		}
+		return n
+	}
+	for i, how := range []string{"restart", "kill"} {
+		if how == "restart" {
+			hc("server", "restart")
+		} else {
+			must(t, syscall.Kill(pid("server", "start", "--json"), syscall.SIGKILL))
+		}
+		eventually(t, 20*time.Second, "recording goes on after "+how, func() bool { return gaps() == i+1 })
+		if x := e.getRun(spaceID, runID); x.Observed != "running" || x.TerminalID != term {
+			t.Fatalf("after %s: run %+v, want running on %s", how, x, term)
+		}
+		if p := pid("get", term, "--json"); p != program {
+			t.Fatalf("after %s: the program has PID %d, want %d", how, p, program)
+		}
+	}
+	if n := e.hcTerminals(t, "spaceman.run="+runID); n != 1 {
+		t.Fatalf("herdr-core terminals for the run = %d, want 1", n)
+	}
+	e.api("POST", "/spaces/"+spaceID+"/runs/"+runID+"/stop", map[string]any{"mode": "kill"}, nil)
+	eventually(t, 20*time.Second, "the run stops", func() bool { return e.getRun(spaceID, runID).Observed == "exited" })
+}
+
 // TestRealDisconnectEnforcement (SM-NODE-007): central goes away while the agent stays up. The agent starts nothing new
 // and, for a space with disconnect policy "kill", ends its run after lease + grace. When central returns, the run is
 // reported ended and is not relaunched.
