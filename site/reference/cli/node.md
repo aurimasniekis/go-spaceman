@@ -2,12 +2,13 @@
 
 # spaceman node
 
-Nodes: list, enroll, edit, disable, enable and revoke.
+Nodes: list, enroll, edit, set capacity, disable, enable and revoke.
 
 Aliases: `nodes`.
 
 | Subcommand | Description |
 |---|---|
+| [`spaceman node clear-capacity`](#spaceman-node-clear-capacity) | Remove a node's capacity override: the agent's own setting applies again |
 | [`spaceman node create`](#spaceman-node-create) | Register a node and issue its one-time enrollment token |
 | [`spaceman node disable`](#spaceman-node-disable) | Disable a node (no new runs; its lease stays) |
 | [`spaceman node disk-usage`](#spaceman-node-disk-usage) | A node's disk usage: file system, node-level categories and the total per space (latest scan, not live) |
@@ -16,7 +17,22 @@ Aliases: `nodes`.
 | [`spaceman node get`](#spaceman-node-get) | Show a node (ID or name) |
 | [`spaceman node list`](#spaceman-node-list) | List nodes |
 | [`spaceman node revoke`](#spaceman-node-revoke) | Revoke a node permanently (its credentials stop working) |
+| [`spaceman node set-capacity`](#spaceman-node-set-capacity) | Override how many worker and diagnostic runs a node takes (1-256) |
 | [`spaceman node update`](#spaceman-node-update) | Edit a node's name, description and labels (only the flags given change) |
+
+## spaceman node clear-capacity
+
+Remove a node's capacity override: the agent's own setting applies again.
+
+```sh
+spaceman node clear-capacity <node> [flags]
+```
+
+API: `get-node`, `set-node-capacity` ([HTTP API](../api)).
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--if-match` | string |  | expected object version (from an earlier read); default: the version read just before the change |
 
 ## spaceman node create
 
@@ -123,6 +139,22 @@ API: `set-node-state` ([HTTP API](../api)).
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--yes` | bool |  | confirm: revoke the node permanently |
+
+## spaceman node set-capacity
+
+Override how many worker and diagnostic runs a node takes (1-256).
+
+Sets the capacity central admits launches against, in place of the agent's capacity setting. Running runs are not stopped.
+
+```sh
+spaceman node set-capacity <node> <capacity> [flags]
+```
+
+API: `get-node`, `set-node-capacity` ([HTTP API](../api)).
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--if-match` | string |  | expected object version (from an earlier read); default: the version read just before the change |
 
 ## spaceman node update
 

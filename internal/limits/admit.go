@@ -111,6 +111,23 @@ func (svc *Service) Admit(ctx context.Context, tx *store.Tx, a fleet.Admission) 
 	return nil
 }
 
+// NodeFree returns how many more worker and diagnostic runs the node takes before Admit refuses one for its capacity,
+// over every space on it. capped is false for a node without a capacity.
+func (svc *Service) NodeFree(ctx context.Context, nodeID string) (free int64, capped bool, err error) {
+	q := svc.s.R()
+	capacity, err := q.GetNodeCapacity(ctx, nodeID)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && capacity <= 0 {
+		return 0, false, nil
+	} else if err != nil {
+		return 0, false, err
+	}
+	onNode, err := q.ListLiveWorkRunsOnNode(ctx, nodeID)
+	if err != nil {
+		return 0, false, err
+	}
+	return max(capacity-int64(len(onNode)), 0), true, nil
+}
+
 // Budget states.
 const (
 	BudgetNone     = "none"

@@ -15,7 +15,7 @@ beforeEach(() => {
 
 function node(p: Partial<Node>, harnesses: Node['capabilities']['harnesses']): Node {
   return {
-    id: 'nod_1', name: 'n1', description: '', state: 'active', labels: {}, protocol_minor: 11, capacity: 4, connected: true, version: 1,
+    id: 'nod_1', name: 'n1', description: '', state: 'active', labels: {}, protocol_minor: 11, capacity: 4, reported_capacity: 4, connected: true, version: 1,
     created_at: '2026-11-01T00:00:00Z', capabilities_updated_at: '2026-11-13T11:50:00Z',
     capabilities: { os: 'linux', arch: 'amd64', features: [], runner: { kind: 'herdr-core', version: '0.4.0', core_id: 'c' }, harnesses },
     ...p,

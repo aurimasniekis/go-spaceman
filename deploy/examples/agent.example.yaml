@@ -26,6 +26,7 @@ harness:
 
 # management_listen is accepted but the agent serves no health endpoint yet (docs/LIMITATIONS.md).
 capacity: 4                                    # concurrent runs this node accepts
+instance_retention: 24h                        # delete an ended instance's folder after this long; 0 keeps them all
 
 log:
   level: info

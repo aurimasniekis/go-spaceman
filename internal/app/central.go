@@ -48,6 +48,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/human"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/inbox"
+	"github.com/aurimasniekis/go-spaceman/internal/instanceprune"
 	"github.com/aurimasniekis/go-spaceman/internal/kb"
 	"github.com/aurimasniekis/go-spaceman/internal/keyring"
 	"github.com/aurimasniekis/go-spaceman/internal/limits"
@@ -572,6 +573,7 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 	c.Supervisor.Inbox = c.Inbox
 	// Control lifecycle (ADR-0056): started for waiting work, stopped after its idle time.
 	c.Supervisor.Limit = func(ctx context.Context, spaceID, key string) int64 { return c.Limits.Value(ctx, nil, spaceID, key) }
+	c.Supervisor.NodeFree = c.Limits.NodeFree
 	c.Supervisor.ControlRole = c.Catalog.ControlRole
 	c.Supervisor.RoleName = c.Catalog.CurrentRoleName
 	c.Watchdog = control.NewWatchdog(c.Supervisor)
@@ -627,6 +629,7 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 	c.Fleet.Hub().RepoStatus = c.Repos.OnStatus
 	c.DiskUsage = diskusage.New(st, diskusage.Options{Clock: o.Clock, Log: obs.Component(log, "diskusage")})
 	c.Fleet.Hub().DiskUsage = c.DiskUsage.OnReport
+	c.Fleet.Hub().InstancePrune = instanceprune.New(st, obs.Component(log, "instanceprune")).Check
 	c.Worktrees = worktrees.New(st, c.Audit, c.Fleet, c.Repos, c.Queue, o.Clock, obs.Component(log, "worktrees"))
 	c.Worktrees.Control = c.Messages
 	c.Fleet.Hub().WorktreeRemoved = c.Worktrees.OnRemoved

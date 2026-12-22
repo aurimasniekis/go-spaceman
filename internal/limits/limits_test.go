@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -219,10 +220,55 @@ func TestAdmissionPoolsAndCapacity(t *testing.T) {
 	if err := f.admit("spc_b", "worker"); apperr.CodeOf(err) != apperr.CodeRateLimited || !strings.Contains(err.Error(), "capacity is 4") {
 		t.Fatalf("node capacity: %v", err)
 	}
+	if free, capped, err := f.svc.NodeFree(f.ctx, "nod_1"); err != nil || !capped || free != 0 {
+		t.Fatalf("full node: free %d capped %v: %v", free, capped, err)
+	}
+	if _, capped, err := f.svc.NodeFree(f.ctx, "nod_none"); err != nil || capped {
+		t.Fatalf("unknown node: capped %v: %v", capped, err)
+	}
 	// Ended runs free their slot.
 	f.exec(`UPDATE runs SET desired = 'stopped', observed = 'exited' WHERE space_id = 'spc_b' AND kind = 'worker'`)
 	if err := f.admit("spc_b", "worker"); err != nil {
 		t.Fatalf("after runs ended: %v", err)
+	}
+	if free, capped, err := f.svc.NodeFree(f.ctx, "nod_1"); err != nil || !capped || free != 2 {
+		t.Fatalf("after runs ended: free %d capped %v: %v", free, capped, err)
+	}
+	f.exec(`UPDATE nodes SET capacity = 0 WHERE id = 'nod_1'`)
+	if _, capped, err := f.svc.NodeFree(f.ctx, "nod_1"); err != nil || capped {
+		t.Fatalf("node without a capacity: capped %v: %v", capped, err)
+	}
+}
+
+// SM-LIMIT-001: a node's capacity override replaces the reported capacity in admission, NodeFree, the refusal and the
+// space's limits view. Below the live runs it only refuses new ones; cleared, the reported value applies again.
+func TestAdmissionUsesCapacityOverride(t *testing.T) {
+	f := newFx(t)
+	f.run("spc_a", "worker")
+	f.run("spc_b", "worker")
+	f.exec(`UPDATE nodes SET capacity_override = 1 WHERE id = 'nod_1'`)
+	if err := f.admit("spc_a", "worker"); apperr.CodeOf(err) != apperr.CodeRateLimited || !strings.Contains(err.Error(), "capacity is 1") {
+		t.Fatalf("below the live runs: %v", err)
+	}
+	if free, capped, err := f.svc.NodeFree(f.ctx, "nod_1"); err != nil || !capped || free != 0 {
+		t.Fatalf("below the live runs: free %d capped %v: %v", free, capped, err)
+	}
+	if len(f.stopped) != 0 {
+		t.Fatalf("stopped %v", f.stopped)
+	}
+	eff, err := f.svc.Effective(f.ctx, "spc_a")
+	must(t, err)
+	if i := slices.IndexFunc(eff.Related, func(r Related) bool { return r.Key == "node_capacity" }); i < 0 || !strings.HasPrefix(eff.Related[i].Value, "1 ") {
+		t.Fatalf("related %+v", eff.Related)
+	}
+	f.exec(`UPDATE nodes SET capacity_override = 6 WHERE id = 'nod_1'`)
+	if free, _, err := f.svc.NodeFree(f.ctx, "nod_1"); err != nil || free != 4 {
+		t.Fatalf("raised: free %d: %v", free, err)
+	}
+	must(t, f.admit("spc_a", "worker"))
+	f.exec(`UPDATE nodes SET capacity_override = NULL WHERE id = 'nod_1'`)
+	if free, _, err := f.svc.NodeFree(f.ctx, "nod_1"); err != nil || free != 2 {
+		t.Fatalf("cleared: free %d: %v", free, err)
 	}
 }
 

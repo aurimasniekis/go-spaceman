@@ -6,8 +6,50 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Added
+
+- **A node's worker capacity can be set from central.** Admins can override the capacity a node's agent reports, on the
+  **Nodes** page or with `spaceman node set-capacity <node> <n>` and `clear-capacity` (1 to 256, audited). Admission,
+  the control watchdog, the node list and the refusal messages use the override at once; a hello does not replace it,
+  and clearing it restores the reported value. Lowering it stops no running work. The node list's `capacity` is now the
+  effective value, next to the new `reported_capacity` and `capacity_override`. Migration 0082 adds a nullable column;
+  the node protocol and agents are unchanged.
+- **The node agent deletes the folders of ended agent instances (ADR-0126).** Every new instance leaves a folder with its
+  harness configuration, caches and local transcripts on the node, and nothing removed it. **On by default:** once an
+  instance's last run ended more than 24 hours ago, its folder is deleted. Set `instance_retention` in the node agent's
+  configuration to change that (1 hour to 1 year), or to 0 **before upgrading the agent** to keep every folder. The first
+  pass runs 10 to 20 minutes after the agent starts, then hourly. A
+  pass deletes at most 50 folders, slowly and at idle I/O priority, so a backlog clears over several hours, and logs the
+  folders and bytes removed. The node asks central first and keeps the folder on any doubt: instances that may run again,
+  transcripts, recordings and role memory central does not hold in full, transcripts over 64 MiB, Codex sessions and
+  transcripts a scheduled dream has not read are kept. A deleted instance's old conversation can't be resumed, and the
+  transcripts of Claude Code's subagents, which are never uploaded, go with the folder. Node protocol minor 21: the
+  deletion starts once both central and the node agent are upgraded. No migration.
+
+### Changed
+
+- **Claude Code runs no longer copy the official plugin marketplace into each instance.** Every new instance got its own
+  `claude/plugins/marketplaces/claude-plugins-official`, about 23 MB, which adds up to gigabytes in a busy space. The
+  node agent now sets `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1` in every Claude Code run, and its launcher
+  shim lets that one `CLAUDE_CODE_*` variable through. SpaceMan's skills are not affected, and a plugin a profile enables
+  from that marketplace is still installed. Existing copies stay until their instance folder is removed. It takes effect
+  once the **node agent** is upgraded.
+
 ### Fixed
 
+- **A restarted control follows its role's and profile's model and settings.** Control auto-start, the supervisor's
+  restart and the resume after a usage limit named the model and harness settings the previous run had *resolved to*, so
+  after a profile moved to another model, control kept the old one while new workers took the new one. They now carry only
+  what a launch chose over the role and profile (recorded as `model_override` and `settings_override` in a run's
+  `launch`), and resolve everything else afresh, also when they resume the session. Runs launched by an earlier version
+  record no override: after the upgrade an already pinned control takes the current model at its next start, and a model
+  or setting a person chose at such a launch has to be chosen again. Central only.
+- **The control watchdog counts the node's shared capacity.** It worked out free worker slots from the space's own
+  `max_concurrent_runs` only, so on a node filled by other spaces it kept reminding control of ready tasks that
+  `worker_launch` then refused. Free slots are now the smaller of the space's and the node's. While the node is full,
+  ready tasks wake nobody (`spaceman space watchdog` shows `node_full` when nothing else waits), and control is reminded
+  from the first pass that finds room. A control that finished no turn since its last reminder keeps its reminder count
+  while the node is full, so it is still escalated on a node that keeps filling and freeing. Central only.
 - **A tool call made while the node agent restarts waits for it.** The run's MCP bridge retries for up to 60 seconds
   while the agent is away or has not reached central yet, then fails with a clear error. A call that was already sent is
   never repeated. Hooks and the status line do not wait.

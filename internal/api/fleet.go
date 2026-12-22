@@ -21,6 +21,7 @@ var FleetRules = map[string]Rule{
 	"reissue-enrollment": StepUp(authz.NodeEnroll),
 	"set-node-state":     StepUp(authz.NodeWrite),
 	"update-node":        Global(authz.NodeWrite),
+	"set-node-capacity":  Global(authz.NodeWrite),
 
 	"list-spaces":     FilteredRead(),
 	"create-space":    Global(authz.SpaceCreate),
@@ -143,6 +144,27 @@ func RegisterFleet(f *fleet.Service) func(api huma.API, d *Deps) {
 				n, err := f.UpdateNode(ctx, Actor(ctx), in.NodeID, v, in.Body)
 				if err != nil {
 					return nil, d.fail(ctx, "nodes.update", err)
+				}
+				return &struct{ Body *fleet.Node }{Body: n}, nil
+			})
+		huma.Register(api, huma.Operation{OperationID: "set-node-capacity", Method: http.MethodPut, Path: "/nodes/{node_id}/capacity",
+			Summary: "Set or clear a node's capacity override",
+			Description: "capacity_override replaces the capacity the node's agent reports, for every new launch; null clears it. Running " +
+				"runs are never stopped. Audited.", Tags: tags},
+			func(ctx context.Context, in *struct {
+				NodePath
+				IfMatch
+				Body struct {
+					CapacityOverride *int64 `json:"capacity_override" required:"true" nullable:"true" minimum:"1" maximum:"256"`
+				}
+			}) (*struct{ Body *fleet.Node }, error) {
+				v, err := in.Version()
+				if err != nil {
+					return nil, d.fail(ctx, "nodes.set_capacity", err)
+				}
+				n, err := f.SetNodeCapacity(ctx, Actor(ctx), in.NodeID, v, in.Body.CapacityOverride)
+				if err != nil {
+					return nil, d.fail(ctx, "nodes.set_capacity", err)
 				}
 				return &struct{ Body *fleet.Node }{Body: n}, nil
 			})

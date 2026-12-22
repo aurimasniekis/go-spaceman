@@ -1592,6 +1592,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/nodes/{node_id}/capacity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set or clear a node's capacity override
+         * @description capacity_override replaces the capacity the node's agent reports, for every new launch; null clears it. Running runs are never stopped. Audited.
+         */
+        put: operations["set-node-capacity"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/nodes/{node_id}/disk-usage": {
         parameters: {
             query?: never;
@@ -7562,9 +7582,15 @@ export interface components {
             account_ref?: string;
             gateway?: components["schemas"]["FleetGatewaySpec"];
             model?: string;
+            /** @description The model the launch chose over the role and profile; absent when they decided it */
+            model_override?: string;
             /** @description Omitted from run lists unless include=prompt */
             prompt?: string;
             settings?: {
+                [key: string]: string;
+            };
+            /** @description The harness settings the launch chose over the role and profile; absent when they decided them */
+            settings_override?: {
                 [key: string]: string;
             };
             /** @description Omitted from run lists unless include=prompt */
@@ -7670,6 +7696,11 @@ export interface components {
             capabilities_updated_at?: string;
             /** Format: int64 */
             capacity: number;
+            /**
+             * Format: int64
+             * @description Set by an admin in place of the reported capacity
+             */
+            capacity_override?: number;
             connected: boolean;
             /** Format: date-time */
             created_at: string;
@@ -7687,6 +7718,11 @@ export interface components {
             name: string;
             /** Format: int64 */
             protocol_minor: number;
+            /**
+             * Format: int64
+             * @description The agent's capacity setting from its last hello; 0 until it connects
+             */
+            reported_capacity: number;
             /** @enum {string} */
             state: "pending" | "active" | "disabled" | "revoked";
             /** Format: int64 */
@@ -12421,6 +12457,16 @@ export interface components {
             /** @enum {string} */
             status: "new" | "in_progress" | "deferred" | "rejected" | "done";
         };
+        "Set-node-capacityRequest": {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/Set-node-capacityRequest.json
+             */
+            readonly $schema?: string;
+            /** Format: int64 */
+            capacity_override: number | null;
+        };
         "Set-node-stateRequest": {
             /**
              * Format: uri
@@ -13128,7 +13174,7 @@ export interface components {
             checked_at?: string;
             control_run?: string;
             escalated: boolean;
-            /** @description Why the last pass left the space alone (off, space_not_active, no_live_control, taken_over, usage_limit, waiting_for_person, busy, no_backlog, recently_active); empty while the watchdog is reminding */
+            /** @description Why the last pass left the space alone (off, space_not_active, no_live_control, taken_over, usage_limit, waiting_for_person, busy, no_backlog, node_full, recently_active); empty while the watchdog is reminding */
             guard?: string;
             /** Format: date-time */
             last_activity?: string;
@@ -17751,6 +17797,44 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["FleetUpdateNodeInput"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetNode"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "set-node-capacity": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The resource version this update was based on, as "<version>" (required) */
+                "If-Match"?: string;
+            };
+            path: {
+                node_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Set-node-capacityRequest"];
             };
         };
         responses: {

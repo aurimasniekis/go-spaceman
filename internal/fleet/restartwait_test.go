@@ -14,7 +14,7 @@ func (e *parkEnv) running(id, kind, desired string, turn int) {
 	e.exec(`INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, turn, desired, observed, launch_json,
 		created_at, created_by, updated_at, observed_at)
 		VALUES (?, 'spc_a', 'nod_1', 1, ?, 'implementor', 'claude-code', ?, ?, ?, ?, 'running', ?, 0, 't', 0, 0)`,
-		id, kind, e.instance(id), "ses_"+id, turn, desired, `{"prompt":"do the task","model":"m1"}`)
+		id, kind, e.instance(id), "ses_"+id, turn, desired, `{"prompt":"do the task","model":"m1","model_override":"m1"}`)
 }
 
 // An agent restart stops a wanted worker run: it is resumed on the same instance with --resume of its session, its task

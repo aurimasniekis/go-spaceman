@@ -74,6 +74,12 @@ sudo systemctl daemon-reload
 sudo systemctl start spaceman-agent
 ```
 
+::: warning Ended instances' folders are deleted
+A node agent with [`instance_retention`](/guide/retention#ended-instances-folders-on-the-node) support deletes the folders of
+ended agent instances, **on by default**. The first pass runs 10 to 20 minutes after the agent starts. To keep every folder,
+set `instance_retention: 0` in the agent's configuration **before** you upgrade it.
+:::
+
 Upgrade herdr-core and the harnesses separately, on your own schedule. The node reports their versions to central in
 its capability inventory.
 

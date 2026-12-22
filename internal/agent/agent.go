@@ -84,6 +84,9 @@ type Options struct {
 	// DiskUsage configures the disk usage measurement (ADR-0121, diskusage.go); nil leaves it out entirely (no scan, no
 	// report), which is what tests that do not exercise it get.
 	DiskUsage *DiskUsageOptions
+	// InstancePrune configures the deletion of ended instances' folders (ADR-0126, instanceprune.go); nil or a zero
+	// retention deletes nothing.
+	InstancePrune *InstancePruneOptions
 }
 
 // Agent is a running node agent.
@@ -285,6 +288,10 @@ type Agent struct {
 	stopScans      map[string]time.Time
 	// disk is the disk usage measurement (diskusage.go).
 	disk diskState
+	// pruneAsks are the instance.prune_check messages waiting for central's verdict, by check ID (instanceprune.go),
+	// guarded by mu. beforeStage, when set (tests), runs before an instance's folder is checked and set aside.
+	pruneAsks   map[string]chan proto.InstancePruneVerdict
+	beforeStage func(instanceID string)
 }
 
 // agentMaxMinor is the newest protocol minor this agent implements, advertised in the hello. It is a literal on purpose:
@@ -294,8 +301,9 @@ type Agent struct {
 // (attachment.stage parts of spaceman_attachment_upload, upload.go). 18 is proto.MinorUsageAck (final usage reports
 // journaled and sent again until usage.ack, usagefinal.go). 19 is proto.MinorRecordingGone (a recording.ack with gone
 // ends the run's shipping, recordingGoneLocked in record.go). 20 is proto.MinorDiskUsage (disk.usage reports of the
-// node's disk usage scan, diskusage.go).
-const agentMaxMinor = 20
+// node's disk usage scan, diskusage.go). 21 is proto.MinorInstancePrune (the node asks central before it deletes an ended
+// instance's folder, instanceprune.go).
+const agentMaxMinor = 21
 
 // helloMaxMinor is the minor the hello advertises; a variable only so a test can tell it apart from proto.MaxMinor.
 var helloMaxMinor = agentMaxMinor
@@ -414,6 +422,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.goTrack(func() { a.capsLoop(ctx) })
 	a.goTrack(func() { a.diskLoop(ctx) })
 	go a.pruneLoop(ctx)
+	a.goTrack(func() { a.instancePruneLoop(ctx) })
 	go func() {
 		if err := a.ServeBridge(ctx); err != nil {
 			a.log.Warn("mcp bridge socket", obs.Err(err))
@@ -730,6 +739,11 @@ func (a *Agent) session(ctx context.Context) error {
 			var ack proto.UsageAck
 			if err := env.Decode(&ack); err == nil {
 				go a.track(func() { a.usageAcked(context.WithoutCancel(ctx), ack) })
+			}
+		case proto.TypeInstancePruneVerdict:
+			var v proto.InstancePruneVerdict
+			if err := env.Decode(&v); err == nil {
+				a.instancePruneVerdict(v)
 			}
 		case proto.TypeMemoryFlush:
 			var req proto.MemoryFlush

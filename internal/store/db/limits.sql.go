@@ -36,9 +36,10 @@ func (q *Queries) CountRunToolCall(ctx context.Context, arg CountRunToolCallPara
 }
 
 const getNodeCapacity = `-- name: GetNodeCapacity :one
-SELECT capacity FROM nodes WHERE id = ?
+SELECT CAST(COALESCE(capacity_override, capacity) AS INTEGER) AS capacity FROM nodes WHERE id = ?
 `
 
+// The effective capacity: the admin's override, else what the node last reported.
 func (q *Queries) GetNodeCapacity(ctx context.Context, id string) (int64, error) {
 	row := q.db.QueryRowContext(ctx, getNodeCapacity, id)
 	var capacity int64
