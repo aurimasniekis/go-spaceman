@@ -566,6 +566,9 @@ func (h *Hub) run(ctx context.Context, s *session, ip string) error {
 			CapabilitiesJson: caps, Capacity: int64(hello.Capacity), Now: sql.NullInt64{Int64: tx.NowMicros(), Valid: true}, LastIp: ip, ID: s.nodeID}); err != nil {
 			return err
 		}
+		if err := svc.recordHarnessChange(ctx, tx, prev, caps); err != nil {
+			return err
+		}
 		// A node reported offline is back: fleet.node.connected (ADR-0108).
 		if err := svc.nodeRecoveredTx(ctx, tx, prev); err != nil {
 			return err

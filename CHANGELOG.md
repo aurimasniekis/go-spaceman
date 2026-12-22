@@ -10,8 +10,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 - **A run says when a restart would change it (ADR-0127).** Run reads of the API, `spaceman run list` and the run page
   list `restart_needed` on a live run: `harness_version`, `model`, `settings`, `prompt`, `skills`, `mcp` or `account`
-  (a rotated secret). It only informs; SpaceMan never restarts a run for it. Central only: no migration, and the node
-  protocol and agents are unchanged.
+  (a rotated secret). It only informs; SpaceMan never restarts a run for it. An open run page refreshes it when a node
+  reports a new harness version. Central only: no migration, and the node protocol and agents are unchanged.
 - **Restart one run on purpose.** **Restart** on the run page, `spaceman run restart <run>` and
   `POST /spaces/{space_id}/runs/{run_id}/restart` stop a live run and continue it as a new run of the same instance, with
   its session, worktree and task, so it picks up a new harness version, model, prompt or credential. By default the run is
