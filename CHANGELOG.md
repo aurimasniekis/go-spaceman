@@ -80,6 +80,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   ready tasks wake nobody (`spaceman space watchdog` shows `node_full` when nothing else waits), and control is reminded
   from the first pass that finds room. A control that finished no turn since its last reminder keeps its reminder count
   while the node is full, so it is still escalated on a node that keeps filling and freeing. Central only.
+- **A tool call made while the node agent restarts waits for it.** The run's MCP bridge retries for up to 60 seconds
+  while the agent is away or has not reached central yet, then fails with a clear error. A call that was already sent is
+  never repeated. Hooks and the status line do not wait.
 
 ## [0.1.29] - 2026-12-20
 
