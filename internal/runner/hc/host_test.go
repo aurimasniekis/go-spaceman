@@ -53,6 +53,9 @@ func fakeCLI(args string) error {
 	}
 	switch args {
 	case "server start --json":
+		if _, err := os.Stat(filepath.Join(state, "slow")); err == nil {
+			time.Sleep(500 * time.Millisecond)
+		}
 		if up() {
 			return nil
 		}
@@ -67,6 +70,9 @@ func fakeCLI(args string) error {
 			return nil
 		}
 		b, err := os.ReadFile(filepath.Join(state, "pid"))
+		if errors.Is(err, os.ErrNotExist) {
+			return nil // something listens, but no core of ours
+		}
 		if err != nil {
 			return err
 		}
@@ -107,7 +113,11 @@ func fakeCoreProcess() {
 			if _, err := br.ReadBytes('\n'); err != nil {
 				return
 			}
-			b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 0, "result": Hello{Generation: Generation, Version: "0.0.1", Framed: true, Core: Core{ID: id}}})
+			generation := Generation
+			if b, err := os.ReadFile(filepath.Join(state, "generation")); err == nil {
+				generation, _ = strconv.Atoi(string(b))
+			}
+			b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 0, "result": Hello{Generation: generation, Version: "0.0.1", Framed: true, Core: Core{ID: id}}})
 			_, _ = conn.Write(append(b, '\n'))
 			_, _ = br.WriteTo(discard{})
 		}()
@@ -145,7 +155,7 @@ func (f *fakeHC) state(name string) string {
 
 // kill ends the core without its CLI knowing: a crash.
 func (f *fakeHC) kill() {
-	if pid, err := strconv.Atoi(f.state("pid")); err == nil && f.up() {
+	if pid, err := strconv.Atoi(f.state("pid")); err == nil && f.listening() {
 		_ = syscall.Kill(pid, syscall.SIGKILL)
 	}
 }
@@ -158,6 +168,27 @@ func (f *fakeHC) up() bool {
 		_ = c.Close()
 	}
 	return err == nil
+}
+
+// listening reports whether anything accepts on the socket, whether or not the handshake works.
+func (f *fakeHC) listening() bool {
+	c, err := net.Dial("unix", f.o.Socket)
+	if err == nil {
+		_ = c.Close()
+	}
+	return err == nil
+}
+
+// set writes a state file the fake reads.
+func (f *fakeHC) set(name, value string) {
+	f.t.Helper()
+	dir := filepath.Join(f.o.Home, "state")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 // host runs a runner host; ready is closed once it has its core. A test that crashes the core waits for it first: a crash
@@ -317,9 +348,90 @@ func TestRunHostStopWithoutACore(t *testing.T) {
 	if err := result(t, done); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.state("calls"); got != "server start --json\n" {
+	if got := f.state("calls"); got != "server start --json\nserver stop\n" {
 		t.Fatalf("calls %q", got)
 	}
+}
+
+// A core that fails the handshake is still running (another protocol generation after an upgrade, say): the host stops it.
+func TestRunHostStopsACoreItCannotTalkTo(t *testing.T) {
+	f := newFakeHC(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done, ready := f.host(ctx, time.Minute)
+	wait(t, ready)
+	f.set("generation", strconv.Itoa(Generation+1))
+	cancel()
+	if err := result(t, done); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the core stops with its host", func() bool { return !f.listening() })
+}
+
+// A socket that accepts and never answers doesn't keep the host from its stop signal.
+func TestRunHostStopDuringASilentProbe(t *testing.T) {
+	f := newFakeHC(t)
+	ln, err := net.Listen("unix", f.o.Socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	accepted := make(chan net.Conn, 16)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			select {
+			case accepted <- conn: // held open, never answered
+			default:
+				_ = conn.Close()
+			}
+		}
+	}()
+	if err := os.MkdirAll(filepath.Join(f.o.Home, "state"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done, _ := f.host(ctx, soon)
+	select {
+	case conn := <-accepted:
+		defer conn.Close()
+	case <-time.After(20 * time.Second):
+		t.Fatal("the runner host did not probe the socket")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(probeTimeout - time.Second): // the stop, not the probe's own limit
+		t.Fatal("the runner host ignored its stop")
+	}
+	if got := f.state("calls"); got != "server stop\n" {
+		t.Fatalf("calls %q", got)
+	}
+}
+
+// A stop that arrives during a start lets the start finish, then stops the core: none is left half started.
+func TestRunHostStopDuringAStart(t *testing.T) {
+	f := newFakeHC(t)
+	f.set("slow", "")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done, _ := f.host(ctx, soon)
+	eventually(t, "the start begins", func() bool { return f.state("calls") != "" })
+	cancel()
+	if err := result(t, done); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.state("calls"); got != "server start --json\nserver stop\n" {
+		t.Fatalf("calls %q", got)
+	}
+	eventually(t, "no core is left", func() bool { return !f.listening() })
 }
 
 func TestWaitCoreEndsWithItsContext(t *testing.T) {

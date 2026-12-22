@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"fmt"
 	"log/slog"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,6 +18,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/agent"
 	"github.com/aurimasniekis/go-spaceman/internal/config"
 	"github.com/aurimasniekis/go-spaceman/internal/runner/hc"
+	"github.com/aurimasniekis/go-spaceman/internal/store"
 )
 
 // nodeEnv is a node's configuration in a temporary directory; its `hc` only records that it was called.
@@ -194,4 +197,64 @@ func TestPreflight(t *testing.T) {
 		}
 		want(t, cfg, false, "FAIL  credential", "spaceman-agent enroll")
 	})
+}
+
+// An interrupted check removes its copy of the journal.
+func TestCheckInterruptedRemovesTheJournalCopy(t *testing.T) {
+	cfg, _ := nodeEnv(t, config.RunnerEmbedded)
+	journal := filepath.Join(cfg.DataDir, "journal")
+	j, err := agent.OpenJournal(t.Context(), journal, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// An exclusive lock keeps the check waiting for the database, its copy's folder already made.
+	db, err := sql.Open("sqlite", filepath.Join(journal, store.DBFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	for _, q := range []string{"PRAGMA locking_mode=EXCLUSIVE", "BEGIN EXCLUSIVE", "COMMIT"} {
+		if _, err := db.ExecContext(t.Context(), q); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), self, "check") //nolint:gosec // the test binary itself
+	cmd.Env = append(os.Environ(), "SM_TEST_AGENT_MAIN=1", "SPACEMAN_AGENT_CONFIG=",
+		"SPACEMAN_AGENT_CENTRAL_URL=https://c.example.com", "SPACEMAN_AGENT_DATA_DIR="+cfg.DataDir,
+		"SPACEMAN_AGENT_RUNNER_SOCKET="+cfg.Runner.Socket)
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	copies := func() []string {
+		m, err := filepath.Glob(filepath.Join(journal, "rehearse-*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	for deadline := time.Now().Add(20 * time.Second); len(copies()) == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			t.Fatalf("the check made no copy:\n%s", out.String())
+		}
+	}
+	if err := cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	err = cmd.Wait()
+	if left := copies(); len(left) != 0 {
+		t.Fatalf("left %v (%v):\n%s", left, err, out.String())
+	}
 }

@@ -232,4 +232,5 @@ Method: by hand on isolated cores with `sleep` programs and a shell loop that ig
 - **Runner host:** a program survived the agent's SIGTERM and restart and a SIGKILL of the core (back after about 1.6 s, same core
   ID), and ended when the runner host got SIGTERM. A second runner host was refused by the core lock.
 - **Unverified:** the runner host under systemd or in a container of its own, and with a real harness.
-→ ADR-0127: the runner host stops a core that answers with `server stop`; what a dead core left behind ends with the unit or container.
+→ ADR-0127: the runner host always ends with `server stop`, also when it can't talk to the core; what a dead core left behind ends
+with the unit or container.

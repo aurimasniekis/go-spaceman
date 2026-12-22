@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -33,7 +34,10 @@ func checkCmd(g *globals) *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("configuration: %w", err)
 			}
-			if !preflight(cmd.Context(), cfg, cmd.OutOrStdout()) {
+			// A signal ends the checks and leaves their cleanup to run: the journal check works on a copy of the journal.
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			if !preflight(ctx, cfg, cmd.OutOrStdout()) {
 				return errors.New("check failed: don't restart the agent with this binary and configuration yet")
 			}
 			return nil

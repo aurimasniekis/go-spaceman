@@ -25,6 +25,9 @@ type HostOptions struct {
 // stop that follows meets a core that is either up or not started.
 const hostStartTimeout = attemptTimeout
 
+// probeTimeout bounds the look for a core that already runs, before the host's own start.
+const probeTimeout = 5 * time.Second
+
 // RunHost owns the herdr-core core until ctx ends (ADR-0127): it starts the core, starts it again whenever it dies (the
 // holder keeps the programs meanwhile, S-9) and at the end stops it with its programs. It connects to nothing but the core's
 // local socket and knows nothing about spaces or runs. It stays the parent service of every run on the node, so it returns
@@ -49,17 +52,23 @@ func RunHost(ctx context.Context, o HostOptions) error {
 	}
 	defer func() { _ = lock.Release() }()
 
-	if c, err := Dial(ctx, o.Core.Socket); err == nil {
+	probe, cancel := context.WithTimeout(ctx, probeTimeout)
+	c, err := Dial(probe, o.Core.Socket)
+	cancel()
+	if err == nil {
 		// Its programs live where that core was started, so they don't end with this host's unit or container.
 		_ = c.Close()
 		o.Log.Warn("a herdr-core core already runs; using it. Its programs may belong to another unit or container")
+	}
+	if ctx.Err() != nil {
+		return o.stop(ctx) // told to stop before anything was started
 	}
 	start := func(ctx context.Context) (*Client, error) {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hostStartTimeout)
 		defer cancel()
 		return EnsureCore(ctx, o.Core)
 	}
-	c, err := start(ctx)
+	c, err = start(ctx)
 	if err != nil {
 		return err
 	}
@@ -95,17 +104,12 @@ func RunHost(ctx context.Context, o HostOptions) error {
 	}
 }
 
-// stop ends the core with its programs. A core that is already gone can't stop them (S-11); then the end of the unit or
-// container does.
+// stop ends the core with its programs. It always asks hc, which does nothing without a core (S-11): a failed handshake
+// doesn't mean there is none (another protocol generation, say). A core that is already gone can't stop its programs; then
+// the end of the unit or container does.
 func (o HostOptions) stop(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), o.StopTimeout)
 	defer cancel()
-	c, err := Dial(ctx, o.Core.Socket)
-	if err != nil {
-		o.Log.Warn("herdr-core is not running at the stop; programs it left end with this unit or container", obs.Err(err))
-		return nil
-	}
-	_ = c.Close()
 	o.Log.Info("stopping herdr-core and its programs")
 	return StopCore(ctx, o.Core)
 }
