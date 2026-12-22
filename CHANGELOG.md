@@ -20,7 +20,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   agent container with separate image variables. With them an agent restart or upgrade keeps the runs, and stopping the
   runner stops everything on the node. Each agent start installs its helper as root first. **New installations get this
   split:** the install guide describes it and `examples/agent.example.yaml` now sets `runner.mode: external`. **Existing
-  installations are unchanged** until you [switch them over](site/operators/upgrade.md#switch-a-node-to-a-runner-host): the
+  installations are unchanged** until you [switch them over](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/upgrade.md#switch-a-node-to-a-runner-host): the
   setting's default and the agent unit on its own still behave as before. The units and containers have not been run with a
   real herdr-core.
 - **Versioned helper binaries (ADR-0127).** With `runner.mode: external`, runs and lease guards are launched with a
