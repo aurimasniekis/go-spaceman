@@ -84,7 +84,7 @@ type Options struct {
 	// DiskUsage configures the disk usage measurement (ADR-0121, diskusage.go); nil leaves it out entirely (no scan, no
 	// report), which is what tests that do not exercise it get.
 	DiskUsage *DiskUsageOptions
-	// InstancePrune configures the deletion of ended instances' folders (ADR-0125, instanceprune.go); nil or a zero
+	// InstancePrune configures the deletion of ended instances' folders (ADR-0126, instanceprune.go); nil or a zero
 	// retention deletes nothing.
 	InstancePrune *InstancePruneOptions
 }

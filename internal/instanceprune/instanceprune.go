@@ -1,4 +1,4 @@
-// Package instanceprune answers a node that asks which ended agent instances' folders it may delete (ADR-0125,
+// Package instanceprune answers a node that asks which ended agent instances' folders it may delete (ADR-0126,
 // instance.prune_check). It only reads. Every doubt keeps a folder: an instance central has no run of (a restored backup,
 // a folder of another space), a transcript that is not stored whole, an error.
 package instanceprune

@@ -108,7 +108,7 @@ func dreamConfig(id, instance, roles string, interval, enabled int) string {
 		VALUES ('%s', 'spc_a', '%s', 'D', 'dreamer', '%s', '%s', %d, %d, 0, 't', 0)`, id, id, instance, roles, interval, enabled)
 }
 
-// ADR-0125: every state in which an instance may run again, is long-lived, or holds something central does not have
+// ADR-0126: every state in which an instance may run again, is long-lived, or holds something central does not have
 // keeps its folder; an ended worker past the retention goes.
 func TestCheck(t *testing.T) {
 	t.Parallel()
@@ -209,7 +209,7 @@ func TestCheckTooManyRuns(t *testing.T) {
 	for i := range proto.InstancePruneMaxRuns + 1 {
 		rows = append(rows, worker(fmt.Sprintf("run_%d", i), "exited"))
 	}
-	for c := range slices.Chunk(rows, 100) {
+	for c := range slices.Chunk(rows, 20) {
 		f.exec(c...)
 	}
 	if v := f.check("nod_1", inst)[0]; v.Prune || v.Reason != proto.PruneKeepTooManyRuns {

@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// ADR-0125: instance_retention defaults to 24 h, 0 turns the prune off, and anything else is 1 h to 1 year.
+// ADR-0126: instance_retention defaults to 24 h, 0 turns the prune off, and anything else is 1 h to 1 year.
 func TestAgentInstanceRetention(t *testing.T) {
 	base := "central:\n  url: https://c.example.com\n"
 	cfg, err := LoadAgent(writeFile(t, base), nil)

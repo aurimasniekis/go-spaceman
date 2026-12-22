@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// Pruning the folders of ended agent instances (protocol minor 21, ADR-0125). Only the node can delete an instance's
+// Pruning the folders of ended agent instances (protocol minor 21, ADR-0126). Only the node can delete an instance's
 // folder, and only central knows whether the instance may still run (a usage-limit wait, an account switch, an open
 // knowledge-base session, control's or a dream's own instance, an unfinished task) and whether it holds the
 // instance's transcripts. So the node asks: instance.prune_check names instances of one space, and central answers

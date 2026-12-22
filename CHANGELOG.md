@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
-- **The node agent deletes the folders of ended agent instances (ADR-0125).** Every new instance leaves a folder with its
+- **The node agent deletes the folders of ended agent instances (ADR-0126).** Every new instance leaves a folder with its
   harness configuration, caches and local transcripts on the node, and nothing removed it. **On by default:** once an
   instance's last run ended more than 24 hours ago, its folder is deleted. Set `instance_retention` in the node agent's
   configuration to change that (1 hour to 1 year), or to 0 **before upgrading the agent** to keep every folder. An hourly

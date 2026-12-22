@@ -272,7 +272,7 @@
   `spaceman_schedule`, ADR-0041); the queue policy has no `If-Match` in the API (see Terraform provider below).
 - **Transcripts are uploaded after a run ends**, up to 64 MiB (longer ones keep their start).
 
-## Ended instances' folders (ADR-0125)
+## Ended instances' folders (ADR-0126)
 - **A folder with a transcript over 64 MiB is never deleted.** Central keeps only the start of such a transcript, so the
   node's copy is the only full one. The node agent keeps the instance's whole folder, whatever `instance_retention` says,
   until someone removes it by hand.

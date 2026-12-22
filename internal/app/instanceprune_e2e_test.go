@@ -15,7 +15,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 )
 
-// ADR-0125 (simulated: in-process agent, fake runner): of an ended worker, a Codex worker and a running one, the node
+// ADR-0126 (simulated: in-process agent, fake runner): of an ended worker, a Codex worker and a running one, the node
 // deletes only the ended worker's folder, once central holds its transcript and its end is past the retention.
 func TestInstancePruneEndToEnd(t *testing.T) {
 	t.Parallel()

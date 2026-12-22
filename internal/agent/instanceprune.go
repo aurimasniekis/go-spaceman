@@ -19,7 +19,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 )
 
-// Pruning ended instances' folders (ADR-0125). Each launch without an instance ID creates spaces/<space>/instances/<id>,
+// Pruning ended instances' folders (ADR-0126). Each launch without an instance ID creates spaces/<space>/instances/<id>,
 // and nothing deleted those folders. One node-wide timer starts a pass every hour: it lists the instance folders of the
 // spaces the node holds a lease of, leaves out the ones its own journal still needs, and asks central about the rest
 // (instance.prune_check, protocol minor 21), since only central knows whether an instance may run again and which

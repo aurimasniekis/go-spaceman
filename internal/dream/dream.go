@@ -411,7 +411,7 @@ func (r Reader) Reads(role string) bool {
 }
 
 // ScheduledReaders returns the enabled configurations of a space (cfgs) that run on an interval: the instance prune keeps
-// a folder until they have read its transcripts (ADR-0125). One that only runs by hand holds nothing.
+// a folder until they have read its transcripts (ADR-0126). One that only runs by hand holds nothing.
 func ScheduledReaders(ctx context.Context, q catalog.RoleNameReader, cfgs []db.DreamConfig) ([]Reader, error) {
 	var out []Reader
 	for _, c := range cfgs {

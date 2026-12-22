@@ -9748,7 +9748,7 @@
   3. When the dialog watch flags a dialog the run is scanned for a limit (after `limitSettle`), so the hold is placed
      while the run is live, before anything kills it.
 
-### ADR-0125 — The node deletes ended instances' folders after a retention, and only when central agrees
+### ADR-0126 — The node deletes ended instances' folders after a retention, and only when central agrees
 
 - **Status:** Accepted, 2026-12-22 (next/v0.1.30). Implemented and tested with simulated evidence (in-process central and
   agent, a fake runner, real files). Not yet run on a real node.

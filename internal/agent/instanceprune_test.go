@@ -14,11 +14,12 @@ import (
 
 	"github.com/aurimasniekis/go-spaceman/internal/harness"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
+	"github.com/aurimasniekis/go-spaceman/internal/recording"
 	"github.com/aurimasniekis/go-spaceman/internal/runner/runnertest"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 )
 
-// Pruning ended instances' folders on the node (ADR-0125).
+// Pruning ended instances' folders on the node (ADR-0126).
 
 const (
 	ipSpace   = "spc_0000000000000000000000000p"
@@ -42,12 +43,18 @@ type ipEnv struct {
 // newIPEnv is an agent with a 24 h retention connected to a central of the given minor (0: not connected).
 func newIPEnv(t *testing.T, minor int) *ipEnv {
 	t.Helper()
+	return newIPEnvWith(t, minor, &InstancePruneOptions{Retention: day, FirstDelay: time.Hour})
+}
+
+// newIPEnvWith is newIPEnv with other prune options: the running agent reads them, so a test can't change them later.
+func newIPEnvWith(t *testing.T, minor int, o *InstancePruneOptions) *ipEnv {
+	t.Helper()
 	a := memAgent(t)
 	e := &ipEnv{T: t, a: a, space: filepath.Join(a.o.DataDir, "spaces", "alpha"), log: &syncBuffer{}}
 	a.log = slog.New(slog.NewTextHandler(e.log, nil))
 	a.mem.base = context.Background()
 	a.o.Runner = runnertest.New()
-	a.o.InstancePrune = &InstancePruneOptions{Retention: day, FirstDelay: time.Hour}
+	a.o.InstancePrune = o
 	a.leases[ipSpace] = leaseRow{SpaceID: ipSpace, Generation: 1, ExpiresAt: a.now().Add(time.Hour), Workdir: "alpha"}
 	if err := os.MkdirAll(filepath.Join(e.space, "instances"), 0o700); err != nil {
 		t.Fatal(err)
@@ -238,13 +245,17 @@ func TestInstancePruneNodeKeeps(t *testing.T) {
 			e.exec(`INSERT INTO dream_pending (run_id, config_id, path, offset) VALUES (?, 'drm_1', 'p', 1)`, old(e))
 		}, keepPending},
 		{"recording not shipped", func(e *ipEnv) {
-			run := old(e)
-			e.a.mu.Lock()
-			defer e.a.mu.Unlock()
-			if e.a.unshipped == nil {
-				e.a.unshipped = map[string]bool{}
+			// On disk, not only marked in memory: the catch-up after the connect clears the mark of a run without records.
+			w, err := recording.Open(recording.Options{Dir: e.a.RecordingDir(old(e))})
+			if err != nil {
+				e.Fatal(err)
 			}
-			e.a.unshipped[run] = true
+			if _, err := w.Append(recording.Record{Seq: 1, Kind: recording.KindOut, Data: []byte("hi")}); err != nil {
+				e.Fatal(err)
+			}
+			if err := w.Close(); err != nil {
+				e.Fatal(err)
+			}
 		}, keepRecording},
 		{"memory not checkpointed", func(e *ipEnv) {
 			old(e)
@@ -509,10 +520,9 @@ func TestInstancePruneCapAndLeftovers(t *testing.T) {
 // Retention 0, and an agent without the option, delete nothing: not even what an earlier pass set aside.
 func TestInstancePruneOff(t *testing.T) {
 	for _, o := range []*InstancePruneOptions{nil, {FirstDelay: time.Millisecond}} {
-		e := newIPEnv(t, proto.MinorInstancePrune)
+		e := newIPEnvWith(t, proto.MinorInstancePrune, o)
 		dir := e.folder(ipID(1))
 		write(t, filepath.Join(e.space, "instances", prunedPrefix+ipID(2)), "f", "x")
-		e.a.o.InstancePrune = o
 		done := make(chan struct{})
 		go func() { e.a.instancePruneLoop(context.Background()); close(done) }()
 		select {

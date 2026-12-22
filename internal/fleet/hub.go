@@ -82,7 +82,7 @@ type Hub struct {
 	RepoStatus func(ctx context.Context, nodeID string, rep proto.RepoStatusReport)
 	// DiskUsage receives the node's disk usage reports (ADR-0121); nil drops them.
 	DiskUsage func(ctx context.Context, nodeID string, rep proto.DiskUsageReport)
-	// InstancePrune answers a node that asks which instance folders it may delete (ADR-0125); nil answers nothing, so the
+	// InstancePrune answers a node that asks which instance folders it may delete (ADR-0126); nil answers nothing, so the
 	// node deletes nothing.
 	InstancePrune func(ctx context.Context, nodeID string, req proto.InstancePruneCheck) proto.InstancePruneVerdict
 	// diskUsageMinGap overrides DiskUsageMinGap when non-zero (negative: no gap; tests); diskUsageDropped counts the
@@ -352,7 +352,7 @@ type session struct {
 	tools chan struct{}
 	// disk bounds this node's disk.usage handling (ADR-0121): one report in flight, one pending, a minimum gap between accepted reports.
 	disk diskGate
-	// pruning is true while an instance.prune_check of this node is answered: one at a time (ADR-0125).
+	// pruning is true while an instance.prune_check of this node is answered: one at a time (ADR-0126).
 	pruning atomic.Bool
 	// memory serializes this node's memory syncs (git runs outside any transaction, one at a time per node).
 	memory chan struct{}

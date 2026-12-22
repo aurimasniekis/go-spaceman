@@ -40,7 +40,7 @@ const (
 	// removal (the space.worktree.remove command and worktree.removed reports, ADR-0107); 17: agent attachment uploads
 	// (attachment.stage and attachment.stage_ack, ADR-0109); 18: acknowledged final usage reports (usage.ack, ADR-0113);
 	// 19: recordings central will never store (recording.ack with gone, ADR-0114); 20: disk usage reports (disk.usage, ADR-0121);
-	// 21: pruning ended instances' folders (instance.prune_check and instance.prune_verdict, ADR-0125)
+	// 21: pruning ended instances' folders (instance.prune_check and instance.prune_verdict, ADR-0126)
 	MaxMinor = 21
 	// ConnectPath is the WebSocket endpoint on central.
 	ConnectPath = "/agent/v1/connect"
