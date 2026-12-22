@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
@@ -210,10 +211,18 @@ func (h *Hub) nodeCapabilities(ctx context.Context, s *session, env proto.Envelo
 // that an open page refetches what depends on them (a run's harness_version). A reconnect or a periodic report that
 // repeats them records nothing.
 func (svc *Service) recordHarnessChange(ctx context.Context, tx *store.Tx, prev db.Node, caps string) error {
+	// A managed harness re-resolves its channels every 15 minutes, so resolved_at moves on nearly every report: it is
+	// stored with the capabilities but is not a change, and is cleared before the comparison.
 	harnesses := func(s string) []proto.HarnessInfo {
 		var c proto.Capabilities
 		if json.Unmarshal([]byte(s), &c) != nil {
 			return nil
+		}
+		for i := range c.Harnesses {
+			for ch, r := range c.Harnesses[i].Resolved {
+				r.ResolvedAt = time.Time{}
+				c.Harnesses[i].Resolved[ch] = r
+			}
 		}
 		return c.Harnesses
 	}

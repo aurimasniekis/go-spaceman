@@ -67,17 +67,32 @@ func TestNodeChangeOnNewHarnesses(t *testing.T) {
 	check("reconnect with a new version", base+2)
 
 	// A report is handled on the connection's reader: the clock tells when it was stored.
-	report := func(version string) {
+	reportCaps := func(c proto.Capabilities) {
 		t.Helper()
 		e.clk.Advance(time.Second)
 		at := e.clk.Now().UnixMicro()
-		send(conn, proto.TypeNodeCapabilities, proto.NodeCapabilities{Capabilities: managedCaps(version, version)})
+		send(conn, proto.TypeNodeCapabilities, proto.NodeCapabilities{Capabilities: c})
 		waitUntil(t, "report stored", func() bool {
 			return e.count(`SELECT count(*) FROM nodes WHERE id = ? AND capabilities_updated_at = ?`, e.id, at) == 1
 		})
+	}
+	report := func(version string) {
+		t.Helper()
+		reportCaps(managedCaps(version, version))
 	}
 	report("2.1.2")
 	check("report with the same harnesses", base+2)
 	report("2.1.3")
 	check("report with a new version", base+3)
+
+	// A managed harness re-resolves its channels every 15 minutes: when only resolved_at moves, nothing changed and no
+	// change is recorded, but the report's resolved_at is still stored.
+	moved := managedCaps("2.1.3", "2.1.3")
+	resolvedAt := time.Date(2026, 12, 22, 18, 0, 0, 0, time.UTC)
+	moved.Harnesses[0].Resolved["latest"] = proto.HarnessResolved{Version: "2.1.3", ResolvedAt: resolvedAt}
+	reportCaps(moved)
+	check("report with only resolved_at moved", base+3)
+	if got := e.count(`SELECT count(*) FROM nodes WHERE id = ? AND capabilities_json LIKE ?`, e.id, "%"+resolvedAt.Format(time.RFC3339)+"%"); got != 1 {
+		t.Fatalf("resolved_at not stored with the report: %d rows", got)
+	}
 }
