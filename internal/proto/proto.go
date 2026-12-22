@@ -154,6 +154,9 @@ type RunnerInfo struct {
 	Version string `json:"version"`
 	CoreID  string `json:"core_id"`
 	Error   string `json:"error,omitempty"`
+	// Mode says who runs herdr-core on the node (ADR-0127): "embedded" (the agent; stopping its unit or container ends the
+	// node's runs) or "external" (a runner host; the agent restarts without ending them). Empty from an agent that predates it.
+	Mode string `json:"mode,omitempty"`
 }
 
 // HarnessInfo describes one installed harness and its advertised capabilities (SM-HARN-003). Version and Path are what

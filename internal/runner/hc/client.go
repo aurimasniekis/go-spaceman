@@ -26,8 +26,6 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/runner"
 )
 
-var timeZero time.Time
-
 // Frame kinds.
 const (
 	KindData   byte = 0
@@ -108,7 +106,7 @@ type rpcResponse struct {
 	err    error
 }
 
-// Dial connects to the core socket and completes the framed handshake.
+// Dial connects to the core socket and completes the framed handshake. ctx bounds both.
 func Dial(ctx context.Context, socket string) (*Client, error) {
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "unix", socket)
@@ -117,9 +115,9 @@ func Dial(ctx context.Context, socket string) (*Client, error) {
 	}
 	c := &Client{conn: conn, socket: socket, w: bufio.NewWriter(conn), pending: map[int64]chan rpcResponse{}, channels: map[uint32]*channel{},
 		done: make(chan struct{}), nextID: 1}
-	if dl, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(dl)
-	}
+	// A deadline in the past ends a handshake that waits for a silent core; it also covers ctx's own deadline.
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
+	defer stop()
 	hello, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 0, "method": "hello", "params": map[string]any{"framed": true, "generation": Generation}})
 	if _, err := conn.Write(append(hello, '\n')); err != nil {
 		_ = conn.Close()
@@ -147,7 +145,10 @@ func Dial(ctx context.Context, socket string) (*Client, error) {
 		_ = conn.Close()
 		return nil, fmt.Errorf("hc hello: unsupported core (framed=%v generation=%d)", resp.Result.Framed, resp.Result.Generation)
 	}
-	_ = conn.SetDeadline(timeZero)
+	if !stop() { // ctx ended: the deadline is set, or about to be
+		_ = conn.Close()
+		return nil, fmt.Errorf("hc hello: %w", ctx.Err())
+	}
 	c.hello = resp.Result
 	go c.readLoop(br)
 	return c, nil

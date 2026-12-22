@@ -15674,6 +15674,9 @@
           "kind": {
             "type": "string"
           },
+          "mode": {
+            "type": "string"
+          },
           "version": {
             "type": "string"
           }

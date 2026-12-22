@@ -115,7 +115,8 @@ func EnsureCore(ctx context.Context, o CoreOptions) (*Client, error) {
 	}
 }
 
-// StopCore stops the dedicated core and its programs. Only tests and explicit operator commands use it.
+// StopCore stops the dedicated core and its programs, also those that ignore signals; without a running core it does nothing
+// (S-11). Only the runner host, tests and explicit operator commands use it.
 func StopCore(ctx context.Context, o CoreOptions) error {
 	if err := o.validate(); err != nil {
 		return err

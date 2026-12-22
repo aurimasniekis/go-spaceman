@@ -35,6 +35,16 @@ func OpenJournal(ctx context.Context, dir string, log *slog.Logger, clk clock.Cl
 	return &Journal{s: s}, nil
 }
 
+// CheckJournal checks that this build can open and migrate the journal in dir. It works on a copy, so an agent may be running
+// on it, and returns the journal's schema version and the one it would migrate to (from 0: there is no journal yet).
+func CheckJournal(ctx context.Context, dir string) (from, to int64, err error) {
+	sub, err := fs.Sub(migrationFS, "migrations")
+	if err != nil {
+		return 0, 0, err
+	}
+	return store.RehearseMigrations(ctx, dir, sub)
+}
+
 // Close closes the journal.
 func (j *Journal) Close() error { return j.s.Close() }
 
