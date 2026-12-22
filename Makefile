@@ -266,6 +266,11 @@ test-real-harbor-pilot:
 test-real-systemd:
 	./scripts/systemd-smoke.sh
 
+# The two-container node of deploy/examples/node; SM_SMOKE_HC adds the checks with a real herdr-core.
+.PHONY: test-real-node-containers
+test-real-node-containers:
+	./scripts/runner-smoke.sh
+
 # Pulse/NATS integration against an embedded nats-server (internal/events/pulsetest, operator/JWT mode, JetStream) and
 # the real go-pulse SDK: ingestion (durable consumers, dedup, fan-out, quarantine, cursors, replay, loop guard, paused-space
 # policies, automation depth between two centrals), outbox

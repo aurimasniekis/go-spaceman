@@ -935,10 +935,10 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
 
 ## Packaging and deployment
 - **Linux only, and not yet run on a physical or cloud Linux host.** The production target is Linux on amd64 and arm64
-  (SM-PKG-003). macOS builds are labelled unsupported. Both units ran a real installation of the linux/arm64 archive under
+  (SM-PKG-003). macOS builds are labelled unsupported. The central and agent units ran a real installation of the linux/arm64 archive under
   systemd 257 in a Debian 13 container (`make test-real-systemd`, Docker Desktop's VM). linux/amd64 has not run under
   systemd, because systemd's own services fail under Docker Desktop's amd64 emulation. The agent unit has not run
-  enrolled with herdr-core. Under `Restart=on-failure` an agent that fails at start (for example, hc missing) is
+  enrolled with herdr-core. Under `Restart=on-failure` an agent or runner host that fails at start (for example, hc missing) is
   restarted every 5 s until stopped. The release workflow has not run, and no release has been published.
 - **No image is agent-ready.** Neither the `spaceman` nor the `spaceman-agent` image contains herdr-core or a harness.
   SpaceMan does not bundle them, because their redistribution terms are unverified (ADR-0034). A containerized node
@@ -948,13 +948,15 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   and the source tree (including the UI's npm lock), not the images' Debian packages. SBOMs are produced only when
   `syft` is installed.
 - **The central image has a shell.** Central needs `git`, so the image is Debian slim rather than distroless (ADR-0034).
-- **Restarting the agent unit ends the node's runs.** `spaceman-agent.service` uses `KillMode=control-group`. The
-  agent's adoption of live runs after its own restart therefore does not apply under it. The alternative
-  (`KillMode=process`, documented in the unit) is untested. `spaceman-agent runner-host` with `runner.mode: external`
-  (ADR-0127) avoids it, but no unit or container example ships yet, and it has not run under systemd, in a container or
-  with a real harness. The tests of `install-helper` and of the agent's ownership check run as an ordinary user with the
-  root rule replaced; as root they were only tried by hand in a container, and never on a read-only mount. The agent can't
-  check that the runner host sees the directory at the same path, and nothing removes old entries.
+- **An agent restart keeps runs only with a runner host**, and that setup has **not run under systemd or in containers
+  with a real herdr-core or harness** (ADR-0127). `spaceman-runner.service` with the agent's drop-in, and
+  `deploy/examples/node/compose.yaml`, avoid ending runs; `spaceman-agent.service` alone and a single container still end
+  them. CI runs the units under systemd and the example's containers with a stand-in for herdr-core (a failed start,
+  helper ownership, users and mounts). That a program survives the agent is checked only with `SM_SMOKE_HC`
+  (`scripts/systemd-smoke.sh`, `scripts/runner-smoke.sh`), which public CI does not have. The tests of `install-helper` and
+  of the agent's ownership check run as an ordinary user with the root rule replaced. The agent can't check that the
+  runner host sees the helpers directory at the same path, and nothing removes old entries. In the Compose example both
+  containers see the node credential, and they don't share `/tmp`.
 - **The agent's sandbox is looser than central's.** It allows JIT memory, namespaces, `ptrace` and the full `/proc`
   for the harnesses' tooling (ADR-0034). It does not separate spaces on the same node from each other (SM-INV-007).
 - **Accepted but unused agent settings.** `management_listen` and `harness.git_binary` in the agent configuration are

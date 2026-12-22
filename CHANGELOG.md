@@ -14,8 +14,16 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   as before. **With `external`, stopping the agent no longer stops its runs at once:** they go on until the agent is back or
   the lease guard ends them, by default at most about 3 minutes later; stop the runner host to stop everything. A lock in
   `<data_dir>/hc` keeps two owners off one herdr-core. The node's capabilities report the mode, as an additional optional
-  field, so the protocol version is unchanged. Units and a container example are not included yet. Node agent only; no
-  migration.
+  field, so the protocol version is unchanged. Node agent only; no migration.
+- **A runner unit and a two-container node (ADR-0127).** The release has `systemd/spaceman-runner.service` and the drop-in
+  `systemd/spaceman-agent.service.d/10-runner.conf`, and `deploy/examples/node/compose.yaml` runs a node as a runner and an
+  agent container with separate image variables. With them an agent restart or upgrade keeps the runs, and stopping the
+  runner stops everything on the node. Each agent start installs its helper as root first; when that fails, the agent
+  still starts and refuses only new launches. **New installations get this
+  split:** the install guide describes it and `examples/agent.example.yaml` now sets `runner.mode: external`. **Existing
+  installations are unchanged** until you [switch them over](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/upgrade.md#switch-a-node-to-a-runner-host): the
+  setting's default and the agent unit on its own still behave as before. The units and containers have not been run with a
+  real herdr-core.
 - **Versioned helper binaries (ADR-0127).** With `runner.mode: external`, runs and lease guards are launched with a
   copy of the agent's binary in a root-owned directory (`runner.helpers_dir`, default
   `/usr/local/lib/spaceman-agent/helpers`), so an upgrade does not change what a live run calls back into.

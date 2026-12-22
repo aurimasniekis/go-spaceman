@@ -87,7 +87,7 @@ Probe `/readyz` from the host or from your orchestrator.
 Put a TLS-terminating reverse proxy in front of port 8080 and list its address in `http.trusted_proxies`.
 `public_url` must be the `https://` address that browsers and nodes use.
 
-## Node agent in a container (operator-built)
+## Node agent in containers (operator-built)
 
 To run a node in a container, build a runtime image on top of the base image with herdr-core and harnesses that you
 obtained yourself:
@@ -108,14 +108,47 @@ The build fails when `bin/hc` is missing, a file is not listed in `SHA256SUMS` o
 that need a language runtime need their own install steps, following the vendor's documented method, in the marked
 section of that Dockerfile. Check each program's licence before you keep it in an image or a registry.
 
-When you run it:
+### Two containers: a runner and the agent
 
-- Mount a volume at `/var/lib/spaceman-agent` and a tmpfs at `/run/spaceman-agent` (mode `0700`, owner 65532).
-- Mount the configuration at `/etc/spaceman-agent/agent.yaml`.
-- Enroll once with `spaceman-agent enroll --token …`, with the volume mounted.
-- Agents in the container can use what the container can use. Treat the container as the node: one per trust domain,
-  with only the credentials and network access its spaces need.
+`deploy/examples/node/compose.yaml` runs a node from your runtime image as two containers, so that the agent restarts and
+upgrades without ending runs (ADR-0127):
 
-The combination of herdr-core, the harnesses and a container (pseudo terminals, process supervision, the harnesses' own
+| Service | Runs | Image variable | User |
+|---|---|---|---|
+| `install-helper` | once: puts the agent's binary into the helpers volume | `SM_AGENT_IMAGE` | root (uid 0), no network |
+| `runner` | `tini` and `spaceman-agent runner-host`: herdr-core and every run | `SM_RUNNER_IMAGE` | 65532 |
+| `agent` | `tini` and `spaceman-agent run` | `SM_AGENT_IMAGE` | 65532, never root |
+
+- **Keep the two image variables apart.** With one tag for both, an agent upgrade recreates the runner and ends every run.
+- The runner and the agent mount the data volume and one shared socket volume at the same paths, and the helpers volume
+  **read-only**. A tmpfs per container for the sockets does not work.
+- Devices, `PATH`, proxy settings, resource limits and Docker access for builds go to the runner: runs inherit its
+  environment. The agent looks up harness versions in its own image.
+- Unlike the systemd units, the two containers don't share `/tmp`. Both see the node credential, which is in the data
+  volume.
+
+Copy `compose.yaml` and `agent.yaml`, set `central.url`, then:
+
+```sh
+export SM_RUNNER_IMAGE=spaceman-agent-runtime:<tag> SM_AGENT_IMAGE=spaceman-agent-runtime:<tag>
+docker compose run --rm --no-deps agent enroll --token …
+docker compose up -d
+docker compose stop runner        # stops everything on the node
+```
+
+[Upgrades](/operators/upgrade#upgrade-a-node-in-containers) name the service and use `--no-deps`.
+
+Agents in the containers can use what the runner container can use. Treat the pair as the node: one per trust domain,
+with only the credentials and network access its spaces need.
+
+A single container with `run` and `runner.mode: embedded` still works (mount the data volume, a tmpfs at
+`/run/spaceman-agent` with mode `0700` and owner 65532, and the configuration); restarting it ends every run.
+
+`scripts/runner-smoke.sh` checks the example with a stand-in for herdr-core: the helper is root's and read-only, both
+services run as a non-root user, and the runner container ends after a failed first start. With `SM_SMOKE_HC` it also
+checks that a program in the runner survives an agent restart and recreation; public CI has no herdr-core, so that part has
+not run there.
+
+The combination of herdr-core, the harnesses and containers (pseudo terminals, process supervision, the harnesses' own
 sandboxes) has not been tested by this project. The supported node setup is a Linux host with
 [systemd](/operators/install#node-agent-with-systemd).

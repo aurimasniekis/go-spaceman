@@ -268,11 +268,11 @@ Configures the herdr-core runner (ADR-0007).
 | Key | Default | Environment | Description |
 |---|---|---|---|
 | `runner.mode` | `embedded` | `SPACEMAN_AGENT_RUNNER_MODE` | Says who runs herdr-core (ADR-0127). embedded (default): the agent starts it, so stopping the agent's unit or container ends every run. external: `spaceman-agent runner-host` runs it in a unit or container of its own; the agent only connects, waits while it is away and never starts a core, so the agent can be restarted or upgraded without ending runs. Switching a node over ends its runs once. |
-| `runner.helpers_dir` | `/usr/local/lib/spaceman-agent/helpers` | `SPACEMAN_AGENT_RUNNER_HELPERS_DIR` | The root-owned directory of versioned helper binaries (ADR-0127), used with mode external only: `spaceman-agent install-helper` fills it, and every run is launched with the entry of the agent's own binary. The agent refuses to launch without one, or when it could write it. The runner host must see it at the same path. |
+| `runner.helpers_dir` | `/usr/local/lib/spaceman-agent/helpers` | `SPACEMAN_AGENT_RUNNER_HELPERS_DIR` | The root-owned directory of versioned helper binaries (ADR-0127), used with mode external only: `spaceman-agent install-helper` fills it, and every run is launched with the entry of the agent's own binary. The agent refuses to launch without one, or when it could write it. The runner host must see it at the same path. install-helper refuses a path through a symbolic link: name the real folder here, or with its --dir. |
 | `runner.hc_binary` | `hc` | `SPACEMAN_AGENT_RUNNER_HC_BINARY` | The herdr-core client binary ("hc"). |
 | `runner.session` | `spaceman` | `SPACEMAN_AGENT_RUNNER_SESSION` | The dedicated hc session (lowercase token); never the operator's "default" core. |
 | `runner.socket` | `/run/spaceman-agent/hc.sock` | `SPACEMAN_AGENT_RUNNER_SOCKET` | The hc socket path. It must be short (macOS sun_path ≤ 103 bytes); default /run or /tmp based. |
-| `runner.terminal_size` | `160x48` | `SPACEMAN_AGENT_RUNNER_TERMINAL_SIZE` | The size programs start at, COLSxROWS (default 160x48; herdr-core's own default is 200x120). Watch-only viewers never resize a program, so this is the size agents lay out for. Programs already running keep their size. |
+| `runner.terminal_size` | `160x48` | `SPACEMAN_AGENT_RUNNER_TERMINAL_SIZE` | The size programs start at, COLSxROWS (default 160x48; herdr-core's own default is 200x120). Watch-only viewers never resize a program, so this is the size agents lay out for. Programs already running keep their size. With mode external the runner host reads it: a change needs a restart of the runner host, which ends every run. |
 
 ### `harness`
 

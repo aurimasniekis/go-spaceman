@@ -37,13 +37,12 @@ Environment=PATH=/usr/local/bin:/usr/bin:/bin
 ExecStart=/usr/local/bin/spaceman-agent run
 Restart=on-failure
 RestartSec=5s
-# Stopping the unit ends the whole control group: the agent, its herdr-core core and every run on this node get
-# SIGTERM, then SIGKILL after TimeoutStopSec: "stop" really stops everything on the node. The cost is that
-# `systemctl restart` also ends running agents, so the agent's adoption of live runs after its own restart
-# (site/operators/nodes.md#restarts) does not apply under this unit.
-# Untested alternative (docs/LIMITATIONS.md): KillMode=process plus RuntimeDirectoryPreserve=yes stops only the agent
-# process, so the hc core and its runs survive and are adopted on the next start. Runs then keep going after
-# `systemctl stop` until the per-space lease guard ends them (when the lease file's valid_until passes), and systemd logs left-over processes on start.
+# Stopping the unit ends the whole control group. On its own (runner.mode: embedded) that is the agent, its herdr-core
+# core and every run on this node: SIGTERM, then SIGKILL after TimeoutStopSec, so "stop" stops everything, and
+# `systemctl restart` ends running agents too.
+# To restart or upgrade the agent without ending runs, install spaceman-runner.service and the drop-in
+# spaceman-agent.service.d/10-runner.conf and set runner.mode: external (site/operators/install.md, ADR-0127). Then this
+# unit holds only the agent, and the runner host's unit is the switch that stops everything.
 KillMode=control-group
 KillSignal=SIGTERM
 TimeoutStopSec=60s

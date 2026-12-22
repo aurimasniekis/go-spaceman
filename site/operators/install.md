@@ -46,7 +46,10 @@ Each release has one archive per platform, `spaceman_<version>_linux_<arch>.tar.
 spaceman                        central, web UI embedded
 spaceman-agent                  node agent
 systemd/spaceman.service        hardened unit for central
-systemd/spaceman-agent.service  unit for nodes (sandbox relaxed for harnesses, see below)
+systemd/spaceman-agent.service  unit for the node agent (sandbox relaxed for harnesses, see below)
+systemd/spaceman-runner.service unit for the node's runner host (herdr-core and the runs)
+systemd/spaceman-agent.service.d/10-runner.conf
+                                drop-in that makes the agent unit a client of the runner unit
 examples/spaceman.example.yaml  central configuration, secret-free
 examples/agent.example.yaml     node configuration, secret-free
 LICENSE  NOTICE  THIRD_PARTY.md  CHANGELOG.md
@@ -134,11 +137,27 @@ Check the sandbox on your host with `systemd-analyze security spaceman.service`.
 
 ## Node agent with systemd
 
-Install herdr-core, `git` and the harnesses first, outside `/home` (for example in `/usr/local/bin`). The unit hides
-`/home`, so a binary installed in a user's home directory is not found. Then:
+A node has two units (ADR-0127):
+
+- `spaceman-runner.service` runs herdr-core, and so every run.
+- `spaceman-agent.service` runs the agent, which talks to central and to herdr-core. It restarts and upgrades without
+  ending runs. The drop-in `10-runner.conf` ties it to the runner.
+
+**To stop everything on the node, stop `spaceman-runner`.** After stopping only the agent, runs go on until it is back or
+the lease guard ends them, by default at most about 3 minutes later. A node installed earlier with the agent unit alone
+keeps working as before; see [switching it over](/operators/upgrade#switch-a-node-to-a-runner-host).
+
+**To start again after that, start `spaceman-agent`** (`sudo systemctl start spaceman-agent`): it brings the runner with it.
+Starting only `spaceman-runner` leaves the agent stopped.
+
+Install herdr-core, `git` and the harnesses first, outside `/home` (for example in `/usr/local/bin`). The units hide
+`/home`, so a binary installed in a user's home directory is not found. Then, in the unpacked release:
 
 ```sh
-sudo install -m 0755 -o root -g root spaceman-agent /usr/local/bin/spaceman-agent
+# each release in a root-owned folder of its own, and a stable link to the current one
+sudo install -d -m 0755 /usr/local/lib/spaceman-agent/releases/<version>
+sudo install -m 0755 -o root -g root spaceman-agent /usr/local/lib/spaceman-agent/releases/<version>/
+sudo ln -sfn /usr/local/lib/spaceman-agent/releases/<version>/spaceman-agent /usr/local/bin/spaceman-agent
 sudo useradd --system --home-dir /var/lib/spaceman-agent --shell /bin/sh spaceman-agent
 sudo install -d -m 0700 -o spaceman-agent -g spaceman-agent /var/lib/spaceman-agent
 sudo install -d -m 0755 /etc/spaceman-agent
@@ -155,35 +174,50 @@ central:
   url: https://spaceman.example.com
   credential_file: /var/lib/spaceman-agent/node.credential
 runner:
+  mode: external                       # spaceman-runner.service runs herdr-core
+  helpers_dir: /usr/local/lib/spaceman-agent/helpers
   hc_binary: hc
-  session: spaceman                    # the agent's own herdr-core core, separate from interactive use
-  socket: /run/spaceman-agent/hc.sock  # the unit's RuntimeDirectory
+  session: spaceman                    # a herdr-core core of its own, separate from interactive use
+  socket: /run/spaceman-agent/hc.sock  # in the runner unit's RuntimeDirectory
 harness:
   claude_binary: claude
   codex_binary: codex
 capacity: 4
 ```
 
-In the web UI, add the node under **Nodes → Add node** and copy the one-time enrollment token. Enroll, then start the
-unit:
+In the web UI, add the node under **Nodes → Add node** and copy the one-time enrollment token. Enroll, then start both
+units:
 
 ```sh
 sudo -u spaceman-agent HOME=/var/lib/spaceman-agent \
   spaceman-agent -c /etc/spaceman-agent/agent.yaml enroll --token 'spaceman_en_…'
-sudo install -m 0644 systemd/spaceman-agent.service /etc/systemd/system/
+sudo install -m 0644 systemd/spaceman-runner.service systemd/spaceman-agent.service /etc/systemd/system/
+sudo install -d -m 0755 /etc/systemd/system/spaceman-agent.service.d
+sudo install -m 0644 systemd/spaceman-agent.service.d/10-runner.conf /etc/systemd/system/spaceman-agent.service.d/
 sudo systemctl daemon-reload
-sudo systemctl enable --now spaceman-agent
-journalctl -u spaceman-agent -o cat | grep -E 'starting|herdr-core|error'
+sudo systemctl enable --now spaceman-runner spaceman-agent
+journalctl -u spaceman-runner -u spaceman-agent -o cat | grep -E 'starting|herdr-core|error'
 ```
 
-`enroll` writes the node credential with mode `0600`. `run` starts (or adopts) the herdr-core core, reports the
-harnesses it finds and connects to central. The agent's `HOME` is its data directory, so the node's Git configuration
-and SSH keys for repository remotes go in `/var/lib/spaceman-agent/.gitconfig` and `/var/lib/spaceman-agent/.ssh/`.
+`enroll` writes the node credential with mode `0600`. The runner host starts the herdr-core core. Before each start of the
+agent, the drop-in installs the agent's [helper binary](/operators/nodes#helper-binaries) as root. The agent then adopts
+what runs in the core, reports the harnesses it finds and connects to central. When the helper can't be installed, the
+agent still starts, and refuses only new launches.
+
+The agent's `HOME` is its data directory, so the node's Git configuration and SSH keys for repository remotes go in
+`/var/lib/spaceman-agent/.gitconfig` and `/var/lib/spaceman-agent/.ssh/`. Runs inherit their environment from the
+**runner** unit: set `PATH`, proxy settings and resource limits for runs there, with a drop-in. The agent looks up the
+harnesses with its own `PATH`, so keep the two the same.
+
+::: details One unit, without a runner host
+Leave the runner unit and the drop-in out and set `runner.mode: embedded`: the agent then runs herdr-core itself, and
+stopping or restarting it ends every run on the node.
+:::
 
 ### Agent sandbox
 
 The agent's sandbox is looser than central's, on purpose. The agent starts herdr-core, herdr-core starts the harnesses, and the harnesses run arbitrary developer tools in the
-node's spaces. `spaceman-agent.service` keeps these protections:
+node's spaces. `spaceman-runner.service`, where the runs are, and `spaceman-agent.service` have the same sandbox and keep these protections:
 
 - no capabilities and no new privileges, so agents cannot use `sudo` or setuid programs;
 - a read-only OS, with only the data directory writable;
@@ -204,10 +238,10 @@ It relaxes these, each explained in the unit and in ADR-0034:
 The sandbox protects the rest of the host from the agent's user. It does not isolate one space from another. Every
 space on a node runs as the same user (see [known limitations](/reference/limitations)).
 
-**Stopping the unit stops everything on the node.** `KillMode=control-group` sends `SIGTERM` to the agent, its
-herdr-core core and every run. `systemctl restart spaceman-agent` therefore ends running agents. Pause the node's spaces
-or let the runs finish first. The unit's comments describe an untested alternative that keeps runs alive across an agent
-restart.
+Each unit uses `KillMode=control-group`, so it takes all of its own processes with it. With the drop-in the two share one
+private `/tmp` and the runtime directory with the sockets. The one command that runs as root is the drop-in's
+`ExecStartPre=+… install-helper`: it only copies the agent's binary into `runner.helpers_dir`, which the agent and its
+runs can read but not write.
 
 ## From source
 
