@@ -187,7 +187,7 @@ core's generation, that the journal can be migrated, the helper entry and the ru
 
 **When herdr-core itself must upgrade.** A core restart keeps programs (same version, [spike]), and herdr-core documents the
 same for updates. The old holder keeps serving old programs. **Across two versions this is unverified.** Until task T8 has
-shown it, a herdr-core upgrade is treated as a runner host restart: drain, or park and resume. Afterwards it becomes a core
+shown it, a herdr-core upgrade is treated as a runner host restart: drain, or park and resume. **T8 (S-12) observed one pair, 0.1.17 to 0.1.23, in which a core swap ended no program; the rule stays until more pairs and a real harness are run.** Afterwards it becomes a core
 restart with no run ended. A new protocol generation always needs a drain.
 
 ## 5. Restart runs only when needed
