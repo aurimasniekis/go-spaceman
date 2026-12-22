@@ -13,6 +13,21 @@ enroll again. Edit a node's name, description and labels with `spaceman node upd
 When it connects, the agent reports its version, operating system, its herdr-core version and core ID, and which
 harnesses it found (with their versions). Central checks the protocol version and refuses incompatible agents.
 
+## Node capacity
+
+A node's capacity is how many worker and diagnostic runs it takes at once, over every space on it. The agent's
+`capacity` setting (4 by default) is the default value, reported when the agent connects. An admin can override it on
+central, without touching the node: open the node under **Nodes** and set **Capacity override** (1 to 256), or run
+
+```sh
+spaceman node set-capacity build-01 8
+spaceman node clear-capacity build-01
+```
+
+The override applies to the next launch and stays when the agent reconnects or restarts. Clearing it brings back the
+reported value. A capacity below the number of live runs stops none of them: new launches are refused until enough have
+ended. Each change is audited as `node.capacity_set`.
+
 ## Execution leases
 
 Central grants each active space an **execution lease** for its pinned node: a generation number and an expiry. The agent

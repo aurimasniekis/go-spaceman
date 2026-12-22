@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -23,7 +24,7 @@ func (a *App) nodeCmd() *cobra.Command {
 		return a.cmd(opts{use: verb, short: short, op: "set-node-state", args: []arg{{"node", aNode}},
 			static: map[string]any{"state": s}, view: view{first: []string{"connected"}}, confirm: confirm})
 	}
-	return group("node", "Nodes: list, enroll, edit, disable, enable and revoke", []string{"nodes"},
+	return group("node", "Nodes: list, enroll, edit, set capacity, disable, enable and revoke", []string{"nodes"},
 		a.cmd(opts{use: "list", short: "List nodes", op: "list-nodes", alias: []string{"ls"}, view: view{items: "items", cols: nodeCols, empty: "No nodes."}}),
 		a.cmd(opts{use: "get", short: "Show a node (ID or name)", op: "get-node", args: []arg{{"node", aNode}}}),
 		a.cmd(opts{use: "disk-usage", short: "A node's disk usage: file system, node-level categories and the total per space (latest scan, not live)", op: "get-node-disk-usage",
@@ -44,6 +45,19 @@ func (a *App) nodeCmd() *cobra.Command {
 			}}),
 		a.cmd(opts{use: "enrollment", short: "Issue a new one-time enrollment token for a pending node", op: "reissue-enrollment",
 			args: []arg{{"node", aNode}}, secret: "token", view: view{first: []string{"expires_at", "token"}}}),
+		a.cmd(opts{use: "set-capacity <node> <capacity>", short: "Override how many worker and diagnostic runs a node takes (1-256)", op: "set-node-capacity",
+			get: "get-node", args: []arg{{"node", aNode}}, bodyArgs: []string{"capacity_override"},
+			long: "Sets the capacity central admits launches against, in place of the agent's capacity setting. Running runs are not stopped.",
+			prepare: func(_ context.Context, _ *cobra.Command, _ *call, body map[string]any) error {
+				n, err := strconv.Atoi(fmt.Sprint(body["capacity_override"]))
+				if err != nil {
+					return usageErrorf("capacity must be a number from 1 to 256")
+				}
+				body["capacity_override"] = n
+				return nil
+			}}),
+		a.cmd(opts{use: "clear-capacity", short: "Remove a node's capacity override: the agent's own setting applies again", op: "set-node-capacity",
+			get: "get-node", args: []arg{{"node", aNode}}, static: map[string]any{"capacity_override": nil}}),
 		state("disable", "disabled", "Disable a node (no new runs; its lease stays)", ""),
 		state("enable", "active", "Enable a disabled node", ""),
 		state("revoke", "revoked", "Revoke a node permanently (its credentials stop working)", "revoke the node permanently"),

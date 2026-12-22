@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Added
+
+- **A node's worker capacity can be set from central.** Admins can override the capacity a node's agent reports, on the
+  **Nodes** page or with `spaceman node set-capacity <node> <n>` and `clear-capacity` (1 to 256, audited). Admission,
+  the control watchdog, the node list and the refusal messages use the override at once; a hello does not replace it,
+  and clearing it restores the reported value. Lowering it stops no running work. The node list's `capacity` is now the
+  effective value, next to the new `reported_capacity` and `capacity_override`. Migration 0082 adds a nullable column;
+  the node protocol and agents are unchanged.
+
 ### Fixed
 
 - **The control watchdog counts the node's shared capacity.** It worked out free worker slots from the space's own
