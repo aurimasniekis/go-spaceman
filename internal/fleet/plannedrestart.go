@@ -361,7 +361,8 @@ func (svc *Service) restartDueTx(ctx context.Context, tx *store.Tx, w db.LimitWa
 
 // restartEndTx runs in the report transaction of a run's end, with r's latest session and turn. A parked planned
 // restart is due now. An armed one is parked, since the run is wanted back, unless somebody stopped the run. It
-// reports whether a planned restart brings the run back, so no other wait is written for it.
+// reports whether the planned restart took the end over, bringing the run back or giving it up, so no other wait is
+// written for it.
 func (svc *Service) restartEndTx(ctx context.Context, tx *store.Tx, r db.Run) (bool, error) {
 	w, err := tx.Q.GetLimitWaitByRun(ctx, r.ID)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && (w.Cause != WaitCausePlannedRestart || w.State != WaitWaiting) {
@@ -380,7 +381,7 @@ func (svc *Service) restartEndTx(ctx context.Context, tx *store.Tx, r db.Run) (b
 		return false, svc.settleWaitTx(ctx, tx, w, WaitCancelled, WaitRunStopped, LimitWaitActor)
 	}
 	err = svc.parkRestartTx(ctx, tx, &w, r, "ended", true)
-	return w.State != WaitCancelled, err
+	return true, err
 }
 
 // CancelRestart calls off the armed planned restart of a run: the run goes on as if nothing had been asked. It only

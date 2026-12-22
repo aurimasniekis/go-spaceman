@@ -472,6 +472,29 @@ func TestPlannedRestartTaskFinished(t *testing.T) {
 		}
 		gaveUp(e, "run_w")
 	})
+	// A run that was itself resumed with a session, and ends before its first turn after its restart was given up: the
+	// give-up is not followed by a second wait for the same run (limit_waits has one per run), nor by a resume.
+	t.Run("resumed", func(t *testing.T) {
+		e := newParkEnv(t)
+		e.exec(`INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, desired, observed, launch_json, created_at, created_by,
+			updated_at) VALUES ('run_p', 'spc_a', 'nod_1', 1, 'worker', 'implementor', 'claude-code', ?, 'stopped', 'exited', '{}', 0, 't', 0)`, e.instance("run_w"))
+		e.exec(`INSERT INTO limit_waits (id, space_id, run_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, resume_at, state, new_run_id,
+			created_at, updated_at) VALUES ('lwt_run_p', 'spc_a', 'run_p', 'worker', 'implementor', 'nod_1', ?, 'claude-code', 'ses_prev', '{}', 0, 'resumed', 'run_w', 0, 0)`,
+			e.instance("run_w"))
+		e.running("run_w", "worker", "running", 0)
+		e.task("tsk_1", "run_w", "running")
+		e.status("run_w", "working", 0)
+		w := e.restart("run_w", RestartWhenIdle)
+		e.exec(`UPDATE tasks SET status = 'done' WHERE id = 'tsk_1'`)
+		e.end("run_w", proto.RunExited, "exited")
+		if got := e.wait(w.ID); got.State != WaitCancelled || got.LastError != WaitTaskMoved {
+			t.Fatalf("wait %+v", got)
+		}
+		if n := e.count(`SELECT count(*) FROM limit_waits WHERE run_id = 'run_w'`); n != 1 || e.count(`SELECT count(*) FROM runs WHERE instance_id = ?`, e.instance("run_w")) != 2 {
+			t.Fatalf("%d waits for run_w, want the cancelled one only", n)
+		}
+		gaveUp(e, "run_w")
+	})
 	// Asked for only after the task finished: refused, and nothing is written.
 	t.Run("asked", func(t *testing.T) {
 		e := newParkEnv(t)
