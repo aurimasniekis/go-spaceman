@@ -256,7 +256,7 @@ jobs:
             grep -qF "\"version\":\"${VERSION}\"" "$RUNNER_TEMP/$bin.json"
             if file "$dir/$bin" | grep -q 'dynamically linked'; then echo "::error::$bin is not static"; exit 1; fi
           done
-          for f in LICENSE NOTICE THIRD_PARTY.md systemd/spaceman.service systemd/spaceman-agent.service; do test -s "$dir/$f"; done
+          for f in LICENSE NOTICE THIRD_PARTY.md systemd/spaceman.service systemd/spaceman-agent.service systemd/spaceman-runner.service systemd/spaceman-agent.service.d/10-runner.conf; do test -s "$dir/$f"; done
       - name: verify checksums
         working-directory: dist
         run: sha256sum --check SHA256SUMS

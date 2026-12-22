@@ -222,6 +222,24 @@ jobs:
           SM_TEST_TX_STRICT: "1"
         run: make fuzz-smoke FUZZTIME=10m
 
+  # The shipped units under systemd and the two-container node example, with a stand-in for herdr-core, which this project
+  # does not redistribute: the checks that need a real core (SM_SMOKE_HC) run where an operator has one.
+  deploy-smoke:
+    name: deploy smoke (systemd units, node containers)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: node containers
+        run: ./scripts/runner-smoke.sh
+      - name: systemd units
+        run: ./scripts/systemd-smoke.sh
+
   web:
     name: web (typecheck, unit tests, build) and API drift
     runs-on: ubuntu-24.04

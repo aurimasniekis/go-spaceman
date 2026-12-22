@@ -145,6 +145,9 @@ capabilities in the API show it (`runner.mode`):
 | `embedded` (default) | the agent | ends every run on the node |
 | `external` | `spaceman-agent runner-host`, in a unit or container of its own | leaves the runs going; the restarted agent adopts them |
 
+How to set it up is in [installation](/operators/install#node-agent-with-systemd) (systemd) and
+[containers](/operators/containers#node-agent-in-containers-operator-built).
+
 - **The runner host** starts herdr-core, starts it again when it dies, and stops it with every run on `SIGTERM`. It reads the
   agent's configuration file (it needs only `data_dir`, `runner` and `log`), reads no credential and opens no network
   connection. Runs inherit its environment, such as `PATH`, instead of the agent's.
@@ -153,10 +156,12 @@ capabilities in the API show it (`runner.mode`):
 - **An `external` agent never starts herdr-core.** It waits for the runner host, at the start and whenever herdr-core is away.
 - **Only one owner.** The runner host, or an `embedded` agent, holds a lock in `<data_dir>/hc`. A second one refuses to start and
   names the holder.
-- **Switching a node over ends its runs once:** they can't move to another unit or container.
+- **Switching a node over ends its runs once:** they can't move to another unit or container
+  ([how to switch](/operators/upgrade#switch-a-node-to-a-runner-host)).
+- **`runner.terminal_size` belongs to the runner host.** It reads the setting and starts herdr-core with it, so with
+  `external` a change takes effect only after the runner host restarts, which ends every run on the node.
+  [Drain](#draining-a-node) first. A space's own terminal size is not affected.
 - **An `external` agent launches runs with a [helper binary](#helper-binaries)**, not with its own file.
-
-SpaceMan ships no unit or container example for the runner host yet, so the shipped unit stays `embedded`.
 
 ### Helper binaries
 
@@ -174,6 +179,9 @@ Install the new binary's entry as root before you restart the agent:
 sudo ./spaceman-agent -c /etc/spaceman-agent/agent.yaml install-helper
 ```
 
+The shipped units and the container example do this themselves: the agent's drop-in runs it as root before each start of
+the agent, and the Compose example has a one-shot service for it that runs as uid 0.
+
 - `runner.helpers_dir` is `/usr/local/lib/spaceman-agent/helpers` by default. `--dir` names another directory.
 - The agent and the runner host must see the directory **at the same path**. The runner host, and so every run, only needs
   to read it; in containers, mount it read-only in both.
@@ -181,7 +189,9 @@ sudo ./spaceman-agent -c /etc/spaceman-agent/agent.yaml install-helper
   and when the entry or a folder above it is not owned by root, is writable by its group or by everyone, or can be written
   by the agent itself. So don't run an `external` agent as root. The agent still starts and adopts live runs.
 - `install-helper` applies the same ownership rule before it writes anything, and also refuses a directory reached through a
-  symbolic link: name the real one. It replaces its own entry when the content, owner or mode is wrong.
+  symbolic link. When `runner.helpers_dir` goes through one, set it to the real folder, or run
+  `install-helper --dir /real/folder` (in the systemd drop-in too). It replaces its own entry when the content, owner or
+  mode is wrong.
 - Each run keeps the entry it was launched with. `install-helper` adds entries and removes none; delete an old version's
   folder only when no run started with it is left.
 - An `embedded` agent does not use the directory.
@@ -198,4 +208,8 @@ sudo -u spaceman-agent HOME=/var/lib/spaceman-agent \
 It checks the configuration, the node credential, `runner.mode` against who really runs herdr-core, the new binary's
 [helper entry](#helper-binaries) (with `external`), herdr-core's protocol, and
 that the new binary can migrate the node's journal, which it tries on a temporary copy in the journal's folder. It changes
-nothing and does not contact central. It exits with 1 when a check fails.
+nothing of the node's and does not contact central. It exits with 1 when a check fails.
+
+Reading the journal can leave SQLite's `spaceman.db-wal` and `spaceman.db-shm` files in the journal's folder, for example
+when the agent is stopped. They are part of the journal: don't delete them. They belong to the user who ran `check`, which
+is why it must be the agent's user.

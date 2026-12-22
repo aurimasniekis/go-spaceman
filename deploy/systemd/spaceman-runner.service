@@ -1,0 +1,98 @@
+# SpaceMan runner host: owns herdr-core, and so every run, apart from the node agent, so that the agent restarts or
+# upgrades without ending runs (ADR-0127). Install: site/operators/install.md (Linux only). It goes with
+# spaceman-agent.service and its drop-in spaceman-agent.service.d/10-runner.conf, and runner.mode: external in agent.yaml.
+#
+#   /usr/local/lib/spaceman-agent/releases/V  spaceman-agent of release V, root-owned 0755
+#   /usr/local/bin/spaceman-agent             stable symbolic link to the current release's binary
+#   /usr/local/lib/spaceman-agent/helpers     versioned helpers that runs call back into (runner.helpers_dir), root-owned;
+#                                             the agent's drop-in fills it
+#   /run/spaceman-agent                       hc and MCP-bridge sockets: this unit's RuntimeDirectory, shared with the agent
+#
+# STOP THIS UNIT TO STOP EVERYTHING ON THE NODE. Stopping only the agent leaves the runs going until the agent is back or
+# the lease guard ends them (by default at most about 3 minutes later). Restarting this unit ends every run, so restart it
+# only for a change that needs it (see site/operators/nodes.md), after a drain.
+#
+# It runs spaceman-agent runner-host, which reads only data_dir, runner and log from agent.yaml, reads no credential and
+# opens no network connection. Runs inherit their environment from this unit, not from the agent's: put PATH, proxy
+# settings and resource limits for runs here. Keep the sandbox the same as spaceman-agent.service (a test checks it);
+# each relaxation is explained there and in ADR-0034.
+
+[Unit]
+Description=SpaceMan runner host (herdr-core and the node's runs)
+Documentation=https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/install.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# exec: the unit counts as started only once the program runs, so RuntimeDirectory exists when the agent starts.
+Type=exec
+User=spaceman-agent
+Group=spaceman-agent
+Environment=SPACEMAN_AGENT_CONFIG=/etc/spaceman-agent/agent.yaml
+# The same HOME and PATH as the agent: harnesses and git read their configuration from HOME.
+Environment=HOME=/var/lib/spaceman-agent
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/local/bin/spaceman-agent runner-host
+Restart=on-failure
+RestartSec=5s
+# The whole control group: the runner host, herdr-core and every run. A host that fails to start leaves nothing behind.
+KillMode=control-group
+KillSignal=SIGTERM
+TimeoutStopSec=60s
+TimeoutStartSec=120s
+LimitNOFILE=65536
+UMask=0077
+
+StateDirectory=spaceman-agent
+StateDirectoryMode=0700
+RuntimeDirectory=spaceman-agent
+RuntimeDirectoryMode=0700
+# Keep the directory over an automatic restart: the agent's sandbox holds this very directory.
+RuntimeDirectoryPreserve=restart
+
+# ---- Sandboxing -----------------------------------------------------------------------------------------------------
+# Kept: no privilege gain (no sudo or setuid helpers from agent sessions), no capabilities, read-only OS.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ReadWritePaths=/var/lib/spaceman-agent
+# Kept, with a condition: harness binaries must not live under /home (installers that default to ~/.local/bin need
+# another prefix). If yours must, use ProtectHome=read-only instead (RELAXED).
+ProtectHome=yes
+PrivateTmp=yes
+# herdr-core needs pseudo terminals. PrivateDevices= keeps the PTY subsystem; the DeviceAllow= lines make that explicit.
+PrivateDevices=yes
+DevicePolicy=closed
+DeviceAllow=/dev/ptmx rw
+DeviceAllow=char-pts rw
+PrivateIPC=yes
+ProtectHostname=yes
+ProtectClock=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+# Other users' processes stay hidden; hc and the harnesses see their own.
+ProtectProc=invisible
+# RELAXED: ProcSubset=pid is not set. Language runtimes and build tools started by harnesses read /proc/cpuinfo,
+# /proc/meminfo and similar files, which ProcSubset=pid hides.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# RELAXED: RestrictNamespaces= is not set. Harness and developer-tool sandboxes may create user, mount or network
+# namespaces (untested which ones do). Set RestrictNamespaces=yes if your harnesses and tooling work without them.
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# RELAXED: MemoryDenyWriteExecute= is not set. JIT-compiling runtimes (JavaScript engines, the JVM, and similar) that
+# harnesses and developer tooling use need writable-and-executable memory and crash under it.
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# RELAXED: @debug is not denied (unlike spaceman.service): debuggers, profilers and sanitizer test runs that agents
+# start use ptrace and perf_event_open.
+SystemCallFilter=~@privileged @mount @swap @reboot @raw-io @module @cpu-emulation @obsolete
+SystemCallErrorNumber=EPERM
+KeyringMode=private
+
+[Install]
+WantedBy=multi-user.target

@@ -64,16 +64,39 @@ disconnect policy ([Nodes and leases](/operators/nodes)). Keep the downtime shor
 
 ## Upgrade a node (systemd)
 
-Restarting `spaceman-agent.service` ends every run on the node (see
-[the agent unit](/operators/install#agent-sandbox)). [Drain the node](/operators/nodes#draining-a-node) first: with `park` its
-runs stop at an idle point and resume when you lift the drain after the upgrade. With `runner.mode: external`, a restart of
-the agent keeps the runs, so no drain is needed, but install the new binary's
-[helper entry](/operators/nodes#helper-binaries) first. When the node has no live runs left, or its runner is external,
-[check the new binary](/operators/nodes#check-before-a-restart), then:
+With a [runner host](/operators/install#node-agent-with-systemd) (`runner.mode: external`), an agent upgrade keeps the
+runs: no drain and no pause. Do the slow steps first, because the agent has to be back within the
+[lease](/operators/nodes#execution-leases): about 165 seconds with the default settings, or the runs end.
+
+```sh
+new=/usr/local/lib/spaceman-agent/releases/<new version>
+sudo install -d -m 0755 $new
+sudo install -m 0755 -o root -g root spaceman_NEW_linux_amd64/spaceman-agent $new/
+sudo $new/spaceman-agent -c /etc/spaceman-agent/agent.yaml install-helper
+sudo -u spaceman-agent HOME=/var/lib/spaceman-agent $new/spaceman-agent -c /etc/spaceman-agent/agent.yaml check
+```
+
+Only when [`check`](/operators/nodes#check-before-a-restart) passes:
+
+```sh
+sudo ln -sfn $new/spaceman-agent /usr/local/bin/spaceman-agent
+sudo install -m 0644 spaceman_NEW_linux_amd64/systemd/spaceman-agent.service /etc/systemd/system/   # if it changed
+sudo systemctl daemon-reload
+sudo systemctl restart spaceman-agent
+spaceman node get <node>                           # connected, with the same number of live runs
+```
+
+The runner host keeps running the binary it was started with. **Restarting `spaceman-runner` ends every run**, so do it
+only for a change that needs it (its unit, its environment, herdr-core, or a release note that says so), after a
+[drain](/operators/nodes#draining-a-node) with `park`. Keep old releases' helper folders while runs started with them live.
+
+**Without a runner host** (`embedded`), restarting `spaceman-agent.service` ends every run on the node.
+[Drain the node](/operators/nodes#draining-a-node) first: with `park` its runs stop at an idle point and resume when you lift
+the drain after the upgrade. When no live run is left, run `check` as above, then:
 
 ```sh
 sudo systemctl stop spaceman-agent
-sudo install -m 0755 -o root -g root spaceman_NEW_linux_amd64/spaceman-agent /usr/local/bin/spaceman-agent
+sudo ln -sfn $new/spaceman-agent /usr/local/bin/spaceman-agent   # or install the binary there, as before
 sudo install -m 0644 spaceman_NEW_linux_amd64/systemd/spaceman-agent.service /etc/systemd/system/   # if it changed
 sudo systemctl daemon-reload
 sudo systemctl start spaceman-agent
@@ -98,7 +121,25 @@ set `instance_retention: 0` in the agent's configuration **before** you upgrade 
 :::
 
 Upgrade herdr-core and the harnesses separately, on your own schedule. The node reports their versions to central in
-its capability inventory.
+its capability inventory. Adoption of running programs across two herdr-core versions is not verified: drain the node and
+restart the runner host for a herdr-core upgrade.
+
+### Switch a node to a runner host
+
+A node that runs the agent unit alone keeps working after an upgrade. To switch it over, once: **this ends the node's runs
+one last time**, because running programs can't move to another unit.
+
+1. Upgrade the node to a release with `spaceman-runner.service`.
+2. [Drain the node](/operators/nodes#draining-a-node) with `park` and wait until no live run is left.
+3. `sudo systemctl stop spaceman-agent`.
+4. Set `runner.mode: external` in `/etc/spaceman-agent/agent.yaml`. Move `PATH`, limits and other settings for runs from
+   your changes to the agent unit to the runner unit.
+5. Install `spaceman-runner.service` and the drop-in `spaceman-agent.service.d/10-runner.conf` from the release
+   ([installation](/operators/install#node-agent-with-systemd)), then `sudo systemctl daemon-reload`.
+6. `sudo systemctl enable --now spaceman-runner spaceman-agent`, and lift the drain.
+
+To go back: drain, stop both units, set `runner.mode: embedded`, remove the drop-in, `daemon-reload`, disable
+`spaceman-runner` and start the agent. The data directory is the same.
 
 ## Upgrade with containers
 
@@ -109,6 +150,20 @@ docker compose logs -f spaceman
 ```
 
 Tag images by version (or reference them by digest), never by `latest`, so that a restart cannot upgrade implicitly.
+
+## Upgrade a node in containers
+
+With the [two-container example](/operators/containers#node-agent-in-containers-operator-built), change only
+`SM_AGENT_IMAGE` and name the services, with `--no-deps`, so that Compose leaves the runner alone:
+
+```sh
+docker compose pull agent                                   # or build the new image first
+docker compose run --rm --no-deps install-helper
+docker compose run --rm --no-deps agent check
+docker compose up -d --no-deps agent
+```
+
+A new `SM_RUNNER_IMAGE` recreates the runner and **ends every run**: drain the node first.
 
 ## Rollback
 

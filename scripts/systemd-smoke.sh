@@ -3,6 +3,8 @@
 # container whose PID 1 is systemd, following site/operators/install.md, and runs the shipped units.
 #
 # Usage: scripts/systemd-smoke.sh [ARCHIVE]
+#   SM_SMOKE_HC=/path/to/hc (a static Linux herdr-core for the container's architecture) adds the checks that need a real
+#   core: check 9.
 #   ARCHIVE is a spaceman_<version>_linux_<arch>.tar.gz for the Docker VM's architecture. Without it, the script builds
 #   one with scripts/release-build.sh into a temp dir (UI embedded when web/dist exists, otherwise ALLOW_NO_UI=1).
 #   SMOKE_ARCH=amd64|arm64 selects another architecture under Docker's emulation. On Docker Desktop 29.8 (arm64 Mac)
@@ -21,6 +23,11 @@
 #   7. spaceman-agent.service: without enrollment the unit's assertion refuses the start (no restart loop); with a
 #      placeholder credential and no herdr-core installed, `run` refuses with a herdr-core error, and Restart=on-failure
 #      retries every RestartSec until stopped (recorded, then stopped); `systemd-analyze security` score
+#   8. the split (spaceman-runner.service and the agent's drop-in, ADR-0127), with a stand-in "hc" whose core fails at its
+#      first start and leaves a detached process behind: the failed runner leaves no process, the agent unit installs its
+#      helper as root and waits for the runner as its own user
+#   9. with SM_SMOKE_HC: a program in the runner keeps running over an agent restart, an agent stop and a core crash, and
+#      stopping the runner ends it and the agent
 #
 # Container settings, chosen as the least privilege that works on Docker Desktop 29.8 (cgroup v2, linux VM):
 #   --cgroupns=private --cap-add SYS_ADMIN, and PID 1 is `sh -c 'mount -o remount,rw /sys/fs/cgroup; exec /sbin/init'`.
@@ -30,6 +37,8 @@
 #     --privileged: no host devices, the default seccomp profile, and the host cgroup tree is not mounted.
 #   --tmpfs /run --tmpfs /run/lock: systemd expects them as tmpfs.
 #   --network none: nothing is published; every HTTP check runs inside the container.
+#   --security-opt apparmor=unconfined, only on a host with AppArmor (a GitHub runner): Docker's default profile denies
+#     the cgroup remount above.
 # Only the container and the image this script creates are removed afterwards (by recorded ID and unique tag).
 #
 # Needs docker and go on the host.
@@ -98,8 +107,10 @@ EOF
 docker build -q "${platform[@]}" -t "$tag" "$work/image" >/dev/null
 built_image=true
 
-cid=$(docker run -d "${platform[@]}" --cgroupns=private --cap-add SYS_ADMIN --tmpfs /run --tmpfs /run/lock --network none \
-  "$tag" sh -c 'mount -o remount,rw /sys/fs/cgroup && exec /sbin/init')
+apparmor=()
+if [[ $(docker info --format '{{.SecurityOptions}}') == *apparmor* ]]; then apparmor=(--security-opt apparmor=unconfined); fi
+cid=$(docker run -d "${platform[@]}" --cgroupns=private --cap-add SYS_ADMIN "${apparmor[@]}" --tmpfs /run --tmpfs /run/lock \
+  --network none "$tag" sh -c 'mount -o remount,rw /sys/fs/cgroup && exec /sbin/init')
 for _ in $(seq 1 60); do
   state=$(in_c systemctl is-system-running 2>/dev/null || true)
   [[ $state == running || $state == degraded ]] && break
@@ -113,13 +124,14 @@ docker cp "$archive" "$cid:/root/spaceman.tar.gz" >/dev/null
 sh_c 'mkdir /root/release && tar -xzf /root/spaceman.tar.gz -C /root/release --strip-components=1'
 
 step "archive layout"
-for f in spaceman spaceman-agent systemd/spaceman.service systemd/spaceman-agent.service examples/spaceman.example.yaml \
+units=(spaceman.service spaceman-agent.service spaceman-runner.service spaceman-agent.service.d/10-runner.conf)
+for f in spaceman spaceman-agent "${units[@]/#/systemd/}" examples/spaceman.example.yaml \
   examples/agent.example.yaml LICENSE NOTICE THIRD_PARTY.md CHANGELOG.md; do
   in_c test -f "/root/release/$f" || fail "archive lacks $f"
 done
 in_c /root/release/spaceman version --json | tr -d '\n'
 echo
-for unit in spaceman.service spaceman-agent.service; do
+for unit in "${units[@]}"; do
   diff -q <(in_c cat "/root/release/systemd/$unit") "$root/deploy/systemd/$unit" >/dev/null || fail "$unit differs from deploy/systemd"
 done
 
@@ -218,6 +230,8 @@ install -d -m 0700 -o spaceman-agent -g spaceman-agent /var/lib/spaceman-agent
 install -d -m 0755 /etc/spaceman-agent
 install -m 0640 -o root -g spaceman-agent examples/agent.example.yaml /etc/spaceman-agent/agent.yaml
 install -m 0644 systemd/spaceman-agent.service /etc/systemd/system/
+# The agent unit alone is the embedded layout; the split is checked below.
+sed -i "s/^  mode: external/  mode: embedded/" /etc/spaceman-agent/agent.yaml
 systemctl daemon-reload'
 in_c systemd-analyze verify /etc/systemd/system/spaceman-agent.service
 echo "systemd-analyze verify spaceman-agent.service: clean"
@@ -257,4 +271,113 @@ echo "stopped by the operator: $(in_c systemctl is-active spaceman-agent || true
 step "agent: systemd-analyze security spaceman-agent.service"
 in_c systemd-analyze security --no-pager spaceman-agent.service | tail -n 1
 
+# ---- the split: runner host and agent (ADR-0127) ---------------------------------------------------------------------
+step "split: install spaceman-runner.service and the agent's drop-in, with a stand-in hc"
+sh_c '
+cd /root/release
+install -m 0644 systemd/spaceman-runner.service /etc/systemd/system/
+install -d -m 0755 /etc/systemd/system/spaceman-agent.service.d
+install -m 0644 systemd/spaceman-agent.service.d/10-runner.conf /etc/systemd/system/spaceman-agent.service.d/
+sed -i "s/^  mode: embedded/  mode: external/" /etc/spaceman-agent/agent.yaml
+systemctl daemon-reload
+systemctl reset-failed'
+# "server start" leaves a detached process behind, as a half-started core would, and fails.
+docker exec -i "$cid" sh -c 'cat >/usr/local/bin/hc && chmod 0755 /usr/local/bin/hc' <<'EOF'
+#!/bin/sh
+[ "$1 $2" = "server start" ] || exit 0
+setsid sleep 86399 </dev/null >/dev/null 2>&1 &
+echo $! >>/var/lib/spaceman-agent/stub-hc.pids
+exit 1
+EOF
+in_c systemd-analyze verify /etc/systemd/system/spaceman-runner.service /etc/systemd/system/spaceman-agent.service
+echo "systemd-analyze verify of both units: clean"
+
+# running CMDLINE prints the PIDs whose command line is exactly CMDLINE (each argument followed by a space).
+running() {
+  # shellcheck disable=SC2016 # expanded in the container
+  in_c sh -c 'for f in /proc/[0-9]*/cmdline; do
+    [ "$(tr "\0" " " <"$f" 2>/dev/null)" = "$0" ] && { d=${f%/cmdline}; echo "${d#/proc/}"; }; done; true' "$1"
+}
+# wait_for SECONDS COMMAND...: until COMMAND succeeds.
+wait_for() {
+  local n=$(($1 * 4))
+  shift
+  for _ in $(seq 1 "$n"); do
+    "$@" >/dev/null 2>&1 && return 0
+    sleep 0.25
+  done
+  return 1
+}
+runner_restarting() { [[ $(in_c systemctl show -P SubState spaceman-runner) == auto-restart ]]; }
+
+step "split: a runner whose core fails to start leaves no process behind"
+in_c systemctl start spaceman-runner || true
+wait_for 30 runner_restarting || fail "the runner did not fail: $(in_c journalctl -u spaceman-runner -o cat --no-pager | tail -n 5)"
+in_c test -s /var/lib/spaceman-agent/stub-hc.pids || fail "the stand-in core was never started"
+[[ -z $(running "sleep 86399 ") ]] || fail "the failed start left a process behind: $(running "sleep 86399 ")"
+echo "failed, waiting to restart, nothing left"
+in_c systemctl stop spaceman-runner
+
+step "split: the agent unit installs its helper as root and waits for the runner"
+in_c systemctl start spaceman-agent || true
+agent_waits() { in_c journalctl -u spaceman-agent _COMM=spaceman-agent -o cat --no-pager | grep -q 'waiting for the runner host'; }
+wait_for 30 agent_waits || fail "the agent does not wait: $(in_c journalctl -u spaceman-agent -o cat --no-pager | tail -n 8)"
+got=$(sh_c 'stat -c "%a %U" /usr/local/lib/spaceman-agent/helpers/*/spaceman-agent')
+[[ $got == "755 root" ]] || fail "helper entry is '$got'"
+pid=$(in_c systemctl show -P MainPID spaceman-agent)
+if [[ $pid != 0 ]]; then [[ $(in_c stat -c %U "/proc/$pid") == spaceman-agent ]] || fail "the agent does not run as its user"; fi
+echo "helper entry $got; the agent waits"
+in_c systemctl stop spaceman-agent spaceman-runner
+[[ -z $(running "sleep 86399 ") ]] || fail "a process of the stand-in core is left"
+
 [[ $(in_c systemctl is-active spaceman) == active ]] || fail "central stopped while the agent was tested"
+
+if [[ -z ${SM_SMOKE_HC:-} ]]; then
+  echo "SM_SMOKE_HC unset: not checking that runs survive the agent (needs a real herdr-core)"
+  exit 0
+fi
+
+step "split, real herdr-core: a program in the runner"
+in_c rm /usr/local/bin/hc
+docker cp "$(readlink -f "$SM_SMOKE_HC")" "$cid:/usr/local/bin/herdr-core" >/dev/null
+sh_c 'chown root:root /usr/local/bin/herdr-core && chmod 0755 /usr/local/bin/herdr-core && ln -s herdr-core /usr/local/bin/hc
+systemctl reset-failed'
+in_c systemctl start spaceman-agent
+# The session, socket and state directories the runner host gives hc with the example configuration.
+runner_hc() {
+  in_c runuser -u spaceman-agent -- env HC_SESSION=spaceman HC_SOCKET=/run/spaceman-agent/hc.sock \
+    XDG_STATE_HOME=/var/lib/spaceman-agent/hc/state XDG_CONFIG_HOME=/var/lib/spaceman-agent/hc/config \
+    XDG_RUNTIME_DIR=/var/lib/spaceman-agent/hc/runtime hc "$@"
+}
+wait_for 30 runner_hc ls || fail "no core: $(in_c journalctl -u spaceman-runner -o cat --no-pager | tail -n 8)"
+runner_hc run --bg --name smoke --cwd /var/lib/spaceman-agent -- sleep 4242 >/dev/null
+program=$(running "sleep 4242 ")
+[[ -n $program ]] || fail "the smoke program did not start"
+alive() { [[ $(running "sleep 4242 ") == "$program" ]]; }
+
+step "split: the program survives an agent restart, an agent stop and a core crash"
+runner_pid=$(in_c systemctl show -P MainPID spaceman-runner)
+in_c systemctl restart spaceman-agent
+alive || fail "lost at an agent restart"
+in_c systemctl stop spaceman-agent
+alive || fail "lost when the agent stopped"
+in_c test -S /run/spaceman-agent/hc.sock || fail "the sockets went away with the agent"
+in_c systemctl start spaceman-agent
+[[ $(in_c systemctl is-active spaceman-agent) == active ]] || fail "the agent did not come back"
+# shellcheck disable=SC2016 # expanded in the container
+core=$(in_c sh -c 'for d in /proc/[0-9]*; do
+  case $(cat "$d/comm" 2>/dev/null) in herdr-core | hc) tr "\0" "\n" <"$d/cmdline" | grep -qx serve && echo "${d#/proc/}" ;; esac; done; true')
+[[ $core =~ ^[0-9]+$ ]] || fail "want one core process, got '$core'"
+in_c kill -9 "$core"
+sleep 3
+alive || fail "lost when the core crashed"
+wait_for 30 runner_hc ls || fail "the runner did not bring the core back"
+[[ $(in_c systemctl show -P MainPID spaceman-runner) == "$runner_pid" ]] || fail "the runner host restarted"
+echo "same program, PID $program"
+
+step "split: stopping the runner ends the program and the agent"
+in_c systemctl stop spaceman-runner
+[[ -z $(running "sleep 4242 ") ]] || fail "the program outlived the runner"
+[[ $(in_c systemctl is-active spaceman-agent || true) == inactive ]] || fail "the agent is still active"
+echo "gone; agent inactive"
+
