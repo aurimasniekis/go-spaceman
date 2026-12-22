@@ -323,14 +323,12 @@ func TestUsageLimitControlResumeFailsRestartsFresh(t *testing.T) {
 	eventually(t, "control parked", func() bool { w, _ := e.c.Fleet.LimitWaitForRun(ctx, ctrl.ID); return w != nil })
 
 	clk.Set(reset.Add(2 * time.Minute))
-	// The wait's job may look between the clock moving and the lease renewal (any late kick does it): it puts the
-	// resume off because the lease has lapsed. Force that order; the renewal must bring the resume forward by itself.
-	e.c.Human.Kick()
-	eventually(t, "resume put off: lease lapsed", func() bool {
-		w, _ := e.c.Fleet.LimitWaitForRun(ctx, ctrl.ID)
-		return w != nil && w.LastError == fleet.WaitNodeOffline && w.State == fleet.WaitWaiting
-	})
+	// The clock jump lapsed the lease. Either the heartbeat or a late command dispatch (every pass renews the node's
+	// leases) grants it again, before or after the wait's job looks. A job that looks first puts the resume off and the
+	// grant brings it forward; otherwise it resumes at once. Both must end in the resume. The put-off order itself is
+	// forced in fleet's TestLeaseGrantWakesNodeOfflineWaits.
 	n.send(t, proto.TypeHeartbeat, proto.Heartbeat{Leases: []proto.LeaseState{}}) // renews the lease at the new time
+	e.c.Human.Kick()
 	cmd, p := n.launchFor(t, ctrl.InstanceID, ctrl.ID)
 	if !p.Resume || p.SessionID != "ses-ctl" {
 		t.Fatalf("resume %+v", p)
