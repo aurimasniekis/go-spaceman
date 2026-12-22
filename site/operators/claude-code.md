@@ -20,6 +20,19 @@ copies Anthropic's official plugin marketplace (`claude-plugins-official`, about
 `claude_settings` enable a plugin from that marketplace (`enabledPlugins`) still gets it installed; without such a
 setting its plugins aren't listed in a run. Copies that instances already have are not removed.
 
+### Overriding the switch, and installing plugins
+
+Two things don't work on a fresh instance the way they would on a machine where you run Claude Code yourself:
+
+- **Overriding the switch.** A profile's `claude_settings.env` can set `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL` to `"0"` to let
+  Claude Code install the marketplace again. That works only on fresh instances. A gateway run refuses it when it
+  launches, with `claude: a gateway run's claude_settings can't set env.CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL
+  (it would give Claude Code another credential or endpoint)`, so a gateway profile can't override the switch at all.
+- **Installing a plugin inside a run.** `claude plugin install <name>@claude-plugins-official` fails on a fresh instance.
+  Enable the plugin in the
+  profile's `enabledPlugins` instead, for example `"enabledPlugins": {"code-review@claude-plugins-official": true}`. Claude
+  Code fetches the marketplace on demand when the run starts, and the plugin is cached and loaded.
+
 ## Unmanaged (default)
 
 ```yaml
