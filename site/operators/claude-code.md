@@ -22,19 +22,19 @@ setting its plugins aren't listed in a run. Copies that instances already have a
 
 ### Overriding the switch, and installing plugins
 
-Two things behave differently from a machine where you run Claude Code yourself, depending on whether an instance is fresh.
+Two things work differently in a run than on a machine where you run Claude Code yourself:
 
-A fresh instance is one that has not yet started with the switch on. Once an instance has started with `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1` (every run gets it), Claude Code records the block and doesn't retry, so a later override doesn't install the marketplace in that instance. Instances that already exist stay as they are.
-
-
-- **Overriding the switch.** A profile's `claude_settings.env` can set `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL` to `"0"` to let
-  Claude Code install the marketplace again. That works only on fresh instances. A gateway run refuses it when it
-  launches, with `claude: a gateway run's claude_settings can't set env.CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL
-  (it would give Claude Code another credential or endpoint)`, so a gateway profile can't override the switch at all.
-- **Installing a plugin inside a run.** `claude plugin install <name>@claude-plugins-official` fails on a fresh instance.
-  Enable the plugin in the
-  profile's `enabledPlugins` instead, for example `"enabledPlugins": {"code-review@claude-plugins-official": true}`. Claude
-  Code fetches the marketplace on demand when the run starts, and the plugin is cached and loaded.
+- **Overriding the switch.** A profile's `claude_settings.env` can set
+  `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL` to `"0"` to let Claude Code install the marketplace again. That
+  works only if the override is there from the instance's first start. Once an instance has started with the switch on
+  and no override, Claude Code records the install as blocked and doesn't retry, so a later override has no effect
+  there. A gateway run refuses it when it launches, with `claude: a gateway run's claude_settings can't set
+  env.CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL (it would give Claude Code another credential or endpoint)`,
+  so a gateway profile can't override the switch at all.
+- **Installing a plugin inside a run.** `claude plugin install <name>@claude-plugins-official` fails on an instance that
+  doesn't have the marketplace, whether it is new or has run before. Enable the plugin in the profile's `enabledPlugins`
+  instead, for example `"enabledPlugins": {"code-review@claude-plugins-official": true}`. Claude Code fetches the
+  marketplace on demand when the run starts, and the plugin is cached and loaded.
 
 ## Unmanaged (default)
 
