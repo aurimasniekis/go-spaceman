@@ -7934,6 +7934,8 @@ export interface components {
             observed_at?: string;
             /** Format: int64 */
             pid?: number;
+            /** @description What a restart of this live run would change, compared with its launch (ADR-0127). It only informs: SpaceMan never restarts a run for it. Set on run reads */
+            restart_needed?: ("harness_version" | "model" | "settings" | "prompt" | "skills" | "mcp" | "account")[];
             role: string;
             session_id?: string;
             space_id: string;

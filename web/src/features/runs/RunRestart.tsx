@@ -1,8 +1,8 @@
 import { ActionIcon, Alert, Button, Group, Menu, Text, Tooltip } from '@mantine/core'
-import { IconRefresh } from '@tabler/icons-react'
+import { IconInfoCircle, IconRefresh } from '@tabler/icons-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { api, unwrap } from '@/api/client'
+import { api, unwrap, type Run } from '@/api/client'
 import { keys, useLimitWaits } from '@/api/queries'
 import { AnchorLink } from '@/components/AnchorLink'
 import { LimitTime } from '@/features/limits/LimitTime'
@@ -44,6 +44,20 @@ export function RestartMenu({ spaceId, runId }: { spaceId: string; runId: string
         <Menu.Item color="owlRed" onClick={() => void restart('now')}>Restart now (interrupts its turn)</Menu.Item>
       </Menu.Dropdown>
     </Menu>
+  )
+}
+
+const NEEDED_LABELS: Record<NonNullable<Run['restart_needed']>[number], string> = {
+  harness_version: 'harness version', model: 'model', settings: 'settings', prompt: 'prompt', skills: 'skills', mcp: 'MCP servers', account: 'account credential',
+}
+
+/** What a restart of a live run would change. It only informs: SpaceMan never restarts a run for it (ADR-0127). */
+export function RestartNeededNotice({ reasons }: { reasons: Run['restart_needed'] }) {
+  if (!reasons?.length) return null
+  return (
+    <Alert color="yellow" variant="light" p="xs" icon={<IconInfoCircle size={16} />} data-testid="run-restart-needed">
+      <Text size="sm">Changed since this run started: {reasons.map((r) => NEEDED_LABELS[r]).join(', ')}. A restart picks it up; SpaceMan does not restart the run by itself.</Text>
+    </Alert>
   )
 }
 

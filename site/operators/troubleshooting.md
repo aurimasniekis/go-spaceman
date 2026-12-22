@@ -85,6 +85,25 @@ The agent logs `central connection lost` on every disconnect and retries with ba
   account was deleted, disabled or unbound in the meantime fails with a message saying so.
 - A launch waits while the space is paused, relocating, or at its run limit ([limits](/guide/limits)).
 
+## A run says it has changed since it started
+
+A live run's page, `GET /spaces/{space_id}/runs` and `spaceman run list` show `restart_needed` when a launch made now would
+differ from the one the run had. **It only informs:** SpaceMan never restarts a run because of it. [Restart the
+run](#restart-one-run) when it should pick the change up.
+
+| Reason | What differs |
+|---|---|
+| `harness_version` | the node would launch another harness version (its channel or cache moved, or the profile's pin changed) |
+| `model`, `settings` | the role, template or profile now resolves to another model, setting or Claude Code setting |
+| `prompt` | the system text: the role prompt, instructions, memory conventions, the space's goals or standing instructions, its name, or SpaceMan's own orientation after an upgrade |
+| `skills` | the role's skills or their versions |
+| `mcp` | the MCP servers or tools granted to the role (a server's address or headers apply without a restart) |
+| `account` | the account's secret was rotated |
+
+Knowledge-base and dreamer runs are not compared. A run launched before this version shows `prompt` only when the role
+prompt itself changed. A role that can no longer be resolved, for example one whose profile is gone, gives none of the
+configuration reasons.
+
 ## Restart one run
 
 Restart a run when it should pick up something it only reads at launch: a new harness version, model, setting, role

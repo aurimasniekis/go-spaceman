@@ -12,6 +12,15 @@ describe('change-feed invalidation', () => {
     vi.useRealTimers()
   })
 
+  // A rotated secret or a new harness version on a node changes a run's restart_needed without a run change.
+  it.each(['account', 'node'])('refreshes a run after a change of the %s', async (resource_type) => {
+    const qc = new QueryClient()
+    qc.setQueryData(keys.run('spc_a', 'run_1'), {})
+    applyChange(qc, { seq: 1, at: 0, resource_type, resource_id: 'x', action: 'updated' })
+    await vi.advanceTimersByTimeAsync(INVALIDATE_WINDOW_MS)
+    expect(qc.getQueryState(keys.run('spc_a', 'run_1'))?.isInvalidated).toBe(true)
+  })
+
   // Incident regression: a node reconnecting re-reported hundreds of runs; each change refetched the space's runs list
   // and cancelled the previous fetch without aborting its request, so a browser tab held hundreds of them open.
   it('refetches a watched runs list once for a burst of changes, never cancelling the fetch in flight', async () => {

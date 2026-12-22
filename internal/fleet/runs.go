@@ -64,9 +64,11 @@ type Run struct {
 	HarnessRequested string     `json:"harness_requested,omitempty" doc:"What the run asked for: the profile's pin, else the node's channel (latest, stable or X.Y.Z)"`
 	HarnessFallback  string     `json:"harness_fallback,omitempty" doc:"Why another version than the request's target ran (a node-managed channel whose target was not cached yet or unavailable); absent when the target ran"`
 	Launch           LaunchSpec `json:"launch"`
-	Version          int64      `json:"version"`
-	CreatedAt        time.Time  `json:"created_at"`
-	CreatedBy        string     `json:"created_by" doc:"Who launched it: user:<id>, agent:<run id>, root or system:<component>"`
+	// RestartNeeded is filled for live runs by the API's run reads (AttachRestartNeeded, ADR-0127). It only informs.
+	RestartNeeded []string  `json:"restart_needed,omitempty" enum:"harness_version,model,settings,prompt,skills,mcp,account" doc:"What a restart of this live run would change, compared with its launch (ADR-0127). It only informs: SpaceMan never restarts a run for it. Set on run reads"`
+	Version       int64     `json:"version"`
+	CreatedAt     time.Time `json:"created_at"`
+	CreatedBy     string    `json:"created_by" doc:"Who launched it: user:<id>, agent:<run id>, root or system:<component>"`
 	// Manifest is the non-secret resolved configuration the run started with (SM-PROMPT-004): prompt versions and
 	// content, profile, template and space-role revisions, effective values with their origins, account reference,
 	// dependency and policy versions.
