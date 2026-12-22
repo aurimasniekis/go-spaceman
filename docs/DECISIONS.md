@@ -9747,3 +9747,55 @@
      transcript the run itself wrote, an agent restart at offset 0).
   3. When the dialog watch flags a dialog the run is scanned for a limit (after `limitSettle`), so the hold is placed
      while the run is live, before anything kills it.
+
+### ADR-0125 — The node deletes ended instances' folders after a retention, and only when central agrees
+
+- **Status:** Accepted, 2026-12-22 (next/v0.1.30). Implemented and tested with simulated evidence (in-process central and
+  agent, a fake runner, real files). Not yet run on a real node.
+- **Context (operator request):** every launch that starts a new agent instance creates
+  `<data_dir>/spaces/<space>/instances/<instance>` (the harness's configuration, caches, plugins, saved attachments and
+  local transcripts), and nothing deleted it. One space had gathered 731 folders, 20 GB.
+- **Why the node cannot decide alone:** only central knows whether an instance may run again (a usage-limit wait, an
+  account switch, a relocation, a knowledge-base session that is not closed, control's or a dream's own instance, an
+  unfinished task) and whether it stored a transcript whole. The node's journal marks an upload done also when central
+  refused it. And only the node knows its live programs, unshipped recordings, unacknowledged role memory and what is on
+  its disk. So both must agree.
+- **Decision:**
+  1. **Setting.** The node agent's `instance_retention`: 24 h by default, 1 hour to 1 year, 0 turns the deletion off (no
+     timer, no request).
+  2. **Pass.** One node-wide timer: the first pass 10 to 20 minutes after the agent starts, then hourly. It lists the
+     instance folders of the spaces the node holds a valid lease of and leaves out the ones its journal shows live or
+     recently ended.
+  3. **Central confirms (protocol minor 21).** The node asks with `instance.prune_check` (at most 50 instances of one
+     space) and central answers with one `instance.prune_verdict`. Central only reads. It keeps an instance it has no
+     run of, one whose space is not placed on and leased to the asking node, one event waits would not call ended for good
+     (`InstanceEndCheck`, ADR-0123 decision 7), a dream configuration's instance, one with a run that holds an
+     unfinished task, and one whose last run ended within the retention by central's clock.
+  4. **The node checks again** under the instance's lock, which a launch takes to journal its run: its runs, unfinished
+     uploads, final usage reports and dream positions, recordings, role memory in every role, and each local transcript
+     against the size central stored.
+  5. **Fails closed.** No connection, no answer in 30 seconds, an older central, an error or any doubt keeps the folder.
+     The next pass asks again.
+  6. **Kept because the folder holds the only full copy:** a transcript over 64 MiB (central keeps only its start), Codex
+     sessions (never uploaded), and transcript bytes that an enabled, scheduled dream which reads the role has not read.
+     A dream that only runs by hand holds nothing.
+  7. **Deletion.** The folder is first renamed to `.pruned-<instance>`, one step, so a launch never meets a half-deleted
+     folder; an interrupted deletion is finished by the next pass. Entries are deleted through open folder handles, no
+     symbolic link is followed (a link is removed, not its target), and a folder on another file system or mount is left.
+  8. **Pace.** At most 50 folders and 15 minutes a pass, 500 entries a second, on a thread at idle I/O priority (Linux). A
+     backlog of 731 folders clears in about 15 hours.
+  9. **Log.** Each pass logs `instance folders pruned` with the folders and bytes deleted, the folders kept by reason, the
+     failures and whether more is waiting.
+- **Compatibility:** a node of minor 21 with an older central asks nothing and deletes nothing. A central of minor 21
+  refuses the message from an older session and never sends one unasked. No migration.
+- **Security:** no requirement is relaxed. A verdict alone deletes nothing: it can only name instances the node asked
+  about, and the node's own checks still apply. THREAT_MODEL T-65.
+- **Rejected:** deciding on the node from the journal (it cannot see a wait, a switch or a failed upload); central sending
+  a delete command (a stale or repeated command would delete by itself, and the node would need every check anyway);
+  deleting by the folder's age (control and knowledge-base instances are old and in use); uploading transcripts whole or
+  Codex sessions first (a larger change of its own).
+- **Consequences:** the node counts the retention from the last change of a run's journal row, so a command that reaches
+  the node after the run ended (a repeated stop, sent at the next reconnect) keeps the folder up to one retention longer.
+  An instance's old conversation can't be resumed once its folder is gone; a launch that names the
+  instance again starts with a new folder. The transcripts of Claude Code's subagents, which SpaceMan never uploads, go
+  with the folder. Folders with a very long transcript or a Codex session stay until someone removes them by hand.

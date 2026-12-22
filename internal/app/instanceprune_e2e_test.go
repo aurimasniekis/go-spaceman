@@ -61,14 +61,8 @@ func TestInstancePruneEndToEnd(t *testing.T) {
 		return err == nil && u.Final && u.Transcript != nil && u.Transcript.State == "stored" && e.run1(codex.ID).Observed == "exited"
 	})
 
-	// A report that a run was stopping makes central send one more stop, which marks the journal's row as changed: wait for it.
-	eventually(t, "stops delivered", func() bool {
-		var n int
-		err := e.c.Store.ReadDB().QueryRowContext(ctx, `SELECT count(*) FROM node_commands WHERE kind = 'run.stop' AND state IN ('pending', 'sent')`).Scan(&n)
-		return err == nil && n == 0
-	})
-
-	// Both sides see the ends two days ago.
+	// Both sides see the ends two days ago. A report that a run was stopping made central queue one more stop, which waits for
+	// the node's next command or connection and would mark the journal's row as changed now: it was delivered back then too.
 	const ago = int64(48 * time.Hour / time.Microsecond)
 	e.stopAgent()
 	j, err := sql.Open("sqlite", "file:"+filepath.Join(e.agentDir, "journal", store.DBFile))
@@ -82,6 +76,9 @@ func TestInstancePruneEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := e.c.Store.W().TxNamed(ctx, "test.age", func(tx *store.Tx) error {
+		if _, err := tx.SQL.ExecContext(ctx, `UPDATE node_commands SET state = 'accepted' WHERE kind = 'run.stop' AND state IN ('pending', 'sent')`); err != nil {
+			return err
+		}
 		_, err := tx.SQL.ExecContext(ctx, `UPDATE runs SET ended_at = ended_at - ? WHERE ended_at IS NOT NULL`, ago)
 		return err
 	}); err != nil {
