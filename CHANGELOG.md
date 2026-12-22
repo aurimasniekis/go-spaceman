@@ -12,7 +12,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   `max_concurrent_runs` only, so on a node filled by other spaces it kept reminding control of ready tasks that
   `worker_launch` then refused. Free slots are now the smaller of the space's and the node's. While the node is full,
   ready tasks wake nobody (`spaceman space watchdog` shows `node_full` when nothing else waits), and control is reminded
-  from the first pass that finds room. Central only.
+  from the first pass that finds room. A control that finished no turn since its last reminder keeps its reminder count
+  while the node is full, so it is still escalated on a node that keeps filling and freeing. Central only.
 
 ## [0.1.29] - 2026-12-20
 

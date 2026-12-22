@@ -354,6 +354,8 @@ type episode struct {
 	first     time.Time
 	last      time.Time
 	next      time.Time
+	turn      int64 // control's finished turns at the last nudge
+	freed     bool  // the node filled since the last nudge: the next one is due as soon as there is room
 	escalated bool
 	restarted bool
 }
@@ -800,13 +802,14 @@ func (w *Watchdog) check(ctx context.Context, spaceID string) {
 	}
 	w.mu.Lock()
 	ep := w.eps[spaceID]
-	if ep != nil && (o.Control == nil || ep.runID != o.Control.ID || v.counted() && ep.progress(v)) {
+	if ep != nil && (o.Control == nil || ep.runID != o.Control.ID || v.counted() && ep.progress(v, o.Control.Turn)) {
 		// Another control run, or the backlog emptied or shrank (whoever handled it): the episode is over.
 		delete(w.eps, spaceID)
 		ep = nil
 	}
 	if ep != nil && v.counted() {
 		ep.seen, ep.oldest = v.Backlog, v.Oldest
+		ep.freed = ep.freed || v.Backlog.Empty() // nothing waits only because the node is full (progress)
 	}
 	w.mu.Unlock()
 	if v.Guard != "" {
@@ -821,7 +824,7 @@ func (w *Watchdog) check(ctx context.Context, spaceID string) {
 		ep = &episode{runID: o.Control.ID, seen: v.Backlog, oldest: v.Oldest}
 		w.eps[spaceID] = ep
 	}
-	due := ep.nudges == 0 || !now.Before(ep.next)
+	due := ep.nudges == 0 || ep.freed || !now.Before(ep.next)
 	w.mu.Unlock()
 	if !due {
 		w.settle(spaceID, st, ep)
@@ -852,6 +855,7 @@ func (w *Watchdog) check(ctx context.Context, spaceID string) {
 		ep.first = now
 	}
 	ep.nudges++
+	ep.turn, ep.freed = o.Control.Turn, false
 	ep.last = now
 	ep.next = now.Add(nudgeGap(ep.nudges, w.sv.IdleUnit))
 	w.mu.Unlock()
@@ -860,12 +864,18 @@ func (w *Watchdog) check(ctx context.Context, spaceID string) {
 }
 
 // progress reports whether the backlog emptied or shrank since the episode last saw it: fewer unacknowledged messages
-// or ready tasks, or the oldest of them handled. A node filling up hides ready tasks from the backlog without anyone
-// handling them; when they were all that waited, the backlog empties and control is reminded afresh once there is room.
-// Reviews and ended runs count only until control's next activity, so their dropping out is no sign of handling and is not judged; when they were all that waited, the backlog empties.
-func (ep *episode) progress(v verdict) bool {
+// or ready tasks, or the oldest of them handled. Reviews and ended runs count only until control's next activity, so
+// their dropping out is no sign of handling and is not judged; when they were all that waited, the backlog empties.
+//
+// A node filling up hides ready tasks from the backlog without anyone handling them. When they were all that waited,
+// the episode still ends only if control finished a turn since the last nudge (turn is its finished turns now): a
+// control that did not keeps its count, its backoff and its escalation on a node that keeps filling and freeing.
+func (ep *episode) progress(v verdict, turn int64) bool {
 	b := v.Backlog
-	return b.Empty() || b.Messages < ep.seen.Messages || b.ready < ep.seen.ready || !ep.oldest.IsZero() && v.Oldest.After(ep.oldest)
+	if b.Messages < ep.seen.Messages || b.ready < ep.seen.ready || !ep.oldest.IsZero() && v.Oldest.After(ep.oldest) {
+		return true
+	}
+	return b.Empty() && (!b.nodeFull() || turn != ep.turn)
 }
 
 // settle records a space's state after a pass.
