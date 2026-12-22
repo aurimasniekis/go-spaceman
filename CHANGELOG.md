@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Added
+
+- **The node agent deletes the folders of ended agent instances (ADR-0126).** Every new instance leaves a folder with its
+  harness configuration, caches and local transcripts on the node, and nothing removed it. **On by default:** once an
+  instance's last run ended more than 24 hours ago, its folder is deleted. Set `instance_retention` in the node agent's
+  configuration to change that (1 hour to 1 year), or to 0 **before upgrading the agent** to keep every folder. The first
+  pass runs 10 to 20 minutes after the agent starts, then hourly. A
+  pass deletes at most 50 folders, slowly and at idle I/O priority, so a backlog clears over several hours, and logs the
+  folders and bytes removed. The node asks central first and keeps the folder on any doubt: instances that may run again,
+  transcripts, recordings and role memory central does not hold in full, transcripts over 64 MiB, Codex sessions and
+  transcripts a scheduled dream has not read are kept. A deleted instance's old conversation can't be resumed, and the
+  transcripts of Claude Code's subagents, which are never uploaded, go with the folder. Node protocol minor 21: the
+  deletion starts once both central and the node agent are upgraded. No migration.
+
 ### Changed
 
 - **Claude Code runs no longer copy the official plugin marketplace into each instance.** Every new instance got its own
