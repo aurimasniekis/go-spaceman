@@ -194,6 +194,23 @@ hand. The screens are fixtures in `internal/dialog/testdata`.
   confirmed it; `enter` alone took the theme picker's default.
 → ADR-0102: the node reads the screen with `terminal.read` and answers known dialogs with `terminal.keys` only.
 
+### S-9: programs across core, agent and container restarts (2026-12-22, hc 0.1.17, Linux, isolated cores)
+Method: an isolated core (own `HC_SESSION`, XDG directories and short `socket`, `HC_*` unset) with three `sleep` programs, one of
+them the child of another; then throwaway containers with a real `spaceman-agent` that had no central to reach. By hand;
+no test covers it yet.
+- **Process tree:** `herdr-core serve` → one `herdr-core hold` → every program. Each program has a session of its own.
+- **The core can go away.** After `hc server restart`, after SIGKILL and after SIGTERM of the core followed by
+  `hc server start`, every program had the same PID, address, `created_ms` and parent, and the core kept its ID.
+- **Parenting holds without a core.** With the core killed, killing the parent program ended the child within 3 s, before a
+  new core was started. The next core reported the child `finished`, reason `killed`.
+- **The holder is the single point of failure.** Killing it ended its programs: `holder_lost`.
+- **One container:** `docker restart` ended the program, reported by the next core as `stopped_by_restart`.
+- **Two containers** sharing the state and socket directories (one ran the core, the other the agent): the program survived
+  a restart and a recreation of the agent container. With the agent gone and the lease file expired, the lease guard exited
+  with code 3 and its child was `killed`.
+- **Unverified:** a core restart into another herdr-core version (`hc update` says "terminals keep running"), and systemd.
+→ ADR-0127 (accepted): herdr-core moves out of the agent's unit or container.
+
 ### S-10: what a connected client sees when the core restarts (2026-12-22, hc 0.1.17, Linux, isolated cores)
 Method: a temporary probe with 8 programs, an observer, an interactive attach and a subscription open, then `TestRealCoreRestart`
 in `internal/runner/hc` (`go test -tags real`). The core was ended by `hc server restart`, by SIGTERM and by SIGKILL.
