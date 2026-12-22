@@ -153,6 +153,8 @@ How to set it up is in [installation](/operators/install#node-agent-with-systemd
   connection. Runs inherit its environment, such as `PATH`, instead of the agent's.
 - **To stop everything on the node at once, stop the runner host.** After stopping only an `external` agent, runs go on until
   the agent is back or the [lease guard](#when-central-is-unreachable) ends them, at most about 3 minutes later by default.
+  After stopping `spaceman-runner`, start `spaceman-agent`, which brings the runner with it: starting only the runner
+  leaves the agent stopped.
 - **An `external` agent never starts herdr-core.** It waits for the runner host, at the start and whenever herdr-core is away.
 - **Only one owner.** The runner host, or an `embedded` agent, holds a lock in `<data_dir>/hc`. A second one refuses to start and
   names the holder.

@@ -48,6 +48,9 @@ func TestDeployRunnerUnits(t *testing.T) {
 	want(runner, "Service.ExecStart", "/usr/local/bin/spaceman-agent runner-host")
 	want(runner, "Service.Type", "exec")
 	want(runner, "Service.KillMode", "control-group")
+	// One run's out-of-memory kill, or an exit nobody asked systemd for, must not end or leave down the whole runner.
+	want(runner, "Service.OOMPolicy", "continue")
+	want(runner, "Service.Restart", "always")
 	want(runner, "Service.RuntimeDirectory", "spaceman-agent")
 	want(runner, "Service.RuntimeDirectoryPreserve", "restart")
 	// Nothing in the runner may pass an agent restart on to it.
@@ -61,10 +64,10 @@ func TestDeployRunnerUnits(t *testing.T) {
 	}
 	want(dropIn, "Service.RuntimeDirectory", "")
 	want(dropIn, "Service.ReadWritePaths", "/run/spaceman-agent")
-	want(dropIn, "Service.ExecStartPre", "+/usr/local/bin/spaceman-agent install-helper")
+	want(dropIn, "Service.ExecStartPre", "-+/usr/local/bin/spaceman-agent install-helper")
 
 	// Both run as the same user with the same sandbox and the same environment.
-	own := []string{"Service.Type", "Service.ExecStart", "Service.RuntimeDirectoryPreserve"}
+	own := []string{"Service.Type", "Service.ExecStart", "Service.RuntimeDirectoryPreserve", "Service.Restart", "Service.OOMPolicy"}
 	for key := range agent {
 		if strings.HasPrefix(key, "Service.") && !slices.Contains(own, key) {
 			want(runner, key, agent[key]...)

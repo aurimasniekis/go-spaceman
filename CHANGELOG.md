@@ -18,7 +18,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - **A runner unit and a two-container node (ADR-0127).** The release has `systemd/spaceman-runner.service` and the drop-in
   `systemd/spaceman-agent.service.d/10-runner.conf`, and `deploy/examples/node/compose.yaml` runs a node as a runner and an
   agent container with separate image variables. With them an agent restart or upgrade keeps the runs, and stopping the
-  runner stops everything on the node. Each agent start installs its helper as root first. **New installations get this
+  runner stops everything on the node. Each agent start installs its helper as root first; when that fails, the agent
+  still starts and refuses only new launches. **New installations get this
   split:** the install guide describes it and `examples/agent.example.yaml` now sets `runner.mode: external`. **Existing
   installations are unchanged** until you [switch them over](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/upgrade.md#switch-a-node-to-a-runner-host): the
   setting's default and the agent unit on its own still behave as before. The units and containers have not been run with a

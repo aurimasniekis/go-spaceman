@@ -10,7 +10,8 @@
 #
 # STOP THIS UNIT TO STOP EVERYTHING ON THE NODE. Stopping only the agent leaves the runs going until the agent is back or
 # the lease guard ends them (by default at most about 3 minutes later). Restarting this unit ends every run, so restart it
-# only for a change that needs it (see site/operators/nodes.md), after a drain.
+# only for a change that needs it (see site/operators/nodes.md), after a drain. To start again after stopping it, start
+# spaceman-agent, which brings this unit with it; starting only this unit leaves the agent stopped.
 #
 # It runs spaceman-agent runner-host, which reads only data_dir, runner and log from agent.yaml, reads no credential and
 # opens no network connection. Runs inherit their environment from this unit, not from the agent's: put PATH, proxy
@@ -33,8 +34,11 @@ Environment=SPACEMAN_AGENT_CONFIG=/etc/spaceman-agent/agent.yaml
 Environment=HOME=/var/lib/spaceman-agent
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 ExecStart=/usr/local/bin/spaceman-agent runner-host
-Restart=on-failure
+# Also after a clean exit: every run has this unit's user and could send SIGTERM. `systemctl stop` still stops it.
+Restart=always
 RestartSec=5s
+# An out-of-memory kill of one process ends that process only, not the unit and so every run.
+OOMPolicy=continue
 # The whole control group: the runner host, herdr-core and every run. A host that fails to start leaves nothing behind.
 KillMode=control-group
 KillSignal=SIGTERM

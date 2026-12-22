@@ -147,6 +147,9 @@ A node has two units (ADR-0127):
 the lease guard ends them, by default at most about 3 minutes later. A node installed earlier with the agent unit alone
 keeps working as before; see [switching it over](/operators/upgrade#switch-a-node-to-a-runner-host).
 
+**To start again after that, start `spaceman-agent`** (`sudo systemctl start spaceman-agent`): it brings the runner with it.
+Starting only `spaceman-runner` leaves the agent stopped.
+
 Install herdr-core, `git` and the harnesses first, outside `/home` (for example in `/usr/local/bin`). The units hide
 `/home`, so a binary installed in a user's home directory is not found. Then, in the unpacked release:
 
@@ -198,7 +201,8 @@ journalctl -u spaceman-runner -u spaceman-agent -o cat | grep -E 'starting|herdr
 
 `enroll` writes the node credential with mode `0600`. The runner host starts the herdr-core core. Before each start of the
 agent, the drop-in installs the agent's [helper binary](/operators/nodes#helper-binaries) as root. The agent then adopts
-what runs in the core, reports the harnesses it finds and connects to central.
+what runs in the core, reports the harnesses it finds and connects to central. When the helper can't be installed, the
+agent still starts, and refuses only new launches.
 
 The agent's `HOME` is its data directory, so the node's Git configuration and SSH keys for repository remotes go in
 `/var/lib/spaceman-agent/.gitconfig` and `/var/lib/spaceman-agent/.ssh/`. Runs inherit their environment from the

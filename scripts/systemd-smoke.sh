@@ -25,7 +25,7 @@
 #      retries every RestartSec until stopped (recorded, then stopped); `systemd-analyze security` score
 #   8. the split (spaceman-runner.service and the agent's drop-in, ADR-0127), with a stand-in "hc" whose core fails at its
 #      first start and leaves a detached process behind: the failed runner leaves no process, the agent unit installs its
-#      helper as root and waits for the runner as its own user
+#      helper as root and waits for the runner as its own user, and starts even when that install fails
 #   9. with SM_SMOKE_HC: a program in the runner keeps running over an agent restart, an agent stop and a core crash, and
 #      stopping the runner ends it and the agent
 #
@@ -328,6 +328,19 @@ pid=$(in_c systemctl show -P MainPID spaceman-agent)
 if [[ $pid != 0 ]]; then [[ $(in_c stat -c %U "/proc/$pid") == spaceman-agent ]] || fail "the agent does not run as its user"; fi
 echo "helper entry $got; the agent waits"
 in_c systemctl stop spaceman-agent spaceman-runner
+
+step "split: a failing install-helper does not keep the agent down"
+in_c chmod g+w /usr/local/lib/spaceman-agent/helpers
+in_c systemctl reset-failed
+in_c systemctl start spaceman-agent || true
+# This start's lines only: the previous one logged the same.
+this_start() { in_c journalctl _SYSTEMD_INVOCATION_ID="$(in_c systemctl show -P InvocationID spaceman-agent)" -o cat --no-pager; }
+agent_waits_anyway() { this_start | grep -q 'waiting for the runner host'; }
+wait_for 30 agent_waits_anyway || fail "the agent did not start: $(in_c journalctl -u spaceman-agent -o cat --no-pager | tail -n 8)"
+this_start | grep -q 'refusing to install' || fail "install-helper did not fail"
+echo "install-helper refused the group-writable folder; the agent started"
+in_c systemctl stop spaceman-agent spaceman-runner
+in_c chmod g-w /usr/local/lib/spaceman-agent/helpers
 [[ -z $(running "sleep 86399 ") ]] || fail "a process of the stand-in core is left"
 
 [[ $(in_c systemctl is-active spaceman) == active ]] || fail "central stopped while the agent was tested"
