@@ -99,6 +99,16 @@ func (q *Queries) DeferRunFailureRetry(ctx context.Context, arg DeferRunFailureR
 	return result.RowsAffected()
 }
 
+const deleteLimitWait = `-- name: DeleteLimitWait :exec
+DELETE FROM limit_waits WHERE id = ?
+`
+
+// An armed planned restart that was called off: its run lives on and may need the row for another wait.
+func (q *Queries) DeleteLimitWait(ctx context.Context, id string) error {
+	_, err := q.db.ExecContext(ctx, deleteLimitWait, id)
+	return err
+}
+
 const getActiveControlLimitWait = `-- name: GetActiveControlLimitWait :one
 SELECT id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id, resume_at, release_at, state, new_run_id, attempts, last_error, version, created_at, updated_at, switch_to_account_id, account_switch_id, cause FROM limit_waits WHERE space_id = ? AND run_kind = 'control' AND state IN ('waiting', 'resuming') LIMIT 1
 `
@@ -413,6 +423,49 @@ func (q *Queries) InsertLimitWait(ctx context.Context, arg InsertLimitWaitParams
 		arg.Attempts,
 		arg.SwitchToAccountID,
 		arg.AccountSwitchID,
+		arg.Cause,
+		arg.CreatedAt,
+		arg.UpdatedAt,
+	)
+	return err
+}
+
+const insertPlannedRestart = `-- name: InsertPlannedRestart :exec
+INSERT INTO limit_waits (id, space_id, run_id, run_kind, role, node_id, instance_id, harness, launch_json, resume_at, last_error, cause, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`
+
+type InsertPlannedRestartParams struct {
+	ID         string
+	SpaceID    string
+	RunID      string
+	RunKind    string
+	Role       string
+	NodeID     string
+	InstanceID string
+	Harness    string
+	LaunchJson string
+	ResumeAt   int64
+	LastError  string
+	Cause      string
+	CreatedAt  int64
+	UpdatedAt  int64
+}
+
+// A planned restart (ADR-0127): written while its run is still alive, with the reason it waits for.
+func (q *Queries) InsertPlannedRestart(ctx context.Context, arg InsertPlannedRestartParams) error {
+	_, err := q.db.ExecContext(ctx, insertPlannedRestart,
+		arg.ID,
+		arg.SpaceID,
+		arg.RunID,
+		arg.RunKind,
+		arg.Role,
+		arg.NodeID,
+		arg.InstanceID,
+		arg.Harness,
+		arg.LaunchJson,
+		arg.ResumeAt,
+		arg.LastError,
 		arg.Cause,
 		arg.CreatedAt,
 		arg.UpdatedAt,
@@ -1709,6 +1762,39 @@ func (q *Queries) NextUsageLimitDue(ctx context.Context) (int64, error) {
 	var at int64
 	err := row.Scan(&at)
 	return at, err
+}
+
+const parkPlannedRestart = `-- name: ParkPlannedRestart :execrows
+UPDATE limit_waits SET session_id = ?1, task_id = ?2, resume_at = ?3,
+  release_at = ?4, last_error = '', version = version + 1, updated_at = ?5
+WHERE id = ?6 AND version = ?7 AND state = 'waiting'
+`
+
+type ParkPlannedRestartParams struct {
+	SessionID string
+	TaskID    string
+	ResumeAt  int64
+	ReleaseAt sql.NullInt64
+	Now       int64
+	ID        string
+	Version   int64
+}
+
+// An armed planned restart whose run is stopped now: it takes the run's session and task as they are.
+func (q *Queries) ParkPlannedRestart(ctx context.Context, arg ParkPlannedRestartParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, parkPlannedRestart,
+		arg.SessionID,
+		arg.TaskID,
+		arg.ResumeAt,
+		arg.ReleaseAt,
+		arg.Now,
+		arg.ID,
+		arg.Version,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const resetRunFailureEpisode = `-- name: ResetRunFailureEpisode :execrows

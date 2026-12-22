@@ -66,12 +66,13 @@ SELECT id, space_id, scope, run_id, budget, level, since, total FROM (
 ) WHERE rn <= 20;
 
 -- name: AttentionParkedRuns :many
--- Runs parked at a usage limit (or for an agent restart) that still wait to come back.
+-- Runs parked at a usage limit (or for a restart) that still wait to come back. A planned restart whose run is still
+-- alive (waiting_for_idle) is not parked yet.
 SELECT id, space_id, run_id, role, cause, since, total FROM (
   SELECT id, space_id, run_id, role, cause, created_at AS since,
     row_number() OVER (PARTITION BY space_id ORDER BY created_at DESC, id) AS rn,
     count(*) OVER (PARTITION BY space_id) AS total
-  FROM limit_waits WHERE state = 'waiting'
+  FROM limit_waits WHERE state = 'waiting' AND last_error <> 'waiting_for_idle'
 ) WHERE rn <= 20;
 
 -- name: AttentionAccountLimits :many

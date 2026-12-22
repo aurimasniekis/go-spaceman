@@ -74,6 +74,11 @@ sudo systemctl daemon-reload
 sudo systemctl start spaceman-agent
 ```
 
+The agent migrates its own journal (`<data_dir>/journal/spaceman.db`) at startup and first writes a snapshot to
+`<data_dir>/journal/backups/`, as central does for its database. An older agent refuses a migrated journal, so rolling an
+agent back past a journal migration means restoring that snapshot. Runs launched after the snapshot are not in it. The
+`CHANGELOG.md` entry says when a release has a journal migration.
+
 ::: warning Ended instances' folders are deleted
 A node agent with [`instance_retention`](/guide/retention#ended-instances-folders-on-the-node) support deletes the folders of
 ended agent instances, **on by default**. The first pass runs 10 to 20 minutes after the agent starts. To keep every folder,
