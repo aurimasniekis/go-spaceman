@@ -49,7 +49,7 @@ func recordKinds(t *testing.T, a *Agent, runID string) string {
 	}
 	var b strings.Builder
 	for _, r := range res.Records {
-		b.WriteString(string(r.Kind))
+		b.WriteString(r.Kind)
 		if r.Why != "" {
 			b.WriteString("(" + r.Why + ")")
 		}
