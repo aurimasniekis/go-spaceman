@@ -272,6 +272,28 @@
   `spaceman_schedule`, ADR-0041); the queue policy has no `If-Match` in the API (see Terraform provider below).
 - **Transcripts are uploaded after a run ends**, up to 64 MiB (longer ones keep their start).
 
+## Ended instances' folders (ADR-0126)
+- **A folder with a transcript over 64 MiB is never deleted.** Central keeps only the start of such a transcript, so the
+  node's copy is the only full one. The node agent keeps the instance's whole folder, whatever `instance_retention` says,
+  until someone removes it by hand.
+- **Codex instances' folders are never deleted.** Codex sessions are not uploaded.
+- **A session with transcripts in two project folders keeps the instance's folder.** Central names a stored session and its
+  size, not the file it got, so the node can't tell which of the two it holds.
+- **Old auto memory can go with the folder.** Before ADR-0068, Claude Code kept an instance's auto memory in the instance
+  folder (`claude/projects/*/memory`). It is copied to `<data_dir>/automemory` at the instance's next launch, so an
+  instance last run before ADR-0068 has no copy, and its auto memory is deleted with the folder.
+- **Subagent transcripts are deleted with the folder.** SpaceMan uploads a session's own transcript, not the files Claude
+  Code keeps for its subagents, so those exist only on the node until the folder goes.
+- **A deleted instance's conversation can't be resumed.** A launch that names the instance starts with a new folder.
+- **A scheduled dream that never gets to a transcript holds its folder.** While the node's journal has the instance's
+  runs (`journal_retention`), a folder waits until every enabled dream configuration on a schedule that reads the role has
+  read it to the end. A configuration that only runs by hand holds nothing.
+- **Folders central knows nothing of stay**, for example those of runs newer than a restored backup, and so do those of a
+  space that moved away or was deleted.
+- **It needs both sides.** With an older central, or while central is not reachable, nothing is deleted.
+- **Non-Linux nodes have no I/O priority**; the deletion is only slowed by its entry rate.
+- **Simulated evidence only.** In-process central and agent with a fake runner; not yet run on a real node.
+
 ## Usage limits
 Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004..006):
 - **No live subscription limit has been observed.** A real claude.ai limit can't be forced, and none has been seen

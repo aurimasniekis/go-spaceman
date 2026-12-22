@@ -989,6 +989,7 @@ type Node struct {
 	UpdatedAt             int64
 	CapabilitiesUpdatedAt sql.NullInt64
 	OfflineReportedAt     sql.NullInt64
+	CapacityOverride      sql.NullInt64
 }
 
 type NodeCommand struct {

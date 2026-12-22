@@ -79,6 +79,12 @@ The agent migrates its own journal (`<data_dir>/journal/spaceman.db`) at startup
 agent back past a journal migration means restoring that snapshot. Runs launched after the snapshot are not in it. The
 `CHANGELOG.md` entry says when a release has a journal migration.
 
+::: warning Ended instances' folders are deleted
+A node agent with [`instance_retention`](/guide/retention#ended-instances-folders-on-the-node) support deletes the folders of
+ended agent instances, **on by default**. The first pass runs 10 to 20 minutes after the agent starts. To keep every folder,
+set `instance_retention: 0` in the agent's configuration **before** you upgrade it.
+:::
+
 Upgrade herdr-core and the harnesses separately, on your own schedule. The node reports their versions to central in
 its capability inventory.
 

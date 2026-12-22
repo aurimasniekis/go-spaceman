@@ -93,6 +93,11 @@ type LaunchSpec struct {
 	AccountRef string            `json:"account_ref,omitempty"`
 	// Gateway is set when the run's model traffic goes through an LLM gateway instead of an account (ADR-0060).
 	Gateway *GatewaySpec `json:"gateway,omitempty"`
+	// ModelOverride and SettingsOverride are what the launch itself chose over the role and profile; Model and Settings
+	// are what they resolved to. SpaceMan's own restarts and resumes carry only the overrides, so everything else follows
+	// the role and profile as they are then (ADR-0125). Runs launched by an earlier version have neither.
+	ModelOverride    string            `json:"model_override,omitempty" doc:"The model the launch chose over the role and profile; absent when they decided it"`
+	SettingsOverride map[string]string `json:"settings_override,omitempty" doc:"The harness settings the launch chose over the role and profile; absent when they decided them"`
 }
 
 func runFromRow(r db.Run) *Run {
@@ -168,6 +173,8 @@ type LaunchInput struct {
 // New work is refused while the space is paused, archived or relocating, or when the node holds no valid lease
 // (it is disconnected): disconnected nodes start no new work (SM-NODE-007), and placement never changes (SM-INV-003).
 func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID string, in LaunchInput) (*Run, error) {
+	// Resolution replaces Model and Settings with the effective values: keep what the caller chose.
+	modelOverride, settingsOverride := in.Model, in.Settings
 	var resolved map[string]any
 	if svc.opts.ResolveLaunch != nil {
 		var err error
@@ -410,7 +417,7 @@ func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID st
 			}
 		}
 		spec := LaunchSpec{Prompt: in.Prompt, SystemText: in.SystemText, Model: in.Model, Settings: in.Settings, Workspace: in.Workspace, Worktree: in.Worktree,
-			AccountRef: in.AccountRef, Gateway: gw}
+			AccountRef: in.AccountRef, Gateway: gw, ModelOverride: modelOverride, SettingsOverride: settingsOverride}
 		specJSON, _ := json.Marshal(spec)
 		m := map[string]any{"harness": in.Harness, "role": in.Role, "kind": in.Kind, "lease_generation": lease.Generation,
 			"account_ref": in.AccountRef, "model": in.Model, "settings": in.Settings, "dependencies": dependencyVersions(ctx, tx, sp.NodeID, in.Harness, in.HarnessVersion)}

@@ -11,6 +11,7 @@ import { ErrorAlert, errorMessage } from '@/components/ErrorAlert'
 import { PageHeader } from '@/components/PageHeader'
 import { SecretModal } from '@/components/SecretModal'
 import { NodeState } from '@/components/StatusBadge'
+import { NodeCapacity } from '@/features/nodes/NodeCapacity'
 import { capabilitiesStale, NodeHarnesses } from '@/features/nodes/NodeHarnesses'
 import { hasGlobal } from '@/lib/access'
 import { ago, datetime, isSet } from '@/lib/format'
@@ -114,7 +115,12 @@ function NodesPage() {
           } satisfies ColumnDef<Node, unknown>] : []),
         ] satisfies ColumnDef<Node, unknown>[]} />
       <Drawer opened={!!detail} onClose={() => setSelected(null)} position="right" size="lg" title={detail ? `Node ${detail.name}` : 'Node'}>
-        {detail && <NodeHarnesses node={detail} />}
+        {detail && (
+          <Stack gap="lg">
+            <NodeCapacity key={detail.id} node={detail} admin={admin} />
+            <NodeHarnesses node={detail} />
+          </Stack>
+        )}
       </Drawer>
       <CreateNodeModal opened={creating} onClose={() => setCreating(false)} onCreated={(token, node, expires) => setEnrollment({ token, node, expires })} />
       <SecretModal title={`Enrollment token for ${enrollment?.node ?? ''}`} secret={enrollment?.token ?? null} onClose={() => setEnrollment(null)}>

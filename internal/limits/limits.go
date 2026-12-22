@@ -508,11 +508,15 @@ func (svc *Service) related(ctx context.Context, q *db.Queries, spaceID string) 
 	if sp, err := q.GetSpace(ctx, spaceID); err == nil {
 		if n, err := q.GetNode(ctx, sp.NodeID); err == nil {
 			v := "unknown until the node connects"
-			if n.Capacity > 0 {
-				v = fmt.Sprintf("%d worker and diagnostic runs", n.Capacity)
+			capacity := n.Capacity
+			if n.CapacityOverride.Valid {
+				capacity = n.CapacityOverride.Int64
+			}
+			if capacity > 0 {
+				v = fmt.Sprintf("%d worker and diagnostic runs", capacity)
 			}
 			out = append(out, Related{Key: "node_capacity", Label: "Node capacity (" + n.Name + ")", Value: v, Source: "node",
-				EditAt: "the node agent's capacity setting; shared by every space on the node"})
+				EditAt: "Nodes (an admin's override of the node agent's capacity setting); shared by every space on the node"})
 		}
 	}
 	if kbs, err := q.ListKBs(ctx, spaceID); err == nil {

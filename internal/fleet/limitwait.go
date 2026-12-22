@@ -1238,14 +1238,14 @@ const (
 		"check spaceman_messages first."
 )
 
-// waitLaunch is the launch that resumes a wait: the parked run's instance, role, model, settings, account and
-// workspace, its session unless fresh.
+// waitLaunch is the launch that resumes a wait: the parked run's instance, role, account and workspace, the model and
+// settings its launch chose over the role and profile (ADR-0125), and its session unless fresh.
 func waitLaunch(w db.LimitWait, fresh bool) (LaunchInput, error) {
 	var spec LaunchSpec
 	if err := json.Unmarshal([]byte(w.LaunchJson), &spec); err != nil {
 		return LaunchInput{}, fmt.Errorf("limit wait %s: launch: %w", w.ID, err)
 	}
-	in := LaunchInput{Kind: w.RunKind, Role: w.Role, Harness: w.Harness, InstanceID: w.InstanceID, Model: spec.Model, Settings: spec.Settings,
+	in := LaunchInput{Kind: w.RunKind, Role: w.Role, Harness: w.Harness, InstanceID: w.InstanceID, Model: spec.ModelOverride, Settings: spec.SettingsOverride,
 		Workspace: spec.Workspace, Worktree: spec.Worktree, AccountRef: spec.AccountRef, Prompt: resumePrompt, RequirePoolMember: true}
 	again := freshPrompt
 	switch w.Cause {
