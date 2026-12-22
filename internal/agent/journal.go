@@ -54,6 +54,9 @@ type runRow struct {
 	Bin harnessRun
 	// Limit is the usage limit the transcript scan found (ADR-0079); written only by setRunLimit, never by updateRun.
 	Limit runLimit
+	// TokenHash is the SHA-256 of the run's bridge token (empty: none). It is written only by setRunToken; updateRun
+	// empties it when the run ends.
+	TokenHash []byte
 }
 
 // harnessRun is the harness binary a run launched: for managed Claude Code the cached version and its absolute path, the
@@ -64,7 +67,7 @@ type harnessRun struct {
 
 const runCols = `run_id, space_id, generation, kind, role, harness, instance_id, terminal_name, terminal_id, core_id, identity, pid, desired, state,
   exit_code, reason, error, session_id, status, status_kind, turn, adopted, updated_at, harness_version, harness_path, harness_requested,
-  harness_fallback, limit_kind, limit_resets_at, limit_since, limit_offset, created_at`
+  harness_fallback, limit_kind, limit_resets_at, limit_since, limit_offset, created_at, token_hash`
 
 func scanRun(sc interface{ Scan(...any) error }) (runRow, error) {
 	var r runRow
@@ -73,7 +76,7 @@ func scanRun(sc interface{ Scan(...any) error }) (runRow, error) {
 	var resets, since sql.NullInt64
 	err := sc.Scan(&r.RunID, &r.SpaceID, &r.Generation, &r.Kind, &r.Role, &r.Harness, &r.InstanceID, &r.TerminalName, &r.TerminalID, &r.CoreID,
 		&r.Identity, &r.PID, &r.Desired, &r.State, &exit, &r.Reason, &r.Error, &r.SessionID, &r.Status, &r.StatusKind, &r.Turn, &adopted, &r.UpdatedAt,
-		&r.Bin.Version, &r.Bin.Path, &r.Bin.Requested, &r.Bin.Fallback, &r.Limit.Kind, &resets, &since, &r.Limit.Offset, &r.CreatedAt)
+		&r.Bin.Version, &r.Bin.Path, &r.Bin.Requested, &r.Bin.Fallback, &r.Limit.Kind, &resets, &since, &r.Limit.Offset, &r.CreatedAt, &r.TokenHash)
 	r.Limit.ResetsAt, r.Limit.Since = timeOf(resets), timeOf(since)
 	if exit.Valid {
 		v := int(exit.Int64)
@@ -167,7 +170,8 @@ func (j *Journal) runs(ctx context.Context, active bool) ([]runRow, error) {
 	return out, rows.Err()
 }
 
-// updateRun writes the observed state of a run.
+// updateRun writes the observed state of a run. A run that ended loses its token hash in the same write, so every path that
+// ends a run ends its access to the bridge.
 func (j *Journal) updateRun(ctx context.Context, r runRow) error {
 	return j.s.W().TxNamed(ctx, "journal.update_run", func(tx *store.Tx) error {
 		var exit sql.NullInt64
@@ -175,9 +179,18 @@ func (j *Journal) updateRun(ctx context.Context, r runRow) error {
 			exit = sql.NullInt64{Int64: int64(*r.ExitCode), Valid: true}
 		}
 		_, err := tx.SQL.ExecContext(ctx, `UPDATE runs SET terminal_id = ?, core_id = ?, identity = ?, pid = ?, desired = ?, state = ?, exit_code = ?,
-			reason = ?, error = ?, session_id = ?, status = ?, status_kind = ?, turn = ?, adopted = ?, updated_at = ? WHERE run_id = ?`,
+			reason = ?, error = ?, session_id = ?, status = ?, status_kind = ?, turn = ?, adopted = ?, updated_at = ?,
+			token_hash = CASE WHEN ? THEN x'' ELSE token_hash END WHERE run_id = ?`,
 			r.TerminalID, r.CoreID, r.Identity, r.PID, r.Desired, r.State, exit, r.Reason, r.Error, r.SessionID, r.Status, r.StatusKind, r.Turn,
-			b2i(r.Adopted), tx.NowMicros(), r.RunID)
+			b2i(r.Adopted), tx.NowMicros(), b2i(ended(r.State)), r.RunID)
+		return err
+	})
+}
+
+// setRunToken records the hash of a run's bridge token, before its program is started. A run that already ended gets none.
+func (j *Journal) setRunToken(ctx context.Context, runID string, hash []byte) error {
+	return j.s.W().TxNamed(ctx, "journal.run_token", func(tx *store.Tx) error {
+		_, err := tx.SQL.ExecContext(ctx, `UPDATE runs SET token_hash = ? WHERE run_id = ? AND state NOT IN ('exited', 'failed', 'lost')`, hash, runID)
 		return err
 	})
 }
@@ -252,9 +265,11 @@ type leaseRow struct {
 
 func (j *Journal) putLease(ctx context.Context, l leaseRow) error {
 	return j.s.W().TxNamed(ctx, "journal.lease", func(tx *store.Tx) error {
-		_, err := tx.SQL.ExecContext(ctx, `INSERT INTO leases (space_id, generation, expires_at, workdir, updated_at) VALUES (?, ?, ?, ?, ?)
+		_, err := tx.SQL.ExecContext(ctx, `INSERT INTO leases (space_id, generation, expires_at, workdir, disconnect_policy, grace, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (space_id) DO UPDATE SET generation = excluded.generation, expires_at = excluded.expires_at, workdir = excluded.workdir,
-			updated_at = excluded.updated_at`, l.SpaceID, l.Generation, l.ExpiresAt.UnixMicro(), l.Workdir, tx.NowMicros())
+			disconnect_policy = excluded.disconnect_policy, grace = excluded.grace, updated_at = excluded.updated_at`,
+			l.SpaceID, l.Generation, l.ExpiresAt.UnixMicro(), l.Workdir, l.DisconnectPolicy, l.Grace.Microseconds(), tx.NowMicros())
 		return err
 	})
 }
@@ -267,7 +282,7 @@ func (j *Journal) deleteLease(ctx context.Context, spaceID string) error {
 }
 
 func (j *Journal) leases(ctx context.Context) ([]leaseRow, error) {
-	rows, err := j.s.ReadDB().QueryContext(ctx, `SELECT space_id, generation, expires_at, workdir FROM leases ORDER BY space_id`)
+	rows, err := j.s.ReadDB().QueryContext(ctx, `SELECT space_id, generation, expires_at, workdir, disconnect_policy, grace FROM leases ORDER BY space_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -275,11 +290,11 @@ func (j *Journal) leases(ctx context.Context) ([]leaseRow, error) {
 	var out []leaseRow
 	for rows.Next() {
 		var l leaseRow
-		var exp int64
-		if err := rows.Scan(&l.SpaceID, &l.Generation, &exp, &l.Workdir); err != nil {
+		var exp, grace int64
+		if err := rows.Scan(&l.SpaceID, &l.Generation, &exp, &l.Workdir, &l.DisconnectPolicy, &grace); err != nil {
 			return nil, err
 		}
-		l.ExpiresAt = time.UnixMicro(exp).UTC()
+		l.ExpiresAt, l.Grace = time.UnixMicro(exp).UTC(), time.Duration(grace)*time.Microsecond
 		out = append(out, l)
 	}
 	return out, rows.Err()

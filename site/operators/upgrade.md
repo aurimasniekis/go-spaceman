@@ -74,6 +74,11 @@ sudo systemctl daemon-reload
 sudo systemctl start spaceman-agent
 ```
 
+The agent migrates its own journal (`<data_dir>/journal/spaceman.db`) at startup and first writes a snapshot to
+`<data_dir>/journal/backups/`, as central does for its database. An older agent refuses a migrated journal, so rolling an
+agent back past a journal migration means restoring that snapshot. Runs launched after the snapshot are not in it. The
+`CHANGELOG.md` entry says when a release has a journal migration.
+
 Upgrade herdr-core and the harnesses separately, on your own schedule. The node reports their versions to central in
 its capability inventory.
 

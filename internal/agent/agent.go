@@ -115,8 +115,6 @@ type Agent struct {
 	// lostAt is when central was last lost (zero while connected).
 	lostAt time.Time
 	wake   chan struct{}
-	// runTokens are the hashes of active runs' bridge tokens.
-	runTokens map[string][32]byte
 	// caps caches the capability inventory (harness detection runs binaries; never between dial and hello), capsAt is
 	// when it was taken and capsGen counts the takes (capsLoop re-reports what a connection's hello missed).
 	// capsStarts numbers the detections as they start and capsTaken is the number of the one cached, so a slower
@@ -477,12 +475,6 @@ func (a *Agent) loadLeases(ctx context.Context) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, l := range ls {
-		if old, ok := a.leases[l.SpaceID]; ok {
-			l.DisconnectPolicy, l.Grace = old.DisconnectPolicy, old.Grace
-		}
-		if l.DisconnectPolicy == "" {
-			l.DisconnectPolicy = "interrupt"
-		}
 		a.leases[l.SpaceID] = l
 	}
 	return nil
