@@ -25,9 +25,18 @@ type AgentConfig struct {
 	// JournalRetention is how long the journal keeps an ended run after its final state: older ended runs are deleted once
 	// central acknowledged their final state, their recording is fully shipped and their transcript upload is finished
 	// (30 days to 1 year; default 30 days, the harness pin window of ADR-0077).
-	JournalRetention Duration          `yaml:"journal_retention"`
-	Memory           AgentMemoryConfig `yaml:"memory"`
-	DiskUsage        DiskUsageConfig   `yaml:"disk_usage"`
+	JournalRetention Duration `yaml:"journal_retention"`
+	// InstanceRetention is how long an ended agent instance's folder (<data_dir>/spaces/<space>/instances/<id>: the harness's
+	// configuration, caches and local transcripts) is kept after its last run ended (1h to 1 year; default 24h). 0 turns
+	// the deletion off. An hourly pass deletes at most 50 folders, slowly and at idle I/O priority, and only those central
+	// confirms (it needs a central of the same release or later). Kept whatever their age: instances that may run again
+	// (control, open knowledge-base sessions, dreams, usage-limit waits, account switches, unfinished tasks), and folders
+	// that hold the only full copy of something: a transcript not stored at central or longer than the 64 MiB central
+	// keeps, Codex sessions (never uploaded), role memory or a recording central has not acknowledged, and transcripts a
+	// scheduled dream has not read yet. After the deletion the instance's old conversation can't be resumed.
+	InstanceRetention Duration          `yaml:"instance_retention"`
+	Memory            AgentMemoryConfig `yaml:"memory"`
+	DiskUsage         DiskUsageConfig   `yaml:"disk_usage"`
 }
 
 // DiskUsageConfig configures the node's disk usage measurement (ADR-0121): one walk of the data directory per interval,

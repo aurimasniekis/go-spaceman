@@ -391,6 +391,9 @@ func (c *AgentConfig) Validate() error {
 		v.listen("management_listen", c.ManagementListen)
 	}
 	v.durationRange("journal_retention", c.JournalRetention, 30*24*time.Hour, 365*24*time.Hour)
+	if c.InstanceRetention != 0 {
+		v.durationRange("instance_retention", c.InstanceRetention, time.Hour, 365*24*time.Hour)
+	}
 	if c.Capacity < 1 || c.Capacity > 256 {
 		v.add("capacity must be within 1..256")
 	}
