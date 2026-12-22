@@ -219,10 +219,23 @@ func TestAdmissionPoolsAndCapacity(t *testing.T) {
 	if err := f.admit("spc_b", "worker"); apperr.CodeOf(err) != apperr.CodeRateLimited || !strings.Contains(err.Error(), "capacity is 4") {
 		t.Fatalf("node capacity: %v", err)
 	}
+	if free, capped, err := f.svc.NodeFree(f.ctx, "nod_1"); err != nil || !capped || free != 0 {
+		t.Fatalf("full node: free %d capped %v: %v", free, capped, err)
+	}
+	if _, capped, err := f.svc.NodeFree(f.ctx, "nod_none"); err != nil || capped {
+		t.Fatalf("unknown node: capped %v: %v", capped, err)
+	}
 	// Ended runs free their slot.
 	f.exec(`UPDATE runs SET desired = 'stopped', observed = 'exited' WHERE space_id = 'spc_b' AND kind = 'worker'`)
 	if err := f.admit("spc_b", "worker"); err != nil {
 		t.Fatalf("after runs ended: %v", err)
+	}
+	if free, capped, err := f.svc.NodeFree(f.ctx, "nod_1"); err != nil || !capped || free != 2 {
+		t.Fatalf("after runs ended: free %d capped %v: %v", free, capped, err)
+	}
+	f.exec(`UPDATE nodes SET capacity = 0 WHERE id = 'nod_1'`)
+	if _, capped, err := f.svc.NodeFree(f.ctx, "nod_1"); err != nil || capped {
+		t.Fatalf("node without a capacity: capped %v: %v", capped, err)
 	}
 }
 

@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The control watchdog counts the node's shared capacity.** It worked out free worker slots from the space's own
+  `max_concurrent_runs` only, so on a node filled by other spaces it kept reminding control of ready tasks that
+  `worker_launch` then refused. Free slots are now the smaller of the space's and the node's. While the node is full,
+  ready tasks wake nobody (`spaceman space watchdog` shows `node_full` when nothing else waits), and control is reminded
+  from the first pass that finds room. Central only.
+
 ## [0.1.29] - 2026-12-20
 
 v0.1.28 was tagged but not published or deployed, so v0.1.29 carries everything in [0.1.28] below plus question prompts that render as Markdown. **Upgrade central and the node agents.** As in v0.1.28, central applies no new migrations (there are none since v0.1.27), so the schema is unchanged and no backup is needed for this upgrade. The node protocol is unchanged (protocol minor 20). The node agent changes from v0.1.28 (the usage-limit scan and batched worktree removals) reach a node only once its agent is upgraded.

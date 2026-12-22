@@ -572,6 +572,7 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 	c.Supervisor.Inbox = c.Inbox
 	// Control lifecycle (ADR-0056): started for waiting work, stopped after its idle time.
 	c.Supervisor.Limit = func(ctx context.Context, spaceID, key string) int64 { return c.Limits.Value(ctx, nil, spaceID, key) }
+	c.Supervisor.NodeFree = c.Limits.NodeFree
 	c.Supervisor.ControlRole = c.Catalog.ControlRole
 	c.Supervisor.RoleName = c.Catalog.CurrentRoleName
 	c.Watchdog = control.NewWatchdog(c.Supervisor)

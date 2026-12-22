@@ -20006,7 +20006,7 @@
             "type": "boolean"
           },
           "guard": {
-            "description": "Why the last pass left the space alone (off, space_not_active, no_live_control, taken_over, usage_limit, waiting_for_person, busy, no_backlog, recently_active); empty while the watchdog is reminding",
+            "description": "Why the last pass left the space alone (off, space_not_active, no_live_control, taken_over, usage_limit, waiting_for_person, busy, no_backlog, node_full, recently_active); empty while the watchdog is reminding",
             "type": "string"
           },
           "last_activity": {

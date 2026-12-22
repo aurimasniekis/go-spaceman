@@ -286,6 +286,80 @@ func TestWatchdogFreeSlots(t *testing.T) {
 
 func o2s(o observation) string { return assess(o, wdN, wdNow).Backlog.String() }
 
+// Ready tasks count only while both the space and its node have room: a node's capacity is shared by every space on it,
+// and a launch beyond it is refused (limits.Admit).
+func TestWatchdogNodeCapacity(t *testing.T) {
+	base := func(capped bool, nodeFree int64) observation {
+		o := stalled()
+		o.Unacked = nil
+		o.MaxRuns = 4
+		o.NodeCapped, o.NodeFree = capped, nodeFree
+		o.Tasks = []*queue.Task{task("tsk_r", queue.Ready, "", ago(30*time.Minute))}
+		return o
+	}
+	for _, c := range []struct {
+		name     string
+		capped   bool
+		nodeFree int64
+		free     int
+	}{{"the node has less room", true, 1, 1}, {"the space has less room", true, 9, 4}, {"a node without a capacity", false, 0, 4}} {
+		if v := assess(base(c.capped, c.nodeFree), wdN, wdNow); v.Guard != "" || v.Backlog.Startable != 1 || v.Backlog.FreeSlots != c.free {
+			t.Fatalf("%s: %+v", c.name, v)
+		}
+	}
+	o := base(true, 0)
+	if v := assess(o, wdN, wdNow); v.Guard != guardNodeFull || v.Backlog.Startable != 0 || v.Backlog.FreeSlots != 0 {
+		t.Fatalf("full node: %+v", v)
+	}
+	// Other work still wakes control, without the ready task it could not launch.
+	o.Unacked = []time.Time{ago(30 * time.Minute)}
+	if v := assess(o, wdN, wdNow); v.Guard != "" || v.Backlog.String() != "1 unacknowledged message" {
+		t.Fatalf("full node with a message: %+v", v)
+	}
+}
+
+// A full node sends no reminder for ready tasks, and the first pass that sees room again reminds control.
+func TestWatchdogNodeFreesUp(t *testing.T) {
+	e := newWDEnv(t)
+	e.o.Unacked = nil
+	e.o.NodeCapped = true
+	e.o.Tasks = []*queue.Task{task("tsk_r", queue.Ready, "", ago(30*time.Minute))}
+	for range 3 {
+		if s := e.pass(time.Hour); s.Guard != guardNodeFull || len(e.nudges) != 0 {
+			t.Fatalf("full node: %d nudges, state %+v", len(e.nudges), s)
+		}
+	}
+	e.o.NodeFree = 1
+	if s := e.pass(time.Minute); s.Nudges != 1 || len(e.nudges) != 1 || !strings.Contains(e.nudges[0], "1 ready task with 1 worker slot free") {
+		t.Fatalf("room again: %q, state %+v", e.nudges, s)
+	}
+}
+
+// A node filling up hides ready tasks without control having handled them: an episode with other backlog keeps its
+// count and backoff.
+func TestWatchdogFullNodeKeepsEpisode(t *testing.T) {
+	e := newWDEnv(t)
+	e.o.NodeCapped, e.o.NodeFree = true, 1
+	e.o.Tasks = []*queue.Task{task("tsk_r", queue.Ready, "", ago(20*time.Minute))} // the message is older
+	e.pass(0)
+	e.o.NodeFree = 0
+	if s := e.pass(time.Minute); s.Nudges != 1 || len(e.nudges) != 1 {
+		t.Fatalf("the node filled: %d nudges, state %+v", len(e.nudges), s)
+	}
+	if s := e.pass(4 * time.Minute); s.Nudges != 2 || strings.Contains(e.nudges[1], "ready task") {
+		t.Fatalf("still full: %q, state %+v", e.nudges, s)
+	}
+	e.o.NodeFree = 1
+	if s := e.pass(10 * time.Minute); s.Nudges != 3 {
+		t.Fatalf("room again: %+v", s)
+	}
+	// Launching the task while the node is full is handling it all the same.
+	e.o.NodeFree, e.o.Tasks = 0, nil
+	if s := e.pass(20 * time.Minute); s.Nudges != 1 {
+		t.Fatalf("the ready task was handled: %+v", s)
+	}
+}
+
 func TestWatchdogNudgeGap(t *testing.T) {
 	want := []int64{5, 10, 20, 40, 60, 60, 60}
 	for i, w := range want {

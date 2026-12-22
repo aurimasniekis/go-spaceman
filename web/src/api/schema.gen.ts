@@ -13128,7 +13128,7 @@ export interface components {
             checked_at?: string;
             control_run?: string;
             escalated: boolean;
-            /** @description Why the last pass left the space alone (off, space_not_active, no_live_control, taken_over, usage_limit, waiting_for_person, busy, no_backlog, recently_active); empty while the watchdog is reminding */
+            /** @description Why the last pass left the space alone (off, space_not_active, no_live_control, taken_over, usage_limit, waiting_for_person, busy, no_backlog, node_full, recently_active); empty while the watchdog is reminding */
             guard?: string;
             /** Format: date-time */
             last_activity?: string;
