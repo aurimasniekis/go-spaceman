@@ -7582,9 +7582,15 @@ export interface components {
             account_ref?: string;
             gateway?: components["schemas"]["FleetGatewaySpec"];
             model?: string;
+            /** @description The model the launch chose over the role and profile; absent when they decided it */
+            model_override?: string;
             /** @description Omitted from run lists unless include=prompt */
             prompt?: string;
             settings?: {
+                [key: string]: string;
+            };
+            /** @description The harness settings the launch chose over the role and profile; absent when they decided them */
+            settings_override?: {
                 [key: string]: string;
             };
             /** @description Omitted from run lists unless include=prompt */

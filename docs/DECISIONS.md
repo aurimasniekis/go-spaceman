@@ -2279,7 +2279,9 @@
     - its node holds no valid lease;
     - it already started control six times in the last hour (it then raises a human action).
 
-    The launch resumes the newest control run: role, harness, instance, model, settings, account and workspace. It
+    The launch resumes the newest control run: role, harness, instance, model, settings, account and workspace
+    *(amended by ADR-0125: the model and settings are the role's and profile's current ones, except what a launch chose
+    over them)*. It
     resumes that run's session only when the run finished a turn, because a session with no turn was never saved. A
     space that never had a control run gets its control role: the space role named `control` when its template is of
     kind control, otherwise the first such role by name. A refused launch (account, budget, relocation, validation)
@@ -7729,7 +7731,8 @@
      - when `control_watchdog_restart` is on, also restarts control once per episode: it stops the run (interrupt,
        then kill after the grace) as `system:control-watchdog`, and when the run has ended relaunches it the way
        recovery does (same role, harness, instance, model, settings, account and workspace, resuming the session when it
-       finished a turn), with a prompt that says why. Restarts count against the supervisor's restart budget
+       finished a turn; *amended by ADR-0125: the model and settings are the role's and profile's current ones, except
+       what a launch chose over them*), with a prompt that says why. Restarts count against the supervisor's restart budget
        (`MaxRestarts` per hour, SM-CTRL-002); past the budget the human action is all that happens.
        The restart count lives in central's memory: if central restarts between the stop and the run ending, it is lost
        and control stays stopped until the next autostart.
@@ -9748,6 +9751,24 @@
      transcript the run itself wrote, an agent restart at offset 0).
   3. When the dialog watch flags a dialog the run is scanned for a limit (after `limitSettle`), so the hold is placed
      while the run is live, before anything kills it.
+
+### ADR-0125 — SpaceMan's own restarts carry only what a launch chose over the role and profile
+- **Context:** control auto-start (ADR-0056), the supervisor's relaunch and the usage-limit wait resume (ADR-0079) named
+  the last run's `launch.model` and `launch.settings`. Those are the *resolved* values, so naming them turned a
+  profile's value into a launch override that every later restart carried on: after a profile moved to another model,
+  workers followed it and control did not.
+- **Decision:** a run's launch records `model_override` and `settings_override`, the model and the settings keys the
+  launch itself gave, beside the resolved ones. SpaceMan's own restarts and resumes name only those, so everything else
+  is resolved from the role and profile again, as for a new worker. The override is recorded again on each restart, so it
+  carries on. A resumed session takes the new `--model`. If a profile has no model, a resumed Claude session keeps its last model
+  (`--resume` without `--model`). Additive fields in the stored launch JSON; no migration and no
+  node protocol change.
+- **Rejected:** reading the manifest's `effective.*.origin == "launch"`: control runs already pinned by earlier
+  restarts record exactly that origin, so they would stay pinned.
+- **Consequences:** runs launched by an earlier version record no override, so their restarts follow the profile, also
+  where a person had chosen the model. A settings change to a role or profile, a permission mode included, now applies at
+  control's next start; the policy ceiling applies to it as to any launch. A run resumed after a usage limit follows the
+  profile too.
 
 ### ADR-0126 — The node deletes ended instances' folders after a retention, and only when central agrees
 
