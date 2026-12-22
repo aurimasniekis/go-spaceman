@@ -53,26 +53,20 @@ type WhoAmI struct {
 	Generation int64  `json:"lease_generation"`
 }
 
-// rememberRunToken keeps a run token's hash in memory so the bridge socket can authenticate the run's tool calls.
-func (a *Agent) rememberRunToken(runID, token string) {
+// rememberRunToken journals the hash of a run's token (never the token), so the bridge socket can authenticate the run's
+// tool calls, also after an agent restart that the run survived (ADR-0127).
+func (a *Agent) rememberRunToken(ctx context.Context, runID, token string) error {
 	if token == "" {
-		return
+		return nil
 	}
 	h := sha256.Sum256([]byte(token))
-	a.mu.Lock()
-	if a.runTokens == nil {
-		a.runTokens = map[string][32]byte{}
-	}
-	a.runTokens[runID] = h
-	a.mu.Unlock()
+	return a.j.setRunToken(ctx, runID, h[:])
 }
 
-func (a *Agent) checkRunToken(runID, token string) bool {
-	a.mu.Lock()
-	want, ok := a.runTokens[runID]
-	a.mu.Unlock()
+// tokenMatches reports whether token is the run's. A run without a journaled hash (it has none, or it ended) matches nothing.
+func (r runRow) tokenMatches(token string) bool {
 	got := sha256.Sum256([]byte(token))
-	return ok && subtle.ConstantTimeCompare(want[:], got[:]) == 1
+	return subtle.ConstantTimeCompare(r.TokenHash, got[:]) == 1
 }
 
 // ServeBridge listens on the agent's bridge socket until ctx ends.
@@ -147,15 +141,15 @@ func (a *Agent) serveBridgeConn(ctx context.Context, c net.Conn) {
 }
 
 func (a *Agent) bridgeCall(ctx context.Context, req bridgeRequest) bridgeResponse {
-	if !a.checkRunToken(req.Run, req.Token) {
-		return bridgeResponse{Error: "unauthenticated run"}
-	}
-	// A stopping agent's journal reads fail with its context: say so, not that the run is not active.
+	r, err := a.j.getRun(ctx, req.Run)
+	// A stopping agent's journal reads fail with its context: say so, not that the run is unauthenticated.
 	if ctx.Err() != nil {
 		return restartingResponse
 	}
-	r, err := a.j.getRun(ctx, req.Run)
-	if err != nil || ended(r.State) {
+	if err != nil || !r.tokenMatches(req.Token) {
+		return bridgeResponse{Error: "unauthenticated run"}
+	}
+	if ended(r.State) {
 		return bridgeResponse{Error: "run is not active"}
 	}
 	if callsCentral(req.Tool) && a.starting() {

@@ -69,7 +69,7 @@ Every command accepts these.
 | [`spaceman prompt`](./prompt) | Prompt catalog: list, show, create, draft, publish, diff, fork and roll back |
 | [`spaceman repo`](./repo) | A space's repositories: list, show, add, edit, remove, SSH keys and sync (--space) |
 | [`spaceman role`](./role) | Roles of a space (--space), their options, and role templates |
-| [`spaceman run`](./run) | Runs: list, show, launch, stop, send input; usage, recordings and transcripts (--space) |
+| [`spaceman run`](./run) | Runs: list, show, launch, stop, restart, send input; usage, recordings and transcripts (--space) |
 | [`spaceman schedule`](./schedule) | A space's schedules: list, show, create, update and delete (--space) |
 | [`spaceman serve`](./serve) | Run the control plane (API, web UI, node connections, management listener) |
 | [`spaceman session`](./session) | Your sign-in sessions: list and revoke |

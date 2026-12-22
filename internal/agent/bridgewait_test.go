@@ -118,26 +118,27 @@ func TestCallAgentDoesNotRepeatASentCall(t *testing.T) {
 	}
 }
 
-// restartableAgent is an agent on the journal at dir, holding the run's token, as one that adopted the run does.
-func restartableAgent(t *testing.T, dir, runID string) *Agent {
+// restartableAgent is an agent on the journal at dir, as a newly started agent process is.
+func restartableAgent(t *testing.T, dir string) *Agent {
 	t.Helper()
 	j, err := OpenJournal(context.Background(), filepath.Join(dir, "journal"), nil, clock.System{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = j.Close() })
-	a := New(j, Options{DataDir: dir, Clock: clock.System{}})
-	a.rememberRunToken(runID, bridgeToken)
-	return a
+	return New(j, Options{DataDir: dir, Clock: clock.System{}})
 }
 
 // A call made while the agent is down is held until the next agent listens and central has welcomed it, and then
 // answered by central (ADR-0127).
 func TestToolCallWaitsForARestartingAgent(t *testing.T) {
 	dir, runID := t.TempDir(), ids.New(ids.Run)
-	first := restartableAgent(t, dir, runID)
+	first := restartableAgent(t, dir)
 	if err := first.j.insertRun(context.Background(), runRow{RunID: runID, SpaceID: ids.New(ids.Space), Generation: 1,
 		TerminalName: RunName(runID), InstanceID: ids.New(ids.Instance), Desired: "running", State: proto.RunRunning}); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.rememberRunToken(context.Background(), runID, bridgeToken); err != nil {
 		t.Fatal(err)
 	}
 	if err := first.j.Close(); err != nil {
@@ -157,7 +158,7 @@ func TestToolCallWaitsForARestartingAgent(t *testing.T) {
 	}()
 	fc := newUFCentral(t, proto.MaxMinor)
 	fc.refuse.Store(true)
-	second := restartableAgent(t, dir, runID)
+	second := restartableAgent(t, dir)
 	second.o.Runner = runnertest.New()
 	second.launching = map[string]int{runID: 1} // the fake runner has no program: keep the reconcile off the run
 	second.o.BridgeSocket, second.o.CentralURL, second.o.Credential = socket, fc.srv.URL, "spaceman_nd_test"
@@ -202,9 +203,12 @@ func TestToolCallWaitsForARestartingAgent(t *testing.T) {
 // at once, and whoami never waits.
 func TestBridgeAnswersRestarting(t *testing.T) {
 	runID := ids.New(ids.Run)
-	a := restartableAgent(t, t.TempDir(), runID)
+	a := restartableAgent(t, t.TempDir())
 	if err := a.j.insertRun(context.Background(), runRow{RunID: runID, SpaceID: ids.New(ids.Space), Generation: 1,
 		TerminalName: RunName(runID), InstanceID: ids.New(ids.Instance), Desired: "running", State: proto.RunRunning}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.rememberRunToken(context.Background(), runID, bridgeToken); err != nil {
 		t.Fatal(err)
 	}
 	call := func(ctx context.Context, tool string) bridgeResponse {

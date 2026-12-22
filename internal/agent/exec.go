@@ -647,7 +647,10 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 	if err := a.saveDialogLaunch(c.RunID, p.Harness, row.Bin.Version, append([]string{work, memDir}, dreamMem...), built, secretValues); err != nil {
 		log.Warn("dialog watch: save the launch context", obs.Err(err)) // the watch then answers nothing that depends on it
 	}
-	a.rememberRunToken(c.RunID, p.RunToken)
+	if err := a.rememberRunToken(ctx, c.RunID, p.RunToken); err != nil {
+		fail("journal the run token", err)
+		return
+	}
 	if err := writeSecrets(rd, built.SecretEnv, p.RunToken); err != nil {
 		fail("write secret file", err)
 		return

@@ -71,7 +71,7 @@ func callAgent(ctx context.Context, socket string, req bridgeRequest, wait time.
 			}
 		}
 		if time.Until(giveUp) < pause {
-			return bridgeResponse{}, fmt.Errorf("the SpaceMan node agent did not come back within %s, so the call was not made; retry later", wait)
+			return bridgeResponse{}, fmt.Errorf("the SpaceMan node agent or its connection to central did not come back within %s, so the call was not made; retry later", wait)
 		}
 		select {
 		case <-ctx.Done():

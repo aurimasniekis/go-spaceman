@@ -132,6 +132,33 @@ func (sv *Supervisor) OnLimitWaitTx(ctx context.Context, tx *store.Tx, ev fleet.
 		_, err := sv.msgs.NotifyControlTx(ctx, tx, w.SpaceID, key, subject, body)
 		return err
 	}
+	if w.Cause == fleet.WaitCausePlannedRestart {
+		// A run somebody restarted on purpose (ADR-0127): told once, when it continues or when it could not.
+		switch ev.Change {
+		case fleet.LimitWaitResumed:
+			key, subject = "limit-wait-resumed:"+w.ID, fmt.Sprintf("%s run restarted by an operator", w.Role)
+			body = fmt.Sprintf("An operator restarted run %s (%s, %s); it continues as run %s on the same instance and worktree, with its session "+
+				"if it had one to resume.%s Don't relaunch or reassign it.", w.RunID, w.RunKind, w.Role, ev.NewRunID, taskNow(task, ev.NewRunID))
+		case fleet.LimitWaitReleased:
+			key, subject = "limit-wait-released:"+w.ID, fmt.Sprintf("%s run given up after a planned restart", w.Role)
+			body = fmt.Sprintf("Run %s (%s, %s) was stopped for a restart an operator asked for and was not resumed; SpaceMan gave up on it (%s).%s",
+				w.RunID, w.RunKind, w.Role, w.LastError, task)
+			switch ev.TaskStatus {
+			case "ready":
+				body += " The task is back in the queue, ready and unassigned: launch a worker for it."
+			case "review":
+				body += " The task stays in review, waiting for acceptance; only its assignee was cleared."
+			}
+		case fleet.LimitWaitResumeFailed:
+			key, subject = "limit-wait-resume-failed:"+w.ID, fmt.Sprintf("%s run's resume failed; restarted fresh", w.Role)
+			body = fmt.Sprintf("Run %s (%s, %s), restarted by an operator, ended before its first turn: resuming its session failed. SpaceMan starts "+
+				"it again now in a fresh session with its original prompt, on the same instance.%s", w.RunID, w.RunKind, w.Role, task)
+		default:
+			return nil
+		}
+		_, err := sv.msgs.NotifyControlTx(ctx, tx, w.SpaceID, key, subject, body)
+		return err
+	}
 	if w.Cause == fleet.WaitCauseSwitchBack {
 		// A run moved back to its original account after that account's reset (ADR-0105): told once, at its resume.
 		how := "with its session"

@@ -8,6 +8,14 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **Restart one run on purpose.** **Restart** on the run page, `spaceman run restart <run>` and
+  `POST /spaces/{space_id}/runs/{run_id}/restart` stop a live run and continue it as a new run of the same instance, with
+  its session, worktree and task, so it picks up a new harness version, model, prompt or credential. By default the run is
+  stopped at its next idle point, and interrupted after 10 minutes without one; `now` interrupts it at once. A waiting
+  restart can be cancelled (`spaceman run cancel-restart <run>`), which is refused once the run is restarting, and it
+  holds off while the space is paused or relocating, the node is away or the terminal is taken over. It needs `run:control` and is audited. Knowledge-base and dreamer runs are refused, and
+  agents have no tool for it. Limit waits have the new cause `planned_restart`. Central only: no migration, and the node
+  protocol and agents are unchanged.
 - **A node's worker capacity can be set from central.** Admins can override the capacity a node's agent reports, on the
   **Nodes** page or with `spaceman node set-capacity <node> <n>` and `clear-capacity` (1 to 256, audited). Admission,
   the control watchdog, the node list and the refusal messages use the override at once; a hello does not replace it,
@@ -37,6 +45,15 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **A run that outlives a node agent restart keeps its SpaceMan tools.** The agent kept run tokens only in memory, so after
+  a restart it refused every tool call, hook and status line of a run it had adopted (`unauthenticated run`). It also
+  forgot each space's disconnect policy and grace until central granted the lease again, so with central away too, runs
+  were stopped as soon as the lease expired, and always by interrupt. The node's journal now keeps all three. Of a token it
+  stores only the SHA-256 hash, and drops that when the run ends. **When you upgrade a node:** the agent adds a journal
+  migration (0012), and an older agent cannot open the journal afterwards, so a rollback needs the journal snapshot from
+  before the upgrade ([Upgrade and rollback](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/upgrade.md)).
+  Runs that live through the first upgrade to this version still lose their tools that one time, because the old agent
+  stored no hash. Central has no migration, and the node protocol is unchanged.
 - **A restarted control follows its role's and profile's model and settings.** Control auto-start, the supervisor's
   restart and the resume after a usage limit named the model and harness settings the previous run had *resolved to*, so
   after a profile moved to another model, control kept the old one while new workers took the new one. They now carry only

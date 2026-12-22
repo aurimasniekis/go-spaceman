@@ -2,23 +2,39 @@
 
 # spaceman run
 
-Runs: list, show, launch, stop, send input; usage, recordings and transcripts (--space).
+Runs: list, show, launch, stop, restart, send input; usage, recordings and transcripts (--space).
 
 Aliases: `runs`.
 
 | Subcommand | Description |
 |---|---|
+| [`spaceman run cancel-restart`](#spaceman-run-cancel-restart) | Call off a run's restart that still waits for its idle point (refused once the run is restarting) |
 | [`spaceman run dialogs`](#spaceman-run-dialogs) | A run's terminal dialogs, newest first (answered by SpaceMan, or flagged and when cleared) |
 | [`spaceman run get`](#spaceman-run-get) | Show a run |
 | [`spaceman run input`](#spaceman-run-input) | Send input to a run (delivered only while the program is idle, unless --force) |
 | [`spaceman run launch`](#spaceman-run-launch) | Launch a run on the space's node |
 | [`spaceman run list`](#spaceman-run-list) | A space's runs, newest first |
 | [`spaceman run recording`](#spaceman-run-recording) | A run's terminal recording: read records, download or delete central's copy |
+| [`spaceman run restart`](#spaceman-run-restart) | Restart a run: stop it at its next idle point (or now) and resume it as a new run with its session, worktree and task |
 | [`spaceman run stop`](#spaceman-run-stop) | Stop a run |
 | [`spaceman run takeover`](#spaceman-run-takeover) | Take over a run's terminal: type into it while automated input is paused (needs terminal:takeover) |
 | [`spaceman run terminal-size`](#spaceman-run-terminal-size) | Resize a running run's terminal, or return it to the node's default (needs terminal:takeover) |
 | [`spaceman run transcript`](#spaceman-run-transcript) | A run's stored native transcript: download or delete |
 | [`spaceman run usage`](#spaceman-run-usage) | A run's token usage and cost estimate (unknown usage is reported as unknown) |
+
+## spaceman run cancel-restart
+
+Call off a run's restart that still waits for its idle point (refused once the run is restarting).
+
+```sh
+spaceman run cancel-restart <run> [flags]
+```
+
+API: `cancel-run-restart` ([HTTP API](../api)).
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--space` | string |  | space ID or slug (env SPACEMAN_SPACE) |
 
 ## spaceman run dialogs
 
@@ -189,6 +205,29 @@ API: `get-recording` ([HTTP API](../api)).
 | `--after` | integer |  | records with a sequence greater than this |
 | `--limit` | integer |  | maximum number of items |
 | `--space` | string |  | space ID or slug (env SPACEMAN_SPACE) |
+
+## spaceman run restart
+
+Restart a run: stop it at its next idle point (or now) and resume it as a new run with its session, worktree and task.
+
+```sh
+spaceman run restart <run> [flags]
+```
+
+API: `restart-run` ([HTTP API](../api)).
+
+Example:
+
+```sh
+spaceman run restart --space payments run_01... --reason "pick up the new harness version"
+```
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `-f`, `--file` | string |  | request body as a JSON or YAML file (- reads standard input); flags override its fields |
+| `--reason` | string |  | reason, recorded in the audit log |
+| `--space` | string |  | space ID or slug (env SPACEMAN_SPACE) |
+| `--when` | string |  | idle (default: at the next idle point, interrupted after 10 minutes) or now |
 
 ## spaceman run stop
 

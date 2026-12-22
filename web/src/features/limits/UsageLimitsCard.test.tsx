@@ -141,6 +141,15 @@ describe('Usage limits card', () => {
     await waitFor(() => expect(post).toHaveBeenCalledWith('/spaces/{space_id}/limit-waits/{wait_id}/release', { params: { path: { space_id: SPACE, wait_id: 'lwt_1' } } }))
   })
 
+  it('cancel restart posts the cancel, never a release', async () => {
+    const armed = wait({ cause: 'planned_restart', last_error: 'waiting_for_idle', release_at: undefined, task_id: undefined })
+    const post = vi.spyOn(api, 'POST').mockResolvedValue({ data: { ...armed, state: 'cancelled' }, response: new Response() } as never)
+    setup(operator, [], [armed])
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel restart' }))
+    await waitFor(() => expect(post).toHaveBeenCalledWith('/spaces/{space_id}/runs/{run_id}/restart/cancel', { params: { path: { space_id: SPACE, run_id: 'run_1' } } }))
+    expect(post).toHaveBeenCalledTimes(1)
+  })
+
   it('clear posts the space hold; clear in every space posts the account and kind', async () => {
     const post = vi.spyOn(api, 'POST').mockResolvedValue({ data: { cleared: [hold({ cleared_at: '2026-11-14T10:00:00Z', cleared_by: 'user:usr_1' })], held_elsewhere: true }, response: new Response() } as never)
     setup(admin, [hold()], [])
