@@ -338,9 +338,16 @@ func TestWatchdogNodeFreesUp(t *testing.T) {
 // A node filling up hides ready tasks without control having handled them: an episode with other backlog keeps its
 // count and backoff.
 func TestWatchdogFullNodeKeepsEpisode(t *testing.T) {
+	for name, age := range map[string]time.Duration{"the message is older": 20 * time.Minute, "the ready task is older": 40 * time.Minute} {
+		t.Run(name, func(t *testing.T) { fullNodeKeepsEpisode(t, age) })
+	}
+}
+
+// fullNodeKeepsEpisode runs a message waiting 30 minutes beside a ready task of the given age.
+func fullNodeKeepsEpisode(t *testing.T, age time.Duration) {
 	e := newWDEnv(t)
 	e.o.NodeCapped, e.o.NodeFree = true, 1
-	e.o.Tasks = []*queue.Task{task("tsk_r", queue.Ready, "", ago(20*time.Minute))} // the message is older
+	e.o.Tasks = []*queue.Task{task("tsk_r", queue.Ready, "", ago(age))}
 	e.pass(0)
 	e.o.NodeFree = 0
 	if s := e.pass(time.Minute); s.Nudges != 1 || len(e.nudges) != 1 {
@@ -357,6 +364,59 @@ func TestWatchdogFullNodeKeepsEpisode(t *testing.T) {
 	e.o.NodeFree, e.o.Tasks = 0, nil
 	if s := e.pass(20 * time.Minute); s.Nudges != 1 {
 		t.Fatalf("the ready task was handled: %+v", s)
+	}
+}
+
+// A control that takes no turn is escalated on a node that keeps filling and freeing as on one with steady room, and is
+// still reminded at the first pass that finds room (ADR-0099 addendum).
+func TestWatchdogFluctuatingNodeEscalates(t *testing.T) {
+	e := newWDEnv(t)
+	e.o.Unacked = nil
+	e.o.NodeCapped = true
+	e.o.Tasks = []*queue.Task{task("tsk_r", queue.Ready, "", ago(30*time.Minute))}
+	for i := 1; i <= 8; i++ {
+		e.o.NodeFree = 1
+		if s := e.pass(time.Minute); s.Nudges != i || len(e.nudges) != i {
+			t.Fatalf("room, round %d: %d nudges, state %+v", i, len(e.nudges), s)
+		}
+		e.o.NodeFree = 0
+		if s := e.pass(time.Minute); s.Guard != guardNodeFull || s.Nudges != i || len(e.nudges) != i {
+			t.Fatalf("full, round %d: %d nudges, state %+v", i, len(e.nudges), s)
+		}
+	}
+	if e.escalated != 1 || e.escAt[0] != 3 {
+		t.Fatalf("%d escalations at %v, want one after 3 nudges", e.escalated, e.escAt)
+	}
+}
+
+// A control that finished a turn since its last reminder starts over once a node fills up and frees again, and so does
+// one whose ready task was launched.
+func TestWatchdogFullNodeAnsweredStartsOver(t *testing.T) {
+	for name, answer := range map[string]func(e *wdEnv){
+		"a turn": func(e *wdEnv) { e.o.Control.Turn++ },
+		"a launch": func(e *wdEnv) {
+			e.o.Tasks = e.o.Tasks[:1]
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newWDEnv(t)
+			e.o.Unacked = nil
+			e.o.NodeCapped, e.o.NodeFree = true, 2
+			e.o.Tasks = []*queue.Task{task("tsk_a", queue.Ready, "", ago(30*time.Minute)), task("tsk_b", queue.Ready, "", ago(30*time.Minute))}
+			e.pass(0)
+			if s := e.pass(5 * time.Minute); s.Nudges != 2 {
+				t.Fatalf("%+v", s)
+			}
+			answer(e)
+			e.o.NodeFree = 0
+			if s := e.pass(time.Minute); s.Nudges != 0 {
+				t.Fatalf("the episode was kept: %+v", s)
+			}
+			e.o.NodeFree = 2
+			if s := e.pass(30 * time.Minute); s.Nudges != 1 {
+				t.Fatalf("not started over: %+v", s)
+			}
+		})
 	}
 }
 

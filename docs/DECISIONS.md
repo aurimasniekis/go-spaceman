@@ -7942,11 +7942,15 @@
   `limits.Admit` counts, those waiting for a usage limit included). With none on the node, ready tasks are not backlog:
   no reminder, and the state's guard is `node_full` when nothing else waits. A node filling up is not control handling
   its ready tasks, so it does not end an episode that has other backlog. A backlog of ready tasks only empties, which
-  ends the episode; the first pass that finds room starts a new one, so such a control is reminded without waiting out
-  an old backoff.
+  ends the episode only if control finished a turn since its last reminder; the first pass that finds room then starts
+  a new one. A control that finished no turn keeps its count, backoff and escalation, so it is escalated on a node that
+  keeps filling and freeing too. Either way the first pass that finds room reminds, without waiting out the backoff.
 - **Limits of it.** Several spaces may be reminded of the same free slot; the ones that launch later are refused and
-  their watchdogs then see a full node. A node that keeps filling and freeing restarts a ready-only episode each time,
-  so it does not escalate. Nothing reserves a slot (no launch queue).
+  their watchdogs then see a full node. A control that finishes a turn after each reminder but leaves ready-only work
+  starts over each time the node fills, so it may not be escalated. Because the first pass with room reminds, a flapping
+  node can draw reminders closer together than the backoff. A worker that handed its task back, as failed or cancelled
+  too, still holds its slot while its run is live, until `worker_stop_after_handback_minutes` stops it (ADR-0120).
+  Nothing reserves a slot (no launch queue).
 
 ### ADR-0101 — A person's plain comment on a pending action notifies the agent that asked
 
