@@ -1,0 +1,676 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"io"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/aurimasniekis/go-spaceman/internal/ids"
+	"github.com/aurimasniekis/go-spaceman/internal/obs"
+	"github.com/aurimasniekis/go-spaceman/internal/proto"
+)
+
+// Pruning ended instances' folders (ADR-0125). Each launch without an instance ID creates spaces/<space>/instances/<id>,
+// and nothing deleted those folders. One node-wide timer starts a pass every hour: it lists the instance folders of the
+// spaces the node holds a lease of, leaves out the ones its own journal still needs, and asks central about the rest
+// (instance.prune_check, protocol minor 21), since only central knows whether an instance may run again and which
+// transcripts it holds. A folder is deleted only when central says so and the node's own checks agree, under the
+// instance's lock, which a launch takes to journal its run. No answer, an older central or any doubt keeps it.
+//
+// A folder is first renamed to .pruned-<id> beside the others (one step, so a launch never meets a half-deleted folder),
+// then deleted entry by entry on a thread with idle I/O priority, rate limited. Every step is relative to an open folder
+// handle and no symbolic link is followed: a link is removed, never what it points at. A pass that is interrupted leaves
+// .pruned- folders, which the next pass finishes. Only the instance folder goes: role memory, auto memory, worktrees,
+// recordings and repositories live elsewhere.
+
+// InstancePruneOptions configure the deletion of ended instances' folders (agent configuration instance_retention).
+type InstancePruneOptions struct {
+	// Retention is how long after its last run ended an instance's folder is kept; 0 deletes nothing.
+	Retention time.Duration
+	// FirstDelay is the wait before the first pass; 0 is 10 minutes plus a random 0-10 minutes (tests shorten it).
+	FirstDelay time.Duration
+	// Interval is the time between two passes; 0 is an hour (tests shorten it).
+	Interval time.Duration
+}
+
+// prunedPrefix marks an instance folder that was set aside for deletion.
+const prunedPrefix = ".pruned-"
+
+// The pace of the prune. Variables for tests.
+var (
+	// instancePruneFolders bounds the folders one pass deletes: a backlog clears over several passes.
+	instancePruneFolders = 50
+	// instancePruneRate bounds the entries deleted per second.
+	instancePruneRate = 500
+	// instancePruneBudget bounds one pass.
+	instancePruneBudget = 15 * time.Minute
+	// instancePruneAnswer bounds the wait for central's verdict.
+	instancePruneAnswer = 30 * time.Second
+)
+
+// Why the node itself keeps a folder; central's reasons are proto.PruneKeep*.
+const (
+	keepPending   = "pending_upload" // a transcript upload, final usage report or dream position is unfinished
+	keepRecording = "recording"      // a recording is not fully at central
+	keepMemory    = "memory"         // role memory central has not acknowledged
+	keepDream     = "dream"          // transcript bytes a scheduled dream has not read
+	keepNoAnswer  = "no_answer"      // central did not answer for it
+	keepOther     = "other"
+)
+
+var centralKeepReasons = []string{proto.PruneKeepUnknown, proto.PruneKeepNotPlaced, proto.PruneKeepActive, proto.PruneKeepControl,
+	proto.PruneKeepKB, proto.PruneKeepDreamer, proto.PruneKeepTask, proto.PruneKeepRecent, proto.PruneKeepUnsupported,
+	proto.PruneKeepTranscript, proto.PruneKeepTruncated, proto.PruneKeepTooManyRuns, proto.PruneKeepError}
+
+// instancePass is what one pass did.
+type instancePass struct {
+	folders int   // folders deleted
+	bytes   int64 // the sizes of the regular files deleted
+	failed  int   // folders that could not be set aside or deleted completely
+	capped  bool  // more folders may be waiting: the pass stopped at its cap or budget
+	kept    map[string]int
+	skipped string // why nothing was asked
+}
+
+func (a *Agent) instanceLock(instanceID string) func() { return a.runLock("instance/" + instanceID) }
+
+// instancePruneLoop is the prune's one timer (SM-ARCH-004). Without a retention it does nothing at all.
+func (a *Agent) instancePruneLoop(ctx context.Context) {
+	o := a.o.InstancePrune
+	if o == nil || o.Retention <= 0 {
+		return
+	}
+	delay := o.FirstDelay
+	if delay <= 0 {
+		delay = 10*time.Minute + randDuration(10*time.Minute)
+	}
+	every := o.Interval
+	if every <= 0 {
+		every = time.Hour
+	}
+	t := time.NewTimer(delay)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		a.pruneInstances(ctx)
+		t.Reset(every)
+	}
+}
+
+// pruneInstances runs one pass and logs it.
+func (a *Agent) pruneInstances(ctx context.Context) instancePass {
+	p := instancePass{kept: map[string]int{}}
+	if a.o.InstancePrune == nil || a.o.InstancePrune.Retention <= 0 {
+		return p
+	}
+	start := time.Now()
+	pctx, cancel := context.WithTimeout(ctx, instancePruneBudget)
+	defer cancel()
+	a.mu.Lock()
+	spaces := map[string]string{}
+	for id, l := range a.leases {
+		if _, ok := a.leaseLocked(id, l.Generation); ok && validWorkdir(l.Workdir) {
+			spaces[id] = l.Workdir
+		}
+	}
+	a.mu.Unlock()
+	order := make([]string, 0, len(spaces))
+	for id := range spaces {
+		order = append(order, id)
+	}
+	slices.Sort(order)
+	for _, id := range order {
+		if pctx.Err() != nil {
+			p.capped = true
+			break
+		}
+		a.pruneSpaceInstances(pctx, id, spaces[id], &p)
+	}
+	attrs := []any{slog.Int("folders", p.folders), slog.Int64("bytes", p.bytes), slog.Any("kept", p.kept), slog.Int("failed", p.failed),
+		slog.Bool("more", p.capped), slog.Duration("took", time.Since(start))}
+	if p.skipped != "" {
+		attrs = append(attrs, slog.String("not_asked", p.skipped))
+	}
+	a.log.Info("instance folders pruned", attrs...)
+	return p
+}
+
+// pruneSpaceInstances prunes one space's instance folders.
+func (a *Agent) pruneSpaceInstances(ctx context.Context, spaceID, workdir string, p *instancePass) {
+	log := a.log.With(slog.String(obs.FieldSpaceID, spaceID))
+	root, err := a.openInstances(workdir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		p.failed++
+		log.Warn("instance prune: the space's instances folder cannot be opened", obs.Err(err))
+		return
+	}
+	defer root.Close()
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		p.failed++
+		log.Warn("instance prune: the space's instances folder cannot be listed", obs.Err(err))
+		return
+	}
+	// What an interrupted pass set aside is finished first: it was already decided.
+	var aside, found []string
+	for _, e := range entries {
+		id, pruned := strings.CutPrefix(e.Name(), prunedPrefix)
+		switch {
+		case !e.IsDir() || !ids.Valid(ids.Instance, id): // IsDir is false for a symbolic link
+		case pruned:
+			aside = append(aside, e.Name())
+		default:
+			found = append(found, id)
+		}
+	}
+	a.deleteAside(ctx, log, root, aside, p)
+	left := func() int { return instancePruneFolders - p.folders }
+	runs, err := a.j.runs(ctx, false)
+	if err != nil {
+		p.failed++
+		return
+	}
+	cutoff := a.now().Add(-a.o.InstancePrune.Retention).UnixMicro()
+	busy := map[string]string{}
+	for _, r := range runs {
+		switch {
+		case !ended(r.State):
+			busy[r.InstanceID] = proto.PruneKeepActive
+		case r.UpdatedAt >= cutoff && busy[r.InstanceID] == "":
+			busy[r.InstanceID] = proto.PruneKeepRecent
+		}
+	}
+	found = slices.DeleteFunc(found, func(id string) bool {
+		if reason := busy[id]; reason != "" {
+			p.kept[reason]++
+			return true
+		}
+		return false
+	})
+	positions := map[string]map[string]int64{} // dream configuration → read positions
+	for batch := range slices.Chunk(found, proto.InstancePruneMax) {
+		if left() <= 0 || ctx.Err() != nil {
+			p.capped = true
+			return
+		}
+		verdicts, why := a.askInstancePrune(ctx, spaceID, batch)
+		if why != "" {
+			p.skipped = why
+			p.kept[keepNoAnswer] += len(batch)
+			continue
+		}
+		aside = aside[:0]
+		for _, id := range batch {
+			if len(aside) >= left() || ctx.Err() != nil {
+				p.capped = true
+				break
+			}
+			v, ok := verdicts[id]
+			switch {
+			case !ok:
+				p.kept[keepNoAnswer]++
+				continue
+			case !v.Prune:
+				if !slices.Contains(centralKeepReasons, v.Reason) {
+					v.Reason = keepOther
+				}
+				p.kept[v.Reason]++
+				continue
+			}
+			reason, err := a.setInstanceAside(ctx, root, spaceID, v, cutoff, positions)
+			switch {
+			case err != nil:
+				p.failed++
+				log.Warn("instance prune: folder kept", slog.String("instance.id", id), obs.Err(err))
+			case reason != "":
+				p.kept[reason]++
+			default:
+				aside = append(aside, prunedPrefix+id)
+			}
+		}
+		a.deleteAside(ctx, log, root, aside, p)
+	}
+}
+
+// openInstances opens spaces/<workdir>/instances, refusing a link at either level (openDir).
+func (a *Agent) openInstances(workdir string) (*os.Root, error) {
+	spaces, err := os.OpenRoot(filepath.Join(a.o.DataDir, "spaces"))
+	if err != nil {
+		return nil, err
+	}
+	defer spaces.Close()
+	space, err := openDir(spaces, workdir, false)
+	if err != nil {
+		return nil, err
+	}
+	defer space.Close()
+	return openDir(space, "instances", false)
+}
+
+// askInstancePrune asks central about instances of a space. why says why there is no verdict at all.
+func (a *Agent) askInstancePrune(ctx context.Context, spaceID string, instances []string) (verdicts map[string]proto.InstanceVerdict, why string) {
+	req := proto.InstancePruneCheck{CheckID: ids.New("ipc"), SpaceID: spaceID, Instances: instances, RetentionNS: int64(a.o.InstancePrune.Retention)}
+	ch := make(chan proto.InstancePruneVerdict, 1)
+	a.mu.Lock()
+	conn, connected, minor := a.conn, a.connected, a.minor
+	if connected && minor >= proto.MinorInstancePrune {
+		if a.pruneAsks == nil {
+			a.pruneAsks = map[string]chan proto.InstancePruneVerdict{}
+		}
+		a.pruneAsks[req.CheckID] = ch
+	}
+	a.mu.Unlock()
+	switch {
+	case !connected:
+		return nil, "central is not connected"
+	case minor < proto.MinorInstancePrune:
+		return nil, "central is older than protocol minor 21"
+	}
+	defer func() {
+		a.mu.Lock()
+		delete(a.pruneAsks, req.CheckID)
+		a.mu.Unlock()
+	}()
+	if err := a.sendOn(ctx, conn, proto.TypeInstancePruneCheck, req); err != nil {
+		return nil, "the connection to central ended"
+	}
+	t := time.NewTimer(instancePruneAnswer)
+	defer t.Stop()
+	select {
+	case v := <-ch:
+		if v.SpaceID != spaceID {
+			return nil, "central answered for another space"
+		}
+		out := map[string]proto.InstanceVerdict{}
+		for _, i := range v.Instances {
+			out[i.InstanceID] = i
+		}
+		return out, ""
+	case <-t.C:
+		return nil, "central did not answer in time"
+	case <-ctx.Done():
+		return nil, "the pass ended"
+	}
+}
+
+// instancePruneVerdict hands central's answer to the pass that asked; one nobody waits for any more is dropped.
+func (a *Agent) instancePruneVerdict(v proto.InstancePruneVerdict) {
+	a.mu.Lock()
+	ch := a.pruneAsks[v.CheckID]
+	delete(a.pruneAsks, v.CheckID)
+	a.mu.Unlock()
+	if ch != nil {
+		ch <- v
+	}
+}
+
+// setInstanceAside checks an instance central lets go once more and renames its folder, both under the instance's lock:
+// a launch of the instance journals its run under it, so either the run is seen here or the launch creates a new folder.
+// It returns why the folder is kept ("" when it was set aside).
+func (a *Agent) setInstanceAside(ctx context.Context, root *os.Root, spaceID string, v proto.InstanceVerdict, cutoff int64, positions map[string]map[string]int64) (string, error) {
+	if a.beforeStage != nil {
+		a.beforeStage(v.InstanceID)
+	}
+	defer a.instanceLock(v.InstanceID)()
+	runs, pending, err := a.j.instanceUse(ctx, v.InstanceID)
+	if err != nil {
+		return "", err
+	}
+	for _, r := range runs {
+		_, live := a.endPending.Load(r.id) // the row ended, its adopted program has not
+		switch {
+		case !ended(r.state) || live || a.launchRunning(r.id):
+			return proto.PruneKeepActive, nil
+		case r.updatedAt >= cutoff:
+			return proto.PruneKeepRecent, nil
+		case a.recordingPending(r.id):
+			return keepRecording, nil
+		}
+	}
+	if pending {
+		return keepPending, nil
+	}
+	if a.mem.unpublished(ctx, spaceID, v.InstanceID) {
+		return keepMemory, nil
+	}
+	if reason, err := a.transcriptsHeld(ctx, root, v, len(runs) > 0, positions); err != nil || reason != "" {
+		return reason, err
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return "", root.Rename(v.InstanceID, prunedPrefix+v.InstanceID)
+}
+
+// transcriptsHeld checks the session files in an instance's folder: each Claude Code transcript must be one central
+// stored whole and must not have grown since, no Codex session may be there (they are never uploaded), and, while the
+// journal has the instance's runs (a dream finds an instance's role there, dreamEvidence), every scheduled dream that
+// reads the role must have read them to their end. It returns why the folder is kept, or "".
+func (a *Agent) transcriptsHeld(ctx context.Context, root *os.Root, v proto.InstanceVerdict, journaled bool, positions map[string]map[string]int64) (string, error) {
+	stored := map[string]int64{}
+	for _, t := range v.Transcripts {
+		stored[t.SessionID] = max(stored[t.SessionID], t.Bytes)
+	}
+	if journaled {
+		for _, d := range v.Dreams {
+			if positions[d] == nil {
+				pos, err := a.j.dreamPositions(ctx, d)
+				if err != nil {
+					return "", err
+				}
+				positions[d] = pos
+			}
+		}
+	}
+	reason := ""
+	for _, sub := range [][2]string{{"claude", "projects"}, {"codex", "sessions"}} {
+		dir := path.Join(v.InstanceID, sub[0], sub[1])
+		there, err := plainDirs(root, v.InstanceID, sub[0], sub[1])
+		if err != nil {
+			return "", err
+		}
+		if !there {
+			continue
+		}
+		err = fs.WalkDir(root.FS(), dir, func(name string, e fs.DirEntry, err error) error {
+			if err == nil {
+				err = ctx.Err()
+			}
+			if err != nil {
+				return err
+			}
+			session, isLog := strings.CutSuffix(e.Name(), ".jsonl")
+			if !e.Type().IsRegular() || !isLog {
+				return nil
+			}
+			if sub[0] == "codex" {
+				reason = proto.PruneKeepUnsupported
+				return fs.SkipAll
+			}
+			fi, err := e.Info()
+			if err != nil {
+				return err
+			}
+			// projects/<folder>/<session>.jsonl is a session's transcript; deeper files are its subagents', which SpaceMan
+			// does not upload (docs/LIMITATIONS.md).
+			if strings.Count(strings.TrimPrefix(name, dir+"/"), "/") == 1 {
+				if size, ok := stored[session]; !ok || fi.Size() > size {
+					reason = proto.PruneKeepTranscript
+					return fs.SkipAll
+				}
+			}
+			if journaled && fi.Size() > 0 {
+				for _, d := range v.Dreams {
+					if positions[d][filepath.FromSlash(name)] != fi.Size() {
+						reason = keepDream
+						return fs.SkipAll
+					}
+				}
+			}
+			return nil
+		})
+		if err != nil || reason != "" {
+			return reason, err
+		}
+	}
+	return "", nil
+}
+
+// plainDirs reports whether the folder elem[0]/elem[1]/… exists in root with every level a real folder. A level that is
+// something else, a link for example, is an error: nobody can say what it stands for, so the instance is kept.
+func plainDirs(root *os.Root, elem ...string) (bool, error) {
+	for i := range elem {
+		p := path.Join(elem[:i+1]...)
+		fi, err := root.Lstat(filepath.FromSlash(p))
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if !fi.IsDir() {
+			return false, errors.New("a session folder is not a plain folder")
+		}
+	}
+	return true, nil
+}
+
+// unpublished reports whether an instance has role memory central has not acknowledged, in any role of the space: changes
+// not checkpointed, commits not shared, or a shared history that is not at central's acknowledged head. What cannot be
+// read counts as unpublished.
+func (m *memManager) unpublished(ctx context.Context, spaceID, instance string) bool {
+	roles, err := os.ReadDir(filepath.Join(m.root, spaceID))
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	for _, e := range roles {
+		role := e.Name()
+		if !e.IsDir() || !validMemoryKey(spaceID, role, instance) {
+			continue
+		}
+		inst := m.instance(spaceID, role, instance)
+		if _, err := os.Lstat(inst); errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil || m.git == nil {
+			return true
+		}
+		head := m.git.RevParse(ctx, m.shared(spaceID, role), "refs/heads/main")
+		st, err := m.a.j.memory(ctx, spaceID, role)
+		if err != nil || head == "" || head != st.Acked {
+			return true
+		}
+		if uncheckpointed, commits, ok := m.instanceStatus(ctx, inst, head); !ok || uncheckpointed+commits > 0 {
+			return true
+		}
+	}
+	return ctx.Err() != nil
+}
+
+type instanceRun struct {
+	id, state string
+	updatedAt int64
+}
+
+// instanceUse reads an instance's journaled runs and whether any of them has a transcript upload, a final usage report
+// or dream positions that are not finished.
+func (j *Journal) instanceUse(ctx context.Context, instanceID string) (runs []instanceRun, pending bool, err error) {
+	rows, err := j.s.ReadDB().QueryContext(ctx, `SELECT run_id, state, updated_at,
+		EXISTS (SELECT 1 FROM transcript_uploads t WHERE t.run_id = r.run_id AND t.done = 0)
+		OR EXISTS (SELECT 1 FROM usage_finals u WHERE u.run_id = r.run_id AND u.acked = 0)
+		OR EXISTS (SELECT 1 FROM dream_pending d WHERE d.run_id = r.run_id)
+		FROM runs r WHERE instance_id = ?`, instanceID)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r instanceRun
+		var p bool
+		if err := rows.Scan(&r.id, &r.state, &r.updatedAt, &p); err != nil {
+			return nil, false, err
+		}
+		runs, pending = append(runs, r), pending || p
+	}
+	return runs, pending, rows.Err()
+}
+
+// deleteAside deletes folders that were set aside, on a goroutine of its own locked to a low-priority thread (as the disk
+// usage walk, walkOnLockedThread). It returns when they are gone, or ctx ended (the next pass goes on).
+func (a *Agent) deleteAside(ctx context.Context, log *slog.Logger, root *os.Root, names []string, p *instancePass) {
+	if len(names) == 0 {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runtime.LockOSThread() // never unlocked: the thread ends with the goroutine
+		_ = lowerThreadPriority()
+		r := treeRemover{ctx: ctx, start: time.Now()}
+		var err error
+		if r.dev, r.mnt, err = folderMount(root); err != nil {
+			p.failed += len(names)
+			log.Warn("instance prune: the instances folder cannot be read", obs.Err(err))
+			return
+		}
+		for _, name := range names {
+			switch err := r.remove(root, name); {
+			case err == nil:
+				p.folders++
+			case ctx.Err() != nil:
+				p.capped = true
+			default:
+				p.failed++
+				log.Warn("instance prune: a folder is not deleted completely; the next pass tries again",
+					slog.String("instance.id", strings.TrimPrefix(name, prunedPrefix)), slog.String("error", removeErrClass(err)))
+			}
+		}
+		p.bytes += r.bytes
+	}()
+	<-done
+}
+
+// removeErrClass describes a deletion error without a file name (an agent chose the names).
+func removeErrClass(err error) string {
+	switch {
+	case errors.Is(err, errOtherMount):
+		return errOtherMount.Error()
+	case errors.Is(err, fs.ErrPermission):
+		return "permission denied"
+	}
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err.Error()
+	}
+	return "could not be deleted"
+}
+
+var errOtherMount = errors.New("a folder in it is another file system or mount")
+
+// treeRemover deletes folder trees through open folder handles.
+type treeRemover struct {
+	ctx      context.Context
+	start    time.Time
+	ops      int
+	bytes    int64
+	dev, mnt uint64
+}
+
+// remove deletes the entry name of parent, with everything in it when it is a folder. A symbolic link is removed as a
+// link. A folder on another file system or mount is left alone, with the folders it is in. It goes on past an entry it
+// cannot delete and returns the first error.
+func (r *treeRemover) remove(parent *os.Root, name string) error {
+	if err := r.pace(); err != nil {
+		return err
+	}
+	fi, err := parent.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		if err := parent.Remove(name); err != nil {
+			return err
+		}
+		if fi.Mode().IsRegular() {
+			r.bytes += fi.Size()
+		}
+		return nil
+	}
+	if err := r.removeContents(parent, name, fi); err != nil {
+		return err
+	}
+	return parent.Remove(name)
+}
+
+func (r *treeRemover) removeContents(parent *os.Root, name string, fi fs.FileInfo) error {
+	const rwx = 0o700
+	dir, err := openDir(parent, name, false)
+	if errors.Is(err, fs.ErrPermission) { // a folder its program made unreadable
+		if err := parent.Chmod(name, rwx); err != nil {
+			return err
+		}
+		dir, err = openDir(parent, name, false)
+	}
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	if dev, mnt, err := folderMount(dir); err != nil {
+		return err
+	} else if dev != r.dev || mnt != r.mnt {
+		return errOtherMount
+	}
+	if fi.Mode().Perm()&rwx != rwx { // a read-only folder (a module cache) refuses the removal of its entries
+		if err := dir.Chmod(".", rwx); err != nil {
+			return err
+		}
+	}
+	// Deleting while listing may skip entries, so the folder is listed again until it is empty.
+	for {
+		names, err := firstNames(dir, 1000)
+		if err != nil || len(names) == 0 {
+			return err
+		}
+		var first error
+		for _, n := range names {
+			if err := r.remove(dir, n); err != nil {
+				if r.ctx.Err() != nil {
+					return err
+				}
+				if first == nil {
+					first = err
+				}
+			}
+		}
+		if first != nil {
+			return first
+		}
+	}
+}
+
+func firstNames(dir *os.Root, n int) ([]string, error) {
+	f, err := dir.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	names, err := f.Readdirnames(n)
+	if errors.Is(err, io.EOF) {
+		err = nil
+	}
+	return names, err
+}
+
+// pace counts one entry and keeps the deletion under instancePruneRate entries a second.
+func (r *treeRemover) pace() error {
+	r.ops++
+	if r.ops%50 == 0 {
+		if ahead := time.Duration(r.ops)*time.Second/time.Duration(instancePruneRate) - time.Since(r.start); ahead > 0 {
+			t := time.NewTimer(ahead)
+			defer t.Stop()
+			select {
+			case <-t.C:
+			case <-r.ctx.Done():
+			}
+		}
+	}
+	return r.ctx.Err()
+}

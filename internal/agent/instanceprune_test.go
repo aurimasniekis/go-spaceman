@@ -1,0 +1,528 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"maps"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/aurimasniekis/go-spaceman/internal/harness"
+	"github.com/aurimasniekis/go-spaceman/internal/proto"
+	"github.com/aurimasniekis/go-spaceman/internal/runner/runnertest"
+	"github.com/aurimasniekis/go-spaceman/internal/store"
+)
+
+// Pruning ended instances' folders on the node (ADR-0125).
+
+const (
+	ipSpace   = "spc_0000000000000000000000000p"
+	ipSession = "11111111-2222-3333-4444-555555555555"
+	ipLog     = "{\"type\":\"user\"}\n"
+)
+
+func ipID(n int) string { return fmt.Sprintf("ins_%026d", n) }
+
+type ipEnv struct {
+	*testing.T
+	a     *Agent
+	space string // the space folder
+	log   *syncBuffer
+	// verdict answers one instance (nil: prune, with ipSession stored whole); asked counts the checks central got.
+	verdict func(id string) *proto.InstanceVerdict
+	silent  atomic.Bool
+	asked   atomic.Int64
+}
+
+// newIPEnv is an agent with a 24 h retention connected to a central of the given minor (0: not connected).
+func newIPEnv(t *testing.T, minor int) *ipEnv {
+	t.Helper()
+	a := memAgent(t)
+	e := &ipEnv{T: t, a: a, space: filepath.Join(a.o.DataDir, "spaces", "alpha"), log: &syncBuffer{}}
+	a.log = slog.New(slog.NewTextHandler(e.log, nil))
+	a.mem.base = context.Background()
+	a.o.Runner = runnertest.New()
+	a.o.InstancePrune = &InstancePruneOptions{Retention: day, FirstDelay: time.Hour}
+	a.leases[ipSpace] = leaseRow{SpaceID: ipSpace, Generation: 1, ExpiresAt: a.now().Add(time.Hour), Workdir: "alpha"}
+	if err := os.MkdirAll(filepath.Join(e.space, "instances"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if minor > 0 {
+		fc := newRNCentral(t, minor)
+		stop := make(chan struct{})
+		t.Cleanup(func() { close(stop) })
+		go func() {
+			for {
+				select {
+				case env := <-fc.msgs:
+					if env.Type == proto.TypeInstancePruneCheck {
+						e.answer(fc, env)
+					}
+				case <-stop:
+					return
+				}
+			}
+		}()
+		runAgent2(t, a, fc.srv.URL)
+		waitUntil(t, "connected", func() bool { c, _ := a.connMinor(); return c })
+	}
+	return e
+}
+
+func (e *ipEnv) answer(fc *rnCentral, env proto.Envelope) {
+	var req proto.InstancePruneCheck
+	if err := env.Decode(&req); err != nil {
+		e.Error(err)
+		return
+	}
+	if err := req.Validate(); err != nil {
+		e.Errorf("invalid check: %v", err)
+	}
+	if req.RetentionNS != int64(day) || req.SpaceID != ipSpace {
+		e.Errorf("check %+v", req)
+	}
+	e.asked.Add(1)
+	if e.silent.Load() {
+		return
+	}
+	out := proto.InstancePruneVerdict{CheckID: req.CheckID, SpaceID: req.SpaceID}
+	for _, id := range req.Instances {
+		v := ipPrune(id)
+		if e.verdict != nil {
+			if v = e.verdict(id); v == nil {
+				continue
+			}
+		}
+		out.Instances = append(out.Instances, *v)
+	}
+	fc.send(e.T, proto.TypeInstancePruneVerdict, out)
+}
+
+func ipPrune(id string, dreams ...string) *proto.InstanceVerdict {
+	return &proto.InstanceVerdict{InstanceID: id, Prune: true, Dreams: dreams,
+		Transcripts: []proto.StoredTranscript{{SessionID: ipSession, Bytes: int64(len(ipLog))}}}
+}
+
+// folder creates an instance's folder with a transcript and a settings file; run also journals its ended run.
+func (e *ipEnv) folder(id string) string {
+	e.Helper()
+	dir := filepath.Join(e.space, "instances", id)
+	write(e.T, dir, "claude/projects/-w/"+ipSession+".jsonl", ipLog)
+	write(e.T, dir, "claude/settings.json", "{}")
+	return dir
+}
+
+func (e *ipEnv) run(id, state string, age time.Duration) string {
+	e.Helper()
+	run := "run_" + strings.TrimPrefix(id, "ins_")
+	e.exec(`INSERT INTO runs (run_id, space_id, generation, kind, role, harness, instance_id, terminal_name, desired, state,
+		session_id, created_at, updated_at) VALUES (?, ?, 1, 'worker', 'implementor', ?, ?, ?, 'stopped', ?, ?, 0, ?)`,
+		run, ipSpace, harness.KindClaude, id, "t_"+run, state, ipSession, e.a.now().Add(-age).UnixMicro())
+	return run
+}
+
+func (e *ipEnv) exec(q string, args ...any) {
+	e.Helper()
+	if err := e.a.j.s.W().TxNamed(context.Background(), "test", func(tx *store.Tx) error {
+		_, err := tx.SQL.ExecContext(context.Background(), q, args...)
+		return err
+	}); err != nil {
+		e.Fatal(err)
+	}
+}
+
+func (e *ipEnv) want(p instancePass, folders int, kept map[string]int) {
+	e.Helper()
+	if kept == nil {
+		kept = map[string]int{}
+	}
+	if p.folders != folders || p.failed != 0 || !maps.Equal(p.kept, kept) {
+		e.Fatalf("pass %+v, want %d folders deleted and kept %v\n%s", p, folders, kept, e.log.String())
+	}
+}
+
+func gone(path string) bool {
+	_, err := os.Lstat(path)
+	return os.IsNotExist(err)
+}
+
+// An ended instance past the retention goes, whether or not the journal still has its run, with its size counted and
+// the pass logged; nothing beside the instance folder is touched.
+func TestInstancePruneDeletesEnded(t *testing.T) {
+	e := newIPEnv(t, proto.MinorInstancePrune)
+	a, b := e.folder(ipID(1)), e.folder(ipID(2)) // 2 has no journal row any more
+	e.run(ipID(1), proto.RunExited, 25*time.Hour)
+	keep := []string{filepath.Join(e.space, "worktrees", "feat", "main.go"), filepath.Join(e.space, "repo", "a.go"),
+		filepath.Join(e.space, "instances", "notes"), filepath.Join(e.space, "instances", "other", "f"),
+		filepath.Join(e.a.o.DataDir, "automemory", ipSpace, ipID(1), "MEMORY.md")}
+	for _, p := range keep {
+		write(t, filepath.Dir(p), filepath.Base(p), "x")
+	}
+	// A folder its program made read-only, and one it made unreadable.
+	write(t, a, "cache/ro/f", "123")
+	write(t, a, "cache/none/f", "123")
+	for p, m := range map[string]os.FileMode{"cache/ro": 0o500, "cache/none": 0} {
+		if err := os.Chmod(filepath.Join(a, p), m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := e.a.pruneInstances(context.Background())
+	e.want(p, 2, nil)
+	if want := int64(2*(len(ipLog)+2) + 6); p.bytes != want {
+		t.Fatalf("bytes %d, want %d", p.bytes, want)
+	}
+	if !gone(a) || !gone(b) || !gone(filepath.Join(e.space, "instances", prunedPrefix+ipID(1))) {
+		t.Fatal("folders left")
+	}
+	for _, p := range keep {
+		if gone(p) {
+			t.Errorf("%s was deleted", p)
+		}
+	}
+	if s := e.log.String(); !strings.Contains(s, "instance folders pruned") || !strings.Contains(s, "folders=2") || !strings.Contains(s, fmt.Sprintf("bytes=%d", p.bytes)) {
+		t.Fatalf("log %s", s)
+	}
+	// A pass that finds nothing is logged too.
+	e.want(e.a.pruneInstances(context.Background()), 0, nil)
+	if n := strings.Count(e.log.String(), "instance folders pruned"); n != 2 {
+		t.Fatalf("%d passes logged", n)
+	}
+}
+
+// Everything the node itself knows to be unfinished keeps the folder, although central would let it go.
+func TestInstancePruneNodeKeeps(t *testing.T) {
+	ctx := context.Background()
+	id := ipID(1)
+	old := func(e *ipEnv) string { return e.run(id, proto.RunExited, 48*time.Hour) }
+	mem := func(e *ipEnv) string {
+		dir, err := e.a.mem.prepare(ctx, ipSpace, "implementor", id)
+		if err != nil {
+			e.Fatal(err)
+		}
+		return dir
+	}
+	ackMem := func(e *ipEnv) {
+		st, _ := e.a.j.memory(ctx, ipSpace, "implementor")
+		st.Acked = e.a.mem.mainHead(ctx, ipSpace, "implementor")
+		if err := e.a.j.putMemory(ctx, st); err != nil {
+			e.Fatal(err)
+		}
+	}
+	dream := func(e *ipEnv, size int) {
+		e.exec(`INSERT INTO dream_positions (config_id, path, offset, updated_at) VALUES ('drm_1', ?, ?, 0)`,
+			filepath.Join(id, "claude", "projects", "-w", ipSession+".jsonl"), size)
+	}
+	reads := func(e *ipEnv) { e.verdict = func(id string) *proto.InstanceVerdict { return ipPrune(id, "drm_1") } }
+	for _, c := range []struct {
+		name string
+		prep func(e *ipEnv)
+		keep string // "": deleted
+	}{
+		{"running", func(e *ipEnv) { e.run(id, proto.RunRunning, 48*time.Hour) }, "active"},
+		{"starting", func(e *ipEnv) { e.run(id, proto.RunStarting, 48*time.Hour) }, "active"},
+		{"pending", func(e *ipEnv) { e.run(id, proto.RunPending, 48*time.Hour) }, "active"},
+		{"ended row, program still live", func(e *ipEnv) { e.a.endPending.Store(old(e), true) }, "active"},
+		{"ended within the retention", func(e *ipEnv) { e.run(id, proto.RunExited, 23*time.Hour) }, "recent"},
+		{"transcript upload unfinished", func(e *ipEnv) {
+			e.exec(`INSERT INTO transcript_uploads (run_id, path, size, sha256, updated_at) VALUES (?, 'p', 9, '', 0)`, old(e))
+		}, keepPending},
+		{"final usage report not acknowledged", func(e *ipEnv) {
+			e.exec(`INSERT INTO usage_finals (run_id, report_json, next_at, created_at, updated_at) VALUES (?, '{}', 9999999999999999, 0, 0)`, old(e))
+		}, keepPending},
+		{"dream positions not committed", func(e *ipEnv) {
+			e.exec(`INSERT INTO dream_pending (run_id, config_id, path, offset) VALUES (?, 'drm_1', 'p', 1)`, old(e))
+		}, keepPending},
+		{"recording not shipped", func(e *ipEnv) {
+			run := old(e)
+			e.a.mu.Lock()
+			defer e.a.mu.Unlock()
+			if e.a.unshipped == nil {
+				e.a.unshipped = map[string]bool{}
+			}
+			e.a.unshipped[run] = true
+		}, keepRecording},
+		{"memory not checkpointed", func(e *ipEnv) {
+			old(e)
+			dir := mem(e)
+			ackMem(e)
+			write(e.T, dir, "note.md", "new")
+		}, keepMemory},
+		{"memory not acknowledged", func(e *ipEnv) { old(e); mem(e) }, keepMemory},
+		{"memory unreadable", func(e *ipEnv) {
+			old(e)
+			ackMem(e)
+			write(e.T, filepath.Join(e.a.o.DataDir, "memory", ipSpace, "implementor", "instances", id), "note.md", "no checkout")
+		}, keepMemory},
+		{"memory acknowledged", func(e *ipEnv) { old(e); mem(e); ackMem(e) }, ""},
+		{"a session central does not have", func(e *ipEnv) {
+			old(e)
+			write(e.T, filepath.Join(e.space, "instances", id), "claude/projects/-w/other.jsonl", ipLog)
+		}, "transcript"},
+		{"a transcript that grew after the upload", func(e *ipEnv) {
+			old(e)
+			write(e.T, filepath.Join(e.space, "instances", id), "claude/projects/-w/"+ipSession+".jsonl", ipLog+ipLog)
+		}, "transcript"},
+		{"a Codex session", func(e *ipEnv) {
+			old(e)
+			write(e.T, filepath.Join(e.space, "instances", id), "codex/sessions/2026/11/rollout.jsonl", ipLog)
+		}, "no_upload"},
+		{"unread by a scheduled dream", func(e *ipEnv) { old(e); reads(e) }, keepDream},
+		{"read in part by a scheduled dream", func(e *ipEnv) { old(e); reads(e); dream(e, 3) }, keepDream},
+		{"read by a scheduled dream", func(e *ipEnv) { old(e); reads(e); dream(e, len(ipLog)) }, ""},
+		// Without a journaled run a dream cannot find the instance's role, so it never reads the transcripts.
+		{"unread, but no dream finds it any more", func(e *ipEnv) { reads(e) }, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			e := newIPEnv(t, proto.MinorInstancePrune)
+			dir := e.folder(id)
+			c.prep(e)
+			p := e.a.pruneInstances(ctx)
+			if c.keep == "" {
+				e.want(p, 1, nil)
+				return
+			}
+			e.want(p, 0, map[string]int{c.keep: 1})
+			if gone(dir) || gone(filepath.Join(dir, "claude", "settings.json")) {
+				t.Fatal("the folder was touched")
+			}
+		})
+	}
+}
+
+// Central's word: a refusal keeps the folder (an unknown reason too), and so do an instance it leaves out, no answer, an
+// older central (which is never asked) and no connection.
+func TestInstancePruneNeedsCentral(t *testing.T) {
+	ctx := context.Background()
+	setup := func(t *testing.T, minor int) (*ipEnv, string) {
+		e := newIPEnv(t, minor)
+		dir := e.folder(ipID(1))
+		e.run(ipID(1), proto.RunExited, 48*time.Hour)
+		return e, dir
+	}
+	for _, c := range []struct {
+		name, keep string
+		verdict    func(string) *proto.InstanceVerdict
+	}{
+		{"refused", "control", func(id string) *proto.InstanceVerdict {
+			return &proto.InstanceVerdict{InstanceID: id, Reason: "control"}
+		}},
+		{"unknown reason", "other", func(id string) *proto.InstanceVerdict {
+			return &proto.InstanceVerdict{InstanceID: id, Reason: "a new one"}
+		}},
+		{"left out", "no_answer", func(string) *proto.InstanceVerdict { return nil }},
+		{"another instance", "no_answer", func(string) *proto.InstanceVerdict { return ipPrune(ipID(9)) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, dir := setup(t, proto.MinorInstancePrune)
+			e.verdict = c.verdict
+			e.want(e.a.pruneInstances(ctx), 0, map[string]int{c.keep: 1})
+			if gone(dir) {
+				t.Fatal("deleted")
+			}
+		})
+	}
+	t.Run("no answer", func(t *testing.T) {
+		prev := instancePruneAnswer
+		instancePruneAnswer = 100 * time.Millisecond
+		defer func() { instancePruneAnswer = prev }()
+		e, dir := setup(t, proto.MinorInstancePrune)
+		e.silent.Store(true)
+		p := e.a.pruneInstances(ctx)
+		e.want(p, 0, map[string]int{"no_answer": 1})
+		if gone(dir) || p.skipped == "" || e.asked.Load() != 1 {
+			t.Fatalf("pass %+v, asked %d", p, e.asked.Load())
+		}
+	})
+	t.Run("older central", func(t *testing.T) {
+		e, dir := setup(t, proto.MinorInstancePrune-1)
+		p := e.a.pruneInstances(ctx)
+		e.want(p, 0, map[string]int{"no_answer": 1})
+		if gone(dir) || !strings.Contains(p.skipped, "older") {
+			t.Fatalf("pass %+v", p)
+		}
+		time.Sleep(50 * time.Millisecond)
+		if e.asked.Load() != 0 {
+			t.Fatal("an older central was asked")
+		}
+	})
+	t.Run("not connected", func(t *testing.T) {
+		e, dir := setup(t, 0)
+		e.want(e.a.pruneInstances(ctx), 0, map[string]int{"no_answer": 1})
+		if gone(dir) {
+			t.Fatal("deleted")
+		}
+	})
+	t.Run("no lease", func(t *testing.T) {
+		e, dir := setup(t, 0)
+		e.a.leases[ipSpace] = leaseRow{SpaceID: ipSpace, Generation: 1, ExpiresAt: e.a.now().Add(-time.Hour), Workdir: "alpha"}
+		e.want(e.a.pruneInstances(ctx), 0, nil)
+		if gone(dir) {
+			t.Fatal("deleted")
+		}
+	})
+}
+
+// A launch of the instance that lands after central's verdict keeps the folder.
+func TestInstancePruneLaunchWins(t *testing.T) {
+	e := newIPEnv(t, proto.MinorInstancePrune)
+	dir := e.folder(ipID(1))
+	e.a.beforeStage = func(id string) { e.run(id, proto.RunPending, 0) }
+	e.want(e.a.pruneInstances(context.Background()), 0, map[string]int{"active": 1})
+	if gone(dir) {
+		t.Fatal("deleted under a launch")
+	}
+}
+
+// Links are never followed: a link in an instance folder goes, not what it points at; a link in place of an instance
+// folder, of the session folder or of the instances folder itself keeps everything.
+func TestInstancePruneSymlinks(t *testing.T) {
+	ctx := context.Background()
+	link := func(t *testing.T, to, at string) {
+		t.Helper()
+		if err := os.Symlink(to, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setup := func(t *testing.T) (e *ipEnv, outside string) {
+		e = newIPEnv(t, proto.MinorInstancePrune)
+		outside = t.TempDir()
+		write(t, outside, "keep/f", "x")
+		return e, outside
+	}
+	intact := func(t *testing.T, outside string) {
+		t.Helper()
+		if gone(filepath.Join(outside, "keep", "f")) {
+			t.Fatal("a link was followed")
+		}
+	}
+	t.Run("inside", func(t *testing.T) {
+		e, outside := setup(t)
+		dir := e.folder(ipID(1))
+		write(t, e.space, "worktrees/w/f", "x")
+		link(t, filepath.Join(outside, "keep"), filepath.Join(dir, "abs"))
+		link(t, filepath.Join(outside, "keep", "f"), filepath.Join(dir, "file"))
+		link(t, "../../worktrees/w", filepath.Join(dir, "claude", "rel"))
+		e.want(e.a.pruneInstances(ctx), 1, nil)
+		intact(t, outside)
+		if !gone(dir) || gone(filepath.Join(e.space, "worktrees", "w", "f")) {
+			t.Fatal("wrong things deleted")
+		}
+	})
+	t.Run("in place of the instance", func(t *testing.T) {
+		e, outside := setup(t)
+		at := filepath.Join(e.space, "instances", ipID(1))
+		link(t, filepath.Join(outside, "keep"), at)
+		link(t, filepath.Join(outside, "keep"), filepath.Join(e.space, "instances", prunedPrefix+ipID(2)))
+		e.want(e.a.pruneInstances(ctx), 0, nil)
+		intact(t, outside)
+		if gone(at) {
+			t.Fatal("the link was removed")
+		}
+	})
+	t.Run("in place of the session folder", func(t *testing.T) {
+		e, outside := setup(t)
+		dir := filepath.Join(e.space, "instances", ipID(1))
+		write(t, dir, "claude/settings.json", "{}")
+		link(t, filepath.Join(outside, "keep"), filepath.Join(dir, "claude", "projects"))
+		if p := e.a.pruneInstances(ctx); p.folders != 0 || p.failed != 1 || gone(dir) {
+			t.Fatalf("pass %+v", p)
+		}
+		intact(t, outside)
+	})
+	t.Run("in place of instances", func(t *testing.T) {
+		e, outside := setup(t)
+		write(t, filepath.Join(outside, ipID(1)), "f", "x")
+		if err := os.Remove(filepath.Join(e.space, "instances")); err != nil {
+			t.Fatal(err)
+		}
+		link(t, outside, filepath.Join(e.space, "instances"))
+		if p := e.a.pruneInstances(ctx); p.folders != 0 || p.failed != 1 || gone(filepath.Join(outside, ipID(1), "f")) {
+			t.Fatalf("pass %+v", p)
+		}
+	})
+}
+
+// A folder on another mount is left alone (simulated: the remover believes the instances folder is on another device).
+func TestInstancePruneOtherMount(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "a/b/f", "x")
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	dev, mnt, err := folderMount(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := treeRemover{ctx: context.Background(), start: time.Now(), dev: dev + 1, mnt: mnt}
+	if err := r.remove(root, "a"); err == nil || gone(filepath.Join(dir, "a", "b", "f")) {
+		t.Fatalf("crossed a mount: %v", err)
+	}
+	r.dev = dev
+	if err := r.remove(root, "a"); err != nil || !gone(filepath.Join(dir, "a")) {
+		t.Fatalf("not removed: %v", err)
+	}
+}
+
+// A backlog clears over several passes, oldest first; what an interrupted pass set aside is finished without asking.
+func TestInstancePruneCapAndLeftovers(t *testing.T) {
+	prev := instancePruneFolders
+	instancePruneFolders = 2
+	defer func() { instancePruneFolders = prev }()
+	e := newIPEnv(t, proto.MinorInstancePrune)
+	for i := range 5 {
+		e.folder(ipID(i))
+	}
+	// 0 would be kept; the cap counts deletions only.
+	e.verdict = func(id string) *proto.InstanceVerdict {
+		if id == ipID(0) {
+			return &proto.InstanceVerdict{InstanceID: id, Reason: "task"}
+		}
+		return ipPrune(id)
+	}
+	ctx := context.Background()
+	p := e.a.pruneInstances(ctx)
+	e.want(p, 2, map[string]int{"task": 1})
+	if !p.capped || !gone(filepath.Join(e.space, "instances", ipID(2))) || gone(filepath.Join(e.space, "instances", ipID(3))) {
+		t.Fatalf("pass %+v", p)
+	}
+	// An interrupted pass: 3 was set aside.
+	if err := os.Rename(filepath.Join(e.space, "instances", ipID(3)), filepath.Join(e.space, "instances", prunedPrefix+ipID(3))); err != nil {
+		t.Fatal(err)
+	}
+	if got := spaceInstances(e.space); len(got) != 2 {
+		t.Fatalf("instances %v: a folder set aside still counts", got)
+	}
+	e.want(e.a.pruneInstances(ctx), 2, map[string]int{"task": 1})
+	if left, _ := os.ReadDir(filepath.Join(e.space, "instances")); len(left) != 1 || left[0].Name() != ipID(0) {
+		t.Fatalf("left %v", left)
+	}
+}
+
+// Retention 0, and an agent without the option, delete nothing: not even what an earlier pass set aside.
+func TestInstancePruneOff(t *testing.T) {
+	for _, o := range []*InstancePruneOptions{nil, {FirstDelay: time.Millisecond}} {
+		e := newIPEnv(t, proto.MinorInstancePrune)
+		dir := e.folder(ipID(1))
+		write(t, filepath.Join(e.space, "instances", prunedPrefix+ipID(2)), "f", "x")
+		e.a.o.InstancePrune = o
+		done := make(chan struct{})
+		go func() { e.a.instancePruneLoop(context.Background()); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the loop runs with the prune off")
+		}
+		e.want(e.a.pruneInstances(context.Background()), 0, nil)
+		if gone(dir) || gone(filepath.Join(e.space, "instances", prunedPrefix+ipID(2), "f")) || e.asked.Load() != 0 {
+			t.Fatal("the prune is off, yet something happened")
+		}
+	}
+}

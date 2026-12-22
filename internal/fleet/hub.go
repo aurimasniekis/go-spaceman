@@ -82,6 +82,9 @@ type Hub struct {
 	RepoStatus func(ctx context.Context, nodeID string, rep proto.RepoStatusReport)
 	// DiskUsage receives the node's disk usage reports (ADR-0121); nil drops them.
 	DiskUsage func(ctx context.Context, nodeID string, rep proto.DiskUsageReport)
+	// InstancePrune answers a node that asks which instance folders it may delete (ADR-0125); nil answers nothing, so the
+	// node deletes nothing.
+	InstancePrune func(ctx context.Context, nodeID string, req proto.InstancePruneCheck) proto.InstancePruneVerdict
 	// diskUsageMinGap overrides DiskUsageMinGap when non-zero (negative: no gap; tests); diskUsageDropped counts the
 	// reports the gap dropped.
 	diskUsageMinGap  time.Duration
@@ -349,6 +352,8 @@ type session struct {
 	tools chan struct{}
 	// disk bounds this node's disk.usage handling (ADR-0121): one report in flight, one pending, a minimum gap between accepted reports.
 	disk diskGate
+	// pruning is true while an instance.prune_check of this node is answered: one at a time (ADR-0125).
+	pruning atomic.Bool
 	// memory serializes this node's memory syncs (git runs outside any transaction, one at a time per node).
 	memory chan struct{}
 	// minor is the negotiated protocol minor version (set before the session is registered).
@@ -898,6 +903,27 @@ func (h *Hub) handle(ctx context.Context, s *session, env proto.Envelope) error 
 		}
 		if h.DiskUsage != nil {
 			h.dispatchDiskUsage(ctx, s, rep)
+		}
+		return nil
+	case proto.TypeInstancePruneCheck:
+		if s.minor < proto.MinorInstancePrune {
+			return apperr.New(apperr.CodeInvalid, "instance.prune_check needs protocol minor %d", proto.MinorInstancePrune)
+		}
+		var req proto.InstancePruneCheck
+		if err := env.Decode(&req); err != nil {
+			return err
+		}
+		if err := req.Validate(); err != nil {
+			return apperr.New(apperr.CodeInvalid, "instance.prune_check: %s", err.Error())
+		}
+		// The node waits for each answer before it asks again: a second check in flight is dropped, and that node's pass
+		// deletes nothing for it.
+		if h.InstancePrune != nil && s.pruning.CompareAndSwap(false, true) {
+			h.spawn(func() {
+				v := h.InstancePrune(context.WithoutCancel(ctx), s.nodeID, req)
+				s.pruning.Store(false)
+				_ = s.send(proto.TypeInstancePruneVerdict, svc.now(), v)
+			})
 		}
 		return nil
 	case proto.TypeWorktreeRemoved:
