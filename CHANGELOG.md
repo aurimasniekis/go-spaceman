@@ -128,8 +128,11 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - **A tool call made while the node agent restarts waits for it.** The run's MCP bridge retries for up to 60 seconds
   while the agent is away or has not reached central yet, then fails with a clear error. A call that was already sent is
   never repeated. Hooks and the status line do not wait.
-- **A failed resume of a finished task is not tried again.** A resumed run that ended before its first turn got a new run
-  in a fresh session even when its task had meanwhile been done, failed or cancelled. It now gets none. Central only.
+- **A failed resume is tried again only while its task is still being worked on.** A resumed run that ended before its
+  first turn got a new run in a fresh session even when its task had meanwhile been done, failed, cancelled, put back in
+  the queue or taken from the run. For a task in review or blocked, control was told of a fresh start that never came.
+  Such a run now gets no retry; an agent restart still retries a blocked task, and a planned restart one that is blocked
+  or in review. Central only.
 
 ## [0.1.29] - 2026-12-20
 

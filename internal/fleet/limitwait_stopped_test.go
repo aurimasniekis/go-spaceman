@@ -66,26 +66,49 @@ func TestLimitWaitParkedAfterTaskFinishedIsGivenUp(t *testing.T) {
 	}
 }
 
-// A resumed run that ends before its first turn gets no fresh retry when its task is finished by then: nothing is
-// left to resume, and control is told nothing.
-func TestLimitWaitResumeFailedAfterTaskFinishedIsNotRetried(t *testing.T) {
-	for _, status := range []string{"done", "failed", "cancelled"} {
-		t.Run(status, func(t *testing.T) {
+// resumeThatFails parks run_f (of kind), resumes it, applies changes and ends the resumed run before its first turn.
+// task is the status of its task ("" for none). It returns the resumed run and what was there before it ended.
+func (e *parkEnv) resumeThatFails(kind, task string, changes ...string) (resumed string, events, runs int) {
+	e.t.Helper()
+	e.limited("run_f", kind, proto.LimitFiveHour, dur(time.Hour), 0, 2)
+	if task != "" {
+		e.task("tsk_f", "run_f", task)
+	}
+	e.end("run_f", proto.RunExited, "exited")
+	e.clk.Advance(time.Hour + 2*time.Minute)
+	e.due()
+	resumed, p := e.launchOf(e.instance("run_f"))
+	if !p.Resume {
+		e.t.Fatalf("not a resume: %+v", p)
+	}
+	for _, c := range changes {
+		e.exec(c)
+	}
+	e.exec(`UPDATE runs SET observed = 'starting' WHERE id = ?`, resumed)
+	events, runs = len(e.events), e.count(`SELECT count(*) FROM runs`)
+	e.end(resumed, proto.RunFailed, "error")
+	e.due()
+	return resumed, events, runs
+}
+
+// A resumed run that ends before its first turn gets no fresh retry when a resume would no longer carry its task on:
+// nothing is written, no run starts and no fresh start is announced.
+func TestLimitWaitResumeFailedUnresumableTaskIsNotRetried(t *testing.T) {
+	set := func(status string) string { return `UPDATE tasks SET status = '` + status + `' WHERE id = 'tsk_f'` }
+	for name, change := range map[string]string{
+		"done":       set("done"),
+		"failed":     set("failed"),
+		"cancelled":  set("cancelled"),
+		"ready":      set("ready"),
+		"backlog":    set("backlog"),
+		"review":     set("review"),
+		"blocked":    set("blocked"),
+		"unassigned": `UPDATE tasks SET assignee_run = '' WHERE id = 'tsk_f'`,
+		"reassigned": `UPDATE tasks SET assignee_run = 'run_other' WHERE id = 'tsk_f'`,
+	} {
+		t.Run(name, func(t *testing.T) {
 			e := newParkEnv(t)
-			e.limited("run_f", "worker", proto.LimitFiveHour, dur(time.Hour), 0, 2)
-			e.task("tsk_f", "run_f", "running")
-			e.end("run_f", proto.RunExited, "exited")
-			e.clk.Advance(time.Hour + 2*time.Minute)
-			e.due()
-			resumed, p := e.launchOf(e.instance("run_f"))
-			if !p.Resume {
-				t.Fatalf("not a resume: %+v", p)
-			}
-			e.exec(`UPDATE tasks SET status = ? WHERE id = 'tsk_f'`, status)
-			e.exec(`UPDATE runs SET observed = 'starting' WHERE id = ?`, resumed)
-			events, runs := len(e.events), e.count(`SELECT count(*) FROM runs`)
-			e.end(resumed, proto.RunFailed, "error")
-			e.due()
+			resumed, events, runs := e.resumeThatFails("worker", "running", change)
 			if e.count(`SELECT count(*) FROM limit_waits WHERE run_id = ?`, resumed) != 0 {
 				t.Fatalf("a fresh retry was written: %+v", e.waitOf(resumed))
 			}
@@ -94,6 +117,45 @@ func TestLimitWaitResumeFailedAfterTaskFinishedIsNotRetried(t *testing.T) {
 			}
 			if e.count(`SELECT count(*) FROM runs`) != runs {
 				t.Fatal("a run was started")
+			}
+		})
+	}
+}
+
+// The fresh retry is written while a resume would still carry the task on (which statuses depends on the wait's cause),
+// and for runs without a task: control, and a worker that never had one.
+func TestLimitWaitResumeFailedIsRetried(t *testing.T) {
+	for _, c := range []struct{ name, kind, task, status, cause string }{
+		{"running", "worker", "running", "running", ""},
+		{"blocked after an agent restart", "worker", "running", "blocked", WaitCauseRestart},
+		{"blocked after a planned restart", "worker", "running", "blocked", WaitCausePlannedRestart},
+		{"review after a planned restart", "worker", "running", "review", WaitCausePlannedRestart},
+		{"worker that never had a task", "worker", "", "", ""},
+		{"control", "control", "", "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newParkEnv(t)
+			var changes []string
+			if c.status != "" {
+				changes = append(changes, `UPDATE tasks SET status = '`+c.status+`' WHERE id = 'tsk_f'`)
+			}
+			if c.cause != "" { // the wait that resumed the run is made one of that cause
+				changes = append(changes, `UPDATE limit_waits SET cause = '`+c.cause+`'`)
+			}
+			resumed, events, runs := e.resumeThatFails(c.kind, c.task, changes...)
+			w := e.waitOf(resumed)
+			want := ""
+			if c.task != "" {
+				want = "tsk_f"
+			}
+			if w.SessionID != "" || w.TaskID != want || w.Cause != c.cause {
+				t.Fatalf("fresh retry wait %+v", w)
+			}
+			if len(e.events) <= events || e.events[events].Change != LimitWaitResumeFailed {
+				t.Fatalf("events %+v", e.events[events:])
+			}
+			if e.count(`SELECT count(*) FROM runs`) != runs+1 {
+				t.Fatal("no fresh run was started")
 			}
 		})
 	}
