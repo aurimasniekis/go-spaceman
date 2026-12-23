@@ -168,6 +168,32 @@ func TestRefusedRetryThenDelivered(t *testing.T) {
 	}
 }
 
+// A node that can't tell whether the prompt was delivered answers rejected too, but the prompt may have reached the run:
+// it stays counted and is not sent again, and control hears once that no turn started.
+func TestUncertainRetryStaysCounted(t *testing.T) {
+	e, _ := newErrorEnv(t)
+	e.running("run_w", "worker", 2)
+	e.errorTurn("run_w", "server_error")
+	e.clk.Advance(5 * time.Minute)
+	if e.retryDue() != 1 {
+		t.Fatal("no prompt")
+	}
+	e.answer("run_w", proto.AckRejected, proto.RefusedInputUncertain)
+	if r := e.rawRun("run_w"); r.FailureRetries != 1 || r.FailureAt.Valid {
+		t.Fatalf("after an uncertain send: %d retries, due again %v", r.FailureRetries, r.FailureAt.Valid)
+	}
+	if e.tellDue() != 0 {
+		t.Fatal("told before a typed prompt could start a turn")
+	}
+	e.clk.Advance(time.Hour)
+	if e.retryDue() != 0 {
+		t.Fatal("a prompt that may have arrived was sent again")
+	}
+	if e.tellDue() != 1 || e.runFails[0].Why != FailureRetryNoEffect || e.runFails[0].Refused != 0 {
+		t.Fatalf("events %+v", e.runFails)
+	}
+}
+
 // A refusal that arrives after the run went on takes the prompt off the count and starts nothing.
 func TestRefusedRetryAfterTheRunWentOn(t *testing.T) {
 	e, _ := newErrorEnv(t)

@@ -9916,7 +9916,13 @@
      idle checks and control's idle stop still don't count `error` as idle.
   3. **A refused prompt is no retry.** The node's refusal takes it off the episode's count, and it is sent again after
      `usage_limit_failure_retry_after_minutes`, at most three times at one stopped turn. The prompts are found by their
-     command's idempotency key (`failure-retry:<run>:<turn>:…`), so nothing new is stored.
+     command's idempotency key (`failure-retry:<run>:<turn>:…`), so nothing new is stored. A node that can't tell whether
+     the prompt was delivered ("it may or may not have been delivered") did not refuse it: the prompt stays counted and is
+     not repeated, because it may have reached the run. If no turn starts, decision 4 tells control.
+     Refused *notices* to a run at `error` are spaced by five minutes, and after three at one turn by one hour until the
+     next turn or a central restart. The pace never stops, since a refusal may have a passing cause (herdr-core not
+     reachable, a node upgrade pending), and the hour is counted from the latest notice, answered or not. Resetting the
+     count when the node reconnects was not chosen: it would not cover a herdr-core outage under a connected node.
   4. **Control is told once per run and turn** when a run stays at `error` and nothing pending would continue it, whatever its class
      and also without one. Pending means: a retry prompt due or not yet answered by the node, a usage limit, a limit wait, a
      planned restart or an armed account switch. It waits two minutes, because the class and the turn a prompt starts can
@@ -9927,7 +9933,8 @@
      when it is one of the node's fixed texts (`proto.KnownRefusal`); any other text is replaced.
 - **With an older node agent** (it still refuses all automated input at `error`): decisions 3 to 5 work with central alone. Control
   is told after the third refusal, about 15 minutes after the error with the default setting. Notices to such a run are
-  refused, at most three times per stopped turn. The prompt and the messages reach the run only once the agent is upgraded.
+  refused, three times within minutes and then once an hour. The prompt and the messages reach the run only once the agent
+  is upgraded.
 - **Rejected:**
   - Forced input for the retry prompt: it would skip the node's dialog and takeover checks.
   - Accepting `error` for the retry prompt only: it needs a protocol field, an older agent would ignore it, and messages would still
@@ -9938,7 +9945,7 @@
   `idle` and `done`.
 - **Tests:** `internal/runner` `TestClassifyBackground`; `internal/runner/hc` `TestSendIdleGateFallback`; `internal/runner/runnertest`
   `TestSendGate`; `internal/agent` `TestSafeInputAtError`; `internal/fleet` `TestRefusedRetryIsRepeatedThenTold`,
-  `TestRefusedRetryThenDelivered`, `TestRefusedRetryAfterTheRunWentOn`, `TestUncontinuedRunToldWhateverTheClass`,
+  `TestRefusedRetryThenDelivered`, `TestUncertainRetryStaysCounted`, `TestRefusedRetryAfterTheRunWentOn`, `TestUncontinuedRunToldWhateverTheClass`,
   `TestUncontinuedRunNotTold`, `TestErrorKicksTheNotifier`; `internal/messages` `TestNotifierNoticesRunStoppedAtError`;
   `internal/control` `TestUncontinuedRunNotice`; `internal/proto` `TestKnownRefusal`. Simulated; the program's behaviour is
   verified live against a scripted API, not with a provider's real error.

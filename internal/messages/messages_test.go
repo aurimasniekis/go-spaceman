@@ -1299,8 +1299,8 @@ func TestHumanNoticeRetryOnlyWhilePending(t *testing.T) {
 }
 
 // ADR-0128: a Claude Code run whose turn stopped with an API error is at its prompt, so a message wakes it; another
-// harness's error is no candidate. A node agent that refuses such input is tried a bounded number of times per stopped
-// turn, not every minute.
+// harness's error is no candidate. A node that refuses such input is tried a few times soon and then at a slow pace, not
+// every minute: the refusals may have a passing cause.
 func TestNotifierNoticesRunStoppedAtError(t *testing.T) {
 	f := newFx(t)
 	ack := func(result string) {
@@ -1328,20 +1328,43 @@ func TestNotifierNoticesRunStoppedAtError(t *testing.T) {
 		}
 		f.clk.Advance(noticeRetry)
 	}
+	// From here on the latest refusal is noticeEvery+noticeRetry old.
+	f.clk.Advance(errorNoticeSlow - noticeEvery - noticeRetry - time.Second)
 	must(t, f.n.Sweep(f.ctx))
 	if f.q.count(ctrlRun) != errorNoticeMax || f.q.count(wrkRun) != 0 {
 		t.Fatalf("notices after the bound: %+v", f.q.notices)
 	}
-	// The next stopped turn starts over, and an accepted notice makes the message available.
-	f.exec(`UPDATE runs SET turn = 5 WHERE id = '` + ctrlRun + `'`)
+	f.clk.Advance(time.Second)
 	must(t, f.n.Sweep(f.ctx))
 	if f.q.count(ctrlRun) != errorNoticeMax+1 {
+		t.Fatalf("no notice at the slow pace: %+v", f.q.notices)
+	}
+	// The slow pace holds while the node has not answered, also with something new waiting.
+	_, _, err = f.svc.Send(f.ctx, op, "spc_a", From{Kind: "operator", ID: "usr_op"}, SendInput{To: "control", Subject: "Again"})
+	must(t, err)
+	f.clk.Advance(noticeRetry)
+	must(t, f.n.Sweep(f.ctx))
+	if f.q.count(ctrlRun) != errorNoticeMax+1 {
+		t.Fatalf("a second notice within the slow pace: %+v", f.q.notices)
+	}
+	ack(proto.AckRejected)
+	f.clk.Advance(errorNoticeSlow)
+	must(t, f.n.Sweep(f.ctx))
+	if f.q.count(ctrlRun) != errorNoticeMax+2 {
+		t.Fatalf("the slow pace stopped: %+v", f.q.notices)
+	}
+	// The next stopped turn starts over, and an accepted notice makes the messages available.
+	ack(proto.AckRejected)
+	f.clk.Advance(noticeEvery)
+	f.exec(`UPDATE runs SET turn = 5 WHERE id = '` + ctrlRun + `'`)
+	must(t, f.n.Sweep(f.ctx))
+	if f.q.count(ctrlRun) != errorNoticeMax+3 {
 		t.Fatalf("no notice at the next turn: %+v", f.q.notices)
 	}
 	ack(proto.AckAccepted)
 	f.clk.Advance(time.Hour)
 	must(t, f.n.Sweep(f.ctx))
-	if f.q.count(ctrlRun) != errorNoticeMax+1 {
+	if f.q.count(ctrlRun) != errorNoticeMax+3 {
 		t.Fatalf("an accepted notice was repeated: %+v", f.q.notices)
 	}
 }

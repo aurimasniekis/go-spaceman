@@ -1171,7 +1171,7 @@ func (q *Queries) ListLimitedLiveRunsInSpace(ctx context.Context, arg ListLimite
 }
 
 const listNodeCommandsByKeyRange = `-- name: ListNodeCommandsByKeyRange :many
-SELECT id, state, created_at, acked_at FROM node_commands
+SELECT id, state, reason, created_at, acked_at FROM node_commands
 WHERE node_id = ?1 AND idempotency_key >= ?2 AND idempotency_key < ?3
 ORDER BY created_at, id
 `
@@ -1185,6 +1185,7 @@ type ListNodeCommandsByKeyRangeParams struct {
 type ListNodeCommandsByKeyRangeRow struct {
 	ID        string
 	State     string
+	Reason    string
 	CreatedAt int64
 	AckedAt   sql.NullInt64
 }
@@ -1203,6 +1204,7 @@ func (q *Queries) ListNodeCommandsByKeyRange(ctx context.Context, arg ListNodeCo
 		if err := rows.Scan(
 			&i.ID,
 			&i.State,
+			&i.Reason,
 			&i.CreatedAt,
 			&i.AckedAt,
 		); err != nil {
