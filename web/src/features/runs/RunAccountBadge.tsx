@@ -21,7 +21,8 @@ export function RunAccountBadge({ run, testId }: { run: Run; testId?: string }) 
     <Tooltip label={fallback ? `Claude account: ${account.name}, a stand-in: not the space's default account` : `Claude account: ${account.name}`}
       events={{ hover: true, focus: true, touch: true }}>
       <Badge variant={fallback ? 'outline' : 'light'} color="gray" tabIndex={0} data-testid={testId ?? 'run-account-badge'} data-fallback={fallback || undefined}
-        style={{ flexShrink: 0, overflow: 'visible', textTransform: 'none', whiteSpace: 'nowrap' }}>
+        style={{ flexShrink: 1, minWidth: 0, maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', textTransform: 'none', whiteSpace: 'nowrap' }}
+        styles={{ label: { overflow: 'hidden', textOverflow: 'ellipsis' } }}>
         {account.name}{fallback ? ' · stand-in' : ''}
       </Badge>
     </Tooltip>
