@@ -45,12 +45,16 @@ type Options struct {
 	HTTPClient *http.Client
 	// Runner supervises programs (herdr-core in production).
 	Runner runner.Runner
-	// RunnerInfo describes the runner for the capability inventory.
+	// RunnerInfo describes the runner for the capability inventory. A runner.Versioned runner's current version replaces
+	// its Version.
 	RunnerInfo proto.RunnerInfo
 	// Harnesses maps harness kind to its binary path.
 	HarnessBinaries map[string]string
 	// AgentBinary is the spaceman-agent executable used for the launcher shim, lease guard and MCP bridge.
 	AgentBinary string
+	// Helper, when set, names that executable instead, anew for every launch and every new lease guard: with an external
+	// runner host it is the root-owned helper entry of this binary (ADR-0127). Its error refuses the launch.
+	Helper func() (string, error)
 	// BridgeSocket is the local socket the MCP bridge connects to.
 	BridgeSocket string
 	Capacity     int
@@ -84,6 +88,9 @@ type Options struct {
 	// DiskUsage configures the disk usage measurement (ADR-0121, diskusage.go); nil leaves it out entirely (no scan, no
 	// report), which is what tests that do not exercise it get.
 	DiskUsage *DiskUsageOptions
+	// InstancePrune configures the deletion of ended instances' folders (ADR-0126, instanceprune.go); nil or a zero
+	// retention deletes nothing.
+	InstancePrune *InstancePruneOptions
 }
 
 // Agent is a running node agent.
@@ -112,11 +119,12 @@ type Agent struct {
 	recorders        map[string]*recorder
 	recordersStopped bool
 	recWG            sync.WaitGroup // every recorder goroutine, so stopRecorders can wait for the flushes it asked for
+	// welcomed is set at central's first welcome, bridgeSince when the bridge socket started to listen (starting).
+	welcomed    bool
+	bridgeSince time.Time
 	// lostAt is when central was last lost (zero while connected).
 	lostAt time.Time
 	wake   chan struct{}
-	// runTokens are the hashes of active runs' bridge tokens.
-	runTokens map[string][32]byte
 	// caps caches the capability inventory (harness detection runs binaries; never between dial and hello), capsAt is
 	// when it was taken and capsGen counts the takes (capsLoop re-reports what a connection's hello missed).
 	// capsStarts numbers the detections as they start and capsTaken is the number of the one cached, so a slower
@@ -226,9 +234,17 @@ type Agent struct {
 	// launching counts the launches in flight by run ID, from before the run is journaled until its process is started and
 	// observed. The runner reconcile leaves those runs alone (reconcileRunner).
 	launching map[string]int
+	// orphans are the stopped programs of runs the journal does not know, until central's reconcile lists the run, and
+	// desired is that list for the current connection, both by run ID (orphans.go), guarded by mu.
+	orphans map[string]runner.Process
+	desired map[string]proto.DesiredRun
 	// endPending holds runs whose row was ended while their adopted program was still live: the monitor's finished
 	// event for the program runs their end-of-run work (observe), as the row's end already passed.
 	endPending sync.Map
+	// preStart holds runs that are starting while their launch here still waits before the start (a managed Claude Code
+	// version), so no program exists yet and stop can end them at once. Changed under the run's lock, or after the
+	// launch gave up.
+	preStart sync.Map
 	// claudeStage, when set, runs at a managed Claude Code launch's stages ("acquired": the version is held;
 	// "recorded": the journal holds it and the hold is still taken; "released": the hold is released). Tests race GC
 	// and stops there.
@@ -282,6 +298,10 @@ type Agent struct {
 	stopScans      map[string]time.Time
 	// disk is the disk usage measurement (diskusage.go).
 	disk diskState
+	// pruneAsks are the instance.prune_check messages waiting for central's verdict, by check ID (instanceprune.go),
+	// guarded by mu. beforeStage, when set (tests), runs before an instance's folder is checked and set aside.
+	pruneAsks   map[string]chan proto.InstancePruneVerdict
+	beforeStage func(instanceID string)
 }
 
 // agentMaxMinor is the newest protocol minor this agent implements, advertised in the hello. It is a literal on purpose:
@@ -291,8 +311,9 @@ type Agent struct {
 // (attachment.stage parts of spaceman_attachment_upload, upload.go). 18 is proto.MinorUsageAck (final usage reports
 // journaled and sent again until usage.ack, usagefinal.go). 19 is proto.MinorRecordingGone (a recording.ack with gone
 // ends the run's shipping, recordingGoneLocked in record.go). 20 is proto.MinorDiskUsage (disk.usage reports of the
-// node's disk usage scan, diskusage.go).
-const agentMaxMinor = 20
+// node's disk usage scan, diskusage.go). 21 is proto.MinorInstancePrune (the node asks central before it deletes an ended
+// instance's folder, instanceprune.go).
+const agentMaxMinor = 21
 
 // helloMaxMinor is the minor the hello advertises; a variable only so a test can tell it apart from proto.MaxMinor.
 var helloMaxMinor = agentMaxMinor
@@ -411,6 +432,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.goTrack(func() { a.capsLoop(ctx) })
 	a.goTrack(func() { a.diskLoop(ctx) })
 	go a.pruneLoop(ctx)
+	a.goTrack(func() { a.instancePruneLoop(ctx) })
 	go func() {
 		if err := a.ServeBridge(ctx); err != nil {
 			a.log.Warn("mcp bridge socket", obs.Err(err))
@@ -477,12 +499,6 @@ func (a *Agent) loadLeases(ctx context.Context) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, l := range ls {
-		if old, ok := a.leases[l.SpaceID]; ok {
-			l.DisconnectPolicy, l.Grace = old.DisconnectPolicy, old.Grace
-		}
-		if l.DisconnectPolicy == "" {
-			l.DisconnectPolicy = "interrupt"
-		}
 		a.leases[l.SpaceID] = l
 	}
 	return nil
@@ -507,7 +523,11 @@ func wsURL(central string) (string, error) {
 
 // capabilities is the node inventory sent in hello (SM-NODE-002).
 func (a *Agent) capabilities(ctx context.Context) proto.Capabilities {
-	c := proto.Capabilities{OS: runtime.GOOS, Arch: runtime.GOARCH, Runner: a.o.RunnerInfo, Features: []string{"lease-guard", "launch-shim", "recording.zstd"}}
+	info := a.o.RunnerInfo
+	if v, ok := a.o.Runner.(runner.Versioned); ok {
+		info.Version = v.Version()
+	}
+	c := proto.Capabilities{OS: runtime.GOOS, Arch: runtime.GOARCH, Runner: info, Features: []string{"lease-guard", "launch-shim", "recording.zstd"}}
 	for _, kind := range []string{harness.KindClaude, harness.KindCodex} {
 		if kind == harness.KindClaude && a.managedClaude() {
 			c.Harnesses = append(c.Harnesses, a.claudeInfo(ctx))
@@ -584,7 +604,7 @@ func (a *Agent) session(ctx context.Context) error {
 	a.noteSent(runs)
 	defer func() {
 		a.mu.Lock()
-		a.conn, a.connected, a.lostAt, a.heldReports = nil, false, a.now(), nil
+		a.conn, a.connected, a.lostAt, a.heldReports, a.desired = nil, false, a.now(), nil, nil
 		a.mu.Unlock()
 		a.stopUsageResend()
 		a.poke()
@@ -613,6 +633,7 @@ func (a *Agent) session(ctx context.Context) error {
 			// (shipLive).
 			a.mu.Lock()
 			a.connected, a.lostAt, a.minor = true, time.Time{}, w.Minor
+			a.welcomed = true
 			if w.HeartbeatInterval > 0 {
 				a.heartbeat = w.HeartbeatInterval
 			}
@@ -726,6 +747,11 @@ func (a *Agent) session(ctx context.Context) error {
 			var ack proto.UsageAck
 			if err := env.Decode(&ack); err == nil {
 				go a.track(func() { a.usageAcked(context.WithoutCancel(ctx), ack) })
+			}
+		case proto.TypeInstancePruneVerdict:
+			var v proto.InstancePruneVerdict
+			if err := env.Decode(&v); err == nil {
+				a.instancePruneVerdict(v)
 			}
 		case proto.TypeMemoryFlush:
 			var req proto.MemoryFlush

@@ -38,7 +38,7 @@ It has two programs:
 Everything above is implemented and covered by automated tests, most of them **simulated** (fakes or embedded
 dependencies). Some of it has also been run against the real dependency: herdr-core, Claude Code, Porch, Pulse with
 go-pulse-github, MinIO and systemd in a container. Codex, AWS S3, a physical Linux host and amd64 under systemd have
-not. No version has been released. The [project status](/guide/status) lists the evidence for every requirement, and
+not. Releases are published on [GitHub](https://github.com/aurimasniekis/go-spaceman/releases). The [project status](/guide/status) lists the evidence for every requirement, and
 the [known limitations](/reference/limitations) list what is missing.
 
 ## What it is not

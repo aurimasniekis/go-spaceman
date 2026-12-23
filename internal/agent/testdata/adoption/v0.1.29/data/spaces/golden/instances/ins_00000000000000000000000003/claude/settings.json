@@ -1,0 +1,81 @@
+{
+  "autoMemoryDirectory": "{{DATA_DIR}}/automemory/spc_00000000000000000000000001/ins_00000000000000000000000003/projects/-data-spaces-golden-work/memory",
+  "hooks": {
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "command": "'/opt/spaceman/spaceman-agent' hook permission-request 2\u003e/dev/null || printf '%s' '{\"hookSpecificOutput\":{\"decision\":{\"behavior\":\"deny\",\"message\":\"This SpaceMan run is unattended: nobody can answer a permission dialog in its terminal, so SpaceMan denied this request. Do not retry it or work around it. If you need it, ask a person with spaceman_human_ask (an approval or a question), or tell your control with spaceman_message_send, and carry on with other work until you are notified of the answer.\"},\"hookEventName\":\"PermissionRequest\"}}'",
+            "timeout": 30,
+            "type": "command"
+          }
+        ],
+        "matcher": "*"
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "command": "'/opt/spaceman/spaceman-agent' hook stop-failure --run 'run_00000000000000000000000003' --socket '/run/spaceman/bridge.sock' 2\u003e/dev/null || true",
+            "timeout": 5,
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  },
+  "permissions": {
+    "additionalDirectories": [
+      "{{DATA_DIR}}/spaces/golden"
+    ],
+    "deny": [
+      "AskUserQuestion",
+      "EnterPlanMode",
+      "Read(/{{DATA_DIR}}/spaces/*/instances/*/claude/.credentials.json)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/.credentials.json)",
+      "Read(/{{DATA_DIR}}/spaces/*/instances/*/codex/auth.json)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/codex/auth.json)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/settings.json)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/settings.local.json)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/settings.json.spaceman-keys)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/.claude.json)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/remote-settings.json*)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/policy-limits.json*)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/CLAUDE.md)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/loop.md)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/rules/**)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/agents/**)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/commands/**)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/skills/**)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/output-styles/**)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/workflows/**)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/routines/**)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/plugins/**)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/cowork_plugins/**)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/hooks/**)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/scheduled_tasks.json)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/launch.json)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/daemon.json)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/daemon/**)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/shell-snapshots/**)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/session-env/**)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/projects/**)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/agent-memory/**)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/backups/**)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/tasks/**)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/teams/**)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/todos/**)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/claude/file-history/**)",
+      "Edit(/{{DATA_DIR}}/spaces/*/instances/*/codex/**)",
+      "Edit(/{{DATA_DIR}}/spaces/golden/instances/ins_00000000000000000000000001/**)",
+      "Edit(/{{DATA_DIR}}/spaces/golden/instances/ins_00000000000000000000000002/**)"
+    ]
+  },
+  "statusLine": {
+    "command": "'/opt/spaceman/spaceman-agent' statusline --run 'run_00000000000000000000000003' --socket '/run/spaceman/bridge.sock' 2\u003e/dev/null || true",
+    "refreshInterval": 60,
+    "type": "command"
+  },
+  "tui": "default"
+}

@@ -122,7 +122,10 @@ Administrative API for SpaceMan. Browser sessions use a session cookie and send 
 | `POST` | `/nodes` | `create-node` | Register a node and issue its enrollment token |
 | `GET` | `/nodes/{node_id}` | `get-node` | Get a node |
 | `PUT` | `/nodes/{node_id}` | `update-node` | Edit a node's name, description and labels |
+| `PUT` | `/nodes/{node_id}/capacity` | `set-node-capacity` | Set or clear a node's capacity override |
 | `GET` | `/nodes/{node_id}/disk-usage` | `get-node-disk-usage` | A node's disk usage: file system, node-level categories and the total per space |
+| `POST` | `/nodes/{node_id}/drain` | `drain-node` | Drain a node: no new runs, and its live runs go on, are parked or are stopped |
+| `POST` | `/nodes/{node_id}/drain/lift` | `lift-node-drain` | Lift a node's drain: launches are admitted again and parked runs resume |
 | `POST` | `/nodes/{node_id}/enrollment` | `reissue-enrollment` | Issue a new enrollment token (re-enrollment replaces the node's credentials) |
 | `POST` | `/nodes/{node_id}/state` | `set-node-state` | Enable, disable or revoke a node (disable and revoke close its connection) |
 
@@ -152,6 +155,8 @@ Administrative API for SpaceMan. Browser sessions use a session cookie and send 
 | `GET` | `/spaces/{space_id}/runs/{run_id}` | `get-run` | Get a run |
 | `GET` | `/spaces/{space_id}/runs/{run_id}/dialogs` | `list-run-dialogs` | A run's terminal dialogs, newest first |
 | `POST` | `/spaces/{space_id}/runs/{run_id}/input` | `send-input` | Send safe input to a run (delivered only while the program reports idle, unless forced) |
+| `POST` | `/spaces/{space_id}/runs/{run_id}/restart` | `restart-run` | Restart a run |
+| `POST` | `/spaces/{space_id}/runs/{run_id}/restart/cancel` | `cancel-run-restart` | Cancel a run's waiting restart |
 | `POST` | `/spaces/{space_id}/runs/{run_id}/stop` | `stop-run` | Stop a run |
 | `POST` | `/spaces/{space_id}/runs/{run_id}/takeover` | `start-takeover` | Take over a run's terminal |
 | `POST` | `/spaces/{space_id}/runs/{run_id}/takeover/{takeover_id}/end` | `end-takeover` | End a takeover |

@@ -82,7 +82,7 @@ func (svc *Service) restartEndedTx(ctx context.Context, tx *store.Tx, r db.Run, 
 		if prev.Cause == WaitCauseRestart && !stable {
 			w.Attempts = prev.Attempts
 		}
-		if !stable {
+		if !stable && prev.Cause != WaitCausePlannedRestart {
 			w.ReleaseAt = prev.ReleaseAt
 		}
 		// The resumed run was launched with the resume note: a later fresh session needs the original prompt.

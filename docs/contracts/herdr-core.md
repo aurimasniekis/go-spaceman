@@ -69,6 +69,10 @@ The file mode was **0644** inside a 0700 directory. The persisted record also ha
   program ends (by default it ends too)". `no_parent` = "No parent, even when started from a terminal". `die_with_parent` = "Ignored".
 - Parent program **exited by itself** (`sleep 3`, exit 0) → child `state=finished, reason=killed, exit_code=129` (SIGHUP).
 - Parent **killed** (`terminal.kill`) → plain child `reason=killed`. A child with `outlive_parent:true` stayed `live`.
+- **A finished parent is accepted** (2026-12-22, hc 0.1.17, Linux, `TestRealFinishedParentIsAccepted`): `terminal.run` with a `parent`
+  whose program has already ended returns a live terminal, which stays live with nothing that ends it. Removing that parent changes
+  nothing for the child, which keeps naming it. A `parent` that was removed before the start is refused (`not_found`).
+→ The agent resolves the lease guard right before every start and stops a started or adopted program whose guard is not live.
 → A **lease-guard parent terminal** is a real dead-daemon mechanism:
   - The guard is a separate `spaceman-agent lease-guard` process inside hc. It reads a lease file that the daemon renews, and it exits
     when the lease expires. hc then ends every run terminal parented to it.
@@ -190,3 +194,67 @@ hand. The screens are fixtures in `internal/dialog/testdata`.
   confirmed it; `enter` alone took the theme picker's default.
 → ADR-0102: the node reads the screen with `terminal.read` and answers known dialogs with `terminal.keys` only.
 
+### S-9: programs across core, agent and container restarts (2026-12-22, hc 0.1.17, Linux, isolated cores)
+Method: an isolated core (own `HC_SESSION`, XDG directories and short `socket`, `HC_*` unset) with three `sleep` programs, one of
+them the child of another; then throwaway containers with a real `spaceman-agent` that had no central to reach. By hand;
+no test covers it yet.
+- **Process tree:** `herdr-core serve` → one `herdr-core hold` → every program. Each program has a session of its own.
+- **The core can go away.** After `hc server restart`, after SIGKILL and after SIGTERM of the core followed by
+  `hc server start`, every program had the same PID, address, `created_ms` and parent, and the core kept its ID.
+- **Parenting holds without a core.** With the core killed, killing the parent program ended the child within 3 s, before a
+  new core was started. The next core reported the child `finished`, reason `killed`.
+- **The holder is the single point of failure.** Killing it ended its programs: `holder_lost`.
+- **One container:** `docker restart` ended the program, reported by the next core as `stopped_by_restart`.
+- **Two containers** sharing the state and socket directories (one ran the core, the other the agent): the program survived
+  a restart and a recreation of the agent container. With the agent gone and the lease file expired, the lease guard exited
+  with code 3 and its child was `killed`.
+- **Unverified:** a core restart into another herdr-core version (`hc update` says "terminals keep running"), and systemd.
+→ ADR-0127 (accepted): herdr-core moves out of the agent's unit or container.
+
+### S-10: what a connected client sees when the core restarts (2026-12-22, hc 0.1.17, Linux, isolated cores)
+Method: a temporary probe with 8 programs, an observer, an interactive attach and a subscription open, then `TestRealCoreRestart`
+in `internal/runner/hc` (`go test -tags real`). The core was ended by `hc server restart`, by SIGTERM and by SIGKILL.
+- **Every connection ends with EOF.** No CLOSE frame arrives on an attach channel and no `finished` event on a subscription, so a
+  lost connection can't be mistaken for a program's end.
+- **The first answer is complete.** The first `terminal.list` and the first `events.subscribe` snapshot after the restart held every
+  terminal, live, with the same address, `created_ms` and PID, and the core kept its ID. Attaching again worked at once.
+- **Timing:** `hc server restart` was reachable again after about 6 ms.
+- **`hc server start` is idempotent, also when run twice at once:** both calls succeed and report the same core PID.
+- **Unverified:** a restart into another herdr-core version, and a core that lost its state directory (a new core ID is assumed).
+→ ADR-0127: `hc.NewReconnecting` dials again and requires the same core ID; the agent reconciles from the first snapshot.
+
+### S-11: `hc server stop` (2026-12-22, hc 0.1.17, Linux, isolated cores)
+Method: by hand on isolated cores with `sleep` programs and a shell loop that ignores SIGTERM and SIGHUP, then the same through
+`spaceman-agent runner-host` built from the T4 branch.
+- **It ends every program**, also one that ignores both signals, within about 1 s, and prints `{"stopped":true}`.
+- **Without a running core it does nothing:** `{"stopped":false}`, exit code 0. When the core is dead but its holder lives, the
+  programs therefore go on. `hc server start` followed by `hc server stop` ends them.
+- **Runner host:** a program survived the agent's SIGTERM and restart and a SIGKILL of the core (back after about 1.6 s, same core
+  ID), and ended when the runner host got SIGTERM. A second runner host was refused by the core lock.
+- **Unverified:** the runner host under systemd or in a container of its own, and with a real harness.
+→ ADR-0127: the runner host always ends with `server stop`, also when it can't talk to the core; what a dead core left behind ends
+with the unit or container.
+
+### S-12: one core upgrade across two versions, 0.1.17 to 0.1.23 (T8, 2026-12-22, Linux, isolated core)
+Method: the node's `hc` 0.1.17 (system install, only read: its binary ran a separate isolated session and was never pointed at the default session) and herdr-core 0.1.23 (`linux-x86_64` from the public release host; sha256 checked against its `latest.json`, both `generation 1`). The isolated session had `HC_SESSION` set to a spike name, private `HOME` and `XDG_*` directories under a 0700 directory, a short `socket` in `config.toml`, and `HC_SOCKET`, `HC_TERMINAL_ID` and `HC_TERMINAL_SOCKET` unset. Programs were stubs only, no harness and no central: `sh` appending a timestamp each second, `sleep`, and `sh -c 'sleep 2; exit 7'`. Every core, holder and program was ended by the spike; `server stop` from the 0.1.23 binary left no process of the session.
+
+| Case | Result |
+|---|---|
+| 0.1.23 `server restart` over a live 0.1.17 core with two programs | the new core (0.1.23) started with the same core ID. The old holder (0.1.17) stayed and kept its two programs: same PIDs and `created_ms`, and the timestamp file grew by one line a second across the switch with no gap |
+| A new program after the switch | it went to a **new 0.1.23 holder**, which became current. The old holder was listed as not current, with its programs |
+| 0.1.17 client (`ls`, `get`) against the 0.1.23 core | works |
+| `hello` 0.1.17 to 0.1.23 | generation 1 on both, no `unsupported_generation`. Methods 32 to 36: added `terminal.put_begin`, `put_chunk`, `put_finish`, `put_abort`; none removed. Features added: `automatic_input`, `restart_environment`, `put_chunks`; none removed |
+| SIGKILL of the 0.1.23 core (a client command ran first) | a core came back at once with ppid 1: the client's own binary, started by the client call, not by a holder |
+| SIGKILL of the 0.1.23 core, no client call | within about 3 s of the **first** kill a **holder** started a new core: the 0.1.17 holder started a 0.1.17 core. The next SIGKILL of a core (0.1.17) was followed by a 0.1.23 holder starting a 0.1.23 core. Repeated kills with one holder were restarted after 3, 5, 11, 23, 47 and 59 s; after 70 s of a stable core the delay was 3 s again, so a holder is no replacement for the host's own restart. Each replacement runs the binary of the holder that started it, and its programs stayed live over every switch |
+| 0.1.17 core over a 0.1.23 holder (after the holder's programs were left running) | the 0.1.17 core adopted the 0.1.23 holder as not current; its programs stayed live with the same PIDs |
+| Program exit under the 0.1.23 core | `sh -c 'sleep 2; exit 7'`: `finished`, `reason exited`, `exit_code 7` (it started after the switch, so the exit was not carried across one) |
+| Run env on 0.1.23 (fake canary value) | the value is written in plaintext to `terminals.json` under `restart_env`, as S-1 found on 0.1.16. The file was mode 0600 in a 0700 directory. **S-1 still holds: no secrets through `terminal.run.env`** |
+| `server stop` (0.1.23 client, two holders) | ended every program, both holders included, and nothing came back in the 5 s after it. Without a core the holders' programs would have gone on (S-11) |
+
+Not tested: a deliberate downgrade through `hc update` (it swaps the system binary, which this spike did not touch), a change of protocol generation (both are 1), a real harness, systemd, and any other version pair. Each result above is for one pair in one direction, so it is not yet a rule for upgrades in general.
+
+Consequences for the design (docs/plans/2026-12-22-agent-restart-keeps-runs.md):
+- §4 "herdr-core upgrade": for this pair a core swap kept every program and a holder kept its programs, so the upgrade path can be a core restart, not a drain. Keep the drain rule until more pairs and a real harness have been run. A new protocol generation still needs a drain.
+- **A surviving holder restarts a dead core on its own, with no client command: about 3 s after the first kill, then backing off (see the table).** S-9 assumed a core only comes back through `hc server start`. The runner host (T4) may rely on its own restart, but it must not depend on a holder never starting a core. A surviving holder restarts a dead core on its own, with the same core ID (checked on 0.1.17). The runner host normally starts it first (after about 1.6 s) and otherwise connects to the holder's core; starting twice leaves one core. No change to the host lock or `EnsureCore` is needed. The core may run the holder's older binary. For G6 (`EnsureCore`): an agent in `external` mode can find a core that a holder started with a different binary.
+- The 0.1.23 core keeps the core ID of the 0.1.17 core it replaced.
+- A holder never switches to a newer binary: each holder keeps the binary it was started with, which is why the old holder's programs survived.

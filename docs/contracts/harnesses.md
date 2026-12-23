@@ -498,6 +498,29 @@ So `DISABLE_AUTOUPDATER` covers only the background updater. ADR-0077 sets both 
 - Not checked: an interactive `--resume`, a real model's answer (the fake API replied with fixed text), a newer
   version resuming a session with tool calls, or going back to an older version.
 
+## Official plugin marketplace auto-install (2.1.317, live, fake API, 2026-12-22)
+
+Interactive runs in an isolated tmux server, each with a fresh `HOME` and `CLAUDE_CONFIG_DIR` (onboarding and trust
+seeded, a user skill in `skills/`, `env -i`, `ANTHROPIC_BASE_URL` pointing at a closed local port with a dummy token,
+so no model was called).
+
+| Run | `plugins/marketplaces/claude-plugins-official` |
+|---|---|
+| no variable | 23 MB; `.claude.json` `officialMarketplaceAutoInstalled: true` |
+| `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1` | absent, also through `spaceman-agent launch`; `officialMarketplaceAutoInstallFailReason: "policy_blocked"` |
+| variable, `settings.json` `enabledPlugins: {"code-review@claude-plugins-official": true}` | installed; the plugin was cached and loaded |
+| variable, `settings.json` `extraKnownMarketplaces["claude-plugins-official"]` | installed |
+
+The user skill was listed with and without the variable. The variable only stops the unasked-for install. A config
+dir that already has the marketplace was not checked; nothing removes it.
+
+**Follow-up from the review of PR #555 (not re-run here).** Two more facts about the switch, for operators:
+- A profile's `claude_settings.env.CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL="0"` works only on fresh instances.
+  A gateway run refuses it at launch: `internal/harness/gateway.go` `gatewayClaudeSettings` refuses any `env.CLAUDE_CODE_*`
+  outside `claudeSafeEnv`.
+- `claude plugin install <name>@claude-plugins-official` inside a run fails on a fresh instance. Use the profile's
+  `enabledPlugins` instead, which fetches the marketplace on demand.
+
 ## Claude Code usage limits (2.1.317–2.1.323, 2026-11-13)
 
 Evidence for ADR-0079 (usage limits). **Labels:**

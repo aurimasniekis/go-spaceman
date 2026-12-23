@@ -46,39 +46,44 @@ func startFake(t *testing.T, handle func(fc *fakeCore, w io.Writer, req map[stri
 		if err != nil {
 			return
 		}
-		defer conn.Close()
-		br := bufio.NewReader(conn)
-		if _, err := br.ReadBytes('\n'); err != nil {
-			return
-		}
-		hello, _ := json.Marshal(map[string]any{"id": 0, "jsonrpc": "2.0", "result": map[string]any{"framed": true, "generation": 1, "version": "0.1.16",
-			"core": map[string]any{"id": "core1", "name": "fake"}}})
-		_, _ = conn.Write(append(hello, '\n'))
-		for {
-			var hdr [9]byte
-			if _, err := io.ReadFull(br, hdr[:]); err != nil {
-				return
-			}
-			ch, kind, n := binary.LittleEndian.Uint32(hdr[:4]), hdr[4], binary.LittleEndian.Uint32(hdr[5:9])
-			data := make([]byte, n)
-			if _, err := io.ReadFull(br, data); err != nil {
-				return
-			}
-			switch {
-			case ch == 0:
-				var req map[string]any
-				_ = json.Unmarshal(data, &req)
-				handle(fc, conn, req)
-			case kind == KindCredit:
-				fc.credits <- binary.LittleEndian.Uint32(data)
-			case kind == KindResize:
-				fc.resizes <- [2]uint16{binary.LittleEndian.Uint16(data[:2]), binary.LittleEndian.Uint16(data[2:])}
-			case kind == KindData:
-				fc.inputs <- data
-			}
-		}
+		fc.serve(conn, "core1", "0.1.16", handle)
 	}()
 	return fc, sock
+}
+
+// serve answers the handshake as the given core and then every request with handle, until the connection ends.
+func (fc *fakeCore) serve(conn net.Conn, coreID, version string, handle func(fc *fakeCore, w io.Writer, req map[string]any)) {
+	defer conn.Close()
+	br := bufio.NewReader(conn)
+	if _, err := br.ReadBytes('\n'); err != nil {
+		return
+	}
+	hello, _ := json.Marshal(map[string]any{"id": 0, "jsonrpc": "2.0", "result": map[string]any{"framed": true, "generation": 1, "version": version,
+		"core": map[string]any{"id": coreID, "name": "fake"}}})
+	_, _ = conn.Write(append(hello, '\n'))
+	for {
+		var hdr [9]byte
+		if _, err := io.ReadFull(br, hdr[:]); err != nil {
+			return
+		}
+		ch, kind, n := binary.LittleEndian.Uint32(hdr[:4]), hdr[4], binary.LittleEndian.Uint32(hdr[5:9])
+		data := make([]byte, n)
+		if _, err := io.ReadFull(br, data); err != nil {
+			return
+		}
+		switch {
+		case ch == 0:
+			var req map[string]any
+			_ = json.Unmarshal(data, &req)
+			handle(fc, conn, req)
+		case kind == KindCredit:
+			fc.credits <- binary.LittleEndian.Uint32(data)
+		case kind == KindResize:
+			fc.resizes <- [2]uint16{binary.LittleEndian.Uint16(data[:2]), binary.LittleEndian.Uint16(data[2:])}
+		case kind == KindData:
+			fc.inputs <- data
+		}
+	}
 }
 
 func writeFrame(w io.Writer, ch uint32, kind byte, data []byte) {
@@ -291,7 +296,7 @@ func TestClientReadScreenAndKeys(t *testing.T) {
 }
 
 func TestEventDecoding(t *testing.T) {
-	r := &Runner{c: &Client{hello: Hello{Core: Core{ID: "core1"}}}}
+	r := New(&Client{hello: Hello{Core: Core{ID: "core1"}}})
 	ev, ok := r.decodeEvent([]byte(`{"jsonrpc":"2.0","method":"event","params":{"data":{"exit_code":2,"finished_ms":1,"reason":"exited","signal":null},"seq":37,"terminal":"t11","type":"finished"}}`))
 	if !ok || ev.Kind != "finished" || ev.Seq != 37 || ev.TerminalID != "t11" || !strings.Contains(string(ev.Data), `"exit_code":2`) {
 		t.Fatalf("finished event %+v", ev)

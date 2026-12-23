@@ -477,6 +477,8 @@ func (svc *Service) relocationPreconditions(ctx context.Context, tx *store.Tx, s
 	case dest.ProtocolMinor < proto.MinorRelocation:
 		return apperr.New(apperr.CodePrecondition, "the destination node %s last spoke node protocol 1.%d; relocation needs 1.%d (upgrade its spaceman-agent and let it connect)",
 			dest.Name, dest.ProtocolMinor, proto.MinorRelocation)
+	case dest.DrainMode != "":
+		return apperr.New(apperr.CodePrecondition, "the destination node %s is being drained; no run would start there until the drain is lifted", dest.Name)
 	}
 	src, err := tx.Q.GetNode(ctx, sp.NodeID)
 	if err != nil {

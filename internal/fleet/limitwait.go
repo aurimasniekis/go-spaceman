@@ -137,6 +137,8 @@ type limitWaitJob struct {
 	recoverAt time.Time
 	// spacedUntil holds the next resume round back after one that hit limitResumeBatch.
 	spacedUntil time.Time
+	// drainAt is when the runs a drain could not stop yet are looked at again (drain.go); zero: now.
+	drainAt time.Time
 	// backFull is when the switch-back pass last looked at every candidate, backPass when it last ran (ADR-0105).
 	backFull, backPass time.Time
 }
@@ -301,9 +303,12 @@ func (svc *Service) parkWithTx(ctx context.Context, tx *store.Tx, r db.Run, lim 
 	case repark:
 		// The task isn't carried: the lookup below finds it only while it is still this run's. A switch-back is not a
 		// new wait for the same limit: its release time and attempts start afresh.
-		if !back {
+		// Neither is a limit after a planned restart (ADR-0127), which control has to hear about.
+		planned := prev.Cause == WaitCausePlannedRestart
+		if !back && !planned {
 			w.Attempts, w.ReleaseAt = prev.Attempts, prev.ReleaseAt
 		}
+		repark = !planned
 		// The resumed run was launched with the resume note: a later fresh session needs the original prompt.
 		var spec, first LaunchSpec
 		if json.Unmarshal([]byte(r.LaunchJson), &spec) == nil && json.Unmarshal([]byte(prev.LaunchJson), &first) == nil {
@@ -455,7 +460,9 @@ func activeTaskOf(ctx context.Context, tx *store.Tx, runID string) (string, erro
 // resumeFailedTx handles a resumed run that ended (failed, or exited) before its first turn: its --resume didn't work
 // (a session file gone or unreadable). It writes a new wait for the run that starts it again at once in a fresh
 // session with its original prompt, and control is told once. Only a resume that used a session gets this: a fresh
-// start that fails is an ordinary failure, so a wait gets at most one fresh retry.
+// start that fails is an ordinary failure, so a wait gets at most one fresh retry. A worker gets one only while its task
+// is still one a resume carries on (resumableTask), or when it never had a task: otherwise (finished, handed back, back
+// in the queue or no longer its own) no retry is written, and control gets only the ordinary run-ended message.
 func (svc *Service) resumeFailedTx(ctx context.Context, tx *store.Tx, r db.Run) error {
 	prev, err := tx.Q.GetLimitWaitResumedInto(ctx, db.GetLimitWaitResumedIntoParams{SpaceID: r.SpaceID, NewRunID: r.ID})
 	if errors.Is(err, sql.ErrNoRows) || err == nil && prev.SessionID == "" {
@@ -468,15 +475,22 @@ func (svc *Service) resumeFailedTx(ctx context.Context, tx *store.Tx, r db.Run) 
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	taskID, _, err := parkTaskOf(ctx, tx, r) // "" for a control run
+	if err != nil {
+		return err
+	}
+	if taskID != "" {
+		if t, err := tx.Q.GetTask(ctx, taskID); err != nil || !resumableTask(t.Status, prev.Cause) {
+			return err
+		}
+	} else if prev.TaskID != "" {
+		return nil // the task it was resumed with is no longer its own
+	}
 	now := tx.Now.UnixMicro()
 	w := db.LimitWait{ID: ids.New(ids.LimitWait), SpaceID: r.SpaceID, RunID: r.ID, RunKind: r.Kind, Role: r.Role, NodeID: r.NodeID,
 		InstanceID: r.InstanceID, Harness: r.Harness, LaunchJson: prev.LaunchJson, UsageLimitID: prev.UsageLimitID, ResumeAt: now,
-		ReleaseAt: prev.ReleaseAt, State: WaitWaiting, Attempts: prev.Attempts, Cause: prev.Cause, Version: 1, CreatedAt: now, UpdatedAt: now}
-	if r.Kind != "control" {
-		if w.TaskID, err = activeTaskOf(ctx, tx, r.ID); err != nil {
-			return err
-		}
-	}
+		ReleaseAt: prev.ReleaseAt, State: WaitWaiting, Attempts: prev.Attempts, Cause: prev.Cause, Version: 1, CreatedAt: now, UpdatedAt: now,
+		TaskID: taskID}
 	// A switch's resume that failed starts fresh on the account it moved to (ADR-0090 §3.4 step 5), not the old one.
 	if prev.SwitchToAccountID != "" {
 		var spec LaunchSpec
@@ -577,7 +591,7 @@ func (svc *Service) deferWaitTx(ctx context.Context, tx *store.Tx, w db.LimitWai
 const LimitResetGrace = limitRunResetGrace
 
 // NextLimitWait is when the limit-wait job is next due: a wait to resume (no earlier than the stampede spacing allows),
-// a wait to release, a limited run to park, or the recovery of stuck resumes.
+// a wait to release, a limited run to park, a draining node's run to stop, or the recovery of stuck resumes.
 func (svc *Service) NextLimitWait(ctx context.Context) (time.Time, error) {
 	q := svc.s.R()
 	now := svc.opts.Clock.Now()
@@ -623,6 +637,11 @@ func (svc *Service) NextLimitWait(ctx context.Context) (time.Time, error) {
 		return time.Time{}, err
 	}
 	earlier(back)
+	drain, err := svc.nextDrain(ctx, q, now)
+	if err != nil {
+		return time.Time{}, err
+	}
+	earlier(drain)
 	expiry, err := svc.NextHoldExpiry(ctx)
 	if err != nil {
 		return time.Time{}, err
@@ -634,10 +653,10 @@ func (svc *Service) NextLimitWait(ctx context.Context) (time.Time, error) {
 	}
 	settings := map[string]UsageLimitSettings{}
 	for _, r := range runs {
-		if sw, err := svc.armedSwitch(ctx, q, r.ID); err != nil {
+		if moving, err := svc.armedMove(ctx, q, r.ID); err != nil {
 			return time.Time{}, err
-		} else if sw {
-			continue // its switch parks it (armed_until above)
+		} else if moving {
+			continue // its switch (armed_until above) or planned restart (its wait) parks it
 		}
 		ul, ok := settings[r.SpaceID]
 		if !ok {
@@ -656,7 +675,7 @@ func (svc *Service) NextLimitWait(ctx context.Context) (time.Time, error) {
 }
 
 // LimitWaitsDue is the limit-wait deadline job: it recovers resumes a stopped central left behind, releases waits
-// whose maximum wait passed, parks limited runs that outlived the keep-alive, and resumes due waits, control first,
+// whose maximum wait passed, stops or parks the runs of draining nodes, parks limited runs that outlived the keep-alive, and resumes due waits, control first,
 // then the oldest (Q6), at most limitResumeBatch per round. It returns how many waits and runs it acted on.
 func (svc *Service) LimitWaitsDue(ctx context.Context) (int, error) {
 	now := svc.opts.Clock.Now()
@@ -671,6 +690,9 @@ func (svc *Service) LimitWaitsDue(ctx context.Context) (int, error) {
 		errs = append(errs, err)
 	}
 	n, err := svc.releaseDueWaits(ctx, now)
+	done += n
+	errs = append(errs, err)
+	n, err = svc.drainRuns(ctx, now)
 	done += n
 	errs = append(errs, err)
 	n, err = svc.parkArmedRuns(ctx, now)
@@ -770,6 +792,9 @@ func (svc *Service) release(ctx context.Context, actor audit.Actor, waitID, reas
 			}
 			return nil
 		}
+		if restartArmed(w) {
+			return apperr.New(apperr.CodePrecondition, "the run is still alive and waits to be restarted; cancel the restart instead of releasing it")
+		}
 		if !manual && (!w.ReleaseAt.Valid || w.ReleaseAt.Int64 > tx.NowMicros()) {
 			return nil
 		}
@@ -816,11 +841,11 @@ func (svc *Service) parkDueRuns(ctx context.Context, now time.Time) (int, error)
 		if parkAt(r, ul.KeepAliveMax).After(now) {
 			continue
 		}
-		if sw, err := svc.armedSwitch(ctx, q, r.ID); err != nil {
+		if moving, err := svc.armedMove(ctx, q, r.ID); err != nil {
 			errs = append(errs, err)
 			continue
-		} else if sw {
-			continue // an armed switch parks it at its idle point (parkArmedRuns)
+		} else if moving {
+			continue // an armed switch (parkArmedRuns) or planned restart parks it at its idle point
 		}
 		why := "keep_alive_max"
 		if r.LimitResetsAt.Valid && !time.UnixMicro(r.LimitResetsAt.Int64).Add(limitRunResetGrace).After(now) {
@@ -946,6 +971,11 @@ func (svc *Service) wakeWaits(ctx context.Context, spaceIDs []string, reason str
 // the nudge for that, so it stays. (A launch refused as unavailable for another cause is upstream_unavailable and is not
 // woken by a hello.)
 func (svc *Service) wakeWaitsOnNode(ctx context.Context, nodeID string) {
+	svc.wakeNodeWaits(ctx, nodeID, WaitNodeOffline)
+}
+
+// wakeNodeWaits is wakeWaits for every space on a node.
+func (svc *Service) wakeNodeWaits(ctx context.Context, nodeID, reason string) {
 	sps, err := svc.s.R().ListSpacesByNode(ctx, nodeID)
 	if err != nil {
 		return
@@ -954,7 +984,7 @@ func (svc *Service) wakeWaitsOnNode(ctx context.Context, nodeID string) {
 	for _, sp := range sps {
 		ids = append(ids, sp.ID)
 	}
-	svc.wakeWaits(ctx, ids, WaitNodeOffline)
+	svc.wakeWaits(ctx, ids, reason)
 }
 
 // resumeOutcome classifies a refused resume: retry later with a reason, or give the wait up.
@@ -970,6 +1000,9 @@ func resumeOutcome(err error, now time.Time) (at time.Time, reason string, cance
 	}
 	if errors.Is(err, errResumeAborted) {
 		return now, WaitTaskMoved, true
+	}
+	if IsNodeDraining(err) {
+		return now.Add(limitRetryNode), WaitNodeDraining, false
 	}
 	switch apperr.CodeOf(err) {
 	case apperr.CodeRateLimited:
@@ -987,8 +1020,12 @@ func resumeOutcome(err error, now time.Time) (at time.Time, reason string, cance
 }
 
 // resumableTask reports whether a task in this status is still carried on by a resumed run: running, and for an
-// agent-restart wait also blocked (the agent only restarted).
+// agent-restart wait also blocked (the agent only restarted). A planned restart (ADR-0127) brings back a run that was
+// alive, whatever it was waiting for: its task may be in review too.
 func resumableTask(status, cause string) bool {
+	if cause == WaitCausePlannedRestart {
+		return status == "running" || status == "blocked" || status == "review"
+	}
 	return status == "running" || status == "blocked" && cause == WaitCauseRestart
 }
 
@@ -1015,6 +1052,11 @@ func (svc *Service) resumeCheckTx(ctx context.Context, tx *store.Tx, w db.LimitW
 		return WaitSpacePaused, now.Add(limitRetryPaused), false, nil
 	case sp.DesiredNodeID.Valid:
 		return WaitSpaceRelocating, now.Add(limitRetrySoon), false, nil
+	}
+	if n, err := tx.Q.GetNode(ctx, sp.NodeID); err != nil {
+		return "", now, false, err
+	} else if n.DrainMode != "" {
+		return WaitNodeDraining, now.Add(limitRetryNode), false, nil // lifting the drain wakes it
 	}
 	if w.TaskID != "" {
 		t, err := tx.Q.GetTask(ctx, w.TaskID)
@@ -1067,6 +1109,12 @@ func (svc *Service) resume(ctx context.Context, actor audit.Actor, waitID string
 		}
 		if !manual && w.ResumeAt > tx.NowMicros() {
 			return nil
+		}
+		if restartArmed(w) {
+			if manual {
+				return apperr.New(apperr.CodePrecondition, "the run is still alive and restarts at its next idle point; restart it now instead")
+			}
+			return svc.restartDueTx(ctx, tx, w)
 		}
 		reason, at, cancel, err := svc.resumeCheckTx(ctx, tx, w)
 		switch {
@@ -1147,6 +1195,8 @@ func (svc *Service) resume(ctx context.Context, actor audit.Actor, waitID string
 		switch w.Cause {
 		case WaitCauseRestart:
 			resumeKey = "agent_restart_resume"
+		case WaitCausePlannedRestart:
+			resumeKey = "planned_restart_resume"
 		case WaitCauseSwitchBack:
 			resumeKey = "switch_back_resume"
 		}
@@ -1197,6 +1247,8 @@ func waitReasonText(reason string) string {
 		return "the space is relocating"
 	case WaitNodeOffline:
 		return "the space's node is not connected"
+	case WaitNodeDraining:
+		return "the space's node is being drained"
 	case WaitUpstreamDown:
 		return "an upstream service the launch needs is unavailable"
 	}
@@ -1219,6 +1271,13 @@ const (
 	restartFreshPrompt = "The node's agent restarted and stopped your previous process, and that session could not be resumed (the space moved to " +
 		"another node, or the session was never started), so this is a fresh session. Continue the task from the state of the workspace; check " +
 		"spaceman_messages first."
+	// plannedRestartPrompt and plannedRestartFreshPrompt are a planned restart's (ADR-0127).
+	plannedRestartPrompt = "SpaceMan restarted your process because an operator asked for it, and resumed your session. Nothing else changed: " +
+		"continue what you were doing from where you left off without repeating completed work (your worktree is as it was; background processes " +
+		"ended), and if you were waiting (for a reply, a review or a person), keep waiting. Check spaceman_messages first."
+	plannedRestartFreshPrompt = "SpaceMan restarted your process because an operator asked for it. Your previous session could not be resumed (it " +
+		"had no finished turn, resuming it failed, or the space moved to another node), so this is a fresh session. Continue the task from the " +
+		"state of the workspace; check spaceman_messages first."
 	// switchBackPrompt and switchBackFreshPrompt are a switch-back's (ADR-0105); switchBackStayPrompt and
 	// switchBackStayFreshPrompt a switch-back whose origin could no longer take the run, so it stays on its account.
 	switchBackPrompt = "SpaceMan moved this session back to its original subscription account, whose usage limit has reset. Nothing else " +
@@ -1238,19 +1297,21 @@ const (
 		"check spaceman_messages first."
 )
 
-// waitLaunch is the launch that resumes a wait: the parked run's instance, role, model, settings, account and
-// workspace, its session unless fresh.
+// waitLaunch is the launch that resumes a wait: the parked run's instance, role, account and workspace, the model and
+// settings its launch chose over the role and profile (ADR-0125), and its session unless fresh.
 func waitLaunch(w db.LimitWait, fresh bool) (LaunchInput, error) {
 	var spec LaunchSpec
 	if err := json.Unmarshal([]byte(w.LaunchJson), &spec); err != nil {
 		return LaunchInput{}, fmt.Errorf("limit wait %s: launch: %w", w.ID, err)
 	}
-	in := LaunchInput{Kind: w.RunKind, Role: w.Role, Harness: w.Harness, InstanceID: w.InstanceID, Model: spec.Model, Settings: spec.Settings,
+	in := LaunchInput{Kind: w.RunKind, Role: w.Role, Harness: w.Harness, InstanceID: w.InstanceID, Model: spec.ModelOverride, Settings: spec.SettingsOverride,
 		Workspace: spec.Workspace, Worktree: spec.Worktree, AccountRef: spec.AccountRef, Prompt: resumePrompt, RequirePoolMember: true}
 	again := freshPrompt
 	switch w.Cause {
 	case WaitCauseRestart:
 		in.Prompt, again = restartPrompt, restartFreshPrompt
+	case WaitCausePlannedRestart:
+		in.Prompt, again = plannedRestartPrompt, plannedRestartFreshPrompt
 	case WaitCauseSwitchBack:
 		in.Prompt, again = switchBackStayPrompt, switchBackStayFreshPrompt
 	}
@@ -1339,7 +1400,8 @@ func (svc *Service) ResumeLimitWait(ctx context.Context, actor audit.Actor, spac
 
 // ReleaseLimitWait gives up on a parked run now (an operator's release): its task, if it is still the run's, goes back
 // to the queue, ready and unassigned, and control is told. Control's wait can be released this way too: nothing then
-// brings control back but its usual start.
+// brings control back but its usual start. A planned restart whose run is still alive is refused: it is called off with
+// CancelRestart, so that giving up and cancelling never stand in for each other.
 func (svc *Service) ReleaseLimitWait(ctx context.Context, actor audit.Actor, spaceID, waitID string) (*LimitWait, error) {
 	if err := svc.waitInSpace(ctx, spaceID, waitID); err != nil {
 		return nil, err
@@ -1396,6 +1458,8 @@ func releaseReason(w db.LimitWait) string {
 	switch w.Cause {
 	case WaitCauseRestart:
 		return "its run was stopped by an agent restart and could not be resumed"
+	case WaitCausePlannedRestart:
+		return "its run was stopped for a planned restart and could not be resumed"
 	case WaitCauseSwitchBack:
 		return "its run was stopped to move back to its original account and could not be resumed"
 	}

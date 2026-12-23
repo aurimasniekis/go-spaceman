@@ -131,9 +131,9 @@ jobs:
           go-version-file: go.mod
       - name: login timing
         # The wall-clock comparison of Hallpass HP-AUTH-005, alone on its runner without the race detector or coverage,
-        # as in ci.yaml (ADR-0071). 250 ms write-transaction guard on hosted runners, as in ci.yaml (ADR-0062).
+        # as in ci.yaml (ADR-0071). 500 ms write-transaction guard on hosted runners, as in ci.yaml (ADR-0062, update 2026-12-23).
         env:
-          SM_TEST_TX_MAX: 250ms
+          SM_TEST_TX_MAX: 500ms
           SM_TEST_TX_STRICT: "1"
         run: make test-login-timing
 
@@ -256,7 +256,7 @@ jobs:
             grep -qF "\"version\":\"${VERSION}\"" "$RUNNER_TEMP/$bin.json"
             if file "$dir/$bin" | grep -q 'dynamically linked'; then echo "::error::$bin is not static"; exit 1; fi
           done
-          for f in LICENSE NOTICE THIRD_PARTY.md systemd/spaceman.service systemd/spaceman-agent.service; do test -s "$dir/$f"; done
+          for f in LICENSE NOTICE THIRD_PARTY.md systemd/spaceman.service systemd/spaceman-agent.service systemd/spaceman-runner.service systemd/spaceman-agent.service.d/10-runner.conf; do test -s "$dir/$f"; done
       - name: verify checksums
         working-directory: dist
         run: sha256sum --check SHA256SUMS

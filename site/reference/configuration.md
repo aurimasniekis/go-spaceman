@@ -246,8 +246,9 @@ Holds the Telegram settings that belong to the deployment rather than the API (A
 | `mode` | `production` | `SPACEMAN_AGENT_MODE` | "production" (default) or "development" (allows a plain http central URL). |
 | `data_dir` | `/var/lib/spaceman-agent` | `SPACEMAN_AGENT_DATA_DIR` | Holds the node journal, the agent's herdr-core home, space folders and memory (absolute). |
 | `management_listen` | (empty) | `SPACEMAN_AGENT_MANAGEMENT_LISTEN` | Validated (host:port) but not served by this build: the node agent has no management listener yet (docs/LIMITATIONS.md). |
-| `capacity` | `4` | `SPACEMAN_AGENT_CAPACITY` | The maximum number of concurrent runs this node accepts (SM-LIMIT-001; 1-256). |
+| `capacity` | `4` | `SPACEMAN_AGENT_CAPACITY` | The maximum number of concurrent runs this node accepts (SM-LIMIT-001; 1-256). It is the default: an admin can override it on central (Nodes). |
 | `journal_retention` | `720h0m0s` | `SPACEMAN_AGENT_JOURNAL_RETENTION` | How long the journal keeps an ended run after its final state: older ended runs are deleted once central acknowledged their final state, their recording is fully shipped and their transcript upload is finished (30 days to 1 year; default 30 days, the harness pin window of ADR-0077). |
+| `instance_retention` | `24h0m0s` | `SPACEMAN_AGENT_INSTANCE_RETENTION` | How long an ended agent instance's folder (&lt;data_dir&gt;/spaces/&lt;space&gt;/instances/&lt;id&gt;: the harness's configuration, caches and local transcripts) is kept after its last run ended (1h to 1 year; default 24h). 0 turns the deletion off. An hourly pass deletes at most 50 folders, slowly and at idle I/O priority, and only those central confirms (it needs a central of the same release or later). Kept whatever their age: instances that may run again (control, open knowledge-base sessions, dreams, usage-limit waits, account switches, unfinished tasks), and folders that hold the only full copy of something: a transcript not stored at central or longer than the 64 MiB central keeps, Codex sessions (never uploaded), role memory or a recording central has not acknowledged, and transcripts a scheduled dream has not read yet. After the deletion the instance's old conversation can't be resumed. |
 
 ### `central`
 
@@ -266,10 +267,12 @@ Configures the herdr-core runner (ADR-0007).
 
 | Key | Default | Environment | Description |
 |---|---|---|---|
+| `runner.mode` | `embedded` | `SPACEMAN_AGENT_RUNNER_MODE` | Says who runs herdr-core (ADR-0127). embedded (default): the agent starts it, so stopping the agent's unit or container ends every run. external: `spaceman-agent runner-host` runs it in a unit or container of its own; the agent only connects, waits while it is away and never starts a core, so the agent can be restarted or upgraded without ending runs. Switching a node over ends its runs once. |
+| `runner.helpers_dir` | `/usr/local/lib/spaceman-agent/helpers` | `SPACEMAN_AGENT_RUNNER_HELPERS_DIR` | The root-owned directory of versioned helper binaries (ADR-0127), used with mode external only: `spaceman-agent install-helper` fills it, and every run is launched with the entry of the agent's own binary. The agent refuses to launch without one, or when it could write it. The runner host must see it at the same path. install-helper refuses a path through a symbolic link: name the real folder here, or with its --dir. |
 | `runner.hc_binary` | `hc` | `SPACEMAN_AGENT_RUNNER_HC_BINARY` | The herdr-core client binary ("hc"). |
 | `runner.session` | `spaceman` | `SPACEMAN_AGENT_RUNNER_SESSION` | The dedicated hc session (lowercase token); never the operator's "default" core. |
 | `runner.socket` | `/run/spaceman-agent/hc.sock` | `SPACEMAN_AGENT_RUNNER_SOCKET` | The hc socket path. It must be short (macOS sun_path ≤ 103 bytes); default /run or /tmp based. |
-| `runner.terminal_size` | `160x48` | `SPACEMAN_AGENT_RUNNER_TERMINAL_SIZE` | The size programs start at, COLSxROWS (default 160x48; herdr-core's own default is 200x120). Watch-only viewers never resize a program, so this is the size agents lay out for. Programs already running keep their size. |
+| `runner.terminal_size` | `160x48` | `SPACEMAN_AGENT_RUNNER_TERMINAL_SIZE` | The size programs start at, COLSxROWS (default 160x48; herdr-core's own default is 200x120). Watch-only viewers never resize a program, so this is the size agents lay out for. Programs already running keep their size. With mode external the runner host reads it: a change needs a restart of the runner host, which ends every run. |
 
 ### `harness`
 

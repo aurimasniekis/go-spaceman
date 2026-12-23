@@ -363,34 +363,20 @@ func (c *AgentConfig) Validate() error {
 	v := &validator{}
 	v.mode(c.Mode)
 	prod := c.IsProduction()
-	if !filepath.IsAbs(c.DataDir) {
-		v.add("data_dir must be an absolute path")
-	}
+	v.dataDir(c.DataDir)
 	v.publicURL("central.url", c.Central.URL, prod)
 	if !filepath.IsAbs(c.Central.CredentialFile) {
 		v.add("central.credential_file must be an absolute path")
 	}
 	v.durationRange("central.reconnect_max", c.Central.ReconnectMax, time.Second, 10*time.Minute)
-	if c.Runner.HCBinary == "" {
-		v.add("runner.hc_binary is required")
-	}
-	if !hcSessionRe.MatchString(c.Runner.Session) {
-		v.add("runner.session must match %s", hcSessionRe)
-	} else if c.Runner.Session == "default" {
-		v.add("runner.session must not be \"default\": SpaceMan never shares the operator's herdr-core core")
-	}
-	if !filepath.IsAbs(c.Runner.Socket) {
-		v.add("runner.socket must be an absolute path")
-	} else if len(c.Runner.Socket) > MaxSocketPath {
-		v.add("runner.socket is %d bytes; unix socket paths must be at most %d bytes", len(c.Runner.Socket), MaxSocketPath)
-	}
-	if _, _, err := ParseTerminalSize(c.Runner.TerminalSize); err != nil {
-		v.add("runner.terminal_size: %v", err)
-	}
+	v.runner(c.Runner)
 	if c.ManagementListen != "" {
 		v.listen("management_listen", c.ManagementListen)
 	}
 	v.durationRange("journal_retention", c.JournalRetention, 30*24*time.Hour, 365*24*time.Hour)
+	if c.InstanceRetention != 0 {
+		v.durationRange("instance_retention", c.InstanceRetention, time.Hour, 365*24*time.Hour)
+	}
 	if c.Capacity < 1 || c.Capacity > 256 {
 		v.add("capacity must be within 1..256")
 	}
@@ -399,6 +385,43 @@ func (c *AgentConfig) Validate() error {
 	v.diskUsage(c.DiskUsage)
 	v.logConfig(c.Log)
 	return v.err()
+}
+
+func (v *validator) dataDir(dir string) {
+	if !filepath.IsAbs(dir) {
+		v.add("data_dir must be an absolute path")
+	}
+}
+
+func (v *validator) runner(c RunnerConfig) {
+	if c.Mode != RunnerEmbedded && c.Mode != RunnerExternal {
+		v.add("runner.mode must be %q or %q, got %q", RunnerEmbedded, RunnerExternal, c.Mode)
+	}
+	if c.Mode == RunnerExternal {
+		v.helpersDir(c.HelpersDir)
+	}
+	if c.HCBinary == "" {
+		v.add("runner.hc_binary is required")
+	}
+	if !hcSessionRe.MatchString(c.Session) {
+		v.add("runner.session must match %s", hcSessionRe)
+	} else if c.Session == "default" {
+		v.add("runner.session must not be \"default\": SpaceMan never shares the operator's herdr-core core")
+	}
+	if !filepath.IsAbs(c.Socket) {
+		v.add("runner.socket must be an absolute path")
+	} else if len(c.Socket) > MaxSocketPath {
+		v.add("runner.socket is %d bytes; unix socket paths must be at most %d bytes", len(c.Socket), MaxSocketPath)
+	}
+	if _, _, err := ParseTerminalSize(c.TerminalSize); err != nil {
+		v.add("runner.terminal_size: %v", err)
+	}
+}
+
+func (v *validator) helpersDir(dir string) {
+	if !filepath.IsAbs(dir) {
+		v.add("runner.helpers_dir must be an absolute path")
+	}
 }
 
 // MaxDiskEntriesPerSecond bounds disk_usage.max_entries_per_second.

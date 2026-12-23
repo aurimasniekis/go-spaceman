@@ -20,14 +20,24 @@ type AgentConfig struct {
 	// ManagementListen is validated (host:port) but not served by this build: the node agent has no management
 	// listener yet (docs/LIMITATIONS.md).
 	ManagementListen string `yaml:"management_listen"`
-	// Capacity is the maximum number of concurrent runs this node accepts (SM-LIMIT-001; 1-256).
+	// Capacity is the maximum number of concurrent runs this node accepts (SM-LIMIT-001; 1-256). It is the default: an
+	// admin can override it on central (Nodes).
 	Capacity int `yaml:"capacity"`
 	// JournalRetention is how long the journal keeps an ended run after its final state: older ended runs are deleted once
 	// central acknowledged their final state, their recording is fully shipped and their transcript upload is finished
 	// (30 days to 1 year; default 30 days, the harness pin window of ADR-0077).
-	JournalRetention Duration          `yaml:"journal_retention"`
-	Memory           AgentMemoryConfig `yaml:"memory"`
-	DiskUsage        DiskUsageConfig   `yaml:"disk_usage"`
+	JournalRetention Duration `yaml:"journal_retention"`
+	// InstanceRetention is how long an ended agent instance's folder (<data_dir>/spaces/<space>/instances/<id>: the harness's
+	// configuration, caches and local transcripts) is kept after its last run ended (1h to 1 year; default 24h). 0 turns
+	// the deletion off. An hourly pass deletes at most 50 folders, slowly and at idle I/O priority, and only those central
+	// confirms (it needs a central of the same release or later). Kept whatever their age: instances that may run again
+	// (control, open knowledge-base sessions, dreams, usage-limit waits, account switches, unfinished tasks), and folders
+	// that hold the only full copy of something: a transcript not stored at central or longer than the 64 MiB central
+	// keeps, Codex sessions (never uploaded), role memory or a recording central has not acknowledged, and transcripts a
+	// scheduled dream has not read yet. After the deletion the instance's old conversation can't be resumed.
+	InstanceRetention Duration          `yaml:"instance_retention"`
+	Memory            AgentMemoryConfig `yaml:"memory"`
+	DiskUsage         DiskUsageConfig   `yaml:"disk_usage"`
 }
 
 // DiskUsageConfig configures the node's disk usage measurement (ADR-0121): one walk of the data directory per interval,
@@ -64,8 +74,27 @@ type CentralConfig struct {
 	ReconnectMax Duration `yaml:"reconnect_max"`
 }
 
+// RunnerMode says who runs herdr-core on the node (ADR-0127).
+type RunnerMode string
+
+// Runner modes.
+const (
+	RunnerEmbedded RunnerMode = "embedded"
+	RunnerExternal RunnerMode = "external"
+)
+
 // RunnerConfig configures the herdr-core runner (ADR-0007).
 type RunnerConfig struct {
+	// Mode says who runs herdr-core (ADR-0127). embedded (default): the agent starts it, so stopping the agent's unit or
+	// container ends every run. external: `spaceman-agent runner-host` runs it in a unit or container of its own; the
+	// agent only connects, waits while it is away and never starts a core, so the agent can be restarted or upgraded
+	// without ending runs. Switching a node over ends its runs once.
+	Mode RunnerMode `yaml:"mode"`
+	// HelpersDir is the root-owned directory of versioned helper binaries (ADR-0127), used with mode external only:
+	// `spaceman-agent install-helper` fills it, and every run is launched with the entry of the agent's own binary. The
+	// agent refuses to launch without one, or when it could write it. The runner host must see it at the same path.
+	// install-helper refuses a path through a symbolic link: name the real folder here, or with its --dir.
+	HelpersDir string `yaml:"helpers_dir"`
 	// HCBinary is the herdr-core client binary ("hc").
 	HCBinary string `yaml:"hc_binary"`
 	// Session is the dedicated hc session (lowercase token); never the operator's "default" core.
@@ -74,7 +103,8 @@ type RunnerConfig struct {
 	Socket string `yaml:"socket"`
 	// TerminalSize is the size programs start at, COLSxROWS (default 160x48; herdr-core's own default is 200x120).
 	// Watch-only viewers never resize a program, so this is the size agents lay out for. Programs already running keep
-	// their size.
+	// their size. With mode external the runner host reads it: a change needs a restart of the runner host, which ends
+	// every run.
 	TerminalSize string `yaml:"terminal_size"`
 }
 
@@ -153,6 +183,38 @@ func LoadAgent(path string, environ []string) (*AgentConfig, error) {
 		return nil, err
 	}
 	return cfg, nil
+}
+
+// LoadRunnerHost reads the configuration for `spaceman-agent runner-host`: the same file and variables as the agent, of
+// which it uses (and checks) only data_dir, runner and log. A file with just those is enough.
+func LoadRunnerHost(path string, environ []string) (*AgentConfig, error) {
+	cfg := DefaultAgent()
+	if err := load(path, environ, AgentEnvPrefix, nonConfigAgentEnv, cfg); err != nil {
+		return nil, err
+	}
+	v := &validator{}
+	v.dataDir(cfg.DataDir)
+	v.runner(cfg.Runner)
+	if cfg.Runner.Mode == RunnerEmbedded {
+		v.add("runner.mode must be \"external\" for a runner host: with \"embedded\" the agent runs herdr-core itself")
+	}
+	v.logConfig(cfg.Log)
+	if err := v.err(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+// LoadHelpersDir reads runner.helpers_dir for `spaceman-agent install-helper`, which runs before the node has a
+// configuration that the agent would accept, so it checks nothing else.
+func LoadHelpersDir(path string, environ []string) (string, error) {
+	cfg := DefaultAgent()
+	if err := load(path, environ, AgentEnvPrefix, nonConfigAgentEnv, cfg); err != nil {
+		return "", err
+	}
+	v := &validator{}
+	v.helpersDir(cfg.Runner.HelpersDir)
+	return cfg.Runner.HelpersDir, v.err()
 }
 
 // ParseTerminalSize reads a COLSxROWS terminal size (runner.terminal_size): 40-400 columns and 10-200 rows.

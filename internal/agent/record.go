@@ -116,7 +116,7 @@ func (a *Agent) record(ctx context.Context, row runRow, sizes <-chan [2]int) {
 	defer s.settle(ctx, flush.C)
 	first := w.Seq() == 0
 	cols, rows := 0, 0
-	for attempt := 0; attempt < 20 && ctx.Err() == nil; attempt++ {
+	for attempt := 0; attempt < 20 && ctx.Err() == nil; attempt++ { // a core that is away does not count
 		if a.beforeRecordAttach != nil {
 			a.beforeRecordAttach(row.RunID)
 		}
@@ -128,6 +128,15 @@ func (a *Agent) record(ctx context.Context, row runRow, sizes <-chan [2]int) {
 			}
 			if errors.Is(err, runner.ErrNotFound) {
 				return
+			}
+			if errors.Is(err, runner.ErrUnavailable) {
+				// herdr-core restarts: the program runs on, so the recorder waits for the core however long it takes.
+				attempt--
+				select {
+				case <-ctx.Done():
+				case <-time.After(coreRetry):
+				}
+				continue
 			}
 			log.Warn("attach for recording", obs.Err(err))
 			select {
@@ -327,7 +336,7 @@ func (s *recShipper) finishedUnattached(ctx context.Context, first bool) {
 	if s.w.Closed() || s.a.closeWasNumbered(s.row.RunID) {
 		return // an earlier recorder already ended it: a second gap and close would leave a stray segment
 	}
-	p, err := s.a.o.Runner.Get(ctx, s.row.TerminalID)
+	p, err := s.a.getCore(ctx, s.row.TerminalID)
 	if err != nil {
 		s.a.log.Warn("read the finished terminal for its recording", slog.String(obs.FieldRunID, s.row.RunID), obs.Err(err))
 		return

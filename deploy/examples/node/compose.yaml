@@ -1,0 +1,102 @@
+# A SpaceMan NODE on Docker Compose: the runner host and the agent in two containers, so the agent restarts and upgrades
+# without ending runs (ADR-0127). Read site/operators/containers.md first. Central is deploy/compose.yaml, not this file.
+# Not run with a real herdr-core or harness by this project (docs/LIMITATIONS.md).
+#
+# Both services use YOUR runtime image (deploy/examples/agent-runtime/Dockerfile): the runner runs herdr-core and the
+# harnesses, and the agent asks the harnesses their versions. Give the two services their own image variables, each a
+# pinned tag or digest:
+#
+#   SM_RUNNER_IMAGE         image of the runner. CHANGING IT RECREATES THE RUNNER AND ENDS EVERY RUN ON THE NODE.
+#   SM_AGENT_IMAGE          image of the agent and of the one-shot that installs its helper. Upgrading it keeps the runs.
+#   SM_AGENT_CONFIG_FILE    configuration (default ./agent.yaml)
+#
+# First start, from this directory (edit agent.yaml):
+#   docker compose run --rm --no-deps agent enroll --token …
+#   docker compose up -d
+#
+# Upgrade the agent only (the runner is not touched):
+#   SM_AGENT_IMAGE=… docker compose run --rm --no-deps install-helper
+#   SM_AGENT_IMAGE=… docker compose run --rm --no-deps agent check
+#   SM_AGENT_IMAGE=… docker compose up -d --no-deps agent
+# and keep the new value wherever your variables come from, such as the .env file next to this one.
+#
+# Stop everything on the node: docker compose stop runner. Stopping only the agent leaves runs going until it is back or
+# the lease guard ends them (by default at most about 3 minutes later).
+#
+# Devices, PATH, proxy settings, resource limits and Docker access for builds belong to the runner: runs inherit its
+# environment, not the agent's.
+
+name: spaceman-node
+
+x-hardening: &hardening
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+
+x-service: &service
+  <<: *hardening
+  # The same non-root user in both: they share files and sockets, and the agent never runs as root.
+  user: "65532:65532"
+  restart: unless-stopped
+  # The images' entrypoint is tini, which reaps herdr-core's detached processes. Time to stop core and runs.
+  stop_grace_period: 60s
+  ulimits:
+    nofile:
+      soft: 65536
+      hard: 65536
+  logging:
+    driver: json-file
+    options:
+      max-size: "50m"
+      max-file: "5"
+
+services:
+  # Runs once, as root, before the agent: copies the agent image's binary into the helpers volume, where runs call back
+  # into it. It touches nothing else.
+  install-helper:
+    <<: *hardening
+    image: ${SM_AGENT_IMAGE:?set SM_AGENT_IMAGE to your runtime image with a pinned tag}
+    user: "0:0"
+    command: ["install-helper"]
+    restart: "no"
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /var/lib/spaceman-agent # not the data volume, which the image declares: this step needs none
+    volumes:
+      - helpers:/usr/local/lib/spaceman-agent/helpers
+      - ${SM_AGENT_CONFIG_FILE:-./agent.yaml}:/etc/spaceman-agent/agent.yaml:ro
+
+  runner:
+    <<: *service
+    image: ${SM_RUNNER_IMAGE:?set SM_RUNNER_IMAGE to your runtime image with a pinned tag}
+    command: ["runner-host"]
+    volumes:
+      - data:/var/lib/spaceman-agent
+      - sockets:/run/spaceman-agent
+      - helpers:/usr/local/lib/spaceman-agent/helpers:ro
+      - ${SM_AGENT_CONFIG_FILE:-./agent.yaml}:/etc/spaceman-agent/agent.yaml:ro
+
+  agent:
+    <<: *service
+    image: ${SM_AGENT_IMAGE:?set SM_AGENT_IMAGE to your runtime image with a pinned tag}
+    command: ["run"]
+    # The runner does not depend on anything here, so no change to the agent recreates it.
+    depends_on:
+      install-helper:
+        condition: service_completed_successfully
+      runner:
+        condition: service_started
+    volumes:
+      - data:/var/lib/spaceman-agent
+      - sockets:/run/spaceman-agent
+      - helpers:/usr/local/lib/spaceman-agent/helpers:ro
+      - ${SM_AGENT_CONFIG_FILE:-./agent.yaml}:/etc/spaceman-agent/agent.yaml:ro
+
+volumes:
+  # Local volumes. The data volume holds the node credential, journal, spaces and herdr-core's state; no network file
+  # systems.
+  data: {}
+  # One real directory for both containers: a tmpfs per container would not work.
+  sockets: {}
+  helpers: {}

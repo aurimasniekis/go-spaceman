@@ -64,9 +64,11 @@ type Run struct {
 	HarnessRequested string     `json:"harness_requested,omitempty" doc:"What the run asked for: the profile's pin, else the node's channel (latest, stable or X.Y.Z)"`
 	HarnessFallback  string     `json:"harness_fallback,omitempty" doc:"Why another version than the request's target ran (a node-managed channel whose target was not cached yet or unavailable); absent when the target ran"`
 	Launch           LaunchSpec `json:"launch"`
-	Version          int64      `json:"version"`
-	CreatedAt        time.Time  `json:"created_at"`
-	CreatedBy        string     `json:"created_by" doc:"Who launched it: user:<id>, agent:<run id>, root or system:<component>"`
+	// RestartNeeded is filled for live runs by the API's run reads (AttachRestartNeeded, ADR-0127). It only informs.
+	RestartNeeded []string  `json:"restart_needed,omitempty" enum:"harness_version,model,settings,prompt,skills,mcp,account" doc:"What a restart of this live run would change, compared with its launch (ADR-0127). It only informs: SpaceMan never restarts a run for it. Set on run reads"`
+	Version       int64     `json:"version"`
+	CreatedAt     time.Time `json:"created_at"`
+	CreatedBy     string    `json:"created_by" doc:"Who launched it: user:<id>, agent:<run id>, root or system:<component>"`
 	// Manifest is the non-secret resolved configuration the run started with (SM-PROMPT-004): prompt versions and
 	// content, profile, template and space-role revisions, effective values with their origins, account reference,
 	// dependency and policy versions.
@@ -93,6 +95,11 @@ type LaunchSpec struct {
 	AccountRef string            `json:"account_ref,omitempty"`
 	// Gateway is set when the run's model traffic goes through an LLM gateway instead of an account (ADR-0060).
 	Gateway *GatewaySpec `json:"gateway,omitempty"`
+	// ModelOverride and SettingsOverride are what the launch itself chose over the role and profile; Model and Settings
+	// are what they resolved to. SpaceMan's own restarts and resumes carry only the overrides, so everything else follows
+	// the role and profile as they are then (ADR-0125). Runs launched by an earlier version have neither.
+	ModelOverride    string            `json:"model_override,omitempty" doc:"The model the launch chose over the role and profile; absent when they decided it"`
+	SettingsOverride map[string]string `json:"settings_override,omitempty" doc:"The harness settings the launch chose over the role and profile; absent when they decided them"`
 }
 
 func runFromRow(r db.Run) *Run {
@@ -165,9 +172,11 @@ type LaunchInput struct {
 }
 
 // LaunchRun creates a run pinned to the space's node and current lease generation and queues the launch command.
-// New work is refused while the space is paused, archived or relocating, or when the node holds no valid lease
-// (it is disconnected): disconnected nodes start no new work (SM-NODE-007), and placement never changes (SM-INV-003).
+// New work is refused while the space is paused, archived or relocating, while its node is drained (ADR-0127), or when
+// the node holds no valid lease (it is disconnected): disconnected nodes start no new work (SM-NODE-007), and placement never changes (SM-INV-003).
 func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID string, in LaunchInput) (*Run, error) {
+	// Resolution replaces Model and Settings with the effective values: keep what the caller chose.
+	modelOverride, settingsOverride := in.Model, in.Settings
 	var resolved map[string]any
 	if svc.opts.ResolveLaunch != nil {
 		var err error
@@ -241,6 +250,11 @@ func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID st
 			return apperr.New(apperr.CodePrecondition, "the space is paused (%s); resume it to start work", sp.PauseMode)
 		case sp.DesiredNodeID.Valid:
 			return apperr.New(apperr.CodePrecondition, "the space is relocating; launches are blocked until it finishes")
+		}
+		if refused, err := nodeDraining(ctx, tx.Q, sp.NodeID); err != nil {
+			return err
+		} else if refused != nil {
+			return refused
 		}
 		if err := renameHold(ctx, tx.Q, spaceID, in); err != nil {
 			return err
@@ -410,7 +424,7 @@ func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID st
 			}
 		}
 		spec := LaunchSpec{Prompt: in.Prompt, SystemText: in.SystemText, Model: in.Model, Settings: in.Settings, Workspace: in.Workspace, Worktree: in.Worktree,
-			AccountRef: in.AccountRef, Gateway: gw}
+			AccountRef: in.AccountRef, Gateway: gw, ModelOverride: modelOverride, SettingsOverride: settingsOverride}
 		specJSON, _ := json.Marshal(spec)
 		m := map[string]any{"harness": in.Harness, "role": in.Role, "kind": in.Kind, "lease_generation": lease.Generation,
 			"account_ref": in.AccountRef, "model": in.Model, "settings": in.Settings, "dependencies": dependencyVersions(ctx, tx, sp.NodeID, in.Harness, in.HarnessVersion)}
@@ -1047,16 +1061,20 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 		// The override applies to the report that ends the run; an end already recorded keeps its reason (only an end
 		// recorded as usage_limit is restored when a later report repeats the node's own reason).
 		// A run central stopped to park it at its limit (it has a limit wait) ended because of the limit too (UL-7).
-		parked := false
+		// One central stopped for a planned restart says so (ADR-0127).
+		parked, restarted := false, false
 		if sweep == nil && ended(rep.State) && !ended(r.Observed) && r.Desired == "stopped" {
-			if _, err := tx.Q.GetLimitWaitByRun(ctx, r.ID); err == nil {
-				parked = true
+			if w, err := tx.Q.GetLimitWaitByRun(ctx, r.ID); err == nil {
+				parked = w.Cause != WaitCausePlannedRestart
+				restarted = !parked && w.State != WaitCancelled && !restartArmed(w)
 			} else if !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
 		}
 		if sweep == nil && ended(rep.State) && (!ended(r.Observed) && (nextLimit.kind != "" && r.Desired != "stopped" || parked) || ended(r.Observed) && r.EndReason == EndUsageLimit) {
 			rep.Reason = EndUsageLimit
+		} else if sweep == nil && ended(rep.State) && (restarted || ended(r.Observed) && r.EndReason == EndPlannedRestart) {
+			rep.Reason = EndPlannedRestart
 		}
 		// A report that changes nothing (every hello re-reports the node's whole journal, ended runs included) writes
 		// nothing: no version, no change-feed entry, so a reconnect doesn't make every open UI refetch its runs.
@@ -1212,9 +1230,19 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 			if err := svc.clearRunDialogsTx(ctx, tx, r); err != nil {
 				return err
 			}
+			// A planned restart brings the run back however it ended (ADR-0127); no other wait is written then.
+			er := r
+			if rep.SessionID != "" {
+				er.SessionID = rep.SessionID
+			}
+			er.Turn = max(er.Turn, int64(min(rep.Turn, math.MaxInt64))) //nolint:gosec // saturated
+			restarting, err := svc.restartEndTx(ctx, tx, er)
+			if err != nil {
+				return err
+			}
 			// A run that ends, or is lost or swept, while at its limit is parked: it comes back at the reset (ADR-0079
 			// decision 4). One somebody asked to stop is not.
-			if nextLimit.kind != "" && r.Desired != "stopped" {
+			if !restarting && nextLimit.kind != "" && r.Desired != "stopped" {
 				pr := r
 				if rep.SessionID != "" {
 					pr.SessionID = rep.SessionID
@@ -1227,7 +1255,7 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 				if err := svc.parkEndedTx(ctx, tx, pr, nextLimit, why); err != nil {
 					return err
 				}
-			} else if sweep == nil && r.Desired == "running" && nodeReason == EndStoppedByRestart && rep.State == proto.RunExited {
+			} else if !restarting && sweep == nil && r.Desired == "running" && nodeReason == EndStoppedByRestart && rep.State == proto.RunExited {
 				// An agent restart stopped a run that was still wanted: resume it, or give it up after the cap (ADR-0098).
 				sid := r.SessionID
 				if rep.SessionID != "" {
@@ -1236,7 +1264,7 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 				if err := svc.restartEndedTx(ctx, tx, r, sid, max(r.Turn, int64(min(rep.Turn, math.MaxInt64)))); err != nil { //nolint:gosec // saturated
 					return err
 				}
-			} else if sweep == nil && r.Desired != "stopped" && r.Turn == 0 && rep.Turn == 0 && (rep.State == proto.RunFailed || rep.State == proto.RunExited) {
+			} else if !restarting && sweep == nil && r.Desired != "stopped" && r.Turn == 0 && rep.Turn == 0 && (rep.State == proto.RunFailed || rep.State == proto.RunExited) {
 				// A resumed run that ended before its first turn: its --resume may have failed (review S4).
 				if err := svc.resumeFailedTx(ctx, tx, r); err != nil {
 					return err
@@ -1268,6 +1296,12 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 		// An armed account switch parks the run at its idle point (ADR-0090 §3.4 step 2); a run a usage limit moved goes
 		// back to its original account at one once that account has reset (ADR-0105).
 		if sweep == nil && !ended(rep.State) {
+			if err := svc.restartAtIdleTx(ctx, tx, r.ID, rep.Status); err != nil { // a planned restart goes first
+				return err
+			}
+			if err := svc.drainAtIdleTx(ctx, tx, r.ID, rep.Status); err != nil { // its node is being drained
+				return err
+			}
 			if err := svc.switchAtIdleTx(ctx, tx, r.ID, rep.Status); err != nil {
 				return err
 			}

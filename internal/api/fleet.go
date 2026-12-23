@@ -20,7 +20,10 @@ var FleetRules = map[string]Rule{
 	"create-node":        StepUp(authz.NodeEnroll),
 	"reissue-enrollment": StepUp(authz.NodeEnroll),
 	"set-node-state":     StepUp(authz.NodeWrite),
+	"drain-node":         StepUp(authz.NodeWrite),
+	"lift-node-drain":    StepUp(authz.NodeWrite),
 	"update-node":        Global(authz.NodeWrite),
+	"set-node-capacity":  Global(authz.NodeWrite),
 
 	"list-spaces":     FilteredRead(),
 	"create-space":    Global(authz.SpaceCreate),
@@ -29,12 +32,14 @@ var FleetRules = map[string]Rule{
 	"set-space-state": InSpace(authz.SpaceWrite),
 	"purge-space":     {Perm: authz.SpacePurge, Reauth: true, MFA: true},
 
-	"list-runs":        InSpace(authz.RunRead),
-	"get-run":          InSpace(authz.RunRead),
-	"list-run-dialogs": InSpace(authz.RunRead),
-	"launch-run":       InSpace(authz.RunControl), // and run:diagnose for a diagnostic launch (checked once the kind is resolved)
-	"stop-run":         InSpace(authz.RunControl),
-	"send-input":       InSpace(authz.RunControl),
+	"list-runs":          InSpace(authz.RunRead),
+	"get-run":            InSpace(authz.RunRead),
+	"list-run-dialogs":   InSpace(authz.RunRead),
+	"launch-run":         InSpace(authz.RunControl), // and run:diagnose for a diagnostic launch (checked once the kind is resolved)
+	"stop-run":           InSpace(authz.RunControl),
+	"restart-run":        InSpace(authz.RunControl),
+	"cancel-run-restart": InSpace(authz.RunControl),
+	"send-input":         InSpace(authz.RunControl),
 
 	// Usage limits (ADR-0079). A space's holds include other spaces' open holds on its accounts, redacted to what the
 	// space may know (the account and the window); the account view names every space and needs account:read.
@@ -146,6 +151,27 @@ func RegisterFleet(f *fleet.Service) func(api huma.API, d *Deps) {
 				}
 				return &struct{ Body *fleet.Node }{Body: n}, nil
 			})
+		huma.Register(api, huma.Operation{OperationID: "set-node-capacity", Method: http.MethodPut, Path: "/nodes/{node_id}/capacity",
+			Summary: "Set or clear a node's capacity override",
+			Description: "capacity_override replaces the capacity the node's agent reports, for every new launch; null clears it. Running " +
+				"runs are never stopped. Audited.", Tags: tags},
+			func(ctx context.Context, in *struct {
+				NodePath
+				IfMatch
+				Body struct {
+					CapacityOverride *int64 `json:"capacity_override" required:"true" nullable:"true" minimum:"1" maximum:"256"`
+				}
+			}) (*struct{ Body *fleet.Node }, error) {
+				v, err := in.Version()
+				if err != nil {
+					return nil, d.fail(ctx, "nodes.set_capacity", err)
+				}
+				n, err := f.SetNodeCapacity(ctx, Actor(ctx), in.NodeID, v, in.Body.CapacityOverride)
+				if err != nil {
+					return nil, d.fail(ctx, "nodes.set_capacity", err)
+				}
+				return &struct{ Body *fleet.Node }{Body: n}, nil
+			})
 		huma.Register(api, huma.Operation{OperationID: "reissue-enrollment", Method: http.MethodPost, Path: "/nodes/{node_id}/enrollment",
 			Summary: "Issue a new enrollment token (re-enrollment replaces the node's credentials)", Tags: tags},
 			func(ctx context.Context, in *NodePath) (*struct{ Body *fleet.NodeEnrollment }, error) {
@@ -166,6 +192,37 @@ func RegisterFleet(f *fleet.Service) func(api huma.API, d *Deps) {
 				n, err := f.SetNodeState(ctx, Actor(ctx), in.NodeID, in.Body.State)
 				if err != nil {
 					return nil, d.fail(ctx, "nodes.set_state", err)
+				}
+				return &struct{ Body *fleet.Node }{Body: n}, nil
+			})
+		huma.Register(api, huma.Operation{OperationID: "drain-node", Method: http.MethodPost, Path: "/nodes/{node_id}/drain",
+			Summary: "Drain a node: no new runs, and its live runs go on, are parked or are stopped",
+			Description: "Refuses every new launch on the node until the drain is lifted. With wait, live runs go on until they end. With park, they are " +
+				"parked at their next idle point, or interrupted after 10 minutes without one, and resume with their session, worktree and task when " +
+				"the drain is lifted. With stop, they are stopped and not resumed. park leaves alone, and live_runs keeps counting: knowledge-base and " +
+				"dreamer runs, runs whose task is finished, runs whose terminal is taken over and runs of a relocating space. Another mode changes a " +
+				"drain under way; runs already parked still resume when it is lifted. The node can be restarted when live_runs is 0. Audited.", Tags: tags},
+			func(ctx context.Context, in *struct {
+				NodePath
+				Body struct {
+					Mode   string `json:"mode" enum:"wait,park,stop"`
+					Reason string `json:"reason,omitempty" maxLength:"500" doc:"Why, for the audit log"`
+				}
+			}) (*struct{ Body *fleet.Node }, error) {
+				n, err := f.DrainNode(ctx, Actor(ctx), in.NodeID, in.Body.Mode, in.Body.Reason)
+				if err != nil {
+					return nil, d.fail(ctx, "nodes.drain", err)
+				}
+				return &struct{ Body *fleet.Node }{Body: n}, nil
+			})
+		huma.Register(api, huma.Operation{OperationID: "lift-node-drain", Method: http.MethodPost, Path: "/nodes/{node_id}/drain/lift",
+			Summary: "Lift a node's drain: launches are admitted again and parked runs resume",
+			Description: "Parked runs resume a few at a time, through every launch check. Runs the drain had not parked or stopped yet go on. " +
+				"Lifting no drain changes nothing. Audited.", Tags: tags},
+			func(ctx context.Context, in *NodePath) (*struct{ Body *fleet.Node }, error) {
+				n, err := f.LiftNodeDrain(ctx, Actor(ctx), in.NodeID)
+				if err != nil {
+					return nil, d.fail(ctx, "nodes.drain_lift", err)
 				}
 				return &struct{ Body *fleet.Node }{Body: n}, nil
 			})
@@ -279,6 +336,9 @@ func RegisterFleet(f *fleet.Service) func(api huma.API, d *Deps) {
 				if err != nil {
 					return nil, d.fail(ctx, "runs.list", err)
 				}
+				if err := f.AttachRestartNeeded(ctx, rs...); err != nil {
+					return nil, d.fail(ctx, "runs.list", err)
+				}
 				// A run's manifest and launch prompt and system text hold its resolved prompts: a list of hundreds of them is
 				// megabytes, and the UI refetches lists on every run change.
 				manifest, prompt := slices.Contains(in.Include, "manifest"), slices.Contains(in.Include, "prompt")
@@ -378,7 +438,8 @@ func RegisterFleet(f *fleet.Service) func(api huma.API, d *Deps) {
 		huma.Register(api, huma.Operation{OperationID: "release-limit-wait", Method: http.MethodPost, Path: "/spaces/{space_id}/limit-waits/{wait_id}/release",
 			Summary: "Give up on a run parked at a usage limit",
 			Description: "Ends the wait without resuming the run. Its task, if it is still the parked run's, goes back to the queue, ready and " +
-				"unassigned, and control is told. Audited.", Tags: tags},
+				"unassigned, and control is told. A planned restart whose run is still alive (last_error waiting_for_idle) is refused: use " +
+				"cancel-run-restart. Audited.", Tags: tags},
 			func(ctx context.Context, in *struct {
 				SpacePath
 				WaitID string `path:"wait_id" maxLength:"64"`
@@ -444,6 +505,9 @@ func RegisterFleet(f *fleet.Service) func(api huma.API, d *Deps) {
 				r, err := d.spaceRun(ctx, f, in.SpaceID, in.RunID)
 				if err != nil {
 					return nil, err
+				}
+				if err := f.AttachRestartNeeded(ctx, r); err != nil {
+					return nil, d.fail(ctx, "runs.get", err)
 				}
 				return &struct{ Body *fleet.Run }{Body: r}, nil
 			})
@@ -515,6 +579,46 @@ func RegisterFleet(f *fleet.Service) func(api huma.API, d *Deps) {
 					return nil, d.fail(ctx, "runs.stop", err)
 				}
 				return &struct{ Body *fleet.Run }{Body: r}, nil
+			})
+		huma.Register(api, huma.Operation{OperationID: "restart-run", Method: http.MethodPost, Path: "/spaces/{space_id}/runs/{run_id}/restart", Summary: "Restart a run",
+			Description: "Stops a live run and starts it again as a new run of the same instance, with its session (or, when it has not finished a turn, " +
+				"its original prompt), worktree and task, through every launch check. With when idle (the default) the run is stopped at its next idle " +
+				"point and interrupted after 10 minutes without one; with now it is interrupted at once. Returns the wait that brings the run back: " +
+				"follow it to new_run_id. While its last_error is waiting_for_idle the run is still alive, and cancel-run-restart calls the restart " +
+				"off. Such a restart does not stop the run while the space is paused or relocating, its node is not connected or its terminal is " +
+				"taken over; its deadline moves on. now does not wait for a takeover. Repeating the request changes nothing, except that now ends " +
+				"the wait for the idle point. A run whose task finishes while its restart waits is left running and not restarted: the wait ends " +
+				"cancelled with task_moved. Knowledge-base and dreamer runs, and a run whose task is already finished, are refused. Audited.", Tags: tags, DefaultStatus: http.StatusAccepted},
+			func(ctx context.Context, in *struct {
+				RunPath
+				Body struct {
+					When   string `json:"when,omitempty" enum:"idle,now" doc:"idle (default) or now"`
+					Reason string `json:"reason,omitempty" maxLength:"500" doc:"Why, for the audit log"`
+				}
+			}) (*struct{ Body *fleet.LimitWait }, error) {
+				if _, err := d.spaceRun(ctx, f, in.SpaceID, in.RunID); err != nil {
+					return nil, err
+				}
+				w, err := f.RestartRun(ctx, Actor(ctx), in.RunID, in.Body.When, in.Body.Reason)
+				if err != nil {
+					return nil, d.fail(ctx, "runs.restart", err)
+				}
+				return &struct{ Body *fleet.LimitWait }{Body: w}, nil
+			})
+		huma.Register(api, huma.Operation{OperationID: "cancel-run-restart", Method: http.MethodPost, Path: "/spaces/{space_id}/runs/{run_id}/restart/cancel",
+			Summary: "Cancel a run's waiting restart",
+			Description: "Calls off a restart that still waits for the run's idle point: the run and its task go on. It never gives a run up: once " +
+				"the run is being stopped or has restarted, or when no restart is waiting, it is refused with a precondition error and nothing " +
+				"changes. Returns the cancelled wait. Audited.", Tags: tags},
+			func(ctx context.Context, in *RunPath) (*struct{ Body *fleet.LimitWait }, error) {
+				if _, err := d.spaceRun(ctx, f, in.SpaceID, in.RunID); err != nil {
+					return nil, err
+				}
+				w, err := f.CancelRestart(ctx, Actor(ctx), in.RunID)
+				if err != nil {
+					return nil, d.fail(ctx, "runs.restart_cancel", err)
+				}
+				return &struct{ Body *fleet.LimitWait }{Body: w}, nil
 			})
 		huma.Register(api, huma.Operation{OperationID: "send-input", Method: http.MethodPost, Path: "/spaces/{space_id}/runs/{run_id}/input",
 			Summary: "Send safe input to a run (delivered only while the program reports idle, unless forced)", Tags: tags, DefaultStatus: http.StatusAccepted},

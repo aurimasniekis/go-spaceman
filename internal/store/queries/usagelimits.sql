@@ -107,6 +107,21 @@ INSERT INTO limit_waits (id, space_id, run_id, task_id, run_kind, role, node_id,
   resume_at, release_at, attempts, switch_to_account_id, account_switch_id, cause, created_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
+-- A planned restart (ADR-0127): written while its run is still alive, with the reason it waits for.
+-- name: InsertPlannedRestart :exec
+INSERT INTO limit_waits (id, space_id, run_id, run_kind, role, node_id, instance_id, harness, launch_json, resume_at, last_error, cause, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- An armed planned restart whose run is stopped now: it takes the run's session and task as they are.
+-- name: ParkPlannedRestart :execrows
+UPDATE limit_waits SET session_id = sqlc.arg(session_id), task_id = sqlc.arg(task_id), resume_at = sqlc.arg(resume_at),
+  release_at = sqlc.arg(release_at), last_error = '', version = version + 1, updated_at = sqlc.arg(now)
+WHERE id = sqlc.arg(id) AND version = sqlc.arg(version) AND state = 'waiting';
+
+-- An armed planned restart that was called off: its run lives on and may need the row for another wait.
+-- name: DeleteLimitWait :exec
+DELETE FROM limit_waits WHERE id = ?;
+
 -- A switch's wait whose target changed (re-resolved) or that fell back to waiting (target cleared, resume_at moved).
 -- name: SetLimitWaitSwitch :execrows
 UPDATE limit_waits SET switch_to_account_id = sqlc.arg(switch_to_account_id), resume_at = sqlc.arg(resume_at), version = version + 1,

@@ -67,7 +67,7 @@ func (e *parkEnv) limited(id, kind, limit string, resets *time.Duration, since t
 	e.exec(`INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, turn, desired, observed, launch_json,
 		created_at, created_by, updated_at, observed_at, limit_kind, limit_resets_at, limit_since)
 		VALUES (?, 'spc_a', 'nod_1', 1, ?, 'implementor', 'claude-code', ?, ?, ?, 'running', 'running', ?, 0, 't', 0, 0, ?, ?, ?)`,
-		id, kind, e.instance(id), "ses_"+id, turn, `{"account_ref":"acc_1","prompt":"do the task","model":"m1"}`, limit, r, e.us(since))
+		id, kind, e.instance(id), "ses_"+id, turn, `{"account_ref":"acc_1","prompt":"do the task","model":"m1","model_override":"m1"}`, limit, r, e.us(since))
 }
 
 func (e *parkEnv) instance(run string) string {
@@ -863,11 +863,18 @@ func TestLeaseGrantWakesNodeOfflineWaits(t *testing.T) {
 		t.Fatalf("node away: %+v", w)
 	}
 
-	// A plain renewal: the lease is valid, so the wait keeps its retry time.
+	// The deadline job's wake-ups are counted: a grant that changes a wait's retry time must wake it.
+	wakes := 0
+	e.svc.opts.WakeDeadlines = func() { wakes++ }
+
+	// A plain renewal: the lease is valid, so the wait keeps its retry time and nothing wakes the job.
 	e.exec(`UPDATE execution_leases SET expires_at = ? WHERE space_id = 'spc_a'`, e.us(1000*time.Hour))
 	e.grantLease()
 	if got := e.wait(w.ID); got.ResumeAt != w.ResumeAt {
 		t.Fatalf("a renewal moved the retry time: %d -> %d", w.ResumeAt, got.ResumeAt)
+	}
+	if wakes != 0 {
+		t.Fatalf("a plain renewal woke the deadline job %d times", wakes)
 	}
 	if n := e.due(); n != 0 {
 		t.Fatalf("resumed %d before the retry time", n)
@@ -878,6 +885,9 @@ func TestLeaseGrantWakesNodeOfflineWaits(t *testing.T) {
 	e.grantLease()
 	if got := e.wait(w.ID); got.ResumeAt > e.clk.Now().UnixMicro() {
 		t.Fatalf("a lapsed lease granted again left the wait at %d (now %d)", got.ResumeAt, e.clk.Now().UnixMicro())
+	}
+	if wakes != 1 {
+		t.Fatalf("a lapsed lease granted again woke the deadline job %d times, want 1", wakes)
 	}
 	if n := e.due(); n != 1 || e.wait(w.ID).State != WaitResumed {
 		t.Fatalf("after the grant: %d, %+v", n, e.wait(w.ID))

@@ -286,6 +286,166 @@ func TestWatchdogFreeSlots(t *testing.T) {
 
 func o2s(o observation) string { return assess(o, wdN, wdNow).Backlog.String() }
 
+// Ready tasks count only while both the space and its node have room: a node's capacity is shared by every space on it,
+// and a launch beyond it is refused (limits.Admit).
+func TestWatchdogNodeCapacity(t *testing.T) {
+	base := func(capped bool, nodeFree int64) observation {
+		o := stalled()
+		o.Unacked = nil
+		o.MaxRuns = 4
+		o.NodeCapped, o.NodeFree = capped, nodeFree
+		o.Tasks = []*queue.Task{task("tsk_r", queue.Ready, "", ago(30*time.Minute))}
+		return o
+	}
+	for _, c := range []struct {
+		name     string
+		capped   bool
+		nodeFree int64
+		free     int
+	}{{"the node has less room", true, 1, 1}, {"the space has less room", true, 9, 4}, {"a node without a capacity", false, 0, 4}} {
+		if v := assess(base(c.capped, c.nodeFree), wdN, wdNow); v.Guard != "" || v.Backlog.Startable != 1 || v.Backlog.FreeSlots != c.free {
+			t.Fatalf("%s: %+v", c.name, v)
+		}
+	}
+	o := base(true, 0)
+	if v := assess(o, wdN, wdNow); v.Guard != guardNodeFull || v.Backlog.Startable != 0 || v.Backlog.FreeSlots != 0 {
+		t.Fatalf("full node: %+v", v)
+	}
+	// Other work still wakes control, without the ready task it could not launch.
+	o.Unacked = []time.Time{ago(30 * time.Minute)}
+	if v := assess(o, wdN, wdNow); v.Guard != "" || v.Backlog.String() != "1 unacknowledged message" {
+		t.Fatalf("full node with a message: %+v", v)
+	}
+}
+
+// A full node sends no reminder for ready tasks, and the first pass that sees room again reminds control.
+func TestWatchdogNodeFreesUp(t *testing.T) {
+	e := newWDEnv(t)
+	e.o.Unacked = nil
+	e.o.NodeCapped = true
+	e.o.Tasks = []*queue.Task{task("tsk_r", queue.Ready, "", ago(30*time.Minute))}
+	for range 3 {
+		if s := e.pass(time.Hour); s.Guard != guardNodeFull || len(e.nudges) != 0 {
+			t.Fatalf("full node: %d nudges, state %+v", len(e.nudges), s)
+		}
+	}
+	e.o.NodeFree = 1
+	if s := e.pass(time.Minute); s.Nudges != 1 || len(e.nudges) != 1 || !strings.Contains(e.nudges[0], "1 ready task with 1 worker slot free") {
+		t.Fatalf("room again: %q, state %+v", e.nudges, s)
+	}
+}
+
+// A node filling up hides ready tasks without control having handled them: an episode with other backlog keeps its
+// count and backoff.
+func TestWatchdogFullNodeKeepsEpisode(t *testing.T) {
+	for name, age := range map[string]time.Duration{"the message is older": 20 * time.Minute, "the ready task is older": 40 * time.Minute} {
+		t.Run(name, func(t *testing.T) { fullNodeKeepsEpisode(t, age) })
+	}
+}
+
+// fullNodeKeepsEpisode runs a message waiting 30 minutes beside a ready task of the given age.
+func fullNodeKeepsEpisode(t *testing.T, age time.Duration) {
+	e := newWDEnv(t)
+	e.o.NodeCapped, e.o.NodeFree = true, 1
+	e.o.Tasks = []*queue.Task{task("tsk_r", queue.Ready, "", ago(age))}
+	e.pass(0)
+	e.o.NodeFree = 0
+	if s := e.pass(time.Minute); s.Nudges != 1 || len(e.nudges) != 1 {
+		t.Fatalf("the node filled: %d nudges, state %+v", len(e.nudges), s)
+	}
+	if s := e.pass(4 * time.Minute); s.Nudges != 2 || strings.Contains(e.nudges[1], "ready task") {
+		t.Fatalf("still full: %q, state %+v", e.nudges, s)
+	}
+	e.o.NodeFree = 1
+	if s := e.pass(10 * time.Minute); s.Nudges != 3 {
+		t.Fatalf("room again: %+v", s)
+	}
+	// Launching the task while the node is full is handling it all the same.
+	e.o.NodeFree, e.o.Tasks = 0, nil
+	if s := e.pass(20 * time.Minute); s.Nudges != 1 {
+		t.Fatalf("the ready task was handled: %+v", s)
+	}
+}
+
+// A control that takes no turn is escalated on a node that keeps filling and freeing as on one with steady room, and is
+// still reminded at the first pass that finds room (ADR-0099 addendum).
+func TestWatchdogFluctuatingNodeEscalates(t *testing.T) {
+	e := newWDEnv(t)
+	e.o.Unacked = nil
+	e.o.NodeCapped = true
+	e.o.Control.Turn = 7 // a control that has taken turns: the episode must record the turn it was at, or it ends
+	e.o.Tasks = []*queue.Task{task("tsk_r", queue.Ready, "", ago(30*time.Minute))}
+	for i := 1; i <= 8; i++ {
+		e.o.NodeFree = 1
+		if s := e.pass(time.Minute); s.Nudges != i || len(e.nudges) != i {
+			t.Fatalf("room, round %d: %d nudges, state %+v", i, len(e.nudges), s)
+		}
+		e.o.NodeFree = 0
+		if s := e.pass(time.Minute); s.Guard != guardNodeFull || s.Nudges != i || len(e.nudges) != i {
+			t.Fatalf("full, round %d: %d nudges, state %+v", i, len(e.nudges), s)
+		}
+	}
+	if e.escalated != 1 || e.escAt[0] != 3 {
+		t.Fatalf("%d escalations at %v, want one after 3 nudges", e.escalated, e.escAt)
+	}
+}
+
+// Once a node has freed up and reminded control, steady room gives no extra reminder: the freed mark is cleared by that
+// reminder, so only the next filling and freeing (or the backoff) reminds again.
+func TestWatchdogSteadyRoomAfterFreeingNoExtraReminder(t *testing.T) {
+	e := newWDEnv(t)
+	e.o.Unacked = nil
+	e.o.NodeCapped, e.o.NodeFree = true, 1
+	e.o.Tasks = []*queue.Task{task("tsk_r", queue.Ready, "", ago(30*time.Minute))}
+	e.pass(0)
+	if len(e.nudges) != 1 {
+		t.Fatalf("first room: %d nudges", len(e.nudges))
+	}
+	e.o.NodeFree = 0
+	e.pass(time.Minute)
+	e.o.NodeFree = 1
+	if s := e.pass(time.Minute); s.Nudges != 2 || len(e.nudges) != 2 {
+		t.Fatalf("room again: %d nudges, state %+v", len(e.nudges), s)
+	}
+	// Room stays as it is, inside the gap after that reminder: no reminder.
+	for range 2 {
+		if s := e.pass(time.Minute); s.Nudges != 2 || len(e.nudges) != 2 {
+			t.Fatalf("steady room: %d nudges, state %+v", len(e.nudges), s)
+		}
+	}
+}
+
+// A control that finished a turn since its last reminder starts over once a node fills up and frees again, and so does
+// one whose ready task was launched.
+func TestWatchdogFullNodeAnsweredStartsOver(t *testing.T) {
+	for name, answer := range map[string]func(e *wdEnv){
+		"a turn": func(e *wdEnv) { e.o.Control.Turn++ },
+		"a launch": func(e *wdEnv) {
+			e.o.Tasks = e.o.Tasks[:1]
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newWDEnv(t)
+			e.o.Unacked = nil
+			e.o.NodeCapped, e.o.NodeFree = true, 2
+			e.o.Tasks = []*queue.Task{task("tsk_a", queue.Ready, "", ago(30*time.Minute)), task("tsk_b", queue.Ready, "", ago(30*time.Minute))}
+			e.pass(0)
+			if s := e.pass(5 * time.Minute); s.Nudges != 2 {
+				t.Fatalf("%+v", s)
+			}
+			answer(e)
+			e.o.NodeFree = 0
+			if s := e.pass(time.Minute); s.Nudges != 0 {
+				t.Fatalf("the episode was kept: %+v", s)
+			}
+			e.o.NodeFree = 2
+			if s := e.pass(30 * time.Minute); s.Nudges != 1 {
+				t.Fatalf("not started over: %+v", s)
+			}
+		})
+	}
+}
+
 func TestWatchdogNudgeGap(t *testing.T) {
 	want := []int64{5, 10, 20, 40, 60, 60, 60}
 	for i, w := range want {

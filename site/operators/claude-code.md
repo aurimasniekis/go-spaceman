@@ -14,6 +14,28 @@ A profile's Claude Code settings `autoUpdatesChannel`, `minimumVersion` or `env.
 `env.DISABLE_UPDATES` don't choose the version the node runs while the updater is off. The node logs a warning when a
 profile sets them, unless `self_update` is on (then they take effect).
 
+Every Claude Code run also gets `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1`. Without it, Claude Code
+copies Anthropic's official plugin marketplace (`claude-plugins-official`, about 23 MB) into every instance's
+`claude/plugins/marketplaces/`, one copy per instance. The skills SpaceMan installs are not affected. A profile whose
+`claude_settings` enable a plugin from that marketplace (`enabledPlugins`) still gets it installed; without such a
+setting its plugins aren't listed in a run. Copies that instances already have are not removed.
+
+### Overriding the switch, and installing plugins
+
+Two things work differently in a run than on a machine where you run Claude Code yourself:
+
+- **Overriding the switch.** A profile's `claude_settings.env` can set
+  `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL` to `"0"` to let Claude Code install the marketplace again. That
+  works only if the override is there from the instance's first start. Once an instance has started with the switch on
+  and no override, Claude Code records the install as blocked and doesn't retry, so a later override has no effect
+  there. A gateway run refuses it when it launches, with `claude: a gateway run's claude_settings can't set
+  env.CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL (it would give Claude Code another credential or endpoint)`,
+  so a gateway profile can't override the switch at all.
+- **Installing a plugin inside a run.** `claude plugin install <name>@claude-plugins-official` fails on an instance that
+  doesn't have the marketplace, whether it is new or has run before. Enable the plugin in the profile's `enabledPlugins`
+  instead, for example `"enabledPlugins": {"code-review@claude-plugins-official": true}`. Claude Code fetches the
+  marketplace on demand when the run starts, and the plugin is cached and loaded.
+
 ## Unmanaged (default)
 
 ```yaml

@@ -117,6 +117,7 @@ export function applyChange(qc: QueryClient, c: Change) {
       invalidate(qc, ['space-accounts'])
       invalidate(qc, ['role-pools'])
       invalidate(qc, ['account-windows'])
+      invalidate(qc, ['run']) // an open run's restart_needed notice
       break
     case 'run':
       if (c.space_id) {
@@ -129,6 +130,7 @@ export function applyChange(qc: QueryClient, c: Change) {
     case 'node':
       invalidate(qc, keys.nodes)
       invalidate(qc, keys.node(c.resource_id))
+      invalidate(qc, ['run']) // an open run's restart_needed notice
       break
     case 'inbox_item':
       if (c.space_id) {

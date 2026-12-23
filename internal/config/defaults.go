@@ -72,9 +72,11 @@ func DefaultAgent() *AgentConfig {
 			ReconnectMax:   Duration(30 * time.Second),
 		},
 		Runner: RunnerConfig{
-			HCBinary: "hc",
-			Session:  "spaceman",
-			Socket:   "/run/spaceman-agent/hc.sock",
+			Mode:       RunnerEmbedded,
+			HelpersDir: "/usr/local/lib/spaceman-agent/helpers",
+			HCBinary:   "hc",
+			Session:    "spaceman",
+			Socket:     "/run/spaceman-agent/hc.sock",
 			// herdr-core starts programs at 200x120 when nobody is attached; agents laid out for 120 rows are far taller
 			// than a browser shows.
 			TerminalSize: "160x48",
@@ -93,10 +95,11 @@ func DefaultAgent() *AgentConfig {
 				DownloadTimeout: Duration(dist.DefaultDownloadTimeout),
 			},
 		},
-		Log:              defaultLog(),
-		Capacity:         4,
-		JournalRetention: Duration(30 * 24 * time.Hour),
-		Memory:           AgentMemoryConfig{FastForward: true},
+		Log:               defaultLog(),
+		Capacity:          4,
+		JournalRetention:  Duration(30 * 24 * time.Hour),
+		InstanceRetention: Duration(24 * time.Hour),
+		Memory:            AgentMemoryConfig{FastForward: true},
 		DiskUsage: DiskUsageConfig{
 			Interval:            Duration(time.Hour),
 			Budget:              Duration(10 * time.Minute),

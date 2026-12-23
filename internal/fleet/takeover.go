@@ -365,7 +365,15 @@ func (svc *Service) endTakeoverTx(ctx context.Context, tx *store.Tx, r db.Run, t
 			svc.opts.OnRunIdle(r.ID) // notices held back during the takeover go out now
 		}
 	})
-	return svc.record(ctx, tx, r.SpaceID, "run", r.ID, "updated", r.Version)
+	if err := svc.record(ctx, tx, r.SpaceID, "run", r.ID, "updated", r.Version); err != nil || reason == TakeoverRunEnded {
+		return err
+	}
+	// A planned restart that waited out the takeover goes on at once when the run is idle (ADR-0127).
+	cur, err := tx.Q.GetRun(ctx, r.ID)
+	if err != nil || cur.Observed != proto.RunRunning {
+		return err
+	}
+	return svc.restartAtIdleTx(ctx, tx, cur.ID, cur.Status)
 }
 
 // holderOf is how a takeover's holder is stored: the user (any of their sessions and tokens), or root (any root

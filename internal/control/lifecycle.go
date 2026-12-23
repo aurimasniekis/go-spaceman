@@ -95,7 +95,7 @@ func (sv *Supervisor) ControlWanted(ctx context.Context, spaceID string) {
 	last, err := sv.fl.LatestControlRun(ctx, spaceID)
 	switch {
 	case err == nil:
-		li.Role, li.Harness, li.InstanceID, li.Model, li.Settings = last.Role, last.Harness, last.InstanceID, last.Launch.Model, last.Launch.Settings
+		li.Role, li.Harness, li.InstanceID, li.Model, li.Settings = last.Role, last.Harness, last.InstanceID, last.Launch.ModelOverride, last.Launch.SettingsOverride
 		if li.Role, err = sv.currentRole(ctx, spaceID, li.Role); err != nil {
 			sv.log.Warn("resolve control role", obs.Err(err))
 			return
@@ -129,6 +129,11 @@ func (sv *Supervisor) ControlWanted(ctx context.Context, spaceID string) {
 			// Control's role was renamed and the node has not moved its memory yet (ADR-0093): not a fault, and it
 			// clears on its own. The next sweep for the waiting work starts control once the node has reported.
 			sv.log.Info("control start held: its role's rename waits for the node", slog.String("space.id", spaceID), slog.String("node.id", rp.NodeID))
+			return
+		}
+		if fleet.IsNodeDraining(err) {
+			// A person is draining the node (ADR-0127): the next sweep starts control once the drain is lifted.
+			sv.log.Info("control start held: the node is being drained", slog.String("space.id", spaceID))
 			return
 		}
 		sv.log.Warn("start control", slog.String("space.id", spaceID), obs.Err(err))
