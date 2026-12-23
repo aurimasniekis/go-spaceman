@@ -60,10 +60,10 @@ func uncontinuedEvent(r db.Run, ul UsageLimitSettings, prompts []db.ListNodeComm
 	}
 	for _, p := range prompts {
 		answered := time.UnixMicro(p.AckedAt.Int64)
-		switch p.State {
-		case "pending", "sent":
+		switch {
+		case p.State == "pending" || p.State == "sent":
 			return ev, time.Time{}, false // still on its way to the node
-		case proto.AckRejected:
+		case promptRefused(p.State, p.Reason):
 			ev.Why = FailureRetryRefused
 			ev.Refused++
 			due = later(due, answered)
