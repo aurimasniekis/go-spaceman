@@ -21,8 +21,8 @@ it**, so drain it with `park` first; the same applies to a v0.1.30 agent without
 - **A run that stopped with a temporary API error is continued again (ADR-0128, security-relevant).** Claude Code waits at
   its prompt with the status `error` after such a turn, but the node refused all automated input there: the retry prompt
   never arrived, messages didn't wake the run, and nobody was told. The node now types both into a Claude Code run at
-  `error`, and still never into a dialog. After three refused message notices, further ones go once an hour. **This needs
-  upgraded node agents.**
+  `error`, and still never into a dialog. After three refused message notices, further ones go once an hour.
+  **Typing into the run needs upgraded node agents**; the hourly pace of message notices works with central upgraded alone.
 - **A retry prompt that the node refuses no longer counts as a retry.** It is sent again after
   `usage_limit_failure_retry_after_minutes`; after three refusals control is told. One that may or may not have been
   delivered stays counted and is not sent again, so a prompt that did arrive is not repeated. Works with central upgraded
