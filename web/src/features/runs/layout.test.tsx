@@ -137,8 +137,6 @@ describe('run header', () => {
     expect(chip.style.maxWidth).toBe('100%')
     expect(chip.style.overflow).toBe('hidden')
     expect(chip.style.textOverflow).toBe('ellipsis')
-    // The state and turn keep their width; only the chip gives way.
-    expect(screen.getByTestId('run-header-state').style.flexShrink).toBe('0')
     fireEvent.mouseEnter(chip)
     expect(await screen.findByRole('tooltip')).toHaveTextContent(`Claude account: ${long}`)
   })
@@ -153,8 +151,8 @@ describe('run header', () => {
     expect(takeover).toHaveTextContent('')
     expect(stop).toHaveTextContent('')
     expect(within(actions).getByRole('radiogroup', { name: 'Terminal view' })).toBeInTheDocument()
-    // The kind and harness give way on a phone. The role, turn, state and account chip share the first row's one
-    // non-wrapping group: the role and the chip truncate with an ellipsis when they don't fit; the actions take the second row.
+    // The kind and harness give way on a phone. The left side wraps there (run-header-who), so the role, turn, state and
+    // account chip can move to a second line when they don't fit; the actions take their own row.
     expect(screen.getByTestId('run-header-who')).not.toHaveTextContent('Worker')
     expect(screen.getByTestId('run-header-turn')).toBeInTheDocument()
     // The inspector stacks under the terminal instead of taking 300 px beside it.
