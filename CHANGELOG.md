@@ -134,6 +134,13 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   Such a run now gets no retry; an agent restart still retries a blocked task, and a planned restart one that is blocked
   or in review. Central only.
 
+### Security
+
+- **Updated vite to 8.3.7 and DOMPurify to 3.5.2** for published advisories. The vite one
+  ([GHSA-p4f5-76q4-ffq7](https://github.com/advisories/GHSA-p4f5-76q4-ffq7)) affects only the development server, not the
+  built web UI. The DOMPurify ones are bypasses of `SAFE_FOR_TEMPLATES`, which SpaceMan does not use, so the shipped UI
+  was not exposed.
+
 ## [0.1.29] - 2026-12-20
 
 v0.1.28 was tagged but not published or deployed, so v0.1.29 carries everything in [0.1.28] below plus question prompts that render as Markdown. **Upgrade central and the node agents.** As in v0.1.28, central applies no new migrations (there are none since v0.1.27), so the schema is unchanged and no backup is needed for this upgrade. The node protocol is unchanged (protocol minor 20). The node agent changes from v0.1.28 (the usage-limit scan and batched worktree removals) reach a node only once its agent is upgraded.
