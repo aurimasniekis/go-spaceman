@@ -33,7 +33,7 @@ test('scrolling back through a live terminal', async ({ page, browser }) => {
   await asRoot.call('PUT', `/spaces/${sp.id}/accounts`, { items: [{ account_id: acct.id, default: true }] })
   await expect.poll(async () => (await api.call<{ lease?: { valid: boolean } }>('GET', `/spaces/${sp.id}`)).lease?.valid, { timeout: 30_000 }).toBe(true)
 
-  // The node runs at most 4 workers: the runs started here are stopped at the end, whatever happens.
+  // The runs started here are stopped at the end, whatever happens: a live run keeps counting against the node's capacity.
   const started: string[] = []
   const startRun = async (role: string, prompt: string, marker: string) => {
     const run = await api.call<{ id: string }>('POST', `/spaces/${sp.id}/runs`, { kind: 'worker', role, harness: 'claude-code', prompt })
