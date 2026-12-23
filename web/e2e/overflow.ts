@@ -55,7 +55,8 @@ export async function overflowProblems(page: Page, opts: { nested?: boolean } = 
     // Cut-off content: a truncated text squeezed to (almost) nothing by its neighbours.
     for (const e of Array.from(document.querySelectorAll<HTMLElement>('[data-truncate]'))) {
       const rect = e.getBoundingClientRect()
-      if (rect.height > 0 && (e.textContent ?? '').trim().length > 3 && rect.width < 40)
+      // Only when text is really clipped: a short word such as "idle" is narrower than 40 px on its own.
+      if (rect.height > 0 && (e.textContent ?? '').trim().length > 3 && rect.width < 40 && e.scrollWidth > e.clientWidth)
         out.push({ el: describe(e), what: 'text truncated to nothing', scroll: `w ${Math.round(rect.width)} "${(e.textContent ?? '').trim().slice(0, 30)}"` })
     }
     for (const e of Array.from(document.querySelectorAll<HTMLElement>('body *'))) {

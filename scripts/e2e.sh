@@ -13,6 +13,9 @@ command -v hc >/dev/null || { echo "e2e needs herdr-core (hc) on PATH" >&2; exit
 # defaults are taken (see scripts/dev-stack.sh).
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# Specs leave their stub runs live, and all of them count against the one node's capacity, so the default of 4 runs out
+# partway through the suite.
+export SM_DEV_CAPACITY=${SM_DEV_CAPACITY:-64}
 dir=$("$root/scripts/dev-stack.sh" up | tail -1)
 # On failure the stack's logs are kept in web/test-results/stack-logs (git-ignored) before the stack is removed.
 keep_logs() {

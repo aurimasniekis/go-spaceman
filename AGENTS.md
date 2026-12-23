@@ -55,13 +55,15 @@ Which check to run when (commands: [site/development/testing.md](site/developmen
   to a widely imported package such as `internal/store`. It runs `sqlc-check` and `api-check` only when their inputs
   changed since the merge base with `origin/main` (`SM_CHANGED_BASE` overrides it).
 - **Before each push:** run only the ordinary tests (`go test`, without `-race` or `-count>1`) of the packages you
-  changed, plus `make web-check` when you touched `web/`. CI runs the parts of `make check` (lint, vet, the race tests,
-  coverage and the site check), and fuzz nightly and in the release workflow. No workflow runs e2e or bench: those run
-  locally only during release preparation, with the one full `make check`.
+  changed, plus `make web-check` when you touched `web/`. Also run `make site-check` before a push
+  when its inputs changed (see "Only when they are affected" below). CI runs the parts of `make check` (lint, vet, the
+  race tests and coverage), plus the web, site and drift checks, and fuzz nightly and in the release workflow. e2e runs
+  nightly in CI. No workflow runs bench.
 - **Full `make check` is for release preparation only:** run it once per release, on the final tree after merging the
   branch you target (vet, custom-vet, lint, traceability, analyzer tests, the coverage floor, then race tests; it stops
   at the first failure). Don't run it on every change or in a loop.
-  Run e2e and bench locally in the same release pass; no workflow runs them.
+  In the same release pass, run `make e2e` and the benchmarks
+  (`go test -run '^$' -bench . ./internal/agent/ ./internal/usage/`) locally.
 - **To reproduce a CI-only failure,** run just that package or test (`go test ./internal/<pkg>/ -run '<Test>' -count=1`),
   not the whole gate.
 - **The race run uses go test's cache locally:** `make race` (and so `make check`) reruns only the packages whose code,
@@ -74,8 +76,8 @@ Which check to run when (commands: [site/development/testing.md](site/developmen
   working while it waits, and don't bypass it with `SM_GATE_SLOTS=0`. A killed run releases its slot. It is off when
   `CI=true`; a lock dir shared by several users is pre-created with mode 1777.
 - **Only when they are affected:** `make web-check` when `web/` changed. `make site-check` when `site/`, `docs/`, `web/`,
-  `api/`, `CHANGELOG.md` or the `Makefile` changed (the rule CI uses for the accessibility audit). `make e2e` runs only at
-  release preparation, where a UI change's e2e coverage is checked.
+  `api/`, `CHANGELOG.md` or the `Makefile` changed (the rule CI uses for the accessibility audit). Locally, `make e2e` runs
+  only at release preparation, where a UI change's e2e coverage is checked; CI also runs it nightly.
 - **When something is red:** rerun only the failing package with `-run`, not the whole gate, to tell a regression from a
   flake. Report a flake with the test name and its output.
 
