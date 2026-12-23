@@ -181,12 +181,11 @@ Install the new binary's entry as root before you restart the agent:
 sudo ./spaceman-agent -c /etc/spaceman-agent/agent.yaml install-helper
 ```
 
-The shipped units and the container example do this themselves: the agent's drop-in runs it as root before each start of
- the agent, and the Compose example has a one-shot service for it that runs as uid 0.
+The shipped units and the container example do this themselves: the agent's drop-in runs it as root before each start of the agent, and the Compose example has a one-shot service for it that runs as uid 0.
 
 - `runner.helpers_dir` is `/usr/local/lib/spaceman-agent/helpers` by default. `--dir` names another directory, but the agent
   only looks in `runner.helpers_dir`: set both to the same path.
-- The agent and the runner host must see the directory **at the same path**. The runner host, and so every run, only needs
+- The agent and the runner host must see the directory **in the same folder**. The runner host, and so every run, only needs
   to read it; in containers, mount it read-only in both.
 - The agent launches with the entry whose content matches its own binary. **It refuses every launch** when there is none,
   and when the entry or a folder above it is not owned by root, is writable by its group or by everyone, or can be written

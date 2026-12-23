@@ -20,8 +20,8 @@ been tested either.
   without that lower one, refuses to start with `database is missing migrations lower than its schema version` and
   names it. This applies to central and to each node agent's journal. A database restored from an older backup has no
   such gap and migrates forward.
-- **Central's migration 0083** (v0.1.30, node drain) adds three columns to `nodes`. It is forward-only like the others: an
-  older central refuses the migrated database, so going back means a restore ([Rollback](#rollback)).
+- **Central's migrations 0082 and 0083** (v0.1.30: the node capacity override, and node drain) add columns to `nodes`. They
+  are forward-only like the others: an older central refuses the migrated database, so going back means a restore ([Rollback](#rollback)).
 - **Never run an older binary on a newer schema.** It refuses to start with `database schema is newer than this binary`.
   Do not work around this.
 - **The KEK does not change during an upgrade.** Keep it available. Snapshots and backups are useless without it.
@@ -37,6 +37,28 @@ been tested either.
    sudo -u spaceman spaceman -c /etc/spaceman/spaceman.yaml backup verify bkp_…
    ```
 4. Confirm that you have an offline copy of the KEK whose ID matches the one in the backup manifest.
+
+## Version notes (v0.1.30)
+
+Upgrade central first, then the nodes, with a sealed backup taken first ([Before upgrading](#before-upgrading)).
+
+- **Forward-only migrations.** Central applies 0082 (a nullable column for the node capacity override) and 0083 (three
+  columns of node drain). The node agent's journal applies 0012. An older binary refuses the migrated database, so going
+  back means restoring the backup or the journal snapshot ([Rollback](#rollback)).
+- **`instance_retention` is on by default (24 hours).** An agent on v0.1.30 deletes the folders of ended agent instances
+  once central runs v0.1.30 too (protocol minor 21). To keep every folder, set `instance_retention: 0` in
+  `/etc/spaceman-agent/agent.yaml` **before** you upgrade the agent.
+- **The API's `capacity` is the effective capacity.** A node's `capacity` is the admin override (`capacity_override`) when
+  one is set, and otherwise the value its agent reported (`reported_capacity`). A client that read `capacity` as the agent's
+  own report should read `reported_capacity` now.
+- **Runs started by v0.1.29 or older** keep running through the agent's upgrade, but their SpaceMan tool calls are refused
+  until each is restarted ([Upgrade a node](#upgrade-a-node-systemd)).
+- **`runner.mode` stays `embedded` unless you set it.** Upgrading does not move a node to a runner host; see
+  [Switch a node to a runner host](#switch-a-node-to-a-runner-host) for that.
+- **The marketplace switch.** From the upgraded agent on, every Claude Code run gets
+  `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1`, so no instance copies the official plugin marketplace (about 23 MB
+  each). Existing copies stay until their instance folder is removed, and a plugin a profile enables from that marketplace is
+  still installed.
 
 ## Upgrade central (systemd)
 
