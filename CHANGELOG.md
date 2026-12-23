@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Fixed
+
+- A stopped run's page no longer scrolls sideways on a phone: the role, state and account in the run header wrap.
+
 ## [0.1.30] - 2026-12-23
 
 This release adds a runner host that keeps a node's runs through an agent restart, node drain, a restart of one run on purpose, a node worker capacity override from central, and deletion of ended agent instances' folders on the node. **Upgrade central and the node agents, central first.** The node protocol is minor 21 (v0.1.29 is 20). Central applies two forward-only migrations, 0082 and 0083, and the node journal applies 0012, so take a sealed backup first. The upgrade notes below say what changes for operators and API clients; the steps are in [Upgrade and rollback](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/upgrade.md#version-notes-v0130).
