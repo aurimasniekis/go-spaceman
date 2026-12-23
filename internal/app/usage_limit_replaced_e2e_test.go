@@ -14,12 +14,14 @@ import (
 )
 
 // ADR-0079 (simulated: a scripted node, central on a fake clock). A parked control is left to its wait, but a control
-// someone else launches replaces it: once that one stopped, waiting work starts control again as the newer instance,
-// and the old session is never resumed. A wait central left open before launches superseded it ("stale") neither
-// blocks nor resumes. A refused launch keeps the wait.
+// someone else launches replaces it once the node reports that one running: after it stopped, waiting work starts
+// control again as the newer instance, and the old session is never resumed. A wait central left open before this rule
+// ("stale") neither blocks nor resumes. A launch that is refused, or that fails before it runs ("failed"), keeps the
+// wait, a wait due while the other control is still starting is put off ("starting"), and a worker's launch is no
+// replacement ("unreplaced").
 func TestUsageLimitReplacedControl(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"unreplaced", "replaced", "stale"} {
+	for _, mode := range []string{"unreplaced", "replaced", "stale", "failed", "starting"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			testReplacedControl(t, mode)
@@ -49,19 +51,60 @@ func testReplacedControl(t *testing.T, mode string) {
 	}
 	controls := func() int { return count(`SELECT count(*) FROM runs WHERE space_id = ? AND kind = 'control'`, sp.ID) }
 	launch := fleet.LaunchInput{Role: "ctl", Kind: "control", Harness: "claude-code", Prompt: "be control"}
+	var reset time.Time
+	var parked string
+	send := func(r *fleet.Run, gen int64, rep proto.RunReport) {
+		t.Helper()
+		rep.RunID, rep.SpaceID, rep.Generation, rep.ObservedAt = r.ID, sp.ID, gen, time.Now().UTC()
+		n.send(t, proto.TypeRunReport, rep)
+		eventually(t, "report "+rep.State, func() bool { return e.run1(r.ID).Observed == rep.State })
+	}
 	report := func(r *fleet.Run, gen int64, state, session string, limit *proto.RunLimit) {
 		t.Helper()
 		reason := ""
 		if state == proto.RunExited {
 			reason = "exited"
 		}
-		n.send(t, proto.TypeRunReport, proto.RunReport{RunID: r.ID, SpaceID: sp.ID, Generation: gen, State: state, Reason: reason, Status: "idle",
-			Turn: 3, SessionID: session, Limit: limit, ObservedAt: time.Now().UTC()})
+		send(r, gen, proto.RunReport{State: state, Reason: reason, Status: "idle", Turn: 3, SessionID: session, Limit: limit})
+	}
+	heartbeat := func() {
+		t.Helper()
+		n.send(t, proto.TypeHeartbeat, proto.Heartbeat{Leases: []proto.LeaseState{}})
+		eventually(t, "lease", func() bool { s, _ := e.c.Fleet.GetSpace(ctx, sp.ID); return s.Lease != nil && s.Lease.Valid })
+	}
+	due := func() {
+		t.Helper()
+		if _, err := e.c.Fleet.LimitWaitsDue(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runsOf := func(instance string) int {
+		return count(`SELECT count(*) FROM runs WHERE space_id = ? AND instance_id = ?`, sp.ID, instance)
+	}
+	// The hold is out of the way, as for a launch on another account.
+	clearHold := func() {
+		exec(`UPDATE usage_limits SET cleared_at = ?, cleared_by = 'test' WHERE space_id = ?`, clk.Now().UnixMicro(), sp.ID)
+		clk.Set(clk.Now().Add(time.Minute))
+		heartbeat()
+	}
+	resumesAtReset := func() {
+		t.Helper()
+		clk.Set(reset.Add(2 * time.Minute))
+		heartbeat()
+		eventually(t, "resumed", func() bool {
+			due()
+			w, err := e.c.Fleet.LimitWaitForRun(ctx, parked)
+			if err != nil || w == nil {
+				t.Fatalf("wait: %+v %v", w, err)
+			}
+			return w.State == fleet.WaitResumed
+		})
 	}
 
 	// Control reaches its weekly limit and is parked for a day and a half.
 	old, gen := launchGen(t, e, n, sp.ID, launch)
-	reset := clk.Now().Add(36 * time.Hour)
+	parked = old.ID
+	reset = clk.Now().Add(36 * time.Hour)
 	limit := &proto.RunLimit{Kind: proto.LimitSevenDay, ResetsAt: &reset, Since: clk.Now()}
 	report(old, gen, proto.RunRunning, "ses-old", limit)
 	report(old, gen, proto.RunExited, "ses-old", limit)
@@ -95,15 +138,15 @@ func testReplacedControl(t *testing.T, mode string) {
 	}
 
 	if mode == "unreplaced" {
-		clk.Set(reset.Add(2 * time.Minute))
-		n.send(t, proto.TypeHeartbeat, proto.Heartbeat{Leases: []proto.LeaseState{}})
-		eventually(t, "resumed", func() bool {
-			if _, err := e.c.Fleet.LimitWaitsDue(ctx); err != nil {
-				t.Fatal(err)
-			}
-			return wait().State == fleet.WaitResumed
-		})
-		if c := count(`SELECT count(*) FROM runs WHERE space_id = ? AND instance_id = ?`, sp.ID, old.InstanceID); c != 2 {
+		// A worker launched beside the parked control replaces nothing.
+		clearHold()
+		worker, wgen := launchGen(t, e, n, sp.ID, fleet.LaunchInput{Role: "dev", Kind: "worker", Harness: "claude-code", Prompt: "work"})
+		report(worker, wgen, proto.RunRunning, "ses-worker", nil)
+		if w := wait(); w.State != fleet.WaitWaiting {
+			t.Fatalf("a worker's launch settled control's wait: %+v", w)
+		}
+		resumesAtReset()
+		if c := runsOf(old.InstanceID); c != 2 {
 			t.Fatalf("%d runs of the parked control's instance, want the parked one and its resume", c)
 		}
 		return
@@ -116,14 +159,65 @@ func testReplacedControl(t *testing.T, mode string) {
 	if w := wait(); w.State != fleet.WaitWaiting {
 		t.Fatalf("a refused launch settled the wait: %+v", w)
 	}
-	// The hold is out of the way (as on another account): the launch goes through and replaces the parked control.
-	exec(`UPDATE usage_limits SET cleared_at = ?, cleared_by = 'test' WHERE space_id = ?`, clk.Now().UnixMicro(), sp.ID)
-	clk.Set(clk.Now().Add(time.Minute))
-	n.send(t, proto.TypeHeartbeat, proto.Heartbeat{Leases: []proto.LeaseState{}})
-	var newer *fleet.Run
-	var newGen int64
-	eventually(t, "lease", func() bool { s, _ := e.c.Fleet.GetSpace(ctx, sp.ID); return s.Lease != nil && s.Lease.Valid })
-	newer, newGen = launchGen(t, e, n, sp.ID, launch)
+	clearHold()
+	newer, newGen := launchGen(t, e, n, sp.ID, launch)
+	// Accepted is not yet running: the wait stays until the node says so.
+	if w := wait(); w.State != fleet.WaitWaiting {
+		t.Fatalf("an accepted launch settled the wait: %+v", w)
+	}
+	// The supervisor may restart a control that ended by itself; stop whatever it started, as idling does.
+	stopRestarted := func(reason string) {
+		t.Helper()
+		time.Sleep(500 * time.Millisecond)
+		latest, err := e.c.Fleet.LatestControlRun(ctx, sp.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if latest.ID == newer.ID {
+			return
+		}
+		if _, err := e.c.Fleet.StopRun(ctx, admin, latest.ID, "kill", "test"); err != nil {
+			t.Fatal(err)
+		}
+		send(latest, newGen, proto.RunReport{State: proto.RunExited, Reason: reason})
+	}
+
+	switch mode {
+	case "failed":
+		send(newer, newGen, proto.RunReport{State: proto.RunFailed, Error: "harness missing"})
+		stopRestarted("stopped before start")
+		if w := wait(); w.State != fleet.WaitWaiting {
+			t.Fatalf("a failed launch settled the wait: %+v", w)
+		}
+		before := controls()
+		sweep()
+		if c := controls(); c != before {
+			t.Fatalf("auto-start launched beside a parked control after a failed launch: %d control runs, had %d", c, before)
+		}
+		resumesAtReset()
+		if c := runsOf(old.InstanceID); c != 2 {
+			t.Fatalf("%d runs of the parked control's instance, want the parked one and its resume", c)
+		}
+		return
+	case "starting":
+		send(newer, newGen, proto.RunReport{State: proto.RunStarting})
+		clk.Set(reset.Add(2 * time.Minute))
+		heartbeat()
+		due()
+		if w := wait(); w.State != fleet.WaitWaiting || w.LastError != fleet.WaitControlStarting {
+			t.Fatalf("a wait due while another control starts: %+v", w)
+		}
+		if c := runsOf(old.InstanceID); c != 1 {
+			t.Fatalf("resumed beside a starting control: %d runs of its instance", c)
+		}
+		report(newer, newGen, proto.RunRunning, "ses-new", nil)
+		if w := wait(); w.State != fleet.WaitCancelled || w.LastError != fleet.WaitSuperseded {
+			t.Fatalf("the replaced control's wait: %+v", w)
+		}
+		return
+	}
+
+	report(newer, newGen, proto.RunRunning, "ses-new", nil)
 	if w := wait(); w.State != fleet.WaitCancelled || w.LastError != fleet.WaitSuperseded {
 		t.Fatalf("the replaced control's wait: %+v", w)
 	}
@@ -138,22 +232,8 @@ func testReplacedControl(t *testing.T, mode string) {
 			exec(`UPDATE limit_waits SET state = 'waiting', last_error = '' WHERE run_id = ?`, old.ID)
 		}
 	}
-	report(newer, newGen, proto.RunRunning, "ses-new", nil)
 	report(newer, newGen, proto.RunExited, "ses-new", nil)
-	eventually(t, "newer control ended", func() bool { return e.run1(newer.ID).Observed == proto.RunExited })
-	// The supervisor may restart a control that ended by itself; stop whatever it started, as idling does.
-	time.Sleep(500 * time.Millisecond)
-	latest, err := e.c.Fleet.LatestControlRun(ctx, sp.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if latest.ID != newer.ID {
-		if _, err := e.c.Fleet.StopRun(ctx, admin, latest.ID, "kill", "test"); err != nil {
-			t.Fatal(err)
-		}
-		report(latest, newGen, proto.RunExited, "ses-new", nil)
-		eventually(t, "restarted control ended", func() bool { return e.run1(latest.ID).Observed == proto.RunExited })
-	}
+	stopRestarted("exited")
 
 	// Work waits for control: it starts, as the newer instance.
 	leaveStale()

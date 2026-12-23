@@ -259,8 +259,9 @@ session and its task are kept, and a **wait** brings it back.
 - **After the maximum wait** (`usage_limit_max_wait_hours`, 7 days by default), SpaceMan gives up on a worker or
   diagnostic run: its task goes back to the queue, ready and unassigned (a task in review stays in review), and control
   is told. Control itself is never given up on.
-- **Launching another control replaces a parked one.** Its wait ends as superseded: the old session isn't resumed at the
-  reset, and later work starts the newer control.
+- **Launching another control replaces a parked one, once it is running.** The parked one's wait then ends as
+  superseded: the old session isn't resumed at the reset, and later work starts the newer control. A launch that is
+  refused or fails to start changes nothing; while one is still starting, a due resume waits for it.
 - A wait ends without a resume when its task is finished, cancelled, back in the queue or given to another run, or when
   the space is archived.
 

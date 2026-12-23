@@ -464,13 +464,6 @@ func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID st
 				return err
 			}
 		}
-		// After inTx: a resume has marked its own wait resumed by now, so only other controls' waits are still open. A
-		// refused launch rolls this back with the rest.
-		if in.Kind == "control" {
-			if err := svc.supersedeControlWaitsTx(ctx, tx, actor, spaceID); err != nil {
-				return err
-			}
-		}
 		if err := svc.record(ctx, tx, spaceID, "run", runID, "created", 1); err != nil {
 			return err
 		}
@@ -1244,6 +1237,18 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 				return err
 			}
 		}
+		// A control the node reports running for the first time replaces a parked one (ADR-0079).
+		if r.Kind == "control" && !controlRan(r) {
+			cur, err := tx.Q.GetRun(ctx, r.ID)
+			if err != nil {
+				return err
+			}
+			if controlRan(cur) {
+				if err := svc.supersedeControlWaitsTx(ctx, tx, audit.System, cur); err != nil {
+					return err
+				}
+			}
+		}
 		if justEnded {
 			if err := svc.endRunTakeoverTx(ctx, tx, r); err != nil {
 				return err
@@ -1430,6 +1435,10 @@ func (svc *Service) runEvent(ctx context.Context, tx *store.Tx, r db.Run, p outb
 }
 
 func ended(s string) bool { return s == proto.RunExited || s == proto.RunFailed || s == proto.RunLost }
+
+// nodeStoppedBeforeStart is the node's end reason for a run stopped before its program started: it exits without ever
+// having run.
+const nodeStoppedBeforeStart = "stopped before start"
 
 // RunUnknown is the observed state central records for the runs of a node that disconnected (SM-NODE-005); nodes
 // never report it.

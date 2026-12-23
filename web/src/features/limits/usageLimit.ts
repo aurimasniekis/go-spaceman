@@ -81,6 +81,7 @@ const WAIT_REASON: Record<string, string> = {
   space_full: 'the space is at its concurrent-runs limit',
   account_held: 'the account is still at its limit',
   run_not_ended: 'the parked run has not ended yet',
+  control_starting: 'another control run is starting',
   launch_failed: 'the launch was refused',
   interrupted: 'a resume was interrupted',
   superseded: 'a newer run took over',

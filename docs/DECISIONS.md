@@ -6482,13 +6482,19 @@
   to the space, not to one control run. When a person launched another control while one was parked (for example on
   another account), the old wait stayed open: once the new control stopped, work waiting for control started nothing
   until the old reset, and then resumed the replaced instance's old session. Now:
-  - A control launch that isn't a wait's own resume (a resume, a switch or a switch-back) replaces the parked control:
-    its launch transaction cancels the space's open control waits as `superseded`, ending a switch tied to one and
-    auditing each with the launching actor. A refused launch rolls this back. A launch that is accepted and then fails
-    on the node has still replaced the old control: auto-start starts the newer instance.
-  - A control wait whose parked run is older than another control run of the space is stale (waits left open before
-    this rule): it doesn't hold auto-start back, and a resume of it is cancelled as `superseded`. No migration; such a
-    wait stays listed as waiting until its resume time or the next control launch.
+  - A newer control run replaces a parked one only once the node has reported it running. An accepted launch can still
+    fail on the node (credentials, harness, workspace) or be stopped before it starts, and the parked control then keeps
+    its wait. Both set the run's `started_at` in the report that ends it, so "has run" is: a `started_at`, not ended as
+    "stopped before start", and, when failed, started before it ended. A run whose only report is a failure therefore
+    never counts.
+  - The report that first shows such a run running cancels the older control waits as `superseded`, ending a switch tied
+    to one and auditing each as the system.
+  - A due wait whose space has a newer control run that is live but has not run is put off (`control_starting`), also
+    when that run took the control slot after the resume's claim. A newer one that ended without running no longer holds
+    the slot. There are never two live control runs.
+  - The same rule makes a wait left open before it stale: it doesn't hold auto-start back, and a resume of it is
+    cancelled as `superseded`. No migration; such a wait stays listed as waiting until its resume time or the next
+    control's first run.
   - Auto-start logs once per wait that it leaves a parked control to it.
 
 ### ADR-0093 — A space role can be renamed in place; live references follow, history stays

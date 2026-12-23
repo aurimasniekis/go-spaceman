@@ -56,20 +56,6 @@ func (q *Queries) ClearUsageLimitsByAccount(ctx context.Context, arg ClearUsageL
 	return result.RowsAffected()
 }
 
-const countControlRunsAfter = `-- name: CountControlRunsAfter :one
-SELECT count(*) FROM runs p JOIN runs n ON n.space_id = p.space_id AND n.kind = 'control'
-  AND (n.created_at > p.created_at OR (n.created_at = p.created_at AND n.id > p.id))
-WHERE p.id = ?
-`
-
-// The control runs of a space newer than the given one (its wait is stale when there is any).
-func (q *Queries) CountControlRunsAfter(ctx context.Context, id string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countControlRunsAfter, id)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countOtherLiveRunsOfInstance = `-- name: CountOtherLiveRunsOfInstance :one
 SELECT count(*) FROM runs WHERE space_id = ? AND instance_id = ? AND id <> ? AND observed IN ('pending', 'starting', 'running', 'stopping', 'unknown')
 `
@@ -121,48 +107,6 @@ DELETE FROM limit_waits WHERE id = ?
 func (q *Queries) DeleteLimitWait(ctx context.Context, id string) error {
 	_, err := q.db.ExecContext(ctx, deleteLimitWait, id)
 	return err
-}
-
-const getActiveControlLimitWait = `-- name: GetActiveControlLimitWait :one
-SELECT w.id, w.space_id, w.run_id, w.task_id, w.run_kind, w.role, w.node_id, w.instance_id, w.harness, w.session_id, w.launch_json, w.usage_limit_id, w.resume_at, w.release_at, w.state, w.new_run_id, w.attempts, w.last_error, w.version, w.created_at, w.updated_at, w.switch_to_account_id, w.account_switch_id, w.cause FROM limit_waits w JOIN runs p ON p.id = w.run_id
-WHERE w.space_id = ? AND w.run_kind = 'control' AND w.state IN ('waiting', 'resuming')
-  AND NOT EXISTS (SELECT 1 FROM runs n WHERE n.space_id = w.space_id AND n.kind = 'control'
-    AND (n.created_at > p.created_at OR (n.created_at = p.created_at AND n.id > p.id)))
-ORDER BY w.created_at DESC, w.id DESC LIMIT 1
-`
-
-// The wait a space's control is parked in (autostart leaves control to its wait). A wait whose control was replaced, one
-// with a control run newer than its parked run, parks nothing (ADR-0079): central before this rule left such waits open.
-func (q *Queries) GetActiveControlLimitWait(ctx context.Context, spaceID string) (LimitWait, error) {
-	row := q.db.QueryRowContext(ctx, getActiveControlLimitWait, spaceID)
-	var i LimitWait
-	err := row.Scan(
-		&i.ID,
-		&i.SpaceID,
-		&i.RunID,
-		&i.TaskID,
-		&i.RunKind,
-		&i.Role,
-		&i.NodeID,
-		&i.InstanceID,
-		&i.Harness,
-		&i.SessionID,
-		&i.LaunchJson,
-		&i.UsageLimitID,
-		&i.ResumeAt,
-		&i.ReleaseAt,
-		&i.State,
-		&i.NewRunID,
-		&i.Attempts,
-		&i.LastError,
-		&i.Version,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.SwitchToAccountID,
-		&i.AccountSwitchID,
-		&i.Cause,
-	)
-	return i, err
 }
 
 const getActiveLimitWait = `-- name: GetActiveLimitWait :one
@@ -536,7 +480,7 @@ const listActiveControlLimitWaits = `-- name: ListActiveControlLimitWaits :many
 SELECT id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id, resume_at, release_at, state, new_run_id, attempts, last_error, version, created_at, updated_at, switch_to_account_id, account_switch_id, cause FROM limit_waits WHERE space_id = ? AND run_kind = 'control' AND state IN ('waiting', 'resuming') ORDER BY created_at, id
 `
 
-// A space's open control waits: a control launch that isn't a wait's own resume supersedes them.
+// A space's open control waits, oldest first (autostart leaves a parked control to its wait).
 func (q *Queries) ListActiveControlLimitWaits(ctx context.Context, spaceID string) ([]LimitWait, error) {
 	rows, err := q.db.QueryContext(ctx, listActiveControlLimitWaits, spaceID)
 	if err != nil {
@@ -571,6 +515,83 @@ func (q *Queries) ListActiveControlLimitWaits(ctx context.Context, spaceID strin
 			&i.SwitchToAccountID,
 			&i.AccountSwitchID,
 			&i.Cause,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listControlRunsAfter = `-- name: ListControlRunsAfter :many
+SELECT n.id, n.space_id, n.node_id, n.generation, n.kind, n.role, n.harness, n.instance_id, n.session_id, n.desired, n.observed, n.terminal_id, n.core_id, n.identity, n.pid, n.exit_code, n.end_reason, n.error, n.status, n.status_kind, n.turn, n.adopted, n.launch_json, n.manifest_json, n.version, n.created_at, n.created_by, n.started_at, n.ended_at, n.observed_at, n.updated_at, n.recording_deleted_at, n.terminal_cols, n.terminal_rows, n.harness_version, n.harness_requested, n.harness_fallback, n.limit_kind, n.limit_resets_at, n.limit_since, n.failure, n.failure_at, n.failure_since, n.failure_retries, n.turn_ended_at, n.account_refused FROM runs p JOIN runs n ON n.space_id = p.space_id AND n.kind = 'control'
+  AND (n.created_at > p.created_at OR (n.created_at = p.created_at AND n.id > p.id))
+WHERE p.id = ? ORDER BY n.created_at, n.id
+`
+
+// The control runs of a space newer than the given one.
+func (q *Queries) ListControlRunsAfter(ctx context.Context, id string) ([]Run, error) {
+	rows, err := q.db.QueryContext(ctx, listControlRunsAfter, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Run{}
+	for rows.Next() {
+		var i Run
+		if err := rows.Scan(
+			&i.ID,
+			&i.SpaceID,
+			&i.NodeID,
+			&i.Generation,
+			&i.Kind,
+			&i.Role,
+			&i.Harness,
+			&i.InstanceID,
+			&i.SessionID,
+			&i.Desired,
+			&i.Observed,
+			&i.TerminalID,
+			&i.CoreID,
+			&i.Identity,
+			&i.Pid,
+			&i.ExitCode,
+			&i.EndReason,
+			&i.Error,
+			&i.Status,
+			&i.StatusKind,
+			&i.Turn,
+			&i.Adopted,
+			&i.LaunchJson,
+			&i.ManifestJson,
+			&i.Version,
+			&i.CreatedAt,
+			&i.CreatedBy,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.ObservedAt,
+			&i.UpdatedAt,
+			&i.RecordingDeletedAt,
+			&i.TerminalCols,
+			&i.TerminalRows,
+			&i.HarnessVersion,
+			&i.HarnessRequested,
+			&i.HarnessFallback,
+			&i.LimitKind,
+			&i.LimitResetsAt,
+			&i.LimitSince,
+			&i.Failure,
+			&i.FailureAt,
+			&i.FailureSince,
+			&i.FailureRetries,
+			&i.TurnEndedAt,
+			&i.AccountRefused,
 		); err != nil {
 			return nil, err
 		}
