@@ -1,7 +1,8 @@
 # Publishing the site
 
 The GitHub Pages workflow (`.github/workflows/pages.yaml`) publishes this site to
-<https://aurimasniekis.github.io/go-spaceman/> when `main` changes.
+<https://aurimasniekis.github.io/go-spaceman/> when a push to `main` changes `site/`, `docs/`, `README.md` or the
+workflow itself, or when the workflow is run by hand.
 
 ## Reading it locally
 
@@ -33,7 +34,8 @@ repository name or a custom domain needs `base` changed to match.
 
 To set up publication again, for example in a fork:
 
-1. Push the repository to GitHub as `aurimasniekis/go-spaceman` (a different name needs `base` changed).
+1. Push the repository to GitHub as `<owner>/<repo>`. The site is then served at `https://<owner>.github.io/<repo>/`; a
+   `<repo>` other than `go-spaceman` needs `base` changed.
 2. In the repository's **Settings → Pages**, set **Source** to **GitHub Actions**. Pages for a private repository needs
    a plan that includes it.
 3. Make sure Actions are enabled and the `github-pages` environment allows deployments from `main`.
