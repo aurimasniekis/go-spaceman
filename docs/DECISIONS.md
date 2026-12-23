@@ -6232,7 +6232,8 @@
          - **A failed `--resume`.** A resumed run that ends `failed`, or `exited`, before its first turn (the resume
            didn't work) gets a new wait due at once. It carries no session and the original prompt (the fresh-session
            path), and control is told once (`limit-wait-resume-failed:<wait id>`). Only a resume that used a session gets
-           this, so a wait has at most one fresh retry.
+           this, so a wait has at most one fresh retry. No retry is written for a run whose task is done, failed or
+           cancelled, and control is told nothing.
          - **The supervisor** neither restarts nor counts a control that has a limit wait (swept at its limit, or a failed
            resume).
   6. **Release.** A worker's wait is released after `max_wait` (default 7 days, Q2): the task returns to `ready`

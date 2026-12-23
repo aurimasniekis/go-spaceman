@@ -460,7 +460,8 @@ func activeTaskOf(ctx context.Context, tx *store.Tx, runID string) (string, erro
 // resumeFailedTx handles a resumed run that ended (failed, or exited) before its first turn: its --resume didn't work
 // (a session file gone or unreadable). It writes a new wait for the run that starts it again at once in a fresh
 // session with its original prompt, and control is told once. Only a resume that used a session gets this: a fresh
-// start that fails is an ordinary failure, so a wait gets at most one fresh retry.
+// start that fails is an ordinary failure, so a wait gets at most one fresh retry. A run whose task is already finished
+// gets none: nothing is left to resume, and control is told nothing.
 func (svc *Service) resumeFailedTx(ctx context.Context, tx *store.Tx, r db.Run) error {
 	prev, err := tx.Q.GetLimitWaitResumedInto(ctx, db.GetLimitWaitResumedIntoParams{SpaceID: r.SpaceID, NewRunID: r.ID})
 	if errors.Is(err, sql.ErrNoRows) || err == nil && prev.SessionID == "" {
@@ -471,6 +472,9 @@ func (svc *Service) resumeFailedTx(ctx context.Context, tx *store.Tx, r db.Run) 
 	if _, err := tx.Q.GetActiveLimitWait(ctx, db.GetActiveLimitWaitParams{SpaceID: r.SpaceID, InstanceID: r.InstanceID}); err == nil {
 		return nil
 	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if _, finished, err := parkTaskOf(ctx, tx, r); err != nil || finished {
 		return err
 	}
 	now := tx.Now.UnixMicro()

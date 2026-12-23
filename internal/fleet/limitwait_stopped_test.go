@@ -66,6 +66,39 @@ func TestLimitWaitParkedAfterTaskFinishedIsGivenUp(t *testing.T) {
 	}
 }
 
+// A resumed run that ends before its first turn gets no fresh retry when its task is finished by then: nothing is
+// left to resume, and control is told nothing.
+func TestLimitWaitResumeFailedAfterTaskFinishedIsNotRetried(t *testing.T) {
+	for _, status := range []string{"done", "failed", "cancelled"} {
+		t.Run(status, func(t *testing.T) {
+			e := newParkEnv(t)
+			e.limited("run_f", "worker", proto.LimitFiveHour, dur(time.Hour), 0, 2)
+			e.task("tsk_f", "run_f", "running")
+			e.end("run_f", proto.RunExited, "exited")
+			e.clk.Advance(time.Hour + 2*time.Minute)
+			e.due()
+			resumed, p := e.launchOf(e.instance("run_f"))
+			if !p.Resume {
+				t.Fatalf("not a resume: %+v", p)
+			}
+			e.exec(`UPDATE tasks SET status = ? WHERE id = 'tsk_f'`, status)
+			e.exec(`UPDATE runs SET observed = 'starting' WHERE id = ?`, resumed)
+			events, runs := len(e.events), e.count(`SELECT count(*) FROM runs`)
+			e.end(resumed, proto.RunFailed, "error")
+			e.due()
+			if e.count(`SELECT count(*) FROM limit_waits WHERE run_id = ?`, resumed) != 0 {
+				t.Fatalf("a fresh retry was written: %+v", e.waitOf(resumed))
+			}
+			if len(e.events) != events {
+				t.Fatalf("control was told: %+v", e.events[events:])
+			}
+			if e.count(`SELECT count(*) FROM runs`) != runs {
+				t.Fatal("a run was started")
+			}
+		})
+	}
+}
+
 // A run holding several tasks is parked with the one still being worked on, even when a finished task was touched
 // later: the wait is not given up, and the running task is resumed with it.
 func TestLimitWaitParkPrefersActiveTask(t *testing.T) {
