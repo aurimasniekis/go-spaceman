@@ -177,8 +177,8 @@ export async function seedWorld(page: Page, tag = ''): Promise<World> {
   await api.call('POST', `/spaces/${sp.id}/dreams`, { slug: 'nightly', name: 'Nightly consolidation', space_role: 'dreamer', memory_roles: ['implementor', 'control'],
     interval_hours: 24, max_minutes: 20, max_files: 20, instructions: 'Focus on settlement decisions.' })
 
-  // Runs, one at a time (the node runs at most 4 workers, and earlier journeys may have left some running): a worker that
-  // writes memory and is stopped (a recording, a memory checkpoint), then one left running.
+  // Runs, one at a time: a worker that writes memory and is stopped (a recording, a memory checkpoint), then one left
+  // running.
   type Run = { id: string }
   const observed = async (id: string) => (await api.call<{ observed: string }>('GET', `/spaces/${sp.id}/runs/${id}`)).observed
   const done = await api.call<Run>('POST', `/spaces/${sp.id}/runs`, { kind: 'worker', role: 'implementor', harness: 'claude-code',

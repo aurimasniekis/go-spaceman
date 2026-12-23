@@ -2,6 +2,8 @@
 
 - **Revision inspected:** `hc 0.1.16` binary (`~/.local/bin/hc` → `herdr-core`, Rust, Apache-2.0). No source checkout was available.
   Sources: `hc --help`, `hc schema` (OpenRPC 1.3.2), `hc --skill`, the live `hc get` output on the operator's machine. Inspected 2026-11-02.
+- **Release CI runs against:** `hc 0.1.17` (`HC_VERSION` in `.github/workflows/ci.yaml`). Findings below that name 0.1.17 or a
+  later version were verified with that version; the others date from 0.1.16.
 - **Upstream:** https://github.com/herdrdev/herdr-core
 
 ## Transport (verified from schema `info`)

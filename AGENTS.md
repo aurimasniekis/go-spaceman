@@ -76,7 +76,8 @@ Which check to run when (commands: [site/development/testing.md](site/developmen
   working while it waits, and don't bypass it with `SM_GATE_SLOTS=0`. A killed run releases its slot. It is off when
   `CI=true`; a lock dir shared by several users is pre-created with mode 1777.
 - **Only when they are affected:** `make web-check` when `web/` changed. `make site-check` when `site/`, `docs/`, `web/`,
-  `api/`, `CHANGELOG.md` or the `Makefile` changed (the rule CI uses for the accessibility audit). Locally, `make e2e` runs
+  `api/`, `CHANGELOG.md`, the `Makefile`, `.github/workflows/ci.yaml` or `scripts/site-affected.sh` changed (the rule CI
+  uses for the accessibility audit). Locally, `make e2e` runs
   only at release preparation, where a UI change's e2e coverage is checked; CI also runs it nightly.
 - **When something is red:** rerun only the failing package with `-run`, not the whole gate, to tell a regression from a
   flake. Report a flake with the test name and its output.

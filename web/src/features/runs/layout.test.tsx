@@ -139,6 +139,17 @@ describe('run header', () => {
     expect(screen.getByTestId('run-body').style.gridTemplateColumns).toBe('minmax(0, 1fr)')
   })
 
+  it('wraps the role, state and account on a phone instead of widening the page', async () => {
+    narrow = true
+    const ended = run('run_w0', { observed: 'exited', ended_at: '2026-11-07T09:00:00Z', end_reason: 'stopped' })
+    await show(<RunWorkbench spaceId={SPACE} run={ended} mode="replay" onMode={() => {}} inspectorDefault={false} />)
+    expect(screen.getByTestId('run-header-who').style.getPropertyValue('--group-wrap')).toBe('wrap')
+    const state = screen.getByTestId('run-header-state')
+    expect(state.style.whiteSpace).toBe('')
+    expect(state.style.minWidth).toBe('0px')
+    expect(state.style.overflowWrap).toBe('anywhere')
+  })
+
   it('keeps the inspector beside the terminal on a desktop', async () => {
     await show(<RunWorkbench spaceId={SPACE} run={r} mode="live" onMode={() => {}} inspectorDefault />)
     expect(screen.getByTestId('run-body').style.gridTemplateColumns).toBe('minmax(0, 1fr) 300px')

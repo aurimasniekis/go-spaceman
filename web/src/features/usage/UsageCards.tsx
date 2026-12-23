@@ -28,17 +28,20 @@ export function RunUsageCard({ spaceId, runId }: { spaceId: string; runId: strin
       {!d.known ? (
         <Text size="sm" c="dimmed">Usage is unknown{d.note ? `: ${d.note}` : '.'} SpaceMan does not count unknown usage as zero.</Text>
       ) : (
-        <Table>
-          <Table.Thead><Table.Tr><Table.Th>Model</Table.Th><Table.Th>Requests</Table.Th><Table.Th>Input</Table.Th><Table.Th>Output</Table.Th><Table.Th>Cache write</Table.Th><Table.Th>Cache read</Table.Th></Table.Tr></Table.Thead>
-          <Table.Tbody>
-            {d.models.map((m) => (
-              <Table.Tr key={m.model}>
-                <Table.Td className="mono">{m.model}</Table.Td><Table.Td>{m.requests}</Table.Td><Table.Td>{n(m.input_tokens)}</Table.Td>
-                <Table.Td>{n(m.output_tokens)}</Table.Td><Table.Td>{n(m.cache_write_tokens)}</Table.Td><Table.Td>{n(m.cache_read_tokens)}</Table.Td>
-              </Table.Tr>
-            ))}
-          </Table.Tbody>
-        </Table>
+        // Six columns are wider than a phone, and the card clips what sticks out: the table scrolls in its own box.
+        <Table.ScrollContainer minWidth={480} scrollAreaProps={{ viewportProps: { tabIndex: 0, role: 'region', 'aria-label': 'Run usage, table' } }}>
+          <Table>
+            <Table.Thead><Table.Tr><Table.Th>Model</Table.Th><Table.Th>Requests</Table.Th><Table.Th>Input</Table.Th><Table.Th>Output</Table.Th><Table.Th>Cache write</Table.Th><Table.Th>Cache read</Table.Th></Table.Tr></Table.Thead>
+            <Table.Tbody>
+              {d.models.map((m) => (
+                <Table.Tr key={m.model}>
+                  <Table.Td className="mono">{m.model}</Table.Td><Table.Td>{m.requests}</Table.Td><Table.Td>{n(m.input_tokens)}</Table.Td>
+                  <Table.Td>{n(m.output_tokens)}</Table.Td><Table.Td>{n(m.cache_write_tokens)}</Table.Td><Table.Td>{n(m.cache_read_tokens)}</Table.Td>
+                </Table.Tr>
+              ))}
+            </Table.Tbody>
+          </Table>
+        </Table.ScrollContainer>
       )}
       {d.estimate && (
         <Text size="xs" c="dimmed" mt="xs">
