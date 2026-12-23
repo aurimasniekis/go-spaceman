@@ -38,6 +38,20 @@ real herdr-core under systemd or in containers.
    ```
 4. Confirm that you have an offline copy of the KEK whose ID matches the one in the backup manifest.
 
+## Version notes (v0.1.31)
+
+Upgrade central first, then the node agents, with a sealed backup taken first ([Before upgrading](#before-upgrading)).
+
+- **No migrations and no new node protocol minor** (still 21). Nothing in central's database or an agent's journal changes
+  from v0.1.30.
+- **Upgrade the node agents too.** Only an upgraded agent types the retry prompt and messages into a Claude Code run that
+  stopped at an API error. The `CHANGELOG.md` entry says which fixes work with central upgraded alone.
+- **Restarting an agent can end the node's runs.** An agent of v0.1.29 or older, and a v0.1.30 agent without a runner host
+  (`runner.mode: embedded`, the default), run herdr-core themselves: [drain the node](/operators/nodes#draining-a-node)
+  with `park`, upgrade the agent and lift the drain. With a runner host the runs keep running
+  ([Upgrade a node](#upgrade-a-node-systemd)).
+- **Coming from v0.1.29 or older,** read the [v0.1.30 notes](#version-notes-v0-1-30) as well.
+
 ## Version notes (v0.1.30)
 
 Upgrade central first, then the nodes, with a sealed backup taken first ([Before upgrading](#before-upgrading)).

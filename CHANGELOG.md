@@ -6,37 +6,48 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+## [0.1.31] - 2026-12-23
+
+This release continues runs stopped at an API error again, tells someone about runs that stay stopped (at an error or a
+sign-in prompt), stops a control that was parked at a usage limit and then replaced from blocking control, and fixes the
+run page on phones. **Upgrade central and the node agents, central first:** continuing a run stopped at an error needs the
+upgraded agents; entries that say so work with central upgraded alone. There are no database or journal migrations and no
+new node protocol minor (still 21, as in v0.1.30). **Upgrading a node from an agent of v0.1.29 or older ends the runs on
+it**, so drain it with `park` first; the same applies to a v0.1.30 agent without a runner host. The steps are in
+[Upgrade and rollback](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/upgrade.md#version-notes-v0131).
+
 ### Fixed
 
-- **A run stopped by a 401 is no longer silent (ADR-0128).** Claude Code reports it as `blocked` at its sign-in prompt, not as
-  `error`, so a run with no account to move (through a gateway, or with its failure class lost) was told to nobody. Control is
-  now told once. Nothing is typed into the run, and a permission prompt, a question or a dialog is not announced. An account
-  switch the 401 armed no longer waits up to 10 minutes: the run is parked at once, and so it is on a node drained with park. Works with central upgraded alone.
-- **Operators are told when the control run stays stopped at an error (ADR-0128)** or at its sign-in prompt, once per stopped
-  turn, as a message to operators.
-- A message notice whose transaction failed to commit no longer delays the next one to a run at an error by up to an hour.
-- **A run that stopped with a temporary API error is continued again (ADR-0128, security-relevant).** Claude Code waits at its prompt with
-  the status `error` after such a turn, but the node refused all automated input there: the retry prompt never arrived, messages
-  didn't wake the run, and nobody was told. The node now types both into a Claude Code run at `error`, and still never into a
-  dialog. **This part needs upgraded node agents.**
-- **A control that was replaced while parked at a usage limit no longer blocks control.** If you launched another control while
-  one waited for its limit to reset, SpaceMan didn't start control for new work once the new one stopped, and at the reset it
-  resumed the old session. Once the new control is running, the old wait now ends as superseded; waits already left open
-  this way no longer block or resume. A parked control that nobody replaced, or whose replacement failed to start, is
-  brought back as before. Works with central upgraded alone.
-- **A refused retry prompt no longer counts as a retry.** It is sent again after `usage_limit_failure_retry_after_minutes`; after
-  three refusals control is told. Works with central upgraded alone.
-- **Control is told once when a run stays stopped at an error and SpaceMan won't continue it**, whatever the error, also when
-  retries are off. Nothing is sent while a retry, a usage-limit wait, a restart or an account switch is pending. Works with
-  central upgraded alone.
-- The logs of a refused input or interrupt show the node's reason (as `refusal`) instead of `[REDACTED]`, when it is one of its fixed texts.
-  The "no valid lease" refusal is one of them.
-- A retry prompt that the node says may or may not have been delivered stays counted and is not sent again, so a prompt that did arrive
-  is not repeated.
-- Message notices to a run stopped at an error no longer stop after three refusals until the next turn: they go on once an hour, so a
-  passing cause such as an unreachable herdr-core doesn't strand them. Both work with central upgraded alone.
-- A stopped run's page no longer scrolls sideways on a phone: the role, state and account in the run header wrap.
-- The usage table on a run page is no longer cut off on a phone; it scrolls sideways in its own box.
+- **A run that stopped with a temporary API error is continued again (ADR-0128, security-relevant).** Claude Code waits at
+  its prompt with the status `error` after such a turn, but the node refused all automated input there: the retry prompt
+  never arrived, messages didn't wake the run, and nobody was told. The node now types both into a Claude Code run at
+  `error`, and still never into a dialog. After three refused message notices, further ones go once an hour.
+  **Typing into the run needs upgraded node agents**; the hourly pace of message notices works with central upgraded alone.
+- **A retry prompt that the node refuses no longer counts as a retry.** It is sent again after
+  `usage_limit_failure_retry_after_minutes`; after three refusals control is told. One that may or may not have been
+  delivered stays counted and is not sent again, so a prompt that did arrive is not repeated. Works with central upgraded
+  alone.
+- **Control is told once when a run stays stopped at an error and SpaceMan won't continue it**, whatever the error, also
+  when retries are off. Nothing is sent while a retry, a usage-limit wait, a restart or an account switch is pending. Works
+  with central upgraded alone.
+- **A run stopped by a 401 is no longer silent (ADR-0128).** Claude Code reports it as `blocked` at its sign-in prompt, not
+  as `error`, so a run with no account to move (through a gateway, or with its failure class lost) was told to nobody.
+  Control is now told once. Nothing is typed into the run, and a permission prompt, a question or a dialog is not
+  announced. An account switch the 401 armed no longer waits up to 10 minutes: the run is parked at once, and so it is on a
+  node drained with `park`. Works with central upgraded alone.
+- **Operators are told when the control run stays stopped at an error (ADR-0128)** or at its sign-in prompt, once per
+  stopped turn, as a message to operators. Works with central upgraded alone.
+- **A control that was replaced while parked at a usage limit no longer blocks control.** If you launched another control
+  while one waited for its limit to reset, SpaceMan didn't start control for new work once the new one stopped, and at the
+  reset it resumed the old session. Once the new control is running, the old wait now ends as superseded; waits already
+  left open this way no longer block or resume. A parked control that nobody replaced, or whose replacement failed to
+  start, is brought back as before. Works with central upgraded alone.
+- The logs of a refused input or interrupt show the node's reason (as `refusal`) instead of `[REDACTED]`, when it is one of
+  its fixed texts. Central's log needs only central upgraded; the node's log needs the upgraded agent.
+- A stopped run's page no longer scrolls sideways on a phone: the role, state and account in the run header wrap, and a
+  long account name is shortened. Works with central upgraded alone.
+- The usage table on a run page is no longer cut off on a phone; it scrolls sideways in its own box. Works with central
+  upgraded alone.
 
 ## [0.1.30] - 2026-12-23
 
@@ -3465,7 +3476,8 @@ First release candidate (pre-release; not production-ready, see docs/RELEASE_REA
 - Product contract (`docs/GOAL.md`), architectural decisions, execution plan, requirement traceability matrix and verified dependency
   contracts for herdr-core, Pulse, go-pulse-github, Porch, Hallpass, Claude Code and Codex.
 
-[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.30...HEAD
+[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.31...HEAD
+[0.1.31]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.30...v0.1.31
 [0.1.30]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.29...v0.1.30
 [0.1.29]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.28...v0.1.29
 [0.1.28]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.27...v0.1.28
