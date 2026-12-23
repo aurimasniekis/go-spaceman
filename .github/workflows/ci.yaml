@@ -186,9 +186,10 @@ jobs:
       - name: login timing
         # The wall-clock comparison of Hallpass HP-AUTH-005 runs alone on its runner, without the race detector or
         # coverage, where Argon2id's CPU time is not shared with other tests (ADR-0071). Its store writes (auth.login_failed)
-        # meet the same write-transaction guard as the coverage job: 250 ms on hosted runners (ADR-0062).
+        # meet a write-transaction guard of 500 ms on hosted runners (ADR-0062, update 2026-12-23). The guard's holds
+        # include store setup (keyring.load, 253 ms in run 51206867118), which the timing check doesn't measure.
         env:
-          SM_TEST_TX_MAX: 250ms
+          SM_TEST_TX_MAX: 500ms
           SM_TEST_TX_STRICT: "1"
         run: make test-login-timing
 

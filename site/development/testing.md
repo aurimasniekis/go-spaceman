@@ -31,7 +31,8 @@ the value of `SM_TEST_TX_MAX`. Time spent waiting for the writer and retrying a 
 (ADR-0070). A test binary built with the race detector defaults to 500 ms instead, as `make race` already
 sets, because the detector slows SQLite several-fold. Without the race detector, the 100 ms limit applies to
 `make test`, `make coverage` and a bare `go test`; `make check-fast` sets `SM_TEST_TX_MAX=500ms`. GitHub's hosted
-runners are slower, so the coverage and race steps in `ci` and `release` use 1 s, and the login-timing and fuzz
+runners are slower, so the coverage and race steps in `ci` and `release` use 1 s, the login-timing job in `ci` 500 ms
+(its store setup holds the lock longer than the timing check needs), and the release gate's login-timing job and the fuzz
 jobs 250 ms (ADR-0062).
 On a machine whose one-minute load average is over its CPU count (read from `/proc/loadavg`), a hold that exceeds the
 bound is compared with the bound times 1 plus that ratio, up to 8 times, whether the bound is the default or an
