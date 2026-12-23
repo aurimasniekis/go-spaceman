@@ -229,6 +229,39 @@ UPDATE runs SET failure_at = sqlc.arg(now) WHERE id = sqlc.arg(id) AND failure =
 UPDATE runs SET failure_retries = failure_retries + 1, failure_at = NULL, version = version + 1, updated_at = sqlc.arg(now)
 WHERE id = sqlc.arg(id) AND failure = sqlc.arg(failure) AND failure_at = sqlc.arg(failure_at) AND failure_retries = sqlc.arg(retries);
 
+-- A retry prompt of a run's current episode was not delivered (the node refused it, or it was never typed): it doesn't
+-- count as a retry. With again = 1 the failure's idle time starts again, so the prompt is tried once more.
+-- name: UndoRunFailureRetry :execrows
+UPDATE runs SET failure_retries = failure_retries - 1, version = version + 1, updated_at = sqlc.arg(now),
+  failure_at = CASE WHEN CAST(sqlc.arg(again) AS INTEGER) = 1 THEN sqlc.arg(now) ELSE failure_at END
+WHERE id = sqlc.arg(id) AND failure_retries > 0 AND failure_since IS NOT NULL AND failure_since <= CAST(sqlc.arg(queued_at) AS INTEGER);
+
+-- The commands of a node whose idempotency key is in [from_key, to_key), oldest first: a run's retry prompts at one
+-- turn (their keys start with the run and the turn). Uses the unique (node_id, idempotency_key) index.
+-- name: ListNodeCommandsByKeyRange :many
+SELECT id, state, created_at, acked_at FROM node_commands
+WHERE node_id = sqlc.arg(node_id) AND idempotency_key >= sqlc.arg(from_key) AND idempotency_key < sqlc.arg(to_key)
+ORDER BY created_at, id;
+
+-- Live runs stopped at an API error that nothing is about to move and control has not been told about (ADR-0128): at
+-- status error, or idle at a transient class whose retry prompt was sent. Left out: a run at a usage limit, parked,
+-- restarting or with an armed account switch, control's own run, and one control was told about: at this turn
+-- (fleet.RunErrorKey) or, for a refused account, since the class was stored (control's account-failure message).
+-- run_id narrows it to one run ('' = all).
+-- name: ListUncontinuedRuns :many
+SELECT r.* FROM runs r
+WHERE r.observed IN ('starting', 'running', 'stopping') AND r.observed = 'running' AND r.desired = 'running'
+  AND r.limit_kind = '' AND r.kind <> 'control'
+  AND (r.status = 'error' OR (r.status IN ('idle', 'done') AND r.failure IN ('overloaded', 'server_error') AND r.failure_at IS NULL))
+  AND (CAST(sqlc.arg(run_id) AS TEXT) = '' OR r.id = CAST(sqlc.arg(run_id) AS TEXT))
+  AND NOT EXISTS (SELECT 1 FROM account_switches s WHERE s.from_run_id = r.id AND s.state = 'pending')
+  AND NOT EXISTS (SELECT 1 FROM limit_waits w WHERE w.run_id = r.id AND w.state IN ('waiting', 'resuming'))
+  AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.space_id = r.space_id AND m.from_kind = 'system' AND m.from_id = ''
+    AND m.dedup_key = 'run-error:' || r.id || ':' || r.turn)
+  AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.space_id = r.space_id AND m.from_kind = 'system' AND m.from_id = ''
+    AND m.dedup_key = 'account-failure:' || r.id || ':' || r.failure AND m.created_at >= r.failure_at)
+ORDER BY r.id LIMIT sqlc.arg(lim);
+
 -- A space's waiting waits not yet due that a pool change could wake (an account limit's, not put off for another reason): a pool change (an account bound, enabled, added to a role pool or its hold
 -- cleared) may let them resume now (ADR-0090 amendment, pool widening).
 -- name: ListWaitingLimitWaitsInSpace :many

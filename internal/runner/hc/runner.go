@@ -208,7 +208,8 @@ func (r *Runner) Interrupt(ctx context.Context, id string) (string, error) {
 }
 
 // Send pastes text and presses Enter. With GateIdle it types only while the program takes a notice
-// (runner.Status.TakesNotice): it reports idle or done, or works only on background tasks after a finished turn.
+// (runner.Status.TakesNotice): it reports idle or done, works only on background tasks after a finished turn, or is a
+// Claude Code whose turn stopped with an API error (error).
 // GateQueued also types while Claude Code works with no kind (runner.Status.TakesQueuedNotice, ADR-0110): Claude Code
 // queues input typed during a turn.
 //
@@ -235,12 +236,12 @@ func (r *Runner) Send(ctx context.Context, id, text string, gate runner.Gate) er
 	switch {
 	case gerr != nil:
 		return mapErr(err)
+	case !p.Status.Accepts(gate):
+		return mapErr(err)
 	case p.Status.TakesNotice():
 		delete(params, "if")
-	case gate == runner.GateQueued && p.Status.TakesQueuedNotice():
+	default: // GateQueued into a Claude Code turn
 		params["if"] = "working"
-	default:
-		return mapErr(err)
 	}
 	return mapErr(r.call(ctx, "terminal.send", params, nil))
 }

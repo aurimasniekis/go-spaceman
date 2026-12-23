@@ -64,9 +64,13 @@ func Classify(s Status) Status {
 }
 
 // TakesNotice reports whether an idle-gated notice may be typed for a program with this status: it is idle, done (a
-// finished turn waiting for input), or working only on background tasks after a finished turn (KindBackground).
+// finished turn waiting for input), working only on background tasks after a finished turn (KindBackground), or Claude
+// Code at error: its turn stopped with an API error and it waits at its prompt for a message to try again
+// (docs/contracts/harnesses.md, "A turn that stops with an API error"; ADR-0128). A dialog is reported as blocked, never
+// as error. What another harness's error means is not verified, so it takes nothing.
 func (s Status) TakesNotice() bool {
-	return s.State == "idle" || s.State == "done" || s.State == "working" && s.Kind == KindBackground
+	return s.State == "idle" || s.State == "done" || s.State == "working" && s.Kind == KindBackground ||
+		s.State == "error" && s.Kind == "" && s.App == "claude-code"
 }
 
 // TakesQueuedNotice reports whether a notice may be typed while the program is in the middle of something: Claude Code
@@ -90,6 +94,18 @@ const (
 	// GateQueued also types while a Claude Code program works with no kind (Status.TakesQueuedNotice, ADR-0110).
 	GateQueued
 )
+
+// Accepts reports whether input gated by g may be typed for a program with this status. It is the one predicate of the
+// gate: hc.Runner and the fake runner of the tests both decide with it.
+func (s Status) Accepts(g Gate) bool {
+	switch g {
+	case GateNone:
+		return s.State != "blocked"
+	case GateQueued:
+		return s.TakesNotice() || s.TakesQueuedNotice()
+	}
+	return s.TakesNotice()
+}
 
 // Process is one supervised terminal.
 type Process struct {

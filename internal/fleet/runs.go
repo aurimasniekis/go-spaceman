@@ -567,6 +567,11 @@ var ErrLimitWaiting = apperr.New(apperr.CodePrecondition, "the run is waiting fo
 // QueueNotice queues safe (idle-gated) input for a running run inside the caller's transaction and returns the
 // command ID; the node refuses it while the program is busy (SM-COMM-003). Call KickRun after the commit.
 func (svc *Service) QueueNotice(ctx context.Context, tx *store.Tx, runID, text string, working bool) (string, error) {
+	return svc.queueNotice(ctx, tx, runID, text, "notice:"+ids.New(ids.Message), working)
+}
+
+// queueNotice is QueueNotice with the command's idempotency key, which tells the kinds of notices apart.
+func (svc *Service) queueNotice(ctx context.Context, tx *store.Tx, runID, text, key string, working bool) (string, error) {
 	r, err := tx.Q.GetRun(ctx, runID)
 	if err != nil {
 		return "", err
@@ -581,7 +586,7 @@ func (svc *Service) QueueNotice(ctx context.Context, tx *store.Tx, runID, text s
 	if err := refuseIfTakenOver(ctx, tx, r.ID); err != nil {
 		return "", err
 	}
-	return svc.queueCommandID(ctx, tx, r.NodeID, r.SpaceID, r.ID, r.Generation, proto.CmdInput, "notice:"+ids.New(ids.Message),
+	return svc.queueCommandID(ctx, tx, r.NodeID, r.SpaceID, r.ID, r.Generation, proto.CmdInput, key,
 		// working: the node may also type it into a Claude Code turn, which queues it (ADR-0110); only Claude Code is verified.
 		proto.InputPayload{Text: text, Working: working && r.Harness == "claude-code"})
 }
@@ -1186,7 +1191,10 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 			return err
 		}
 		// A report that advances the turn counter is when the turn ended: the evidence below is ordered after it.
-		if int64(min(rep.Turn, math.MaxInt64)) > r.Turn { //nolint:gosec // saturated
+		// So is a report that the run stopped at an error, whose turn count may follow in a later report (ADR-0128).
+		turnEnded := int64(min(rep.Turn, math.MaxInt64)) > r.Turn //nolint:gosec // saturated
+		stopped := !ended(rep.State) && rep.Status == "error" && (r.Status != rep.Status || r.Observed != rep.State || turnEnded)
+		if turnEnded || stopped && r.Status != rep.Status {
 			if err := tx.Q.SetRunTurnEnded(ctx, db.SetRunTurnEndedParams{Now: sql.NullInt64{Int64: tx.NowMicros(), Valid: true}, ID: r.ID}); err != nil {
 				return err
 			}
@@ -1213,6 +1221,12 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 		becameIdle = !ended(rep.State) && (rep.Status == "idle" || rep.Status == "done") && (r.Status != rep.Status || r.Observed != rep.State || limitCleared)
 		takesNotice = !ended(rep.State) && rep.Status == "working" && rep.StatusKind == proto.StatusKindBackground &&
 			(r.Status != rep.Status || r.StatusKind != rep.StatusKind || r.Observed != rep.State || limitCleared)
+		// A run stopped at an error is at its prompt too: messages may be noticed, its retry prompt falls due, and if
+		// nothing continues it control is told (ADR-0128).
+		if stopped || !ended(rep.State) && rep.Status == "error" && limitCleared {
+			takesNotice = true
+			tx.AfterCommit(svc.wakeDeadlines)
+		}
 		justEnded = ended(rep.State) && !ended(r.Observed)
 		// A run that turns idle at a transient API error is due for its retry prompt after a while (ADR-0111).
 		if stored := r.Failure; becameIdle && (TransientFailureClass(stored) && !failureChanged || failureChanged && TransientFailureClass(failure)) {

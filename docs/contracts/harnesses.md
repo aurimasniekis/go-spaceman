@@ -810,6 +810,27 @@ the node's scan lock and journaled. Tests: `TestLimitScanPassesOverBudget` and
   and `script`). It covers the status line only; a live `StopFailure` was not triggered (it needs an API error), so that
   hook is *tested (simulated)*, not externally verified.
 
+## A turn that stops with an API error (2.1.357 with herdr-core 0.1.17, live, 2026-12-23)
+
+Isolated core, interactive session, a local fake Messages API that answered with scripted errors, `CLAUDE_CODE_MAX_RETRIES=0`,
+`--permission-mode default`, no model and no credentials. By hand; no test covers it. Status as `hc get` showed it:
+
+| Case | Reported status | Program |
+|---|---|---|
+| 500, 529 or 400 | `error`, no kind, `msg` "API Error: 500 …" | at its prompt, with the placeholder "Send a message to try again" (seen for the 500) |
+| 500 while a background shell runs | `error`, not the "still running" wording | at its prompt |
+| 401 | `blocked`, kind `auth`, `msg` "Please run /login · …" | prompt with "Once fixed, send a message" |
+| permission dialog, in a later turn | `blocked`, kind `permission` | at the dialog |
+| `/model` opened by hand at `error` | still `error` | in the menu |
+
+- **`error` means the turn is over and the program waits for input.** The turn counter advances as for a finished turn. Text plus
+  Enter started a new turn that reached the API with the text, and the status then went to `done`.
+- **`msg` holds the error's text**, which can name the gateway's address. SpaceMan doesn't report it to central.
+- A menu a person opened is not visible in the status, at `error` as at `done`.
+- **Codex:** what it reports after an API error is not verified, so its `error` takes no automated input.
+- The StopFailure hook was not part of this check (K-18).
+→ ADR-0128.
+
 ## Startup dialogs (2.1.328, live, no credentials, 2026-11-19)
 
 Seen in an isolated herdr-core (herdr-core.md S-8) and kept as fixtures in `internal/dialog/testdata`; the registry of

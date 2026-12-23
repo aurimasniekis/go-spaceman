@@ -260,3 +260,12 @@ Consequences for the design (docs/plans/2026-12-22-agent-restart-keeps-runs.md):
 - **A surviving holder restarts a dead core on its own, with no client command: about 3 s after the first kill, then backing off (see the table).** S-9 assumed a core only comes back through `hc server start`. The runner host (T4) may rely on its own restart, but it must not depend on a holder never starting a core. A surviving holder restarts a dead core on its own, with the same core ID (checked on 0.1.17). The runner host normally starts it first (after about 1.6 s) and otherwise connects to the holder's core; starting twice leaves one core. No change to the host lock or `EnsureCore` is needed. The core may run the holder's older binary. For G6 (`EnsureCore`): an agent in `external` mode can find a core that a holder started with a different binary.
 - The 0.1.23 core keeps the core ID of the 0.1.17 core it replaced.
 - A holder never switches to a newer binary: each holder keeps the binary it was started with, which is why the old holder's programs survived.
+
+### S-13: `terminal.send` to a program at `error` (2026-12-23, hc 0.1.17, Linux, isolated core)
+Method: Claude Code against a scripted local API (harnesses.md, "A turn that stops with an API error"), `hc send` by hand.
+- **`if: idle` and `if: working` are refused:** `status_mismatch`, "t1 is error, not idle", "nothing was typed".
+- **Without `if` the text is typed** and starts a turn: `{"started":true,"status":"error","turn":1}`.
+- **Only `blocked` is refused without `if`** (`permission` and `auth` seen), unless `force`. `hc --skill` says the same: "`error`: read why, then
+  send or kill".
+- The turn counter advances when a working program reports `error`.
+→ ADR-0128: the gate sends ungated to a Claude Code at `error`, as it does at `done`.

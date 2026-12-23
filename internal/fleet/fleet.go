@@ -92,8 +92,9 @@ type Options struct {
 	// was idle: pending deliveries can go out.
 	OnRunIdle func(runID string)
 	// OnRunTakesNotice is called after a run's program started waiting at its prompt for background tasks (status
-	// working, kind proto.StatusKindBackground, ADR-0100): notices can go out, although the run is still working for
-	// everything else (control's idle stop is not armed).
+	// working, kind proto.StatusKindBackground, ADR-0100) or because its turn stopped at an API error (status error,
+	// ADR-0128): notices can go out, although the run doesn't count as idle for anything else (control's idle stop is
+	// not armed).
 	OnRunTakesNotice func(runID string)
 	// OnRunDialog is called after the commit that recorded a run waiting at a dialog SpaceMan does not answer
 	// (ADR-0102), once per occurrence: control and the operators are told, with the excerpt. Nil: nobody is told.
@@ -113,8 +114,9 @@ type Options struct {
 	// StopFailure class (ADR-0111), with what SpaceMan did about it, so control (and, when no account could take the
 	// run, the space's people) is told once. Nil: nobody is told.
 	OnAccountFailureTx func(ctx context.Context, tx *store.Tx, ev AccountFailureEvent) error
-	// OnRunFailureTx is called inside the report transaction when control should hear about a run's failure class once:
-	// retries of a transient API error ran out, or a class needs a person (ADR-0111). Nil: nobody is told.
+	// OnRunFailureTx is called when control should hear about a run's failure once: inside the report transaction when
+	// retries of a transient API error ran out or a class needs a person (ADR-0111), and from the deadline loop, in a
+	// transaction of its own, when a run stays stopped at an error (ADR-0128). Nil: nobody is told.
 	OnRunFailureTx func(ctx context.Context, tx *store.Tx, ev RunFailureEvent) error
 	// RepointTaskTx points a parked run's task at the run that resumed it, inside the launch transaction; false when the
 	// task is no longer the parked run's (the resume is then given up). Nil: tasks are not touched.

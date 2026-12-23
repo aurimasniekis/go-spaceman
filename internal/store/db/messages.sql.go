@@ -548,7 +548,7 @@ const listNoticeCandidates = `-- name: ListNoticeCandidates :many
 SELECT id, space_id, kind, role, instance_id, harness, status, status_kind, turn, coalesce(started_at, created_at) AS since FROM runs
 WHERE desired = 'running' AND observed = 'running' AND limit_kind = ''
   AND (status IN ('idle', 'done') OR (status = 'working' AND status_kind = 'background')
-    OR (status = 'working' AND status_kind = '' AND harness = 'claude-code'))
+    OR (status IN ('working', 'error') AND status_kind = '' AND harness = 'claude-code'))
 `
 
 type ListNoticeCandidatesRow struct {
@@ -567,7 +567,8 @@ type ListNoticeCandidatesRow struct {
 // A candidate's program takes a notice (runner.Status.TakesNotice): it is idle or done, or it reports working only
 // because background tasks still run after its turn finished (status_kind 'background', ADR-0100), or it is a Claude
 // Code run in the middle of a turn (working, no kind), which the notifier keeps only where the space's
-// notice_while_working is on (ADR-0110: the notice is queued into the turn). A run waiting for
+// notice_while_working is on (ADR-0110: the notice is queued into the turn), or a Claude Code run whose turn stopped
+// with an API error (error: it is at its prompt, ADR-0128). A run waiting for
 // its usage limit to reset (limit_kind set) is no candidate: a notice would start a turn that fails at once. Its items
 // wait for the clear (ADR-0079 decision 3).
 func (q *Queries) ListNoticeCandidates(ctx context.Context) ([]ListNoticeCandidatesRow, error) {

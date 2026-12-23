@@ -9,6 +9,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/agenttools"
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
 	"github.com/aurimasniekis/go-spaceman/internal/obs"
+	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 )
@@ -83,7 +84,8 @@ func (sv *Supervisor) OnAccountFailureTx(ctx context.Context, tx *store.Tx, ev f
 
 // OnRunFailureTx tells control once about a run's failure class that SpaceMan won't handle itself (fleet
 // OnRunFailureTx, ADR-0111): a transient API error that came back after its last retry prompt (once per episode), or a
-// class that needs a person (once per run, class and turn). Control's own run isn't told about itself.
+// class that needs a person (once per run, class and turn), or a run that stays stopped at an error (once per run and
+// turn, ADR-0128). Control's own run isn't told about itself.
 func (sv *Supervisor) OnRunFailureTx(ctx context.Context, tx *store.Tx, ev fleet.RunFailureEvent) error {
 	r := ev.Run
 	if r.Kind == agenttools.KindControl {
@@ -109,11 +111,44 @@ func (sv *Supervisor) OnRunFailureTx(ctx context.Context, tx *store.Tx, ev fleet
 		body = fmt.Sprintf("Run %s (%s, %s) stopped because the provider asks for a verification (StopFailure %s), which only a person can do. "+
 			"SpaceMan does not hold the account or move the run. The run stays idle; ask an operator to complete the verification for its "+
 			"account, then message the run to continue.%s", r.ID, r.Kind, r.Role, ev.Class, limitTask(ctx, tx, r.ID))
+	case fleet.FailureRetryRefused, fleet.FailureRetryNoEffect, fleet.FailureRetriesOff, fleet.FailureNotRetried:
+		key = fleet.RunErrorKey(r.ID, r.Turn)
+		subject = fmt.Sprintf("%s run stopped at an API error and is not continued", r.Role)
+		class := "no StopFailure class was reported"
+		if ev.Class != "" {
+			class = "StopFailure " + ev.Class
+		}
+		body = fmt.Sprintf("Run %s (%s, %s) stopped at an API error (%s) at %s, and SpaceMan will not continue it: %s. The run stays at its "+
+			"prompt. Look at its terminal, then message the run to continue, restart it, or stop it.%s%s", r.ID, r.Kind, r.Role, class,
+			ev.Since.Format(time.RFC3339), uncontinuedText(ev), uncontinuedHint(ev), limitTask(ctx, tx, r.ID))
 	default:
 		return nil
 	}
 	_, err := sv.msgs.NotifyControlTx(ctx, tx, r.SpaceID, key, subject, body)
 	return err
+}
+
+// uncontinuedText says why SpaceMan won't continue a run that stopped at an error (ADR-0128). The refusal is one of the
+// fixed texts of proto.KnownRefusal.
+func uncontinuedText(ev fleet.RunFailureEvent) string {
+	switch ev.Why {
+	case fleet.FailureRetryRefused:
+		return fmt.Sprintf("its node refused the retry prompt %d time(s) (last reason: %s)", ev.Refused, ev.Refusal)
+	case fleet.FailureRetryNoEffect:
+		return "a retry prompt was sent to it, but no new turn started"
+	case fleet.FailureRetriesOff:
+		return "retries of temporary API errors are off in this space (usage_limit_failure_retry_after_minutes is 0)"
+	}
+	return "this error is not one it retries"
+}
+
+// uncontinuedHint adds what a refused prompt can mean for the messages control sends next.
+func uncontinuedHint(ev fleet.RunFailureEvent) string {
+	if ev.Why != fleet.FailureRetryRefused || ev.Refusal != proto.RefusedBusy {
+		return ""
+	}
+	return " A node agent older than this SpaceMan refuses all automated input to a run stopped at an error, so messages don't wake the " +
+		"run either until that agent is upgraded: restart the run instead, or ask an operator to type into its terminal."
 }
 
 // accountFailureWaitTx tells control about the wait that moves a run off an account that refused it (ADR-0111): once,

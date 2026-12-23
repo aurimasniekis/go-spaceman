@@ -349,6 +349,10 @@ func TestSendIdleGateFallback(t *testing.T) {
 	}{
 		{"done", map[string]any{"state": "done", "app": "claude-code"}, runner.GateIdle, true, nil},
 		{"background", map[string]any{"state": "working", "app": "claude-code", "msg": "2 shells, 1 monitor still running"}, runner.GateIdle, true, nil},
+		{"error", map[string]any{"state": "error", "app": "claude-code", "msg": "API Error: 500"}, runner.GateIdle, true, nil},
+		{"error, other app", map[string]any{"state": "error", "app": "codex"}, runner.GateIdle, false, nil},
+		{"error, no app", map[string]any{"state": "error"}, runner.GateIdle, false, nil},
+		{"queued: error", map[string]any{"state": "error", "app": "claude-code"}, runner.GateQueued, true, nil},
 		{"working", working, runner.GateIdle, false, nil},
 		{"working-other-app", map[string]any{"state": "working", "app": "codex", "msg": "1 shell still running"}, runner.GateIdle, false, nil},
 		{"blocked", map[string]any{"state": "blocked", "app": "claude-code", "kind": "permission"}, runner.GateIdle, false, nil},

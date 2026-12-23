@@ -390,10 +390,16 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   run's next turn start, at least 30 s after a clean turn; a StopFailure class that is lost on the way (bridge down, node
   restarted) makes a failed turn of a never-refused run look clean. If Claude Code exits after such an error instead of staying idle, the armed switch is
   cancelled with the run and the run is not resumed elsewhere (the hold still protects other launches).
-- **Transient API errors get a retry prompt, simulated only (ADR-0111, K-18).** A run idle at `overloaded` or
+- **Transient API errors get a retry prompt (ADR-0111, ADR-0128, K-18).** A run stopped at `overloaded` or
   `server_error` gets one fixed prompt after `usage_limit_failure_retry_after_minutes`, at most two per episode, then
-  control is told. Whether a typed prompt continues the stopped turn in a real session is unverified. The job reads at
-  most 200 runs per round; a run whose prompt is refused (a takeover) waits the full time again.
+  control is told. That a typed prompt starts a new turn is verified live against a scripted API only, not after a
+  provider's real error. The job reads at most 200 runs per round; a run whose prompt is refused waits the full time again,
+  and after three refusals by its node control is told.
+- **An older node agent never types into a run stopped at an error (ADR-0128).** An agent up to v0.1.30 refuses the retry prompt
+  and every message notice there. Central notices the refusals and tells control, but only upgrading the agent lets the
+  prompt and the messages reach the run.
+- **A control run that stays stopped at an error is told to nobody (ADR-0128).** It gets the retry prompts and message notices
+  like any run, but the "not continued" message goes to control, so it is not sent about control itself.
 - **Pool-exhausted notices can be late.** A space at its open-action cap, or a crash in between, raises the notice
   later, within the hour; it is dropped once its window passes, never raised for a reset in
   the past.

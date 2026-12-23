@@ -290,15 +290,14 @@ func (f *Fake) Send(_ context.Context, id, text string, gate runner.Gate) error 
 	if !ok {
 		return runner.ErrNotFound
 	}
-	if gate != runner.GateNone && fp.p.Status.State == "working" && fp.p.Status.Kind != runner.KindBackground && // like hc.Runner.Send
-		(gate != runner.GateQueued || !fp.p.Status.TakesQueuedNotice()) {
+	if !fp.p.Status.Accepts(gate) { // the predicate hc.Runner.Send uses
 		return runner.ErrBusy
 	}
 	fp.inputs = append(fp.inputs, text)
 	return nil
 }
 
-// SetStatus changes a process's reported status. Like herdr-core, a working program that becomes idle or done has
+// SetStatus changes a process's reported status. Like herdr-core, a working program that becomes idle, done or error has
 // finished a turn.
 func (f *Fake) SetStatus(id, state string) {
 	f.SetStatusReport(id, runner.Status{State: state})
@@ -311,7 +310,7 @@ func (f *Fake) SetStatusReport(id string, s runner.Status) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if fp, ok := f.procs[id]; ok {
-		if fp.p.Status.State == "working" && (s.State == "idle" || s.State == "done") {
+		if fp.p.Status.State == "working" && (s.State == "idle" || s.State == "done" || s.State == "error") {
 			fp.p.Turn++
 		}
 		s.Reported = fp.p.Status.Reported
