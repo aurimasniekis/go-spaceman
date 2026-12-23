@@ -240,7 +240,7 @@ space on a node runs as the same user (see [known limitations](/reference/limita
 
 Each unit uses `KillMode=control-group`, so it takes all of its own processes with it. With the drop-in the two share one
 private `/tmp` and the runtime directory with the sockets. The one command that runs as root is the drop-in's
-`ExecStartPre=+… install-helper`: it only copies the agent's binary into `runner.helpers_dir`, which the agent and its
+`ExecStartPre=-+… install-helper`: it only copies the agent's binary into `runner.helpers_dir`, which the agent and its
 runs can read but not write.
 
 ## From source

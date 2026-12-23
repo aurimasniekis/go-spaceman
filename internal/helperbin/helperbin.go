@@ -283,8 +283,9 @@ func (r rules) checkFolder(folder *os.File) error {
 		return err
 	}
 	if err := r.ownedInfo(folder.Name(), info); err != nil {
-		return fmt.Errorf("refusing to install: %w. Name a folder that only root can write (--dir, or runner.helpers_dir "+
-			"in the configuration). For a folder that nothing else uses, as root run `chown root` and `chmod go-w` on %s; "+
+		return fmt.Errorf("refusing to install: %w. Use the real folder in runner.helpers_dir (not a symbolic link) that only root "+
+			"can write, and pass the same path to `install-helper --dir`: the agent only looks in runner.helpers_dir. "+
+			"For a folder that nothing else uses, as root run `chown root` and `chmod go-w` on %s; "+
 			"never on the agent's own data directory, which the agent and its runs need", err, folder.Name())
 	}
 	return nil
