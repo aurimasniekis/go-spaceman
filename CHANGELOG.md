@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 ### Fixed
 
 - A stopped run's page no longer scrolls sideways on a phone: the role, state and account in the run header wrap.
+- The usage table on a run page is no longer cut off on a phone; it scrolls sideways in its own box.
 
 ## [0.1.30] - 2026-12-23
 
