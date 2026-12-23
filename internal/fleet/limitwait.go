@@ -460,8 +460,9 @@ func activeTaskOf(ctx context.Context, tx *store.Tx, runID string) (string, erro
 // resumeFailedTx handles a resumed run that ended (failed, or exited) before its first turn: its --resume didn't work
 // (a session file gone or unreadable). It writes a new wait for the run that starts it again at once in a fresh
 // session with its original prompt, and control is told once. Only a resume that used a session gets this: a fresh
-// start that fails is an ordinary failure, so a wait gets at most one fresh retry. A run whose task is already finished
-// gets none: nothing is left to resume, and control is told nothing.
+// start that fails is an ordinary failure, so a wait gets at most one fresh retry. A worker gets one only while its task
+// is still one a resume carries on (resumableTask), or when it never had a task: otherwise (finished, handed back, back
+// in the queue or no longer its own) no retry is written, and control gets only the ordinary run-ended message.
 func (svc *Service) resumeFailedTx(ctx context.Context, tx *store.Tx, r db.Run) error {
 	prev, err := tx.Q.GetLimitWaitResumedInto(ctx, db.GetLimitWaitResumedIntoParams{SpaceID: r.SpaceID, NewRunID: r.ID})
 	if errors.Is(err, sql.ErrNoRows) || err == nil && prev.SessionID == "" {
@@ -474,18 +475,22 @@ func (svc *Service) resumeFailedTx(ctx context.Context, tx *store.Tx, r db.Run) 
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if _, finished, err := parkTaskOf(ctx, tx, r); err != nil || finished {
+	taskID, _, err := parkTaskOf(ctx, tx, r) // "" for a control run
+	if err != nil {
 		return err
+	}
+	if taskID != "" {
+		if t, err := tx.Q.GetTask(ctx, taskID); err != nil || !resumableTask(t.Status, prev.Cause) {
+			return err
+		}
+	} else if prev.TaskID != "" {
+		return nil // the task it was resumed with is no longer its own
 	}
 	now := tx.Now.UnixMicro()
 	w := db.LimitWait{ID: ids.New(ids.LimitWait), SpaceID: r.SpaceID, RunID: r.ID, RunKind: r.Kind, Role: r.Role, NodeID: r.NodeID,
 		InstanceID: r.InstanceID, Harness: r.Harness, LaunchJson: prev.LaunchJson, UsageLimitID: prev.UsageLimitID, ResumeAt: now,
-		ReleaseAt: prev.ReleaseAt, State: WaitWaiting, Attempts: prev.Attempts, Cause: prev.Cause, Version: 1, CreatedAt: now, UpdatedAt: now}
-	if r.Kind != "control" {
-		if w.TaskID, err = activeTaskOf(ctx, tx, r.ID); err != nil {
-			return err
-		}
-	}
+		ReleaseAt: prev.ReleaseAt, State: WaitWaiting, Attempts: prev.Attempts, Cause: prev.Cause, Version: 1, CreatedAt: now, UpdatedAt: now,
+		TaskID: taskID}
 	// A switch's resume that failed starts fresh on the account it moved to (ADR-0090 §3.4 step 5), not the old one.
 	if prev.SwitchToAccountID != "" {
 		var spec LaunchSpec

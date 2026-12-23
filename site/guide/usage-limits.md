@@ -243,7 +243,8 @@ session and its task are kept, and a **wait** brings it back.
   run limit, or the account is still held. A resume never stops another run to make room. When the node connects again
   or the space resumes, waiting runs resume at once.
 - **If the resume fails** (the run ends before its first turn), SpaceMan tries once more in a fresh session with the
-  run's original prompt, and control is told. A run whose task is finished by then is not tried again.
+  run's original prompt, and control is told. A worker whose task is by then no longer running, or no longer its own, is
+  not tried again.
 - **If the space moved to another node** since, the conversation can't be carried over (sessions stay on their node):
   the run starts a fresh session there with its original prompt and a note, and control is told.
 - **After the maximum wait** (`usage_limit_max_wait_hours`, 7 days by default), SpaceMan gives up on a worker or
