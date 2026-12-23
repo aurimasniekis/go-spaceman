@@ -464,6 +464,13 @@ func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID st
 				return err
 			}
 		}
+		// After inTx: a resume has marked its own wait resumed by now, so only other controls' waits are still open. A
+		// refused launch rolls this back with the rest.
+		if in.Kind == "control" {
+			if err := svc.supersedeControlWaitsTx(ctx, tx, actor, spaceID); err != nil {
+				return err
+			}
+		}
 		if err := svc.record(ctx, tx, spaceID, "run", runID, "created", 1); err != nil {
 			return err
 		}

@@ -6478,6 +6478,18 @@
     next report would clear a real limit, and parked waits would resume, fail and clear in a loop until the real reset.
     The status line stays a source of resets and of the headroom gate (ADR-0090 decision 6) only.
   - **Operator.** Unchanged: a space operator clears their own space's hold and `account:write` clears every space's.
+- **Amendment (a replaced control's wait ends):** auto-start leaves a parked control to its wait, and the wait belonged
+  to the space, not to one control run. When a person launched another control while one was parked (for example on
+  another account), the old wait stayed open: once the new control stopped, work waiting for control started nothing
+  until the old reset, and then resumed the replaced instance's old session. Now:
+  - A control launch that isn't a wait's own resume (a resume, a switch or a switch-back) replaces the parked control:
+    its launch transaction cancels the space's open control waits as `superseded`, ending a switch tied to one and
+    auditing each with the launching actor. A refused launch rolls this back. A launch that is accepted and then fails
+    on the node has still replaced the old control: auto-start starts the newer instance.
+  - A control wait whose parked run is older than another control run of the space is stale (waits left open before
+    this rule): it doesn't hold auto-start back, and a resume of it is cancelled as `superseded`. No migration; such a
+    wait stays listed as waiting until its resume time or the next control launch.
+  - Auto-start logs once per wait that it leaves a parked control to it.
 
 ### ADR-0093 — A space role can be renamed in place; live references follow, history stays
 

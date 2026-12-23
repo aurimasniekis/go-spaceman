@@ -175,9 +175,24 @@ SELECT * FROM limit_waits WHERE state = 'resuming' AND updated_at < ? ORDER BY u
 -- name: NextLimitWaitRelease :one
 SELECT CAST(coalesce(min(release_at), 0) AS INTEGER) AS at FROM limit_waits WHERE state = 'waiting' AND release_at IS NOT NULL;
 
--- Waits a space's control is waiting in (autostart leaves control to its wait).
+-- The wait a space's control is parked in (autostart leaves control to its wait). A wait whose control was replaced, one
+-- with a control run newer than its parked run, parks nothing (ADR-0079): central before this rule left such waits open.
 -- name: GetActiveControlLimitWait :one
-SELECT * FROM limit_waits WHERE space_id = ? AND run_kind = 'control' AND state IN ('waiting', 'resuming') LIMIT 1;
+SELECT w.* FROM limit_waits w JOIN runs p ON p.id = w.run_id
+WHERE w.space_id = ? AND w.run_kind = 'control' AND w.state IN ('waiting', 'resuming')
+  AND NOT EXISTS (SELECT 1 FROM runs n WHERE n.space_id = w.space_id AND n.kind = 'control'
+    AND (n.created_at > p.created_at OR (n.created_at = p.created_at AND n.id > p.id)))
+ORDER BY w.created_at DESC, w.id DESC LIMIT 1;
+
+-- A space's open control waits: a control launch that isn't a wait's own resume supersedes them.
+-- name: ListActiveControlLimitWaits :many
+SELECT * FROM limit_waits WHERE space_id = ? AND run_kind = 'control' AND state IN ('waiting', 'resuming') ORDER BY created_at, id;
+
+-- The control runs of a space newer than the given one (its wait is stale when there is any).
+-- name: CountControlRunsAfter :one
+SELECT count(*) FROM runs p JOIN runs n ON n.space_id = p.space_id AND n.kind = 'control'
+  AND (n.created_at > p.created_at OR (n.created_at = p.created_at AND n.id > p.id))
+WHERE p.id = ?;
 
 -- Waits that were put off for a reason that has just gone (the node said hello, the space resumed) are due now.
 -- name: ListDeferredLimitWaits :many

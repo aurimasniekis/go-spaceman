@@ -83,7 +83,7 @@ const WAIT_REASON: Record<string, string> = {
   run_not_ended: 'the parked run has not ended yet',
   launch_failed: 'the launch was refused',
   interrupted: 'a resume was interrupted',
-  superseded: 'another run of the instance took over',
+  superseded: 'a newer run took over',
   task_moved: 'its task moved on',
   run_stopped: 'the run was stopped',
   space_archived: 'the space is archived',

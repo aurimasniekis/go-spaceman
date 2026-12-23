@@ -99,9 +99,10 @@ func TestWatchdogLimitedPastResetSkips(t *testing.T) {
 		{"limit cleared", `UPDATE runs SET limit_kind = '', limit_resets_at = NULL, limit_since = NULL WHERE id = 'run_ctl'`},
 		{"stopped control run", `UPDATE runs SET desired = 'stopped' WHERE id = 'run_ctl'`},
 		{"control run not observed running", `UPDATE runs SET observed = 'exited' WHERE id = 'run_ctl'`},
-		// A wait of an earlier control run: only ControlParked sees it (the space's control is parked).
-		{"wait of an earlier control run", `INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, desired, observed, status, launch_json, created_at, created_by, updated_at)
-			VALUES ('run_old', 'spc_a', 'nod_1', 1, 'control', 'control', 'claude-code', 'ins_c', 'stopped', 'exited', 'done', '{}', -1, 't', 0)` + "\x00" + `INSERT INTO limit_waits (id, space_id, run_id, run_kind, role, node_id, instance_id, harness, launch_json, resume_at, created_at, updated_at)
+		// A wait of another, newer control run: only ControlParked sees it (the space's control is parked). An older run's
+		// wait is stale, replaced by this run.
+		{"wait of a newer control run", `INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, desired, observed, status, launch_json, created_at, created_by, updated_at)
+			VALUES ('run_old', 'spc_a', 'nod_1', 1, 'control', 'control', 'claude-code', 'ins_c', 'stopped', 'exited', 'done', '{}', 9000000000000000, 't', 0)` + "\x00" + `INSERT INTO limit_waits (id, space_id, run_id, run_kind, role, node_id, instance_id, harness, launch_json, resume_at, created_at, updated_at)
 			VALUES ('lw_1', 'spc_a', 'run_old', 'control', 'control', 'nod_1', 'ins_c', 'claude-code', '{}', 0, 0, 0)`},
 		// A wait of this run that is not a control wait: only LimitWaitForRun sees it.
 		{"wait of this run", `INSERT INTO limit_waits (id, space_id, run_id, run_kind, role, node_id, instance_id, harness, launch_json, resume_at, created_at, updated_at)
