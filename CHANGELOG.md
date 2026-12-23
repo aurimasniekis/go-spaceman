@@ -6,9 +6,28 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+## [0.1.30] - 2026-12-23
+
+This release adds a runner host that keeps a node's runs through an agent restart, node drain, a restart of one run on purpose, a node worker capacity override from central, and deletion of ended agent instances' folders on the node. **Upgrade central and the node agents, central first.** The node protocol is minor 21 (v0.1.29 is 20). Central applies two forward-only migrations, 0082 and 0083, and the node journal applies 0012, so take a sealed backup first. The upgrade notes below say what changes for operators and API clients; the steps are in [Upgrade and rollback](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/upgrade.md#version-notes-v0130).
+
+### Upgrade notes
+
+- **Back up first, then upgrade central before the nodes.** Migrations are forward-only: central runs 0082 (a nullable column for the capacity override) and 0083 (three columns of node drain), and the node agent's journal runs 0012. An older binary refuses the migrated database, so going back means a restore.
+- **`instance_retention` is on by default, at 24 hours.** Once an agent runs v0.1.30 and central runs too, it deletes the folders of agent instances whose last run ended more than 24 hours ago. To keep every folder, set `instance_retention: 0` in the agent's configuration after you stop the old agent and before you start the new one (the first pass runs 10 to 20 minutes after the start). Don't set it while v0.1.29 can still start: that agent refuses the unknown key and does not start. Remove it on a rollback.
+- **The API field `capacity` now means the effective capacity:** the admin override when one is set, otherwise the value the agent reported. The reported value is `reported_capacity` and the override is `capacity_override`; a client that read `capacity` as the agent's own report should read `reported_capacity`.
+- **Upgrading a node from v0.1.29 ends its runs**, because that agent runs herdr-core itself. Drain the node so that its runs are parked and resume afterwards:
+  1. Upgrade central first.
+  2. Drain the node with `park` (`spaceman node drain <node> --mode park`) and wait until it has no live run. `park` leaves some runs alone: wait for them or stop them.
+  3. Upgrade the agent.
+  4. Lift the drain (`spaceman node undrain <node>`): the parked runs resume.
+
+  Only where the runs outlive the agent (for example, an agent run as a plain process) do they go on, and then their SpaceMan tool calls are refused (`unauthenticated run`) until each is restarted (**Restart** on the run page or `spaceman run restart <run>`).
+- **`runner.mode` stays `embedded` unless you set it.** The upgrade does not move a node to a runner host; set `runner.mode: external` only as the upgrade guide describes.
+- **Claude Code runs no longer copy the official plugin marketplace.** From the upgraded agent on, it sets `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1` in every run. Existing copies stay until their instance folder is removed.
+
 ### Added
 
-- **The node agent can restart without ending runs (ADR-0127).** The new `spaceman-agent runner-host` runs herdr-core, and so
+- **The node agent can restart without ending runs (ADR-0127, **security-relevant**).** The new `spaceman-agent runner-host` runs herdr-core, and so
   every run, in a unit or container of its own. With `runner.mode: external` the agent only connects to it: it waits while
   herdr-core is away and never starts one. The default stays `runner.mode: embedded`, where the agent runs herdr-core itself
   as before. **With `external`, stopping the agent no longer stops its runs at once:** they go on until the agent is back or
@@ -57,13 +76,14 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - **A node's worker capacity can be set from central.** Admins can override the capacity a node's agent reports, on the
   **Nodes** page or with `spaceman node set-capacity <node> <n>` and `clear-capacity` (1 to 256, audited). Admission,
   the control watchdog, the node list and the refusal messages use the override at once; a hello does not replace it,
-  and clearing it restores the reported value. Lowering it stops no running work. The node list's `capacity` is now the
+  and clearing it restores the reported value. The CLI refuses a value outside 1 to 256 before it sends it. Lowering it stops no running work. The node list's `capacity` is now the
   effective value, next to the new `reported_capacity` and `capacity_override`. Migration 0082 adds a nullable column;
   the node protocol and agents are unchanged.
 - **The node agent deletes the folders of ended agent instances (ADR-0126).** Every new instance leaves a folder with its
   harness configuration, caches and local transcripts on the node, and nothing removed it. **On by default:** once an
   instance's last run ended more than 24 hours ago, its folder is deleted. Set `instance_retention` in the node agent's
-  configuration to change that (1 hour to 1 year), or to 0 **before upgrading the agent** to keep every folder. The first
+  configuration to change that (1 hour to 1 year), or to 0 to keep every folder (when upgrading from v0.1.29, after you stop
+  the old agent, which refuses the key; see the upgrade notes). The first
   pass runs 10 to 20 minutes after the agent starts, then hourly. A
   pass deletes at most 50 folders, slowly and at idle I/O priority, so a backlog clears over several hours, and logs the
   folders and bytes removed. The node asks central first and keeps the folder on any doubt: instances that may run again,
@@ -79,7 +99,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   node agent now sets `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1` in every Claude Code run, and its launcher
   shim lets that one `CLAUDE_CODE_*` variable through. SpaceMan's skills are not affected, and a plugin a profile enables
   from that marketplace is still installed. Existing copies stay until their instance folder is removed. It takes effect
-  once the **node agent** is upgraded.
+  once the **node agent** is upgraded. The [Claude Code operator guide](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/claude-code.md)
+  says how to override the switch and how to enable a plugin, since installing one inside a fresh run fails.
 
 ### Fixed
 
@@ -93,11 +114,12 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   a restart it refused every tool call, hook and status line of a run it had adopted (`unauthenticated run`). It also
   forgot each space's disconnect policy and grace until central granted the lease again, so with central away too, runs
   were stopped as soon as the lease expired, and always by interrupt. The node's journal now keeps all three. Of a token it
-  stores only the SHA-256 hash, and drops that when the run ends. **When you upgrade a node:** the agent adds a journal
+  stores only the SHA-256 hash, and drops that when the run ends. The agent also logs a journal that it can't read on a tool call, where it used to refuse the call silently. **When you upgrade a node:** the agent adds a journal
   migration (0012), and an older agent cannot open the journal afterwards, so a rollback needs the journal snapshot from
   before the upgrade ([Upgrade and rollback](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/upgrade.md)).
-  Runs started by v0.1.29 or older keep running after the upgrade, but their SpaceMan tool calls are refused until each of
-  them is restarted (**Restart** on the run page or `spaceman run restart <run>`), because the old agent stored no hash.
+  Upgrading from v0.1.29 or older ends the node's runs where that agent runs herdr-core itself (the shipped unit, a single
+  container), so drain the node with `park` first (see the upgrade notes above). Runs that do outlive the old agent keep
+  running, but their SpaceMan tool calls are refused until each is restarted, because the old agent stored no hash.
   Central has no migration, and the node protocol is unchanged.
 - **The node agent survives a restart of herdr-core.** Its connection to herdr-core was opened once: when the core crashed
   or was restarted, the runs went on, but the agent could no longer see, stop, record or launch anything until it was
@@ -133,6 +155,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   the queue or taken from the run. For a task in review or blocked, control was told of a fresh start that never came.
   Such a run now gets no retry; an agent restart still retries a blocked task, and a planned restart one that is blocked
   or in review. Central only.
+
+- **`install-helper` names the folder to fix.** Its refusal now says to use the real folder named by `runner.helpers_dir` (not a symbolic link), and to pass the same path to `--dir`, since the agent only looks in `runner.helpers_dir`. Node agent only; no migration.
 
 ### Security
 
@@ -3409,7 +3433,8 @@ First release candidate (pre-release; not production-ready, see docs/RELEASE_REA
 - Product contract (`docs/GOAL.md`), architectural decisions, execution plan, requirement traceability matrix and verified dependency
   contracts for herdr-core, Pulse, go-pulse-github, Porch, Hallpass, Claude Code and Codex.
 
-[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.29...HEAD
+[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.30...HEAD
+[0.1.30]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.29...v0.1.30
 [0.1.29]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.28...v0.1.29
 [0.1.28]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.27...v0.1.28
 [0.1.27]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.26...v0.1.27

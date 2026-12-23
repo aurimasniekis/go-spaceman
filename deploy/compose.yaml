@@ -5,7 +5,10 @@
 # image contains (the spaceman-agent image is NOT agent-ready by itself; see containers.md for the operator-built
 # runtime image). Run nodes on their own hosts with systemd, or with an image you assembled.
 #
-# Quick start from this directory (images are not published by this project: build them first with `make image`):
+# Releases publish the image as docker.io/aurimasniekis/spaceman:<version>: set SM_IMAGE and SM_VERSION to use one, and
+# use that name instead of spaceman:local below.
+#
+# Quick start from this directory with a locally built image (`make image`):
 #
 #   1. Create the KEK on the Docker host, owned by the container user (UID 65532) and readable only by it:
 #        install -d -m 0700 secrets
