@@ -175,9 +175,15 @@ SELECT * FROM limit_waits WHERE state = 'resuming' AND updated_at < ? ORDER BY u
 -- name: NextLimitWaitRelease :one
 SELECT CAST(coalesce(min(release_at), 0) AS INTEGER) AS at FROM limit_waits WHERE state = 'waiting' AND release_at IS NOT NULL;
 
--- Waits a space's control is waiting in (autostart leaves control to its wait).
--- name: GetActiveControlLimitWait :one
-SELECT * FROM limit_waits WHERE space_id = ? AND run_kind = 'control' AND state IN ('waiting', 'resuming') LIMIT 1;
+-- A space's open control waits, oldest first (autostart leaves a parked control to its wait).
+-- name: ListActiveControlLimitWaits :many
+SELECT * FROM limit_waits WHERE space_id = ? AND run_kind = 'control' AND state IN ('waiting', 'resuming') ORDER BY created_at, id;
+
+-- The control runs of a space newer than the given one.
+-- name: ListControlRunsAfter :many
+SELECT n.* FROM runs p JOIN runs n ON n.space_id = p.space_id AND n.kind = 'control'
+  AND (n.created_at > p.created_at OR (n.created_at = p.created_at AND n.id > p.id))
+WHERE p.id = ? ORDER BY n.created_at, n.id;
 
 -- Waits that were put off for a reason that has just gone (the node said hello, the space resumed) are due now.
 -- name: ListDeferredLimitWaits :many

@@ -52,6 +52,7 @@ const (
 	WaitSpaceFull       = "space_full"
 	WaitAccountHeld     = "account_held"
 	WaitRunEnding       = "run_not_ended"
+	WaitControlStarting = "control_starting"
 	WaitLaunchFailed    = "launch_failed"
 	WaitInterrupted     = "interrupted"
 	WaitSuperseded      = "superseded"
@@ -575,6 +576,53 @@ func (svc *Service) settleWaitTx(ctx context.Context, tx *store.Tx, w db.LimitWa
 	return err
 }
 
+// controlRan reports whether the node ever reported the control run running. Only such a run replaces a parked control
+// (ADR-0079): until then the launch may still fail, and the parked control must keep its wait. A launch that fails, or
+// is stopped before it starts, gets a started_at too, in the very report that ends it.
+func controlRan(r db.Run) bool {
+	return r.StartedAt.Valid && r.EndReason != nodeStoppedBeforeStart &&
+		(r.Observed != proto.RunFailed || r.StartedAt.Int64 < r.EndedAt.Int64)
+}
+
+// controlSuccessors looks at the control runs newer than a parked one: whether any of them has run (the parked control
+// is replaced), and those that haven't.
+func controlSuccessors(ctx context.Context, q *db.Queries, runID string) (replaced bool, others []db.Run, err error) {
+	newer, err := q.ListControlRunsAfter(ctx, runID)
+	if err != nil {
+		return false, nil, err
+	}
+	for _, n := range newer {
+		if controlRan(n) {
+			replaced = true
+		} else {
+			others = append(others, n)
+		}
+	}
+	return replaced, others, nil
+}
+
+// supersedeControlWaitsTx gives up the open waits of control runs older than r, in the transaction of the report that
+// says r is running: r replaces them, so neither auto-start nor the reset must still wait for, or resume, the old one.
+func (svc *Service) supersedeControlWaitsTx(ctx context.Context, tx *store.Tx, actor audit.Actor, r db.Run) error {
+	waits, err := tx.Q.ListActiveControlLimitWaits(ctx, r.SpaceID)
+	if err != nil {
+		return err
+	}
+	for _, w := range waits {
+		newer, err := tx.Q.ListControlRunsAfter(ctx, w.RunID)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(newer, func(n db.Run) bool { return n.ID == r.ID }) {
+			continue
+		}
+		if err := svc.settleWaitTx(ctx, tx, w, WaitCancelled, WaitSuperseded, actor); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // deferWaitTx puts a wait off until at with a fixed reason. Every caller changes something (a due wait moves to a later
 // time, a woken one to now, a resuming one back to waiting), so a wait that isn't due is never written.
 func (svc *Service) deferWaitTx(ctx context.Context, tx *store.Tx, w db.LimitWait, at time.Time, reason string) error {
@@ -1033,6 +1081,19 @@ func resumableTask(status, cause string) bool {
 // reason and when to look again, or cancel when it never will.
 func (svc *Service) resumeCheckTx(ctx context.Context, tx *store.Tx, w db.LimitWait) (reason string, at time.Time, cancel bool, err error) {
 	now := tx.Now
+	// A newer control run that has run replaced the parked one (a wait central left open before it superseded waits). One
+	// still starting may yet fail: the wait is put off, never a second live control.
+	if w.RunKind == "control" {
+		replaced, others, err := controlSuccessors(ctx, tx.Q, w.RunID)
+		switch {
+		case err != nil:
+			return "", now, false, err
+		case replaced:
+			return WaitSuperseded, now, true, nil
+		case slices.ContainsFunc(others, func(n db.Run) bool { return Live(n.Observed) }):
+			return WaitControlStarting, now.Add(limitRetrySoon), false, nil
+		}
+	}
 	old, err := tx.Q.GetRun(ctx, w.RunID)
 	if err != nil {
 		return "", now, false, err
@@ -1170,6 +1231,24 @@ func (svc *Service) resume(ctx context.Context, actor audit.Actor, waitID string
 				return err
 			}
 		}
+		// Nor does a newer control that ended without ever running, which would otherwise keep that slot.
+		if w.RunKind == "control" {
+			_, others, err := controlSuccessors(ctx, tx.Q, w.RunID)
+			if err != nil {
+				return err
+			}
+			for _, o := range others {
+				if o.Desired == "stopped" {
+					continue
+				}
+				if _, err := tx.Q.SetRunDesired(ctx, db.SetRunDesiredParams{Desired: "stopped", UpdatedAt: tx.NowMicros(), ID: o.ID}); err != nil {
+					return err
+				}
+				if err := svc.record(ctx, tx, o.SpaceID, "run", o.ID, "updated", o.Version+1); err != nil {
+					return err
+				}
+			}
+		}
 		n, err := tx.Q.UpdateLimitWait(ctx, db.UpdateLimitWaitParams{State: WaitResuming, ResumeAt: w.ResumeAt, NewRunID: "", Attempts: w.Attempts,
 			LastError: w.LastError, Now: tx.NowMicros(), ID: w.ID, Version: w.Version})
 		if err != nil || n == 0 {
@@ -1221,6 +1300,21 @@ func (svc *Service) resume(ctx context.Context, actor audit.Actor, waitID string
 		if err != nil || cur.State != WaitResuming {
 			return err
 		}
+		// A control launched while this resume was on its way holds the control slot: until it has run, the parked control
+		// is not replaced.
+		if cancel && reason == WaitSuperseded && cur.RunKind == "control" {
+			replaced, others, err := controlSuccessors(ctx, tx.Q, cur.RunID)
+			if err != nil {
+				return err
+			}
+			if !replaced && len(others) > 0 {
+				next := tx.Now.Add(limitRetrySoon)
+				if manual {
+					next = time.UnixMicro(cur.ResumeAt)
+				}
+				return svc.deferWaitTx(ctx, tx, cur, next, WaitControlStarting)
+			}
+		}
 		if cancel {
 			return svc.settleWaitTx(ctx, tx, cur, WaitCancelled, reason, actor)
 		}
@@ -1241,6 +1335,8 @@ func waitReasonText(reason string) string {
 	switch reason {
 	case WaitRunEnding:
 		return "the parked run has not ended yet"
+	case WaitControlStarting:
+		return "another control run is starting"
 	case WaitSpacePaused:
 		return "the space is paused"
 	case WaitSpaceRelocating:
@@ -1443,14 +1539,31 @@ func (svc *Service) LimitWaitForRun(ctx context.Context, runID string) (*LimitWa
 	return &out, nil
 }
 
+// ControlWait returns the wait the space's control is parked in at a usage limit, or nil. A wait whose control was
+// replaced by a newer control run that has run doesn't count.
+func (svc *Service) ControlWait(ctx context.Context, spaceID string) (*LimitWait, error) {
+	waits, err := svc.s.R().ListActiveControlLimitWaits(ctx, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	for _, w := range slices.Backward(waits) {
+		replaced, _, err := controlSuccessors(ctx, svc.s.R(), w.RunID)
+		if err != nil {
+			return nil, err
+		}
+		if !replaced {
+			out := limitWaitFromRow(w)
+			return &out, nil
+		}
+	}
+	return nil, nil
+}
+
 // ControlParked reports whether the space's control is parked at a usage limit: its wait brings it back, so auto-start
 // leaves it alone.
 func (svc *Service) ControlParked(ctx context.Context, spaceID string) (bool, error) {
-	_, err := svc.s.R().GetActiveControlLimitWait(ctx, spaceID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	return err == nil, err
+	w, err := svc.ControlWait(ctx, spaceID)
+	return w != nil, err
 }
 
 // releaseReason is the status reason a released wait gives its task.

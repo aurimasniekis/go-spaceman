@@ -19,6 +19,11 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   the status `error` after such a turn, but the node refused all automated input there: the retry prompt never arrived, messages
   didn't wake the run, and nobody was told. The node now types both into a Claude Code run at `error`, and still never into a
   dialog. **This part needs upgraded node agents.**
+- **A control that was replaced while parked at a usage limit no longer blocks control.** If you launched another control while
+  one waited for its limit to reset, SpaceMan didn't start control for new work once the new one stopped, and at the reset it
+  resumed the old session. Once the new control is running, the old wait now ends as superseded; waits already left open
+  this way no longer block or resume. A parked control that nobody replaced, or whose replacement failed to start, is
+  brought back as before. Works with central upgraded alone.
 - **A refused retry prompt no longer counts as a retry.** It is sent again after `usage_limit_failure_retry_after_minutes`; after
   three refusals control is told. Works with central upgraded alone.
 - **Control is told once when a run stays stopped at an error and SpaceMan won't continue it**, whatever the error, also when

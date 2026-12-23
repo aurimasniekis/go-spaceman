@@ -49,6 +49,8 @@ type lifecycle struct {
 	// deferred holds back auto-start per space while the account control would use is held at a usage limit (ADR-0079
 	// decision 7), guarded by startMu.
 	deferred map[string]deferral
+	// parkedLogged is the wait per space that auto-start last logged holding back for, guarded by startMu.
+	parkedLogged map[string]string
 }
 
 // deferral is a space whose control start waits for a usage-limit hold: until its reset or its next probe.
@@ -73,7 +75,11 @@ func (sv *Supervisor) ControlWanted(ctx context.Context, spaceID string) {
 		return
 	}
 	// Control parked at its usage limit comes back through its wait, with its session, at the reset (ADR-0079).
-	if parked, err := sv.fl.ControlParked(ctx, spaceID); err != nil || parked {
+	if w, err := sv.fl.ControlWait(ctx, spaceID); err != nil {
+		sv.log.Warn("read control's usage-limit wait", slog.String("space.id", spaceID), obs.Err(err))
+		return
+	} else if w != nil {
+		sv.logParked(spaceID, w)
 		return
 	}
 	sp, err := sv.fl.GetSpace(ctx, spaceID)
@@ -141,6 +147,20 @@ func (sv *Supervisor) ControlWanted(ctx context.Context, spaceID string) {
 		return
 	}
 	sv.log.Info("control started for waiting work", slog.String("space.id", spaceID), slog.String(obs.FieldRunID, r.ID))
+}
+
+// logParked says once per wait, not on every sweep, that auto-start leaves a parked control to its wait. Callers hold
+// startMu.
+func (sv *Supervisor) logParked(spaceID string, w *fleet.LimitWait) {
+	if sv.parkedLogged[spaceID] == w.ID {
+		return
+	}
+	if sv.parkedLogged == nil {
+		sv.parkedLogged = map[string]string{}
+	}
+	sv.parkedLogged[spaceID] = w.ID
+	sv.log.Info("control not started: it is parked at a usage limit and its wait brings it back", slog.String("space.id", spaceID),
+		slog.String("limit_wait.id", w.ID), slog.Time("resume_at", w.ResumeAt))
 }
 
 // currentRole is the current name of a role read from a past run: the role may have been renamed since (ADR-0093).
