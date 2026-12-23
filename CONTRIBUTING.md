@@ -3,7 +3,7 @@
 - Read [`AGENTS.md`](AGENTS.md) and [`docs/GOAL.md`](docs/GOAL.md) first. GOAL.md is the product contract.
 - Commits follow [Conventional Commits 1.0.0](https://www.conventionalcommits.org/). Add a `CHANGELOG.md` entry under `[Unreleased]`
   ([Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/)).
-- `make check` must pass. It runs `go vet`, the custom analyzers, golangci-lint, the traceability check, the analyzer
+- `make check` must pass in CI, which runs it on every pull request. Run it locally only for release preparation. It runs `go vet`, the custom analyzers, golangci-lint, the traceability check, the analyzer
   tests, the coverage floor and the race tests. It doesn't run the UI checks or the drift checks: run `make web-check`
   when `web/` changes, `make api-check` when the API changes, `make sqlc-check` when the SQL changes, and `make site-check`
   when the site, `docs/` or the `Makefile` change. CI runs all of them. While iterating, use `make check-fast`

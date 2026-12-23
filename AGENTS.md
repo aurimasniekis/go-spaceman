@@ -54,10 +54,14 @@ Which check to run when (commands: [site/development/testing.md](site/developmen
   test's cache, so only what changed runs again. It takes seconds when nothing changed and a few minutes after a change
   to a widely imported package such as `internal/store`. It runs `sqlc-check` and `api-check` only when their inputs
   changed since the merge base with `origin/main` (`SM_CHANGED_BASE` overrides it).
-- **Once before pushing:** the full `make check` (vet, custom-vet, lint, traceability, analyzer tests, the coverage
-  floor, then race tests; it stops at the first failure), on the final committed tree after merging the branch you
-  target. Start it in the background and keep working on docs, the CHANGELOG and the PR text instead of waiting on it.
-  Don't run it in a loop.
+- **Before each push:** run only the ordinary tests (`go test`, without `-race` or `-count>1`) of the packages you
+  changed, plus `make web-check` when you touched `web/`. CI runs the rest: `make check`, the race tests, e2e/browser,
+  fuzz and bench.
+- **Full `make check` is for release preparation only:** run it once per release, on the final tree after merging the
+  branch you target (vet, custom-vet, lint, traceability, analyzer tests, the coverage floor, then race tests; it stops
+  at the first failure). Don't run it on every change or in a loop.
+- **To reproduce a CI-only failure,** run just that package or test (`go test ./internal/<pkg>/ -run '<Test>' -count=1`),
+  not the whole gate.
 - **The race run uses go test's cache locally:** `make race` (and so `make check`) reruns only the packages whose code,
   dependencies or test inputs changed, so a second `make check` after a merge that touched no Go code costs little.
   `make race RACE_COUNT=1` runs every test again, which CI and the release workflow always do. A cached pass is not
