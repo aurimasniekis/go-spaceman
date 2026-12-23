@@ -239,7 +239,7 @@ WHERE id = sqlc.arg(id) AND failure_retries > 0 AND failure_since IS NOT NULL AN
 -- The commands of a node whose idempotency key is in [from_key, to_key), oldest first: a run's retry prompts at one
 -- turn (their keys start with the run and the turn). Uses the unique (node_id, idempotency_key) index.
 -- name: ListNodeCommandsByKeyRange :many
-SELECT id, state, created_at, acked_at FROM node_commands
+SELECT id, state, reason, created_at, acked_at FROM node_commands
 WHERE node_id = sqlc.arg(node_id) AND idempotency_key >= sqlc.arg(from_key) AND idempotency_key < sqlc.arg(to_key)
 ORDER BY created_at, id;
 

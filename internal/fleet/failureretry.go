@@ -26,7 +26,8 @@ import (
 // retrying. verification_required needs a person: control is told once per episode, and nothing else happens.
 //
 // A prompt the node refuses was not a retry (ADR-0128): it is taken off the count and sent again after the same time, at
-// most failureRefusedMax times at one turn. A run that stays stopped at an error with nothing left that would continue it
+// most failureRefusedMax times at one turn. One the node can't tell was delivered (proto.RefusedInputUncertain) stays
+// counted and is not repeated: it may have reached the run. A run that stays stopped at an error with nothing left that would continue it
 // is told to control once per turn, whatever its class (uncontinued.go). Both work from central's own records, so they hold
 // with a node agent that refuses every prompt to such a run.
 
@@ -234,11 +235,17 @@ func failureRetryPrompts(ctx context.Context, q *db.Queries, r db.Run) ([]db.Lis
 		ToKey: strings.TrimSuffix(from, ":") + ";"}) // ';' follows ':'
 }
 
+// promptRefused reports whether the node's answer says the prompt never reached the run. A rejected answer that leaves
+// the delivery open does not.
+func promptRefused(state, reason string) bool {
+	return state == proto.AckRejected && reason != proto.RefusedInputUncertain
+}
+
 // refusedPrompts counts the prompts the node refused.
 func refusedPrompts(prompts []db.ListNodeCommandsByKeyRangeRow) int {
 	n := 0
 	for _, p := range prompts {
-		if p.State == proto.AckRejected {
+		if promptRefused(p.State, p.Reason) {
 			n++
 		}
 	}
@@ -254,7 +261,7 @@ func (svc *Service) failureRetryAcked(ctx context.Context, tx *store.Tx, cmd db.
 		return nil
 	}
 	tx.AfterCommit(svc.wakeDeadlines) // whether the run is continued depends on the answer
-	if a.Result != proto.AckRejected {
+	if !promptRefused(a.Result, a.Reason) {
 		return nil
 	}
 	r, err := tx.Q.GetRun(ctx, cmd.RunID.String)

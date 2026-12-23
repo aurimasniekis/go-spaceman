@@ -18,6 +18,11 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   retries are off. Nothing is sent while a retry, a usage-limit wait, a restart or an account switch is pending. Works with
   central upgraded alone.
 - The logs of a refused input or interrupt show the node's reason (as `refusal`) instead of `[REDACTED]`, when it is one of its fixed texts.
+  The "no valid lease" refusal is one of them.
+- A retry prompt that the node says may or may not have been delivered stays counted and is not sent again, so a prompt that did arrive
+  is not repeated.
+- Message notices to a run stopped at an error no longer stop after three refusals until the next turn: they go on once an hour, so a
+  passing cause such as an unreachable herdr-core doesn't strand them. Both work with central upgraded alone.
 - A stopped run's page no longer scrolls sideways on a phone: the role, state and account in the run header wrap.
 - The usage table on a run page is no longer cut off on a phone; it scrolls sideways in its own box.
 

@@ -45,8 +45,9 @@ type Notifier struct {
 	// prompt again, or a fetch of its messages. Held in memory: a central restart may add one more.
 	queued map[string]queuedNotice
 	// errored holds, per run stopped at an API error (status error), the notices the node refused there: an agent that
-	// doesn't type into such a run refuses every one, so they are spaced by noticeRetry and stop after errorNoticeMax
-	// until the run's next turn (ADR-0128). Held in memory: a central restart starts over.
+	// doesn't type into such a run refuses every one, so they are spaced by noticeRetry, and after errorNoticeMax
+	// refusals by errorNoticeSlow, until the run's next turn (ADR-0128). The pace doesn't stop, since a refusal may also
+	// have a passing cause. Held in memory: a central restart starts over.
 	errored map[string]erroredNotice
 
 	// WhileWorking reports whether the space's notice_while_working is on (ADR-0110): a Claude Code run in the middle
@@ -64,8 +65,10 @@ const (
 	noticeRetry  = 5 * time.Minute // a pending item (not yet delivered: neither accepted by the terminal nor fetched) is noticed again after this; delivered ones are not
 	sweepEvery   = time.Minute
 	noticePrefix = "SpaceMan:"
-	// errorNoticeMax is how many refused notices one run stopped at an error gets.
-	errorNoticeMax = 3
+	// errorNoticeMax is how many refused notices one run stopped at an error gets noticeRetry apart; from then on
+	// notices to it are errorNoticeSlow apart.
+	errorNoticeMax  = 3
+	errorNoticeSlow = time.Hour
 )
 
 // NewNotifier returns a notifier; Run starts it.
@@ -94,7 +97,7 @@ type erroredNotice struct {
 	turn    int64
 	cmd     string // the latest one
 	refused int
-	at      time.Time // when the latest refusal came
+	at      time.Time // when the latest notice was queued or refused
 }
 
 // refused counts a refused notice of a run stopped at an error.
@@ -225,7 +228,11 @@ func (n *Notifier) Sweep(ctx context.Context) error {
 			delete(n.errored, r.ID)
 			held = false
 		}
-		held = held && e.refused > 0 && (e.refused >= errorNoticeMax || now.Sub(e.at) < noticeRetry)
+		wait := noticeRetry
+		if e.refused >= errorNoticeMax {
+			wait = errorNoticeSlow
+		}
+		held = held && e.refused > 0 && now.Sub(e.at) < wait
 		n.mu.Unlock()
 		if held {
 			n.log.Debug("notice held: the node refuses input to the run stopped at an error", slog.String(obs.FieldRunID, r.ID), slog.Int("refused", e.refused))
@@ -347,7 +354,7 @@ func (n *Notifier) notify(ctx context.Context, r db.ListNoticeCandidatesRow, now
 		if r.Status == "error" {
 			n.mu.Lock()
 			e := n.errored[r.ID] // of this turn, or none (Sweep)
-			e.turn, e.cmd = r.Turn, cmd
+			e.turn, e.cmd, e.at = r.Turn, cmd, now
 			n.errored[r.ID] = e
 			n.mu.Unlock()
 		}

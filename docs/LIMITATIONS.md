@@ -394,7 +394,8 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   `server_error` gets one fixed prompt after `usage_limit_failure_retry_after_minutes`, at most two per episode, then
   control is told. That a typed prompt starts a new turn is verified live against a scripted API only, not after a
   provider's real error. The job reads at most 200 runs per round; a run whose prompt is refused waits the full time again,
-  and after three refusals by its node control is told.
+  and after three refusals by its node control is told. A prompt the node can't tell was delivered counts as sent and is
+  not repeated. Message notices a node refuses at such a run go on once an hour after the third refusal, until its next turn.
 - **An older node agent never types into a run stopped at an error (ADR-0128).** An agent up to v0.1.30 refuses the retry prompt
   and every message notice there. Central notices the refusals and tells control, but only upgrading the agent lets the
   prompt and the messages reach the run.

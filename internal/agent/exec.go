@@ -124,8 +124,8 @@ func (a *Agent) command(ctx context.Context, c proto.Command) {
 	}
 	if c.Kind != proto.CmdStop {
 		if _, ok := a.lease(c.SpaceID, c.Generation); !ok {
-			a.j.commandDone(ctx, c.CommandID, "rejected", "no valid lease for this space and generation")
-			a.ack(ctx, c, proto.AckRejected, "no valid lease for this space and generation")
+			a.j.commandDone(ctx, c.CommandID, "rejected", proto.RefusedNoLease)
+			a.ack(ctx, c, proto.AckRejected, proto.RefusedNoLease)
 			return
 		}
 	}
