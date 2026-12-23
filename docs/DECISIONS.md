@@ -8861,8 +8861,9 @@
 
 ### ADR-0111 — A run its account refuses is moved, and its account held; transient API errors get a retry prompt (security-relevant change)
 
-- **Status:** Accepted, 2026-11-30 (v0.1.21), design approved by control. Amends ADR-0079 (holds) and ADR-0090
-  (switching). Implemented and tested with simulated evidence only (fleet, control, accounts and human tests with fakes):
+- **Status:** Accepted, 2026-11-30 (v0.1.21), design approved by control. Amended by ADR-0128 (a run stopped at an error
+  takes the retry prompt; a refused prompt is no retry; control hears of every run that stays stopped). Amends ADR-0079
+  (holds) and ADR-0090 (switching). Implemented and tested with simulated evidence only (fleet, control, accounts and human tests with fakes):
   no authentication, billing or overload error has been seen on a SpaceMan run, so how Claude Code reports them in a
   real session is unverified (K-18).
 - **Security-relevant because:** a run's own report (untrusted: the run, or a prompt injection steering it, can produce
@@ -9457,7 +9458,7 @@
 | K-15 | ~~Usage-limit handling questions Q1–Q9 (failover, maximum wait, keep-alive versus park, node capacity, people, priority at reset, early stop, cross-space holds, gateway estimate).~~ **Resolved 2026-11-13:** the operator accepted every proposed default; recorded in ADR-0079 decision 10. | — | done |
 | K-16 | Usage-limit behaviour not verified live (`docs/contracts/harnesses.md`, "Claude Code usage limits"): `--resume` with a **different real claude.ai account** (only different tokens against a fake API were tried; the binary has an `account_switch` auto-continue cancel); whether SpaceMan's interrupt counts as `ctrl_c` and cancels the auto-continue timer; auto-continue across a node agent restart that adopts the process; the `seven_day_opus` and `seven_day_sonnet` kinds; whether Claude Code reports OSC 7501 `error` (rather than `idle` or `done`) when a turn ends at a limit (the node scans on all three, so detection doesn't depend on it). A real limit can't be forced. Also unverified: how a real `--resume` of a parked session fails (a missing or unreadable session file), which UL-7 treats as a run that ends `failed` or `exited` before its first turn and restarts once in a fresh session (simulated only). | SM-RUN-004, SM-RUN-005 (real evidence) | Failover (ADR-0079 decision 8, off by default) is checked with two real accounts before it is relied on (T6/T7); the rest is recorded when a live limit is observed on a SpaceMan run. None had been observed when the work was documented (UL-12, 2026-11-14). ADR-0079 never interrupts a keep-alive run and parks by ending the process, so neither design path depends on the timer questions |
 | K-17 | Account switching not verified with **two real claude.ai accounts** (ADR-0090; plan S-1, T1): `--resume` of a session under a different real account; `oauthAccount` in `.claude.json` after the change; whether the status line shows the new account's `rate_limits`; whether `StopFailure` and `Notification` fire as documented at a real limit (only if one can be reached cheaply). The Codex half (plan S-2, C1) is separate. Two subscription tokens come from the operator out of band; no token, email or account identity goes into the repository, logs or attachments. | SM-RUN-007, SM-ACCT-007 (real evidence) | Recorded in `docs/contracts/harnesses.md` when plan T1 runs. Until then the switch is implemented and simulated only (AGENTS.md status rules). Covers the switch path of K-16 |
-| K-18 | Failover on a refused account and the transient-error retry (ADR-0111) not verified with a **real** refused account or a real API error: how Claude Code reports `authentication_failed`, `oauth_org_not_allowed`, `account_on_hold`, `billing_error`, `overloaded` and `server_error` through StopFailure in a live session; whether the program stays idle or exits after one; whether a typed retry prompt continues the turn. None was seen on the node in the 14 days before the change (2026-11-30). | SM-RUN-007 (real evidence) | Recorded in `docs/contracts/harnesses.md` when one is observed. Until then the hold, the move and the retry are implemented and simulated only (fake reports, fake clock) |
+| K-18 | Failover on a refused account and the transient-error retry (ADR-0111) not verified with a **real** refused account or a real API error: how Claude Code reports `authentication_failed`, `oauth_org_not_allowed`, `account_on_hold`, `billing_error`, `overloaded` and `server_error` through StopFailure in a live session; whether the program stays idle or exits after one; whether a typed retry prompt continues the turn. None was seen on the node in the 14 days before the change (2026-11-30). **Partly answered on 2026-12-23** (ADR-0128, Claude Code 2.1.357 with a scripted local API): after a 500, 529 or 400 the program stays at its prompt with status `error`, and typed text starts a new turn; a 401 is reported as `blocked` with kind `auth`. Still open: the StopFailure classes of real errors, and a refused real account. | SM-RUN-007 (real evidence) | Recorded in `docs/contracts/harnesses.md` when one is observed. Until then the hold, the move and the retry are implemented and simulated only (fake reports, fake clock) |
 
 ### ADR-0120 — SpaceMan stops a finished worker run after it sat idle past hand-back (`worker_stop_after_handback_minutes`)
 
@@ -9875,3 +9876,57 @@
   away. S-12 (T8) swapped the core from 0.1.17 to 0.1.23 under stub programs, which stayed live. CI runs the units under
   systemd and the example's containers with a stand-in for herdr-core. Not verified: the units or containers with a real
   herdr-core, other version pairs, and a real harness.
+
+### ADR-0128 — A run stopped at an API error takes input, a refused retry is no retry, and control hears of every run that stays stopped (security-relevant change)
+
+- **Status:** Accepted, 2026-12-23. Amends ADR-0100 and ADR-0110 (which status takes a notice) and ADR-0111 decision 7 (the
+  retry prompt). No migration and no protocol change.
+- **Security-relevant because:** SpaceMan types automated input at a program status where it typed none before.
+- **Context:** in production, runs whose turn ended with `server_error` stood still for hours. Central queued the retry prompt of
+  ADR-0111 and its node refused it. Confirmed causes:
+  1. Claude Code reports `error` after such a turn, not `idle`. Central counts `error` as an idle point (`idleStatus`); the
+     node's gate (`Status.TakesNotice`) did not, so every prompt was refused as "busy". Message notices were not even queued.
+  2. The retry was counted when it was queued. A refusal changed nothing, no new turn started, so the class never "came
+     back" and `retries_exhausted` was never reached.
+  3. Every other check looks at `idle` and `done` only, and other classes are only stored: nobody was told.
+  4. A report that turned to `error` did not wake the deadline loop, so a due retry could wait for another wake-up, up to an hour.
+  5. The tests' fake runner refused only `working`, so the tests passed.
+- **Evidence:** `docs/contracts/harnesses.md`, "A turn that stops with an API error", and `docs/contracts/herdr-core.md` S-13. At
+  `error` Claude Code is at its prompt, typed text starts a turn, and a dialog is reported as `blocked`.
+- **Decision:**
+  1. **Gate.** `Status.TakesNotice` also accepts `error` with no kind from `claude-code`. Another harness's `error` stays refused:
+     what it means is not verified. Everything that protects a dialog is unchanged: herdr-core refuses a `blocked` program, and the
+     node refuses a run flagged at a dialog (ADR-0102) or taken over. `Status.Accepts` is the one predicate, used by the
+     herdr-core runner and by the fake.
+  2. **Ordinary notices pass too.** The program is at its prompt exactly as after a finished turn, and SpaceMan's own messages
+     tell control to "message the run to continue", which could not work. A notice starts a turn, which may fail again: that
+     costs one failed turn per new batch of messages, and at a transient class the retry prompt still follows. The watchdog's
+     idle checks and control's idle stop still don't count `error` as idle.
+  3. **A refused prompt is no retry.** The node's refusal takes it off the episode's count, and it is sent again after
+     `usage_limit_failure_retry_after_minutes`, at most three times at one stopped turn. The prompts are found by their
+     command's idempotency key (`failure-retry:<run>:<turn>:…`), so nothing new is stored.
+  4. **Control is told once per run and turn** when a run stays at `error` and nothing pending would continue it, whatever its class
+     and also without one. Pending means: a retry prompt due or not yet answered by the node, a usage limit, a limit wait, a
+     planned restart or an armed account switch. It waits two minutes, because the class and the turn a prompt starts can
+     arrive late. The three existing messages (retries ran out, a verification, a refused account) count as told. The record is the
+     message's dedup key (`run-error:<run>:<turn>`), so a restart of central repeats nothing. Control's own run is not told about
+     itself.
+  5. **Refusals are logged.** The attribute `reason` is always redacted. A refusal is now logged as `refusal`, and central logs it only
+     when it is one of the node's fixed texts (`proto.KnownRefusal`); any other text is replaced.
+- **With an older node agent** (it still refuses all automated input at `error`): decisions 3 to 5 work with central alone. Control
+  is told after the third refusal, about 15 minutes after the error with the default setting. Notices to such a run are
+  refused, at most three times per stopped turn. The prompt and the messages reach the run only once the agent is upgraded.
+- **Rejected:**
+  - Forced input for the retry prompt: it would skip the node's dialog and takeover checks.
+  - Accepting `error` for the retry prompt only: it needs a protocol field, an older agent would ignore it, and messages would still
+    not wake the run.
+  - A column for "control was told" and for refusals: the message and the commands already record both.
+- **Consequences:** a person who opened a menu at the error (for example `/model`) without taking the terminal over could get the
+  prompt typed into it: Claude Code keeps reporting `error` then, as it keeps `done` after a finished turn. That risk existed for
+  `idle` and `done`.
+- **Tests:** `internal/runner` `TestClassifyBackground`; `internal/runner/hc` `TestSendIdleGateFallback`; `internal/runner/runnertest`
+  `TestSendGate`; `internal/agent` `TestSafeInputAtError`; `internal/fleet` `TestRefusedRetryIsRepeatedThenTold`,
+  `TestRefusedRetryThenDelivered`, `TestRefusedRetryAfterTheRunWentOn`, `TestUncontinuedRunToldWhateverTheClass`,
+  `TestUncontinuedRunNotTold`, `TestErrorKicksTheNotifier`; `internal/messages` `TestNotifierNoticesRunStoppedAtError`;
+  `internal/control` `TestUncontinuedRunNotice`; `internal/proto` `TestKnownRefusal`. Simulated; the program's behaviour is
+  verified live against a scripted API, not with a provider's real error.

@@ -1361,6 +1361,8 @@ func (c *Central) deadlines() []human.Deadline {
 		{Name: "limit_waits", Next: c.Fleet.NextLimitWait, Due: c.Fleet.LimitWaitsDue},
 		// Runs idle at a transient API error: one retry prompt after a while, at most two per episode (ADR-0111).
 		{Name: "failure_retries", Next: c.Fleet.NextFailureRetry, Due: c.Fleet.FailureRetriesDue},
+		// Runs that stay stopped at an API error with nothing left to continue them: control told once per turn (ADR-0128).
+		{Name: "uncontinued_runs", Next: c.Fleet.NextUncontinuedRun, Due: c.Fleet.UncontinuedRunsDue},
 		// Agents' event waits past their timeout resolve as timed out, up to 100 a round (ADR-0123 §6.1).
 		{Name: "event_waits", Next: c.EventWaits.Next, Due: c.EventWaits.Due},
 		// Gateway usage-limit holds: their reset estimated from Harbor Pilot, re-read every 15 minutes (ADR-0079 decision 9).

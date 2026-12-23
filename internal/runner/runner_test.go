@@ -30,7 +30,10 @@ func TestClassifyBackground(t *testing.T) {
 		{Status{State: "blocked", App: "claude-code", Kind: "permission", Message: "1 shell still running"}, "permission", false},
 		{Status{State: "done", App: "claude-code", Message: "1 shell still running"}, "", true},
 		{Status{State: "idle"}, "", true},
-		{Status{State: "error", App: "claude-code"}, "", false},
+		{Status{State: "error", App: "claude-code", Message: "API Error: 500"}, "", true}, // at its prompt (ADR-0128)
+		{Status{State: "error", App: "claude-code", Kind: "auth"}, "auth", false},
+		{Status{State: "error", App: "codex"}, "", false},
+		{Status{State: "error"}, "", false},
 		{Status{}, "", false},
 	} {
 		got := Classify(tc.in)

@@ -8,6 +8,16 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **A run that stopped with a temporary API error is continued again (ADR-0128, security-relevant).** Claude Code waits at its prompt with
+  the status `error` after such a turn, but the node refused all automated input there: the retry prompt never arrived, messages
+  didn't wake the run, and nobody was told. The node now types both into a Claude Code run at `error`, and still never into a
+  dialog. **This part needs upgraded node agents.**
+- **A refused retry prompt no longer counts as a retry.** It is sent again after `usage_limit_failure_retry_after_minutes`; after
+  three refusals control is told. Works with central upgraded alone.
+- **Control is told once when a run stays stopped at an error and SpaceMan won't continue it**, whatever the error, also when
+  retries are off. Nothing is sent while a retry, a usage-limit wait, a restart or an account switch is pending. Works with
+  central upgraded alone.
+- The logs of a refused input or interrupt show the node's reason (as `refusal`) instead of `[REDACTED]`, when it is one of its fixed texts.
 - A stopped run's page no longer scrolls sideways on a phone: the role, state and account in the run header wrap.
 - The usage table on a run page is no longer cut off on a phone; it scrolls sideways in its own box.
 

@@ -798,6 +798,9 @@ func (h *Hub) handle(ctx context.Context, s *session, env proto.Envelope) error 
 			if err := svc.inputRejected(ctx, tx, cmd, a); err != nil {
 				return err
 			}
+			if err := svc.failureRetryAcked(ctx, tx, cmd, a); err != nil {
+				return err
+			}
 			if cmd.Kind == proto.CmdMemoryRename && a.Result == proto.AckRejected {
 				if err := memoryRenameRejected(ctx, tx, cmd, a.Reason); err != nil {
 					return err

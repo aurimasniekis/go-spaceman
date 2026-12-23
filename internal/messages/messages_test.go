@@ -1297,3 +1297,51 @@ func TestHumanNoticeRetryOnlyWhilePending(t *testing.T) {
 		t.Fatalf("inheriting run noticed twice: %d", f.q.count(ctrl2))
 	}
 }
+
+// ADR-0128: a Claude Code run whose turn stopped with an API error is at its prompt, so a message wakes it; another
+// harness's error is no candidate. A node agent that refuses such input is tried a bounded number of times per stopped
+// turn, not every minute.
+func TestNotifierNoticesRunStoppedAtError(t *testing.T) {
+	f := newFx(t)
+	ack := func(result string) {
+		t.Helper()
+		cmds := f.q.cmds[ctrlRun]
+		must(t, f.s.W().TxNamed(f.ctx, "ack", func(tx *store.Tx) error {
+			return f.n.OnCommandAck(f.ctx, tx, cmds[len(cmds)-1], result, proto.RefusedBusy)
+		}))
+	}
+	f.exec(`UPDATE runs SET status = 'error', turn = 4 WHERE id = '`+ctrlRun+`'`, `UPDATE runs SET status = 'error' WHERE id = '`+wrkRun+`'`)
+	_, _, err := f.svc.Send(f.ctx, op, "spc_a", From{Kind: "operator", ID: "usr_op"}, SendInput{To: "control", Subject: "Continue"})
+	must(t, err)
+	_, _, err = f.svc.Send(f.ctx, op, "spc_a", From{Kind: "operator", ID: "usr_op"}, SendInput{To: "role:implementor", Subject: "Next"})
+	must(t, err)
+	for want := 1; want <= errorNoticeMax; want++ {
+		must(t, f.n.Sweep(f.ctx))
+		if f.q.count(ctrlRun) != want || f.q.working[ctrlRun][want-1] {
+			t.Fatalf("notice %d: %+v", want, f.q.notices)
+		}
+		ack(proto.AckRejected)
+		f.clk.Advance(noticeEvery)
+		must(t, f.n.Sweep(f.ctx))
+		if f.q.count(ctrlRun) != want {
+			t.Fatalf("a refused notice was repeated within a minute: %+v", f.q.notices)
+		}
+		f.clk.Advance(noticeRetry)
+	}
+	must(t, f.n.Sweep(f.ctx))
+	if f.q.count(ctrlRun) != errorNoticeMax || f.q.count(wrkRun) != 0 {
+		t.Fatalf("notices after the bound: %+v", f.q.notices)
+	}
+	// The next stopped turn starts over, and an accepted notice makes the message available.
+	f.exec(`UPDATE runs SET turn = 5 WHERE id = '` + ctrlRun + `'`)
+	must(t, f.n.Sweep(f.ctx))
+	if f.q.count(ctrlRun) != errorNoticeMax+1 {
+		t.Fatalf("no notice at the next turn: %+v", f.q.notices)
+	}
+	ack(proto.AckAccepted)
+	f.clk.Advance(time.Hour)
+	must(t, f.n.Sweep(f.ctx))
+	if f.q.count(ctrlRun) != errorNoticeMax+1 {
+		t.Fatalf("an accepted notice was repeated: %+v", f.q.notices)
+	}
+}

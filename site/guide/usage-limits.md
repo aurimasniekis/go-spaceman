@@ -174,7 +174,16 @@ Claude Code says why a turn stopped. Besides usage limits, SpaceMan acts on thes
   typed when it is idle; at most two per episode, after which control is told once. An episode ends only when a turn
   is seen to finish without an error (the next turn starts with none stored); a retry turn that fails again continues
   the same episode.
+  A prompt the node refuses doesn't count as a retry: it is sent again after the same time, and after three refusals
+  control is told.
 - **A verification is needed**: `verification_required`. Only a person can do it; control is told once.
+- **Any other error, or a run nothing continues**: when a run stays stopped at an error and no retry, account switch, usage
+  limit wait or restart is pending, control is told once for that turn, about two minutes later. This also covers a temporary
+  error while retries are off. Control can message the run: a Claude Code run stopped at an error is at its prompt, so a
+  message wakes it.
+
+Both typing the retry prompt and waking such a run with a message need a node agent newer than v0.1.30: an older one refuses
+to type into a run stopped at an error. Control is still told then.
 
 ## When the whole pool is at its limit
 

@@ -163,14 +163,14 @@ func (a *Agent) command(ctx context.Context, c proto.Command) {
 		// would stop another turn.
 		if r, err := a.j.getRun(ctx, c.RunID); err == nil && r.TerminalID != "" {
 			if _, err := a.o.Runner.Interrupt(ctx, r.TerminalID); err != nil {
-				reason := "interrupt failed"
+				reason := proto.RefusedInterruptFailed
 				switch {
 				case errors.Is(err, runner.ErrUncertain):
-					reason = "herdr-core went away while the interrupt was sent; it may or may not have been delivered"
+					reason = proto.RefusedInterruptUncertain
 				case errors.Is(err, runner.ErrUnavailable):
-					reason = "herdr-core is not reachable; interrupt not delivered"
+					reason = proto.RefusedInterruptUnreached
 				}
-				a.log.Info("interrupt not delivered", slog.String(obs.FieldRunID, c.RunID), slog.String("reason", reason), obs.Err(err))
+				a.log.Info("interrupt not delivered", slog.String(obs.FieldRunID, c.RunID), slog.String(proto.RefusalKey, reason), obs.Err(err))
 				a.ack(ctx, c, proto.AckRejected, reason)
 				return
 			}
@@ -180,36 +180,36 @@ func (a *Agent) command(ctx context.Context, c proto.Command) {
 		var p proto.InputPayload
 		_ = json.Unmarshal(c.Payload, &p)
 		r, err := a.j.getRun(ctx, c.RunID)
-		// A refused input is logged with its reason, never its text (ADR-0119: notices into a working turn).
+		// A refused input is logged with its reason (one of the fixed proto.Refused* texts), never its text (ADR-0119: notices into a working turn).
 		refuse := func(reason string) {
-			a.log.Info("input not delivered", slog.String(obs.FieldRunID, c.RunID), slog.String("reason", reason),
+			a.log.Info("input not delivered", slog.String(obs.FieldRunID, c.RunID), slog.String(proto.RefusalKey, reason),
 				slog.Bool("force", p.Force), slog.Bool("working", p.Working))
 			a.ack(ctx, c, proto.AckRejected, reason)
 		}
 		if err != nil || r.TerminalID == "" || ended(r.State) {
-			refuse("run is not running")
+			refuse(proto.RefusedNotRunning)
 			return
 		}
 		// Automated input is paused while an operator has taken over the terminal (SM-UI-004).
 		if a.takenOver(c.RunID) {
-			refuse("an operator has taken over the terminal; input is paused")
+			refuse(proto.RefusedTakenOver)
 			return
 		}
 		// Safe input never goes into a dialog the run is flagged at (ADR-0102): it would answer it.
 		if !p.Force && a.dialogBlocked(c.RunID) {
-			refuse("the program waits at a dialog; input not delivered (safe input)")
+			refuse(proto.RefusedDialog)
 			return
 		}
 		// Under the instance's input gate: a fast-forward of its memory checkout (ADR-0094) finishes first.
 		if err := a.mem.deliverInput(r, func() error { return a.o.Runner.Send(ctx, r.TerminalID, p.Text, inputGate(p)) }); err != nil {
-			reason := "send failed"
+			reason := proto.RefusedSendFailed
 			switch {
 			case errors.Is(err, runner.ErrBusy):
-				reason = "the program is busy; input not delivered (safe input)"
+				reason = proto.RefusedBusy
 			case errors.Is(err, runner.ErrUncertain):
-				reason = "herdr-core went away while the input was sent; it may or may not have been delivered"
+				reason = proto.RefusedInputUncertain
 			case errors.Is(err, runner.ErrUnavailable):
-				reason = "herdr-core is not reachable; input not delivered"
+				reason = proto.RefusedInputUnreachable
 			}
 			refuse(reason)
 			return

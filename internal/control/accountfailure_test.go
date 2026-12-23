@@ -1,13 +1,16 @@
 package control
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/aurimasniekis/go-spaceman/internal/eventbus"
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
 	"github.com/aurimasniekis/go-spaceman/internal/human"
 	"github.com/aurimasniekis/go-spaceman/internal/messages"
+	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 )
 
@@ -132,5 +135,61 @@ func TestRunFailureNotices(t *testing.T) {
 	if len(got) != 2 || !containsAll(got[0], "run_1", "overloaded", "2 retry prompt", since.Format(time.RFC3339), "not held") ||
 		!containsAll(got[1], "run_1", "verification_required", "only a person") {
 		t.Fatalf("messages %q", got)
+	}
+}
+
+// ADR-0128, fleet and control together: a run that stays stopped at an error is told to control once, with the real
+// message, and neither the job's next round nor a restarted central tells it again. This holds the message's key and the
+// one the query looks for together.
+func TestUncontinuedRunNotice(t *testing.T) {
+	var e *peopleEnv
+	opts := fleet.Options{OnRunFailureTx: func(ctx context.Context, tx *store.Tx, ev fleet.RunFailureEvent) error {
+		return e.sv.OnRunFailureTx(ctx, tx, ev)
+	}}
+	e = newPeopleEnvOpts(t, opts)
+	e.sv.msgs = messages.New(e.s, e.aw, e.ch)
+	e.exec(`INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, desired, observed, status, failure, turn, turn_ended_at,
+		launch_json, created_at, created_by, updated_at) VALUES ('run_1', 'spc_a', 'nod_1', 1, 'worker', 'implementor', 'claude-code', 'ins_1', 'running',
+		'running', 'error', 'invalid_request', 3, ?, '{}', 0, 't', 0)`, e.clk.Now().UnixMicro())
+	e.clk.Advance(time.Hour)
+	for i := range 3 {
+		svc := e.sv.fl
+		if i == 2 { // a new process on the same database
+			svc = fleet.New(e.s, nil, e.aw, eventbus.New(), e.ch, withClock(opts, e.clk))
+		}
+		want := 0
+		if i == 0 {
+			want = 1
+		}
+		if n, err := svc.UncontinuedRunsDue(e.ctx); err != nil || n != want {
+			t.Fatalf("round %d told %d (%v), want %d", i, n, err, want)
+		}
+		if at, err := svc.NextUncontinuedRun(e.ctx); err != nil || !at.IsZero() {
+			t.Fatalf("round %d: next at %v (%v)", i, at, err)
+		}
+	}
+	got := e.controlBodies("spc_a")
+	if len(got) != 1 || !containsAll(got[0], "run_1", "invalid_request", "will not continue it", "not one it retries") {
+		t.Fatalf("messages %q", got)
+	}
+	// The other reasons, and an old agent's refusal.
+	r := &fleet.Run{ID: "run_2", SpaceID: "spc_a", Kind: "worker", Role: "implementor"}
+	for i, tc := range []struct {
+		ev    fleet.RunFailureEvent
+		parts []string
+	}{
+		{fleet.RunFailureEvent{Class: "server_error", Why: fleet.FailureRetryRefused, Refused: 3, Refusal: proto.RefusedBusy},
+			[]string{"refused the retry prompt 3 time(s)", proto.RefusedBusy, "agent older"}},
+		{fleet.RunFailureEvent{Class: "server_error", Why: fleet.FailureRetryNoEffect}, []string{"no new turn started"}},
+		{fleet.RunFailureEvent{Class: "overloaded", Why: fleet.FailureRetriesOff}, []string{"retries of temporary API errors are off"}},
+		{fleet.RunFailureEvent{Why: fleet.FailureNotRetried}, []string{"no StopFailure class was reported"}},
+	} {
+		r.Turn = int64(i + 1)
+		tc.ev.Run, tc.ev.Since = r, e.clk.Now()
+		e.runFailure(tc.ev)
+		e.runFailure(tc.ev)
+		if got := e.controlBodies("spc_a"); len(got) != i+2 || !containsAll(got[i+1], tc.parts...) {
+			t.Fatalf("%s: %q", tc.ev.Why, got)
+		}
 	}
 }

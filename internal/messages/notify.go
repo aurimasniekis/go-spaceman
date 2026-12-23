@@ -44,6 +44,10 @@ type Notifier struct {
 	// next new batch may be noticed; refused: the same items are noticed again), and so do a new turn, the run at its
 	// prompt again, or a fetch of its messages. Held in memory: a central restart may add one more.
 	queued map[string]queuedNotice
+	// errored holds, per run stopped at an API error (status error), the notices the node refused there: an agent that
+	// doesn't type into such a run refuses every one, so they are spaced by noticeRetry and stop after errorNoticeMax
+	// until the run's next turn (ADR-0128). Held in memory: a central restart starts over.
+	errored map[string]erroredNotice
 
 	// WhileWorking reports whether the space's notice_while_working is on (ADR-0110): a Claude Code run in the middle
 	// of a turn is then a notice candidate, and its notice is queued into the turn. Nil: off.
@@ -60,6 +64,8 @@ const (
 	noticeRetry  = 5 * time.Minute // a pending item (not yet delivered: neither accepted by the terminal nor fetched) is noticed again after this; delivered ones are not
 	sweepEvery   = time.Minute
 	noticePrefix = "SpaceMan:"
+	// errorNoticeMax is how many refused notices one run stopped at an error gets.
+	errorNoticeMax = 3
 )
 
 // NewNotifier returns a notifier; Run starts it.
@@ -70,7 +76,8 @@ func NewNotifier(svc *Service, q NoticeQueue, log *slog.Logger, c clock.Clock) *
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	n := &Notifier{svc: svc, q: q, log: obs.Component(log, "notifier"), clock: c, wake: make(chan struct{}, 1), last: map[string]time.Time{}, queued: map[string]queuedNotice{}}
+	n := &Notifier{svc: svc, q: q, log: obs.Component(log, "notifier"), clock: c, wake: make(chan struct{}, 1), last: map[string]time.Time{}, queued: map[string]queuedNotice{},
+		errored: map[string]erroredNotice{}}
 	svc.Kick = n.Kick
 	svc.fetched = n.fetched
 	return n
@@ -80,6 +87,26 @@ func NewNotifier(svc *Service, q NoticeQueue, log *slog.Logger, c clock.Clock) *
 type queuedNotice struct {
 	turn int64
 	cmd  string
+}
+
+// erroredNotice is what became of the notices for a run stopped at an error at one turn.
+type erroredNotice struct {
+	turn    int64
+	cmd     string // the latest one
+	refused int
+	at      time.Time // when the latest refusal came
+}
+
+// refused counts a refused notice of a run stopped at an error.
+func (n *Notifier) refused(commandID string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for id, e := range n.errored {
+		if e.cmd == commandID {
+			e.refused, e.at = e.refused+1, n.clock.Now()
+			n.errored[id] = e
+		}
+	}
 }
 
 // answered forgets the notice a node command carried once the node has answered it (accepted or refused).
@@ -170,6 +197,11 @@ func (n *Notifier) Sweep(ctx context.Context) error {
 			delete(n.queued, id)
 		}
 	}
+	for id := range n.errored {
+		if !cand[id] {
+			delete(n.errored, id)
+		}
+	}
 	n.mu.Unlock()
 	for _, r := range runs {
 		// A Claude Code run in the middle of a turn (working, no kind) takes a notice only where notice_while_working
@@ -188,7 +220,17 @@ func (n *Notifier) Sweep(ctx context.Context) error {
 			delete(n.queued, r.ID)
 			outstanding = false
 		}
+		e, held := n.errored[r.ID]
+		if held && (r.Status != "error" || e.turn != r.Turn) {
+			delete(n.errored, r.ID)
+			held = false
+		}
+		held = held && e.refused > 0 && (e.refused >= errorNoticeMax || now.Sub(e.at) < noticeRetry)
 		n.mu.Unlock()
+		if held {
+			n.log.Debug("notice held: the node refuses input to the run stopped at an error", slog.String(obs.FieldRunID, r.ID), slog.Int("refused", e.refused))
+			continue
+		}
 		if recent || outstanding {
 			n.log.Debug("notice held", slog.String(obs.FieldRunID, r.ID), slog.Bool("rate_limited", recent), slog.Bool("in_flight", outstanding),
 				slog.Bool("working", working))
@@ -302,6 +344,13 @@ func (n *Notifier) notify(ctx context.Context, r db.ListNoticeCandidatesRow, now
 			n.queued[r.ID] = queuedNotice{turn: r.Turn, cmd: cmd}
 			n.mu.Unlock()
 		}
+		if r.Status == "error" {
+			n.mu.Lock()
+			e := n.errored[r.ID] // of this turn, or none (Sweep)
+			e.turn, e.cmd = r.Turn, cmd
+			n.errored[r.ID] = e
+			n.mu.Unlock()
+		}
 		tx.AfterCommit(func() {
 			n.log.Info("notice queued", slog.String(obs.FieldRunID, r.ID), slog.String("command.id", cmd), slog.Bool("working", working),
 				slog.Int("messages", len(mids)), slog.Int("human", len(nids)))
@@ -345,8 +394,10 @@ func (n *Notifier) OnCommandAck(ctx context.Context, tx *store.Tx, commandID, re
 	tx.AfterCommit(func() {
 		n.answered(commandID)
 		if result != proto.AckAccepted {
-			// The node's reason is one of its fixed strings (busy, at a dialog, taken over, send failed), never input text.
-			n.log.Info("input refused by the node", slog.String("command.id", commandID), slog.String("result", result), slog.String("reason", reason))
+			n.refused(commandID)
+			// Only the node's fixed texts (busy, at a dialog, taken over, send failed) are logged, never input text.
+			n.log.Info("input refused by the node", slog.String("command.id", commandID), slog.String("result", result),
+				slog.String(proto.RefusalKey, proto.KnownRefusal(reason)))
 		}
 	})
 	if result != proto.AckAccepted {

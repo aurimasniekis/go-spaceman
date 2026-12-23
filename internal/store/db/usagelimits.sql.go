@@ -1098,6 +1098,55 @@ func (q *Queries) ListLimitedLiveRunsInSpace(ctx context.Context, arg ListLimite
 	return items, nil
 }
 
+const listNodeCommandsByKeyRange = `-- name: ListNodeCommandsByKeyRange :many
+SELECT id, state, created_at, acked_at FROM node_commands
+WHERE node_id = ?1 AND idempotency_key >= ?2 AND idempotency_key < ?3
+ORDER BY created_at, id
+`
+
+type ListNodeCommandsByKeyRangeParams struct {
+	NodeID  string
+	FromKey string
+	ToKey   string
+}
+
+type ListNodeCommandsByKeyRangeRow struct {
+	ID        string
+	State     string
+	CreatedAt int64
+	AckedAt   sql.NullInt64
+}
+
+// The commands of a node whose idempotency key is in [from_key, to_key), oldest first: a run's retry prompts at one
+// turn (their keys start with the run and the turn). Uses the unique (node_id, idempotency_key) index.
+func (q *Queries) ListNodeCommandsByKeyRange(ctx context.Context, arg ListNodeCommandsByKeyRangeParams) ([]ListNodeCommandsByKeyRangeRow, error) {
+	rows, err := q.db.QueryContext(ctx, listNodeCommandsByKeyRange, arg.NodeID, arg.FromKey, arg.ToKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListNodeCommandsByKeyRangeRow{}
+	for rows.Next() {
+		var i ListNodeCommandsByKeyRangeRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.State,
+			&i.CreatedAt,
+			&i.AckedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOpenGatewayUsageLimits = `-- name: ListOpenGatewayUsageLimits :many
 SELECT id, space_id, scope, account_id, gateway_ref, kind, resets_at, check_at, source, first_run_id, seen_at, cleared_at, cleared_by, notified_control_at, notified_humans_at, version, created_at, updated_at FROM usage_limits WHERE scope = 'gateway' AND cleared_at IS NULL ORDER BY seen_at, id LIMIT ?1
 `
@@ -1430,6 +1479,101 @@ func (q *Queries) ListTaskLimitWaits(ctx context.Context, taskID string) ([]Limi
 			&i.SwitchToAccountID,
 			&i.AccountSwitchID,
 			&i.Cause,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUncontinuedRuns = `-- name: ListUncontinuedRuns :many
+SELECT r.id, r.space_id, r.node_id, r.generation, r.kind, r.role, r.harness, r.instance_id, r.session_id, r.desired, r.observed, r.terminal_id, r.core_id, r.identity, r.pid, r.exit_code, r.end_reason, r.error, r.status, r.status_kind, r.turn, r.adopted, r.launch_json, r.manifest_json, r.version, r.created_at, r.created_by, r.started_at, r.ended_at, r.observed_at, r.updated_at, r.recording_deleted_at, r.terminal_cols, r.terminal_rows, r.harness_version, r.harness_requested, r.harness_fallback, r.limit_kind, r.limit_resets_at, r.limit_since, r.failure, r.failure_at, r.failure_since, r.failure_retries, r.turn_ended_at, r.account_refused FROM runs r
+WHERE r.observed IN ('starting', 'running', 'stopping') AND r.observed = 'running' AND r.desired = 'running'
+  AND r.limit_kind = '' AND r.kind <> 'control'
+  AND (r.status = 'error' OR (r.status IN ('idle', 'done') AND r.failure IN ('overloaded', 'server_error') AND r.failure_at IS NULL))
+  AND (CAST(?1 AS TEXT) = '' OR r.id = CAST(?1 AS TEXT))
+  AND NOT EXISTS (SELECT 1 FROM account_switches s WHERE s.from_run_id = r.id AND s.state = 'pending')
+  AND NOT EXISTS (SELECT 1 FROM limit_waits w WHERE w.run_id = r.id AND w.state IN ('waiting', 'resuming'))
+  AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.space_id = r.space_id AND m.from_kind = 'system' AND m.from_id = ''
+    AND m.dedup_key = 'run-error:' || r.id || ':' || r.turn)
+  AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.space_id = r.space_id AND m.from_kind = 'system' AND m.from_id = ''
+    AND m.dedup_key = 'account-failure:' || r.id || ':' || r.failure AND m.created_at >= r.failure_at)
+ORDER BY r.id LIMIT ?2
+`
+
+type ListUncontinuedRunsParams struct {
+	RunID string
+	Lim   int64
+}
+
+// Live runs stopped at an API error that nothing is about to move and control has not been told about (ADR-0128): at
+// status error, or idle at a transient class whose retry prompt was sent. Left out: a run at a usage limit, parked,
+// restarting or with an armed account switch, control's own run, and one control was told about: at this turn
+// (fleet.RunErrorKey) or, for a refused account, since the class was stored (control's account-failure message).
+// run_id narrows it to one run (” = all).
+func (q *Queries) ListUncontinuedRuns(ctx context.Context, arg ListUncontinuedRunsParams) ([]Run, error) {
+	rows, err := q.db.QueryContext(ctx, listUncontinuedRuns, arg.RunID, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Run{}
+	for rows.Next() {
+		var i Run
+		if err := rows.Scan(
+			&i.ID,
+			&i.SpaceID,
+			&i.NodeID,
+			&i.Generation,
+			&i.Kind,
+			&i.Role,
+			&i.Harness,
+			&i.InstanceID,
+			&i.SessionID,
+			&i.Desired,
+			&i.Observed,
+			&i.TerminalID,
+			&i.CoreID,
+			&i.Identity,
+			&i.Pid,
+			&i.ExitCode,
+			&i.EndReason,
+			&i.Error,
+			&i.Status,
+			&i.StatusKind,
+			&i.Turn,
+			&i.Adopted,
+			&i.LaunchJson,
+			&i.ManifestJson,
+			&i.Version,
+			&i.CreatedAt,
+			&i.CreatedBy,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.ObservedAt,
+			&i.UpdatedAt,
+			&i.RecordingDeletedAt,
+			&i.TerminalCols,
+			&i.TerminalRows,
+			&i.HarnessVersion,
+			&i.HarnessRequested,
+			&i.HarnessFallback,
+			&i.LimitKind,
+			&i.LimitResetsAt,
+			&i.LimitSince,
+			&i.Failure,
+			&i.FailureAt,
+			&i.FailureSince,
+			&i.FailureRetries,
+			&i.TurnEndedAt,
+			&i.AccountRefused,
 		); err != nil {
 			return nil, err
 		}
@@ -2038,6 +2182,34 @@ func (q *Queries) SetUsageLimitReset(ctx context.Context, arg SetUsageLimitReset
 		arg.Now,
 		arg.ID,
 		arg.Version,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const undoRunFailureRetry = `-- name: UndoRunFailureRetry :execrows
+UPDATE runs SET failure_retries = failure_retries - 1, version = version + 1, updated_at = ?1,
+  failure_at = CASE WHEN CAST(?2 AS INTEGER) = 1 THEN ?1 ELSE failure_at END
+WHERE id = ?3 AND failure_retries > 0 AND failure_since IS NOT NULL AND failure_since <= CAST(?4 AS INTEGER)
+`
+
+type UndoRunFailureRetryParams struct {
+	Now      int64
+	Again    int64
+	ID       string
+	QueuedAt int64
+}
+
+// A retry prompt of a run's current episode was not delivered (the node refused it, or it was never typed): it doesn't
+// count as a retry. With again = 1 the failure's idle time starts again, so the prompt is tried once more.
+func (q *Queries) UndoRunFailureRetry(ctx context.Context, arg UndoRunFailureRetryParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, undoRunFailureRetry,
+		arg.Now,
+		arg.Again,
+		arg.ID,
+		arg.QueuedAt,
 	)
 	if err != nil {
 		return 0, err

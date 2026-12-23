@@ -5,11 +5,15 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
+	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/obs"
+	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 )
@@ -20,12 +24,23 @@ import (
 // taken over or the run is at a usage limit). An episode (from the first such failure until a turn finishes) gets at
 // most failureRetryMax prompts; when the class comes back after the last one, control is told once and SpaceMan stops
 // retrying. verification_required needs a person: control is told once per episode, and nothing else happens.
+//
+// A prompt the node refuses was not a retry (ADR-0128): it is taken off the count and sent again after the same time, at
+// most failureRefusedMax times at one turn. A run that stays stopped at an error with nothing left that would continue it
+// is told to control once per turn, whatever its class (uncontinued.go). Both work from central's own records, so they hold
+// with a node agent that refuses every prompt to such a run.
 
 // DefaultFailureRetryAfter is the installation default of usage_limit_failure_retry_after_minutes.
 const DefaultFailureRetryAfter = 5 * time.Minute
 
 // failureRetryMax is how many retry prompts one episode of transient failures gets.
 const failureRetryMax = 2
+
+// failureRefusedMax is how many refused retry prompts one stopped turn gets before control is told.
+const failureRefusedMax = 3
+
+// failureRetryKey starts the idempotency key of a retry prompt's command.
+const failureRetryKey = "failure-retry:"
 
 // failureRetryText is the retry prompt. It is fixed text: nothing from the failure or the harness goes into it.
 const failureRetryText = "SpaceMan: your last turn stopped with a temporary API error. Please continue where you left off."
@@ -37,6 +52,11 @@ const ClassVerificationRequired = "verification_required"
 const (
 	FailureRetriesExhausted = "retries_exhausted"
 	FailureNeedsPerson      = "needs_person"
+	// The run stays stopped at an error and SpaceMan won't continue it (uncontinued.go).
+	FailureRetryRefused  = "retry_refused"   // the node refused the retry prompt failureRefusedMax times
+	FailureRetryNoEffect = "retry_no_effect" // the retry prompt was sent, but no turn started
+	FailureRetriesOff    = "retries_off"     // a transient class, with the space's retries off
+	FailureNotRetried    = "not_retried"     // a class SpaceMan doesn't retry, or none was reported
 )
 
 // TransientFailureClass reports whether a StopFailure class is a transient API error that is retried.
@@ -45,14 +65,19 @@ func TransientFailureClass(class string) bool {
 }
 
 // RunFailureEvent is a run failure control is told about once (Options.OnRunFailureTx): retries of a transient class
-// ran out, or a class that needs a person.
+// ran out, a class that needs a person, or a run that stays stopped at an error.
 type RunFailureEvent struct {
 	Run   *Run
 	Class string
 	Why   string
-	// Retries is the retry prompts sent in the episode; Since when the episode began (zero when unknown).
+	// Retries is the retry prompts sent in the episode; Since when the episode began (zero when unknown). For a run that
+	// stays stopped at an error, Since is when it stopped.
 	Retries int
 	Since   time.Time
+	// Refused is how many retry prompts the node refused at the run's current turn (FailureRetryRefused), and Refusal the
+	// last reason, one of the fixed texts (proto.KnownRefusal).
+	Refused int
+	Refusal string
 }
 
 // runFailureTx runs in the report transaction after a run's stored failure class changed from prev to next (r is the
@@ -157,7 +182,7 @@ func (svc *Service) FailureRetriesDue(ctx context.Context) (int, error) {
 				return nil
 			}
 			// Idle-gated (not typed into a working turn): the prompt continues a turn that stopped.
-			if _, err := svc.QueueNotice(ctx, tx, r.ID, failureRetryText, false); apperr.CodeOf(err) == apperr.CodePrecondition || errors.Is(err, ErrTakenOver) {
+			if _, err := svc.queueNotice(ctx, tx, r.ID, failureRetryText, failureRetryPrefix(r.ID, r.Turn)+ids.New(ids.Message), false); apperr.CodeOf(err) == apperr.CodePrecondition || errors.Is(err, ErrTakenOver) {
 				// Refused (the terminal is taken over, the run is stopping): no retry now, and the idle time starts again,
 				// so the job doesn't come back for it at once.
 				tx.AfterCommit(func() {
@@ -195,4 +220,64 @@ func (svc *Service) FailureRetriesDue(ctx context.Context) (int, error) {
 		}
 	}
 	return n, errors.Join(errs...)
+}
+
+// failureRetryPrefix starts the idempotency key of every retry prompt sent for a run's stopped turn.
+func failureRetryPrefix(runID string, turn int64) string {
+	return failureRetryKey + runID + ":" + strconv.FormatInt(turn, 10) + ":"
+}
+
+// failureRetryPrompts lists the retry prompts sent for a run's current turn, oldest first.
+func failureRetryPrompts(ctx context.Context, q *db.Queries, r db.Run) ([]db.ListNodeCommandsByKeyRangeRow, error) {
+	from := failureRetryPrefix(r.ID, r.Turn)
+	return q.ListNodeCommandsByKeyRange(ctx, db.ListNodeCommandsByKeyRangeParams{NodeID: r.NodeID, FromKey: from,
+		ToKey: strings.TrimSuffix(from, ":") + ";"}) // ';' follows ':'
+}
+
+// refusedPrompts counts the prompts the node refused.
+func refusedPrompts(prompts []db.ListNodeCommandsByKeyRangeRow) int {
+	n := 0
+	for _, p := range prompts {
+		if p.State == proto.AckRejected {
+			n++
+		}
+	}
+	return n
+}
+
+// failureRetryAcked runs in the transaction that stores a node's answer to a command. A refused retry prompt never
+// reached the run, so it is taken off the episode's count. While the run is still stopped at the same turn it is sent
+// again after the usual time, up to failureRefusedMax refusals; after that nothing more is sent and the deadline loop
+// tells control (UncontinuedRunsDue).
+func (svc *Service) failureRetryAcked(ctx context.Context, tx *store.Tx, cmd db.NodeCommand, a proto.Ack) error {
+	if cmd.Kind != proto.CmdInput || !cmd.RunID.Valid || !strings.HasPrefix(cmd.IdempotencyKey, failureRetryKey) {
+		return nil
+	}
+	tx.AfterCommit(svc.wakeDeadlines) // whether the run is continued depends on the answer
+	if a.Result != proto.AckRejected {
+		return nil
+	}
+	r, err := tx.Q.GetRun(ctx, cmd.RunID.String)
+	if err != nil {
+		return err
+	}
+	refused, again := 0, false
+	if strings.HasPrefix(cmd.IdempotencyKey, failureRetryPrefix(r.ID, r.Turn)) {
+		prompts, err := failureRetryPrompts(ctx, tx.Q, r)
+		if err != nil {
+			return err
+		}
+		refused = refusedPrompts(prompts)
+		again = refused < failureRefusedMax && TransientFailureClass(r.Failure) && !r.FailureAt.Valid
+	}
+	n, err := tx.Q.UndoRunFailureRetry(ctx, db.UndoRunFailureRetryParams{Now: tx.NowMicros(), Again: b2i(again), ID: r.ID, QueuedAt: cmd.CreatedAt})
+	if err != nil || n == 0 {
+		return err // the episode ended meanwhile: nothing to take back
+	}
+	if err := svc.record(ctx, tx, r.SpaceID, "run", r.ID, "updated", r.Version+1); err != nil {
+		return err
+	}
+	_, err = svc.audit.Append(ctx, tx, audit.Event{Actor: SwitchActor, Action: "run.failure_retry_refused", Target: audit.Target{Type: "run", ID: r.ID},
+		Details: map[string]any{"space_id": r.SpaceID, "class": r.Failure, "refusal": proto.KnownRefusal(a.Reason), "refused": refused, "again": again}})
+	return err
 }
