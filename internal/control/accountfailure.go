@@ -85,11 +85,11 @@ func (sv *Supervisor) OnAccountFailureTx(ctx context.Context, tx *store.Tx, ev f
 // OnRunFailureTx tells control once about a run's failure class that SpaceMan won't handle itself (fleet
 // OnRunFailureTx, ADR-0111): a transient API error that came back after its last retry prompt (once per episode), or a
 // class that needs a person (once per run, class and turn), or a run that stays stopped at an error (once per run and
-// turn, ADR-0128). Control's own run isn't told about itself.
+// turn, ADR-0128). Control's own run isn't told about itself: the space's operators are, once per turn (ADR-0128).
 func (sv *Supervisor) OnRunFailureTx(ctx context.Context, tx *store.Tx, ev fleet.RunFailureEvent) error {
 	r := ev.Run
 	if r.Kind == agenttools.KindControl {
-		return nil
+		return sv.tellControlStoppedTx(ctx, tx, ev)
 	}
 	var key, subject, body string
 	switch ev.Why {
@@ -111,20 +111,59 @@ func (sv *Supervisor) OnRunFailureTx(ctx context.Context, tx *store.Tx, ev fleet
 		body = fmt.Sprintf("Run %s (%s, %s) stopped because the provider asks for a verification (StopFailure %s), which only a person can do. "+
 			"SpaceMan does not hold the account or move the run. The run stays idle; ask an operator to complete the verification for its "+
 			"account, then message the run to continue.%s", r.ID, r.Kind, r.Role, ev.Class, limitTask(ctx, tx, r.ID))
+	case fleet.FailureSignIn:
+		key = fleet.RunErrorKey(r.ID, r.Turn)
+		subject = fmt.Sprintf("%s run stopped at a sign-in prompt and is not continued", r.Role)
+		body = fmt.Sprintf("Run %s (%s, %s) stopped at its sign-in prompt (%s) at %s, and SpaceMan will not continue it: its credential was "+
+			"refused and nothing is typed into a blocked run, so messages don't reach it either. Fix the credential (or ask an operator to), "+
+			"then restart the run or stop it.%s", r.ID, r.Kind, r.Role, failureClassLabel(ev.Class), ev.Since.Format(time.RFC3339), limitTask(ctx, tx, r.ID))
 	case fleet.FailureRetryRefused, fleet.FailureRetryNoEffect, fleet.FailureRetriesOff, fleet.FailureNotRetried:
 		key = fleet.RunErrorKey(r.ID, r.Turn)
 		subject = fmt.Sprintf("%s run stopped at an API error and is not continued", r.Role)
-		class := "no StopFailure class was reported"
-		if ev.Class != "" {
-			class = "StopFailure " + ev.Class
-		}
 		body = fmt.Sprintf("Run %s (%s, %s) stopped at an API error (%s) at %s, and SpaceMan will not continue it: %s. The run stays at its "+
-			"prompt. Look at its terminal, then message the run to continue, restart it, or stop it.%s%s", r.ID, r.Kind, r.Role, class,
+			"prompt. Look at its terminal, then message the run to continue, restart it, or stop it.%s%s", r.ID, r.Kind, r.Role, failureClassLabel(ev.Class),
 			ev.Since.Format(time.RFC3339), uncontinuedText(ev), uncontinuedHint(ev), limitTask(ctx, tx, r.ID))
 	default:
 		return nil
 	}
 	_, err := sv.msgs.NotifyControlTx(ctx, tx, r.SpaceID, key, subject, body)
+	return err
+}
+
+// failureClassLabel names the StopFailure class of a stopped run.
+func failureClassLabel(class string) string {
+	if class == "" {
+		return "no StopFailure class was reported"
+	}
+	return "StopFailure " + class
+}
+
+// tellControlStoppedTx tells the space's operators that its control run stopped and SpaceMan will not continue it
+// (ADR-0128), once per turn whatever the reason.
+func (sv *Supervisor) tellControlStoppedTx(ctx context.Context, tx *store.Tx, ev fleet.RunFailureEvent) error {
+	r := ev.Run
+	space := r.SpaceID
+	if sp, err := tx.Q.GetSpace(ctx, space); err == nil {
+		space = sp.Name
+	}
+	var why, todo string
+	switch ev.Why {
+	case fleet.FailureSignIn:
+		why = "it waits at its sign-in prompt, where nothing is typed, because its credential was refused"
+		todo = "Fix the credential, then restart control, or stop it and start it again."
+	case fleet.FailureRetriesExhausted:
+		why = fmt.Sprintf("the error came back after %d retry prompt(s)", ev.Retries)
+	case fleet.FailureNeedsPerson:
+		why = "the provider asks for a verification, which only a person can do"
+	default:
+		why = uncontinuedText(ev)
+	}
+	if todo == "" {
+		todo = "Open control's terminal and continue it, restart it, or stop it and start control again." + uncontinuedHint(ev)
+	}
+	_, err := sv.msgs.NotifyOperatorsTx(ctx, tx, r.SpaceID, fleet.RunErrorKey(r.ID, r.Turn), "Control stopped at an API error in "+space,
+		fmt.Sprintf("In %s, control run %s stopped at an API error (%s) and SpaceMan will not continue it: %s. Until control continues, the "+
+			"space's work waits on it. %s", space, r.ID, failureClassLabel(ev.Class), why, todo))
 	return err
 }
 

@@ -837,6 +837,10 @@ type TranscriptAck struct {
 	Error string `json:"error,omitempty"`
 }
 
+// StatusKindAuth is the status kind of a program that is blocked on signing in: Claude Code reports blocked with it after
+// an API call answered 401 (ADR-0128).
+const StatusKindAuth = "auth"
+
 // StatusKindBackground is the status kind the node gives a run whose program reports working although its turn has
 // finished and it waits at its prompt for background tasks it started (runner.Classify, ADR-0100). Such a run takes
 // idle-gated notices; for everything else it is working. Any node may send it: an older central stores it like any kind.

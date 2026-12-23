@@ -193,3 +193,85 @@ func TestUncontinuedRunNotice(t *testing.T) {
 		}
 	}
 }
+
+// ADR-0128: the operators are told once per stopped turn that control's own run stays stopped, at an error or at its
+// sign-in prompt, also after a restart of central. A dialog is not announced, and neither is a run whose account notice
+// already told them.
+func TestStoppedControlRunTellsOperators(t *testing.T) {
+	var e *peopleEnv
+	opts := fleet.Options{OnRunFailureTx: func(ctx context.Context, tx *store.Tx, ev fleet.RunFailureEvent) error {
+		return e.sv.OnRunFailureTx(ctx, tx, ev)
+	}}
+	e = newPeopleEnvOpts(t, opts)
+	e.sv.msgs = messages.New(e.s, e.aw, e.ch)
+	run := func(id, status, kind, failure string, retries int) {
+		t.Helper()
+		space := "spc_" + id // a space has one live control
+		e.exec(`INSERT INTO spaces (id, slug, name, node_id, state, workdir, created_at, created_by, updated_at)
+			SELECT ?, ?, ?, node_id, state, workdir, 0, 't', 0 FROM spaces WHERE id = 'spc_a'`, space, space, space)
+		var failureAt any
+		if failure != "" {
+			failureAt = e.clk.Now().UnixMicro()
+		}
+		e.exec(`INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, desired, observed, status, status_kind, failure,
+			failure_at, failure_retries, turn, turn_ended_at, launch_json, created_at, created_by, updated_at) VALUES (?, ?, 'nod_1', 1, 'control',
+			'control', 'claude-code', 'ins_' || ?, 'running', 'running', ?, ?, ?, ?, ?, 3, ?, '{}', 0, 't', 0)`, id, space, id, status, kind, failure, failureAt,
+			retries, e.clk.Now().UnixMicro())
+	}
+	run("run_err", "error", "", "invalid_request", 0)
+	run("run_auth", "blocked", "auth", "", 0)
+	run("run_spent", "error", "", "overloaded", 2) // told when the class came back, not by the job
+	run("run_dialog", "blocked", "dialog", "", 0)
+	run("run_perm", "blocked", "permission", "", 0)
+	run("run_idle", "done", "", "overloaded", 1)
+	run("run_people", "blocked", "auth", "authentication_failed", 0)
+	e.exec(`INSERT INTO pool_exhausted_notices (space_id, dedup_key, wait_id, title, body, created_at, expires_at)
+		VALUES ('spc_run_people', 'account-failure:spc_run_people:acc_1:authentication_failed:20260101', 'run_people', 't', 'b', ?, ?)`,
+		e.clk.Now().UnixMicro(), e.clk.Now().Add(48*time.Hour).UnixMicro())
+	e.clk.Advance(time.Hour)
+	for i := range 3 {
+		svc := e.sv.fl
+		if i == 2 { // a new process on the same database
+			svc = fleet.New(e.s, nil, e.aw, eventbus.New(), e.ch, withClock(opts, e.clk))
+		}
+		want := 0
+		if i == 0 {
+			want = 2
+		}
+		if n, err := svc.UncontinuedRunsDue(e.ctx); err != nil || n != want {
+			t.Fatalf("round %d told %d (%v), want %d", i, n, err, want)
+		}
+		if at, err := svc.NextUncontinuedRun(e.ctx); err != nil || !at.IsZero() {
+			t.Fatalf("round %d: next at %v (%v)", i, at, err)
+		}
+	}
+	if got := e.controlBodies("spc_run_err"); len(got) != 0 {
+		t.Fatalf("control was told about itself: %q", got)
+	}
+	// The retries that ran out are told where the class is stored; an event of a turn already told sends nothing more.
+	spent := fleet.RunFailureEvent{Run: &fleet.Run{ID: "run_spent", SpaceID: "spc_run_spent", Kind: "control", Turn: 3}, Class: "overloaded",
+		Why: fleet.FailureRetriesExhausted, Retries: 2}
+	e.runFailure(spent)
+	e.runFailure(spent)
+	e.runFailure(fleet.RunFailureEvent{Run: &fleet.Run{ID: "run_err", SpaceID: "spc_run_err", Kind: "control", Turn: 3}, Why: fleet.FailureNeedsPerson})
+	var got []string
+	rows, err := e.s.ReadDB().QueryContext(e.ctx, `SELECT body FROM messages WHERE to_kind = 'operators' ORDER BY body`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var b string
+		if err := rows.Scan(&b); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, b)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || !containsAll(got[0], "run_auth", "sign-in prompt") || !containsAll(got[1], "run_err", "invalid_request", "not one it retries") ||
+		!containsAll(got[2], "run_spent", "after 2 retry prompt") {
+		t.Fatalf("messages %q", got)
+	}
+}

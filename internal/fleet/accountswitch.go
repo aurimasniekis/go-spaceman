@@ -13,6 +13,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/obs/metrics"
 	"github.com/aurimasniekis/go-spaceman/internal/outbox"
+	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 )
@@ -490,11 +491,14 @@ func (svc *Service) armSwitchTx(ctx context.Context, tx *store.Tx, r db.Run, lim
 	return &sw, nil
 }
 
-// switchAtIdleTx parks a run whose switch is armed when the report shows it at an idle point: the run is stopped and
+// switchAtIdleTx parks a run whose switch is armed when the report shows it at an idle point (or, for a switch an
+// account failure armed, blocked at its sign-in prompt): the run is stopped and
 // its wait is due at once on the target account. It runs at the end of the report transaction, after the run's own
 // change record.
-func (svc *Service) switchAtIdleTx(ctx context.Context, tx *store.Tx, runID, status string) error {
-	if !idleStatus(status) {
+func (svc *Service) switchAtIdleTx(ctx context.Context, tx *store.Tx, runID, status, kind string) error {
+	// A run refused at its sign-in prompt has no idle point to wait for: its turn is over (ADR-0128).
+	signIn := status == "blocked" && kind == proto.StatusKindAuth
+	if !idleStatus(status) && !signIn {
 		return nil
 	}
 	sw, err := tx.Q.GetPendingAccountSwitchByRun(ctx, runID)
@@ -507,10 +511,14 @@ func (svc *Service) switchAtIdleTx(ctx context.Context, tx *store.Tx, runID, sta
 	if err != nil {
 		return err
 	}
-	if r.Desired != "running" || !Live(r.Observed) || !switchDue(r, sw) {
+	if r.Desired != "running" || !Live(r.Observed) || !switchDue(r, sw) || signIn && sw.Cause != SwitchCauseAccountFailure {
 		return nil
 	}
-	return svc.parkSwitchedTx(ctx, tx, r, sw, "idle")
+	why := "idle"
+	if signIn {
+		why = "sign_in"
+	}
+	return svc.parkSwitchedTx(ctx, tx, r, sw, why)
 }
 
 // parkSwitchedTx parks a live run for its armed switch and stops it.

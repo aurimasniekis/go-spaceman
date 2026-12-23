@@ -399,8 +399,9 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
 - **An older node agent never types into a run stopped at an error (ADR-0128).** An agent up to v0.1.30 refuses the retry prompt
   and every message notice there. Central notices the refusals and tells control, but only upgrading the agent lets the
   prompt and the messages reach the run.
-- **A control run that stays stopped at an error is told to nobody (ADR-0128).** It gets the retry prompts and message notices
-  like any run, but the "not continued" message goes to control, so it is not sent about control itself.
+- **A run stopped by a 401 may be told only once per turn (ADR-0128).** It waits at Claude Code's sign-in prompt, where nothing
+  is typed. If somebody continues it by hand and it gets another 401 before any turn is counted, the second stop is not
+  announced. Only the status kind `auth` counts; a harness that reports a 401 in another way is not noticed.
 - **Pool-exhausted notices can be late.** A space at its open-action cap, or a crash in between, raises the notice
   later, within the hour; it is dropped once its window passes, never raised for a reset in
   the past.

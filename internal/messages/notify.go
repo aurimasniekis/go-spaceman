@@ -354,9 +354,18 @@ func (n *Notifier) notify(ctx context.Context, r db.ListNoticeCandidatesRow, now
 		if r.Status == "error" {
 			n.mu.Lock()
 			e := n.errored[r.ID] // of this turn, or none (Sweep)
-			e.turn, e.cmd, e.at = r.Turn, cmd, now
+			// The command before the commit, so its ack finds it; the time of the notice only once one was queued.
+			e.turn, e.cmd = r.Turn, cmd
 			n.errored[r.ID] = e
 			n.mu.Unlock()
+			tx.AfterCommit(func() {
+				n.mu.Lock()
+				defer n.mu.Unlock()
+				if e, ok := n.errored[r.ID]; ok && e.cmd == cmd {
+					e.at = now
+					n.errored[r.ID] = e
+				}
+			})
 		}
 		tx.AfterCommit(func() {
 			n.log.Info("notice queued", slog.String(obs.FieldRunID, r.ID), slog.String("command.id", cmd), slog.Bool("working", working),

@@ -39,6 +39,8 @@ type fakeQueue struct {
 	// afterCommit, when set, runs in the queueing transaction's AfterCommit with the new command ID (the node's ack
 	// landing right after the commit).
 	afterCommit func(tx *store.Tx, cmd string)
+	// failCommit leaves a deferred foreign key violation behind, so the queueing transaction fails at its commit.
+	failCommit bool
 }
 
 func (q *fakeQueue) QueueNotice(_ context.Context, tx *store.Tx, runID, text string, working bool) (string, error) {
@@ -51,6 +53,14 @@ func (q *fakeQueue) QueueNotice(_ context.Context, tx *store.Tx, runID, text str
 			tx.AfterCommit(func() { hook(tx, cmd) })
 		}
 	}()
+	if q.failCommit {
+		for _, stmt := range []string{`PRAGMA defer_foreign_keys = ON`,
+			`INSERT INTO messages (id, space_id, from_kind, to_kind, kind, subject, created_at) VALUES ('msg_bad', 'spc_none', 'system', 'control', 'notification', 's', 0)`} {
+			if _, err := tx.SQL.Exec(stmt); err != nil {
+				return "", err
+			}
+		}
+	}
 	q.n++
 	q.notices[runID] = append(q.notices[runID], text)
 	if q.working == nil {
@@ -1366,5 +1376,32 @@ func TestNotifierNoticesRunStoppedAtError(t *testing.T) {
 	must(t, f.n.Sweep(f.ctx))
 	if f.q.count(ctrlRun) != errorNoticeMax+3 {
 		t.Fatalf("an accepted notice was repeated: %+v", f.q.notices)
+	}
+}
+
+// A notice whose transaction fails to commit was not given: after errorNoticeMax refusals the next one doesn't wait out
+// another slow interval for it.
+func TestNotifierFailedCommitDoesNotDelayErrorNotice(t *testing.T) {
+	f := newFx(t)
+	f.exec(`UPDATE runs SET status = 'error', turn = 4 WHERE id = '` + ctrlRun + `'`)
+	_, _, err := f.svc.Send(f.ctx, op, "spc_a", From{Kind: "operator", ID: "usr_op"}, SendInput{To: "control", Subject: "Continue"})
+	must(t, err)
+	for range errorNoticeMax {
+		must(t, f.n.Sweep(f.ctx))
+		cmds := f.q.cmds[ctrlRun]
+		must(t, f.s.W().TxNamed(f.ctx, "ack", func(tx *store.Tx) error {
+			return f.n.OnCommandAck(f.ctx, tx, cmds[len(cmds)-1], proto.AckRejected, proto.RefusedBusy)
+		}))
+		f.clk.Advance(noticeEvery + noticeRetry)
+	}
+	f.clk.Advance(errorNoticeSlow)
+	f.q.failCommit = true
+	must(t, f.n.Sweep(f.ctx))
+	f.q.failCommit = false
+	f.clk.Advance(time.Second)
+	must(t, f.n.Sweep(f.ctx))
+	// The failed attempt and the one after it both reached the queue.
+	if got := f.q.count(ctrlRun); got != errorNoticeMax+2 {
+		t.Fatalf("%d notices queued, want %d: a failed commit delayed the next one", got, errorNoticeMax+2)
 	}
 }

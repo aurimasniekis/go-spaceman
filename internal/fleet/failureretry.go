@@ -58,6 +58,7 @@ const (
 	FailureRetryNoEffect = "retry_no_effect" // the retry prompt was sent, but no turn started
 	FailureRetriesOff    = "retries_off"     // a transient class, with the space's retries off
 	FailureNotRetried    = "not_retried"     // a class SpaceMan doesn't retry, or none was reported
+	FailureSignIn        = "sign_in"         // blocked at the sign-in prompt (kind auth), where nothing is typed
 )
 
 // TransientFailureClass reports whether a StopFailure class is a transient API error that is retried.
