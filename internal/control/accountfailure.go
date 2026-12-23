@@ -115,8 +115,8 @@ func (sv *Supervisor) OnRunFailureTx(ctx context.Context, tx *store.Tx, ev fleet
 		key = fleet.RunErrorKey(r.ID, r.Turn)
 		subject = fmt.Sprintf("%s run stopped at a sign-in prompt and is not continued", r.Role)
 		body = fmt.Sprintf("Run %s (%s, %s) stopped at its sign-in prompt (%s) at %s, and SpaceMan will not continue it: its credential was "+
-			"refused and nothing is typed into a blocked run, so messages don't reach it either. Fix the credential (or ask an operator to), "+
-			"then restart the run or stop it.%s", r.ID, r.Kind, r.Role, failureClassLabel(ev.Class), ev.Since.Format(time.RFC3339), limitTask(ctx, tx, r.ID))
+			"refused and SpaceMan types nothing into a blocked run, so messages don't reach it either. Fix the credential (or ask an operator to). "+
+			"A person typing in the run's terminal then continues it; otherwise restart the run or stop it.%s", r.ID, r.Kind, r.Role, failureClassLabel(ev.Class), ev.Since.Format(time.RFC3339), limitTask(ctx, tx, r.ID))
 	case fleet.FailureRetryRefused, fleet.FailureRetryNoEffect, fleet.FailureRetriesOff, fleet.FailureNotRetried:
 		key = fleet.RunErrorKey(r.ID, r.Turn)
 		subject = fmt.Sprintf("%s run stopped at an API error and is not continued", r.Role)
@@ -150,7 +150,7 @@ func (sv *Supervisor) tellControlStoppedTx(ctx context.Context, tx *store.Tx, ev
 	switch ev.Why {
 	case fleet.FailureSignIn:
 		why = "it waits at its sign-in prompt, where nothing is typed, because its credential was refused"
-		todo = "Fix the credential, then restart control, or stop it and start it again."
+		todo = "Fix the credential. Typing in control's terminal then continues it; you can also restart control, or stop it and start it again."
 	case fleet.FailureRetriesExhausted:
 		why = fmt.Sprintf("the error came back after %d retry prompt(s)", ev.Retries)
 	case fleet.FailureNeedsPerson:

@@ -228,6 +228,19 @@ func TestStoppedControlRunTellsOperators(t *testing.T) {
 	e.exec(`INSERT INTO pool_exhausted_notices (space_id, dedup_key, wait_id, title, body, created_at, expires_at)
 		VALUES ('spc_run_people', 'account-failure:spc_run_people:acc_1:authentication_failed:20260101', 'run_people', 't', 'b', ?, ?)`,
 		e.clk.Now().UnixMicro(), e.clk.Now().Add(48*time.Hour).UnixMicro())
+	// The normal path: the account's people notice is raised right away, and the operators are not told twice.
+	run("run_raised", "blocked", "auth", "authentication_failed", 0)
+	e.accountFailure(fleet.AccountFailureEvent{Run: &fleet.Run{ID: "run_raised", SpaceID: "spc_run_raised", Kind: "control", Turn: 3},
+		Class: "authentication_failed", AccountID: "acc_1", Held: true, HoldEndsAt: e.clk.Now().Add(fleet.AccountFailureHoldMax),
+		Reason: fleet.SwitchNoEligibleAccount})
+	if len(e.failureNotices("spc_run_raised")) != 1 {
+		t.Fatal("no people notice was raised")
+	}
+	// A people notice still pending from before this failure doesn't stand for it.
+	run("run_stale", "error", "", "authentication_failed", 0)
+	e.exec(`INSERT INTO pool_exhausted_notices (space_id, dedup_key, wait_id, title, body, created_at, expires_at)
+		VALUES ('spc_run_stale', 'account-failure:spc_run_stale:acc_1:authentication_failed:20251231', 'run_stale', 't', 'b', ?, ?)`,
+		e.clk.Now().Add(-time.Hour).UnixMicro(), e.clk.Now().Add(48*time.Hour).UnixMicro())
 	e.clk.Advance(time.Hour)
 	for i := range 3 {
 		svc := e.sv.fl
@@ -236,7 +249,7 @@ func TestStoppedControlRunTellsOperators(t *testing.T) {
 		}
 		want := 0
 		if i == 0 {
-			want = 2
+			want = 3
 		}
 		if n, err := svc.UncontinuedRunsDue(e.ctx); err != nil || n != want {
 			t.Fatalf("round %d told %d (%v), want %d", i, n, err, want)
@@ -270,8 +283,9 @@ func TestStoppedControlRunTellsOperators(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 3 || !containsAll(got[0], "run_auth", "sign-in prompt") || !containsAll(got[1], "run_err", "invalid_request", "not one it retries") ||
-		!containsAll(got[2], "run_spent", "after 2 retry prompt") {
+	if len(got) != 4 || !containsAll(got[0], "run_auth", "sign-in prompt", "terminal then continues it") ||
+		!containsAll(got[1], "run_err", "invalid_request", "not one it retries") || !containsAll(got[2], "run_spent", "after 2 retry prompt") ||
+		!containsAll(got[3], "run_stale", "authentication_failed") {
 		t.Fatalf("messages %q", got)
 	}
 }

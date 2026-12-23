@@ -42,6 +42,8 @@ stopped_by_restart, spawn_pending`), `status{state,app,kind,msg,progress,title}`
 - **Claude Code 2.1.316** probes `OSC 7501 ; ?` at startup and reports natively. Live `hc get` showed `status.app=claude-code` with `reported:true`.
 - **Codex 0.163.0** contains the `]7501;state=` emitter strings. The hc manual says Codex must run with `--no-daemon`, or its commands run outside hc.
 - herdr-core never infers status from screen text, and neither does SpaceMan.
+- `turn` (`Terminal`, `RunResult`) "goes up each time the status leaves `working`" (`hc schema`, 0.1.17). A turn that ends
+  `blocked`, as at Claude Code's sign-in prompt, is counted like one that ends `done` or `error`.
 
 ## Open verification items
 - K-1: framed byte layout.

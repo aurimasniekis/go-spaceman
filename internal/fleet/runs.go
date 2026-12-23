@@ -1194,9 +1194,9 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 		// So is a report that the run stopped at an error, whose turn count may follow in a later report (ADR-0128).
 		turnEnded := int64(min(rep.Turn, math.MaxInt64)) > r.Turn //nolint:gosec // saturated
 		stopped := !ended(rep.State) && rep.Status == "error" && (r.Status != rep.Status || r.Observed != rep.State || turnEnded)
-		// A run blocked at its sign-in prompt stopped as well, and no turn may be counted for it: the time it got there is
-		// stored the same way.
-		signIn := !ended(rep.State) && rep.Status == "blocked" && rep.StatusKind == proto.StatusKindAuth
+		// A run blocked at its sign-in prompt stopped as well: the time it got there is stored too, also when the report
+		// that says so carries no new turn.
+		signIn := !ended(rep.State) && stoppedAtSignIn(rep.Status, rep.StatusKind)
 		atSignIn := signIn && (r.Status != rep.Status || r.StatusKind != rep.StatusKind)
 		if turnEnded || atSignIn || stopped && r.Status != rep.Status {
 			if err := tx.Q.SetRunTurnEnded(ctx, db.SetRunTurnEndedParams{Now: sql.NullInt64{Int64: tx.NowMicros(), Valid: true}, ID: r.ID}); err != nil {
@@ -1320,7 +1320,7 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 			if err := svc.restartAtIdleTx(ctx, tx, r.ID, rep.Status); err != nil { // a planned restart goes first
 				return err
 			}
-			if err := svc.drainAtIdleTx(ctx, tx, r.ID, rep.Status); err != nil { // its node is being drained
+			if err := svc.drainAtIdleTx(ctx, tx, r.ID, rep.Status, rep.StatusKind); err != nil { // its node is being drained
 				return err
 			}
 			if err := svc.switchAtIdleTx(ctx, tx, r.ID, rep.Status, rep.StatusKind); err != nil {

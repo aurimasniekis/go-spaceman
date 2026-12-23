@@ -124,6 +124,12 @@ func switchActive(state string) bool {
 // idleStatus is a program status at which a switch may stop the run: its turn has ended.
 func idleStatus(s string) bool { return s == "idle" || s == "done" || s == "error" }
 
+// stoppedAtSignIn reports a program blocked at its sign-in prompt (ADR-0128): its turn is over and nothing is typed
+// into it, so there is no idle point to wait for.
+func stoppedAtSignIn(status, kind string) bool {
+	return status == "blocked" && kind == proto.StatusKindAuth
+}
+
 // switchDecision is what the report transaction decided for a run whose limit opened: no decision (the run isn't one
 // that parks, its limit isn't an account's, failover is off, or the reset is near enough to wait for: nothing is
 // recorded), fall back (recorded with its reason: nothing to resume, no account to move from, no eligible account,
@@ -496,8 +502,7 @@ func (svc *Service) armSwitchTx(ctx context.Context, tx *store.Tx, r db.Run, lim
 // its wait is due at once on the target account. It runs at the end of the report transaction, after the run's own
 // change record.
 func (svc *Service) switchAtIdleTx(ctx context.Context, tx *store.Tx, runID, status, kind string) error {
-	// A run refused at its sign-in prompt has no idle point to wait for: its turn is over (ADR-0128).
-	signIn := status == "blocked" && kind == proto.StatusKindAuth
+	signIn := stoppedAtSignIn(status, kind)
 	if !idleStatus(status) && !signIn {
 		return nil
 	}

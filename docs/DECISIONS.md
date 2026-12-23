@@ -9941,14 +9941,19 @@
   change; nothing new is typed anywhere.
   - Claude Code reports a 401 as `blocked` with kind `auth`, not as `error` (harnesses.md). Central now treats exactly that
     status and kind as a stopped run in decision 4, whatever the class and also with none. A permission prompt, a question and
-    a dialog have other kinds and are not announced. It gets no retry prompt and no notice. The time it got there is stored as
-    the turn's end, because a turn may not be counted for it.
+    a dialog have other kinds and are not announced. It gets no retry prompt and no notice. herdr-core counts a turn each
+    time the status leaves `working` (contracts/herdr-core.md), so a run continued by hand that is refused again is told
+    again. The time it got there is stored as the turn's end, also when its report carries no new turn.
   - An account switch armed by an account failure parks the run there at once: its turn is over, and waiting for an idle point
     only ran out the 10 minutes. The park is the stop the 10-minute cap already made. A usage-limit switch is unchanged.
+  - A drain with park (ADR-0127) parks such a run at once for the same reason, so it is not announced while the drain is
+    about to move it. A run the drain leaves alone is announced as usual.
   - About control's own run the space's operators are told, by a message to operators under the same dedup key, so once per
     turn whatever the reason, retries that ran out and a verification included. It replaces "control's own run is not told
     about itself" in decision 4. An idle control run is left to its watchdog, and a run whose account's people notice already
-    named it is not told again.
-  - **Tests:** `internal/fleet` `TestRunBlockedAtSignInIsToldOnce`, `TestSignInPromptParksAccountFailureSwitch`;
+    named it since the failure is not told again.
+  - **Tests:** `internal/fleet` `TestRunBlockedAtSignInIsToldOnce`, `TestSignInPromptParksAccountFailureSwitch`,
+    `TestSignInPromptLeavesUsageLimitSwitch`, `TestDrainParksRunAtSignIn`, `TestUncontinuedRunNotTold`;
     `internal/control` `TestStoppedControlRunTellsOperators`; `internal/messages`
-    `TestNotifierFailedCommitDoesNotDelayErrorNotice`. Simulated: whether herdr-core counts a turn at a 401 is not verified.
+    `TestNotifierFailedCommitDoesNotDelayErrorNotice`. Simulated; the turn rule is herdr-core's documented one, not tried
+    with a live 401.

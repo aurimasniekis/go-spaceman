@@ -11,7 +11,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - **A run stopped by a 401 is no longer silent (ADR-0128).** Claude Code reports it as `blocked` at its sign-in prompt, not as
   `error`, so a run with no account to move (through a gateway, or with its failure class lost) was told to nobody. Control is
   now told once. Nothing is typed into the run, and a permission prompt, a question or a dialog is not announced. An account
-  switch the 401 armed no longer waits up to 10 minutes: the run is parked at once. Works with central upgraded alone.
+  switch the 401 armed no longer waits up to 10 minutes: the run is parked at once, and so it is on a node drained with park. Works with central upgraded alone.
 - **Operators are told when the control run stays stopped at an error (ADR-0128)** or at its sign-in prompt, once per stopped
   turn, as a message to operators.
 - A message notice whose transaction failed to commit no longer delays the next one to a run at an error by up to an hour.

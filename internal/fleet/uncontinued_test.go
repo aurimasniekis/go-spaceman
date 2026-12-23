@@ -263,7 +263,13 @@ func TestUncontinuedRunNotTold(t *testing.T) {
 		"stopping": func(e *failEnv) { e.exec(`UPDATE runs SET desired = 'stopped' WHERE id = 'run_w'`) },
 		"ended":    func(e *failEnv) { e.exec(`UPDATE runs SET observed = 'exited' WHERE id = 'run_w'`) },
 		"control, idle": func(e *failEnv) { // its watchdog covers an idle one
-			e.exec(`UPDATE runs SET kind = 'control', status = 'done', failure = 'overloaded', failure_at = NULL, failure_retries = 1 WHERE id = 'run_w'`)
+			e.freport("run_w", "error", 3, "overloaded", false)
+			e.clk.Advance(5 * time.Minute)
+			if e.retryDue() != 1 { // without a prompt for this turn an idle run is not listed, whatever its kind
+				e.t.Fatal("no prompt")
+			}
+			e.answer("run_w", proto.AckAccepted, "")
+			e.exec(`UPDATE runs SET kind = 'control', status = 'done' WHERE id = 'run_w'`)
 		},
 		"working":     func(e *failEnv) { e.freport("run_w", "working", 3, "", true) },
 		"at a dialog": func(e *failEnv) { e.freport("run_w", "blocked", 3, "", true) },

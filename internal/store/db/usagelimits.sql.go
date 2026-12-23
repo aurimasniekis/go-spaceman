@@ -1511,7 +1511,7 @@ WHERE r.observed IN ('starting', 'running', 'stopping') AND r.observed = 'runnin
   AND NOT (r.kind = 'control' AND EXISTS (SELECT 1 FROM human_actions h WHERE h.space_id = r.space_id AND h.correlation_id = r.id
     AND h.dedup_key >= 'account-failure:' AND h.dedup_key < 'account-failure;' AND h.created_at >= r.failure_at))
   AND NOT (r.kind = 'control' AND EXISTS (SELECT 1 FROM pool_exhausted_notices n WHERE n.space_id = r.space_id AND n.wait_id = r.id
-    AND n.dedup_key >= 'account-failure:' AND n.dedup_key < 'account-failure;'))
+    AND n.dedup_key >= 'account-failure:' AND n.dedup_key < 'account-failure;' AND n.created_at >= r.failure_at))
 ORDER BY r.id LIMIT ?2
 `
 
