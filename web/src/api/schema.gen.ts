@@ -1592,6 +1592,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/nodes/{node_id}/capacity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set or clear a node's capacity override
+         * @description capacity_override replaces the capacity the node's agent reports, for every new launch; null clears it. Running runs are never stopped. Audited.
+         */
+        put: operations["set-node-capacity"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/nodes/{node_id}/disk-usage": {
         parameters: {
             query?: never;
@@ -1606,6 +1626,46 @@ export interface paths {
         get: operations["get-node-disk-usage"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{node_id}/drain": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Drain a node: no new runs, and its live runs go on, are parked or are stopped
+         * @description Refuses every new launch on the node until the drain is lifted. With wait, live runs go on until they end. With park, they are parked at their next idle point, or interrupted after 10 minutes without one, and resume with their session, worktree and task when the drain is lifted. With stop, they are stopped and not resumed. park leaves alone, and live_runs keeps counting: knowledge-base and dreamer runs, runs whose task is finished, runs whose terminal is taken over and runs of a relocating space. Another mode changes a drain under way; runs already parked still resume when it is lifted. The node can be restarted when live_runs is 0. Audited.
+         */
+        post: operations["drain-node"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{node_id}/drain/lift": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Lift a node's drain: launches are admitted again and parked runs resume
+         * @description Parked runs resume a few at a time, through every launch check. Runs the drain had not parked or stopped yet go on. Lifting no drain changes nothing. Audited.
+         */
+        post: operations["lift-node-drain"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3049,7 +3109,7 @@ export interface paths {
         put?: never;
         /**
          * Give up on a run parked at a usage limit
-         * @description Ends the wait without resuming the run. Its task, if it is still the parked run's, goes back to the queue, ready and unassigned, and control is told. Audited.
+         * @description Ends the wait without resuming the run. Its task, if it is still the parked run's, goes back to the queue, ready and unassigned, and control is told. A planned restart whose run is still alive (last_error waiting_for_idle) is refused: use cancel-run-restart. Audited.
          */
         post: operations["release-limit-wait"];
         delete?: never;
@@ -3839,6 +3899,46 @@ export interface paths {
          * @description The run must have ended (409 otherwise). The deletion is audited and recorded in the change feed; the node's own copy is not deleted, but central then acknowledges its recording without storing it, so the node's journal prune may remove it.
          */
         delete: operations["delete-recording"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/spaces/{space_id}/runs/{run_id}/restart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restart a run
+         * @description Stops a live run and starts it again as a new run of the same instance, with its session (or, when it has not finished a turn, its original prompt), worktree and task, through every launch check. With when idle (the default) the run is stopped at its next idle point and interrupted after 10 minutes without one; with now it is interrupted at once. Returns the wait that brings the run back: follow it to new_run_id. While its last_error is waiting_for_idle the run is still alive, and cancel-run-restart calls the restart off. Such a restart does not stop the run while the space is paused or relocating, its node is not connected or its terminal is taken over; its deadline moves on. now does not wait for a takeover. Repeating the request changes nothing, except that now ends the wait for the idle point. A run whose task finishes while its restart waits is left running and not restarted: the wait ends cancelled with task_moved. Knowledge-base and dreamer runs, and a run whose task is already finished, are refused. Audited.
+         */
+        post: operations["restart-run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/spaces/{space_id}/runs/{run_id}/restart/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel a run's waiting restart
+         * @description Calls off a restart that still waits for the run's idle point: the run and its task go on. It never gives a run up: once the run is being stopped or has restarted, or when no restart is waiting, it is refused with a precondition error and nothing changes. Returns the cancelled wait. Audited.
+         */
+        post: operations["cancel-run-restart"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -6861,6 +6961,18 @@ export interface components {
             /** @description Present only with node:read: one entry per node that reported */
             nodes?: components["schemas"]["NodeDiskUsage"][];
         };
+        "Drain-nodeRequest": {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/Drain-nodeRequest.json
+             */
+            readonly $schema?: string;
+            /** @enum {string} */
+            mode: "wait" | "park" | "stop";
+            /** @description Why, for the audit log */
+            reason?: string;
+        };
         "Dream-runsResponse": {
             /**
              * Format: uri
@@ -7348,6 +7460,7 @@ export interface components {
             event?: components["schemas"]["EventwaitsEventSeen"];
             /** Format: int64 */
             expected?: number;
+            failing?: components["schemas"]["EventwaitsSourceIssue"][];
             lookback?: boolean;
             paused?: string[];
             pull_request?: components["schemas"]["EventwaitsSeen"];
@@ -7382,6 +7495,12 @@ export interface components {
             received_at?: number;
             status?: string;
             subscription_id?: string;
+        };
+        EventwaitsSourceIssue: {
+            cause?: string;
+            connection?: string;
+            state?: string;
+            subscription: string;
         };
         EventwaitsWait: {
             /**
@@ -7555,9 +7674,15 @@ export interface components {
             account_ref?: string;
             gateway?: components["schemas"]["FleetGatewaySpec"];
             model?: string;
+            /** @description The model the launch chose over the role and profile; absent when they decided it */
+            model_override?: string;
             /** @description Omitted from run lists unless include=prompt */
             prompt?: string;
             settings?: {
+                [key: string]: string;
+            };
+            /** @description The harness settings the launch chose over the role and profile; absent when they decided them */
+            settings_override?: {
                 [key: string]: string;
             };
             /** @description Omitted from run lists unless include=prompt */
@@ -7586,10 +7711,10 @@ export interface components {
             /** Format: int64 */
             attempts: number;
             /**
-             * @description Why the wait exists when it is not a usage limit: agent_restart, the run ended stopped_by_restart while wanted (ADR-0098); switch_back, the run was parked to move back to its original account (ADR-0105); account_failure, the run was parked to move off an account that refused it (ADR-0111)
+             * @description Why the wait exists when it is not a usage limit: planned_restart, somebody restarts the run on purpose (ADR-0127; while last_error is waiting_for_idle the run is still alive and resume_at is when it is interrupted); agent_restart, the run ended stopped_by_restart while wanted (ADR-0098); switch_back, the run was parked to move back to its original account (ADR-0105); account_failure, the run was parked to move off an account that refused it (ADR-0111)
              * @enum {string}
              */
-            cause?: "agent_restart" | "switch_back" | "account_failure";
+            cause?: "agent_restart" | "switch_back" | "account_failure" | "planned_restart";
             /** Format: date-time */
             created_at: string;
             /** @enum {string} */
@@ -7663,10 +7788,17 @@ export interface components {
             capabilities_updated_at?: string;
             /** Format: int64 */
             capacity: number;
+            /**
+             * Format: int64
+             * @description Set by an admin in place of the reported capacity
+             */
+            capacity_override?: number;
             connected: boolean;
             /** Format: date-time */
             created_at: string;
             description: string;
+            /** @description Set while the node is drained: no new run starts on it */
+            drain?: components["schemas"]["FleetNodeDrain"];
             id: string;
             labels: {
                 [key: string]: string;
@@ -7677,13 +7809,37 @@ export interface components {
             last_disconnect_at?: string;
             /** Format: date-time */
             last_seen_at?: string;
+            /**
+             * Format: int64
+             * @description Runs of every space that have not ended on the node, as far as central knows; 0 on a draining node means its runner can be restarted
+             */
+            live_runs: number;
             name: string;
             /** Format: int64 */
             protocol_minor: number;
+            /**
+             * Format: int64
+             * @description The agent's capacity setting from its last hello; 0 until it connects
+             */
+            reported_capacity: number;
             /** @enum {string} */
             state: "pending" | "active" | "disabled" | "revoked";
             /** Format: int64 */
             version: number;
+        };
+        FleetNodeDrain: {
+            /**
+             * Format: date-time
+             * @description Only with park: when runs that found no idle point are interrupted
+             */
+            deadline?: string;
+            /**
+             * @description What happens to the live runs: wait, they go on until they end; park, they are parked at their next idle point or at the deadline and resume when the drain is lifted; stop, they are stopped and not resumed
+             * @enum {string}
+             */
+            mode: "wait" | "park" | "stop";
+            /** Format: date-time */
+            started_at: string;
         };
         FleetNodeEnrollment: {
             /**
@@ -7851,6 +8007,8 @@ export interface components {
             observed_at?: string;
             /** Format: int64 */
             pid?: number;
+            /** @description What a restart of this live run would change, compared with its launch (ADR-0127). It only informs: SpaceMan never restarts a run for it. Set on run reads */
+            restart_needed?: ("harness_version" | "model" | "settings" | "prompt" | "skills" | "mcp" | "account")[];
             role: string;
             session_id?: string;
             space_id: string;
@@ -11296,6 +11454,7 @@ export interface components {
             core_id: string;
             error?: string;
             kind: string;
+            mode?: string;
             version: string;
         };
         ProtoSpaceCheck: {
@@ -11993,6 +12152,21 @@ export interface components {
             /** @description answered, approved, denied, completed, acknowledged, or a custom type's outcome */
             outcome: string;
         };
+        "Restart-runRequest": {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/Restart-runRequest.json
+             */
+            readonly $schema?: string;
+            /** @description Why, for the audit log */
+            reason?: string;
+            /**
+             * @description idle (default) or now
+             * @enum {string}
+             */
+            when?: "idle" | "now";
+        };
         RestoreNotice: {
             /**
              * Format: uri
@@ -12413,6 +12587,16 @@ export interface components {
             reason?: string;
             /** @enum {string} */
             status: "new" | "in_progress" | "deferred" | "rejected" | "done";
+        };
+        "Set-node-capacityRequest": {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/Set-node-capacityRequest.json
+             */
+            readonly $schema?: string;
+            /** Format: int64 */
+            capacity_override: number | null;
         };
         "Set-node-stateRequest": {
             /**
@@ -13121,7 +13305,7 @@ export interface components {
             checked_at?: string;
             control_run?: string;
             escalated: boolean;
-            /** @description Why the last pass left the space alone (off, space_not_active, no_live_control, taken_over, usage_limit, waiting_for_person, busy, no_backlog, recently_active); empty while the watchdog is reminding */
+            /** @description Why the last pass left the space alone (off, space_not_active, no_live_control, taken_over, usage_limit, waiting_for_person, busy, no_backlog, node_full, recently_active); empty while the watchdog is reminding */
             guard?: string;
             /** Format: date-time */
             last_activity?: string;
@@ -17767,6 +17951,44 @@ export interface operations {
             };
         };
     };
+    "set-node-capacity": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The resource version this update was based on, as "<version>" (required) */
+                "If-Match"?: string;
+            };
+            path: {
+                node_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Set-node-capacityRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetNode"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "get-node-disk-usage": {
         parameters: {
             query?: never;
@@ -17785,6 +18007,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NodeDiskUsage"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "drain-node": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Drain-nodeRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetNode"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "lift-node-drain": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetNode"];
                 };
             };
             /** @description Error */
@@ -23006,6 +23294,74 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "restart-run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Restart-runRequest"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetLimitWait"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "cancel-run-restart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetLimitWait"];
+                };
             };
             /** @description Error */
             default: {

@@ -48,6 +48,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/human"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/inbox"
+	"github.com/aurimasniekis/go-spaceman/internal/instanceprune"
 	"github.com/aurimasniekis/go-spaceman/internal/kb"
 	"github.com/aurimasniekis/go-spaceman/internal/keyring"
 	"github.com/aurimasniekis/go-spaceman/internal/limits"
@@ -405,6 +406,9 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 			if c.Supervisor != nil {
 				c.Supervisor.OnSpaceState(spaceID, state) // notices deferred while paused go out on resume
 			}
+			if state == "archived" && c.EventWaits != nil {
+				c.EventWaits.SpaceArchived(spaceID) // an archived space's waits would only sit open until their timeouts
+			}
 			if state == "active" && c.Notifier != nil {
 				c.Notifier.Kick() // work that waited while paused starts control now, not at the next slow sweep (ADR-0056)
 			}
@@ -569,6 +573,7 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 	c.Supervisor.Inbox = c.Inbox
 	// Control lifecycle (ADR-0056): started for waiting work, stopped after its idle time.
 	c.Supervisor.Limit = func(ctx context.Context, spaceID, key string) int64 { return c.Limits.Value(ctx, nil, spaceID, key) }
+	c.Supervisor.NodeFree = c.Limits.NodeFree
 	c.Supervisor.ControlRole = c.Catalog.ControlRole
 	c.Supervisor.RoleName = c.Catalog.CurrentRoleName
 	c.Watchdog = control.NewWatchdog(c.Supervisor)
@@ -624,6 +629,7 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 	c.Fleet.Hub().RepoStatus = c.Repos.OnStatus
 	c.DiskUsage = diskusage.New(st, diskusage.Options{Clock: o.Clock, Log: obs.Component(log, "diskusage")})
 	c.Fleet.Hub().DiskUsage = c.DiskUsage.OnReport
+	c.Fleet.Hub().InstancePrune = instanceprune.New(st, obs.Component(log, "instanceprune")).Check
 	c.Worktrees = worktrees.New(st, c.Audit, c.Fleet, c.Repos, c.Queue, o.Clock, obs.Component(log, "worktrees"))
 	c.Worktrees.Control = c.Messages
 	c.Fleet.Hub().WorktreeRemoved = c.Worktrees.OnRemoved
@@ -657,6 +663,12 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 	// (T2a); the limit keys come with T4, until then the default limits apply.
 	c.EventWaits = eventwaits.New(st, eventwaits.Options{Clock: o.Clock, Log: obs.Component(log, "eventwaits"), Audit: c.Audit, Changes: c.Changes,
 		Kick: c.Human.Kick, Messages: waitMessages{c.Messages},
+		SourceState: func(id string) (string, string) {
+			if c.Events == nil {
+				return "", ""
+			}
+			return c.Events.SourceState(id)
+		},
 		LimitsFor: func(ctx context.Context, spaceID string) eventwaits.Limits {
 			return eventwaits.Limits{MaxMinutes: c.Limits.Value(ctx, nil, spaceID, limits.EventWaitMaxMinutes),
 				PerInstance: c.Limits.Value(ctx, nil, spaceID, limits.EventWaitsPerInstance), PerSpace: c.Limits.Value(ctx, nil, spaceID, limits.EventWaitsPerSpace)}

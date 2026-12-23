@@ -114,6 +114,58 @@ func (svc *Service) SettleInstance(ctx context.Context, spaceID, instanceID stri
 	return out, err
 }
 
+// EndReasonSpaceArchived is the end reason of a wait cancelled because its space was archived.
+const EndReasonSpaceArchived = "space_archived"
+
+// CancelSpace cancels every open wait of a space (end reason space_archived, no result message) in one write
+// transaction, and returns how many it cancelled. An archived space's agents never run again, so nothing is left to read
+// a result and a wait would only sit open until its timeout.
+func (svc *Service) CancelSpace(ctx context.Context, spaceID string) (int, error) {
+	var n int
+	if spaceID == "" {
+		return 0, nil
+	}
+	if open, err := svc.s.R().CountOpenEventWaitsOfSpace(ctx, spaceID); err == nil && open == 0 {
+		return 0, nil // nothing to cancel: no write transaction
+	}
+	err := svc.s.W().TxNamed(ctx, "eventwaits.cancel_space", func(tx *store.Tx) error {
+		n = 0
+		rows, err := tx.Q.ListOpenEventWaitsOfSpace(ctx, spaceID)
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			w, _ := fromRow(r)
+			w.Outcome = Outcome{Reason: "The space was archived."}
+			ok, err := svc.resolve(ctx, tx, w, StateCancelled, EndReasonSpaceArchived, systemActor)
+			if err != nil {
+				return err
+			}
+			if ok {
+				n++
+			}
+		}
+		if n > 0 && svc.o.Kick != nil {
+			tx.AfterCommit(svc.o.Kick)
+		}
+		return nil
+	})
+	if err == nil && n > 0 {
+		svc.o.Log.Info("space archived: waits cancelled", "space", spaceID, "cancelled", n)
+	}
+	return n, err
+}
+
+// SpaceArchived cancels the open waits of a space that was just archived (fleet's OnSpaceState), under the service's base
+// context; a failure is logged, and the waits then end by their timeouts.
+func (svc *Service) SpaceArchived(spaceID string) {
+	svc.do(func(ctx context.Context) {
+		if _, err := svc.CancelSpace(ctx, spaceID); err != nil && ctx.Err() == nil {
+			svc.o.Log.Warn("cancelling the waits of an archived space failed", "space", spaceID, "err", err)
+		}
+	})
+}
+
 // SettleSpace runs the end check of every instance of a space (every space when spaceID is "") that has open waits or
 // unread instance messages: a relocation that ended, and central's start.
 func (svc *Service) SettleSpace(ctx context.Context, spaceID string) error {

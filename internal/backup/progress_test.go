@@ -44,15 +44,19 @@ func TestWatchProgressAndStall(t *testing.T) {
 	}
 }
 
-// Stopping the watchdog does not report a stall.
+// Stopping the watchdog does not report a stall. The stall and total limits are far away so the watchdog can never
+// fire before stop is called: a short window would race stop and fail whenever the goroutine is scheduled late.
 func TestWatchStopIsNotAStall(t *testing.T) {
 	t.Parallel()
 	tr := newTracker("bkp_x", clock.System{}, slog.New(slog.DiscardHandler))
-	ctx, stop := watch(context.Background(), tr, time.Millisecond, time.Hour)
+	ctx, stop := watch(context.Background(), tr, time.Hour, time.Hour)
 	stop()
 	<-ctx.Done()
 	if stalled(ctx) != nil {
 		t.Fatalf("cause: %v", context.Cause(ctx))
+	}
+	if !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatalf("err: %v", ctx.Err())
 	}
 }
 

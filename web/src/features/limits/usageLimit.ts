@@ -59,6 +59,9 @@ export const isOpen = (u: UsageLimit) => !u.cleared_at
 /** Waits that may still resume. */
 export const isActiveWait = (w: LimitWait) => w.state === 'waiting' || w.state === 'resuming'
 
+/** A planned restart whose run is still alive, waiting for its idle point (ADR-0127): nothing is parked yet. */
+export const isArmedRestart = (w: LimitWait) => w.cause === 'planned_restart' && w.state === 'waiting' && w.last_error === 'waiting_for_idle'
+
 const WAIT_STATE: Record<LimitWait['state'], { label: string; color: string }> = {
   waiting: { label: 'Waiting', color: 'owlYellow' },
   resuming: { label: 'Resuming', color: 'owlBlue' },
@@ -74,6 +77,7 @@ const WAIT_REASON: Record<string, string> = {
   node_offline: 'the node is not connected',
   space_paused: 'the space is paused',
   space_relocating: 'the space is moving to another node',
+  node_draining: 'the node is being drained',
   space_full: 'the space is at its concurrent-runs limit',
   account_held: 'the account is still at its limit',
   run_not_ended: 'the parked run has not ended yet',
@@ -85,6 +89,7 @@ const WAIT_REASON: Record<string, string> = {
   space_archived: 'the space is archived',
   max_wait: 'it waited the maximum time',
   operator: 'an operator released it',
+  waiting_for_idle: 'the run is still working',
 }
 export const waitReason = (code: string | undefined) => (code ? (WAIT_REASON[code] ?? code.replaceAll('_', ' ')) : '')
 

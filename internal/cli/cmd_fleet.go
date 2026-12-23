@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -14,7 +15,7 @@ import (
 var (
 	nodeCols  = []col{c("ID", "id"), c("NAME", "name"), c("STATE", "state"), c("CONNECTED", "connected"), c("AGENT", "agent_version"), c("LAST SEEN", "last_seen_at")}
 	spaceCols = []col{c("ID", "id"), c("SLUG", "slug"), c("NAME", "name"), c("STATE", "state"), c("PAUSE", "pause_mode"), c("NODE", "node_id")}
-	runCols   = []col{c("ID", "id"), c("ROLE", "role"), c("KIND", "kind"), c("HARNESS", "harness"), c("OBSERVED", "observed"), c("DESIRED", "desired"), c("STATUS", "status"), c("CREATED", "created_at")}
+	runCols   = []col{c("ID", "id"), c("ROLE", "role"), c("KIND", "kind"), c("HARNESS", "harness"), c("OBSERVED", "observed"), c("DESIRED", "desired"), c("STATUS", "status"), c("RESTART NEEDED", "restart_needed"), c("CREATED", "created_at")}
 	relocCols = []col{c("ID", "id"), c("MODE", "mode"), c("STATE", "state"), c("FROM", "source_node_id"), c("TO", "destination_node_id"), c("CREATED", "created_at"), c("FINISHED", "finished_at")}
 )
 
@@ -23,7 +24,7 @@ func (a *App) nodeCmd() *cobra.Command {
 		return a.cmd(opts{use: verb, short: short, op: "set-node-state", args: []arg{{"node", aNode}},
 			static: map[string]any{"state": s}, view: view{first: []string{"connected"}}, confirm: confirm})
 	}
-	return group("node", "Nodes: list, enroll, edit, disable, enable and revoke", []string{"nodes"},
+	return group("node", "Nodes: list, enroll, edit, set capacity, disable, enable and revoke", []string{"nodes"},
 		a.cmd(opts{use: "list", short: "List nodes", op: "list-nodes", alias: []string{"ls"}, view: view{items: "items", cols: nodeCols, empty: "No nodes."}}),
 		a.cmd(opts{use: "get", short: "Show a node (ID or name)", op: "get-node", args: []arg{{"node", aNode}}}),
 		a.cmd(opts{use: "disk-usage", short: "A node's disk usage: file system, node-level categories and the total per space (latest scan, not live)", op: "get-node-disk-usage",
@@ -44,11 +45,42 @@ func (a *App) nodeCmd() *cobra.Command {
 			}}),
 		a.cmd(opts{use: "enrollment", short: "Issue a new one-time enrollment token for a pending node", op: "reissue-enrollment",
 			args: []arg{{"node", aNode}}, secret: "token", view: view{first: []string{"expires_at", "token"}}}),
+		a.cmd(opts{use: "set-capacity <node> <capacity>", short: "Override how many worker and diagnostic runs a node takes (1-256)", op: "set-node-capacity",
+			get: "get-node", args: []arg{{"node", aNode}}, bodyArgs: []string{"capacity_override"},
+			long: "Sets the capacity central admits launches against, in place of the agent's capacity setting. Running runs are not stopped.",
+			prepare: func(_ context.Context, _ *cobra.Command, _ *call, body map[string]any) error {
+				n, err := strconv.Atoi(fmt.Sprint(body["capacity_override"]))
+				if err != nil || n < minNodeCapacity || n > maxNodeCapacity {
+					return usageErrorf("capacity must be a whole number from %d to %d", minNodeCapacity, maxNodeCapacity)
+				}
+				body["capacity_override"] = n
+				return nil
+			}}),
+		a.cmd(opts{use: "clear-capacity", short: "Remove a node's capacity override: the agent's own setting applies again", op: "set-node-capacity",
+			get: "get-node", args: []arg{{"node", aNode}}, static: map[string]any{"capacity_override": nil}}),
 		state("disable", "disabled", "Disable a node (no new runs; its lease stays)", ""),
 		state("enable", "active", "Enable a disabled node", ""),
+		a.cmd(opts{use: "drain", short: "Empty a node: no new runs, and its live runs go on (wait), are parked (park) or are stopped (stop)", op: "drain-node",
+			args: []arg{{"node", aNode}},
+			long: "Refuses new launches on the node until `node undrain`. wait lets live runs end by themselves. park parks each run at its next idle\n" +
+				"point, or interrupts it after 10 minutes, and resumes it when the drain is lifted. stop stops them for good. The node is empty when\n" +
+				"`node get` shows live_runs 0.",
+			example: "spaceman node drain build-01 --mode park --reason \"new runner image\"",
+			form: func(f *form) {
+				f.str("mode", "mode", "wait, park or stop (required)").str("reason", "reason", "reason, recorded in the audit log")
+			},
+			view: view{first: []string{"live_runs"}}}),
+		a.cmd(opts{use: "undrain", short: "Lift a node's drain: new runs start again and parked runs resume", op: "lift-node-drain",
+			args: []arg{{"node", aNode}}, view: view{first: []string{"live_runs"}}}),
 		state("revoke", "revoked", "Revoke a node permanently (its credentials stop working)", "revoke the node permanently"),
 	)
 }
+
+// The range a node's capacity override takes (the API enforces the same bounds).
+const (
+	minNodeCapacity = 1
+	maxNodeCapacity = 256
+)
 
 func spaceArg() []arg { return []arg{{"space", aSpace}} }
 
@@ -321,7 +353,7 @@ func (a *App) waitRelocation(cmd *cobra.Command, spaceRef string, timeout time.D
 }
 
 func (a *App) runCmd() *cobra.Command {
-	return group("run", "Runs: list, show, launch, stop, send input; usage, recordings and transcripts (--space)", []string{"runs"},
+	return group("run", "Runs: list, show, launch, stop, restart, send input; usage, recordings and transcripts (--space)", []string{"runs"},
 		a.cmd(opts{use: "list", short: "A space's runs, newest first", op: "list-runs", alias: []string{"ls"}, scoped: true,
 			query: []qflag{limitFlag(), qs("include", "include", "also return what lists leave out: manifest, prompt (comma-separated)")},
 			view:  view{items: "items", cols: runCols, empty: "No runs."}}),
@@ -343,5 +375,14 @@ func (a *App) runCmd() *cobra.Command {
 			form: func(f *form) {
 				f.str("mode", "mode", "interrupt (default) or kill").str("reason", "reason", "reason, recorded with the run")
 			}}),
+		a.cmd(opts{use: "restart", short: "Restart a run: stop it at its next idle point (or now) and resume it as a new run with its session, worktree and task",
+			op: "restart-run", scoped: true, args: pos("run"),
+			example: "spaceman run restart --space payments run_01... --reason \"pick up the new harness version\"",
+			form: func(f *form) {
+				f.str("when", "when", "idle (default: at the next idle point, interrupted after 10 minutes) or now").
+					str("reason", "reason", "reason, recorded in the audit log")
+			}}),
+		a.cmd(opts{use: "cancel-restart", short: "Call off a run's restart that still waits for its idle point (refused once the run is restarting)",
+			op: "cancel-run-restart", scoped: true, args: pos("run"), done: "Restart cancelled."}),
 	)
 }

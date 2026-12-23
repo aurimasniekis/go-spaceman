@@ -126,7 +126,18 @@ var (
 	ErrNotFound  = errors.New("runner: terminal not found")
 	ErrFinished  = errors.New("runner: terminal finished")
 	ErrBusy      = errors.New("runner: terminal is not idle")
+	// ErrUnavailable means the runner itself can't be reached (its core is restarting or gone). It says nothing about the
+	// programs, which may well be running: never take it for ErrNotFound. The call may be repeated once the runner is
+	// back, except when ErrUncertain is set too.
+	ErrUnavailable = errors.New("runner: not reachable")
+	// ErrUncertain comes with ErrUnavailable when the connection was lost after the call was sent: it may or may not have
+	// taken effect.
+	ErrUncertain = errors.New("runner: the call may or may not have taken effect")
 )
+
+// Versioned is implemented by runners that can say which version they talk to right now: it changes when the runner's
+// core is upgraded and restarted under a live agent.
+type Versioned interface{ Version() string }
 
 // Stream is an attached terminal output stream. Frames arrive in order; there are no byte offsets, so a re-attach
 // after any interruption starts with a fresh screen repaint (callers record a gap).

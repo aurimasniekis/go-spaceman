@@ -450,6 +450,18 @@ type runState struct {
 	err   string
 }
 
+// SourceState is a subscription's runtime state and last error, for the result of a wait that timed out. A subscription
+// the manager has not recorded a state for yet (central just started) is "unknown", not "stopped".
+func (svc *Service) SourceState(subID string) (string, string) {
+	svc.stateMu.Lock()
+	st, ok := svc.states[subID]
+	svc.stateMu.Unlock()
+	if !ok {
+		return "unknown", ""
+	}
+	return st.state, st.err
+}
+
 func (svc *Service) setState(subID, state, errText string) {
 	svc.stateMu.Lock()
 	defer svc.stateMu.Unlock()

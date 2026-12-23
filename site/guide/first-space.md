@@ -41,7 +41,7 @@ most one control run.
 
 <Shot name="run-launch" alt="Launch run dialog with harness, kind, role, model and prompt fields" caption="Launching a run" />
 
-The run page opens on the live terminal. **Stop** interrupts the session (it stays resumable) or stops the program;
+The run page opens on the live terminal. **Restart** starts it again with its session; **Stop** interrupts the session (it stays resumable) or stops the program;
 **Message the agent** delivers text the next time the agent is idle. See [Terminals and recordings](/operators/terminals).
 
 ## Pause a space

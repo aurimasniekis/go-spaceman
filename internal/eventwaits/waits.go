@@ -109,6 +109,9 @@ type Outcome struct {
 	// names those of them that deliver nothing while the space is paused.
 	Subscriptions []string `json:"subscriptions,omitempty"`
 	Paused        []string `json:"paused,omitempty"`
+	// Failing names the covering subscriptions (and their connections) whose event source was in error or stopped when
+	// the wait timed out, with a fixed category of the last error (ADR-0123 leftover).
+	Failing []SourceIssue `json:"failing,omitempty"`
 	// Reason is SpaceMan's own explanation (uncovered, error, timed_out, cancelled).
 	Reason string `json:"reason,omitempty"`
 }
@@ -670,6 +673,9 @@ func (svc *Service) timedOut(ctx context.Context, tx *store.Tx, w *Wait) error {
 			return err
 		}
 		out.Subscriptions = append(out.Subscriptions, s.Name)
+		if is, ok := svc.sourceIssue(ctx, tx, s); ok {
+			out.Failing = append(out.Failing, is)
+		}
 		if sp.State == "paused" && s.WhilePaused == "stop" {
 			out.Paused = append(out.Paused, s.Name)
 		}

@@ -22,11 +22,11 @@ func TestScrubEnv(t *testing.T) {
 	in := []string{"PATH=/bin", "CLAUDECODE=1", "CLAUDE_CODE_CHILD_SESSION=1", "CLAUDE_CODE_OAUTH_TOKEN=node", "ANTHROPIC_API_KEY=node",
 		"OPENAI_API_KEY=node", "CODEX_ACCESS_TOKEN=node", "CODEX_SANDBOX_NETWORK_DISABLED=1", "ANTHROPIC_BASE_URL=https://elsewhere",
 		"ANTHROPIC_AUTH_TOKEN=node", "HARBOR_PILOT_TOKEN=node", "SPACEMAN_GATEWAY_TOKEN=node", "CLAUDE_CONFIG_DIR=/x", "CODEX_HOME=/y", "HC_TERMINAL_ID=t1", "SPACEMAN_RUN_ID=run_1",
-		"DISABLE_AUTOUPDATER=1", "DISABLE_UPDATES=1"}
+		"DISABLE_AUTOUPDATER=1", "DISABLE_UPDATES=1", "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1"}
 	got := scrubEnv(in)
-	// The updater-off variables (ADR-0077) reach the harness.
+	// The updater-off variables (ADR-0077) and the marketplace switch reach the harness.
 	want := []string{"PATH=/bin", "CLAUDE_CONFIG_DIR=/x", "CODEX_HOME=/y", "HC_TERMINAL_ID=t1", "SPACEMAN_RUN_ID=run_1",
-		"DISABLE_AUTOUPDATER=1", "DISABLE_UPDATES=1"}
+		"DISABLE_AUTOUPDATER=1", "DISABLE_UPDATES=1", "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("scrubbed %v", got)
 	}

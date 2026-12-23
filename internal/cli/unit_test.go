@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -549,6 +550,52 @@ func TestInputDocuments(t *testing.T) {
 	}
 }
 
+// node drain sends the mode and the reason, node undrain lifts it (ADR-0127).
+func TestNodeDrain(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	const id = "nod_00000000000000000000000001"
+	node := func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
+		reply(w, 200, map[string]any{"id": id, "name": "n1", "live_runs": 2})
+	}
+	f.on("POST /nodes/"+id+"/drain", node)
+	f.on("POST /nodes/"+id+"/drain/lift", node)
+	e := f.env()
+	e.ok(t, "node", "drain", id, "--mode", "park", "--reason", "new image")
+	if got := f.last("POST", "/nodes/"+id+"/drain").body; got["mode"] != "park" || got["reason"] != "new image" {
+		t.Fatalf("body %v", got)
+	}
+	e.ok(t, "node", "undrain", id)
+	f.last("POST", "/nodes/"+id+"/drain/lift")
+	e.code(t, ExitUsage, "node", "drain")
+}
+
+// run restart sends when and the reason, and leaves when to central by default (ADR-0127).
+func TestRunRestart(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	f.on("POST /spaces/"+spaceID+"/runs/run_x/restart", func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
+		reply(w, 202, map[string]any{"id": "lwt_x", "run_id": "run_x", "state": "waiting", "cause": "planned_restart"})
+	})
+	e := f.env()
+	e.ok(t, "run", "restart", "--space", spaceID, "run_x")
+	if got := f.last("POST", "/spaces/"+spaceID+"/runs/run_x/restart").body; got["when"] != nil {
+		t.Fatalf("default body %v", got)
+	}
+	e.ok(t, "run", "restart", "--space", spaceID, "run_x", "--when", "now", "--reason", "new version")
+	if got := f.last("POST", "/spaces/"+spaceID+"/runs/run_x/restart").body; got["when"] != "now" || got["reason"] != "new version" {
+		t.Fatalf("body %v", got)
+	}
+	e.code(t, ExitUsage, "run", "restart", "--space", spaceID)
+
+	f.on("POST /spaces/"+spaceID+"/runs/run_x/restart/cancel", func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
+		reply(w, 200, map[string]any{"id": "lwt_x", "run_id": "run_x", "state": "cancelled", "cause": "planned_restart"})
+	})
+	e.ok(t, "run", "cancel-restart", "--space", spaceID, "run_x")
+	f.last("POST", "/spaces/"+spaceID+"/runs/run_x/restart/cancel")
+	e.code(t, ExitUsage, "run", "cancel-restart", "--space", spaceID)
+}
+
 // Bodies from --file (JSON or YAML) with flags on top, inputs from standard input, and the input-validation errors.
 func TestFormInputs(t *testing.T) {
 	t.Parallel()
@@ -930,6 +977,56 @@ func TestHintFor(t *testing.T) {
 		if got := hintFor(c.ae); (c.want == "") != (got == "") || (c.want != "" && !strings.Contains(got, c.want)) {
 			t.Errorf("%s: hint %q, want it to contain %q", c.name, got, c.want)
 		}
+	}
+}
+
+func TestNodeCapacityOverride(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	f.json("GET /nodes/"+nodeID, 200, map[string]any{"id": nodeID, "name": "n1", "version": 3})
+	f.json("PUT /nodes/"+nodeID+"/capacity", 200, map[string]any{"id": nodeID, "name": "n1", "version": 4})
+	route := "/nodes/" + nodeID + "/capacity"
+	e := f.env()
+
+	// set-capacity sends the number as an integer, guarded by the node's version.
+	e.ok(t, "node", "set-capacity", nodeID, "8")
+	put := f.last("PUT", route)
+	if v, ok := put.body["capacity_override"].(float64); !ok || v != 8 {
+		t.Fatalf("set body %v", put.body)
+	}
+	if !strings.Contains(put.header.Get("If-Match"), "3") {
+		t.Fatalf("set If-Match %q", put.header.Get("If-Match"))
+	}
+
+	// The bounds 1 and 256 are accepted.
+	for _, n := range []string{"1", "256"} {
+		e.ok(t, "node", "set-capacity", nodeID, n)
+		want, _ := strconv.Atoi(n)
+		if v, ok := f.last("PUT", route).body["capacity_override"].(float64); !ok || v != float64(want) {
+			t.Fatalf("set %s body %v", n, f.last("PUT", route).body)
+		}
+	}
+
+	// Anything outside 1-256, or not a whole number, is refused before a PUT is sent.
+	puts := f.count("PUT", route)
+	for _, bad := range []string{"0", "-1", "257", "1000", "abc", "1.5", ""} {
+		r := e.code(t, ExitUsage, "node", "set-capacity", nodeID, "--", bad)
+		if !strings.Contains(r.err, "from 1 to 256") {
+			t.Fatalf("set %q: err %q", bad, r.err)
+		}
+	}
+	if got := f.count("PUT", route); got != puts {
+		t.Fatalf("invalid capacity sent %d PUT(s)", got-puts)
+	}
+
+	// clear-capacity sends an explicit null, not an omitted field.
+	e.ok(t, "node", "clear-capacity", nodeID)
+	clear := f.last("PUT", route)
+	if v, ok := clear.body["capacity_override"]; !ok || v != nil {
+		t.Fatalf("clear body %v", clear.body)
+	}
+	if !strings.Contains(string(clear.raw), `"capacity_override":null`) {
+		t.Fatalf("clear raw body %s", clear.raw)
 	}
 }
 

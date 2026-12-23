@@ -21,7 +21,7 @@
   <img src="site/public/screenshots/landing-overview-light.png" alt="SpaceMan overview with three spaces, three active runs and two nodes">
 </picture>
 
-> **Status: not released.** Central, nodes, spaces, runs, leases and recordings; the inbox, execution queue, control and
+> **Status: [released](https://github.com/aurimasniekis/go-spaceman/releases), pre-1.0.** Central, nodes, spaces, runs, leases and recordings; the inbox, execution queue, control and
 > workers, messages and schedules; human actions and enforced approvals; accounts, prompts, profiles, skills and the MCP
 > gateway; role memory, knowledge bases, dreams and cross-space requests; Pulse events in and out; SSO, backups,
 > relocation, the CLI and the Terraform provider are implemented and tested, mostly with simulated dependencies. Real
@@ -29,9 +29,8 @@
 > AWS S3 and a physical Linux host are not verified. See the [project status](docs/TRACEABILITY.md) and the
 > [known limitations](docs/LIMITATIONS.md).
 >
-> **The documentation site is not published.** It is built from `site/` (`make site`, then `cd site && pnpm preview`).
-> A GitHub Pages workflow (`.github/workflows/pages.yaml`) exists but has never run; links to
-> `aurimasniekis.github.io/go-spaceman` stay dead until it does. How to publish: `site/development/publishing.md`.
+> The documentation site is at <https://aurimasniekis.github.io/go-spaceman/>. It is built from `site/` (`make site`, then
+> `cd site && pnpm preview` to read it locally).
 
 ## How it works
 
@@ -87,7 +86,7 @@ reference in `site/reference/cli/`.
 
 ## Documentation
 
-- Guides and operator docs: `site/` (VitePress; not published yet, see `site/development/publishing.md`). Start with
+- Guides and operator docs: `site/` (VitePress; see `site/development/publishing.md`). Start with
   `site/guide/architecture.md`, `site/operators/overview.md` (deployment and recovery) and
   `site/reference/configuration.md` (every configuration key, generated from the code)
 - Installation (Linux release archives, systemd, container images and which of them are agent-ready):

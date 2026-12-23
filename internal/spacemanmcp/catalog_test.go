@@ -111,6 +111,11 @@ func TestHardExclusions(t *testing.T) {
 		"move-human-action", "route-human-notification", "takeover-input", "send-input", "end-takeover", "renew-takeover",
 		"list-users", "get-user", "list-all-tokens", "get-root-token", "list-oidc-providers", "get-oidc-test-login",
 		"upload-attachment",
+		// Whether an agent may restart runs is undecided (ADR-0127, Q4).
+		"restart-run",
+		"cancel-run-restart",
+		// Draining a node stays with people (ADR-0127).
+		"drain-node", "lift-node-drain",
 		// Personal session operations (a filtered read is not one).
 		"logout", "list-my-tokens", "get-notification-preferences",
 		// Harbor Pilot connection writes need a step-up (dangerous if they ever stop needing one).

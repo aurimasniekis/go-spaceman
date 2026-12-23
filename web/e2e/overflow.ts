@@ -55,7 +55,8 @@ export async function overflowProblems(page: Page, opts: { nested?: boolean } = 
     // Cut-off content: a truncated text squeezed to (almost) nothing by its neighbours.
     for (const e of Array.from(document.querySelectorAll<HTMLElement>('[data-truncate]'))) {
       const rect = e.getBoundingClientRect()
-      if (rect.height > 0 && (e.textContent ?? '').trim().length > 3 && rect.width < 40)
+      // Only when text is really clipped: a short word such as "idle" is narrower than 40 px on its own.
+      if (rect.height > 0 && (e.textContent ?? '').trim().length > 3 && rect.width < 40 && e.scrollWidth > e.clientWidth)
         out.push({ el: describe(e), what: 'text truncated to nothing', scroll: `w ${Math.round(rect.width)} "${(e.textContent ?? '').trim().slice(0, 30)}"` })
     }
     for (const e of Array.from(document.querySelectorAll<HTMLElement>('body *'))) {
@@ -176,8 +177,8 @@ export async function seedWorld(page: Page, tag = ''): Promise<World> {
   await api.call('POST', `/spaces/${sp.id}/dreams`, { slug: 'nightly', name: 'Nightly consolidation', space_role: 'dreamer', memory_roles: ['implementor', 'control'],
     interval_hours: 24, max_minutes: 20, max_files: 20, instructions: 'Focus on settlement decisions.' })
 
-  // Runs, one at a time (the node runs at most 4 workers, and earlier journeys may have left some running): a worker that
-  // writes memory and is stopped (a recording, a memory checkpoint), then one left running.
+  // Runs, one at a time: a worker that writes memory and is stopped (a recording, a memory checkpoint), then one left
+  // running.
   type Run = { id: string }
   const observed = async (id: string) => (await api.call<{ observed: string }>('GET', `/spaces/${sp.id}/runs/${id}`)).observed
   const done = await api.call<Run>('POST', `/spaces/${sp.id}/runs`, { kind: 'worker', role: 'implementor', harness: 'claude-code',

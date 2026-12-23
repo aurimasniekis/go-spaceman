@@ -382,6 +382,51 @@ func withFormerNames(ctx context.Context, q catalog.RoleNameReader, spaceID stri
 	return out, nil
 }
 
+// transcriptScope is the roles whose transcripts a configuration reads and the ones it leaves out. The node filters
+// transcripts by the role its runs had: a renamed role's transcripts from before the rename carry a former name, which is
+// listed with the current one (ADR-0093).
+func transcriptScope(ctx context.Context, q catalog.RoleNameReader, c db.DreamConfig) (roles, exclude []string, err error) {
+	exclude = []string{}
+	if c.IncludeOwn != 1 {
+		exclude = append(exclude, c.SpaceRole)
+	}
+	if roles, err = withFormerNames(ctx, q, c.SpaceID, parseList(c.TranscriptRolesJson)); err != nil {
+		return nil, nil, err
+	}
+	if exclude, err = withFormerNames(ctx, q, c.SpaceID, exclude); err != nil {
+		return nil, nil, err
+	}
+	return roles, exclude, nil
+}
+
+// Reader is a dream configuration that starts on a schedule, with the transcripts it reads.
+type Reader struct {
+	ConfigID       string
+	roles, exclude []string
+}
+
+// Reads reports whether the configuration reads the transcripts of runs that had role.
+func (r Reader) Reads(role string) bool {
+	return !slices.Contains(r.exclude, role) && (slices.Contains(r.roles, "*") || slices.Contains(r.roles, role))
+}
+
+// ScheduledReaders returns the enabled configurations of a space (cfgs) that run on an interval: the instance prune keeps
+// a folder until they have read its transcripts (ADR-0126). One that only runs by hand holds nothing.
+func ScheduledReaders(ctx context.Context, q catalog.RoleNameReader, cfgs []db.DreamConfig) ([]Reader, error) {
+	var out []Reader
+	for _, c := range cfgs {
+		if c.Enabled != 1 || c.IntervalHours <= 0 {
+			continue
+		}
+		roles, exclude, err := transcriptScope(ctx, q, c)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, Reader{ConfigID: c.ID, roles: roles, exclude: exclude})
+	}
+	return out, nil
+}
+
 // prompt is the dream's task: sources, budgets and how to report. The method lives in the dreamer role's prompt.
 func prompt(c db.DreamConfig) string {
 	var b strings.Builder
@@ -407,17 +452,8 @@ func (svc *Service) start(ctx context.Context, actor audit.Actor, c db.DreamConf
 	} else if n > 0 {
 		return nil, apperr.New(apperr.CodeConflict, "a dream of this configuration is still running")
 	}
-	exclude := []string{}
-	if c.IncludeOwn != 1 {
-		exclude = append(exclude, c.SpaceRole)
-	}
-	// The node filters transcripts by the role its runs had: a renamed role's transcripts from before the rename carry
-	// a former name, which is listed with the current one (ADR-0093).
-	transcripts, err := withFormerNames(ctx, svc.s.R(), c.SpaceID, parseList(c.TranscriptRolesJson))
+	transcripts, exclude, err := transcriptScope(ctx, svc.s.R(), c)
 	if err != nil {
-		return nil, err
-	}
-	if exclude, err = withFormerNames(ctx, svc.s.R(), c.SpaceID, exclude); err != nil {
 		return nil, err
 	}
 	spec := &proto.DreamSpec{ConfigID: c.ID, MemoryRoles: parseList(c.MemoryRolesJson), TranscriptRoles: transcripts, ExcludeRoles: exclude,

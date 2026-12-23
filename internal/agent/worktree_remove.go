@@ -83,6 +83,9 @@ type removalHooks struct {
 	// only for the check and the mark, never across the slow checks or the removal: launches wait on it inside the
 	// space's guard lock, and must not wait for a big tree to be read.
 	claim func(ctx context.Context, dir string) (release func(), err error)
+	// serial, when set, serializes the last re-check and the git worktree remove and prune with the repository's other
+	// removals (removals of one repository share a fetch, so they reach this step together); the result unlocks.
+	serial func(repoDir string) (unlock func())
 }
 
 // removedWorktree is what a removal removed.
@@ -201,6 +204,9 @@ func removeWorktreeSafely(ctx context.Context, g *projectGit, req worktreeRemova
 	}
 	if strings.TrimSpace(ahead) != "" {
 		return out, refuse(RefuseUnpushed, "HEAD %s has commits the remote's branches do not have", short(head))
+	}
+	if h.serial != nil {
+		defer h.serial(repo)()
 	}
 	// Right before the removal: the folder is still the one checked and HEAD has not moved (a process SpaceMan did not
 	// start could commit or swap the folder meanwhile). Only this re-check and the removal depend on each other.
@@ -604,34 +610,13 @@ func (a *Agent) removeWorktree(ctx context.Context, spaceID, space string, src p
 		if err := proto.ValidateRepoURL(src.URL, true); err != nil {
 			return nil, refuse(RefuseNoRemote, "repository %s: url %s", src.Path, err.Error())
 		}
-		auth, err := newRepoAuth(ctx, src)
-		if err != nil {
-			return nil, err
-		}
-		defer auth.Close()
-		defer a.lockHeld(a.repoLock(spaceID), repoKey(spaceID), "worktree removal")()
-		name := g.remoteName(ctx, repoDir, src.URL)
-		// The fetch brings the remote's commits into the repository (as fetchSource does: tracking refs only, nothing
-		// pruned); the remote's own list of its branches then says what it has. A branch pushed after the fetch names a
-		// commit the repository lacks, and the check fails closed on it.
-		if _, err := g.runEnv(ctx, repoDir, fetchTimeout, auth.Env(), "fetch", "--quiet", "--no-tags", "--", src.URL,
-			"+refs/heads/*:refs/remotes/"+name+"/*"); err != nil {
-			return nil, sshError(err, src.SSHKey != "")
-		}
-		ls, err := g.runEnv(ctx, repoDir, lsRemoteBudget, auth.Env(), "ls-remote", "--heads", "--", src.URL)
-		if err != nil {
-			return nil, sshError(err, src.SSHKey != "")
-		}
-		var tips []string
-		for ln := range strings.SplitSeq(strings.TrimSpace(ls), "\n") {
-			if sha, _, ok := strings.Cut(ln, "\t"); ok {
-				tips = append(tips, sha)
-			}
-		}
-		return tips, nil
+		// A branch pushed after the fetch names a commit the repository lacks: the removal fetches again, and the
+		// check fails closed on a commit still missing (removalTips).
+		return a.removalTips(ctx, g, spaceID, repoDir, src)
 	}
 	return removeWorktreeSafely(ctx, g, worktreeRemoval{Space: space, Repo: src.Path, Name: name}, removalHooks{
-		fetch: fetch,
-		claim: func(ctx context.Context, dir string) (func(), error) { return a.claimWorktree(ctx, spaceID, dir) },
+		fetch:  fetch,
+		claim:  func(ctx context.Context, dir string) (func(), error) { return a.claimWorktree(ctx, spaceID, dir) },
+		serial: func(repoDir string) func() { return a.runLock("worktree-remove/" + spaceID + "/" + repoDir) },
 	})
 }

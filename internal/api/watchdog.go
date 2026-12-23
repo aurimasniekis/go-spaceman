@@ -20,7 +20,7 @@ var WatchdogRules = map[string]Rule{
 // times only: no titles, identifiers of work or message content.
 type SpaceWatchdog struct {
 	Observed     bool            `json:"observed" doc:"false while the space is not observed: the watchdog has not yet passed over it since central started (status is then off) and the rest is empty"`
-	Guard        string          `json:"guard,omitempty" doc:"Why the last pass left the space alone (off, space_not_active, no_live_control, taken_over, usage_limit, waiting_for_person, busy, no_backlog, recently_active); empty while the watchdog is reminding"`
+	Guard        string          `json:"guard,omitempty" doc:"Why the last pass left the space alone (off, space_not_active, no_live_control, taken_over, usage_limit, waiting_for_person, busy, no_backlog, node_full, recently_active); empty while the watchdog is reminding"`
 	Status       string          `json:"status" enum:"off,idle,nudging,escalated" doc:"off: the watchdog is off, the space is not active or not yet observed; idle: nothing is being nudged; nudging: control was reminded and the backlog still waits; escalated: the reminders went unanswered and the space's people were told"`
 	Backlog      control.Backlog `json:"backlog"`
 	ControlRun   string          `json:"control_run,omitempty"`

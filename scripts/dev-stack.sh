@@ -7,6 +7,7 @@
 #
 # Usage:
 #   scripts/dev-stack.sh up        builds, bootstraps and starts central; prints the stack directory
+#                                  (SM_DEV_CAPACITY: the node's run capacity, default 4)
 #   scripts/dev-stack.sh down DIR  stops central, the agent and the stack's own hc core, then removes DIR (KEEP=1 keeps it)
 #   scripts/dev-stack.sh restart DIR
 #                                  rebuilds the UI (unless SKIP_UI_BUILD=1) and the binaries from this checkout and restarts
@@ -114,6 +115,7 @@ YAML
   cat >"$dir/agent.yaml" <<YAML
 mode: development
 data_dir: $dir/agent
+capacity: ${SM_DEV_CAPACITY:-4}
 central: {url: $url, credential_file: $dir/agent/node.credential, reconnect_max: 2s}
 runner: {session: $session, socket: $dir/hc.sock}
 harness: {claude_binary: $dir/bin/stubharness, codex_binary: $dir/bin/stubharness}

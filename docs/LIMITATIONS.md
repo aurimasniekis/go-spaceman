@@ -272,6 +272,28 @@
   `spaceman_schedule`, ADR-0041); the queue policy has no `If-Match` in the API (see Terraform provider below).
 - **Transcripts are uploaded after a run ends**, up to 64 MiB (longer ones keep their start).
 
+## Ended instances' folders (ADR-0126)
+- **A folder with a transcript over 64 MiB is never deleted.** Central keeps only the start of such a transcript, so the
+  node's copy is the only full one. The node agent keeps the instance's whole folder, whatever `instance_retention` says,
+  until someone removes it by hand.
+- **Codex instances' folders are never deleted.** Codex sessions are not uploaded.
+- **A session with transcripts in two project folders keeps the instance's folder.** Central names a stored session and its
+  size, not the file it got, so the node can't tell which of the two it holds.
+- **Old auto memory can go with the folder.** Before ADR-0068, Claude Code kept an instance's auto memory in the instance
+  folder (`claude/projects/*/memory`). It is copied to `<data_dir>/automemory` at the instance's next launch, so an
+  instance last run before ADR-0068 has no copy, and its auto memory is deleted with the folder.
+- **Subagent transcripts are deleted with the folder.** SpaceMan uploads a session's own transcript, not the files Claude
+  Code keeps for its subagents, so those exist only on the node until the folder goes.
+- **A deleted instance's conversation can't be resumed.** A launch that names the instance starts with a new folder.
+- **A scheduled dream that never gets to a transcript holds its folder.** While the node's journal has the instance's
+  runs (`journal_retention`), a folder waits until every enabled dream configuration on a schedule that reads the role has
+  read it to the end. A configuration that only runs by hand holds nothing.
+- **Folders central knows nothing of stay**, for example those of runs newer than a restored backup, and so do those of a
+  space that moved away or was deleted.
+- **It needs both sides.** With an older central, or while central is not reachable, nothing is deleted.
+- **Non-Linux nodes have no I/O priority**; the deletion is only slowed by its entry rate.
+- **Simulated evidence only.** In-process central and agent with a fake runner; not yet run on a real node.
+
 ## Usage limits
 Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004..006):
 - **No live subscription limit has been observed.** A real claude.ai limit can't be forced, and none has been seen
@@ -913,22 +935,29 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
 
 ## Packaging and deployment
 - **Linux only, and not yet run on a physical or cloud Linux host.** The production target is Linux on amd64 and arm64
-  (SM-PKG-003). macOS builds are labelled unsupported. Both units ran a real installation of the linux/arm64 archive under
+  (SM-PKG-003). macOS builds are labelled unsupported. The central and agent units ran a real installation of the linux/arm64 archive under
   systemd 257 in a Debian 13 container (`make test-real-systemd`, Docker Desktop's VM). linux/amd64 has not run under
   systemd, because systemd's own services fail under Docker Desktop's amd64 emulation. The agent unit has not run
-  enrolled with herdr-core. Under `Restart=on-failure` an agent that fails at start (for example, hc missing) is
-  restarted every 5 s until stopped. The release workflow has not run, and no release has been published.
+  enrolled with herdr-core. Under `Restart=on-failure` an agent or runner host that fails at start (for example, hc missing) is
+  restarted every 5 s until stopped.
 - **No image is agent-ready.** Neither the `spaceman` nor the `spaceman-agent` image contains herdr-core or a harness.
   SpaceMan does not bundle them, because their redistribution terms are unverified (ADR-0034). A containerized node
   needs a runtime image that the operator builds. herdr-core, Claude Code and Codex have not been run inside a container.
-- **No images are published.** Operators build them with `make image` and `make image-agent`. Debian package versions
+- **Image rebuilds are not reproducible.** Releases publish the images to Docker Hub, and operators can build them with
+  `make image` and `make image-agent`. Debian package versions
   in the images are not pinned, so rebuilds are not byte-identical. The release SBOMs cover the binaries' Go modules
   and the source tree (including the UI's npm lock), not the images' Debian packages. SBOMs are produced only when
   `syft` is installed.
 - **The central image has a shell.** Central needs `git`, so the image is Debian slim rather than distroless (ADR-0034).
-- **Restarting the agent unit ends the node's runs.** `spaceman-agent.service` uses `KillMode=control-group`. The
-  agent's adoption of live runs after its own restart therefore does not apply under it. The alternative
-  (`KillMode=process`, documented in the unit) is untested.
+- **An agent restart keeps runs only with a runner host**, and that setup has **not run under systemd or in containers
+  with a real herdr-core or harness** (ADR-0127). `spaceman-runner.service` with the agent's drop-in, and
+  `deploy/examples/node/compose.yaml`, avoid ending runs; `spaceman-agent.service` alone and a single container still end
+  them. CI runs the units under systemd and the example's containers with a stand-in for herdr-core (a failed start,
+  helper ownership, users and mounts). That a program survives the agent is checked only with `SM_SMOKE_HC`
+  (`scripts/systemd-smoke.sh`, `scripts/runner-smoke.sh`), which public CI does not have. The tests of `install-helper` and
+  of the agent's ownership check run as an ordinary user with the root rule replaced. The agent can't check that the
+  runner host sees the helpers directory at the same path, and nothing removes old entries. In the Compose example both
+  containers see the node credential, and they don't share `/tmp`.
 - **The agent's sandbox is looser than central's.** It allows JIT memory, namespaces, `ptrace` and the full `/proc`
   for the harnesses' tooling (ADR-0034). It does not separate spaces on the same node from each other (SM-INV-007).
 - **Accepted but unused agent settings.** `management_listen` and `harness.git_binary` in the agent configuration are
@@ -948,8 +977,9 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   there) until central's next start. Switching the backend moves nothing: stop central and run
   `spaceman artifacts migrate`. Recordings and transcripts of runs that are not in a restored database stay in the
   bucket.
-- **Upgrades are unexercised.** No upgrade from one release to another has run. Central and nodes on different versions
-  are untested.
+- **Upgrades are not verified.** No test upgrades a whole installation from one release to the next, and central and nodes
+  on different versions are untested. A new node agent taking over running programs has not been verified with a real
+  herdr-core under systemd or in containers.
 
 ## Terraform provider
 - **Phases 1 and 2, not published.** The provider (its own repository, `terraform-provider-spaceman`, ADR-0047) covers what the API supports today (ADR-0035,

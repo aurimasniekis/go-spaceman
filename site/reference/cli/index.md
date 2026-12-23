@@ -60,7 +60,7 @@ Every command accepts these.
 | [`spaceman memory`](./memory) | Role memory of a space: collections, sync status, files, history and conflicts (--space) |
 | [`spaceman message`](./message) | Durable messages between agents, control and operators: list, show, send, reply, ack, resolve and cancel (--space) |
 | [`spaceman mfa`](./mfa) | Your second factor: TOTP enrollment and recovery codes |
-| [`spaceman node`](./node) | Nodes: list, enroll, edit, disable, enable and revoke |
+| [`spaceman node`](./node) | Nodes: list, enroll, edit, set capacity, disable, enable and revoke |
 | [`spaceman notifications`](./notifications) | Your notification preferences: what the web UI announces to you |
 | [`spaceman oidc`](./oidc) | Single sign-on: OIDC providers, group mappings and sign-in settings |
 | [`spaceman openapi`](./openapi) | Print the OpenAPI 3.1 document of the API |
@@ -69,7 +69,7 @@ Every command accepts these.
 | [`spaceman prompt`](./prompt) | Prompt catalog: list, show, create, draft, publish, diff, fork and roll back |
 | [`spaceman repo`](./repo) | A space's repositories: list, show, add, edit, remove, SSH keys and sync (--space) |
 | [`spaceman role`](./role) | Roles of a space (--space), their options, and role templates |
-| [`spaceman run`](./run) | Runs: list, show, launch, stop, send input; usage, recordings and transcripts (--space) |
+| [`spaceman run`](./run) | Runs: list, show, launch, stop, restart, send input; usage, recordings and transcripts (--space) |
 | [`spaceman schedule`](./schedule) | A space's schedules: list, show, create, update and delete (--space) |
 | [`spaceman serve`](./serve) | Run the control plane (API, web UI, node connections, management listener) |
 | [`spaceman session`](./session) | Your sign-in sessions: list and revoke |

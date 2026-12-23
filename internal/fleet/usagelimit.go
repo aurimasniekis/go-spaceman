@@ -104,7 +104,7 @@ type LimitWait struct {
 	// SwitchToAccountID is the account the resume uses instead of the parked run's (an account switch, ADR-0090).
 	SwitchToAccountID string    `json:"switch_to_account_id,omitempty" doc:"The account the resume uses instead of the parked run's (an account switch)"`
 	AccountSwitchID   string    `json:"account_switch_id,omitempty" doc:"The account switch this wait belongs to"`
-	Cause             string    `json:"cause,omitempty" enum:"agent_restart,switch_back,account_failure" doc:"Why the wait exists when it is not a usage limit: agent_restart, the run ended stopped_by_restart while wanted (ADR-0098); switch_back, the run was parked to move back to its original account (ADR-0105); account_failure, the run was parked to move off an account that refused it (ADR-0111)"`
+	Cause             string    `json:"cause,omitempty" enum:"agent_restart,switch_back,account_failure,planned_restart" doc:"Why the wait exists when it is not a usage limit: planned_restart, somebody restarts the run on purpose (ADR-0127; while last_error is waiting_for_idle the run is still alive and resume_at is when it is interrupted); agent_restart, the run ended stopped_by_restart while wanted (ADR-0098); switch_back, the run was parked to move back to its original account (ADR-0105); account_failure, the run was parked to move off an account that refused it (ADR-0111)"`
 	Version           int64     `json:"version"`
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`

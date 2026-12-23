@@ -103,6 +103,9 @@ not acknowledged yet.
 - It **resumes the last control run**: the same role, harness, instance and account, and the same session when the
   last run finished at least one turn. A space that never had a control run gets its control role (the space role
   named `control`, or the first role whose template is of kind control).
+- The **model and harness settings** are the ones the [role and its profile](./roles-and-prompts) say now, not the last
+  run's, so a profile moved to another model moves control at its next start. Only what was chosen at a launch over the
+  role and profile (`spaceman run launch --model`, for example) carries on to the next one.
 - It does not start control while the space is paused, archived or relocating, or while its node is away. The work
   waits until then.
 - When the launch is refused, for example because no account fits or a budget is spent, SpaceMan raises a human action,
@@ -123,6 +126,14 @@ running. Turning auto-start off never stops a control that is running.
 A control that is alive and idle can still leave work waiting: a worker's message nobody acknowledged, a task in
 review whose worker finished, a run that ended, or free worker slots while tasks are ready. The **watchdog** notices
 this and reminds control.
+
+A worker slot is free only when both the space (`max_concurrent_runs`) and its node have room: the node's [capacity](/operators/nodes#node-capacity)
+is shared by every space on the node. While the node is full, ready tasks do not remind control; when nothing else
+waits, the watchdog's state says `node_full`. It looks again every minute, so control is reminded soon after room
+appears. A node that is [being drained](/operators/nodes#draining-a-node) counts as full, and the watchdog does not restart a
+control on it. When only ready tasks wait and control has finished no turn since its last reminder, a full node does not
+reset the reminder count, so an unresponsive control is still escalated. A worker that handed its task back, including
+as failed or cancelled, holds its slot until it is stopped (`worker_stop_after_handback_minutes`).
 
 - **When.** Work has waited longer than the space's **Control watchdog** limit (`control_watchdog_minutes`, 15 by
   default, 0 turns it off) and control has done nothing for that long: no tool call, no new turn.
@@ -205,6 +216,10 @@ steps to check. A control run that an operator stopped, or one in a paused space
 An operator **restarts control** by stopping its run (Runs, or `spaceman run stop`) and launching control again:
 SpaceMan never restarts a run an operator stopped, and a second control run is refused while one is wanted. With
 auto-start on, the next waiting work starts a stopped control again. Turn auto-start off to keep it stopped.
+
+A restart takes the model and settings the same way as auto-start above: the role's and profile's current ones, except
+what a launch chose over them. The same holds when a run resumes after a [usage limit](./usage-limits). If a profile
+has no model, a resumed Claude session keeps its last model (`--resume` without `--model`).
 
 A restart resumes the session only when the run finished at least one turn. A session with no turn was never saved,
 so it cannot be resumed.

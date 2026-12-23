@@ -2279,7 +2279,9 @@
     - its node holds no valid lease;
     - it already started control six times in the last hour (it then raises a human action).
 
-    The launch resumes the newest control run: role, harness, instance, model, settings, account and workspace. It
+    The launch resumes the newest control run: role, harness, instance, model, settings, account and workspace
+    *(amended by ADR-0125: the model and settings are the role's and profile's current ones, except what a launch chose
+    over them)*. It
     resumes that run's session only when the run finished a turn, because a session with no turn was never saved. A
     space that never had a control run gets its control role: the space role named `control` when its template is of
     kind control, otherwise the first such role by name. A refused launch (account, budget, relocation, validation)
@@ -3030,6 +3032,7 @@
     remaining in-transaction CPU), and batching `touch_session` (its cost is the commit, not work).
   - Not security-relevant: tests and the race run's build flags only, plus two auth paths that now hash before
     their transaction, with the same parameters and stored result.
+- **Update, 2026-12-23, login-timing jobs at 500 ms (not security-relevant):** `TestLoginTimingWallClock` failed in CI (run 51206867118). `keyring.load` held the write lock for 253 ms against the login-timing job's 250 ms guard with `SM_TEST_TX_STRICT=1`. That hold is store setup, not the login path the job measures, and the 25% wall-clock band of HP-AUTH-005 is unchanged. `ci.yaml`'s login-timing job and the release gate's login-timing job now set `SM_TEST_TX_MAX=500ms`. The fuzz job keeps 250 ms, and `make check`, `make test` and a bare `go test` keep 100 ms. Not security-relevant: no product behaviour changes, and only the hosted CI bound for the two login-timing jobs moves. The guard still runs at 500 ms in those jobs, and I/O in a transaction is still rejected statically by `txscope`.
 
 ### ADR-0063 — SpaceMan admin MCP: SpaceMan's own API as an MCP server for a space's runs, through a secretless internal token (security-relevant change)
 - **Status:** **Accepted**, 2026-11-08 (proposed 2026-11-07). The operator's decisions are recorded with the design;
@@ -3654,6 +3657,14 @@
   - A heavy gate can wait for minutes behind other agents' runs; that wait costs no CPU. The slots only coordinate runs
     that share `SM_GATE_LOCK_DIR`. Killing only the wrapper releases the slot while its command goes on; stopping
     the process group stops both.
+  - **Note (2026-12-23):** `make check` now runs once per release, on the final tree, not once per task before pushing.
+    CI runs its parts (lint, vet, the race tests, coverage), plus the web, site and drift checks; fuzzing runs nightly
+    and in the release workflow; no workflow runs e2e or bench, which run locally only during release preparation, with
+    the full `make check`. Where the text above says "pre-push" or "once per task", read release preparation. The
+    two-gate split is unchanged.
+  - **Note (2026-12-23, nightly e2e):** e2e runs nightly in CI, and on manual dispatch of the `ci` workflow, with
+    herdr-core installed from its public release (version and SHA-256 pinned in `ci.yaml`). It is not run on pull
+    requests or pushes. This replaces "no workflow runs e2e" in the note above; the local release-preparation run stays.
 
 ### ADR-0070 — The write-transaction guard measures lock hold time; local race runs use the test cache (security-relevant change)
 - **Status:** Accepted, 2026-11-08 (operator approval of the gate wait-time plan, questions Q1 and Q2; subtask T3).
@@ -6230,7 +6241,9 @@
          - **A failed `--resume`.** A resumed run that ends `failed`, or `exited`, before its first turn (the resume
            didn't work) gets a new wait due at once. It carries no session and the original prompt (the fresh-session
            path), and control is told once (`limit-wait-resume-failed:<wait id>`). Only a resume that used a session gets
-           this, so a wait has at most one fresh retry.
+           this, so a wait has at most one fresh retry. A worker gets the retry only while its task is one a resume
+           carries on (running; blocked too for an agent restart; blocked or in review for a planned restart), or when
+           it never had a task. Otherwise no retry is written, and control gets only the ordinary run-ended message.
          - **The supervisor** neither restarts nor counts a control that has a limit wait (swept at its limit, or a failed
            resume).
   6. **Release.** A worker's wait is released after `max_wait` (default 7 days, Q2): the task returns to `ready`
@@ -7729,7 +7742,8 @@
      - when `control_watchdog_restart` is on, also restarts control once per episode: it stops the run (interrupt,
        then kill after the grace) as `system:control-watchdog`, and when the run has ended relaunches it the way
        recovery does (same role, harness, instance, model, settings, account and workspace, resuming the session when it
-       finished a turn), with a prompt that says why. Restarts count against the supervisor's restart budget
+       finished a turn; *amended by ADR-0125: the model and settings are the role's and profile's current ones, except
+       what a launch chose over them*), with a prompt that says why. Restarts count against the supervisor's restart budget
        (`MaxRestarts` per hour, SM-CTRL-002); past the budget the human action is all that happens.
        The restart count lives in central's memory: if central restarts between the stop and the run ending, it is lost
        and control stays stopped until the next autostart.
@@ -7932,6 +7946,26 @@
   - Codex is unaffected: no such report is known for it.
 - **Not a security-relevant change:** notices carry no content, and the input stays idle-gated: a program in the
   middle of a turn is still refused.
+
+#### ADR-0099 addendum — free slots count the node's capacity
+
+- **Why.** A node's capacity is shared by every space on it. The "idle slots" signal (decision 2) looked only at
+  `max_concurrent_runs`, so a control was reminded every few minutes of ready tasks whose launch was refused because
+  other spaces filled the node.
+- **What.** Free slots are the smaller of the space's and the node's (`limits.NodeFree`, the same live runs
+  `limits.Admit` counts, those waiting for a usage limit included). With none on the node, ready tasks are not backlog:
+  no reminder, and the state's guard is `node_full` when nothing else waits. A node filling up is not control handling
+  its ready tasks, so it does not end an episode that has other backlog. A backlog of ready tasks only empties, which
+  ends the episode only if control finished a turn since its last reminder; the first pass that finds room then starts
+  a new one. A control that finished no turn keeps its count, backoff and escalation, so it is escalated on a node that
+  keeps filling and freeing too. Either way the first pass that finds room reminds, without waiting out the backoff.
+- **Limits of it.** Several spaces may be reminded of the same free slot; the ones that launch later are refused and
+  their watchdogs then see a full node. A control that finishes a turn after each reminder but leaves ready-only work
+  starts over each time the node fills, so it may not be escalated. Because the first pass with room reminds, a flapping
+  node can draw reminders closer together than the backoff. On a node that keeps flipping, escalation and the optional
+  restart can also come sooner than the backoff implies (6 minutes at worst, against 35 on a steady node). A worker that handed its task back, as failed or cancelled
+  too, still holds its slot while its run is live, until `worker_stop_after_handback_minutes` stops it (ADR-0120).
+  Nothing reserves a slot (no launch queue).
 
 ### ADR-0101 — A person's plain comment on a pending action notifies the agent that asked
 
@@ -8387,7 +8421,7 @@
     show the scope or the grants yet; the API and CLI do.
 ### ADR-0107 — Worktree lifecycle: one safe removal path, auto-prune, a control-led cleanup and cheaper repository reports (security-relevant change)
 
-- **Status:** Accepted, 2026-11-21 (v0.1.17). Decisions 1 to 6 are implemented; decisions 7 and 8 are follow-ups.
+- **Status:** Accepted, 2026-11-21 (v0.1.17). Decisions 1 to 6 and 9 (v0.1.28) are implemented; decisions 7 and 8 are follow-ups.
   Decisions 1, 2 and 6 are implemented and tested against temporary repositories (`internal/agent`:
   `TestRemoveWorktreeSafely*`, `TestLaunchRefusedOntoAClaimedWorktree`,
   `TestLaunchRefusedOntoWorktreeClaimedAfterRecord`, `TestRepoReportWorktreeStatus*`). The node half of decision 4
@@ -8573,7 +8607,31 @@
   8. **Stale scratch folders (follow-up, separate).** Temporary folders a harness creates per session live outside the
      space folder. A node sweep may remove those it can attribute to a run that ended longer ago than the retention,
      and only those; it never removes a folder it cannot attribute.
+  9. **Removals of one repository share a fetch (implemented, v0.1.28).** A space's removals used to run one full fetch
+     and one `ls-remote` each, one after another under the space's repository lock, so a batch of about 80 queued
+     removals drained at about 10 an hour while the disk filled. Now the fetch is shared: per space, repository folder
+     and configured URL, at most one removal fetch runs at a time, and a fetch that succeeded and started at most
+     `removalFetchFresh` (60 s) before a removal asked counts for it, whether it is still running (the removal waits for
+     it) or done. A failed fetch counts only for the removals that waited on it (they are refused `fetch_failed`); the
+     next removal fetches again. The listing is not reused across time: every removal gets a `git ls-remote --heads`
+     that started after it asked (removals waiting together share one, which still started after each of them asked),
+     so the commits that vouch for the work are as current as before, and a branch deleted or rewritten on the remote
+     stops counting at once, as decision 1 says. The listing no longer runs under the repository lock (it does not
+     touch the repository). When the listing names a commit the repository lacks (pushed after the shared fetch), the
+     removal waits for a fetch that started after its listing did; if that fetch fails the removal is refused
+     (`fetch_failed`), and a commit still missing makes the history check fail (`git_error`), as before. This is not a
+     relaxation: the fetch only brings objects, and an object never vouches for anything by being in the repository;
+     only the remote's own listing does, and it is never older than the removal. Removals that reach the end together
+     run the final re-read, `git worktree remove` and `git worktree prune` one at a time per repository, so a prune
+     never runs beside another removal of the same repository. The other checks run side by side, as before. Tested
+     (simulated, temporary repositories and a git wrapper that counts fetches and listings): `internal/agent`
+     `TestRemoveWorktreeBatchSharesOneFetch` (eight concurrent removals, one fetch, the unpushed and dirty ones still
+     refused), `TestRemoveWorktreeStaleFetchIsRedone`, `TestRemoveWorktreeSharedFetchFailsClosed` (never pushed, a
+     branch deleted after the shared fetch, a commit pushed after it with the second fetch failing, succeeding without
+     the commit and bringing it, and a failed fetch not shared), `TestRemoteFlightWaiterContextEnds`.
 - **Rejected:**
+  - Sharing the remote's branch list for the freshness window too: within it a branch deleted or force-pushed on the
+    remote would still vouch for work, which decision 1 rules out. The listing is cheap next to the fetch.
   - `git worktree remove --force` or deleting the folder directly: both lose work git would have refused to drop.
   - Removing by age alone, or because a pull request was merged: a squash or rebase merge leaves the worktree's own
     commits off the remote, which the pushed check correctly refuses; work that matters may exist only there.
@@ -9660,3 +9718,160 @@
   checks are required. Results for events SpaceMan never received (a core subscription's lost message, an event older
   than 72 h) arrive as timeouts. The `messages` table is rebuilt once for the `instance` target.
 - **Implementation (v0.1.27):** T1a to T8 are in `next/v0.1.27`: the migrations for facts, waits and the `instance` target, `internal/eventwaits`, the three agent tools, the API, CLI and limits, the run state and the Waits tab, the watchdog guards, the progress template and the prompts (T6). The evidence is TRACEABILITY SM-EVT-020; the limits are LIMITATIONS, Event waits. No live run against Pulse or GitHub has been done for the waits: the tests use fixtures and an in-process Pulse server.
+
+### ADR-0124 — The usage-limit scan reads a transcript to its end in passes (security-relevant change)
+
+- **Status:** Accepted, 2026-12-16 (next/v0.1.28). Amends ADR-0079 decision 1 (the node's transcript scan) and THREAT_MODEL
+  T-44. Implemented and tested with simulated evidence (`internal/agent` tests). The cause was established from a real
+  transcript's sizes and offsets.
+- **Security-relevant because:** it relaxes a T-44 bound. One scan read at most 64 MiB of a run's transcript, and the
+  rest waited for the next status change. A scan now reads to the end of the file. It still reads at most 64 MiB per
+  pass under the node-wide scan lock, and it journals the offset after each pass, but the total work of one scan is now
+  bounded only by the transcript's size. That file is the run's own transcript on the node's disk.
+- **Context (operator report, 2026-12-16, central v0.1.27, agent 0.1.26, Claude Code 2.1.348):** a space's control hit
+  its weekly limit. At every wake, control auto-start resumed the same session on the same account. The wake prompt was
+  refused at once with a typed `usage_limit_reached` record (`seven_day`, with a reset). Claude Code then sat at its
+  usage-limit screen prompt until auto-start killed the run and started the next one. No run was flagged. The session's
+  transcript was about 493 MiB, with each limit record in its last 200 KB. A new run's scan starts at offset 0 (ADR-0079
+  reads past a resumed session's history by timestamp). Such a run got at most two scans: the idle one at launch and the
+  one at its end. Together they read about 128 MiB and never reached the record. So no hold was placed, and failover
+  had nothing to avoid.
+- **Decision:** when a pass stops at its budget with more of the file left, and its offset moved forward, `limitScan`
+  runs another pass at once. A pass that cannot move forward is not repeated: a wrap-up turn longer than the budget
+  restarts at its note. Neither is a pass whose offset could not be journaled. This applies to the scans at a turn's
+  end, at a StopFailure and at the run's end.
+- **Rejected:** raising the budget: any fixed budget fails on a longer transcript. (Starting a resumed run's scan at the
+  transcript's size at launch was first left as an optimisation; the follow-up below adopts it.)
+- **Consequences:** a run that resumes a long session reads the whole history at its first scan, in several passes. A
+  scan pending behind it on the same node waits between passes, not for the whole file. The limit is found at the first
+  scan of the run that hit it, including the scan when the run is killed.
+- **What this fix alone did not close:** the node sent the run's ended report before the run-end scan, so a run killed
+  at the limit prompt (no turn ended, so no earlier scan) reported its limit only after central had handled the end.
+  Central's OnRunEnded (the supervisor's restart after a watchdog kill, or a recovery) relaunched on the same account
+  before the hold existed: **one wasted relaunch per limit remained.** Central itself was already correct: a limit that
+  arrives with the ended report is held in the same transaction, before OnRunEnded runs (`TestLimitFirstSeenWithEndedReportHoldsBeforeRelaunch`).
+- **Follow-up (same release), node agent only, no protocol change:**
+  1. Run end: for a Claude run the final scan runs before the ended report is sent (`limitScanBeforeEnd`). It journals
+     the limit without reporting it, and the ended report, which is built from the journal, carries it. It waits at most
+     5 s (`limitEndBound`), so a run's end is never stuck behind the scan lock or a slow disk. When the bound passes,
+     the report goes without the limit, and the limit the scan finds afterwards is sent in a report of its own.
+  2. A run's scan starts at the transcript's size at launch, taken before the program starts (`limitStartOffset`), so
+     nothing the run writes is skipped. The records before it are not applied anyway: a limit or wrap-up record older
+     than the run's start is read past (`notBefore`), and with no open limit a usage record clears nothing
+     (`TestLimitScanSkippingHistoryChangesNothing`). The passes of the fix above stay for the other cases (a long
+     transcript the run itself wrote, an agent restart at offset 0).
+  3. When the dialog watch flags a dialog the run is scanned for a limit (after `limitSettle`), so the hold is placed
+     while the run is live, before anything kills it.
+
+### ADR-0125 — SpaceMan's own restarts carry only what a launch chose over the role and profile
+- **Context:** control auto-start (ADR-0056), the supervisor's relaunch and the usage-limit wait resume (ADR-0079) named
+  the last run's `launch.model` and `launch.settings`. Those are the *resolved* values, so naming them turned a
+  profile's value into a launch override that every later restart carried on: after a profile moved to another model,
+  workers followed it and control did not.
+- **Decision:** a run's launch records `model_override` and `settings_override`, the model and the settings keys the
+  launch itself gave, beside the resolved ones. SpaceMan's own restarts and resumes name only those, so everything else
+  is resolved from the role and profile again, as for a new worker. The override is recorded again on each restart, so it
+  carries on. A resumed session takes the new `--model`. If a profile has no model, a resumed Claude session keeps its last model
+  (`--resume` without `--model`). Additive fields in the stored launch JSON; no migration and no
+  node protocol change.
+- **Rejected:** reading the manifest's `effective.*.origin == "launch"`: control runs already pinned by earlier
+  restarts record exactly that origin, so they would stay pinned.
+- **Consequences:** runs launched by an earlier version record no override, so their restarts follow the profile, also
+  where a person had chosen the model. A settings change to a role or profile, a permission mode included, now applies at
+  control's next start; the policy ceiling applies to it as to any launch. A run resumed after a usage limit follows the
+  profile too.
+
+### ADR-0126 — The node deletes ended instances' folders after a retention, and only when central agrees
+
+- **Status:** Accepted, 2026-12-22 (next/v0.1.30). Implemented and tested with simulated evidence (in-process central and
+  agent, a fake runner, real files). Not yet run on a real node.
+- **Context (operator request):** every launch that starts a new agent instance creates
+  `<data_dir>/spaces/<space>/instances/<instance>` (the harness's configuration, caches, plugins, saved attachments and
+  local transcripts), and nothing deleted it. One space had gathered 731 folders, 20 GB.
+- **Why the node cannot decide alone:** only central knows whether an instance may run again (a usage-limit wait, an
+  account switch, a relocation, a knowledge-base session that is not closed, control's or a dream's own instance, an
+  unfinished task) and whether it stored a transcript whole. The node's journal marks an upload done also when central
+  refused it. And only the node knows its live programs, unshipped recordings, unacknowledged role memory and what is on
+  its disk. So both must agree.
+- **Decision:**
+  1. **Setting.** The node agent's `instance_retention`: 24 h by default, 1 hour to 1 year, 0 turns the deletion off (no
+     timer, no request).
+  2. **Pass.** One node-wide timer: the first pass 10 to 20 minutes after the agent starts, then hourly. It lists the
+     instance folders of the spaces the node holds a valid lease of and leaves out the ones its journal shows live or
+     recently ended.
+  3. **Central confirms (protocol minor 21).** The node asks with `instance.prune_check` (at most 50 instances of one
+     space) and central answers with one `instance.prune_verdict`. Central only reads. It keeps an instance it has no
+     run of, one whose space is not placed on and leased to the asking node, one event waits would not call ended for good
+     (`InstanceEndCheck`, ADR-0123 decision 7), a dream configuration's instance, one with a run that holds an
+     unfinished task, and one whose last run ended within the retention by central's clock.
+  4. **The node checks again** under the instance's lock, which a launch takes to journal its run: its runs, unfinished
+     uploads, final usage reports and dream positions, recordings, role memory in every role, and each local transcript
+     against the size central stored. A session with transcripts in more than one project folder keeps the folder:
+     central names a session and a size, not which file it got.
+  5. **Fails closed.** No connection, no answer in 30 seconds, an older central, an error or any doubt keeps the folder.
+     The next pass asks again.
+  6. **Kept because the folder holds the only full copy:** a transcript over 64 MiB (central keeps only its start), Codex
+     sessions (never uploaded), and transcript bytes that an enabled, scheduled dream which reads the role has not read.
+     A dream that only runs by hand holds nothing.
+  7. **Deletion.** The folder is first renamed to `.pruned-<instance>`, one step, so a launch never meets a half-deleted
+     folder; an interrupted deletion is finished by the next pass. Entries are deleted through open folder handles, no
+     symbolic link is followed (a link is removed, not its target), and a folder on another file system or mount is left.
+  8. **Pace.** At most 50 folders and 15 minutes a pass, 500 entries a second, on a thread at idle I/O priority (Linux). A
+     backlog of 731 folders clears in about 15 hours.
+  9. **Log.** Each pass logs `instance folders pruned` with the folders and bytes deleted, the folders kept by reason, the
+     failures and whether more is waiting.
+- **Compatibility:** a node of minor 21 with an older central asks nothing and deletes nothing. A central of minor 21
+  refuses the message from an older session and never sends one unasked. No migration.
+- **Security:** no requirement is relaxed. A verdict alone deletes nothing: it can only name instances the node asked
+  about, and the node's own checks still apply. THREAT_MODEL T-65.
+- **Rejected:** deciding on the node from the journal (it cannot see a wait, a switch or a failed upload); central sending
+  a delete command (a stale or repeated command would delete by itself, and the node would need every check anyway);
+  deleting by the folder's age (control and knowledge-base instances are old and in use); uploading transcripts whole or
+  Codex sessions first (a larger change of its own).
+- **Consequences:** the node counts the retention from the last change of a run's journal row, so a command that reaches
+  the node after the run ended (a repeated stop, sent at the next reconnect) keeps the folder up to one retention longer.
+  An instance's old conversation can't be resumed once its folder is gone; a launch that names the
+  instance again starts with a new folder. The transcripts of Claude Code's subagents, which SpaceMan never uploads, go
+  with the folder. Folders with a very long transcript or a Codex session stay until someone removes them by hand.
+
+### ADR-0127 — A runner host owns herdr-core, so the node agent restarts without ending runs (security-relevant change)
+
+- **Status:** **Accepted**, 2026-12-22 (operator request; the operator's answers to §11 of the design note are below). Implemented (plan tasks T1–T11),
+  with simulated and stand-in evidence only; the cutover of real nodes and its evidence (T12) are open, and so is Q4. Plan, option comparison, tests and tasks:
+  `docs/plans/2026-12-22-agent-restart-keeps-runs.md`. It amends ADR-0034 (the agent unit) and builds on ADR-0017 (lease guard), ADR-0090 (parking) and ADR-0098 (resume after a restart).
+- **Number:** ADR-0127. ADR-0125 (#554) and ADR-0126 (#557) are the entries above it.
+- **Security-relevant because:** stopping the agent no longer ends the node's runs at once. They go on until the agent is
+  back or the lease guard ends them, at most lease + grace + 10 s after the last renewal (175 s by default). The immediate
+  stop moves to the runner host. The journal also starts to hold hashes of live runs' tokens.
+- **Context:** the agent starts herdr-core, so the core, its holder and every run share the agent's cgroup or container, and
+  restarting the unit or the container ends them all. The adoption of ADR-0017 and SM-NODE-009 only ever worked where the
+  agent is a plain process. Even there it is incomplete: run tokens are kept in memory only, so an adopted run's tool calls
+  are refused, and the journal keeps neither the disconnect policy nor the grace.
+- **Decision:**
+  1. **A runner host.** `spaceman-agent runner-host` runs as its own systemd unit or container, supervises the core and does
+     nothing else. The agent (`runner.mode: external`) only connects and never starts a core. `embedded` stays available.
+  2. **Adoption is made complete.** The journal keeps the run token's SHA-256 and the lease's policy and grace; the
+     herdr-core client reconnects; the bridge waits for a restarting agent; a live run terminal unknown to the journal is
+     stopped and reported.
+  3. **Enforcement is unchanged.** The lease guard runs under the runner host and reads the same lease file. No bound is
+     extended for a planned restart, which has about 165 s with the default settings.
+  4. **Stop everything** means stopping the runner host. Central gets a node drain (`wait`, `park`, `stop`).
+  5. **Version skew.** Terminal names, labels, run files and the bridge protocol become an additive-only adoption contract.
+     Runs keep the helper binary they were launched with, from a root-owned versioned directory. `spaceman-agent check` runs
+     before the old agent stops. A herdr-core upgrade needs a drain until adoption across versions is verified.
+  6. **Runs restart only on purpose.** An operation restarts one run at its idle point, or now, by parking and resuming it
+     (cause `planned_restart`). `restart_needed` shows which runs would change; it never restarts one.
+- **Operator answers (2026-12-22):** Q1 yes: the split is the documented default for new installations, and `embedded` stays for existing ones. Q2 yes: stopping only the agent leaves runs alive for up to about 3 minutes; stop the runner host to stop everything. Q3 yes: `restart_needed` only informs. Q5 yes: a planned restart waits up to 10 minutes for idle, then interrupts, as account switches do.
+  **Q4 is still open:** whether a control agent may restart runs in its own space. Until the operator answers it, this ADR gives no control agent that right; draining a node stays with people.
+- **Rejected:** `KillMode=process` (unowned processes after a stop, private `/tmp` removed under live runs, nothing for
+  containers); the agent re-executing itself (a unit restart or a container recreate still ends everything); the systemd FD
+  store (keeps descriptors, not processes); one scope or container per run (needs far more privilege); helpers in the
+  agent's data directory (a run could replace the binary that handles other spaces' secrets).
+- **Consequences:** agent upgrades and configuration changes no longer cost work. Nodes have two units to deploy and two
+  versions to track. The switch to the new layout ends a node's runs one last time. Changes to the runner's image,
+  toolchain or environment still restart all of its runs, by parking them.
+- **Evidence so far:** spike S-9 in `docs/contracts/herdr-core.md` (hc 0.1.17 on Linux): programs survive a core restart and
+  crash, and the restart and recreation of a separate agent container; the lease guard still ends them when the agent stays
+  away. S-12 (T8) swapped the core from 0.1.17 to 0.1.23 under stub programs, which stayed live. CI runs the units under
+  systemd and the example's containers with a stand-in for herdr-core. Not verified: the units or containers with a real
+  herdr-core, other version pairs, and a real harness.

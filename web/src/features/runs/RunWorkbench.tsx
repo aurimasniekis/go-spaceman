@@ -25,6 +25,7 @@ import { WaitRow } from '@/features/events/WaitRow'
 import { isOpenWait } from '@/features/events/waits'
 import { RunAccountBadge } from './RunAccountBadge'
 import { RunDialogBadge } from './RunDialogBadge'
+import { RestartMenu, RestartNeededNotice, RunRestartNotice } from './RunRestart'
 import { harnessLabel, isBlockedOnDialog, isEnded, kindLabel, RunDot, runDuration, RunWaitsBadge, runStateText, agentMessageBody } from './runInfo'
 import { type Dependency, dependencyText, runHarnessVersion } from './harnessVersion'
 
@@ -131,16 +132,17 @@ export function RunWorkbench({ spaceId, run: r, mode, onMode, crumbs, inspectorD
     <Stack gap="xs" style={{ minWidth: 0 }}>
       {crumbs}
       {/* Who and what on the left, the actions on the right. The role name truncates first; the turn and the state never
-          shrink. On a phone the actions move to a second row of icon buttons. */}
+          shrink. On a phone the actions move to a second row of icon buttons, and the left side wraps: the state of an ended
+          run with its account chip is wider than the screen. */}
       <Group justify="space-between" wrap="wrap" gap="xs" data-testid="run-header">
-        <Group gap="xs" wrap="nowrap" data-testid="run-header-who" style={{ minWidth: 0, flex: '1 1 auto' }}>
+        <Group gap="xs" wrap={narrow ? 'wrap' : 'nowrap'} data-testid="run-header-who" style={{ minWidth: 0, flex: '1 1 auto' }}>
           <Box style={{ flexShrink: 0, display: 'flex' }}><RunDot run={r} size={10} /></Box>
           <Title order={3} data-testid="run-header-role" style={{ minWidth: '4ch', flexShrink: 100, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{r.role}</Title>
           {!narrow && <Text size="sm" c="dimmed" truncate style={{ minWidth: 0, flexShrink: 1 }}>{kindLabel(r.kind)} · {harnessLabel(r.harness)}</Text>}
           {r.turn > 0 && <Badge variant="light" color="gray" data-testid="run-header-turn" style={{ flexShrink: 0, overflow: 'visible' }}>#{r.turn}</Badge>}
           {isBlockedOnDialog(r)
             ? <RunDialogBadge run={r} testId="run-header-state" />
-            : <Text size="sm" data-testid="run-header-state" style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>{runStateText(r, now)}</Text>}
+            : <Text size="sm" data-testid="run-header-state" style={narrow ? { minWidth: 0, overflowWrap: 'anywhere' } : { flexShrink: 0, whiteSpace: 'nowrap' }}>{runStateText(r, now)}</Text>}
           <RunAccountBadge run={r} testId="run-header-account" />
           {!narrow && <RunLimitBadge run={r} now={now} />}
           {!narrow && <RunWaitsBadge run={r} />}
@@ -159,6 +161,7 @@ export function RunWorkbench({ spaceId, run: r, mode, onMode, crumbs, inspectorD
               <Button size="xs" variant="default" leftSection={<IconInbox size={14} />} onClick={() => newItem.open()}>New inbox item</Button>
             </Tooltip>
           ))}
+          {operator && !ended && r.desired === 'running' && r.kind !== 'kb' && r.kind !== 'dreamer' && <RestartMenu spaceId={spaceId} runId={r.id} />}
           {operator && !ended && (
             <Menu position="bottom-end">
               <Menu.Target>
@@ -184,6 +187,8 @@ export function RunWorkbench({ spaceId, run: r, mode, onMode, crumbs, inspectorD
 
       {narrow && <Group gap="xs"><RunLimitBadge run={r} now={now} /><RunWaitsBadge run={r} /></Group>}
       <TakeoverPanel spaceId={spaceId} runId={r.id} run={r} me={me} canTakeOver={canTakeOver} ended={ended} part="banner" />
+      <RestartNeededNotice reasons={ended ? undefined : r.restart_needed} />
+      <RunRestartNotice spaceId={spaceId} runId={r.id} canControl={operator} />
       {r.error && <Alert color="owlRed" title="Run error" p="xs">{r.error}</Alert>}
 
       {/* On a phone the inspector goes below the terminal instead of beside it. */}

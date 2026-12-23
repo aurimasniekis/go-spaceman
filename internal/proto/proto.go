@@ -39,8 +39,9 @@ const (
 	// memory.renamed reports and memory.renamed.ack, ADR-0093); 15: terminal dialogs (run.dialog, ADR-0102); 16: worktree
 	// removal (the space.worktree.remove command and worktree.removed reports, ADR-0107); 17: agent attachment uploads
 	// (attachment.stage and attachment.stage_ack, ADR-0109); 18: acknowledged final usage reports (usage.ack, ADR-0113);
-	// 19: recordings central will never store (recording.ack with gone, ADR-0114); 20: disk usage reports (disk.usage, ADR-0121)
-	MaxMinor = 20
+	// 19: recordings central will never store (recording.ack with gone, ADR-0114); 20: disk usage reports (disk.usage, ADR-0121);
+	// 21: pruning ended instances' folders (instance.prune_check and instance.prune_verdict, ADR-0126)
+	MaxMinor = 21
 	// ConnectPath is the WebSocket endpoint on central.
 	ConnectPath = "/agent/v1/connect"
 	// MaxMessage bounds one envelope (recording chunks travel in their own bounded messages).
@@ -153,6 +154,9 @@ type RunnerInfo struct {
 	Version string `json:"version"`
 	CoreID  string `json:"core_id"`
 	Error   string `json:"error,omitempty"`
+	// Mode says who runs herdr-core on the node (ADR-0127): "embedded" (the agent; stopping its unit or container ends the
+	// node's runs) or "external" (a runner host; the agent restarts without ending them). Empty from an agent that predates it.
+	Mode string `json:"mode,omitempty"`
 }
 
 // HarnessInfo describes one installed harness and its advertised capabilities (SM-HARN-003). Version and Path are what

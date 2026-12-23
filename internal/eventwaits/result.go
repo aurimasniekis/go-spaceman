@@ -70,6 +70,19 @@ func RenderResult(w *Wait) (subject, body string) {
 	if len(o.Subscriptions) > 0 {
 		line("Subscriptions: %s", codes(o.Subscriptions))
 	}
+	for _, f := range o.Failing {
+		t := "Not delivering: subscription " + code(f.Subscription)
+		if f.Connection != "" {
+			t += ", connection " + code(f.Connection)
+		}
+		if f.State != "" {
+			t += ", state " + code(f.State)
+		}
+		if f.Cause != "" {
+			t += ", last error " + code(f.Cause)
+		}
+		line("%s", t)
+	}
 	if len(o.Paused) > 0 {
 		line("Paused: the space is paused, and %s deliver nothing while it is.", codes(o.Paused))
 	}

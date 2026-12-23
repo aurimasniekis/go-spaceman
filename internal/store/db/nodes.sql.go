@@ -84,6 +84,39 @@ func (q *Queries) ClearNodeOfflineReported(ctx context.Context, id string) (int6
 	return result.RowsAffected()
 }
 
+const countLiveRunsByNode = `-- name: CountLiveRunsByNode :many
+SELECT node_id, count(*) AS n FROM runs WHERE observed IN ('pending', 'starting', 'running', 'stopping', 'unknown') GROUP BY node_id
+`
+
+type CountLiveRunsByNodeRow struct {
+	NodeID string
+	N      int64
+}
+
+// The live runs (fleet.Live) of each node that has any.
+func (q *Queries) CountLiveRunsByNode(ctx context.Context) ([]CountLiveRunsByNodeRow, error) {
+	rows, err := q.db.QueryContext(ctx, countLiveRunsByNode)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CountLiveRunsByNodeRow{}
+	for rows.Next() {
+		var i CountLiveRunsByNodeRow
+		if err := rows.Scan(&i.NodeID, &i.N); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countRunsCreatedBy = `-- name: CountRunsCreatedBy :one
 SELECT count(*) FROM runs WHERE space_id = ? AND kind = ? AND created_by = ? AND created_at >= ?
 `
@@ -235,7 +268,7 @@ func (q *Queries) GetLease(ctx context.Context, spaceID string) (ExecutionLease,
 }
 
 const getNode = `-- name: GetNode :one
-SELECT id, name, description, state, labels_json, agent_version, protocol_minor, capabilities_json, capacity, last_seen_at, last_connect_at, last_disconnect_at, last_ip, version, created_at, created_by, updated_at, capabilities_updated_at, offline_reported_at FROM nodes WHERE id = ?
+SELECT id, name, description, state, labels_json, agent_version, protocol_minor, capabilities_json, capacity, last_seen_at, last_connect_at, last_disconnect_at, last_ip, version, created_at, created_by, updated_at, capabilities_updated_at, offline_reported_at, capacity_override, drain_mode, drain_started_at, drain_deadline FROM nodes WHERE id = ?
 `
 
 func (q *Queries) GetNode(ctx context.Context, id string) (Node, error) {
@@ -261,12 +294,16 @@ func (q *Queries) GetNode(ctx context.Context, id string) (Node, error) {
 		&i.UpdatedAt,
 		&i.CapabilitiesUpdatedAt,
 		&i.OfflineReportedAt,
+		&i.CapacityOverride,
+		&i.DrainMode,
+		&i.DrainStartedAt,
+		&i.DrainDeadline,
 	)
 	return i, err
 }
 
 const getNodeByName = `-- name: GetNodeByName :one
-SELECT id, name, description, state, labels_json, agent_version, protocol_minor, capabilities_json, capacity, last_seen_at, last_connect_at, last_disconnect_at, last_ip, version, created_at, created_by, updated_at, capabilities_updated_at, offline_reported_at FROM nodes WHERE name = ?
+SELECT id, name, description, state, labels_json, agent_version, protocol_minor, capabilities_json, capacity, last_seen_at, last_connect_at, last_disconnect_at, last_ip, version, created_at, created_by, updated_at, capabilities_updated_at, offline_reported_at, capacity_override, drain_mode, drain_started_at, drain_deadline FROM nodes WHERE name = ?
 `
 
 func (q *Queries) GetNodeByName(ctx context.Context, name string) (Node, error) {
@@ -292,6 +329,10 @@ func (q *Queries) GetNodeByName(ctx context.Context, name string) (Node, error) 
 		&i.UpdatedAt,
 		&i.CapabilitiesUpdatedAt,
 		&i.OfflineReportedAt,
+		&i.CapacityOverride,
+		&i.DrainMode,
+		&i.DrainStartedAt,
+		&i.DrainDeadline,
 	)
 	return i, err
 }
@@ -928,6 +969,57 @@ func (q *Queries) ListCommandsByRun(ctx context.Context, runID sql.NullString) (
 	return items, nil
 }
 
+const listDrainingNodes = `-- name: ListDrainingNodes :many
+SELECT id, name, description, state, labels_json, agent_version, protocol_minor, capabilities_json, capacity, last_seen_at, last_connect_at, last_disconnect_at, last_ip, version, created_at, created_by, updated_at, capabilities_updated_at, offline_reported_at, capacity_override, drain_mode, drain_started_at, drain_deadline FROM nodes WHERE drain_mode <> '' ORDER BY id
+`
+
+func (q *Queries) ListDrainingNodes(ctx context.Context) ([]Node, error) {
+	rows, err := q.db.QueryContext(ctx, listDrainingNodes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Node{}
+	for rows.Next() {
+		var i Node
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Description,
+			&i.State,
+			&i.LabelsJson,
+			&i.AgentVersion,
+			&i.ProtocolMinor,
+			&i.CapabilitiesJson,
+			&i.Capacity,
+			&i.LastSeenAt,
+			&i.LastConnectAt,
+			&i.LastDisconnectAt,
+			&i.LastIp,
+			&i.Version,
+			&i.CreatedAt,
+			&i.CreatedBy,
+			&i.UpdatedAt,
+			&i.CapabilitiesUpdatedAt,
+			&i.OfflineReportedAt,
+			&i.CapacityOverride,
+			&i.DrainMode,
+			&i.DrainStartedAt,
+			&i.DrainDeadline,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listIdleControlRuns = `-- name: ListIdleControlRuns :many
 SELECT id FROM runs WHERE kind = 'control' AND desired = 'running' AND observed = 'running' AND status IN ('idle', 'done') AND limit_kind = ''
 `
@@ -1062,7 +1154,7 @@ func (q *Queries) ListNodeCredentials(ctx context.Context, nodeID string) ([]Nod
 }
 
 const listNodes = `-- name: ListNodes :many
-SELECT id, name, description, state, labels_json, agent_version, protocol_minor, capabilities_json, capacity, last_seen_at, last_connect_at, last_disconnect_at, last_ip, version, created_at, created_by, updated_at, capabilities_updated_at, offline_reported_at FROM nodes ORDER BY name
+SELECT id, name, description, state, labels_json, agent_version, protocol_minor, capabilities_json, capacity, last_seen_at, last_connect_at, last_disconnect_at, last_ip, version, created_at, created_by, updated_at, capabilities_updated_at, offline_reported_at, capacity_override, drain_mode, drain_started_at, drain_deadline FROM nodes ORDER BY name
 `
 
 func (q *Queries) ListNodes(ctx context.Context) ([]Node, error) {
@@ -1094,6 +1186,10 @@ func (q *Queries) ListNodes(ctx context.Context) ([]Node, error) {
 			&i.UpdatedAt,
 			&i.CapabilitiesUpdatedAt,
 			&i.OfflineReportedAt,
+			&i.CapacityOverride,
+			&i.DrainMode,
+			&i.DrainStartedAt,
+			&i.DrainDeadline,
 		); err != nil {
 			return nil, err
 		}
@@ -1147,6 +1243,85 @@ type ListRunsBySpaceParams struct {
 
 func (q *Queries) ListRunsBySpace(ctx context.Context, arg ListRunsBySpaceParams) ([]Run, error) {
 	rows, err := q.db.QueryContext(ctx, listRunsBySpace, arg.SpaceID, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Run{}
+	for rows.Next() {
+		var i Run
+		if err := rows.Scan(
+			&i.ID,
+			&i.SpaceID,
+			&i.NodeID,
+			&i.Generation,
+			&i.Kind,
+			&i.Role,
+			&i.Harness,
+			&i.InstanceID,
+			&i.SessionID,
+			&i.Desired,
+			&i.Observed,
+			&i.TerminalID,
+			&i.CoreID,
+			&i.Identity,
+			&i.Pid,
+			&i.ExitCode,
+			&i.EndReason,
+			&i.Error,
+			&i.Status,
+			&i.StatusKind,
+			&i.Turn,
+			&i.Adopted,
+			&i.LaunchJson,
+			&i.ManifestJson,
+			&i.Version,
+			&i.CreatedAt,
+			&i.CreatedBy,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.ObservedAt,
+			&i.UpdatedAt,
+			&i.RecordingDeletedAt,
+			&i.TerminalCols,
+			&i.TerminalRows,
+			&i.HarnessVersion,
+			&i.HarnessRequested,
+			&i.HarnessFallback,
+			&i.LimitKind,
+			&i.LimitResetsAt,
+			&i.LimitSince,
+			&i.Failure,
+			&i.FailureAt,
+			&i.FailureSince,
+			&i.FailureRetries,
+			&i.TurnEndedAt,
+			&i.AccountRefused,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRunsToDrain = `-- name: ListRunsToDrain :many
+SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused FROM runs
+WHERE desired = 'running' AND observed IN ('pending', 'starting', 'running', 'stopping', 'unknown')
+  AND node_id IN (SELECT n.id FROM nodes n WHERE n.drain_mode = 'stop' OR n.drain_mode = 'park' AND runs.kind IN ('control', 'worker', 'diagnostic'))
+ORDER BY created_at, id
+`
+
+// The live runs a drain still has to stop: every wanted run of a node drained with stop, and those that can be parked of
+// one drained with park. Not limited, so runs that must be left alone for now never hide others.
+func (q *Queries) ListRunsToDrain(ctx context.Context) ([]Run, error) {
+	rows, err := q.db.QueryContext(ctx, listRunsToDrain)
 	if err != nil {
 		return nil, err
 	}
@@ -1612,6 +1787,59 @@ type RevokeRunCredentialsParams struct {
 
 func (q *Queries) RevokeRunCredentials(ctx context.Context, arg RevokeRunCredentialsParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, revokeRunCredentials, arg.RevokedAt, arg.RunID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setNodeCapacityOverride = `-- name: SetNodeCapacityOverride :execrows
+UPDATE nodes SET capacity_override = ?, version = version + 1, updated_at = ? WHERE id = ? AND version = ?
+`
+
+type SetNodeCapacityOverrideParams struct {
+	CapacityOverride sql.NullInt64
+	UpdatedAt        int64
+	ID               string
+	Version          int64
+}
+
+func (q *Queries) SetNodeCapacityOverride(ctx context.Context, arg SetNodeCapacityOverrideParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setNodeCapacityOverride,
+		arg.CapacityOverride,
+		arg.UpdatedAt,
+		arg.ID,
+		arg.Version,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setNodeDrain = `-- name: SetNodeDrain :execrows
+UPDATE nodes SET drain_mode = ?1, drain_started_at = ?2, drain_deadline = ?3,
+  version = version + 1, updated_at = ?4
+WHERE id = ?5
+`
+
+type SetNodeDrainParams struct {
+	DrainMode      string
+	DrainStartedAt sql.NullInt64
+	DrainDeadline  sql.NullInt64
+	Now            int64
+	ID             string
+}
+
+// A drain (ADR-0127): mode ” lifts it, with both times NULL.
+func (q *Queries) SetNodeDrain(ctx context.Context, arg SetNodeDrainParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setNodeDrain,
+		arg.DrainMode,
+		arg.DrainStartedAt,
+		arg.DrainDeadline,
+		arg.Now,
+		arg.ID,
+	)
 	if err != nil {
 		return 0, err
 	}

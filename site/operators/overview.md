@@ -5,9 +5,8 @@ where to go when something has to be recovered. The [architecture](/guide/archit
 work together.
 
 ::: warning Status
-No version has been released and no images are published. Everything below has been built and run from this
-repository: the systemd units under systemd 257 in a Debian 13 container (linux/arm64), not yet on a physical or cloud
-Linux host or on amd64. See [known limitations](/reference/limitations).
+Releases and container images are published, but not everything below is fully verified: the systemd units have run under
+systemd 257 in a Debian 13 container (linux/arm64), not yet on a physical or cloud Linux host or on amd64. See [known limitations](/reference/limitations).
 :::
 
 ## Topology
@@ -48,9 +47,9 @@ flowchart LR
 | What | How | Page |
 |---|---|---|
 | Central from a release archive, under systemd | The main path: hardened unit, `spaceman` user, KEK in `/etc/spaceman` | [Installation](./install#central-with-systemd) |
-| Node agent under systemd | Unit with a looser sandbox for the harnesses' tooling; you install herdr-core and the harnesses | [Installation](./install#node-agent-with-systemd) |
+| Node agent under systemd | A runner unit and an agent unit with a looser sandbox for the harnesses' tooling; you install herdr-core and the harnesses | [Installation](./install#node-agent-with-systemd) |
 | Central in a container | Image you build (`make image`); Compose example | [Containers and images](./containers#central-on-docker-compose) |
-| Node agent in a container | Base image is **not agent-ready**; you build a runtime image with herdr-core and the harnesses | [Containers and images](./containers#node-agent-in-a-container-operator-built) |
+| Node agent in a container | Base image is **not agent-ready**; you build a runtime image with herdr-core and the harnesses | [Containers and images](./containers#node-agent-in-containers-operator-built) |
 | From source | `make build-ui` | [Installation](./install#from-source) |
 | Locally, to try it | `scripts/dev-stack.sh up` | [Try it locally](/guide/try-locally) |
 

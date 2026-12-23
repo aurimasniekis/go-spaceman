@@ -6,6 +6,209 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Fixed
+
+- A stopped run's page no longer scrolls sideways on a phone: the role, state and account in the run header wrap.
+- The usage table on a run page is no longer cut off on a phone; it scrolls sideways in its own box.
+
+## [0.1.30] - 2026-12-23
+
+This release adds a runner host that keeps a node's runs through an agent restart, node drain, a restart of one run on purpose, a node worker capacity override from central, and deletion of ended agent instances' folders on the node. **Upgrade central and the node agents, central first.** The node protocol is minor 21 (v0.1.29 is 20). Central applies two forward-only migrations, 0082 and 0083, and the node journal applies 0012, so take a sealed backup first. The upgrade notes below say what changes for operators and API clients; the steps are in [Upgrade and rollback](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/upgrade.md#version-notes-v0130).
+
+### Upgrade notes
+
+- **Back up first, then upgrade central before the nodes.** Migrations are forward-only: central runs 0082 (a nullable column for the capacity override) and 0083 (three columns of node drain), and the node agent's journal runs 0012. An older binary refuses the migrated database, so going back means a restore.
+- **`instance_retention` is on by default, at 24 hours.** Once an agent runs v0.1.30 and central runs too, it deletes the folders of agent instances whose last run ended more than 24 hours ago. To keep every folder, set `instance_retention: 0` in the agent's configuration after you stop the old agent and before you start the new one (the first pass runs 10 to 20 minutes after the start). Don't set it while v0.1.29 can still start: that agent refuses the unknown key and does not start. Remove it on a rollback.
+- **The API field `capacity` now means the effective capacity:** the admin override when one is set, otherwise the value the agent reported. The reported value is `reported_capacity` and the override is `capacity_override`; a client that read `capacity` as the agent's own report should read `reported_capacity`.
+- **Upgrading a node from v0.1.29 ends its runs**, because that agent runs herdr-core itself. Drain the node so that its runs are parked and resume afterwards:
+  1. Upgrade central first.
+  2. Drain the node with `park` (`spaceman node drain <node> --mode park`) and wait until it has no live run. `park` leaves some runs alone: wait for them or stop them.
+  3. Upgrade the agent.
+  4. Lift the drain (`spaceman node undrain <node>`): the parked runs resume.
+
+  Only where the runs outlive the agent (for example, an agent run as a plain process) do they go on, and then their SpaceMan tool calls are refused (`unauthenticated run`) until each is restarted (**Restart** on the run page or `spaceman run restart <run>`).
+- **`runner.mode` stays `embedded` unless you set it.** The upgrade does not move a node to a runner host; set `runner.mode: external` only as the upgrade guide describes.
+- **Claude Code runs no longer copy the official plugin marketplace.** From the upgraded agent on, it sets `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1` in every run. Existing copies stay until their instance folder is removed.
+
+### Added
+
+- **The node agent can restart without ending runs (ADR-0127, **security-relevant**).** The new `spaceman-agent runner-host` runs herdr-core, and so
+  every run, in a unit or container of its own. With `runner.mode: external` the agent only connects to it: it waits while
+  herdr-core is away and never starts one. The default stays `runner.mode: embedded`, where the agent runs herdr-core itself
+  as before. **With `external`, stopping the agent no longer stops its runs at once:** they go on until the agent is back or
+  the lease guard ends them, by default at most about 3 minutes later; stop the runner host to stop everything. A lock in
+  `<data_dir>/hc` keeps two owners off one herdr-core. The node's capabilities report the mode, as an additional optional
+  field, so the protocol version is unchanged. Node agent only; no migration.
+- **A runner unit and a two-container node (ADR-0127).** The release has `systemd/spaceman-runner.service` and the drop-in
+  `systemd/spaceman-agent.service.d/10-runner.conf`, and `deploy/examples/node/compose.yaml` runs a node as a runner and an
+  agent container with separate image variables. With them an agent restart or upgrade keeps the runs, and stopping the
+  runner stops everything on the node. Each agent start installs its helper as root first; when that fails, the agent
+  still starts and refuses only new launches. **New installations get this
+  split:** the install guide describes it and `examples/agent.example.yaml` now sets `runner.mode: external`. **Existing
+  installations are unchanged** until you [switch them over](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/upgrade.md#switch-a-node-to-a-runner-host): the
+  setting's default and the agent unit on its own still behave as before. The units and containers have not been run with a
+  real herdr-core.
+- **Versioned helper binaries (ADR-0127).** With `runner.mode: external`, runs and lease guards are launched with a
+  copy of the agent's binary in a root-owned directory (`runner.helpers_dir`, default
+  `/usr/local/lib/spaceman-agent/helpers`), so an upgrade does not change what a live run calls back into.
+  `spaceman-agent install-helper`, run as root, adds the entry `<version>-<sha256>` of a binary. The agent refuses to
+  launch without its own entry, or when it could write it, and `spaceman-agent check` verifies it. `embedded` nodes are
+  unchanged. Node agent only; no migration, and the node protocol is unchanged.
+- **`spaceman-agent check`** tells you, before you stop a node's agent, whether a new binary can take over: configuration,
+  credential, who runs herdr-core, its protocol, and a trial journal migration on a copy.
+- **A run says when a restart would change it (ADR-0127).** Run reads of the API, `spaceman run list` and the run page
+  list `restart_needed` on a live run: `harness_version`, `model`, `settings`, `prompt`, `skills`, `mcp` or `account`
+  (a rotated secret). It only informs; SpaceMan never restarts a run for it. An open run page refreshes it when a node
+  reports a new harness version. Central only: no migration, and the node protocol and agents are unchanged.
+- **Drain a node (ADR-0127).** An admin can empty a node on purpose, on the **Nodes** page, with `spaceman node drain <node>
+  --mode wait|park|stop` or `POST /nodes/{node_id}/drain`. A draining node takes no new run. Its live runs go on until they
+  end (`wait`), stop at their next idle point or after 10 minutes and resume when the drain is lifted (`park`), or are
+  stopped for good (`stop`). Nodes show `live_runs` and `drain`, and the node page says when it is safe to restart the
+  runner. No space can be relocated to a draining node; the control watchdog counts it as full and does not restart a
+  control on it. `spaceman node undrain <node>` lifts the drain, and parked runs resume a few at a time. `park` leaves
+  knowledge-base and dreamer runs, workers with a finished task, taken-over runs and runs of a relocating space alone. It needs
+  `node:write` with step-up and is audited; agents have no tool for it. **Migration 0083** adds three columns to `nodes`; it is
+  forward-only. The node protocol and agents are unchanged.
+- **Restart one run on purpose.** **Restart** on the run page, `spaceman run restart <run>` and
+  `POST /spaces/{space_id}/runs/{run_id}/restart` stop a live run and continue it as a new run of the same instance, with
+  its session, worktree and task, so it picks up a new harness version, model, prompt or credential. By default the run is
+  stopped at its next idle point, and interrupted after 10 minutes without one; `now` interrupts it at once. A waiting
+  restart can be cancelled (`spaceman run cancel-restart <run>`), which is refused once the run is restarting, and it
+  holds off while the space is paused or relocating, the node is away or the terminal is taken over. A run whose task is
+  finished is refused, and one whose task finishes while its restart waits is left running and not restarted. It needs `run:control` and is audited. Knowledge-base and dreamer runs are refused, and
+  agents have no tool for it. Limit waits have the new cause `planned_restart`. Central only: no migration, and the node
+  protocol and agents are unchanged.
+- **A node's worker capacity can be set from central.** Admins can override the capacity a node's agent reports, on the
+  **Nodes** page or with `spaceman node set-capacity <node> <n>` and `clear-capacity` (1 to 256, audited). Admission,
+  the control watchdog, the node list and the refusal messages use the override at once; a hello does not replace it,
+  and clearing it restores the reported value. The CLI refuses a value outside 1 to 256 before it sends it. Lowering it stops no running work. The node list's `capacity` is now the
+  effective value, next to the new `reported_capacity` and `capacity_override`. Migration 0082 adds a nullable column;
+  the node protocol and agents are unchanged.
+- **The node agent deletes the folders of ended agent instances (ADR-0126).** Every new instance leaves a folder with its
+  harness configuration, caches and local transcripts on the node, and nothing removed it. **On by default:** once an
+  instance's last run ended more than 24 hours ago, its folder is deleted. Set `instance_retention` in the node agent's
+  configuration to change that (1 hour to 1 year), or to 0 to keep every folder (when upgrading from v0.1.29, after you stop
+  the old agent, which refuses the key; see the upgrade notes). The first
+  pass runs 10 to 20 minutes after the agent starts, then hourly. A
+  pass deletes at most 50 folders, slowly and at idle I/O priority, so a backlog clears over several hours, and logs the
+  folders and bytes removed. The node asks central first and keeps the folder on any doubt: instances that may run again,
+  transcripts, recordings and role memory central does not hold in full, transcripts over 64 MiB, Codex sessions and
+  transcripts a scheduled dream has not read are kept. A deleted instance's old conversation can't be resumed, and the
+  transcripts of Claude Code's subagents, which are never uploaded, go with the folder. Node protocol minor 21: the
+  deletion starts once both central and the node agent are upgraded. No migration.
+
+### Changed
+
+- **Claude Code runs no longer copy the official plugin marketplace into each instance.** Every new instance got its own
+  `claude/plugins/marketplaces/claude-plugins-official`, about 23 MB, which adds up to gigabytes in a busy space. The
+  node agent now sets `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1` in every Claude Code run, and its launcher
+  shim lets that one `CLAUDE_CODE_*` variable through. SpaceMan's skills are not affected, and a plugin a profile enables
+  from that marketplace is still installed. Existing copies stay until their instance folder is removed. It takes effect
+  once the **node agent** is upgraded. The [Claude Code operator guide](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/claude-code.md)
+  says how to override the switch and how to enable a plugin, since installing one inside a fresh run fails.
+
+### Fixed
+
+- **A running program the node agent has no record of is stopped and its run resumed.** After a node's journal was restored
+  from a snapshot, the programs of runs launched since then went on unseen: neither adopted nor stopped. The agent now stops
+  them at its next start, and also a program that still runs although its run has ended. It reports a run central still
+  counts as active as `stopped_by_restart`, so central resumes a worker's open task. It only stops a program it started itself
+  (the command names its own data directory), so a second agent on the same core socket leaves the first one's runs alone.
+  No migration and no protocol change.
+- **A run that outlives a node agent restart keeps its SpaceMan tools.** The agent kept run tokens only in memory, so after
+  a restart it refused every tool call, hook and status line of a run it had adopted (`unauthenticated run`). It also
+  forgot each space's disconnect policy and grace until central granted the lease again, so with central away too, runs
+  were stopped as soon as the lease expired, and always by interrupt. The node's journal now keeps all three. Of a token it
+  stores only the SHA-256 hash, and drops that when the run ends. The agent also logs a journal that it can't read on a tool call, where it used to refuse the call silently. **When you upgrade a node:** the agent adds a journal
+  migration (0012), and an older agent cannot open the journal afterwards, so a rollback needs the journal snapshot from
+  before the upgrade ([Upgrade and rollback](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/upgrade.md)).
+  Upgrading from v0.1.29 or older ends the node's runs where that agent runs herdr-core itself (the shipped unit, a single
+  container), so drain the node with `park` first (see the upgrade notes above). Runs that do outlive the old agent keep
+  running, but their SpaceMan tool calls are refused until each is restarted, because the old agent stored no hash.
+  Central has no migration, and the node protocol is unchanged.
+- **The node agent survives a restart of herdr-core.** Its connection to herdr-core was opened once: when the core crashed
+  or was restarted, the runs went on, but the agent could no longer see, stop, record or launch anything until it was
+  restarted too. It now reconnects by itself, finds its runs by their labels and continues their recordings after a marked
+  gap. A stop or launch that meets the outage waits for the core (a launch for at most 30 seconds per step), and a start
+  whose answer was lost adopts the program instead of failing or starting it twice. That one step has no time limit: only
+  the core can say whether the program runs, so the launch waits until it answers, and the space's other launches on the node
+  wait with it. Input and interrupts sent during the outage are refused with the reason. The agent starts a core that stays
+  away for 3 seconds again. An operator's open terminal takeover ends and can be taken again. First step of ADR-0127. Node
+  agent only; no migration, no node protocol change.
+- **A run never goes on without its lease guard.** The guard ends a space's runs when the node agent is dead and the lease
+  ran out. herdr-core also starts a program under a guard that has already ended, and nothing would then stop that run. The
+  agent now looks for the guard again right before every start, and stops a run it started or found whose guard is gone.
+  Node agent only.
+- **A restarted control follows its role's and profile's model and settings.** Control auto-start, the supervisor's
+  restart and the resume after a usage limit named the model and harness settings the previous run had *resolved to*, so
+  after a profile moved to another model, control kept the old one while new workers took the new one. They now carry only
+  what a launch chose over the role and profile (recorded as `model_override` and `settings_override` in a run's
+  `launch`), and resolve everything else afresh, also when they resume the session. Runs launched by an earlier version
+  record no override: after the upgrade an already pinned control takes the current model at its next start, and a model
+  or setting a person chose at such a launch has to be chosen again. Central only.
+- **The control watchdog counts the node's shared capacity.** It worked out free worker slots from the space's own
+  `max_concurrent_runs` only, so on a node filled by other spaces it kept reminding control of ready tasks that
+  `worker_launch` then refused. Free slots are now the smaller of the space's and the node's. While the node is full,
+  ready tasks wake nobody (`spaceman space watchdog` shows `node_full` when nothing else waits), and control is reminded
+  from the first pass that finds room. A control that finished no turn since its last reminder keeps its reminder count
+  while the node is full, so it is still escalated on a node that keeps filling and freeing. Central only.
+- **A tool call made while the node agent restarts waits for it.** The run's MCP bridge retries for up to 60 seconds
+  while the agent is away or has not reached central yet, then fails with a clear error. A call that was already sent is
+  never repeated. Hooks and the status line do not wait.
+- **A failed resume is tried again only while its task is still being worked on.** A resumed run that ended before its
+  first turn got a new run in a fresh session even when its task had meanwhile been done, failed, cancelled, put back in
+  the queue or taken from the run. For a task in review or blocked, control was told of a fresh start that never came.
+  Such a run now gets no retry; an agent restart still retries a blocked task, and a planned restart one that is blocked
+  or in review. Central only.
+
+- **`install-helper` names the folder to fix.** Its refusal now says to use the real folder named by `runner.helpers_dir` (not a symbolic link), and to pass the same path to `--dir`, since the agent only looks in `runner.helpers_dir`. Node agent only; no migration.
+
+### Security
+
+- **Updated vite to 8.3.7 and DOMPurify to 3.5.2** for published advisories. The vite one
+  ([GHSA-p4f5-76q4-ffq7](https://github.com/advisories/GHSA-p4f5-76q4-ffq7)) affects only the development server, not the
+  built web UI. The DOMPurify ones are bypasses of `SAFE_FOR_TEMPLATES`, which SpaceMan does not use, so the shipped UI
+  was not exposed.
+
+## [0.1.29] - 2026-12-20
+
+v0.1.28 was tagged but not published or deployed, so v0.1.29 carries everything in [0.1.28] below plus question prompts that render as Markdown. **Upgrade central and the node agents.** As in v0.1.28, central applies no new migrations (there are none since v0.1.27), so the schema is unchanged and no backup is needed for this upgrade. The node protocol is unchanged (protocol minor 20). The node agent changes from v0.1.28 (the usage-limit scan and batched worktree removals) reach a node only once its agent is upgraded.
+
+### Added
+
+- **Question prompts of a `questions` human action render as Markdown.** A prompt of several paragraphs, a list or a code
+  block was shown as one run-on paragraph. The answer form (also in the *Needs you* drawer) and the answered view now render
+  each prompt with the same sanitised Markdown as an action body, with no raw HTML. Option labels stay plain text. The
+  server already kept line breaks and caps a prompt at 2,000 characters; `spaceman_human_ask` and the docs now say prompts
+  take Markdown.
+
+## [0.1.28] - 2026-12-20
+
+This release makes the node agent find usage limits reliably and drain batched worktree removals quickly, adds a *Needs you* bell and side drawer to the web UI, and names the failing connection when an event wait times out. **Upgrade central and the node agents.** Central applies no new migrations: there are none since v0.1.27, so the schema is unchanged and no backup is needed for this upgrade. The node protocol is unchanged (protocol minor 20, as in v0.1.27), so a node and central keep negotiating as they did before. The node agent did change: the usage-limit scan reads a transcript to its end and runs before a run's ended report, and batched worktree removals share one fetch. Those fixes run on the node, so a node on v0.1.27 keeps the old behaviour until its agent is upgraded.
+
+### Added
+
+- **A Needs you bell in the web UI's top bar.** It shows how many human actions are waiting for a person, on every page, and
+  updates live. Click it for the newest pending actions with their type, space and age and a link to the Needs you page.
+  An item, whether clicked in the bell, in the Needs you list or on a desktop notification, now opens in a side drawer over
+  the current page instead of leaving it, with the same detail and answer form as before. The drawer is deep-linkable
+  through `?needs=<space id>:<action id>`; Esc closes it. The Mini App is unchanged.
+
+### Fixed
+
+- **A usage limit at the end of a long transcript is detected (ADR-0124).** The node's usage-limit scan read at most 64 MiB of a Claude Code transcript per scan, and a new run of a resumed session starts reading at the session's beginning. A run whose session transcript was hundreds of MiB, refused at its first request (a weekly limit) and killed at Claude Code's limit prompt, ended before any scan reached its limit record. Control auto-start then relaunched it into the same account again and again. A scan now reads on to the end of the file in passes of at most 64 MiB. Node agent only.
+
+- **A run's limit is found before its end is reported, and relaunches skip the history (ADR-0124 follow-up).** The first ADR-0124 fix still left one wasted relaunch: the node sent the ended report before its final limit scan, so central relaunched a run killed at the limit prompt (a watchdog kill, a recovery) on the same account before the hold existed. The node now runs that scan first, waiting at most 5 seconds, and the ended report carries the limit. A resumed run's scan also starts at the transcript's size at launch, so a relaunch no longer reads the whole history, and a run flagged at a dialog is scanned for a limit at once, so its hold is placed while it is live. Node agent only.
+
+- **Batched worktree removals drain quickly (ADR-0107 decision 9).** Each worktree removal ran a full fetch of the repository and a branch listing, one removal after another, so a large batch of removals drained at about 10 an hour while the disk filled. Removals of the same repository now share one fetch (one that started within the last 60 seconds counts), and the final `git worktree remove` runs one at a time per repository. Every safety check stays: each removal still asks the remote for its current branches, so unpushed work, a branch deleted on the remote and a commit the fetch could not bring are refused as before. Node agent only.
+
+- **Merged cross-space lists keep a stable order.** `spaceman_xspace_list` with no direction merges the outgoing and incoming requests and sorts them newest first. Requests that shared a `created_at` came back in no defined order, so the row cut at the limit could change between calls. They now break the tie on id, descending, as the per-direction queries do.
+
+### Changed
+
+- **A timed-out or uncovered event wait names the failing connection.** When a covering subscription's event source is in error or stopped when the wait times out or is resolved as uncovered, the wait's result and its message say `Not delivering: subscription …, connection …, state …, last error …`. Only the subscription and connection names and a fixed category of the last error are shown (connection refused, DNS failure, timeout, TLS, authentication, permission denied, throttled or other); the error text itself, with any host, address or port, never reaches the agent. A running source that only carries a warning is not listed.
+- **Archiving a space cancels its open event waits.** Each open wait of the archived space ends at once with the end reason `space_archived`, without a message, instead of staying open until it times out. Restoring the space does not bring them back; an agent that still needs its event waits must create them again. Other spaces' waits are not affected.
+
 ## [0.1.27] - 2026-12-15
 
 This release adds agents that wait for events instead of polling (ADR-0123): `spaceman_wait_for` lets a run end its turn until a workflow run, check suite, pull request or other event arrives, with a timeout, and the human-action `questions` type puts several questions in one action. The agent tools and the admin SpaceMan MCP return compact, paged results by default. **Upgrade central.** The node agents need no upgrade: there is no agent or node-protocol change (protocol minor 20, as in v0.1.26), so a node and central keep negotiating as they did before. Central applies migrations 0078 to 0081 on start; they are forward-only (they add the event-wait and event-fact tables, the questions action and the `instance` message target), so take a backup first. The event-wait limits are new space limits with installation defaults under `limits:`.
@@ -3235,7 +3438,10 @@ First release candidate (pre-release; not production-ready, see docs/RELEASE_REA
 - Product contract (`docs/GOAL.md`), architectural decisions, execution plan, requirement traceability matrix and verified dependency
   contracts for herdr-core, Pulse, go-pulse-github, Porch, Hallpass, Claude Code and Codex.
 
-[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.27...HEAD
+[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.30...HEAD
+[0.1.30]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.29...v0.1.30
+[0.1.29]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.28...v0.1.29
+[0.1.28]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.27...v0.1.28
 [0.1.27]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.26...v0.1.27
 [0.1.26]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.25...v0.1.26
 [0.1.25]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.24...v0.1.25

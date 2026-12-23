@@ -13,6 +13,56 @@ enroll again. Edit a node's name, description and labels with `spaceman node upd
 When it connects, the agent reports its version, operating system, its herdr-core version and core ID, and which
 harnesses it found (with their versions). Central checks the protocol version and refuses incompatible agents.
 
+## Node capacity
+
+A node's capacity is how many worker and diagnostic runs it takes at once, over every space on it. The agent's
+`capacity` setting (4 by default) is the default value, reported when the agent connects. An admin can override it on
+central, without touching the node: open the node under **Nodes** and set **Capacity override** (1 to 256), or run
+
+```sh
+spaceman node set-capacity build-01 8
+spaceman node clear-capacity build-01
+```
+
+The override applies to the next launch and stays when the agent reconnects or restarts. Clearing it brings back the
+reported value. A capacity below the number of live runs stops none of them: new launches are refused until enough have
+ended. Each change is audited as `node.capacity_set`.
+
+## Draining a node
+
+Drain a node to empty it on purpose, for example before you restart its host or change the environment its runs start in.
+A draining node takes no new run, from anyone. An admin starts the drain under **Nodes** (open the node, **Drain**) or with
+
+```sh
+spaceman node drain build-01 --mode park --reason "new toolchain"
+spaceman node get build-01      # live_runs: how many runs are left
+spaceman node undrain build-01
+```
+
+| Mode | Live runs |
+|---|---|
+| `wait` | go on until they end by themselves |
+| `park` | stop at their next idle point, or are interrupted after 10 minutes without one, and resume when the drain is lifted |
+| `stop` | are stopped now and do not resume |
+
+When no live run is left, the node page says that it is safe to restart the runner. Lift the drain afterwards: runs can start
+again, and parked runs resume a few at a time, with their session, worktree and task, through every launch check.
+
+- **`park` leaves some runs alone**, and they still count as live: knowledge-base and dreamer runs, workers whose task is
+  finished, runs whose terminal somebody has taken over and runs of a space that is relocating. Wait for them, stop them, or
+  change the mode to `stop`.
+- You can change the mode while the node drains. Runs that are already parked still resume when the drain is lifted.
+- Lifting a drain early leaves the runs it has not reached yet running.
+- A space can't be relocated to a draining node.
+- A knowledge-base request that needs a new session on a draining node is retried until its deadline, then times out.
+- A parked worker waits as long as after a usage limit (`usage_limit_max_wait_hours`, 7 days by default). After that its
+  task goes back to the queue.
+- Control is not started on a draining node, and nobody is alerted about that. Work that arrives waits for the drain to end.
+- A control that is still live (`wait`) is not reminded about ready tasks, which it could not start. If it leaves messages
+  unanswered, the [control watchdog](/guide/control) still reminds it and tells people, but does not restart it.
+- A drain survives restarts of central and of the agent. It is audited as `node.drain_started` and `node.drain_lifted`.
+  Agents have no tool for it.
+
 ## Execution leases
 
 Central grants each active space an **execution lease** for its pinned node: a generation number and an expiry. The agent
@@ -72,7 +122,96 @@ outside herdr-core. See [known limitations](/reference/limitations).
 
 Run terminals are named after the run and labelled with it. On start, the agent reconciles its journal with
 herdr-core and adopts every run it finds; central re-sends unacknowledged commands after its own restart, and the agent
-answers a repeated launch by adopting the existing terminal. Runs the restart stopped (`stopped_by_restart`) are resumed
-by central within a cap; see [after a node agent restart](./troubleshooting#after-a-node-agent-restart). Tests cover an
+answers a repeated launch by adopting the existing terminal. A live run terminal that the journal does not know, for example
+after the journal was restored from a snapshot, can't be adopted: the agent stops it, and central resumes the run's task as
+for a run the restart stopped. It only stops programs it started itself, from its own `data_dir`; another terminal with a
+run label is left running, with a warning in the agent's log. Don't set `spaceman.*` labels on terminals of the agent's core yourself. Runs the restart
+stopped (`stopped_by_restart`) are resumed by central within a cap; see [after a node agent restart](./troubleshooting#after-a-node-agent-restart). Tests cover an
 agent killed between starting a program and recording it, a program that exits while the agent is down, and central and
 the agent restarting together.
+
+herdr-core itself may crash or be restarted (`hc server restart`) without ending the runs. The agent reconnects by itself,
+finds its runs again and continues their recordings after a marked gap. Stops wait until herdr-core is back; input sent
+meanwhile is refused, and an open terminal takeover ends. If herdr-core stays away for 3 seconds the agent starts it again,
+so stop the agent before you stop its herdr-core on purpose. `hc server stop` ends every run on the node.
+
+### Keep runs across agent restarts
+
+Whether an agent restart ends the runs depends on who runs herdr-core. The agent's `runner.mode` says so, and the node's
+capabilities in the API show it (`runner.mode`):
+
+| `runner.mode` | Who runs herdr-core | Stopping the agent's unit or container |
+|---|---|---|
+| `embedded` (default) | the agent | ends every run on the node |
+| `external` | `spaceman-agent runner-host`, in a unit or container of its own | leaves the runs going; the restarted agent adopts them |
+
+How to set it up is in [installation](/operators/install#node-agent-with-systemd) (systemd) and
+[containers](/operators/containers#node-agent-in-containers-operator-built).
+
+- **The runner host** starts herdr-core, starts it again when it dies, and stops it with every run on `SIGTERM`. It reads the
+  agent's configuration file (it needs only `data_dir`, `runner` and `log`), reads no credential and opens no network
+  connection. Runs inherit its environment, such as `PATH`, instead of the agent's.
+- **To stop everything on the node at once, stop the runner host.** After stopping only an `external` agent, runs go on until
+  the agent is back or the [lease guard](#when-central-is-unreachable) ends them, at most about 3 minutes later by default.
+  After stopping `spaceman-runner`, start `spaceman-agent`, which brings the runner with it: starting only the runner
+  leaves the agent stopped.
+- **An `external` agent never starts herdr-core.** It waits for the runner host, at the start and whenever herdr-core is away.
+- **Only one owner.** The runner host, or an `embedded` agent, holds a lock in `<data_dir>/hc`. A second one refuses to start and
+  names the holder.
+- **Switching a node over ends its runs once:** they can't move to another unit or container
+  ([how to switch](/operators/upgrade#switch-a-node-to-a-runner-host)).
+- **`runner.terminal_size` belongs to the runner host.** It reads the setting and starts herdr-core with it, so with
+  `external` a change takes effect only after the runner host restarts, which ends every run on the node.
+  [Drain](#draining-a-node) first. A space's own terminal size is not affected.
+- **An `external` agent launches runs with a [helper binary](#helper-binaries)**, not with its own file.
+
+### Helper binaries
+
+Runs call back into `spaceman-agent` (the launcher, the lease guard, the MCP bridge, hooks and the status line) through a path
+fixed when they start. With `runner.mode: external` they outlive the agent's binary, so they are launched with a copy of it
+in a versioned directory that only root can write:
+
+```text
+<runner.helpers_dir>/<version>-<sha256 of the binary>/spaceman-agent
+```
+
+Install the new binary's entry as root before you restart the agent:
+
+```sh
+sudo ./spaceman-agent -c /etc/spaceman-agent/agent.yaml install-helper
+```
+
+The shipped units and the container example do this themselves: the agent's drop-in runs it as root before each start of the agent, and the Compose example has a one-shot service for it that runs as uid 0.
+
+- `runner.helpers_dir` is `/usr/local/lib/spaceman-agent/helpers` by default. `--dir` names another directory, but the agent
+  only looks in `runner.helpers_dir`: set both to the same path.
+- The agent and the runner host must see the directory **at the same path**. The runner host, and so every run, only needs
+  to read it; in containers, mount it read-only in both.
+- The agent launches with the entry whose content matches its own binary. **It refuses every launch** when there is none,
+  and when the entry or a folder above it is not owned by root, is writable by its group or by everyone, or can be written
+  by the agent itself. So don't run an `external` agent as root. The agent still starts and adopts live runs.
+- `install-helper` applies the same ownership rule before it writes anything, and also refuses a directory reached through a
+  symbolic link. When `runner.helpers_dir` goes through one, set it to the real folder, or run
+  `install-helper --dir /real/folder` (in the systemd drop-in too). It replaces its own entry when the content, owner or
+  mode is wrong.
+- Each run keeps the entry it was launched with. `install-helper` adds entries and removes none; delete an old version's
+  folder only when no run started with it is left.
+- An `embedded` agent does not use the directory.
+
+### Check before a restart
+
+Run the new binary's `check` before you stop the old agent, as the agent's user and with its configuration:
+
+```sh
+sudo -u spaceman-agent HOME=/var/lib/spaceman-agent \
+  ./spaceman-agent -c /etc/spaceman-agent/agent.yaml check
+```
+
+It checks the configuration, the node credential, `runner.mode` against who really runs herdr-core, the new binary's
+[helper entry](#helper-binaries) (with `external`), herdr-core's protocol, and
+that the new binary can migrate the node's journal, which it tries on a temporary copy in the journal's folder. It changes
+nothing of the node's and does not contact central. It exits with 1 when a check fails.
+
+Reading the journal can leave SQLite's `spaceman.db-wal` and `spaceman.db-shm` files in the journal's folder, for example
+when the agent is stopped. They are part of the journal: don't delete them. They belong to the user who ran `check`, which
+is why it must be the agent's user.

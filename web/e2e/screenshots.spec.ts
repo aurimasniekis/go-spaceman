@@ -978,6 +978,19 @@ test('documentation screenshots', async ({ page, browser }) => {
     await expect(page.getByText('Review the wording of the refunds API reference')).toBeVisible()
     await expect(page.getByText('reminded', { exact: true }).first()).toBeVisible()
   })
+  // The top bar's bell lists what waits for a person; an item opens in a side drawer over the page the user is on.
+  await capture(page, 'needs-you-bell', async () => {
+    await page.goto('/')
+    await page.getByRole('button', { name: /^Needs you, \d+ pending$/ }).click()
+    await expect(page.getByText('Review the wording of the refunds API reference')).toBeVisible()
+  })
+  await capture(page, 'needs-you-drawer', async () => {
+    await page.goto('/')
+    await page.getByRole('button', { name: /^Needs you, \d+ pending$/ }).click()
+    await page.getByRole('listitem', { name: /Review the wording of the refunds API reference/ }).click()
+    await expect(page.getByRole('dialog', { name: 'Needs you' })).toBeVisible()
+    await expect(page).toHaveURL(/\/\?needs=/)
+  })
   await capture(page, 'human-messages', async () => {
     await page.goto('/human?tab=messages')
     await expect(page.getByRole('listitem', { name: /Settlement retry change is ready for your review/ })).toBeVisible()
@@ -991,7 +1004,7 @@ test('documentation screenshots', async ({ page, browser }) => {
   await capture(page, 'human-policy-inbox', async () => {
     await page.goto(`/spaces/${payments.id}/human`)
     await page.getByRole('button', { name: 'Policies' }).click()
-    await page.getByRole('row', { name: /^Question/ }).getByRole('button', { name: 'Edit' }).click()
+    await page.getByRole('row', { name: /^Question(?!s)/ }).getByRole('button', { name: 'Edit' }).click()
     await page.getByRole('textbox', { name: 'Responses in the inbox' }).click()
     await page.getByRole('option', { name: 'Also an inbox item when routed to control or the operators' }).click()
     await expect(page.getByText('never the response itself')).toBeVisible()
