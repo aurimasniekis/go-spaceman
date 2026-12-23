@@ -243,16 +243,18 @@ SELECT id, state, reason, created_at, acked_at FROM node_commands
 WHERE node_id = sqlc.arg(node_id) AND idempotency_key >= sqlc.arg(from_key) AND idempotency_key < sqlc.arg(to_key)
 ORDER BY created_at, id;
 
--- Live runs stopped at an API error that nothing is about to move and control has not been told about (ADR-0128): at
--- status error, or idle at a transient class whose retry prompt was sent. Left out: a run at a usage limit, parked,
--- restarting or with an armed account switch, control's own run, and one control was told about: at this turn
--- (fleet.RunErrorKey) or, for a refused account, since the class was stored (control's account-failure message).
--- run_id narrows it to one run ('' = all).
+-- Live runs stopped at an API error that nothing is about to move and nobody has been told about (ADR-0128): at
+-- status error, blocked at the sign-in prompt (kind auth, how Claude Code reports a 401), or idle at a transient class
+-- whose retry prompt was sent (not control's own run: its watchdog covers an idle one). Left out: a run at a usage
+-- limit, parked, restarting or with an armed account switch, and one already told about: at this turn
+-- (fleet.RunErrorKey) or, for a refused account, since the class was stored (control's account-failure message, or for
+-- control's own run the people notice of its account). run_id narrows it to one run ('' = all).
 -- name: ListUncontinuedRuns :many
 SELECT r.* FROM runs r
 WHERE r.observed IN ('starting', 'running', 'stopping') AND r.observed = 'running' AND r.desired = 'running'
-  AND r.limit_kind = '' AND r.kind <> 'control'
-  AND (r.status = 'error' OR (r.status IN ('idle', 'done') AND r.failure IN ('overloaded', 'server_error') AND r.failure_at IS NULL))
+  AND r.limit_kind = ''
+  AND (r.status = 'error' OR (r.status = 'blocked' AND r.status_kind = 'auth')
+    OR (r.kind <> 'control' AND r.status IN ('idle', 'done') AND r.failure IN ('overloaded', 'server_error') AND r.failure_at IS NULL))
   AND (CAST(sqlc.arg(run_id) AS TEXT) = '' OR r.id = CAST(sqlc.arg(run_id) AS TEXT))
   AND NOT EXISTS (SELECT 1 FROM account_switches s WHERE s.from_run_id = r.id AND s.state = 'pending')
   AND NOT EXISTS (SELECT 1 FROM limit_waits w WHERE w.run_id = r.id AND w.state IN ('waiting', 'resuming'))
@@ -260,6 +262,10 @@ WHERE r.observed IN ('starting', 'running', 'stopping') AND r.observed = 'runnin
     AND m.dedup_key = 'run-error:' || r.id || ':' || r.turn)
   AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.space_id = r.space_id AND m.from_kind = 'system' AND m.from_id = ''
     AND m.dedup_key = 'account-failure:' || r.id || ':' || r.failure AND m.created_at >= r.failure_at)
+  AND NOT (r.kind = 'control' AND EXISTS (SELECT 1 FROM human_actions h WHERE h.space_id = r.space_id AND h.correlation_id = r.id
+    AND h.dedup_key >= 'account-failure:' AND h.dedup_key < 'account-failure;' AND h.created_at >= r.failure_at))
+  AND NOT (r.kind = 'control' AND EXISTS (SELECT 1 FROM pool_exhausted_notices n WHERE n.space_id = r.space_id AND n.wait_id = r.id
+    AND n.dedup_key >= 'account-failure:' AND n.dedup_key < 'account-failure;' AND n.created_at >= r.failure_at))
 ORDER BY r.id LIMIT sqlc.arg(lim);
 
 -- A space's waiting waits not yet due that a pool change could wake (an account limit's, not put off for another reason): a pool change (an account bound, enabled, added to a role pool or its hold

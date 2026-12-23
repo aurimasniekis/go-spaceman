@@ -13,6 +13,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/obs/metrics"
 	"github.com/aurimasniekis/go-spaceman/internal/outbox"
+	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 )
@@ -122,6 +123,12 @@ func switchActive(state string) bool {
 
 // idleStatus is a program status at which a switch may stop the run: its turn has ended.
 func idleStatus(s string) bool { return s == "idle" || s == "done" || s == "error" }
+
+// stoppedAtSignIn reports a program blocked at its sign-in prompt (ADR-0128): its turn is over and nothing is typed
+// into it, so there is no idle point to wait for.
+func stoppedAtSignIn(status, kind string) bool {
+	return status == "blocked" && kind == proto.StatusKindAuth
+}
 
 // switchDecision is what the report transaction decided for a run whose limit opened: no decision (the run isn't one
 // that parks, its limit isn't an account's, failover is off, or the reset is near enough to wait for: nothing is
@@ -490,11 +497,13 @@ func (svc *Service) armSwitchTx(ctx context.Context, tx *store.Tx, r db.Run, lim
 	return &sw, nil
 }
 
-// switchAtIdleTx parks a run whose switch is armed when the report shows it at an idle point: the run is stopped and
+// switchAtIdleTx parks a run whose switch is armed when the report shows it at an idle point (or, for a switch an
+// account failure armed, blocked at its sign-in prompt): the run is stopped and
 // its wait is due at once on the target account. It runs at the end of the report transaction, after the run's own
 // change record.
-func (svc *Service) switchAtIdleTx(ctx context.Context, tx *store.Tx, runID, status string) error {
-	if !idleStatus(status) {
+func (svc *Service) switchAtIdleTx(ctx context.Context, tx *store.Tx, runID, status, kind string) error {
+	signIn := stoppedAtSignIn(status, kind)
+	if !idleStatus(status) && !signIn {
 		return nil
 	}
 	sw, err := tx.Q.GetPendingAccountSwitchByRun(ctx, runID)
@@ -507,10 +516,14 @@ func (svc *Service) switchAtIdleTx(ctx context.Context, tx *store.Tx, runID, sta
 	if err != nil {
 		return err
 	}
-	if r.Desired != "running" || !Live(r.Observed) || !switchDue(r, sw) {
+	if r.Desired != "running" || !Live(r.Observed) || !switchDue(r, sw) || signIn && sw.Cause != SwitchCauseAccountFailure {
 		return nil
 	}
-	return svc.parkSwitchedTx(ctx, tx, r, sw, "idle")
+	why := "idle"
+	if signIn {
+		why = "sign_in"
+	}
+	return svc.parkSwitchedTx(ctx, tx, r, sw, why)
 }
 
 // parkSwitchedTx parks a live run for its armed switch and stops it.

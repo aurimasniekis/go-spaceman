@@ -250,7 +250,7 @@ func TestUncontinuedRunToldWhateverTheClass(t *testing.T) {
 	})
 }
 
-// Control isn't told about a run something still continues, one it was told about already, or its own.
+// Nobody is told about a run something still continues or one already told about.
 func TestUncontinuedRunNotTold(t *testing.T) {
 	for name, set := range map[string]func(*failEnv){
 		"at a usage limit": func(e *failEnv) {
@@ -260,9 +260,17 @@ func TestUncontinuedRunNotTold(t *testing.T) {
 			e.exec(`INSERT INTO account_switches (id, space_id, instance_id, run_kind, from_run_id, harness, role, from_account_id, to_account_id, cause, limit_kind, state, created_at, updated_at)
 				VALUES ('asw_1', 'spc_a', 'ins_x', 'worker', 'run_w', 'claude-code', 'implementor', 'acc_1', 'acc_2', 'account_failure', 'billing_error', 'pending', 0, 0)`)
 		},
-		"stopping":    func(e *failEnv) { e.exec(`UPDATE runs SET desired = 'stopped' WHERE id = 'run_w'`) },
-		"ended":       func(e *failEnv) { e.exec(`UPDATE runs SET observed = 'exited' WHERE id = 'run_w'`) },
-		"control":     func(e *failEnv) { e.exec(`UPDATE runs SET kind = 'control' WHERE id = 'run_w'`) },
+		"stopping": func(e *failEnv) { e.exec(`UPDATE runs SET desired = 'stopped' WHERE id = 'run_w'`) },
+		"ended":    func(e *failEnv) { e.exec(`UPDATE runs SET observed = 'exited' WHERE id = 'run_w'`) },
+		"control, idle": func(e *failEnv) { // its watchdog covers an idle one
+			e.freport("run_w", "error", 3, "overloaded", false)
+			e.clk.Advance(5 * time.Minute)
+			if e.retryDue() != 1 { // without a prompt for this turn an idle run is not listed, whatever its kind
+				e.t.Fatal("no prompt")
+			}
+			e.answer("run_w", proto.AckAccepted, "")
+			e.exec(`UPDATE runs SET kind = 'control', status = 'done' WHERE id = 'run_w'`)
+		},
 		"working":     func(e *failEnv) { e.freport("run_w", "working", 3, "", true) },
 		"at a dialog": func(e *failEnv) { e.freport("run_w", "blocked", 3, "", true) },
 		"needs person": func(e *failEnv) {

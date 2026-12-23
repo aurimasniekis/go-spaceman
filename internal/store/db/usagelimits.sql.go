@@ -1498,8 +1498,9 @@ func (q *Queries) ListTaskLimitWaits(ctx context.Context, taskID string) ([]Limi
 const listUncontinuedRuns = `-- name: ListUncontinuedRuns :many
 SELECT r.id, r.space_id, r.node_id, r.generation, r.kind, r.role, r.harness, r.instance_id, r.session_id, r.desired, r.observed, r.terminal_id, r.core_id, r.identity, r.pid, r.exit_code, r.end_reason, r.error, r.status, r.status_kind, r.turn, r.adopted, r.launch_json, r.manifest_json, r.version, r.created_at, r.created_by, r.started_at, r.ended_at, r.observed_at, r.updated_at, r.recording_deleted_at, r.terminal_cols, r.terminal_rows, r.harness_version, r.harness_requested, r.harness_fallback, r.limit_kind, r.limit_resets_at, r.limit_since, r.failure, r.failure_at, r.failure_since, r.failure_retries, r.turn_ended_at, r.account_refused FROM runs r
 WHERE r.observed IN ('starting', 'running', 'stopping') AND r.observed = 'running' AND r.desired = 'running'
-  AND r.limit_kind = '' AND r.kind <> 'control'
-  AND (r.status = 'error' OR (r.status IN ('idle', 'done') AND r.failure IN ('overloaded', 'server_error') AND r.failure_at IS NULL))
+  AND r.limit_kind = ''
+  AND (r.status = 'error' OR (r.status = 'blocked' AND r.status_kind = 'auth')
+    OR (r.kind <> 'control' AND r.status IN ('idle', 'done') AND r.failure IN ('overloaded', 'server_error') AND r.failure_at IS NULL))
   AND (CAST(?1 AS TEXT) = '' OR r.id = CAST(?1 AS TEXT))
   AND NOT EXISTS (SELECT 1 FROM account_switches s WHERE s.from_run_id = r.id AND s.state = 'pending')
   AND NOT EXISTS (SELECT 1 FROM limit_waits w WHERE w.run_id = r.id AND w.state IN ('waiting', 'resuming'))
@@ -1507,6 +1508,10 @@ WHERE r.observed IN ('starting', 'running', 'stopping') AND r.observed = 'runnin
     AND m.dedup_key = 'run-error:' || r.id || ':' || r.turn)
   AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.space_id = r.space_id AND m.from_kind = 'system' AND m.from_id = ''
     AND m.dedup_key = 'account-failure:' || r.id || ':' || r.failure AND m.created_at >= r.failure_at)
+  AND NOT (r.kind = 'control' AND EXISTS (SELECT 1 FROM human_actions h WHERE h.space_id = r.space_id AND h.correlation_id = r.id
+    AND h.dedup_key >= 'account-failure:' AND h.dedup_key < 'account-failure;' AND h.created_at >= r.failure_at))
+  AND NOT (r.kind = 'control' AND EXISTS (SELECT 1 FROM pool_exhausted_notices n WHERE n.space_id = r.space_id AND n.wait_id = r.id
+    AND n.dedup_key >= 'account-failure:' AND n.dedup_key < 'account-failure;' AND n.created_at >= r.failure_at))
 ORDER BY r.id LIMIT ?2
 `
 
@@ -1515,11 +1520,12 @@ type ListUncontinuedRunsParams struct {
 	Lim   int64
 }
 
-// Live runs stopped at an API error that nothing is about to move and control has not been told about (ADR-0128): at
-// status error, or idle at a transient class whose retry prompt was sent. Left out: a run at a usage limit, parked,
-// restarting or with an armed account switch, control's own run, and one control was told about: at this turn
-// (fleet.RunErrorKey) or, for a refused account, since the class was stored (control's account-failure message).
-// run_id narrows it to one run (” = all).
+// Live runs stopped at an API error that nothing is about to move and nobody has been told about (ADR-0128): at
+// status error, blocked at the sign-in prompt (kind auth, how Claude Code reports a 401), or idle at a transient class
+// whose retry prompt was sent (not control's own run: its watchdog covers an idle one). Left out: a run at a usage
+// limit, parked, restarting or with an armed account switch, and one already told about: at this turn
+// (fleet.RunErrorKey) or, for a refused account, since the class was stored (control's account-failure message, or for
+// control's own run the people notice of its account). run_id narrows it to one run (” = all).
 func (q *Queries) ListUncontinuedRuns(ctx context.Context, arg ListUncontinuedRunsParams) ([]Run, error) {
 	rows, err := q.db.QueryContext(ctx, listUncontinuedRuns, arg.RunID, arg.Lim)
 	if err != nil {

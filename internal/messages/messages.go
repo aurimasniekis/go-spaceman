@@ -757,13 +757,23 @@ var SystemFrom = From{Kind: "system", Label: "SpaceMan"}
 // the change it reports commits (ADR-0079 decision 11: on a state change, never per report). The dedup key makes it
 // at most one per key; it returns false when a message with the key already exists.
 func (svc *Service) NotifyControlTx(ctx context.Context, tx *store.Tx, spaceID, dedup, subject, body string) (bool, error) {
+	return svc.notifyTx(ctx, tx, "control", spaceID, dedup, subject, body)
+}
+
+// NotifyOperatorsTx is NotifyControlTx to the space's operators, for what control can't be told: about its own run
+// (ADR-0128). Both share the dedup keys.
+func (svc *Service) NotifyOperatorsTx(ctx context.Context, tx *store.Tx, spaceID, dedup, subject, body string) (bool, error) {
+	return svc.notifyTx(ctx, tx, "operators", spaceID, dedup, subject, body)
+}
+
+func (svc *Service) notifyTx(ctx context.Context, tx *store.Tx, to, spaceID, dedup, subject, body string) (bool, error) {
 	sent, err := svc.ControlNotifiedTx(ctx, tx, spaceID, dedup)
 	if err != nil || sent {
 		return false, err
 	}
 	id := ids.New(ids.Message)
 	if err := tx.Q.InsertMessage(ctx, db.InsertMessageParams{ID: id, SpaceID: spaceID, FromKind: SystemFrom.Kind, FromID: SystemFrom.ID,
-		FromLabel: SystemFrom.Label, ToKind: "control", Kind: "notification", Subject: subject, Body: body, DedupKey: dedup,
+		FromLabel: SystemFrom.Label, ToKind: to, Kind: "notification", Subject: subject, Body: body, DedupKey: dedup,
 		CreatedAt: tx.NowMicros()}); err != nil {
 		return false, err
 	}
@@ -771,7 +781,7 @@ func (svc *Service) NotifyControlTx(ctx context.Context, tx *store.Tx, spaceID, 
 		return false, err
 	}
 	if _, err := svc.audit.Append(ctx, tx, audit.Event{Actor: audit.System, Action: "message.sent", Target: audit.Target{Type: "message", ID: id},
-		Details: map[string]any{"space_id": spaceID, "to": "control", "kind": "notification"}}); err != nil {
+		Details: map[string]any{"space_id": spaceID, "to": to, "kind": "notification"}}); err != nil {
 		return false, err
 	}
 	if svc.Kick != nil {

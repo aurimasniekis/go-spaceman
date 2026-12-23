@@ -221,7 +221,7 @@ func (svc *Service) drainRunTx(ctx context.Context, tx *store.Tx, runID string) 
 	case DrainStop:
 		return true, svc.drainStopTx(ctx, tx, r)
 	case DrainPark:
-		idle := r.Observed == proto.RunRunning && idleStatus(r.Status)
+		idle := r.Observed == proto.RunRunning && (idleStatus(r.Status) || stoppedAtSignIn(r.Status, r.StatusKind))
 		if idle || !tx.Now.Before(time.UnixMicro(n.DrainDeadline.Int64)) {
 			return svc.drainParkTx(ctx, tx, r)
 		}
@@ -282,9 +282,10 @@ func (svc *Service) drainParkTx(ctx context.Context, tx *store.Tx, r db.Run) (bo
 	return true, svc.parkRestartTx(ctx, tx, &w, r, whyDrain, false)
 }
 
-// drainAtIdleTx parks a run of a node drained with park when a report shows it at an idle point.
-func (svc *Service) drainAtIdleTx(ctx context.Context, tx *store.Tx, runID, status string) error {
-	if !idleStatus(status) {
+// drainAtIdleTx parks a run of a node drained with park when a report shows it at an idle point, or blocked at its
+// sign-in prompt, which it would otherwise sit at until the deadline.
+func (svc *Service) drainAtIdleTx(ctx context.Context, tx *store.Tx, runID, status, kind string) error {
+	if !idleStatus(status) && !stoppedAtSignIn(status, kind) {
 		return nil
 	}
 	r, err := tx.Q.GetRun(ctx, runID)

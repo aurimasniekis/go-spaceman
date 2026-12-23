@@ -15,29 +15,34 @@ import (
 // something types into it. SpaceMan continues it with a retry prompt, an account switch, the end of its usage limit or a
 // restart. When none of these is pending, nobody else notices: the watchdog looks at idle runs only. Control is then told
 // once per run and turn, whatever the class, also when no class was reported. The message's dedup key is the record that
-// control was told, so a restart of central repeats nothing and no column is needed.
+// it was told, so a restart of central repeats nothing and no column is needed.
+//
+// Claude Code reports a 401 as blocked with kind auth, not as error. Such a run is stopped too, and nothing is ever typed
+// into it: no retry prompt, only an account switch or a restart moves it. A permission prompt, a question or a dialog
+// is not an error. About control's own run the space's operators are told instead.
 
 // errorSettle is how long a run is stopped at an error before control is told: its StopFailure class travels
 // separately from its status and may arrive a little later, and so may the turn a typed retry prompt starts.
 const errorSettle = 2 * time.Minute
 
-// RunErrorKey is the dedup key of the message that tells control a run stays stopped at an error. The query
+// RunErrorKey is the dedup key of the message that tells that a run stays stopped at an error. The query
 // ListUncontinuedRuns leaves out runs by this key: change both together.
 func RunErrorKey(runID string, turn int64) string { return fmt.Sprintf("run-error:%s:%d", runID, turn) }
 
 // uncontinuedEvent decides whether nothing will continue a run of ListUncontinuedRuns, given the settings of its space
-// and the retry prompts sent for its current turn, and from when control is told.
+// and the retry prompts sent for its current turn, and from when it is told.
 func uncontinuedEvent(r db.Run, ul UsageLimitSettings, prompts []db.ListNodeCommandsByKeyRangeRow) (RunFailureEvent, time.Time, bool) {
 	ev := RunFailureEvent{Class: r.Failure, Why: FailureNotRetried, Retries: int(r.FailureRetries)}
 	transient := TransientFailureClass(r.Failure)
+	signIn := r.Status == "blocked" // ListUncontinuedRuns lists a blocked run only at kind auth
 	switch {
 	case r.Failure == ClassVerificationRequired:
 		return ev, time.Time{}, false // told when the class was stored (runFailureTx)
 	case transient && r.FailureAt.Valid && r.FailureRetries >= failureRetryMax:
 		return ev, time.Time{}, false // told when the class came back after the last retry (runFailureTx)
-	case transient && r.FailureAt.Valid && ul.FailureRetryAfter > 0:
+	case transient && r.FailureAt.Valid && ul.FailureRetryAfter > 0 && !signIn:
 		return ev, time.Time{}, false // its retry prompt is due
-	case r.Status != "error" && len(prompts) == 0:
+	case r.Status != "error" && !signIn && len(prompts) == 0:
 		return ev, time.Time{}, false // idle after a turn of its own: the class is only left over
 	}
 	since := r.CreatedAt
@@ -51,6 +56,10 @@ func uncontinuedEvent(r db.Run, ul UsageLimitSettings, prompts []db.ListNodeComm
 	due := ev.Since.Add(errorSettle)
 	if r.FailureAt.Valid {
 		due = later(due, time.UnixMicro(r.FailureAt.Int64).Add(errorSettle))
+	}
+	if signIn {
+		ev.Why = FailureSignIn // no retry prompt is typed into it, whatever the class
+		return ev, due, true
 	}
 	switch {
 	case transient && !r.FailureAt.Valid && r.FailureRetries > 0:
