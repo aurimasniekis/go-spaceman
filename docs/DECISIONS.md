@@ -3658,9 +3658,13 @@
     that share `SM_GATE_LOCK_DIR`. Killing only the wrapper releases the slot while its command goes on; stopping
     the process group stops both.
   - **Note (2026-12-23):** `make check` now runs once per release, on the final tree, not once per task before pushing.
-    CI runs its parts (lint, vet, the race tests, coverage, the site check); fuzzing runs nightly and in the release
-    workflow; no workflow runs e2e or bench, which run locally only during release preparation, with the full `make check`.
-    Where the text above says "pre-push" or "once per task", read release preparation. The two-gate split is unchanged.
+    CI runs its parts (lint, vet, the race tests, coverage), plus the web, site and drift checks; fuzzing runs nightly
+    and in the release workflow; no workflow runs e2e or bench, which run locally only during release preparation, with
+    the full `make check`. Where the text above says "pre-push" or "once per task", read release preparation. The
+    two-gate split is unchanged.
+  - **Note (2026-12-23, nightly e2e):** e2e runs nightly in CI, and on manual dispatch of the `ci` workflow, with
+    herdr-core installed from its public release (version and SHA-256 pinned in `ci.yaml`). It is not run on pull
+    requests or pushes. This replaces "no workflow runs e2e" in the note above; the local release-preparation run stays.
 
 ### ADR-0070 — The write-transaction guard measures lock hold time; local race runs use the test cache (security-relevant change)
 - **Status:** Accepted, 2026-11-08 (operator approval of the gate wait-time plan, questions Q1 and Q2; subtask T3).
