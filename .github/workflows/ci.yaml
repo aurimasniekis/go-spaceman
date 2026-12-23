@@ -5,7 +5,8 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    - cron: "23 3 * * *" # nightly: long fuzzing and the Pulse/NATS integration suite
+    - cron: "23 3 * * *" # nightly: long fuzzing, the browser e2e journey and the Pulse/NATS integration suite
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -241,6 +242,72 @@ jobs:
       - name: systemd units
         run: ./scripts/systemd-smoke.sh
 
+  # The browser journey (make e2e) runs nightly and on manual dispatch, not on pull requests or pushes. It drives a real
+  # central and node agent with their own herdr-core core and a stub harness (scripts/dev-stack.sh).
+  e2e:
+    name: browser e2e (nightly)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      # The release the herdr-core contract is verified against (docs/contracts/herdr-core.md), checked by its sha256.
+      HC_VERSION: 0.1.17
+      HC_SHA256: 82ec44043f6894bfdb716b979b87cda43fd7fa46b0104e7b7bd93e64d1a9b877
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Go module and build cache (e2e)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-e2e-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum', 'tools/go.sum') }}
+          restore-keys: go-e2e-${{ runner.os }}-
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: install herdr-core (hc)
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/hc"
+          mkdir -p "$dir"
+          curl -fsSL --retry 5 --retry-all-errors -o "$dir/hc.tar.gz" \
+            "https://releases.herdr.dev/core/$HC_VERSION/herdr-core-linux-x86_64.tar.gz"
+          echo "$HC_SHA256  $dir/hc.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/hc.tar.gz" -C "$dir" herdr-core
+          ln -s herdr-core "$dir/hc"
+          "$dir/hc" --version
+          echo "$dir" >>"$GITHUB_PATH"
+      - name: install
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+      - name: chromium
+        working-directory: web
+        run: pnpm exec playwright install --with-deps chromium
+      # make e2e builds the UI and the binaries, starts a fresh stack and runs the suite.
+      - name: browser journey
+        run: make e2e
+      - name: upload traces and stack logs
+        # Traces and screenshots of failed tests and the stack's logs (scripts/e2e.sh), all from the throwaway stack.
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-results
+          path: web/test-results
+          if-no-files-found: warn
+          retention-days: 14
+
   web:
     name: web (typecheck, unit tests, build) and API drift
     runs-on: ubuntu-24.04
@@ -268,8 +335,7 @@ jobs:
         run: make web-check
       - name: embedded UI build
         run: make build TAGS=embedui
-      # The browser journey (make e2e) needs herdr-core, which is not installable on hosted runners yet; it runs locally
-      # and its result is recorded in docs/PLAN.md.
+      # The browser journey (make e2e) runs nightly in the e2e job, not here.
 
   site:
     name: site (build, links, screenshots, Mermaid, accessibility, API reference drift)
