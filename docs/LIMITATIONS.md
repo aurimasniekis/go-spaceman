@@ -939,11 +939,12 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   systemd 257 in a Debian 13 container (`make test-real-systemd`, Docker Desktop's VM). linux/amd64 has not run under
   systemd, because systemd's own services fail under Docker Desktop's amd64 emulation. The agent unit has not run
   enrolled with herdr-core. Under `Restart=on-failure` an agent or runner host that fails at start (for example, hc missing) is
-  restarted every 5 s until stopped. The release workflow has not run, and no release has been published.
+  restarted every 5 s until stopped.
 - **No image is agent-ready.** Neither the `spaceman` nor the `spaceman-agent` image contains herdr-core or a harness.
   SpaceMan does not bundle them, because their redistribution terms are unverified (ADR-0034). A containerized node
   needs a runtime image that the operator builds. herdr-core, Claude Code and Codex have not been run inside a container.
-- **No images are published.** Operators build them with `make image` and `make image-agent`. Debian package versions
+- **Image rebuilds are not reproducible.** Releases publish the images to Docker Hub, and operators can build them with
+  `make image` and `make image-agent`. Debian package versions
   in the images are not pinned, so rebuilds are not byte-identical. The release SBOMs cover the binaries' Go modules
   and the source tree (including the UI's npm lock), not the images' Debian packages. SBOMs are produced only when
   `syft` is installed.
@@ -976,8 +977,9 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   there) until central's next start. Switching the backend moves nothing: stop central and run
   `spaceman artifacts migrate`. Recordings and transcripts of runs that are not in a restored database stay in the
   bucket.
-- **Upgrades are unexercised.** No upgrade from one release to another has run. Central and nodes on different versions
-  are untested.
+- **Upgrades are not verified.** No test upgrades a whole installation from one release to the next, and central and nodes
+  on different versions are untested. A new node agent taking over running programs has not been verified with a real
+  herdr-core under systemd or in containers.
 
 ## Terraform provider
 - **Phases 1 and 2, not published.** The provider (its own repository, `terraform-provider-spaceman`, ADR-0047) covers what the API supports today (ADR-0035,

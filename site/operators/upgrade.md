@@ -4,9 +4,9 @@ Upgrading SpaceMan means swapping the binary or the image. Central migrates its 
 
 ::: warning Status
 SpaceMan has the pieces an upgrade relies on: forward-only migrations, the automatic pre-migration snapshot, refusal of
-a newer schema, sealed backups with an offline restore, and `/readyz`. No version has been released yet, though, so an
-upgrade from one release to the next has never been exercised. Running central and nodes on different versions has not
-been tested either.
+a newer schema, sealed backups with an offline restore, and `/readyz`. Running central and nodes on different versions
+has not been tested as a whole installation, and a new agent taking over running programs has not been verified with a
+real herdr-core under systemd or in containers.
 :::
 
 ## Rules
@@ -47,12 +47,20 @@ Upgrade central first, then the nodes, with a sealed backup taken first ([Before
   back means restoring the backup or the journal snapshot ([Rollback](#rollback)).
 - **`instance_retention` is on by default (24 hours).** An agent on v0.1.30 deletes the folders of ended agent instances
   once central runs v0.1.30 too (protocol minor 21). To keep every folder, set `instance_retention: 0` in
-  `/etc/spaceman-agent/agent.yaml` **before** you upgrade the agent.
+  `/etc/spaceman-agent/agent.yaml` after you stop the old agent and before you start the new one
+  ([why](#instance-retention-key)).
 - **The API's `capacity` is the effective capacity.** A node's `capacity` is the admin override (`capacity_override`) when
   one is set, and otherwise the value its agent reported (`reported_capacity`). A client that read `capacity` as the agent's
   own report should read `reported_capacity` now.
-- **Runs started by v0.1.29 or older** keep running through the agent's upgrade, but their SpaceMan tool calls are refused
-  until each is restarted ([Upgrade a node](#upgrade-a-node-systemd)).
+- **Upgrading a node from v0.1.29 ends its runs**, because that agent runs herdr-core itself. Do it in this order:
+  1. Upgrade central first.
+  2. Drain the node with `park` (`spaceman node drain <node> --mode park`) and wait until no live run is left.
+     [`park` leaves some runs alone](/operators/nodes#draining-a-node): wait for them or stop them.
+  3. Upgrade the agent ([Upgrade a node](#upgrade-a-node-systemd), "Without a runner host").
+  4. Lift the drain (`spaceman node undrain <node>`): the parked runs resume.
+
+  Only where the runs outlive the agent (for example, an agent run as a plain process) do they go on, and then their
+  SpaceMan tool calls are [refused until each is restarted](#runs-from-v0-1-29).
 - **`runner.mode` stays `embedded` unless you set it.** Upgrading does not move a node to a runner host; see
   [Switch a node to a runner host](#switch-a-node-to-a-runner-host) for that.
 - **The marketplace switch.** From the upgraded agent on, every Claude Code run gets
@@ -130,16 +138,24 @@ agent back past a journal migration means restoring that snapshot. Runs launched
 v0.1.30 on, the agent stops the programs of such runs at its start, and central resumes the workers among them that have an
 open task. The `CHANGELOG.md` entry says when a release has a journal migration.
 
-::: warning Runs started by v0.1.29 or older
-A run started by an agent of v0.1.29 or older that lives through the agent's upgrade keeps running, but its SpaceMan tool
-calls are refused (`unauthenticated run`), because that agent did not store what the new one needs to recognise them. Restart
-each such run with **Restart** on the run page or `spaceman run restart <run>`.
+<a id="runs-from-v0-1-29"></a>
+
+::: warning Upgrading from v0.1.29 or older ends the node's runs
+Such an agent runs herdr-core itself, so with the shipped unit or a single container, stopping it ends every run on the
+node. Upgrade central first, [drain the node](/operators/nodes#draining-a-node) with `park`, upgrade the agent and lift the
+drain. A run that does outlive the old agent (for example, one of an agent run as a plain process) keeps running, but its
+SpaceMan tool calls are refused (`unauthenticated run`), because that agent did not store what the new one needs to
+recognise them. Restart each such run with **Restart** on the run page or `spaceman run restart <run>`.
 :::
+
+<a id="instance-retention-key"></a>
 
 ::: warning Ended instances' folders are deleted
 A node agent with [`instance_retention`](/guide/retention#ended-instances-folders-on-the-node) support deletes the folders of
 ended agent instances, **on by default**. The first pass runs 10 to 20 minutes after the agent starts. To keep every folder,
-set `instance_retention: 0` in the agent's configuration **before** you upgrade it.
+set `instance_retention: 0` in the agent's configuration after you stop the old agent and before you start the new one.
+v0.1.29 and older do not know the key and refuse an unknown one, so an old agent that starts with it set does not start.
+Remove it if you roll back.
 :::
 
 Upgrade herdr-core and the harnesses separately, on your own schedule. The node reports their versions to central in

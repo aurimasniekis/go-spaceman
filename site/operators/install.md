@@ -57,7 +57,6 @@ LICENSE  NOTICE  THIRD_PARTY.md  CHANGELOG.md
 
 Next to the archives are `SHA256SUMS` and SPDX SBOMs: one per archive (the Go modules in both binaries) and one for the
 source tree (Go modules plus the web UI's locked npm packages). Releases are created as drafts and published by hand.
-No release has been published yet.
 
 Verify the download before installing:
 

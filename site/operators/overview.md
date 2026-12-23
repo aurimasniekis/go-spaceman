@@ -5,9 +5,8 @@ where to go when something has to be recovered. The [architecture](/guide/archit
 work together.
 
 ::: warning Status
-No version has been released and no images are published. Everything below has been built and run from this
-repository: the systemd units under systemd 257 in a Debian 13 container (linux/arm64), not yet on a physical or cloud
-Linux host or on amd64. See [known limitations](/reference/limitations).
+Releases and container images are published, but not everything below is fully verified: the systemd units have run under
+systemd 257 in a Debian 13 container (linux/arm64), not yet on a physical or cloud Linux host or on amd64. See [known limitations](/reference/limitations).
 :::
 
 ## Topology
