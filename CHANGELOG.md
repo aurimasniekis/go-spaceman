@@ -18,7 +18,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   one line with their number; the line for each run is at debug level. Needs upgraded node agents.
 - **Repeated `spaceman_worktrees_prune` calls no longer pick the same worktrees.** A worktree whose removal is still
   pending is left out, refused ones come after the others and take turns, and one whose folder is already gone counts as
-  removed instead of answering `git_error`. Already-gone folders need upgraded node agents; the rest works with central
+  removed instead of answering `git_error` (not one that was moved, renamed or locked). Already-gone folders need upgraded node agents; the rest works with central
   upgraded alone.
 - **A replacement control that never started no longer ends a parked control's wait (ADR-0079).** "Restart now" on a
   replacement that was still starting counted it as having run, so the parked session was lost if the relaunch failed
