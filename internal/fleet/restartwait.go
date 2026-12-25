@@ -63,14 +63,14 @@ func (svc *Service) restartEndedTx(ctx context.Context, tx *store.Tx, r db.Run, 
 	w := db.LimitWait{ID: ids.New(ids.LimitWait), SpaceID: r.SpaceID, RunID: r.ID, TaskID: taskID, RunKind: r.Kind, Role: r.Role, NodeID: r.NodeID,
 		InstanceID: r.InstanceID, Harness: r.Harness, LaunchJson: r.LaunchJson, Cause: WaitCauseRestart, State: WaitWaiting, Version: 1,
 		CreatedAt: now.UnixMicro(), UpdatedAt: now.UnixMicro()}
-	// The session to resume: the run's once it finished a turn, or the one it was itself resumed with (a resumed run
-	// restarted again before its first turn still has the conversation).
+	// The session to resume: the run's, also when the restart stopped it in the middle of its first turn, or the one it was
+	// itself resumed with.
 	pr := r
 	if sessionID != "" {
 		pr.SessionID = sessionID
 	}
 	pr.Turn = max(pr.Turn, turn)
-	if w.SessionID, err = resumableSession(ctx, tx.Q, pr); err != nil {
+	if w.SessionID, err = interruptedSession(ctx, tx.Q, pr); err != nil {
 		return err
 	}
 	prev, err := tx.Q.GetLimitWaitResumedInto(ctx, db.GetLimitWaitResumedIntoParams{SpaceID: r.SpaceID, NewRunID: r.ID})

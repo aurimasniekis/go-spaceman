@@ -61,6 +61,9 @@ func (e *RPCError) Error() string {
 	return "hc: " + e.Message
 }
 
+// ErrorKind is the core's stable name of the error (data.kind), never its message.
+func (e *RPCError) ErrorKind() string { return e.Data.Kind }
+
 // Hello is the core's handshake reply.
 type Hello struct {
 	Generation int      `json:"generation"`

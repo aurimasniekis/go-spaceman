@@ -217,6 +217,11 @@ for this inspection. Real-run evidence is recorded in `docs/TRACEABILITY.md` onc
     read-only.
   - Must use `--no-daemon` under hc (per the hc manual).
 - **Sessions:** `codex resume [SESSION_ID]`, `codex exec [--json] [-o file]`, `codex exec resume`.
+- **Rollout files (read from upstream `openai/codex` source on `main` at `f8cc658d`, 2026-12-25, not run: no binary was
+  available):** the file is created only when the conversation is first persisted, not at start. Its first line is
+  `{"type":"session_meta","payload":{…}}` with `id` (what `codex resume` takes), `timestamp` (UTC), `source` (`"cli"`, `"vscode"`,
+  `"exec"`, `"mcp"`, or an object for sub-agent and internal sessions) and, for a sub-agent, `parent_thread_id`. After a
+  revert the file name has a second ID, but `id` stays. SpaceMan reads a fresh run's session ID from here.
 - **Auth:**
   - `codex login --with-api-key` (key on stdin, stored in `$CODEX_HOME/auth.json`) and `--with-access-token` (`CODEX_ACCESS_TOKEN`).
   - ChatGPT login writes `auth.json` with `auth_mode: chatgpt`, `tokens`, `last_refresh`.
@@ -681,6 +686,18 @@ trust dialog pre-accepted, an API address nothing listens on and a dummy token. 
   checked here).
 - Opt-in test: `TestRealClaudeResumeFailureExits` (`test/real`, `SPACEMAN_REAL=1`, tag `real`) asserts exit within 20 s,
   non-zero status and the message, for the four cases. Rerun it on 2.1.332 to extend this to that version.
+
+### `--resume` of a session killed in its first turn (live, 2.1.358, scripted API, 2026-12-25)
+
+Interactive under a pseudo-terminal in a throwaway `HOME` and `CLAUDE_CONFIG_DIR`, with a local Messages API that answered with two
+Bash calls: one that finished and a `sleep 300`. The process was killed during the second, so no turn had ever finished.
+
+- **Ctrl-C, then SIGKILL 3 s later:** the transcript ends with the rejected tool result and "[Request interrupted by user for
+  tool use]".
+- **SIGKILL alone:** the transcript ends without an entry for the interruption.
+- **Both resume** with `--resume <id> -- <prompt>`: the next request carries the original prompt, the first call with its
+  result, the interrupted call with a result that says it was interrupted, and the new prompt.
+- So the conversation is saved as it goes, not at the end of a turn. Not checked: a kill before the first reply.
 
 ### Gateway runs: Harbor Pilot's 429 (live, 2.1.323 against Harbor Pilot v0.1.6 `serve --demo`)
 

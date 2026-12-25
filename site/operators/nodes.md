@@ -50,7 +50,8 @@ together: it is `draining` for an active node with a drain and otherwise equals 
 STATE column. A script that asks whether a node takes new runs reads `effective_state`, not `state`.
 
 When no live run is left, the node page says that it is safe to restart the runner. Lift the drain afterwards: runs can start
-again, and parked runs resume a few at a time, with their session, worktree and task, through every launch check.
+again, and parked runs resume a few at a time, with their session, worktree and task, through every launch check. That includes
+runs that were interrupted in the middle of a command; the command itself is not continued.
 
 - **`park` leaves some runs alone**, and they still count as live: knowledge-base and dreamer runs, workers whose task is
   finished, runs whose terminal somebody has taken over and runs of a space that is relocating. Wait for them, stop them, or
