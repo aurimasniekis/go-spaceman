@@ -45,7 +45,7 @@ func prepareWorktree(ctx context.Context, space string, w proto.Worktree) (strin
 		var out, errb bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &errb
 		if err := cmd.Run(); err != nil {
-			msg := strings.TrimSpace(errb.String())
+			msg := memory.RedactText(strings.TrimSpace(errb.String()))
 			if len(msg) > 300 {
 				msg = msg[:300]
 			}

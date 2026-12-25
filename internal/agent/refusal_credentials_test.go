@@ -13,7 +13,7 @@ func TestRefusalsShowNoCredentials(t *testing.T) {
 	ctx := context.Background()
 	e := newRmEnv(t)
 	e.worktree(t, "spaceman/pushed", true)
-	gitRun(t, e.repo, "config", "http.https://madeupuser:made/up@pass@git.example.invalid/o.sslVerify", "false")
+	gitRun(t, e.repo, "config", "http.https://madeupuser:made'up@pass@git.example.invalid/o.sslVerify", "false")
 	g, err := newProjectGit()
 	if err != nil {
 		t.Fatal(err)

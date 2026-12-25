@@ -101,23 +101,22 @@ func TestUnsafeConfig(t *testing.T) {
 	}
 }
 
-// submodule.<n>.update and pager.<cmd> are judged by value: `git submodule init` writes the first with a plain mode,
-// and the second is a boolean unless it names a program.
 // A refusal names the setting without the credentials of a URL in it, in each of the three messages.
 func TestUnsafeConfigShowsNoCredentials(t *testing.T) {
 	// The made-up credentials all hold "zz"; nothing else in these names does.
 	for in, want := range map[string]string{
 		"https://zzuser:zzpass@host.example/o/r":                       "https://host.example/o/r",
 		"https://zztoken@host.example/o":                               "https://host.example/o",
-		"https://zzuser:zz/pa/ss@host.example/o":                       "https://host.example/o",
+		"https://zzuser:zz/pa/ss@host.example/o":                       "<not shown>",
 		"https://zzuser:zz@zz@zz@host.example:8443/o":                  "https://host.example:8443/o",
 		"https://zzuser:zz:pa:ss@[::1]:8443/o":                         "https://[::1]:8443/o",
 		"https://zz%75ser:zz%40pa%2fss%3f@host.example/o":              "https://host.example/o",
 		"HTTPS://ZZUser:ZZPass@Host.Example/O":                         "https://host.example/o",
 		"https://host.example/o?access_token=zztok#zzf":                "https://host.example/o",
-		"ssh://zzuser@host.example/o":                                  "ssh://host.example/o",
-		"zzuser@host.example:o/r":                                      "host.example:o/r",
-		"zzuser:zz/pa@ss@host.example:o/r":                             "host.example:o/r",
+		"ssh://git@host.example/o":                                     "ssh://git@host.example/o",
+		"ssh://zzuser:zzpass@host.example/o":                           "ssh://host.example/o",
+		"git@host.example:o/r":                                         "git@host.example:o/r",
+		"zzuser:zz/pa@ss@host.example:o/r":                             "<not shown>",
 		"ext::https://zzuser:zzpass@host.example/":                     "ext::https://host.example/",
 		"hasconfig:remote.*.url:https://zzuser:zzpass@host.example/**": "hasconfig:remote.*.url:https://host.example/**",
 		"https://*.host.example/":                                      "https://*.host.example/",
@@ -152,6 +151,8 @@ func TestUnsafeConfigShowsNoCredentials(t *testing.T) {
 	}
 }
 
+// submodule.<n>.update and pager.<cmd> are judged by value: `git submodule init` writes the first with a plain mode,
+// and the second is a boolean unless it names a program.
 func TestUnsafeConfigByValue(t *testing.T) {
 	for _, tc := range []struct {
 		name, value string
@@ -208,6 +209,43 @@ func TestRunAllowsSubmoduleInitConfig(t *testing.T) {
 	}
 	if _, err := g.Run(ctx, dir, nil, "status", "--porcelain"); err == nil {
 		t.Fatal("a command-valued submodule.x.update was accepted")
+	}
+}
+
+// A name of any length is reported in a bounded refusal that still says which key it is.
+func TestUnsafeConfigShortensNames(t *testing.T) {
+	err := UnsafeConfig(cfg("local", "http.https://host.example/"+strings.Repeat("é", 5000)+".sslVerify", "false"), true)
+	if err == nil || len(err.Error()) > 500 || !strings.Contains(err.Error(), "http.https://host.example/é") || !strings.Contains(err.Error(), "….sslverify,") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// git's own error names the setting it can't read; the credentials of a URL in the name are not shown.
+func TestGitErrorsShowNoCredentials(t *testing.T) {
+	g, err := NewGit()
+	if err != nil {
+		t.Skip("git not installed")
+	}
+	ctx := t.Context()
+	id := &Identity{Name: "t", Email: "t@example.com"}
+	for _, tc := range []struct {
+		key  string
+		args []string
+	}{
+		{"remote.https://zzuser:zzpass@host.example/o.prune", []string{"fetch", "https://host.invalid/o"}},
+		{"diff.https://zzuser:zzpass@host.example/o.binary", []string{"diff", "HEAD"}},
+		{"diff.https://zzuser:zz'pa\"ss@host.example/" + strings.Repeat("o", 600) + ".binary", []string{"diff", "HEAD"}},
+	} {
+		dir := t.TempDir()
+		for _, args := range [][]string{{"init", "--quiet", "."}, {"commit", "-q", "--allow-empty", "-m", "x"}, {"config", tc.key, "maybe"}} {
+			if _, err := g.Run(ctx, dir, id, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, err := g.Run(ctx, dir, nil, tc.args...)
+		if err == nil || strings.Contains(err.Error(), "zz") || !strings.Contains(err.Error(), "https://host.example/o") {
+			t.Errorf("%s: got %v", tc.args[0], err)
+		}
 	}
 }
 

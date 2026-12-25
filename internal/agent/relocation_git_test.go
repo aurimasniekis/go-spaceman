@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aurimasniekis/go-spaceman/internal/memory"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 )
 
@@ -218,21 +220,38 @@ func checkIssuesForTest(repos []proto.RepoCheck, loose proto.LooseCheck) int {
 	return n
 }
 
-// Remote URLs never carry credentials to central.
-func TestRedactURL(t *testing.T) {
-	for in, want := range map[string]string{
-		"https://user:tok3n@example.test/a.git": "https://example.test/a.git",
-		"https://example.test/a.git":            "https://example.test/a.git",
-		"git@example.test:a/b.git":              "git@example.test:a/b.git",
-		"ssh://git@example.test/a/b.git":        "ssh://git@example.test/a/b.git",
-		"ssh://git:pw@example.test/a/b.git":     "ssh://example.test/a/b.git",
-		"https://user@example.test/a.git":       "https://example.test/a.git",
-		"/srv/git/a.git":                        "/srv/git/a.git",
+// Remote URLs, and a branch's remote that is itself a URL, never carry credentials to central.
+func TestInspectRepoShowsNoCredentials(t *testing.T) {
+	g, err := newProjectGit()
+	if err != nil {
+		t.Skip("git not installed")
+	}
+	// The made-up credentials all hold "zz".
+	for raw, want := range map[string]string{
+		"https://zzuser:zz%@host.example/o":           "https://host.example/o",
+		"https://host.example/o?access_token=zztoken": "https://host.example/o",
+		"https://zzuser:zz/pa@host.example/o":         memory.NotShown,
 	} {
-		got, _ := redactURL(in)
-		if got != want {
-			t.Errorf("redact %q = %q, want %q", in, got, want)
+		space := t.TempDir()
+		dir := filepath.Join(space, "r")
+		gitRun(t, space, "init", "-q", "-b", "main", dir)
+		gitRun(t, dir, "commit", "-q", "--allow-empty", "-m", "x")
+		gitRun(t, dir, "remote", "add", "origin", raw)
+		gitRun(t, dir, "config", "branch.main.remote", raw)
+		gitRun(t, dir, "config", "remote."+raw+".prune", "true")
+		rc := g.inspectRepo(context.Background(), space, "r")
+		if b, _ := json.Marshal(rc); strings.Contains(string(b), "zz") {
+			t.Errorf("%s: the report shows credentials: %s", raw, b)
 		}
+		if rc.Error != "" || len(rc.Branches) != 1 || rc.Branches[0].Remote != want {
+			t.Errorf("%s: got %+v", raw, rc)
+		}
+		if !slices.Contains(rc.Remotes, proto.GitRemote{Name: "origin", URL: want, Redacted: true}) {
+			t.Errorf("%s: remotes %+v", raw, rc.Remotes)
+		}
+	}
+	if got := shownRemote("team@origin"); got != "team@origin" {
+		t.Errorf("a plain remote name became %q", got)
 	}
 }
 

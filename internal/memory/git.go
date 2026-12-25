@@ -396,7 +396,7 @@ func (g *Git) runEnv(ctx context.Context, dir string, id *Identity, stdin []byte
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(errb.String())
+		msg := RedactText(strings.TrimSpace(errb.String()))
 		if len(msg) > 500 {
 			msg = msg[:500]
 		}

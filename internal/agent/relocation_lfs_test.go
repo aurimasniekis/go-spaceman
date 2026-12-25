@@ -243,27 +243,3 @@ func TestLFSPullPinsDerivedEndpointForHTTPS(t *testing.T) {
 		t.Fatalf("lfs.url during the pull is %q", got)
 	}
 }
-
-func TestRedactText(t *testing.T) {
-	in := "fatal: unable to access 'https://user:tok3n@example.com/o/r.git/': 403 and ssh://git@host/x"
-	got := redactText(in)
-	if strings.Contains(got, "tok3n") || strings.Contains(got, "user:") || !strings.Contains(got, "ssh://git@host/x") {
-		t.Fatalf("redacted %q", got)
-	}
-	q := redactText("fatal: 'https://s3.example.com/obj/abc?X-Amz-Signature=SECRETSIG&access_token=TOK#frag' failed")
-	if strings.Contains(q, "SECRETSIG") || strings.Contains(q, "TOK") || strings.Contains(q, "frag") || !strings.Contains(q, "https://s3.example.com/obj/abc' failed") {
-		t.Fatalf("query kept: %q", q)
-	}
-	// A password with unescaped "/", "@", ":" or "?", and a user name alone.
-	for in, want := range map[string]string{
-		"'https://user:made/up@pass@example.com/o/r.git' failed": "'https://example.com/o/r.git' failed",
-		"'ssh://user:made:up@host/x' failed":                     "'ssh://host/x' failed",
-		"'ssh://user:made/up@host/x' failed":                     "'ssh://host/x' failed",
-		"'https://madeuptoken@example.com/o' failed":             "'https://example.com/o' failed",
-		"'https://user:made?up@example.com/o' failed":            "'https://' failed",
-	} {
-		if got := redactText(in); got != want {
-			t.Errorf("redactText(%q) = %q, want %q", in, got, want)
-		}
-	}
-}

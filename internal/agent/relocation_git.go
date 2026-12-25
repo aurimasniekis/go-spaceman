@@ -10,11 +10,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -95,7 +93,7 @@ func (g *projectGit) rawEnv(ctx context.Context, dir string, timeout time.Durati
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
-		msg := clipMiddle(redactText(strings.TrimSpace(errb.String())), maxGitErr)
+		msg := clipMiddle(memory.RedactText(strings.TrimSpace(errb.String())), maxGitErr)
 		return out.String(), fmt.Errorf("git %s: %s", args[0], firstNonEmpty(msg, err.Error()))
 	}
 	return out.String(), nil
@@ -134,9 +132,6 @@ func listingFailed(err error, keyed bool) error { return &listingError{sshError(
 // the end (clipMiddle), never only the start.
 const maxGitErr = 4096
 
-// urlInText matches a URL inside free text: its scheme, and the rest up to a space or a quote.
-var urlInText = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s'"]*)`)
-
 // lfsEndpoint is the Git LFS endpoint git-lfs derives from a remote URL: for http(s), the URL with ".git" added when
 // missing plus "/info/lfs". Other remotes (SSH) are passed through: git-lfs asks the SSH host itself.
 func lfsEndpoint(remote string) string {
@@ -149,27 +144,6 @@ func lfsEndpoint(remote string) string {
 		u += ".git"
 	}
 	return u + "/info/lfs"
-}
-
-// redactText removes credentials from URLs in a message before it is kept or shown: everything up to the last "@" (a
-// password may hold "/" or "@" unescaped), and the query or fragment (signed links, access_token). An SSH user name
-// without a password (ssh://git@host) is not a credential and stays.
-func redactText(s string) string {
-	return urlInText.ReplaceAllStringFunc(s, func(m string) string {
-		sub := urlInText.FindStringSubmatch(m)
-		scheme, rest := sub[1], sub[2]
-		at := strings.LastIndexByte(rest, '@')
-		if end := strings.IndexAny(rest, "?#"); end >= 0 {
-			if at > end {
-				return scheme // a password with "?" or "#", or a query with "@": nothing of it is safe to keep
-			}
-			rest = rest[:end]
-		}
-		if at >= 0 && (!strings.HasPrefix(strings.ToLower(scheme), "ssh") || strings.ContainsAny(rest[:at], ":/@")) {
-			rest = rest[at+1:]
-		}
-		return scheme + rest
-	})
 }
 
 // clipMiddle shortens s to about n bytes, keeping a quarter from the start and the rest from the end (where the cause
@@ -218,19 +192,6 @@ func firstNonEmpty(s ...string) string {
 		}
 	}
 	return ""
-}
-
-// redactURL removes user information (credentials) from a remote URL. An SSH URL keeps a user name without a password
-// (ssh://git@host/…): it names the account to log in as, not a credential, and the URL does not work without it.
-func redactURL(raw string) (string, bool) {
-	if u, err := url.Parse(raw); err == nil && u.User != nil && u.Scheme != "" {
-		if _, hasPassword := u.User.Password(); !hasPassword && proto.IsSSHURL(raw) {
-			return raw, false
-		}
-		u.User = nil
-		return u.String(), true
-	}
-	return raw, false
 }
 
 // spaceLayout is what a walk of the space folder finds.
@@ -400,9 +361,12 @@ func (g *projectGit) inspectRepoBudget(ctx context.Context, space, rel string, b
 		rc.Error = "not a usable git repository: " + err.Error()
 		return rc
 	}
-	for _, name := range strings.Fields(g.line(ctx, dir, "remote")) {
-		u, red := redactURL(g.line(ctx, dir, "remote", "get-url", name))
-		rc.Remotes = append(rc.Remotes, proto.GitRemote{Name: name, URL: u, Redacted: red})
+	for name := range strings.SplitSeq(g.line(ctx, dir, "remote"), "\n") {
+		if name == "" {
+			continue
+		}
+		u, red := memory.RedactURL(g.line(ctx, dir, "remote", "get-url", name))
+		rc.Remotes = append(rc.Remotes, proto.GitRemote{Name: shownRemote(name), URL: u, Redacted: red})
 	}
 	rc.Head = g.line(ctx, dir, "rev-parse", "--verify", "--quiet", "HEAD")
 	rc.Branch = g.line(ctx, dir, "symbolic-ref", "--short", "--quiet", "HEAD")
@@ -412,7 +376,7 @@ func (g *projectGit) inspectRepoBudget(ctx context.Context, space, rel string, b
 		if len(f) != 3 || f[0] == "" {
 			continue
 		}
-		b := proto.BranchCheck{Name: f[0], Commit: f[1], Remote: g.line(ctx, dir, "config", "--get", "branch."+f[0]+".remote"),
+		b := proto.BranchCheck{Name: f[0], Commit: f[1], Remote: shownRemote(g.line(ctx, dir, "config", "--get", "branch."+f[0]+".remote")),
 			Merge: g.line(ctx, dir, "config", "--get", "branch."+f[0]+".merge")}
 		if f[2] != "" && g.line(ctx, dir, "rev-parse", "--verify", "--quiet", f[2]) != "" {
 			b.Unpushed = g.count(ctx, dir, f[2]+".."+"refs/heads/"+f[0])
@@ -454,6 +418,16 @@ func (g *projectGit) inspectRepoBudget(ctx context.Context, space, rel string, b
 	}
 	g.worktreeStatuses(ctx, b, rc.Worktrees, pend)
 	return rc
+}
+
+// shownRemote is a remote's name, or the value of branch.<name>.remote, as it is reported. Either can be a URL, whose
+// credentials are removed. A plain name stays as it is, also with an "@".
+func shownRemote(s string) string {
+	if !strings.ContainsAny(s, ":/?#%") {
+		return s
+	}
+	shown, _ := memory.RedactURL(s)
+	return shown
 }
 
 type worktree struct{ path, head, branch string }
@@ -641,6 +615,9 @@ func (g *projectGit) cloneRepo(ctx context.Context, space string, rr proto.Reloc
 			}
 		}
 	}
+	if from.URL == memory.NotShown {
+		return proto.PreparedRepo{}, fmt.Errorf("the URL of %s's remote %s could not be carried without risking a credential in it; set a URL without credentials on the source", rr.Path, from.Name)
+	}
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return proto.PreparedRepo{}, err
 	}
@@ -718,7 +695,7 @@ func (g *projectGit) cloneWith(ctx context.Context, space string, src proto.Repo
 }
 
 func (g *projectGit) setUpstream(ctx context.Context, dir string, b proto.BranchCheck) error {
-	if b.Remote == "" || b.Merge == "" {
+	if b.Remote == "" || b.Remote == memory.NotShown || b.Merge == "" {
 		return nil
 	}
 	if _, err := g.run(ctx, dir, "config", "branch."+b.Name+".remote", b.Remote); err != nil {
@@ -799,7 +776,7 @@ func (g *projectGit) pullLFS(ctx context.Context, repoPath, dir string, wdirs []
 		return nil
 	}
 	warn := func(format string, a ...any) string {
-		return clipMiddle(redactText(repoPath+": Git LFS files were not downloaded and stay pointers: "+fmt.Sprintf(format, a...)), 1500)
+		return clipMiddle(memory.RedactText(repoPath+": Git LFS files were not downloaded and stay pointers: "+fmt.Sprintf(format, a...)), 1500)
 	}
 	if remoteURL == "" {
 		return []string{warn("the repository has no remote to download from")}
