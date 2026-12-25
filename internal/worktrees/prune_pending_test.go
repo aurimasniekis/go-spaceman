@@ -93,6 +93,12 @@ func TestPrunePendingEnds(t *testing.T) {
 	if got := f.candidateNames(0); len(got) != 1 {
 		t.Fatalf("accepted and never answered: %v", got)
 	}
+	// The window starts when the node accepted the command, however long it waited before.
+	f.exec(`UPDATE node_commands SET acked_at = ? WHERE id = ?`, f.clk.Now().UnixMicro(), cmd)
+	if got := f.candidateNames(0); len(got) != 0 {
+		t.Fatalf("queued long ago, accepted just now: %v", got)
+	}
+	f.exec(`UPDATE node_commands SET acked_at = NULL WHERE id = ?`, cmd)
 	state("sent")
 	if got := f.candidateNames(0); len(got) != 0 {
 		t.Fatalf("still to be delivered: %v", got)

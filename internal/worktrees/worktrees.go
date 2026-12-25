@@ -431,7 +431,7 @@ const pendingRemovalWindow = 30 * time.Minute
 func (svc *Service) pendingRemovals(ctx context.Context, spaceID string) (map[[2]string]bool, error) {
 	rows, err := svc.s.ReadDB().QueryContext(ctx, `SELECT json_extract(c.payload_json, '$.repository.path'), json_extract(c.payload_json, '$.name')
 		FROM node_commands c WHERE c.node_id = (SELECT node_id FROM spaces WHERE id = ?) AND c.space_id = ? AND c.kind = ?
-		AND (c.state IN ('pending', 'sent') OR (c.state IN ('accepted', 'duplicate') AND c.created_at >= ?))
+		AND (c.state IN ('pending', 'sent') OR (c.state IN ('accepted', 'duplicate') AND coalesce(c.acked_at, c.created_at) >= ?))
 		AND NOT EXISTS (SELECT 1 FROM audit_events a WHERE a.target_type = ? AND a.target_id = c.id AND a.action = ?)`,
 		spaceID, spaceID, proto.CmdWorktreeRemove, svc.clk.Now().Add(-pendingRemovalWindow).UnixMicro(), TargetType, ActionResult)
 	if err != nil {
