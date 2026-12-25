@@ -38,6 +38,34 @@ real herdr-core under systemd or in containers.
    ```
 4. Confirm that you have an offline copy of the KEK whose ID matches the one in the backup manifest.
 
+## Version notes (v0.1.32)
+
+Upgrade central first, then the node agents, with a sealed backup taken first ([Before upgrading](#before-upgrading)).
+
+- **Forward-only migrations in central.** It applies 0084 (the table `merged_pull_requests`) and 0085 (the column
+  `runs.worked`). An older central refuses the migrated database, so going back means a restore ([Rollback](#rollback)).
+  There is no journal migration and no new node protocol minor (still 21).
+- **Check the repositories' Git settings before you upgrade an agent.** The upgraded agent refuses a repository whose own
+  `.git/config` weakens TLS, and it asks a configured URL what the remote holds with the node's own Git configuration
+  only. Move a private CA, a proxy, a header or another setting these requests need into the node's Git configuration
+  ([Repositories](/guide/repositories)).
+- **Upgrade the node agents too.** Many fixes need them; the `CHANGELOG.md` entry says which work with central upgraded
+  alone.
+- **Upgrading an agent with a runner host** (`runner.mode: external`) keeps the runs: follow
+  [Upgrade a node](#upgrade-a-node-systemd), or [in containers](#upgrade-a-node-in-containers). The runner host keeps its
+  old binary until it is restarted, and only then does it log the new warning about a herdr-core outside its unit. That
+  restart ends the node's runs, so it can wait; drain the node with `park` first. The upgraded agent alone already
+  shows such a core on the **Nodes** page, where it can tell ([Restarts](/operators/nodes#restarts)).
+- **Upgrading an agent without a runner host** (`runner.mode: embedded`, the default) ends every run on the node:
+  [drain the node](/operators/nodes#draining-a-node) with `park`, upgrade the agent and lift the drain. With central
+  already upgraded, a parked Claude Code run keeps its conversation, also in its first turn. A Codex run parked before its
+  agent was upgraded starts a new session.
+- **Squash-merged pull requests.** To let finished worktrees of merged pull requests be removed, the space needs a
+  subscription that delivers their `closed` events. Upgrade the node agents before you replay it for earlier merges
+  ([Squash-merged pull requests](/guide/repositories#squash-merged-pull-requests)).
+- **Coming from v0.1.30 or older,** read the [v0.1.31](#version-notes-v0-1-31) and
+  [v0.1.30](#version-notes-v0-1-30) notes as well.
+
 ## Version notes (v0.1.31)
 
 Upgrade central first, then the node agents, with a sealed backup taken first ([Before upgrading](#before-upgrading)).
