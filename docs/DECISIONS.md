@@ -9979,9 +9979,13 @@
   its own. The host now compares the cgroup of the process listening on the socket with its own, at the first connection and
   after every reconnect, whatever its unit is called, and warns. An `external` agent makes the same comparison with the
   lock's owner and reports it as the runner's error. **It only warns:** it never stops or moves a core, which would end runs
-  or need privileges the unit doesn't have. It compares the core, not the holder that starts the programs: a holder that an
-  outside core started stays outside, and keeps taking new runs, after the warning cleared with a core inside. Where the cgroups can't be read or compared (another PID namespace), the host
-  says so at info level and the agent reports nothing.
+  or need privileges the unit doesn't have. Both also compare the holder that takes new runs (`server.status`,
+  S-15), since a holder that an outside core started stays outside, and keeps taking new runs, after a core inside is back.
+  The lock records the host's process ID in the host's PID namespace, and the core names its holder in its own: a process is
+  believed only when its command line has the subcommand expected (`runner-host`, `hold`). Without that, an agent outside
+  the runner host's container compared some other process's cgroup and reported a problem that was not there. A restart of
+  the unit does not replace an outside holder (S-15): the advice is to drain, stop the runner host and start it 10 s later. Where the
+  cgroups can't be read or compared, the host says so at info level and the agent reports nothing.
 - **Note, 2026-12-25: a run stopped in its first turn keeps its conversation.** The first real drain with park interrupted
   a worker in the middle of a command at the deadline, and it came back without its conversation. The park kept a session only for
   a run that had finished a turn, and a worker does its whole task in its first one. That rule assumed the harness saves nothing

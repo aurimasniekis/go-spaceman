@@ -29,7 +29,9 @@
 #      helper as root and waits for the runner as its own user, and starts even when that install fails
 #   9. with SM_SMOKE_HC: a program in the runner keeps running over an agent restart, an agent stop and a core crash, the
 #      runner brings the core back without restarting itself; a core restarted by hand lands outside the unit and the
-#      runner warns; and stopping the runner ends the program, the agent, the core and its holder
+#      runner warns; a holder that core starts stays outside, and the runner still warns once its own core is back;
+#      without programs, a stop of the runner and a later start replace that holder; and stopping the runner ends the program, the
+#      agent, the core and its holder
 #
 # Container settings, chosen as the least privilege that works on Docker Desktop 29.8 (cgroup v2, linux VM):
 #   --cgroupns=private --cap-add SYS_ADMIN, and PID 1 is `sh -c 'mount -o remount,rw /sys/fs/cgroup; exec /sbin/init'`.
@@ -455,6 +457,53 @@ hand_core=$(hc_pids serve)
 if in_runner_unit "$hand_core"; then fail "the core restarted by hand is in the runner's unit"; fi
 alive || fail "lost when the core was restarted by hand"
 echo "core $hand_core is in $(in_c cat "/proc/$hand_core/cgroup"), and the runner warned"
+
+step "split: a holder the outside core started is reported after the runner's core is back"
+holder_outside='holder that starts new runs is outside'
+# The core of the same version kept the holder that was there, in the unit.
+[[ $(runner_logged "$holder_outside") == 0 ]] || fail "warned about the runner's own holder: $(runner_tail)"
+# Without a holder, the next program makes the outside core start one. This ends the first program with its holder.
+for holder in $(hc_pids hold); do
+  # shellcheck disable=SC2016 # expanded in the container
+  in_c sh -c 'kill -9 "$1"' _ "$holder"
+done
+no_holder() { [[ -z $(hc_pids hold) ]]; }
+wait_for 30 no_holder || fail "the holder is still there: $(hc_pids hold)"
+runner_hc run --bg --name smoke2 --cwd /var/lib/spaceman-agent -- sleep 4242 >/dev/null
+holder=$(hc_pids hold)
+[[ $holder =~ ^[0-9]+$ ]] || fail "want one new holder, got '$holder'"
+if in_runner_unit "$holder"; then fail "the holder of the outside core is in the runner's unit"; fi
+back=$(runner_logged 'herdr-core is back')
+# shellcheck disable=SC2016 # expanded in the container
+in_c sh -c 'kill -9 "$1"' _ "$hand_core"
+wait_for 30 runner_said 'herdr-core is back' "$back" || fail "the runner did not bring the core back: $(runner_tail)"
+own_core=$(hc_pids serve)
+[[ $own_core =~ ^[0-9]+$ ]] || fail "want one core process, got '$own_core'"
+in_runner_unit "$own_core" || fail "the core is not in the runner's unit: $(in_c cat "/proc/$own_core/cgroup")"
+wait_for 30 runner_said "$holder_outside" 0 || fail "no warning about the outside holder: $(runner_tail)"
+echo "core $own_core is in the unit, holder $holder is not, and the runner warned"
+
+step "split: without programs, as after a drain, stopping the runner and starting it later replaces the outside holder"
+# A unit stop does not end what an outside holder runs: end its program first.
+program=$(running "sleep 4242 ")
+# shellcheck disable=SC2016 # expanded in the container
+in_c sh -c 'kill "$1"' _ "$program"
+no_program() { [[ -z $(running "sleep 4242 ") ]]; }
+wait_for 30 no_program || fail "the program is still there: $(running "sleep 4242 ")"
+starts=$(runner_logged 'herdr-core is running')
+warned=$(runner_logged "$holder_outside")
+# An idle holder exits a few seconds after its core is gone, so a restart, which brings a core back at once, keeps it.
+in_c systemctl stop spaceman-runner
+sleep 10
+no_holder || fail "the idle outside holder is still there 10 s after the stop: $(hc_pids hold)"
+in_c systemctl start spaceman-agent
+wait_for 30 runner_said 'herdr-core is running' "$starts" || fail "the runner started no core: $(runner_tail)"
+runner_hc run --bg --name smoke3 --cwd /var/lib/spaceman-agent -- sleep 4242 >/dev/null
+holder=$(hc_pids hold)
+[[ $holder =~ ^[0-9]+$ ]] || fail "want one new holder, got '$holder'"
+in_runner_unit "$holder" || fail "the new holder is not in the runner's unit: $(in_c cat "/proc/$holder/cgroup")"
+[[ $(runner_logged "$holder_outside") == "$warned" ]] || fail "warned about the new holder: $(runner_tail)"
+echo "new holder $holder is in the unit"
 
 step "split: stopping the runner ends the program, the agent, the core and its holder"
 in_c systemctl stop spaceman-runner
