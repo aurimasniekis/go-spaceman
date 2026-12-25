@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -377,74 +379,256 @@ func TestSubmoduleNotCheckedOut(t *testing.T) {
 	}
 }
 
-// A worktree whose folder is gone keeps its submodule's repository, with its unpushed commit, in its git folder. git lists
-// it as prunable and the repository's listing skips it: the relocation inspection must refuse the repository, keep listing
-// its other worktrees, and name a way out that works without the folder.
-func TestInspectRefusesGoneWorktreeWithSubmodule(t *testing.T) {
-	ctx := context.Background()
-	e := newSubEnv(t)
+// unpushedSub is a worktree with an unpushed commit in its submodule, and git's entry for it.
+type unpushedSub struct {
+	*subEnv
+	g               *projectGit
+	wt, adm, commit string
+}
+
+func newUnpushedSub(t *testing.T) *unpushedSub {
+	t.Helper()
 	g, err := newProjectGit()
 	if err != nil {
 		t.Fatal(err)
 	}
+	e := &unpushedSub{subEnv: newSubEnv(t), g: g}
 	e.worktree(t, "spaceman/other", true)
-	wt := e.worktree(t, "spaceman/sub-gone", true)
-	sub := e.populate(t, wt)
+	e.wt = realPath(e.worktree(t, "spaceman/sub", true))
+	sub := e.populate(t, e.wt)
 	writeFile(t, filepath.Join(sub, "new.txt"), "unpushed\n")
 	gitRun(t, sub, "add", "new.txt")
 	gitRun(t, sub, "commit", "-q", "-m", "unpushed")
-	commit := gitRun(t, sub, "rev-parse", "HEAD")
-	kept := gitRun(t, sub, "rev-parse", "--absolute-git-dir")
-	gone := gitRun(t, wt, "rev-parse", "--show-toplevel")
-	if err := os.RemoveAll(wt); err != nil {
-		t.Fatal(err)
-	}
-	rc := g.inspectRepo(ctx, e.space, "repos/api")
-	for _, want := range []string{gone + " is gone", "git worktree remove " + gone, "--work-tree=."} {
-		if !strings.Contains(rc.Error, want) {
-			t.Fatalf("the reason must have %q: %q", want, rc.Error)
-		}
-	}
-	if len(rc.Worktrees) != 1 || rc.Worktrees[0].Error != "" {
-		t.Fatalf("the other worktree must still be listed: %+v", rc.Worktrees)
-	}
+	e.commit = gitRun(t, sub, "rev-parse", "HEAD")
+	e.adm = gitRun(t, e.wt, "rev-parse", "--absolute-git-dir")
+	return e
+}
 
-	// The way out the reason names: the commit can be copied out, and then the entry removed.
-	bundle := filepath.Join(t.TempDir(), "b")
-	gitRun(t, e.repo, "--git-dir="+kept, "--work-tree=.", "bundle", "create", bundle, "--all")
-	if heads := gitRun(t, e.repo, "bundle", "list-heads", bundle); !strings.Contains(heads, commit) {
-		t.Fatalf("the bundle lacks the commit: %s", heads)
-	}
-	gitRun(t, e.repo, "worktree", "remove", gone)
-	if rc := g.inspectRepo(ctx, e.space, "repos/api"); rc.Error != "" {
-		t.Fatalf("after the way out: %q", rc.Error)
+func (e *unpushedSub) gitdir(t *testing.T, link string) {
+	t.Helper()
+	writeFile(t, filepath.Join(e.adm, "gitdir"), link)
+}
+
+func (e *unpushedSub) deleteFolder(t *testing.T) {
+	t.Helper()
+	if err := os.RemoveAll(e.wt); err != nil {
+		t.Fatal(err)
 	}
 }
 
-// The check of gone worktrees leaves one that is there to its own check, also with a relative gitdir link, and doesn't
-// guess about one whose gitdir file is not a plain file.
-func TestGoneSubmodulesEntryLinks(t *testing.T) {
-	ctx := context.Background()
-	e := newSubEnv(t)
-	g, err := newProjectGit()
-	if err != nil {
-		t.Fatal(err)
+func (e *unpushedSub) export(t *testing.T) error {
+	t.Helper()
+	_, err := e.g.exportRepo(context.Background(), e.space, "repos/api", filepath.Join(t.TempDir(), "b"))
+	return err
+}
+
+// sh runs a command line a person would paste.
+func sh(t *testing.T, dir, line string) {
+	t.Helper()
+	cmd := exec.Command("sh", "-c", line)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v\n%s", line, err, out)
 	}
-	wt := e.worktree(t, "spaceman/sub", true)
-	sub := e.populate(t, wt)
-	adm := gitRun(t, wt, "rev-parse", "--absolute-git-dir")
-	if nothingAt(filepath.Join(adm, "modules")) {
-		t.Fatalf("the fixture keeps no submodule repository for %s", sub)
+}
+
+// git's entry of a worktree that is not at its folder any more can keep a submodule's repository with commits that exist
+// nowhere else, whatever is at the folder now. The inspection and the export refuse the repository, the other worktree is
+// still listed, and the way out works with the paths as the reason prints them.
+func TestGoneWorktreeWithSubmodule(t *testing.T) {
+	mkdir := func(t *testing.T, dir string) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
-	link := filepath.Join(adm, "gitdir")
-	rel, err := filepath.Rel(realPath(adm), filepath.Join(realPath(wt), ".git"))
-	if err != nil {
-		t.Fatal(err)
+	const noFolder = "does not say where"
+	for name, tc := range map[string]struct {
+		arrange func(t *testing.T, e *unpushedSub)
+		want    string // in the reason; the worktree's folder, quoted, when empty
+	}{
+		"folder deleted": {arrange: func(t *testing.T, e *unpushedSub) { e.deleteFolder(t) }},
+		"locked": {arrange: func(t *testing.T, e *unpushedSub) {
+			gitRun(t, e.repo, "worktree", "lock", e.wt)
+			e.deleteFolder(t)
+		}},
+		"empty folder": {arrange: func(t *testing.T, e *unpushedSub) {
+			e.deleteFolder(t)
+			mkdir(t, e.wt)
+		}},
+		"leftover files": {arrange: func(t *testing.T, e *unpushedSub) {
+			if err := os.Remove(filepath.Join(e.wt, ".git")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"a file at the folder": {arrange: func(t *testing.T, e *unpushedSub) {
+			e.deleteFolder(t)
+			writeFile(t, e.wt, "x\n")
+		}},
+		"a clone at the folder": {arrange: func(t *testing.T, e *unpushedSub) {
+			e.deleteFolder(t)
+			gitRun(t, e.space, "clone", "-q", e.bare, e.wt)
+		}},
+		"another worktree at the folder": {arrange: func(t *testing.T, e *unpushedSub) {
+			e.deleteFolder(t)
+			// "git worktree move -f" would drop the entry that has the path.
+			if err := os.Rename(filepath.Join(e.space, "worktrees", "spaceman-other"), e.wt); err != nil {
+				t.Fatal(err)
+			}
+			gitRun(t, e.repo, "worktree", "repair", e.wt)
+		}},
+		"a .git file that names nothing": {arrange: func(t *testing.T, e *unpushedSub) {
+			writeFile(t, filepath.Join(e.wt, ".git"), "gitdir: "+e.adm+"-x\n")
+		}},
+		"a path with a space": {arrange: func(t *testing.T, e *unpushedSub) {
+			e.gitdir(t, "/gone for good/.git\n")
+		}, want: "'/gone for good'"},
+		"a path with shell syntax": {arrange: func(t *testing.T, e *unpushedSub) {
+			e.gitdir(t, "/gone'; echo X #/.git\n")
+		}, want: `'/gone'\''; echo X #'`},
+		"a path with control characters": {arrange: func(t *testing.T, e *unpushedSub) {
+			e.gitdir(t, "/gone\x1b[2J/.git\n")
+		}, want: "'/gone?[2J'"},
+		"an empty gitdir file":   {arrange: func(t *testing.T, e *unpushedSub) { e.gitdir(t, "") }, want: noFolder},
+		"only a newline":         {arrange: func(t *testing.T, e *unpushedSub) { e.gitdir(t, "\n") }, want: noFolder},
+		"only a space":           {arrange: func(t *testing.T, e *unpushedSub) { e.gitdir(t, " \n") }, want: noFolder},
+		"a path of two lines":    {arrange: func(t *testing.T, e *unpushedSub) { e.gitdir(t, "/a\nb/.git\n") }, want: noFolder},
+		"not the path of a .git": {arrange: func(t *testing.T, e *unpushedSub) { e.gitdir(t, e.wt+"\n") }, want: noFolder},
+		"no gitdir file": {arrange: func(t *testing.T, e *unpushedSub) {
+			if err := os.Remove(filepath.Join(e.adm, "gitdir")); err != nil {
+				t.Fatal(err)
+			}
+		}, want: noFolder},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			e := newUnpushedSub(t)
+			tc.arrange(t, e)
+			rc := e.g.inspectRepo(ctx, e.space, "repos/api")
+			want := tc.want
+			if want == "" {
+				want = "'" + e.wt + "'"
+			}
+			for _, want := range []string{want, "worktree repair", "'" + e.adm + "/modules'", "the folder '" + e.adm + "'"} {
+				if !strings.Contains(rc.Error, want) {
+					t.Fatalf("the reason must have %q: %q", want, rc.Error)
+				}
+			}
+			if strings.ContainsFunc(rc.Error, func(r rune) bool { return r < ' ' }) {
+				t.Fatalf("control characters in the reason: %q", rc.Error)
+			}
+			if !slices.ContainsFunc(rc.Worktrees, func(w proto.WorktreeCheck) bool {
+				return w.Branch == "spaceman/other" && w.Error == ""
+			}) {
+				t.Fatalf("the other worktree must still be listed: %+v", rc.Worktrees)
+			}
+			if err := e.export(t); err == nil || err.Error() != rc.Error {
+				t.Fatalf("the export must refuse for the same reason: %v", err)
+			}
+
+			// The way out, with the paths as printed: the commit can be copied out, and then the entry deleted.
+			printed := func(before string) string {
+				_, rest, _ := strings.Cut(rc.Error, before)
+				p, _, ok := strings.Cut(strings.TrimPrefix(rest, "'"), "'")
+				if !ok {
+					t.Fatalf("no path after %q: %q", before, rc.Error)
+				}
+				return "'" + p + "'"
+			}
+			bundle := filepath.Join(t.TempDir(), "b")
+			sh(t, e.repo, "git --git-dir="+printed("of a worktree in ")+"/lib --work-tree=. bundle create '"+bundle+"' --all")
+			if heads := gitRun(t, e.repo, "bundle", "list-heads", bundle); !strings.Contains(heads, e.commit) {
+				t.Fatalf("the bundle lacks the commit: %s", heads)
+			}
+			sh(t, e.repo, "rm -r "+printed("git's entry, the folder "))
+			if rc := e.g.inspectRepo(ctx, e.space, "repos/api"); rc.Error != "" {
+				t.Fatalf("after the way out: %q", rc.Error)
+			}
+			if err := e.export(t); err != nil {
+				t.Fatalf("after the way out: %v", err)
+			}
+		})
 	}
-	writeFile(t, link, rel+"\n")
-	if err := g.goneSubmodules(ctx, e.repo); err != nil {
-		t.Fatalf("the worktree is there: %v", err)
+}
+
+// The other way out: "git worktree repair" finds a worktree that was only moved, or whose gitdir file was emptied, and
+// then its own check judges it.
+func TestMovedWorktreeWithSubmoduleRepaired(t *testing.T) {
+	for name, arrange := range map[string]func(t *testing.T, e *unpushedSub) string{
+		"moved, a clone in its place": func(t *testing.T, e *unpushedSub) string {
+			to := e.wt + "-moved"
+			if err := os.Rename(e.wt, to); err != nil {
+				t.Fatal(err)
+			}
+			gitRun(t, e.space, "clone", "-q", e.bare, e.wt)
+			return to
+		},
+		"empty gitdir file": func(t *testing.T, e *unpushedSub) string {
+			e.gitdir(t, "")
+			return e.wt
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			e := newUnpushedSub(t)
+			at := arrange(t, e)
+			if rc := e.g.inspectRepo(ctx, e.space, "repos/api"); !strings.Contains(rc.Error, "worktree repair") {
+				t.Fatalf("not refused: %q", rc.Error)
+			}
+			gitRun(t, e.repo, "worktree", "repair", at)
+			rc := e.g.inspectRepo(ctx, e.space, "repos/api")
+			if rc.Error != "" || !slices.ContainsFunc(rc.Worktrees, func(w proto.WorktreeCheck) bool {
+				return w.Path == "worktrees/"+filepath.Base(at) && strings.Contains(w.Error, "submodule lib")
+			}) {
+				t.Fatalf("the repaired worktree must be judged by its own check: %q %+v", rc.Error, rc.Worktrees)
+			}
+		})
 	}
+}
+
+// What holds no submodule's repository, or belongs to a worktree that is there, does not block the repository.
+func TestGoneSubmodulesPasses(t *testing.T) {
+	for name, arrange := range map[string]func(t *testing.T, e *unpushedSub){
+		"the worktree is there": func(*testing.T, *unpushedSub) {},
+		"relative links": func(t *testing.T, e *unpushedSub) {
+			rel, err := filepath.Rel(realPath(e.adm), e.wt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			back, err := filepath.Rel(e.wt, realPath(e.adm))
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.gitdir(t, rel+"/.git\n")
+			writeFile(t, filepath.Join(e.wt, ".git"), "gitdir: "+back+"\n")
+		},
+		"a stray file among the entries": func(t *testing.T, e *unpushedSub) {
+			writeFile(t, filepath.Join(filepath.Dir(e.adm), ".DS_Store"), "x")
+		},
+		"only empty folders left": func(t *testing.T, e *unpushedSub) {
+			e.deleteFolder(t)
+			if err := os.RemoveAll(filepath.Join(e.adm, "modules", "lib")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(e.adm, "modules", "vendor"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newUnpushedSub(t)
+			arrange(t, e)
+			if err := e.g.goneSubmodules(context.Background(), e.repo); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// A gitdir file that is no plain file is not read, and the repository is refused.
+func TestGoneSubmodulesUnreadableLink(t *testing.T) {
+	e := newUnpushedSub(t)
+	link := filepath.Join(e.adm, "gitdir")
 	if err := os.Remove(link); err != nil {
 		t.Fatal(err)
 	}
@@ -452,7 +636,7 @@ func TestGoneSubmodulesEntryLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	var serr *submoduleError
-	if err := g.goneSubmodules(ctx, e.repo); !errors.As(err, &serr) || !strings.Contains(err.Error(), "can't tell") {
-		t.Fatalf("an unreadable link: %v", err)
+	if err := e.g.goneSubmodules(context.Background(), e.repo); !errors.As(err, &serr) {
+		t.Fatalf("not refused: %v", err)
 	}
 }

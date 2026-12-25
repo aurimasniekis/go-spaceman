@@ -13,8 +13,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   checked out submodule holds, and treats that as unknown, never as clean. A worktree that has one (or a submodule
   folder with files, or a submodule's repository still kept in its Git folder) is not removed (`untracked`), and a
   repository or worktree like that shows the reason in the repository report and blocks a relocation. So does a worktree
-  whose folder is gone while git still keeps its submodule's repository. A repository whose submodules were never checked
-  out works as before. The reason says how to go on; see "Submodules" in the repositories guide. Upgrade the node agent.
+  whose folder is gone or taken by something else while git still keeps its submodule's repository. A repository whose
+  submodules were never checked out works as before. The reason says how to go on; see "Submodules" in the repositories guide. Upgrade the node agent.
 
 ### Fixed
 

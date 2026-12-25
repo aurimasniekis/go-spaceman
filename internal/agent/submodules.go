@@ -6,7 +6,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // The node never runs git inside a submodule (memory.NoSubmodules, safeGitOpts): a submodule is a repository of its own,
@@ -65,16 +67,72 @@ func (g *projectGit) submodules(ctx context.Context, dir string) error {
 	if err != nil {
 		return err
 	}
-	if !nothingAt(filepath.Join(strings.TrimRight(gitDir, "\n"), "modules")) {
+	if !holdsNoFile(filepath.Join(strings.TrimRight(gitDir, "\n"), "modules")) {
 		return &submoduleError{"the git folder keeps a submodule's repository (modules)" + submoduleUnknown}
 	}
 	return nil
 }
 
-// goneSubmodules refuses a repository whose worktree folder is gone but whose git folder still keeps a submodule's
-// repository: it can hold commits that exist nowhere else. git lists such a worktree as prunable, and the listing skips
-// it, so submodules() never sees it. A worktree whose folder is there is judged by submodules() when it is checked. The
-// way out differs from submoduleUnknown's, which needs the folder.
+// entryWorktree returns the worktree folder that git's entry adm (a folder in .git/worktrees) names in its gitdir file, or
+// "" when it names none, and whether that worktree is really there: the folder's .git is a file that points back at this
+// entry. Something else can be at the folder by now: leftover files, a clone, another worktree. Whatever can't be read
+// counts as not there, so "not there" is a reason to refuse, never one to drop the entry.
+func entryWorktree(adm string) (folder string, there bool) {
+	link, err := readGitLink(filepath.Join(adm, "gitdir"))
+	if err != nil {
+		return "", false
+	}
+	// As git reads it: without space at the end, and a relative path starts at the entry. The paths are not cleaned
+	// before they are used, because ".." after a symbolic link is another folder than the cleaned path says.
+	folder, ok := strings.CutSuffix(strings.TrimRight(link, " \t\r\n\v\f"), "/.git")
+	if !ok || folder == "" || strings.Contains(folder, "\n") { // git's listing can't show a path of several lines
+		return "", false
+	}
+	if !filepath.IsAbs(folder) {
+		folder = adm + "/" + folder
+	}
+	line, err := readGitLink(folder + "/.git")
+	back, ok := strings.CutPrefix(line, "gitdir: ")
+	if err != nil || !ok {
+		return filepath.Clean(folder), false
+	}
+	if !filepath.IsAbs(back) {
+		back = folder + "/" + back
+	}
+	got, err := os.Stat(back)
+	if err != nil {
+		return filepath.Clean(folder), false
+	}
+	want, err := os.Stat(adm)
+	return filepath.Clean(folder), err == nil && os.SameFile(got, want)
+}
+
+// holdsNoFile reports whether nothing but folders is at path, or nothing at all. Whatever can't be read counts as a file.
+func holdsNoFile(path string) bool {
+	err := filepath.WalkDir(path, func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			err = fs.ErrExist
+		}
+		return err
+	})
+	return err == nil || errors.Is(err, fs.ErrNotExist)
+}
+
+// shownPath quotes a path for a reason a person may copy into a shell: agents can write the names in it. A character that
+// can't be shown becomes "?".
+func shownPath(p string) string {
+	return shellQuote(strings.Map(func(r rune) rune {
+		if r == utf8.RuneError || !strconv.IsPrint(r) {
+			return '?'
+		}
+		return r
+	}, p))
+}
+
+// goneSubmodules refuses a repository with an entry of a worktree that is not there (entryWorktree) but still keeps a
+// submodule's repository: it can hold commits that exist nowhere else, and submodules() never sees it. A worktree that is
+// there is judged by submodules() when it is checked. The way out differs from submoduleUnknown's, which needs the
+// folder. It deletes the entry itself: "git worktree remove" refuses while anything else is at the worktree's path.
 func (g *projectGit) goneSubmodules(ctx context.Context, dir string) error {
 	common, err := strictGit(ctx, g, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
@@ -90,33 +148,26 @@ func (g *projectGit) goneSubmodules(ctx context.Context, dir string) error {
 	}
 	for _, e := range entries {
 		adm := filepath.Join(adms, e.Name())
+		if fi, err := os.Stat(adm); err == nil && !fi.IsDir() {
+			continue // a stray file, which git ignores too
+		}
 		kept := filepath.Join(adm, "modules")
-		if nothingAt(kept) {
+		if holdsNoFile(kept) {
 			continue
 		}
-		// The entry's gitdir file names the .git file in the worktree's folder.
-		link, err := readGitLink(filepath.Join(adm, "gitdir"))
-		if err == nil {
-			if !filepath.IsAbs(link) {
-				link = filepath.Join(adm, link)
-			}
-			_, err = os.Lstat(link)
+		folder, there := entryWorktree(adm)
+		if there {
+			continue
 		}
-		switch {
-		case err == nil:
-			continue // its folder is there: submodules() judges it
-		case !errors.Is(err, fs.ErrNotExist):
-			return &submoduleError{"git's entry " + adm + " keeps a submodule's repository (modules), and SpaceMan can't tell whether its worktree folder is there"}
+		why := "git's entry does not say where that worktree is"
+		if folder != "" {
+			why = "that worktree is not at its folder " + shownPath(folder) + " (it is gone, or something else is there)"
 		}
-		// Without a gitdir file there is no folder to name, and "git worktree remove" has nothing to go by.
-		folder, remove := "of git's entry "+adm, "delete that entry's folder"
-		if link != "" {
-			folder = filepath.Dir(link)
-			remove = "run \"git worktree remove " + folder + "\" in the repository (\"git worktree unlock\" first if it is locked)"
-		}
-		return &submoduleError{"the worktree folder " + folder + " is gone, but git keeps a submodule's repository for it in " + kept +
-			", which may hold commits that exist nowhere else. Move the folder back if it was only moved. Otherwise copy what you need" +
-			" from there (\"git --git-dir=<that submodule's folder under modules> --work-tree=. bundle create <file> --all\"), then " + remove}
+		return &submoduleError{"git keeps a submodule's repository of a worktree in " + shownPath(kept) +
+			", which may hold commits that exist nowhere else, but " + why +
+			". If the worktree was only moved, move it back, or run \"git worktree repair <its folder>\" in the repository." +
+			" Otherwise copy what you need from there (\"git --git-dir=<that submodule's folder under modules> --work-tree=. bundle create <file> --all\")," +
+			" then delete git's entry, the folder " + shownPath(adm) + "; its staged changes and commits on no branch go with it"}
 	}
 	return nil
 }

@@ -312,11 +312,15 @@ To let such a checkout be removed or relocated again:
 3. Delete the `modules` folder in that checkout's own Git folder, which `git rev-parse --git-dir` prints (for a
    worktree it is under the repository's `.git/worktrees/`). `deinit` alone is not enough.
 
-When a worktree's folder is already gone, its Git folder can still keep a submodule's repository. That blocks a
-relocation of the whole repository, and the report names the folders. Move the worktree folder back if it was only moved.
-Otherwise copy what you need from each repository under `.git/worktrees/<name>/modules`, for example with
-`git --git-dir=<that folder> --work-tree=. bundle create <file> --all`, then run `git worktree remove <worktree folder>`
-in the repository (`git worktree unlock` first if it is locked).
+When a worktree's folder is gone, or something else is at its path (an empty folder, leftover files, a clone, another
+worktree), git's entry for the worktree can still keep a submodule's repository. That blocks a relocation of the whole
+repository, and the report names the folders. If the worktree was only moved, move it back, or run
+`git worktree repair <its folder>` in the repository. Otherwise:
+
+1. Copy what you need from each repository under `.git/worktrees/<name>/modules`, for example with
+   `git --git-dir=<that folder> --work-tree=. bundle create <file> --all`.
+2. Delete the entry, the folder `.git/worktrees/<name>`. Its staged changes and commits on no branch go with it.
+   `git worktree remove` does the same only while nothing is at the worktree's path and the entry is not locked.
 
 ## Limitations
 
