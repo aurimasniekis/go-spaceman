@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"io/fs"
@@ -17,6 +18,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/obs"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
+	"github.com/aurimasniekis/go-spaceman/internal/runner"
 )
 
 // Pruning ended instances' folders (ADR-0126). Each launch without an instance ID creates spaces/<space>/instances/<id>,
@@ -24,7 +26,9 @@ import (
 // spaces the node holds a lease of, leaves out the ones its own journal still needs, and asks central about the rest
 // (instance.prune_check, protocol minor 21), since only central knows whether an instance may run again and which
 // transcripts it holds. A folder is deleted only when central says so and the node's own checks agree, under the
-// instance's lock, which a launch takes to journal its run. No answer, an older central or any doubt keeps it.
+// instance's lock, which a launch takes to journal its run. No answer, an older central or any doubt keeps it. So does a
+// run whose program the runner still has live, whatever the journal says of the run, and a runner that can't answer
+// keeps every folder. A live program of this agent that the journal ties to no instance keeps its space's folders.
 //
 // A folder is first renamed to .pruned-<id> beside the others (one step, so a launch never meets a half-deleted folder),
 // then deleted entry by entry on a thread with idle I/O priority, rate limited. Every step is relative to an open folder
@@ -55,6 +59,8 @@ var (
 	instancePruneBudget = 15 * time.Minute
 	// instancePruneAnswer bounds the wait for central's verdict.
 	instancePruneAnswer = 30 * time.Second
+	// instancePruneRunnerWait bounds one question to the runner, which is asked under an instance's lock too.
+	instancePruneRunnerWait = 10 * time.Second
 )
 
 // Why the node itself keeps a folder; central's reasons are proto.PruneKeep*.
@@ -64,6 +70,9 @@ const (
 	keepMemory    = "memory"         // role memory central has not acknowledged
 	keepDream     = "dream"          // transcript bytes a scheduled dream has not read
 	keepNoAnswer  = "no_answer"      // central did not answer for it
+	keepLive      = "live_program"   // the runner has a live program of a run the journal ended
+	keepNoRunner  = "no_runner"      // the runner or the journal can't say which programs are live
+	keepUnmatched = "unmatched"      // a live program of the space that no journaled instance accounts for
 	keepOther     = "other"
 )
 
@@ -167,7 +176,6 @@ func (a *Agent) pruneSpaceInstances(ctx context.Context, spaceID, workdir string
 		log.Warn("instance prune: the space's instances folder cannot be listed", obs.Err(err))
 		return
 	}
-	// What an interrupted pass set aside is finished first: it was already decided.
 	var aside, found []string
 	for _, e := range entries {
 		id, pruned := strings.CutPrefix(e.Name(), prunedPrefix)
@@ -179,6 +187,32 @@ func (a *Agent) pruneSpaceInstances(ctx context.Context, spaceID, workdir string
 			found = append(found, id)
 		}
 	}
+	if len(aside)+len(found) == 0 {
+		return
+	}
+	// The runner is asked before the journal is read: a launch journals its run before it starts the program.
+	live, unmatched, err := a.liveInstances(ctx, spaceID)
+	if err != nil {
+		p.kept[keepNoRunner] += len(aside) + len(found)
+		log.Warn("instance prune: every folder kept, the live programs are not known", obs.Err(err))
+		return
+	}
+	if len(unmatched) > 0 {
+		p.kept[keepUnmatched] += len(aside) + len(found)
+		for _, proc := range unmatched {
+			log.Warn("instance prune: the space's folders are kept, a live program belongs to no journaled instance",
+				slog.String("run.id", proc.Labels["spaceman.run"]), slog.String("terminal.id", proc.ID))
+		}
+		return
+	}
+	// What an interrupted pass set aside is finished first: it was already decided. A live program still holds it back.
+	aside = slices.DeleteFunc(aside, func(name string) bool {
+		if !live[strings.TrimPrefix(name, prunedPrefix)] {
+			return false
+		}
+		p.kept[keepLive]++
+		return true
+	})
 	a.deleteAside(ctx, log, root, aside, p)
 	left := func() int { return instancePruneFolders - p.folders }
 	runs, err := a.j.runs(ctx, false)
@@ -197,6 +231,10 @@ func (a *Agent) pruneSpaceInstances(ctx context.Context, spaceID, workdir string
 		}
 	}
 	found = slices.DeleteFunc(found, func(id string) bool {
+		if busy[id] == "" && live[id] {
+			log.Warn("instance prune: folder kept, an ended run's program is still live", slog.String("instance.id", id))
+			busy[id] = keepLive
+		}
 		if reason := busy[id]; reason != "" {
 			p.kept[reason]++
 			return true
@@ -246,6 +284,37 @@ func (a *Agent) pruneSpaceInstances(ctx context.Context, spaceID, workdir string
 		}
 		a.deleteAside(ctx, log, root, aside, p)
 	}
+}
+
+// liveInstances asks the runner which instances have a live program, by the journal's runs of its terminals, whatever
+// state the journal gives them: a run wrongly marked lost keeps its folder. It fails when the runner or the journal
+// can't answer. unmatched are this agent's live programs that no journaled instance accounts for and that may be of
+// spaceID, by their space label; one without a readable label may be of any space.
+func (a *Agent) liveInstances(ctx context.Context, spaceID string) (live map[string]bool, unmatched []runner.Process, err error) {
+	ctx, cancel := context.WithTimeout(ctx, instancePruneRunnerWait)
+	defer cancel()
+	procs, err := a.o.Runner.List(ctx, map[string]string{"spaceman.managed": "1"}, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	live = map[string]bool{}
+	for _, proc := range procs {
+		id := proc.Labels["spaceman.run"]
+		if proc.State != runner.StateLive || id == "" {
+			continue
+		}
+		r, err := a.j.getRun(ctx, id)
+		switch space := proc.Labels["spaceman.space"]; {
+		case err != nil && !errors.Is(err, sql.ErrNoRows):
+			return nil, nil, err
+		case r.InstanceID != "":
+			live[r.InstanceID] = true
+		case !a.ownsTerminal(proc, id): // another agent's program on a shared core holds nothing back
+		case space == spaceID || !ids.Valid(ids.Space, space):
+			unmatched = append(unmatched, proc)
+		}
+	}
+	return live, unmatched, nil
 }
 
 // openInstances opens spaces/<workdir>/instances, refusing a link at either level (openDir).
@@ -345,6 +414,16 @@ func (a *Agent) setInstanceAside(ctx context.Context, root *os.Root, spaceID str
 	}
 	if pending {
 		return keepPending, nil
+	}
+	live, unmatched, err := a.liveInstances(ctx, spaceID)
+	if err != nil {
+		return keepNoRunner, nil //nolint:nilerr // the runner's silence is a reason to keep, not a failed deletion
+	}
+	if len(unmatched) > 0 {
+		return keepUnmatched, nil // the next pass logs the program
+	}
+	if live[v.InstanceID] {
+		return keepLive, nil
 	}
 	if a.mem.unpublished(ctx, spaceID, v.InstanceID) {
 		return keepMemory, nil
