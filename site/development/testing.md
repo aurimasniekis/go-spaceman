@@ -23,8 +23,8 @@ Go (the version in `go.mod`), Node.js 24, pnpm, and for the end-to-end and real 
 |---|---|---|
 | `ci` | every pull request and push to `main` | lint, vet, sqlc drift, analyzer tests and traceability; race tests; the coverage floor; the login timing comparison (`make test-login-timing`, on its own runner); the web checks and API drift; `make site-verify`; govulncheck and gitleaks |
 | `ci` | pull requests that change `site/`, `docs/`, `web/`, `api/`, `CHANGELOG.md`, the `Makefile`, `ci.yaml` or `scripts/site-affected.sh` (the rule lives in that script), and every push to `main` | the site's axe audit (`make site-a11y`, two shards) |
-| `ci` | nightly | all of the above with the full audit, every fuzz target for 10 minutes, and the browser journey (`make e2e`) |
-| `ci` | manual runs | the pull request jobs with the full audit, and the browser journey (no fuzzing) |
+| `ci` | nightly | all of the above with the full audit, every fuzz target for 10 minutes, the browser journey (`make e2e`), and the deploy smoke scripts with a real herdr-core |
+| `ci` | manual runs | the pull request jobs with the full audit, the browser journey and the deploy smoke scripts with a real herdr-core (no fuzzing) |
 | `release` | `v*` tags and manual runs | vet, race tests, the coverage floor, the login timing comparison, a 10 s fuzz smoke and the full `make site-check`; no archive or image is built until they pass |
 
 Store-backed tests fail when a write transaction holds the write lock for longer than 100 ms (Hallpass HP-DB-004), or
@@ -117,6 +117,46 @@ goes down skips the artifact upload.
 | `make demo` | The scripted end-to-end demonstration ([details](/development/demo)): thirty steps against a real central, two real agents with their own herdr-core cores, devpulse and devmcp, through the browser, the API and the CLI. Stub harness by default; `SPACEMAN_DEMO_REAL=1` makes the Claude Code worker real. |
 | `make screenshots` | Regenerates the documentation screenshots ([details](/development/screenshots)) and audits every captured page with axe (WCAG 2.1 A/AA) in both themes; any violation fails the run |
 | `make site-check` | Builds the site, checks Mermaid diagrams and API reference drift, and audits every site page with axe in both color schemes |
+
+### Deploy smoke scripts
+
+`scripts/systemd-smoke.sh` installs a release archive under systemd in a Debian 13 container and runs the shipped units.
+`scripts/runner-smoke.sh` runs the two-container node example. Both need Docker (`runner-smoke.sh` with the Compose
+plugin) on a Linux host that lets the systemd container remount its own cgroup tree; CI uses `ubuntu-24.04` (amd64).
+
+Without a real herdr-core they use a stand-in and skip the checks that a run survives the agent and a core crash, and
+the last line says so: `PASS (without a real herdr-core: …)`. With one they end in `PASS (with a real herdr-core)`.
+`SM_SMOKE_REQUIRE_HC=1` fails the run without one, as CI does nightly and on manual runs.
+
+The core is the static Linux herdr-core of the version CI pins (`HC_VERSION` and `HC_SHA256` in
+`.github/workflows/ci.yaml`). On amd64:
+
+```sh
+mkdir hc && cd hc
+curl -fsSLO https://releases.herdr.dev/core/0.1.17/herdr-core-linux-x86_64.tar.gz
+echo "82ec44043f6894bfdb716b979b87cda43fd7fa46b0104e7b7bd93e64d1a9b877  herdr-core-linux-x86_64.tar.gz" | sha256sum -c -
+tar -xzf herdr-core-linux-x86_64.tar.gz herdr-core
+export SM_SMOKE_HC="$PWD/herdr-core" SM_SMOKE_REQUIRE_HC=1
+cd ..
+scripts/runner-smoke.sh    # builds the agent image from the checkout
+scripts/systemd-smoke.sh   # builds the release archive from the checkout (needs Go)
+```
+
+To check a released version, give each script the published artifact; it then builds no SpaceMan binary. For v0.1.31,
+with the same two variables set:
+
+```sh
+url=https://github.com/aurimasniekis/go-spaceman/releases/download/v0.1.31
+curl -fsSLO "$url/spaceman_0.1.31_linux_amd64.tar.gz"
+curl -fsSLO "$url/SHA256SUMS"
+sha256sum -c --ignore-missing SHA256SUMS
+scripts/systemd-smoke.sh spaceman_0.1.31_linux_amd64.tar.gz
+scripts/runner-smoke.sh docker.io/aurimasniekis/spaceman-agent:0.1.31
+```
+
+The scripts, the Compose file and the example configuration still come from the checkout. `systemd-smoke.sh` also
+requires the archive's units to equal the checkout's `deploy/systemd`. When a later change to a unit breaks that, check
+out the release's tag and copy the newer `scripts/systemd-smoke.sh` into it.
 
 ### A fast loop for one spec
 
