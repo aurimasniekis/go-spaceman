@@ -82,9 +82,10 @@ func entryWorktree(adm string) (folder string, there bool) {
 	if err != nil {
 		return "", false
 	}
-	// As git reads it: without space at the end, and a relative path starts at the entry. The paths are not cleaned
-	// before they are used, because ".." after a symbolic link is another folder than the cleaned path says.
-	folder, ok := strings.CutSuffix(strings.TrimRight(link, " \t\r\n\v\f"), "/.git")
+	// Only the line ending is dropped (readGitLink), so a trailing space, tab, \v or \f means "not there". A relative
+	// path starts at the entry. The paths are not cleaned before they are used, because ".." after a symbolic link is
+	// another folder than the cleaned path says.
+	folder, ok := strings.CutSuffix(link, "/.git")
 	if !ok || folder == "" || strings.Contains(folder, "\n") { // git's listing can't show a path of several lines
 		return "", false
 	}
@@ -132,7 +133,7 @@ func shownPath(p string) string {
 // goneSubmodules refuses a repository with an entry of a worktree that is not there (entryWorktree) but still keeps a
 // submodule's repository: it can hold commits that exist nowhere else, and submodules() never sees it. A worktree that is
 // there is judged by submodules() when it is checked. The way out differs from submoduleUnknown's, which needs the
-// folder. It deletes the entry itself: "git worktree remove" refuses while anything else is at the worktree's path.
+// folder: the kept repositories are moved out of the space, so nothing is deleted.
 func (g *projectGit) goneSubmodules(ctx context.Context, dir string) error {
 	common, err := strictGit(ctx, g, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
@@ -166,8 +167,9 @@ func (g *projectGit) goneSubmodules(ctx context.Context, dir string) error {
 		return &submoduleError{"git keeps a submodule's repository of a worktree in " + shownPath(kept) +
 			", which may hold commits that exist nowhere else, but " + why +
 			". If the worktree was only moved, move it back, or run \"git worktree repair <its folder>\" in the repository." +
-			" Otherwise copy what you need from there (\"git --git-dir=<that submodule's folder under modules> --work-tree=. bundle create <file> --all\")," +
-			" then delete git's entry, the folder " + shownPath(adm) + "; its staged changes and commits on no branch go with it"}
+			" Otherwise move that folder out of the space (\"mv " + shownPath(kept) + " <a new folder outside the space>\")." +
+			" Nothing is deleted: each submodule's repository stays readable there (\"git --git-dir=<that folder>/<submodule> --work-tree=.\")." +
+			" A relocation does not carry the gone worktree's own staged changes"}
 	}
 	return nil
 }

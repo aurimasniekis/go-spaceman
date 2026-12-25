@@ -8555,7 +8555,9 @@
        `modules` folder in the work tree's Git folder, refuses the removal (`untracked`) and the export, and is an error
        of the repository or worktree in the report, which blocks a relocation. Cached counts of such a worktree are
        dropped when a refresh finds it. The reason names the way out (push the work, `git submodule deinit --all`,
-       delete the `modules` folder of that checkout's Git folder). The check and the snapshot's `git add` are separate
+       delete the `modules` folder of that checkout's Git folder). A worktree that is not at its folder any more but whose
+       entry keeps a submodule's repository is refused too, and there the way out deletes nothing: move that `modules`
+       folder out of the space. The check and the snapshot's `git add` are separate
        steps, so the check holds for the folder as it was read; a relocation stops the space's runs first. Tested
        (simulated): `internal/agent` `TestStrictGitStaysOutOfSubmodules`, `TestCachedCleanWorktreeWithSubmodule`,
        `TestRemoveWorktreeAfterSubmoduleCleanedUp`,

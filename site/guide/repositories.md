@@ -317,12 +317,17 @@ To let such a checkout be removed or relocated again:
 When a worktree's folder is gone, or something else is at its path (an empty folder, leftover files, a clone, another
 worktree), git's entry for the worktree can still keep a submodule's repository. That blocks a relocation of the whole
 repository, and the report names the folders. If the worktree was only moved, move it back, or run
-`git worktree repair <its folder>` in the repository. Otherwise:
+`git worktree repair <its folder>` in the repository. Otherwise move the `modules` folder the report names
+out of the space, to a folder that doesn't exist yet:
 
-1. Copy what you need from each repository under `.git/worktrees/<name>/modules`, for example with
-   `git --git-dir=<that folder> --work-tree=. bundle create <file> --all`.
-2. Delete the entry, the folder `.git/worktrees/<name>`. Its staged changes and commits on no branch go with it.
-   `git worktree remove` does the same only while nothing is at the worktree's path and the entry is not locked.
+```sh
+mv '<repository>/.git/worktrees/<name>/modules' <a new folder outside the space>
+```
+
+Nothing is deleted. Each submodule's repository stays readable there, with its stashes, staged changes and unpushed
+commits: `git --git-dir=<that folder>/<submodule> --work-tree=. log --all`. A relocation does not carry the gone
+worktree's own staged changes. A worktree that is locked and missing, or whose `.git` file is broken, can still block
+the relocation by itself; the report then says why.
 
 ## Limitations
 

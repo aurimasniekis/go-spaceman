@@ -477,12 +477,13 @@ func TestGoneWorktreeWithSubmodule(t *testing.T) {
 	for name, tc := range map[string]struct {
 		arrange func(t *testing.T, e *unpushedSub)
 		want    string // in the reason; the worktree's folder, quoted, when empty
+		then    string // what still refuses the export after the way out: something about the worktree itself
 	}{
 		"folder deleted": {arrange: func(t *testing.T, e *unpushedSub) { e.deleteFolder(t) }},
 		"locked": {arrange: func(t *testing.T, e *unpushedSub) {
 			gitRun(t, e.repo, "worktree", "lock", e.wt)
 			e.deleteFolder(t)
-		}},
+		}, then: "no such file or directory"},
 		"empty folder": {arrange: func(t *testing.T, e *unpushedSub) {
 			e.deleteFolder(t)
 			mkdir(t, e.wt)
@@ -503,7 +504,7 @@ func TestGoneWorktreeWithSubmodule(t *testing.T) {
 		"another worktree at the folder": {arrange: func(t *testing.T, e *unpushedSub) { e.takeFolder(t) }},
 		"a .git file that names nothing": {arrange: func(t *testing.T, e *unpushedSub) {
 			writeFile(t, filepath.Join(e.wt, ".git"), "gitdir: "+e.adm+"-x\n")
-		}},
+		}, then: "not a git repository"},
 		"a path with a space": {arrange: func(t *testing.T, e *unpushedSub) {
 			e.gitdir(t, "/gone for good/.git\n")
 		}, want: "'/gone for good'"},
@@ -517,7 +518,11 @@ func TestGoneWorktreeWithSubmodule(t *testing.T) {
 		"only a newline":         {arrange: func(t *testing.T, e *unpushedSub) { e.gitdir(t, "\n") }, want: noFolder},
 		"only a space":           {arrange: func(t *testing.T, e *unpushedSub) { e.gitdir(t, " \n") }, want: noFolder},
 		"a path of two lines":    {arrange: func(t *testing.T, e *unpushedSub) { e.gitdir(t, "/a\nb/.git\n") }, want: noFolder},
-		"not the path of a .git": {arrange: func(t *testing.T, e *unpushedSub) { e.gitdir(t, e.wt+"\n") }, want: noFolder},
+		"not the path of a .git": {arrange: func(t *testing.T, e *unpushedSub) { e.gitdir(t, e.wt+"\n") }, want: noFolder, then: "submodule lib"},
+		"a trailing space":       {arrange: func(t *testing.T, e *unpushedSub) { e.gitdir(t, e.wt+"/.git \n") }, want: noFolder},
+		"a trailing tab":         {arrange: func(t *testing.T, e *unpushedSub) { e.gitdir(t, e.wt+"/.git\t\n") }, want: noFolder},
+		"a trailing \\v":         {arrange: func(t *testing.T, e *unpushedSub) { e.gitdir(t, e.wt+"/.git\v\n") }, want: noFolder},
+		"a trailing \\f":         {arrange: func(t *testing.T, e *unpushedSub) { e.gitdir(t, e.wt+"/.git\f\n") }, want: noFolder},
 		"no gitdir file": {arrange: func(t *testing.T, e *unpushedSub) {
 			if err := os.Remove(filepath.Join(e.adm, "gitdir")); err != nil {
 				t.Fatal(err)
@@ -534,7 +539,7 @@ func TestGoneWorktreeWithSubmodule(t *testing.T) {
 			if want == "" {
 				want = "'" + e.wt + "'"
 			}
-			for _, want := range []string{want, "worktree repair", "'" + e.adm + "/modules'", "the folder '" + e.adm + "'"} {
+			for _, want := range []string{want, "worktree repair", "mv '" + e.adm + "/modules' "} {
 				if !strings.Contains(rc.Error, want) {
 					t.Fatalf("the reason must have %q: %q", want, rc.Error)
 				}
@@ -551,26 +556,98 @@ func TestGoneWorktreeWithSubmodule(t *testing.T) {
 				t.Fatalf("the export must refuse for the same reason: %v", err)
 			}
 
-			// The way out, with the paths as printed: the commit can be copied out, and then the entry deleted.
-			printed := func(before string) string {
-				_, rest, _ := strings.Cut(rc.Error, before)
-				p, _, ok := strings.Cut(strings.TrimPrefix(rest, "'"), "'")
-				if !ok {
-					t.Fatalf("no path after %q: %q", before, rc.Error)
-				}
-				return "'" + p + "'"
+			// The way out, as printed: the folder is moved out of the space, and nothing of it is lost.
+			moved := filepath.Join(t.TempDir(), "kept")
+			sh(t, e.repo, printedMove(t, rc.Error, moved))
+			if got := gitRun(t, e.repo, "--git-dir="+moved+"/lib", "--work-tree=.", "log", "-1", "--format=%H"); got != e.commit {
+				t.Fatalf("the moved repository lacks the commit: %s", got)
 			}
-			bundle := filepath.Join(t.TempDir(), "b")
-			sh(t, e.repo, "git --git-dir="+printed("of a worktree in ")+"/lib --work-tree=. bundle create '"+bundle+"' --all")
-			if heads := gitRun(t, e.repo, "bundle", "list-heads", bundle); !strings.Contains(heads, e.commit) {
-				t.Fatalf("the bundle lacks the commit: %s", heads)
-			}
-			sh(t, e.repo, "rm -r "+printed("git's entry, the folder "))
-			if err := e.export(t); err != nil { // it inspects the repository first
+			err := e.export(t) // it inspects the repository first
+			switch {
+			case tc.then == "" && err != nil:
 				t.Fatalf("after the way out: %v", err)
+			case tc.then != "" && (err == nil || !strings.Contains(err.Error(), tc.then)):
+				t.Fatalf("after the way out, want the worktree's own refusal %q: %v", tc.then, err)
+			}
+			if rc := e.g.inspectRepo(ctx, e.space, "repos/api"); strings.Contains(rc.Error, e.adm) {
+				t.Fatalf("still refused for the kept folder: %q", rc.Error)
 			}
 		})
 	}
+}
+
+// printedMove is the "mv" command of a reason, with the new folder to put there.
+func printedMove(t *testing.T, reason, to string) string {
+	t.Helper()
+	_, rest, _ := strings.Cut(reason, `("mv `)
+	from, _, ok := strings.Cut(rest, ` <a new folder outside the space>")`)
+	if !ok {
+		t.Fatalf("no move command: %q", reason)
+	}
+	return "mv " + from + " '" + to + "'"
+}
+
+// Moving the kept folder away loses nothing of the submodule's repository: stashes, staged changes and unpushed commits.
+func TestGoneWorktreeKeptFolderMovedAway(t *testing.T) {
+	e := newUnpushedSub(t)
+	sub := filepath.Join(e.wt, "lib")
+	for _, name := range []string{"first", "second"} {
+		writeFile(t, filepath.Join(sub, "new.txt"), name+"\n")
+		gitRun(t, sub, "stash", "push", "-q", "-m", name)
+	}
+	writeFile(t, filepath.Join(sub, "staged.txt"), "staged\n")
+	gitRun(t, sub, "add", "staged.txt")
+	stashes := gitRun(t, sub, "stash", "list", "--format=%H %gs")
+	e.deleteFolder(t)
+
+	moved := filepath.Join(t.TempDir(), "kept")
+	sh(t, e.repo, printedMove(t, e.g.inspectRepo(context.Background(), e.space, "repos/api").Error, moved))
+	kept := func(args ...string) string {
+		return gitRun(t, e.repo, append([]string{"--git-dir=" + moved + "/lib", "--work-tree=."}, args...)...)
+	}
+	if got := kept("stash", "list", "--format=%H %gs"); got != stashes || strings.Count(got, "\n") != 1 {
+		t.Fatalf("stashes: %q, want %q", got, stashes)
+	}
+	if got := kept("show", ":staged.txt"); got != "staged" {
+		t.Fatalf("staged file: %q", got)
+	}
+	if got := kept("rev-parse", "HEAD"); got != e.commit {
+		t.Fatalf("unpushed commit: %q, want %q", got, e.commit)
+	}
+	if err := e.export(t); err != nil {
+		t.Fatalf("after the way out: %v", err)
+	}
+}
+
+// Anything but folders counts as something to keep, and so does what can't be read.
+func TestHoldsNoFile(t *testing.T) {
+	dir := t.TempDir()
+	if !holdsNoFile(filepath.Join(dir, "missing")) || !holdsNoFile(dir) {
+		t.Fatal("nothing there must hold no file")
+	}
+	t.Run("symbolic link", func(t *testing.T) {
+		at := t.TempDir()
+		if err := os.Symlink(t.TempDir(), filepath.Join(at, "link")); err != nil {
+			t.Fatal(err)
+		}
+		if holdsNoFile(at) || holdsNoFile(filepath.Join(at, "link")) {
+			t.Fatal("a symbolic link must count")
+		}
+	})
+	t.Run("unreadable folder", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root reads every folder")
+		}
+		at := t.TempDir()
+		closed := filepath.Join(at, "closed")
+		if err := os.Mkdir(closed, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(closed, 0o700) }) //nolint:gosec // a test folder
+		if holdsNoFile(at) {
+			t.Fatal("an unreadable folder must count")
+		}
+	})
 }
 
 // The other way out: "git worktree repair" finds a worktree that was only moved, or whose gitdir file was emptied, and
