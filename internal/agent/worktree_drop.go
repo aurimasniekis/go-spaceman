@@ -68,9 +68,9 @@ func dropGoneWorktree(ctx context.Context, g *projectGit, space, repo, name stri
 }
 
 // ordinaryState are the names in a worktree's entry that hold no work of their own (the index and refs are looked into).
-// REBASE_HEAD (left by a rebase that stopped at a conflict and was finished) and TAG_EDITMSG (left by a tag) stay after
-// their operation has ended, so they are allowed too. A rebase still in progress has its rebase-merge or rebase-apply
-// folder, which operationState refuses. Any other name keeps the entry: an operation in progress, a submodule's repository
+// REBASE_HEAD (left when the last commit of a rebase stopped at a conflict or an edit, and the rebase was then finished) and
+// TAG_EDITMSG (left by a tag that failed) stay after their operation has ended, so they are allowed too. A rebase still in
+// progress has its rebase-merge or rebase-apply folder, which operationState refuses. Any other name keeps the entry: an operation in progress, a submodule's repository
 // (modules), a lock, or something this list does not know.
 var ordinaryState = []string{"HEAD", "ORIG_HEAD", "FETCH_HEAD", "AUTO_MERGE", "COMMIT_EDITMSG", "MERGE_RR", "REBASE_HEAD", "TAG_EDITMSG", "commondir", "gitdir", "index", "logs", "refs"}
 
