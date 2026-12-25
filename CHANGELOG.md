@@ -6,11 +6,18 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+## [0.1.32] - 2026-12-25
+
+This release keeps the conversation of runs interrupted or parked in their first turn, lets finished worktrees of
+squash-merged pull requests be removed, keeps an open terminal dialog across a restart of the node agent, guards worktrees
+and instance folders better and hardens the node's Git calls. **Upgrade central and the node agents, central first:** many
+fixes need the upgraded agents; the entries say which work with central upgraded alone. There are two central database
+migrations, 0084 (`merged_pull_requests`) and 0085 (`runs.worked`), no journal migration and no new node protocol minor
+(still 21, as in v0.1.31). The steps, and what to check in repositories' Git settings first, are in
+[Upgrade and rollback](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/upgrade.md#version-notes-v0132).
+
 ### Added
 
-- **A drain shows in a node's state.** The node in the API has `effective_state`: `draining` for an active node with a
-  drain, otherwise the same as `state`. `spaceman node list` shows it in the STATE column. `state` and `drain` are
-  unchanged.
 - **A herdr-core outside the runner host's unit is reported (ADR-0127).** After `hc server restart` run by hand, the core
   runs outside the unit's sandbox and limits, and new runs can too, depending on which holder starts them. The runner host
   now logs a warning, and the **Nodes** page shows the node's runner in red. Nothing is stopped or moved. The holder that
@@ -19,6 +26,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   in the runner host's log starts when the runner host is restarted, which ends the node's runs, so it can wait.
   [Node operations](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/nodes.md#restarts) no longer
   calls `hc server restart` harmless there and says what to do instead.
+- **A drain shows in a node's state.** The node in the API has `effective_state`: `draining` for an active node with a
+  drain, otherwise the same as `state`. `spaceman node list` shows it in the STATE column. `state` and `drain` are
+  unchanged.
 
 ### Changed
 
@@ -35,22 +45,43 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
-- **A restart of the node agent no longer forgets an open terminal dialog (ADR-0102, security-relevant).** A run that
-  outlives the agent is reported as `blocked_on_dialog` again at once, after a reconnect too, and safe input still does
-  not go into the dialog. The node reads the screen of every run it finds running at start, and until it has, safe input
-  to that run is refused as busy and sent later. The node lets input through again about 10 seconds after its start. A
-  waiting message still arrives later than that: it can take a minute or more, and up to 5 minutes for a run in error,
-  because central spaces its retries. A screen read has a time limit, and after repeated failed reads the hold ends.
-  A person's input and a takeover work as before. Upgrade the node agent.
-- **Refusals and git errors no longer show credentials from a URL.** The same applies to the output of a KB's check.
-  A relocation never writes a URL that could not be shown as a remote's address: it leaves that remote out and says so
-  in a warning, and a clone with a repository's SpaceMan key keeps the configured URL.
-- **Hardening of the node's Git calls (security-relevant).** The node's fetches no longer recurse into submodules, and
-  the check of a repository's own Git configuration refuses settings that weaken TLS, plain or for one URL:
-  verification switched off, another certificate authority or TLS backend, a cipher list, or a version older than TLS
-  1.2. `http.proxy` and `http.extraHeader` stay allowed. A repository that has such a setting in its `.git/config` is
-  refused until it is removed; a private CA belongs in the node's own Git configuration. A failed listing of a remote now
-  says that listings use only the node's own Git configuration. Upgrade the node agent.
+- **An open terminal dialog is kept across a restart of the node agent (ADR-0102, security-relevant).** A run that outlives
+  the agent is reported as `blocked_on_dialog` again at once, after a reconnect too, and safe input does not go into the
+  dialog. The node reads the screen of every run it finds running at start, and until it has, safe input to that run is
+  refused as busy and sent later. The node lets input through again about 10 seconds after its start. A waiting message
+  still arrives later than that: it can take a minute or more, and up to 5 minutes for a run in error, because central
+  spaces its retries. A screen read has a time limit, and after repeated failed reads the hold ends. A person's input and a
+  takeover work as before. Needs upgraded node agents.
+- **A run interrupted in its first turn keeps its conversation when it comes back (ADR-0127).** A drain with `park` or a restart
+  that interrupted a worker in the middle of its first turn brought it back in a new session with its original prompt: SpaceMan
+  resumed a session only after a finished turn, and a worker does its whole task in one. Runs stopped by a drain or a restart, and
+  worker and diagnostic runs stopped by a restart of the node agent, now resume their conversation. A control that SpaceMan's supervisor starts
+  again (not through a drain or a planned restart) still resumes only after a finished turn. For Claude Code this works with central upgraded alone.
+- **A run parked at a usage limit in its first turn keeps its conversation (ADR-0079).** Without an account switch, it came
+  back in a new session with its original prompt. Two cases still do in the first turn: the fresh retry after a failed resume,
+  and a run started fresh because its space had moved to another node. Each loses its conversation when it reaches a usage
+  limit before finishing a turn. Control's message for a fresh session no longer says "it had no finished turn". Works with
+  central upgraded alone.
+- **A resumed run that crashes later is no longer taken for a failed resume (ADR-0079).** A worker that had worked for hours
+  in its first turn and then exited was started again in a fresh session, and control was told that resuming failed. Now only a
+  run that ends without ever having reported `working` gets that one fresh retry. Central records this from the upgrade
+  on: for a run that is live during it, only a `working` status it has then or reports later counts. Central migration
+  0085 (`runs.worked`); works with central upgraded alone.
+- **A run resumed after a restart or drain is told that a running command was cut off**, and to check what it did before
+  running it again. Works with central
+  upgraded alone.
+- **A run that comes back without its conversation is told so, and so is control.** Its prompt says that earlier work may be in
+  its worktree, and control's message says that the conversation is gone and why. Central's log line "parked run resumed" said
+  `fresh: false` for such a run; `fresh` is now right, and `relocated` says whether the space moved node. Works with central
+  upgraded alone.
+- **Codex runs can be resumed (ADR-0127).** The node never learned a Codex run's session ID, so a Codex run always came back
+  in a new session. It now reads the ID from the session files Codex writes. Needs upgraded node agents, and only runs
+  started or still working after the upgrade have one. Not yet tried with a real Codex.
+- **A replacement control that never started no longer ends a parked control's wait (ADR-0079).** "Restart now" on a
+  replacement that was still starting counted it as having run, so the parked session was lost if the relaunch failed
+  too. A control that ran, was lost and then stopped now counts as having run.
+- **Control is no longer told that a refused run stays idle when a node drain or a restart brings it back (ADR-0111).**
+  The message says the run restarts by itself, and no longer suggests relaunching it.
 - **A relaunch after a deleted worktree folder gets a checkout again.** The node reused git's entry for the folder
   without looking whether the folder was there, so the run started with nothing checked out. It now drops that one entry
   and checks the branch out again, also when the earlier bug left an empty folder there. A folder moved by hand looks
@@ -65,35 +96,12 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   commits) of another worktree that had been moved by hand. Stale entries of worktrees deleted by hand now stay until they
   are removed or git prunes them itself. The check of a knowledge base proposal no longer runs it either. Needs upgraded
   node agents.
-- **A run parked at a usage limit in its first turn keeps its conversation (ADR-0079).** Without an account switch, it came
-  back in a new session with its original prompt. Control's message for a fresh session no longer says "it had no finished turn".
-- **A resumed run that crashes later is no longer taken for a failed resume (ADR-0079).** A worker that had worked for hours
-  in its first turn and then exited was started again in a fresh session, and control was told that resuming failed. Now only a
-  run that ends without ever having reported `working` gets that one fresh retry. Central migration 0085 (`runs.worked`).
-- **A run resumed after a restart or drain is told that a running command was cut off**, and to check what it did before
-  running it again.
-- **A run interrupted in its first turn keeps its conversation when it comes back (ADR-0127).** A drain with `park` or a restart
-  that interrupted a worker in the middle of its first turn brought it back in a new session with its original prompt: SpaceMan
-  resumed a session only after a finished turn, and a worker does its whole task in one. Runs stopped by a drain or a restart, and
-  worker and diagnostic runs stopped by a restart of the node agent, now resume their conversation. A control that SpaceMan's supervisor starts
-  again (not through a drain or a planned restart) still resumes only after a finished turn. For Claude Code this works with central upgraded alone.
-- **Codex runs can be resumed (ADR-0127).** The node never learned a Codex run's session ID, so a Codex run always came back
-  in a new session. It now reads the ID from the session files Codex writes. Needs upgraded node agents, and only runs
-  started or still working after the upgrade have one. Not yet tried with a real Codex.
-- **A run that comes back without its conversation is told so, and so is control.** Its prompt says that earlier work may be in
-  its worktree, and control's message says that the conversation is gone and why. Central's log line "parked run resumed" said
-  `fresh: false` for such a run; `fresh` is now right, and `relocated` says whether the space moved node. Works with central
+- **Repeated `spaceman_worktrees_prune` calls no longer pick the same worktrees.** A worktree whose removal is still
+  pending is left out, refused ones come after the others and take turns, and one whose folder is already gone counts as
+  removed instead of answering `git_error` (not one that was moved, renamed or locked). Already-gone folders need upgraded node agents; the rest works with central
   upgraded alone.
-- The node agent's log line "input not delivered" now has a `cause` when the refusal is `send failed`: a fixed name or
-  herdr-core's error kind. Such a message notice was not lost before either: it is sent again.
-- **Hardening of the check for pushed work (ADR-0107, security-relevant).** When the node asks a repository's configured
-  URL what the remote holds (worktree removal and prune, the merged pull request check and the repository report), only
-  the node's own Git configuration applies, no longer the repository's; the configuration check refuses more connection
-  settings in a repository. A setting these requests need must be in the node's Git configuration: one kept only in a
-  repository's `.git/config`, or under `includeIf "gitdir:…"`, no longer applies to them. Upgrade the node agent.
-- **The node agent also asks the runner before it deletes an ended instance's folder (ADR-0126).** The deletion went by
-  the node's journal and central, so a run wrongly recorded as ended could have lost its folder under its program. The
-  node now keeps the folder of every run that the runner lists with a live program, and every folder while the runner
+- **The node agent also asks the runner before it deletes an ended instance's folder (ADR-0126).** Besides the node's
+  journal and central, the node now goes by the runner: it keeps the folder of every run that the runner lists with a live program, and every folder while the runner
   or the journal can't answer. A live program of this agent that the journal ties to no instance keeps its space's
   folders. This is a second safeguard: the runner lists only the programs of the core the node is connected to (see the
   next entry for runs of another core). Upgrade the node agent.
@@ -103,23 +111,32 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   then have taken their folders. A run of another core whose end that core never reported now keeps its instance's folder
   for as long as the node's journal keeps ended runs (`journal_retention`, 30 days by default), and the pass logs a
   warning. Stop any program still running on the old core. Upgrade the node agent.
+- **A node agent's start no longer logs one info line per old run** that central will not store a recording of. It logs
+  one line with their number; the line for each run is at debug level. Needs upgraded node agents.
+- The node agent's log line "input not delivered" now has a `cause` when the refusal is `send failed`: a fixed name or
+  herdr-core's error kind. Such a message notice was not lost before either: it is sent again.
+- **Opening the custom terminal size dialog no longer bounces focus back to the size button.** A key pressed at that
+  moment, such as Escape, went to the button and was lost.
 - `scripts/systemd-smoke.sh` with `SM_SMOKE_HC` stopped at its core-crash check, because the test container has no
   `kill` program. Its core-crash check now proves that the runner host brought the core back, which it did not before.
   CI runs both deploy smoke scripts with a real herdr-core nightly and on manual runs, and fails there without one. No
   change to the released binaries or units.
-- **A node agent's start no longer logs one info line per old run** that central will not store a recording of. It logs
-  one line with their number; the line for each run is at debug level. Needs upgraded node agents.
-- **Repeated `spaceman_worktrees_prune` calls no longer pick the same worktrees.** A worktree whose removal is still
-  pending is left out, refused ones come after the others and take turns, and one whose folder is already gone counts as
-  removed instead of answering `git_error` (not one that was moved, renamed or locked). Already-gone folders need upgraded node agents; the rest works with central
-  upgraded alone.
-- **A replacement control that never started no longer ends a parked control's wait (ADR-0079).** "Restart now" on a
-  replacement that was still starting counted it as having run, so the parked session was lost if the relaunch failed
-  too. A control that ran, was lost and then stopped now counts as having run.
-- **Opening the custom terminal size dialog no longer bounces focus back to the size button.** A key pressed at that
-  moment, such as Escape, went to the button and was lost.
-- **Control is no longer told that a refused run stays idle when a node drain or a restart brings it back (ADR-0111).**
-  The message says the run restarts by itself, and no longer suggests relaunching it.
+
+### Security
+
+- **Credentials in URLs are hidden in refusals and Git errors,** and in the output of a knowledge base's check. A
+  relocation leaves out a remote whose URL can't be shown, with a warning, and a clone with a repository's SpaceMan key
+  keeps the configured URL. Needs upgraded node agents.
+- **Hardening of the node's Git calls (security-relevant).** The node's fetches don't recurse into submodules, and a
+  repository whose own `.git/config` has a setting that weakens TLS is refused until the setting is removed
+  ([which settings](https://github.com/aurimasniekis/go-spaceman/blob/main/site/guide/repositories.md)). `http.proxy` and
+  `http.extraHeader` stay allowed; a private CA belongs in the node's own Git configuration. A failed listing of a remote
+  says that listings use only the node's own Git configuration. Needs upgraded node agents.
+- **Hardening of the check for pushed work (ADR-0107, security-relevant).** When the node asks a repository's configured
+  URL what the remote holds (worktree removal and prune, the merged pull request check and the repository report), only
+  the node's own Git configuration applies, and the configuration check refuses more connection settings in a repository.
+  A setting these requests need must be in the node's Git configuration: one kept only in a repository's `.git/config`,
+  or under `includeIf "gitdir:…"`, does not apply to them. Needs upgraded node agents.
 
 ## [0.1.31] - 2026-12-23
 
@@ -3591,7 +3608,8 @@ First release candidate (pre-release; not production-ready, see docs/RELEASE_REA
 - Product contract (`docs/GOAL.md`), architectural decisions, execution plan, requirement traceability matrix and verified dependency
   contracts for herdr-core, Pulse, go-pulse-github, Porch, Hallpass, Claude Code and Codex.
 
-[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.31...HEAD
+[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.32...HEAD
+[0.1.32]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.31...v0.1.32
 [0.1.31]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.30...v0.1.31
 [0.1.30]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.29...v0.1.30
 [0.1.29]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.28...v0.1.29
