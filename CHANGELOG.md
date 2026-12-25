@@ -34,7 +34,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
-- **Refusals and git errors no longer show credentials from a URL.**
+- **Refusals and git errors no longer show credentials from a URL.** The same applies to the output of a KB's check.
+  A relocation never writes a URL that could not be shown as a remote's address: it leaves that remote out and says so
+  in a warning, and a clone with a repository's SpaceMan key keeps the configured URL.
 - **Hardening of the node's Git calls (security-relevant).** The node's fetches no longer recurse into submodules, and
   the check of a repository's own Git configuration refuses settings that weaken TLS, plain or for one URL:
   verification switched off, another certificate authority or TLS backend, a cipher list, or a version older than TLS

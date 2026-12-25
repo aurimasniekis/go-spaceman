@@ -67,6 +67,11 @@ func TestRedactText(t *testing.T) {
 		"get https://host.example/pkg@v1.2.3: 404":       "get <not shown>: 404",
 		"'zzuser:zzpass@host.example:o' failed":          "'<not shown>' failed",
 		"zzuser%3azzpass%40host.example failed":          "<not shown> failed",
+		// A URL ends where its word does, at an ASCII space.
+		"'https://zzuser:zz\xc2\xa0zz@host.example/o' failed":     "'https://host.example/o' failed",
+		"'https://zzuser:zz\xe2\x80\x83zz@host.example/o' failed": "'https://host.example/o' failed",
+		"'https://zzuser:zz\xc2\x85zz@host.example/o' failed":     "'<not shown>' failed",
+		"'https://zzuser:zz\vzz@host.example/o' failed":           "'<not shown>' failed",
 		// Text without a URL stays.
 		"git@host.example: Permission denied (publickey).": "git@host.example: Permission denied (publickey).",
 		"pathspec 'src/@types/x' did not match: 100%":      "pathspec 'src/@types/x' did not match: 100%",

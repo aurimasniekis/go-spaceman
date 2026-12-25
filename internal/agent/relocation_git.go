@@ -615,7 +615,7 @@ func (g *projectGit) cloneRepo(ctx context.Context, space string, rr proto.Reloc
 			}
 		}
 	}
-	if from.URL == memory.NotShown {
+	if !usableURL(from.URL) {
 		return proto.PreparedRepo{}, fmt.Errorf("the URL of %s's remote %s could not be carried without risking a credential in it; set a URL without credentials on the source", rr.Path, from.Name)
 	}
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
@@ -630,8 +630,12 @@ func (g *projectGit) cloneRepo(ctx context.Context, space string, rr proto.Reloc
 	if err := g.cloneWith(ctx, space, src, append(args, "--", from.URL, dir)); err != nil {
 		return proto.PreparedRepo{}, fmt.Errorf("clone %s: %w", rr.Path, sshError(err, keyed))
 	}
+	var left []string
 	for _, r := range rr.Remotes {
 		switch {
+		case !usableURL(r.URL):
+			// A keyed clone's own remote keeps the configured URL it was cloned from.
+			left = append(left, leftOut(rr.Path, r.Name, r.Name == from.Name))
 		case r.Name != from.Name:
 			if _, err := g.run(ctx, dir, "remote", "add", r.Name, r.URL); err != nil {
 				return proto.PreparedRepo{}, err
@@ -670,8 +674,22 @@ func (g *projectGit) cloneRepo(ctx context.Context, space string, rr proto.Reloc
 	// The key is only ever used with the URL cloned from; a pull is pinned to it too (see pullLFS).
 	warnings := g.pullLFS(ctx, rr.Path, dir, wdirs, src, from.URL)
 	pr, err := g.prepared(ctx, rr.Path, dir, false, len(rr.Worktrees))
-	pr.Warnings = warnings
+	pr.Warnings = append(left, warnings...)
 	return pr, err
+}
+
+// usableURL reports whether the URL of a relocated remote may be given to git. The source reports memory.NotShown for a
+// URL it could not show without risking a credential: that text is no address and is never written as one.
+func usableURL(url string) bool { return url != memory.NotShown }
+
+// leftOut is the warning for a remote whose URL was not carried. kept: the destination has the remote anyway, with the
+// configured URL it was cloned from.
+func leftOut(repoPath, remote string, kept bool) string {
+	what := "the remote is left out"
+	if kept {
+		what = "the remote keeps the configured URL"
+	}
+	return clipMiddle(memory.RedactText(fmt.Sprintf("%s: the URL of remote %s could not be carried without risking a credential in it; %s", repoPath, remote, what)), 1500)
 }
 
 // relocSource is the configured repository whose SpaceMan SSH key a relocated repository clones with, and whether it has one.
@@ -845,9 +863,14 @@ func (g *projectGit) restoreRepo(ctx context.Context, space string, ex proto.Exp
 		}
 	}()
 	var originURL string
+	var left []string
 	for _, r := range ex.Remotes {
 		if originURL == "" || r.Name == "origin" {
 			originURL = r.URL
+		}
+		if !usableURL(r.URL) {
+			left = append(left, leftOut(ex.Path, r.Name, false))
+			continue
 		}
 		if _, err := g.run(ctx, dir, "remote", "add", r.Name, r.URL); err != nil {
 			return proto.PreparedRepo{}, err
@@ -889,9 +912,12 @@ func (g *projectGit) restoreRepo(ctx context.Context, space string, ex proto.Exp
 		return proto.PreparedRepo{}, err
 	}
 	// An exported repository carries no configured source: the node's own Git authentication downloads LFS files.
+	if !usableURL(originURL) {
+		originURL = ""
+	}
 	warnings := g.pullLFS(ctx, ex.Path, dir, wdirs, proto.RepoSource{}, originURL)
 	pr, err := g.prepared(ctx, ex.Path, dir, true, len(ex.Worktrees))
-	pr.Warnings = warnings
+	pr.Warnings = append(left, warnings...)
 	return pr, err
 }
 

@@ -255,6 +255,58 @@ func TestInspectRepoShowsNoCredentials(t *testing.T) {
 	}
 }
 
+// The placeholder for a URL that could not be shown is never written as a remote's address: the remote is left out with
+// a warning, in a clone (a further remote) and in a restore (every remote, origin included).
+func TestRelocationNeverWritesThePlaceholderURL(t *testing.T) {
+	g, err := newProjectGit()
+	if err != nil {
+		t.Skip("git not installed")
+	}
+	ctx := context.Background()
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "src")
+	gitRun(t, tmp, "init", "-q", "-b", "main", src)
+	gitRun(t, src, "commit", "-q", "--allow-empty", "-m", "x")
+	head := gitRun(t, src, "rev-parse", "HEAD")
+	bundle := filepath.Join(tmp, "r.bundle")
+	gitRun(t, src, "bundle", "create", "-q", bundle, "--all")
+	space := filepath.Join(tmp, "space")
+	check := func(t *testing.T, pr proto.PreparedRepo, remotes string, left ...string) {
+		t.Helper()
+		dir := filepath.Join(space, pr.Path)
+		if cfg := readFile(t, filepath.Join(dir, ".git", "config")); strings.Contains(cfg, memory.NotShown) {
+			t.Fatalf("the placeholder is in .git/config:\n%s", cfg)
+		}
+		if got := gitRun(t, dir, "remote"); strings.TrimSpace(got) != remotes {
+			t.Fatalf("remotes %q, want %q", got, remotes)
+		}
+		for _, name := range left {
+			if !slices.ContainsFunc(pr.Warnings, func(w string) bool {
+				return strings.Contains(w, "remote "+name+" ") && strings.Contains(w, "left out")
+			}) {
+				t.Fatalf("no warning for %s: %q", name, pr.Warnings)
+			}
+		}
+	}
+	t.Run("clone", func(t *testing.T) {
+		pr, err := g.cloneRepo(ctx, space, proto.RelocateRepo{Path: "cloned", Branch: "main", Head: strings.TrimSpace(head),
+			Remotes: []proto.GitRemote{{Name: "origin", URL: src}, {Name: "up", URL: memory.NotShown}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(t, pr, "origin", "up")
+	})
+	t.Run("restore", func(t *testing.T) {
+		pr, err := g.restoreRepo(ctx, space, proto.ExportedRepo{Path: "restored", Branch: "main", Head: strings.TrimSpace(head),
+			Remotes:  []proto.GitRemote{{Name: "origin", URL: memory.NotShown}, {Name: "up", URL: memory.NotShown}, {Name: "ok", URL: src}},
+			Branches: []proto.BranchCheck{{Name: "main", Remote: "origin", Merge: "refs/heads/main"}}}, bundle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(t, pr, "ok", "origin", "up")
+	})
+}
+
 // Archives from another node cannot write outside the space folder or through a symlink.
 func TestReadLooseRefusesUnsafePaths(t *testing.T) {
 	src := t.TempDir()

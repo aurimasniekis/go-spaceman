@@ -28,6 +28,9 @@ var (
 	reWord     = regexp.MustCompile(`\S+`)
 )
 
+// wordSpace is what ends a word of reWord: the ASCII spaces \S excludes. A URL ends where its word does.
+const wordSpace = " \t\n\f\r"
+
 // RedactURL is one URL, SSH address or path without its credentials: the user information, the query and the fragment.
 // An SSH user name without a password stays: it is no credential and the URL does not work without it. Where the
 // credentials can't be told apart from the rest, the result is NotShown, never a guess. changed reports whether
@@ -121,7 +124,7 @@ func redactLine(line string) string {
 		}
 		b.WriteString(reWord.ReplaceAllStringFunc(line[pos:st[0]], redactWord))
 		end := len(line)
-		if n := strings.IndexFunc(line[st[0]:], unicode.IsSpace); n >= 0 {
+		if n := strings.IndexAny(line[st[0]:], wordSpace); n >= 0 {
 			end = st[0] + n
 		}
 		u, tail := cutPunctuation(line[st[0]:end])

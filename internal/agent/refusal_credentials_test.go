@@ -44,6 +44,20 @@ func TestRefusalsShowNoCredentials(t *testing.T) {
 	}
 }
 
+// The same whichever characters the password holds.
+func TestLaunchRefusalHidesPasswordCharacters(t *testing.T) {
+	for name, space := range map[string]string{"no-break space": "\xc2\xa0", "em space": "\xe2\x80\x83", "next line": "\xc2\x85", "vertical tab": "\v"} {
+		t.Run(name, func(t *testing.T) {
+			e := newRmEnv(t)
+			gitRun(t, e.repo, "config", "http.https://madeupuser:made"+space+"up@git.example.invalid/o.sslVerify", "false")
+			_, err := prepareWorktree(context.Background(), e.space, proto.Worktree{Repo: "repos/api", Branch: "spaceman/new", Base: "main"})
+			if msg := errText(err); !strings.Contains(msg, "sslverify") || strings.Contains(msg, "made") {
+				t.Fatalf("got %q", msg)
+			}
+		})
+	}
+}
+
 func errText(err error) string {
 	if err == nil {
 		return ""

@@ -500,6 +500,9 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   submodule work trees are inspected only as part of their parent's status.
 - **Credentials in remote URLs are dropped.** The destination clones with its own Git authentication; a remote that only
   works with credentials embedded in its URL fails to clone (the relocation blocks with the error).
+- **Some repository URLs can't be carried.** A URL with an `@` in its path or a non-ASCII host name is not shown,
+  because it can't be told apart from a URL that holds a credential. Such a repository can't be moved cleanly to another
+  node: its address is not shown.
 - **The destination gets a keyed repository's key at Prepare.** For a repository with a SpaceMan SSH key, the
   relocation's destination receives the key in Prepare, before the lease moves, so the destination of a cancelled or
   failed relocation has held the key in memory. Nothing is stored on that node.

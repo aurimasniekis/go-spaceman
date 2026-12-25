@@ -5,10 +5,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/aurimasniekis/go-spaceman/internal/gitsshtest"
+	"github.com/aurimasniekis/go-spaceman/internal/memory"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 )
 
@@ -225,6 +227,28 @@ func TestLFSEndpoint(t *testing.T) {
 		if got := lfsEndpoint(in); got != want {
 			t.Errorf("lfsEndpoint(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// An origin whose URL was not carried gives the LFS pull no URL: nothing is downloaded and the warning says why.
+func TestLFSPullGetsNoPlaceholderURL(t *testing.T) {
+	rec := lfsFake(t, "")
+	head, bundle := lfsSource(t, nil)
+	g, _ := newProjectGit()
+	space := filepath.Join(t.TempDir(), "space")
+	pr, err := g.restoreRepo(context.Background(), space, proto.ExportedRepo{Path: "r", Branch: "main", Head: head,
+		Remotes: []proto.GitRemote{{Name: "origin", URL: memory.NotShown}}}, bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(rec, "url")); err == nil {
+		t.Fatalf("git lfs pull ran with lfs.url %q", readFile(t, filepath.Join(rec, "url")))
+	}
+	if cfg := readFile(t, filepath.Join(space, "r", ".git", "config")); strings.Contains(cfg, memory.NotShown) {
+		t.Fatalf("the placeholder is in .git/config:\n%s", cfg)
+	}
+	if !slices.ContainsFunc(pr.Warnings, func(w string) bool { return strings.Contains(w, "no remote to download from") }) {
+		t.Fatalf("warnings %q", pr.Warnings)
 	}
 }
 
