@@ -19,6 +19,11 @@ var unsafeConfig = regexp.MustCompile(`^(filter\..+\.(clean|smudge|process)|merg
 	`hook\..+|trailer\..+\.(cmd|command)|interactive\.difffilter|(difftool|mergetool)\..+\.(cmd|path)|` +
 	`(browser|man)\..+\.(cmd|path)|web\.browser|gpg\.ssh\.defaultkeycommand)$`)
 
+// reURLRemote matches connection settings of a remote whose name is a URL or an SSH address (it has a colon, which
+// `git remote add` refuses in a name). git reads them when it is given that URL itself, so they would change where
+// SpaceMan's request for a configured URL goes.
+var reURLRemote = regexp.MustCompile(`^remote\..*:.*\.(url|pushurl|proxy|proxyauthmethod)$`)
+
 // Two keys are unsafe by value only: `git submodule init` writes submodule.<n>.update = rebase|merge|checkout|none,
 // which is legitimate and only a value starting with "!" is a command; pager.<cmd> is a boolean unless it names a
 // pager program.
@@ -61,6 +66,8 @@ func UnsafeConfig(list string, scoped bool) error {
 		switch {
 		case name == "":
 			continue
+		case reURLRemote.MatchString(name):
+			return fmt.Errorf("the repository's git configuration sets %s, which would change where SpaceMan's requests go; remove it from .git/config", name)
 		case unsafeConfig.MatchString(name),
 			reSubmoduleUpdate.MatchString(name) && strings.HasPrefix(value, "!"),
 			rePagerKey.MatchString(name) && !reBool.MatchString(raw):

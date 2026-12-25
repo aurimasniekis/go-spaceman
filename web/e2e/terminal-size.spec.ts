@@ -92,21 +92,24 @@ test('resizing a live run terminal', async ({ page, browser, baseURL }) => {
   await expect.poll(() => drewAt(100, 30), { timeout: 20_000 }).toBe(true)
 
   // By keyboard: Custom… moves focus to Columns, Esc closes the dialog and returns focus to the trigger.
+  const openCustomByKeyboard = async () => {
+    await page.keyboard.press('Enter') // on the focused trigger
+    // The opening menu moves focus to its first item on a timer. Wait for that: it would take focus back from an item
+    // focused sooner, and Enter would then choose "Fit to window".
+    await expect(page.getByTestId('terminal-size-fit')).toBeFocused()
+    await page.getByTestId('terminal-size-custom').focus()
+    await page.keyboard.press('Enter')
+    await expect(page.getByTestId('terminal-size-cols')).toBeFocused()
+  }
   await control.focus()
-  await page.keyboard.press('Enter')
-  await page.getByTestId('terminal-size-custom').focus()
-  await page.keyboard.press('Enter')
+  await openCustomByKeyboard()
   await expect(page.getByRole('dialog', { name: 'Custom terminal size' })).toBeVisible()
-  await expect(page.getByTestId('terminal-size-cols')).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog', { name: 'Custom terminal size' })).toBeHidden()
   await expect(control).toBeFocused()
 
   // Apply by keyboard (Enter in a field) also returns focus, even while the request is in flight.
-  await page.keyboard.press('Enter')
-  await page.getByTestId('terminal-size-custom').focus()
-  await page.keyboard.press('Enter')
-  await expect(page.getByTestId('terminal-size-cols')).toBeFocused()
+  await openCustomByKeyboard()
   await page.getByTestId('terminal-size-cols').fill('101')
   await page.keyboard.press('Enter')
   await expect(page.getByRole('dialog', { name: 'Custom terminal size' })).toBeHidden()

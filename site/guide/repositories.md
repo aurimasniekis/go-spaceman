@@ -220,7 +220,7 @@ Changed or untracked files and live runs are refused whether or not the pull req
 For pull requests merged before SpaceMan recorded them, replay the subscription (**Cursor → Replay…**, without fresh
 items): it adds the merges the event stream still holds and creates no second inbox item for an event that already has one.
 
-If you upgrade central before the node agents, upgrade the node agents first, then replay the subscription. A replay
+If central is upgraded first, finish upgrading the node agents before you replay the subscription. A replay
 doesn't renew merges already recorded, so a worktree that an older agent refused after its merge was recorded stays in the
 refused group (tried last and left out of the cleanup message) until it is removed or that refusal ages out. It can still
 be removed.

@@ -34,6 +34,11 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **Hardening of the check for pushed work (ADR-0107, security-relevant).** When the node asks a repository's configured
+  URL what the remote holds (worktree removal and prune, the merged pull request check and the repository report), only
+  the node's own Git configuration applies, no longer the repository's; the configuration check refuses more connection
+  settings in a repository. A setting these requests need must be in the node's Git configuration: one kept only in a
+  repository's `.git/config`, or under `includeIf "gitdir:…"`, no longer applies to them. Upgrade the node agent.
 - **The node agent also asks the runner before it deletes an ended instance's folder (ADR-0126).** The deletion went by
   the node's journal and central, so a run wrongly recorded as ended could have lost its folder under its program. The
   node now keeps the folder of every run that the runner lists with a live program, and every folder while the runner
@@ -59,6 +64,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - **A replacement control that never started no longer ends a parked control's wait (ADR-0079).** "Restart now" on a
   replacement that was still starting counted it as having run, so the parked session was lost if the relaunch failed
   too. A control that ran, was lost and then stopped now counts as having run.
+- **Opening the custom terminal size dialog no longer bounces focus back to the size button.** A key pressed at that
+  moment, such as Escape, went to the button and was lost.
 - **Control is no longer told that a refused run stays idle when a node drain or a restart brings it back (ADR-0111).**
   The message says the run restarts by itself, and no longer suggests relaunching it.
 

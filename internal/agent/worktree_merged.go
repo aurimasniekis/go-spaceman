@@ -24,9 +24,9 @@ func pullHeadRef(number int64) string { return fmt.Sprintf("refs/pull/%d/head", 
 
 // mergedPull returns the number of the pull request among merged whose head is head, asking the configured remote now
 // (git ls-remote, never the repository's refs, which agents can write).
-func mergedPull(ctx context.Context, g *projectGit, repoDir string, src proto.RepoSource, merged []proto.MergedPull, head string) (int64, error) {
+func mergedPull(ctx context.Context, g *projectGit, src proto.RepoSource, merged []proto.MergedPull, head string) (int64, error) {
 	numbers := map[string]int64{}
-	args := []string{"ls-remote", "--", src.URL}
+	args := []string{"--", src.URL}
 	for _, m := range merged {
 		if ref := pullHeadRef(m.Number); m.Head == head && m.Number > 0 && numbers[ref] == 0 {
 			numbers[ref] = m.Number
@@ -41,7 +41,7 @@ func mergedPull(ctx context.Context, g *projectGit, repoDir string, src proto.Re
 		return 0, err
 	}
 	defer auth.Close()
-	out, err := g.runEnv(ctx, repoDir, lsRemoteBudget, auth.Env(), args...)
+	out, err := g.lsRemote(ctx, auth.Env(), args...)
 	if err != nil {
 		return 0, sshError(err, src.SSHKey != "")
 	}

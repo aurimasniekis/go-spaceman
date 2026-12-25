@@ -104,7 +104,7 @@ file_version=${file_version//+/_}
 
 gnu_tar=""
 for t in gtar tar; do
-  if command -v "$t" >/dev/null 2>&1 && "$t" --version 2>/dev/null | grep -q 'GNU tar'; then
+  if command -v "$t" >/dev/null 2>&1 && [[ $("$t" --version 2>/dev/null) == *'GNU tar'* ]]; then
     gnu_tar=$t
     break
   fi
