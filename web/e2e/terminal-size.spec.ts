@@ -101,14 +101,6 @@ test('resizing a live run terminal', async ({ page, browser, baseURL }) => {
     await page.keyboard.press('Enter')
     await expect(page.getByTestId('terminal-size-cols')).toBeFocused()
   }
-  for (let i = 0; i < 150; i++) { // TEMPORARY (reverted before review): repeat the keyboard sequence
-    await control.focus()
-    await openCustomByKeyboard()
-    await page.keyboard.press('Escape')
-    await expect(page.getByRole('dialog', { name: 'Custom terminal size' })).toBeHidden()
-    await expect(control).toBeFocused()
-  }
-  console.log('PROBE 150 rounds passed')
   await control.focus()
   await openCustomByKeyboard()
   await expect(page.getByRole('dialog', { name: 'Custom terminal size' })).toBeVisible()
