@@ -72,34 +72,51 @@ func (g *projectGit) submodules(ctx context.Context, dir string) error {
 }
 
 // goneSubmodules refuses a repository whose worktree folder is gone but whose git folder still keeps a submodule's
-// repository. git lists such a worktree as prunable, and the listing skips it, so its submodule's work would go unseen.
-// A worktree whose folder is there is judged by submodules() when it is checked.
+// repository: it can hold commits that exist nowhere else. git lists such a worktree as prunable, and the listing skips
+// it, so submodules() never sees it. A worktree whose folder is there is judged by submodules() when it is checked. The
+// way out differs from submoduleUnknown's, which needs the folder.
 func (g *projectGit) goneSubmodules(ctx context.Context, dir string) error {
 	common, err := strictGit(ctx, g, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return err
 	}
-	adms := filepath.Join(strings.TrimSpace(common), "worktrees")
+	adms := filepath.Join(strings.TrimRight(common, "\n"), "worktrees")
 	entries, err := os.ReadDir(adms)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
-		return &submoduleError{"the repository's worktree folders can't be read" + submoduleUnknown}
+		return &submoduleError{"the repository's worktree folders can't be read, so SpaceMan can't tell whether they keep a submodule's repository"}
 	}
 	for _, e := range entries {
 		adm := filepath.Join(adms, e.Name())
-		if nothingAt(filepath.Join(adm, "modules")) {
+		kept := filepath.Join(adm, "modules")
+		if nothingAt(kept) {
 			continue
 		}
-		ptr, err := os.ReadFile(filepath.Join(adm, "gitdir"))
-		if err != nil {
-			return &submoduleError{"a worktree's git folder keeps a submodule's repository (modules) and can't be checked" + submoduleUnknown}
+		// The entry's gitdir file names the .git file in the worktree's folder.
+		link, err := readGitLink(filepath.Join(adm, "gitdir"))
+		if err == nil {
+			if !filepath.IsAbs(link) {
+				link = filepath.Join(adm, link)
+			}
+			_, err = os.Lstat(link)
 		}
-		if _, err := os.Stat(strings.TrimSpace(string(ptr))); err == nil {
+		switch {
+		case err == nil:
 			continue // its folder is there: submodules() judges it
+		case !errors.Is(err, fs.ErrNotExist):
+			return &submoduleError{"git's entry " + adm + " keeps a submodule's repository (modules), and SpaceMan can't tell whether its worktree folder is there"}
 		}
-		return &submoduleError{"a worktree whose folder is gone keeps a submodule's repository (modules)" + submoduleUnknown}
+		// Without a gitdir file there is no folder to name, and "git worktree remove" has nothing to go by.
+		folder, remove := "of git's entry "+adm, "delete that entry's folder"
+		if link != "" {
+			folder = filepath.Dir(link)
+			remove = "run \"git worktree remove " + folder + "\" in the repository (\"git worktree unlock\" first if it is locked)"
+		}
+		return &submoduleError{"the worktree folder " + folder + " is gone, but git keeps a submodule's repository for it in " + kept +
+			", which may hold commits that exist nowhere else. Move the folder back if it was only moved. Otherwise copy what you need" +
+			" from there (\"git --git-dir=<that submodule's folder under modules> --work-tree=. bundle create <file> --all\"), then " + remove}
 	}
 	return nil
 }

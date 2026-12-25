@@ -378,7 +378,8 @@ func TestSubmoduleNotCheckedOut(t *testing.T) {
 }
 
 // A worktree whose folder is gone keeps its submodule's repository, with its unpushed commit, in its git folder. git lists
-// it as prunable and the repository's listing skips it: the relocation inspection must refuse the repository, not go on.
+// it as prunable and the repository's listing skips it: the relocation inspection must refuse the repository, keep listing
+// its other worktrees, and name a way out that works without the folder.
 func TestInspectRefusesGoneWorktreeWithSubmodule(t *testing.T) {
 	ctx := context.Background()
 	e := newSubEnv(t)
@@ -386,16 +387,72 @@ func TestInspectRefusesGoneWorktreeWithSubmodule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	e.worktree(t, "spaceman/other", true)
 	wt := e.worktree(t, "spaceman/sub-gone", true)
 	sub := e.populate(t, wt)
 	writeFile(t, filepath.Join(sub, "new.txt"), "unpushed\n")
 	gitRun(t, sub, "add", "new.txt")
 	gitRun(t, sub, "commit", "-q", "-m", "unpushed")
+	commit := gitRun(t, sub, "rev-parse", "HEAD")
+	kept := gitRun(t, sub, "rev-parse", "--absolute-git-dir")
+	gone := gitRun(t, wt, "rev-parse", "--show-toplevel")
 	if err := os.RemoveAll(wt); err != nil {
 		t.Fatal(err)
 	}
 	rc := g.inspectRepo(ctx, e.space, "repos/api")
-	if rc.Error == "" || !strings.Contains(rc.Error, "gone") {
-		t.Fatalf("a gone worktree with a submodule's repository must refuse the repository: %+v", rc)
+	for _, want := range []string{gone + " is gone", "git worktree remove " + gone, "--work-tree=."} {
+		if !strings.Contains(rc.Error, want) {
+			t.Fatalf("the reason must have %q: %q", want, rc.Error)
+		}
+	}
+	if len(rc.Worktrees) != 1 || rc.Worktrees[0].Error != "" {
+		t.Fatalf("the other worktree must still be listed: %+v", rc.Worktrees)
+	}
+
+	// The way out the reason names: the commit can be copied out, and then the entry removed.
+	bundle := filepath.Join(t.TempDir(), "b")
+	gitRun(t, e.repo, "--git-dir="+kept, "--work-tree=.", "bundle", "create", bundle, "--all")
+	if heads := gitRun(t, e.repo, "bundle", "list-heads", bundle); !strings.Contains(heads, commit) {
+		t.Fatalf("the bundle lacks the commit: %s", heads)
+	}
+	gitRun(t, e.repo, "worktree", "remove", gone)
+	if rc := g.inspectRepo(ctx, e.space, "repos/api"); rc.Error != "" {
+		t.Fatalf("after the way out: %q", rc.Error)
+	}
+}
+
+// The check of gone worktrees leaves one that is there to its own check, also with a relative gitdir link, and doesn't
+// guess about one whose gitdir file is not a plain file.
+func TestGoneSubmodulesEntryLinks(t *testing.T) {
+	ctx := context.Background()
+	e := newSubEnv(t)
+	g, err := newProjectGit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt := e.worktree(t, "spaceman/sub", true)
+	sub := e.populate(t, wt)
+	adm := gitRun(t, wt, "rev-parse", "--absolute-git-dir")
+	if nothingAt(filepath.Join(adm, "modules")) {
+		t.Fatalf("the fixture keeps no submodule repository for %s", sub)
+	}
+	link := filepath.Join(adm, "gitdir")
+	rel, err := filepath.Rel(realPath(adm), filepath.Join(realPath(wt), ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, link, rel+"\n")
+	if err := g.goneSubmodules(ctx, e.repo); err != nil {
+		t.Fatalf("the worktree is there: %v", err)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(link, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var serr *submoduleError
+	if err := g.goneSubmodules(ctx, e.repo); !errors.As(err, &serr) || !strings.Contains(err.Error(), "can't tell") {
+		t.Fatalf("an unreadable link: %v", err)
 	}
 }
