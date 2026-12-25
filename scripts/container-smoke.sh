@@ -124,8 +124,9 @@ container=$(docker run -d --read-only --cap-drop ALL --security-opt no-new-privi
   --tmpfs "/tmp:size=16m,mode=1777" "${mounts[@]}" -p 127.0.0.1::8080 -p 127.0.0.1::9090 "$image" serve)
 mgmt="" public="" health=""
 for _ in $(seq 1 60); do
-  mgmt=$(docker port "$container" 9090/tcp 2>/dev/null | head -n1) || true
-  public=$(docker port "$container" 8080/tcp 2>/dev/null | head -n1) || true
+  mgmt=$(docker port "$container" 9090/tcp 2>/dev/null) || true
+  public=$(docker port "$container" 8080/tcp 2>/dev/null) || true
+  mgmt=${mgmt%%$'\n'*} public=${public%%$'\n'*} # the first mapping of each
   if [[ -n $mgmt ]] && health=$(curl -fsS --max-time 2 "http://$mgmt/healthz" 2>/dev/null); then break; fi
   [[ $(docker inspect -f '{{.State.Running}}' "$container") == true ]] || fail "serve exited early"
   sleep 0.5
@@ -142,7 +143,9 @@ echo "/readyz: $ready"
 ui=$(curl -fsS --max-time 5 "http://$public/" 2>/dev/null) || fail "embedded UI not served on $public"
 [[ $ui == *'<html'* ]] || fail "public / did not return the UI's HTML"
 echo "embedded UI served on the public listener"
-if docker logs "$container" 2>&1 | grep -q 'until git is installed'; then fail "central did not find git"; fi
+# Read whole before matching: under pipefail, grep -q stopping at its match can break the sender's pipe and pass this check.
+logs=$(docker logs "$container" 2>&1)
+[[ $logs != *'until git is installed'* ]] || fail "central did not find git"
 echo "git found by central (no missing-git warning)"
 docker stop -t 30 "$container" >/dev/null
 code=$(docker inspect -f '{{.State.ExitCode}}' "$container")
@@ -153,7 +156,8 @@ container=""
 
 step "central: backup create and verify"
 docker run "${run_opts[@]}" "${mounts[@]}" "$image" backup create --json >"$cfg_dir/backup.json"
-bid=$(grep -o '"id":"bkp_[^"]*"' "$cfg_dir/backup.json" | head -n1 | cut -d'"' -f4)
+ids=$(grep -o '"id":"bkp_[^"]*"' "$cfg_dir/backup.json") || true
+bid=$(cut -d'"' -f4 <<<"${ids%%$'\n'*}")
 [[ -n $bid ]] || fail "no backup ID in backup create output"
 echo "backup $bid created"
 docker run "${run_opts[@]}" "${mounts[@]}" "$image" backup verify "$bid"

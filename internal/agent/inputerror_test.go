@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -35,5 +37,25 @@ func TestSafeInputAtError(t *testing.T) {
 	e.a.dlg.mu.Unlock()
 	if got := send(); got != proto.AckRejected+": "+proto.RefusedDialog || len(e.f.Inputs(e.term)) != 1 {
 		t.Fatalf("at a flagged dialog: %s, inputs %v", got, e.f.Inputs(e.term))
+	}
+}
+
+type coreError string
+
+func (e coreError) Error() string     { return "message with text" }
+func (e coreError) ErrorKind() string { return string(e) }
+
+// The log names why a send failed, by fixed names and the core's error kind only.
+func TestSendFailure(t *testing.T) {
+	for want, err := range map[string]error{
+		"terminal_not_found": errors.Join(runner.ErrNotFound, coreError("not_found")),
+		"terminal_finished":  runner.ErrFinished,
+		"timeout":            context.DeadlineExceeded,
+		"core:some_kind":     fmt.Errorf("send: %w", coreError("some_kind")),
+		"unknown":            coreError("Some text"),
+	} {
+		if got := sendFailure(err); got != want {
+			t.Errorf("%v: %q, want %q", err, got, want)
+		}
 	}
 }

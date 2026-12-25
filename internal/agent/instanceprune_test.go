@@ -57,7 +57,9 @@ func newIPEnvWith(t *testing.T, minor int, o *InstancePruneOptions) *ipEnv {
 	e := &ipEnv{T: t, a: a, space: filepath.Join(a.o.DataDir, "spaces", "alpha"), log: &syncBuffer{}}
 	a.log = slog.New(slog.NewTextHandler(e.log, nil))
 	a.mem.base = context.Background()
-	a.o.Runner = runnertest.New()
+	fake := runnertest.New()
+	a.o.Runner = fake
+	a.o.RunnerInfo.CoreID = fake.CoreID
 	a.o.InstancePrune = o
 	a.leases[ipSpace] = leaseRow{SpaceID: ipSpace, Generation: 1, ExpiresAt: a.now().Add(time.Hour), Workdir: "alpha"}
 	if err := os.MkdirAll(filepath.Join(e.space, "instances"), 0o700); err != nil {
@@ -546,6 +548,110 @@ func TestInstancePruneUnmatchedProgram(t *testing.T) {
 				t.Fatalf("the log does not name the run and terminal: %s", s)
 			}
 		})
+	}
+}
+
+// ranOn records the core, reason and exit code the journal has of an instance's run.
+func (e *ipEnv) ranOn(run, coreID, reason string, exit any) {
+	e.Helper()
+	e.exec(`UPDATE runs SET core_id = ?, terminal_id = 't1', reason = ?, exit_code = ? WHERE run_id = ?`, coreID, reason, exit, run)
+}
+
+// A core with another ID doesn't list the programs of the one before it. The reconcile marks their runs lost, and their
+// folders stay although the runner shows nothing live.
+func TestInstancePruneProgramOnOtherCore(t *testing.T) {
+	ctx := context.Background()
+	e := newIPEnv(t, proto.MinorInstancePrune)
+	dir := e.folder(ipID(1))
+	run := e.run(ipID(1), proto.RunRunning, 0)
+	old := runnertest.New()
+	old.CoreID = "oldcore"
+	p, err := old.Start(ctx, runner.Spec{Name: RunName(run), Argv: []string{"claude"},
+		Labels: map[string]string{"spaceman.managed": "1", "spaceman.run": run, "spaceman.space": ipSpace}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.ranOn(run, p.CoreID, "", nil)
+	if err := e.a.reconcileRunner(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := e.a.j.getRun(ctx, run); err != nil || r.State != proto.RunLost || r.CoreID != "oldcore" {
+		t.Fatalf("run %+v %v", r, err)
+	}
+	if now, err := old.Get(ctx, p.ID); err != nil || now.State != runner.StateLive {
+		t.Fatalf("old program %+v %v", now, err)
+	}
+	e.exec(`UPDATE runs SET updated_at = ? WHERE run_id = ?`, e.a.now().Add(-48*time.Hour).UnixMicro(), run)
+	e.want(e.a.pruneInstances(ctx), 0, map[string]int{keepOtherCore: 1})
+	if gone(dir) || e.asked.Load() != 0 {
+		t.Fatal("the folder of a program on another core was deleted or asked about")
+	}
+	if !strings.Contains(e.log.String(), "another herdr-core") {
+		t.Fatalf("log %s", e.log.String())
+	}
+}
+
+// Only a run of another core whose end that core never reported is held, and no longer than the journal keeps it.
+func TestInstancePruneOtherCoreEnds(t *testing.T) {
+	const lost = "process not found in the runner"
+	for _, c := range []struct {
+		name, core, state, reason string
+		exit                      any
+		age                       time.Duration
+		held                      bool
+	}{
+		{"not found", "oldcore", proto.RunLost, lost, nil, 48 * time.Hour, true},
+		{"stopped while its program was still starting", "oldcore", proto.RunExited, "stopped before start", nil, 48 * time.Hour, true},
+		{"no reason", "oldcore", proto.RunFailed, "", nil, 48 * time.Hour, true},
+		{"the current core", "fakecore", proto.RunLost, lost, nil, 48 * time.Hour, false},
+		{"no program", "", proto.RunLost, lost, nil, 48 * time.Hour, false},
+		{"exit code", "oldcore", proto.RunExited, "", 0, 48 * time.Hour, false},
+		{"holder lost", "oldcore", proto.RunLost, "holder_lost", nil, 48 * time.Hour, false},
+		{"stopped by a restart", "oldcore", proto.RunExited, orphanReason, nil, 48 * time.Hour, false},
+		{"older than the journal keeps runs", "oldcore", proto.RunLost, lost, nil, 400 * day, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newIPEnv(t, proto.MinorInstancePrune)
+			dir := e.folder(ipID(1))
+			e.ranOn(e.run(ipID(1), c.state, c.age), c.core, c.reason, c.exit)
+			aside := filepath.Join(e.space, "instances", prunedPrefix+ipID(2))
+			write(t, aside, "f", "x")
+			e.ranOn(e.run(ipID(2), c.state, c.age), c.core, c.reason, c.exit)
+			p := e.a.pruneInstances(context.Background())
+			if !c.held {
+				e.want(p, 2, nil)
+				return
+			}
+			e.want(p, 0, map[string]int{keepOtherCore: 2})
+			if gone(dir) || gone(filepath.Join(aside, "f")) {
+				t.Fatal("deleted")
+			}
+		})
+	}
+}
+
+// The check under the instance's lock holds a run of another core too.
+func TestInstancePruneOtherCoreUnderLock(t *testing.T) {
+	e := newIPEnv(t, proto.MinorInstancePrune)
+	dir := e.folder(ipID(1))
+	run := e.run(ipID(1), proto.RunLost, 48*time.Hour)
+	e.a.beforeStage = func(string) { e.ranOn(run, "oldcore", "", nil) }
+	e.want(e.a.pruneInstances(context.Background()), 0, map[string]int{keepOtherCore: 1})
+	if gone(dir) {
+		t.Fatal("deleted")
+	}
+}
+
+// Without a current core ID the node can't tell a run of another core from its own, so the check is off and the folder
+// is pruned as before. The guard is pinned here: removing it would hold this folder.
+func TestInstancePruneOtherCoreNoCurrentCore(t *testing.T) {
+	e := newIPEnv(t, proto.MinorInstancePrune)
+	e.a.o.RunnerInfo.CoreID = ""
+	dir := e.folder(ipID(1))
+	e.ranOn(e.run(ipID(1), proto.RunLost, 48*time.Hour), "oldcore", "process not found in the runner", nil)
+	e.want(e.a.pruneInstances(context.Background()), 1, nil)
+	if !gone(dir) {
+		t.Fatal("the folder of a run on another core was kept although the node has no current core ID")
 	}
 }
 

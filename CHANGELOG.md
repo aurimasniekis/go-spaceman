@@ -41,6 +41,19 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   1.2. `http.proxy` and `http.extraHeader` stay allowed. A repository that has such a setting in its `.git/config` is
   refused until it is removed; a private CA belongs in the node's own Git configuration. A failed listing of a remote now
   says that listings use only the node's own Git configuration. Upgrade the node agent.
+- **A run interrupted in its first turn keeps its conversation when it comes back (ADR-0127).** A drain with `park` or a restart
+  that interrupted a worker in the middle of its first turn brought it back in a new session with its original prompt: SpaceMan
+  resumed a session only after a finished turn, and a worker does its whole task in one. Runs stopped by a drain, a restart or
+  a restart of the node agent now resume their conversation. For Claude Code this works with central upgraded alone.
+- **Codex runs can be resumed (ADR-0127).** The node never learned a Codex run's session ID, so a Codex run always came back
+  in a new session. It now reads the ID from the session files Codex writes. Needs upgraded node agents, and only runs
+  started or still working after the upgrade have one. Not yet tried with a real Codex.
+- **A run that comes back without its conversation is told so, and so is control.** Its prompt says that earlier work may be in
+  its worktree, and control's message says that the conversation is gone and why. Central's log line "parked run resumed" said
+  `fresh: false` for such a run; `fresh` is now right, and `relocated` says whether the space moved node. Works with central
+  upgraded alone.
+- The node agent's log line "input not delivered" now has a `cause` when the refusal is `send failed`: a fixed name or
+  herdr-core's error kind. Such a message notice was not lost before either: it is sent again.
 - **Hardening of the check for pushed work (ADR-0107, security-relevant).** When the node asks a repository's configured
   URL what the remote holds (worktree removal and prune, the merged pull request check and the repository report), only
   the node's own Git configuration applies, no longer the repository's; the configuration check refuses more connection
@@ -50,8 +63,14 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   the node's journal and central, so a run wrongly recorded as ended could have lost its folder under its program. The
   node now keeps the folder of every run that the runner lists with a live program, and every folder while the runner
   or the journal can't answer. A live program of this agent that the journal ties to no instance keeps its space's
-  folders. This is a second safeguard: it covers only what the runner lists, not a program on a herdr-core the node no
-  longer reaches. Upgrade the node agent.
+  folders. This is a second safeguard: the runner lists only the programs of the core the node is connected to (see the
+  next entry for runs of another core). Upgrade the node agent.
+- **The node agent keeps the folder of a run that was on another herdr-core (ADR-0126).** When a core with another ID
+  takes over, for example after `runner.session` or `runner.socket` changed while the old core kept running, the old
+  core's programs may run on although the new core doesn't list them: their runs are marked lost, and the deletion would
+  then have taken their folders. A run of another core whose end that core never reported now keeps its instance's folder
+  for as long as the node's journal keeps ended runs (`journal_retention`, 30 days by default), and the pass logs a
+  warning. Stop any program still running on the old core. Upgrade the node agent.
 - `scripts/systemd-smoke.sh` with `SM_SMOKE_HC` stopped at its core-crash check, because the test container has no
   `kill` program. Its core-crash check now proves that the runner host brought the core back, which it did not before.
   CI runs both deploy smoke scripts with a real herdr-core nightly and on manual runs, and fails there without one. No
@@ -65,6 +84,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - **A replacement control that never started no longer ends a parked control's wait (ADR-0079).** "Restart now" on a
   replacement that was still starting counted it as having run, so the parked session was lost if the relaunch failed
   too. A control that ran, was lost and then stopped now counts as having run.
+- **Opening the custom terminal size dialog no longer bounces focus back to the size button.** A key pressed at that
+  moment, such as Escape, went to the button and was lost.
 - **Control is no longer told that a refused run stays idle when a node drain or a restart brings it back (ADR-0111).**
   The message says the run restarts by itself, and no longer suggests relaunching it.
 

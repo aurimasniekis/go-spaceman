@@ -41,6 +41,9 @@ func (Codex) Detect(ctx context.Context, binary string) proto.HarnessInfo {
 	return detect(ctx, KindCodex, binary, []string{CapResume, CapMCPConfig, CapProgramStatus, CapSafeInput, CapTranscripts, CapSkills})
 }
 
+// ValidCodexSession reports whether id can be given to codex resume.
+func ValidCodexSession(id string) bool { return reCodexSession.MatchString(id) }
+
 var reCodexSession = regexp.MustCompile(`^[0-9A-Za-z-]{8,64}$`)
 
 var codexSandbox = map[string]bool{"read-only": true, "workspace-write": true, "danger-full-access": true}

@@ -102,9 +102,11 @@ type LimitWaitEvent struct {
 	// Repark is a park of a run that a wait had resumed: the same wait goes on (its release time and attempts carry
 	// forward), so control isn't told again.
 	Repark bool
-	// NewRunID is the run a resume started; Fresh says it started without the session (the space moved node since).
-	NewRunID string
-	Fresh    bool
+	// NewRunID is the run a resume started; Fresh says it started a new conversation, with its original prompt. Relocated
+	// says why: the space moved node since. Otherwise there was no conversation to resume, or resuming it failed before.
+	NewRunID  string
+	Fresh     bool
+	Relocated bool
 	// FirstResume is the first resume of the wait's chain (attempts was 0), the one control hears about.
 	FirstResume bool
 	// TaskStatus is, on a release, the task's status after it was given back (ready, or review: only unassigned); ""
@@ -1293,7 +1295,8 @@ func (svc *Service) resume(ctx context.Context, actor audit.Actor, waitID string
 		}
 		var r *Run
 		if r, err = svc.LaunchRun(ctx, actor, w.SpaceID, in); err == nil {
-			svc.opts.Log.Info("parked run resumed", slog.String("limit_wait.id", w.ID), slog.String(obs.FieldRunID, r.ID), slog.Bool("fresh", fresh))
+			svc.opts.Log.Info("parked run resumed", slog.String("limit_wait.id", w.ID), slog.String(obs.FieldRunID, r.ID), slog.Bool("fresh", in.SessionID == ""),
+				slog.Bool("relocated", fresh))
 			return r, nil
 		}
 	}
@@ -1372,15 +1375,16 @@ const (
 	restartPrompt = "The node's agent restarted and stopped your process; SpaceMan resumed your session. Continue the task you were working on " +
 		"from where you left off (your worktree is as it was); check spaceman_messages first."
 	restartFreshPrompt = "The node's agent restarted and stopped your previous process, and that session could not be resumed (the space moved to " +
-		"another node, or the session was never started), so this is a fresh session. Continue the task from the state of the workspace; check " +
-		"spaceman_messages first."
+		"another node, it had no conversation yet, or resuming it failed), so this is a fresh session. " + earlierWork
 	// plannedRestartPrompt and plannedRestartFreshPrompt are a planned restart's (ADR-0127).
 	plannedRestartPrompt = "SpaceMan restarted your process because an operator asked for it, and resumed your session. Nothing else changed: " +
 		"continue what you were doing from where you left off without repeating completed work (your worktree is as it was; background processes " +
 		"ended), and if you were waiting (for a reply, a review or a person), keep waiting. Check spaceman_messages first."
 	plannedRestartFreshPrompt = "SpaceMan restarted your process because an operator asked for it. Your previous session could not be resumed (it " +
-		"had no finished turn, resuming it failed, or the space moved to another node), so this is a fresh session. Continue the task from the " +
-		"state of the workspace; check spaceman_messages first."
+		"had no conversation yet, resuming it failed, or the space moved to another node), so this is a fresh session. " + earlierWork
+	// earlierWork ends the prompt of a run that lost its conversation when it was stopped.
+	earlierWork = "You don't have that conversation, but earlier work on this task may exist in your worktree. Look before you " +
+		"start (git status, git log, uncommitted files), keep that work and continue from it; don't start over. Check spaceman_messages first."
 	// switchBackPrompt and switchBackFreshPrompt are a switch-back's (ADR-0105); switchBackStayPrompt and
 	// switchBackStayFreshPrompt a switch-back whose origin could no longer take the run, so it stays on its account.
 	switchBackPrompt = "SpaceMan moved this session back to its original subscription account, whose usage limit has reset. Nothing else " +
@@ -1430,7 +1434,7 @@ func waitLaunch(w db.LimitWait, fresh bool) (LaunchInput, error) {
 	}
 	switch {
 	case fresh || w.SessionID == "":
-		// Relocated, a resume that failed, or a run that never finished a turn: it starts over with its prompt.
+		// Relocated, a resume that failed, or a run with no conversation to resume: it starts over with its prompt.
 		in.Prompt = spec.Prompt + "\n\n" + again
 	default:
 		in.SessionID = w.SessionID
@@ -1482,8 +1486,8 @@ func (svc *Service) resumedTx(ctx context.Context, tx *store.Tx, actor audit.Act
 	if svc.opts.OnLimitWaitTx != nil {
 		first := cur.Attempts == 0
 		cur.State, cur.NewRunID, cur.Attempts, cur.LastError, cur.Version = WaitResumed, runID, cur.Attempts+1, "", cur.Version+1
-		return svc.opts.OnLimitWaitTx(ctx, tx, LimitWaitEvent{Wait: limitWaitFromRow(cur), Change: LimitWaitResumed, NewRunID: runID, Fresh: fresh,
-			FirstResume: first, Switch: sw})
+		return svc.opts.OnLimitWaitTx(ctx, tx, LimitWaitEvent{Wait: limitWaitFromRow(cur), Change: LimitWaitResumed, NewRunID: runID,
+			Fresh: fresh || cur.SessionID == "", Relocated: fresh, FirstResume: first, Switch: sw})
 	}
 	return nil
 }

@@ -227,6 +227,17 @@ in `internal/runner/hc` (`go test -tags real`). The core was ended by `hc server
 - **Unverified:** a restart into another herdr-core version, and a core that lost its state directory (a new core ID is assumed).
 → ADR-0127: `hc.NewReconnecting` dials again and requires the same core ID; the agent reconciles from the first snapshot.
 
+### S-14: what a core with another ID lists (2026-12-25, hc 0.1.17, Linux, isolated cores)
+Method: by hand, each case on an isolated core of its own with one `sleep` program.
+- **`core.json` removed, core killed:** the next core had a new ID, took over the holder and listed the program, which
+  stayed live.
+- **The whole state directory removed, core killed or its socket removed, same socket path for the next core:** the next
+  core had a new ID and listed nothing. It took over the holder, and the program ended.
+- **A second core with another session and socket while the first still ran:** another ID, an empty list, and the first
+  core's program stayed live.
+→ A new core's list does not prove that an older core's program ended. The instance prune keeps the folder of a run of
+another core unless that core reported its end (ADR-0126).
+
 ### S-11: `hc server stop` (2026-12-22, hc 0.1.17, Linux, isolated cores)
 Method: by hand on isolated cores with `sleep` programs and a shell loop that ignores SIGTERM and SIGHUP, then the same through
 `spaceman-agent runner-host` built from the T4 branch.

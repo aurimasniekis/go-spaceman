@@ -117,8 +117,9 @@ prompt, skill, MCP server or account credential. Use **Restart** on the run page
 - **When idle** (the default) waits for the run's turn to end and interrupts it after 10 minutes. **Now**
   (`--when now`) interrupts it at once.
 - The run comes back as a **new run of the same instance**, with its session, worktree and task, through the usual launch
-  checks. A run that has not finished a turn starts again with its original prompt. Background processes of the old run
-  end with it.
+  checks. A run interrupted in the middle of a turn, also its first, continues its conversation too. If there is none to
+  resume, the run starts again with its original prompt and is told to look for earlier work in its worktree, and control is told
+  that the conversation is gone. Background processes of the old run end with it.
 - Until the run is idle, the run page and the space's limit waits show the restart, and **Cancel restart** calls it off
   (`spaceman run cancel-restart <run>`). A cancel that comes after the run started restarting is refused and changes nothing.
   Stopping the run cancels the restart too.

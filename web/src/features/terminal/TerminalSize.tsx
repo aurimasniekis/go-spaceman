@@ -111,6 +111,8 @@ export function TerminalSizeControl({ spaceId, run, blocker, measure }: {
   const [choice, setChoice] = useState<SizeChoice>(loadChoice)
   const [fitting, setFitting] = useState(false)
   const [custom, setCustom] = useState(false)
+  // The menu item chosen last opens the form, so the closing menu must not return focus to the trigger.
+  const [toForm, setToForm] = useState(false)
   const [cols, setCols] = useState<number | string>(run.terminal_size?.cols ?? 120)
   const [rows, setRows] = useState<number | string>(run.terminal_size?.rows ?? 40)
   const [busy, setBusy] = useState(false)
@@ -217,11 +219,11 @@ export function TerminalSizeControl({ spaceId, run, blocker, measure }: {
   // An out-of-range number is shown as it is, with the field marked (not clamped silently).
   const colsBad = typeof cols === 'number' && (cols < BOUNDS.minCols || cols > BOUNDS.maxCols)
   const rowsBad = typeof rows === 'number' && (rows < BOUNDS.minRows || rows > BOUNDS.maxRows)
-  // The menu closes and returns focus to its trigger after the popover has opened, which beats the popover's own focus
-  // trap, so Esc would never reach the popover. Move focus into the form once that has settled.
+  // Move focus into the form. The menu does not return focus to its trigger for Custom… (toForm), which would take it
+  // out of the form again for a moment and lose a key pressed then.
   useEffect(() => {
     if (!custom) return
-    // Retried until it takes: on a loaded machine the menu's focus return can land after the first attempt.
+    // Retried until it takes: the field cannot take focus before the popover shows it.
     let tries = 0
     const t = setInterval(() => {
       const el = colsInput.current
@@ -259,13 +261,13 @@ export function TerminalSizeControl({ spaceId, run, blocker, measure }: {
         <span>
           {/* No initial-focus placeholder: it is a bare div[tabindex] inside role="menu", which axe rejects
               (aria-required-children). The menu moves focus to its items by keyboard on its own. */}
-          <Menu position="bottom-start" withinPortal withInitialFocusPlaceholder={false}>
+          <Menu position="bottom-start" withinPortal withInitialFocusPlaceholder={false} returnFocus={!toForm} onOpen={() => { setToForm(false); setCustom(false) }}>
             <Menu.Target>{button}</Menu.Target>
             <Menu.Dropdown>
               <Menu.Label>Size of the run’s terminal</Menu.Label>
               {item({ kind: 'fit' }, 'Fit to window')}
               {PRESETS.map(([c, r]) => item({ kind: 'fixed', cols: c, rows: r }, `${c} × ${r}`))}
-              <Menu.Item onClick={() => setCustom(true)} leftSection={customChecked ? <IconCheck size={14} /> : <span style={{ width: 14 }} />}
+              <Menu.Item onClick={() => { setToForm(true); setCustom(true) }} leftSection={customChecked ? <IconCheck size={14} /> : <span style={{ width: 14 }} />}
                 ref={asRadio} aria-checked={customChecked} data-testid="terminal-size-custom">
                 Custom…
               </Menu.Item>

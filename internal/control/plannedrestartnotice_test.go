@@ -32,6 +32,8 @@ func TestPlannedRestartNotices(t *testing.T) {
 		want string
 	}{
 		{fleet.LimitWaitEvent{Change: fleet.LimitWaitResumed, NewRunID: "run_new"}, "continues as run run_new"},
+		{fleet.LimitWaitEvent{Change: fleet.LimitWaitResumed, NewRunID: "run_new", Fresh: true}, "WITHOUT its earlier conversation (there was no conversation"},
+		{fleet.LimitWaitEvent{Change: fleet.LimitWaitResumed, NewRunID: "run_new", Fresh: true, Relocated: true}, "moved to another node"},
 		{fleet.LimitWaitEvent{Change: fleet.LimitWaitReleased, TaskStatus: "ready"}, "ready and unassigned"},
 		{fleet.LimitWaitEvent{Change: fleet.LimitWaitReleased, TaskStatus: "review"}, "stays in review"},
 		{fleet.LimitWaitEvent{Change: fleet.LimitWaitResumeFailed}, "in a fresh session"},
