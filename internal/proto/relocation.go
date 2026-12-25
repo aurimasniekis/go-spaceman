@@ -115,6 +115,7 @@ type RepoCheck struct {
 	Stashes   int             `json:"stashes"`
 	Detached  int             `json:"detached_unpushed" doc:"Commits reachable only from a detached HEAD"`
 	Worktrees []WorktreeCheck `json:"worktrees"`
+	Nested    []string        `json:"nested_repositories,omitempty" doc:"Git repositories inside the work tree or a worktree, which a relocation does not carry; relative to the space folder"`
 	Error     string          `json:"error,omitempty"`
 }
 

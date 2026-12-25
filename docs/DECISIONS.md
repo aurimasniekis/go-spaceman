@@ -1227,6 +1227,14 @@
   - A source that never returns keeps `source_state = pending`; its folder is untouched until it reconnects.
   - Staged-versus-unstaged distinctions and ignored files are not carried; worktrees outside the space folder and linked
     worktrees of outside repositories block the check.
+- **Amendment (2026-12-25, security-relevant): nested repositories.** A snapshot records an untracked Git repository
+  inside a work tree as a commit pointer, so an export lost its files. The check now names every folder with a `.git`
+  below a repository or worktree (among what a snapshot reads, so not in ignored folders; the repository's own worktrees
+  excepted) as `nested_repository`, which no dirty-state policy exports, and the export refuses such a repository itself.
+  Carrying it was rejected: it would need the folder's Git data and configuration, which the node does not check. The node
+  finds it with `git ls-files` in the outer repository and `lstat`, and runs nothing inside it. Tested (simulated):
+  `internal/agent` `TestRelocationRefusesNestedRepositories`, `internal/fleet`
+  `TestCheckIssuesNamesNestedRepositories`.
 
 ### ADR-0038 — Cross-space requests: two-sided grants, destination-owned execution, disclosure on the reply (security-relevant change)
 - **Status:** Accepted, 2026-11-03 (M4-06).

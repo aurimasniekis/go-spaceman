@@ -45,6 +45,11 @@ stateDiagram-v2
    acknowledged them, and inspects the space folder: every repository and worktree (changed and untracked files, branches
    with commits that are not on their upstream or on any remote, a detached HEAD, stashes, missing remotes) and any file
    outside a repository.
+   **Nested repositories.** A Git repository inside a repository or worktree (a clone or `git init` that is not a
+   submodule) is not carried: Git records it as a commit pointer at most. The check names each one and it blocks the
+   relocation, with either `dirty_state`. Move it to a folder of its own in the space folder, where it is checked and
+   carried as a repository, or push its work and delete it, then retry. SpaceMan runs no Git inside it, so treat all of it
+   as existing only on the source. Like every ignored file, one in an ignored folder stays behind and is not named.
 3. **Decision.** Memory or uploads that did not sync block the relocation until you retry. Local-only Git state and loose
    files are **refused** by default (`dirty_state = refuse`): push or clean up and retry, or retry with **Export and
    continue** (`dirty_state = export`). Nothing is ever lost silently.

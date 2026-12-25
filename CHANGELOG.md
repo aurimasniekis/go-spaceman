@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A relocation no longer leaves a nested Git repository behind (security-relevant).** A repository cloned or created
+  inside another repository or worktree of the space was exported as a commit pointer at most, without its files, and the
+  check showed only an untracked entry. The check now names it (`nested_repository`) and blocks the relocation until you
+  move it to a folder of its own in the space folder or push its work and delete it; an export refuses it too. Upgrade the
+  central server and the node agent. [Relocation](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/relocation.md).
+
 ### Added
 
 - **A drain shows in a node's state.** The node in the API has `effective_state`: `draining` for an active node with a

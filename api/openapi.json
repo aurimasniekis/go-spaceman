@@ -15677,6 +15677,13 @@
           "head": {
             "type": "string"
           },
+          "nested_repositories": {
+            "description": "Git repositories inside the work tree or a worktree, which a relocation does not carry; relative to the space folder",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "path": {
             "description": "Relative to the space folder",
             "type": "string"

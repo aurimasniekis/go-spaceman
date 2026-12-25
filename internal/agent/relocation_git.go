@@ -299,6 +299,11 @@ func (g *projectGit) inspectSpace(ctx context.Context, space string) (repos []pr
 	claimed := map[string]bool{}
 	for _, rel := range l.repos {
 		rc := g.inspectRepo(ctx, space, rel)
+		if rc.Error == "" {
+			if rc.Nested, err = g.nestedIn(ctx, space, rel, rc.Worktrees); err != nil {
+				rc.Error = "look for nested repositories: " + err.Error()
+			}
+		}
 		for _, w := range rc.Worktrees {
 			claimed[w.Path] = true
 		}
@@ -519,6 +524,15 @@ func (g *projectGit) exportRepo(ctx context.Context, space, rel, out string) (pr
 	if rc.Error != "" {
 		return proto.ExportedRepo{}, errors.New(rc.Error)
 	}
+	nested, err := g.nestedIn(ctx, space, rel, rc.Worktrees)
+	if err != nil {
+		return proto.ExportedRepo{}, fmt.Errorf("look for nested repositories: %w", err)
+	}
+	if len(nested) > 0 {
+		return proto.ExportedRepo{}, fmt.Errorf("an export would not carry the nested Git repositories %s; cancel the relocation, "+
+			"move each to a folder of its own in the space folder (or push its work and delete it), and relocate again",
+			truncateStr(strings.Join(nested, ", "), 600))
+	}
 	ex := proto.ExportedRepo{Path: rel, Blob: filepath.Base(out), Branch: rc.Branch, Head: rc.Head, Remotes: rc.Remotes, Branches: rc.Branches,
 		Worktrees: []proto.ExportedWorktree{}, Stashes: []proto.ExportedStash{}}
 	var refs []string
@@ -535,7 +549,6 @@ func (g *projectGit) exportRepo(ctx context.Context, space, rel, out string) (pr
 		refs = append(refs, ref)
 		return nil
 	}
-	var err error
 	if ex.Snapshot, err = g.snapshot(ctx, dir, rc.Head); err != nil {
 		return ex, fmt.Errorf("snapshot the work tree: %w", err)
 	}

@@ -11439,6 +11439,8 @@ export interface components {
             dirty: number;
             error?: string;
             head?: string;
+            /** @description Git repositories inside the work tree or a worktree, which a relocation does not carry; relative to the space folder */
+            nested_repositories?: string[];
             /** @description Relative to the space folder */
             path: string;
             /** @description Up to 20 changed or untracked paths */
