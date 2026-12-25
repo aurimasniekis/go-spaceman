@@ -362,3 +362,24 @@ func TestKBAcceptTargetMovesDuringValidator(t *testing.T) {
 		t.Fatal("working tree changed")
 	}
 }
+
+// The validator's temporary worktree leaves no entry in git, also when the validator breaks its checkout, and the entry
+// of a worktree that is away stays.
+func TestKBValidateDropsOnlyItsOwnEntry(t *testing.T) {
+	for name, script := range map[string]string{"valid": "true", "breaks its checkout": "rm .git"} {
+		t.Run(name, func(t *testing.T) {
+			f := newKBFixture(t)
+			c := f.propose(t, "c.md", "c\n")
+			away := filepath.Join(t.TempDir(), "away")
+			rename(t, f.sessDir, away)
+			before := strings.Count(gitRun(t, f.repo, "worktree", "list", "--porcelain"), "worktree ")
+			if res := f.accept(c, "sh", "-c", script); res.Result != proto.KBMerged {
+				t.Fatalf("result %+v", res)
+			}
+			if after := gitRun(t, f.repo, "worktree", "list", "--porcelain"); strings.Count(after, "worktree ") != before {
+				t.Fatalf("want %d entries:\n%s", before, after)
+			}
+			gitRun(t, away, "rev-parse", "HEAD")
+		})
+	}
+}

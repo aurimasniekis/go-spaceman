@@ -35,6 +35,20 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **A relaunch after a deleted worktree folder gets a checkout again.** The node reused git's entry for the folder
+  without looking whether the folder was there, so the run started with nothing checked out. It now drops that one entry
+  and checks the branch out again, also when the earlier bug left an empty folder there. A folder moved by hand looks
+  deleted, so the entry stays and the launch fails with a reason when the entry is locked, has staged changes, a merge,
+  rebase, cherry-pick, revert or bisect in progress or a commit on no branch or tag, or when SpaceMan can't be sure. A
+  folder with files but without its `.git` file fails the launch too, where it was used as it was. Needs upgraded node
+  agents.
+- **A deleted worktree that still holds a branch no longer blocks it for good.** A launch on that branch now says which
+  worktree it is, that its folder is gone and what to do. Removing that worktree through SpaceMan drops git's entry, by the
+  same rules as above; before, the answer was `removed` while the entry stayed. Needs upgraded node agents.
+- **Removing a worktree no longer runs `git worktree prune`.** The prune also dropped git's entry (index, detached
+  commits) of another worktree that had been moved by hand. Stale entries of worktrees deleted by hand now stay until they
+  are removed or git prunes them itself. The check of a knowledge base proposal no longer runs it either. Needs upgraded
+  node agents.
 - **A run parked at a usage limit in its first turn keeps its conversation (ADR-0079).** Without an account switch, it came
   back in a new session with its original prompt. Control's message for a fresh session no longer says "it had no finished turn".
 - **A resumed run that crashes later is no longer taken for a failed resume (ADR-0079).** A worker that had worked for hours

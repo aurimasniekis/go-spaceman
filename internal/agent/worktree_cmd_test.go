@@ -269,7 +269,7 @@ func TestWorktreeRemoveCommandRejectsBadInput(t *testing.T) {
 	mustExist(t, dir)
 }
 
-// The outcome of a removal is described by its typed error: removed, removed but the prune failed, refused, or failed.
+// The outcome of a removal is described by its typed error: removed, refused, or failed.
 func TestDescribeRemoval(t *testing.T) {
 	boom := errors.New("boom")
 	cases := []struct {
@@ -280,8 +280,6 @@ func TestDescribeRemoval(t *testing.T) {
 		reasonPart string
 	}{
 		{"removed", nil, proto.WorktreeRemovedOK, "", ""},
-		{"prune failed", &pruneError{err: boom}, proto.WorktreeRemovedOK, "", "prune failed: boom"},
-		{"prune failed wrapped", fmt.Errorf("outer: %w", &pruneError{err: boom}), proto.WorktreeRemovedOK, "", "prune failed"},
 		{"refused", refuse(RefuseDirty, "changed files"), proto.WorktreeRefused, RefuseDirty, "changed files"},
 		{"refused wrapped", fmt.Errorf("outer: %w", refuse(RefuseGit, "git broke")), proto.WorktreeRefused, RefuseGit, "git broke"},
 		{"other error", boom, proto.WorktreeFailed, "", "boom"},
@@ -297,13 +295,12 @@ func TestDescribeRemoval(t *testing.T) {
 	}
 }
 
-// A removal the usual rule did not allow says why it was allowed, also when only the prune after it failed; a refusal
-// keeps its own reason.
+// A removal the usual rule did not allow says why it was allowed, a refusal keeps its own reason.
 func TestDescribeRemovalSaysWhyAllowed(t *testing.T) {
 	for _, tc := range []struct {
 		err  error
 		want string
-	}{{nil, "merged"}, {&pruneError{err: errors.New("boom")}, "merged; the worktree was removed but git worktree prune failed: boom"}, {refuse(RefuseGit, "git broke"), "git broke"}} {
+	}{{nil, "merged"}, {refuse(RefuseGit, "git broke"), "git broke"}} {
 		var rep proto.WorktreeRemoved
 		describeRemoval(&rep, "merged", tc.err)
 		if rep.Reason != tc.want {
