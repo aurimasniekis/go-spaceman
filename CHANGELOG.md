@@ -34,10 +34,18 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **A run parked at a usage limit in its first turn keeps its conversation (ADR-0079).** Without an account switch, it came
+  back in a new session with its original prompt. Control's message for a fresh session no longer says "it had no finished turn".
+- **A resumed run that crashes later is no longer taken for a failed resume (ADR-0079).** A worker that had worked for hours
+  in its first turn and then exited was started again in a fresh session, and control was told that resuming failed. Now only a
+  run that ends without ever having reported `working` gets that one fresh retry. Central migration 0085 (`runs.worked`).
+- **A run resumed after a restart or drain is told that a running command was cut off**, and to check what it did before
+  running it again.
 - **A run interrupted in its first turn keeps its conversation when it comes back (ADR-0127).** A drain with `park` or a restart
   that interrupted a worker in the middle of its first turn brought it back in a new session with its original prompt: SpaceMan
-  resumed a session only after a finished turn, and a worker does its whole task in one. Runs stopped by a drain, a restart or
-  a restart of the node agent now resume their conversation. For Claude Code this works with central upgraded alone.
+  resumed a session only after a finished turn, and a worker does its whole task in one. Runs stopped by a drain or a restart, and
+  worker and diagnostic runs stopped by a restart of the node agent, now resume their conversation. A control that SpaceMan's supervisor starts
+  again (not through a drain or a planned restart) still resumes only after a finished turn. For Claude Code this works with central upgraded alone.
 - **Codex runs can be resumed (ADR-0127).** The node never learned a Codex run's session ID, so a Codex run always came back
   in a new session. It now reads the ID from the session files Codex writes. Needs upgraded node agents, and only runs
   started or still working after the upgrade have one. Not yet tried with a real Codex.

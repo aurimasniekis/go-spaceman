@@ -6246,6 +6246,18 @@
            it never had a task. Otherwise no retry is written, and control gets only the ordinary run-ended message.
          - **The supervisor** neither restarts nor counts a control that has a limit wait (swept at its limit, or a failed
            resume).
+         - **Amended 2026-12-25: what a failed `--resume` is, and parking in the first turn.**
+           - "Before its first turn" was read from the turn count alone, which stays 0 for a worker's whole task, so a
+             resumed worker that exited after hours of work was started again fresh. A resume now failed only when the run
+             ends without having reported `working` or finished a turn. A program reports `working` only once it took
+             its prompt; Claude Code reports no status before its main screen, and a failed `--resume` exits before it.
+             Only the latest status is stored, so central keeps `runs.worked` (migration 0085, forward-only). No time
+             rule. The same decides an account switch: a run that worked and ended switched successfully.
+           - A run parked at its limit before its first finished turn keeps its session, with a switch or without
+             (`limitSwitchSession`).
+           - **Tests:** `internal/fleet` `TestUsageLimitParkInFirstTurnKeepsSession`,
+             `TestResumedRunThatWorkedIsNotResumedFresh`, `TestAccountSwitchResumedRunWorkedThenEnded`; `internal/control`
+             `TestUsageLimitResumedNotice`. Simulated only (scripted node, fake clock).
   6. **Release.** A worker's wait is released after `max_wait` (default 7 days, Q2): the task returns to `ready`
      with its assignee cleared and control is told. A control wait is never released.
      - **Amended 2026-11-14 (UL-7).**
@@ -9983,7 +9995,8 @@
   - A run that does come back without its conversation is told that earlier work may be in its worktree, and control is
     told that the conversation is gone and why. The event said "fresh" only after a relocation before.
   - Unchanged: a run parked at a usage limit in its first turn without an account switch, and a control the supervisor starts
-    again, still resume only after a finished turn.
+    again, still resume only after a finished turn. (The usage-limit park was changed the same day, ADR-0079's
+    amendment; the supervisor's start is still unchanged: it needs its own single fresh retry first.)
   - **Tests:** `internal/app` `TestParkedByForceResumesTheConversation`; `internal/fleet`
     `TestDrainParkByForceKeepsTheConversation`, `TestDrainParkSessionAtTheEnd`, `TestPlannedRestartDeadline`,
     `TestRestartSessionAndPrompt`; `internal/agent` `TestCodexSession`; `internal/control` `TestPlannedRestartNotices`.

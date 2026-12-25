@@ -155,7 +155,7 @@ func (sv *Supervisor) OnLimitWaitTx(ctx context.Context, tx *store.Tx, ev fleet.
 			}
 		case fleet.LimitWaitResumeFailed:
 			key, subject = "limit-wait-resume-failed:"+w.ID, fmt.Sprintf("%s run's resume failed; restarted fresh", w.Role)
-			body = fmt.Sprintf("Run %s (%s, %s), stopped by an operator's restart or node drain, ended before its first turn: resuming its session failed. SpaceMan starts "+
+			body = fmt.Sprintf("Run %s (%s, %s), stopped by an operator's restart or node drain, ended before it started working: resuming its session failed. SpaceMan starts "+
 				"it again now in a fresh session with its original prompt, on the same instance.%s", w.RunID, w.RunKind, w.Role, task)
 		default:
 			return nil
@@ -192,7 +192,7 @@ func (sv *Supervisor) OnLimitWaitTx(ctx context.Context, tx *store.Tx, ev fleet.
 			}
 		case fleet.LimitWaitResumeFailed:
 			key, subject = "limit-wait-resume-failed:"+w.ID, fmt.Sprintf("%s run's resume failed; restarted fresh", w.Role)
-			body = fmt.Sprintf("Run %s (%s, %s), moved back to its original account, ended before its first turn: resuming its session failed. "+
+			body = fmt.Sprintf("Run %s (%s, %s), moved back to its original account, ended before it started working: resuming its session failed. "+
 				"SpaceMan starts it again now in a fresh session with its original prompt, on the same instance.%s", w.RunID, w.RunKind, w.Role, task)
 		default:
 			return nil
@@ -250,7 +250,7 @@ func (sv *Supervisor) OnLimitWaitTx(ctx context.Context, tx *store.Tx, ev fleet.
 		body = fmt.Sprintf("Run %s (%s, %s), parked at its usage limit, was resumed as run %s on the same instance with its session.%s",
 			w.RunID, w.RunKind, w.Role, ev.NewRunID, taskNow(task, ev.NewRunID))
 		if ev.Fresh {
-			why := "it had no finished turn, so SpaceMan kept no session to resume"
+			why := "SpaceMan had no session of it to resume, or resuming it failed"
 			if ev.Relocated {
 				why = "the space moved to another node since, so its conversation could not be carried over"
 			}
@@ -270,7 +270,7 @@ func (sv *Supervisor) OnLimitWaitTx(ctx context.Context, tx *store.Tx, ev fleet.
 		}
 	case fleet.LimitWaitResumeFailed:
 		key, subject = "limit-wait-resume-failed:"+w.ID, fmt.Sprintf("%s run's resume failed; restarted fresh", w.Role)
-		body = fmt.Sprintf("Run %s (%s, %s), resumed after its usage limit, ended before its first turn: resuming its session failed. SpaceMan "+
+		body = fmt.Sprintf("Run %s (%s, %s), resumed after its usage limit, ended before it started working: resuming its session failed. SpaceMan "+
 			"starts it again now in a fresh session with its original prompt, on the same instance (only once; a fresh start that fails is "+
 			"reported as usual).%s", w.RunID, w.RunKind, w.Role, task)
 	default:

@@ -1193,6 +1193,14 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 		if err := svc.switchTurnTx(ctx, tx, r, int64(min(rep.Turn, math.MaxInt64)), nextLimit); err != nil { //nolint:gosec // saturated
 			return err
 		}
+		// A program that reports working got its prompt, so a --resume it was started with took, however the run ends later
+		// (resumeFailedTx, switchEndedTx). Only the latest status is stored, and the turn count moves only when a turn ends.
+		if r.Worked == 0 && (r.Status == "working" || rep.Status == "working") {
+			if err := tx.Q.SetRunWorked(ctx, r.ID); err != nil {
+				return err
+			}
+			r.Worked = 1
+		}
 		// A report that advances the turn counter is when the turn ended: the evidence below is ordered after it.
 		// So is a report that the run stopped at an error, whose turn count may follow in a later report (ADR-0128).
 		turnEnded := int64(min(rep.Turn, math.MaxInt64)) > r.Turn //nolint:gosec // saturated
@@ -1300,8 +1308,10 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 				if err := svc.restartEndedTx(ctx, tx, r, sid, max(r.Turn, int64(min(rep.Turn, math.MaxInt64)))); err != nil { //nolint:gosec // saturated
 					return err
 				}
-			} else if !restarting && sweep == nil && r.Desired != "stopped" && r.Turn == 0 && rep.Turn == 0 && (rep.State == proto.RunFailed || rep.State == proto.RunExited) {
-				// A resumed run that ended before its first turn: its --resume may have failed (review S4).
+			} else if !restarting && sweep == nil && r.Desired != "stopped" && r.Turn == 0 && rep.Turn == 0 && r.Worked == 0 &&
+				(rep.State == proto.RunFailed || rep.State == proto.RunExited) {
+				// A resumed run that ended before it started working: its --resume may have failed (review S4). One that
+				// worked and ends later, also in its first turn, is an ordinary end.
 				if err := svc.resumeFailedTx(ctx, tx, r); err != nil {
 					return err
 				}
