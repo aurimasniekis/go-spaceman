@@ -103,6 +103,55 @@ func TestUnsafeConfig(t *testing.T) {
 
 // submodule.<n>.update and pager.<cmd> are judged by value: `git submodule init` writes the first with a plain mode,
 // and the second is a boolean unless it names a program.
+// A refusal names the setting without the credentials of a URL in it, in each of the three messages.
+func TestUnsafeConfigShowsNoCredentials(t *testing.T) {
+	// The made-up credentials all hold "zz"; nothing else in these names does.
+	for in, want := range map[string]string{
+		"https://zzuser:zzpass@host.example/o/r":                       "https://host.example/o/r",
+		"https://zztoken@host.example/o":                               "https://host.example/o",
+		"https://zzuser:zz/pa/ss@host.example/o":                       "https://host.example/o",
+		"https://zzuser:zz@zz@zz@host.example:8443/o":                  "https://host.example:8443/o",
+		"https://zzuser:zz:pa:ss@[::1]:8443/o":                         "https://[::1]:8443/o",
+		"https://zz%75ser:zz%40pa%2fss%3f@host.example/o":              "https://host.example/o",
+		"HTTPS://ZZUser:ZZPass@Host.Example/O":                         "https://host.example/o",
+		"https://host.example/o?access_token=zztok#zzf":                "https://host.example/o",
+		"ssh://zzuser@host.example/o":                                  "ssh://host.example/o",
+		"zzuser@host.example:o/r":                                      "host.example:o/r",
+		"zzuser:zz/pa@ss@host.example:o/r":                             "host.example:o/r",
+		"ext::https://zzuser:zzpass@host.example/":                     "ext::https://host.example/",
+		"hasconfig:remote.*.url:https://zzuser:zzpass@host.example/**": "hasconfig:remote.*.url:https://host.example/**",
+		"https://*.host.example/":                                      "https://*.host.example/",
+		// Not safe to cut: only the kind is shown.
+		"https://zzuser:zz?pass@host.example/o":  "<not shown>",
+		"https://zzuser:zz#pass@host.example/o":  "<not shown>",
+		"https://host.example/o?t=zz@zztail":     "<not shown>",
+		"https://zzuser:zzpass%40host.example/o": "<not shown>",
+		"https://zztoken%40host.example/o":       "<not shown>",
+		"https://zzuser:zzpass":                  "<not shown>",
+		"zzuser:zz://pass@host.example:o":        "<not shown>",
+		"zzuser:zz?pass@host.example:o":          "<not shown>",
+	} {
+		for _, m := range []struct{ name, value, says string }{
+			{"http." + in + ".sslVerify", "false", "weaken TLS"},
+			{"remote." + in + ".url", "x", "requests go"},
+			{"url." + in + ".insteadOf", "x", "run a program"},
+		} {
+			if m.says == "requests go" && !strings.Contains(in, ":") {
+				continue
+			}
+			err := UnsafeConfig(cfg("local", m.name, m.value), true)
+			if err == nil {
+				t.Fatalf("%s was accepted", m.name)
+			}
+			section, rest, _ := strings.Cut(strings.ToLower(m.name), ".")
+			shown := section + "." + want + rest[strings.LastIndexByte(rest, '.'):]
+			if msg := err.Error(); strings.Contains(strings.ToLower(msg), "zz") || !strings.Contains(msg, m.says) || !strings.Contains(msg, shown+",") {
+				t.Errorf("%s: got %q, want it to name %s", m.name, msg, shown)
+			}
+		}
+	}
+}
+
 func TestUnsafeConfigByValue(t *testing.T) {
 	for _, tc := range []struct {
 		name, value string

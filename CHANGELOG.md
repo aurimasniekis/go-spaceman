@@ -34,6 +34,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **Refusals no longer show credentials from a URL.**
 - **Hardening of the node's Git calls (security-relevant).** The node's fetches no longer recurse into submodules, and
   the check of a repository's own Git configuration refuses settings that weaken TLS, plain or for one URL:
   verification switched off, another certificate authority or TLS backend, a cipher list, or a version older than TLS

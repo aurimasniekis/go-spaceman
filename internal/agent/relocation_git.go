@@ -134,11 +134,8 @@ func listingFailed(err error, keyed bool) error { return &listingError{sshError(
 // the end (clipMiddle), never only the start.
 const maxGitErr = 4096
 
-// credInURL matches the user information of a URL inside free text (scheme://user:password@host).
-var credInURL = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s@]+@`)
-
-// urlQuery matches a URL's query string or fragment (signed links, access_token) inside free text.
-var urlQuery = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^\s'"?#]*)[?#][^\s'"]*`)
+// urlInText matches a URL inside free text: its scheme, and the rest up to a space or a quote.
+var urlInText = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s'"]*)`)
 
 // lfsEndpoint is the Git LFS endpoint git-lfs derives from a remote URL: for http(s), the URL with ".git" added when
 // missing plus "/info/lfs". Other remotes (SSH) are passed through: git-lfs asks the SSH host itself.
@@ -154,16 +151,24 @@ func lfsEndpoint(remote string) string {
 	return u + "/info/lfs"
 }
 
-// redactText removes credentials from URLs in a message before it is kept or shown. An SSH user name without a
-// password (ssh://git@host) is not a credential and stays.
+// redactText removes credentials from URLs in a message before it is kept or shown: everything up to the last "@" (a
+// password may hold "/" or "@" unescaped), and the query or fragment (signed links, access_token). An SSH user name
+// without a password (ssh://git@host) is not a credential and stays.
 func redactText(s string) string {
-	s = urlQuery.ReplaceAllString(s, "$1")
-	return credInURL.ReplaceAllStringFunc(s, func(m string) string {
-		sub := credInURL.FindStringSubmatch(m)
-		if !strings.Contains(m[len(sub[1]):], ":") && strings.HasPrefix(strings.ToLower(sub[1]), "ssh") {
-			return m
+	return urlInText.ReplaceAllStringFunc(s, func(m string) string {
+		sub := urlInText.FindStringSubmatch(m)
+		scheme, rest := sub[1], sub[2]
+		at := strings.LastIndexByte(rest, '@')
+		if end := strings.IndexAny(rest, "?#"); end >= 0 {
+			if at > end {
+				return scheme // a password with "?" or "#", or a query with "@": nothing of it is safe to keep
+			}
+			rest = rest[:end]
 		}
-		return sub[1]
+		if at >= 0 && (!strings.HasPrefix(strings.ToLower(scheme), "ssh") || strings.ContainsAny(rest[:at], ":/@")) {
+			rest = rest[at+1:]
+		}
+		return scheme + rest
 	})
 }
 

@@ -65,6 +65,56 @@ var (
 	reBool = regexp.MustCompile(`^(true|false|yes|no|on|off|[+-]?[0-9]+[kmg]?)?$`)
 )
 
+// A setting's subsection can be a URL (http.<url>.*, url.<base>.insteadOf, remote.<url>.url) with credentials in it, so
+// a refusal names the setting only through shownName.
+var (
+	// reURLPrefix is what may stand before "://" in a subsection: a scheme, also behind a remote helper's name or an
+	// includeIf condition on remote URLs.
+	reURLPrefix = regexp.MustCompile(`^(hasconfig:remote\.\*\.url:|[a-z0-9-]+::)?[a-z][a-z0-9+.-]*$`)
+	// reHostPort is a URL's host, with its port if it has one, once the user information is off.
+	reHostPort = regexp.MustCompile(`^(\[[0-9a-f:.]+\]|[a-z0-9._*-]*)(:([0-9]+|\*))?$`)
+)
+
+// shownName is a setting's name as a refusal shows it: a URL or SSH address in the subsection loses its user name,
+// password, query and fragment. The host and path stay, so that the setting can still be found. A subsection that
+// cannot be cut safely is left out.
+func shownName(name string) string {
+	first, last := strings.IndexByte(name, '.'), strings.LastIndexByte(name, '.')
+	if first == last {
+		return name // section.key, or no dot at all: no subsection
+	}
+	sub, ok := withoutCredentials(name[first+1 : last])
+	if !ok {
+		sub = "<not shown>"
+	}
+	return name[:first+1] + sub + name[last:]
+}
+
+// withoutCredentials cuts everything up to the last "@" (a password may hold "/", "@" or ":" unescaped) and everything
+// from the first "?" or "#". It reports false when that is not certain to leave no part of a credential behind.
+func withoutCredentials(s string) (string, bool) {
+	prefix, rest, isURL := strings.Cut(s, "://")
+	if !isURL {
+		prefix, rest = "", s
+	} else if !reURLPrefix.MatchString(prefix) {
+		return "", false
+	} else {
+		prefix += "://"
+	}
+	at := strings.LastIndexByte(rest, '@')
+	if end := strings.IndexAny(rest, "?#"); end >= 0 {
+		if at > end {
+			return "", false // a password with "?" or "#", or a query with "@": they can't be told apart
+		}
+		rest = rest[:end]
+	}
+	rest = rest[at+1:]
+	if host, _, _ := strings.Cut(rest, "/"); isURL && !reHostPort.MatchString(host) {
+		return "", false // a port that is no number may be a password, a "%" may be an escaped "@"
+	}
+	return prefix + rest, true
+}
+
 // ConfigListArgs is the git command whose output UnsafeConfig checks.
 var ConfigListArgs = []string{"config", "--list", "--show-scope", "-z"}
 
@@ -98,13 +148,13 @@ func UnsafeConfig(list string, scoped bool) error {
 		case name == "":
 			continue
 		case weakensTLS(name, raw, hasValue):
-			return fmt.Errorf("the repository's git configuration sets %s, which would weaken TLS for SpaceMan's connections; remove it from .git/config (a setting the node needs belongs in the node's own git configuration)", name)
+			return fmt.Errorf("the repository's git configuration sets %s, which would weaken TLS for SpaceMan's connections; remove it from .git/config (a setting the node needs belongs in the node's own git configuration)", shownName(name))
 		case reURLRemote.MatchString(name):
-			return fmt.Errorf("the repository's git configuration sets %s, which would change where SpaceMan's requests go; remove it from .git/config", name)
+			return fmt.Errorf("the repository's git configuration sets %s, which would change where SpaceMan's requests go; remove it from .git/config", shownName(name))
 		case unsafeConfig.MatchString(name),
 			reSubmoduleUpdate.MatchString(name) && strings.HasPrefix(value, "!"),
 			rePagerKey.MatchString(name) && !reBool.MatchString(raw):
-			return fmt.Errorf("the repository's git configuration sets %s, which would run a program for SpaceMan; remove it from .git/config", name)
+			return fmt.Errorf("the repository's git configuration sets %s, which would run a program for SpaceMan; remove it from .git/config", shownName(name))
 		}
 	}
 	return nil

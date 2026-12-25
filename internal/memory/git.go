@@ -67,8 +67,9 @@ func TermFirst(cmd *exec.Cmd) {
 
 // NoSubmodules returns a git command's arguments with --no-recurse-submodules added to a fetch or a pull. git would
 // otherwise fetch in a populated submodule with that repository's own configuration, which UnsafeConfig never saw. The
-// option outranks fetch.recurseSubmodules and submodule.<name>.fetchRecurseSubmodules, which `-c` settings do not all
-// do. Every git runner of the node passes its arguments through it.
+// option outranks every setting, also the repository's submodule.<name>.fetchRecurseSubmodules, which a
+// `-c fetch.recurseSubmodules=false` does not. Every git runner of the node passes its arguments through it; for the
+// memory runner, whose safeOpts already keep git out of submodules, it is a second layer.
 func NoSubmodules(args []string) []string {
 	if len(args) == 0 || args[0] != "fetch" && args[0] != "pull" {
 		return args

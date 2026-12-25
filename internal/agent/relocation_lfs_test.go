@@ -254,4 +254,16 @@ func TestRedactText(t *testing.T) {
 	if strings.Contains(q, "SECRETSIG") || strings.Contains(q, "TOK") || strings.Contains(q, "frag") || !strings.Contains(q, "https://s3.example.com/obj/abc' failed") {
 		t.Fatalf("query kept: %q", q)
 	}
+	// A password with unescaped "/", "@", ":" or "?", and a user name alone.
+	for in, want := range map[string]string{
+		"'https://user:made/up@pass@example.com/o/r.git' failed": "'https://example.com/o/r.git' failed",
+		"'ssh://user:made:up@host/x' failed":                     "'ssh://host/x' failed",
+		"'ssh://user:made/up@host/x' failed":                     "'ssh://host/x' failed",
+		"'https://madeuptoken@example.com/o' failed":             "'https://example.com/o' failed",
+		"'https://user:made?up@example.com/o' failed":            "'https://' failed",
+	} {
+		if got := redactText(in); got != want {
+			t.Errorf("redactText(%q) = %q, want %q", in, got, want)
+		}
+	}
 }

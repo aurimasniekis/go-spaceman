@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -39,4 +40,16 @@ func TestRemovalRefusalNamesTheListing(t *testing.T) {
 		t.Fatalf("got %q", msg)
 	}
 	mustExist(t, dir)
+}
+
+// The repository report says the same of its listing.
+func TestRemoteStateNamesTheListing(t *testing.T) {
+	g, err := newProjectGit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs := g.remoteState(context.Background(), filepath.Join(t.TempDir(), "missing.git"), "main", nil)
+	if !strings.Contains(rs.Error, "listing the remote failed (listings use only the node's own git configuration)") {
+		t.Fatalf("got %q", rs.Error)
+	}
 }

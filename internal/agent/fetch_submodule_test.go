@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -78,7 +79,10 @@ func TestNodeFetchesLeaveSubmodulesAlone(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			// Each fetch brings the bump anew.
+			// Each fetch brings the bump anew, and answers for its own marker.
+			if err := os.Remove(ran); err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
 			gitRun(t, e.repo, "update-ref", "refs/remotes/origin/main", before)
 			if err := fetch(); err != nil {
 				t.Fatal(err)
