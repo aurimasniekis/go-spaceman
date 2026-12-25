@@ -203,16 +203,14 @@ info=$(in_c curl -fsS http://127.0.0.1:8080/api/v1/system/info)
 echo "api: /api/v1/system/info answered"
 # Output is read whole before it is matched, here and below: under pipefail, a reader that stops at its first match (grep
 # -q, head) can fail the pipeline through the sender's broken pipe, which fails a check, or passes a negated one.
-# A build without the UI answers 404 with a notice (web/handler.go), so the status is read here instead of using curl -f.
-page=$(in_c curl -sS -w '\n%{http_code}' http://127.0.0.1:8080/) || fail "curl of / on the public port failed"
-code=${page##*$'\n'}
-page=${page%$'\n'*}
-if [[ $code == 200 ]] && grep -q '<div id="app"\|<div id="root"\|<script type="module"' <<<"$page"; then
+# A build without the UI answers with central's own notice (internal/app/central.go).
+page=$(in_c curl -fsS http://127.0.0.1:8080/) || fail "curl of / on the public port failed"
+if grep -q '<div id="app"\|<div id="root"\|<script type="module"' <<<"$page"; then
   echo "ui: embedded UI served on the public port"
-elif [[ ${ALLOW_NO_UI:-} == 1 && $code == 404 && $page == *'web UI is not included in this build'* ]]; then
+elif [[ ${ALLOW_NO_UI:-} == 1 && $page == *'web UI is not embedded in this build'* ]]; then
   echo "ui: not embedded in this build (ALLOW_NO_UI=1)"
 else
-  fail "the embedded UI is not served on the public port (HTTP $code)"
+  fail "the embedded UI is not served on the public port"
 fi
 log=$(journal -u spaceman)
 [[ $log != *'until git is installed'* ]] || fail "central did not find git"
