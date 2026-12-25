@@ -957,11 +957,12 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   `syft` is installed.
 - **The central image has a shell.** Central needs `git`, so the image is Debian slim rather than distroless (ADR-0034).
 - **An agent restart keeps runs only with a runner host**, and that setup has **not run under systemd or in containers
-  with a real herdr-core or harness** (ADR-0127). `spaceman-runner.service` with the agent's drop-in, and
+  with a real harness** (ADR-0127). `spaceman-runner.service` with the agent's drop-in, and
   `deploy/examples/node/compose.yaml`, avoid ending runs; `spaceman-agent.service` alone and a single container still end
   them. CI runs the units under systemd and the example's containers with a stand-in for herdr-core (a failed start,
   helper ownership, users and mounts). That a program survives the agent is checked only with `SM_SMOKE_HC`
-  (`scripts/systemd-smoke.sh`, `scripts/runner-smoke.sh`), which public CI does not have. The tests of `install-helper` and
+  (`scripts/systemd-smoke.sh`, `scripts/runner-smoke.sh`), which CI sets nightly and on manual dispatch, not on pull
+  requests. The tests of `install-helper` and
   of the agent's ownership check run as an ordinary user with the root rule replaced. The agent can't check that the
   runner host sees the helpers directory at the same path, and nothing removes old entries. In the Compose example both
   containers see the node credential, and they don't share `/tmp`.
