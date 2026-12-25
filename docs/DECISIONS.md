@@ -9912,7 +9912,8 @@
   its own. The host now compares the cgroup of the process listening on the socket with its own, at the first connection and
   after every reconnect, whatever its unit is called, and warns. An `external` agent makes the same comparison with the
   lock's owner and reports it as the runner's error. **It only warns:** it never stops or moves a core, which would end runs
-  or need privileges the unit doesn't have. Where the cgroups can't be read or compared (another PID namespace), the host
+  or need privileges the unit doesn't have. It compares the core, not the holder that starts the programs: a holder that an
+  outside core started stays outside, and keeps taking new runs, after the warning cleared with a core inside. Where the cgroups can't be read or compared (another PID namespace), the host
   says so at info level and the agent reports nothing.
 - **Evidence so far:** spike S-9 in `docs/contracts/herdr-core.md` (hc 0.1.17 on Linux): programs survive a core restart and
   crash, and the restart and recreation of a separate agent container; the lease guard still ends them when the agent stays

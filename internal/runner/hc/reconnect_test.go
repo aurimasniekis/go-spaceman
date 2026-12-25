@@ -298,3 +298,31 @@ func TestChannelOfALostConnectionFails(t *testing.T) {
 		t.Fatalf("next on a dead connection's channel = %v, want its loss at once", err)
 	}
 }
+
+// The problem is asked of the connection the Runner has now, and a replaced connection is signalled, so the agent reports
+// its capabilities again.
+func TestReconnectChecksTheNewCoreForProblems(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	rc := newRestartCore(t)
+	rc.start("core1", "0.1.17")
+	r := reconnecting(t, ctx, rc, ReconnectOptions{Problem: func(c *Client) string { return "core " + c.hello.Version }})
+	if got := r.Problem(); got != "core 0.1.17" {
+		t.Fatalf("problem %q", got)
+	}
+	select {
+	case <-r.Reconnected():
+		t.Fatal("signalled without a reconnect")
+	default:
+	}
+	rc.stop()
+	rc.start("core1", "0.1.23")
+	select {
+	case <-r.Reconnected():
+	case <-ctx.Done():
+		t.Fatal("the reconnect was not signalled")
+	}
+	if got := r.Problem(); got != "core 0.1.23" {
+		t.Fatalf("problem after the reconnect %q", got)
+	}
+}

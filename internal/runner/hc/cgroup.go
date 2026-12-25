@@ -8,7 +8,10 @@ import (
 
 // Where the core runs (ADR-0127). A runner host's unit ends, sandboxes and limits what is in its control group. A core that
 // somebody starts by hand ("hc server restart", or any hc command while no core answers) is the child of their shell and
-// lives in the shell's group instead, as do the holders and runs it starts from then on. Nothing here moves or ends it.
+// lives in the shell's group instead. Runs are children of a holder, not of the core, and a new core of the same version
+// keeps the holder that is there: new runs land outside only under a holder the outside core started (none existed, or the
+// version changed). Only the core is compared, so such a holder can still take new runs after a core inside the group is back
+// and the warning is gone. Nothing here moves or ends a process.
 
 // CoreOutsideMessage is the node problem an agent reports for such a core.
 const CoreOutsideMessage = "herdr-core runs outside the runner host's cgroup (was hc run by hand?): new runs may miss its " +

@@ -102,6 +102,9 @@ func TestExternalModeNeverStartsACore(t *testing.T) {
 	if ro.Start != nil {
 		t.Fatal("ReconnectOptions.Start must stay unset in external mode")
 	}
+	if ro.Problem == nil {
+		t.Fatal("an external agent must check where the runner host's core runs")
+	}
 	if owner, err := hc.ReadCoreOwner(coreOptions(cfg).Home); err != nil || owner != nil {
 		t.Fatalf("an external agent took the core lock: %+v %v", owner, err)
 	}
@@ -121,6 +124,9 @@ func TestEmbeddedModeOwnsTheCore(t *testing.T) {
 	_ = c.Close()
 	if ro.Start == nil || ro.StartAfter != coreStartAfter {
 		t.Fatalf("an embedded agent must start its core again: %+v", ro)
+	}
+	if ro.Problem != nil {
+		t.Fatal("an embedded agent's core runs in its own unit: nothing to check")
 	}
 	if owner, err := hc.ReadCoreOwner(coreOptions(cfg).Home); err != nil || owner == nil || owner.Owner != hc.OwnerAgent {
 		t.Fatalf("owner %+v %v", owner, err)
