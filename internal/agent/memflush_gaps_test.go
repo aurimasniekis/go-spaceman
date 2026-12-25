@@ -131,7 +131,7 @@ func TestStatusSlotsBoundConcurrentReaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Only "git status" runs under a reader slot: it is what the wrapper tracks.
-	script := "#!/bin/sh\ncase \"$*\" in *\" status --porcelain\")\n  touch '" + live + "'/$$\n  ls '" + live + "' | wc -l >> '" + peakFile + "'\n  sleep 0.05\n  rm -f '" + live + "'/$$\n  ;;\nesac\nexec '" + m.git.Bin + "' \"$@\"\n"
+	script := "#!/bin/sh\ncase \"$*\" in *\" status --ignore-submodules=dirty --porcelain\")\n  touch '" + live + "'/$$\n  ls '" + live + "' | wc -l >> '" + peakFile + "'\n  sleep 0.05\n  rm -f '" + live + "'/$$\n  ;;\nesac\nexec '" + m.git.Bin + "' \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o700); err != nil { //nolint:gosec // test wrapper
 		t.Fatal(err)
 	}

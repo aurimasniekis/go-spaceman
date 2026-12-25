@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -43,7 +44,7 @@ var safeOpts = []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=
 	"-c", "advice.detachedHead=false", "-c", "merge.conflictStyle=merge",
 	"-c", "gc.autoDetach=false", "-c", "maintenance.autoDetach=false",
 	"-c", "submodule.recurse=false", "-c", "diff.ignoreSubmodules=all", "-c", "status.submoduleSummary=false",
-	"-c", "fetch.recurseSubmodules=false", "-c", "push.recurseSubmodules=no",
+	"-c", "diff.submodule=short", "-c", "fetch.recurseSubmodules=false", "-c", "push.recurseSubmodules=no",
 	// The node's own ignore and attributes files are not read: a FIFO or a program-bearing path named there would
 	// apply to every checkout (the repository's own .gitignore, .gitattributes and info/ files are checked by the walks).
 	"-c", "core.excludesFile=/dev/null", "-c", "core.attributesFile=/dev/null"}
@@ -65,16 +66,37 @@ func TermFirst(cmd *exec.Cmd) {
 	cmd.WaitDelay = KillDelay
 }
 
-// NoSubmodules returns a git command's arguments with --no-recurse-submodules added to a fetch or a pull. git would
-// otherwise fetch in a populated submodule with that repository's own configuration, which UnsafeConfig never saw. The
-// option outranks every setting, also the repository's submodule.<name>.fetchRecurseSubmodules, which a
-// `-c fetch.recurseSubmodules=false` does not. Every git runner of the node passes its arguments through it; for the
-// memory runner, whose safeOpts already keep git out of submodules, it is a second layer.
+// NoSubmodules returns a git command's arguments with the option that keeps it out of a populated submodule, where git
+// would run with that repository's own configuration, which UnsafeConfig never saw:
+//
+//   - a fetch or a pull gets --no-recurse-submodules. It outranks every setting, also the repository's
+//     submodule.<name>.fetchRecurseSubmodules, which a `-c fetch.recurseSubmodules=false` does not;
+//   - status and the diffs get --ignore-submodules=dirty, which likewise outranks submodule.<name>.ignore. git then does
+//     not look at a submodule's work tree but still reports another commit checked out or staged.
+//
+// The subcommand may follow "-c <setting>" and "-C <folder>" pairs.
+//
+// An option given later in the arguments still wins. "git add" has no such option (see Gitlinks). Every git runner of
+// the node passes its arguments through it; for the memory runner, whose checks already refuse submodules, it is a
+// second layer.
 func NoSubmodules(args []string) []string {
-	if len(args) == 0 || args[0] != "fetch" && args[0] != "pull" {
+	i := 0 // the subcommand
+	for i+1 < len(args) && (args[i] == "-c" || args[i] == "-C") {
+		i += 2
+	}
+	if i >= len(args) {
 		return args
 	}
-	return append([]string{args[0], "--no-recurse-submodules"}, args[1:]...)
+	var opt string
+	switch args[i] {
+	case "fetch", "pull":
+		opt = "--no-recurse-submodules"
+	case "status", "diff", "diff-index", "diff-files":
+		opt = "--ignore-submodules=dirty"
+	default:
+		return args
+	}
+	return slices.Insert(slices.Clone(args), i+1, opt)
 }
 
 // Run executes git in dir and returns stdout.

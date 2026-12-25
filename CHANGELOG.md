@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Security
+
+- **Hardening of the node's Git calls around submodules (security-relevant).** The node no longer runs Git inside a
+  submodule: not for a status or a comparison, and not for a checkout, reset or restore. It therefore can't say what a
+  checked out submodule holds, and treats that as unknown, never as clean. A worktree that has one (or a submodule
+  folder with files, or a submodule's repository still kept in its Git folder) is not removed (`untracked`), and a
+  repository or worktree like that shows the reason in the repository report and blocks a relocation. So does a worktree
+  whose folder is gone or taken by something else while git still keeps its submodule's repository; there the way on is to
+  move the kept `modules` folder out of the space, which deletes nothing. A repository whose
+  submodules were never checked out works as before. The reason says how to go on; see "Submodules" in the repositories guide. Upgrade the node agent.
+
 ### Fixed
 
 - **A finished rebase or a failed tag no longer blocks a deleted worktree's launch or removal.** A rebase whose last commit

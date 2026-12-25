@@ -33,7 +33,10 @@ const exportRefs = "refs/spaceman-relocation/"
 var safeGitOpts = []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "advice.detachedHead=false",
 	"-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", "-c", "core.autocrlf=false", "-c", "init.defaultBranch=main",
 	// The ext transport runs a program named in the URL; a remote an agent wrote into .git/config must never reach it.
-	"-c", "protocol.ext.allow=never"}
+	"-c", "protocol.ext.allow=never",
+	// No checkout, reset or restore moves into a submodule, status never summarizes one and a diff never shows one's
+	// own diff: see memory.NoSubmodules.
+	"-c", "submodule.recurse=false", "-c", "status.submoduleSummary=false", "-c", "diff.submodule=short"}
 
 // projectGit runs git for a space's repositories.
 type projectGit struct {
@@ -339,13 +342,15 @@ func (g *projectGit) status(ctx context.Context, dir string) (int, int, []string
 	return g.statusEnv(ctx, dir, nil)
 }
 
+// statusEnv counts a work tree's changed and untracked files. With submodules that can't be judged it returns the counts
+// and a *submoduleError: they are not the whole of the work tree.
 func (g *projectGit) statusEnv(ctx context.Context, dir string, env []string) (int, int, []string, error) {
 	out, err := g.runEnv(ctx, dir, 2*time.Minute, env, "status", "--porcelain=v1", "-z", "--untracked-files=normal")
 	if err != nil {
 		return 0, 0, nil, err
 	}
 	d, u, p := statusCounts(out)
-	return d, u, p, nil
+	return d, u, p, g.submodules(ctx, dir)
 }
 
 // inspectRepo reports a repository's remotes, branches (with what is not pushed), changes, stashes and worktrees.
@@ -392,7 +397,11 @@ func (g *projectGit) inspectRepoBudget(ctx context.Context, space, rel string, b
 	var err error
 	if rc.Dirty, rc.Untracked, rc.Paths, err = g.status(ctx, dir); err != nil {
 		rc.Error = err.Error()
-		return rc
+		var sub *submoduleError
+		if !errors.As(err, &sub) {
+			return rc
+		}
+		// The rest of the report still holds, the worktrees too.
 	}
 	if st := g.line(ctx, dir, "stash", "list", "--format=%H"); st != "" {
 		rc.Stashes = len(strings.Split(st, "\n"))
@@ -401,6 +410,10 @@ func (g *projectGit) inspectRepoBudget(ctx context.Context, space, rel string, b
 	if err != nil {
 		rc.Error = err.Error()
 		return rc
+	}
+	// The report still lists the other worktrees; the error blocks a relocation of the whole repository.
+	if err := g.goneSubmodules(ctx, dir); err != nil && rc.Error == "" {
+		rc.Error = err.Error()
 	}
 	realSpace := realPath(space)
 	var pend []wtPending
@@ -473,6 +486,10 @@ var exportIdent = []string{"GIT_AUTHOR_NAME=SpaceMan relocation", "GIT_AUTHOR_EM
 // snapshot returns a commit holding the work tree's changed and untracked (not ignored) files on top of HEAD, built in a
 // temporary index so the repository's own index, work tree and refs are untouched; "" when nothing changed.
 func (g *projectGit) snapshot(ctx context.Context, dir, head string) (string, error) {
+	// "git add" runs git inside a checked out submodule whatever the options say, so such a work tree is not read at all.
+	if err := g.submodules(ctx, dir); err != nil {
+		return "", err
+	}
 	f, err := os.CreateTemp("", "spaceman-relocation-index-*")
 	if err != nil {
 		return "", err
