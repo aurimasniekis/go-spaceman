@@ -97,7 +97,7 @@ if [[ -z $archive ]]; then
     export ALLOW_NO_UI=1
   fi
   SBOM=skip "$root/scripts/release-build.sh" -o "$work/dist" "linux/$arch" >/dev/null
-  archive=$(find "$work/dist" -name "spaceman_*_linux_${arch}.tar.gz" | head -n 1)
+  archive=$(find "$work/dist" -name "spaceman_*_linux_${arch}.tar.gz" -print -quit)
 fi
 [[ -f $archive ]] || fail "no archive at '$archive'"
 [[ $(basename "$archive") == *"_linux_${arch}.tar.gz" ]] || fail "archive $(basename "$archive") is not for linux/$arch"
@@ -126,7 +126,8 @@ for _ in $(seq 1 60); do
   sleep 0.5
 done
 [[ $state == running ]] || fail "systemd is '$state' (want running): $(in_c systemctl --failed --no-legend 2>&1 || true)"
-echo "PID 1: $(in_c cat /proc/1/comm), $(in_c systemctl --version | head -n 1), system state $state"
+version=$(in_c systemctl --version)
+echo "PID 1: $(in_c cat /proc/1/comm), ${version%%$'\n'*}, system state $state"
 echo "os: $(in_c grep -oP "(?<=^PRETTY_NAME=\")[^\"]+" /etc/os-release), kernel $(in_c uname -r)"
 
 docker cp "$archive" "$cid:/root/spaceman.tar.gz" >/dev/null
@@ -192,14 +193,18 @@ check_central
 info=$(in_c curl -fsS http://127.0.0.1:8080/api/v1/system/info)
 [[ $info == *'"version"'* ]] || fail "system info: $info"
 echo "api: /api/v1/system/info answered"
-if in_c curl -fsS http://127.0.0.1:8080/ | grep -q '<div id="app"\|<div id="root"\|<script type="module"'; then
+# Output is read whole before it is matched, here and below: under pipefail, a reader that stops at its first match (grep
+# -q, head) can fail the pipeline through the sender's broken pipe, which fails a check, or passes a negated one.
+page=$(in_c curl -fsS http://127.0.0.1:8080/) || page=""
+if grep -q '<div id="app"\|<div id="root"\|<script type="module"' <<<"$page"; then
   echo "ui: embedded UI served on the public port"
 elif [[ ${ALLOW_NO_UI:-} == 1 ]]; then
   echo "ui: not embedded in this build (ALLOW_NO_UI=1)"
 else
   fail "the embedded UI is not served on the public port"
 fi
-in_c journalctl -u spaceman -o cat --no-pager | grep -q 'until git is installed' && fail "central did not find git"
+journal=$(in_c journalctl -u spaceman -o cat --no-pager)
+[[ $journal != *'until git is installed'* ]] || fail "central did not find git"
 
 step "central: stop, start, restart"
 in_c systemctl stop spaceman
@@ -213,7 +218,7 @@ check_central
 in_c systemctl restart spaceman
 check_central
 errors=$(in_c journalctl -u spaceman -o cat --no-pager | grep -c '"log.level":"error"' || true)
-[[ $errors -eq 0 ]] || fail "$errors error-level journal lines: $(in_c journalctl -u spaceman -o cat --no-pager | grep '"log.level":"error"' | head -n 3)"
+[[ $errors -eq 0 ]] || fail "$errors error-level journal lines: $(grep -m 3 '"log.level":"error"' <<<"$(in_c journalctl -u spaceman -o cat --no-pager)")"
 echo "journal: no error-level lines across 3 starts"
 
 step "central: systemd-analyze security spaceman.service"
@@ -265,7 +270,8 @@ in_c systemctl start spaceman-agent || true
 # The process's own lines only (_COMM), so the unit description, which names herdr-core, does not match.
 refusal=""
 for _ in $(seq 1 40); do
-  refusal=$(in_c journalctl -u spaceman-agent _COMM=spaceman-agent -o cat --no-pager | grep -m 1 'herdr-core: ' || true)
+  log=$(in_c journalctl -u spaceman-agent _COMM=spaceman-agent -o cat --no-pager) || log=""
+  refusal=$(grep -m 1 'herdr-core: ' <<<"$log" || true)
   [[ -n $refusal ]] && break
   sleep 0.25
 done
@@ -329,7 +335,10 @@ in_c systemctl stop spaceman-runner
 
 step "split: the agent unit installs its helper as root and waits for the runner"
 in_c systemctl start spaceman-agent || true
-agent_waits() { in_c journalctl -u spaceman-agent _COMM=spaceman-agent -o cat --no-pager | grep -q 'waiting for the runner host'; }
+agent_waits() {
+  local log
+  log=$(in_c journalctl -u spaceman-agent _COMM=spaceman-agent -o cat --no-pager) && grep -q 'waiting for the runner host' <<<"$log"
+}
 wait_for 30 agent_waits || fail "the agent does not wait: $(in_c journalctl -u spaceman-agent -o cat --no-pager | tail -n 8)"
 got=$(sh_c 'stat -c "%a %U" /usr/local/lib/spaceman-agent/helpers/*/spaceman-agent')
 [[ $got == "755 root" ]] || fail "helper entry is '$got'"
@@ -344,9 +353,13 @@ in_c systemctl reset-failed
 in_c systemctl start spaceman-agent || true
 # This start's lines only: the previous one logged the same.
 this_start() { in_c journalctl _SYSTEMD_INVOCATION_ID="$(in_c systemctl show -P InvocationID spaceman-agent)" -o cat --no-pager; }
-agent_waits_anyway() { this_start | grep -q 'waiting for the runner host'; }
+agent_waits_anyway() {
+  local log
+  log=$(this_start) && grep -q 'waiting for the runner host' <<<"$log"
+}
 wait_for 30 agent_waits_anyway || fail "the agent did not start: $(in_c journalctl -u spaceman-agent -o cat --no-pager | tail -n 8)"
-this_start | grep -q 'refusing to install' || fail "install-helper did not fail"
+log=$(this_start)
+grep -q 'refusing to install' <<<"$log" || fail "install-helper did not fail"
 echo "install-helper refused the group-writable folder; the agent started"
 in_c systemctl stop spaceman-agent spaceman-runner
 in_c chmod g-w /usr/local/lib/spaceman-agent/helpers
