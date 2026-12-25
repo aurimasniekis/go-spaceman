@@ -767,7 +767,8 @@ func (g *projectGit) addWorktrees(ctx context.Context, space, dir string, wts []
 			return nil, fmt.Errorf("worktree %s: %w", w.Path, err)
 		}
 		wdir := filepath.Join(space, rel)
-		if _, err := os.Lstat(wdir); err == nil {
+		// The snapshot of a work tree leaves an empty folder for a worktree inside it that is not ignored.
+		if _, err := os.Lstat(wdir); err == nil && !emptyDir(wdir) {
 			return nil, fmt.Errorf("worktree %s: the folder already exists on the destination", w.Path)
 		}
 		if err := os.MkdirAll(filepath.Dir(wdir), 0o700); err != nil {
@@ -794,6 +795,16 @@ func (g *projectGit) addWorktrees(ctx context.Context, space, dir string, wts []
 		made = append(made, wdir)
 	}
 	return made, nil
+}
+
+// emptyDir reports whether p is a folder, not a link to one, with nothing in it.
+func emptyDir(p string) bool {
+	fi, err := os.Lstat(p)
+	if err != nil || !fi.IsDir() {
+		return false
+	}
+	entries, err := os.ReadDir(p)
+	return err == nil && len(entries) == 0
 }
 
 const lfsPullTimeout = 15 * time.Minute

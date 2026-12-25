@@ -49,11 +49,15 @@ stateDiagram-v2
    **Nested repositories.** A Git repository inside a repository or worktree (a clone or `git init` that is not a
    submodule) is not carried: Git records it as a commit pointer at most. The check names each one and it blocks the
    relocation, with either `dirty_state`. SpaceMan runs no Git inside it, so treat all of it as existing only on the
-   source. The reason gives the command that moves it without losing anything, which depends on its `.git`: a folder with a
+   source. Where SpaceMan recognises its state, the reason gives the command that moves it without losing anything, which
+   depends on its `.git`, and otherwise says what would be lost, without a command: a folder with a
    `.git` folder is moved to a folder of its own in the space folder, where it is checked and carried as a repository; a
    worktree of another repository is moved with `git worktree move`; a repository whose Git folder is somewhere else in
    the space folder is moved together with it, and one whose Git folder is outside the space folder is moved out of the
-   space and stays on the node. Run the check again afterwards. One that was added with `git add` is reported as a
+   space and stays on the node; a worktree renamed without git is repaired with `git worktree repair`. The commands also
+   repair the worktrees that move along inside the folder. There is no command for a Git folder that stays in the space
+   folder and isn't carried (a worktree of a bare repository there, or a link to another folder's `.git`), nor for a
+   repository with a worktree that isn't where git has it. Run the check again afterwards. One that was added with `git add` is reported as a
    submodule.
    **Folders of old worktrees.** When a worktree's folder was deleted without `git worktree remove` and something else is
    there now, such as a clone, Git still lists the worktree. The check names the folder, says what to do, and blocks.

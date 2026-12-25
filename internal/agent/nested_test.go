@@ -375,13 +375,6 @@ func TestNestedRepositoryWayOut(t *testing.T) {
 			gitRun(t, far, "worktree", "add", "-q", "-b", "far", tool)
 			return e.work(t, tool)
 		}, outside: true},
-		// Moving that Git folder would take it from the sibling.
-		"link to a sibling's git folder": {arrange: func(t *testing.T, e *nestedEnv, tool string) string {
-			lib := filepath.Join(e.space, "lib")
-			writeFile(t, filepath.Join(tool, ".git"), "gitdir: "+filepath.Join(lib, ".git")+"\n")
-			gitRun(t, tool, "checkout", "-q", "--", ".")
-			return e.work(t, tool)
-		}, outside: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -417,4 +410,177 @@ func TestReplacedTrackedFolderIsNotNested(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.passes(t)
+}
+
+// detached gives the repository at dir a worktree at wt with a commit on no branch, which it returns, and an uncommitted
+// file.
+func (e *nestedEnv) detached(t *testing.T, dir, wt string) string {
+	t.Helper()
+	gitRun(t, dir, "worktree", "add", "-q", "--detach", wt)
+	return e.detachedWork(t, wt)
+}
+
+func (e *nestedEnv) detachedWork(t *testing.T, wt string) string {
+	t.Helper()
+	writeFile(t, filepath.Join(wt, "detached.txt"), "on no branch\n")
+	head := e.commit(t, wt)
+	writeFile(t, filepath.Join(wt, "dirty.txt"), "uncommitted\n")
+	return head
+}
+
+// restored exports the repository at rel and restores it in a new space folder, which it returns.
+func (e *nestedEnv) restored(t *testing.T, rel string) string {
+	t.Helper()
+	bundle, dest := filepath.Join(t.TempDir(), "b"), t.TempDir()
+	ex, err := e.g.exportRepo(context.Background(), e.space, rel, bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.g.restoreRepo(context.Background(), dest, ex, bundle); err != nil {
+		t.Fatal(err)
+	}
+	return dest
+}
+
+// keptDetached fails unless what detached made is in the worktree at dir.
+func keptDetached(t *testing.T, dir, head string) {
+	t.Helper()
+	if got := gitRun(t, dir, "rev-parse", "HEAD"); got != head {
+		t.Fatalf("detached commit %s, want %s", got, head)
+	}
+	if got := readFile(t, filepath.Join(dir, "dirty.txt")); got != "uncommitted\n" {
+		t.Fatalf("uncommitted file: %q", got)
+	}
+}
+
+func (e *nestedEnv) ignore(t *testing.T, dir, pattern string) {
+	t.Helper()
+	writeFile(t, filepath.Join(dir, ".git", "info", "exclude"), pattern+"\n")
+}
+
+// A repository moves with the worktrees inside its own ignored folders: the printed command tells git where they are, so
+// that they are still checked and carried.
+func TestNestedWayOutKeepsInnerWorktrees(t *testing.T) {
+	for name, arrange := range map[string]func(t *testing.T, e *nestedEnv, tool string) string{
+		"git folder": func(t *testing.T, e *nestedEnv, tool string) string {
+			head := e.clone(t, tool)
+			e.ignore(t, tool, "/.wts/")
+			return head
+		},
+		"separate git folder": func(t *testing.T, e *nestedEnv, tool string) string {
+			data := filepath.Join(e.space, "git data")
+			head := e.clone(t, tool, "--separate-git-dir", data)
+			writeFile(t, filepath.Join(data, "info", "exclude"), "/.wts/\n")
+			return head
+		},
+		"worktree of a sibling": func(t *testing.T, e *nestedEnv, tool string) string {
+			lib := filepath.Join(e.space, "lib")
+			e.ignore(t, lib, "/.wts/")
+			gitRun(t, lib, "worktree", "add", "-q", "-b", "sib", tool)
+			return e.work(t, tool)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newNestedEnv(t)
+			tool := filepath.Join(e.app, "tool")
+			head := arrange(t, e, tool)
+			inner := e.detached(t, tool, filepath.Join(tool, ".wts", "x y"))
+			text := e.blocked(t, "app/tool")
+			to := filepath.Join(e.space, "own")
+			follow(t, e.space, text, to)
+			e.passes(t)
+			// A sibling's worktree is carried with the sibling.
+			rel, at := "own", "own"
+			if name == "worktree of a sibling" {
+				rel = "lib"
+			}
+			dest := e.restored(t, rel)
+			e.kept(t, filepath.Join(dest, at), head)
+			keptDetached(t, filepath.Join(dest, at, ".wts", "x y"), inner)
+		})
+	}
+}
+
+// A worktree whose Git folder stays in the space is not kept by moving it out: one renamed by hand is repaired, and for
+// one of a bare repository the text says what is deleted.
+func TestNestedWayOutGitFolderStaysInSpace(t *testing.T) {
+	t.Run("renamed by hand", func(t *testing.T) {
+		t.Parallel()
+		e := newNestedEnv(t)
+		writeFile(t, filepath.Join(e.app, "README.md"), "stashed\n")
+		gitRun(t, e.app, "stash", "push", "-q")
+		a, b := filepath.Join(e.app, "wts", "a"), filepath.Join(e.app, "wts", "b")
+		head := e.detached(t, e.app, a)
+		writeFile(t, filepath.Join(a, "staged.txt"), "staged\n")
+		gitRun(t, a, "add", "staged.txt")
+		if err := os.Rename(a, b); err != nil {
+			t.Fatal(err)
+		}
+		follow(t, e.space, e.blocked(t, "app/wts/b"), "")
+		e.passes(t)
+		dest := e.restored(t, "app")
+		keptDetached(t, filepath.Join(dest, "app", "wts", "b"), head)
+		if got := readFile(t, filepath.Join(dest, "app", "wts", "b", "staged.txt")); got != "staged\n" {
+			t.Fatalf("staged file: %q", got)
+		}
+		if got := gitRun(t, filepath.Join(dest, "app"), "stash", "list"); got == "" {
+			t.Fatal("the stash is gone")
+		}
+	})
+	for name, arrange := range map[string]func(t *testing.T, e *nestedEnv, tool string){
+		"worktree of a bare repository": func(t *testing.T, e *nestedEnv, tool string) {
+			bare := filepath.Join(e.space, "bare.git")
+			gitRun(t, e.space, "clone", "-q", "--bare", filepath.Join(e.origin, "lib.git"), bare)
+			e.detached(t, bare, tool)
+		},
+		"link to a sibling's git folder": func(t *testing.T, e *nestedEnv, tool string) {
+			writeFile(t, filepath.Join(tool, ".git"), "gitdir: "+filepath.Join(e.space, "lib", ".git")+"\n")
+			gitRun(t, tool, "checkout", "-q", "--", ".")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newNestedEnv(t)
+			tool := filepath.Join(e.app, "tool")
+			arrange(t, e, tool)
+			text := e.blocked(t, "app/tool")
+			if strings.Contains(text, "\"") || !strings.Contains(text, "deleted with the source folder") {
+				t.Fatalf("want no command, and what is deleted: %q", text)
+			}
+		})
+	}
+}
+
+// A separate Git folder inside the nested repository has moved with it by the time it is put in its place.
+func TestNestedWayOutGitFolderInside(t *testing.T) {
+	e := newNestedEnv(t)
+	tool := filepath.Join(e.app, "tool")
+	head := e.clone(t, tool)
+	e.ignore(t, tool, "/.wts/\n/.real/")
+	if err := os.Rename(filepath.Join(tool, ".git"), filepath.Join(tool, ".real")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(tool, ".git"), "gitdir: .real\n")
+	inner := e.detached(t, tool, filepath.Join(tool, ".wts", "x"))
+	follow(t, e.space, e.blocked(t, "app/tool"), filepath.Join(e.space, "own"))
+	e.passes(t)
+	dest := e.restored(t, "own")
+	e.kept(t, filepath.Join(dest, "own"), head)
+	keptDetached(t, filepath.Join(dest, "own", ".wts", "x"), inner)
+}
+
+// A worktree that is not where git has it could be anywhere, so no command moves its repository.
+func TestNestedWayOutStrayWorktree(t *testing.T) {
+	e := newNestedEnv(t)
+	tool := filepath.Join(e.app, "tool")
+	e.clone(t, tool)
+	e.ignore(t, tool, "/.wts/")
+	e.detached(t, tool, filepath.Join(tool, ".wts", "a"))
+	if err := os.Rename(filepath.Join(tool, ".wts", "a"), filepath.Join(tool, ".wts", "b")); err != nil {
+		t.Fatal(err)
+	}
+	if text := e.blocked(t, "app/tool"); strings.Contains(text, "\"") || !strings.Contains(text, "cut that worktree off") {
+		t.Fatalf("want no command, and what is lost: %q", text)
+	}
 }

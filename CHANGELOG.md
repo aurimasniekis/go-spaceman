@@ -30,8 +30,11 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   check showed only an untracked entry. The check now names it (`nested_repository`) and blocks the relocation, and an
   export refuses it too. The same goes for a clone, or another repository's worktree, in the folder of a worktree that was
   deleted without `git worktree remove`: it was taken for that worktree. Each reason has the command that gets it out of
-  the way without losing anything. Upgrade the central server and the node agent.
+  the way without losing anything, or, where SpaceMan does not recognise the state, says what would be lost. Upgrade the
+  central server and the node agent.
   [Relocation](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/relocation.md).
+- **Relocation restores a worktree inside its repository's folder.** With a worktree in a folder of the repository that is
+  not ignored, preparing the destination failed with "the folder already exists". Upgrade the node agent.
 - **The relocation report no longer says that nothing would be lost.** The report and the dialog now say, before anything
   moves, that ignored files and Git repositories inside ignored folders are not checked and not carried.
 
