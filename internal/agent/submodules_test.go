@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -394,14 +395,38 @@ func newUnpushedSub(t *testing.T) *unpushedSub {
 	}
 	e := &unpushedSub{subEnv: newSubEnv(t), g: g}
 	e.worktree(t, "spaceman/other", true)
-	e.wt = realPath(e.worktree(t, "spaceman/sub", true))
-	sub := e.populate(t, e.wt)
+	return e.add(t, "sub")
+}
+
+// add makes one more such worktree in the same repository; its entry goes when the test ends.
+func (e *unpushedSub) add(t *testing.T, name string) *unpushedSub {
+	t.Helper()
+	n := &unpushedSub{subEnv: e.subEnv, g: e.g, wt: filepath.Join(realPath(e.space), "worktrees", name)}
+	gitRun(t, e.repo, "worktree", "add", "-q", "-b", name, n.wt)
+	sub := e.populate(t, n.wt)
 	writeFile(t, filepath.Join(sub, "new.txt"), "unpushed\n")
 	gitRun(t, sub, "add", "new.txt")
 	gitRun(t, sub, "commit", "-q", "-m", "unpushed")
-	e.commit = gitRun(t, sub, "rev-parse", "HEAD")
-	e.adm = gitRun(t, e.wt, "rev-parse", "--absolute-git-dir")
-	return e
+	n.commit = gitRun(t, sub, "rev-parse", "HEAD")
+	n.adm = gitRun(t, n.wt, "rev-parse", "--absolute-git-dir")
+	t.Cleanup(func() { _ = os.RemoveAll(n.adm) })
+	return n
+}
+
+// takeFolder puts another worktree of the repository at e's folder and returns that one's entry. By hand: "git worktree
+// move -f" drops the entry that has the path, and "git worktree repair" gives the folder to whichever of the two entries
+// it reads last.
+func (e *unpushedSub) takeFolder(t *testing.T) string {
+	t.Helper()
+	e.deleteFolder(t)
+	from := e.wt + "-taker"
+	gitRun(t, e.repo, "worktree", "add", "-q", "--detach", from)
+	entry := gitRun(t, from, "rev-parse", "--absolute-git-dir")
+	if err := os.Rename(from, e.wt); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(entry, "gitdir"), e.wt+"/.git\n")
+	return entry
 }
 
 func (e *unpushedSub) gitdir(t *testing.T, link string) {
@@ -443,6 +468,12 @@ func TestGoneWorktreeWithSubmodule(t *testing.T) {
 		}
 	}
 	const noFolder = "does not say where"
+	env, n := newSubEnv(t), 0
+	g, err := newProjectGit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.worktree(t, "spaceman/other", true)
 	for name, tc := range map[string]struct {
 		arrange func(t *testing.T, e *unpushedSub)
 		want    string // in the reason; the worktree's folder, quoted, when empty
@@ -469,17 +500,7 @@ func TestGoneWorktreeWithSubmodule(t *testing.T) {
 			e.deleteFolder(t)
 			gitRun(t, e.space, "clone", "-q", e.bare, e.wt)
 		}},
-		"another worktree at the folder": {arrange: func(t *testing.T, e *unpushedSub) {
-			e.deleteFolder(t)
-			other := filepath.Join(e.space, "worktrees", "spaceman-other")
-			entry := gitRun(t, other, "rev-parse", "--absolute-git-dir")
-			if err := os.Rename(other, e.wt); err != nil {
-				t.Fatal(err)
-			}
-			// By hand: "git worktree move -f" drops the entry that has the path, and "git worktree repair" gives the
-			// folder to whichever of the two entries it reads last.
-			writeFile(t, filepath.Join(entry, "gitdir"), e.wt+"/.git\n")
-		}},
+		"another worktree at the folder": {arrange: func(t *testing.T, e *unpushedSub) { e.takeFolder(t) }},
 		"a .git file that names nothing": {arrange: func(t *testing.T, e *unpushedSub) {
 			writeFile(t, filepath.Join(e.wt, ".git"), "gitdir: "+e.adm+"-x\n")
 		}},
@@ -505,7 +526,8 @@ func TestGoneWorktreeWithSubmodule(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
-			e := newUnpushedSub(t)
+			n++
+			e := (&unpushedSub{subEnv: env, g: g}).add(t, fmt.Sprintf("sub-%d", n))
 			tc.arrange(t, e)
 			rc := e.g.inspectRepo(ctx, e.space, "repos/api")
 			want := tc.want
@@ -544,10 +566,7 @@ func TestGoneWorktreeWithSubmodule(t *testing.T) {
 				t.Fatalf("the bundle lacks the commit: %s", heads)
 			}
 			sh(t, e.repo, "rm -r "+printed("git's entry, the folder "))
-			if rc := e.g.inspectRepo(ctx, e.space, "repos/api"); rc.Error != "" {
-				t.Fatalf("after the way out: %q", rc.Error)
-			}
-			if err := e.export(t); err != nil {
+			if err := e.export(t); err != nil { // it inspects the repository first
 				t.Fatalf("after the way out: %v", err)
 			}
 		})
@@ -591,6 +610,7 @@ func TestMovedWorktreeWithSubmoduleRepaired(t *testing.T) {
 
 // What holds no submodule's repository, or belongs to a worktree that is there, does not block the repository.
 func TestGoneSubmodulesPasses(t *testing.T) {
+	env, n := newUnpushedSub(t), 0
 	for name, arrange := range map[string]func(t *testing.T, e *unpushedSub){
 		"the worktree is there": func(*testing.T, *unpushedSub) {},
 		"relative links": func(t *testing.T, e *unpushedSub) {
@@ -619,7 +639,8 @@ func TestGoneSubmodulesPasses(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			e := newUnpushedSub(t)
+			n++
+			e := env.add(t, fmt.Sprintf("pass-%d", n))
 			arrange(t, e)
 			if err := e.g.goneSubmodules(context.Background(), e.repo); err != nil {
 				t.Fatal(err)
@@ -641,5 +662,26 @@ func TestGoneSubmodulesUnreadableLink(t *testing.T) {
 	var serr *submoduleError
 	if err := e.g.goneSubmodules(context.Background(), e.repo); !errors.As(err, &serr) {
 		t.Fatalf("not refused: %v", err)
+	}
+}
+
+// "git worktree repair" can give a folder that two entries name to the entry that keeps the submodule's repository. That
+// worktree then is there, and its own check must refuse it, whatever the folder's files are.
+func TestFolderTakenThenGivenBack(t *testing.T) {
+	e := newUnpushedSub(t)
+	e.takeFolder(t)
+	writeFile(t, filepath.Join(e.wt, ".git"), "gitdir: "+e.adm+"\n")
+	if folder, there := entryWorktree(e.adm); !there || folder != e.wt {
+		t.Fatalf("the folder points back at the entry: %s %v", folder, there)
+	}
+	rc := e.g.inspectRepo(context.Background(), e.space, "repos/api")
+	if !slices.ContainsFunc(rc.Worktrees, func(w proto.WorktreeCheck) bool {
+		return w.Path == "worktrees/sub" && strings.Contains(w.Error, "submodule's repository")
+	}) {
+		t.Fatalf("the worktree must be refused by its own check: %q %+v", rc.Error, rc.Worktrees)
+	}
+	var serr *submoduleError
+	if err := e.export(t); !errors.As(err, &serr) {
+		t.Fatalf("the export must refuse: %v", err)
 	}
 }
