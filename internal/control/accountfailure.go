@@ -244,7 +244,7 @@ func (sv *Supervisor) accountFailureWaitTx(ctx context.Context, tx *store.Tx, ev
 		}
 	case fleet.LimitWaitResumeFailed:
 		key, subject = "limit-wait-resume-failed:"+w.ID, fmt.Sprintf("%s run's resume failed; restarted fresh", w.Role)
-		body = fmt.Sprintf("Run %s (%s, %s), moved off an account that refused it, ended before its first turn: resuming its session failed. "+
+		body = fmt.Sprintf("Run %s (%s, %s), moved off an account that refused it, ended before it started working: resuming its session failed. "+
 			"SpaceMan starts it again now in a fresh session with its original prompt, on the same instance.%s", w.RunID, w.RunKind, w.Role, task)
 	default:
 		return nil

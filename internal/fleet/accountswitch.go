@@ -611,7 +611,7 @@ func (svc *Service) switchParkedTx(ctx context.Context, tx *store.Tx, sw db.Acco
 
 // switchEndedTx runs in the report transaction of a run's end: an armed switch of the run that its end didn't park is
 // cancelled (somebody stopped the run), and a switch that started the run is decided: succeeded when the run had a
-// turn, failed otherwise (its --resume didn't work; ADR-0079's fresh retry follows).
+// turn or had started working, failed otherwise (its --resume didn't work; ADR-0079's fresh retry follows).
 func (svc *Service) switchEndedTx(ctx context.Context, tx *store.Tx, r db.Run, turn int64) error {
 	if sw, err := tx.Q.GetPendingAccountSwitchByRun(ctx, r.ID); err == nil {
 		if _, _, err := svc.moveSwitchTx(ctx, tx, sw, SwitchCancelled, SwitchRunStopped, nil); err != nil {
@@ -632,6 +632,8 @@ func (svc *Service) switchEndedTx(ctx context.Context, tx *store.Tx, r db.Run, t
 	case r.Desired == "stopped":
 		// An operator stopped the resumed run before its first turn: not a failed --resume.
 		_, _, err = svc.moveSwitchTx(ctx, tx, sw, SwitchCancelled, SwitchRunStopped, nil)
+	case r.Worked != 0:
+		_, _, err = svc.moveSwitchTx(ctx, tx, sw, SwitchSucceeded, "", nil)
 	default:
 		_, _, err = svc.moveSwitchTx(ctx, tx, sw, SwitchFailed, SwitchResumeFailed, nil)
 	}

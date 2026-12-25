@@ -460,6 +460,26 @@ func TestAccountSwitchResumeFailed(t *testing.T) {
 	}
 }
 
+// A switch's resume that started working took: a later end, before a finished turn, doesn't fail the switch and starts
+// nothing again.
+func TestAccountSwitchResumedRunWorkedThenEnded(t *testing.T) {
+	e := newSwitchEnv(t)
+	e.running("run_r", "worker", 2)
+	e.armAndPark("run_r")
+	e.clk.Advance(limitRetrySoon)
+	e.due()
+	newID, _ := e.launchOf(e.instance("run_r"))
+	e.exec(`UPDATE runs SET observed = 'starting' WHERE id = ?`, newID)
+	e.says(newID, proto.RunRunning, "working")
+	e.says(newID, proto.RunExited, "")
+	if got := e.switchOf("run_r"); got.State != SwitchSucceeded {
+		t.Fatalf("switch %+v", got)
+	}
+	if n := e.count(`SELECT count(*) FROM limit_waits WHERE run_id = ?`, newID); n != 0 {
+		t.Fatalf("%d waits for the ended run", n)
+	}
+}
+
 // Node offline (§3.8): a parked switch whose node has no valid lease is put off with node_offline and stays parked;
 // the node's hello brings it forward and it resumes on the target.
 func TestAccountSwitchNodeOffline(t *testing.T) {

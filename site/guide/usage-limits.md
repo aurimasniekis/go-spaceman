@@ -97,9 +97,8 @@ session** there:
   process end with it.
 - It doesn't move when the account resets within **15 minutes** (`usage_limit_wait_if_reset_within`): it waits as
   described below. An unknown reset counts as further away.
-- It doesn't move when no other account of the pool is free, when the run never finished a turn (there is no session
-  to resume), or when the instance has already moved **6 times** in 24 hours (`usage_limit_switch_max_per_day`). It
-  waits instead.
+- It doesn't move when no other account of the pool is free, when SpaceMan has no session of the run to resume, or when
+  the instance has already moved **6 times** in 24 hours (`usage_limit_switch_max_per_day`). It waits instead.
 - **Adding an account helps at once.** When you bind another account to the space, enable one, add one to the role's
   pool, change the pool's order, clear an account's hold, or turn failover on (runs that hit their limit while it was off
   have no move recorded), SpaceMan re-checks the space's runs at their limit right
@@ -108,7 +107,7 @@ session** there:
   a reset that is within the wait window, holds, the headroom gate), and nothing moves with failover off. Control gets one message saying why.
 - Control gets one message per move, naming both runs and both accounts, instead of the "parked" and "resumed"
   messages. Control itself is moved like any other run.
-- If the new run ends before its first turn, it is started once more in a fresh session on the new account. If the
+- If the new run ends before it starts working, it is started once more in a fresh session on the new account. If the
   new account is at its limit too, the run moves again (within the daily budget) or waits.
 
 Every move is recorded with its outcome (succeeded, failed, fell back to waiting, cancelled), audited and published as
@@ -252,8 +251,9 @@ session and its task are kept, and a **wait** brings it back.
 - **If it can't resume yet**, the wait keeps waiting: the space is paused, its node isn't connected, the space is at its
   run limit, or the account is still held. A resume never stops another run to make room. When the node connects again
   or the space resumes, waiting runs resume at once.
-- **If the resume fails** (the run ends before its first turn), SpaceMan tries once more in a fresh session with the
-  run's original prompt, and control is told. A worker whose task is by then no longer running, or no longer its own, is
+- **If the resume fails** (the run ends without ever having worked), SpaceMan tries once more in a fresh session with the
+  run's original prompt, and control is told. A run that worked and ends later, also before finishing its first turn, is
+  an ordinary end. A worker whose task is by then no longer running, or no longer its own, is
   not tried again.
 - **If the space moved to another node** since, the conversation can't be carried over (sessions stay on their node):
   the run starts a fresh session there with its original prompt and a note, and control is told.

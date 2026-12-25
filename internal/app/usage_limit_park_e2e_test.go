@@ -333,7 +333,7 @@ func TestUsageLimitControlResumeFailsRestartsFresh(t *testing.T) {
 	if !p.Resume || p.SessionID != "ses-ctl" {
 		t.Fatalf("resume %+v", p)
 	}
-	// --resume fails: the run ends before its first turn.
+	// --resume fails: the run ends before it reports any status.
 	n.send(t, proto.TypeRunReport, proto.RunReport{RunID: cmd.RunID, SpaceID: sp.ID, Generation: cmd.Generation, State: proto.RunFailed, Reason: "error",
 		Error: "no conversation found", ObservedAt: time.Now().UTC()})
 	cmd2, p2 := n.launchFor(t, ctrl.InstanceID, ctrl.ID, cmd.RunID)

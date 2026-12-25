@@ -292,6 +292,10 @@ ORDER BY id LIMIT ?;
 -- name: SetRunTurnEnded :exec
 UPDATE runs SET turn_ended_at = sqlc.arg(now) WHERE id = sqlc.arg(id);
 
+-- The run reported working: it got its prompt, so a resume it was started with took (ADR-0079).
+-- name: SetRunWorked :exec
+UPDATE runs SET worked = 1 WHERE id = sqlc.arg(id);
+
 -- The run stored an account-level StopFailure class: its own later turns never prove the account works (ADR-0111).
 -- name: SetRunAccountRefused :exec
 UPDATE runs SET account_refused = 1 WHERE id = sqlc.arg(id);

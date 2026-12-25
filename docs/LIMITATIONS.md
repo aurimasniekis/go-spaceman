@@ -742,11 +742,14 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   monitors is reminded (ADR-0110), and so is a Claude Code control in the middle of a turn while
   `notice_while_working` is on (the reminder is queued). Simulated evidence
   only (fake clock, scripted runs).
+- **A failed resume is told by the program's status.** A resumed run gets its one fresh retry only when it ends without
+  having reported `working` or finished a turn (ADR-0079). One whose conversation loads but whose first request the
+  provider then refuses, and which exits after that, is an ordinary end, not retried.
 - **Runs an agent restart stopped are resumed a limited number of times** (ADR-0098). At most 3 automatic resumes per
   chain (a resumed run that lived 30 minutes starts again); then the task goes back to `ready` and control is told. A
   run without a task, a task already in review, a run somebody asked to stop, a control run, and a run whose node was silent so long that the
-  stale-run sweeper ended it are not resumed. A run that finished no turn starts again with its original prompt rather
-  than resuming a session. Simulated evidence only (scripted node, fake clock): not verified with a real agent restart.
+  stale-run sweeper ended it are not resumed. A run whose program never reported a status starts again with its
+  original prompt rather than resuming a session. Simulated evidence only (scripted node, fake clock): not verified with a real agent restart.
 
 ## Recordings
 - **A full disk on the node leaves a gap in the node's local recording** (ADR-0097). The run is unaffected, and its
