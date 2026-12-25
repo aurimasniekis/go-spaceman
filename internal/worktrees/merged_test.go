@@ -76,6 +76,20 @@ func TestRequestNamesMergedPullRequests(t *testing.T) {
 	}
 }
 
+// A head that many pull requests were merged with names only as many as a request may carry.
+func TestRequestBoundsMergedPullRequests(t *testing.T) {
+	f := mergedFx(t)
+	for n := range proto.MaxMergedPulls + 2 {
+		f.merged("spc_a", "github.com", "acme/api", mergedHead, n+1)
+	}
+	if _, err := f.svc.Request(f.ctx, admin, "spc_a", "api", "spaceman-tsk_1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, pl := f.commands(); len(pl[len(pl)-1].MergedPulls) != proto.MaxMergedPulls {
+		t.Fatalf("named %+v", pl[len(pl)-1].MergedPulls)
+	}
+}
+
 // The reason a merged pull request allowed the removal reaches the caller and the audit record.
 func TestRemovedOutcomeSaysWhyAllowed(t *testing.T) {
 	f := mergedFx(t)

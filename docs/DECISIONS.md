@@ -8657,7 +8657,8 @@
        `pull_request` event inside a subscription's repository scope says it was merged, ingestion stores the space, the
        host (from the pull request's URL, which must name the event's own repository and number), the repository, the head
        commit and the number (`merged_pull_requests`, migration 0084, kept for a year because event facts go after 72 hours
-       and worktrees much later; the migration copies the merges still known as facts). A merge is final, so the order of
+       and worktrees much later; the migration copies the merges still known as facts, recorded at the migration's own time, so
+       that a worktree refused before the upgrade is not counted as refused any more). A merge is final, so the order of
        events does not matter, and a replay fills in older ones. With `space.worktree.remove` central names the pull
        requests recorded for that space, the host, owner and name of the configured URL, and the HEAD the node last
        reported (`merged_pulls`, at most 5).
@@ -8677,10 +8678,11 @@
      refusal counts as not refused in both. A folder that vanishes after the pull request vouched for it is answered
      `removed` like any other that is gone, with the reason kept. Tested (simulated: temporary repositories, sample events): `internal/agent`
      `TestRemoveWorktreeMergedPullRequest*`, `TestRemoveWorktreePushedNeedsNoPullRequest`,
-     `TestMergedPullIgnoresLookalikeBranch`, `TestDescribeRemovalSaysWhyAllowed`; `internal/events`
-     `TestMergedPullRequestsAreRecorded`; `internal/worktrees` `TestForgeRepo`, `TestRequestNamesMergedPullRequests`,
+     `TestMergedPullIgnoresLookalikeBranch`, `TestMergedPullAsksOnlyForTheHead`, `TestMergedPullGivesUpOnASilentRemote`,
+     `TestDescribeRemovalSaysWhyAllowed`; `internal/events`
+     `TestMergedPullRequestsAreRecorded`; `internal/worktrees` `TestForgeRepo`, `TestRequestNamesMergedPullRequests`, `TestRequestBoundsMergedPullRequests`,
      `TestRemovedOutcomeSaysWhyAllowed`, `TestMergeAfterARefusalMakesItACandidateAgain`; `internal/store`
-     `TestMergedPullRequestsMigrationKeepsFacts`; `internal/eventwaits` `TestPrune`. Not run against GitHub.
+     `TestMergedPullRequestsMigrationKeepsFacts`; `internal/eventwaits` `TestPrune`, `TestPullRequestHost`. Not run against GitHub.
 - **Rejected:**
   - For decision 10: the pull request refs alone (they don't tell merged from closed); events alone (untrusted, and the
     commit might not be held anywhere); asking the forge's API (needs a credential the node and central don't have);

@@ -16,9 +16,11 @@ CREATE TABLE merged_pull_requests (
 CREATE INDEX ix_merged_pull_requests_recorded ON merged_pull_requests (recorded_at);
 
 -- The merges of the last 72 hours are still known as facts. The host is what stands before /<repository>/pull/<number>.
+-- recorded_at is the time of this migration, not of the event: a worktree refused before the upgrade, when the merge did
+-- not count yet, must be asked again, and only a merge recorded after its refusal makes it so.
 INSERT OR IGNORE INTO merged_pull_requests (space_id, host, repository, head_sha, number, recorded_at)
 SELECT space_id, lower(substr(html_url, 9, length(html_url) - 8 - length('/' || repository || '/pull/' || object_key))),
-  lower(repository), lower(head_sha), CAST(object_key AS INTEGER), received_at
+  lower(repository), lower(head_sha), CAST(object_key AS INTEGER), CAST(unixepoch('now', 'subsec') * 1000000 AS INTEGER)
 FROM event_facts
 WHERE kind = 'pull_request' AND pr_state = 'merged' AND length(head_sha) IN (40, 64)
   AND lower(html_url) LIKE 'https://_%'

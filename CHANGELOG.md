@@ -22,8 +22,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   (`refs/pull/<number>/head`). The result says why it was allowed. Without both proofs, with a commit on top, or for a pull
   request closed without a merge, it still refuses, and so do all other checks. **Needs upgraded node agents**; older ones
   keep refusing. The space needs a subscription that delivers its pull requests' `closed` events. Merges from before the
-  upgrade are known only for the last 72 hours; replay the subscription (without fresh items) to add those the event stream
-  still holds. Central migration 0084 (`merged_pull_requests`, rows kept for a year); no new node protocol minor.
+  upgrade are known only for the last 72 hours; replay the subscription (without fresh items), after upgrading the node
+  agents, to add those the event stream still holds. Central migration 0084 (`merged_pull_requests`, rows kept for a year); no new node protocol minor.
 
 ### Fixed
 

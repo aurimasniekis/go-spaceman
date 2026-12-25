@@ -211,13 +211,19 @@ repository. SpaceMan needs both of these, and the result's `reason` then names t
   `refs/pull/<number>/head`, with the Git access it already has. GitHub keeps that ref after the branch is deleted, so the
   work can be fetched again.
 
-Otherwise the worktree is refused as `unpushed`, as before: a commit on top of the merged head, a pull request closed
+Otherwise the worktree is refused as `unpushed`, as before: a commit on top of the merged head, a worktree behind the
+merged head (for example after **Update branch** on GitHub added a commit there), a pull request closed
 without a merge, one of another repository or a fork, no event, a remote that can't be asked, or a node agent that is too
 old. The repository's URL must name the same host, owner and name as the events, so after a rename on GitHub update the URL.
 Changed or untracked files and live runs are refused whether or not the pull request was merged.
 
 For pull requests merged before SpaceMan recorded them, replay the subscription (**Cursor → Replay…**, without fresh
 items): it adds the merges the event stream still holds and creates no second inbox item for an event that already has one.
+
+If you upgrade central before the node agents, upgrade the node agents first, then replay the subscription. A replay
+doesn't renew merges already recorded, so a worktree that an older agent refused after its merge was recorded stays in the
+refused group (tried last and left out of the cleanup message) until it is removed or that refusal ages out. It can still
+be removed.
 
 ### The lifecycle of a worktree
 

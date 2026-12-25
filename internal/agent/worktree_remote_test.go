@@ -30,7 +30,8 @@ func newRemoteGit(t *testing.T) *remoteGit {
 		"  [ -e " + q("delay") + " ] && sleep \"$(cat " + q("delay") + ")\"\n" +
 		"  [ -e " + q("fail") + " ] && { echo 'fatal: remote unreachable' >&2; exit 128; }\n" +
 		"  [ -e " + q("skip") + " ] && exit 0;;\n" +
-		"*\" ls-remote \"*)\n  echo ls-remote >> " + q("log") + ";;\n" +
+		"*\" ls-remote \"*)\n  echo ls-remote >> " + q("log") + "\n" +
+		"  [ -e " + q("hang") + " ] && exec sleep 600;;\n" +
 		"esac\nexec '" + real + "' \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil { //nolint:gosec // a test script
 		t.Fatal(err)

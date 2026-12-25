@@ -143,6 +143,39 @@ func TestMergedPullIgnoresLookalikeBranch(t *testing.T) {
 	}
 }
 
+// A pull request recorded with another head is not asked about at all.
+func TestMergedPullAsksOnlyForTheHead(t *testing.T) {
+	e := newRmEnv(t)
+	g, err := newProjectGit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := []proto.MergedPull{{Number: 9, Head: strings.Repeat("ab", 20)}}
+	if _, err := mergedPull(context.Background(), g, e.repo, e.src, other, strings.Repeat("cd", 20)); !errors.Is(err, errNoMergedPull) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// A remote that does not answer is given up on (the listing's time limit): no proof.
+func TestMergedPullGivesUpOnASilentRemote(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits for the time limit")
+	}
+	wrapper := newRemoteGit(t)
+	e := newRmEnv(t)
+	g, err := newProjectGit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := gitRun(t, e.repo, "rev-parse", "HEAD")
+	wrapper.set(t, "hang", "", true)
+	start := time.Now()
+	n, err := mergedPull(context.Background(), g, e.repo, e.src, []proto.MergedPull{{Number: 9, Head: head}}, head)
+	if took := time.Since(start); err == nil || errors.Is(err, errNoMergedPull) || took < lsRemoteBudget || took > 4*lsRemoteBudget {
+		t.Fatalf("%d %v after %s", n, err, took)
+	}
+}
+
 // Being merged excuses only the missing branch: changed and untracked files and a live run refuse as ever.
 func TestRemoveWorktreeMergedPullRequestKeepsOtherRefusals(t *testing.T) {
 	e := newRmEnv(t)
@@ -206,4 +239,33 @@ func TestRemoveWorktreeMergedPullRequestGoneMeanwhile(t *testing.T) {
 	if r.err != nil || r.out.Path != "worktrees/spaceman-vanishes" || !strings.Contains(r.out.Allowed, "#4") {
 		t.Fatalf("%+v %v", r.out, r.err)
 	}
+}
+
+// A commit made while the node asks the remote, after the worktree was checked, stays: HEAD is read again last.
+func TestRemoveWorktreeMergedPullRequestHeadMovesMeanwhile(t *testing.T) {
+	g := newRemoteGit(t)
+	e := newRmEnv(t)
+	dir, head := e.pullRequest(t, "spaceman/moves", 5)
+	e.merged = []proto.MergedPull{{Number: 5, Head: head}}
+	unlock := e.a.runLock("worktree-remove/" + e.spaceID + "/" + e.repo) // holds the removal before its last check
+	g.reset()
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.remove("spaceman-moves")
+		done <- err
+	}()
+	for deadline := time.Now().Add(30 * time.Second); g.count("ls-remote") < 2; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			unlock()
+			t.Fatal("the pull request's ref was not asked for")
+		}
+	}
+	gitRun(t, dir, "commit", "-q", "--allow-empty", "-m", "late")
+	unlock()
+	err := <-done
+	wantRefused(t, err, RefuseUnpushed)
+	if !strings.Contains(err.Error(), "HEAD moved") {
+		t.Fatal(err)
+	}
+	mustExist(t, dir)
 }
