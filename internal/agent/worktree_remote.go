@@ -136,7 +136,7 @@ func (a *Agent) removalTips(ctx context.Context, g *projectGit, spaceID, repoDir
 		defer auth.Close()
 		ls, err := g.lsRemote(ctx, auth.Env(), "--heads", "--", src.URL)
 		if err != nil {
-			return nil, sshError(err, src.SSHKey != "")
+			return nil, listingFailed(err, src.SSHKey != "")
 		}
 		var tips []string
 		for ln := range strings.SplitSeq(strings.TrimSpace(ls), "\n") {
