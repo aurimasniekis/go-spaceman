@@ -410,9 +410,6 @@ in_c systemctl start spaceman-agent
 [[ $(in_c systemctl is-active spaceman-agent) == active ]] || fail "the agent did not come back"
 [[ $(hc_pids serve) == "$core" ]] || fail "the core changed with the agent: '$(hc_pids serve)', was $core"
 back=$(runner_logged 'herdr-core is back')
-# TEMPORARY, reverted in the next commit: stop the runner host so that it cannot bring the core back.
-# shellcheck disable=SC2016 # expanded in the container
-in_c sh -c 'kill -STOP "$1"' _ "$runner_pid"
 # The shell's kill: the image has no kill program (that is procps).
 # shellcheck disable=SC2016 # expanded in the container
 in_c sh -c 'kill -9 "$1"' _ "$core"
