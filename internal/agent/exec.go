@@ -202,6 +202,12 @@ func (a *Agent) command(ctx context.Context, c proto.Command) {
 			refuse(proto.RefusedDialog)
 			return
 		}
+		// A program found running at agent start may show a dialog nobody has seen yet: safe input waits, queued at central,
+		// until its screen was read once.
+		if !p.Force && a.dialogUnread(c.RunID) {
+			refuse(proto.RefusedBusy)
+			return
+		}
 		// Under the instance's input gate: a fast-forward of its memory checkout (ADR-0094) finishes first.
 		if err := a.mem.deliverInput(r, func() error { return a.o.Runner.Send(ctx, r.TerminalID, p.Text, inputGate(p)) }); err != nil {
 			reason := proto.RefusedSendFailed

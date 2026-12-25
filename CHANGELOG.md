@@ -34,6 +34,11 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **A restart of the node agent no longer forgets an open terminal dialog (ADR-0102, security-relevant).** A run that
+  outlives the agent is reported as `blocked_on_dialog` again at once, after a reconnect too, and safe input still does
+  not go into the dialog. The node reads the screen of every run it finds running at start, and until it has, safe input
+  to that run is refused as busy and sent later. This takes about 10 seconds; after repeated failed reads the hold ends.
+  A person's input and a takeover work as before. Upgrade the node agent.
 - **A run parked at a usage limit in its first turn keeps its conversation (ADR-0079).** Without an account switch, it came
   back in a new session with its original prompt. Control's message for a fresh session no longer says "it had no finished turn".
 - **A resumed run that crashes later is no longer taken for a failed resume (ADR-0079).** A worker that had worked for hours

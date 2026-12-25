@@ -36,6 +36,9 @@ type dialogEnv struct {
 	term  string
 	mu    sync.Mutex
 	got   []proto.Envelope
+	// stop ends the agent's Run; drop makes central close the connection at the next message.
+	stop func()
+	drop atomic.Bool
 }
 
 func fixture(t *testing.T, name string) string {
@@ -62,20 +65,15 @@ func newDialogEnv(t *testing.T, edit func(*proto.LaunchPayload), agentEdits ...f
 		ed(a)
 	}
 	fc := newWSCentral(t, proto.MinorDialog)
-	startAgent(t, a, fc, clock.System{})
-	fc.next(t, proto.TypeHello)
 	// Valid IDs, so commands for the run pass validation.
 	e := &dialogEnv{t: t, a: a, f: f, run: ids.New(ids.Run), space: ids.New(ids.Space)}
+	fc.drop = func(proto.Envelope) bool { return e.drop.CompareAndSwap(true, false) }
+	e.stop = startAgent(t, a, fc, clock.System{})
+	fc.next(t, proto.TypeHello)
 	a.mu.Lock()
 	a.leases[e.space] = leaseRow{SpaceID: e.space, Generation: 1, ExpiresAt: time.Now().Add(time.Hour), Workdir: "cc"}
 	a.mu.Unlock()
-	go func() {
-		for env := range fc.msgs {
-			e.mu.Lock()
-			e.got = append(e.got, env)
-			e.mu.Unlock()
-		}
-	}()
+	e.collect(fc)
 	waitFor(t, "connected", func() bool { return a.protocolAtLeast(proto.MinorDialog) })
 	p := proto.LaunchPayload{Harness: "claude-code", Kind: "worker", Role: "implementor", InstanceID: "ins_cc", Prompt: "hello"}
 	if edit != nil {
@@ -91,6 +89,17 @@ func newDialogEnv(t *testing.T, edit func(*proto.LaunchPayload), agentEdits ...f
 	// Claude Code reports no status before its main screen (a startup dialog is drawn before it).
 	f.SetStatusReport(e.term, runner.Status{})
 	return e
+}
+
+// collect keeps what the node sends central.
+func (e *dialogEnv) collect(fc *wsCentral) {
+	go func() {
+		for env := range fc.msgs {
+			e.mu.Lock()
+			e.got = append(e.got, env)
+			e.mu.Unlock()
+		}
+	}()
 }
 
 // show puts a screen on the run's terminal and draws something, as a program does.

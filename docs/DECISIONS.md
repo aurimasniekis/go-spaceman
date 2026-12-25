@@ -8111,6 +8111,12 @@
      notice. Recordings already hold the full screen.
   10. **The seeds stay.** The registry is the safety net behind ADR-0021's seed and the `--add-dir` trust, not a
       replacement.
+- **Amended 2026-12-25, across an agent restart (security-relevant change; it only withholds more).** A run may
+  outlive the agent (the separate runner host). At start, before it connects to central, the node restores the flag from
+  the saved open occurrence of each live run of the same generation, and the hello and every report carry it. It also
+  holds safe input to every run it finds live at start (refused as busy, so central sends it again) until that run's
+  screen was read once, 10 s after the start, however much the program draws. A run whose screen read fails six times is
+  no longer held (a restored flag stays); an unreachable runner or a takeover does not count as a failed read.
 - **SM-RUN-002, amended:** screen text still never sets a program's status. It may only (a) flag a run
   `blocked_on_dialog`, which only ever withholds automation, and (b) answer an exact registry match that is not on the
   never-answer list, with named keys.
