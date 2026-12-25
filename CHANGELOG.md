@@ -21,6 +21,12 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **The node agent also asks the runner before it deletes an ended instance's folder (ADR-0126).** The deletion went by
+  the node's journal and central, so a run wrongly recorded as ended could have lost its folder under its program. The
+  node now keeps the folder of every run that the runner lists with a live program, and every folder while the runner
+  or the journal can't answer. A live program of this agent that the journal ties to no instance keeps its space's
+  folders. This is a second safeguard: it covers only what the runner lists, not a program on a herdr-core the node no
+  longer reaches. Upgrade the node agent.
 - `scripts/systemd-smoke.sh` with `SM_SMOKE_HC` stopped at its core-crash check, because the test container has no
   `kill` program. Its core-crash check now proves that the runner host brought the core back, which it did not before.
   CI runs both deploy smoke scripts with a real herdr-core nightly and on manual runs, and fails there without one. No

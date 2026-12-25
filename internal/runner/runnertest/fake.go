@@ -41,6 +41,8 @@ type Fake struct {
 	// opened under it is lost.
 	away bool
 	gone chan struct{}
+	// hangList makes List block until its context ends (HangList).
+	hangList bool
 	// loseStart makes the next Start start its program and then lose the connection before the answer (LoseNextStart).
 	loseStart bool
 }
@@ -71,6 +73,13 @@ func (f *Fake) Back() {
 
 // IsAway reports whether the core is unreachable (Away, or a start lost by LoseNextStart).
 func (f *Fake) IsAway() bool { return f.check() != nil }
+
+// HangList makes every later List wait for its context to end, as a core that accepts a call and never answers.
+func (f *Fake) HangList() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.hangList = true
+}
 
 // LoseNextStart makes the next Start lose the connection to the core after the program started and before the answer
 // arrived: it fails with runner.ErrUncertain and the core is away (Away) until Back.
@@ -239,8 +248,13 @@ func (f *Fake) Get(_ context.Context, id string) (*runner.Process, error) {
 }
 
 // List implements runner.Runner.
-func (f *Fake) List(_ context.Context, labels map[string]string, all bool) ([]runner.Process, error) {
+func (f *Fake) List(ctx context.Context, labels map[string]string, all bool) ([]runner.Process, error) {
 	f.mu.Lock()
+	if f.hangList {
+		f.mu.Unlock()
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	defer f.mu.Unlock()
 	if err := f.unavailable(); err != nil {
 		return nil, err
