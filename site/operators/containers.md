@@ -146,8 +146,8 @@ A single container with `run` and `runner.mode: embedded` still works (mount the
 
 `scripts/runner-smoke.sh` checks the example with a stand-in for herdr-core: the helper is root's and read-only, both
 services run as a non-root user, and the runner container ends after a failed first start. With `SM_SMOKE_HC` it also
-checks that a program in the runner survives an agent restart and recreation; public CI has no herdr-core, so that part has
-not run there.
+checks that a program in the runner survives an agent restart and recreation. CI runs that part with a real herdr-core
+nightly and on manual runs, not on pull requests.
 
 The combination of herdr-core, the harnesses and containers (pseudo terminals, process supervision, the harnesses' own
 sandboxes) has not been tested by this project. The supported node setup is a Linux host with
