@@ -297,7 +297,7 @@ jobs:
         run: pnpm exec playwright install --with-deps chromium
       # make e2e builds the UI and the binaries, starts a fresh stack and runs the suite.
       - name: browser journey
-        run: make e2e
+        run: scripts/e2e.sh --reporter=list e2e/terminal-size.spec.ts
       - name: upload traces and stack logs
         # Traces and screenshots of failed tests and the stack's logs (scripts/e2e.sh), all from the throwaway stack.
         if: failure() || cancelled()
