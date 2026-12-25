@@ -51,18 +51,11 @@ func (a *Agent) worktreeRemoveReport(ctx context.Context, c proto.Command, space
 // describeRemoval sets rep's result (and code or reason) from the error of a removal; allowed is removedWorktree.Allowed.
 func describeRemoval(rep *proto.WorktreeRemoved, allowed string, err error) {
 	var r *WorktreeRefusal
-	var pe *pruneError
 	switch {
 	case err == nil:
 		rep.Result, rep.Reason = proto.WorktreeRemovedOK, allowed
 	case errors.As(err, &r):
 		rep.Result, rep.Code, rep.Reason = proto.WorktreeRefused, r.Code, truncateStr(r.Reason, proto.WorktreeRemoveMaxReason)
-	case errors.As(err, &pe):
-		// The worktree is gone; a stale entry of another worktree may remain.
-		if allowed != "" {
-			allowed += "; "
-		}
-		rep.Result, rep.Reason = proto.WorktreeRemovedOK, truncateStr(allowed+err.Error(), proto.WorktreeRemoveMaxReason)
 	default:
 		rep.Result, rep.Reason = proto.WorktreeFailed, truncateStr(err.Error(), proto.WorktreeRemoveMaxReason)
 	}

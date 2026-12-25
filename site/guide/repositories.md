@@ -184,14 +184,20 @@ Worktrees are removed only when control (or a person's tool call) asks. Control 
   removal and the branch is kept. An answer that takes longer than a minute comes back `pending` with a `command_id`.
 - `spaceman_worktrees_prune` tries the worktrees of finished work (every task of the owning run done or cancelled and the run ended, optionally
   at least `older_than_days` after the later of the run's end and the tasks' latest finish time), oldest first, up to `limit` (default 10, at most 25), each through the same safe path.
-  It only lists them unless `apply` is set. Unowned worktrees and those of failed or open tasks are never picked. There is no
-  separate node command that only forgets stale worktree entries: the node already does that after every removal.
+  It only lists them unless `apply` is set. Unowned worktrees and those of failed or open tasks are never picked. A removal
+  runs `git worktree remove` for that one worktree and never `git worktree prune`, which would also drop git's entry of a
+  worktree moved by hand (its index and any detached commit). Stale entries of other worktrees deleted by hand stay until
+  git's own housekeeping prunes them.
   Repeated calls work through the finished worktrees: one whose removal is still on its way is not picked again (an accepted
   removal the node never answers is given up after 30 minutes), one the node refused at its current HEAD is tried after the
   ones never refused (the longest since its refusal first), and one whose folder is already gone counts as removed (with a
   node agent that has this change; an older one answers a refusal or an error). The node changes nothing for such a
   worktree: git keeps its entry until a prune, and the node's report leaves it out. It still refuses one that git says was
   moved or locked, or whose renamed folder is still in `worktrees/`.
+- A launch whose worktree folder is gone drops git's entry for that one folder and checks the branch out again. The launch
+  fails instead when git has the entry locked, or when it holds a detached HEAD that no branch or tag contains
+  (`git branch <name> <commit>` keeps it). It also fails while the branch is checked out in another worktree, or git still
+  records it in one that is gone: `git worktree list` shows where, and `git worktree remove <path>` forgets a gone one.
 
 With more than 1000 runs in a space, a worktree whose owning run ended outside the newest 1000 is listed as unowned. That fails
 safe: an unowned worktree is never picked by the prune tool.

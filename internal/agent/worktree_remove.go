@@ -21,8 +21,8 @@ import (
 // remote: a worktree of a configured repository, inside the space's worktrees folder, that no live or launching run
 // uses, with nothing changed or untracked, whose HEAD the remote has (checked after a fetch), on a branch or as the head
 // of a merged pull request. Anything it can't be sure of is refused: a failed fetch, a git error, a run whose work folder
-// is not known. It never forces: git's own "worktree remove" (which refuses an unclean or locked worktree by itself)
-// followed by "worktree prune". The branch is kept: removing a worktree deletes a checkout, never a ref.
+// is not known. It never forces: git's own "worktree remove" (which refuses an unclean or locked worktree by itself).
+// The branch is kept: removing a worktree deletes a checkout, never a ref.
 
 // workdirFile holds a run's work folder (the space folder's real path joined with the folder the run works in), written
 // at launch under the space's worktree lock, so a removal knows which runs use which worktree. It survives an agent
@@ -88,7 +88,7 @@ type removalHooks struct {
 	// merged pull request whose head commit it is, by central's record and by the remote's own word, or an error that says
 	// why there is no such proof (errNoMergedPull: central named none). Any error refuses the removal as unpushed.
 	merged func(ctx context.Context, repoDir, head string) (number int64, err error)
-	// serial, when set, serializes the last re-check and the git worktree remove and prune with the repository's other
+	// serial, when set, serializes the last re-check and the git worktree remove with the repository's other
 	// removals (removals of one repository share a fetch, so they reach this step together); the result unlocks.
 	serial func(repoDir string) (unlock func())
 }
@@ -242,23 +242,10 @@ func removeWorktreeSafely(ctx context.Context, g *projectGit, req worktreeRemova
 	if _, err := g.run(ctx, repo, "worktree", "remove", realDir); err != nil {
 		return out, refuse(RefuseGit, "git worktree remove: %s", truncateStr(err.Error(), 300))
 	}
-	// git worktree remove already deletes the worktree's administrative files; the prune only drops stale entries of
-	// other worktrees whose folders are gone, and a failure of it does not undo the removal.
-	if _, err := g.run(ctx, repo, "worktree", "prune"); err != nil {
-		return out, &pruneError{err: err}
-	}
+	// No "git worktree prune": it would also drop the entries (index, detached HEAD) of worktrees that are only away,
+	// such as one moved by hand. git worktree remove deleted this worktree's own entry.
 	return out, nil
 }
-
-// pruneError is the one non-refusal failure of removeWorktreeSafely: the worktree is already removed, only the prune of
-// stale entries of other worktrees failed.
-type pruneError struct{ err error }
-
-func (e *pruneError) Error() string {
-	return "the worktree was removed but git worktree prune failed: " + e.err.Error()
-}
-
-func (e *pruneError) Unwrap() error { return e.err }
 
 // cleanTree refuses a worktree with anything of its own that removing the folder would lose:
 //   - staged changes, and tracked files whose content differs from HEAD (hashed, never judged by stat data);
@@ -631,7 +618,7 @@ func (a *Agent) removeWorktree(ctx context.Context, spaceID, space string, src p
 		serial: serial,
 	})
 	// A worktree that is gone, before this removal or while it ran (another removal of it finished), counts as removed.
-	// Only a refusal is looked at again (a failed prune after a removal keeps its note), and nothing is changed here: no
+	// Only a refusal is looked at again, and nothing is changed here: no
 	// git command runs, so no entry of any worktree is dropped.
 	if code := RefusalCode(err); code == "" || code == RefuseInvalid {
 		return out, err

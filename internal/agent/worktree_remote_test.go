@@ -317,7 +317,7 @@ func TestRemoveWorktreeSharedFetchFailureRefusesEveryWaiter(t *testing.T) {
 	}
 }
 
-// ADR-0107 decision 9: the last re-check, the git worktree remove and the prune run one at a time per repository, though
+// ADR-0107 decision 9: the last re-check, and the git worktree remove run one at a time per repository, though
 // the removals reach that step together; and the removal happens inside the serial section.
 func TestRemoveWorktreeSerialHookRunsOneAtATime(t *testing.T) {
 	newRemoteGit(t)

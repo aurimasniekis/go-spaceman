@@ -8460,7 +8460,7 @@
   owning run's activity as the last change (the node's report carries no folder times), pushed as of the last fetch
   from the report's branch counts, and a pull request state of always `unknown`. `spaceman_worktrees_prune` is scoped
   to what the node offers: it removes finished work worktree by worktree through `space.worktree.remove` (whose
-  removal already prunes stale entries), not a separate stale-only `git worktree prune`; it is control-only, needs an
+  removal drops the removed worktree's own entry), not a separate stale-only `git worktree prune`; it is control-only, needs an
   explicit `apply`, removes at most 25 per call and ignores `worktree_retention_days`. The tool ignores the limit; the
   daily retention pass reads it (WL-4, implemented): for each space with `worktree_retention_days` above 0,
   `worktrees.Service.PruneSpace` takes the worktrees SpaceMan created whose owning run has ended and whose tasks (a
@@ -8543,10 +8543,14 @@
      - Any git error refuses (`git_error`): unsure means not removed.
 
      Then `git worktree remove <path>` (never `--force`; git refuses an unclean or locked worktree by itself, a
-     second check) and `git worktree prune` (`git worktree remove` already deletes the worktree's own administrative
-     files; the prune only drops stale entries of other worktrees whose folders are gone, which keeps the repository's
-     worktree list true, and its failure does not undo the removal). The branch is kept: a removal deletes a checkout, never a ref, so a later
-     launch on that branch gets a fresh worktree at the same commit.
+     second check), which deletes that worktree's own administrative files. No `git worktree prune` follows (changed
+     2026-12-25): it dropped the entry, and with it the index and any detached commit, of another worktree moved by hand.
+     The branch is kept: a removal deletes a checkout, never a ref, so a later launch on that branch gets a fresh worktree
+     at the same commit. A launch whose own worktree folder is gone drops git's entry for that one folder
+     (`git worktree remove`) and checks the branch out again. It fails instead when git refuses (locked) or the entry holds
+     a detached HEAD no ref contains. Without the prune, a gone worktree's entry at another path that holds the branch
+     makes the launch fail with git's "already used by worktree" until it is removed or git prunes it
+     (`TestPrepareWorktreeMissingFolder`, `TestRemoveWorktreeKeepsMovedEntry`, simulated).
   2. **No race with a launch.** A launch takes the space's worktree lock (`worktreeLock`) before it prepares its
      worktree and holds it until it has written its run's work folder (`runs/<run>/workdir`, the resolved path) next to
      the journal; it holds it inside the space's guard lock, so anything that holds the worktree lock for long stalls
@@ -8605,7 +8609,7 @@
      run ended) through the safe path of decision 1, one `space.worktree.remove` per worktree: it is control-only,
      removes nothing without an explicit `apply`, does not read `worktree_retention_days` (only the automatic pass of
      decision 4, WL-4, reads that limit) and the node checks every worktree again. It is not `git worktree prune`; the
-     node's removal already drops stale entries.
+     node's removal drops only the removed worktree's entry.
      **The scheduled message (implemented, WL-5):** the daily retention pass, for each space whose limit
      `worktree_cleanup_message_days` is above 0 (off by default, 0, opt-in: set 7 for a weekly message; the installation default is
      `limits.worktree_cleanup_message_days`; no schema change), asks `worktrees.Service.NotifyCleanup` to send the
@@ -8649,8 +8653,7 @@
      (`fetch_failed`), and a commit still missing makes the history check fail (`git_error`), as before. This is not a
      relaxation: the fetch only brings objects, and an object never vouches for anything by being in the repository;
      only the remote's own listing does, and it is never older than the removal. Removals that reach the end together
-     run the final re-read, `git worktree remove` and `git worktree prune` one at a time per repository, so a prune
-     never runs beside another removal of the same repository. The other checks run side by side, as before. Tested
+     run the final re-read and `git worktree remove` one at a time per repository. The other checks run side by side, as before. Tested
      (simulated, temporary repositories and a git wrapper that counts fetches and listings): `internal/agent`
      `TestRemoveWorktreeBatchSharesOneFetch` (eight concurrent removals, one fetch, the unpushed and dirty ones still
      refused), `TestRemoveWorktreeStaleFetchIsRedone`, `TestRemoveWorktreeSharedFetchFailsClosed` (never pushed, a
@@ -8720,8 +8723,7 @@
   changed and no `git worktree prune` runs: it would drop the entries of every worktree whose folder is away. The stale
   entry stays; git marks it prunable and the node's report leaves prunable entries out, so central does not offer the
   worktree again (until that report, the recorded answer excludes it). A folder moved by hand out of `worktrees/` can't
-  be told from a deleted one; its entry stays, so `git worktree repair` works, until a prune drops it (git's own, or the
-  one after another removal). No check of an existing folder changed. Tests (simulated): `internal/worktrees`
+  be told from a deleted one; its entry stays, so `git worktree repair` works, until git's own prune drops it. No check of an existing folder changed. Tests (simulated): `internal/worktrees`
   `TestPruneDoesNotPickPendingRemovals`, `TestPrunePendingEnds`, `TestPruneDoesNotPickRemovedBeforeTheReport`,
   `TestPruneRotatesRefused`; `internal/agent` `TestWorktreeRemoveCommandGoneCountsAsRemoved`, `TestRemoveGone*`.
 

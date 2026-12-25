@@ -139,6 +139,12 @@ func TestRemoveGoneWorktreeKeepsTheRefusalWhenInDoubt(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
+		// Reading it fails with another error than "not there", for root too.
+		"unreadable .git/worktrees": {RefuseOutside, func(t *testing.T, e *rmEnv) {
+			p := filepath.Join(e.repo, ".git", "worktrees")
+			outside(t, e, p)
+			writeFile(t, p, "")
+		}},
 		"a folder with a .git that is no link": {RefuseOutside, func(t *testing.T, e *rmEnv) {
 			writeFile(t, filepath.Join(e.space, "worktrees", "odd", ".git"), strings.Repeat("x", 5000))
 		}},
