@@ -924,6 +924,15 @@ type MemoryConflict struct {
 	Folder       string
 }
 
+type MergedPullRequest struct {
+	SpaceID    string
+	Host       string
+	Repository string
+	HeadSha    string
+	Number     int64
+	RecordedAt int64
+}
+
 type Message struct {
 	ID             string
 	SpaceID        string

@@ -266,6 +266,34 @@ func (q *Queries) InsertEventWait(ctx context.Context, arg InsertEventWaitParams
 	return err
 }
 
+const insertMergedPullRequest = `-- name: InsertMergedPullRequest :exec
+
+INSERT INTO merged_pull_requests (space_id, host, repository, head_sha, number, recorded_at) VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT (space_id, host, repository, head_sha, number) DO NOTHING
+`
+
+type InsertMergedPullRequestParams struct {
+	SpaceID    string
+	Host       string
+	Repository string
+	HeadSha    string
+	Number     int64
+	RecordedAt int64
+}
+
+// Merged pull requests (ADR-0107 decision 10): kept when their facts are gone, for the safe removal of worktrees.
+func (q *Queries) InsertMergedPullRequest(ctx context.Context, arg InsertMergedPullRequestParams) error {
+	_, err := q.db.ExecContext(ctx, insertMergedPullRequest,
+		arg.SpaceID,
+		arg.Host,
+		arg.Repository,
+		arg.HeadSha,
+		arg.Number,
+		arg.RecordedAt,
+	)
+	return err
+}
+
 const instanceEndCheck = `-- name: InstanceEndCheck :one
 SELECT
   (SELECT count(*) FROM runs r WHERE r.space_id = ?1 AND r.instance_id = ?2
@@ -548,6 +576,54 @@ func (q *Queries) ListInstancesWithOpenEventWaits(ctx context.Context, spaceID s
 	return items, nil
 }
 
+const listMergedPullRequestsByHead = `-- name: ListMergedPullRequestsByHead :many
+SELECT number, recorded_at FROM merged_pull_requests
+WHERE space_id = ? AND host = ? AND repository = ? AND head_sha = ? ORDER BY number DESC LIMIT ?5
+`
+
+type ListMergedPullRequestsByHeadParams struct {
+	SpaceID    string
+	Host       string
+	Repository string
+	HeadSha    string
+	Lim        int64
+}
+
+type ListMergedPullRequestsByHeadRow struct {
+	Number     int64
+	RecordedAt int64
+}
+
+// The merged pull requests of a repository with this head commit, the newest first.
+func (q *Queries) ListMergedPullRequestsByHead(ctx context.Context, arg ListMergedPullRequestsByHeadParams) ([]ListMergedPullRequestsByHeadRow, error) {
+	rows, err := q.db.QueryContext(ctx, listMergedPullRequestsByHead,
+		arg.SpaceID,
+		arg.Host,
+		arg.Repository,
+		arg.HeadSha,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMergedPullRequestsByHeadRow{}
+	for rows.Next() {
+		var i ListMergedPullRequestsByHeadRow
+		if err := rows.Scan(&i.Number, &i.RecordedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOpenEventWaitsFor = `-- name: ListOpenEventWaitsFor :many
 SELECT id, space_id, instance_id, created_run_id, run_kind, kind, repository, matcher_json, matcher_hash, covered_by, note, lookback, after_attempts, progress_json, deadline, state, outcome_json, end_reason, message_id, created_by, created_at, resolved_at, version FROM event_waits WHERE space_id = ? AND repository = ? AND kind = ? AND state = 'open' ORDER BY created_at, id
 `
@@ -772,6 +848,25 @@ type PruneEventWaitsParams struct {
 
 func (q *Queries) PruneEventWaits(ctx context.Context, arg PruneEventWaitsParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, pruneEventWaits, arg.Cutoff, arg.Lim)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const pruneMergedPullRequests = `-- name: PruneMergedPullRequests :execrows
+DELETE FROM merged_pull_requests WHERE (space_id, host, repository, head_sha, number) IN (
+  SELECT m.space_id, m.host, m.repository, m.head_sha, m.number FROM merged_pull_requests m
+  WHERE m.recorded_at < ?1 LIMIT ?2)
+`
+
+type PruneMergedPullRequestsParams struct {
+	Cutoff int64
+	Lim    int64
+}
+
+func (q *Queries) PruneMergedPullRequests(ctx context.Context, arg PruneMergedPullRequestsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, pruneMergedPullRequests, arg.Cutoff, arg.Lim)
 	if err != nil {
 		return 0, err
 	}

@@ -46,7 +46,7 @@ func TestTextIsBounded(t *testing.T) {
 	}
 }
 
-// Retention: facts go after 72 hours and coverage after 30 days; the rest stays.
+// Retention: facts go after 72 hours, coverage after 30 days and merged pull requests after a year; the rest stays.
 func TestPrune(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -75,6 +75,12 @@ func TestPrune(t *testing.T) {
 				return err
 			}
 		}
+		for number, age := range map[int64]time.Duration{1: MergedRetention + time.Minute, 2: MergedRetention - time.Minute} {
+			if err := tx.Q.InsertMergedPullRequest(ctx, db.InsertMergedPullRequestParams{SpaceID: "spc_a", Host: "h", Repository: "o/r", HeadSha: "a", Number: number,
+				RecordedAt: now.Add(-age).UnixMicro()}); err != nil {
+				return err
+			}
+		}
 		for repo, age := range map[string]time.Duration{"o/old": CoverageRetention + time.Minute, "o/new": CoverageRetention - time.Minute} {
 			if err := tx.Q.TouchEventWaitCoverage(ctx, db.TouchEventWaitCoverageParams{SpaceID: "spc_a", SubscriptionID: "sub", Repository: repo, SeenAt: now.Add(-age).UnixMicro()}); err != nil {
 				return err
@@ -84,10 +90,14 @@ func TestPrune(t *testing.T) {
 	}))
 	facts, coverage, err := svc.Prune(ctx)
 	must(err)
-	if facts != 1 || coverage != 1 {
-		t.Fatalf("pruned %d facts and %d coverage rows, want 1 and 1", facts, coverage)
+	if facts != 2 || coverage != 1 { // a fact and a merged pull request
+		t.Fatalf("pruned %d facts and %d coverage rows, want 2 and 1", facts, coverage)
 	}
 	var left int
+	must(s.ReadDB().QueryRowContext(ctx, `SELECT count(*) FROM merged_pull_requests WHERE number = 2`).Scan(&left))
+	if left != 1 {
+		t.Fatalf("the recent merged pull request is gone")
+	}
 	must(s.ReadDB().QueryRowContext(ctx, `SELECT count(*) FROM event_facts WHERE object_key = 'new'`).Scan(&left))
 	if left != 1 {
 		t.Fatalf("the recent fact is gone")
@@ -97,7 +107,7 @@ func TestPrune(t *testing.T) {
 		_, err := tx.SQL.ExecContext(ctx, `DELETE FROM spaces WHERE id = 'spc_a'`)
 		return err
 	}))
-	must(s.ReadDB().QueryRowContext(ctx, `SELECT (SELECT count(*) FROM event_facts) + (SELECT count(*) FROM event_wait_coverage)`).Scan(&left))
+	must(s.ReadDB().QueryRowContext(ctx, `SELECT (SELECT count(*) FROM event_facts) + (SELECT count(*) FROM event_wait_coverage) + (SELECT count(*) FROM merged_pull_requests)`).Scan(&left))
 	if left != 0 {
 		t.Fatalf("%d rows survived the space", left)
 	}

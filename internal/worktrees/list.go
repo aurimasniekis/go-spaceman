@@ -251,7 +251,7 @@ const MinRefusalWindowDays = 30
 // it to one repository; days is the age the finished work must have reached (0: any), counted from the later of the
 // run's end and its tasks' latest finished_at. Order: worktrees whose last removal was not refused at their current
 // HEAD first, then the ones that were (a refusal repeats until the worktree changes, so they must not use up the batch
-// every day); within each, the oldest first.
+// every day), unless a pull request with that HEAD was recorded as merged after the refusal; within each, the oldest first.
 func (svc *Service) Candidates(ctx context.Context, spaceID, repo string, days, limit int) ([]Entry, error) {
 	l, err := svc.List(ctx, spaceID, repo)
 	if err != nil {
@@ -264,13 +264,18 @@ func (svc *Service) Candidates(ctx context.Context, spaceID, repo string, days, 
 			out = append(out, e)
 		}
 	}
-	refused, err := svc.refusedHeads(ctx, spaceID, now.AddDate(0, 0, -max(4*days, MinRefusalWindowDays)))
+	refused, err := svc.stillRefused(ctx, spaceID, now.AddDate(0, 0, -max(4*days, MinRefusalWindowDays)))
 	if err != nil {
 		return nil, err
 	}
-	again := func(e Entry) bool { h, ok := refused[[2]string{e.Repo, e.Name}]; return ok && h != "" && h == e.Head }
+	again := map[[2]string]bool{}
+	for _, e := range out {
+		if again[[2]string{e.Repo, e.Name}], err = refused(e); err != nil {
+			return nil, err
+		}
+	}
 	sort.SliceStable(out, func(i, j int) bool {
-		if a, b := again(out[i]), again(out[j]); a != b {
+		if a, b := again[[2]string{out[i].Repo, out[i].Name}], again[[2]string{out[j].Repo, out[j].Name}]; a != b {
 			return !a
 		}
 		return finishedSince(out[i]).Before(*finishedSince(out[j]))

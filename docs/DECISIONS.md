@@ -8439,7 +8439,7 @@
     show the scope or the grants yet; the API and CLI do.
 ### ADR-0107 — Worktree lifecycle: one safe removal path, auto-prune, a control-led cleanup and cheaper repository reports (security-relevant change)
 
-- **Status:** Accepted, 2026-11-21 (v0.1.17). Decisions 1 to 6 and 9 (v0.1.28) are implemented; decisions 7 and 8 are follow-ups.
+- **Status:** Accepted, 2026-11-21 (v0.1.17). Decisions 1 to 6, 9 (v0.1.28) and 10 (2026-12-25) are implemented; decisions 7 and 8 are follow-ups.
   Decisions 1, 2 and 6 are implemented and tested against temporary repositories (`internal/agent`:
   `TestRemoveWorktreeSafely*`, `TestLaunchRefusedOntoAClaimedWorktree`,
   `TestLaunchRefusedOntoWorktreeClaimedAfterRecord`, `TestRepoReportWorktreeStatus*`). The node half of decision 4
@@ -8527,7 +8527,8 @@
        untracked `.gitignore` is itself untracked work, even when it ignores itself); and no git
        repository anywhere below the top, ignored or not. Files a committed `.gitignore` ignores (build output, but
        also a local `.env`) are not work SpaceMan can judge, and go with the folder: that is stated in the user guide.
-     - **Pushed** (`unpushed`): HEAD is a commit and `git rev-list HEAD --not <the remote's branch tips>` is empty.
+     - **Pushed** (`unpushed`): HEAD is a commit and `git rev-list HEAD --not <the remote's branch tips>` is empty, or
+       HEAD is exactly the head of a merged pull request (decision 10).
        History is read without replace refs (`GIT_NO_REPLACE_OBJECTS`), and a repository with `info/grafts` is
        refused: both are agent-writable ways to make a commit look like an ancestor of another. Right before the
        removal HEAD and the folder's resolved path are read again and must not have changed.
@@ -8647,17 +8648,52 @@
      refused), `TestRemoveWorktreeStaleFetchIsRedone`, `TestRemoveWorktreeSharedFetchFailsClosed` (never pushed, a
      branch deleted after the shared fetch, a commit pushed after it with the second fetch failing, succeeding without
      the commit and bringing it, and a failed fetch not shared), `TestRemoteFlightWaiterContextEnds`.
+  10. **The head of a merged pull request counts as pushed (implemented, 2026-12-25; security-relevant change).** After a
+     squash or rebase merge with the branch deleted, a worktree's commits are on no branch of the remote. In a space that
+     merges this way most finished worktrees were refused `unpushed` for ever (139 of 174 in one). Such a worktree is now
+     removable when its HEAD **equals** the head commit of a **merged** pull request of that repository. This relaxes
+     decision 1, so it takes two independent proofs, and a missing one refuses as before:
+     - **Merged, from central.** Git does not tell a merged pull request from a closed one; the forge's events do. When a
+       `pull_request` event inside a subscription's repository scope says it was merged, ingestion stores the space, the
+       host (from the pull request's URL, which must name the event's own repository and number), the repository, the head
+       commit and the number (`merged_pull_requests`, migration 0084, kept for a year because event facts go after 72 hours
+       and worktrees much later; the migration copies the merges still known as facts). A merge is final, so the order of
+       events does not matter, and a replay fills in older ones. With `space.worktree.remove` central names the pull
+       requests recorded for that space, the host, owner and name of the configured URL, and the HEAD the node last
+       reported (`merged_pulls`, at most 5).
+     - **Still held, from the remote.** An event is untrusted data and never enough to delete work. Only when no branch of
+       the remote has HEAD, the node asks the repository's configured URL, with the access it already has, for
+       `refs/pull/<number>/head` (`git ls-remote`, for each removal). It must be listed under exactly that name (a branch
+       called `refs/pull/…` matches the same pattern and does not count) with exactly the worktree's HEAD. So a forged or
+       wrong event, a fork, or the same number in another repository can at worst name work the forge keeps anyway: GitHub
+       keeps that ref after the branch is deleted, and nobody can push to it. The repository's own refs are never read.
+
+     A commit on top changes HEAD, so it refuses; so do a closed pull request (central names none), no event, a remote that
+     fails or does not list the ref, and every other check of decision 1, which run as before (the grafts check and the
+     last re-read of HEAD included). A remote without any branch is still refused. The report's `reason` says which pull
+     request allowed the removal, and it is kept in the audit event. There is no new protocol minor: an older node ignores
+     the field and refuses, and with an older central the node gets none and refuses. A worktree refused at its HEAD is
+     tried last (decision 4) and left out of the cleanup message (decision 5); one whose merge was recorded after that
+     refusal is a fresh candidate again. Tested (simulated: temporary repositories, sample events): `internal/agent`
+     `TestRemoveWorktreeMergedPullRequest*`, `TestRemoveWorktreePushedNeedsNoPullRequest`,
+     `TestMergedPullIgnoresLookalikeBranch`, `TestDescribeRemovalSaysWhyAllowed`; `internal/events`
+     `TestMergedPullRequestsAreRecorded`; `internal/worktrees` `TestForgeRepo`, `TestRequestNamesMergedPullRequests`,
+     `TestRemovedOutcomeSaysWhyAllowed`, `TestMergeAfterARefusalMakesItACandidateAgain`; `internal/store`
+     `TestMergedPullRequestsMigrationKeepsFacts`; `internal/eventwaits` `TestPrune`. Not run against GitHub.
 - **Rejected:**
+  - For decision 10: the pull request refs alone (they don't tell merged from closed); events alone (untrusted, and the
+    commit might not be held anywhere); asking the forge's API (needs a credential the node and central don't have);
+    comparing the squash commit's content (a later change to the same lines hides it, and it proves no merge).
   - Sharing the remote's branch list for the freshness window too: within it a branch deleted or force-pushed on the
     remote would still vouch for work, which decision 1 rules out. The listing is cheap next to the fetch.
   - `git worktree remove --force` or deleting the folder directly: both lose work git would have refused to drop.
-  - Removing by age alone, or because a pull request was merged: a squash or rebase merge leaves the worktree's own
-    commits off the remote, which the pushed check correctly refuses; work that matters may exist only there.
+  - Removing by age alone, or because a pull request was merged: commits made after the merge may exist only there. Decision
+    10 allows only a HEAD that is exactly the merged head and that the remote still holds.
   - Trusting the repository's own remote URL: an agent can point it at a repository that "has" any commit.
   - Asking a forge for pull request state per worktree: too slow for hundreds of worktrees and needs credentials.
   - Removing from central: central has no access to the node's files; the node must check and remove in one place.
 - **Consequences:** Finished worktrees can be removed without losing anything that exists only on the node. A worktree
-  whose last commits were never pushed, or whose branch was deleted on the remote after a squash merge, stays until a
+  whose last commits were never pushed, or whose branch was deleted on the remote without a merge SpaceMan knows of, stays until a
   person or control pushes or discards that work deliberately. Every launch now writes one small file in its run
   directory.
 

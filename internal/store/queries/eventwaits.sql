@@ -32,6 +32,22 @@ DELETE FROM event_facts WHERE (space_id, kind, repository, object_key) IN (
 DELETE FROM event_wait_coverage WHERE (space_id, subscription_id, repository) IN (
   SELECT c.space_id, c.subscription_id, c.repository FROM event_wait_coverage c WHERE c.seen_at < sqlc.arg(cutoff) LIMIT sqlc.arg(lim));
 
+-- Merged pull requests (ADR-0107 decision 10): kept when their facts are gone, for the safe removal of worktrees.
+
+-- name: InsertMergedPullRequest :exec
+INSERT INTO merged_pull_requests (space_id, host, repository, head_sha, number, recorded_at) VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT (space_id, host, repository, head_sha, number) DO NOTHING;
+
+-- The merged pull requests of a repository with this head commit, the newest first.
+-- name: ListMergedPullRequestsByHead :many
+SELECT number, recorded_at FROM merged_pull_requests
+WHERE space_id = ? AND host = ? AND repository = ? AND head_sha = ? ORDER BY number DESC LIMIT sqlc.arg(lim);
+
+-- name: PruneMergedPullRequests :execrows
+DELETE FROM merged_pull_requests WHERE (space_id, host, repository, head_sha, number) IN (
+  SELECT m.space_id, m.host, m.repository, m.head_sha, m.number FROM merged_pull_requests m
+  WHERE m.recorded_at < sqlc.arg(cutoff) LIMIT sqlc.arg(lim));
+
 -- Event waits, part 2 (ADR-0123): the waits themselves.
 
 -- name: InsertEventWait :exec

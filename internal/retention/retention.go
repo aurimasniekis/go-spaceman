@@ -70,7 +70,8 @@ const (
 
 	// KindDiskUsageDaily counts the daily disk usage totals deleted (ADR-0121).
 	KindDiskUsageDaily = "disk_usage_daily"
-	// KindEventFacts counts the event-wait facts deleted after 72 hours (ADR-0123).
+	// KindEventFacts counts the event-wait facts deleted after 72 hours (ADR-0123) and the merged pull requests deleted
+	// after a year (ADR-0107 decision 10).
 	KindEventFacts = "event_facts"
 	// KindEventWaitCoverage counts the event-wait repository coverage rows deleted after 30 days (ADR-0123).
 	KindEventWaitCoverage = "event_wait_coverage"

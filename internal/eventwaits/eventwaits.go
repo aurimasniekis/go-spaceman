@@ -26,6 +26,8 @@ import (
 const (
 	FactRetention     = 72 * time.Hour
 	CoverageRetention = 30 * 24 * time.Hour
+	// MergedRetention is how long the head of a merged pull request is kept for worktree removals (ADR-0107 decision 10).
+	MergedRetention = 365 * 24 * time.Hour
 	// maxText bounds the free text kept in a fact (workflow name, path, app).
 	maxText = 200
 )
@@ -348,6 +350,9 @@ func (svc *Service) Observe(ctx context.Context, o Observation) error {
 // fact changed.
 func (svc *Service) fact(ctx context.Context, tx *store.Tx, e event, f fact, repo string) error {
 	o := e.o
+	if err := svc.recordMerged(ctx, tx, o.SpaceID, f, repo); err != nil {
+		return err
+	}
 	cur, err := tx.Q.GetEventFact(ctx, db.GetEventFactParams{SpaceID: o.SpaceID, Kind: f.kind, Repository: repo, ObjectKey: f.key})
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -393,8 +398,8 @@ func newer(f fact, eventID string, first int64, cur db.EventFact) bool {
 // pruneBatch bounds the rows one retention transaction deletes.
 const pruneBatch = 1000
 
-// Prune deletes facts older than FactRetention and coverage older than CoverageRetention, in batches of pruneBatch rows
-// per transaction.
+// Prune deletes facts older than FactRetention, merged pull requests older than MergedRetention (counted with the facts)
+// and coverage older than CoverageRetention, in batches of pruneBatch rows per transaction.
 func (svc *Service) Prune(ctx context.Context) (facts, coverage int64, err error) {
 	now := svc.o.Clock.Now()
 	batched := func(name string, cutoff time.Time, del func(tx *store.Tx, cutoff, lim int64) (int64, error)) (total int64, err error) {
@@ -416,6 +421,13 @@ func (svc *Service) Prune(ctx context.Context) (facts, coverage int64, err error
 	facts, err = batched("retention.event_facts", now.Add(-FactRetention), func(tx *store.Tx, c, l int64) (int64, error) {
 		return tx.Q.PruneEventFacts(ctx, db.PruneEventFactsParams{Cutoff: c, Lim: l})
 	})
+	if err != nil {
+		return facts, 0, err
+	}
+	merged, err := batched("retention.merged_pull_requests", now.Add(-MergedRetention), func(tx *store.Tx, c, l int64) (int64, error) {
+		return tx.Q.PruneMergedPullRequests(ctx, db.PruneMergedPullRequestsParams{Cutoff: c, Lim: l})
+	})
+	facts += merged
 	if err != nil {
 		return facts, 0, err
 	}
