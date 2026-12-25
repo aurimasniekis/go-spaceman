@@ -11,6 +11,7 @@
 #   - race.sh in every RACE_SCOPE tests exactly the packages of go list ./... that belong to it, always with -race
 #     (a fake GO);
 #   - internal/agent's shards deal out every top-level test once (a fake GO);
+#   - internal/app's two processes, when split, run and skip the same pattern (a fake GO);
 #   - race.sh fails whichever of its go test invocations fails (a fake GO).
 # The machine may be busy, so no check depends on how fast it is: waits poll for what they expect, and the time limits
 # only end a run that hangs.
@@ -95,13 +96,14 @@ kill -TERM "$race" 2>/dev/null || true # gone already: the check below reports h
 rc=0
 wait "$race" || rc=$?
 elapsed=$(( SECONDS - start ))
+# all_stopped <file of pids>: none of them is running; sets alive to how many still are.
 all_stopped() {
   local p
   alive=0
-  while read -r p; do ! running "$p" || alive=$((alive + 1)); done <"$FAKE_GO_PIDS"
+  while read -r p; do ! running "$p" || alive=$((alive + 1)); done <"$1"
   (( alive == 0 ))
 }
-until_true all_stopped || true
+until_true all_stopped "$FAKE_GO_PIDS" || true
 # The fake go test sleeps for 60 s: a race.sh that waits for it instead of stopping it takes that long.
 if (( rc == 143 && elapsed < 45 && alive == 0 )) && [[ $(wc -l <"$FAKE_GO_PIDS") -eq 3 ]]; then
   ok "race.sh on TERM: exits 143 at once and stops all 3 invocations"
@@ -112,8 +114,9 @@ fi
 
 # race.sh with RACE_OUT_DIR (the mem.log sampler) exits normally: the sampler's sleep 20 must not outlive it, or a
 # caller that captures the output waits for it. A sleep wrapper records its pid (exec keeps it) and stretches the
-# samplers' sleeps, so one left behind is still there however slow the machine is; the fake go waits until a sampler has
-# started a sleep, so the exit happens mid-sleep.
+# samplers' sleeps, so one left behind is still there however slow the machine is; the fake go waits until both samplers
+# have started a sleep, so the exit happens mid-sleep and none is forked after race.sh stopped the samplers. race.sh
+# signals the sleeps without waiting for them, so they may take a moment to die.
 export REAL_SLEEP SLEEP_PIDS="$tmp/sleep-pids"
 REAL_SLEEP=$(command -v sleep)
 mkdir "$tmp/sleepbin"
@@ -127,7 +130,7 @@ cat >"$tmp/go-quick" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in
   list) printf 'github.com/aurimasniekis/go-spaceman/internal/%s\n' app agent x ;;
-  test) for _ in $(seq 600); do [[ -s "$SLEEP_PIDS" ]] && break; "$REAL_SLEEP" 0.1; done ;;
+  test) for _ in $(seq 600); do (( $(wc -l <"$SLEEP_PIDS") >= 2 )) && break; "$REAL_SLEEP" 0.1; done ;;
 esac
 EOF
 chmod +x "$tmp/sleepbin/sleep" "$tmp/go-quick"
@@ -136,12 +139,9 @@ rc=0
 out=$(cd "$root" && PATH="$tmp/sleepbin:$PATH" GO="$tmp/go-quick" RACE_OUT_DIR="$tmp/out" RACE_APP_SPLIT=0 \
   RACE_AGENT_SHARDS=1 timeout 120 ./scripts/race.sh 2>&1) || rc=$?
 sleeps=$(wc -l <"$SLEEP_PIDS")
-alive=0
-while read -r p; do
-  ! running "$p" || alive=$((alive + 1))
-  kill "$p" 2>/dev/null || true
-done <"$SLEEP_PIDS"
-if (( rc == 0 && sleeps >= 1 && alive == 0 )) && [[ "$out" == *"race: other packages done"* ]]; then
+until_true all_stopped "$SLEEP_PIDS" || true
+while read -r p; do kill "$p" 2>/dev/null || true; done <"$SLEEP_PIDS"
+if (( rc == 0 && sleeps >= 2 && alive == 0 )) && [[ "$out" == *"race: other packages done"* ]]; then
   ok "race.sh exits at once with RACE_OUT_DIR: no sampler sleep left behind"
 else
   bad "race.sh normal exit: exit $rc, $sleeps sampler sleep(s), $alive still running: $out"
@@ -205,6 +205,17 @@ check_shards() {
     bad "race.sh $1: internal/agent's shards: $out"
   fi
 }
+# check_split <label>: of the last run's 2 internal/app processes, one runs (-run) the pattern the other skips (-skip).
+check_split() {
+  cat "$FAKE_GO_ARGS"/* | grep "$pkg/internal/app\$" >"$tmp/app" || true
+  sed -n 's/.* -run ^(\([^)]*\))\$ .*/\1/p' "$tmp/app" >"$tmp/run"
+  sed -n 's/.* -skip ^(\([^)]*\))\$ .*/\1/p' "$tmp/app" >"$tmp/skip"
+  if [[ $(wc -l <"$tmp/app") -eq 2 && $(wc -l <"$tmp/run") -eq 1 ]] && cmp -s "$tmp/run" "$tmp/skip"; then
+    ok "race.sh $1: internal/app's processes split its tests with one pattern"
+  else
+    bad "race.sh $1: internal/app's split: $out"
+  fi
+}
 sed -nE 's/^func (Test[A-Za-z0-9_]*)\([A-Za-z_][A-Za-z0-9_]* \*testing\.T\).*/\1/p' "$root"/internal/agent/*_test.go |
   sort -u >"$tmp/tests"
 
@@ -213,6 +224,8 @@ sharded=$(printf '%s\n' "${all_pkgs[@]}" "$agent" "$agent")
 check_packages "default scope, unsplit" "$every" RACE_APP_SPLIT=0 RACE_AGENT_SHARDS=1
 check_packages "default scope, sharded" "$sharded" RACE_APP_SPLIT=0 RACE_AGENT_SHARDS=3
 check_shards "default scope"
+check_packages "default scope, split" "$(printf '%s\n' "${all_pkgs[@]}" "$pkg/internal/app")" RACE_APP_SPLIT=1 RACE_AGENT_SHARDS=1
+check_split "default scope"
 check_packages "RACE_SCOPE=agent" "$(printf '%s\n' "$agent" "$agent" "$agent")" RACE_SCOPE=agent RACE_AGENT_SHARDS=3
 check_shards "RACE_SCOPE=agent"
 check_packages "RACE_SCOPE=rest" "$(printf '%s\n' "${rest_pkgs[@]}")" RACE_SCOPE=rest RACE_APP_SPLIT=0
