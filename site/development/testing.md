@@ -73,8 +73,16 @@ exits, even when it's killed.
 about 27 minutes at the lower cap, measured on a hosted runner); the other packages keep `RACE_PARALLEL` (4). On 16 or
 more CPUs, internal/app's serial tests run in a second process at the same time (`RACE_APP_SPLIT`, `0` turns it off).
 
+`internal/agent` is the next slowest: nearly all its tests run one after another and mostly wait. With
+`RACE_AGENT_SHARDS` above 1 (the default is 4 on 16 or more CPUs, otherwise 1) its top-level tests are dealt out to that
+many processes running at the same time, so each test still runs exactly once and none runs beside another in its
+process. CI runs it that way in a job of its own (`go race tests (internal/agent)`, `RACE_SCOPE=agent`, 4 processes,
+artifact `race-output-agent`); the other race job runs everything else (`RACE_SCOPE=rest`). `make race` without
+`RACE_SCOPE`, as locally and in the release gate, runs every package.
+
 Every race invocation has a `go test -timeout`: `RACE_APP_TIMEOUT` (25m; CI and the release gate use 35m at the lower
-cap) for `internal/app`, per process, and `RACE_TIMEOUT` (25m) for the other packages, and `GOTRACEBACK=all` is set. A
+cap) for `internal/app`, per process, and `RACE_TIMEOUT` (25m) for the other packages (per process for
+`internal/agent`'s), and `GOTRACEBACK=all` is set. A
 hung test ends as a panic that dumps every goroutine, instead of a run that starves the runner until it is lost (a
 healthy CI run takes about 27 minutes at the lower cap, measured on a hosted runner). With
 `RACE_OUT_DIR` set (CI and the release gate), `scripts/race.sh` keeps each invocation's output there, plus `mem.log`

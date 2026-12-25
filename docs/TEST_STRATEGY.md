@@ -72,6 +72,10 @@ more CPUs (`RACE_APP_SPLIT=1`, the default there) internal/app's serial tests, w
 after another before any parallel test starts, run in a second process at the same time (`-run` and `-skip` with the
 same pattern, so every test runs exactly once). Its output is printed when it finishes, after the other packages'.
 
+`internal/agent` can be split the same way (`RACE_AGENT_SHARDS`, default 4 on 16 or more CPUs, otherwise 1): its
+top-level tests are dealt out to that many processes. CI runs it as a job of its own (`RACE_SCOPE=agent`, 4 processes)
+and every other package in the race job (`RACE_SCOPE=rest`); the release gate runs all of them in one job.
+
 ## Fault suite (`make test-fault`)
 
 | Test | Fault | What must hold |
