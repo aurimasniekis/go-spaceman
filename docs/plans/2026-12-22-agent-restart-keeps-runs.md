@@ -219,7 +219,7 @@ to the runner's unit or container.
   left running, not stopped: a restart was asked for, not a stop, and worker auto-stop (ADR-0120) already stops finished
   workers. Its wait is deleted then, as by a cancel, because a run has one wait and may still need it for a usage limit; a
   run that ended by itself keeps the wait, cancelled.
-- **Without a session to resume** (no finished turn) it starts again with its original prompt, as ADR-0079 does. Dreams and
+- **Without a session to resume** (its program never got to its prompt; before 2026-12-25: no finished turn) it starts again with its original prompt, as ADR-0079 does. Dreams and
   knowledge-base sessions are refused; they are short, so let them end.
 - **Restart needed:** central compares what a live run was launched with to what a launch would use now, and shows a
   `restart_needed` list of fixed reasons (`harness_version`, `model`, `settings`, `prompt`, `skills`, `mcp`, `account`). It only informs.

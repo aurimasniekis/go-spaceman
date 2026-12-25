@@ -84,7 +84,7 @@ func TestPlannedRestartAtIdle(t *testing.T) {
 	}
 }
 
-// Without an idle point the run is interrupted at the deadline; without a finished turn it starts over with its prompt.
+// Without an idle point the run is interrupted at the deadline and resumes its conversation, also in its first turn.
 func TestPlannedRestartDeadline(t *testing.T) {
 	e := newParkEnv(t)
 	e.running("run_w", "worker", "running", 0)
@@ -104,7 +104,7 @@ func TestPlannedRestartDeadline(t *testing.T) {
 	if n := e.due(); n != 1 {
 		t.Fatalf("resumed %d", n)
 	}
-	if _, p := e.launchOf(e.instance("run_w")); p.Resume || !strings.HasPrefix(p.Prompt, "do the task") || !strings.HasSuffix(p.Prompt, plannedRestartFreshPrompt) {
+	if _, p := e.launchOf(e.instance("run_w")); !p.Resume || p.SessionID != "ses_run_w" || p.Prompt != plannedRestartPrompt {
 		t.Fatalf("launch %+v", p)
 	}
 }
@@ -396,8 +396,7 @@ func TestPlannedRestartRefusedElsewhere(t *testing.T) {
 // Restarting a run that was itself restarted keeps the original prompt, not the resume note it was launched with.
 func TestPlannedRestartTwiceKeepsPrompt(t *testing.T) {
 	e := newParkEnv(t)
-	e.running("run_w", "worker", "running", 0)
-	e.status("run_w", "working", 0)
+	e.running("run_w", "worker", "running", 0) // no status yet: nothing to resume
 	restart := func(run string) string {
 		t.Helper()
 		e.restart(run, RestartNow)

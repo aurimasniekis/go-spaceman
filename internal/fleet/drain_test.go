@@ -1,6 +1,7 @@
 package fleet
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -253,5 +254,74 @@ func TestDrainLiftedEarly(t *testing.T) {
 	e.due()
 	if e.stops("run_w") != 0 || e.waits() != 0 {
 		t.Fatal("a lifted drain stopped the run")
+	}
+}
+
+// A worker does its whole task in its first turn. One interrupted there at the drain's deadline, in the middle of a tool call,
+// keeps its conversation when the drain is lifted, and again when the next drain stops it before it finished a turn.
+func TestDrainParkByForceKeepsTheConversation(t *testing.T) {
+	e := newParkEnv(t)
+	e.running("run_w", "worker", "running", 0)
+	e.task("tsk_1", "run_w", "running")
+	e.status("run_w", "working", 0)
+	run := "run_w"
+	for range 2 {
+		e.drain(DrainPark)
+		e.due()
+		e.clk.Advance(restartArmMax)
+		e.due()
+		if e.stops(run) != 1 {
+			t.Fatalf("%s not interrupted at the deadline", run)
+		}
+		e.end(run, proto.RunExited, "killed")
+		e.lift()
+		e.grantLease()
+		e.due()
+		id, p := e.launchOf(e.instance("run_w"))
+		if id == run || !p.Resume || p.SessionID != "ses_run_w" || p.Prompt != plannedRestartPrompt {
+			t.Fatalf("%s came back as %s without its conversation: %+v", run, id, p)
+		}
+		if ev := e.events[len(e.events)-1]; ev.Change != LimitWaitResumed || ev.Fresh {
+			t.Fatalf("control hears %+v", ev)
+		}
+		run = id
+		e.exec(`UPDATE runs SET session_id = 'ses_run_w', observed = 'running', status = 'working' WHERE id = ?`, run)
+	}
+}
+
+// Codex names its session itself, maybe only in the report of the run's end. A run that has none by then, or never got to
+// its prompt, starts over: its prompt and control say so.
+func TestDrainParkSessionAtTheEnd(t *testing.T) {
+	for _, c := range []struct{ name, status, session string }{
+		{"named at the end", "working", "ses_late"},
+		{"never named", "working", ""},
+		{"never at its prompt", "", "ses_unused"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newParkEnv(t)
+			e.running("run_w", "worker", "running", 0)
+			e.exec(`UPDATE runs SET session_id = '', status = ? WHERE id = 'run_w'`, c.status)
+			e.drain(DrainPark)
+			e.clk.Advance(restartArmMax)
+			e.due()
+			if w := e.waitOf("run_w"); w.SessionID != "" {
+				t.Fatalf("parked %+v", w)
+			}
+			if _, err := e.svc.applyReport(e.ctx, "nod_1", proto.RunReport{RunID: "run_w", SpaceID: "spc_a", Generation: 1, State: proto.RunExited,
+				Reason: "killed", SessionID: c.session, ObservedAt: e.clk.Now()}); err != nil {
+				t.Fatal(err)
+			}
+			e.lift()
+			e.grantLease()
+			e.due()
+			_, p := e.launchOf(e.instance("run_w"))
+			ev := e.events[len(e.events)-1]
+			if kept := c.name == "named at the end"; p.Resume != kept || ev.Fresh == kept || ev.Relocated {
+				t.Fatalf("launch %+v, control hears %+v", p, ev)
+			}
+			if ev.Fresh && (!strings.HasPrefix(p.Prompt, "do the task") || !strings.Contains(p.Prompt, "earlier work on this task may exist in your worktree")) {
+				t.Fatalf("prompt %q", p.Prompt)
+			}
+		})
 	}
 }

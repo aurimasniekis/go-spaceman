@@ -52,7 +52,7 @@ func coreOutside(c *Client, hostPID int, cgroup cgroupLookup) (outside bool, cor
 	return !inCgroup(core, host), core, host, nil
 }
 
-// holderOutside is coreOutside for the holder that the core behind c starts new programs with (server.status, S-14).
+// holderOutside is coreOutside for the holder that the core behind c starts new programs with (server.status, S-15).
 // Without a holder there is nothing outside: the core starts the next one in its own group.
 func holderOutside(ctx context.Context, c *Client, hostPID int, cgroup cgroupLookup, args argsLookup) (outside bool,
 	holder, host string, err error) {

@@ -11,7 +11,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/runner"
 )
 
-// ADR-0127, S-14: a real core names the holder that starts new programs, and its ID finds a holder here. The core and the
+// ADR-0127, S-15: a real core names the holder that starts new programs, and its ID finds a holder here. The core and the
 // holder were started from this process, so both are in its cgroup.
 func TestRealHolderPlacement(t *testing.T) {
 	r, _ := realCore(t)

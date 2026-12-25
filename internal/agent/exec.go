@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -181,9 +183,9 @@ func (a *Agent) command(ctx context.Context, c proto.Command) {
 		_ = json.Unmarshal(c.Payload, &p)
 		r, err := a.j.getRun(ctx, c.RunID)
 		// A refused input is logged with its reason (one of the fixed proto.Refused* texts), never its text (ADR-0119: notices into a working turn).
-		refuse := func(reason string) {
-			a.log.Info("input not delivered", slog.String(obs.FieldRunID, c.RunID), slog.String(proto.RefusalKey, reason),
-				slog.Bool("force", p.Force), slog.Bool("working", p.Working))
+		refuse := func(reason string, more ...any) {
+			a.log.Info("input not delivered", append([]any{slog.String(obs.FieldRunID, c.RunID), slog.String(proto.RefusalKey, reason),
+				slog.Bool("force", p.Force), slog.Bool("working", p.Working)}, more...)...)
 			a.ack(ctx, c, proto.AckRejected, reason)
 		}
 		if err != nil || r.TerminalID == "" || ended(r.State) {
@@ -210,6 +212,9 @@ func (a *Agent) command(ctx context.Context, c proto.Command) {
 				reason = proto.RefusedInputUncertain
 			case errors.Is(err, runner.ErrUnavailable):
 				reason = proto.RefusedInputUnreachable
+			default:
+				refuse(reason, slog.String("cause", sendFailure(err)))
+				return
 			}
 			refuse(reason)
 			return
@@ -914,6 +919,10 @@ func (a *Agent) observe(ctx context.Context, row runRow, p runner.Process, adopt
 			row.State = proto.RunLost
 		}
 	}
+	session := row.SessionID
+	if session == "" && (row.Status != "" || ended(row.State)) {
+		session = a.codexSession(ctx, row) // Codex starts it by itself: known only once the conversation began
+	}
 	// Reading the previous row and writing the new one are one step, so of two concurrent observes (the monitor's and a
 	// stop's) exactly one sees the run end and runs its end work. (Not the run's own lock: a launch and adopt call
 	// observe while holding it.)
@@ -924,6 +933,9 @@ func (a *Agent) observe(ctx context.Context, row runRow, p runner.Process, adopt
 		// end work a second time.
 		unlockObs()
 		return
+	}
+	if row.SessionID == "" {
+		row.SessionID = cmp.Or(prev.SessionID, session) // a concurrent observe may have found it first
 	}
 	_ = a.j.updateRun(ctx, row)
 	unlockObs()
@@ -1549,6 +1561,25 @@ func spaceInstances(space string) []string {
 	}
 	return out
 }
+
+// sendFailure names, for the log, why herdr-core failed an input that proto.RefusedSendFailed reports: a fixed name or the
+// core's own error kind, never its message.
+func sendFailure(err error) string {
+	var core interface{ ErrorKind() string }
+	switch {
+	case errors.Is(err, runner.ErrNotFound):
+		return "terminal_not_found"
+	case errors.Is(err, runner.ErrFinished):
+		return "terminal_finished"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.As(err, &core) && reErrorKind.MatchString(core.ErrorKind()):
+		return "core:" + core.ErrorKind()
+	}
+	return "unknown"
+}
+
+var reErrorKind = regexp.MustCompile(`^[a-z_]{1,40}$`)
 
 // inputGate is how a run.input command is gated: forced input (an operator's) types at once, a notice waits for a
 // program that takes it, and one marked Working may also be queued into a Claude Code turn (ADR-0110).
