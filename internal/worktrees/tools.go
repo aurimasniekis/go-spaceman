@@ -96,7 +96,8 @@ func Tools(svc *Service) func(r *agenttools.Registry) {
 			})
 		agenttools.Add(r, "spaceman_worktrees_prune", "Remove the worktrees of finished work: those whose owning task is done or cancelled and whose "+
 			"owning run ended (at least older_than_days ago), oldest first, at most limit. Each goes through the same safe removal as "+
-			"spaceman_worktree_remove, so dirty, unpushed or held ones are refused with their code and stay. Unowned worktrees and those of "+
+			"spaceman_worktree_remove, so dirty, unpushed or held ones are refused with their code and stay; a later call takes the ones never "+
+			"refused first. A worktree whose removal is still pending is not picked again, and one already gone counts as removed. Unowned worktrees and those of "+
 			"failed or open tasks are never picked. Without apply it only lists what it would try. The node forgets stale worktree entries "+
 			"whose folder is gone as part of each removal; there is no separate stale-only prune.",
 			kinds, false, func(ctx context.Context, p *fleet.RunPrincipal, in PruneInput) (any, error) {

@@ -289,3 +289,22 @@ func TestStoppedControlRunTellsOperators(t *testing.T) {
 		t.Fatalf("messages %q", got)
 	}
 }
+
+// A failure class that arrives after a drain or a restart parked the run: control is not told that it stays idle, nor
+// to relaunch it.
+func TestAccountFailureOfParkedRun(t *testing.T) {
+	e := newPeopleEnv(t)
+	e.sv.msgs = messages.New(e.s, e.aw, e.ch)
+	e.exec(`INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, desired, observed, launch_json, created_at,
+		created_by, updated_at) VALUES ('run_1', 'spc_a', 'nod_1', 1, 'worker', 'implementor', 'claude-code', 'ins_1', 'stopped', 'exited', '{}', 0, 't', 0)`)
+	e.exec(`INSERT INTO limit_waits (id, space_id, run_id, run_kind, role, node_id, instance_id, harness, launch_json, cause, state,
+		resume_at, created_at, updated_at) VALUES ('lw_1', 'spc_a', 'run_1', 'worker', 'implementor', 'nod_1', 'ins_1', 'claude-code', '{}',
+		?, 'waiting', 0, 0, 0)`, fleet.WaitCausePlannedRestart)
+	e.accountFailure(fleet.AccountFailureEvent{Run: &fleet.Run{ID: "run_1", SpaceID: "spc_a", Kind: "worker", Role: "implementor"},
+		Class: "authentication_failed", AccountID: "acc_1", Reason: fleet.SwitchRunNotMovable})
+	got := e.controlBodies("spc_a")
+	if len(got) != 1 || !containsAll(got[0], "run_1", "authentication_failed", "by itself", "don't relaunch") ||
+		strings.Contains(got[0], "stays idle") || strings.Contains(got[0], "message or relaunch") {
+		t.Fatalf("control messages %q", got)
+	}
+}

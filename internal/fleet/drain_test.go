@@ -35,7 +35,13 @@ func TestDrainWait(t *testing.T) {
 	e := newParkEnv(t)
 	e.running("run_w", "worker", "running", 2)
 	e.status("run_w", "working", 2)
+	if before, err := e.svc.GetNode(e.ctx, "nod_1"); err != nil || before.EffectiveState != "active" {
+		t.Fatalf("before the drain: %v %+v", err, before)
+	}
 	n := e.drain(DrainWait)
+	if n.State != "active" || n.EffectiveState != "draining" {
+		t.Fatalf("draining node: state %q, effective %q", n.State, n.EffectiveState)
+	}
 	if n.Drain == nil || n.Drain.Mode != DrainWait || !n.Drain.StartedAt.Equal(e.clk.Now()) || n.Drain.Deadline != nil || n.LiveRuns != 1 {
 		t.Fatalf("draining %+v, %d live", n.Drain, n.LiveRuns)
 	}

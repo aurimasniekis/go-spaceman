@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -620,12 +621,149 @@ func (a *Agent) removeWorktree(ctx context.Context, spaceID, space string, src p
 		// check fails closed on a commit still missing (removalTips).
 		return a.removalTips(ctx, g, spaceID, repoDir, src)
 	}
-	return removeWorktreeSafely(ctx, g, worktreeRemoval{Space: space, Repo: src.Path, Name: name}, removalHooks{
+	serial := func(repoDir string) func() { return a.runLock("worktree-remove/" + spaceID + "/" + repoDir) }
+	out, err := removeWorktreeSafely(ctx, g, worktreeRemoval{Space: space, Repo: src.Path, Name: name}, removalHooks{
 		fetch: fetch,
 		merged: func(ctx context.Context, repoDir, head string) (int64, error) {
 			return mergedPull(ctx, g, repoDir, src, merged, head)
 		},
 		claim:  func(ctx context.Context, dir string) (func(), error) { return a.claimWorktree(ctx, spaceID, dir) },
-		serial: func(repoDir string) func() { return a.runLock("worktree-remove/" + spaceID + "/" + repoDir) },
+		serial: serial,
 	})
+	// A worktree that is gone, before this removal or while it ran (another removal of it finished), counts as removed.
+	// Only a refusal is looked at again (a failed prune after a removal keeps its note), and nothing is changed here: no
+	// git command runs, so no entry of any worktree is dropped.
+	if code := RefusalCode(err); code == "" || code == RefuseInvalid {
+		return out, err
+	}
+	switch gone, locked := worktreeGone(space, src.Path, name); {
+	case locked:
+		return out, refuse(RefuseLocked, "git has worktrees/%s locked", name)
+	case gone:
+		out.Path = "worktrees/" + name
+		return out, nil
+	}
+	return out, err
+}
+
+// worktreeGone reports whether nothing is at worktrees/<name> of the space and nothing says the worktree is elsewhere or
+// only away for a while. gone needs all of: the repository's main folder reached without a symbolic link; a real,
+// readable worktrees folder of the space; nothing at the name in it; and no entry of the repository for it that records
+// another folder (git worktree move), that another folder of the worktrees folder still uses (renamed), or that git has
+// locked. locked reports the last case. Whatever can't be read gives neither, so the caller keeps its refusal.
+//
+// A folder moved by hand to outside the worktrees folder can't be told from a deleted one; git's entry stays, so
+// "git worktree repair" still works there.
+func worktreeGone(space, repo, name string) (gone, locked bool) {
+	rel := filepath.FromSlash(repo)
+	repoDir := filepath.Join(space, rel)
+	if noSymlinkParents(space, rel) != nil {
+		return false, false
+	}
+	if fi, err := os.Lstat(repoDir); err != nil || !fi.IsDir() || !isRepoDir(repoDir) {
+		return false, false
+	}
+	root := filepath.Join(space, "worktrees")
+	if fi, err := os.Lstat(root); err != nil || !fi.IsDir() {
+		return false, false
+	}
+	// Listing the folder also shows that it can be read.
+	folders, err := os.ReadDir(root)
+	if err != nil {
+		return false, false
+	}
+	dir := filepath.Join(root, name)
+	if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+		return false, false
+	}
+	// The entries the folders of the worktrees folder use, by their .git files.
+	var used []fs.FileInfo
+	for _, f := range folders {
+		if !f.IsDir() {
+			continue
+		}
+		folder := filepath.Join(root, f.Name())
+		git := filepath.Join(folder, ".git")
+		if fi, err := os.Lstat(git); errors.Is(err, fs.ErrNotExist) || (err == nil && fi.IsDir()) {
+			continue // no linked worktree
+		}
+		line, err := readGitLink(git)
+		p, ok := strings.CutPrefix(line, "gitdir: ")
+		if err != nil || !ok {
+			return false, false
+		}
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(folder, p)
+		}
+		if fi, err := os.Stat(p); err == nil {
+			used = append(used, fi)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return false, false
+		}
+	}
+	admin := filepath.Join(repoDir, ".git", "worktrees")
+	entries, err := os.ReadDir(admin)
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, false // git has no linked worktree at all
+	}
+	if err != nil {
+		return false, false
+	}
+	elsewhere := false
+	for _, e := range entries {
+		entry := filepath.Join(admin, e.Name())
+		// git names an entry after the folder it was added at, with a number when the name was taken, and keeps the name
+		// when the worktree is moved.
+		named := e.Name() == name
+		line, err := readGitLink(filepath.Join(entry, "gitdir"))
+		if errors.Is(err, fs.ErrNotExist) && !named {
+			continue
+		}
+		if err != nil {
+			return false, false
+		}
+		if !filepath.IsAbs(line) {
+			line = filepath.Join(entry, line)
+		}
+		at := filepath.Dir(line)
+		here := filepath.Base(at) == name && (filepath.Clean(filepath.Dir(at)) == root || realPath(filepath.Dir(at)) == realPath(root))
+		if !here {
+			suffix, numbered := strings.CutPrefix(e.Name(), name)
+			numbered = numbered && suffix != "" && strings.Trim(suffix, "0123456789") == "" && filepath.Base(at) != e.Name()
+			if named || numbered || filepath.Base(at) == name {
+				elsewhere = true
+			}
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(entry, "locked")); err == nil {
+			return false, true
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return false, false
+		}
+		fi, err := os.Stat(entry)
+		if err != nil {
+			return false, false
+		}
+		if slices.ContainsFunc(used, func(u fs.FileInfo) bool { return os.SameFile(u, fi) }) {
+			return false, false // renamed
+		}
+	}
+	return !elsewhere, false
+}
+
+// readGitLink reads the one line of a worktree's .git file or of an entry's gitdir file. Agents can write both, so only
+// a small regular file is read (opening a pipe there would block).
+func readGitLink(path string) (string, error) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return "", err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > 4096 {
+		return "", fmt.Errorf("%s is not a git link file", filepath.Base(path))
+	}
+	b, err := os.ReadFile(path) //nolint:gosec // a small regular file inside the space
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimRight(string(b), "\r\n"), nil
 }

@@ -60,19 +60,10 @@ func forgeRepo(raw string) (host, repo string) {
 	return host, strings.ToLower(p)
 }
 
-// refusal is the node's latest answer for a worktree when that was a refusal.
-type refusal struct {
-	head string // the HEAD it was refused at
-	at   time.Time
-}
-
-// stillRefused returns whether a worktree's last removal was refused at its current HEAD and nothing central knows of has
-// changed since: a pull request with that head recorded as merged after the refusal makes it worth asking again.
-func (svc *Service) stillRefused(ctx context.Context, spaceID string, since time.Time) (func(Entry) (bool, error), error) {
-	refused, err := svc.refusedHeads(ctx, spaceID, since)
-	if err != nil {
-		return nil, err
-	}
+// stillRefused returns whether a worktree's last removal was refused at its current HEAD (answers: lastAnswers) and
+// nothing central knows of has changed since: a pull request with that head recorded as merged after the refusal makes it
+// worth asking again.
+func (svc *Service) stillRefused(ctx context.Context, spaceID string, answers map[[2]string]removalAnswer) (func(Entry) (bool, error), error) {
 	rows, err := svc.s.R().ListSpaceRepositories(ctx, spaceID)
 	if err != nil {
 		return nil, err
@@ -82,11 +73,11 @@ func (svc *Service) stillRefused(ctx context.Context, spaceID string, since time
 		urls[r.Path] = r.Url
 	}
 	return func(e Entry) (bool, error) {
-		r, ok := refused[[2]string{e.Repo, e.Name}]
-		if !ok || r.head == "" || r.head != e.Head {
+		a := answers[[2]string{e.Repo, e.Name}]
+		if !a.refusedAt(e.Head) {
 			return false, nil
 		}
 		pulls, at, err := mergedPulls(ctx, svc.s.R(), spaceID, urls[e.Repo], e.Head)
-		return err == nil && (len(pulls) == 0 || !at.After(r.at)), err
+		return err == nil && (len(pulls) == 0 || !at.After(a.at)), err
 	}, nil
 }

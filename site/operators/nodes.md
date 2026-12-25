@@ -45,6 +45,10 @@ spaceman node undrain build-01
 | `park` | stop at their next idle point, or are interrupted after 10 minutes without one, and resume when the drain is lifted |
 | `stop` | are stopped now and do not resume |
 
+A draining node's `state` stays `active`, and the drain is in its `drain` field. The API's `effective_state` puts the two
+together: it is `draining` for an active node with a drain and otherwise equals `state`. `spaceman node list` shows it in the
+STATE column. A script that asks whether a node takes new runs reads `effective_state`, not `state`.
+
 When no live run is left, the node page says that it is safe to restart the runner. Lift the drain afterwards: runs can start
 again, and parked runs resume a few at a time, with their session, worktree and task, through every launch check.
 

@@ -6484,9 +6484,9 @@
   until the old reset, and then resumed the replaced instance's old session. Now:
   - A newer control run replaces a parked one only once the node has reported it running. An accepted launch can still
     fail on the node (credentials, harness, workspace) or be stopped before it starts, and the parked control then keeps
-    its wait. Both set the run's `started_at` in the report that ends it, so "has run" is: a `started_at`, not ended as
-    "stopped before start", and, when failed, started before it ended. A run whose only report is a failure therefore
-    never counts.
+    its wait. Both set the run's `started_at` in the report that ends it, so "has run" is: a `started_at` earlier than its
+    end, however it ended; with both set by one report, not failed and not ended as "stopped before start" or
+    `planned_restart` (a restart of a run still starting). A run whose only report is a failure therefore never counts.
   - The report that first shows such a run running cancels the older control waits as `superseded`, ending a switch tied
     to one and auditing each as the system.
   - A due wait whose space has a newer control run that is live but has not run is put off (`control_starting`), also
@@ -8674,7 +8674,8 @@
      request allowed the removal, and it is kept in the audit event. There is no new protocol minor: an older node ignores
      the field and refuses, and with an older central the node gets none and refuses. A worktree refused at its HEAD is
      tried last (decision 4) and left out of the cleanup message (decision 5); one whose merge was recorded after that
-     refusal is a fresh candidate again. Tested (simulated: temporary repositories, sample events): `internal/agent`
+     refusal counts as not refused in both. A folder that vanishes after the pull request vouched for it is answered
+     `removed` like any other that is gone, with the reason kept. Tested (simulated: temporary repositories, sample events): `internal/agent`
      `TestRemoveWorktreeMergedPullRequest*`, `TestRemoveWorktreePushedNeedsNoPullRequest`,
      `TestMergedPullIgnoresLookalikeBranch`, `TestDescribeRemovalSaysWhyAllowed`; `internal/events`
      `TestMergedPullRequestsAreRecorded`; `internal/worktrees` `TestForgeRepo`, `TestRequestNamesMergedPullRequests`,
@@ -8696,6 +8697,23 @@
   whose last commits were never pushed, or whose branch was deleted on the remote without a merge SpaceMan knows of, stays until a
   person or control pushes or discards that work deliberately. Every launch now writes one small file in its run
   directory.
+
+- **Addendum (2026-12-25, repeated prune calls):** a call that answered with removals pending had the next one pick the
+  same worktrees, and the ones gone by then answered `git_error`. Central's selection (`Candidates`, so the tool and the
+  retention pass) now leaves out a worktree with a removal on its way (a command still to be delivered, or accepted less
+  than 30 minutes ago, without an answer) and one removed since the report that lists it; refused ones are ordered by the
+  time of their refusal, oldest first, after the others. The node answers `removed` when nothing is at
+  `worktrees/<name>` (also when it vanished during the removal), and only if the worktrees folder is a real, readable
+  folder of the space, the repository is reached without a symbolic link, and git has no entry for the worktree that
+  records another folder (`git worktree move`), that another folder of `worktrees/` still uses (renamed) or that is
+  locked (answered `locked`). Anything else, including whatever can't be read, keeps its refusal. Nothing on disk is
+  changed and no `git worktree prune` runs: it would drop the entries of every worktree whose folder is away. The stale
+  entry stays; git marks it prunable and the node's report leaves prunable entries out, so central does not offer the
+  worktree again (until that report, the recorded answer excludes it). A folder moved by hand out of `worktrees/` can't
+  be told from a deleted one; its entry stays, so `git worktree repair` works, until a prune drops it (git's own, or the
+  one after another removal). No check of an existing folder changed. Tests (simulated): `internal/worktrees`
+  `TestPruneDoesNotPickPendingRemovals`, `TestPrunePendingEnds`, `TestPruneDoesNotPickRemovedBeforeTheReport`,
+  `TestPruneRotatesRefused`; `internal/agent` `TestWorktreeRemoveCommandGoneCountsAsRemoved`, `TestRemoveGone*`.
 
 ### ADR-0108 — Node connection events: fleet.node.disconnected after a grace, fleet.node.connected on recovery (security-relevant change)
 
@@ -8958,7 +8976,8 @@
      spaces, and an operator who turned automation off keeps it off.
   5. **Gateway runs are untouched.** A Harbor Pilot run's account is the gateway's: no hold, no move, no message.
   6. **Who is told.** Control gets one message per run and class when the run stays where it is (with the class, what
-     it means, why it wasn't moved, and when the hold ends), and one per switch when a moved run continues on the new
+     it means, why it wasn't moved, and when the hold ends; a run a node drain or a planned restart has a wait for is
+     instead said to come back by itself), and one per switch when a moved run continues on the new
      account. When the account is held and the run could not move, the space's people get one informational human
      action per account, class and day (reserved dedup namespace `account-failure:`), saying how to fix it and when the
      hold expires on its own. Control's own refusal is told to the people, not to control. No message carries a secret,

@@ -126,3 +126,43 @@ func TestMergeAfterARefusalMakesItACandidateAgain(t *testing.T) {
 	refuse("dirty")
 	check("refused after the merge", "spaceman-tsk_1", 1)
 }
+
+// Refused, refused but merged since, and pending together: the pending one is left out, the merged one goes with the
+// never refused ones (oldest first), and the still refused ones come last, the longest since its refusal first.
+func TestCandidatesOrderWithMergesRefusalsAndPending(t *testing.T) {
+	f := mergedFx(t)
+	early, late, merged, pending := f.addFinished(3, "done", 20), f.addFinished(4, "done", 40), f.addFinished(5, "done", 30), f.addFinished(6, "done", 50)
+	names := []string{early, late, merged, pending}
+	for i, n := range names {
+		f.heads[n] = strings.Repeat(string("cdef"[i]), 40)
+	}
+	f.reportWith(names...)
+	for _, n := range []string{early, merged, late} {
+		f.clk.Advance(time.Minute)
+		o, err := f.svc.Request(f.ctx, admin, "spc_a", "api", n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.answerHead(o.CommandID, n, proto.WorktreeRefused, "unpushed", "no", f.heads[n])
+	}
+	f.clk.Advance(time.Minute)
+	f.merged("spc_a", "github.com", "acme/api", f.heads[merged], 5)
+	if _, err := f.svc.Request(f.ctx, admin, "spc_a", "api", pending); err != nil {
+		t.Fatal(err)
+	}
+	c, err := f.svc.Candidates(f.ctx, "spc_a", "", 7, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range c {
+		got = append(got, e.Name)
+	}
+	if want := []string{merged, "spaceman-tsk_1", early, late}; !slices.Equal(got, want) {
+		t.Fatalf("candidates %q, want %q", got, want)
+	}
+	// The cleanup message counts what is not refused: tsk_1, the merged one and the pending one.
+	if sum, err := f.svc.CleanupSummary(f.ctx, "spc_a"); err != nil || sum.Finished != 3 {
+		t.Fatalf("%v %+v, want 3 finished", err, sum)
+	}
+}

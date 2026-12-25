@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 )
@@ -169,4 +170,40 @@ func TestRemoveWorktreeMergedPullRequestKeepsOtherRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantRemoved(t, dir)
+}
+
+// The folder vanishes after the pull request vouched for it and before the last check: it counts as removed, and the
+// answer still says why it was allowed.
+func TestRemoveWorktreeMergedPullRequestGoneMeanwhile(t *testing.T) {
+	g := newRemoteGit(t)
+	e := newRmEnv(t)
+	dir, head := e.pullRequest(t, "spaceman/vanishes", 4)
+	e.merged = []proto.MergedPull{{Number: 4, Head: head}}
+	unlock := e.a.runLock("worktree-remove/" + e.spaceID + "/" + e.repo) // holds the removal before its last check
+	g.reset()
+	type result struct {
+		out removedWorktree
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := e.remove("spaceman-vanishes")
+		done <- result{out, err}
+	}()
+	// The branches are listed first, then the pull request's ref: the clean check is over by then.
+	for deadline := time.Now().Add(30 * time.Second); g.count("ls-remote") < 2; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			unlock()
+			t.Fatal("the pull request's ref was not asked for")
+		}
+	}
+	err := os.RemoveAll(dir)
+	unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := <-done
+	if r.err != nil || r.out.Path != "worktrees/spaceman-vanishes" || !strings.Contains(r.out.Allowed, "#4") {
+		t.Fatalf("%+v %v", r.out, r.err)
+	}
 }

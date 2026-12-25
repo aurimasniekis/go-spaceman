@@ -176,7 +176,8 @@ recordings (retention) or refused runs that aren't this node's. Each deleted run
 run's output until its catch-up pass had gone through all runs again. Refused runs were asked about every 2 s and kept
 the pass from ending. Now only the deleted run is caught up again. With central and the agent both at v0.1.21 (node
 protocol minor 19), central says which runs it will never store, and the agent stops asking about them and prunes
-their local recordings with the journal. The agent logs "central will not store this run's recording" once per run.
+their local recordings with the journal. The agent sums such runs up in one info line, "central will not store the
+recordings of some runs", with their number in `runs`; the line for each run, with its reason, is at debug level.
 
 ## Memory checkout refused
 

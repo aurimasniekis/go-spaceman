@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Added
+
+- **A drain shows in a node's state.** The node in the API has `effective_state`: `draining` for an active node with a
+  drain, otherwise the same as `state`. `spaceman node list` shows it in the STATE column. `state` and `drain` are
+  unchanged.
+
 ### Changed
 
 - **Finished worktrees of squash-merged pull requests can be removed (ADR-0107 decision 10, security-relevant).** After a
@@ -18,6 +24,20 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   keep refusing. The space needs a subscription that delivers its pull requests' `closed` events. Merges from before the
   upgrade are known only for the last 72 hours; replay the subscription (without fresh items) to add those the event stream
   still holds. Central migration 0084 (`merged_pull_requests`, rows kept for a year); no new node protocol minor.
+
+### Fixed
+
+- **A node agent's start no longer logs one info line per old run** that central will not store a recording of. It logs
+  one line with their number; the line for each run is at debug level. Needs upgraded node agents.
+- **Repeated `spaceman_worktrees_prune` calls no longer pick the same worktrees.** A worktree whose removal is still
+  pending is left out, refused ones come after the others and take turns, and one whose folder is already gone counts as
+  removed instead of answering `git_error` (not one that was moved, renamed or locked). Already-gone folders need upgraded node agents; the rest works with central
+  upgraded alone.
+- **A replacement control that never started no longer ends a parked control's wait (ADR-0079).** "Restart now" on a
+  replacement that was still starting counted it as having run, so the parked session was lost if the relaunch failed
+  too. A control that ran, was lost and then stopped now counts as having run.
+- **Control is no longer told that a refused run stays idle when a node drain or a restart brings it back (ADR-0111).**
+  The message says the run restarts by itself, and no longer suggests relaunching it.
 
 ## [0.1.31] - 2026-12-23
 

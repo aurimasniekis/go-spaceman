@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,6 +73,34 @@ func TestRefusedRunLeavesTheCatchUp(t *testing.T) {
 	e.a.mu.Unlock()
 	if marked || held != nil {
 		t.Fatal("the refused run is still marked for the catch-up")
+	}
+}
+
+// The gone answers of many old runs make one info line with their number; the line of each run is at debug.
+func TestGoneRunsAreSummedUpInOneLine(t *testing.T) {
+	quiet := goneSummaryQuiet
+	goneSummaryQuiet = 200 * time.Millisecond
+	t.Cleanup(func() { goneSummaryQuiet = quiet })
+	e := newShipEnv(t)
+	logs := &syncBuffer{}
+	e.a.log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	for _, id := range []string{"run_a", "run_b", "run_c", "run_a"} { // a repeated answer counts once
+		e.a.recordingAck(proto.RecordingAck{RunID: id, Gone: proto.RecordingDeleted})
+	}
+	count := func(level, msg string) int {
+		n := 0
+		for line := range strings.SplitSeq(logs.String(), "\n") {
+			if strings.Contains(line, "level="+level) && strings.Contains(line, msg) {
+				n++
+			}
+		}
+		return n
+	}
+	for deadline := time.Now().Add(10 * time.Second); count("INFO", "central will not store") == 0 && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if count("INFO", "central will not store") != 1 || count("INFO", "runs=3") != 1 || count("DEBUG", "this run's recording") != 3 {
+		t.Fatalf("logs:\n%s", logs.String())
 	}
 }
 

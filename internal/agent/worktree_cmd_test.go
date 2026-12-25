@@ -110,7 +110,16 @@ func TestWorktreeRemoveCommandReportsEachRefusal(t *testing.T) {
 		set  func(t *testing.T) (name string, undo func())
 	}{
 		{"invalid", RefuseInvalid, func(*testing.T) (string, func()) { return "..", func() {} }},
-		{"outside", RefuseOutside, func(*testing.T) (string, func()) { return "nope", func() {} }},
+		{"outside", RefuseOutside, func(t *testing.T) (string, func()) {
+			l := filepath.Join(e.space, "worktrees", "link")
+			if err := os.MkdirAll(filepath.Dir(l), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(t.TempDir(), l); err != nil {
+				t.Fatal(err)
+			}
+			return "link", func() { _ = os.Remove(l) }
+		}},
 		{"not_worktree", RefuseNotWorktree, func(t *testing.T) (string, func()) {
 			// A folder in worktrees/ that git does not list for this repository.
 			d := filepath.Join(e.space, "worktrees", "stray")
@@ -182,6 +191,37 @@ func TestWorktreeRemoveCommandReportsEachRefusal(t *testing.T) {
 	mustExist(t, pushed)
 	if rep := e.report(t, e.wtCmd(t, "spaceman-pushed")); rep.Result != proto.WorktreeRemovedOK {
 		t.Fatalf("after undoing every cause: %+v", rep)
+	}
+}
+
+// A worktree whose folder is already gone counts as removed. Nothing is pruned: git keeps its entry, marked prunable, so
+// the node's report no longer lists the worktree and central has nothing to offer again; the branch stays. Without
+// the worktrees folder nothing is said about it.
+func TestWorktreeRemoveCommandGoneCountsAsRemoved(t *testing.T) {
+	e := newRmEnv(t)
+	e.grantLease(t)
+	dir := e.worktree(t, "spaceman/pushed", true)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	rep := e.report(t, e.wtCmd(t, "spaceman-pushed"))
+	if rep.Result != proto.WorktreeRemovedOK || rep.Code != "" || rep.Path != "worktrees/spaceman-pushed" {
+		t.Fatalf("report %+v", rep)
+	}
+	g, err := newProjectGit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wts, err := g.worktrees(context.Background(), e.repo); err != nil || len(wts) != 0 {
+		t.Fatalf("the report would still list it: %+v %v", wts, err)
+	}
+	gitRun(t, e.repo, "rev-parse", "--verify", "refs/heads/spaceman/pushed")
+
+	if err := os.RemoveAll(filepath.Join(e.space, "worktrees")); err != nil {
+		t.Fatal(err)
+	}
+	if rep := e.report(t, e.wtCmd(t, "spaceman-pushed")); rep.Result != proto.WorktreeRefused || rep.Code != RefuseOutside {
+		t.Fatalf("without the worktrees folder: %+v", rep)
 	}
 }
 
