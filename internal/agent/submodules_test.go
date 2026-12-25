@@ -504,7 +504,7 @@ func TestGoneWorktreeWithSubmodule(t *testing.T) {
 		"another worktree at the folder": {arrange: func(t *testing.T, e *unpushedSub) { e.takeFolder(t) }},
 		"a .git file that names nothing": {arrange: func(t *testing.T, e *unpushedSub) {
 			writeFile(t, filepath.Join(e.wt, ".git"), "gitdir: "+e.adm+"-x\n")
-		}, then: "not a git repository"},
+		}, then: "snapshot worktree"}, // git's own words for it differ by version
 		"a path with a space": {arrange: func(t *testing.T, e *unpushedSub) {
 			e.gitdir(t, "/gone for good/.git\n")
 		}, want: "'/gone for good'"},
