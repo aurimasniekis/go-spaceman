@@ -376,3 +376,26 @@ func TestSubmoduleNotCheckedOut(t *testing.T) {
 		t.Fatalf("a staged submodule commit must count: %+v", rc)
 	}
 }
+
+// A worktree whose folder is gone keeps its submodule's repository, with its unpushed commit, in its git folder. git lists
+// it as prunable and the repository's listing skips it: the relocation inspection must refuse the repository, not go on.
+func TestInspectRefusesGoneWorktreeWithSubmodule(t *testing.T) {
+	ctx := context.Background()
+	e := newSubEnv(t)
+	g, err := newProjectGit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt := e.worktree(t, "spaceman/sub-gone", true)
+	sub := e.populate(t, wt)
+	writeFile(t, filepath.Join(sub, "new.txt"), "unpushed\n")
+	gitRun(t, sub, "add", "new.txt")
+	gitRun(t, sub, "commit", "-q", "-m", "unpushed")
+	if err := os.RemoveAll(wt); err != nil {
+		t.Fatal(err)
+	}
+	rc := g.inspectRepo(ctx, e.space, "repos/api")
+	if rc.Error == "" || !strings.Contains(rc.Error, "gone") {
+		t.Fatalf("a gone worktree with a submodule's repository must refuse the repository: %+v", rc)
+	}
+}

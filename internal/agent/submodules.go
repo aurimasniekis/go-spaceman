@@ -2,6 +2,9 @@ package agent
 
 import (
 	"context"
+	"errors"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -64,6 +67,39 @@ func (g *projectGit) submodules(ctx context.Context, dir string) error {
 	}
 	if !nothingAt(filepath.Join(strings.TrimRight(gitDir, "\n"), "modules")) {
 		return &submoduleError{"the git folder keeps a submodule's repository (modules)" + submoduleUnknown}
+	}
+	return nil
+}
+
+// goneSubmodules refuses a repository whose worktree folder is gone but whose git folder still keeps a submodule's
+// repository. git lists such a worktree as prunable, and the listing skips it, so its submodule's work would go unseen.
+// A worktree whose folder is there is judged by submodules() when it is checked.
+func (g *projectGit) goneSubmodules(ctx context.Context, dir string) error {
+	common, err := strictGit(ctx, g, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return err
+	}
+	adms := filepath.Join(strings.TrimSpace(common), "worktrees")
+	entries, err := os.ReadDir(adms)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return &submoduleError{"the repository's worktree folders can't be read" + submoduleUnknown}
+	}
+	for _, e := range entries {
+		adm := filepath.Join(adms, e.Name())
+		if nothingAt(filepath.Join(adm, "modules")) {
+			continue
+		}
+		ptr, err := os.ReadFile(filepath.Join(adm, "gitdir"))
+		if err != nil {
+			return &submoduleError{"a worktree's git folder keeps a submodule's repository (modules) and can't be checked" + submoduleUnknown}
+		}
+		if _, err := os.Stat(strings.TrimSpace(string(ptr))); err == nil {
+			continue // its folder is there: submodules() judges it
+		}
+		return &submoduleError{"a worktree whose folder is gone keeps a submodule's repository (modules)" + submoduleUnknown}
 	}
 	return nil
 }

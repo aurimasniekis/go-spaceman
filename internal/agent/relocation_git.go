@@ -411,6 +411,10 @@ func (g *projectGit) inspectRepoBudget(ctx context.Context, space, rel string, b
 		rc.Error = err.Error()
 		return rc
 	}
+	if err := g.goneSubmodules(ctx, dir); err != nil {
+		rc.Error = err.Error()
+		return rc
+	}
 	realSpace := realPath(space)
 	var pend []wtPending
 	for _, w := range wts {
