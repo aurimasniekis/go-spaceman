@@ -30,8 +30,8 @@
 #   9. with SM_SMOKE_HC: a program in the runner keeps running over an agent restart, an agent stop and a core crash, the
 #      runner brings the core back without restarting itself; a core restarted by hand lands outside the unit and the
 #      runner warns; a holder that core starts stays outside, and the runner still warns once its own core is back;
-#      without programs, a stop of the runner and a later start replace that holder; and stopping the runner ends the program, the
-#      agent, the core and its holder
+#      without programs, a stop of the runner and a later start replace that holder; a restart of the runner replaces a
+#      core started by hand and its holder; and stopping the runner ends the program, the agent, the core and its holder
 #
 # Container settings, chosen as the least privilege that works on Docker Desktop 29.8 (cgroup v2, linux VM):
 #   --cgroupns=private --cap-add SYS_ADMIN, and PID 1 is `sh -c 'mount -o remount,rw /sys/fs/cgroup; exec /sbin/init'`.
@@ -83,6 +83,9 @@ step() { printf '== %s\n' "$*"; }
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 in_c() { docker exec "$cid" "$@"; }
 sh_c() { docker exec "$cid" sh -euc "$1"; }
+# journal ARGS... prints the messages journalctl selects. A journalctl that fails says so: a check that counts or looks for
+# something absent must not take no output for none. Assign its output before reading it, so that set -e sees the failure.
+journal() { in_c journalctl "$@" -o cat --no-pager || fail "journalctl $* failed"; }
 
 case "${SMOKE_ARCH:-$(docker info --format '{{.Architecture}}')}" in
   aarch64 | arm64) arch=arm64 ;;
@@ -185,7 +188,10 @@ check_central() {
   pid=$(in_c systemctl show -P MainPID spaceman)
   user=$(in_c stat -c %U "/proc/$pid")
   [[ $user == spaceman ]] || fail "main process runs as $user"
-  echo "active, pid $pid as $user; healthz $(in_c curl -fsS http://127.0.0.1:9090/healthz | tr -d '\n'); readyz $(in_c curl -fsS http://127.0.0.1:9090/readyz | tr -d '\n')"
+  local healthz readyz
+  healthz=$(in_c curl -fsS http://127.0.0.1:9090/healthz) || fail "curl of /healthz failed"
+  readyz=$(in_c curl -fsS http://127.0.0.1:9090/readyz) || fail "curl of /readyz failed"
+  echo "active, pid $pid as $user; healthz ${healthz//$'\n'/}; readyz ${readyz//$'\n'/}"
 }
 
 step "central: systemctl enable --now spaceman"
@@ -197,16 +203,17 @@ info=$(in_c curl -fsS http://127.0.0.1:8080/api/v1/system/info)
 echo "api: /api/v1/system/info answered"
 # Output is read whole before it is matched, here and below: under pipefail, a reader that stops at its first match (grep
 # -q, head) can fail the pipeline through the sender's broken pipe, which fails a check, or passes a negated one.
-page=$(in_c curl -fsS http://127.0.0.1:8080/) || page=""
+# A build without the UI answers with central's own notice (internal/app/central.go).
+page=$(in_c curl -fsS http://127.0.0.1:8080/) || fail "curl of / on the public port failed"
 if grep -q '<div id="app"\|<div id="root"\|<script type="module"' <<<"$page"; then
   echo "ui: embedded UI served on the public port"
-elif [[ ${ALLOW_NO_UI:-} == 1 ]]; then
+elif [[ ${ALLOW_NO_UI:-} == 1 && $page == *'web UI is not embedded in this build'* ]]; then
   echo "ui: not embedded in this build (ALLOW_NO_UI=1)"
 else
   fail "the embedded UI is not served on the public port"
 fi
-journal=$(in_c journalctl -u spaceman -o cat --no-pager)
-[[ $journal != *'until git is installed'* ]] || fail "central did not find git"
+log=$(journal -u spaceman)
+[[ $log != *'until git is installed'* ]] || fail "central did not find git"
 
 step "central: stop, start, restart"
 in_c systemctl stop spaceman
@@ -219,8 +226,9 @@ in_c systemctl start spaceman
 check_central
 in_c systemctl restart spaceman
 check_central
-errors=$(in_c journalctl -u spaceman -o cat --no-pager | grep -c '"log.level":"error"' || true)
-[[ $errors -eq 0 ]] || fail "$errors error-level journal lines: $(grep -m 3 '"log.level":"error"' <<<"$(in_c journalctl -u spaceman -o cat --no-pager)")"
+log=$(journal -u spaceman)
+errors=$(grep -c '"log.level":"error"' <<<"$log" || true)
+[[ $errors -eq 0 ]] || fail "$errors error-level journal lines: $(grep -m 3 '"log.level":"error"' <<<"$log")"
 echo "journal: no error-level lines across 3 starts"
 
 step "central: systemd-analyze security spaceman.service"
@@ -396,7 +404,11 @@ hc_pids() {
 }
 in_runner_unit() { [[ $(in_c cat "/proc/$1/cgroup") == */spaceman-runner.service ]]; }
 # runner_logged MESSAGE counts the runner host's own journal lines with MESSAGE.
-runner_logged() { in_c journalctl -u spaceman-runner _COMM=spaceman-agent -o cat --no-pager | grep -c "$1" || true; }
+runner_logged() {
+  local log
+  log=$(journal -u spaceman-runner _COMM=spaceman-agent) || return 1
+  grep -c "$1" <<<"$log" || true
+}
 runner_said() { [[ $(runner_logged "$1") -gt $2 ]]; }
 runner_tail() { in_c journalctl -u spaceman-runner -o cat --no-pager | tail -n 8; }
 
@@ -449,7 +461,8 @@ echo "same program, PID $program"
 
 step "split: a core restarted by hand runs outside the unit, and the runner warns"
 outside='herdr-core runs outside'
-[[ $(runner_logged "$outside") == 0 ]] || fail "warned about a core of the runner's own: $(runner_tail)"
+n=$(runner_logged "$outside")
+[[ $n == 0 ]] || fail "warned about a core of the runner's own: $(runner_tail)"
 runner_hc server restart >/dev/null
 wait_for 30 runner_said "$outside" 0 || fail "no warning after hc server restart: $(runner_tail)"
 hand_core=$(hc_pids serve)
@@ -461,7 +474,8 @@ echo "core $hand_core is in $(in_c cat "/proc/$hand_core/cgroup"), and the runne
 step "split: a holder the outside core started is reported after the runner's core is back"
 holder_outside='holder that starts new runs is outside'
 # The core of the same version kept the holder that was there, in the unit.
-[[ $(runner_logged "$holder_outside") == 0 ]] || fail "warned about the runner's own holder: $(runner_tail)"
+n=$(runner_logged "$holder_outside")
+[[ $n == 0 ]] || fail "warned about the runner's own holder: $(runner_tail)"
 # Without a holder, the next program makes the outside core start one. This ends the first program with its holder.
 for holder in $(hc_pids hold); do
   # shellcheck disable=SC2016 # expanded in the container
@@ -491,7 +505,6 @@ in_c sh -c 'kill "$1"' _ "$program"
 no_program() { [[ -z $(running "sleep 4242 ") ]]; }
 wait_for 30 no_program || fail "the program is still there: $(running "sleep 4242 ")"
 starts=$(runner_logged 'herdr-core is running')
-warned=$(runner_logged "$holder_outside")
 # An idle holder exits a few seconds after its core is gone, so a restart, which brings a core back at once, keeps it.
 in_c systemctl stop spaceman-runner
 sleep 10
@@ -502,8 +515,42 @@ runner_hc run --bg --name smoke3 --cwd /var/lib/spaceman-agent -- sleep 4242 >/d
 holder=$(hc_pids hold)
 [[ $holder =~ ^[0-9]+$ ]] || fail "want one new holder, got '$holder'"
 in_runner_unit "$holder" || fail "the new holder is not in the runner's unit: $(in_c cat "/proc/$holder/cgroup")"
-[[ $(runner_logged "$holder_outside") == "$warned" ]] || fail "warned about the new holder: $(runner_tail)"
 echo "new holder $holder is in the unit"
+
+step "split: a restart of the runner replaces a core started by hand and its holder"
+warned=$(runner_logged "$outside")
+runner_hc server restart >/dev/null
+wait_for 30 runner_said "$outside" "$warned" || fail "no warning after hc server restart: $(runner_tail)"
+hand_core=$(hc_pids serve)
+[[ $hand_core =~ ^[0-9]+$ ]] || fail "want one core process, got '$hand_core'"
+if in_runner_unit "$hand_core"; then fail "the core restarted by hand is in the runner's unit"; fi
+# A holder of that core's own, so that it is outside too. This ends the program of the holder that was there.
+# shellcheck disable=SC2016 # expanded in the container
+in_c sh -c 'kill -9 "$1"' _ "$holder"
+wait_for 30 no_holder || fail "the holder is still there: $(hc_pids hold)"
+wait_for 30 no_program || fail "the program outlived its holder: $(running "sleep 4242 ")"
+runner_hc run --bg --name smoke4 --cwd /var/lib/spaceman-agent -- sleep 4242 >/dev/null
+holder=$(hc_pids hold)
+[[ $holder =~ ^[0-9]+$ ]] || fail "want one new holder, got '$holder'"
+if in_runner_unit "$holder"; then fail "the holder of the outside core is in the runner's unit"; fi
+program=$(running "sleep 4242 ")
+[[ $program =~ ^[0-9]+$ ]] || fail "want one smoke program, got '$program'"
+starts=$(runner_logged 'herdr-core is running')
+in_c systemctl restart spaceman-runner
+wait_for 30 runner_said 'herdr-core is running' "$starts" || fail "the runner started no core: $(runner_tail)"
+left=$(hc_pids)
+if grep -qx "$hand_core\|$holder" <<<"$left"; then
+  fail "the restart left the outside core $hand_core or its holder $holder: $(tr '\n' ' ' <<<"$left")"
+fi
+no_program || fail "the program of the outside holder is still there: $(running "sleep 4242 ")"
+own_core=$(hc_pids serve)
+[[ $own_core =~ ^[0-9]+$ ]] || fail "want one core process, got '$own_core'"
+in_runner_unit "$own_core" || fail "the new core is not in the runner's unit: $(in_c cat "/proc/$own_core/cgroup")"
+runner_hc run --bg --name smoke5 --cwd /var/lib/spaceman-agent -- sleep 4242 >/dev/null
+holder=$(hc_pids hold)
+[[ $holder =~ ^[0-9]+$ ]] || fail "want one new holder, got '$holder'"
+in_runner_unit "$holder" || fail "the new holder is not in the runner's unit: $(in_c cat "/proc/$holder/cgroup")"
+echo "outside core $hand_core and its holder are gone; core $own_core and holder $holder are in the unit"
 
 step "split: stopping the runner ends the program, the agent, the core and its holder"
 in_c systemctl stop spaceman-runner
