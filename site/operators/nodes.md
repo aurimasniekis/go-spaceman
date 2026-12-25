@@ -153,9 +153,11 @@ To restart herdr-core, [drain](#draining-a-node) the node with `park`, restart t
 drain. The same puts a core that is already outside back. You can tell that it is: the runner host logs the warning
 `herdr-core runs outside the runner host's cgroup`, and the **Nodes** page shows the node's runner in red with the reason.
 Both only warn; SpaceMan never stops or moves such a core by itself.
-Both look at the core only, not at the holder. If the outside core started a holder, then dies, and the runner host brings
-back a core inside the unit, the red runner clears but new runs still start under the outside holder. A warning that went
-away without a restart of the runner host therefore does not prove that new runs are inside the unit.
+Both look at the holder that starts new runs too. A holder that the outside core started stays outside when that core dies
+and the runner host brings back a core inside the unit; the warning and the red runner then name the holder, and the same
+drain and restart replaces it. Where this can't be told, neither of them says anything: for one, the agent running on the
+host of a runner host's container, whose own log still warns. A red runner that went away therefore does not prove that new
+runs are inside the unit.
 
 ### Keep runs across agent restarts
 

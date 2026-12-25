@@ -271,3 +271,14 @@ Method: Claude Code against a scripted local API (harnesses.md, "A turn that sto
   send or kill".
 - The turn counter advances when a working program reports `error`.
 → ADR-0128: the gate sends ungated to a Claude Code at `error`, as it does at `done`.
+
+### S-14: the holder that takes new terminals (2026-12-25, hc 0.1.17, Linux, isolated core)
+Method: `hc schema`, then `server.status` over the socket of an isolated core with one `sleep` program, before and after a
+SIGKILL of the core. `TestRealHolderPlacement` in `internal/runner/hc` (`go test -tags real`) covers the first two.
+- **`server.status`** takes no params and answers `{core, version, pid, uptime_ms, holder, holders[], live, finished, …}`.
+  `holder` is "the holder new terminals go to", `{current, instance, pid, terminals}`; `holders` lists every one.
+- **Without a program there may be none:** a fresh core answered `holder: null`.
+- **The holder keeps its PID and command line (`herdr-core hold --socket …`)** over a core crash, and the core it then
+  started was its child.
+- **`hc schema` starts a core** when none answers, like other client commands: isolate it as for any spike.
+- **Unverified:** what `holder` says between a restart into another herdr-core version and the next new terminal.

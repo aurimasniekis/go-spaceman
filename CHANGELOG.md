@@ -13,8 +13,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   unchanged.
 - **A herdr-core outside the runner host's unit is reported (ADR-0127).** After `hc server restart` run by hand, the core
   runs outside the unit's sandbox and limits, and new runs can too, depending on which holder starts them. The runner host
-  now logs a warning, and the **Nodes** page shows the node's runner in red. Nothing is stopped or moved. Only the core is
-  checked: a holder left outside can still take new runs while the warning is gone, until the runner host is restarted. The red runner needs an upgraded node agent only; the warning
+  now logs a warning, and the **Nodes** page shows the node's runner in red. Nothing is stopped or moved. The holder that
+  starts new runs is checked too, so one that the outside core started is still reported after a core inside the unit is
+  back. The red runner needs an upgraded node agent only; the warning
   in the runner host's log starts when the runner host is restarted, which ends the node's runs, so it can wait.
   [Node operations](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/nodes.md#restarts) no longer
   calls `hc server restart` harmless there and says what to do instead.
