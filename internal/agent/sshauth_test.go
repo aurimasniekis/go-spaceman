@@ -15,6 +15,7 @@ import (
 	"golang.org/x/crypto/ssh/knownhosts"
 
 	"github.com/aurimasniekis/go-spaceman/internal/gitsshtest"
+	"github.com/aurimasniekis/go-spaceman/internal/memory"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 )
 
@@ -219,6 +220,17 @@ func TestRelocationCloneWithRepoKey(t *testing.T) {
 	}
 	if got := strings.TrimSpace(gitRun(t, filepath.Join(space, "api2"), "remote", "get-url", "origin")); got != other {
 		t.Fatalf("origin URL %q, want the source's %q", got, other)
+	}
+	// Keyed, an origin URL that was not carried: origin keeps the configured URL, a further such remote is left out.
+	rr.Path, rr.Remotes = "api3", []proto.GitRemote{{Name: "origin", URL: memory.NotShown}, {Name: "up", URL: memory.NotShown}}
+	if pr, err = g.cloneRepo(ctx, space, rr); err != nil || pr.Head != head || len(pr.Warnings) != 2 {
+		t.Fatalf("keyed clone with URLs that were not carried: %+v %v", pr, err)
+	}
+	if got := strings.TrimSpace(gitRun(t, filepath.Join(space, "api3"), "remote", "-v")); strings.Count(got, url) != 2 || strings.Contains(got, "not shown") {
+		t.Fatalf("remotes %q", got)
+	}
+	if cfg := readFile(t, filepath.Join(space, "api3", ".git", "config")); strings.Contains(cfg, memory.NotShown) {
+		t.Fatalf("the placeholder is in .git/config:\n%s", cfg)
 	}
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("a keyed clone used the node's own ssh")

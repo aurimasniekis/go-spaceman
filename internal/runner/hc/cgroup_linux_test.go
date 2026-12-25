@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"os"
 	"slices"
 	"strconv"
@@ -201,5 +202,24 @@ func TestCorePlacementProblem(t *testing.T) {
 	// The same with /proc's command lines: the lock's process was not started as a runner host.
 	if got := check(lookup(own, away, away), procArgs); got != "" {
 		t.Errorf("a lock owner that is no runner host: %q", got)
+	}
+}
+
+// The holder's ID is the core's view of it: when the core's process can't be found here, as in another PID namespace, the
+// ID names some other process or none, so it is not looked up even when a holder by that ID is here.
+func TestHolderOutsideWithoutTheCoresProcess(t *testing.T) {
+	f := newFakeHC(t)
+	c, err := EnsureCore(context.Background(), f.o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	f.set("holder", strconv.Itoa(holderPID))
+	// Not a *net.UnixConn: peerPID can't ask the socket for its peer.
+	c.conn = struct{ net.Conn }{c.conn}
+	outside, _, _, err := holderOutside(context.Background(), c, os.Getpid(), lookup("/r.service", "/r.service", "/user.scope"),
+		argv("spaceman-agent", "runner-host"))
+	if outside || err == nil || !strings.Contains(err.Error(), "find the core's process") {
+		t.Fatalf("outside %v, %v", outside, err)
 	}
 }

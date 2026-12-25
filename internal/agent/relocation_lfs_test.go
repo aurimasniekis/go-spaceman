@@ -5,10 +5,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/aurimasniekis/go-spaceman/internal/gitsshtest"
+	"github.com/aurimasniekis/go-spaceman/internal/memory"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 )
 
@@ -228,6 +230,28 @@ func TestLFSEndpoint(t *testing.T) {
 	}
 }
 
+// An origin whose URL was not carried gives the LFS pull no URL: nothing is downloaded and the warning says why.
+func TestLFSPullGetsNoPlaceholderURL(t *testing.T) {
+	rec := lfsFake(t, "")
+	head, bundle := lfsSource(t, nil)
+	g, _ := newProjectGit()
+	space := filepath.Join(t.TempDir(), "space")
+	pr, err := g.restoreRepo(context.Background(), space, proto.ExportedRepo{Path: "r", Branch: "main", Head: head,
+		Remotes: []proto.GitRemote{{Name: "origin", URL: memory.NotShown}}}, bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(rec, "url")); err == nil {
+		t.Fatalf("git lfs pull ran with lfs.url %q", readFile(t, filepath.Join(rec, "url")))
+	}
+	if cfg := readFile(t, filepath.Join(space, "r", ".git", "config")); strings.Contains(cfg, memory.NotShown) {
+		t.Fatalf("the placeholder is in .git/config:\n%s", cfg)
+	}
+	if !slices.ContainsFunc(pr.Warnings, func(w string) bool { return strings.Contains(w, "no remote to download from") }) {
+		t.Fatalf("warnings %q", pr.Warnings)
+	}
+}
+
 // For an HTTPS remote the pinned lfs.url is the endpoint git-lfs derives, which is what the fake git-lfs sees.
 func TestLFSPullPinsDerivedEndpointForHTTPS(t *testing.T) {
 	rec := lfsFake(t, "")
@@ -241,17 +265,5 @@ func TestLFSPullPinsDerivedEndpointForHTTPS(t *testing.T) {
 	}
 	if got := strings.TrimSpace(readFile(t, filepath.Join(rec, "url"))); got != "https://git.example.invalid/o/r.git/info/lfs" {
 		t.Fatalf("lfs.url during the pull is %q", got)
-	}
-}
-
-func TestRedactText(t *testing.T) {
-	in := "fatal: unable to access 'https://user:tok3n@example.com/o/r.git/': 403 and ssh://git@host/x"
-	got := redactText(in)
-	if strings.Contains(got, "tok3n") || strings.Contains(got, "user:") || !strings.Contains(got, "ssh://git@host/x") {
-		t.Fatalf("redacted %q", got)
-	}
-	q := redactText("fatal: 'https://s3.example.com/obj/abc?X-Amz-Signature=SECRETSIG&access_token=TOK#frag' failed")
-	if strings.Contains(q, "SECRETSIG") || strings.Contains(q, "TOK") || strings.Contains(q, "frag") || !strings.Contains(q, "https://s3.example.com/obj/abc' failed") {
-		t.Fatalf("query kept: %q", q)
 	}
 }

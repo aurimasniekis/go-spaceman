@@ -35,7 +35,16 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
-- **A finished rebase or tag no longer blocks a deleted worktree's launch or removal.** A rebase that stopped at a conflict and was finished leaves `REBASE_HEAD` in git's entry of the worktree, and a tag leaves `TAG_EDITMSG`; the check refused both as work in progress although nothing was in progress. Only these two names are allowed now. A rebase still in progress (its `rebase-merge` or `rebase-apply` folder) and every other name still refuse. The error for a kept entry also says that git's `worktree remove` refuses while an empty folder is left in place, so delete that folder first. Needs upgraded node agents.
+- **A finished rebase or tag no longer blocks a deleted worktree's launch or removal.** A rebase whose last commit stopped at a conflict or an edit leaves `REBASE_HEAD` in git's entry of the worktree after it is continued or skipped to its end, and a tag that failed leaves `TAG_EDITMSG`; the check refused both as work in progress although nothing was in progress. Only these two names are allowed now. A rebase still in progress (its `rebase-merge` or `rebase-apply` folder) and every other name still refuse. The error for a kept entry also says that git's `worktree remove` refuses while an empty folder is left in place, so delete that folder first. Needs upgraded node agents.
+- **Refusals and git errors no longer show credentials from a URL.** The same applies to the output of a KB's check.
+  A relocation never writes a URL that could not be shown as a remote's address: it leaves that remote out and says so
+  in a warning, and a clone with a repository's SpaceMan key keeps the configured URL.
+- **Hardening of the node's Git calls (security-relevant).** The node's fetches no longer recurse into submodules, and
+  the check of a repository's own Git configuration refuses settings that weaken TLS, plain or for one URL:
+  verification switched off, another certificate authority or TLS backend, a cipher list, or a version older than TLS
+  1.2. `http.proxy` and `http.extraHeader` stay allowed. A repository that has such a setting in its `.git/config` is
+  refused until it is removed; a private CA belongs in the node's own Git configuration. A failed listing of a remote now
+  says that listings use only the node's own Git configuration. Upgrade the node agent.
 - **A relaunch after a deleted worktree folder gets a checkout again.** The node reused git's entry for the folder
   without looking whether the folder was there, so the run started with nothing checked out. It now drops that one entry
   and checks the branch out again, also when the earlier bug left an empty folder there. A folder moved by hand looks

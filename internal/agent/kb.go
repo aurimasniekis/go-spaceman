@@ -276,7 +276,7 @@ func (a *Agent) kbValidate(ctx context.Context, g *memory.Git, repo, commit stri
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err = cmd.Run()
-	msg := out.String()
+	msg := memory.RedactText(out.String()) // before the cut, which could remove the "@" that ends a password
 	if len(msg) > 1500 {
 		msg = "…" + msg[len(msg)-1500:]
 	}

@@ -31,6 +31,8 @@ func newRemoteGit(t *testing.T) *remoteGit {
 		"  [ -e " + q("fail") + " ] && { echo 'fatal: remote unreachable' >&2; exit 128; }\n" +
 		"  [ -e " + q("skip") + " ] && exit 0;;\n" +
 		"*\" ls-remote \"*)\n  echo ls-remote >> " + q("log") + "\n" +
+		"  echo \"$GIT_DIR $PWD $*\" >> " + q("listings") + "\n" +
+		"  [ -e " + q("faillist") + " ] && { echo 'fatal: remote unreachable' >&2; exit 128; }\n" +
 		"  [ -e " + q("hang") + " ] && exec sleep 600;;\n" +
 		"esac\nexec '" + real + "' \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil { //nolint:gosec // a test script
@@ -63,6 +65,16 @@ func (g *remoteGit) count(kind string) int {
 		}
 	}
 	return n
+}
+
+// listings is one line per ls-remote that ran: its GIT_DIR, its folder and its arguments.
+func (g *remoteGit) listings(t *testing.T) []string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(g.dir, "listings"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSpace(string(b)), "\n")
 }
 
 // ownCommit adds a commit no other worktree has (worktrees made in the same second share their first commit).
