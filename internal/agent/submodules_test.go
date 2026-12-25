@@ -471,11 +471,14 @@ func TestGoneWorktreeWithSubmodule(t *testing.T) {
 		}},
 		"another worktree at the folder": {arrange: func(t *testing.T, e *unpushedSub) {
 			e.deleteFolder(t)
-			// "git worktree move -f" would drop the entry that has the path.
-			if err := os.Rename(filepath.Join(e.space, "worktrees", "spaceman-other"), e.wt); err != nil {
+			other := filepath.Join(e.space, "worktrees", "spaceman-other")
+			entry := gitRun(t, other, "rev-parse", "--absolute-git-dir")
+			if err := os.Rename(other, e.wt); err != nil {
 				t.Fatal(err)
 			}
-			gitRun(t, e.repo, "worktree", "repair", e.wt)
+			// By hand: "git worktree move -f" drops the entry that has the path, and "git worktree repair" gives the
+			// folder to whichever of the two entries it reads last.
+			writeFile(t, filepath.Join(entry, "gitdir"), e.wt+"/.git\n")
 		}},
 		"a .git file that names nothing": {arrange: func(t *testing.T, e *unpushedSub) {
 			writeFile(t, filepath.Join(e.wt, ".git"), "gitdir: "+e.adm+"-x\n")
