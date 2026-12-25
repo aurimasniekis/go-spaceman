@@ -37,6 +37,9 @@ type Writer struct {
 	health   *Health
 	observer TxObserver
 	metrics  *metrics.Metrics
+	// Test seams (Options.CommitFault, Options.BusyRetry).
+	commitFault func() error
+	busyRetry   func()
 }
 
 // Tx is a write transaction. Its callback must only touch the database: no network, SSH, file fsync,
@@ -90,6 +93,9 @@ func (w *Writer) TxNamed(ctx context.Context, name string, fn func(tx *Tx) error
 		w.health.Observe(err)
 		if !errors.Is(err, ErrBusy) || attempt >= txMaxAttempts || ctx.Err() != nil {
 			break
+		}
+		if w.busyRetry != nil {
+			w.busyRetry()
 		}
 		w.metrics.StoreTxBusyRetry()
 		if serr := sleepCtx(ctx, backoff(attempt)); serr != nil {
@@ -158,6 +164,12 @@ func (w *Writer) attempt(ctx context.Context, fn func(tx *Tx) error) (hooks []fu
 	if err := fn(tx); err != nil {
 		_ = sqlTx.Rollback()
 		return nil, time.Since(locked), classify(err)
+	}
+	if w.commitFault != nil {
+		if err := w.commitFault(); err != nil {
+			_ = sqlTx.Rollback()
+			return nil, time.Since(locked), classify(fmt.Errorf("commit: %w", err))
+		}
 	}
 	if err := sqlTx.Commit(); err != nil {
 		_ = sqlTx.Rollback()

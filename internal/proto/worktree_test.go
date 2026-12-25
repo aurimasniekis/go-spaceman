@@ -2,6 +2,7 @@ package proto
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +16,8 @@ func TestWorktreeRemoveMessages(t *testing.T) {
 	if MaxMinor < MinorWorktreeRemove || MinorWorktreeRemove != 16 {
 		t.Fatalf("MaxMinor %d, MinorWorktreeRemove %d", MaxMinor, MinorWorktreeRemove)
 	}
-	p := WorktreeRemovePayload{Repository: RepoSource{ID: "rep_api", Path: "repos/api", URL: "https://example.com/o/api.git", SSHKey: "secret"}, Name: "spaceman-x"}
+	p := WorktreeRemovePayload{Repository: RepoSource{ID: "rep_api", Path: "repos/api", URL: "https://example.com/o/api.git", SSHKey: "secret"}, Name: "spaceman-x",
+		MergedPulls: []MergedPull{{Number: 12, Head: strings.Repeat("a1", 20)}}}
 	cmd := Command{CommandID: cmdID, Kind: CmdWorktreeRemove, SpaceID: space, Generation: 2, IdempotencyKey: "wt:1", Payload: mustMarshal(t, p)}
 	if err := cmd.Validate(); err != nil || IsRelocation(CmdWorktreeRemove) {
 		t.Fatalf("command: %v", err)
@@ -23,20 +25,23 @@ func TestWorktreeRemoveMessages(t *testing.T) {
 	var back Command
 	roundTrip(t, TypeCommand, now, cmd, &back)
 	var got WorktreeRemovePayload
-	if err := json.Unmarshal(back.Payload, &got); err != nil || got != p || got.Validate() != nil {
+	if err := json.Unmarshal(back.Payload, &got); err != nil || !reflect.DeepEqual(got, p) || got.Validate() != nil {
 		t.Fatalf("payload %+v %v", got, err)
 	}
 	if r := p.Redacted(); r.Repository.SSHKey != "" || r.Name != p.Name || p.Repository.SSHKey == "" {
 		t.Fatalf("redacted %+v", r)
 	}
 	for name, mut := range map[string]func(*WorktreeRemovePayload){
-		"id":        func(p *WorktreeRemovePayload) { p.Repository.ID = "" },
-		"path":      func(p *WorktreeRemovePayload) { p.Repository.Path = "" },
-		"name":      func(p *WorktreeRemovePayload) { p.Name = "" },
-		"slash":     func(p *WorktreeRemovePayload) { p.Name = "a/b" },
-		"backslash": func(p *WorktreeRemovePayload) { p.Name = "a\\b" },
-		"nul":       func(p *WorktreeRemovePayload) { p.Name = "a\x00b" },
-		"long":      func(p *WorktreeRemovePayload) { p.Name = strings.Repeat("a", 256) },
+		"id":          func(p *WorktreeRemovePayload) { p.Repository.ID = "" },
+		"path":        func(p *WorktreeRemovePayload) { p.Repository.Path = "" },
+		"name":        func(p *WorktreeRemovePayload) { p.Name = "" },
+		"slash":       func(p *WorktreeRemovePayload) { p.Name = "a/b" },
+		"backslash":   func(p *WorktreeRemovePayload) { p.Name = "a\\b" },
+		"nul":         func(p *WorktreeRemovePayload) { p.Name = "a\x00b" },
+		"long":        func(p *WorktreeRemovePayload) { p.Name = strings.Repeat("a", 256) },
+		"pull number": func(p *WorktreeRemovePayload) { p.MergedPulls = []MergedPull{{Head: strings.Repeat("a", 40)}} },
+		"pull head":   func(p *WorktreeRemovePayload) { p.MergedPulls = []MergedPull{{Number: 1, Head: "abc"}} },
+		"pulls":       func(p *WorktreeRemovePayload) { p.MergedPulls = make([]MergedPull, MaxMergedPulls+1) },
 	} {
 		q := p
 		mut(&q)

@@ -249,29 +249,53 @@ const MinRefusalWindowDays = 30
 
 // Candidates are the worktrees the retention rule would remove now, at most limit (ADR-0107 decision 4). repo limits
 // it to one repository; days is the age the finished work must have reached (0: any), counted from the later of the
-// run's end and its tasks' latest finished_at. Order: worktrees whose last removal was not refused at their current
-// HEAD first, then the ones that were (a refusal repeats until the worktree changes, so they must not use up the batch
-// every day); within each, the oldest first.
+// run's end and its tasks' latest finished_at. A worktree with a removal on its way is not a candidate, nor is one the
+// node removed since the report that still lists it. Order: worktrees whose last removal was not refused at their current
+// HEAD, or whose pull request was recorded as merged with that HEAD after the refusal, first, the oldest first; then the
+// ones still refused (a refusal repeats until the worktree changes, so they must not use up the batch every day), the
+// longest since its refusal first, so repeated calls reach each of them.
 func (svc *Service) Candidates(ctx context.Context, spaceID, repo string, days, limit int) ([]Entry, error) {
 	l, err := svc.List(ctx, spaceID, repo)
 	if err != nil {
 		return nil, err
 	}
 	now := svc.clk.Now()
-	var out []Entry
-	for _, e := range l.Worktrees {
-		if prunable(e, days, now) {
-			out = append(out, e)
-		}
-	}
-	refused, err := svc.refusedHeads(ctx, spaceID, now.AddDate(0, 0, -max(4*days, MinRefusalWindowDays)))
+	// Pending before answered: a removal answered between the two reads is then seen by at least one of them.
+	pending, err := svc.pendingRemovals(ctx, spaceID)
 	if err != nil {
 		return nil, err
 	}
-	again := func(e Entry) bool { h, ok := refused[[2]string{e.Repo, e.Name}]; return ok && h != "" && h == e.Head }
+	answers, err := svc.lastAnswers(ctx, spaceID, now.AddDate(0, 0, -max(4*days, MinRefusalWindowDays)))
+	if err != nil {
+		return nil, err
+	}
+	refused, err := svc.stillRefused(ctx, spaceID, answers)
+	if err != nil {
+		return nil, err
+	}
+	answer := func(e Entry) removalAnswer { return answers[[2]string{e.Repo, e.Name}] }
+	var out []Entry
+	again := map[[2]string]bool{}
+	for _, e := range l.Worktrees {
+		if !prunable(e, days, now) || pending[[2]string{e.Repo, e.Name}] {
+			continue
+		}
+		if a := answer(e); a.result == StatusRemoved && l.ReportedAt != nil && !a.at.Before(*l.ReportedAt) {
+			continue
+		}
+		if again[[2]string{e.Repo, e.Name}], err = refused(e); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
 	sort.SliceStable(out, func(i, j int) bool {
-		if a, b := again(out[i]), again(out[j]); a != b {
-			return !a
+		a, b := answer(out[i]), answer(out[j])
+		ra, rb := again[[2]string{out[i].Repo, out[i].Name}], again[[2]string{out[j].Repo, out[j].Name}]
+		switch {
+		case ra != rb:
+			return !ra
+		case ra && !a.at.Equal(b.at):
+			return a.at.Before(b.at)
 		}
 		return finishedSince(out[i]).Before(*finishedSince(out[j]))
 	})

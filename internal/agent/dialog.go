@@ -68,6 +68,9 @@ type dialogLaunch struct {
 	Dirs     []string `json:"dirs,omitempty"`
 	Home     string   `json:"home,omitempty"`
 	CodeMode bool     `json:"code_mode,omitempty"`
+	// TrustedSettings are the trusted organisation settings at launch (harness.claude.trusted_managed_settings,
+	// ADR-0112): a later configuration change does not change what a running run's dialog may be answered with.
+	TrustedSettings []string `json:"trusted_managed_settings,omitempty"`
 }
 
 // dialogWatch is one run's watch state.
@@ -138,6 +141,7 @@ func (a *Agent) saveDialogLaunch(runID, kind, version string, dirs []string, bui
 				}
 			}
 		}
+		l.TrustedSettings = slices.Clone(a.o.Claude.TrustedManagedSettings)
 	}
 	var keep []string
 	for _, s := range secrets {
@@ -159,7 +163,8 @@ func (a *Agent) dialogContext(row runRow) dialog.Context {
 	if b, err := os.ReadFile(filepath.Join(a.runDir(row.RunID), dialogContextFile)); err == nil { //nolint:gosec // a fixed name in the run's own directory
 		_ = json.Unmarshal(b, &l)
 	}
-	c := dialog.Context{Harness: row.Harness, Version: l.Version, Dirs: l.Dirs, Home: l.Home, CodeMode: l.CodeMode}
+	c := dialog.Context{Harness: row.Harness, Version: l.Version, Dirs: l.Dirs, Home: l.Home, CodeMode: l.CodeMode,
+		TrustedSettings: l.TrustedSettings}
 	if c.Version == "" {
 		c.Version = row.Bin.Version
 	}
@@ -382,6 +387,11 @@ func (a *Agent) dialogFlag(ctx context.Context, row runRow, res dialog.Result) {
 		slog.String("dialog", res.ID), slog.String("signal", res.Signal))
 	a.dialogQueueReport(row)
 	a.dialogQueue(d)
+	// A run stopped at Claude Code's limit prompt waits at a dialog: scan for the limit now, so its hold is placed while
+	// the run is live (not only when it ends).
+	if row.Harness == harness.KindClaude {
+		a.limitKickIn(context.WithoutCancel(ctx), row.RunID, limitSettle, true)
+	}
 }
 
 // loadOpenDialog reads the open occurrence an earlier agent process saved for this run (and generation).

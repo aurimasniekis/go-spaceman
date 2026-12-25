@@ -34,6 +34,11 @@ type handback struct {
 	told      bool      // control was told: nothing more happens in this stretch
 }
 
+// waitingForEvent is the guard of ADR-0123 §9.2: the worker's agent instance has an open event wait (spaceman_wait_for), so
+// its idle prompt is expected, not a stall or a finished stretch. The timeout bounds it, and the clock starts over once the
+// result's turn has run.
+func waitingForEvent(r *fleet.Run) bool { return r.Waits != nil && r.Waits.Open > 0 }
+
 // workerWait is what a pass reads of an idle worker run before it acts.
 type workerWait struct {
 	HumanOpen int64     // open human actions the run asked
@@ -50,11 +55,13 @@ func handbackText(taskID string) string {
 		"saying so: SpaceMan cannot always tell.)"
 }
 
-// checkHandbacks runs the hand-back check over one space's live worker runs.
-func (w *Watchdog) checkHandbacks(ctx context.Context, spaceID string) {
+// checkWorkers runs the hand-back check, the stuck-run check and the finished-worker check over one space's live worker runs, reading the space once.
+func (w *Watchdog) checkWorkers(ctx context.Context, spaceID string) {
 	n := time.Duration(w.limit(ctx, spaceID, limits.WorkerIdleWatchdog)) * w.sv.IdleUnit
 	if n <= 0 {
 		w.forgetHandbacks(spaceID, nil)
+		w.forgetStuck(spaceID, nil)
+		w.forgetFinished(spaceID, nil)
 		return
 	}
 	runs, tasks, err := w.workers(ctx, spaceID)
@@ -73,8 +80,12 @@ func (w *Watchdog) checkHandbacks(ctx context.Context, spaceID string) {
 			return
 		}
 		w.handbackRun(ctx, spaceID, r, tasks[r.ID], n, now)
+		w.stuckRun(ctx, spaceID, r, tasks[r.ID], n, now)
+		w.finishedRun(ctx, spaceID, r, tasks[r.ID], n, now)
 	}
 	w.forgetHandbacks(spaceID, live)
+	w.forgetStuck(spaceID, live)
+	w.forgetFinished(spaceID, live)
 }
 
 // forgetHandbacks drops a space's stretches and working times of runs not in live (all of them when live is nil).
@@ -124,6 +135,8 @@ func (w *Watchdog) handbackRun(ctx context.Context, spaceID string, r *fleet.Run
 	case t == nil || t.Status != queue.Running || r.Limit != nil:
 		// No running task to hand back (a preempted task is ready again), or the run waits for its usage limit.
 		drop()
+	case waitingForEvent(r):
+		drop() // waiting_for_event: no stretch while an event wait is open
 	case h != nil && (h.task != t.ID || h.version != t.Version):
 		drop() // the task changed: its status, or anything else about it
 	case h != nil && h.nudged.IsZero() && (working || r.Turn != h.turn):
@@ -132,7 +145,7 @@ func (w *Watchdog) handbackRun(ctx context.Context, spaceID string, r *fleet.Run
 		drop() // more than the reminder's own turn: something else woke the worker
 	}
 	w.mu.Unlock()
-	if t == nil || t.Status != queue.Running || r.Limit != nil || working {
+	if t == nil || t.Status != queue.Running || r.Limit != nil || working || waitingForEvent(r) {
 		return // a reminded worker's own turn only pauses its stretch
 	}
 	wt, err := w.waits(ctx, spaceID, r.ID)
@@ -193,14 +206,14 @@ func (w *Watchdog) handbackRun(ctx context.Context, spaceID string, r *fleet.Run
 		w.tell(ctx, spaceID, dedup, "Worker run "+r.ID+" is waiting for you",
 			fmt.Sprintf("Worker run %s (role %s) has been idle for %d minutes with %s still running. Its last message to you is still open "+
 				"or was the last thing it did, so it is probably waiting for your answer: answer it (spaceman_messages shows it), or set the "+
-				"task's status yourself.", r.ID, r.Role, mins(now.Sub(since)), task))
+				"task's status yourself.%s", r.ID, r.Role, mins(now.Sub(since)), task, failureNote(r)))
 		w.markTold(h)
 	case "unanswered":
 		w.tell(ctx, spaceID, dedup, "Worker run "+r.ID+" did not hand back its task",
 			fmt.Sprintf("Worker run %s (role %s) finished its turn %d minutes ago, but %s is still running: the run neither set it to review "+
 				"or blocked nor messaged you. SpaceMan reminded it in its terminal %d minutes ago without an answer. Check its terminal "+
-				"(spaceman_runs_list for its status), then tell the worker what to do or set the task's status yourself.",
-				r.ID, r.Role, mins(now.Sub(since)), task, mins(now.Sub(nudged))))
+				"(spaceman_runs_list for its status), then tell the worker what to do or set the task's status yourself.%s",
+				r.ID, r.Role, mins(now.Sub(since)), task, mins(now.Sub(nudged)), failureNote(r)))
 		w.markTold(h)
 	}
 }
@@ -229,5 +242,5 @@ func (w *Watchdog) readWait(ctx context.Context, spaceID, runID string) (workerW
 
 // deliverWorker types the reminder into the worker's terminal (idle-gated safe input) and audits it.
 func (w *Watchdog) deliverWorker(ctx context.Context, r *fleet.Run, text string, details map[string]any) error {
-	return w.sv.fl.NudgeRun(ctx, WatchdogActor, r.ID, text, "worker.watchdog_nudged", details)
+	return w.sv.fl.NudgeRun(ctx, WatchdogActor, r.ID, text, false, "worker.watchdog_nudged", details)
 }

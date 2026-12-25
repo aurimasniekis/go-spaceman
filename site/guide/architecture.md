@@ -89,6 +89,7 @@ sequenceDiagram
   C-->>R: result (authorized, limited, audited)
   R-->>A: exits
   A-->>C: final report, transcript and usage
+  C-->>A: usage acknowledged (the node sends the final usage again until then)
 ```
 
 ## Event ingestion

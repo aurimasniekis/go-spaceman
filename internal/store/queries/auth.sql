@@ -176,7 +176,7 @@ SELECT * FROM api_tokens WHERE user_id = ? ORDER BY revoked_at IS NOT NULL, crea
 
 -- name: CountEnabledGlobalAdmins :one
 SELECT count(DISTINCT u.id) FROM users u JOIN role_grants g ON g.subject = 'user:' || u.id
-WHERE u.enabled = 1 AND g.role = 'admin' AND g.domain = '*';
+WHERE u.enabled = 1 AND g.role = 'admin' AND g.domain = '*' AND g.permissions = '';
 
 -- name: ListRoleGrants :many
 SELECT * FROM role_grants ORDER BY subject, domain, role;
@@ -185,7 +185,7 @@ SELECT * FROM role_grants ORDER BY subject, domain, role;
 SELECT * FROM role_grants WHERE subject = ? ORDER BY domain, role, source;
 
 -- name: InsertRoleGrant :exec
-INSERT INTO role_grants (subject, role, domain, source, source_ref, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)
+INSERT INTO role_grants (subject, role, domain, source, source_ref, created_at, created_by, permissions) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT DO NOTHING;
 
 -- name: DeleteRoleGrantsBySource :exec

@@ -22,9 +22,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-)
 
-var timeZero time.Time
+	"github.com/aurimasniekis/go-spaceman/internal/runner"
+)
 
 // Frame kinds.
 const (
@@ -60,6 +60,9 @@ func (e *RPCError) Error() string {
 	}
 	return "hc: " + e.Message
 }
+
+// ErrorKind is the core's stable name of the error (data.kind), never its message.
+func (e *RPCError) ErrorKind() string { return e.Data.Kind }
 
 // Hello is the core's handshake reply.
 type Hello struct {
@@ -106,7 +109,7 @@ type rpcResponse struct {
 	err    error
 }
 
-// Dial connects to the core socket and completes the framed handshake.
+// Dial connects to the core socket and completes the framed handshake. ctx bounds both.
 func Dial(ctx context.Context, socket string) (*Client, error) {
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "unix", socket)
@@ -115,9 +118,9 @@ func Dial(ctx context.Context, socket string) (*Client, error) {
 	}
 	c := &Client{conn: conn, socket: socket, w: bufio.NewWriter(conn), pending: map[int64]chan rpcResponse{}, channels: map[uint32]*channel{},
 		done: make(chan struct{}), nextID: 1}
-	if dl, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(dl)
-	}
+	// A deadline in the past ends a handshake that waits for a silent core; it also covers ctx's own deadline.
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
+	defer stop()
 	hello, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 0, "method": "hello", "params": map[string]any{"framed": true, "generation": Generation}})
 	if _, err := conn.Write(append(hello, '\n')); err != nil {
 		_ = conn.Close()
@@ -145,7 +148,10 @@ func Dial(ctx context.Context, socket string) (*Client, error) {
 		_ = conn.Close()
 		return nil, fmt.Errorf("hc hello: unsupported core (framed=%v generation=%d)", resp.Result.Framed, resp.Result.Generation)
 	}
-	_ = conn.SetDeadline(timeZero)
+	if !stop() { // ctx ended: the deadline is set, or about to be
+		_ = conn.Close()
+		return nil, fmt.Errorf("hc hello: %w", ctx.Err())
+	}
 	c.hello = resp.Result
 	go c.readLoop(br)
 	return c, nil
@@ -229,7 +235,7 @@ func (c *Client) readLoop(r *bufio.Reader) {
 		}
 	}
 	for id, p := range c.pending {
-		p <- rpcResponse{err: c.err}
+		p <- rpcResponse{err: uncertain(c.err)}
 		delete(c.pending, id)
 	}
 	for id, chn := range c.channels {
@@ -287,13 +293,22 @@ func (c *Client) Call(ctx context.Context, method string, params, out any) error
 	return nil
 }
 
+// unavailable marks the error of a call that was never sent because the connection has ended (runner.ErrUnavailable).
+func unavailable(err error) error { return fmt.Errorf("%w: %w", runner.ErrUnavailable, err) }
+
+// uncertain marks the error of a call that was, or may have been, sent before the connection ended: the core may have
+// acted on it (runner.ErrUncertain, which always comes with runner.ErrUnavailable).
+func uncertain(err error) error {
+	return fmt.Errorf("%w: %w: %w", runner.ErrUnavailable, runner.ErrUncertain, err)
+}
+
 func (c *Client) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	resp := make(chan rpcResponse, 1)
 	c.mu.Lock()
 	if c.err != nil {
 		err := c.err
 		c.mu.Unlock()
-		return nil, err
+		return nil, unavailable(err)
 	}
 	id := c.nextID
 	c.nextID++
@@ -304,7 +319,10 @@ func (c *Client) call(ctx context.Context, method string, params any) (json.RawM
 		return nil, err
 	}
 	if err := c.writeFrame(frame{ch: 0, kind: KindData, data: body}); err != nil {
-		return nil, err
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
+		return nil, uncertain(err)
 	}
 	select {
 	case r := <-resp:
@@ -328,13 +346,19 @@ type channel struct {
 	closed bool
 }
 
-// takeChannel returns the channel the reader registered for a response (see dispatchRPC).
+// takeChannel returns the channel the reader registered for a response (see dispatchRPC). When the connection ended since
+// the response, the reader is gone and nothing would ever end a new channel: it is returned already failed, so its
+// consumer sees the loss instead of waiting forever.
 func (c *Client) takeChannel(id uint32) *channel {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	ch := c.channels[id]
 	if ch == nil {
 		ch = &channel{c: c, id: id, frames: make(chan frame, channelBuffer)}
+		if c.err != nil {
+			ch.fail(c.err)
+			return ch
+		}
 		c.channels[id] = ch
 	}
 	return ch

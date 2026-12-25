@@ -7,7 +7,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRouter } from '@tanstack/react-router'
 import { useEffect, useState, type ReactNode } from 'react'
 import { api, check, unwrap, type Run } from '@/api/client'
-import { keys, useHumanActions, useMe, useNodes, useQueue, useSpaceAccounts } from '@/api/queries'
+import { keys, useEventWaits, useHumanActions, useMe, useNodes, useQueue, useSpaceAccounts } from '@/api/queries'
 import { AnchorLink } from '@/components/AnchorLink'
 import { useAppForm } from '@/components/form/appForm'
 import { useCanCreateInboxItem, useNewInboxItem } from '@/features/inbox/useNewInboxItem'
@@ -21,8 +21,12 @@ import { notifications } from '@mantine/notifications'
 import { changeListeners, type Change } from '@/api/watch'
 import { closeButtonProps, notifyError, notifyOk } from '@/lib/notify'
 import { RunLimitBadge } from '@/features/limits/LimitTime'
+import { WaitRow } from '@/features/events/WaitRow'
+import { isOpenWait } from '@/features/events/waits'
+import { RunAccountBadge } from './RunAccountBadge'
 import { RunDialogBadge } from './RunDialogBadge'
-import { harnessLabel, isBlockedOnDialog, isEnded, kindLabel, RunDot, runDuration, runStateText, agentMessageBody } from './runInfo'
+import { RestartMenu, RestartNeededNotice, RunRestartNotice } from './RunRestart'
+import { harnessLabel, isBlockedOnDialog, isEnded, kindLabel, RunDot, runDuration, RunWaitsBadge, runStateText, agentMessageBody } from './runInfo'
 import { type Dependency, dependencyText, runHarnessVersion } from './harnessVersion'
 
 /** A clock that ticks every second, for live durations. */
@@ -128,17 +132,20 @@ export function RunWorkbench({ spaceId, run: r, mode, onMode, crumbs, inspectorD
     <Stack gap="xs" style={{ minWidth: 0 }}>
       {crumbs}
       {/* Who and what on the left, the actions on the right. The role name truncates first; the turn and the state never
-          shrink. On a phone the actions move to a second row of icon buttons. */}
+          shrink. On a phone the actions move to a second row of icon buttons, and the left side wraps: the state of an ended
+          run with its account chip is wider than the screen. */}
       <Group justify="space-between" wrap="wrap" gap="xs" data-testid="run-header">
-        <Group gap="xs" wrap="nowrap" data-testid="run-header-who" style={{ minWidth: 0, flex: '1 1 auto' }}>
+        <Group gap="xs" wrap={narrow ? 'wrap' : 'nowrap'} data-testid="run-header-who" style={{ minWidth: 0, flex: '1 1 auto' }}>
           <Box style={{ flexShrink: 0, display: 'flex' }}><RunDot run={r} size={10} /></Box>
           <Title order={3} data-testid="run-header-role" style={{ minWidth: '4ch', flexShrink: 100, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{r.role}</Title>
           {!narrow && <Text size="sm" c="dimmed" truncate style={{ minWidth: 0, flexShrink: 1 }}>{kindLabel(r.kind)} · {harnessLabel(r.harness)}</Text>}
           {r.turn > 0 && <Badge variant="light" color="gray" data-testid="run-header-turn" style={{ flexShrink: 0, overflow: 'visible' }}>#{r.turn}</Badge>}
           {isBlockedOnDialog(r)
             ? <RunDialogBadge run={r} testId="run-header-state" />
-            : <Text size="sm" data-testid="run-header-state" style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>{runStateText(r, now)}</Text>}
+            : <Text size="sm" data-testid="run-header-state" style={narrow ? { minWidth: 0, overflowWrap: 'anywhere' } : { flexShrink: 0, whiteSpace: 'nowrap' }}>{runStateText(r, now)}</Text>}
+          <RunAccountBadge run={r} testId="run-header-account" />
           {!narrow && <RunLimitBadge run={r} now={now} />}
+          {!narrow && <RunWaitsBadge run={r} />}
           {r.adopted && <Tooltip label="Adopted from the node after a restart"><Badge color="gray" variant="outline" style={{ flexShrink: 0 }}>adopted</Badge></Tooltip>}
         </Group>
         <Group gap="xs" wrap="nowrap" data-testid="run-header-actions" style={narrow ? { flexBasis: '100%' } : { flexShrink: 0, marginLeft: 'auto' }}>
@@ -154,6 +161,7 @@ export function RunWorkbench({ spaceId, run: r, mode, onMode, crumbs, inspectorD
               <Button size="xs" variant="default" leftSection={<IconInbox size={14} />} onClick={() => newItem.open()}>New inbox item</Button>
             </Tooltip>
           ))}
+          {operator && !ended && r.desired === 'running' && r.kind !== 'kb' && r.kind !== 'dreamer' && <RestartMenu spaceId={spaceId} runId={r.id} />}
           {operator && !ended && (
             <Menu position="bottom-end">
               <Menu.Target>
@@ -177,8 +185,10 @@ export function RunWorkbench({ spaceId, run: r, mode, onMode, crumbs, inspectorD
         </Group>
       </Group>
 
-      {narrow && <Group gap="xs"><RunLimitBadge run={r} now={now} /></Group>}
+      {narrow && <Group gap="xs"><RunLimitBadge run={r} now={now} /><RunWaitsBadge run={r} /></Group>}
       <TakeoverPanel spaceId={spaceId} runId={r.id} run={r} me={me} canTakeOver={canTakeOver} ended={ended} part="banner" />
+      <RestartNeededNotice reasons={ended ? undefined : r.restart_needed} />
+      <RunRestartNotice spaceId={spaceId} runId={r.id} canControl={operator} />
       {r.error && <Alert color="owlRed" title="Run error" p="xs">{r.error}</Alert>}
 
       {/* On a phone the inspector goes below the terminal instead of beside it. */}
@@ -277,6 +287,13 @@ function Inspector({ spaceId, run: r, now }: { spaceId: string; run: Run; now: n
   const node = nodes.data?.find((x) => x.id === r.node_id)
   const account = (accounts.data ?? []).find((a) => a.account_id === r.launch.account_ref)
   const asking = (human.data?.items ?? []).filter((a) => a.requester_run === r.id && (a.status === 'open' || a.status === 'in_progress'))
+  // Open waits come from their own state:'open' query (a space has at most 100, so it is complete); the unfiltered
+  // listing is capped at the newest 500 and serves only the resolved ones.
+  const openQuery = useEventWaits(spaceId, { state: 'open' })
+  const eventWaits = useEventWaits(spaceId)
+  const canControl = atLeast(roleIn(useMe().data, spaceId), 'operator') // run:control
+  const openWaits = (openQuery.data ?? []).filter((w) => w.instance_id === r.instance_id)
+  const resolvedWaits = (eventWaits.data ?? []).filter((w) => w.instance_id === r.instance_id && !isOpenWait(w))
   const u = usage.data
   const tokens = u?.known ? u.models.reduce((acc, m) => ({ inp: acc.inp + (m.input_tokens ?? 0), out: acc.out + (m.output_tokens ?? 0), cr: acc.cr + (m.cache_read_tokens ?? 0) }), { inp: 0, out: 0, cr: 0 }) : null
   const m = (r.manifest ?? {}) as Manifest
@@ -289,9 +306,26 @@ function Inspector({ spaceId, run: r, now }: { spaceId: string; run: Run; now: n
             {r.status && <Row label="Agent says">{r.status}{r.status_kind ? ` (${r.status_kind})` : ''}</Row>}
             <Row label="Turn">{r.turn > 0 ? String(r.turn) : 'none yet'}</Row>
             {runDuration(r, now) && <Row label={isEnded(r) ? 'Ran for' : 'Running'}>{runDuration(r, now)!}</Row>}
-            {asking.length > 0 && (
+            {(asking.length > 0 || openWaits.length > 0) && (
               <Row label="Waiting">
-                <AnchorLink to="/spaces/$spaceId/human" params={{ spaceId }} size="sm" c="owlYellow">{asking.length} human action{asking.length > 1 ? 's' : ''} →</AnchorLink>
+                <Stack gap={6}>
+                  {asking.length > 0 && <AnchorLink to="/spaces/$spaceId/human" params={{ spaceId }} size="sm" c="owlYellow">{asking.length} human action{asking.length > 1 ? 's' : ''} →</AnchorLink>}
+                  {openWaits.map((w) => <WaitRow key={w.id} spaceId={spaceId} wait={w} canCancel={canControl} now={now} />)}
+                </Stack>
+              </Row>
+            )}
+            {resolvedWaits.length > 0 && (
+              <Row label="Past waits">
+                <Accordion variant="default" chevronPosition="right" styles={{ control: { paddingInline: 0 }, content: { paddingInline: 0 } }}>
+                  <Accordion.Item value="waits">
+                    <Accordion.Control><Text size="sm">{resolvedWaits.length} resolved</Text></Accordion.Control>
+                    <Accordion.Panel>
+                      <Stack gap={8} data-testid="resolved-waits">
+                        {resolvedWaits.map((w) => <WaitRow key={w.id} spaceId={spaceId} wait={w} canCancel={false} now={now} />)}
+                      </Stack>
+                    </Accordion.Panel>
+                  </Accordion.Item>
+                </Accordion>
               </Row>
             )}
           </Stack>

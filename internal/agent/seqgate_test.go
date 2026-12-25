@@ -37,6 +37,10 @@ type seqCentral struct {
 	// it that arrives sooner is a jump over records central lacks (jumped counts them).
 	barrier uint64
 	jumped  int
+	// gone answers every recording message of a listed run with a recording.ack carrying that reason (ADR-0114);
+	// goneMsgs counts those messages.
+	gone     map[string]string
+	goneMsgs map[string]int
 }
 
 // until applies the recording messages central receives until cond holds, or fails.
@@ -64,6 +68,14 @@ func (c *seqCentral) within(d time.Duration, cond func() bool) bool {
 			if c.mute {
 				c.muted++
 				c.mutedRecs += len(ch.Records)
+				continue
+			}
+			if g := c.gone[ch.RunID]; g != "" {
+				if c.goneMsgs == nil {
+					c.goneMsgs = map[string]int{}
+				}
+				c.goneMsgs[ch.RunID]++
+				c.a.recordingAck(proto.RecordingAck{RunID: ch.RunID, Gone: g})
 				continue
 			}
 			if c.only != "" && ch.RunID != c.only {

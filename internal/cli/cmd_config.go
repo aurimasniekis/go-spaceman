@@ -368,9 +368,9 @@ func (a *App) roleCmd() *cobra.Command {
 
 const whilePausedHelp = "while the space is paused: defer (default: ingest, tell control on resume), wake (ingest, tell control at once) or stop (stop until resume)"
 
-const ingestOwnHelp = "ingest this SpaceMan's own events (only for the subjects evt.spaceman.fleet.run.dialog_detected and evt.spaceman.fleet.run.dialog_cleared)"
+const ingestOwnHelp = "ingest this SpaceMan's own events (only for the subjects evt.spaceman.fleet.run.dialog_detected, evt.spaceman.fleet.run.dialog_cleared, evt.spaceman.fleet.node.disconnected and evt.spaceman.fleet.node.connected)"
 
-const ingestOwnScopeHelp = "whose dialog events --ingest-own admits: space (default) or fleet (every space's; needs the space's fleet-scope grant, see spaceman event fleet-scope)"
+const ingestOwnScopeHelp = "whose events --ingest-own admits: space (default: this space's dialogs, and its node's events) or fleet (every space's and node's; needs the space's fleet-scope grant, see spaceman event fleet-scope)"
 
 func (a *App) eventCmd() *cobra.Command {
 	conn := func(f *form) {
@@ -455,7 +455,7 @@ func (a *App) eventCmd() *cobra.Command {
 		a.cmd(opts{use: "deliveries", short: "A subscription's recent deliveries", op: "list-subscription-delivery", scoped: true, args: pos("subscription"),
 			query: []qflag{limitFlag()}}),
 	)
-	fleet := group("fleet-scope", "Spaces allowed to ingest every space's run dialog events (ingest_own_scope fleet; installation administrators)", nil,
+	fleet := group("fleet-scope", "Spaces allowed to ingest every space's run dialog events and every node's connection events (ingest_own_scope fleet; installation administrators)", nil,
 		a.cmd(opts{use: "list", short: "Spaces holding a fleet-scope grant", op: "list-event-fleet-scope-grants", alias: []string{"ls"},
 			view: view{items: "items", cols: fleetCols, empty: "No fleet-scope grants."}}),
 		a.cmd(opts{use: "get", short: "A space's fleet-scope grant", op: "get-event-fleet-scope-grant", args: spaceArg()}),

@@ -11,6 +11,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/harness"
@@ -38,13 +39,16 @@ import (
 const (
 	// limitLineMax is the longest record the scan decodes; longer ones (large tool results) are skipped unread.
 	limitLineMax = 1 << 20
-	// limitScanMax bounds the bytes one scan reads; the rest is read by the next scan.
-	limitScanMax = 64 << 20
 	// limitTextMax bounds the API-error text compared with Harbor Pilot's refusals.
 	limitTextMax = 512
 	// gatewayRefusal is Claude Code's prefix for an API error it shows with the gateway's own message.
 	gatewayRefusal = "API Error: Request rejected (429) · "
 )
+
+// limitScanMax bounds the bytes one pass of the scan reads while it holds the node-wide scan lock. A scan that stops
+// there with more of the file left runs another pass at once (limitScan), so a long transcript is read to its end
+// in several passes, never left for a later status change. A variable for tests.
+var limitScanMax int64 = 64 << 20
 
 // limitSettle is how long after an idle or error status the scan waits (debounced per run), so the records Claude Code
 // writes as the turn ends are on disk. A variable for tests.
@@ -146,6 +150,9 @@ type limitParser struct {
 	notBefore time.Time
 	// records counts the records decoded; skipped those that were not JSON objects or too long.
 	records, skipped int
+	// more is set when the pass stopped at limitScanMax with more of the file left and its offset moved forward: the
+	// caller scans again from the new offset.
+	more bool
 }
 
 func (p *limitParser) set(kind string, reset *time.Time, ts string) {
@@ -312,6 +319,7 @@ func scanLimit(path string, lim runLimit, replaced bool, now, notBefore time.Tim
 	if _, err := f.Seek(p.lim.Offset, io.SeekStart); err != nil {
 		return p, err
 	}
+	begin := p.lim.Offset
 	br := bufio.NewReaderSize(io.LimitReader(f, limitScanMax), 64<<10)
 	var line []byte
 	var n, read int64 // bytes of the current line, and of the whole scan
@@ -352,6 +360,9 @@ func scanLimit(path string, lim runLimit, replaced bool, now, notBefore time.Tim
 			if p.wrapUp {
 				p.lim.Offset = p.wrapAt
 			}
+			// Stopped by the budget, not the file's end. A pass that made no progress (a wrap-up turn longer than the
+			// budget restarts at its note) is not repeated: the next status change scans again.
+			p.more = read >= limitScanMax && p.lim.Offset > begin && p.lim.Offset < fi.Size()
 			return p, nil
 		}
 	}
@@ -400,9 +411,143 @@ func (a *Agent) limitRearm(ctx context.Context, runID string) {
 	}
 }
 
-// limitScan scans a run's transcript from its journaled offset, journals the limit and the new offset, and sends one
-// run report when the limit changed. final is the scan at run end: it replaces a pending one.
-func (a *Agent) limitScan(ctx context.Context, runID string, final bool) {
+// limitScan scans a run's transcript from its journaled offset to its end, journals the limit and the new offset, and
+// sends one run report when the limit changed. final is the scan at run end: it replaces a pending one. It reports
+// whether the transcript was read (false: no transcript yet, a stat error or a scan error).
+//
+// A transcript longer than limitScanMax past the offset is read in several passes, each under the node-wide scan lock
+// and journaled. Every pass is needed: a run that resumes a long session starts at offset 0 and reads past the whole
+// history before its own records, and a run killed at a dialog gets no other scan than its final one (a weekly limit
+// hit at the first request of a resumed session was missed this way).
+func (a *Agent) limitScan(ctx context.Context, runID string, final bool) bool {
+	return a.limitScanSend(ctx, runID, final, true)
+}
+
+// limitEndBound is how long a run's end waits for its final limit scan before the ended report goes out without it. A
+// variable for tests.
+var limitEndBound = 5 * time.Second
+
+// endWaitBudget bounds the total time the runner monitor spends waiting for end scans. The monitor ends runs one after
+// another, so a restart that ends many runs at once would otherwise wait for each run's end scan in turn, up to
+// limitEndBound each. It is a token bucket of wait time: it holds at most limitEndBound, every wait is charged for the
+// time it actually waited (a scan that finishes at once costs nothing), and it refills in real time, but only while no
+// end scan is being waited for.
+//
+// The guarantee: over any stretch of time, the time spent waiting for end scans is at most limitEndBound plus the time
+// in that stretch during which none was waited for. So runs that end together wait about limitEndBound in total,
+// however many they are and however slow each scan (a stuck scan lock, or scans that each finish just under the
+// bound), and a run that ends limitEndBound or more after the last end-scan wait finished gets the full limitEndBound
+// for its own scan, as does any run while earlier end scans finished quickly. A run that gets no wait, or whose scan
+// outlasts its share, sends its ended report without the scan's result; runEndHooks scans it again and reports a
+// limit it finds.
+type endWaitBudget struct {
+	mu      sync.Mutex
+	started bool          // left has been filled once
+	left    time.Duration // wait time available now
+	last    time.Time     // when left was last brought up to date
+	waiting int           // end scans being waited for: no refill while > 0
+	total   time.Duration // all the wait charged (tests)
+}
+
+// refill brings left up to date at now (b.mu held).
+func (b *endWaitBudget) refill(now time.Time) {
+	switch {
+	case !b.started:
+		b.started, b.left = true, limitEndBound
+	case b.waiting == 0:
+		if d := now.Sub(b.last); d > 0 {
+			b.left = min(limitEndBound, b.left+d)
+		}
+	}
+	b.last = now
+}
+
+// take returns how long an end scan may wait now (zero: do not wait). A positive wait must be followed by spent.
+func (b *endWaitBudget) take(now time.Time) time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.refill(now)
+	if b.left <= 0 {
+		return 0
+	}
+	b.waiting++
+	return b.left
+}
+
+// spent charges an end scan's wait, taken by take, that ended at now after waiting waited.
+func (b *endWaitBudget) spent(now time.Time, waited time.Duration) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.refill(now)
+	b.waiting--
+	b.left = max(0, b.left-waited)
+	b.total += waited
+}
+
+// limitScanBeforeEnd is the final scan of a run that just ended, run before its ended report is sent: central's
+// OnRunEnded (a relaunch after a watchdog kill, a recovery) acts on that report, and a limit that only the end's scan
+// finds (a run killed at Claude Code's limit prompt) would otherwise reach central after the relaunch was placed on
+// the same account. The scan journals the limit without reporting it; the ended report that follows carries it. The
+// wait is bounded by what endWaitBudget allows (at most limitEndBound): past it the report goes without the limit,
+// and the end's own scan (runEndHooks) repeats the scan and reports a limit it finds.
+func (a *Agent) limitScanBeforeEnd(ctx context.Context, runID string) {
+	wait := a.endWait.take(time.Now())
+	if wait <= 0 {
+		return
+	}
+	start := time.Now()
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wait)
+	defer cancel()
+	done := make(chan struct{})
+	if !a.goTrack(func() {
+		defer close(done)
+		a.limitScanSend(sctx, runID, true, false)
+	}) {
+		a.endWait.spent(time.Now(), 0)
+		return // draining: nothing will run, so nothing to wait for
+	}
+	select {
+	case <-done:
+	case <-sctx.Done():
+	}
+	now := time.Now()
+	a.endWait.spent(now, now.Sub(start))
+}
+
+// limitStartOffset starts a run's limit scan at the end of its transcript as it is before the program starts. A
+// resumed session shares its transcript with the runs before it, and the limit records they wrote are read past, not
+// applied (notBefore), so reading the history again changes nothing and costs a whole pass over it. Taken before the
+// program starts, so nothing the run writes is skipped. A transcript that does not exist yet starts at 0.
+func (a *Agent) limitStartOffset(ctx context.Context, row runRow) {
+	if row.Harness != harness.KindClaude || row.Limit.Offset != 0 {
+		return
+	}
+	abs, _ := a.transcriptOf(ctx, row)
+	if abs == "" {
+		return
+	}
+	fi, err := os.Stat(abs)
+	if err != nil || fi.Size() <= 0 {
+		return
+	}
+	if err := a.j.setRunLimit(ctx, row.RunID, runLimit{Offset: fi.Size()}); err != nil {
+		a.log.Debug("usage-limit start offset not journaled", slog.String(obs.FieldRunID, row.RunID))
+	}
+}
+
+// limitScanSend is limitScan; send false journals a changed limit without sending a run report.
+func (a *Agent) limitScanSend(ctx context.Context, runID string, final, send bool) bool {
+	for {
+		read, more := a.limitScanPass(ctx, runID, final, send)
+		if !read || !more || ctx.Err() != nil {
+			return read
+		}
+	}
+}
+
+// limitScanPass is one pass of limitScan: at most limitScanMax bytes. more reports that the pass stopped at the budget
+// with more of the transcript left.
+func (a *Agent) limitScanPass(ctx context.Context, runID string, final, send bool) (read, more bool) {
 	if final {
 		a.mu.Lock()
 		if t, ok := a.limitTimers[runID]; ok {
@@ -413,9 +558,12 @@ func (a *Agent) limitScan(ctx context.Context, runID string, final bool) {
 	}
 	a.limitMu.Lock()
 	defer a.limitMu.Unlock()
+	if a.beforeLimitPass != nil {
+		a.beforeLimitPass(runID, final, send)
+	}
 	r, err := a.j.getRun(ctx, runID)
 	if err != nil || r.Harness != harness.KindClaude || (!final && ended(r.State)) {
-		return
+		return false, false
 	}
 	if !final {
 		// A run that is working with a limit still open is scanned again: its turn may be the auto-continuation that
@@ -424,11 +572,11 @@ func (a *Agent) limitScan(ctx context.Context, runID string, final bool) {
 	}
 	abs, _ := a.transcriptOf(ctx, r)
 	if abs == "" {
-		return
+		return false, false
 	}
 	fi, err := os.Stat(abs)
 	if err != nil {
-		return
+		return false, false
 	}
 	prev, seen := a.limitFiles[runID]
 	replaced := seen && !os.SameFile(prev, fi)
@@ -436,7 +584,7 @@ func (a *Agent) limitScan(ctx context.Context, runID string, final bool) {
 	p, err := scanLimit(abs, r.Limit, replaced, now, time.UnixMicro(r.CreatedAt))
 	if err != nil {
 		a.log.Debug("usage-limit scan failed", slog.String(obs.FieldRunID, runID))
-		return
+		return false, false
 	}
 	if final {
 		delete(a.limitFiles, runID)
@@ -448,12 +596,15 @@ func (a *Agent) limitScan(ctx context.Context, runID string, final bool) {
 	}
 	next := p.lim.normalized(now)
 	if next.same(r.Limit) && next.Offset == r.Limit.Offset {
-		return
+		return true, p.more
 	}
 	a.limitSend.Lock()
 	defer a.limitSend.Unlock()
-	if err := a.j.setRunLimit(ctx, runID, next); err != nil || next.same(r.Limit) {
-		return
+	if err := a.j.setRunLimit(ctx, runID, next); err != nil {
+		return true, false // the offset did not move: another pass would read the same bytes again
+	}
+	if next.same(r.Limit) || !send {
+		return true, p.more
 	}
 	// Shapes and counts only: never the transcript's text.
 	a.log.Info("usage limit changed", slog.String(obs.FieldRunID, runID), slog.Bool("open", next.Kind != ""),
@@ -467,9 +618,10 @@ func (a *Agent) limitScan(ctx context.Context, runID string, final bool) {
 				a.sendReport(ctx, cur)
 			}
 		}
-		return
+		return true, p.more
 	}
 	if cur, err := a.j.getRun(ctx, runID); err == nil {
 		a.sendReport(ctx, cur)
 	}
+	return true, p.more
 }

@@ -88,7 +88,7 @@ func (q *Queries) ClearRefusedMessageNotice(ctx context.Context, command string)
 }
 
 const clearRefusedNotificationNotice = `-- name: ClearRefusedNotificationNotice :exec
-UPDATE human_notifications SET noticed_at = NULL WHERE notice_command = ?1 AND state = 'pending'
+UPDATE human_notifications SET noticed_at = NULL WHERE notice_command = ?1 AND state IN ('pending', 'delivered')
 `
 
 func (q *Queries) ClearRefusedNotificationNotice(ctx context.Context, command string) error {
@@ -136,7 +136,7 @@ func (q *Queries) CountScheduledMessages(ctx context.Context, arg CountScheduled
 }
 
 const getMessage = `-- name: GetMessage :one
-SELECT id, space_id, from_kind, from_id, from_label, to_kind, to_id, kind, subject, body, correlation_id, reply_to, dedup_key, state, available_at, delivered_via, notice_command, noticed_at, acknowledged_at, acknowledged_by, resolved_at, resolution, created_at, version, deliver_at FROM messages WHERE id = ?
+SELECT id, space_id, from_kind, from_id, from_label, to_kind, to_id, kind, subject, body, correlation_id, reply_to, dedup_key, state, available_at, delivered_via, notice_command, noticed_at, acknowledged_at, acknowledged_by, resolved_at, resolution, created_at, version, deliver_at, routed_from, route_reason FROM messages WHERE id = ?
 `
 
 func (q *Queries) GetMessage(ctx context.Context, id string) (Message, error) {
@@ -168,12 +168,14 @@ func (q *Queries) GetMessage(ctx context.Context, id string) (Message, error) {
 		&i.CreatedAt,
 		&i.Version,
 		&i.DeliverAt,
+		&i.RoutedFrom,
+		&i.RouteReason,
 	)
 	return i, err
 }
 
 const getMessageByDedup = `-- name: GetMessageByDedup :one
-SELECT id, space_id, from_kind, from_id, from_label, to_kind, to_id, kind, subject, body, correlation_id, reply_to, dedup_key, state, available_at, delivered_via, notice_command, noticed_at, acknowledged_at, acknowledged_by, resolved_at, resolution, created_at, version, deliver_at FROM messages WHERE space_id = ? AND from_kind = ? AND from_id = ? AND dedup_key = ?
+SELECT id, space_id, from_kind, from_id, from_label, to_kind, to_id, kind, subject, body, correlation_id, reply_to, dedup_key, state, available_at, delivered_via, notice_command, noticed_at, acknowledged_at, acknowledged_by, resolved_at, resolution, created_at, version, deliver_at, routed_from, route_reason FROM messages WHERE space_id = ? AND from_kind = ? AND from_id = ? AND dedup_key = ?
 `
 
 type GetMessageByDedupParams struct {
@@ -217,12 +219,14 @@ func (q *Queries) GetMessageByDedup(ctx context.Context, arg GetMessageByDedupPa
 		&i.CreatedAt,
 		&i.Version,
 		&i.DeliverAt,
+		&i.RoutedFrom,
+		&i.RouteReason,
 	)
 	return i, err
 }
 
 const getScheduledByDedup = `-- name: GetScheduledByDedup :one
-SELECT id, space_id, from_kind, from_id, from_label, to_kind, to_id, kind, subject, body, correlation_id, reply_to, dedup_key, state, available_at, delivered_via, notice_command, noticed_at, acknowledged_at, acknowledged_by, resolved_at, resolution, created_at, version, deliver_at FROM messages
+SELECT id, space_id, from_kind, from_id, from_label, to_kind, to_id, kind, subject, body, correlation_id, reply_to, dedup_key, state, available_at, delivered_via, notice_command, noticed_at, acknowledged_at, acknowledged_by, resolved_at, resolution, created_at, version, deliver_at, routed_from, route_reason FROM messages
 WHERE space_id = ?1 AND state = 'stored' AND deliver_at > ?2 AND dedup_key = ?3
 ORDER BY created_at LIMIT 1
 `
@@ -262,6 +266,8 @@ func (q *Queries) GetScheduledByDedup(ctx context.Context, arg GetScheduledByDed
 		&i.CreatedAt,
 		&i.Version,
 		&i.DeliverAt,
+		&i.RoutedFrom,
+		&i.RouteReason,
 	)
 	return i, err
 }
@@ -309,7 +315,7 @@ func (q *Queries) InsertMessage(ctx context.Context, arg InsertMessageParams) er
 }
 
 const listHumanNotificationsFor = `-- name: ListHumanNotificationsFor :many
-SELECT n.id, n.action_id, n.kind, n.created_at, n.notice_command, n.noticed_at, n.wake, n.target_kind, n.original_run, n.routed_from, n.route_reason,
+SELECT n.id, n.action_id, n.kind, n.created_at, n.notice_command, n.noticed_at, n.wake, n.state, n.delivered_at, n.target_kind, n.original_run, n.routed_from, n.route_reason,
   a.title, a.type, a.outcome, a.status, a.requester_role
 FROM human_notifications n JOIN human_actions a ON a.id = n.action_id
 WHERE n.space_id = ?1 AND n.state IN ('pending', 'delivered')
@@ -332,6 +338,8 @@ type ListHumanNotificationsForRow struct {
 	NoticeCommand string
 	NoticedAt     sql.NullInt64
 	Wake          int64
+	State         string
+	DeliveredAt   sql.NullInt64
 	TargetKind    string
 	OriginalRun   string
 	RoutedFrom    string
@@ -365,6 +373,8 @@ func (q *Queries) ListHumanNotificationsFor(ctx context.Context, arg ListHumanNo
 			&i.NoticeCommand,
 			&i.NoticedAt,
 			&i.Wake,
+			&i.State,
+			&i.DeliveredAt,
 			&i.TargetKind,
 			&i.OriginalRun,
 			&i.RoutedFrom,
@@ -375,6 +385,41 @@ func (q *Queries) ListHumanNotificationsFor(ctx context.Context, arg ListHumanNo
 			&i.Status,
 			&i.RequesterRole,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listInstancesWithUnreadMessages = `-- name: ListInstancesWithUnreadMessages :many
+SELECT DISTINCT space_id, to_id FROM messages WHERE to_kind = 'instance' AND state IN ('stored', 'available')
+  AND (CAST(?1 AS TEXT) = '' OR space_id = ?1)
+`
+
+type ListInstancesWithUnreadMessagesRow struct {
+	SpaceID string
+	ToID    string
+}
+
+// The instances with unread instance messages (the end check at central start, and a space-wide re-check); an empty
+// space_id means every space.
+func (q *Queries) ListInstancesWithUnreadMessages(ctx context.Context, spaceID string) ([]ListInstancesWithUnreadMessagesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listInstancesWithUnreadMessages, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListInstancesWithUnreadMessagesRow{}
+	for rows.Next() {
+		var i ListInstancesWithUnreadMessagesRow
+		if err := rows.Scan(&i.SpaceID, &i.ToID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -422,20 +467,22 @@ func (q *Queries) ListMessagesByNotice(ctx context.Context, noticeCommand string
 }
 
 const listMessagesFor = `-- name: ListMessagesFor :many
-SELECT id, space_id, from_kind, from_id, from_label, to_kind, to_id, kind, subject, body, correlation_id, reply_to, dedup_key, state, available_at, delivered_via, notice_command, noticed_at, acknowledged_at, acknowledged_by, resolved_at, resolution, created_at, version, deliver_at FROM messages
+SELECT id, space_id, from_kind, from_id, from_label, to_kind, to_id, kind, subject, body, correlation_id, reply_to, dedup_key, state, available_at, delivered_via, notice_command, noticed_at, acknowledged_at, acknowledged_by, resolved_at, resolution, created_at, version, deliver_at, routed_from, route_reason FROM messages
 WHERE space_id = ?1 AND state IN ('stored', 'available')
   AND (deliver_at IS NULL OR deliver_at <= ?2)
-  AND ((to_kind = 'run' AND to_id = ?3) OR (to_kind = 'role' AND to_id = ?4) OR (to_kind = 'control' AND ?5 = 1))
-ORDER BY created_at LIMIT ?6
+  AND ((to_kind = 'run' AND to_id = ?3) OR (to_kind = 'role' AND to_id = ?4) OR (to_kind = 'control' AND ?5 = 1)
+    OR (to_kind = 'instance' AND to_id = CAST(?6 AS TEXT) AND CAST(?6 AS TEXT) <> ''))
+ORDER BY created_at LIMIT ?7
 `
 
 type ListMessagesForParams struct {
-	SpaceID   string
-	Now       sql.NullInt64
-	RunID     string
-	Role      string
-	IsControl interface{}
-	Lim       int64
+	SpaceID    string
+	Now        sql.NullInt64
+	RunID      string
+	Role       string
+	IsControl  interface{}
+	InstanceID string
+	Lim        int64
 }
 
 func (q *Queries) ListMessagesFor(ctx context.Context, arg ListMessagesForParams) ([]Message, error) {
@@ -445,6 +492,7 @@ func (q *Queries) ListMessagesFor(ctx context.Context, arg ListMessagesForParams
 		arg.RunID,
 		arg.Role,
 		arg.IsControl,
+		arg.InstanceID,
 		arg.Lim,
 	)
 	if err != nil {
@@ -480,6 +528,8 @@ func (q *Queries) ListMessagesFor(ctx context.Context, arg ListMessagesForParams
 			&i.CreatedAt,
 			&i.Version,
 			&i.DeliverAt,
+			&i.RoutedFrom,
+			&i.RouteReason,
 		); err != nil {
 			return nil, err
 		}
@@ -495,23 +545,30 @@ func (q *Queries) ListMessagesFor(ctx context.Context, arg ListMessagesForParams
 }
 
 const listNoticeCandidates = `-- name: ListNoticeCandidates :many
-SELECT id, space_id, kind, role, harness, status, coalesce(started_at, created_at) AS since FROM runs
+SELECT id, space_id, kind, role, instance_id, harness, status, status_kind, turn, coalesce(started_at, created_at) AS since FROM runs
 WHERE desired = 'running' AND observed = 'running' AND limit_kind = ''
-  AND (status IN ('idle', 'done') OR (status = 'working' AND status_kind = 'background'))
+  AND (status IN ('idle', 'done') OR (status = 'working' AND status_kind = 'background')
+    OR (status IN ('working', 'error') AND status_kind = '' AND harness = 'claude-code'))
 `
 
 type ListNoticeCandidatesRow struct {
-	ID      string
-	SpaceID string
-	Kind    string
-	Role    string
-	Harness string
-	Status  string
-	Since   int64
+	ID         string
+	SpaceID    string
+	Kind       string
+	Role       string
+	InstanceID string
+	Harness    string
+	Status     string
+	StatusKind string
+	Turn       int64
+	Since      int64
 }
 
 // A candidate's program takes a notice (runner.Status.TakesNotice): it is idle or done, or it reports working only
-// because background tasks still run after its turn finished (status_kind 'background', ADR-0100). A run waiting for
+// because background tasks still run after its turn finished (status_kind 'background', ADR-0100), or it is a Claude
+// Code run in the middle of a turn (working, no kind), which the notifier keeps only where the space's
+// notice_while_working is on (ADR-0110: the notice is queued into the turn), or a Claude Code run whose turn stopped
+// with an API error (error: it is at its prompt, ADR-0128). A run waiting for
 // its usage limit to reset (limit_kind set) is no candidate: a notice would start a turn that fails at once. Its items
 // wait for the clear (ADR-0079 decision 3).
 func (q *Queries) ListNoticeCandidates(ctx context.Context) ([]ListNoticeCandidatesRow, error) {
@@ -528,8 +585,11 @@ func (q *Queries) ListNoticeCandidates(ctx context.Context) ([]ListNoticeCandida
 			&i.SpaceID,
 			&i.Kind,
 			&i.Role,
+			&i.InstanceID,
 			&i.Harness,
 			&i.Status,
+			&i.StatusKind,
+			&i.Turn,
 			&i.Since,
 		); err != nil {
 			return nil, err
@@ -546,7 +606,7 @@ func (q *Queries) ListNoticeCandidates(ctx context.Context) ([]ListNoticeCandida
 }
 
 const listOperatorMessages = `-- name: ListOperatorMessages :many
-SELECT id, space_id, from_kind, from_id, from_label, to_kind, to_id, kind, subject, body, correlation_id, reply_to, dedup_key, state, available_at, delivered_via, notice_command, noticed_at, acknowledged_at, acknowledged_by, resolved_at, resolution, created_at, version, deliver_at FROM messages
+SELECT id, space_id, from_kind, from_id, from_label, to_kind, to_id, kind, subject, body, correlation_id, reply_to, dedup_key, state, available_at, delivered_via, notice_command, noticed_at, acknowledged_at, acknowledged_by, resolved_at, resolution, created_at, version, deliver_at, routed_from, route_reason FROM messages
 WHERE to_kind = 'operators' AND to_id = ''
   AND space_id IN (SELECT value FROM json_each(?1))
   AND (?2 = 0 OR state IN ('stored', 'available'))
@@ -610,6 +670,8 @@ func (q *Queries) ListOperatorMessages(ctx context.Context, arg ListOperatorMess
 			&i.CreatedAt,
 			&i.Version,
 			&i.DeliverAt,
+			&i.RoutedFrom,
+			&i.RouteReason,
 		); err != nil {
 			return nil, err
 		}
@@ -625,7 +687,7 @@ func (q *Queries) ListOperatorMessages(ctx context.Context, arg ListOperatorMess
 }
 
 const listScheduledMessages = `-- name: ListScheduledMessages :many
-SELECT id, space_id, from_kind, from_id, from_label, to_kind, to_id, kind, subject, body, correlation_id, reply_to, dedup_key, state, available_at, delivered_via, notice_command, noticed_at, acknowledged_at, acknowledged_by, resolved_at, resolution, created_at, version, deliver_at FROM messages
+SELECT id, space_id, from_kind, from_id, from_label, to_kind, to_id, kind, subject, body, correlation_id, reply_to, dedup_key, state, available_at, delivered_via, notice_command, noticed_at, acknowledged_at, acknowledged_by, resolved_at, resolution, created_at, version, deliver_at, routed_from, route_reason FROM messages
 WHERE space_id = ?1 AND state = 'stored' AND deliver_at > ?2
 ORDER BY deliver_at, id LIMIT ?3
 `
@@ -671,6 +733,8 @@ func (q *Queries) ListScheduledMessages(ctx context.Context, arg ListScheduledMe
 			&i.CreatedAt,
 			&i.Version,
 			&i.DeliverAt,
+			&i.RoutedFrom,
+			&i.RouteReason,
 		); err != nil {
 			return nil, err
 		}
@@ -686,7 +750,7 @@ func (q *Queries) ListScheduledMessages(ctx context.Context, arg ListScheduledMe
 }
 
 const listSpaceMessages = `-- name: ListSpaceMessages :many
-SELECT id, space_id, from_kind, from_id, from_label, to_kind, to_id, kind, subject, body, correlation_id, reply_to, dedup_key, state, available_at, delivered_via, notice_command, noticed_at, acknowledged_at, acknowledged_by, resolved_at, resolution, created_at, version, deliver_at FROM messages WHERE space_id = ? ORDER BY created_at DESC LIMIT ?
+SELECT id, space_id, from_kind, from_id, from_label, to_kind, to_id, kind, subject, body, correlation_id, reply_to, dedup_key, state, available_at, delivered_via, notice_command, noticed_at, acknowledged_at, acknowledged_by, resolved_at, resolution, created_at, version, deliver_at, routed_from, route_reason FROM messages WHERE space_id = ? ORDER BY created_at DESC, id DESC LIMIT ?
 `
 
 type ListSpaceMessagesParams struct {
@@ -729,6 +793,8 @@ func (q *Queries) ListSpaceMessages(ctx context.Context, arg ListSpaceMessagesPa
 			&i.CreatedAt,
 			&i.Version,
 			&i.DeliverAt,
+			&i.RoutedFrom,
+			&i.RouteReason,
 		); err != nil {
 			return nil, err
 		}
@@ -771,6 +837,68 @@ func (q *Queries) ListSpacesWantingControl(ctx context.Context, now sql.NullInt6
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUnreadInstanceMessages = `-- name: ListUnreadInstanceMessages :many
+SELECT id, space_id, from_kind, from_id, from_label, to_kind, to_id, kind, subject, body, correlation_id, reply_to, dedup_key, state, available_at, delivered_via, notice_command, noticed_at, acknowledged_at, acknowledged_by, resolved_at, resolution, created_at, version, deliver_at, routed_from, route_reason FROM messages WHERE space_id = ? AND to_kind = 'instance' AND to_id = ? AND state IN ('stored', 'available') ORDER BY created_at, id
+`
+
+type ListUnreadInstanceMessagesParams struct {
+	SpaceID string
+	ToID    string
+}
+
+// Messages to an agent instance (ADR-0123 section 6.2) that no run of it has acknowledged yet: when the instance ended for good
+// they are routed to control (section 9.3).
+func (q *Queries) ListUnreadInstanceMessages(ctx context.Context, arg ListUnreadInstanceMessagesParams) ([]Message, error) {
+	rows, err := q.db.QueryContext(ctx, listUnreadInstanceMessages, arg.SpaceID, arg.ToID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Message{}
+	for rows.Next() {
+		var i Message
+		if err := rows.Scan(
+			&i.ID,
+			&i.SpaceID,
+			&i.FromKind,
+			&i.FromID,
+			&i.FromLabel,
+			&i.ToKind,
+			&i.ToID,
+			&i.Kind,
+			&i.Subject,
+			&i.Body,
+			&i.CorrelationID,
+			&i.ReplyTo,
+			&i.DedupKey,
+			&i.State,
+			&i.AvailableAt,
+			&i.DeliveredVia,
+			&i.NoticeCommand,
+			&i.NoticedAt,
+			&i.AcknowledgedAt,
+			&i.AcknowledgedBy,
+			&i.ResolvedAt,
+			&i.Resolution,
+			&i.CreatedAt,
+			&i.Version,
+			&i.DeliverAt,
+			&i.RoutedFrom,
+			&i.RouteReason,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -902,6 +1030,33 @@ type ResolveMessageParams struct {
 
 func (q *Queries) ResolveMessage(ctx context.Context, arg ResolveMessageParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, resolveMessage, arg.Now, arg.Resolution, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const routeMessageToControl = `-- name: RouteMessageToControl :execrows
+UPDATE messages SET to_kind = 'control', to_id = '', routed_from = ?1, route_reason = ?2, state = 'stored',
+  available_at = NULL, delivered_via = '', notice_command = '', noticed_at = NULL, version = version + 1
+WHERE id = ?3 AND version = ?4 AND state IN ('stored', 'available')
+`
+
+type RouteMessageToControlParams struct {
+	RoutedFrom  string
+	RouteReason string
+	ID          string
+	Version     int64
+}
+
+// A routed message starts over for its new recipient: stored, not noticed, so control is noticed (or auto-started).
+func (q *Queries) RouteMessageToControl(ctx context.Context, arg RouteMessageToControlParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, routeMessageToControl,
+		arg.RoutedFrom,
+		arg.RouteReason,
+		arg.ID,
+		arg.Version,
+	)
 	if err != nil {
 		return 0, err
 	}

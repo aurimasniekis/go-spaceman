@@ -64,6 +64,10 @@ The [observability](./observability) page lists the metrics and suggested alerts
 | Central answers 401 `unauthorized` on connect | The node credential was revoked or the node deleted. Enroll again. |
 | `central refused the connection: incompatible: …` | Agent and central speak incompatible protocol versions. Upgrade central first, then the node ([upgrade](./upgrade)). |
 | `herdr-core: hc server start …` or `hc dial …` | `hc` is missing from `PATH`, or the socket path is wrong or too long (`runner.socket` at most 103 bytes). The agent never uses the `default` core. |
+| `another process already runs the herdr-core core` | A runner host or another agent owns this data directory's herdr-core; the message names it. With a runner host, set `runner.mode: external` ([nodes](./nodes#keep-runs-across-agent-restarts)). |
+| `herdr-core runs outside the runner host's cgroup` or `the herdr-core holder that starts new runs is outside …`, or a red runner on the **Nodes** page saying so | Somebody ran `hc` by hand with the node's session, for example `hc server restart`. Drain the node, restart the runner host and lift the drain. For the holder, stop the runner host and start it again 10 seconds later instead of restarting it ([nodes](./nodes#restarts)). |
+| `find the helper binary: …` (a failed run), or `launches are refused` in the agent's log | `runner.mode` is `external` and the helpers directory has no safe entry for this agent binary. Run `spaceman-agent install-helper` as root with it ([helper binaries](./nodes#helper-binaries)); the message names what is wrong. |
+| `herdr-core does not answer; waiting for the runner host` | `runner.mode` is `external` and nothing answers on `runner.socket`. Start `spaceman-agent runner-host` with the same configuration. |
 | TLS errors | Central's certificate is not trusted by the node: set `central.ca_file`. |
 | Binaries "not found" under systemd | The unit uses `ProtectHome=`: install `hc`, `claude` and `codex` outside `/home`, or adjust the unit. |
 
@@ -84,6 +88,50 @@ The agent logs `central connection lost` on every disconnect and retries with ba
 - A launch is refused until the space has an account for the harness ([accounts](./accounts)), and a launch whose
   account was deleted, disabled or unbound in the meantime fails with a message saying so.
 - A launch waits while the space is paused, relocating, or at its run limit ([limits](/guide/limits)).
+
+## A run says it has changed since it started
+
+A live run's page, `GET /spaces/{space_id}/runs` and `spaceman run list` show `restart_needed` when a launch made now would
+differ from the one the run had. **It only informs:** SpaceMan never restarts a run because of it. [Restart the
+run](#restart-one-run) when it should pick the change up.
+
+| Reason | What differs |
+|---|---|
+| `harness_version` | the node would launch another harness version (its channel or cache moved, or the profile's pin changed) |
+| `model`, `settings` | the role, template or profile now resolves to another model, setting or Claude Code setting |
+| `prompt` | the system text: the role prompt, instructions, memory conventions, the space's goals or standing instructions, its name, or SpaceMan's own orientation after an upgrade |
+| `skills` | the role's skills or their versions |
+| `mcp` | the MCP servers or tools granted to the role (a server's address or headers apply without a restart) |
+| `account` | the account's secret was rotated |
+
+Knowledge-base and dreamer runs are not compared. A run launched before this version shows `prompt` only when the role
+prompt itself changed. A role that can no longer be resolved, for example one whose profile is gone, gives none of the
+configuration reasons.
+
+## Restart one run
+
+Restart a run when it should pick up something it only reads at launch: a new harness version, model, setting, role
+prompt, skill, MCP server or account credential. Use **Restart** on the run page, `spaceman run restart <run>`, or
+`POST /spaces/{space_id}/runs/{run_id}/restart` (`run:control`, audited).
+
+- **When idle** (the default) waits for the run's turn to end and interrupts it after 10 minutes. **Now**
+  (`--when now`) interrupts it at once.
+- The run comes back as a **new run of the same instance**, with its session, worktree and task, through the usual launch
+  checks. A run interrupted in the middle of a turn, also its first, continues its conversation too. If there is none to
+  resume, the run starts again with its original prompt and is told to look for earlier work in its worktree, and control is told
+  that the conversation is gone. Background processes of the old run end with it.
+- Until the run is idle, the run page and the space's limit waits show the restart, and **Cancel restart** calls it off
+  (`spaceman run cancel-restart <run>`). A cancel that comes after the run started restarting is refused and changes nothing.
+  Stopping the run cancels the restart too.
+- A run whose task finishes (done, failed or cancelled) while its restart waits is not restarted (`task_moved`). It is left
+  running, not stopped, and the waiting restart is removed; the audit log records why. Stop it, or let
+  `worker_stop_after_handback_minutes` do so.
+- A waiting restart does not stop the run while the space is paused or relocating, the node is being drained or not connected, or somebody
+  has taken over the run's terminal. It waits, and its deadline moves on. **Restart now** does not wait for a takeover.
+- If the new run can't start (the account is held, the space is at its run limit, the node is away), the wait retries and
+  says why, like a [parked run](/guide/usage-limits#long-waits-parked).
+- **Refused:** knowledge-base and dreamer runs (they are short, so let them end), a run that is stopping or already being
+  moved to another account, a run whose task is already finished, and any run while its space is paused or relocating or its node is being drained or not connected.
 
 ## After a node agent restart
 
@@ -124,6 +172,14 @@ before it numbers an adopted run's new output, so nothing is numbered twice. The
 re-ships all history once, because there is no `recording-acked` yet; that re-shipping is paced and runs behind live
 output. Until central answers, a restarted agent holds a run's new output (up to 4 MiB) before numbering it, and drops
 output past that with a `gap` (`sequence-unknown`). So "fill within moments" holds once central is reachable.
+
+Before v0.1.21, live output could also stall for tens of minutes after an outage when central had deleted many runs'
+recordings (retention) or refused runs that aren't this node's. Each deleted run made the agent hold back every live
+run's output until its catch-up pass had gone through all runs again. Refused runs were asked about every 2 s and kept
+the pass from ending. Now only the deleted run is caught up again. With central and the agent both at v0.1.21 (node
+protocol minor 19), central says which runs it will never store, and the agent stops asking about them and prunes
+their local recordings with the journal. The agent sums such runs up in one info line, "central will not store the
+recordings of some runs", with their number in `runs`; the line for each run, with its reason, is at debug level.
 
 ## Memory checkout refused
 

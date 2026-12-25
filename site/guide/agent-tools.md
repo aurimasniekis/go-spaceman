@@ -22,16 +22,17 @@ Code's own question picker (`AskUserQuestion`) or plan mode (`EnterPlanMode`); s
 | `spaceman_inbox_get` | Read an item and its attachments | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_inbox_add` | Add a finding or request to the inbox | ✓ | ✓ | ✓ | |
 | `spaceman_inbox_set_status` | Defer, reject, mark done or link an item | ✓ | | | |
-| `spaceman_tasks_list` | The queue in order, with eligibility reasons | ✓ | ✓ | ✓ | ✓ |
+| `spaceman_tasks_list` | The queue's tasks with their queue position and eligibility reasons | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_task_get` | Read a task | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_queue_next` | The next eligible task and why others were skipped | ✓ | | | |
 | `spaceman_roles_list` | The space's roles: kind, description (and whether it is the space role's or the template's), template, effective harness and model; never prompts, settings, skills or accounts | ✓ | | | |
-| `spaceman_task_create` | Add a task (optionally from an inbox item); an incident needs a trusted trigger, else it is proposed or refused | ✓ | | | |
+| `spaceman_task_create` | Add a task (optionally from an inbox item); an incident needs a trusted trigger, else it is proposed or refused; `attachment_ids` attaches files of the space | ✓ | | | |
 | `spaceman_task_resume` | Resume a task an incident preempted | ✓ | | | |
 | `spaceman_task_set_status` | Move a task; a worker only its own task, to review or blocked. Control may also close a never-run backlog or ready task as done, with a result | ✓ | own | | |
 | `spaceman_attachment_get` | Fetch a `spaceman://attachment/<id>` inline (text, or base64 up to 512 KiB; `offset`/`length` read a range); a larger file is never cut silently ([Large attachments](#large-attachments-and-images)) | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_attachment_save` | Save a whole attachment of any size as a file in the run's own folder on the node, checked against its SHA-256; open it with the harness's own file tools ([Large attachments](#large-attachments-and-images)) | ✓ | ✓ | ✓ | ✓ |
-| `spaceman_human_ask` | Ask a person: question, approval, to-do or message | ✓ | ✓ | ✓ | ✓ |
+| `spaceman_attachment_upload` | Upload a file the run produced (a screenshot, a log, a report) from its working folder or instance folder as an attachment of the space; returns its ID and `spaceman://attachment/<id>` reference ([Uploading files](#uploading-files)) | ✓ | ✓ | ✓ | |
+| `spaceman_human_ask` | Ask a person: question, several questions at once (`questions`: `{questions: [{id, prompt (Markdown), options?, multi?, allow_text?, required?, default?}]}`, answered per ID in `response.answers`), approval, to-do or message; `attachment_ids` attaches files of the space | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_human_types` | Custom human-action types enabled in the space, with schemas | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_kb_list` | Knowledge bases the run may ask | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_kb_ask` | Ask a KB a question; returns at once, the answer arrives as a notice | ✓ | ✓ | ✓ | ✓ |
@@ -48,16 +49,19 @@ Code's own question picker (`AskUserQuestion`) or plan mode (`EnterPlanMode`); s
 | `spaceman_human_reply` | Answer a clarification request on an action you asked (not a response; the action stays pending) | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_human_cancel` | Withdraw a pending action you asked (control: any) | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_messages` | Read waiting messages and human responses | ✓ | ✓ | ✓ | ✓ |
-| `spaceman_message_send` | Message control, operators, a role or a run; control can schedule a reminder to itself with `deliver_at` or `delay` ([Scheduled messages](./messages#scheduled-messages)) | ✓ | ✓ | ✓ | ✓ |
+| `spaceman_message_send` | Message control, operators, a role or a run; control can schedule a reminder to itself with `deliver_at` or `delay` ([Scheduled messages](./messages#scheduled-messages)); `attachment_ids` attaches files of the space (so does `spaceman_message_reply`) | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_message_scheduled` | List the scheduled messages to control that are not yet due | ✓ | | | |
 | `spaceman_message_cancel` | Cancel a scheduled message before it is due | ✓ | | | |
 | `spaceman_message_reply` | Reply to a message (resolves a request) | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_message_ack` | Acknowledge a message or human response | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_message_resolve` | Close a request you sent or received | ✓ | ✓ | ✓ | ✓ |
+| `spaceman_wait_for` | Wait for CI of a commit, a pull request being merged, closed or reviewed, or another event, then end the turn: SpaceMan messages you when it happens, times out or can no longer be told (`kind`, `repository`, `head_sha`, `workflows` as file paths, `timeout`, `note`; a matcher repeated by the same instance returns the open wait). Offered only in a space with an enabled event subscription, and refused when no subscription delivers that event | ✓ | ✓ | ✓ | ✓ |
+| `spaceman_waits_list` | Your instance's event waits (control: the space's, or one run's): kind, state, deadline, progress such as "2 of 3 workflows completed", result; `state: all` adds finished ones | ✓ | ✓ | ✓ | ✓ |
+| `spaceman_wait_cancel` | Cancel an open event wait of your instance (control: any in its space); a cancelled wait sends no message | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_runs_list` | Active runs with role, status and task | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_repos_list` | The space's configured repositories with the node's last report: remote, default branch, last fetch, changes, unpushed commits, worktrees and their runs; read only ([Repositories and worktrees](./repositories)) | ✓ | ✓ | KB | ✓ |
 | `spaceman_worktrees_list` | Worktrees of the space's repositories from the node's last report: branch, HEAD, changes, the run and task that own each one (none: made by hand), the owning run's last activity, whether the branch was pushed as of the last fetch, and whether the prune tool would pick it; pull request state is always `unknown` (central has no event tied to a branch); read only ([Repositories and worktrees](./repositories#removing-worktrees)) | ✓ | | | |
-| `spaceman_worktree_remove` | Remove one worktree through the node's safe path (clean, pushed, no live run, inside `worktrees/`; the branch is kept). Answers `removed`, or `refused` with the node's refusal code and reason, or `pending` with a `command_id` to ask about again | ✓ | | | |
+| `spaceman_worktree_remove` | Remove one worktree through the node's safe path (clean, pushed or the exact head of a merged pull request, no live run, inside `worktrees/`; the branch is kept). Answers `removed`, or `refused` with the node's refusal code and reason, or `pending` with a `command_id` to ask about again | ✓ | | | |
 | `spaceman_worktrees_prune` | Remove the worktrees of finished work (owning task done or cancelled, run ended), oldest first, through the same safe path; lists them unless `apply` is set | ✓ | | | |
 | `spaceman_worker_launch` | Start a worker for a ready, eligible task (optionally in its own git worktree of a repository, by name or folder) | ✓ | | | |
 | `spaceman_worker_stop` | Stop a worker, KB, dreamer or diagnostic run | ✓ | | | |
@@ -73,7 +77,7 @@ Code's own question picker (`AskUserQuestion`) or plan mode (`EnterPlanMode`); s
 Rules that apply to every tool:
 
 - **Calls finish.** A call never waits for a person or another agent: `spaceman_human_ask` returns a durable ID at
-  once, and the requester is notified when someone responds. Calls are cut off after 30 seconds (saving an attachment: 10 minutes); a call that timed out
+  once, and the requester is notified when someone responds. Calls are cut off after 30 seconds (saving or uploading an attachment: 10 minutes); a call that timed out
   may still have taken effect, so check before retrying.
 - **Retries are safe.** Inbox items, tasks and human actions accept a deduplication key; repeating it returns the
   original instead of creating a second one.
@@ -82,6 +86,79 @@ Rules that apply to every tool:
 - **Accountable.** Everything a run changes is in the audit log under the run's ID.
 - **Nothing is accepted automatically.** A worker can mark its task ready for review; control or an operator decides
   when it is done.
+
+## Compact results, paging and field selection
+
+Agents read these results with their context, so SpaceMan keeps them small. Every list tool returns **one page of compact
+rows**, and every tool that changes something **acknowledges** it with the id, the new state and the key fields instead of
+echoing the whole object. The arguments are the same on every tool:
+
+| Argument | On | Meaning |
+|---|---|---|
+| `limit` | list tools | Rows per page: 20 by default (`spaceman_messages`: 50; `spaceman_inbox_list`: at most 50), at most 100. |
+| `cursor` | list tools except `spaceman_messages` | The `next_cursor` of the previous page. Pass it with the same other arguments: a cursor of another space, tool or filter, or a made-up one, is refused as invalid. |
+| `view` | list tools and changes | `summary` (the default) or `full`. Summary rows leave out long text (bodies, objectives, acceptance criteria, results, request and response schemas); `full` returns every field, as the tool did before. |
+| `fields` | list, get and change tools | An allow-list of top-level field names. It replaces the view's fields; the `id` is always kept. A name that is not a field of the object is refused, and the error lists the available names; a field the object has but that is empty in every row is not an error, it is just absent. |
+
+A list result is `{"<items>": [...], "total": N, "view": "summary", "next_cursor": "..."}`. `total` counts every row the
+filters match (`total_at_least` instead when the tool loads a capped number of rows, as `spaceman_xspace_list` does at 500 and `spaceman_runs_list` does at 100),
+and `next_cursor` is missing on the last page. The array is named after what the tool lists: `items`
+(inbox, scheduled messages, discoverable spaces, custom human types, knowledge bases), `tasks`, `actions`, `runs`,
+`roles`, `worktrees`, `repositories`, `requests`, `messages` and `open_conflicts`.
+
+**Paging is stable.** Each list is ordered by a key a row keeps for its whole life, then by its id: tasks oldest first
+(by id, which is creation order), the inbox, human actions, cross-space requests and runs newest first, scheduled
+messages by delivery time, memory conflicts by creation time, and the catalogs by slug or name. The cursor carries the
+key and id of the last row returned, and the next page holds the rows that sort after it. Nothing depends on a row's place
+among the others, so the guarantee is:
+
+- a row that is in the list from the first page to the last is returned **exactly once**, whatever changes between
+  pages (tasks moved in the queue, created, cancelled or moved in and out of a `status` filter; actions answered or
+  withdrawn; messages acknowledged);
+- a row that leaves the list is not returned after it left, and a row that joins it shows up only if it sorts after the
+  cursor (a new task does; a new action in a newest-first list does not).
+
+`spaceman_tasks_list` is therefore **not** in queue order: each row's `position` is its place in the queue's order (1 is
+next), and you can sort by it once you have the pages you need. A renamed role counts as removed and added again.
+
+- `spaceman_messages` has no cursor: it returns the oldest unacknowledged messages (`limit`, default 50, at most 100) and
+  `more`. Acknowledge the ones you handled with `spaceman_message_ack` and call it again. Only the messages returned
+  count as delivered; the rest stay waiting and are still noticed.
+
+- `spaceman_tasks_list` also takes `status` and `role`; its rows hold the id, title, status, priority, assignee,
+  eligibility reasons and version. Read the objective, acceptance criteria and result with `spaceman_task_get`, or ask
+  for them with `fields`.
+- `spaceman_inbox_list`, `spaceman_human_list`, `spaceman_xspace_list` and `spaceman_message_scheduled` leave out the
+  body, request, response and reply; `spaceman_messages` keeps each message's body, since reading it is the point of
+  the tool, and lists `human_responses` in full.
+- `spaceman_human_types` leaves out the request and response schemas: `slug` returns that one type with its schemas.
+- `spaceman_worktrees_prune` without `apply` lists its candidates as summary rows too.
+- Get tools (`spaceman_task_get`, `spaceman_inbox_get`, `spaceman_human_get`, `spaceman_xspace_get`) return the whole
+  object unless `fields` narrows it.
+- The tools that change something return a small acknowledgement: `spaceman_task_create`, `spaceman_task_set_status` and
+  `spaceman_task_resume` the task's id, title, status, assignee and version; `spaceman_inbox_add` and
+  `spaceman_inbox_set_status` the item's id, title, status, link and version; `spaceman_worker_launch` the `run_id`,
+  `task_id`, role and the task's new status (`view: "full"`: `run_id` and the whole task); `spaceman_worker_stop` the
+  run's id, role and new state; the message and cross-space tools the message's or request's id, state and version.
+  `view: "full"` returns the whole object where a caller needs it.
+
+## Attaching files
+
+`spaceman_human_ask`, `spaceman_message_send`, `spaceman_message_reply` and `spaceman_task_create` take an optional
+`attachment_ids` array: IDs of attachments of your own space, either bare (`att_…`) or as `spaceman://attachment/<id>`.
+They go through the same checks as the REST API: at most 20, each must exist and belong to the space, otherwise the
+call is refused as invalid. The attachments show in the web UI with the item, and `spaceman_human_get`,
+`spaceman_messages` and `spaceman_task_get` list them as records. A record carries `id`, `space_id`, `name`, `mime`, `size`, `sha256`, `uploaded_by`, `created_at` and
+`inline` (true for raster images the web UI shows inline).
+
+- `spaceman_task_create` with `from_inbox_item` also copies the item's attachments to the task, merged with
+  `attachment_ids` (no duplicates; more than 20 in all is refused, never cut), as the REST API does.
+- A repeated `dedup_key` returns the existing item and ignores any new `attachment_ids`.
+- A human response's attachments are part of the response: a run unrelated to the action sees the request and its
+  attachments, never the response or its attachments (`response_hidden`). `spaceman_attachment_get` and
+  `spaceman_attachment_save` answer not found for a file that only such a response or comment refers to. Any other
+  reference (an inbox item, a task, a message, the request) unhides a file, so `attachment_ids` refuses such a hidden
+  file with the error of an attachment that is not in the space.
 
 ## Large attachments and images
 
@@ -125,3 +202,42 @@ How saving works:
 - A node whose central predates ranged reads answers "upgrade central"; an older node doesn't offer the tool. Inbox
   items, tasks, human actions and messages list their attachments as records with `spaceman://attachment/<id>`
   references, and both tools accept those.
+
+## Uploading files
+
+A run attaches a file it produced, such as a screenshot, an image, a log or a report, with
+**`spaceman_attachment_upload`** (ADR-0109). It takes:
+
+- `path`: the file, relative to the run's working folder (its worktree, or `work/`) or absolute. It must be inside the
+  working folder or the run's own instance folder (`<space folder>/instances/<instance>`). Copy a file from elsewhere
+  (a temporary or scratch folder) into one of them first.
+- `name` (optional): the attachment's display name; the file's name by default.
+- `content_type` (optional): a hint such as `text/markdown`. Central sniffs the content and uses the hint only where
+  sniffing can't tell (plain text, or unknown binary); a hint never makes a file display inline.
+
+The result is the attachment's record (`id`, `name`, `size`, `mime`, `sha256`, `uploaded_by`: the run's ID), its
+`reference` (`spaceman://attachment/<id>`) and a note. Reference the upload within 24 hours, by passing its ID in
+`attachment_ids` where a tool takes them or by putting the reference in a Markdown body; an upload nothing references
+is removed after 24 hours, as from the web UI.
+
+How uploading works:
+
+- The node agent serves the tool. It opens the file without following any link: it walks from its own spaces folder
+  down through each folder of the path and refuses one that is a link, and the file must be a regular file that is
+  not a link. Refused, with the reason, before anything is sent: a path with `..`, a path outside the two folders,
+  anything in an instance's `claude/` or `codex/` folder (harness settings and logins), links, files with more than
+  one name (hard links), folders, devices, FIFOs and sockets, and files over 50 MiB.
+- The node streams the file to central in parts of 1 MiB over its own connection (node protocol minor 17). Central
+  checks the run's credential on every part, refuses at the first part when the file is over the upload limit
+  (`http.max_upload_bytes`, 25 MiB by default), the space's attachment quota is full or the run is over its rate
+  limit, and checks the size and SHA-256 at the end. A file that changes while it is read is refused.
+- Then the node makes the tool call itself, and central records the attachment in the run's space. The call goes
+  through the same checks as any tool call (approval policies included), the quota is checked again, and the audit
+  log records `attachment.uploaded` with the run as the actor.
+- Limits per run: at most 30 uploads and 256 MiB started within any 10 minutes, and two being sent at once.
+- An approval policy on `spaceman.attachment_upload` is matched on `path`, `name` and `content_type`: after a person
+  approves, the same call goes through.
+- A node agent from before this release offers the tool but central answers that the node agent must be upgraded; a
+  node agent whose central is older answers "upgrade central".
+- The uploaded content is still untrusted for whoever reads it: images display inline only when their content is a
+  raster image, everything else downloads.

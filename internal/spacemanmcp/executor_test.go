@@ -181,7 +181,7 @@ func TestExecutorCapsResults(t *testing.T) {
 	var rec seen
 	big := `{"items":["` + strings.Repeat("x", 5000) + `"]}`
 	ex := &spacemanmcp.Executor{Handler: echo(&rec, 0, big), MaxResultBytes: 1024}
-	tl, _ := c.Tool("list_nodes")
+	tl, _ := c.Tool("get_system") // an answer without view arguments is held to the cap as it is
 	r, err := ex.Execute(context.Background(), spacemanmcp.Call{Principal: runPrincipal(), Tool: tl})
 	if err != nil || r.IsError {
 		t.Fatalf("%v %+v", err, r)

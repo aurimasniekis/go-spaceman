@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/aurimasniekis/go-spaceman/internal/api"
@@ -110,6 +111,47 @@ func TestHumanActionsOverHTTP(t *testing.T) {
 
 // SM-HUM-009/011 over HTTP: installation defaults and space overrides with their effective sources, If-Match on
 // policies, and routing an undeliverable response to control.
+// The questions type over HTTP: a malformed request is refused at creation, answers are validated against the request,
+// and the stored response is structured.
+func TestHumanQuestionsOverHTTP(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := context.Background()
+	rootSecret, _, _ := h.c.Auth.IssueRootToken(ctx)
+	root := h.client()
+	root.bearer = rootSecret
+	actor := audit.Actor{Type: audit.ActorUser, ID: "usr_test"}
+	en, _ := h.c.Fleet.CreateNode(ctx, actor, fleet.CreateNodeInput{Name: "node-a"})
+	sp, err := h.c.Fleet.CreateSpace(ctx, actor, fleet.CreateSpaceInput{Slug: "alpha", Name: "Alpha", NodeID: en.Node.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "/spaces/" + sp.ID
+
+	expect(t, root.do("POST", base+"/human-actions", map[string]any{"type": "questions", "title": "Empty", "request": map[string]any{"questions": []any{}}}), 422)
+	r := root.do("POST", base+"/human-actions", map[string]any{"type": "questions", "title": "Design", "request": map[string]any{"questions": []any{
+		map[string]any{"id": "db", "prompt": "Which database?", "options": []string{"sqlite", "postgres"}, "required": true},
+		map[string]any{"id": "why", "prompt": "Why?"},
+	}}})
+	expect(t, r, 201)
+	var a human.Action
+	r.json(t, &a)
+	respond := func(answers map[string]any) resp {
+		return root.do("POST", base+"/human-actions/"+a.ID+"/respond", map[string]any{"outcome": "answered", "answers": answers}, "If-Match", `"1"`)
+	}
+	expect(t, respond(map[string]any{"why": map[string]any{"text": "cheap"}}), 422)                                                   // required db missing
+	expect(t, respond(map[string]any{"db": map[string]any{"choices": []string{"mysql"}}}), 422)                                       // not an option
+	expect(t, respond(map[string]any{"nope": map[string]any{"text": "x"}, "db": map[string]any{"choices": []string{"sqlite"}}}), 422) // unknown id
+	r = respond(map[string]any{"db": map[string]any{"choices": []string{"sqlite"}}, "why": map[string]any{"text": "cheap"}})
+	expect(t, r, 200)
+	var done human.Action
+	r.json(t, &done)
+	var resp human.Response
+	if err := json.Unmarshal(done.Response, &resp); err != nil || done.Status != "resolved" || resp.Answers["db"].Choices[0] != "sqlite" || resp.Answers["why"].Text != "cheap" {
+		t.Fatalf("response %s %v", done.Response, err)
+	}
+}
+
 func TestHumanPoliciesOverHTTP(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -153,7 +195,7 @@ func TestHumanPoliciesOverHTTP(t *testing.T) {
 		t.Fatalf("effective %+v", list)
 	}
 	root.do("GET", "/human-policies", nil).json(t, &list)
-	if len(list.Items) != 1 || len(list.Effective) != 5 {
+	if len(list.Items) != 1 || len(list.Effective) != 6 {
 		t.Fatalf("defaults %+v", list)
 	}
 	expect(t, root.do("DELETE", "/spaces/"+sp.ID+"/human-policies/question", nil), 204)

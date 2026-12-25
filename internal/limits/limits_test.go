@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -219,10 +220,65 @@ func TestAdmissionPoolsAndCapacity(t *testing.T) {
 	if err := f.admit("spc_b", "worker"); apperr.CodeOf(err) != apperr.CodeRateLimited || !strings.Contains(err.Error(), "capacity is 4") {
 		t.Fatalf("node capacity: %v", err)
 	}
+	if free, capped, err := f.svc.NodeFree(f.ctx, "nod_1"); err != nil || !capped || free != 0 {
+		t.Fatalf("full node: free %d capped %v: %v", free, capped, err)
+	}
+	if _, capped, err := f.svc.NodeFree(f.ctx, "nod_none"); err != nil || capped {
+		t.Fatalf("unknown node: capped %v: %v", capped, err)
+	}
 	// Ended runs free their slot.
 	f.exec(`UPDATE runs SET desired = 'stopped', observed = 'exited' WHERE space_id = 'spc_b' AND kind = 'worker'`)
 	if err := f.admit("spc_b", "worker"); err != nil {
 		t.Fatalf("after runs ended: %v", err)
+	}
+	if free, capped, err := f.svc.NodeFree(f.ctx, "nod_1"); err != nil || !capped || free != 2 {
+		t.Fatalf("after runs ended: free %d capped %v: %v", free, capped, err)
+	}
+	const drain = `UPDATE nodes SET drain_mode = 'wait', drain_started_at = 1 WHERE id = 'nod_1'`
+	f.exec(drain)
+	if free, capped, err := f.svc.NodeFree(f.ctx, "nod_1"); err != nil || !capped || free != 0 {
+		t.Fatalf("draining node: free %d capped %v: %v", free, capped, err)
+	}
+	f.exec(`UPDATE nodes SET drain_mode = '', drain_started_at = NULL WHERE id = 'nod_1'`)
+	f.exec(`UPDATE nodes SET capacity = 0 WHERE id = 'nod_1'`)
+	if _, capped, err := f.svc.NodeFree(f.ctx, "nod_1"); err != nil || capped {
+		t.Fatalf("node without a capacity: capped %v: %v", capped, err)
+	}
+	f.exec(drain)
+	if free, capped, err := f.svc.NodeFree(f.ctx, "nod_1"); err != nil || !capped || free != 0 {
+		t.Fatalf("draining node without a capacity: free %d capped %v: %v", free, capped, err)
+	}
+}
+
+// SM-LIMIT-001: a node's capacity override replaces the reported capacity in admission, NodeFree, the refusal and the
+// space's limits view. Below the live runs it only refuses new ones; cleared, the reported value applies again.
+func TestAdmissionUsesCapacityOverride(t *testing.T) {
+	f := newFx(t)
+	f.run("spc_a", "worker")
+	f.run("spc_b", "worker")
+	f.exec(`UPDATE nodes SET capacity_override = 1 WHERE id = 'nod_1'`)
+	if err := f.admit("spc_a", "worker"); apperr.CodeOf(err) != apperr.CodeRateLimited || !strings.Contains(err.Error(), "capacity is 1") {
+		t.Fatalf("below the live runs: %v", err)
+	}
+	if free, capped, err := f.svc.NodeFree(f.ctx, "nod_1"); err != nil || !capped || free != 0 {
+		t.Fatalf("below the live runs: free %d capped %v: %v", free, capped, err)
+	}
+	if len(f.stopped) != 0 {
+		t.Fatalf("stopped %v", f.stopped)
+	}
+	eff, err := f.svc.Effective(f.ctx, "spc_a")
+	must(t, err)
+	if i := slices.IndexFunc(eff.Related, func(r Related) bool { return r.Key == "node_capacity" }); i < 0 || !strings.HasPrefix(eff.Related[i].Value, "1 ") {
+		t.Fatalf("related %+v", eff.Related)
+	}
+	f.exec(`UPDATE nodes SET capacity_override = 6 WHERE id = 'nod_1'`)
+	if free, _, err := f.svc.NodeFree(f.ctx, "nod_1"); err != nil || free != 4 {
+		t.Fatalf("raised: free %d: %v", free, err)
+	}
+	must(t, f.admit("spc_a", "worker"))
+	f.exec(`UPDATE nodes SET capacity_override = NULL WHERE id = 'nod_1'`)
+	if free, _, err := f.svc.NodeFree(f.ctx, "nod_1"); err != nil || free != 2 {
+		t.Fatalf("cleared: free %d: %v", free, err)
 	}
 }
 
@@ -600,5 +656,48 @@ func TestWorktreeCleanupMessageLimit(t *testing.T) {
 	must(t, err)
 	if l := limitOf(e, WorktreeCleanupMessage); l.Value != 0 || l.Source != SourceSpace {
 		t.Fatalf("opt-out %+v", l)
+	}
+}
+
+// Turning usage-limit failover on, or loosening a switch guard, tells the owner of the switch (OnSwitchLoosened) so limited
+// runs are re-evaluated; tightening, an unrelated limit and an unchanged save do not.
+func TestSwitchLoosenedHook(t *testing.T) {
+	f := newFx(t)
+	var got []string
+	f.svc.OnSwitchLoosened = func(_ context.Context, spaceID string) { got = append(got, spaceID) }
+	version := int64(0)
+	set := func(vals map[string]int64) {
+		t.Helper()
+		_, err := f.svc.Set(f.ctx, admin, "spc_a", version, Input{Values: vals})
+		must(t, err)
+		version++
+	}
+	steps := []struct {
+		name string
+		vals map[string]int64
+		want int // calls so far
+	}{
+		{"an unrelated limit", map[string]int64{ConcurrentRuns: 3}, 0},
+		{"failover turned on", map[string]int64{ConcurrentRuns: 3, UsageLimitFailover: 1}, 1},
+		{"saved again unchanged", map[string]int64{ConcurrentRuns: 3, UsageLimitFailover: 1}, 1},
+		{"headroom gate raised", map[string]int64{ConcurrentRuns: 3, UsageLimitFailover: 1, UsageLimitMinHeadroomPercent: 30}, 1},
+		{"headroom gate lowered", map[string]int64{ConcurrentRuns: 3, UsageLimitFailover: 1, UsageLimitMinHeadroomPercent: 10}, 2},
+		{"headroom gate off", map[string]int64{ConcurrentRuns: 3, UsageLimitFailover: 1}, 3},
+		{"daily budget lowered", map[string]int64{ConcurrentRuns: 3, UsageLimitFailover: 1, UsageLimitSwitchMaxPerDay: 1}, 3},
+		{"daily budget raised", map[string]int64{ConcurrentRuns: 3, UsageLimitFailover: 1, UsageLimitSwitchMaxPerDay: 9}, 4},
+		{"near-reset window widened", map[string]int64{ConcurrentRuns: 3, UsageLimitFailover: 1, UsageLimitSwitchMaxPerDay: 9, UsageLimitWaitIfResetWithin: 60}, 4},
+		{"near-reset window narrowed", map[string]int64{ConcurrentRuns: 3, UsageLimitFailover: 1, UsageLimitSwitchMaxPerDay: 9, UsageLimitWaitIfResetWithin: 5}, 5},
+		{"failover turned off", map[string]int64{ConcurrentRuns: 3, UsageLimitSwitchMaxPerDay: 9, UsageLimitWaitIfResetWithin: 5}, 5},
+	}
+	for _, s := range steps {
+		set(s.vals)
+		if len(got) != s.want {
+			t.Fatalf("%s: %d calls, want %d", s.name, len(got), s.want)
+		}
+	}
+	for _, id := range got {
+		if id != "spc_a" {
+			t.Fatalf("space %q", id)
+		}
 	}
 }

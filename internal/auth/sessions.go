@@ -48,7 +48,7 @@ type Principal struct {
 	NeedsEnroll bool
 	// TokenID is set when the request used an automation token instead of a browser session.
 	TokenID string
-	// TokenParentID is set when that token was itself issued by an API token (ADR-0058).
+	// TokenParentID is set when that token was itself issued by an API token (ADR-0117 records the parenting rules).
 	TokenParentID string
 	// TokenPurpose is the purpose of that token: "" for a bearer token, TokenPurposeSpacemanMCP for the internal token
 	// of a SpaceMan MCP server (ADR-0063), which never comes from a request.

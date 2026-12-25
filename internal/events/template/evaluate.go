@@ -86,6 +86,113 @@ func (f Filter) match(root map[string]any) bool {
 	return false
 }
 
+// scopePaths are the payload paths that scope a subscription to a repository (the GitHub built-ins' schema_version,
+// repository and owner filters).
+var scopePaths = map[string]bool{"data.schema_version": true, "data.repository.full_name": true, "data.repository.owner.login": true}
+
+// InScope reports whether the event is inside the subscription's repository scope: it applies only the bound filters on
+// data.schema_version, data.repository.full_name and data.repository.owner.login and ignores every other filter. An event
+// the filters otherwise drop therefore still counts, which is how event waits see completions the CI templates filter
+// out by default (ADR-0123 §5.1). A payload that is not decodable JSON is not in scope.
+func (b *Bound) InScope(e Event) bool {
+	data, err := decode(e.Data)
+	if err != nil {
+		return false
+	}
+	root := Context{Event: eventMap(e), Data: data, Vars: b.Vars}.root()
+	for _, f := range b.Filters {
+		if scopePaths[f.Path] && !f.match(root) {
+			return false
+		}
+	}
+	return true
+}
+
+// Repository scope paths (ADR-0123 §4).
+const (
+	repoPath  = "data.repository.full_name"
+	ownerPath = "data.repository.owner.login"
+)
+
+// repoFilters are the bound filters on the repository or its owner, whatever their operator.
+func (b *Bound) repoFilters() []Filter {
+	var out []Filter
+	for _, f := range b.Filters {
+		if f.Path == repoPath || f.Path == ownerPath {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// AccountWide reports whether the subscription has no filter of any operator on the repository or its owner: it
+// delivers every repository of its account (ADR-0123 §4 (3)). It is the one definition ingestion (coverage evidence) and
+// the wait coverage check (Admits) share: a subscription with an ne, in, prefix, exists or absent filter on those paths
+// is not account-wide, so it never leaves coverage evidence and covers a repository only through Admits.
+func (b *Bound) AccountWide() bool { return len(b.repoFilters()) == 0 }
+
+// Admits reports whether the subscription's repository scope names the repository (owner/name; compared without regard
+// to case, as GitHub does): every filter on the repository or its owner admits it, and at least one of them is an eq or
+// in filter that names it (ADR-0123 §4 (2)). An account-wide subscription admits nothing here: it covers a repository
+// only with evidence of having delivered it. A scope made only of ne, prefix, exists or absent filters names no
+// repository and admits nothing either.
+func (b *Bound) Admits(repository string) bool {
+	owner, _, ok := strings.Cut(repository, "/")
+	if !ok {
+		return false
+	}
+	named := false
+	for _, f := range b.repoFilters() {
+		v := repository
+		if f.Path == ownerPath {
+			v = owner
+		}
+		switch f.Op {
+		case "eq":
+			if !strings.EqualFold(f.Value, v) {
+				return false
+			}
+			named = true
+		case "in":
+			in := false
+			for _, x := range f.Values {
+				in = in || strings.EqualFold(x, v)
+			}
+			if !in {
+				return false
+			}
+			named = true
+		case "ne":
+			if strings.EqualFold(f.Value, v) {
+				return false
+			}
+		case "prefix":
+			if !strings.HasPrefix(strings.ToLower(v), strings.ToLower(f.Value)) {
+				return false
+			}
+		case "absent":
+			return false
+		}
+	}
+	return named
+}
+
+// FiltersMatch reports whether an event passes every filter (the generic event-wait matcher, ADR-0123 §3.1), as Apply's
+// filters see it: a payload that is not JSON is its text. Filter values are literal (no placeholders).
+func FiltersMatch(e Event, filters []Filter) bool {
+	data, err := decode(e.Data)
+	if err != nil {
+		return false
+	}
+	root := Context{Event: eventMap(e), Data: data}.root()
+	for _, f := range filters {
+		if !f.match(root) {
+			return false
+		}
+	}
+	return true
+}
+
 // Apply validates, filters and renders an event. It returns ErrInvalid (wrapped) for events that fail the input schema;
 // a filtered event is a Result with Accepted=false.
 func (b *Bound) Apply(e Event) (*Result, error) {
@@ -108,6 +215,9 @@ func (b *Bound) Apply(e Event) (*Result, error) {
 		if !f.match(root) {
 			return &Result{Accepted: false, SkipReason: fmt.Sprintf("filter %s %s did not match", f.Path, f.Op)}, nil
 		}
+	}
+	if b.Def.FactsOnly {
+		return &Result{Accepted: false, SkipReason: FactsOnlySkipReason}, nil
 	}
 	r := &Result{Accepted: true, Urgency: b.Def.Urgency}
 	if r.Urgency == "" {

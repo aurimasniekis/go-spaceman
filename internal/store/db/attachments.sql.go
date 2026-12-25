@@ -122,6 +122,42 @@ func (q *Queries) InsertAttachmentRef(ctx context.Context, arg InsertAttachmentR
 	return err
 }
 
+const listAttachmentRefs = `-- name: ListAttachmentRefs :many
+SELECT r.owner_kind, r.owner_id, coalesce(c.action_id, '') AS comment_action_id
+FROM attachment_refs r LEFT JOIN human_comments c ON r.owner_kind = 'human_comment' AND c.id = r.owner_id
+WHERE r.attachment_id = ?
+`
+
+type ListAttachmentRefsRow struct {
+	OwnerKind       string
+	OwnerID         string
+	CommentActionID string
+}
+
+// Every reference to an attachment; for a comment reference, the action the comment belongs to.
+func (q *Queries) ListAttachmentRefs(ctx context.Context, attachmentID string) ([]ListAttachmentRefsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAttachmentRefs, attachmentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAttachmentRefsRow{}
+	for rows.Next() {
+		var i ListAttachmentRefsRow
+		if err := rows.Scan(&i.OwnerKind, &i.OwnerID, &i.CommentActionID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAttachmentsByOwner = `-- name: ListAttachmentsByOwner :many
 SELECT a.id, a.space_id, a.sha256, a.size, a.mime, a.name, a.uploaded_by, a.created_at FROM attachments a JOIN attachment_refs r ON r.attachment_id = a.id
 WHERE r.owner_kind = ?1 AND r.owner_id = ?2 ORDER BY a.created_at, a.id

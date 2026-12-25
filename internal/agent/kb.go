@@ -256,8 +256,13 @@ func (a *Agent) kbValidate(ctx context.Context, g *memory.Git, repo, commit stri
 		return "", err
 	}
 	defer func() {
-		_, _ = g.Run(context.WithoutCancel(ctx), repo, nil, "worktree", "remove", "--force", dir)
-		_, _ = g.Run(context.WithoutCancel(ctx), repo, nil, "worktree", "prune")
+		ctx := context.WithoutCancel(ctx)
+		if _, err := g.Run(ctx, repo, nil, "worktree", "remove", "--force", dir); err != nil {
+			// The validator may have broken its checkout; without the folder git drops the entry. Never a prune: it would
+			// drop the entries of other worktrees that are away.
+			_ = os.RemoveAll(dir)
+			_, _ = g.Run(ctx, repo, nil, "worktree", "remove", "--force", dir)
+		}
 	}()
 	timeout := time.Duration(p.Timeout) * time.Second
 	if timeout <= 0 || timeout > 10*time.Minute {

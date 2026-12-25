@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io/fs"
 	"sync"
+
+	"github.com/aurimasniekis/go-spaceman/internal/obs"
 )
 
 // acquireAttempts bounds how often Acquire decides again after installing a version or after the version it held
@@ -41,7 +43,7 @@ func (m *Manager) Acquire(ctx context.Context, requested string) (Resolution, fu
 	pending := func() {} // the hold on a version being installed for this launch
 	defer func() { pending() }()
 	for range acquireAttempts {
-		m.gcMu.Lock()
+		m.lockGC(ctx)
 		res, want, err := m.pick(requested, target, perr) //nolint:contextcheck // pick only starts background installs on the manager's context
 		switch {
 		case err != nil:
@@ -92,7 +94,7 @@ func (m *Manager) HoldCached(ctx context.Context, version string) (func(), error
 	if !ValidVersion(version) {
 		return nil, fmt.Errorf("%w: %q", ErrInvalidVersion, version)
 	}
-	m.gcMu.Lock()
+	m.lockGC(ctx)
 	inst, ok := m.lookup(version)
 	if ok {
 		m.held[version]++
@@ -110,6 +112,16 @@ func (m *Manager) HoldCached(ctx context.Context, version string) (func(), error
 		return nil, err
 	}
 	return release, nil
+}
+
+// lockGC takes GC's lock for a launch, reporting the wait to ctx's wait reporter when the lock is held (a GC pass).
+func (m *Manager) lockGC(ctx context.Context) {
+	if m.gcMu.TryLock() {
+		return
+	}
+	end := obs.Wait(ctx, "claude code cache lock")
+	m.gcMu.Lock()
+	end()
 }
 
 // releaser returns the idempotent release of one hold on version.

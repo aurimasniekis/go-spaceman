@@ -83,6 +83,25 @@ export function RelocationReport({ r }: { r: Relocation }) {
   )
 }
 
+/** Problems the destination hit that did not stop the preparation (for example Git LFS files left as pointers), per repository. */
+export function RelocationWarnings({ r }: { r: Relocation }) {
+  const items = (r.prepared?.repos ?? []).flatMap((x) => (x.warnings ?? []).map((text) => ({ path: x.path, text })))
+  if (items.length === 0) return null
+  return (
+    <Stack gap={2} role="alert" aria-label="Relocation warnings">
+      <Badge size="xs" color="owlYellow" w="fit-content">warnings</Badge>
+      <List size="sm" spacing={2}>
+        {items.map((i, n) => (
+          <List.Item key={n}>
+            <Text span className="mono" size="sm">{i.path}: </Text>
+            <Text span size="sm" style={{ whiteSpace: 'pre-wrap' }}>{i.text}</Text>
+          </List.Item>
+        ))}
+      </List>
+    </Stack>
+  )
+}
+
 /** The space's relocation in progress or its latest one, with progress, the report and the operator's choices. */
 export function RelocationCard({ spaceId, canMove }: { spaceId: string; canMove: boolean }) {
   const qc = useQueryClient()
@@ -140,6 +159,7 @@ export function RelocationCard({ spaceId, canMove }: { spaceId: string; canMove:
           </Group>
         )}
         {r.error && <Text size="sm" c={r.state === 'done' ? undefined : 'owlRed'}>{r.error}</Text>}
+        <RelocationWarnings r={r} />
         {r.mode === 'clean' && (r.report || r.issues.length > 0) && <RelocationReport r={r} />}
         {r.loss && (
           <Stack gap={2}>

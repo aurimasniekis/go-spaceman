@@ -182,6 +182,20 @@ func TestCardReplyNeverDecidesApproval(t *testing.T) {
 	}
 }
 
+// A questions action is answered in the app: a text reply gets the hint and goes nowhere.
+func TestCardReplyQuestionsHint(t *testing.T) {
+	e := newEnv(t)
+	reg := e.withCards()
+	e.pickAlpha()
+	a := e.addHuman(spS, hid('1'), "questions", "Several", `{"questions":[{"id":"a","prompt":"Why?"}]}`)
+	c := e.postCard(reg, a, "tgl_1")
+	n0 := e.createdN()
+	e.reply("because", c.MessageID, chatID, e.l)
+	if e.responded() != 0 || e.createdN() != n0 || e.last().Text != TextCardReplyQuestions {
+		t.Fatalf("%d responds, created %d, %q", e.responded(), e.createdN(), e.last().Text)
+	}
+}
+
 // Another link's card, a stale card and an unknown message are not the reply's to answer.
 func TestCardReplyChecks(t *testing.T) {
 	e := newEnv(t)

@@ -69,7 +69,7 @@ DELETE FROM oidc_auth_states WHERE expires_at < ?;
 -- can still sign in while password sign-in is off (SSO-only enforcement, Hallpass HP-AUTH-015). SSO-mapped grants are
 -- not counted: they are re-derived at every SSO sign-in (ADR-0029).
 SELECT count(DISTINCT u.id) FROM users u
-JOIN role_grants g ON g.subject = 'user:' || u.id AND g.role = 'admin' AND g.domain = '*'
+JOIN role_grants g ON g.subject = 'user:' || u.id AND g.role = 'admin' AND g.domain = '*' AND g.permissions = ''
 JOIN user_identities i ON i.user_id = u.id
 JOIN oidc_providers p ON p.id = i.provider_id AND p.enabled = 1
 WHERE u.enabled = 1;

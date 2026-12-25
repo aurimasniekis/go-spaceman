@@ -16,13 +16,18 @@ import { FollowUpBadges, HumanStatusBadge, isPending, PriorityBadge, requesterLa
  * A list of human actions with a detail drawer. Bulk operations are limited to safe ones (SM-HUI-003): claiming, and
  * acknowledging messages. Approvals, answers and completions are always made one at a time, with the request visible.
  */
-export function ActionList({ actions, spaceNames, empty, noBulk }: { actions: HumanAction[]; spaceNames?: Record<string, string>; empty: string; noBulk?: boolean }) {
+export function ActionList({ actions, spaceNames, empty, noBulk, onOpen }: { actions: HumanAction[]; spaceNames?: Record<string, string>; empty: string; noBulk?: boolean; onOpen?: (a: HumanAction) => void }) {
   const qc = useQueryClient()
   const me = useMe().data
   // The drawer keeps the last known copy, so an action that leaves a pending-only list (because it was just answered)
   // stays open with its recorded response.
   const [open, setOpenState] = useState<HumanAction | null>(null)
-  const setOpen = (id: string | null) => setOpenState(actions.find((a) => a.id === id) ?? null)
+  const setOpen = (id: string | null) => {
+    const a = actions.find((x) => x.id === id) ?? null
+    // onOpen: the caller shows the action itself (the page-wide Needs you drawer), so no drawer here.
+    if (a && onOpen) onOpen(a)
+    else setOpenState(a)
+  }
   const [picked, setPicked] = useState<string[]>([])
   const can = (a: HumanAction) => atLeast(roleIn(me, a.space_id), 'operator')
   // noBulk: a short list (the Mini App home's) that only opens rows; no selection, so no bulk bar either.

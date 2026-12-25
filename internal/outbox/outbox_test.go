@@ -141,8 +141,9 @@ func TestCatalogNames(t *testing.T) {
 			t.Errorf("type %q / subject %q (duplicate or malformed)", ty, s)
 		}
 		seenS[s], seenT[ty] = true, true
-		if c.Example.spaceID() == "" {
-			t.Errorf("%s: example without space", ty)
+		// Only node events are installation-wide (ADR-0108); every other event belongs to one space.
+		if fleetWide := c.Name.Entity == "node"; (c.Example.spaceID() == "") != fleetWide {
+			t.Errorf("%s: example space %q (node events have none, every other event has one)", ty, c.Example.spaceID())
 		}
 	}
 	if got := RunStartedName.Subject() + " " + RunStartedName.Type(); got != "evt.spaceman.fleet.run.started spaceman.fleet.run_started.v1" {
@@ -185,6 +186,32 @@ func TestHumanActionPayloadIsSafeMetadata(t *testing.T) {
 	}
 	if HumanEvent(HumanAction{Status: "weird"}) != nil {
 		t.Fatal("unknown status published")
+	}
+}
+
+// ADR-0108: node connection events carry the node's identifiers, labels and times and the pinned spaces' IDs and
+// slugs only (never its address, description, capabilities or a space's name), and belong to no single space.
+func TestNodeEventPayloadIsSafeMetadata(t *testing.T) {
+	allowed := map[string]bool{"node_id": true, "name": true, "labels": true, "spaces": true, "last_seen_at": true, "disconnected_at": true, "connected_at": true}
+	seen := time.Date(2026, 11, 26, 8, 0, 0, 0, time.UTC)
+	n := Node{NodeID: "nod_1", Name: "n1", Labels: map[string]string{"site": "lab"}, Spaces: []NodeSpace{{SpaceID: "spc_a", Slug: "a"}}, LastSeenAt: &seen}
+	for _, p := range []Payload{NodeDisconnected{Node: n, DisconnectedAt: seen}, NodeConnected{Node: n, DisconnectedAt: seen, ConnectedAt: seen.Add(time.Hour)}} {
+		b, _ := json.Marshal(p)
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		for k := range m {
+			if !allowed[k] {
+				t.Errorf("%s: field %q is not node metadata", p.eventName().Type(), k)
+			}
+		}
+		if string(m["spaces"]) != `[{"space_id":"spc_a","slug":"a"}]` || p.spaceID() != "" {
+			t.Errorf("%s: spaces %s, space %q", p.eventName().Type(), m["spaces"], p.spaceID())
+		}
+	}
+	if NodeDisconnectedName.Subject() != "evt.spaceman.fleet.node.disconnected" || NodeConnectedName.Type() != "spaceman.fleet.node_connected.v1" {
+		t.Fatal(NodeDisconnectedName.Subject(), NodeConnectedName.Type())
 	}
 }
 

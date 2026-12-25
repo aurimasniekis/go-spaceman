@@ -12,6 +12,15 @@ describe('change-feed invalidation', () => {
     vi.useRealTimers()
   })
 
+  // A rotated secret or a new harness version on a node changes a run's restart_needed without a run change.
+  it.each(['account', 'node'])('refreshes a run after a change of the %s', async (resource_type) => {
+    const qc = new QueryClient()
+    qc.setQueryData(keys.run('spc_a', 'run_1'), {})
+    applyChange(qc, { seq: 1, at: 0, resource_type, resource_id: 'x', action: 'updated' })
+    await vi.advanceTimersByTimeAsync(INVALIDATE_WINDOW_MS)
+    expect(qc.getQueryState(keys.run('spc_a', 'run_1'))?.isInvalidated).toBe(true)
+  })
+
   // Incident regression: a node reconnecting re-reported hundreds of runs; each change refetched the space's runs list
   // and cancelled the previous fetch without aborting its request, so a browser tab held hundreds of them open.
   it('refetches a watched runs list once for a burst of changes, never cancelling the fetch in flight', async () => {
@@ -145,6 +154,21 @@ describe('change-feed invalidation', () => {
     expect(stale(keys.usageLimits('spc_b'))).toBe(true)
     expect(stale(keys.limitWaits('spc_a'))).toBe(true)
     expect(stale(keys.limitWaits('spc_b'))).toBe(false)
+  })
+
+  it('refreshes only that space\'s event waits and runs on a wait change', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    for (const sp of ['spc_a', 'spc_b']) {
+      qc.setQueryData(keys.eventWaits(sp, { state: 'open' }), [])
+      qc.setQueryData(keys.runs(sp), [])
+    }
+    applyChange(qc, { seq: 1, at: 0, space_id: 'spc_a', resource_type: 'event_wait', resource_id: 'ewt_1', action: 'updated' })
+    await vi.advanceTimersByTimeAsync(INVALIDATE_WINDOW_MS)
+    const stale = (k: readonly unknown[]) => qc.getQueryState(k)?.isInvalidated
+    expect(stale(keys.eventWaits('spc_a', { state: 'open' }))).toBe(true)
+    expect(stale(keys.runs('spc_a'))).toBe(true)
+    expect(stale(keys.eventWaits('spc_b', { state: 'open' }))).toBe(false)
+    expect(stale(keys.runs('spc_b'))).toBe(false)
   })
 
   it('refetches the all-spaces usage series once per window, however many runs change', async () => {

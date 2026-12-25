@@ -104,7 +104,7 @@ file_version=${file_version//+/_}
 
 gnu_tar=""
 for t in gtar tar; do
-  if command -v "$t" >/dev/null 2>&1 && "$t" --version 2>/dev/null | grep -q 'GNU tar'; then
+  if command -v "$t" >/dev/null 2>&1 && [[ $("$t" --version 2>/dev/null) == *'GNU tar'* ]]; then
     gnu_tar=$t
     break
   fi
@@ -137,13 +137,14 @@ for platform in "${platforms[@]}"; do
   name="spaceman_${file_version}_${goos}_${goarch}"
   [[ $goos == linux ]] || name="${name}_unsupported"
   stage="$work/$name"
-  mkdir -p "$stage/systemd" "$stage/examples"
+  mkdir -p "$stage/systemd/spaceman-agent.service.d" "$stage/examples"
   echo "release-build: $platform -> $name.tar.gz" >&2
   CGO_ENABLED=0 GOOS=$goos GOARCH=$goarch GOFLAGS=-mod=readonly \
     "$go_cmd" build -tags "$tags" -trimpath -buildvcs="$buildvcs" -ldflags "$ldflags" -o "$stage/spaceman" ./cmd/spaceman
   CGO_ENABLED=0 GOOS=$goos GOARCH=$goarch GOFLAGS=-mod=readonly \
     "$go_cmd" build -trimpath -buildvcs="$buildvcs" -ldflags "$ldflags" -o "$stage/spaceman-agent" ./cmd/spaceman-agent
-  cp deploy/systemd/spaceman.service deploy/systemd/spaceman-agent.service "$stage/systemd/"
+  cp deploy/systemd/spaceman.service deploy/systemd/spaceman-agent.service deploy/systemd/spaceman-runner.service "$stage/systemd/"
+  cp deploy/systemd/spaceman-agent.service.d/10-runner.conf "$stage/systemd/spaceman-agent.service.d/"
   cp deploy/examples/spaceman.example.yaml deploy/examples/agent.example.yaml "$stage/examples/"
   cp LICENSE NOTICE CHANGELOG.md docs/THIRD_PARTY.md "$stage/"
   if [[ $goos != linux ]]; then
@@ -152,7 +153,8 @@ This $goos/$goarch build is for development and evaluation only. SpaceMan's prod
 (SM-PKG-003); $goos is not tested as a production platform and the systemd units do not apply to it.
 EOF
   fi
-  chmod 0755 "$stage/spaceman" "$stage/spaceman-agent" "$stage/systemd" "$stage/examples"
+  chmod 0755 "$stage/spaceman" "$stage/spaceman-agent" "$stage/systemd" \
+    "$stage/systemd/spaceman-agent.service.d" "$stage/examples"
   find "$stage" -type f ! -name spaceman ! -name spaceman-agent -exec chmod 0644 {} +
   find "$stage" -exec env TZ=UTC touch -h -t "$touch_stamp" {} +
 

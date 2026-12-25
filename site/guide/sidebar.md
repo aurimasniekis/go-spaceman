@@ -5,7 +5,7 @@ address, so every existing link and bookmark still opens it.
 
 ## The sidebar
 
-- **Work**: Overview, Needs you (with the number of pending human actions), Terminals, Spaces and
+- **Work**: Overview, Needs you (with the number of pending human actions; the bell in the top bar shows the same count and opens the newest items in a drawer), Terminals, Spaces and
   [Usage](/guide/usage-page).
 - **Configuration**, **Integrations** and **Access**: one entry each, which opens the hub's first tab you may see.
 

@@ -59,6 +59,8 @@ One tool per API operation, named after the operation (`list_spaces`, `create_ta
 what the token's grants can reach. Results are JSON objects with the HTTP `status`, the resource version (`etag`) and
 the response `body`; an API error comes back as a tool error with the same problem the API returns.
 
+- Read tools return simple results by default (ids, names, status and dates) and take `view`, `fields`, `limit` and
+  `cursor` to get more; see [Simple and advanced results](./mcp-gateway#simple-and-advanced-results).
 - When the token is granted exactly one space, `space_id` may be left out and means that space.
 - Never offered: anything that needs you at the keyboard (sign-in, your own account, step-up operations such as
   creating tokens or users), answering human actions and deciding approvals, terminal takeover and input, operations

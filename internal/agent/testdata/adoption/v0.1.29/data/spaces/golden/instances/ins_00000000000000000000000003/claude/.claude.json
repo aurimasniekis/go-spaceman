@@ -1,0 +1,16 @@
+{
+  "autoModeEnvSetup": {
+    "dismissed": true
+  },
+  "hasCompletedOnboarding": true,
+  "lspRecommendationDisabled": true,
+  "projects": {
+    "{{DATA_DIR}}/memory/spc_00000000000000000000000001/implementor/instances/ins_00000000000000000000000003": {
+      "hasTrustDialogAccepted": true
+    },
+    "{{DATA_DIR}}/spaces/golden/work": {
+      "hasTrustDialogAccepted": true
+    }
+  },
+  "theme": "dark"
+}

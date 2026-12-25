@@ -81,6 +81,10 @@ type Options struct {
 	OnRunLaunched func(runID string)
 	// OnRunEnded is called after a run was recorded as ended (exited, failed or lost).
 	OnRunEnded func(runID string)
+	// OnInstanceMayEnd is called after a commit that ended something keeping an agent instance from having ended for
+	// good: a limit wait released or cancelled, an account switch ended, a relocation ended (instanceID "": every
+	// instance of the space). The event waits' end check runs then (ADR-0123 §9.3). Nil: nothing is checked.
+	OnInstanceMayEnd func(spaceID, instanceID string)
 	// OnRoleRenameDone is called after a node reported a role rename's memory move done, which lifts the rename's launch
 	// hold (ADR-0093).
 	OnRoleRenameDone func(spaceID string)
@@ -88,8 +92,9 @@ type Options struct {
 	// was idle: pending deliveries can go out.
 	OnRunIdle func(runID string)
 	// OnRunTakesNotice is called after a run's program started waiting at its prompt for background tasks (status
-	// working, kind proto.StatusKindBackground, ADR-0100): notices can go out, although the run is still working for
-	// everything else (control's idle stop is not armed).
+	// working, kind proto.StatusKindBackground, ADR-0100) or because its turn stopped at an API error (status error,
+	// ADR-0128): notices can go out, although the run doesn't count as idle for anything else (control's idle stop is
+	// not armed).
 	OnRunTakesNotice func(runID string)
 	// OnRunDialog is called after the commit that recorded a run waiting at a dialog SpaceMan does not answer
 	// (ADR-0102), once per occurrence: control and the operators are told, with the excerpt. Nil: nobody is told.
@@ -102,6 +107,17 @@ type Options struct {
 	// OnLimitWaitTx is called inside the transaction that parks a run, resumes it or releases its wait (ADR-0079
 	// decisions 4–6), so control is told once per change. Nil: nobody is told.
 	OnLimitWaitTx func(ctx context.Context, tx *store.Tx, ev LimitWaitEvent) error
+	// OnPoolWidenedTx is called inside the transaction of a pool re-evaluation that woke waits or armed switches
+	// (PoolChanged, ADR-0090 amendment), so control is told once per re-evaluation. Nil: nobody is told.
+	OnPoolWidenedTx func(ctx context.Context, tx *store.Tx, ev PoolWidened) error
+	// OnAccountFailureTx is called inside the report transaction in which a run first reports an account-level
+	// StopFailure class (ADR-0111), with what SpaceMan did about it, so control (and, when no account could take the
+	// run, the space's people) is told once. Nil: nobody is told.
+	OnAccountFailureTx func(ctx context.Context, tx *store.Tx, ev AccountFailureEvent) error
+	// OnRunFailureTx is called when control should hear about a run's failure once: inside the report transaction when
+	// retries of a transient API error ran out or a class needs a person (ADR-0111), and from the deadline loop, in a
+	// transaction of its own, when a run stays stopped at an error (ADR-0128). Nil: nobody is told.
+	OnRunFailureTx func(ctx context.Context, tx *store.Tx, ev RunFailureEvent) error
 	// RepointTaskTx points a parked run's task at the run that resumed it, inside the launch transaction; false when the
 	// task is no longer the parked run's (the resume is then given up). Nil: tasks are not touched.
 	RepointTaskTx func(ctx context.Context, tx *store.Tx, actor audit.Actor, taskID, fromRun, toRun string) (bool, error)
@@ -143,6 +159,9 @@ type Options struct {
 	// WakeDeadlines wakes the deadline timer (the stale-run sweep's due time moves when a node connects or
 	// disconnects). Nil: the timer finds the change on its next round.
 	WakeDeadlines func()
+	// NodeOfflineGrace is how long a node must stay disconnected before fleet.node.disconnected is published
+	// (config nodes.offline_event_grace, ADR-0108; default 2 minutes).
+	NodeOfflineGrace time.Duration
 	// StaleRunGrace overrides staleRunGrace (tests; 0 keeps the default).
 	StaleRunGrace time.Duration
 	// StaleLeaseMargin overrides staleLeaseMargin (tests; 0 keeps the default).
@@ -202,6 +221,9 @@ func New(s *store.Store, kr *keyring.Keyring, aw *audit.Writer, bus *eventbus.Bu
 	}
 	if o.CredentialRecheck <= 0 {
 		o.CredentialRecheck = 30 * time.Second
+	}
+	if o.NodeOfflineGrace <= 0 {
+		o.NodeOfflineGrace = nodeOfflineGrace
 	}
 	if o.StaleRunGrace <= 0 {
 		o.StaleRunGrace = staleRunGrace

@@ -95,7 +95,7 @@ vuln:
 generate:
 	$(GO) generate ./...
 
-# The pre-push gate (AGENTS.md "Gates"). Ordered to fail fast: the static checks, then the non-race coverage floor
+# The release-preparation gate (AGENTS.md "Gates"). Ordered to fail fast: the static checks, then the non-race coverage floor
 # (about 20 s, and it already runs most security-critical tests), then the race run, which takes most of the time. The
 # coverage floor and the race run share one heavy-gate slot, taken once for both.
 check: vet custom-vet lint traceability tools-test
@@ -104,7 +104,7 @@ check: vet custom-vet lint traceability tools-test
 # The inner-loop gate: the static checks and every test without the race detector and with go test's cache, so only
 # packages whose code, dependencies or test inputs changed run again (seconds when nothing changed). The sqlc and
 # OpenAPI drift checks run only when their inputs changed since the merge base (scripts/changed.sh). It does not
-# replace `make check`, which runs once before pushing.
+# replace `make check`, which runs once per release.
 check-fast: vet custom-vet lint traceability tools-test
 	SM_TEST_TX_MAX=$${SM_TEST_TX_MAX:-500ms} $(GO) test -timeout 15m ./...
 	@rc=0; ./scripts/changed.sh '^(internal/store/(migrations|queries)/|sqlc\.yaml$$)' || rc=$$?; \
@@ -265,6 +265,11 @@ test-real-harbor-pilot:
 # Linux/systemd: a Debian 13 container with systemd as PID 1 running the linux release binary and the shipped units.
 test-real-systemd:
 	./scripts/systemd-smoke.sh
+
+# The two-container node of deploy/examples/node; SM_SMOKE_HC adds the checks with a real herdr-core.
+.PHONY: test-real-node-containers
+test-real-node-containers:
+	./scripts/runner-smoke.sh
 
 # Pulse/NATS integration against an embedded nats-server (internal/events/pulsetest, operator/JWT mode, JetStream) and
 # the real go-pulse SDK: ingestion (durable consumers, dedup, fan-out, quarantine, cursors, replay, loop guard, paused-space

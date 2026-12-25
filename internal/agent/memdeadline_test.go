@@ -25,13 +25,24 @@ func returnsWithin(t *testing.T, d time.Duration, what string, f func()) {
 	}
 }
 
-func shortDeadlines(t *testing.T) {
+// shortDeadlines shrinks the agent's git deadlines for the test and returns a function that restores them (call it
+// once the git is healed: the work after that must not race a short deadline on a loaded machine).
+func shortDeadlines(t *testing.T) (restore func()) {
+	t.Helper()
+	return shortDeadlinesFor(t, 700*time.Millisecond)
+}
+
+// shortDeadlinesFor is shortDeadlines with the deadline d: a test whose healthy git work also runs under it needs one
+// well above what that work takes on a loaded machine.
+func shortDeadlinesFor(t *testing.T, d time.Duration) (restore func()) {
 	t.Helper()
 	oc, op, og := checkpointDeadline, prepareDeadline, memory.GuardTimeout
-	checkpointDeadline, prepareDeadline = 700*time.Millisecond, 700*time.Millisecond
+	checkpointDeadline, prepareDeadline = d, d
 	// The guard's own bound is out of the way: the agent's deadline is what these tests exercise.
 	memory.GuardTimeout = time.Hour
-	t.Cleanup(func() { checkpointDeadline, prepareDeadline, memory.GuardTimeout = oc, op, og })
+	restore = func() { checkpointDeadline, prepareDeadline, memory.GuardTimeout = oc, op, og }
+	t.Cleanup(restore)
+	return restore
 }
 
 func noIndexLock(t *testing.T, dir string) {
@@ -98,7 +109,7 @@ func TestMemoryFifoGitignore(t *testing.T) {
 func TestMemoryDeadlinesBoundAHungGit(t *testing.T) {
 	e := newFFEnv(t)
 	dir := e.checkout("ins_a")
-	shortDeadlines(t)
+	restore := shortDeadlines(t)
 	heal := hang(t, dir)
 	write(t, dir, "notes.md", "one\n")
 	var err error
@@ -109,6 +120,7 @@ func TestMemoryDeadlinesBoundAHungGit(t *testing.T) {
 	returnsWithin(t, 20*time.Second, "prepare", func() { _, _ = e.m.prepare(e.ctx, ffSpace, ffRole, "ins_a") })
 	noIndexLock(t, dir)
 	heal()
+	restore()
 	e.checkpoint("ins_a", "idle")
 	if e.head(dir) != e.sharedHead() || read(t, dir, "notes.md") != "one\n" {
 		t.Fatal("the next checkpoint did not publish")
@@ -135,10 +147,12 @@ func TestFastForwardIdleDeadlinePerInstance(t *testing.T) {
 	a, b, c := e.checkout("ins_a"), e.checkout("ins_b"), e.checkout("ins_c")
 	e.idleRun("ins_b")
 	e.idleRun("ins_c")
-	shortDeadlines(t)
+	// Ins_a's own checkpoint runs under the same deadline, so it must be well above what a healthy checkpoint takes
+	// on a loaded machine; ins_b then costs this much, once, and ins_c still follows.
+	shortDeadlinesFor(t, 5*time.Second)
 	hang(t, b)
 	write(t, a, "notes.md", "from a\n")
-	returnsWithin(t, 30*time.Second, "checkpoint", func() { e.checkpointAsync("ins_a") })
+	returnsWithin(t, 60*time.Second, "checkpoint", func() { e.checkpointAsync("ins_a") })
 	if got := read(t, c, "notes.md"); got != "from a\n" {
 		t.Fatalf("the instance after the hung one was not fast-forwarded: %q", got)
 	}

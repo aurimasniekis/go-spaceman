@@ -15,6 +15,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/changefeed"
 	"github.com/aurimasniekis/go-spaceman/internal/clock"
+	"github.com/aurimasniekis/go-spaceman/internal/eventwaits"
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
 	"github.com/aurimasniekis/go-spaceman/internal/human"
 	"github.com/aurimasniekis/go-spaceman/internal/inbox"
@@ -30,6 +31,7 @@ type fx struct {
 	ctx  context.Context
 	r    *Registry
 	d    Deps
+	s    *store.Store
 	ctrl *fleet.RunPrincipal
 	wrk  *fleet.RunPrincipal
 	diag *fleet.RunPrincipal
@@ -42,11 +44,16 @@ func newFx(t *testing.T) *fx {
 	kr := keyringtest.Load(t, s)
 	aw, ch := audit.NewWriter(kr), changefeed.New(nil)
 	att := attachments.New(s, attachments.NewLocal(t.TempDir()), aw, attachments.Options{MaxBytes: 4 << 20, QuotaBytes: 64 << 20, Clock: clk})
-	d := Deps{Inbox: inbox.New(s, aw, ch, att), Queue: queue.New(s, aw, ch), Attachments: att, Human: human.New(s, aw, ch, clk)}
+	d := Deps{Inbox: inbox.New(s, aw, ch, att), Queue: queue.New(s, aw, ch), Attachments: att, Human: human.New(s, aw, ch, clk),
+		EventWaits: eventwaits.New(s, eventwaits.Options{Clock: clk, Changes: ch})}
 	if err := s.W().TxNamed(context.Background(), "seed", func(tx *store.Tx) error {
 		for _, q := range []string{
 			`INSERT INTO nodes (id, name, state, created_at, created_by, updated_at) VALUES ('nod_1', 'n1', 'active', 0, 't', 0)`,
 			`INSERT INTO spaces (id, slug, name, node_id, state, workdir, created_at, created_by, updated_at) VALUES ('spc_a', 'aaa', 'A', 'nod_1', 'active', 'a', 0, 't', 0)`,
+			`INSERT INTO spaces (id, slug, name, node_id, state, workdir, created_at, created_by, updated_at) VALUES ('spc_b', 'bbb', 'B', 'nod_1', 'active', 'b', 0, 't', 0)`,
+			`INSERT INTO event_connections (id, name, kind, url, creds_enc, client_id, created_at, created_by, updated_at) VALUES ('ecn_1', 'p', 'pulse', 'nats://x', x'00', 'c', 0, 't', 0)`,
+			`INSERT INTO event_subscriptions (id, space_id, name, connection_id, custom_json, effective_subject, durable, created_at, created_by, updated_at)
+			 VALUES ('sub_ci', 'spc_a', 'ci', 'ecn_1', '` + waitSubDef + `', '` + waitSubject + `', 'd1', 0, 't', 0)`,
 		} {
 			if _, err := tx.SQL.ExecContext(context.Background(), q); err != nil {
 				return err
@@ -59,7 +66,7 @@ func newFx(t *testing.T) *fx {
 	p := func(id, kind, role string) *fleet.RunPrincipal {
 		return &fleet.RunPrincipal{RunID: id, SpaceID: "spc_a", Kind: kind, Role: role, InstanceID: "ins_" + id}
 	}
-	return &fx{t: t, ctx: context.Background(), r: New(d), d: d, ctrl: p("run_c", KindControl, "control"), wrk: p("run_w", KindWorker, "implementor"),
+	return &fx{t: t, ctx: context.Background(), r: New(d), d: d, s: s, ctrl: p("run_c", KindControl, "control"), wrk: p("run_w", KindWorker, "implementor"),
 		diag: p("run_d", KindDiagnostic, "diagnostic")}
 }
 
@@ -129,7 +136,7 @@ func TestCatalogs(t *testing.T) {
 func TestInboxAndTasks(t *testing.T) {
 	f := newFx(t)
 	var item inbox.Item
-	must(t, f.call(f.wrk, "spaceman_inbox_add", map[string]any{"title": "Finding", "body": "details", "urgency": "high"}, &item))
+	must(t, f.call(f.wrk, "spaceman_inbox_add", map[string]any{"view": "full", "title": "Finding", "body": "details", "urgency": "high"}, &item))
 	if item.SourceKind != "worker" || item.SourceLabel != "implementor (worker)" {
 		t.Fatalf("item %+v", item)
 	}
@@ -142,17 +149,19 @@ func TestInboxAndTasks(t *testing.T) {
 	}
 	var got inbox.Item
 	must(t, f.call(f.diag, "spaceman_inbox_get", map[string]any{"item_id": item.ID}, &got))
-	must(t, f.call(f.ctrl, "spaceman_inbox_set_status", map[string]any{"item_id": item.ID, "status": "deferred", "defer_hours": 2, "reason": "later"}, &got))
+	must(t, f.call(f.ctrl, "spaceman_inbox_set_status", map[string]any{"view": "full", "item_id": item.ID, "status": "deferred", "defer_hours": 2, "reason": "later"}, &got))
 	if got.Status != "deferred" || got.DeferUntil == nil {
 		t.Fatalf("deferred %+v", got)
 	}
 	code(t, f.call(f.ctrl, "spaceman_inbox_set_status", map[string]any{"item_id": item.ID, "status": "new", "version": 1}, nil), apperr.CodePrecondition)
 
 	var task queue.Task
-	must(t, f.call(f.ctrl, "spaceman_task_create", map[string]any{"title": "Do it", "ready": true, "priority": "high"}, &task))
-	var tasks []queue.Task
-	must(t, f.call(f.wrk, "spaceman_tasks_list", nil, &tasks))
-	if len(tasks) != 1 {
+	must(t, f.call(f.ctrl, "spaceman_task_create", map[string]any{"view": "full", "title": "Do it", "ready": true, "priority": "high"}, &task))
+	var tasksPage struct {
+		Tasks []queue.Task `json:"tasks"`
+	}
+	must(t, f.call(f.wrk, "spaceman_tasks_list", nil, &tasksPage))
+	if tasks := tasksPage.Tasks; len(tasks) != 1 {
 		t.Fatalf("tasks %+v", tasks)
 	}
 	var sel queue.Selection
@@ -166,7 +175,7 @@ func TestInboxAndTasks(t *testing.T) {
 	must(t, err)
 	must(t, f.call(f.ctrl, "spaceman_task_set_status", map[string]any{"task_id": task.ID, "status": "running"}, nil))
 	code(t, f.call(f.wrk, "spaceman_task_set_status", map[string]any{"task_id": task.ID, "status": "done"}, nil), apperr.CodeForbidden)
-	must(t, f.call(f.wrk, "spaceman_task_set_status", map[string]any{"task_id": task.ID, "status": "review", "result": "Fixed in PR #12"}, &task))
+	must(t, f.call(f.wrk, "spaceman_task_set_status", map[string]any{"view": "full", "task_id": task.ID, "status": "review", "result": "Fixed in PR #12"}, &task))
 	if task.Status != "review" || task.Result != "Fixed in PR #12" {
 		t.Fatalf("review %+v", task)
 	}
@@ -179,7 +188,7 @@ func TestInboxAndTasks(t *testing.T) {
 	for kind, want := range map[string]string{KindDreamer: "dreamer", KindKB: "kb"} {
 		p := &fleet.RunPrincipal{RunID: "run_" + want, SpaceID: "spc_a", Kind: kind, Role: want, InstanceID: "ins_" + want}
 		var it inbox.Item
-		must(t, f.call(p, "spaceman_inbox_add", map[string]any{"title": "Finding from " + want, "body": "details"}, &it))
+		must(t, f.call(p, "spaceman_inbox_add", map[string]any{"view": "full", "title": "Finding from " + want, "body": "details"}, &it))
 		if it.SourceKind != want || it.SourceID != p.RunID {
 			t.Fatalf("%s item %+v", kind, it)
 		}
@@ -220,16 +229,19 @@ func TestAttachmentsAndHuman(t *testing.T) {
 		t.Fatal("dedup created a second action")
 	}
 	must(t, f.call(f.ctrl, "spaceman_human_ask", map[string]any{"type": "todo", "title": "Check the dashboard"}, nil))
-	var mine, all []human.Action
-	must(t, f.call(f.wrk, "spaceman_human_list", map[string]any{"pending": true}, &mine))
-	must(t, f.call(f.wrk, "spaceman_human_list", map[string]any{"all": true}, &all))
+	var minePage, allPage struct {
+		Actions []human.Action `json:"actions"`
+	}
+	must(t, f.call(f.wrk, "spaceman_human_list", map[string]any{"pending": true, "view": "full"}, &minePage))
+	must(t, f.call(f.wrk, "spaceman_human_list", map[string]any{"all": true}, &allPage))
+	mine, all := minePage.Actions, allPage.Actions
 	if len(mine) != 1 || len(all) != 2 || mine[0].RequesterRun != "run_w" || mine[0].ExpiresAt == nil {
 		t.Fatalf("mine %d all %d", len(mine), len(all))
 	}
 	var a human.Action
 	must(t, f.call(f.diag, "spaceman_human_get", map[string]any{"action_id": asked.ActionID}, &a))
 	code(t, f.call(f.diag, "spaceman_human_cancel", map[string]any{"action_id": asked.ActionID}, nil), apperr.CodeForbidden)
-	must(t, f.call(f.ctrl, "spaceman_human_cancel", map[string]any{"action_id": asked.ActionID, "reason": "not needed"}, &a))
+	must(t, f.call(f.ctrl, "spaceman_human_cancel", map[string]any{"view": "full", "action_id": asked.ActionID, "reason": "not needed"}, &a))
 	if a.Status != "cancelled" {
 		t.Fatalf("cancel %+v", a)
 	}
@@ -300,14 +312,14 @@ func TestUpstreamRouting(t *testing.T) {
 func TestIncidentTriggersFromTools(t *testing.T) {
 	f := newFx(t)
 	var item inbox.Item
-	must(t, f.call(f.wrk, "spaceman_inbox_add", map[string]any{"title": "Prod is on fire", "body": "details", "urgency": "urgent"}, &item))
+	must(t, f.call(f.wrk, "spaceman_inbox_add", map[string]any{"view": "full", "title": "Prod is on fire", "body": "details", "urgency": "urgent"}, &item))
 	var prop queue.Task
-	must(t, f.call(f.ctrl, "spaceman_task_create", map[string]any{"title": "Fire", "kind": "incident", "ready": true, "from_inbox_item": item.ID}, &prop))
+	must(t, f.call(f.ctrl, "spaceman_task_create", map[string]any{"view": "full", "title": "Fire", "kind": "incident", "ready": true, "from_inbox_item": item.ID}, &prop))
 	if prop.Kind != "ordinary" || prop.IncidentProposedBy != "worker" {
 		t.Fatalf("relayed worker incident %+v", prop)
 	}
 	var inc queue.Task
-	must(t, f.call(f.ctrl, "spaceman_task_create", map[string]any{"title": "Fire (control)", "kind": "incident", "ready": true}, &inc))
+	must(t, f.call(f.ctrl, "spaceman_task_create", map[string]any{"view": "full", "title": "Fire (control)", "kind": "incident", "ready": true}, &inc))
 	if inc.Kind != "incident" || inc.IncidentTrigger != "control" {
 		t.Fatalf("control incident %+v", inc)
 	}
@@ -320,7 +332,7 @@ func TestWorkerInboxDedupScopedToRole(t *testing.T) {
 	f := newFx(t)
 	add := func(p *fleet.RunPrincipal) inbox.Item {
 		var it inbox.Item
-		must(t, f.call(p, "spaceman_inbox_add", map[string]any{"title": "Finding", "body": "details", "dedup_key": "finding-1"}, &it))
+		must(t, f.call(p, "spaceman_inbox_add", map[string]any{"view": "full", "title": "Finding", "body": "details", "dedup_key": "finding-1"}, &it))
 		return it
 	}
 	a := add(f.wrk)
@@ -356,14 +368,14 @@ func TestWorkerInboxDedupKeyEffectiveLimit(t *testing.T) {
 func TestControlDirectDone(t *testing.T) {
 	f := newFx(t)
 	var task queue.Task
-	must(t, f.call(f.ctrl, "spaceman_task_create", map[string]any{"title": "Control did it", "ready": true}, &task))
+	must(t, f.call(f.ctrl, "spaceman_task_create", map[string]any{"view": "full", "title": "Control did it", "ready": true}, &task))
 	_, err := f.d.Queue.Update(f.ctx, audit.System, "spc_a", task.ID, task.Version, queue.UpdateInput{Title: task.Title, Priority: task.Priority, AssigneeRun: f.wrk.RunID})
 	must(t, err)
 	// A worker cannot close it, assigned or not.
 	code(t, f.call(f.wrk, "spaceman_task_set_status", map[string]any{"task_id": task.ID, "status": "done", "result": "mine"}, nil), apperr.CodeForbidden)
 
 	var plain queue.Task
-	must(t, f.call(f.ctrl, "spaceman_task_create", map[string]any{"title": "Plain", "ready": true}, &plain))
+	must(t, f.call(f.ctrl, "spaceman_task_create", map[string]any{"view": "full", "title": "Plain", "ready": true}, &plain))
 	code(t, f.call(f.wrk, "spaceman_task_set_status", map[string]any{"task_id": plain.ID, "status": "done", "result": "mine"}, nil), apperr.CodeForbidden)
 	if got, err := f.d.Queue.Get(f.ctx, "spc_a", plain.ID); err != nil || got.Status != queue.Ready {
 		t.Fatalf("worker attempt changed the task: %+v %v", got, err)
@@ -371,7 +383,7 @@ func TestControlDirectDone(t *testing.T) {
 	// Control: a result is required, then the task is done.
 	code(t, f.call(f.ctrl, "spaceman_task_set_status", map[string]any{"task_id": plain.ID, "status": "done"}, nil), apperr.CodeInvalid)
 	var done queue.Task
-	must(t, f.call(f.ctrl, "spaceman_task_set_status", map[string]any{"task_id": plain.ID, "status": "done", "result": "did it myself"}, &done))
+	must(t, f.call(f.ctrl, "spaceman_task_set_status", map[string]any{"view": "full", "task_id": plain.ID, "status": "done", "result": "did it myself"}, &done))
 	if done.Status != queue.Done || done.Result != "did it myself" {
 		t.Fatalf("direct done %+v", done)
 	}

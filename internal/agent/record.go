@@ -116,7 +116,7 @@ func (a *Agent) record(ctx context.Context, row runRow, sizes <-chan [2]int) {
 	defer s.settle(ctx, flush.C)
 	first := w.Seq() == 0
 	cols, rows := 0, 0
-	for attempt := 0; attempt < 20 && ctx.Err() == nil; attempt++ {
+	for attempt := 0; attempt < 20 && ctx.Err() == nil; attempt++ { // a core that is away does not count
 		if a.beforeRecordAttach != nil {
 			a.beforeRecordAttach(row.RunID)
 		}
@@ -128,6 +128,15 @@ func (a *Agent) record(ctx context.Context, row runRow, sizes <-chan [2]int) {
 			}
 			if errors.Is(err, runner.ErrNotFound) {
 				return
+			}
+			if errors.Is(err, runner.ErrUnavailable) {
+				// herdr-core restarts: the program runs on, so the recorder waits for the core however long it takes.
+				attempt--
+				select {
+				case <-ctx.Done():
+				case <-time.After(coreRetry):
+				}
+				continue
 			}
 			log.Warn("attach for recording", obs.Err(err))
 			select {
@@ -327,7 +336,7 @@ func (s *recShipper) finishedUnattached(ctx context.Context, first bool) {
 	if s.w.Closed() || s.a.closeWasNumbered(s.row.RunID) {
 		return // an earlier recorder already ended it: a second gap and close would leave a stray segment
 	}
-	p, err := s.a.o.Runner.Get(ctx, s.row.TerminalID)
+	p, err := s.a.getCore(ctx, s.row.TerminalID)
 	if err != nil {
 		s.a.log.Warn("read the finished terminal for its recording", slog.String(obs.FieldRunID, s.row.RunID), obs.Err(err))
 		return
@@ -448,6 +457,9 @@ func (a *Agent) ship(ctx context.Context, conn *websocket.Conn, runID, spaceID s
 	}
 	at := 0
 	for _, part := range shipParts(raws, shipChunkBytes) {
+		if a.isRecordingGone(runID) {
+			return nil // central said it will never store the run's recording (ADR-0114)
+		}
 		at += len(part)
 		// Counted as sent before the write: a sweep that looks meanwhile must not take the run for clean while this
 		// part could still be lost with its connection.
@@ -495,6 +507,10 @@ const (
 // It never blocks on a pass or a send of another run.
 func (a *Agent) shipLive(ctx context.Context, runID, spaceID string, recs []recording.Record) {
 	a.mu.Lock()
+	if a.recordingGone[runID] {
+		a.mu.Unlock()
+		return // central will never store it (ADR-0114): the local recording keeps it
+	}
 	conn := a.conn
 	wait := !a.connected || conn == nil || a.unshipped[runID] || a.catching && !a.caughtUp[runID]
 	if wait {
@@ -514,6 +530,9 @@ func (a *Agent) shipLive(ctx context.Context, runID, spaceID string, recs []reco
 }
 
 func (a *Agent) holdLocked(runID string, recs []recording.Record) {
+	if a.recordingGone[runID] {
+		return
+	}
 	if a.held == nil {
 		a.held = map[string]*heldRecords{}
 	}
@@ -572,7 +591,12 @@ func (a *Agent) markUnshipped(runID string) {
 	a.mu.Unlock()
 }
 
+// markUnshippedLocked marks a run for the catch-up pass; never a run central will not store (ADR-0114), which would keep
+// the pass sweeping for ever.
 func (a *Agent) markUnshippedLocked(runID string) {
+	if a.recordingGone[runID] {
+		return
+	}
 	if a.unshipped == nil {
 		a.unshipped = map[string]bool{}
 	}
@@ -599,6 +623,24 @@ func (a *Agent) startCatchUp() {
 	if start {
 		a.goTrack(a.catchUpRecordings)
 	}
+}
+
+// catchUpRunAgainLocked asks the catch-up pass to catch up one run again on the current connection (its acknowledgement
+// was lowered; the caller marked it unshipped), without making the other runs wait again: true when the caller must
+// start a pass. Unlike startCatchUpLocked it keeps what the pass caught up on this connection, which a lowering of
+// another run does not change. Before, every lowering marked every run not caught up: a central that answered hundreds
+// of runs with 0 (deleted recordings, after an outage) held the live runs' output back until each sweep reached them
+// again, for tens of minutes. A running pass serves the marked run before its next run (catchUpWaiting) or in another
+// sweep (it sweeps again while a run is marked).
+func (a *Agent) catchUpRunAgainLocked(runID string) bool {
+	delete(a.caughtUp, runID)
+	if a.catching {
+		a.wakeCatchUpLocked()
+		return false
+	}
+	a.catchUpConn, a.catchUpCtx = a.conn, a.connCtx
+	a.catching = true
+	return true
 }
 
 // startCatchUpLocked asks for a catch-up pass on the current connection: true when the caller must start it, false
@@ -701,6 +743,9 @@ func (a *Agent) catchUpSweep(ctx context.Context, conn *websocket.Conn, gen uint
 			return err
 		}
 		if served[r.RunID] {
+			continue
+		}
+		if a.isRecordingGone(r.RunID) {
 			continue
 		}
 		a.restoreAck(r.RunID)
@@ -846,8 +891,11 @@ func (a *Agent) catchUpRun(ctx context.Context, conn *websocket.Conn, gen uint64
 	send := func(recs []recording.Record) error {
 		for start := 0; start < len(recs); start += 256 {
 			a.mu.Lock()
-			lowered := loweredLocked()
+			lowered, gone := loweredLocked(), a.recordingGone[r.RunID]
 			a.mu.Unlock()
+			if gone {
+				return nil // central said meanwhile it will never store the run: nothing more is read, sent or paced
+			}
 			if lowered {
 				return errLowered
 			}
@@ -906,6 +954,9 @@ func (a *Agent) catchUpRun(ctx context.Context, conn *websocket.Conn, gen uint64
 		return nil
 	} else if err != nil {
 		return err
+	}
+	if a.isRecordingGone(r.RunID) {
+		return nil // the answer said central will never store it (recordingGoneLocked cleared its marks)
 	}
 	restart := true
 	for {
@@ -1045,6 +1096,9 @@ func paceCatchUp(ctx context.Context, began time.Time, sent int64, others func()
 func (a *Agent) putBack(runID string, recs []recording.Record, from uint64, lost bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.recordingGone[runID] {
+		return // central will never store it (ADR-0114): kept back, it would stay pending for ever
+	}
 	back := &heldRecords{lost: lost}
 	var older []recording.Record
 	for _, r := range recs {
@@ -1082,6 +1136,17 @@ func (a *Agent) ackedSeq(runID string) uint64 {
 // the restored value (seqFloor): a jump is a gap, a reused number would be dropped (ADR-0097, addendum). Later
 // acknowledgements only ever raise it: one older than another arrives on the same connection behind it.
 func (a *Agent) recordingAck(ack proto.RecordingAck) {
+	if ack.Gone != "" {
+		a.mu.Lock()
+		first := a.recordingGoneLocked(ack.RunID)
+		a.mu.Unlock()
+		if first {
+			a.log.Debug("central will not store this run's recording: it is no longer shipped", slog.String(obs.FieldRunID, ack.RunID),
+				slog.String("reason", ack.Gone))
+			a.countGoneRecording()
+		}
+		return
+	}
 	a.mu.Lock()
 	if a.acked == nil {
 		a.acked = map[string]uint64{}
@@ -1114,7 +1179,7 @@ func (a *Agent) recordingAck(ack proto.RecordingAck) {
 		}
 		a.lowers[ack.RunID]++
 		a.markUnshippedLocked(ack.RunID)
-		start = a.connected && a.startCatchUpLocked()
+		start = a.connected && a.catchUpRunAgainLocked(ack.RunID)
 	case advanced:
 		a.acked[ack.RunID] = ack.Seq
 	}
@@ -1129,6 +1194,65 @@ func (a *Agent) recordingAck(ack proto.RecordingAck) {
 	if start {
 		a.goTrack(a.catchUpRecordings)
 	}
+}
+
+// goneSummaryQuiet is how long no further run must be refused before the runs counted so far are summed up in one line.
+var goneSummaryQuiet = 10 * time.Second
+
+// countGoneRecording counts one run central will not store a recording of. After a start central says so for every old
+// run, one answer at a time, so they are summed up in one info line once the answers stop (each is a debug line).
+func (a *Agent) countGoneRecording() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.goneUnlogged++
+	if a.goneSummary == nil {
+		a.goneSummary = time.AfterFunc(goneSummaryQuiet, a.logGoneRecordings)
+		return
+	}
+	a.goneSummary.Reset(goneSummaryQuiet)
+}
+
+// logGoneRecordings writes the summary line of the runs counted since the last one.
+func (a *Agent) logGoneRecordings() {
+	a.mu.Lock()
+	n := a.goneUnlogged
+	a.goneUnlogged = 0
+	a.mu.Unlock()
+	if n > 0 {
+		a.log.Info("central will not store the recordings of some runs: they are no longer shipped", slog.Int("runs", n))
+	}
+}
+
+// recordingGoneLocked takes central's word that it will never store the run's recording (ADR-0114): the run is no
+// longer shipped, probed or swept, what was kept back for it is dropped (the local recording keeps it), and its
+// sequence counts as known so its recorder numbers its records into the local recording without waiting. It wakes the
+// catch-up pass, which may be sleeping its backoff for this run alone. It reports whether the run was not marked before.
+func (a *Agent) recordingGoneLocked(runID string) bool {
+	if a.recordingGone[runID] {
+		return false
+	}
+	if a.recordingGone == nil {
+		a.recordingGone = map[string]bool{}
+	}
+	a.recordingGone[runID] = true
+	if a.seqKnown == nil {
+		a.seqKnown = map[string]bool{}
+	}
+	a.seqKnown[runID] = true
+	delete(a.unshipped, runID)
+	delete(a.held, runID)
+	delete(a.restored, runID)
+	if a.catching {
+		a.wakeCatchUpLocked()
+	}
+	return true
+}
+
+// isRecordingGone reports whether central said it will never store the run's recording.
+func (a *Agent) isRecordingGone(runID string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.recordingGone[runID]
 }
 
 // uncomparedRecording marks the recording of a run this process did not launch (its sequence at central is not known
@@ -1182,9 +1306,9 @@ func (a *Agent) probeSeq(ctx context.Context, row runRow, g *seqGate) {
 		return
 	}
 	a.mu.Lock()
-	conn, up := a.conn, a.connected
+	conn, up, gone := a.conn, a.connected, a.recordingGone[row.RunID]
 	a.mu.Unlock()
-	if !up || conn == nil {
+	if !up || conn == nil || gone {
 		return
 	}
 	g.probed = now

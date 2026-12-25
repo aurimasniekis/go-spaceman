@@ -30,16 +30,36 @@ func pruneAgent(t *testing.T, dir string) *Agent {
 	return a
 }
 
+// seededRun is a run for seedRuns: journaled in state, last updated age ago.
+type seededRun struct {
+	id, state string
+	age       time.Duration
+}
+
 // seedRun journals a run in state, last updated age ago.
 func seedRun(t *testing.T, a *Agent, id, state string, age time.Duration) {
 	t.Helper()
+	seedRuns(t, a, seededRun{id, state, age})
+}
+
+// seedRuns journals the runs in one write transaction, each the way seedRun does (the same row insertRun writes, then
+// its state, terminal and last update). A transaction per run made seeding thousands of runs cost seconds under -race.
+func seedRuns(t *testing.T, a *Agent, runs ...seededRun) {
+	t.Helper()
 	ctx := context.Background()
-	if err := a.j.insertRun(ctx, runRow{RunID: id, SpaceID: "spc_1", Generation: 1, Kind: "worker", Role: "r", Harness: harness.KindClaude, InstanceID: "ins_1", TerminalName: "t_" + id}); err != nil {
-		t.Fatal(err)
-	}
 	err := a.j.s.W().TxNamed(ctx, "test.seed", func(tx *store.Tx) error {
-		_, err := tx.SQL.ExecContext(ctx, `UPDATE runs SET state = ?, terminal_id = ?, updated_at = ? WHERE run_id = ?`, state, "term_"+id, a.now().Add(-age).UnixMicro(), id)
-		return err
+		stmt, err := tx.SQL.PrepareContext(ctx, `INSERT INTO runs (run_id, space_id, generation, kind, role, harness, instance_id, terminal_name, desired, state,
+			terminal_id, session_id, created_at, updated_at) VALUES (?, 'spc_1', 1, 'worker', 'r', ?, 'ins_1', ?, 'running', ?, ?, '', ?, ?)`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for _, r := range runs {
+			if _, err := stmt.ExecContext(ctx, r.id, harness.KindClaude, "t_"+r.id, r.state, "term_"+r.id, tx.NowMicros(), a.now().Add(-r.age).UnixMicro()); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -74,12 +94,15 @@ const day = 24 * time.Hour
 func TestHelloBoundedByLiveAndRecentRuns(t *testing.T) {
 	a := pruneAgent(t, t.TempDir())
 	ctx := context.Background()
+	var runs []seededRun
 	for i := range 2500 {
-		seedRun(t, a, fmt.Sprintf("run_old_%04d", i), proto.RunExited, 3*day+time.Duration(i)*time.Minute)
+		runs = append(runs, seededRun{fmt.Sprintf("run_old_%04d", i), proto.RunExited, 3*day + time.Duration(i)*time.Minute})
 	}
-	seedRun(t, a, "run_live", proto.RunRunning, 5*day)
-	seedRun(t, a, "run_adopt", proto.RunStarting, 40*day)
-	seedRun(t, a, "run_recent", proto.RunFailed, time.Hour)
+	runs = append(runs,
+		seededRun{"run_live", proto.RunRunning, 5 * day},
+		seededRun{"run_adopt", proto.RunStarting, 40 * day},
+		seededRun{"run_recent", proto.RunFailed, time.Hour})
+	seedRuns(t, a, runs...)
 
 	hello, follow, err := a.helloRuns(ctx)
 	if err != nil {

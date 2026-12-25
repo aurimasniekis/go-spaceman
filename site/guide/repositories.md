@@ -178,19 +178,63 @@ Worktrees are removed only when control (or a person's tool call) asks. Control 
   because the node's report carries no folder times.
 - `spaceman_worktree_remove` removes one worktree. SpaceMan first declines a worktree a live run holds (`live_run`), then asks
   the space's node (node protocol 1.16 or later; an older node is refused with an upgrade hint). The node removes it only
-  when the worktree has no change of its own, its HEAD is on the remote after a fresh fetch, no run uses it and it lies directly
+  when the worktree has no change of its own, its HEAD is on the remote (the remote's own branch list, read for each removal, after a fetch that removals of the same repository share for a minute) or is the [head of a merged pull request](#squash-merged-pull-requests), no run uses it and it lies directly
   inside `worktrees/`; otherwise it refuses with a code (`invalid`, `outside`, `not_worktree`, `locked`, `no_remote`,
   `fetch_failed`, `live_run`, `dirty`, `untracked`, `unpushed`, `git_error`) that is passed on unchanged. Nothing forces a
   removal and the branch is kept. An answer that takes longer than a minute comes back `pending` with a `command_id`.
 - `spaceman_worktrees_prune` tries the worktrees of finished work (every task of the owning run done or cancelled and the run ended, optionally
   at least `older_than_days` after the later of the run's end and the tasks' latest finish time), oldest first, up to `limit` (default 10, at most 25), each through the same safe path.
-  It only lists them unless `apply` is set. Unowned worktrees and those of failed or open tasks are never picked. There is no
-  separate node command that only forgets stale worktree entries: the node already does that after every removal.
+  It only lists them unless `apply` is set. Unowned worktrees and those of failed or open tasks are never picked. A removal
+  runs `git worktree remove` for that one worktree and never `git worktree prune`, which would also drop git's entry of a
+  worktree moved by hand (its index and any detached commit). Stale entries of other worktrees deleted by hand stay until
+  git's own housekeeping prunes them.
+  Repeated calls work through the finished worktrees: one whose removal is still on its way is not picked again (an accepted
+  removal the node never answers is given up after 30 minutes), one the node refused at its current HEAD is tried after the
+  ones never refused (the longest since its refusal first), and one whose folder is already gone counts as removed (with a
+  node agent that has this change; an older one answers a refusal or an error). git's entry for it goes too, unless it
+  holds something (next point); then the removal is refused and says what. It also refuses one that git says was moved or
+  locked, whose renamed folder is still in `worktrees/`, or that a live run uses.
+- A launch whose worktree folder is gone or empty drops git's entry for that one folder and checks the branch out again. A
+  folder moved by hand looks the same as a deleted one, so the launch fails instead, and nothing changes, when the entry
+  is locked, has staged changes, holds a merge, rebase, cherry-pick, revert or bisect in progress or a commit that no
+  branch or tag contains, or when SpaceMan can't be sure. The error says which: move the folder back, or, when nothing of
+  it is needed, run the `git worktree remove` it names. Don't use git in a worktree folder that you moved out of
+  `worktrees/` once its branch was launched again: it shares its state with the new checkout.
+- A launch also fails when the worktree's folder has files but no `.git` file (move them out and delete the folder), and
+  while its branch is checked out in another worktree. If that one's folder is gone, the error says so: remove that
+  worktree with `spaceman_worktree_remove`, then launch again.
 
 With more than 1000 runs in a space, a worktree whose owning run ended outside the newest 1000 is listed as unowned. That fails
 safe: an unowned worktree is never picked by the prune tool.
 
 Every request and every answer is an audit event of the target `worktree_removal` (the command ID).
+
+### Squash-merged pull requests
+
+After a squash or rebase merge with the branch deleted, a worktree's own commits are on no branch of the remote. Such a
+worktree still counts as pushed when its HEAD is **exactly** the head commit of a **merged** pull request of that
+repository. SpaceMan needs both of these, and the result's `reason` then names the pull request:
+
+- **An event says it was merged.** Git alone can't tell a merged pull request from a closed one, so the space needs a
+  subscription that delivers its pull requests' `closed` events, such as the `github-pull-request` template
+  ([Events and subscriptions](./events)). SpaceMan keeps the head commit of each merged pull request for a year.
+- **The remote still has the commit.** For each removal the node asks the repository's configured URL for
+  `refs/pull/<number>/head`, with the Git access it already has. GitHub keeps that ref after the branch is deleted, so the
+  work can be fetched again.
+
+Otherwise the worktree is refused as `unpushed`, as before: a commit on top of the merged head, a worktree behind the
+merged head (for example after **Update branch** on GitHub added a commit there), a pull request closed
+without a merge, one of another repository or a fork, no event, a remote that can't be asked, or a node agent that is too
+old. The repository's URL must name the same host, owner and name as the events, so after a rename on GitHub update the URL.
+Changed or untracked files and live runs are refused whether or not the pull request was merged.
+
+For pull requests merged before SpaceMan recorded them, replay the subscription (**Cursor → Replay…**, without fresh
+items): it adds the merges the event stream still holds and creates no second inbox item for an event that already has one.
+
+If central is upgraded first, finish upgrading the node agents before you replay the subscription. A replay
+doesn't renew merges already recorded, so a worktree that an older agent refused after its merge was recorded stays in the
+refused group (tried last and left out of the cleanup message) until it is removed or that refusal ages out. It can still
+be removed.
 
 ### The lifecycle of a worktree
 

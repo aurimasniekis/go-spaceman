@@ -17,6 +17,8 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 state="$root/web/.e2e-stack"
+# As in scripts/e2e.sh: the runs that specs leave live must not use up the node's capacity.
+export SM_DEV_CAPACITY=${SM_DEV_CAPACITY:-64}
 stack="$root/scripts/dev-stack.sh"
 
 alive() { [[ -f "$state" ]] && d=$(<"$state") && [[ -f "$d/central.pid" ]] && kill -0 "$(<"$d/central.pid")" 2>/dev/null; }

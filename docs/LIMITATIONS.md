@@ -54,6 +54,36 @@
 - **Definitions are edited as JSON.** A custom definition (in the subscribe dialog) and a template draft are written as
   JSON text, checked as you type and by the server, with a sample-event preview; there is no field-by-field visual
   editor (SM-EVT-017).
+- **A pull request wait for `closed` or `merged` can be answered from a stale close.** The wait is answered from the
+  stored fact when it is created, and its coverage needs only `pull_request.closed`. When no subscription of the space
+  also delivers `pull_request.reopened`, a reopen is never seen and the fact stays `closed` for its 72 hours of
+  retention, so a new wait is answered at once from a close that a reopen has undone (ADR-0123).
+
+## Event waits (ADR-0123)
+
+- **No GitHub query.** SpaceMan holds no GitHub credentials and never asks GitHub. A state it never received (an event
+  older than the 72-hour retention of facts, or a core NATS message that was lost) is unknown: the wait runs to its
+  timeout, and the timeout result says what was seen.
+- **Facts are kept 72 hours.** A wait pinned to a commit or a run, and a wait for a pull request's `merged` or `closed`
+  state, is answered from the stored facts when it is created. Other waits see only events first received after they
+  were created.
+- **Re-runs need a flag or the progress template.** The default workflow template sees only completions. A re-run is
+  waited for with `min_attempt` (with `run_id`), with `fresh` (a re-run that completed before the call is not counted,
+  and the wait runs to its timeout), or with the `github-workflow-run-progress` template. A check suite has no attempt
+  number, so `fresh` counts only a completion first received after the call.
+- **Workflow names are not unique, and required checks are unknown.** Use the workflow file path (`.github/workflows/ci.yml`)
+  in `workflows`. SpaceMan does not know which checks a branch requires, so "all CI green" is only as complete as the
+  workflows the agent names.
+- **Core subscriptions can miss events.** A lost core NATS message is not replayed, so a wait on it times out.
+- **A waiting run keeps its slot.** It is not parked, so it holds one of its space's concurrent run slots until the event
+  or the timeout (at most `event_wait_max_minutes`).
+- **The stuck check's idle-failure trigger is held back while a run waits.** An account failure during the wait can go
+  unflagged until the wait's timeout.
+- **A sleeping knowledge-base session reads its results late.** Nothing wakes a sleeping session for a message, so a result
+  for it stays unread until the session wakes with its next request. If the session closes first, the unread result moves
+  to control.
+- **No live evidence yet.** The waits are tested with event fixtures and an in-process Pulse server. No live run against
+  a pulsed or GitHub has been done, so SM-EVT-020 has no real evidence.
 
 ## Event publication
 - **Off by default; nothing is back-filled.** Events of a period with `events.outbound.enabled: false` are never
@@ -80,12 +110,15 @@
   after the first refresh. The copy stays on the node (0600, readable by the agent's user and root) and is not removed
   when the account is deleted. A real ChatGPT login has not been used: the layout was verified with codex-cli 0.166.0
   using an API-key file (ADR-0053, SM-ACCT-002).
+- **Resuming a Codex run is not verified with a real Codex.** The node reads the session ID from the rollout file whose format was
+  read from Codex's source (`docs/contracts/harnesses.md`). If a version writes it differently, the run comes back in a fresh
+  session and is told so.
 - **No real Codex run on an OpenAI account yet.** There is no Codex or OpenAI credential to run with. Real codex-cli
   0.166.0 runs through SpaceMan were made only against Harbor Pilot `serve --demo` with synthetic upstreams
   (`TestRealHarborPilotGatewayRuns`, 2026-11-08). They show the launch through the shim, a model turn and a second
   prompt by safe input, but not an API-key or ChatGPT login.
 - **Claude first-run keys are observed, not documented.** SpaceMan seeds `.claude.json` keys seen in Claude Code
-  2.1.316 (ADR-0021); a Claude Code upgrade must be re-checked with the opt-in real suite.
+  2.1.316 (ADR-0021); the `lspRecommendationDisabled` seed was read from the 2.1.336 binary, not run against a live dialog; a Claude Code upgrade must be re-checked with the opt-in real suite.
 
 ## Harness distribution
 - **Managed Claude Code is opt-in.** With `harness.claude.manage` off (the default) a run executes whatever `claude`
@@ -223,6 +256,10 @@
 - **Cost figures are the harness's own estimates** at list prices; SpaceMan has no price list and cannot enforce
   spending limits from usage that arrives after the fact. Budgets (ADR-0036) warn and stop new runs once reported usage
   passes them; runs already started can go past a budget, and runs with unknown usage are not counted.
+- **A final usage report can still be lost** when the node agent dies between the run's end and journaling it, and is
+  given up after 30 days without central's acknowledgement. A late one is booked in the hour it arrives, so hourly
+  series can show a run's last growth late; totals are right. Runs that ended before protocol minor 18 are not
+  backfilled (ADR-0113).
 
 ## Limits and schedules
 - **Budgets are windows over runs started in the last 24 hours**, not calendar days or billing periods.
@@ -237,6 +274,28 @@
 - **Terraform manages limits and schedules** (`spaceman_space_limits`, `spaceman_space_queue_policy`,
   `spaceman_schedule`, ADR-0041); the queue policy has no `If-Match` in the API (see Terraform provider below).
 - **Transcripts are uploaded after a run ends**, up to 64 MiB (longer ones keep their start).
+
+## Ended instances' folders (ADR-0126)
+- **A folder with a transcript over 64 MiB is never deleted.** Central keeps only the start of such a transcript, so the
+  node's copy is the only full one. The node agent keeps the instance's whole folder, whatever `instance_retention` says,
+  until someone removes it by hand.
+- **Codex instances' folders are never deleted.** Codex sessions are not uploaded.
+- **A session with transcripts in two project folders keeps the instance's folder.** Central names a stored session and its
+  size, not the file it got, so the node can't tell which of the two it holds.
+- **Old auto memory can go with the folder.** Before ADR-0068, Claude Code kept an instance's auto memory in the instance
+  folder (`claude/projects/*/memory`). It is copied to `<data_dir>/automemory` at the instance's next launch, so an
+  instance last run before ADR-0068 has no copy, and its auto memory is deleted with the folder.
+- **Subagent transcripts are deleted with the folder.** SpaceMan uploads a session's own transcript, not the files Claude
+  Code keeps for its subagents, so those exist only on the node until the folder goes.
+- **A deleted instance's conversation can't be resumed.** A launch that names the instance starts with a new folder.
+- **A scheduled dream that never gets to a transcript holds its folder.** While the node's journal has the instance's
+  runs (`journal_retention`), a folder waits until every enabled dream configuration on a schedule that reads the role has
+  read it to the end. A configuration that only runs by hand holds nothing.
+- **Folders central knows nothing of stay**, for example those of runs newer than a restored backup, and so do those of a
+  space that moved away or was deleted.
+- **It needs both sides.** With an older central, or while central is not reachable, nothing is deleted.
+- **Non-Linux nodes have no I/O priority**; the deletion is only slowed by its entry rate.
+- **Simulated evidence only.** In-process central and agent with a fake runner; not yet run on a real node.
 
 ## Usage limits
 Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004..006):
@@ -265,6 +324,10 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
 - **More than half of subscription waits have no reset time.** Claude Code's wrap-up path names neither the reset nor
   the kind, so such a hold is probed (one launch after 1 h, then 2 h, 4 h …, at most every keep-alive) and a parked run
   is resumed by that probe, possibly hours after the real reset.
+- **A live run is parked 10 minutes after its known reset if the limit is still open.** The grace is fixed. A run that
+  Claude Code's auto-continue did not wake is then stopped and resumed from its session; SpaceMan never types
+  "continue" into it. A reset reported late or wrongly can park a run that would have continued by itself, which the
+  resume undoes within minutes.
 - **A run's transcript can hold its account.** The transcript is untrusted. A forged record can hold an account for at
   most 8 days (the clamp), in every space bound to it; any progress on the account and an operator's clear end it.
 - **Model-specific weekly limits hold the whole account**, for every model, not only the exhausted one.
@@ -283,18 +346,64 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
 - **Pool order ignores utilisation.** The resolver orders by priority, then the fewest live runs, then binding order. The
   windows are recorded and shown, and the headroom gate can refuse an account, but they don't rank the pool.
 - **Claude Code only.** Codex runs are not moved; a Codex run at its limit waits as before.
+- **A wider pool is picked up at once, simulated only.** Binding an account, enabling it, adding it to a role's pool,
+  changing the pool's order, clearing a hold, or turning failover on (or loosening a switch limit) re-checks the space's limited runs right away (with failover on): a
+  parked run resumes on the new account and a run kept alive at its limit moves to it. Each pass handles at most 50
+  waits and 50 runs per space; the rest wait for their own resume time. A hold that resets on its own is still found by
+  the wait's resume time, not by this check. The check runs once, after the commit: if it fails (a store error, a restart
+  in between), it is logged and not retried, and the next pool change, or the wait's own time, picks the runs up.
+  Tested with a fake clock and a scripted node only.
+- **A woken wait spends no switch budget.** A wait that a wider pool wakes resumes on another account without writing an
+  `account_switches` row, so it doesn't count against the daily switch budget (as pool-exhausted resumes already don't).
+  The budget is still checked before the wait is woken.
 - **Switch-back is simulated only (ADR-0105).** A run a usage limit moved goes back to its original account after the
   reset, at an idle point (`usage_limit_switch_back`, on by default). Tested with a fake harness, a scripted node and a
   fake clock; real two-account evidence is K-17. It costs a restart and an uncached first request, and an idle point
   reported just before the program starts another turn can still have that turn interrupted by the stop. A run an
   operator moved, a run through Harbor Pilot and a run at a dialog or under takeover are never moved back; one
-  switch-back per instance in 6 hours.
+  switch-back per instance in 6 hours. A run that failover put on a stand-in account at its launch counts too, and
+  SpaceMan's own restarts and resumes start on the home account when it can take them (ADR-0118). The home account is
+  found from the instance's last 25 runs on the stand-in: a control pinned on a stand-in by v0.1.23 or earlier with
+  older evidence stays there until its next limit or an operator's relaunch. The same 25 runs bound the check for a
+  person's launch on the stand-in after a switch to it (`namedSince`): a named launch more than 25 of the instance's runs
+  old is not seen, so the switch's origin counts as home again and a restart can go there.
+- **Worker auto-stop is a time guess (ADR-0120).** A handed-back worker run idle at its prompt is stopped after
+  `worker_stop_after_handback_minutes` (5 by default). The idle notion is the hand-back check's, so a program that
+  reports plain idle while background work it started still runs can be stopped (the interrupt ends that work); set the
+  limit to 0 for a space where workers do that. Workers whose task is in review are stopped too (deliberate,
+  operator-approved). A reviewer that wants to talk to the worker after hand-back must do it within the time or launch a
+  worker again. Timers are in memory, so a restart of central starts every clock over. Simulated evidence only (fake
+  clock, scripted node). A race remains: a notice or message typed into the worker between stopFinished's re-read and
+  StopRun (or just before, while the run still reports idle at the same turn) is interrupted by the stop.
 - **A move ends the old process.** Background shells and subagents end with it, and the new run's prompt cache starts
   cold (an extra uncached request).
 - **A move can misattribute the last tokens of the old run.** A report that is lost or late is booked with the next
   run's report (the account after the move); tokens are counted once, but to the wrong account.
 - **Subscription accounts are the case covered.** The status line reports windows for subscription accounts; an
   account that reports none shows unknown use.
+- **A refused account is held and the run moved, simulated only (ADR-0111, K-18).** A run whose turn stops with
+  `authentication_failed`, `oauth_org_not_allowed`, `account_on_hold` or `billing_error` holds its account and is moved
+  to another account of its pool (failover on). No such error has been seen on a SpaceMan run: everything is tested with
+  scripted node reports, fake accounts and a fake clock. A run that reports the class for itself (the report is the
+  run's own) can hold the account it is on for up to 6 hours in every space and move itself within its pool and the
+  daily switch budget, then forge again on the new account: up to `usage_limit_switch_max_per_day` + 1 accounts of its
+  pool per instance and day, held again after each expiry while it runs (THREAT_MODEL T-63). A refused run that could
+  not move stays idle; a pool that widens later doesn't re-check it (control is told, and relaunching moves it); a
+  refused run parked without an account is woken by a wider pool. A hold ends on another run's evidence only at that
+  run's next turn start, at least 30 s after a clean turn; a StopFailure class that is lost on the way (bridge down, node
+  restarted) makes a failed turn of a never-refused run look clean. If Claude Code exits after such an error instead of staying idle, the armed switch is
+  cancelled with the run and the run is not resumed elsewhere (the hold still protects other launches).
+- **Transient API errors get a retry prompt (ADR-0111, ADR-0128, K-18).** A run stopped at `overloaded` or
+  `server_error` gets one fixed prompt after `usage_limit_failure_retry_after_minutes`, at most two per episode, then
+  control is told. That a typed prompt starts a new turn is verified live against a scripted API only, not after a
+  provider's real error. The job reads at most 200 runs per round; a run whose prompt is refused waits the full time again,
+  and after three refusals by its node control is told. A prompt the node can't tell was delivered counts as sent and is
+  not repeated. Message notices a node refuses at such a run go on once an hour after the third refusal, until its next turn.
+- **An older node agent never types into a run stopped at an error (ADR-0128).** An agent up to v0.1.30 refuses the retry prompt
+  and every message notice there. Central notices the refusals and tells control, but only upgrading the agent lets the
+  prompt and the messages reach the run.
+- **Only the status kind `auth` marks a run stopped by a 401 (ADR-0128).** It waits at Claude Code's sign-in prompt, where
+  SpaceMan types nothing. A harness that reports a 401 in another way is not noticed.
 - **Pool-exhausted notices can be late.** A space at its open-action cap, or a crash in between, raises the notice
   later, within the hour; it is dropped once its window passes, never raised for a reset in
   the past.
@@ -302,6 +411,22 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   available through the API and the CLI.
 - **Harbor Pilot routing per role isn't built.** Harbor Pilot is for third-party models only; no role is routed through
   it to pick a cheaper model.
+
+## Disk usage (ADR-0121)
+- **Figures are up to one interval old.** The default interval is one hour, plus the scan time, so nothing is live. Central keeps only the latest report per node, and a lost report is replaced by the next scan. A measurement older than three intervals, or from a disconnected node, is marked stale.
+- **Hard links count once, for the first space walked.** A file linked from two spaces counts under the first place the walk reaches: space folders in name order, then memory, auto memory, runs, `tmp`, and the node's own folders. The other space shows less.
+- **Scratch folders in `tmp/` match by key, not by owner.** A Claude Code scratch folder counts for a space only when its project key matches exactly one space folder; otherwise it is node-level `tmp`. Keys are not always decodable to a path, so a match is a best guess.
+- **Allocated bytes, not apparent size.** A sparse or compressed file shows the space it takes on disk.
+- **A file moved during a scan may be counted twice or not at all.** The walk takes no snapshot.
+- **Incomplete figures are lower bounds, not guesses.** A scan that exceeds `disk_usage.budget` (default 10 minutes, about 12 million entries at the default rate cap), meets an unreadable folder, or hits a memory cap marks the affected categories incomplete. A tree larger than the budget stays incomplete on every scan until the budget or the rate cap is raised.
+- **Walk memory grows with folder depth.** The walk keeps one frame per folder level, a few hundred bytes each. The set of hard-linked files and the queue of folders waiting to be read are each capped at 1,000,000 entries; past a cap the scan is incomplete.
+- **Non-Linux nodes have no I/O priority.** On Linux the walk runs at idle I/O priority and the lowest CPU priority for its thread. Other Unix systems only throttle it by the entry rate. The agent does not build on other systems today, so the non-Linux walk is untested.
+- **The scan metrics are not served.** `spaceman_agent_disk_scan_seconds`, `spaceman_agent_disk_scan_entries_total` and `spaceman_agent_disk_scan_incomplete_total` are recorded on a private registry. The node agent has no metrics endpoint, so they are not in the [metric catalog](/operators/observability).
+- **Invalid entries are dropped, the report is not.** Central drops entries with an unknown category or an invalid space ID or workdir, counts them (`dropped`, shown with `node:read`) and stores the rest.
+- **At most one report per node per minute.** Central accepts one disk report per node per minute, with one in flight and one pending (the newest wins). A node sends at most one every 90 seconds, so only a burst of resends is affected.
+- **No alerts, quotas or agent tool.** Disk usage raises no alert and no event, no quota acts on it, and no agent or control tool reads it.
+- **Categories only.** There are no per-worktree, per-instance or per-file sizes.
+- **Daily totals are kept 90 days.** The trend keeps one total per node per UTC day. A day is marked incomplete while a node that reported the day before has not yet reported it.
 
 ## Dreams
 - **Token budgets are advisory.** The dreamer is told its token budget; SpaceMan enforces only the time budget (by
@@ -403,7 +528,7 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
 - **Simulated evidence only.** Servers are managed through the API, the CLI and the web UI, runs use
   the tools over the agent bridge and the external endpoint is served. All of it is tested in process with the real
   agent and bridge and a fake runner (`TestSpacemanMCPOverBridge`); no real harness has driven the tools through a
-  model yet. The Terraform resource is in terraform-provider-spaceman PR #12, not yet released.
+  model yet. The Terraform resource is `spaceman_admin_mcp_server` in terraform-provider-spaceman (released in v0.1.0).
 - **Full admin by default, by design.** The default preset is `admin` on every space and the token never expires
   (operator decisions for a trusted infra space). An agent with these tools can do what its owner can, short of the
   hard exclusions; prompt injection into that space is accepted risk T-33.
@@ -524,6 +649,14 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   (SM-HUI-008, ADR-0050).
 
 ## Control and repositories
+- **A merged pull request vouches for a worktree only through events.** A worktree whose commits are on no remote branch is
+  removable when its HEAD is the head of a merged pull request (ADR-0107 decision 10), which SpaceMan knows only from a
+  subscription that delivers the pull request's `closed` event; without one it stays `unpushed`. GitHub only: another
+  forge has no such events here. The configured URL must name the repository as the events do (host, owner, name), so a
+  renamed repository or an SSH host alias gives no match. A worktree behind the merged head (say after "Update branch" on
+  GitHub) stays too. Merges are remembered for a year. A worktree that an older node agent refused after its merge was
+  recorded counts as refused (tried last, left out of the cleanup message) until it is removed or the refusal ages out. Simulated evidence only
+  (temporary repositories with a `refs/pull/<number>/head` ref); not run against GitHub.
 - **Repository reports follow events, not a clock.** The node reports a space's configured repositories (remote,
   default branch, last fetch, changes, unpushed commits, worktrees) when a repository is added or edited, when the node
   connects, when a run of the space ends and on **Sync now**; nothing polls idle spaces (SM-ARCH-004). A report can be
@@ -596,19 +729,27 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   `.git/config` would make Git run a program: filter, merge or diff drivers, SSH or proxy commands, credential
   helpers, includes, URL rewrites. This covers memory checkouts, KB and writer worktrees, and relocation (ADR-0039). A
   repository with Git LFS installed per repository (`git lfs install --local`) is therefore refused. Install LFS in
-  the node's global Git configuration instead. Hooks never run for the daemon. Agents' own Git use inside their
+  the node's global Git configuration instead. Relocation downloads LFS files after the checkout with the clone's
+  authentication, pinned to the remote's own URL; a failure is a warning on the prepared repository, and the files stay
+  pointers. LFS objects held only on the source are not exported. Hooks never run for the daemon. Agents' own Git use inside their
   terminal is not affected.
 - **The control watchdog reminds; it does not make control act** (ADR-0099). A reminder is a line typed into control's
   terminal, naming counts only; whether control acts on it is up to the agent. The watchdog's state is in central's
   memory and starts over when central restarts (which can only delay a reminder). It judges backlog from SpaceMan's own
   state: work it cannot see (a pull request waiting for a person, a repository change) is not backlog. Restarting
   control on escalation is off by default and stays within the supervisor's restart budget. It is on by default for
-  nudging: set `control_watchdog_minutes` to 0 to turn it off. Simulated evidence only (fake clock, scripted runs).
+  nudging: set `control_watchdog_minutes` to 0 to turn it off. A control waiting at its prompt on background shells or
+  monitors is reminded (ADR-0110), and so is a Claude Code control in the middle of a turn while
+  `notice_while_working` is on (the reminder is queued). Simulated evidence
+  only (fake clock, scripted runs).
+- **A failed resume is told by the program's status.** A resumed run gets its one fresh retry only when it ends without
+  having reported `working` or finished a turn (ADR-0079). One whose conversation loads but whose first request the
+  provider then refuses, and which exits after that, is an ordinary end, not retried.
 - **Runs an agent restart stopped are resumed a limited number of times** (ADR-0098). At most 3 automatic resumes per
   chain (a resumed run that lived 30 minutes starts again); then the task goes back to `ready` and control is told. A
   run without a task, a task already in review, a run somebody asked to stop, a control run, and a run whose node was silent so long that the
-  stale-run sweeper ended it are not resumed. A run that finished no turn starts again with its original prompt rather
-  than resuming a session. Simulated evidence only (scripted node, fake clock): not verified with a real agent restart.
+  stale-run sweeper ended it are not resumed. A run whose program never reported a status starts again with its
+  original prompt rather than resuming a session. Simulated evidence only (scripted node, fake clock): not verified with a real agent restart.
 
 ## Recordings
 - **A full disk on the node leaves a gap in the node's local recording** (ADR-0097). The run is unaffected, and its
@@ -617,6 +758,11 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   from the local copy only, and also from central's if it could not be shipped meanwhile (the node disconnected for
   more than about 1 MiB of output, or the agent restarted while disconnected). Recordings of nodes older than this release end with a `trunc` record (`disk`)
   at the failure instead.
+- **A run central refuses is asked about for ever with an older central** (ADR-0114). A recording central will never
+  store (a run unknown to it, another node's, or a deleted recording) is answered as such only by a central at node
+  protocol minor 19 or later. With an older central the node keeps probing such a run with its catch-up backoff (up to
+  30 s), and the run's local recording stays until the node's journal is reset. Live output of other runs is not held
+  back by it. A node gives up on a gone run in memory only, so after an agent restart it asks once more.
 - **A write failure on central's own disk** stops central's copy of that recording, and nothing marks it there. The
   node keeps its local recording. Tested: node-side only (`make test-fault`).
 - **Central's retention deletes central's copy only.** `retention_recordings_days` deletes central's copy of an ended
@@ -679,8 +825,17 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
 ## Attachments
 - **Attachments are added when writing, not later.** Inbox items, tasks (at creation), human-action requests, responses
   and comments, and messages and replies reference attachments of their space. Editing a task does not add
-  attachments, and agents reference attachments only as `spaceman://attachment/<id>` links in their text (they cannot
-  upload) (SM-ATT-001, SM-ATT-002).
+  attachments. Agents attach existing attachments of their space through `attachment_ids` on `spaceman_human_ask`,
+  `spaceman_message_send`, `spaceman_message_reply` and `spaceman_task_create` (the same limits as the API: 20, same
+  space), and upload files they produced with `spaceman_attachment_upload` (ADR-0109) to attach or reference them
+  (SM-ATT-001, SM-ATT-002).
+- **Agents upload only from their own folders.** `spaceman_attachment_upload` takes a regular file inside the run's
+  working folder (its worktree or `work/`) or its own instance folder; a file elsewhere (the harness's scratch folder,
+  `/tmp`) must be copied there first. Links (hard links included), devices, FIFOs, sockets, `..` paths and anything under an instance's
+  `claude/` or `codex/` folder are refused. The node reads at most 50 MiB per file and central's upload limit and the
+  space quota apply; each run may start at most 30 uploads and 256 MiB within any 10 minutes, two at a time. An upload
+  nothing references is removed after 24 hours, like any upload. A node agent or central from before protocol minor 17
+  can't upload: the tool says which side to upgrade (ADR-0109).
 - **Attachment retention follows references, not Markdown.** An attachment expires once every item that references
   it (an inbox item's attachment list) is finished. A `spaceman://attachment/…` link pasted into another item's text is
   not a reference: that link breaks when the attachment expires (SM-ATT-006).
@@ -713,6 +868,24 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
 - **Terminal notices need an idle program.** Notices are typed only when the harness reports idle or done through
   OSC 7501; a program that never reports status gets no notices and must call `spaceman_messages` itself. herdr-core's
   own gate accepts only idle, so a `done` program gets the notice ungated after a fresh status check (ADR-0052).
+  With `notice_while_working` on (the default), a Claude Code run in the middle of a turn also gets a notice, which
+  Claude Code queues; other harnesses, and every run with the switch off, wait until the program is at its prompt.
+- **A notice typed into a working turn can approve a permission prompt (accepted risk, ADR-0110).** herdr-core checks
+  the status, pastes, then presses Enter about 250 ms later. A permission prompt that opens in between is answered by
+  that Enter with its default ("Yes"), and the tool call runs (6 of 33 timed sends in a live check). The operator
+  accepted this on 2026-11-30; set `notice_while_working` to 0 for a space that cannot. The same, narrower window
+  exists for a program at its prompt that starts a turn by itself (a background task's notification). Closing it needs
+  a send in herdr-core that re-checks the status at Enter. While a run works, a notice goes out for each new batch of
+  messages, at most one per run per minute and none while the node has not answered the last one (ADR-0119). That is
+  up to 60 typed sends in a 60-minute working turn (ADR-0110 allowed 1 per turn), each with the race window of about
+  250 ms above; the operator accepted this cadence explicitly on 2026-12-04. It does not apply where prompts cannot
+  appear (auto mode, allow rules, SpaceMan's PermissionRequest hook denying), and `notice_while_working: 0` turns it
+  off. The mark is in central's memory, so a restart may add one more. Claude Code holds a queued notice until the running tool
+  returns: a single tool call that runs for 20 minutes delays it that long.
+- **Idle workers with a finished task are reported when auto-stop is off (ADR-0119, gated by ADR-0120).** With `worker_stop_after_handback_minutes` above 0 auto-stop stops them instead. Control gets one notice when a worker
+  run sits idle for `worker_idle_watchdog_minutes` while its task is done, failed or cancelled, and one reminder as
+  long again; stopping it is control's call. A worker whose task is in review is not reported (it is in control's review backlog). Simulated
+  evidence only.
 - **Native harness messaging is not used.** Claude Code's and Codex's own messaging features are not verified across
   standalone runs, so SpaceMan does not rely on them (SM-COMM-003).
 - **Schema forms cover common fields.** Strings (with formats and enums), numbers, booleans and string lists render as
@@ -783,22 +956,30 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
 
 ## Packaging and deployment
 - **Linux only, and not yet run on a physical or cloud Linux host.** The production target is Linux on amd64 and arm64
-  (SM-PKG-003). macOS builds are labelled unsupported. Both units ran a real installation of the linux/arm64 archive under
+  (SM-PKG-003). macOS builds are labelled unsupported. The central and agent units ran a real installation of the linux/arm64 archive under
   systemd 257 in a Debian 13 container (`make test-real-systemd`, Docker Desktop's VM). linux/amd64 has not run under
   systemd, because systemd's own services fail under Docker Desktop's amd64 emulation. The agent unit has not run
-  enrolled with herdr-core. Under `Restart=on-failure` an agent that fails at start (for example, hc missing) is
-  restarted every 5 s until stopped. The release workflow has not run, and no release has been published.
+  enrolled with herdr-core. Under `Restart=on-failure` an agent or runner host that fails at start (for example, hc missing) is
+  restarted every 5 s until stopped.
 - **No image is agent-ready.** Neither the `spaceman` nor the `spaceman-agent` image contains herdr-core or a harness.
   SpaceMan does not bundle them, because their redistribution terms are unverified (ADR-0034). A containerized node
   needs a runtime image that the operator builds. herdr-core, Claude Code and Codex have not been run inside a container.
-- **No images are published.** Operators build them with `make image` and `make image-agent`. Debian package versions
+- **Image rebuilds are not reproducible.** Releases publish the images to Docker Hub, and operators can build them with
+  `make image` and `make image-agent`. Debian package versions
   in the images are not pinned, so rebuilds are not byte-identical. The release SBOMs cover the binaries' Go modules
   and the source tree (including the UI's npm lock), not the images' Debian packages. SBOMs are produced only when
   `syft` is installed.
 - **The central image has a shell.** Central needs `git`, so the image is Debian slim rather than distroless (ADR-0034).
-- **Restarting the agent unit ends the node's runs.** `spaceman-agent.service` uses `KillMode=control-group`. The
-  agent's adoption of live runs after its own restart therefore does not apply under it. The alternative
-  (`KillMode=process`, documented in the unit) is untested.
+- **An agent restart keeps runs only with a runner host**, and that setup has **not run under systemd or in containers
+  with a real harness** (ADR-0127). `spaceman-runner.service` with the agent's drop-in, and
+  `deploy/examples/node/compose.yaml`, avoid ending runs; `spaceman-agent.service` alone and a single container still end
+  them. CI runs the units under systemd and the example's containers with a stand-in for herdr-core (a failed start,
+  helper ownership, users and mounts). That a program survives the agent is checked only with `SM_SMOKE_HC`
+  (`scripts/systemd-smoke.sh`, `scripts/runner-smoke.sh`), which CI sets nightly and on manual dispatch, not on pull
+  requests. The tests of `install-helper` and
+  of the agent's ownership check run as an ordinary user with the root rule replaced. The agent can't check that the
+  runner host sees the helpers directory at the same path, and nothing removes old entries. In the Compose example both
+  containers see the node credential, and they don't share `/tmp`.
 - **The agent's sandbox is looser than central's.** It allows JIT memory, namespaces, `ptrace` and the full `/proc`
   for the harnesses' tooling (ADR-0034). It does not separate spaces on the same node from each other (SM-INV-007).
 - **Accepted but unused agent settings.** `management_listen` and `harness.git_binary` in the agent configuration are
@@ -818,8 +999,9 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   there) until central's next start. Switching the backend moves nothing: stop central and run
   `spaceman artifacts migrate`. Recordings and transcripts of runs that are not in a restored database stay in the
   bucket.
-- **Upgrades are unexercised.** No upgrade from one release to another has run. Central and nodes on different versions
-  are untested.
+- **Upgrades are not verified.** No test upgrades a whole installation from one release to the next, and central and nodes
+  on different versions are untested. A new node agent taking over running programs has not been verified with a real
+  herdr-core under systemd or in containers.
 
 ## Terraform provider
 - **Phases 1 and 2, not published.** The provider (its own repository, `terraform-provider-spaceman`, ADR-0047) covers what the API supports today (ADR-0035,

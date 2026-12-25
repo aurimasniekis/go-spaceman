@@ -1,4 +1,4 @@
-import { Box, Tooltip } from '@mantine/core'
+import { Badge, Box, Tooltip } from '@mantine/core'
 import type { Run } from '@/api/client'
 import { isSet } from '@/lib/format'
 
@@ -98,6 +98,11 @@ export function runStateText(r: Run, now = Date.now()): string {
       if (r.desired === 'stopped') return 'stopping…'
       // Waiting for its usage limit to reset (ADR-0079): idle, but not for want of work.
       if (r.limit) return 'at usage limit'
+      // Idle for want of an event: the run's instance has open event waits (ADR-0123), with the next timeout.
+      if (tone === 'idle' && r.waits && r.waits.open > 0) {
+        const left = r.waits.next_deadline ? Date.parse(r.waits.next_deadline) - now : 0
+        return left > 0 ? `waiting for event · ${formatDuration(left)} left` : 'waiting for event'
+      }
       const d = runDuration(r, now)
       const base = tone === 'working' ? `working${d ? ` · ${d}` : ''}` : 'idle'
       // The latest failure Claude Code reported (node protocol 1.13): a health signal next to the state.
@@ -105,6 +110,23 @@ export function runStateText(r: Run, now = Date.now()): string {
       return r.failure && tone !== 'working' ? `${base} · ${failureText(r.failure)}` : base
     }
   }
+}
+
+/** "1 wait" / "3 waits": a working run whose instance has open event waits (an idle one says it in its state text). */
+export function runWaitsBadgeText(r: Run): string | null {
+  const open = r.waits?.open ?? 0
+  return open > 0 && runTone(r) === 'working' ? `${open} wait${open > 1 ? 's' : ''}` : null
+}
+
+/** The small "1 wait" badge of runWaitsBadgeText, with what it waits for as its tooltip. */
+export function RunWaitsBadge({ run }: { run: Run }) {
+  const text = runWaitsBadgeText(run)
+  if (!text) return null
+  return (
+    <Tooltip label={run.waits?.label ? `Waiting for ${run.waits.label}` : 'Waiting for an event'}>
+      <Badge variant="light" color="owlBlue" data-testid="run-waits-badge" style={{ flexShrink: 0 }}>{text}</Badge>
+    </Tooltip>
+  )
 }
 
 /** Live first (control, then workers, then the rest, each in the order they started), then ended runs, newest first. */

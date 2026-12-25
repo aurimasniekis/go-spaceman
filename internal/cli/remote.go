@@ -12,8 +12,8 @@ const GroupID = "remote"
 // Commands returns the remote command groups. Register the global flags on the root with BindFlags.
 func (a *App) Commands() []*cobra.Command {
 	cmds := []*cobra.Command{
-		a.nodeCmd(), a.spaceCmd(), a.runCmd(), a.inboxCmd(), a.taskCmd(), a.humanCmd(), a.scheduleCmd(), a.limitsCmd(),
-		a.accountCmd(), a.usageCmd(), a.gitKeyCmd(), a.harborPilotCmd(), a.telegramCmd(), a.promptCmd(), a.skillCmd(), a.profileCmd(), a.roleCmd(), a.eventCmd(), a.mcpCmd(), a.approvalPolicyCmd(),
+		a.nodeCmd(), a.spaceCmd(), a.runCmd(), a.inboxCmd(), a.taskCmd(), a.humanCmd(), a.scheduleCmd(), a.limitsCmd(), a.eventWaitsCmd(),
+		a.accountCmd(), a.usageCmd(), a.diskUsageCmd(), a.gitKeyCmd(), a.harborPilotCmd(), a.telegramCmd(), a.promptCmd(), a.skillCmd(), a.profileCmd(), a.roleCmd(), a.eventCmd(), a.mcpCmd(), a.approvalPolicyCmd(),
 		a.xspaceCmd(), a.userCmd(), a.tokenCmd(), a.auditCmd(), a.systemCmd(), a.whoamiCmd(),
 		a.kbCmd(), a.repoCmd(), a.memoryCmd(), a.messageCmd(), a.dreamCmd(), a.approvalCmd(), a.attachmentCmd(),
 		a.oidcCmd(), a.identityCmd(), a.sessionCmd(), a.notificationsCmd(), a.mfaCmd(), a.passwordCmd(), a.watchCmd(),

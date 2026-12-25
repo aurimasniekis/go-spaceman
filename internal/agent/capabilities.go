@@ -6,6 +6,7 @@ import (
 
 	"github.com/aurimasniekis/go-spaceman/internal/obs"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
+	"github.com/aurimasniekis/go-spaceman/internal/runner"
 )
 
 // capsCheck is how often capsLoop compares the clock with the last report (tests shorten it; the interval itself
@@ -35,13 +36,18 @@ func (a *Agent) takeCapabilities(ctx context.Context) (proto.Capabilities, uint6
 }
 
 // capsLoop keeps central's copy of the capabilities current between hellos (ADR-0077, minor ≥ 11): it detects them
-// again and re-reports them when the managed Claude Code cache or a channel target changes, and once the last
+// again and re-reports them when the managed Claude Code cache or a channel target changes, after the connection to
+// the runner's core was replaced (runner.Placed), and once the last
 // detection is proto.NodeCapabilitiesInterval old (unmanaged harnesses included, so a binary updated outside SpaceMan
 // is reported). While disconnected it only refreshes the cache the next hello sends.
 func (a *Agent) capsLoop(ctx context.Context) {
 	var changes <-chan struct{}
 	if m := a.o.Claude.Dist; m != nil {
 		changes = m.Changes()
+	}
+	var reconnected <-chan struct{}
+	if p, ok := a.o.Runner.(runner.Placed); ok {
+		reconnected = p.Reconnected()
 	}
 	t := time.NewTicker(capsCheck)
 	defer t.Stop()
@@ -50,6 +56,7 @@ func (a *Agent) capsLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-changes:
+		case <-reconnected:
 		case <-t.C:
 			a.mu.Lock()
 			// Nothing detected yet: the first session's own detection (before its hello) takes it, not the loop.

@@ -2,6 +2,7 @@ package xspace
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,8 +26,11 @@ func TestToolsAsControlCallsThem(t *testing.T) {
 		}
 		return err
 	}
-	var ds []Destination
-	must(t, call(pa, "spaceman_xspace_discover", nil, &ds))
+	var dsPage struct {
+		Items []Destination `json:"items"`
+	}
+	must(t, call(pa, "spaceman_xspace_discover", nil, &dsPage))
+	ds := dsPage.Items
 	if len(ds) != 1 || !ds[0].Questions || !ds[0].Delegation || ds[0].Knowledge {
 		t.Fatalf("discover %+v", ds)
 	}
@@ -39,35 +43,40 @@ func TestToolsAsControlCallsThem(t *testing.T) {
 		t.Fatal("not created")
 	}
 	code(t, call(pa, "spaceman_xspace_request", map[string]any{"to": "bravo", "kind": "delegation", "title": "x", "surprise": true}, nil), apperr.CodeInvalid)
-	var l []Request
-	must(t, call(pb, "spaceman_xspace_list", map[string]any{"direction": "incoming"}, &l))
+	var lp struct {
+		Requests []Request `json:"requests"`
+	}
+	must(t, call(pb, "spaceman_xspace_list", map[string]any{"direction": "incoming"}, &lp))
+	l := lp.Requests
 	if len(l) != 1 || l[0].ID != made.RequestID || l[0].Side != Incoming {
 		t.Fatalf("bravo's list %+v", l)
 	}
 	var r Request
-	must(t, call(pb, "spaceman_xspace_accept", map[string]any{"request_id": made.RequestID, "task": map[string]any{"title": "Rotate the key for alpha", "priority": "high"}}, &r))
+	must(t, call(pb, "spaceman_xspace_accept", map[string]any{"view": "full", "request_id": made.RequestID, "task": map[string]any{"title": "Rotate the key for alpha", "priority": "high"}}, &r))
 	if r.State != Accepted || r.LocalTaskID == "" || r.DecidedBy != ctlB {
 		t.Fatalf("accepted %+v", r)
 	}
-	must(t, call(pb, "spaceman_xspace_reply", map[string]any{"request_id": made.RequestID, "outcome": "failed", "reply": "The key is managed elsewhere."}, &r))
+	must(t, call(pb, "spaceman_xspace_reply", map[string]any{"view": "full", "request_id": made.RequestID, "outcome": "failed", "reply": "The key is managed elsewhere."}, &r))
 	r = Request{}
 	must(t, call(pa, "spaceman_xspace_get", map[string]any{"request_id": made.RequestID}, &r))
 	if r.State != Failed || r.Reply != "The key is managed elsewhere." || r.LocalTaskID != "" {
 		t.Fatalf("alpha's view %+v", r)
 	}
 	must(t, call(pa, "spaceman_xspace_request", map[string]any{"to": "bravo", "kind": "question", "title": "Q2"}, &made))
-	must(t, call(pb, "spaceman_xspace_decline", map[string]any{"request_id": made.RequestID, "reason": "Out of scope"}, &r))
+	must(t, call(pb, "spaceman_xspace_decline", map[string]any{"view": "full", "request_id": made.RequestID, "reason": "Out of scope"}, &r))
 	must(t, call(pa, "spaceman_xspace_request", map[string]any{"to": "bravo", "kind": "question", "title": "Q3"}, &made))
-	must(t, call(pa, "spaceman_xspace_cancel", map[string]any{"request_id": made.RequestID, "reason": "never mind"}, &r))
+	must(t, call(pa, "spaceman_xspace_cancel", map[string]any{"view": "full", "request_id": made.RequestID, "reason": "never mind"}, &r))
 	if r.State != Cancelled {
 		t.Fatalf("cancelled %+v", r)
 	}
-	must(t, call(pa, "spaceman_xspace_list", map[string]any{"all": true}, &l))
-	if len(l) != 3 {
+	lp.Requests = nil
+	must(t, call(pa, "spaceman_xspace_list", map[string]any{"all": true}, &lp))
+	if l = lp.Requests; len(l) != 3 {
 		t.Fatalf("alpha's requests %d", len(l))
 	}
-	must(t, call(pa, "spaceman_xspace_list", nil, &l))
-	if len(l) != 0 {
+	lp.Requests = nil
+	must(t, call(pa, "spaceman_xspace_list", nil, &lp))
+	if l = lp.Requests; len(l) != 0 {
 		t.Fatalf("open requests %+v", l)
 	}
 	// Bravo's control cannot read alpha's view of a request that is not bravo's, nor act as alpha.
@@ -130,6 +139,43 @@ func TestListings(t *testing.T) {
 	must(t, err)
 	if len(everyPeer) != 4 {
 		t.Fatalf("all peers %d", len(everyPeer))
+	}
+}
+
+// Rows that share a created_at keep a defined order: the id, descending, as the SQL queries break the tie. The
+// outgoing and incoming rows interleave here, so the merge of the two lists must reorder them, not just keep them.
+func TestListTiesOrderByID(t *testing.T) {
+	f := newFx(t)
+	f.allow("spc_a", "spc_b", Inbound{Questions: true}, all)
+	f.allow("spc_c", "spc_a", Inbound{Questions: true}, all)
+	var want []string
+	for range 3 {
+		out, err := f.ask(pa, RequestInput{To: "bravo", Kind: Question, Title: "Tie"})
+		must(t, err)
+		in, err := f.ask(pc, RequestInput{To: "alpha", Kind: Question, Title: "Tie", Independent: true})
+		must(t, err)
+		ok(t)(f.svc.Reply(f.ctx, op, "spc_a", in.ID, "", "yes")) // answered, so it is not an open incoming request
+		want = append(want, out.ID, in.ID)
+	}
+	// The fake clock does not move, so every request has the same created_at and only the id orders them.
+	slices.Sort(want)
+	slices.Reverse(want)
+	l, err := f.svc.List(f.ctx, "spc_a", "", false, 0)
+	must(t, err)
+	got := make([]string, 0, len(l))
+	for _, r := range l {
+		if r.CreatedAt != l[0].CreatedAt {
+			t.Fatalf("created_at differs: %v and %v", r.CreatedAt, l[0].CreatedAt)
+		}
+		got = append(got, r.ID)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("order %v, want %v", got, want)
+	}
+	cut, err := f.svc.List(f.ctx, "spc_a", "", false, 4)
+	must(t, err)
+	if len(cut) != 4 || cut[0].ID != want[0] || cut[3].ID != want[3] {
+		t.Fatalf("limited order: %d rows, want the first four of %v", len(cut), want)
 	}
 }
 

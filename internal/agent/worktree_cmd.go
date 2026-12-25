@@ -41,25 +41,21 @@ func (a *Agent) handleWorktreeRemove(ctx context.Context, c proto.Command) {
 // worktreeRemoveReport removes the worktree and describes the outcome.
 func (a *Agent) worktreeRemoveReport(ctx context.Context, c proto.Command, space string, p proto.WorktreeRemovePayload) proto.WorktreeRemoved {
 	rep := proto.WorktreeRemoved{CommandID: c.CommandID, SpaceID: c.SpaceID, Repo: p.Repository.Path, Name: p.Name}
-	out, err := a.removeWorktree(ctx, c.SpaceID, space, p.Repository, p.Name)
+	out, err := a.removeWorktree(ctx, c.SpaceID, space, p.Repository, p.Name, p.MergedPulls)
 	rep.Path, rep.Branch, rep.Head = out.Path, out.Branch, out.Head
-	describeRemoval(&rep, err)
+	describeRemoval(&rep, out.Allowed, err)
 	rep.CheckedAt = a.now().UTC().Truncate(time.Second)
 	return rep
 }
 
-// describeRemoval sets rep's result (and code or reason) from the error of a removal.
-func describeRemoval(rep *proto.WorktreeRemoved, err error) {
+// describeRemoval sets rep's result (and code or reason) from the error of a removal; allowed is removedWorktree.Allowed.
+func describeRemoval(rep *proto.WorktreeRemoved, allowed string, err error) {
 	var r *WorktreeRefusal
-	var pe *pruneError
 	switch {
 	case err == nil:
-		rep.Result = proto.WorktreeRemovedOK
+		rep.Result, rep.Reason = proto.WorktreeRemovedOK, allowed
 	case errors.As(err, &r):
 		rep.Result, rep.Code, rep.Reason = proto.WorktreeRefused, r.Code, truncateStr(r.Reason, proto.WorktreeRemoveMaxReason)
-	case errors.As(err, &pe):
-		// The worktree is gone; a stale entry of another worktree may remain.
-		rep.Result, rep.Reason = proto.WorktreeRemovedOK, truncateStr(err.Error(), proto.WorktreeRemoveMaxReason)
 	default:
 		rep.Result, rep.Reason = proto.WorktreeFailed, truncateStr(err.Error(), proto.WorktreeRemoveMaxReason)
 	}

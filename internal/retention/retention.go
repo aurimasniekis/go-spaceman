@@ -29,6 +29,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/backup"
 	"github.com/aurimasniekis/go-spaceman/internal/changefeed"
 	"github.com/aurimasniekis/go-spaceman/internal/clock"
+	"github.com/aurimasniekis/go-spaceman/internal/diskusage"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/limits"
 	"github.com/aurimasniekis/go-spaceman/internal/obs"
@@ -66,7 +67,20 @@ const (
 	KindUsageLimits     = "usage_limits"
 	KindLimitWaits      = "limit_waits"
 	KindAccountSwitches = "account_switches"
+
+	// KindDiskUsageDaily counts the daily disk usage totals deleted (ADR-0121).
+	KindDiskUsageDaily = "disk_usage_daily"
+	// KindEventFacts counts the event-wait facts deleted after 72 hours (ADR-0123) and the merged pull requests deleted
+	// after a year (ADR-0107 decision 10).
+	KindEventFacts = "event_facts"
+	// KindEventWaitCoverage counts the event-wait repository coverage rows deleted after 30 days (ADR-0123).
+	KindEventWaitCoverage = "event_wait_coverage"
+	// KindEventWaits counts the agents' event waits deleted 30 days after they resolved (ADR-0123).
+	KindEventWaits = "event_waits"
 )
+
+// DiskUsageDailyDays is how long the daily disk usage totals are kept (ADR-0121 §9 Q3).
+const DiskUsageDailyDays = diskusage.DailyDays
 
 // Bounds of the worktree step of a pass (ADR-0107 decision 4): at most WorktreeBatchPerSpace removals are asked for one
 // space and WorktreeBatchPerPass in the whole pass; what is left is picked up by the next daily pass.
@@ -110,8 +124,13 @@ type Options struct {
 	NotifyWorktreeCleanup func(ctx context.Context, spaceID string, days int64) (bool, error)
 	// WorktreeBatchPerPass overrides WorktreeBatchPerPass (tests); 0 keeps the constant.
 	WorktreeBatchPerPass int
-	Clock                clock.Clock
-	Log                  *slog.Logger
+	// PruneEventFacts deletes the event-wait facts and coverage past their retention (eventwaits.Service.Prune,
+	// ADR-0123). Nil: they are kept.
+	PruneEventFacts func(ctx context.Context) (facts, coverage int64, err error)
+	// PruneEventWaits deletes event waits resolved more than 30 days ago (eventwaits.Service.PruneWaits). Nil: kept.
+	PruneEventWaits func(ctx context.Context) (int64, error)
+	Clock           clock.Clock
+	Log             *slog.Logger
 }
 
 // Service runs retention passes.
@@ -467,6 +486,26 @@ func (svc *Service) work(ctx context.Context) (Counts, error) {
 	}
 	if err := svc.pruneUsageLedger(ctx, counts); err != nil {
 		errs = append(errs, err)
+	}
+	n, err = svc.pruneDiskUsageDaily(ctx)
+	counts[KindDiskUsageDaily] += n
+	if err != nil {
+		errs = append(errs, err)
+	}
+	if svc.o.PruneEventFacts != nil {
+		facts, coverage, err := svc.o.PruneEventFacts(ctx)
+		counts[KindEventFacts] += facts
+		counts[KindEventWaitCoverage] += coverage
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if svc.o.PruneEventWaits != nil {
+		n, err := svc.o.PruneEventWaits(ctx)
+		counts[KindEventWaits] += n
+		if err != nil {
+			errs = append(errs, err)
+		}
 	}
 	return counts, errors.Join(errs...)
 }

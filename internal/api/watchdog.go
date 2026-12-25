@@ -20,7 +20,7 @@ var WatchdogRules = map[string]Rule{
 // times only: no titles, identifiers of work or message content.
 type SpaceWatchdog struct {
 	Observed     bool            `json:"observed" doc:"false while the space is not observed: the watchdog has not yet passed over it since central started (status is then off) and the rest is empty"`
-	Guard        string          `json:"guard,omitempty" doc:"Why the last pass left the space alone (off, space_not_active, no_live_control, taken_over, usage_limit, waiting_for_person, busy, no_backlog, recently_active); empty while the watchdog is reminding"`
+	Guard        string          `json:"guard,omitempty" doc:"Why the last pass left the space alone (off, space_not_active, no_live_control, taken_over, usage_limit, waiting_for_person, busy, no_backlog, node_full, recently_active); empty while the watchdog is reminding"`
 	Status       string          `json:"status" enum:"off,idle,nudging,escalated" doc:"off: the watchdog is off, the space is not active or not yet observed; idle: nothing is being nudged; nudging: control was reminded and the backlog still waits; escalated: the reminders went unanswered and the space's people were told"`
 	Backlog      control.Backlog `json:"backlog"`
 	ControlRun   string          `json:"control_run,omitempty"`
@@ -56,7 +56,7 @@ func RegisterWatchdog(w *control.Watchdog) func(api huma.API, d *Deps) {
 			Summary: "A space's control watchdog state",
 			Description: "What the control watchdog (ADR-0099) saw at its last pass over the space: why it left control alone, or how many reminders it " +
 				"sent and whether it escalated, with the waiting work as counts. Read-only; the watchdog is configured with the " +
-				"control_watchdog_minutes, control_watchdog_nudges, control_watchdog_restart, worker_start_watchdog_minutes and worker_idle_watchdog_minutes limits (the last two watch workers: one whose program never connected to SpaceMan, and an idle one whose task is still running).", Tags: []string{"spaces"}},
+				"control_watchdog_minutes, control_watchdog_nudges, control_watchdog_restart, worker_start_watchdog_minutes and worker_idle_watchdog_minutes limits (the last two watch workers: one whose program never connected to SpaceMan, and an idle one whose task is still running) and worker_stop_after_handback_minutes (stops a finished worker run after it sat idle past its hand-back, ADR-0120).", Tags: []string{"spaces"}},
 			func(ctx context.Context, in *SpacePath) (*struct{ Body SpaceWatchdog }, error) {
 				st, ok := control.WatchState{}, false
 				if w != nil {

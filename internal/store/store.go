@@ -58,6 +58,12 @@ type Options struct {
 	// ReadObserver, if set, receives the SQL text of every query run through R(), before it runs. Tests only: it lets
 	// a test check which reads a code path does (storetest.WithReadObserver).
 	ReadObserver func(query string)
+	// CommitFault, if set, runs before each write transaction commits; a non-nil error fails that commit as a busy
+	// writer would (ErrBusy, so the transaction is retried). Tests only (storetest.WithCommitFault).
+	CommitFault func() error
+	// BusyRetry, if set, runs after an attempt failed with ErrBusy, once it has rolled back and before it is retried.
+	// Tests only (storetest.WithBusyRetry).
+	BusyRetry func()
 }
 
 // Store is an open SpaceMan database owned exclusively by this process.
@@ -168,7 +174,8 @@ func (s *Store) open(ctx context.Context, opts Options) error {
 	if err := secureFiles(s.dir); err != nil {
 		return err
 	}
-	s.writer = &Writer{db: s.wdb, clock: s.clock, health: s.health, observer: opts.TxObserver, metrics: opts.Metrics}
+	s.writer = &Writer{db: s.wdb, clock: s.clock, health: s.health, observer: opts.TxObserver, metrics: opts.Metrics,
+		commitFault: opts.CommitFault, busyRetry: opts.BusyRetry}
 	s.health.mu.Lock()
 	s.health.probe = s.writer.spaceProbe
 	s.health.mu.Unlock()

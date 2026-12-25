@@ -58,7 +58,7 @@ export function ActionFilters({ filters, global, spaces, showStatus = true }: {
       <TextInput size="xs" w={240} aria-label="Search title and text" placeholder="Search title and text" leftSection={<IconSearch size={14} />}
         value={text} onChange={(e) => setText(e.currentTarget.value)} />
       {global && spaces && sel('Space', 'space', spaces.map((s) => opt(s.id, s.name)), 150)}
-      {sel('Type', 'type', [opt('question', 'Question'), opt('approval', 'Approval'), opt('todo', 'To-do'), opt('message', 'Message'), opt('custom', 'Custom')], 110)}
+      {sel('Type', 'type', [opt('question', 'Question'), opt('questions', 'Questions'), opt('approval', 'Approval'), opt('todo', 'To-do'), opt('message', 'Message'), opt('custom', 'Custom')], 110)}
       {showStatus && sel('Status', 'status', global
         ? [opt('open', 'Open'), opt('in_progress', 'In progress')]
         : [opt('open', 'Open'), opt('in_progress', 'In progress'), opt('resolved', 'Resolved'), opt('cancelled', 'Cancelled'), opt('expired', 'Expired')], 120)}

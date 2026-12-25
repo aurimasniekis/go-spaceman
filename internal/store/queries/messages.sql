@@ -9,13 +9,14 @@ SELECT * FROM messages WHERE id = ?;
 SELECT * FROM messages WHERE space_id = ? AND from_kind = ? AND from_id = ? AND dedup_key = ?;
 
 -- name: ListSpaceMessages :many
-SELECT * FROM messages WHERE space_id = ? ORDER BY created_at DESC LIMIT ?;
+SELECT * FROM messages WHERE space_id = ? ORDER BY created_at DESC, id DESC LIMIT ?;
 
 -- name: ListMessagesFor :many
 SELECT * FROM messages
 WHERE space_id = sqlc.arg(space_id) AND state IN ('stored', 'available')
   AND (deliver_at IS NULL OR deliver_at <= sqlc.arg(now))
-  AND ((to_kind = 'run' AND to_id = sqlc.arg(run_id)) OR (to_kind = 'role' AND to_id = sqlc.arg(role)) OR (to_kind = 'control' AND sqlc.arg(is_control) = 1))
+  AND ((to_kind = 'run' AND to_id = sqlc.arg(run_id)) OR (to_kind = 'role' AND to_id = sqlc.arg(role)) OR (to_kind = 'control' AND sqlc.arg(is_control) = 1)
+    OR (to_kind = 'instance' AND to_id = CAST(sqlc.arg(instance_id) AS TEXT) AND CAST(sqlc.arg(instance_id) AS TEXT) <> ''))
 ORDER BY created_at LIMIT sqlc.arg(lim);
 
 -- name: MarkMessagesAvailable :execrows
@@ -45,7 +46,7 @@ WHERE id = sqlc.arg(id) AND state <> 'resolved';
 SELECT count(*) FROM messages WHERE space_id = ? AND to_kind = 'operators' AND state IN ('stored', 'available');
 
 -- name: ListHumanNotificationsFor :many
-SELECT n.id, n.action_id, n.kind, n.created_at, n.notice_command, n.noticed_at, n.wake, n.target_kind, n.original_run, n.routed_from, n.route_reason,
+SELECT n.id, n.action_id, n.kind, n.created_at, n.notice_command, n.noticed_at, n.wake, n.state, n.delivered_at, n.target_kind, n.original_run, n.routed_from, n.route_reason,
   a.title, a.type, a.outcome, a.status, a.requester_role
 FROM human_notifications n JOIN human_actions a ON a.id = n.action_id
 WHERE n.space_id = sqlc.arg(space_id) AND n.state IN ('pending', 'delivered')
@@ -59,7 +60,7 @@ UPDATE human_notifications SET state = 'delivered', delivered_at = sqlc.arg(now)
 UPDATE human_notifications SET state = 'delivered', delivered_at = sqlc.arg(now) WHERE notice_command = sqlc.arg(command) AND state = 'pending';
 
 -- name: ClearRefusedNotificationNotice :exec
-UPDATE human_notifications SET noticed_at = NULL WHERE notice_command = sqlc.arg(command) AND state = 'pending';
+UPDATE human_notifications SET noticed_at = NULL WHERE notice_command = sqlc.arg(command) AND state IN ('pending', 'delivered');
 
 -- name: SetNotificationNotice :exec
 UPDATE human_notifications SET notice_command = sqlc.arg(command), noticed_at = sqlc.arg(now) WHERE id IN (sqlc.slice(ids));
@@ -70,13 +71,17 @@ WHERE id = sqlc.arg(id) AND space_id = sqlc.arg(space_id) AND state IN ('pending
   AND ((target_kind = 'run' AND target_run = sqlc.arg(run_id)) OR (target_kind = 'control' AND sqlc.arg(is_control) = 1));
 
 -- A candidate's program takes a notice (runner.Status.TakesNotice): it is idle or done, or it reports working only
--- because background tasks still run after its turn finished (status_kind 'background', ADR-0100). A run waiting for
+-- because background tasks still run after its turn finished (status_kind 'background', ADR-0100), or it is a Claude
+-- Code run in the middle of a turn (working, no kind), which the notifier keeps only where the space's
+-- notice_while_working is on (ADR-0110: the notice is queued into the turn), or a Claude Code run whose turn stopped
+-- with an API error (error: it is at its prompt, ADR-0128). A run waiting for
 -- its usage limit to reset (limit_kind set) is no candidate: a notice would start a turn that fails at once. Its items
 -- wait for the clear (ADR-0079 decision 3).
 -- name: ListNoticeCandidates :many
-SELECT id, space_id, kind, role, harness, status, coalesce(started_at, created_at) AS since FROM runs
+SELECT id, space_id, kind, role, instance_id, harness, status, status_kind, turn, coalesce(started_at, created_at) AS since FROM runs
 WHERE desired = 'running' AND observed = 'running' AND limit_kind = ''
-  AND (status IN ('idle', 'done') OR (status = 'working' AND status_kind = 'background'));
+  AND (status IN ('idle', 'done') OR (status = 'working' AND status_kind = 'background')
+    OR (status IN ('working', 'error') AND status_kind = '' AND harness = 'claude-code'));
 
 -- name: ListMessagesByNotice :many
 SELECT id, space_id, version FROM messages WHERE notice_command = ?;
@@ -150,3 +155,21 @@ ORDER BY created_at DESC, id DESC LIMIT sqlc.arg(lim);
 -- name: CountOperatorMessagesIn :one
 SELECT count(*) FROM messages
 WHERE to_kind = 'operators' AND to_id = '' AND state IN ('stored', 'available') AND space_id IN (SELECT value FROM json_each(sqlc.arg(spaces)));
+
+
+-- Messages to an agent instance (ADR-0123 section 6.2) that no run of it has acknowledged yet: when the instance ended for good
+-- they are routed to control (section 9.3).
+-- name: ListUnreadInstanceMessages :many
+SELECT * FROM messages WHERE space_id = ? AND to_kind = 'instance' AND to_id = ? AND state IN ('stored', 'available') ORDER BY created_at, id;
+
+-- A routed message starts over for its new recipient: stored, not noticed, so control is noticed (or auto-started).
+-- name: RouteMessageToControl :execrows
+UPDATE messages SET to_kind = 'control', to_id = '', routed_from = sqlc.arg(routed_from), route_reason = sqlc.arg(route_reason), state = 'stored',
+  available_at = NULL, delivered_via = '', notice_command = '', noticed_at = NULL, version = version + 1
+WHERE id = sqlc.arg(id) AND version = sqlc.arg(version) AND state IN ('stored', 'available');
+
+-- The instances with unread instance messages (the end check at central start, and a space-wide re-check); an empty
+-- space_id means every space.
+-- name: ListInstancesWithUnreadMessages :many
+SELECT DISTINCT space_id, to_id FROM messages WHERE to_kind = 'instance' AND state IN ('stored', 'available')
+  AND (CAST(sqlc.arg(space_id) AS TEXT) = '' OR space_id = sqlc.arg(space_id));

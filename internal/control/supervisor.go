@@ -46,6 +46,9 @@ type Supervisor struct {
 	Async bool
 	// Watchdog nudges a stalled control (ADR-0099); nil: none (NewWatchdog sets it).
 	Watchdog *Watchdog
+	// NodeFree returns how many more worker and diagnostic runs a node takes, and whether it has a capacity at all
+	// (limits.Service.NodeFree). Nil: the watchdog counts only the space's own limit.
+	NodeFree func(ctx context.Context, nodeID string) (free int64, capped bool, err error)
 
 	lifecycle
 }
@@ -303,7 +306,9 @@ func (sv *Supervisor) restartStalled(ctx context.Context, r *fleet.Run) {
 }
 
 // relaunch starts a control run again as the supervisor (counted in its restart budget): same role, harness, instance,
-// model, settings, account and workspace, resuming the session when it finished a turn.
+// account and workspace, resuming the session when it finished a turn. The model and settings are the role's and
+// profile's as they are now, except what the last launch chose over them (ADR-0125). An account that stood in for the
+// instance's home account gives way to home when that can take it (ADR-0118).
 func (sv *Supervisor) relaunch(ctx context.Context, r *fleet.Run, prompt string) {
 	role, err := sv.currentRole(ctx, r.SpaceID, r.Role) // the role may have been renamed since it launched (ADR-0093)
 	if err != nil {
@@ -311,8 +316,8 @@ func (sv *Supervisor) relaunch(ctx context.Context, r *fleet.Run, prompt string)
 		return
 	}
 	li := fleet.LaunchInput{Kind: agenttools.KindControl, Role: role, Harness: r.Harness, InstanceID: r.InstanceID, SessionID: resumable(r),
-		Model: r.Launch.Model, Settings: r.Launch.Settings, AccountRef: r.Launch.AccountRef, Workspace: r.Launch.Workspace, RequirePoolMember: true,
-		Prompt: prompt}
+		Model: r.Launch.ModelOverride, Settings: r.Launch.SettingsOverride, AccountRef: r.Launch.AccountRef, Workspace: r.Launch.Workspace, RequirePoolMember: true,
+		ReturnHome: true, Prompt: prompt}
 	if li.SessionID == "" {
 		li.Prompt = r.Launch.Prompt + "\n\n" + li.Prompt
 	}
@@ -330,6 +335,11 @@ func (sv *Supervisor) relaunch(ctx context.Context, r *fleet.Run, prompt string)
 			// Control's role was renamed and the node has not moved its memory yet (ADR-0093): auto-start brings
 			// control back for waiting work once the node has reported.
 			sv.log.Info("control restart held: its role's rename waits for the node", slog.String(obs.FieldRunID, r.ID), slog.String("node.id", rp.NodeID))
+			return
+		}
+		if fleet.IsNodeDraining(err) {
+			// A person is draining the node (ADR-0127): auto-start brings control back for waiting work once the drain is lifted.
+			sv.log.Info("control restart held: the node is being drained", slog.String(obs.FieldRunID, r.ID))
 			return
 		}
 		sv.log.Warn("restart control", slog.String(obs.FieldRunID, r.ID), obs.Err(err))

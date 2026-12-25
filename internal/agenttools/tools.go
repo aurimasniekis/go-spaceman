@@ -19,6 +19,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 	"github.com/aurimasniekis/go-spaceman/internal/attachments"
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
+	"github.com/aurimasniekis/go-spaceman/internal/eventwaits"
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
 	"github.com/aurimasniekis/go-spaceman/internal/human"
 	"github.com/aurimasniekis/go-spaceman/internal/inbox"
@@ -46,6 +47,12 @@ type tool struct {
 	info  proto.AgentTool
 	kinds []string
 	run   func(ctx context.Context, p *fleet.RunPrincipal, args json.RawMessage) (any, error)
+	// gateArgs, when set, gives the arguments an approval is bound to (the run's own, without what the node added).
+	gateArgs func(args json.RawMessage) json.RawMessage
+	// visible, when set, decides per run whether the catalog offers the tool (the call itself is still checked by the tool).
+	visible func(ctx context.Context, p *fleet.RunPrincipal) bool
+	// visibleGroup names the tools that share one visible answer, so a catalog fetch asks once for the group (empty: the tool alone).
+	visibleGroup string
 }
 
 // Deps are the services the tools use.
@@ -54,6 +61,8 @@ type Deps struct {
 	Queue       *queue.Service
 	Attachments *attachments.Service
 	Human       *human.Service
+	// EventWaits serves the wait tools (ADR-0123); nil registers none.
+	EventWaits *eventwaits.Service
 	// Extra registers more tools (messages, orchestration) on the same registry.
 	Extra []func(r *Registry)
 	// Upstream serves external MCP servers' tools through the gateway (ADR-0023); nil serves none.
@@ -78,6 +87,7 @@ type Upstream interface {
 type Registry struct {
 	d     Deps
 	tools map[string]tool
+	up    *uploads // staged agent uploads (upload.go)
 }
 
 // New builds the registry with every built-in tool.
@@ -86,7 +96,9 @@ func New(d Deps) *Registry {
 	r.registerInbox()
 	r.registerTasks()
 	r.registerAttachments()
+	r.registerUpload()
 	r.registerHuman()
+	r.registerWaits()
 	for _, f := range d.Extra {
 		f(r)
 	}
@@ -129,10 +141,38 @@ func (r *Registry) Catalog(kind string) []proto.AgentTool {
 	return out
 }
 
+// catalogFor is Catalog(kind) minus the tools hidden from this run (ADR-0123 §3.4). Each visibility group is asked once per fetch.
+func (r *Registry) catalogFor(ctx context.Context, p *fleet.RunPrincipal) []proto.AgentTool {
+	out := []proto.AgentTool{}
+	answers := map[string]bool{}
+	for _, t := range r.tools {
+		if !slices.Contains(t.kinds, p.Kind) {
+			continue
+		}
+		if t.visible != nil {
+			key := t.visibleGroup
+			if key == "" {
+				key = t.info.Name
+			}
+			ok, asked := answers[key]
+			if !asked {
+				ok = t.visible(ctx, p)
+				answers[key] = ok
+			}
+			if !ok {
+				continue
+			}
+		}
+		out = append(out, t.info)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
 // Dispatch runs one call for an authenticated run (fleet.ToolDispatcher).
 func (r *Registry) Dispatch(ctx context.Context, p *fleet.RunPrincipal, name string, args json.RawMessage) (json.RawMessage, error) {
 	if name == proto.ToolCatalog {
-		list := r.Catalog(p.Kind)
+		list := r.catalogFor(ctx, p)
 		if r.d.Upstream != nil {
 			list = append(list, r.d.Upstream.Catalog(ctx, p)...)
 		}
@@ -150,8 +190,12 @@ func (r *Registry) Dispatch(ctx context.Context, p *fleet.RunPrincipal, name str
 	}
 	var finish func(error)
 	if r.d.Gate != nil {
+		gated := args
+		if t.gateArgs != nil {
+			gated = t.gateArgs(args)
+		}
 		var err error
-		if finish, err = r.d.Gate.Gate(ctx, p, "spaceman."+strings.TrimPrefix(name, "spaceman_"), "spaceman", args); err != nil {
+		if finish, err = r.d.Gate.Gate(ctx, p, "spaceman."+strings.TrimPrefix(name, "spaceman_"), "spaceman", gated); err != nil {
 			return nil, err
 		}
 	}

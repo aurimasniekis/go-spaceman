@@ -23,7 +23,7 @@ func (r *reconcileAtStart) Start(ctx context.Context, s runner.Spec) (*runner.Pr
 
 // The monitor's reconcile of the journal against the runner must not judge a run whose launch is still in flight: its
 // process is not in the runner yet, and a reconcile that marks it lost or failed ends a run that is about to start (the
-// launch then abandons it, and every bridge call of the run answers "run is not active").
+// launch then abandons it, and every bridge call of the run is refused).
 func TestReconcileRunnerLeavesARunWhoseLaunchIsInFlight(t *testing.T) {
 	dir := t.TempDir()
 	var a *Agent

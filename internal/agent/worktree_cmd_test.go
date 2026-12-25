@@ -20,7 +20,7 @@ import (
 // wtCmd builds a space.worktree.remove command of the env's space and repository.
 func (e *rmEnv) wtCmd(t *testing.T, name string) proto.Command {
 	t.Helper()
-	b, err := json.Marshal(proto.WorktreeRemovePayload{Repository: e.src, Name: name})
+	b, err := json.Marshal(proto.WorktreeRemovePayload{Repository: e.src, Name: name, MergedPulls: e.merged})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,16 @@ func TestWorktreeRemoveCommandReportsEachRefusal(t *testing.T) {
 		set  func(t *testing.T) (name string, undo func())
 	}{
 		{"invalid", RefuseInvalid, func(*testing.T) (string, func()) { return "..", func() {} }},
-		{"outside", RefuseOutside, func(*testing.T) (string, func()) { return "nope", func() {} }},
+		{"outside", RefuseOutside, func(t *testing.T) (string, func()) {
+			l := filepath.Join(e.space, "worktrees", "link")
+			if err := os.MkdirAll(filepath.Dir(l), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(t.TempDir(), l); err != nil {
+				t.Fatal(err)
+			}
+			return "link", func() { _ = os.Remove(l) }
+		}},
 		{"not_worktree", RefuseNotWorktree, func(t *testing.T) (string, func()) {
 			// A folder in worktrees/ that git does not list for this repository.
 			d := filepath.Join(e.space, "worktrees", "stray")
@@ -185,6 +194,37 @@ func TestWorktreeRemoveCommandReportsEachRefusal(t *testing.T) {
 	}
 }
 
+// A worktree whose folder is already gone counts as removed. Nothing is pruned: git keeps its entry, marked prunable, so
+// the node's report no longer lists the worktree and central has nothing to offer again; the branch stays. Without
+// the worktrees folder nothing is said about it.
+func TestWorktreeRemoveCommandGoneCountsAsRemoved(t *testing.T) {
+	e := newRmEnv(t)
+	e.grantLease(t)
+	dir := e.worktree(t, "spaceman/pushed", true)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	rep := e.report(t, e.wtCmd(t, "spaceman-pushed"))
+	if rep.Result != proto.WorktreeRemovedOK || rep.Code != "" || rep.Path != "worktrees/spaceman-pushed" {
+		t.Fatalf("report %+v", rep)
+	}
+	g, err := newProjectGit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wts, err := g.worktrees(context.Background(), e.repo); err != nil || len(wts) != 0 {
+		t.Fatalf("the report would still list it: %+v %v", wts, err)
+	}
+	gitRun(t, e.repo, "rev-parse", "--verify", "refs/heads/spaceman/pushed")
+
+	if err := os.RemoveAll(filepath.Join(e.space, "worktrees")); err != nil {
+		t.Fatal(err)
+	}
+	if rep := e.report(t, e.wtCmd(t, "spaceman-pushed")); rep.Result != proto.WorktreeRefused || rep.Code != RefuseOutside {
+		t.Fatalf("without the worktrees folder: %+v", rep)
+	}
+}
+
 // Every refusal code the node can give is one central accepts in a report.
 func TestWorktreeRefusalCodesAreOnTheWire(t *testing.T) {
 	for _, c := range []string{RefuseInvalid, RefuseOutside, RefuseNotWorktree, RefuseLocked, RefuseNoRemote, RefuseFetch, RefuseLiveRun, RefuseDirty, RefuseUntracked, RefuseUnpushed, RefuseGit} {
@@ -229,7 +269,7 @@ func TestWorktreeRemoveCommandRejectsBadInput(t *testing.T) {
 	mustExist(t, dir)
 }
 
-// The outcome of a removal is described by its typed error: removed, removed but the prune failed, refused, or failed.
+// The outcome of a removal is described by its typed error: removed, refused, or failed.
 func TestDescribeRemoval(t *testing.T) {
 	boom := errors.New("boom")
 	cases := []struct {
@@ -240,8 +280,6 @@ func TestDescribeRemoval(t *testing.T) {
 		reasonPart string
 	}{
 		{"removed", nil, proto.WorktreeRemovedOK, "", ""},
-		{"prune failed", &pruneError{err: boom}, proto.WorktreeRemovedOK, "", "prune failed: boom"},
-		{"prune failed wrapped", fmt.Errorf("outer: %w", &pruneError{err: boom}), proto.WorktreeRemovedOK, "", "prune failed"},
 		{"refused", refuse(RefuseDirty, "changed files"), proto.WorktreeRefused, RefuseDirty, "changed files"},
 		{"refused wrapped", fmt.Errorf("outer: %w", refuse(RefuseGit, "git broke")), proto.WorktreeRefused, RefuseGit, "git broke"},
 		{"other error", boom, proto.WorktreeFailed, "", "boom"},
@@ -249,11 +287,25 @@ func TestDescribeRemoval(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var rep proto.WorktreeRemoved
-			describeRemoval(&rep, tc.err)
+			describeRemoval(&rep, "", tc.err)
 			if rep.Result != tc.result || rep.Code != tc.code || !strings.Contains(rep.Reason, tc.reasonPart) || (tc.reasonPart == "" && rep.Reason != "") {
 				t.Fatalf("report %+v", rep)
 			}
 		})
+	}
+}
+
+// A removal the usual rule did not allow says why it was allowed, a refusal keeps its own reason.
+func TestDescribeRemovalSaysWhyAllowed(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{{nil, "merged"}, {refuse(RefuseGit, "git broke"), "git broke"}} {
+		var rep proto.WorktreeRemoved
+		describeRemoval(&rep, "merged", tc.err)
+		if rep.Reason != tc.want {
+			t.Errorf("%v: reason %q, want %q", tc.err, rep.Reason, tc.want)
+		}
 	}
 }
 

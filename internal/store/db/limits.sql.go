@@ -36,9 +36,10 @@ func (q *Queries) CountRunToolCall(ctx context.Context, arg CountRunToolCallPara
 }
 
 const getNodeCapacity = `-- name: GetNodeCapacity :one
-SELECT capacity FROM nodes WHERE id = ?
+SELECT CAST(COALESCE(capacity_override, capacity) AS INTEGER) AS capacity FROM nodes WHERE id = ?
 `
 
+// The effective capacity: the admin's override, else what the node last reported.
 func (q *Queries) GetNodeCapacity(ctx context.Context, id string) (int64, error) {
 	row := q.db.QueryRowContext(ctx, getNodeCapacity, id)
 	var capacity int64
@@ -202,7 +203,7 @@ func (q *Queries) LastBudgetNotice(ctx context.Context, arg LastBudgetNoticePara
 }
 
 const listActiveWorkRunsInSpace = `-- name: ListActiveWorkRunsInSpace :many
-SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure FROM runs WHERE space_id = ? AND kind IN ('worker', 'diagnostic') AND desired = 'running'
+SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked FROM runs WHERE space_id = ? AND kind IN ('worker', 'diagnostic') AND desired = 'running'
   AND observed IN ('pending', 'starting', 'running', 'unknown')
 ORDER BY created_at DESC, id DESC
 `
@@ -258,6 +259,12 @@ func (q *Queries) ListActiveWorkRunsInSpace(ctx context.Context, spaceID string)
 			&i.LimitResetsAt,
 			&i.LimitSince,
 			&i.Failure,
+			&i.FailureAt,
+			&i.FailureSince,
+			&i.FailureRetries,
+			&i.TurnEndedAt,
+			&i.AccountRefused,
+			&i.Worked,
 		); err != nil {
 			return nil, err
 		}

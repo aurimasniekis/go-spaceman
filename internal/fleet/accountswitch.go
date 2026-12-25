@@ -13,6 +13,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/obs/metrics"
 	"github.com/aurimasniekis/go-spaceman/internal/outbox"
+	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 )
@@ -89,9 +90,9 @@ type AccountSwitch struct {
 	NewRunID        string     `json:"new_run_id,omitempty"`
 	FromAccountID   string     `json:"from_account_id"`
 	ToAccountID     string     `json:"to_account_id,omitempty"`
-	Cause           string     `json:"cause" enum:"usage_limit,operator,switch_back" doc:"usage_limit: moved away from an account at its limit; operator: moved by a person; switch_back: moved back to the account a chain of usage-limit switches started from, after its reset (ADR-0105)"`
+	Cause           string     `json:"cause" enum:"usage_limit,operator,switch_back,account_failure" doc:"usage_limit: moved away from an account at its limit; operator: moved by a person; switch_back: moved back to the account a chain of usage-limit switches started from, after its reset (ADR-0105); account_failure: moved away from an account that refused the run (an account-level StopFailure class, ADR-0111)"`
 	OriginAccountID string     `json:"origin_account_id,omitempty" doc:"The account the chain of usage-limit switches started from; a switch_back moves the run there"`
-	LimitKind       string     `json:"limit_kind" doc:"The limit that caused a usage_limit switch; empty for a switch_back"`
+	LimitKind       string     `json:"limit_kind" doc:"The limit that caused a usage_limit switch, or the StopFailure class of an account_failure switch; empty for a switch_back"`
 	LimitResetsAt   *time.Time `json:"limit_resets_at,omitempty"`
 	UsageLimitID    string     `json:"usage_limit_id,omitempty"`
 	LimitWaitID     string     `json:"limit_wait_id,omitempty"`
@@ -122,6 +123,12 @@ func switchActive(state string) bool {
 
 // idleStatus is a program status at which a switch may stop the run: its turn has ended.
 func idleStatus(s string) bool { return s == "idle" || s == "done" || s == "error" }
+
+// stoppedAtSignIn reports a program blocked at its sign-in prompt (ADR-0128): its turn is over and nothing is typed
+// into it, so there is no idle point to wait for.
+func stoppedAtSignIn(status, kind string) bool {
+	return status == "blocked" && kind == proto.StatusKindAuth
+}
 
 // switchDecision is what the report transaction decided for a run whose limit opened: no decision (the run isn't one
 // that parks, its limit isn't an account's, failover is off, or the reset is near enough to wait for: nothing is
@@ -161,15 +168,13 @@ func (svc *Service) decideSwitchTx(ctx context.Context, tx *store.Tx, r db.Run, 
 		d.reason = SwitchNoSession // nothing to resume: the run waits
 		return d, nil
 	}
-	used, err := tx.Q.CountAccountSwitchesSince(ctx, db.CountAccountSwitchesSinceParams{SpaceID: r.SpaceID, InstanceID: r.InstanceID,
-		CreatedAt: tx.Now.Add(-switchBudgetWindow).UnixMicro()})
-	if err != nil {
+	if spent, err := svc.switchBudgetSpentTx(ctx, tx, r.SpaceID, r.InstanceID, ul); err != nil {
 		return d, err
-	}
-	if ul.SwitchMaxPerDay <= 0 || used >= int64(ul.SwitchMaxPerDay) {
+	} else if spent {
 		d.reason = SwitchBudgetSpent
 		return d, nil
 	}
+	var err error
 	if d.target, err = svc.switchTargetTx(ctx, tx, r.SpaceID, r.Harness, r.Role, from, ""); err != nil {
 		return d, err
 	}
@@ -177,6 +182,16 @@ func (svc *Service) decideSwitchTx(ctx context.Context, tx *store.Tx, r db.Run, 
 		d.reason = SwitchNoEligibleAccount
 	}
 	return d, nil
+}
+
+// switchBudgetSpentTx reports whether an instance has used its daily switch budget.
+func (svc *Service) switchBudgetSpentTx(ctx context.Context, tx *store.Tx, spaceID, instanceID string, ul UsageLimitSettings) (bool, error) {
+	used, err := tx.Q.CountAccountSwitchesSince(ctx, db.CountAccountSwitchesSinceParams{SpaceID: spaceID, InstanceID: instanceID,
+		CreatedAt: tx.Now.Add(-switchBudgetWindow).UnixMicro()})
+	if err != nil {
+		return false, err
+	}
+	return ul.SwitchMaxPerDay <= 0 || used >= int64(ul.SwitchMaxPerDay), nil
 }
 
 // switchTargetTx returns the account a switch away from from moves to: prefer when it is still eligible, otherwise the
@@ -264,16 +279,19 @@ func (svc *Service) switchTargetAvoiding(ctx context.Context, tx *store.Tx, spac
 }
 
 // chainOriginTx returns the account a usage-limit switch of r away from from belongs to (ADR-0105 decision 2): the
-// origin of the chain when the instance's newest switch is a usage-limit switch that moved it to from, otherwise from.
+// instance's home account when from stands in for one (the origin of the chain when the instance's newest switch is a
+// usage-limit switch that moved it to from, or the account failover replaced at launch, ADR-0118), otherwise from.
 func chainOriginTx(ctx context.Context, tx *store.Tx, r db.Run, from string) (string, error) {
 	prev, err := tx.Q.GetNewestAccountSwitchOfInstance(ctx, db.GetNewestAccountSwitchOfInstanceParams{SpaceID: r.SpaceID, InstanceID: r.InstanceID})
-	if errors.Is(err, sql.ErrNoRows) {
-		return from, nil
-	} else if err != nil {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", err
 	}
-	if prev.Cause == SwitchCauseUsageLimit && prev.ToAccountID == from && prev.OriginAccountID != "" {
+	if err == nil && prev.Cause == SwitchCauseUsageLimit && prev.ToAccountID == from && prev.OriginAccountID != "" {
 		return prev.OriginAccountID, nil
+	}
+	home, err := homeAccount(ctx, tx.Q, r.SpaceID, r.InstanceID, from)
+	if err != nil || home != "" {
+		return home, err
 	}
 	return from, nil
 }
@@ -385,6 +403,10 @@ func (svc *Service) moveSwitchTx(ctx context.Context, tx *store.Tx, sw db.Accoun
 	if err := svc.record(ctx, tx, next.SpaceID, "account_switch", next.ID, "updated", next.Version); err != nil {
 		return next, true, err
 	}
+	switch next.State {
+	case SwitchSucceeded, SwitchFailed, SwitchFellBack, SwitchCancelled:
+		svc.instanceMayEndTx(tx, next.SpaceID, next.InstanceID)
+	}
 	return next, true, svc.switchEventTx(ctx, tx, next)
 }
 
@@ -423,10 +445,12 @@ func (svc *Service) switchOnLimitTx(ctx context.Context, tx *store.Tx, r db.Run,
 		}
 	}
 	pending, err := tx.Q.GetPendingAccountSwitchByRun(ctx, r.ID)
-	hasPending := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	// Only a usage-limit switch follows the limit; one an account failure armed (ADR-0111) doesn't depend on it, and a
+	// new limit window supersedes it below.
+	hasPending := err == nil && pending.Cause == SwitchCauseUsageLimit
 	ul := svc.ulSettings(ctx, tx.Q, r.SpaceID)
 	switch {
 	case hasPending && next.kind == "":
@@ -473,11 +497,13 @@ func (svc *Service) armSwitchTx(ctx context.Context, tx *store.Tx, r db.Run, lim
 	return &sw, nil
 }
 
-// switchAtIdleTx parks a run whose switch is armed when the report shows it at an idle point: the run is stopped and
+// switchAtIdleTx parks a run whose switch is armed when the report shows it at an idle point (or, for a switch an
+// account failure armed, blocked at its sign-in prompt): the run is stopped and
 // its wait is due at once on the target account. It runs at the end of the report transaction, after the run's own
 // change record.
-func (svc *Service) switchAtIdleTx(ctx context.Context, tx *store.Tx, runID, status string) error {
-	if !idleStatus(status) {
+func (svc *Service) switchAtIdleTx(ctx context.Context, tx *store.Tx, runID, status, kind string) error {
+	signIn := stoppedAtSignIn(status, kind)
+	if !idleStatus(status) && !signIn {
 		return nil
 	}
 	sw, err := tx.Q.GetPendingAccountSwitchByRun(ctx, runID)
@@ -490,10 +516,14 @@ func (svc *Service) switchAtIdleTx(ctx context.Context, tx *store.Tx, runID, sta
 	if err != nil {
 		return err
 	}
-	if r.Desired != "running" || !Live(r.Observed) || r.LimitKind == "" {
+	if r.Desired != "running" || !Live(r.Observed) || !switchDue(r, sw) || signIn && sw.Cause != SwitchCauseAccountFailure {
 		return nil
 	}
-	return svc.parkSwitchedTx(ctx, tx, r, sw, "idle")
+	why := "idle"
+	if signIn {
+		why = "sign_in"
+	}
+	return svc.parkSwitchedTx(ctx, tx, r, sw, why)
 }
 
 // parkSwitchedTx parks a live run for its armed switch and stops it.
@@ -517,6 +547,9 @@ func (svc *Service) parkSwitchedTx(ctx context.Context, tx *store.Tx, r db.Run, 
 		return svc.keptAliveNoticeTx(ctx, tx, r.ID)
 	}
 	msg := "SpaceMan moves the run to another account of its pool at its usage limit; it continues there"
+	if sw.Cause == SwitchCauseAccountFailure {
+		msg = "SpaceMan moves the run to another account of its pool: this account was refused; it continues there"
+	}
 	if w.State == WaitCancelled {
 		msg = parkGivenUpStop // its task is finished: nothing continues
 	}
@@ -578,7 +611,7 @@ func (svc *Service) switchParkedTx(ctx context.Context, tx *store.Tx, sw db.Acco
 
 // switchEndedTx runs in the report transaction of a run's end: an armed switch of the run that its end didn't park is
 // cancelled (somebody stopped the run), and a switch that started the run is decided: succeeded when the run had a
-// turn, failed otherwise (its --resume didn't work; ADR-0079's fresh retry follows).
+// turn or had started working, failed otherwise (its --resume didn't work; ADR-0079's fresh retry follows).
 func (svc *Service) switchEndedTx(ctx context.Context, tx *store.Tx, r db.Run, turn int64) error {
 	if sw, err := tx.Q.GetPendingAccountSwitchByRun(ctx, r.ID); err == nil {
 		if _, _, err := svc.moveSwitchTx(ctx, tx, sw, SwitchCancelled, SwitchRunStopped, nil); err != nil {
@@ -599,6 +632,8 @@ func (svc *Service) switchEndedTx(ctx context.Context, tx *store.Tx, r db.Run, t
 	case r.Desired == "stopped":
 		// An operator stopped the resumed run before its first turn: not a failed --resume.
 		_, _, err = svc.moveSwitchTx(ctx, tx, sw, SwitchCancelled, SwitchRunStopped, nil)
+	case r.Worked != 0:
+		_, _, err = svc.moveSwitchTx(ctx, tx, sw, SwitchSucceeded, "", nil)
 	default:
 		_, _, err = svc.moveSwitchTx(ctx, tx, sw, SwitchFailed, SwitchResumeFailed, nil)
 	}
@@ -645,8 +680,8 @@ func (svc *Service) parkArmedRuns(ctx context.Context, now time.Time) (int, erro
 			if err != nil {
 				return err
 			}
-			if r.Desired != "running" || !Live(r.Observed) || r.LimitKind == "" {
-				// The run ended, was stopped or its limit cleared without the report settling the switch.
+			if r.Desired != "running" || !Live(r.Observed) || !switchDue(r, sw) {
+				// The run ended, was stopped or its limit (or failure) cleared without the report settling the switch.
 				_, _, err := svc.moveSwitchTx(ctx, tx, sw, SwitchCancelled, SwitchRunStopped, nil)
 				return err
 			}
@@ -682,8 +717,8 @@ func (svc *Service) switchResumeCheckTx(ctx context.Context, tx *store.Tx, w *db
 	}
 	// The account the parked run was limited on is never the target (a fresh retry's run had no limit: none is).
 	from := ""
-	if scope, account, _, ok := limitScope(old, old.LimitKind); ok && scope == LimitScopeAccount && old.LimitKind != "" {
-		from = account
+	if scope, account, _, ok := limitScope(old, old.LimitKind); ok && scope == LimitScopeAccount && (old.LimitKind != "" || w.Cause == WaitCauseAccountFailure) {
+		from = account // the account that limited or refused the parked run (ADR-0111)
 	}
 	target, reason := "", SwitchFailoverOff
 	if ul.Failover {
@@ -854,6 +889,18 @@ func resumableSession(ctx context.Context, q *db.Queries, r db.Run) (string, err
 	return r.SessionID, nil
 }
 
+// interruptedSession is the session a run resumes that SpaceMan or a restart of the node's agent stopped, maybe in the
+// middle of a turn: resumableSession's or, before the run's first finished turn, the run's own once its program had
+// reported a status. A worker does its whole task in its first turn, and the harness saves the conversation as it goes, not at
+// the turn's end. A program that never reported one never got to its prompt, so there is no conversation. If the session
+// can't be resumed after all, the resumed run ends at once and starts over in a fresh one (resumeFailedTx).
+func interruptedSession(ctx context.Context, q *db.Queries, r db.Run) (string, error) {
+	if s, err := resumableSession(ctx, q, r); err != nil || s != "" || r.Status == "" {
+		return s, err
+	}
+	return r.SessionID, nil
+}
+
 // limitSwitchSession is the session a usage-limit switch resumes: resumableSession's, or the run's own when it is a fresh
 // run, or a run itself resumed fresh (its wait had no session), whose first turn ended at the limit. The turn count only
 // moves on a finished turn, and a turn that ends in the limit error doesn't count, but the harness took the run's prompt,
@@ -892,6 +939,25 @@ func limitSwitchSession(ctx context.Context, q *db.Queries, r db.Run) (session s
 		return "", false, err
 	}
 	return r.SessionID, true, nil
+}
+
+// RunMoving reports whether SpaceMan is already moving a run: it is parked in a limit wait or has an armed account switch
+// waiting for its idle point. The control watchdog leaves such a run alone.
+func (svc *Service) RunMoving(ctx context.Context, runID string) (bool, error) {
+	if w, err := svc.LimitWaitForRun(ctx, runID); err != nil || w != nil {
+		return err == nil, err
+	}
+	return svc.armedSwitch(ctx, svc.s.R(), runID)
+}
+
+// armedMove reports whether a live run is parked at its idle point by something other than its limit: an armed switch or
+// an armed planned restart.
+func (svc *Service) armedMove(ctx context.Context, q *db.Queries, runID string) (bool, error) {
+	if on, err := svc.armedSwitch(ctx, q, runID); err != nil || on {
+		return on, err
+	}
+	w, err := armedRestart(ctx, q, runID)
+	return w != nil, err
 }
 
 // armedSwitch reports whether a run has an armed switch waiting for its idle point.

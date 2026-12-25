@@ -16,10 +16,11 @@ import (
 
 // Scopes of ingest_own (ADR-0106, amending ADR-0104).
 const (
-	// ScopeSpace (the default) admits an own dialog event only when its data.space_id is the subscription's space.
+	// ScopeSpace (the default) admits an own dialog event only when its data.space_id is the subscription's space, and
+	// an own node event (ADR-0108) only when the subscription's space is among its data.spaces (pinned to the node).
 	ScopeSpace = "space"
-	// ScopeFleet also admits the dialog events of every other space, for a space that holds an operator's fleet-scope
-	// grant. It changes nothing else: the subjects stay the two dialog events, the depth stays 0.
+	// ScopeFleet also admits the dialog events of every other space and the node events of every node, for a space that
+	// holds an operator's fleet-scope grant. It changes nothing else: the subjects stay the allow-list, the depth stays 0.
 	ScopeFleet = "fleet"
 )
 
@@ -29,19 +30,54 @@ const (
 // another space runs and stay out of the operations space's inbox.
 var fleetDataFields = []string{"space_id", "run_id", "dialog_id", "dialog", "signal", "detected_at", "cleared_at"}
 
-// fleetData returns data reduced to fleetDataFields. data was already read as a JSON object by admitOwn.
-func fleetData(data json.RawMessage) (json.RawMessage, error) {
+// fleetNodeFields are the data fields a fleet-scoped subscription ingests of a node event (ADR-0108): all of them. A
+// node event describes the node (its ID, name, labels and times) and names the spaces pinned to it by ID and slug, which
+// is what an operations space needs to act on an outage; it says nothing about how those spaces run.
+var fleetNodeFields = []string{"node_id", "name", "labels", "spaces", "last_seen_at", "disconnected_at", "connected_at"}
+
+// fleetData returns data reduced to the fields of its subject (fleetDataFields or fleetNodeFields). data was already
+// read as a JSON object by admitOwn.
+func fleetData(subject string, data json.RawMessage) (json.RawMessage, error) {
 	var all map[string]json.RawMessage
 	if err := json.Unmarshal(data, &all); err != nil {
 		return nil, err
 	}
-	out := make(map[string]json.RawMessage, len(fleetDataFields))
-	for _, k := range fleetDataFields {
+	fields := fleetDataFields
+	if nodeSubject(subject) {
+		fields = fleetNodeFields
+	}
+	out := make(map[string]json.RawMessage, len(fields))
+	for _, k := range fields {
 		if v, ok := all[k]; ok {
 			out[k] = v
 		}
 	}
 	return json.Marshal(out)
+}
+
+// ownSpaceOnly returns a node event's data with spaces reduced to the entry of spaceID (ADR-0108): a space-scoped
+// subscription must not learn the IDs and slugs of the other spaces pinned to the node. Every other field is kept as it
+// was. data was already read as a JSON object with a spaces array by ownDetail.
+func ownSpaceOnly(data json.RawMessage, spaceID string) (json.RawMessage, error) {
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(data, &all); err != nil {
+		return nil, err
+	}
+	var spaces []json.RawMessage
+	if err := json.Unmarshal(all["spaces"], &spaces); err != nil {
+		return nil, err
+	}
+	own := []json.RawMessage{}
+	for _, s := range spaces {
+		var id struct {
+			SpaceID string `json:"space_id"`
+		}
+		if json.Unmarshal(s, &id) == nil && id.SpaceID == spaceID {
+			own = append(own, s)
+		}
+	}
+	all["spaces"], _ = json.Marshal(own)
+	return json.Marshal(all)
 }
 
 // FleetScopeGrant allows one space's subscriptions to use ingest_own_scope fleet (ADR-0106). Only an installation

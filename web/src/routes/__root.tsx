@@ -15,6 +15,8 @@ const RouterDevtools = import.meta.env.DEV
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient; miniApp?: boolean }>()({
   component: Root,
+  // ?needs=<space id>:<action id> opens that Needs you item in a side drawer over any page (features/attention/needsDrawer).
+  validateSearch: (s: Record<string, unknown>): { needs?: string } => (typeof s.needs === 'string' ? { needs: s.needs } : {}),
   notFoundComponent: NotFound,
 })
 

@@ -16,13 +16,19 @@ const KIND_LABEL: Record<LimitKind, string> = {
   gateway_quota: 'gateway quota',
   gateway_budget: 'gateway budget',
   unknown: 'usage limit',
+  // ADR-0111: the account was refused (a StopFailure class), not limited.
+  authentication_failed: 'credential refused',
+  oauth_org_not_allowed: 'organization not allowed',
+  account_on_hold: 'account on hold',
+  billing_error: 'billing problem',
 }
 
 /** "5-hour limit", "weekly Opus limit"; an unknown kind (Claude Code's wrap-up path names none) is "usage limit". */
 export const limitKindLabel = (k: string) => KIND_LABEL[k as LimitKind] ?? 'usage limit'
 
 /** The kinds clear-account-usage-limits accepts (gateway holds are cleared per space). */
-export const ACCOUNT_KINDS: readonly string[] = ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet', 'seven_day_overage_included', 'overage', 'unknown']
+export const ACCOUNT_KINDS: readonly string[] = ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet', 'seven_day_overage_included', 'overage', 'unknown',
+  'authentication_failed', 'oauth_org_not_allowed', 'account_on_hold', 'billing_error']
 
 const valid = (iso: string | undefined | null): iso is string => !!iso && !Number.isNaN(Date.parse(iso))
 
@@ -53,6 +59,9 @@ export const isOpen = (u: UsageLimit) => !u.cleared_at
 /** Waits that may still resume. */
 export const isActiveWait = (w: LimitWait) => w.state === 'waiting' || w.state === 'resuming'
 
+/** A planned restart whose run is still alive, waiting for its idle point (ADR-0127): nothing is parked yet. */
+export const isArmedRestart = (w: LimitWait) => w.cause === 'planned_restart' && w.state === 'waiting' && w.last_error === 'waiting_for_idle'
+
 const WAIT_STATE: Record<LimitWait['state'], { label: string; color: string }> = {
   waiting: { label: 'Waiting', color: 'owlYellow' },
   resuming: { label: 'Resuming', color: 'owlBlue' },
@@ -68,17 +77,20 @@ const WAIT_REASON: Record<string, string> = {
   node_offline: 'the node is not connected',
   space_paused: 'the space is paused',
   space_relocating: 'the space is moving to another node',
+  node_draining: 'the node is being drained',
   space_full: 'the space is at its concurrent-runs limit',
   account_held: 'the account is still at its limit',
   run_not_ended: 'the parked run has not ended yet',
+  control_starting: 'another control run is starting',
   launch_failed: 'the launch was refused',
   interrupted: 'a resume was interrupted',
-  superseded: 'another run of the instance took over',
+  superseded: 'a newer run took over',
   task_moved: 'its task moved on',
   run_stopped: 'the run was stopped',
   space_archived: 'the space is archived',
   max_wait: 'it waited the maximum time',
   operator: 'an operator released it',
+  waiting_for_idle: 'the run is still working',
 }
 export const waitReason = (code: string | undefined) => (code ? (WAIT_REASON[code] ?? code.replaceAll('_', ' ')) : '')
 

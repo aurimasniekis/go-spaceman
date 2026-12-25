@@ -23,6 +23,9 @@ import (
 // DefaultMaxResultBytes caps a tool result when the server sets no limit (the gateway's default).
 const DefaultMaxResultBytes = 256 << 10
 
+// maxShapeInput is the most of an API answer a read tool with view arguments takes in to shape it.
+const maxShapeInput = 16 << 20
+
 // Executor runs tool calls through the API's in-process handler (api.Deps.InProcessHandler): the operation's rule,
 // validation, idempotency and audit apply exactly as over HTTP, with the caller's principal.
 type Executor struct {
@@ -66,7 +69,13 @@ func (e *Executor) Execute(ctx context.Context, c Call) (*mcp.CallToolResult, er
 	if !c.Principal.ViaMCP() || c.Principal.IsRoot() {
 		return nil, errors.New("spacemanmcp: call with a principal that is neither an internal token's nor the MCP endpoint's")
 	}
-	req, err := e.request(ctx, c)
+	args, sa, err := splitShape(c.Tool, c.Args)
+	var req *http.Request
+	if err == nil {
+		call := c
+		call.Args = args
+		req, err = e.request(ctx, call)
+	}
 	if err != nil {
 		return toolError(Result{Status: http.StatusBadRequest, Body: problemJSON(http.StatusBadRequest, "invalid", err.Error())}), nil
 	}
@@ -74,19 +83,31 @@ func (e *Executor) Execute(ctx context.Context, c Call) (*mcp.CallToolResult, er
 	if limit <= 0 {
 		limit = DefaultMaxResultBytes
 	}
-	w := &capture{header: http.Header{}, limit: limit}
+	capLimit := limit
+	if c.Tool.Shape {
+		capLimit = max(limit, maxShapeInput) // the whole answer is read, shaped, then held to the limit
+	}
+	w := &capture{header: http.Header{}, limit: capLimit}
 	e.Handler.ServeHTTP(w, req)
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
 	res := Result{Status: w.status, ETag: w.header.Get("ETag"), RequestID: w.header.Get(api.RequestIDHeader)}
+	body, size := w.body.Bytes(), w.size
+	if c.Tool.Shape && w.status == http.StatusOK && size <= capLimit && json.Valid(body) {
+		shaped, err := shapeBody(c.Tool, sa, args, c.DefaultSpaceID, body)
+		if err != nil {
+			return toolError(Result{Status: http.StatusBadRequest, RequestID: res.RequestID, Body: problemJSON(http.StatusBadRequest, "invalid", err.Error())}), nil
+		}
+		body, size = shaped, len(shaped)
+	}
 	switch {
-	case w.size > limit:
-		res.Truncated, res.Bytes = true, w.size
-		res.Note = fmt.Sprintf("the response was %d bytes, more than this server's %d-byte result limit: narrow the request (limit, cursor, filters)", w.size, limit)
-	case w.size > 0 && json.Valid(w.body.Bytes()):
-		res.Body = json.RawMessage(w.body.Bytes())
-	case w.size > 0:
+	case size > limit:
+		res.Truncated, res.Bytes = true, size
+		res.Note = fmt.Sprintf("the response was %d bytes, more than this server's %d-byte result limit: narrow the request (limit, cursor, filters)", size, limit)
+	case size > 0 && json.Valid(body):
+		res.Body = json.RawMessage(body)
+	case size > 0:
 		res.Note = "the response was not JSON"
 	}
 	if w.status >= 300 {
@@ -155,6 +176,9 @@ func (e *Executor) request(ctx context.Context, c Call) (*http.Request, error) {
 		if ok {
 			q.Set(name, v)
 		}
+	}
+	if t.Paged && t.APILimit > 0 {
+		q.Set(ArgLimit, strconv.Itoa(t.APILimit)) // the executor pages: take all the API gives
 	}
 	var body []byte
 	if t.Body {

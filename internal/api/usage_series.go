@@ -72,6 +72,27 @@ func (d *Deps) readableScope(p *auth.Principal) usage.Scope {
 	return sc
 }
 
+// spaceReadScope is the set of spaces where the principal has space:read: all of them for a grant in "*", else the spaces
+// of its grants where it has space:read (what a scoped token reaches, not what its user could). The same walk as
+// readableScope, for the disk usage views (ADR-0121).
+func (d *Deps) spaceReadScope(p *auth.Principal) (all bool, spaces []string) {
+	if d.Authz == nil || p == nil {
+		return false, nil
+	}
+	subs := p.Subjects()
+	if d.Authz.AllowedAll(subs, authz.Global, authz.SpaceRead) {
+		return true, nil
+	}
+	for _, s := range subs {
+		for _, dom := range d.Authz.Domains(s) {
+			if dom != authz.Global && !slices.Contains(spaces, dom) && d.Authz.AllowedAll(subs, dom, authz.SpaceRead) {
+				spaces = append(spaces, dom)
+			}
+		}
+	}
+	return false, spaces
+}
+
 // globalAfter decodes a series cursor (the positions pageSeries writes).
 func globalAfter(c string) (*usage.After, error) {
 	if c == "" {

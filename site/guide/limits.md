@@ -35,19 +35,26 @@ it comes from and where SpaceMan enforces it.
 | Control watchdog (`control_watchdog_minutes`) | 15 | 0–1,440 (0: off) | how long work may wait for a live, idle control that does nothing before SpaceMan types a reminder into its terminal ([control watchdog](/guide/control#the-control-watchdog)) | control watchdog |
 | Control watchdog escalation (`control_watchdog_nudges`) | 3 | 0–20 (0: never) | how many reminders in a row control may leave unanswered before the space's people get a human action | control watchdog |
 | Control watchdog restart (`control_watchdog_restart`) | off (0) | 0 off, 1 on | when the watchdog escalates, also stop control and start it again, resuming its session, within the supervisor's restart budget | control watchdog |
+| Notices while working (`notice_while_working`) | on (1) | 0 off, 1 on | also type message notices and the watchdog's reminders into a Claude Code run in the middle of a turn, which queues them; accepted risk: a permission prompt that opens just as a notice is typed is answered by it (ADR-0110) | message notifier, control watchdog, node safe input |
 | Worker start watchdog (`worker_start_watchdog_minutes`) | 10 | 0–1,440 (0: off) | how long a running worker run's program may go without connecting to SpaceMan (loading its SpaceMan tools or calling one) after it started before control gets one notification to check its terminal ([control watchdog](/guide/control#the-control-watchdog)) | control watchdog |
-| Worker hand-back watchdog (`worker_idle_watchdog_minutes`) | 10 | 0–1,440 (0: off) | how long a live worker may sit idle with its task still running, without handing it back (review or blocked) or messaging control, before SpaceMan types one reminder into its terminal; as long again unanswered and control gets one notification ([control watchdog](/guide/control#the-control-watchdog)) | control watchdog |
+| Worker hand-back watchdog (`worker_idle_watchdog_minutes`) | 10 | 0–1,440 (0: off) | how long a live worker may sit idle with its task still running, without handing it back (review or blocked) or messaging control, before SpaceMan types one reminder into its terminal; as long again unanswered and control gets one notification; control is also told once when a worker sits idle this long with its task done, failed or cancelled, only while the stop below is off (ADR-0119, ADR-0120); the same time also bounds how long a run may stay at a usage limit past its known reset (and the park grace), or idle with an account-level failure and no running task, before control gets one notification ([control watchdog](/guide/control#the-control-watchdog)) | control watchdog |
+| Stop finished workers (`worker_stop_after_handback_minutes`) | 5 | 0–1,440 (0: never) | how long a live worker run may sit idle at its prompt after its task was handed back (review, blocked, done, failed or cancelled) or is gone or reassigned before SpaceMan stops it (interrupt: its worktree and session stay) and control gets one notification; never while the worker is mid-turn, at a dialog or usage limit, waiting for a person or taken over, or once its task runs again | control watchdog |
 | Usage-limit failover (`usage_limit_failover`) | off (0) | 0 off, 1 on | when the account a launch would use is held at a usage limit, use another account bound to the space for the same harness that isn't held; a space routed through Harbor Pilot never falls back to a direct account | run launch |
 | Usage-limit keep-alive (`usage_limit_keep_alive_max_minutes`) | 360 | 1–1,440 | how long a run at a usage limit waits for the reset with its process kept alive (after that, or at once when the reset is further away, SpaceMan stops it and parks it to resume at the reset); also the longest gap between re-checks of a hold whose reset time is unknown | usage-limit holds and parking |
 | Usage-limit maximum wait (`usage_limit_max_wait_hours`) | 168 (7 days) | 1–720 | how long a worker or diagnostic run parked at a usage limit waits to be resumed before its task goes back to the queue, ready and unassigned; control is never given up on | usage-limit waits |
 | Usage-limit people notice (`usage_limit_notify_after_hours`) | 12 | 0–720 (0: never) | how far away the reset of an account held at a usage limit must be for the space's people to get one human action about it, once per account and limit window (12 h: weekly limits, not 5-hour ones) | usage-limit holds |
 | Usage-limit wait for a near reset (`usage_limit_wait_if_reset_within`) | 15 | 0–1,440 minutes | with failover on, a run at its usage limit moves to another account of its pool unless its account resets within this many minutes; then it waits (an unknown reset counts as further away) | run reports |
 | Account switches per day (`usage_limit_switch_max_per_day`) | 6 | 0–50 (0: never move) | how many times one agent instance may move to another account in 24 hours; beyond it the run waits for the reset | run reports |
-| Switch back after a reset (`usage_limit_switch_back`) | 1 (on) | 0–1 | with failover on, a run that a usage limit moved to another account goes back to its original account once that has reset, at its next idle point (at most one per instance in 6 hours; it counts toward the daily switch budget) | idle points and the usage-limit job |
+| Switch back after a reset (`usage_limit_switch_back`) | 1 (on) | 0–1 | with failover on, a run that a usage limit moved to another account goes back to its original account once that has reset, at its next idle point (at most one per instance in 6 hours; it counts toward the daily switch budget); the same for a run that failover started on another account, and SpaceMan's own restarts start on the original account when it can take them | idle points and the usage-limit job |
+| Retry after an API error (`usage_limit_failure_retry_after_minutes`) | 5 | 0–240 (0: never) | a run whose turn stopped with a temporary API error (`overloaded`, `server_error`) and is still idle this many minutes later gets one prompt to continue; at most two per episode, then control is told | the failure-retry job |
+| Longest event wait (`event_wait_max_minutes`) | 1,440 (24 h) | 1–10,080 | the longest timeout an agent may ask for when it waits for a CI result, pull request event or subscribed event; open waits keep their deadline when it is lowered | the event wait tools |
+| Open event waits per agent (`event_waits_per_instance`) | 10 | 1–100 | open event waits one agent instance may have at once; a new wait beyond it is refused | the event wait tools |
+| Open event waits per space (`event_waits_per_space`) | 100 | 1–1,000 | open event waits all agents of the space may have at once | the event wait tools |
+| Event waits created per agent per hour | 60 | fixed | waits one agent instance may create in any sliding hour (at most 60 in the last 60 minutes); beyond it the call is refused until an earlier wait leaves that hour | the event wait tools |
 | Launch headroom gate (`usage_limit_min_headroom_percent`) | 0 (off) | 0–100 | a new agent (a launch or a fresh resume) does not start on an account when a window with known usage has less than this percentage free; it uses the next eligible account of its pool, or the launch is refused until the earliest reset (an account with no known usage is not refused; running agents are never moved) | launches and resumes |
 
-Some limits are set elsewhere and only shown here: the node's **capacity** (the node agent's `capacity` setting, shared
-by every space on the node), each knowledge base's own session limit, human-action rate limits per type
+Some limits are set elsewhere and only shown here: the node's **capacity** (shared by every space on the node; see
+[Node capacity](/operators/nodes#node-capacity)), each knowledge base's own session limit, human-action rate limits per type
 ([policies](/guide/human-actions)), the MCP gateway's limits per server, dream budgets and the installation-wide audit
 retention (`retention.audit_days`).
 
@@ -91,7 +98,8 @@ stopped, failed or moved.
 Budgets use the usage the harnesses report. That usage arrives late, often only when a run ends, or not at all (Codex
 reports none). SpaceMan therefore never claims a hard currency limit: a budget warns and stops **new** runs once the
 reported usage passes it. Runs in progress are never stopped, and runs with unknown usage are shown as unknown, not
-counted as zero.
+counted as zero. A run's final usage that does not reach central (a dropped connection) is sent again until it does,
+so it arrives late rather than never.
 :::
 
 - The window is the last 24 hours, rolling, over runs started in it.
@@ -125,8 +133,10 @@ limits:
   control_watchdog_minutes: 15  # remind a stalled control after 15 quiet minutes (0: off)
   control_watchdog_nudges: 3    # tell people after 3 unanswered reminders (0: never)
   control_watchdog_restart: 0   # also restart control when escalating (1: on)
+  notice_while_working: 1       # also type notices into a Claude Code turn, which queues them (0: only at the prompt)
   worker_start_watchdog_minutes: 10  # tell control about a worker whose program never connected to SpaceMan (0: off)
   worker_idle_watchdog_minutes: 10   # remind an idle worker whose task is still running, then tell control (0: off)
+  worker_stop_after_handback_minutes: 5  # stop a worker idle this long after handing its task back (0: never)
   worktree_retention_days: 0         # remove worktrees of finished work after this many days (0: never)
   worktree_cleanup_message_days: 0   # ask control to tidy its worktrees every this many days, e.g. 7 (0: never)
 ```

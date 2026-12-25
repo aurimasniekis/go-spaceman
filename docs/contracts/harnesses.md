@@ -34,6 +34,26 @@ for this inspection. Real-run evidence is recorded in `docs/TRACEABILITY.md` onc
     `codeModeCaveatsAcceptedV1: true` and `codeModeAutoModeCaveatAcceptedV1: true`, which SpaceMan seeds only when the
     profile's settings env sets the variable. A resumed session started without Code Mode keeps running without it.
     Gateway runs refuse the variable (it is not in the gateway's safe env list), so they never start in Code Mode.
+  - A `.rs` (or other LSP-plugin language) file opens "LSP plugin recommendation: rust-analyzer-lsp …" mid-session (seen on 2.1.317). Labels read from the binaries: 2.1.317 asks
+    "Would you like to install this LSP plugin?" with "1. Yes, install 2. No, not now 3. Never for this plugin 4. Disable all LSP
+    recommendations"; 2.1.336 asks "Install this LSP plugin?" with "2. Not now" (the other options are the same). Claude Code also
+    stops showing it after N ignored prompts (`lspRecommendationIgnoredCount`) and the dialog times out on its own when unanswered. Option 4 stores
+    `lspRecommendationDisabled` in `.claude.json`, not settings.json; there is no env var. The value is `true` (read from the
+    strings of the 2.1.336 binary: `h.lspRecommendationDisabled===!0`, and option 4 writes `lspRecommendationDisabled:!0`). SpaceMan
+    seeds it. The registry also knows the dialog (`claude.lsp_plugin_recommendation`, one entry per "not now" wording, answer that option), but the dialog check
+    withholds answers while Claude Code shows a status, so mid-session it only classifies the dialog.
+  - With a `claude setup-token` token (no account profile in the config dir) of an organisation that pushes
+    server-managed settings that can run code or redirect traffic, every session of a new config dir first stops at
+    "Managed settings require approval" (options "1. Yes, I trust these settings", "2. No, exit Claude Code"). 2.1.323
+    showed a telemetry-only layout ("Telemetry destination: · OTEL_EXPORTER_OTLP_ENDPOINT=<url> … Approving applies: env
+    var ×1 — this redirects where telemetry from this machine is sent", 2026-11-23); 2.1.330 shows any setting
+    ("Settings requiring approval: · extraKnownMarketplaces["<name>"].listedMods: code from your organization will run ·
+    OTEL_EXPORTER_OTLP_ENDPOINT=<url> … Approving applies: command setting ×1, env var ×1 — these can run code or
+    redirect traffic on this machine.", 2026-12-01). The approval is kept for the session only
+    (`isRemoteManagedSettingsVerifiedAndApprovedForSession`); a node-wide `/etc/claude-code/managed-settings.json` with
+    the same env does not avoid it. A config dir that already holds an approved `remote-settings.json` started without it
+    (observed once, not relied on). A full claude.ai login of a Team organisation applies the same settings without the
+    dialog. SpaceMan answers it only when every listed setting is one the node's operator trusts (ADR-0112).
     (Read from the Claude Code 2.1.325 bundle and seen on a live run at 2.1.328; the seed itself is not yet run live.)
   - The startup notice says auto mode is the default permission mode in this version.
   - Inherited `CLAUDE_CODE_CHILD_SESSION` (set inside another Claude Code session) turns transcript saving off; the
@@ -157,6 +177,30 @@ for this inspection. Real-run evidence is recorded in `docs/TRACEABILITY.md` onc
     end in " still running" too ("fork still running"); matching the suffix alone would type a notice into a turn in
     progress. Only the count wording is trusted because only it is generated from task counts, not written by the model.
     `TestClassifyBackground` keeps the known wordings and the free-text look-alikes.
+  - **Typed input during a turn (2.1.332 with herdr-core 0.1.17, live, 2026-11-30; isolated core, a local fake API
+    scripting the replies, `--permission-mode default`, no model or credentials).** Asked for by the plan to type notices
+    into a `working` program (rely on Claude Code's queue). Findings:
+    - **While a tool runs or the model streams, text plus Enter is queued, not submitted and not interrupting.** The
+      screen shows the line with "Queued · ctrl+enter to send now" and the prompt "Press up to edit queued messages";
+      the transcript gets `queue-operation` `enqueue`/`dequeue` records. A running `Bash` call finished normally
+      (`is_error: false`) and the queued line reached the model inside the running turn, appended to the next
+      `tool_result` as "The user sent a new message while you were working: …". During a streamed reply (12 s) the
+      stream was not cut, and the queued line became the next user turn as soon as the reply ended; the status went
+      from `working` straight to `done` and the turn counter advanced once for both.
+    - **A permission dialog reports `blocked` with kind `permission`, and the core refuses `terminal.send` then**
+      (`if: working` and ungated alike: "t1 is blocked (permission)", unless `force`).
+    - **But a dialog that opens between the core's check and its Enter is answered.** The core checks the status,
+      pastes, and presses Enter about 250 ms later. With a scripted `tool_use` that needs approval arriving about 1 s
+      into a turn, a notice sent while the status still read `working` approved the dialog ("1. Yes", the default) in
+      **6 of 33 sends** at offsets of 500–1,400 ms after the turn began, all six at 950–980 ms: the command ran (`tool_result`
+      `is_error: false`, its file created) and the notice text was lost. Sends earlier than that were queued and the
+      dialog waited; later ones were refused as `blocked`. No SpaceMan-side status check can close this window: it
+      is inside `terminal.send` and inside Claude Code's input handling.
+    - **Consequence (ADR-0110):** the operator accepted this risk (2026-11-30). With `notice_while_working` on (the
+      default), notices are typed into a Claude Code program reporting `working` with no kind (herdr-core `if:
+      working`), at most one per turn; never into `blocked` or any kind. Closing the window needs the core to re-check
+      the status at Enter (or a harness-native queue that is not terminal input). The same window exists, much narrower, for a `done` or `background` program whose own
+      background-task notification starts a turn that reaches an approval within the same ~250 ms.
 - **Hidden flags:** `--channels`, `--dangerously-load-development-channels` (strings only, so **not** relied on until verified).
 - **Print mode:** `-p`, `--output-format stream-json`, `--max-budget-usd`. Used only by opt-in real tests, never for managed runs, which are interactive in hc.
 
@@ -173,6 +217,11 @@ for this inspection. Real-run evidence is recorded in `docs/TRACEABILITY.md` onc
     read-only.
   - Must use `--no-daemon` under hc (per the hc manual).
 - **Sessions:** `codex resume [SESSION_ID]`, `codex exec [--json] [-o file]`, `codex exec resume`.
+- **Rollout files (read from upstream `openai/codex` source on `main` at `f8cc658d`, 2026-12-25, not run: no binary was
+  available):** the file is created only when the conversation is first persisted, not at start. Its first line is
+  `{"type":"session_meta","payload":{…}}` with `id` (what `codex resume` takes), `timestamp` (UTC), `source` (`"cli"`, `"vscode"`,
+  `"exec"`, `"mcp"`, or an object for sub-agent and internal sessions) and, for a sub-agent, `parent_thread_id`. After a
+  revert the file name has a second ID, but `id` stays. SpaceMan reads a fresh run's session ID from here.
 - **Auth:**
   - `codex login --with-api-key` (key on stdin, stored in `$CODEX_HOME/auth.json`) and `--with-access-token` (`CODEX_ACCESS_TOKEN`).
   - ChatGPT login writes `auth.json` with `auth_mode: chatgpt`, `tokens`, `last_refresh`.
@@ -454,6 +503,29 @@ So `DISABLE_AUTOUPDATER` covers only the background updater. ADR-0077 sets both 
 - Not checked: an interactive `--resume`, a real model's answer (the fake API replied with fixed text), a newer
   version resuming a session with tool calls, or going back to an older version.
 
+## Official plugin marketplace auto-install (2.1.317, live, fake API, 2026-12-22)
+
+Interactive runs in an isolated tmux server, each with a fresh `HOME` and `CLAUDE_CONFIG_DIR` (onboarding and trust
+seeded, a user skill in `skills/`, `env -i`, `ANTHROPIC_BASE_URL` pointing at a closed local port with a dummy token,
+so no model was called).
+
+| Run | `plugins/marketplaces/claude-plugins-official` |
+|---|---|
+| no variable | 23 MB; `.claude.json` `officialMarketplaceAutoInstalled: true` |
+| `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1` | absent, also through `spaceman-agent launch`; `officialMarketplaceAutoInstallFailReason: "policy_blocked"` |
+| variable, `settings.json` `enabledPlugins: {"code-review@claude-plugins-official": true}` | installed; the plugin was cached and loaded |
+| variable, `settings.json` `extraKnownMarketplaces["claude-plugins-official"]` | installed |
+
+The user skill was listed with and without the variable. The variable only stops the unasked-for install. A config
+dir that already has the marketplace was not checked; nothing removes it.
+
+**Follow-up from the review of PR #555 (not re-run here).** Two more facts about the switch, for operators:
+- A profile's `claude_settings.env.CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL="0"` works only on fresh instances.
+  A gateway run refuses it at launch: `internal/harness/gateway.go` `gatewayClaudeSettings` refuses any `env.CLAUDE_CODE_*`
+  outside `claudeSafeEnv`.
+- `claude plugin install <name>@claude-plugins-official` inside a run fails on a fresh instance. Use the profile's
+  `enabledPlugins` instead, which fetches the marketplace on demand.
+
 ## Claude Code usage limits (2.1.317–2.1.323, 2026-11-13)
 
 Evidence for ADR-0079 (usage limits). **Labels:**
@@ -596,6 +668,37 @@ interrupts a keep-alive run, and T7's park ends the process, so neither depends 
   `account_switch` cancel reason for auto-continue. ADR-0079 failover (off by default) is verified with real
   accounts before it is relied on (T6/T7).
 
+### `--resume` that fails (live, 2.1.317, no model, no credentials)
+
+Question (unverified cause 5 of the stuck-run investigation): does a run whose `--resume` fails sit at an empty prompt,
+unseen? **No: the process exits.** Checked on **2.1.317** (the version installed on the node; **2.1.332 was not
+available to run, so it is not verified there**) in a throwaway `HOME` and `CLAUDE_CONFIG_DIR`, with onboarding and the
+trust dialog pre-accepted, an API address nothing listens on and a dummy token. The resume fails before any request.
+
+- Cases: no transcript for the id; an empty transcript file; a garbage file (`this is not json`); a transcript whose
+  last line is cut off. **All four behave the same** (the cut-off one is treated as not found too).
+- Interactive under a pseudo-terminal with stdin held open: prints `No conversation found with session ID: <id>` and
+  `Resume this session with: claude --resume <id>`, then **exits with status 1 in 0.6–0.9 s**. No prompt is drawn.
+- Print mode (`-p hi --resume <id>`): prints the same first line to stderr and exits 1.
+- So a failed resume ends the process like any other short-lived run; it is not an idle, unseen prompt. A node that
+  watches the run's process sees an exit with status 1 and the line above (a node-side detection needs nothing new;
+  whether the control plane surfaces a run that exits within a second of start is the existing exit handling, not
+  checked here).
+- Opt-in test: `TestRealClaudeResumeFailureExits` (`test/real`, `SPACEMAN_REAL=1`, tag `real`) asserts exit within 20 s,
+  non-zero status and the message, for the four cases. Rerun it on 2.1.332 to extend this to that version.
+
+### `--resume` of a session killed in its first turn (live, 2.1.358, scripted API, 2026-12-25)
+
+Interactive under a pseudo-terminal in a throwaway `HOME` and `CLAUDE_CONFIG_DIR`, with a local Messages API that answered with two
+Bash calls: one that finished and a `sleep 300`. The process was killed during the second, so no turn had ever finished.
+
+- **Ctrl-C, then SIGKILL 3 s later:** the transcript ends with the rejected tool result and "[Request interrupted by user for
+  tool use]".
+- **SIGKILL alone:** the transcript ends without an entry for the interruption.
+- **Both resume** with `--resume <id> -- <prompt>`: the next request carries the original prompt, the first call with its
+  result, the interrupted call with a result that says it was interrupted, and the new prompt.
+- So the conversation is saved as it goes, not at the end of a turn. Not checked: a kill before the first reply.
+
 ### Gateway runs: Harbor Pilot's 429 (live, 2.1.323 against Harbor Pilot v0.1.6 `serve --demo`)
 
 Setup: a credential minted on the demo's `claude-code-laptop` binding; Claude Code interactive in an isolated tmux
@@ -623,6 +726,90 @@ Quota board).
 - Claude Code's retry count comes from `CLAUDE_CODE_MAX_RETRIES` (default 10 attempts, as observed); SpaceMan doesn't
   set it.
 
+## Usage limits on 2.1.332 (2026-11-30)
+
+Re-check of the section above for ADR-0079, after an operator report of runs sitting idle at a limit. The node runs
+Claude Code **2.1.332** (`<data dir>/harness/claude-code/2.1.332/claude`). **Labels** as above: **transcripts** = 481
+files under the spaces' `instances/<ins>/claude/projects/<proj>/*.jsonl`, every record `version: "2.1.332"`, written
+2026-11-28 to 2026-11-30, scanned read-only with `python3 -I` (keys, enum values and counts only; nothing private is
+copied here); **binary** = read from the 2.1.332 binary, not exercised.
+
+**Unchanged (what the scan reads):**
+- Error path: 13 records, all `five_hour`, each with `isApiErrorMessage: true`, `error: "rate_limit"`, `apiErrorStatus:
+  429`, `apiError: "usage_limit_reached"` and an integer `resetsAt` in both `quotaLimits` and
+  `apiErrorParams.rate_limit_info` (**transcripts**).
+- Wrap-up path: `usageLimitNote` `wrap_up` (13) and `release` (11) on meta user records; the binary still has
+  `wrap_up`, `release` and `near_limit` (**transcripts**, **binary**).
+- Auto-continue: 9 `origin.kind: "auto-continuation"` turns (`turnOrigin: "auto_continuation"`) (**transcripts**).
+- StopFailure `error` values: the same 13 as 2.1.325 (**binary**). No other API-error record appears in these
+  transcripts: no overload, server or authentication error was recorded in the period.
+- The node agent's journal had a limit for every limit event above, on the right run, with the transcript's `since`.
+
+**New fields, not read:** the error record adds `apiErrorType: "rate_limit_error"`, `madeBy` (`"other"` on the error
+record, `"model"` on replies), `perTurnEffort`, `dataFlowOn` and `session_id`; `quotaLimits` sometimes adds
+`lowPriorityOffer`, `lowPriorityMaxWaitSeconds` and `lowPriorityRetryAfterSeconds` (**transcripts**). The test
+`TestLimitParserClaude2_1_332` (internal/agent) feeds these shapes to the scan.
+
+**Changed wording (never parsed):**
+- Arm: "Usage limit reached · set to continue automatically at <t>" (was "… continuing automatically at …"), and "Usage
+  limit reached again · set to continue automatically …" (**transcripts**).
+- A **cancel** record: "Automatic continue cancelled · /rate-limit-options to wait again", 10 times. In all 10 the node
+  journal shows the run killed 15–16 s later, and in 8 a new run of the same instance followed within 2 minutes. This is
+  SpaceMan's interrupt before it parks a run or switches its account (ADR-0079, ADR-0090). It cancels the timer, which is
+  intended because the process ends anyway. In the other 2, no run of the instance followed. The node can't tell whether
+  the wait was cancelled, the task moved, or control or an operator stopped the run (**transcripts** + node journal).
+- Other stop and cancel reasons in the binary (**binary**): "your login changed or ended · send a prompt to continue",
+  "the continuation was blocked before it reached the model … send a prompt to continue", "stopped after repeated
+  usage-limit hits", "the usage limit now resets more than 24 hours out", "Automatic continue was turned off", and
+  "exited during the wait" / "relaunched during the wait". **In each of these the process stays up (or comes back)
+  without a timer, and the transcript still shows the limit open.** A run that stays alive this way waits for typed
+  input. ADR-0079 keeps it limit-waiting until `since + keep_alive_max`, even when the reset has passed.
+
+**Drift guard:** a StopFailure with `error: "rate_limit"` whose scan reads the transcript and finds no open limit
+now logs a warning on the node ("claude stopped at a rate limit but its transcript holds no recognised usage-limit record"), with the run ID and
+the harness version only. A renamed field then shows up in the node log. A plain 429 that outlived Claude Code's retries
+also logs it.
+
+## Usage limits on 2.1.348 (2026-12-16)
+
+Re-check after an operator report: a space's control run reached its **weekly** limit, SpaceMan didn't flag it, and
+control auto-start killed the run and relaunched it into the same account at every wake. **Labels:** **transcripts** =
+typed fields of the affected session's records (keys, enum values, sizes and offsets only), read on the node that ran it
+and passed on without content; **binary** = read from the 2.1.348 binary's strings, not exercised.
+
+**The record is unchanged.** At each wake, the wake prompt (a typed user turn) was refused at its first request. The
+refusal is the error-path record above, with `rateLimitType: "seven_day"` (**transcripts**):
+
+```json
+{"type":"assistant","isApiErrorMessage":true,"error":"rate_limit","apiErrorStatus":429,"apiErrorType":"rate_limit_error",
+ "apiError":"usage_limit_reached",
+ "apiErrorParams":{"rate_limit_info":{"status":"rejected","resetsAt":<epoch s>,"rateLimitType":"seven_day",
+   "overageStatus":"rejected","overageDisabledReason":"out_of_credits","isUsingOverage":false}},
+ "quotaLimits":{"status":"rejected","resetsAt":<epoch s>,"rateLimitType":"seven_day","overageStatus":"rejected",
+   "overageDisabledReason":"out_of_credits","isUsingOverage":false,"unifiedRateLimitFallbackAvailable":false,
+   "upgradePaths":["upgrade_plan","overage"]},
+ "message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"You've hit your weekly limit · resets <date>, <time> (<zone>)"}],"usage":{<all zero>}},
+ "failedResponseHadNoToolCall":true,"madeBy":"other","perTurnEffort":"<effort>","dataFlowOn":true,
+ "requestId":"<id>","session_id":"<uuid>","sessionId":"<uuid>","timestamp":"<ISO-8601>","version":"2.1.348", …}
+```
+
+- **New, not read:** a refusal after the first one in the same session also carries a top-level
+  `supersedesLimitRefusals` (**transcripts**; its value was not recorded). The binary also lists `usageLimitDenial`,
+  `usageLimitResetsAt` and `apiErrorCode` among its record and state fields (**binary**). None of them was seen in place
+  of `apiError`, and none changes what the scan reads.
+- After the refusal, Claude Code showed a screen prompt (its usage-limit options) and reported no turn end. SpaceMan's
+  dialog watch flagged it as an unknown dialog about 10 s later. No StopFailure hook reached the node.
+- The weekly reset was about 34 h away, so auto-continue does not arm (24 h cap, above).
+
+**Why it was missed (fixed in ADR-0124):** the session's transcript was about **493 MiB**, and each limit record started
+within its last 200 KB. A new run starts its scan at offset 0, even when it resumes a session: the history before its
+start is read past, not applied. One scan read at most 64 MiB. A run that lived under a minute got its idle scan at
+launch and the scan at its end, about 128 MiB together, so it never reached its own record. Every relaunch started at 0
+again. A control with a shorter transcript, or one that lived through more turn ends, was flagged as usual. **A scan
+now reads to the end of the file in passes of at most 64 MiB** (one pass took about 0.25 s locally), each pass under
+the node's scan lock and journaled. Tests: `TestLimitScanPassesOverBudget` and
+`TestUsageLimitFoundPastLongResumedHistory` (`internal/agent`), built from these record keys with placeholder values.
+
 ## Status line and StopFailure hook (2.1.325, live, no credentials)
 
 - Print mode (`claude -p`) never runs the `statusLine` command. Interactive Claude Code under a pseudo-terminal runs it at
@@ -639,6 +826,27 @@ Quota board).
 - Opt-in check: `SPACEMAN_REAL=1 go test -tags real ./test/real -run TestRealClaudeStatusLineWrapper` (needs `claude`, `go`
   and `script`). It covers the status line only; a live `StopFailure` was not triggered (it needs an API error), so that
   hook is *tested (simulated)*, not externally verified.
+
+## A turn that stops with an API error (2.1.357 with herdr-core 0.1.17, live, 2026-12-23)
+
+Isolated core, interactive session, a local fake Messages API that answered with scripted errors, `CLAUDE_CODE_MAX_RETRIES=0`,
+`--permission-mode default`, no model and no credentials. By hand; no test covers it. Status as `hc get` showed it:
+
+| Case | Reported status | Program |
+|---|---|---|
+| 500, 529 or 400 | `error`, no kind, `msg` "API Error: 500 …" | at its prompt, with the placeholder "Send a message to try again" (seen for the 500) |
+| 500 while a background shell runs | `error`, not the "still running" wording | at its prompt |
+| 401 | `blocked`, kind `auth`, `msg` "Please run /login · …" | prompt with "Once fixed, send a message" |
+| permission dialog, in a later turn | `blocked`, kind `permission` | at the dialog |
+| `/model` opened by hand at `error` | still `error` | in the menu |
+
+- **`error` means the turn is over and the program waits for input.** The turn counter advances as for a finished turn. Text plus
+  Enter started a new turn that reached the API with the text, and the status then went to `done`.
+- **`msg` holds the error's text**, which can name the gateway's address. SpaceMan doesn't report it to central.
+- A menu a person opened is not visible in the status, at `error` as at `done`.
+- **Codex:** what it reports after an API error is not verified, so its `error` takes no automated input.
+- The StopFailure hook was not part of this check (K-18).
+→ ADR-0128.
 
 ## Startup dialogs (2.1.328, live, no credentials, 2026-11-19)
 

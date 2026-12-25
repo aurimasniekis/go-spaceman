@@ -67,7 +67,7 @@ func (e *parkEnv) limited(id, kind, limit string, resets *time.Duration, since t
 	e.exec(`INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, turn, desired, observed, launch_json,
 		created_at, created_by, updated_at, observed_at, limit_kind, limit_resets_at, limit_since)
 		VALUES (?, 'spc_a', 'nod_1', 1, ?, 'implementor', 'claude-code', ?, ?, ?, 'running', 'running', ?, 0, 't', 0, 0, ?, ?, ?)`,
-		id, kind, e.instance(id), "ses_"+id, turn, `{"account_ref":"acc_1","prompt":"do the task","model":"m1"}`, limit, r, e.us(since))
+		id, kind, e.instance(id), "ses_"+id, turn, `{"account_ref":"acc_1","prompt":"do the task","model":"m1","model_override":"m1"}`, limit, r, e.us(since))
 }
 
 func (e *parkEnv) instance(run string) string {
@@ -164,11 +164,13 @@ func TestParkAtAndResumeAt(t *testing.T) {
 		r    db.Run
 		want time.Duration
 	}{
-		{"5-hour reset within the keep-alive: parked at the keep-alive if still limited", run(proto.LimitFiveHour, dur(5*time.Hour)), 6 * time.Hour},
+		{"5-hour reset within the keep-alive: parked a grace after the reset if still limited", run(proto.LimitFiveHour, dur(5*time.Hour)), 5*time.Hour + limitRunResetGrace},
+		{"reset already passed when the limit is seen: a grace after it", run(proto.LimitFiveHour, dur(-time.Hour)), -time.Hour + limitRunResetGrace},
+		{"reset within the grace of the keep-alive: the keep-alive", run(proto.LimitFiveHour, dur(6*time.Hour-time.Minute)), 6 * time.Hour},
 		{"weekly reset beyond the keep-alive: parked at once", run(proto.LimitSevenDay, dur(72*time.Hour)), 0},
 		{"unknown subscription reset: the keep-alive", run(proto.LimitUnknown, nil), 6 * time.Hour},
 		{"gateway limit without a reset: 30 minutes", run(proto.LimitGatewayQuota, nil), 30 * time.Minute},
-		{"gateway limit with a near reset: the keep-alive", run(proto.LimitGatewayBudget, dur(2*time.Hour)), 6 * time.Hour},
+		{"gateway limit with a near reset: a grace after it", run(proto.LimitGatewayBudget, dur(2*time.Hour)), 2*time.Hour + limitRunResetGrace},
 	} {
 		if got := parkAt(c.r, kam); !got.Equal(t0.Add(c.want)) {
 			t.Errorf("%s: park at %v, want +%v", c.name, got.Sub(t0), c.want)
@@ -390,6 +392,35 @@ func TestLimitWaitKeepAliveMax(t *testing.T) {
 	e.end("run_s", proto.RunExited, "stopped")
 	if e.count(`SELECT count(*) FROM limit_waits WHERE run_id = 'run_s'`) != 0 || e.observed("run_s").EndReason == EndUsageLimit {
 		t.Fatal("a run somebody stopped was parked")
+	}
+}
+
+// Decision 4, amended: a live run whose known reset passed by the grace and whose limit is still open is parked (the
+// wait resumes it); before the grace, with an unknown reset, or once the limit is cleared, nothing changes.
+func TestLimitWaitParkAfterResetGrace(t *testing.T) {
+	e := newParkEnv(t)
+	e.limited("run_known", "worker", proto.LimitFiveHour, dur(time.Hour), 0, 1)
+	e.limited("run_cleared", "worker", proto.LimitFiveHour, dur(time.Hour), 0, 1)
+	e.limited("run_unknown", "worker", proto.LimitUnknown, nil, 0, 1)
+	if at := e.nextAt(); !at.Equal(e.t0.Add(time.Hour + limitRunResetGrace)) {
+		t.Fatalf("next %v, want the reset plus the grace", at)
+	}
+	e.clk.Advance(time.Hour + limitRunResetGrace - time.Second)
+	if n := e.due(); n != 0 {
+		t.Fatalf("parked %d before the grace passed", n)
+	}
+	e.exec(`UPDATE runs SET limit_kind = '', limit_resets_at = NULL, limit_since = NULL WHERE id = 'run_cleared'`)
+	e.clk.Advance(time.Second)
+	if n := e.due(); n != 1 {
+		t.Fatalf("parked %d after the grace, want 1", n)
+	}
+	if e.count(`SELECT count(*) FROM limit_waits WHERE run_id = 'run_known'`) != 1 || e.observed("run_known").Desired != "stopped" {
+		t.Fatal("the run at its open limit was not parked")
+	}
+	for _, id := range []string{"run_cleared", "run_unknown"} {
+		if e.count(`SELECT count(*) FROM limit_waits WHERE run_id = ?`, id) != 0 || e.observed(id).Desired != "running" {
+			t.Fatalf("%s was parked", id)
+		}
 	}
 }
 
@@ -832,11 +863,18 @@ func TestLeaseGrantWakesNodeOfflineWaits(t *testing.T) {
 		t.Fatalf("node away: %+v", w)
 	}
 
-	// A plain renewal: the lease is valid, so the wait keeps its retry time.
+	// The deadline job's wake-ups are counted: a grant that changes a wait's retry time must wake it.
+	wakes := 0
+	e.svc.opts.WakeDeadlines = func() { wakes++ }
+
+	// A plain renewal: the lease is valid, so the wait keeps its retry time and nothing wakes the job.
 	e.exec(`UPDATE execution_leases SET expires_at = ? WHERE space_id = 'spc_a'`, e.us(1000*time.Hour))
 	e.grantLease()
 	if got := e.wait(w.ID); got.ResumeAt != w.ResumeAt {
 		t.Fatalf("a renewal moved the retry time: %d -> %d", w.ResumeAt, got.ResumeAt)
+	}
+	if wakes != 0 {
+		t.Fatalf("a plain renewal woke the deadline job %d times", wakes)
 	}
 	if n := e.due(); n != 0 {
 		t.Fatalf("resumed %d before the retry time", n)
@@ -847,6 +885,9 @@ func TestLeaseGrantWakesNodeOfflineWaits(t *testing.T) {
 	e.grantLease()
 	if got := e.wait(w.ID); got.ResumeAt > e.clk.Now().UnixMicro() {
 		t.Fatalf("a lapsed lease granted again left the wait at %d (now %d)", got.ResumeAt, e.clk.Now().UnixMicro())
+	}
+	if wakes != 1 {
+		t.Fatalf("a lapsed lease granted again woke the deadline job %d times, want 1", wakes)
 	}
 	if n := e.due(); n != 1 || e.wait(w.ID).State != WaitResumed {
 		t.Fatalf("after the grant: %d, %+v", n, e.wait(w.ID))

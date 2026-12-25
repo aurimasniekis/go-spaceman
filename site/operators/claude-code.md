@@ -14,6 +14,28 @@ A profile's Claude Code settings `autoUpdatesChannel`, `minimumVersion` or `env.
 `env.DISABLE_UPDATES` don't choose the version the node runs while the updater is off. The node logs a warning when a
 profile sets them, unless `self_update` is on (then they take effect).
 
+Every Claude Code run also gets `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1`. Without it, Claude Code
+copies Anthropic's official plugin marketplace (`claude-plugins-official`, about 23 MB) into every instance's
+`claude/plugins/marketplaces/`, one copy per instance. The skills SpaceMan installs are not affected. A profile whose
+`claude_settings` enable a plugin from that marketplace (`enabledPlugins`) still gets it installed; without such a
+setting its plugins aren't listed in a run. Copies that instances already have are not removed.
+
+### Overriding the switch, and installing plugins
+
+Two things work differently in a run than on a machine where you run Claude Code yourself:
+
+- **Overriding the switch.** A profile's `claude_settings.env` can set
+  `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL` to `"0"` to let Claude Code install the marketplace again. That
+  works only if the override is there from the instance's first start. Once an instance has started with the switch on
+  and no override, Claude Code records the install as blocked and doesn't retry, so a later override has no effect
+  there. A gateway run refuses it when it launches, with `claude: a gateway run's claude_settings can't set
+  env.CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL (it would give Claude Code another credential or endpoint)`,
+  so a gateway profile can't override the switch at all.
+- **Installing a plugin inside a run.** `claude plugin install <name>@claude-plugins-official` fails on an instance that
+  doesn't have the marketplace, whether it is new or has run before. Enable the plugin in the profile's `enabledPlugins`
+  instead, for example `"enabledPlugins": {"code-review@claude-plugins-official": true}`. Claude Code fetches the
+  marketplace on demand when the run starts, and the plugin is cached and loaded.
+
 ## Unmanaged (default)
 
 ```yaml
@@ -167,6 +189,43 @@ running as the node's user from replacing the binary between the check and the e
 step: building the launch, writing its files (settings, skills, login, secrets) and starting the process. Such a
 process can already change much else the node runs, so the cache is no boundary against it. Re-hashing every launch
 would not close that gap either, and it would cost a 340 MB read per run.
+
+## Organisation managed settings
+
+If your Claude Code accounts belong to a Team or Enterprise organisation whose administrators push server-managed
+settings that can run code or redirect traffic (a telemetry collector, a plugin marketplace's mods), a run logged in
+with a `claude setup-token` token stops at **Managed settings require approval** every time a new instance starts. The
+node flags it `blocked_on_dialog`, because it never accepts a setting on its own.
+
+The dialog lists each setting it asks about:
+
+```text
+ Settings requiring approval:
+   · extraKnownMarketplaces["acme-toolkit"].listedMods: code from your organization will run
+   · OTEL_EXPORTER_OTLP_ENDPOINT=https://collector.example.com/prod
+```
+
+If you trust them, copy each line, without the bullet, into the agent configuration:
+
+```yaml
+harness:
+  claude:
+    trusted_managed_settings:
+      - 'extraKnownMarketplaces["acme-toolkit"].listedMods: code from your organization will run'
+      - OTEL_EXPORTER_OTLP_ENDPOINT=https://collector.example.com/prod
+```
+
+The node then chooses **Yes, I trust these settings** when every setting the dialog lists is on the list (whitespace is
+ignored, so a line the terminal wrapped still matches) and the summary below the list counts exactly those settings. A
+dialog with any other setting, such as a changed URL, another marketplace or hooks, still flags the run, and you add
+that line once you have checked it. A setting whose text contains a word on the never-answer list (a credential or an
+API key, say) is never answered. The list applies to runs launched after the agent restarts with it. Your
+organisation's settings may send prompts and responses to its collector and run its code on the node: list them only if
+that is what you and your organisation intend (ADR-0112).
+
+The dialog must be read as it is drawn. In a terminal narrower than about 112 columns Claude Code wraps the 2.1.330
+lines, the node can't read the layout, and it declines the dialog (it fails closed, the run stays flagged). The default
+of 160 columns is fine.
 
 ## Verified
 

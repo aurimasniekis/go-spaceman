@@ -257,7 +257,7 @@ func (q *Queries) ExportHumanStats(ctx context.Context, spaceID string) (ExportH
 }
 
 const exportInboxItems = `-- name: ExportInboxItems :many
-SELECT id, space_id, source_kind, source_id, source_label, title, content_type, body, payload_ref, correlation_id, dedup_key, trusted_json, subscription_id, urgency, status, status_reason, defer_until, linked_kind, linked_id, received_at, created_by, updated_at, version, notice_deferred, depth FROM inbox_items WHERE space_id = ?1 AND id > ?2 ORDER BY id LIMIT ?3
+SELECT id, space_id, source_kind, source_id, source_label, title, content_type, body, payload_ref, correlation_id, dedup_key, trusted_json, subscription_id, urgency, status, status_reason, defer_until, linked_kind, linked_id, received_at, created_by, updated_at, version, notice_deferred, depth, source_token_id FROM inbox_items WHERE space_id = ?1 AND id > ?2 ORDER BY id LIMIT ?3
 `
 
 type ExportInboxItemsParams struct {
@@ -301,6 +301,7 @@ func (q *Queries) ExportInboxItems(ctx context.Context, arg ExportInboxItemsPara
 			&i.Version,
 			&i.NoticeDeferred,
 			&i.Depth,
+			&i.SourceTokenID,
 		); err != nil {
 			return nil, err
 		}
@@ -351,7 +352,7 @@ func (q *Queries) ExportMessageStats(ctx context.Context, spaceID string) (Expor
 }
 
 const exportMessages = `-- name: ExportMessages :many
-SELECT id, space_id, from_kind, from_id, from_label, to_kind, to_id, kind, subject, body, correlation_id, reply_to, dedup_key, state, available_at, delivered_via, notice_command, noticed_at, acknowledged_at, acknowledged_by, resolved_at, resolution, created_at, version, deliver_at FROM messages WHERE space_id = ?1 AND id > ?2 ORDER BY id LIMIT ?3
+SELECT id, space_id, from_kind, from_id, from_label, to_kind, to_id, kind, subject, body, correlation_id, reply_to, dedup_key, state, available_at, delivered_via, notice_command, noticed_at, acknowledged_at, acknowledged_by, resolved_at, resolution, created_at, version, deliver_at, routed_from, route_reason FROM messages WHERE space_id = ?1 AND id > ?2 ORDER BY id LIMIT ?3
 `
 
 type ExportMessagesParams struct {
@@ -395,6 +396,8 @@ func (q *Queries) ExportMessages(ctx context.Context, arg ExportMessagesParams) 
 			&i.CreatedAt,
 			&i.Version,
 			&i.DeliverAt,
+			&i.RoutedFrom,
+			&i.RouteReason,
 		); err != nil {
 			return nil, err
 		}

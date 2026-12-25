@@ -1,0 +1,17 @@
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Managed settings require approval
+
+ Your organization has configured managed settings that could allow execution of arbitrary code or interception of your prompts and responses.
+
+ Settings requiring approval:
+   · extraKnownMarketplaces["acme-toolkit"].listedMods: code from your organization will run
+   · OTEL_EXPORTER_OTLP_ENDPOINT=https://telemetry.example.com/prod
+
+ Only accept if you trust your organization's IT administration and expect these settings to be configured.
+
+ Approving applies: command setting ×1, env var ×1 — these can run code or redirect traffic on this machine.
+
+ ❯ 1. Yes, I trust these settings
+   2. No, exit Claude Code
+
+ Enter to confirm · Esc to exit

@@ -286,11 +286,19 @@ func TestFleetScopeSurvivesTemplateFollow(t *testing.T) {
 
 func TestFleetData(t *testing.T) {
 	t.Parallel()
-	out, err := fleetData(json.RawMessage(otherSpaceDialog))
+	out, err := fleetData(dialogSubject, json.RawMessage(otherSpaceDialog))
 	must(t, err)
 	want := `{"detected_at":"2026-11-21T10:00:00Z","dialog":"unknown","dialog_id":"dlg_9","run_id":"run_9","signal":"screen_prompt","space_id":"spc_b"}`
 	if string(out) != want {
 		t.Fatalf("got %s\nwant %s", out, want)
+	}
+	// A node event (ADR-0108) keeps its node fields; anything else is dropped.
+	out, err = fleetData(outbox.NodeDisconnectedName.Subject(), json.RawMessage(strings.TrimSuffix(otherNodeEvent, "}")+`,"extra":"x"}`))
+	must(t, err)
+	want = `{"disconnected_at":"2026-11-26T08:00:30Z","labels":{"site":"lab"},"last_seen_at":"2026-11-26T08:00:00Z","name":"build-9","node_id":"nod_9",` +
+		`"spaces":[{"space_id":"spc_b","slug":"bravo"}]}`
+	if string(out) != want {
+		t.Fatalf("node: got %s\nwant %s", out, want)
 	}
 }
 

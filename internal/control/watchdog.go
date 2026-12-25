@@ -18,6 +18,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
 	"github.com/aurimasniekis/go-spaceman/internal/human"
 	"github.com/aurimasniekis/go-spaceman/internal/limits"
+	"github.com/aurimasniekis/go-spaceman/internal/messages"
 	"github.com/aurimasniekis/go-spaceman/internal/obs"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/queue"
@@ -51,6 +52,7 @@ const (
 	guardHuman     = "waiting_for_person"
 	guardBusy      = "busy"
 	guardNoBacklog = "no_backlog"
+	guardNodeFull  = "node_full" // only ready tasks wait, and the space's node has no capacity left for them
 	guardActive    = "recently_active"
 )
 
@@ -62,7 +64,14 @@ type Backlog struct {
 	Exited    int `json:"exited"`     // worker or diagnostic runs that exited on their own
 	Startable int `json:"startable"`  // eligible ready tasks while worker slots are free
 	FreeSlots int `json:"free_slots"` // free worker slots (counted only with startable tasks)
+
+	// ready is the eligible ready tasks while the space has free slots, whether or not its node has room for them:
+	// Startable is 0 on a full node, and that is not control handling them.
+	ready int
 }
+
+// nodeFull reports that ready tasks wait only because the space's node has no capacity left.
+func (b Backlog) nodeFull() bool { return b.ready > 0 && b.Startable == 0 }
 
 // Empty reports whether nothing waits.
 func (b Backlog) Empty() bool { return b.Messages+b.Reviews+b.Failed+b.Exited+b.Startable == 0 }
@@ -103,6 +112,13 @@ type activity struct {
 	asked    bool      // the run asked a person (spaceman_human_ask) since central started
 	askTurn  int64     // the run's finished turns when it last asked: the asking turn finishes as askTurn+1
 	began    time.Time // when the run's program first showed it started: it fetched its tool catalog or reported a usage limit
+
+	// queued: a nudge was queued into the turn the run was in while it was working (notice_while_working, ADR-0110).
+	// Claude Code holds it until the turn ends, so the run counts as busy until the turn advances, the run is back at its
+	// prompt, or a tool call is seen after the nudge.
+	queued     bool
+	queuedAt   time.Time
+	queuedTurn int64
 }
 
 // observation is one space's state as a watchdog pass reads it.
@@ -117,7 +133,12 @@ type observation struct {
 	Tasks      []*queue.Task
 	Runs       []*fleet.Run    // the space's recent runs, live ones always included
 	MaxRuns    int64           // the space's max_concurrent_runs
+	NodeCapped bool            // the space's node has a capacity, shared by every space on it
+	NodeFree   int64           // worker and diagnostic runs the node still takes (with NodeCapped)
 	Held       map[string]bool // roles (of eligible ready tasks) no account would launch now: every one is limited
+	// WhileWorking: the space's notice_while_working is on, so a Claude Code control in the middle of a turn takes the
+	// nudge as a queued message (ADR-0110).
+	WhileWorking bool
 }
 
 // verdict is a pass's judgement of one space.
@@ -163,14 +184,46 @@ func assess(o observation, n time.Duration, now time.Time) verdict {
 		// ADR-0102): control is waiting for a person at its terminal, not stalled, and a nudge typed into it would answer
 		// the dialog.
 		v.Guard = guardHuman
-	case o.Act.inflight > 0 || c.Status != "idle" && c.Status != "done":
+	case o.Act.inflight > 0 || !takesNudge(c, o.WhileWorking) || queuedInTurn(o):
 		v.Guard = guardBusy
 	case v.Backlog.Empty():
 		v.Guard = guardNoBacklog
+		if v.Backlog.nodeFull() {
+			v.Guard = guardNodeFull
+		}
 	case now.Sub(last) < n:
 		v.Guard = guardActive
 	}
 	return v
+}
+
+// takesNudge reports whether control's program takes a nudge: it reports idle or done, or working with kind
+// background (its turn finished and only background shells or monitors still run, ADR-0100; the node types notices
+// then too). With whileWorking (the space's notice_while_working, ADR-0110), a Claude Code control working with no
+// kind (a turn in progress, or a running background agent) takes it too, as a queued message. A dialog (blocked, any
+// other kind), no status and other harnesses never do.
+func takesNudge(c *fleet.Run, whileWorking bool) bool {
+	switch {
+	case c.Status == "idle" || c.Status == "done":
+		return true
+	case c.Status != "working":
+		return false
+	case c.StatusKind == proto.StatusKindBackground:
+		return true
+	}
+	return whileWorking && c.StatusKind == "" && c.Harness == "claude-code"
+}
+
+// queuedInTurn reports whether a nudge is already queued into the turn a working control is still in, with no tool call
+// seen since: one nudge per working turn, so a long turn is not nudged again, escalated or restarted. Only idle, done,
+// background, a new turn or a tool call releases the mark; a permission dialog mid-turn does not.
+func queuedInTurn(o observation) bool {
+	a, c := o.Act, o.Control
+	if c.Status == "idle" || c.Status == "done" || c.Status == "working" && c.StatusKind == proto.StatusKindBackground {
+		return false // back at its prompt, or only background work runs: the turn is over
+	}
+	// A dialog (blocked) mid-turn does not end the turn: the mark holds through it.
+	return a.queued && c.Turn == a.queuedTurn && !a.at.After(a.queuedAt)
 }
 
 // waitsOnAsk reports whether control, with a question of its run still open, is waiting for the answer: it asked in
@@ -258,8 +311,15 @@ func backlog(o observation, last, cutoff time.Time) (Backlog, time.Time) {
 		}
 	}
 	if free := o.MaxRuns - live; startable > 0 && free > 0 {
-		b.Startable, b.FreeSlots = startable, int(free)
+		b.ready = startable
 		older(readySince)
+		// A launch also needs room on the node (limits.Admit), so a full one leaves control nothing to start.
+		if o.NodeCapped {
+			free = min(free, o.NodeFree)
+		}
+		if free > 0 {
+			b.Startable, b.FreeSlots = startable, int(free)
+		}
 	}
 	return b, oldest
 }
@@ -294,6 +354,8 @@ type episode struct {
 	first     time.Time
 	last      time.Time
 	next      time.Time
+	turn      int64 // control's finished turns at the last nudge
+	freed     bool  // the node filled since the last nudge: the next one is due as soon as there is room
 	escalated bool
 	restarted bool
 }
@@ -338,10 +400,13 @@ type Watchdog struct {
 	acts      map[string]*activity // by run
 	eps       map[string]*episode  // by space
 	state     map[string]WatchState
-	restarts  map[string]bool      // control runs the watchdog stopped to restart
-	unstarted map[string]bool      // worker runs control was already told never left turn 0 (guarded by mu)
-	idle      map[string]*handback // worker runs idle with their task still running, by run (guarded by mu)
-	busy      map[string]busyMark  // when a pass last saw each live worker run working, by run (guarded by mu)
+	restarts  map[string]bool          // control runs the watchdog stopped to restart
+	unstarted map[string]bool          // worker runs control was already told never left turn 0 (guarded by mu)
+	idle      map[string]*handback     // worker runs idle with their task still running, by run (guarded by mu)
+	busy      map[string]busyMark      // when a pass last saw each live worker run working, by run (guarded by mu)
+	stuck     map[string]*stuckMark    // worker runs limited past their reset or idle with a failure class, by run (guarded by mu)
+	finished  map[string]*finishedMark // worker runs idle with their task finished, by run (guarded by mu)
+	stops     map[string]*stopMark     // worker runs idle after handing their task back, by run (guarded by mu)
 
 	// Seams for tests; NewWatchdog points them at the supervisor's services.
 	turnOf   func(ctx context.Context, runID string) (int64, bool)
@@ -352,15 +417,27 @@ type Watchdog struct {
 	workers  func(ctx context.Context, spaceID string) ([]*fleet.Run, map[string]*queue.Task, error)
 	tell     func(ctx context.Context, spaceID, dedup, subject, body string)
 	waits    func(ctx context.Context, spaceID, runID string) (workerWait, error)
+	moving   func(ctx context.Context, runID string) (bool, error) // SpaceMan is already moving the run (limit wait, armed account switch)
 	remind   func(ctx context.Context, r *fleet.Run, text string, details map[string]any) error
+	limited  func(ctx context.Context, spaceID string)                                  // the notice of a control limited past its reset
+	stop     func(ctx context.Context, r *fleet.Run, reason string) error               // stops a finished worker run (auto-stop after hand-back)
+	reread   func(ctx context.Context, r *fleet.Run) (*fleet.Run, *queue.Task, error)   // the run and its task, read again before that stop
+	stopRun  func(ctx context.Context, a audit.Actor, runID, mode, reason string) error // StopRun
 }
 
 // NewWatchdog returns the supervisor's watchdog (sv.Watchdog); Run starts it.
 func NewWatchdog(sv *Supervisor) *Watchdog {
 	w := &Watchdog{sv: sv, wake: make(chan struct{}, 1), kicked: map[string]bool{}, started: sv.clock.Now(), acts: map[string]*activity{}, eps: map[string]*episode{},
-		state: map[string]WatchState{}, restarts: map[string]bool{}, unstarted: map[string]bool{}, idle: map[string]*handback{}, busy: map[string]busyMark{}}
+		state: map[string]WatchState{}, restarts: map[string]bool{}, unstarted: map[string]bool{}, idle: map[string]*handback{}, busy: map[string]busyMark{}, stuck: map[string]*stuckMark{},
+		finished: map[string]*finishedMark{}, stops: map[string]*stopMark{}}
 	w.turnOf, w.spaces, w.observe, w.nudge, w.escalate = w.runTurn, w.activeSpaces, w.read, w.deliver, w.raise
-	w.waits, w.remind = w.readWait, w.deliverWorker
+	w.waits, w.remind, w.limited = w.readWait, w.deliverWorker, w.checkLimited
+	w.stop, w.reread = w.stopFinished, w.readAgain
+	w.stopRun = func(ctx context.Context, a audit.Actor, runID, mode, reason string) error {
+		_, err := sv.fl.StopRun(ctx, a, runID, mode, reason)
+		return err
+	}
+	w.moving = func(ctx context.Context, runID string) (bool, error) { return sv.fl.RunMoving(ctx, runID) }
 	w.workers, w.tell = w.readWorkers, func(ctx context.Context, spaceID, dedup, subject, body string) {
 		sv.notify(ctx, spaceID, dedup, subject, body)
 	}
@@ -502,8 +579,10 @@ func (w *Watchdog) Pass(ctx context.Context) {
 			return
 		}
 		w.check(ctx, id)
+		w.limited(ctx, id)
 		w.checkStarts(ctx, id)
-		w.checkHandbacks(ctx, id)
+		w.checkWorkers(ctx, id)
+		w.autoStopWorkers(ctx, id)
 	}
 	// A space that dropped out of the active list (paused or archived) is no longer watched: its state says so, and
 	// keeps its episode in case it resumes.
@@ -640,13 +719,33 @@ func (w *Watchdog) readWorkers(ctx context.Context, spaceID string) ([]*fleet.Ru
 	if err != nil {
 		return nil, nil, err
 	}
+	return runs, tasksByRun(tasks), nil
+}
+
+// taskRank orders a run's tasks for the checks that look at one: a running task first (the hand-back check's), then
+// any other open one (review, queued), then a finished one (the finished-worker check, ADR-0119).
+func taskRank(status string) int {
+	switch {
+	case status == queue.Running:
+		return 0
+	case !finishedTask(status):
+		return 1
+	}
+	return 2
+}
+
+// tasksByRun maps each run to the one task the checks judge it by: the best-ranked one, the first listed on a tie.
+func tasksByRun(tasks []*queue.Task) map[string]*queue.Task {
 	by := map[string]*queue.Task{}
 	for _, t := range tasks {
-		if t.AssigneeRun != "" {
+		if t.AssigneeRun == "" {
+			continue
+		}
+		if prev := by[t.AssigneeRun]; prev == nil || taskRank(t.Status) < taskRank(prev.Status) {
 			by[t.AssigneeRun] = t
 		}
 	}
-	return runs, by, nil
+	return by
 }
 
 // prune forgets the activity of runs not seen for a day.
@@ -689,6 +788,9 @@ func (w *Watchdog) check(ctx context.Context, spaceID string) {
 			a.turnAt = now
 		}
 		a.turn, a.seen, a.looked = o.Control.Turn, true, now
+		if a.queued && !queuedInTurn(observation{Control: o.Control, Act: *a}) {
+			a.queued = false // the turn advanced, control is at its prompt again, or it made a tool call
+		}
 		o.Act = *a
 		w.mu.Unlock()
 	}
@@ -700,13 +802,14 @@ func (w *Watchdog) check(ctx context.Context, spaceID string) {
 	}
 	w.mu.Lock()
 	ep := w.eps[spaceID]
-	if ep != nil && (o.Control == nil || ep.runID != o.Control.ID || v.counted() && ep.progress(v)) {
+	if ep != nil && (o.Control == nil || ep.runID != o.Control.ID || v.counted() && ep.progress(v, o.Control.Turn)) {
 		// Another control run, or the backlog emptied or shrank (whoever handled it): the episode is over.
 		delete(w.eps, spaceID)
 		ep = nil
 	}
 	if ep != nil && v.counted() {
 		ep.seen, ep.oldest = v.Backlog, v.Oldest
+		ep.freed = ep.freed || v.Backlog.Empty() // nothing waits only because the node is full (progress)
 	}
 	w.mu.Unlock()
 	if v.Guard != "" {
@@ -721,7 +824,7 @@ func (w *Watchdog) check(ctx context.Context, spaceID string) {
 		ep = &episode{runID: o.Control.ID, seen: v.Backlog, oldest: v.Oldest}
 		w.eps[spaceID] = ep
 	}
-	due := ep.nudges == 0 || !now.Before(ep.next)
+	due := ep.nudges == 0 || ep.freed || !now.Before(ep.next)
 	w.mu.Unlock()
 	if !due {
 		w.settle(spaceID, st, ep)
@@ -744,10 +847,15 @@ func (w *Watchdog) check(ctx context.Context, spaceID string) {
 		return
 	}
 	w.mu.Lock()
+	if c := o.Control; c.Status == "working" && c.StatusKind == "" {
+		a := w.act(c.ID)
+		a.queued, a.queuedAt, a.queuedTurn = true, now, c.Turn
+	}
 	if ep.nudges == 0 {
 		ep.first = now
 	}
 	ep.nudges++
+	ep.turn, ep.freed = o.Control.Turn, false
 	ep.last = now
 	ep.next = now.Add(nudgeGap(ep.nudges, w.sv.IdleUnit))
 	w.mu.Unlock()
@@ -756,11 +864,18 @@ func (w *Watchdog) check(ctx context.Context, spaceID string) {
 }
 
 // progress reports whether the backlog emptied or shrank since the episode last saw it: fewer unacknowledged messages
-// or startable tasks, or the oldest of them handled. Reviews and ended runs count only until control's next activity,
-// so their dropping out is no sign of handling and is not judged; when they were all that waited, the backlog empties.
-func (ep *episode) progress(v verdict) bool {
+// or ready tasks, or the oldest of them handled. Reviews and ended runs count only until control's next activity, so
+// their dropping out is no sign of handling and is not judged; when they were all that waited, the backlog empties.
+//
+// A node filling up hides ready tasks from the backlog without anyone handling them. When they were all that waited,
+// the episode still ends only if control finished a turn since the last nudge (turn is its finished turns now): a
+// control that did not keeps its count, its backoff and its escalation on a node that keeps filling and freeing.
+func (ep *episode) progress(v verdict, turn int64) bool {
 	b := v.Backlog
-	return b.Empty() || b.Messages < ep.seen.Messages || b.Startable < ep.seen.Startable || !ep.oldest.IsZero() && v.Oldest.After(ep.oldest)
+	if b.Messages < ep.seen.Messages || b.ready < ep.seen.ready || !ep.oldest.IsZero() && v.Oldest.After(ep.oldest) {
+		return true
+	}
+	return b.Empty() && (!b.nodeFull() || turn != ep.turn)
 }
 
 // settle records a space's state after a pass.
@@ -814,6 +929,7 @@ func (w *Watchdog) read(ctx context.Context, spaceID string) (observation, error
 	if o.Control, err = w.sv.fl.GetRun(ctx, last.ID); err != nil { // GetRun sets the takeover
 		return o, err
 	}
+	o.WhileWorking = w.limit(ctx, spaceID, limits.NoticeWhileWorking) == 1
 	if lw, err := w.sv.fl.LimitWaitForRun(ctx, last.ID); err != nil {
 		return o, err
 	} else if lw != nil {
@@ -827,7 +943,7 @@ func (w *Watchdog) read(ctx context.Context, spaceID string) (observation, error
 	if o.HumanOpen, err = w.sv.human.PendingByRun(ctx, last.ID); err != nil {
 		return o, err
 	}
-	if o.Unacked, err = w.sv.msgs.Unacknowledged(ctx, spaceID, last.ID, last.Role, true); err != nil {
+	if o.Unacked, err = w.sv.msgs.Unacknowledged(ctx, messages.Recipient{SpaceID: spaceID, RunID: last.ID, Role: last.Role, InstanceID: last.InstanceID, Control: true}); err != nil {
 		return o, err
 	}
 	if o.Tasks, _, err = w.sv.q.List(ctx, spaceID); err != nil {
@@ -837,6 +953,11 @@ func (w *Watchdog) read(ctx context.Context, spaceID string) (observation, error
 		return o, err
 	}
 	o.MaxRuns = w.limit(ctx, spaceID, limits.ConcurrentRuns)
+	if w.sv.NodeFree != nil && sp.NodeID != "" {
+		if o.NodeFree, o.NodeCapped, err = w.sv.NodeFree(ctx, sp.NodeID); err != nil {
+			return o, err
+		}
+	}
 	// Ready tasks no account would launch now (every account of their role's pool is limited) are not waiting on
 	// control: they start after a reset. Read once per role.
 	for _, t := range o.Tasks {
@@ -860,7 +981,9 @@ func (w *Watchdog) read(ctx context.Context, spaceID string) (observation, error
 
 // deliver types the nudge into control's terminal (idle-gated safe input) and audits it.
 func (w *Watchdog) deliver(ctx context.Context, r *fleet.Run, text string, details map[string]any) error {
-	return w.sv.fl.NudgeRun(ctx, WatchdogActor, r.ID, text, "control.watchdog_nudged", details)
+	// With notice_while_working on, the node may queue the nudge into a Claude Code turn, like a notice (ADR-0110).
+	working := w.limit(ctx, r.SpaceID, limits.NoticeWhileWorking) == 1
+	return w.sv.fl.NudgeRun(ctx, WatchdogActor, r.ID, text, working, "control.watchdog_nudged", details)
 }
 
 const watchdogRestartPrompt = "SpaceMan's watchdog restarted you: work was waiting for you and you did not answer its reminders. " +
@@ -876,6 +999,16 @@ func (w *Watchdog) raise(ctx context.Context, spaceID string, r *fleet.Run, ep *
 	}
 	restart := w.limit(ctx, spaceID, limits.ControlWatchdogRestart) == 1
 	note := "Restarting control is off for this space (limit control_watchdog_restart)."
+	// A draining node refuses the relaunch, so stopping control would leave the space without one (ADR-0127).
+	if restart {
+		switch n, err := sv.fl.GetNode(ctx, r.NodeID); {
+		case err != nil:
+			sv.log.Warn("watchdog: read control's node", obs.Err(err))
+			restart, note = false, "The watchdog could not read control's node, so it did not restart control."
+		case n.Drain != nil:
+			restart, note = false, "Control's node is being drained, so the watchdog did not restart it."
+		}
+	}
 	if restart {
 		n, err := sv.fl.CountRunsCreatedBy(ctx, spaceID, agenttools.KindControl, SupervisorActor, sv.clock.Now().Add(-sv.Window))
 		switch {

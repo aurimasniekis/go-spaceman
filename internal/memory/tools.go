@@ -42,7 +42,8 @@ func Tools(svc *Service, dreamRoles DreamRoles) func(r *agenttools.Registry) {
 			})
 
 		agenttools.Add(r, "spaceman_memory_conflict_list", "List the open memory conflicts of the roles you may reconcile in this space (control: every role; "+
-			"a dreamer: the roles its dream covers), or of one role. Close one you reconciled with spaceman_memory_conflict_resolve.", reconcilers, true,
+			"a dreamer: the roles its dream covers), or of one role. Close one you reconciled with spaceman_memory_conflict_resolve. One page at a time (limit, default 20, at most 100; "+
+			"next_cursor goes back as cursor with the same role); fields picks other top-level fields.", reconcilers, true,
 			func(ctx context.Context, p *fleet.RunPrincipal, in conflictListIn) (any, error) {
 				roles, err := reachable(ctx, svc, p, dreamRoles, in.Role)
 				if err != nil {
@@ -60,7 +61,9 @@ func Tools(svc *Service, dreamRoles DreamRoles) func(r *agenttools.Registry) {
 						}
 					}
 				}
-				return map[string]any{"open_conflicts": out}, nil
+				return agenttools.List(agenttools.ListSpec{Key: "open_conflicts", Summary: []string{"id", "role", "source", "ref", "created_at"}, Scope: p.SpaceID + "|memory|" + in.Role,
+					Sort: func(m map[string]any) string { return agenttools.TimeKey(m["created_at"]) }}, // never changes, not even with a role rename
+					in.Paging, in.Select, out)
 			})
 		agenttools.Add(r, "spaceman_memory_conflict_resolve", "Mark one memory conflict reconciled once you merged what still matters into the shared "+
 			"files and deleted its conflicts/ folder. The preserved history stays; this only closes the record, and it is audited as you. Control may "+
@@ -87,6 +90,7 @@ var reconcilers = []string{agenttools.KindControl, agenttools.KindDreamer}
 
 type conflictListIn struct {
 	Role string `json:"role,omitempty" jsonschema:"only this role's conflicts"`
+	agenttools.ListArgs
 }
 
 type conflictResolveIn struct {

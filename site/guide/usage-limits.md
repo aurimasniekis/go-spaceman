@@ -97,12 +97,17 @@ session** there:
   process end with it.
 - It doesn't move when the account resets within **15 minutes** (`usage_limit_wait_if_reset_within`): it waits as
   described below. An unknown reset counts as further away.
-- It doesn't move when no other account of the pool is free, when the run never finished a turn (there is no session
-  to resume), or when the instance has already moved **6 times** in 24 hours (`usage_limit_switch_max_per_day`). It
-  waits instead.
+- It doesn't move when no other account of the pool is free, when SpaceMan has no session of the run to resume, or when
+  the instance has already moved **6 times** in 24 hours (`usage_limit_switch_max_per_day`). It waits instead.
+- **Adding an account helps at once.** When you bind another account to the space, enable one, add one to the role's
+  pool, change the pool's order, clear an account's hold, or turn failover on (runs that hit their limit while it was off
+  have no move recorded), SpaceMan re-checks the space's runs at their limit right
+  away: a parked run resumes on the newly usable account within seconds instead of at its reset, and a run kept alive
+  at its limit moves to it at its idle point. The same rules apply as for any move (the role's pool, the daily budget,
+  a reset that is within the wait window, holds, the headroom gate), and nothing moves with failover off. Control gets one message saying why.
 - Control gets one message per move, naming both runs and both accounts, instead of the "parked" and "resumed"
   messages. Control itself is moved like any other run.
-- If the new run ends before its first turn, it is started once more in a fresh session on the new account. If the
+- If the new run ends before it starts working, it is started once more in a fresh session on the new account. If the
   new account is at its limit too, the run moves again (within the daily budget) or waits.
 
 Every move is recorded with its outcome (succeeded, failed, fell back to waiting, cancelled), audited and published as
@@ -114,6 +119,12 @@ A run that a usage limit moved to a stand-in account doesn't stay there for good
 reset, SpaceMan moves the run **back** to it (cause `switch_back`, shown as "Switched back"), so the pool's order, your
 preferred account, applies again and the stand-in isn't used up too. It is on by default; turn it off per space with
 `usage_limit_switch_back` (see [Settings](#settings)). It only applies while failover is on.
+
+The same goes for a run that **started** on a stand-in because its account was held when it launched (failover chose
+another account of the pool): typically control, started for waiting work while the default account was at its limit.
+And when SpaceMan itself starts control again (after its session ended, or for new work) or resumes a parked run, it
+starts on the original account if that can take it (not held, through the headroom gate); otherwise it stays on the
+stand-in until it can go back. An account a person or an agent named for the launch is kept.
 
 - **Only between turns.** A run is moved back only at an idle point: its turn has ended and it is not working, waiting
   on background tasks or at a dialog. A busy run is never interrupted for it. A run that sits idle goes home within
@@ -128,7 +139,8 @@ preferred account, applies again and the stand-in isn't used up too. It is on by
   original isn't ready, the run stays where it is. If it stops being ready after the run was parked, the move falls
   back and the run resumes at once on the account it was on.
 - **What never triggers it.** A run an operator moved, a run a switch-back already brought home, a run that was
-  started on another account since, and a run through Harbor Pilot are never moved back. Nor is a run that is busy,
+  started on another account since, a run on an account a person or an agent named, and a run through Harbor Pilot
+  are never moved back. Nor is a run that is busy,
   at a limit of its own (the ordinary switch away applies), without a session to resume, at an open dialog, or under
   a terminal takeover.
 - **No ping-pong.** One switch-back per agent instance in **6 hours**, longer than a five-hour window, counted from its
@@ -139,6 +151,39 @@ preferred account, applies again and the stand-in isn't used up too. It is on by
   (`account.switch_*`, with the cause), the `fleet.account_switch.*` events with `cause`, and one message to control.
   People aren't told. In the web UI the account switches list shows it as "Switched back", and `spaceman limits
   switches` has a `CAUSE` column.
+
+## A refused account or an API error
+
+Claude Code says why a turn stopped. Besides usage limits, SpaceMan acts on these (ADR-0111):
+
+- **The account was refused**: `authentication_failed` (for example an expired or revoked OAuth token),
+  `oauth_org_not_allowed`, `account_on_hold` or `billing_error`. With failover on, SpaceMan puts the account on hold (no
+  run starts or resumes on it, in any space) and moves the run to another eligible account of its pool, the same way as
+  at a usage limit: the role's pool, the daily switch budget, holds and the headroom gate apply. Control hears about it
+  once. When no account can take the run, the run stays idle where it is, and control and the space's people are told.
+  The hold ends when an operator clears it, when the account's secret is rotated (edit the account with a new secret),
+  when another run on the account shows it works (its next turn starts at least 30 seconds after a turn that stopped
+  with no error), or after 6 hours at the latest. The refused run's own turns never end it, so when the refused run is
+  the only run on the account, the hold waits for the 6-hour expiry, a secret rotation or an operator. When the hold
+  ends, waiting runs that need the account are rechecked at once, and a refused run waiting because no account could
+  take it resumes as soon as its pool gains one. With failover off nothing is held or moved: control is only told. Runs
+  through Harbor Pilot are not affected.
+- **A temporary API error**: `overloaded` or `server_error`. Nothing is held or moved; these are usually the provider's.
+  A run still idle `usage_limit_failure_retry_after_minutes` (default 5) later gets one prompt asking it to continue,
+  typed when it is idle; at most two per episode, after which control is told once. An episode ends only when a turn
+  is seen to finish without an error (the next turn starts with none stored); a retry turn that fails again continues
+  the same episode.
+  A prompt the node refuses doesn't count as a retry: it is sent again after the same time, and after three refusals
+  control is told. A prompt that may or may not have been delivered counts and is not sent again.
+- **A verification is needed**: `verification_required`. Only a person can do it; control is told once.
+- **Any other error, or a run nothing continues**: when a run stays stopped at an error and no retry, account switch, usage
+  limit wait or restart is pending, control is told once for that turn, about two minutes later. This also covers a temporary
+  error while retries are off, and a run stopped by a 401 at Claude Code's sign-in prompt (status `blocked`, kind `auth`),
+  where nothing is typed. About control's own run the space's operators get a message instead. Control can message the run: a Claude Code run stopped at an error is at its prompt, so a
+  message wakes it.
+
+Both typing the retry prompt and waking such a run with a message need a node agent newer than v0.1.30: an older one refuses
+to type into a run stopped at an error. Control is still told then.
 
 ## When the whole pool is at its limit
 
@@ -206,13 +251,18 @@ session and its task are kept, and a **wait** brings it back.
 - **If it can't resume yet**, the wait keeps waiting: the space is paused, its node isn't connected, the space is at its
   run limit, or the account is still held. A resume never stops another run to make room. When the node connects again
   or the space resumes, waiting runs resume at once.
-- **If the resume fails** (the run ends before its first turn), SpaceMan tries once more in a fresh session with the
-  run's original prompt, and control is told.
+- **If the resume fails** (the run ends without ever having worked), SpaceMan tries once more in a fresh session with the
+  run's original prompt, and control is told. A run that worked and ends later, also before finishing its first turn, is
+  an ordinary end. A worker whose task is by then no longer running, or no longer its own, is
+  not tried again.
 - **If the space moved to another node** since, the conversation can't be carried over (sessions stay on their node):
   the run starts a fresh session there with its original prompt and a note, and control is told.
 - **After the maximum wait** (`usage_limit_max_wait_hours`, 7 days by default), SpaceMan gives up on a worker or
   diagnostic run: its task goes back to the queue, ready and unassigned (a task in review stays in review), and control
   is told. Control itself is never given up on.
+- **Launching another control replaces a parked one, once it is running.** The parked one's wait then ends as
+  superseded: the old session isn't resumed at the reset, and later work starts the newer control. A launch that is
+  refused or fails to start changes nothing; while one is still starting, a due resume waits for it.
 - A wait ends without a resume when its task is finished, cancelled, back in the queue or given to another run, or when
   the space is archived.
 
@@ -276,7 +326,8 @@ run is parked, saying when it resumes and when its task would be given back; and
 Don't relaunch or reassign a parked run's task: its wait brings it back. See
 [Control and workers](./control).
 
-**People** are told about two things: a long wait for one account, and a whole pool at its limit (see
+**People** are also told when a control run stays at an open limit 15 minutes after its known reset with no park, wait or
+account switch scheduled: one notice per limit window (see [Control and workers](./control)). **People** are otherwise told about two things: a long wait for one account, and a whole pool at its limit (see
 [above](#when-the-whole-pool-is-at-its-limit)). For a long wait, when an account (or the Harbor Pilot gateway) is held until a reset more
 than **12 hours** away (`usage_limit_notify_after_hours`), typically a weekly limit, the space gets one **human action**:
 an informational message from SpaceMan ("Usage limits") with normal priority, in the space's Needs-you list. It names
@@ -352,7 +403,8 @@ each is audited. `spaceman limits holds`, `spaceman limits waits` and `spaceman 
 | `usage_limit_failover` | off (0) | 0 off, 1 on | use another unheld account of the same harness, and move a limited run to one |
 | `usage_limit_wait_if_reset_within` | 15 | 0–1,440 minutes | a reset this near is waited for instead of moving the run |
 | `usage_limit_switch_max_per_day` | 6 | 0–50 (0: never move) | moves per agent instance in 24 hours |
-| `usage_limit_switch_back` | on (1) | 0 off, 1 on | move a run that a usage limit moved away back to its original account once that has reset, at an idle point; applies only with failover on. At most one per instance in 6 hours; counts toward `usage_limit_switch_max_per_day` |
+| `usage_limit_switch_back` | on (1) | 0 off, 1 on | move a run that a usage limit moved away (or that failover started elsewhere) back to its original account once that has reset, at an idle point, and restart control there; applies only with failover on. At most one per instance in 6 hours; counts toward `usage_limit_switch_max_per_day` |
+| `usage_limit_failure_retry_after_minutes` | 5 | 0–240 (0: never) | how long a run stays idle after a temporary API error before SpaceMan types one prompt asking it to continue (see [A refused account or an API error](#a-refused-account-or-an-api-error)) |
 | `usage_limit_min_headroom_percent` | 0 (off) | 0–100 | a new agent does not start on an account when a window with known usage has less than this percentage free: it takes the next eligible account of its pool, or the launch is refused until the earliest reset. An account with no known usage is not refused, and running agents are never moved for it |
 
 They are space limits like any other: installation defaults in the `limits:` section of the configuration file,

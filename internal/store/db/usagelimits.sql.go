@@ -74,41 +74,39 @@ func (q *Queries) CountOtherLiveRunsOfInstance(ctx context.Context, arg CountOth
 	return count, err
 }
 
-const getActiveControlLimitWait = `-- name: GetActiveControlLimitWait :one
-SELECT id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id, resume_at, release_at, state, new_run_id, attempts, last_error, version, created_at, updated_at, switch_to_account_id, account_switch_id, cause FROM limit_waits WHERE space_id = ? AND run_kind = 'control' AND state IN ('waiting', 'resuming') LIMIT 1
+const deferRunFailureRetry = `-- name: DeferRunFailureRetry :execrows
+UPDATE runs SET failure_at = ?1 WHERE id = ?2 AND failure = ?3 AND failure_at = ?4
 `
 
-// Waits a space's control is waiting in (autostart leaves control to its wait).
-func (q *Queries) GetActiveControlLimitWait(ctx context.Context, spaceID string) (LimitWait, error) {
-	row := q.db.QueryRowContext(ctx, getActiveControlLimitWait, spaceID)
-	var i LimitWait
-	err := row.Scan(
-		&i.ID,
-		&i.SpaceID,
-		&i.RunID,
-		&i.TaskID,
-		&i.RunKind,
-		&i.Role,
-		&i.NodeID,
-		&i.InstanceID,
-		&i.Harness,
-		&i.SessionID,
-		&i.LaunchJson,
-		&i.UsageLimitID,
-		&i.ResumeAt,
-		&i.ReleaseAt,
-		&i.State,
-		&i.NewRunID,
-		&i.Attempts,
-		&i.LastError,
-		&i.Version,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.SwitchToAccountID,
-		&i.AccountSwitchID,
-		&i.Cause,
+type DeferRunFailureRetryParams struct {
+	Now       sql.NullInt64
+	ID        string
+	Failure   string
+	FailureAt sql.NullInt64
+}
+
+// A run's retry prompt was refused (its terminal taken over, a usage limit): its idle time starts again.
+func (q *Queries) DeferRunFailureRetry(ctx context.Context, arg DeferRunFailureRetryParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deferRunFailureRetry,
+		arg.Now,
+		arg.ID,
+		arg.Failure,
+		arg.FailureAt,
 	)
-	return i, err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteLimitWait = `-- name: DeleteLimitWait :exec
+DELETE FROM limit_waits WHERE id = ?
+`
+
+// An armed planned restart that was called off: its run lives on and may need the row for another wait.
+func (q *Queries) DeleteLimitWait(ctx context.Context, id string) error {
+	_, err := q.db.ExecContext(ctx, deleteLimitWait, id)
+	return err
 }
 
 const getActiveLimitWait = `-- name: GetActiveLimitWait :one
@@ -395,6 +393,49 @@ func (q *Queries) InsertLimitWait(ctx context.Context, arg InsertLimitWaitParams
 	return err
 }
 
+const insertPlannedRestart = `-- name: InsertPlannedRestart :exec
+INSERT INTO limit_waits (id, space_id, run_id, run_kind, role, node_id, instance_id, harness, launch_json, resume_at, last_error, cause, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`
+
+type InsertPlannedRestartParams struct {
+	ID         string
+	SpaceID    string
+	RunID      string
+	RunKind    string
+	Role       string
+	NodeID     string
+	InstanceID string
+	Harness    string
+	LaunchJson string
+	ResumeAt   int64
+	LastError  string
+	Cause      string
+	CreatedAt  int64
+	UpdatedAt  int64
+}
+
+// A planned restart (ADR-0127): written while its run is still alive, with the reason it waits for.
+func (q *Queries) InsertPlannedRestart(ctx context.Context, arg InsertPlannedRestartParams) error {
+	_, err := q.db.ExecContext(ctx, insertPlannedRestart,
+		arg.ID,
+		arg.SpaceID,
+		arg.RunID,
+		arg.RunKind,
+		arg.Role,
+		arg.NodeID,
+		arg.InstanceID,
+		arg.Harness,
+		arg.LaunchJson,
+		arg.ResumeAt,
+		arg.LastError,
+		arg.Cause,
+		arg.CreatedAt,
+		arg.UpdatedAt,
+	)
+	return err
+}
+
 const insertUsageLimit = `-- name: InsertUsageLimit :exec
 INSERT INTO usage_limits (id, space_id, scope, account_id, gateway_ref, kind, resets_at, check_at, source, first_run_id, seen_at, created_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -433,6 +474,137 @@ func (q *Queries) InsertUsageLimit(ctx context.Context, arg InsertUsageLimitPara
 		arg.UpdatedAt,
 	)
 	return err
+}
+
+const listActiveControlLimitWaits = `-- name: ListActiveControlLimitWaits :many
+SELECT id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id, resume_at, release_at, state, new_run_id, attempts, last_error, version, created_at, updated_at, switch_to_account_id, account_switch_id, cause FROM limit_waits WHERE space_id = ? AND run_kind = 'control' AND state IN ('waiting', 'resuming') ORDER BY created_at, id
+`
+
+// A space's open control waits, oldest first (autostart leaves a parked control to its wait).
+func (q *Queries) ListActiveControlLimitWaits(ctx context.Context, spaceID string) ([]LimitWait, error) {
+	rows, err := q.db.QueryContext(ctx, listActiveControlLimitWaits, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LimitWait{}
+	for rows.Next() {
+		var i LimitWait
+		if err := rows.Scan(
+			&i.ID,
+			&i.SpaceID,
+			&i.RunID,
+			&i.TaskID,
+			&i.RunKind,
+			&i.Role,
+			&i.NodeID,
+			&i.InstanceID,
+			&i.Harness,
+			&i.SessionID,
+			&i.LaunchJson,
+			&i.UsageLimitID,
+			&i.ResumeAt,
+			&i.ReleaseAt,
+			&i.State,
+			&i.NewRunID,
+			&i.Attempts,
+			&i.LastError,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.SwitchToAccountID,
+			&i.AccountSwitchID,
+			&i.Cause,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listControlRunsAfter = `-- name: ListControlRunsAfter :many
+SELECT n.id, n.space_id, n.node_id, n.generation, n.kind, n.role, n.harness, n.instance_id, n.session_id, n.desired, n.observed, n.terminal_id, n.core_id, n.identity, n.pid, n.exit_code, n.end_reason, n.error, n.status, n.status_kind, n.turn, n.adopted, n.launch_json, n.manifest_json, n.version, n.created_at, n.created_by, n.started_at, n.ended_at, n.observed_at, n.updated_at, n.recording_deleted_at, n.terminal_cols, n.terminal_rows, n.harness_version, n.harness_requested, n.harness_fallback, n.limit_kind, n.limit_resets_at, n.limit_since, n.failure, n.failure_at, n.failure_since, n.failure_retries, n.turn_ended_at, n.account_refused, n.worked FROM runs p JOIN runs n ON n.space_id = p.space_id AND n.kind = 'control'
+  AND (n.created_at > p.created_at OR (n.created_at = p.created_at AND n.id > p.id))
+WHERE p.id = ? ORDER BY n.created_at, n.id
+`
+
+// The control runs of a space newer than the given one.
+func (q *Queries) ListControlRunsAfter(ctx context.Context, id string) ([]Run, error) {
+	rows, err := q.db.QueryContext(ctx, listControlRunsAfter, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Run{}
+	for rows.Next() {
+		var i Run
+		if err := rows.Scan(
+			&i.ID,
+			&i.SpaceID,
+			&i.NodeID,
+			&i.Generation,
+			&i.Kind,
+			&i.Role,
+			&i.Harness,
+			&i.InstanceID,
+			&i.SessionID,
+			&i.Desired,
+			&i.Observed,
+			&i.TerminalID,
+			&i.CoreID,
+			&i.Identity,
+			&i.Pid,
+			&i.ExitCode,
+			&i.EndReason,
+			&i.Error,
+			&i.Status,
+			&i.StatusKind,
+			&i.Turn,
+			&i.Adopted,
+			&i.LaunchJson,
+			&i.ManifestJson,
+			&i.Version,
+			&i.CreatedAt,
+			&i.CreatedBy,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.ObservedAt,
+			&i.UpdatedAt,
+			&i.RecordingDeletedAt,
+			&i.TerminalCols,
+			&i.TerminalRows,
+			&i.HarnessVersion,
+			&i.HarnessRequested,
+			&i.HarnessFallback,
+			&i.LimitKind,
+			&i.LimitResetsAt,
+			&i.LimitSince,
+			&i.Failure,
+			&i.FailureAt,
+			&i.FailureSince,
+			&i.FailureRetries,
+			&i.TurnEndedAt,
+			&i.AccountRefused,
+			&i.Worked,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listDeferredLimitWaits = `-- name: ListDeferredLimitWaits :many
@@ -593,6 +765,89 @@ func (q *Queries) ListDueUsageLimits(ctx context.Context, resetsAt sql.NullInt64
 			&i.Version,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFailureRetryCandidates = `-- name: ListFailureRetryCandidates :many
+SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked FROM runs WHERE failure IN ('overloaded', 'server_error') AND failure_at IS NOT NULL
+  AND failure_retries < CAST(?1 AS INTEGER) AND limit_kind = '' AND desired = 'running' AND observed = 'running'
+ORDER BY failure_at, id LIMIT ?2
+`
+
+type ListFailureRetryCandidatesParams struct {
+	MaxRetries int64
+	Lim        int64
+}
+
+// Live runs idle at a transient failure class that may still get a retry prompt (ADR-0111), oldest first.
+func (q *Queries) ListFailureRetryCandidates(ctx context.Context, arg ListFailureRetryCandidatesParams) ([]Run, error) {
+	rows, err := q.db.QueryContext(ctx, listFailureRetryCandidates, arg.MaxRetries, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Run{}
+	for rows.Next() {
+		var i Run
+		if err := rows.Scan(
+			&i.ID,
+			&i.SpaceID,
+			&i.NodeID,
+			&i.Generation,
+			&i.Kind,
+			&i.Role,
+			&i.Harness,
+			&i.InstanceID,
+			&i.SessionID,
+			&i.Desired,
+			&i.Observed,
+			&i.TerminalID,
+			&i.CoreID,
+			&i.Identity,
+			&i.Pid,
+			&i.ExitCode,
+			&i.EndReason,
+			&i.Error,
+			&i.Status,
+			&i.StatusKind,
+			&i.Turn,
+			&i.Adopted,
+			&i.LaunchJson,
+			&i.ManifestJson,
+			&i.Version,
+			&i.CreatedAt,
+			&i.CreatedBy,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.ObservedAt,
+			&i.UpdatedAt,
+			&i.RecordingDeletedAt,
+			&i.TerminalCols,
+			&i.TerminalRows,
+			&i.HarnessVersion,
+			&i.HarnessRequested,
+			&i.HarnessFallback,
+			&i.LimitKind,
+			&i.LimitResetsAt,
+			&i.LimitSince,
+			&i.Failure,
+			&i.FailureAt,
+			&i.FailureSince,
+			&i.FailureRetries,
+			&i.TurnEndedAt,
+			&i.AccountRefused,
+			&i.Worked,
 		); err != nil {
 			return nil, err
 		}
@@ -779,7 +1034,7 @@ func (q *Queries) ListLimitWaitsToRelease(ctx context.Context, releaseAt sql.Nul
 }
 
 const listLimitedLiveRuns = `-- name: ListLimitedLiveRuns :many
-SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure FROM runs WHERE observed IN ('starting', 'running', 'stopping') AND limit_kind <> '' AND desired = 'running'
+SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked FROM runs WHERE observed IN ('starting', 'running', 'stopping') AND limit_kind <> '' AND desired = 'running'
   AND kind IN ('control', 'worker', 'diagnostic')
 ORDER BY id LIMIT ?
 `
@@ -837,6 +1092,146 @@ func (q *Queries) ListLimitedLiveRuns(ctx context.Context, limit int64) ([]Run, 
 			&i.LimitResetsAt,
 			&i.LimitSince,
 			&i.Failure,
+			&i.FailureAt,
+			&i.FailureSince,
+			&i.FailureRetries,
+			&i.TurnEndedAt,
+			&i.AccountRefused,
+			&i.Worked,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLimitedLiveRunsInSpace = `-- name: ListLimitedLiveRunsInSpace :many
+SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked FROM runs WHERE space_id = ? AND observed IN ('starting', 'running', 'stopping') AND limit_kind <> '' AND desired = 'running'
+  AND kind IN ('control', 'worker', 'diagnostic')
+ORDER BY id LIMIT ?
+`
+
+type ListLimitedLiveRunsInSpaceParams struct {
+	SpaceID string
+	Limit   int64
+}
+
+// A space's live runs at a limit (ListLimitedLiveRuns of one space): a pool change may let them switch.
+func (q *Queries) ListLimitedLiveRunsInSpace(ctx context.Context, arg ListLimitedLiveRunsInSpaceParams) ([]Run, error) {
+	rows, err := q.db.QueryContext(ctx, listLimitedLiveRunsInSpace, arg.SpaceID, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Run{}
+	for rows.Next() {
+		var i Run
+		if err := rows.Scan(
+			&i.ID,
+			&i.SpaceID,
+			&i.NodeID,
+			&i.Generation,
+			&i.Kind,
+			&i.Role,
+			&i.Harness,
+			&i.InstanceID,
+			&i.SessionID,
+			&i.Desired,
+			&i.Observed,
+			&i.TerminalID,
+			&i.CoreID,
+			&i.Identity,
+			&i.Pid,
+			&i.ExitCode,
+			&i.EndReason,
+			&i.Error,
+			&i.Status,
+			&i.StatusKind,
+			&i.Turn,
+			&i.Adopted,
+			&i.LaunchJson,
+			&i.ManifestJson,
+			&i.Version,
+			&i.CreatedAt,
+			&i.CreatedBy,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.ObservedAt,
+			&i.UpdatedAt,
+			&i.RecordingDeletedAt,
+			&i.TerminalCols,
+			&i.TerminalRows,
+			&i.HarnessVersion,
+			&i.HarnessRequested,
+			&i.HarnessFallback,
+			&i.LimitKind,
+			&i.LimitResetsAt,
+			&i.LimitSince,
+			&i.Failure,
+			&i.FailureAt,
+			&i.FailureSince,
+			&i.FailureRetries,
+			&i.TurnEndedAt,
+			&i.AccountRefused,
+			&i.Worked,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listNodeCommandsByKeyRange = `-- name: ListNodeCommandsByKeyRange :many
+SELECT id, state, reason, created_at, acked_at FROM node_commands
+WHERE node_id = ?1 AND idempotency_key >= ?2 AND idempotency_key < ?3
+ORDER BY created_at, id
+`
+
+type ListNodeCommandsByKeyRangeParams struct {
+	NodeID  string
+	FromKey string
+	ToKey   string
+}
+
+type ListNodeCommandsByKeyRangeRow struct {
+	ID        string
+	State     string
+	Reason    string
+	CreatedAt int64
+	AckedAt   sql.NullInt64
+}
+
+// The commands of a node whose idempotency key is in [from_key, to_key), oldest first: a run's retry prompts at one
+// turn (their keys start with the run and the turn). Uses the unique (node_id, idempotency_key) index.
+func (q *Queries) ListNodeCommandsByKeyRange(ctx context.Context, arg ListNodeCommandsByKeyRangeParams) ([]ListNodeCommandsByKeyRangeRow, error) {
+	rows, err := q.db.QueryContext(ctx, listNodeCommandsByKeyRange, arg.NodeID, arg.FromKey, arg.ToKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListNodeCommandsByKeyRangeRow{}
+	for rows.Next() {
+		var i ListNodeCommandsByKeyRangeRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.State,
+			&i.Reason,
+			&i.CreatedAt,
+			&i.AckedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1197,6 +1592,108 @@ func (q *Queries) ListTaskLimitWaits(ctx context.Context, taskID string) ([]Limi
 	return items, nil
 }
 
+const listUncontinuedRuns = `-- name: ListUncontinuedRuns :many
+SELECT r.id, r.space_id, r.node_id, r.generation, r.kind, r.role, r.harness, r.instance_id, r.session_id, r.desired, r.observed, r.terminal_id, r.core_id, r.identity, r.pid, r.exit_code, r.end_reason, r.error, r.status, r.status_kind, r.turn, r.adopted, r.launch_json, r.manifest_json, r.version, r.created_at, r.created_by, r.started_at, r.ended_at, r.observed_at, r.updated_at, r.recording_deleted_at, r.terminal_cols, r.terminal_rows, r.harness_version, r.harness_requested, r.harness_fallback, r.limit_kind, r.limit_resets_at, r.limit_since, r.failure, r.failure_at, r.failure_since, r.failure_retries, r.turn_ended_at, r.account_refused, r.worked FROM runs r
+WHERE r.observed IN ('starting', 'running', 'stopping') AND r.observed = 'running' AND r.desired = 'running'
+  AND r.limit_kind = ''
+  AND (r.status = 'error' OR (r.status = 'blocked' AND r.status_kind = 'auth')
+    OR (r.kind <> 'control' AND r.status IN ('idle', 'done') AND r.failure IN ('overloaded', 'server_error') AND r.failure_at IS NULL))
+  AND (CAST(?1 AS TEXT) = '' OR r.id = CAST(?1 AS TEXT))
+  AND NOT EXISTS (SELECT 1 FROM account_switches s WHERE s.from_run_id = r.id AND s.state = 'pending')
+  AND NOT EXISTS (SELECT 1 FROM limit_waits w WHERE w.run_id = r.id AND w.state IN ('waiting', 'resuming'))
+  AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.space_id = r.space_id AND m.from_kind = 'system' AND m.from_id = ''
+    AND m.dedup_key = 'run-error:' || r.id || ':' || r.turn)
+  AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.space_id = r.space_id AND m.from_kind = 'system' AND m.from_id = ''
+    AND m.dedup_key = 'account-failure:' || r.id || ':' || r.failure AND m.created_at >= r.failure_at)
+  AND NOT (r.kind = 'control' AND EXISTS (SELECT 1 FROM human_actions h WHERE h.space_id = r.space_id AND h.correlation_id = r.id
+    AND h.dedup_key >= 'account-failure:' AND h.dedup_key < 'account-failure;' AND h.created_at >= r.failure_at))
+  AND NOT (r.kind = 'control' AND EXISTS (SELECT 1 FROM pool_exhausted_notices n WHERE n.space_id = r.space_id AND n.wait_id = r.id
+    AND n.dedup_key >= 'account-failure:' AND n.dedup_key < 'account-failure;' AND n.created_at >= r.failure_at))
+ORDER BY r.id LIMIT ?2
+`
+
+type ListUncontinuedRunsParams struct {
+	RunID string
+	Lim   int64
+}
+
+// Live runs stopped at an API error that nothing is about to move and nobody has been told about (ADR-0128): at
+// status error, blocked at the sign-in prompt (kind auth, how Claude Code reports a 401), or idle at a transient class
+// whose retry prompt was sent (not control's own run: its watchdog covers an idle one). Left out: a run at a usage
+// limit, parked, restarting or with an armed account switch, and one already told about: at this turn
+// (fleet.RunErrorKey) or, for a refused account, since the class was stored (control's account-failure message, or for
+// control's own run the people notice of its account). run_id narrows it to one run (” = all).
+func (q *Queries) ListUncontinuedRuns(ctx context.Context, arg ListUncontinuedRunsParams) ([]Run, error) {
+	rows, err := q.db.QueryContext(ctx, listUncontinuedRuns, arg.RunID, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Run{}
+	for rows.Next() {
+		var i Run
+		if err := rows.Scan(
+			&i.ID,
+			&i.SpaceID,
+			&i.NodeID,
+			&i.Generation,
+			&i.Kind,
+			&i.Role,
+			&i.Harness,
+			&i.InstanceID,
+			&i.SessionID,
+			&i.Desired,
+			&i.Observed,
+			&i.TerminalID,
+			&i.CoreID,
+			&i.Identity,
+			&i.Pid,
+			&i.ExitCode,
+			&i.EndReason,
+			&i.Error,
+			&i.Status,
+			&i.StatusKind,
+			&i.Turn,
+			&i.Adopted,
+			&i.LaunchJson,
+			&i.ManifestJson,
+			&i.Version,
+			&i.CreatedAt,
+			&i.CreatedBy,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.ObservedAt,
+			&i.UpdatedAt,
+			&i.RecordingDeletedAt,
+			&i.TerminalCols,
+			&i.TerminalRows,
+			&i.HarnessVersion,
+			&i.HarnessRequested,
+			&i.HarnessFallback,
+			&i.LimitKind,
+			&i.LimitResetsAt,
+			&i.LimitSince,
+			&i.Failure,
+			&i.FailureAt,
+			&i.FailureSince,
+			&i.FailureRetries,
+			&i.TurnEndedAt,
+			&i.AccountRefused,
+			&i.Worked,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUsageLimitsBySpace = `-- name: ListUsageLimitsBySpace :many
 SELECT id, space_id, scope, account_id, gateway_ref, kind, resets_at, check_at, source, first_run_id, seen_at, cleared_at, cleared_by, notified_control_at, notified_humans_at, version, created_at, updated_at FROM usage_limits WHERE space_id = ? ORDER BY seen_at DESC, id DESC LIMIT ?
 `
@@ -1360,6 +1857,69 @@ func (q *Queries) ListUsageLimitsToTellPeople(ctx context.Context, arg ListUsage
 	return items, nil
 }
 
+const listWaitingLimitWaitsInSpace = `-- name: ListWaitingLimitWaitsInSpace :many
+SELECT w.id, w.space_id, w.run_id, w.task_id, w.run_kind, w.role, w.node_id, w.instance_id, w.harness, w.session_id, w.launch_json, w.usage_limit_id, w.resume_at, w.release_at, w.state, w.new_run_id, w.attempts, w.last_error, w.version, w.created_at, w.updated_at, w.switch_to_account_id, w.account_switch_id, w.cause FROM limit_waits w JOIN runs r ON r.id = w.run_id
+WHERE w.space_id = ? AND w.state = 'waiting' AND w.resume_at > ? AND w.last_error IN ('', 'account_held')
+  AND (w.cause = '' AND r.limit_kind <> '' OR w.cause = 'account_failure')
+ORDER BY w.resume_at, w.id LIMIT ?
+`
+
+type ListWaitingLimitWaitsInSpaceParams struct {
+	SpaceID  string
+	ResumeAt int64
+	Limit    int64
+}
+
+// A space's waiting waits not yet due that a pool change could wake (an account limit's, not put off for another reason): a pool change (an account bound, enabled, added to a role pool or its hold
+// cleared) may let them resume now (ADR-0090 amendment, pool widening).
+func (q *Queries) ListWaitingLimitWaitsInSpace(ctx context.Context, arg ListWaitingLimitWaitsInSpaceParams) ([]LimitWait, error) {
+	rows, err := q.db.QueryContext(ctx, listWaitingLimitWaitsInSpace, arg.SpaceID, arg.ResumeAt, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LimitWait{}
+	for rows.Next() {
+		var i LimitWait
+		if err := rows.Scan(
+			&i.ID,
+			&i.SpaceID,
+			&i.RunID,
+			&i.TaskID,
+			&i.RunKind,
+			&i.Role,
+			&i.NodeID,
+			&i.InstanceID,
+			&i.Harness,
+			&i.SessionID,
+			&i.LaunchJson,
+			&i.UsageLimitID,
+			&i.ResumeAt,
+			&i.ReleaseAt,
+			&i.State,
+			&i.NewRunID,
+			&i.Attempts,
+			&i.LastError,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.SwitchToAccountID,
+			&i.AccountSwitchID,
+			&i.Cause,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markUsageLimitControlNotified = `-- name: MarkUsageLimitControlNotified :execrows
 UPDATE usage_limits SET updated_at = ?1, notified_control_at = ?1, version = version + 1
 WHERE id = ?2 AND notified_control_at IS NULL
@@ -1454,6 +2014,59 @@ func (q *Queries) NextUsageLimitDue(ctx context.Context) (int64, error) {
 	return at, err
 }
 
+const parkPlannedRestart = `-- name: ParkPlannedRestart :execrows
+UPDATE limit_waits SET session_id = ?1, task_id = ?2, resume_at = ?3,
+  release_at = ?4, last_error = '', version = version + 1, updated_at = ?5
+WHERE id = ?6 AND version = ?7 AND state = 'waiting'
+`
+
+type ParkPlannedRestartParams struct {
+	SessionID string
+	TaskID    string
+	ResumeAt  int64
+	ReleaseAt sql.NullInt64
+	Now       int64
+	ID        string
+	Version   int64
+}
+
+// An armed planned restart whose run is stopped now: it takes the run's session and task as they are.
+func (q *Queries) ParkPlannedRestart(ctx context.Context, arg ParkPlannedRestartParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, parkPlannedRestart,
+		arg.SessionID,
+		arg.TaskID,
+		arg.ResumeAt,
+		arg.ReleaseAt,
+		arg.Now,
+		arg.ID,
+		arg.Version,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const resetRunFailureEpisode = `-- name: ResetRunFailureEpisode :execrows
+UPDATE runs SET failure_retries = 0, failure_since = NULL, version = version + 1, updated_at = ?1
+WHERE id = ?2 AND (failure_retries != 0 OR failure_since IS NOT NULL)
+`
+
+type ResetRunFailureEpisodeParams struct {
+	Now int64
+	ID  string
+}
+
+// A turn that finished without a failure (ordered evidence: the next turn started after it with no class stored) ends
+// a run's episode of transient failures: its retries start again.
+func (q *Queries) ResetRunFailureEpisode(ctx context.Context, arg ResetRunFailureEpisodeParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, resetRunFailureEpisode, arg.Now, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const setLimitWaitSwitch = `-- name: SetLimitWaitSwitch :execrows
 UPDATE limit_waits SET switch_to_account_id = ?1, resume_at = ?2, version = version + 1,
   updated_at = ?3
@@ -1483,8 +2096,20 @@ func (q *Queries) SetLimitWaitSwitch(ctx context.Context, arg SetLimitWaitSwitch
 	return result.RowsAffected()
 }
 
+const setRunAccountRefused = `-- name: SetRunAccountRefused :exec
+UPDATE runs SET account_refused = 1 WHERE id = ?1
+`
+
+// The run stored an account-level StopFailure class: its own later turns never prove the account works (ADR-0111).
+func (q *Queries) SetRunAccountRefused(ctx context.Context, id string) error {
+	_, err := q.db.ExecContext(ctx, setRunAccountRefused, id)
+	return err
+}
+
 const setRunFailure = `-- name: SetRunFailure :execrows
-UPDATE runs SET failure = ?1, version = version + 1, updated_at = ?2
+UPDATE runs SET failure = ?1, version = version + 1, updated_at = ?2,
+  failure_at = CASE WHEN ?1 = '' THEN NULL ELSE ?2 END,
+  failure_since = CASE WHEN failure_since IS NULL AND (?1 = 'overloaded' OR ?1 = 'server_error') THEN ?2 ELSE failure_since END
 WHERE id = ?3 AND generation = ?4 AND failure != ?1
 `
 
@@ -1496,12 +2121,43 @@ type SetRunFailureParams struct {
 }
 
 // The latest non-limit StopFailure class a node reported for a run (protocol minor 13); a repeat writes nothing.
+// failure_at is when the class was stored; failure_since starts an episode of transient failures (overloaded,
+// server_error) and is kept until a finished turn ends it (ResetRunFailureEpisode).
 func (q *Queries) SetRunFailure(ctx context.Context, arg SetRunFailureParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, setRunFailure,
 		arg.Failure,
 		arg.Now,
 		arg.ID,
 		arg.Generation,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setRunFailureRetried = `-- name: SetRunFailureRetried :execrows
+UPDATE runs SET failure_retries = failure_retries + 1, failure_at = NULL, version = version + 1, updated_at = ?1
+WHERE id = ?2 AND failure = ?3 AND failure_at = ?4 AND failure_retries = ?5
+`
+
+type SetRunFailureRetriedParams struct {
+	Now       int64
+	ID        string
+	Failure   string
+	FailureAt sql.NullInt64
+	Retries   int64
+}
+
+// A retry prompt was queued for the run's current failure (version-guarded on the failure and its time); failure_at
+// is cleared so the same failure gets no second prompt (the next one stores a new time).
+func (q *Queries) SetRunFailureRetried(ctx context.Context, arg SetRunFailureRetriedParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setRunFailureRetried,
+		arg.Now,
+		arg.ID,
+		arg.Failure,
+		arg.FailureAt,
+		arg.Retries,
 	)
 	if err != nil {
 		return 0, err
@@ -1541,6 +2197,31 @@ func (q *Queries) SetRunLimit(ctx context.Context, arg SetRunLimitParams) (int64
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const setRunTurnEnded = `-- name: SetRunTurnEnded :exec
+UPDATE runs SET turn_ended_at = ?1 WHERE id = ?2
+`
+
+type SetRunTurnEndedParams struct {
+	Now sql.NullInt64
+	ID  string
+}
+
+// A report advanced the run's turn counter: a turn finished at now (ADR-0111's ordered evidence starts from it).
+func (q *Queries) SetRunTurnEnded(ctx context.Context, arg SetRunTurnEndedParams) error {
+	_, err := q.db.ExecContext(ctx, setRunTurnEnded, arg.Now, arg.ID)
+	return err
+}
+
+const setRunWorked = `-- name: SetRunWorked :exec
+UPDATE runs SET worked = 1 WHERE id = ?1
+`
+
+// The run reported working: it got its prompt, so a resume it was started with took (ADR-0079).
+func (q *Queries) SetRunWorked(ctx context.Context, id string) error {
+	_, err := q.db.ExecContext(ctx, setRunWorked, id)
+	return err
 }
 
 const setUsageLimitCheck = `-- name: SetUsageLimitCheck :execrows
@@ -1617,6 +2298,34 @@ func (q *Queries) SetUsageLimitReset(ctx context.Context, arg SetUsageLimitReset
 		arg.Now,
 		arg.ID,
 		arg.Version,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const undoRunFailureRetry = `-- name: UndoRunFailureRetry :execrows
+UPDATE runs SET failure_retries = failure_retries - 1, version = version + 1, updated_at = ?1,
+  failure_at = CASE WHEN CAST(?2 AS INTEGER) = 1 THEN ?1 ELSE failure_at END
+WHERE id = ?3 AND failure_retries > 0 AND failure_since IS NOT NULL AND failure_since <= CAST(?4 AS INTEGER)
+`
+
+type UndoRunFailureRetryParams struct {
+	Now      int64
+	Again    int64
+	ID       string
+	QueuedAt int64
+}
+
+// A retry prompt of a run's current episode was not delivered (the node refused it, or it was never typed): it doesn't
+// count as a retry. With again = 1 the failure's idle time starts again, so the prompt is tried once more.
+func (q *Queries) UndoRunFailureRetry(ctx context.Context, arg UndoRunFailureRetryParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, undoRunFailureRetry,
+		arg.Now,
+		arg.Again,
+		arg.ID,
+		arg.QueuedAt,
 	)
 	if err != nil {
 		return 0, err

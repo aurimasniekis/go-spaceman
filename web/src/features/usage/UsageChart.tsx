@@ -7,11 +7,11 @@ import { compact, niceScale, OTHER, type Chart } from './series'
  * dark step validated against its surface; Other is neutral. A group's colour comes from its place in the sorted group
  * names, so it never depends on the data's rank. Text always wears text tokens: the colour only marks the segment.
  */
-const SLOTS = [
+export const SLOTS = [
   ['#2a78d6', '#3987e5'], ['#eb6834', '#d95926'], ['#1baf7a', '#199e70'], ['#eda100', '#c98500'],
   ['#e87ba4', '#d55181'], ['#008300', '#0ca30c'], ['#6250d6', '#9085e9'],
 ] as const
-const OTHER_SLOT = ['#8a8a86', '#8d9aad'] as const
+export const OTHER_SLOT = ['#8a8a86', '#8d9aad'] as const
 
 export const colorOf = (chart: Chart, group: string) => {
   const [l, d] = group === OTHER ? OTHER_SLOT : SLOTS[chart.groups.filter((g) => g !== OTHER).indexOf(group) % SLOTS.length]
