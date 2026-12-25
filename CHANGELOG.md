@@ -16,6 +16,15 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   whose folder is gone while git still keeps its submodule's repository. A repository whose submodules were never checked
   out works as before. The reason says how to go on; see "Submodules" in the repositories guide. Upgrade the node agent.
 
+### Fixed
+
+- **A finished rebase or a failed tag no longer blocks a deleted worktree's launch or removal.** A rebase whose last commit
+  stopped at a conflict or an edit leaves `REBASE_HEAD` in git's entry of the worktree after it is continued or skipped to its
+  end, and a tag that failed leaves `TAG_EDITMSG`; the check refused both as work in progress although nothing was in progress.
+  Only these two names are newly allowed. A rebase still in progress (its `rebase-merge` or `rebase-apply` folder) and every
+  other unknown name still refuse. The error for a kept entry also says that git's `worktree remove` refuses while an empty
+  folder is left in place, so delete that folder first. Needs upgraded node agents.
+
 ## [0.1.32] - 2026-12-25
 
 This release keeps the conversation of runs interrupted or parked in their first turn, lets finished worktrees of
