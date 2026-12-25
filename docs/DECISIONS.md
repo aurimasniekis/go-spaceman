@@ -8539,6 +8539,14 @@
        listing fails and the removal refuses. Tested (simulated): `internal/agent`
        `TestRepositoryConfigurationCannotRedirectTheRemote`, `TestRemoveWorktreePushedToFileURL`; `internal/memory`
        `TestUnsafeConfig`.
+       *Hardening (2026-12-25, security-relevant):* no fetch or pull the node runs recurses into submodules
+       (`memory.NoSubmodules`, applied by every Git runner). The configuration check also refuses repository settings,
+       plain or for one URL, that weaken TLS: `sslVerify` or `schannelCheckRevoke` not plainly on, `sslCAInfo`,
+       `sslCAPath`, `proxySSLCAInfo`, `sslBackend`, `schannelUseSSLCAInfo`, `sslCipherList`, and `sslVersion` older than
+       TLS 1.2. `http.proxy`, `http.extraHeader` and client certificates stay allowed; the node's global and system
+       configuration is its operator's. Tested (simulated): `internal/agent` `TestNodeFetchesLeaveSubmodulesAlone`,
+       `TestRemovalListsOutsideTheRepository`, `TestRemovalRefusalNamesTheListing`; `internal/memory`
+       `TestUnsafeConfig`.
      - **No run** (`live_run`): no live or launching run of the space works in the worktree, in a folder inside it or
        in a folder that contains it (decision 2). A live run whose work folder is not recorded, or recorded as anything
        but an absolute path, counts as using every worktree.

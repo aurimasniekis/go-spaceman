@@ -135,7 +135,16 @@ Branch names, paths and remotes in a report come from the repositories, which ag
 
 The daemon runs Git with hooks and fsmonitor off and the `ext` transport disabled, and refuses to run Git in a repository
 whose own `.git/config` would run a program (filter, merge or diff drivers, SSH or proxy commands, credential helpers,
-includes, URL rewrites).
+includes, URL rewrites) or would weaken TLS, plain or for one URL: `http.sslVerify` or `http.schannelCheckRevoke`
+switched off, another certificate authority or TLS backend (`http.sslCAInfo`, `http.sslCAPath`, `http.proxySSLCAInfo`,
+`http.sslBackend`, `http.schannelUseSSLCAInfo`), `http.sslCipherList`, or an `http.sslVersion` older than TLS 1.2.
+`http.proxy` and `http.extraHeader` stay allowed. A private CA belongs in the node's own Git configuration (for
+example `http.https://git.example.com/.sslCAInfo` in the node user's `~/.gitconfig`). The node's fetches don't
+recurse into submodules.
+
+When the node asks a configured URL what the remote holds (the sync's report and the checks of a worktree removal), only
+the node's own Git configuration applies, not the repository's. A proxy, a header or another setting that such a listing
+needs must be in the node's configuration: with it only in the repository, the fetch works and the listing fails.
 
 ## Knowledge bases
 

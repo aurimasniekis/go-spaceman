@@ -164,8 +164,8 @@ func TestMergedPullGivesUpOnASilentRemote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lsRemoteBudget != 30*time.Second || g.lsRemoteLimit != 0 {
-		t.Fatalf("the default limit changed: %s %s", lsRemoteBudget, g.lsRemoteLimit)
+	if g.listLimit() != 30*time.Second {
+		t.Fatalf("the default limit changed: %s", g.listLimit())
 	}
 	g.lsRemoteLimit = time.Second
 	head := gitRun(t, e.repo, "rev-parse", "HEAD")

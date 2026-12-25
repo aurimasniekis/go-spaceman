@@ -40,6 +40,15 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   not go into the dialog. The node reads the screen of every run it finds running at start, and until it has, safe input
   to that run is refused as busy and sent later. This takes about 10 seconds; after repeated failed reads the hold ends.
   A person's input and a takeover work as before. Upgrade the node agent.
+- **Refusals and git errors no longer show credentials from a URL.** The same applies to the output of a KB's check.
+  A relocation never writes a URL that could not be shown as a remote's address: it leaves that remote out and says so
+  in a warning, and a clone with a repository's SpaceMan key keeps the configured URL.
+- **Hardening of the node's Git calls (security-relevant).** The node's fetches no longer recurse into submodules, and
+  the check of a repository's own Git configuration refuses settings that weaken TLS, plain or for one URL:
+  verification switched off, another certificate authority or TLS backend, a cipher list, or a version older than TLS
+  1.2. `http.proxy` and `http.extraHeader` stay allowed. A repository that has such a setting in its `.git/config` is
+  refused until it is removed; a private CA belongs in the node's own Git configuration. A failed listing of a remote now
+  says that listings use only the node's own Git configuration. Upgrade the node agent.
 - **A relaunch after a deleted worktree folder gets a checkout again.** The node reused git's entry for the folder
   without looking whether the folder was there, so the run started with nothing checked out. It now drops that one entry
   and checks the branch out again, also when the earlier bug left an empty folder there. A folder moved by hand looks

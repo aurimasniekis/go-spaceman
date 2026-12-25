@@ -302,7 +302,7 @@ func (g *projectGit) remoteState(ctx context.Context, rawURL, branch string, env
 	rs := &proto.RepoRemoteState{URL: proto.RedactRepoURL(rawURL)}
 	out, err := g.lsRemote(ctx, env, "--", rawURL, "refs/heads/"+branch)
 	if err != nil {
-		rs.Error = truncateStr(sshError(err, len(env) > 0).Error(), 300)
+		rs.Error = truncateStr(listingFailed(err, len(env) > 0).Error(), 500)
 		return rs
 	}
 	rs.Reachable = true

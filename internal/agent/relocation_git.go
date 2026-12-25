@@ -10,11 +10,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -88,14 +86,14 @@ func (g *projectGit) runEnv(ctx context.Context, dir string, timeout time.Durati
 func (g *projectGit) rawEnv(ctx context.Context, dir string, timeout time.Duration, env []string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, g.bin, append(append([]string{}, safeGitOpts...), args...)...) //nolint:gosec // fixed git subcommands; validated arguments
+	cmd := exec.CommandContext(ctx, g.bin, append(append([]string{}, safeGitOpts...), memory.NoSubmodules(args)...)...) //nolint:gosec // fixed git subcommands; validated arguments
 	cmd.Dir = dir
 	cmd.Env = gitEnv(env...)
 	memory.TermFirst(cmd)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
-		msg := clipMiddle(redactText(strings.TrimSpace(errb.String())), maxGitErr)
+		msg := clipMiddle(memory.RedactText(strings.TrimSpace(errb.String())), maxGitErr)
 		return out.String(), fmt.Errorf("git %s: %s", args[0], firstNonEmpty(msg, err.Error()))
 	}
 	return out.String(), nil
@@ -105,23 +103,34 @@ func (g *projectGit) rawEnv(ctx context.Context, dir string, timeout time.Durati
 // that cannot be one, so no repository's configuration, which agents can write, has a say in where the request goes.
 // The node's own configuration, environment and the key in env apply as everywhere (SM-REPO-005).
 func (g *projectGit) lsRemote(ctx context.Context, env []string, args ...string) (string, error) {
-	limit := g.lsRemoteLimit
-	if limit == 0 {
-		limit = lsRemoteBudget
-	}
-	return g.rawEnv(ctx, string(filepath.Separator), limit, append([]string{"GIT_DIR=" + os.DevNull}, env...),
+	return g.rawEnv(ctx, string(filepath.Separator), g.listLimit(), append([]string{"GIT_DIR=" + os.DevNull}, env...),
 		append([]string{"ls-remote"}, args...)...)
 }
+
+// listLimit is the time one listing of a remote gets.
+func (g *projectGit) listLimit() time.Duration {
+	if g.lsRemoteLimit == 0 {
+		return lsRemoteBudget
+	}
+	return g.lsRemoteLimit
+}
+
+// listingError is a failed listing of a configured URL. Its message says which configuration applied, because a setting
+// kept only in the repository works for the fetch and not for the listing.
+type listingError struct{ err error }
+
+func (e *listingError) Error() string {
+	return "listing the remote failed (listings use only the node's own git configuration): " + e.err.Error()
+}
+
+func (e *listingError) Unwrap() error { return e.err }
+
+// listingFailed is the error of a failed listing; keyed as for sshError.
+func listingFailed(err error, keyed bool) error { return &listingError{sshError(err, keyed)} }
 
 // maxGitErr bounds the stderr kept in a git error. Git and Git LFS print the cause last, so a cut keeps the beginning and
 // the end (clipMiddle), never only the start.
 const maxGitErr = 4096
-
-// credInURL matches the user information of a URL inside free text (scheme://user:password@host).
-var credInURL = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s@]+@`)
-
-// urlQuery matches a URL's query string or fragment (signed links, access_token) inside free text.
-var urlQuery = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^\s'"?#]*)[?#][^\s'"]*`)
 
 // lfsEndpoint is the Git LFS endpoint git-lfs derives from a remote URL: for http(s), the URL with ".git" added when
 // missing plus "/info/lfs". Other remotes (SSH) are passed through: git-lfs asks the SSH host itself.
@@ -135,19 +144,6 @@ func lfsEndpoint(remote string) string {
 		u += ".git"
 	}
 	return u + "/info/lfs"
-}
-
-// redactText removes credentials from URLs in a message before it is kept or shown. An SSH user name without a
-// password (ssh://git@host) is not a credential and stays.
-func redactText(s string) string {
-	s = urlQuery.ReplaceAllString(s, "$1")
-	return credInURL.ReplaceAllStringFunc(s, func(m string) string {
-		sub := credInURL.FindStringSubmatch(m)
-		if !strings.Contains(m[len(sub[1]):], ":") && strings.HasPrefix(strings.ToLower(sub[1]), "ssh") {
-			return m
-		}
-		return sub[1]
-	})
 }
 
 // clipMiddle shortens s to about n bytes, keeping a quarter from the start and the rest from the end (where the cause
@@ -196,19 +192,6 @@ func firstNonEmpty(s ...string) string {
 		}
 	}
 	return ""
-}
-
-// redactURL removes user information (credentials) from a remote URL. An SSH URL keeps a user name without a password
-// (ssh://git@host/…): it names the account to log in as, not a credential, and the URL does not work without it.
-func redactURL(raw string) (string, bool) {
-	if u, err := url.Parse(raw); err == nil && u.User != nil && u.Scheme != "" {
-		if _, hasPassword := u.User.Password(); !hasPassword && proto.IsSSHURL(raw) {
-			return raw, false
-		}
-		u.User = nil
-		return u.String(), true
-	}
-	return raw, false
 }
 
 // spaceLayout is what a walk of the space folder finds.
@@ -378,9 +361,12 @@ func (g *projectGit) inspectRepoBudget(ctx context.Context, space, rel string, b
 		rc.Error = "not a usable git repository: " + err.Error()
 		return rc
 	}
-	for _, name := range strings.Fields(g.line(ctx, dir, "remote")) {
-		u, red := redactURL(g.line(ctx, dir, "remote", "get-url", name))
-		rc.Remotes = append(rc.Remotes, proto.GitRemote{Name: name, URL: u, Redacted: red})
+	for name := range strings.SplitSeq(g.line(ctx, dir, "remote"), "\n") {
+		if name == "" {
+			continue
+		}
+		u, red := memory.RedactURL(g.line(ctx, dir, "remote", "get-url", name))
+		rc.Remotes = append(rc.Remotes, proto.GitRemote{Name: shownRemote(name), URL: u, Redacted: red})
 	}
 	rc.Head = g.line(ctx, dir, "rev-parse", "--verify", "--quiet", "HEAD")
 	rc.Branch = g.line(ctx, dir, "symbolic-ref", "--short", "--quiet", "HEAD")
@@ -390,7 +376,7 @@ func (g *projectGit) inspectRepoBudget(ctx context.Context, space, rel string, b
 		if len(f) != 3 || f[0] == "" {
 			continue
 		}
-		b := proto.BranchCheck{Name: f[0], Commit: f[1], Remote: g.line(ctx, dir, "config", "--get", "branch."+f[0]+".remote"),
+		b := proto.BranchCheck{Name: f[0], Commit: f[1], Remote: shownRemote(g.line(ctx, dir, "config", "--get", "branch."+f[0]+".remote")),
 			Merge: g.line(ctx, dir, "config", "--get", "branch."+f[0]+".merge")}
 		if f[2] != "" && g.line(ctx, dir, "rev-parse", "--verify", "--quiet", f[2]) != "" {
 			b.Unpushed = g.count(ctx, dir, f[2]+".."+"refs/heads/"+f[0])
@@ -432,6 +418,16 @@ func (g *projectGit) inspectRepoBudget(ctx context.Context, space, rel string, b
 	}
 	g.worktreeStatuses(ctx, b, rc.Worktrees, pend)
 	return rc
+}
+
+// shownRemote is a remote's name, or the value of branch.<name>.remote, as it is reported. Either can be a URL, whose
+// credentials are removed. A plain name stays as it is, also with an "@".
+func shownRemote(s string) string {
+	if !strings.ContainsAny(s, ":/?#%") {
+		return s
+	}
+	shown, _ := memory.RedactURL(s)
+	return shown
 }
 
 type worktree struct{ path, head, branch string }
@@ -619,6 +615,9 @@ func (g *projectGit) cloneRepo(ctx context.Context, space string, rr proto.Reloc
 			}
 		}
 	}
+	if !usableURL(from.URL) {
+		return proto.PreparedRepo{}, fmt.Errorf("the URL of %s's remote %s could not be carried without risking a credential in it; set a URL without credentials on the source", rr.Path, from.Name)
+	}
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return proto.PreparedRepo{}, err
 	}
@@ -631,8 +630,12 @@ func (g *projectGit) cloneRepo(ctx context.Context, space string, rr proto.Reloc
 	if err := g.cloneWith(ctx, space, src, append(args, "--", from.URL, dir)); err != nil {
 		return proto.PreparedRepo{}, fmt.Errorf("clone %s: %w", rr.Path, sshError(err, keyed))
 	}
+	var left []string
 	for _, r := range rr.Remotes {
 		switch {
+		case !usableURL(r.URL):
+			// A keyed clone's own remote keeps the configured URL it was cloned from.
+			left = append(left, leftOut(rr.Path, r.Name, r.Name == from.Name))
 		case r.Name != from.Name:
 			if _, err := g.run(ctx, dir, "remote", "add", r.Name, r.URL); err != nil {
 				return proto.PreparedRepo{}, err
@@ -671,8 +674,22 @@ func (g *projectGit) cloneRepo(ctx context.Context, space string, rr proto.Reloc
 	// The key is only ever used with the URL cloned from; a pull is pinned to it too (see pullLFS).
 	warnings := g.pullLFS(ctx, rr.Path, dir, wdirs, src, from.URL)
 	pr, err := g.prepared(ctx, rr.Path, dir, false, len(rr.Worktrees))
-	pr.Warnings = warnings
+	pr.Warnings = append(left, warnings...)
 	return pr, err
+}
+
+// usableURL reports whether the URL of a relocated remote may be given to git. The source reports memory.NotShown for a
+// URL it could not show without risking a credential: that text is no address and is never written as one.
+func usableURL(url string) bool { return url != memory.NotShown }
+
+// leftOut is the warning for a remote whose URL was not carried. kept: the destination has the remote anyway, with the
+// configured URL it was cloned from.
+func leftOut(repoPath, remote string, kept bool) string {
+	what := "the remote is left out"
+	if kept {
+		what = "the remote keeps the configured URL"
+	}
+	return clipMiddle(memory.RedactText(fmt.Sprintf("%s: the URL of remote %s could not be carried without risking a credential in it; %s", repoPath, remote, what)), 1500)
 }
 
 // relocSource is the configured repository whose SpaceMan SSH key a relocated repository clones with, and whether it has one.
@@ -696,7 +713,7 @@ func (g *projectGit) cloneWith(ctx context.Context, space string, src proto.Repo
 }
 
 func (g *projectGit) setUpstream(ctx context.Context, dir string, b proto.BranchCheck) error {
-	if b.Remote == "" || b.Merge == "" {
+	if b.Remote == "" || b.Remote == memory.NotShown || b.Merge == "" {
 		return nil
 	}
 	if _, err := g.run(ctx, dir, "config", "branch."+b.Name+".remote", b.Remote); err != nil {
@@ -777,7 +794,7 @@ func (g *projectGit) pullLFS(ctx context.Context, repoPath, dir string, wdirs []
 		return nil
 	}
 	warn := func(format string, a ...any) string {
-		return clipMiddle(redactText(repoPath+": Git LFS files were not downloaded and stay pointers: "+fmt.Sprintf(format, a...)), 1500)
+		return clipMiddle(memory.RedactText(repoPath+": Git LFS files were not downloaded and stay pointers: "+fmt.Sprintf(format, a...)), 1500)
 	}
 	if remoteURL == "" {
 		return []string{warn("the repository has no remote to download from")}
@@ -846,9 +863,14 @@ func (g *projectGit) restoreRepo(ctx context.Context, space string, ex proto.Exp
 		}
 	}()
 	var originURL string
+	var left []string
 	for _, r := range ex.Remotes {
 		if originURL == "" || r.Name == "origin" {
 			originURL = r.URL
+		}
+		if !usableURL(r.URL) {
+			left = append(left, leftOut(ex.Path, r.Name, false))
+			continue
 		}
 		if _, err := g.run(ctx, dir, "remote", "add", r.Name, r.URL); err != nil {
 			return proto.PreparedRepo{}, err
@@ -890,9 +912,12 @@ func (g *projectGit) restoreRepo(ctx context.Context, space string, ex proto.Exp
 		return proto.PreparedRepo{}, err
 	}
 	// An exported repository carries no configured source: the node's own Git authentication downloads LFS files.
+	if !usableURL(originURL) {
+		originURL = ""
+	}
 	warnings := g.pullLFS(ctx, ex.Path, dir, wdirs, proto.RepoSource{}, originURL)
 	pr, err := g.prepared(ctx, ex.Path, dir, true, len(ex.Worktrees))
-	pr.Warnings = warnings
+	pr.Warnings = append(left, warnings...)
 	return pr, err
 }
 
