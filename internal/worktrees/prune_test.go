@@ -276,7 +276,8 @@ func TestPruneSpaceTimeBase(t *testing.T) {
 	}
 }
 
-// pruneAndAnswer runs a pass and answers the newest queued removal of name.
+// pruneAndAnswer runs a pass and answers the newest queued removal of name. The pass's other removals are answered as
+// failed, so none stays pending.
 func pruneAndAnswer(t *testing.T, f *fx, name, result, code, head string) {
 	t.Helper()
 	if _, err := f.svc.PruneSpace(f.ctx, retentionActor, "spc_a", 7, 10); err != nil {
@@ -293,6 +294,18 @@ func pruneAndAnswer(t *testing.T, f *fx, name, result, code, head string) {
 		t.Fatalf("no removal of %s queued", name)
 	}
 	f.answerHead(cmd, name, result, code, "why", head)
+	f.failOthers(cmd)
+}
+
+// failOthers answers every queued removal but cmd as failed; central keeps the first answer of each.
+func (f *fx) failOthers(cmd string) {
+	f.t.Helper()
+	ids, pl := f.commands()
+	for i, id := range ids {
+		if id != cmd {
+			f.answer(id, pl[i].Name, proto.WorktreeFailed, "", "why")
+		}
+	}
 }
 
 // Only the latest answer counts: a refusal that a later (failed) attempt followed does not push the worktree back.
@@ -343,6 +356,7 @@ func TestPruneSpaceTriesRefusedLast(t *testing.T) {
 	for i, id := range ids {
 		if pl[i].Name == stuck {
 			f.answer(id, stuck, proto.WorktreeRefused, "dirty", "changed files") // head bbbb
+			f.failOthers(id)
 		}
 	}
 	c, err := f.svc.Candidates(f.ctx, "spc_a", "", 7, 1)

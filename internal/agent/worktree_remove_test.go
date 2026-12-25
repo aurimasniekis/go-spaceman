@@ -350,8 +350,10 @@ func TestRemoveWorktreeSafelyRefusesPathEscapes(t *testing.T) {
 	}
 	_, err = e.remove("main")
 	wantRefused(t, err, RefuseOutside)
-	_, err = e.remove("missing")
-	wantRefused(t, err, RefuseOutside)
+	// Nothing at all there counts as removed already.
+	if _, err = e.remove("missing"); err != nil {
+		t.Fatalf("a folder that is not there: %v", err)
+	}
 
 	// A repository named through a symlinked parent folder.
 	if err := os.Symlink(filepath.Join(e.space, "repos"), filepath.Join(e.space, "linked")); err != nil {

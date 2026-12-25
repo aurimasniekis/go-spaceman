@@ -6277,6 +6277,17 @@
             "$ref": "#/components/schemas/FleetNodeDrain",
             "description": "Set while the node is drained: no new run starts on it"
           },
+          "effective_state": {
+            "description": "state, except draining while an active node is drained (no new run starts on it)",
+            "enum": [
+              "pending",
+              "active",
+              "draining",
+              "disabled",
+              "revoked"
+            ],
+            "type": "string"
+          },
           "id": {
             "type": "string"
           },
@@ -6316,6 +6327,7 @@
             "type": "integer"
           },
           "state": {
+            "description": "What an admin set. A draining node stays active: see effective_state",
             "enum": [
               "pending",
               "active",
@@ -6334,6 +6346,7 @@
           "name",
           "description",
           "state",
+          "effective_state",
           "labels",
           "protocol_minor",
           "capabilities",

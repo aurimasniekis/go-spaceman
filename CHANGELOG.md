@@ -6,13 +6,26 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Added
+
+- **A drain shows in a node's state.** The node in the API has `effective_state`: `draining` for an active node with a
+  drain, otherwise the same as `state`. `spaceman node list` shows it in the STATE column. `state` and `drain` are
+  unchanged.
+
 ### Fixed
 
-- **The node agent never deletes the folder of an instance whose program is still running (ADR-0126).** The deletion of
-  ended instances' folders went by the node's journal and central, so a run wrongly recorded as ended would have lost its
-  folder under its program. No way to get there is known; this is a second safeguard. The node now asks the runner too:
-  it keeps the folder of every run with a live program, and every folder while the runner can't answer or has a live
-  program of this agent that the journal ties to no instance. Upgrade the node agent.
+- **The node agent also asks the runner before it deletes an ended instance's folder (ADR-0126).** The deletion went by
+  the node's journal and central, so a run wrongly recorded as ended could have lost its folder under its program. The
+  node now keeps the folder of every run that the runner lists with a live program, and every folder while the runner
+  or the journal can't answer. A live program of this agent that the journal ties to no instance keeps its space's
+  folders. This is a second safeguard: it covers only what the runner lists, not a program on a herdr-core the node no
+  longer reaches. Upgrade the node agent.
+- **A node agent's start no longer logs one info line per old run** that central will not store a recording of. It logs
+  one line with their number; the line for each run is at debug level. Needs upgraded node agents.
+- **Repeated `spaceman_worktrees_prune` calls no longer pick the same worktrees.** A worktree whose removal is still
+  pending is left out, refused ones come after the others and take turns, and one whose folder is already gone counts as
+  removed instead of answering `git_error` (not one that was moved, renamed or locked). Already-gone folders need upgraded node agents; the rest works with central
+  upgraded alone.
 - **A replacement control that never started no longer ends a parked control's wait (ADR-0079).** "Restart now" on a
   replacement that was still starting counted it as having run, so the parked session was lost if the relaunch failed
   too. A control that ran, was lost and then stopped now counts as having run.

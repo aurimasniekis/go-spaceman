@@ -35,14 +35,16 @@ var reNodeName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
 // Node is a registered execution node (no secrets).
 type Node struct {
-	ID            string             `json:"id"`
-	Name          string             `json:"name"`
-	Description   string             `json:"description"`
-	State         string             `json:"state" enum:"pending,active,disabled,revoked"`
-	Labels        map[string]string  `json:"labels"`
-	AgentVersion  string             `json:"agent_version,omitempty"`
-	ProtocolMinor int64              `json:"protocol_minor"`
-	Capabilities  proto.Capabilities `json:"capabilities"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	State       string `json:"state" enum:"pending,active,disabled,revoked" doc:"What an admin set. A draining node stays active: see effective_state"`
+	// EffectiveState is State, except "draining" for an active node with a drain (ADR-0127).
+	EffectiveState string             `json:"effective_state" enum:"pending,active,draining,disabled,revoked" doc:"state, except draining while an active node is drained (no new run starts on it)"`
+	Labels         map[string]string  `json:"labels"`
+	AgentVersion   string             `json:"agent_version,omitempty"`
+	ProtocolMinor  int64              `json:"protocol_minor"`
+	Capabilities   proto.Capabilities `json:"capabilities"`
 	// CapabilitiesUpdatedAt is when the node last reported its capabilities: at connect, and from protocol minor 11 on
 	// also when a managed harness's cache or channel targets change and at least every 30 minutes (ADR-0077).
 	CapabilitiesUpdatedAt *time.Time `json:"capabilities_updated_at,omitempty"`
@@ -77,6 +79,10 @@ func (svc *Service) nodeFromRow(r db.Node) *Node {
 		n.Capacity, n.CapacityOverride = r.CapacityOverride.Int64, &r.CapacityOverride.Int64
 	}
 	n.Drain = drainOf(r)
+	n.EffectiveState = n.State
+	if n.State == "active" && n.Drain != nil {
+		n.EffectiveState = "draining"
+	}
 	_ = json.Unmarshal([]byte(r.LabelsJson), &n.Labels)
 	_ = json.Unmarshal([]byte(r.CapabilitiesJson), &n.Capabilities)
 	if n.Capabilities.Harnesses == nil {
