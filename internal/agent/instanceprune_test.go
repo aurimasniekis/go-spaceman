@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -75,8 +76,13 @@ func newIPEnvWith(t *testing.T, minor int, o *InstancePruneOptions) *ipEnv {
 				}
 			}
 		}()
+		// The monitor reconciles the journal on the runner's first snapshot, beside the connect. A run a test seeds before
+		// that has no process, so the reconcile would end it (a starting run becomes lost and ended just now).
+		reconciled := make(chan struct{})
+		a.snapshotReconciled = sync.OnceFunc(func() { close(reconciled) })
 		runAgent2(t, a, fc.srv.URL)
 		waitUntil(t, "connected", func() bool { c, _ := a.connMinor(); return c })
+		<-reconciled
 	}
 	return e
 }
