@@ -13,11 +13,19 @@ import (
 )
 
 var (
-	nodeCols  = []col{c("ID", "id"), c("NAME", "name"), c("STATE", "state"), c("CONNECTED", "connected"), c("AGENT", "agent_version"), c("LAST SEEN", "last_seen_at")}
+	nodeCols  = []col{c("ID", "id"), c("NAME", "name"), {head: "STATE", fn: nodeState}, c("CONNECTED", "connected"), c("AGENT", "agent_version"), c("LAST SEEN", "last_seen_at")}
 	spaceCols = []col{c("ID", "id"), c("SLUG", "slug"), c("NAME", "name"), c("STATE", "state"), c("PAUSE", "pause_mode"), c("NODE", "node_id")}
 	runCols   = []col{c("ID", "id"), c("ROLE", "role"), c("KIND", "kind"), c("HARNESS", "harness"), c("OBSERVED", "observed"), c("DESIRED", "desired"), c("STATUS", "status"), c("RESTART NEEDED", "restart_needed"), c("CREATED", "created_at")}
 	relocCols = []col{c("ID", "id"), c("MODE", "mode"), c("STATE", "state"), c("FROM", "source_node_id"), c("TO", "destination_node_id"), c("CREATED", "created_at"), c("FINISHED", "finished_at")}
 )
+
+// nodeState is a node's STATE cell: effective_state, which shows a drain, or state from a central that has none.
+func nodeState(n map[string]any) string {
+	if s := cell(n["effective_state"]); s != "" {
+		return s
+	}
+	return cell(n["state"])
+}
 
 func (a *App) nodeCmd() *cobra.Command {
 	state := func(verb, s, short, confirm string) *cobra.Command {
@@ -26,7 +34,7 @@ func (a *App) nodeCmd() *cobra.Command {
 	}
 	return group("node", "Nodes: list, enroll, edit, set capacity, disable, enable and revoke", []string{"nodes"},
 		a.cmd(opts{use: "list", short: "List nodes", op: "list-nodes", alias: []string{"ls"}, view: view{items: "items", cols: nodeCols, empty: "No nodes."}}),
-		a.cmd(opts{use: "get", short: "Show a node (ID or name)", op: "get-node", args: []arg{{"node", aNode}}}),
+		a.cmd(opts{use: "get", short: "Show a node (ID or name)", op: "get-node", args: []arg{{"node", aNode}}, view: view{first: []string{"id", "name", "effective_state"}}}),
 		a.cmd(opts{use: "disk-usage", short: "A node's disk usage: file system, node-level categories and the total per space (latest scan, not live)", op: "get-node-disk-usage",
 			args: []arg{{"node", aNode}}}),
 		a.cmd(opts{use: "create", short: "Register a node and issue its one-time enrollment token", op: "create-node", bodyArgs: []string{"name"}, idem: true,

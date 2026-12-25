@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Added
+
+- **A drain shows in a node's state.** The node in the API has `effective_state`: `draining` for an active node with a
+  drain, otherwise the same as `state`. `spaceman node list` shows it in the STATE column. `state` and `drain` are
+  unchanged.
+
 ### Fixed
 
 - **Repeated `spaceman_worktrees_prune` calls no longer pick the same worktrees.** A worktree whose removal is still
