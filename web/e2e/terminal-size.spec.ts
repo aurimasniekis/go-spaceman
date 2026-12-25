@@ -82,6 +82,7 @@ test('resizing a live run terminal', async ({ page, browser, baseURL }) => {
   })
   for (const waitForMenuFocus of [false, true]) {
     let lost = 0
+    let escLost = 0
     for (let i = 0; i < 150; i++) {
       await control.focus()
       await page.evaluate(() => { (window as unknown as { __log: string[] }).__log = [] })
@@ -97,9 +98,15 @@ test('resizing a live run terminal', async ({ page, browser, baseURL }) => {
       }
       await expect(page.getByTestId('terminal-size-cols')).toBeFocused()
       await page.keyboard.press('Escape')
-      await expect(page.getByRole('dialog', { name: 'Custom terminal size' })).toBeHidden()
+      const dialog = page.getByRole('dialog', { name: 'Custom terminal size' })
+      if (!(await dialog.waitFor({ state: 'hidden', timeout: 2000 }).then(() => true, () => false))) {
+        escLost++
+        if (escLost <= 3) console.log(`PROBE escape lost wait=${waitForMenuFocus} i=${i}\n` + (await page.evaluate(() => (window as unknown as { __log: string[] }).__log)).join('\n'))
+        await dialog.getByRole('button', { name: 'Cancel' }).click()
+        await expect(dialog).toBeHidden()
+      }
     }
-    console.log(`PROBE waitForMenuFocus=${waitForMenuFocus}: ${lost}/150 lost`)
+    console.log(`PROBE waitForMenuFocus=${waitForMenuFocus}: ${lost}/150 enter lost, ${escLost}/150 escape lost`)
   }
   if (Date.now() > 0) return
 
