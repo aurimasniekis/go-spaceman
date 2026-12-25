@@ -142,16 +142,16 @@ scripts/runner-smoke.sh    # builds the agent image from the checkout
 scripts/systemd-smoke.sh   # builds the release archive from the checkout (needs Go)
 ```
 
-To check a released version, give each script the published artifact; it then builds no SpaceMan binary. For v0.1.31,
+To check a released version, give each script the published artifact; it then builds no SpaceMan binary. For v0.1.32,
 with the same two variables set:
 
 ```sh
-url=https://github.com/aurimasniekis/go-spaceman/releases/download/v0.1.31
-curl -fsSLO "$url/spaceman_0.1.31_linux_amd64.tar.gz"
+url=https://github.com/aurimasniekis/go-spaceman/releases/download/v0.1.32
+curl -fsSLO "$url/spaceman_0.1.32_linux_amd64.tar.gz"
 curl -fsSLO "$url/SHA256SUMS"
 sha256sum -c --ignore-missing SHA256SUMS
-scripts/systemd-smoke.sh spaceman_0.1.31_linux_amd64.tar.gz
-scripts/runner-smoke.sh docker.io/aurimasniekis/spaceman-agent:0.1.31
+scripts/systemd-smoke.sh spaceman_0.1.32_linux_amd64.tar.gz
+scripts/runner-smoke.sh docker.io/aurimasniekis/spaceman-agent:0.1.32
 ```
 
 The scripts, the Compose file and the example configuration still come from the checkout. `systemd-smoke.sh` also
