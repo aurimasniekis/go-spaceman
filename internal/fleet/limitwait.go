@@ -125,7 +125,7 @@ const (
 	LimitWaitParked   = "parked"
 	LimitWaitResumed  = "resumed"
 	LimitWaitReleased = "released"
-	// LimitWaitResumeFailed is a wait written for a resumed run whose --resume failed before its first turn: it starts
+	// LimitWaitResumeFailed is a wait written for a resumed run whose --resume failed before it started working: it starts
 	// again in a fresh session.
 	LimitWaitResumeFailed = "resume_failed"
 )
@@ -329,19 +329,15 @@ func (svc *Service) parkWithTx(ctx context.Context, tx *store.Tx, r db.Run, lim 
 		}
 		w.TaskID = taskID
 	}
-	if r.Turn > 0 {
-		w.SessionID = r.SessionID // a session that never finished a turn has nothing to resume
-	} else if sw != nil {
-		// A switch keeps the session a resumed run was given, even before its first turn (limited at once), and a
-		// usage-limit switch the session of a fresh run whose first turn ended at the limit.
-		if sw.Cause != SwitchCauseSwitchBack {
-			w.SessionID, _, err = limitSwitchSession(ctx, tx.Q, r)
-		} else {
-			w.SessionID, err = resumableSession(ctx, tx.Q, r)
-		}
-		if err != nil {
-			return nil, err
-		}
+	// A run at its limit keeps its session, also before its first finished turn: it took its prompt, so the harness saved
+	// the conversation (limitSwitchSession). A switch-back moves a run that is at no limit.
+	if back {
+		w.SessionID, err = resumableSession(ctx, tx.Q, r)
+	} else {
+		w.SessionID, _, err = limitSwitchSession(ctx, tx.Q, r)
+	}
+	if err != nil {
+		return nil, err
 	}
 	var hold *db.UsageLimit
 	if scope, account, gw, ok := limitScope(r, lim.kind); ok && lim.kind != "" {
@@ -460,7 +456,7 @@ func activeTaskOf(ctx context.Context, tx *store.Tx, runID string) (string, erro
 	return id, err
 }
 
-// resumeFailedTx handles a resumed run that ended (failed, or exited) before its first turn: its --resume didn't work
+// resumeFailedTx handles a resumed run that ended (failed, or exited) before it reported working or finished a turn: its --resume didn't work
 // (a session file gone or unreadable). It writes a new wait for the run that starts it again at once in a fresh
 // session with its original prompt, and control is told once. Only a resume that used a session gets this: a fresh
 // start that fails is an ordinary failure, so a wait gets at most one fresh retry. A worker gets one only while its task
@@ -1373,15 +1369,17 @@ const (
 		"Continue the task from the state of the workspace; check spaceman_messages first."
 	// restartPrompt and restartFreshPrompt are an agent-restart resume's (ADR-0098).
 	restartPrompt = "The node's agent restarted and stopped your process; SpaceMan resumed your session. Continue the task you were working on " +
-		"from where you left off (your worktree is as it was); check spaceman_messages first."
+		"from where you left off (your worktree is as it was). " + cutOff + " Check spaceman_messages first."
 	restartFreshPrompt = "The node's agent restarted and stopped your previous process, and that session could not be resumed (the space moved to " +
 		"another node, it had no conversation yet, or resuming it failed), so this is a fresh session. " + earlierWork
 	// plannedRestartPrompt and plannedRestartFreshPrompt are a planned restart's (ADR-0127).
 	plannedRestartPrompt = "SpaceMan restarted your process because an operator asked for it, and resumed your session. Nothing else changed: " +
 		"continue what you were doing from where you left off without repeating completed work (your worktree is as it was; background processes " +
-		"ended), and if you were waiting (for a reply, a review or a person), keep waiting. Check spaceman_messages first."
+		"ended), and if you were waiting (for a reply, a review or a person), keep waiting. " + cutOff + " Check spaceman_messages first."
 	plannedRestartFreshPrompt = "SpaceMan restarted your process because an operator asked for it. Your previous session could not be resumed (it " +
 		"had no conversation yet, resuming it failed, or the space moved to another node), so this is a fresh session. " + earlierWork
+	// cutOff is in both resume prompts of a stopped run: it may have been stopped in the middle of a command.
+	cutOff = "A command that was running when you were stopped was cut off: check what it did before you run it again."
 	// earlierWork ends the prompt of a run that lost its conversation when it was stopped.
 	earlierWork = "You don't have that conversation, but earlier work on this task may exist in your worktree. Look before you " +
 		"start (git status, git log, uncommitted files), keep that work and continue from it; don't start over. Check spaceman_messages first."
