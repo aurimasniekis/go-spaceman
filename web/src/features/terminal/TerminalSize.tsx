@@ -261,7 +261,7 @@ export function TerminalSizeControl({ spaceId, run, blocker, measure }: {
         <span>
           {/* No initial-focus placeholder: it is a bare div[tabindex] inside role="menu", which axe rejects
               (aria-required-children). The menu moves focus to its items by keyboard on its own. */}
-          <Menu position="bottom-start" withinPortal withInitialFocusPlaceholder={false} returnFocus={!toForm} onOpen={() => setToForm(false)}>
+          <Menu position="bottom-start" withinPortal withInitialFocusPlaceholder={false} returnFocus={!toForm} onOpen={() => { setToForm(false); setCustom(false) }}>
             <Menu.Target>{button}</Menu.Target>
             <Menu.Dropdown>
               <Menu.Label>Size of the run’s terminal</Menu.Label>

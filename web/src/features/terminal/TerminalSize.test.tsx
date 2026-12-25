@@ -209,6 +209,32 @@ describe('TerminalSizeControl', () => {
     await waitFor(() => expect(trigger).toHaveFocus())
   })
 
+  it('moves focus to Columns when Custom… is chosen while the form is already open', async () => {
+    wrap(<TerminalSizeControl spaceId="spc_1" run={run()} blocker="" measure={() => null} />)
+    const trigger = screen.getByTestId('terminal-size')
+    const showForm = async () => {
+      const cols = await screen.findByTestId('terminal-size-cols')
+      cols.closest<HTMLElement>('[role=dialog]')!.style.display = 'block' // jsdom has no transition end
+      await waitFor(() => expect(cols).toHaveFocus(), { timeout: 4000 })
+      return cols
+    }
+    fireEvent.click(trigger)
+    fireEvent.click(await screen.findByTestId('terminal-size-custom'))
+    await showForm()
+    // The size button opens the menu again, and Custom… is chosen from the keyboard.
+    act(() => trigger.focus())
+    fireEvent.click(trigger)
+    const item = await screen.findByTestId('terminal-size-custom')
+    item.closest<HTMLElement>('[role=menu]')!.style.display = 'block'
+    act(() => item.focus())
+    expect(item).toHaveFocus()
+    fireEvent.click(item)
+    const cols = await showForm()
+    fireEvent.keyDown(cols, { key: 'Escape' })
+    await waitFor(() => expect(cols.isConnected).toBe(false))
+    expect(trigger).toHaveFocus()
+  })
+
   it('returns focus to the trigger after Apply', async () => {
     wrap(<TerminalSizeControl spaceId="spc_1" run={run()} blocker="" measure={() => null} />)
     const trigger = screen.getByTestId('terminal-size')
