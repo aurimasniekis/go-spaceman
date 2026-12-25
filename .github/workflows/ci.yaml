@@ -17,6 +17,10 @@ concurrency:
 
 env:
   GOTOOLCHAIN: auto
+  # The herdr-core release the contract is verified against (docs/contracts/herdr-core.md), checked by its sha256
+  # (scripts/ci-install-hc.sh).
+  HC_VERSION: 0.1.17
+  HC_SHA256: 82ec44043f6894bfdb716b979b87cda43fd7fa46b0104e7b7bd93e64d1a9b877
 
 jobs:
   # The Go checks run as parallel jobs: the race run is the longest, so lint, vet and coverage finish beside it instead of
@@ -224,8 +228,9 @@ jobs:
           SM_TEST_TX_STRICT: "1"
         run: make fuzz-smoke FUZZTIME=10m
 
-  # The shipped units under systemd and the two-container node example, with a stand-in for herdr-core, which this project
-  # does not redistribute: the checks that need a real core (SM_SMOKE_HC) run where an operator has one.
+  # The shipped units under systemd and the two-container node example. On pull requests and pushes with a stand-in for
+  # herdr-core; nightly and on manual dispatch with the real release as well (SM_SMOKE_HC), which adds the checks that a
+  # run survives the agent and, under systemd, a core crash.
   deploy-smoke:
     name: deploy smoke (systemd units, node containers)
     runs-on: ubuntu-24.04
@@ -237,10 +242,14 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
+      - name: install herdr-core (hc)
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: ./scripts/ci-install-hc.sh
+      # SM_SMOKE_HC stays empty when the step above was skipped, and the scripts then use their stand-in only.
       - name: node containers
-        run: ./scripts/runner-smoke.sh
+        run: SM_SMOKE_HC="$(command -v hc || true)" ./scripts/runner-smoke.sh
       - name: systemd units
-        run: ./scripts/systemd-smoke.sh
+        run: SM_SMOKE_HC="$(command -v hc || true)" ./scripts/systemd-smoke.sh
 
   # The browser journey (make e2e) runs nightly and on manual dispatch, not on pull requests or pushes. It drives a real
   # central and node agent with their own herdr-core core and a stub harness (scripts/dev-stack.sh).
@@ -249,10 +258,6 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    env:
-      # The release the herdr-core contract is verified against (docs/contracts/herdr-core.md), checked by its sha256.
-      HC_VERSION: 0.1.17
-      HC_SHA256: 82ec44043f6894bfdb716b979b87cda43fd7fa46b0104e7b7bd93e64d1a9b877
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -278,17 +283,7 @@ jobs:
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
       - name: install herdr-core (hc)
-        run: |
-          set -euo pipefail
-          dir="$RUNNER_TEMP/hc"
-          mkdir -p "$dir"
-          curl -fsSL --retry 5 --retry-all-errors -o "$dir/hc.tar.gz" \
-            "https://releases.herdr.dev/core/$HC_VERSION/herdr-core-linux-x86_64.tar.gz"
-          echo "$HC_SHA256  $dir/hc.tar.gz" | sha256sum -c -
-          tar -xzf "$dir/hc.tar.gz" -C "$dir" herdr-core
-          ln -s herdr-core "$dir/hc"
-          "$dir/hc" --version
-          echo "$dir" >>"$GITHUB_PATH"
+        run: ./scripts/ci-install-hc.sh
       - name: install
         working-directory: web
         run: pnpm install --frozen-lockfile

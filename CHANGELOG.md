@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Fixed
+
+- `scripts/systemd-smoke.sh` with `SM_SMOKE_HC` stopped at its core-crash check, because the test container has no
+  `kill` program. CI now runs both deploy smoke scripts with a real herdr-core nightly and on manual runs. No change to
+  the released binaries or units.
+
 ## [0.1.31] - 2026-12-23
 
 This release continues runs stopped at an API error again, tells someone about runs that stay stopped (at an error or a

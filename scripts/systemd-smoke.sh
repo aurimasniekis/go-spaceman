@@ -381,7 +381,9 @@ in_c systemctl start spaceman-agent
 core=$(in_c sh -c 'for d in /proc/[0-9]*; do
   case $(cat "$d/comm" 2>/dev/null) in herdr-core | hc) tr "\0" "\n" <"$d/cmdline" | grep -qx serve && echo "${d#/proc/}" ;; esac; done; true')
 [[ $core =~ ^[0-9]+$ ]] || fail "want one core process, got '$core'"
-in_c kill -9 "$core"
+# The shell's kill: the image has no kill program (that is procps).
+# shellcheck disable=SC2016 # expanded in the container
+in_c sh -c 'kill -9 "$1"' _ "$core"
 sleep 3
 alive || fail "lost when the core crashed"
 wait_for 30 runner_hc ls || fail "the runner did not bring the core back"
