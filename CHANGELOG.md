@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Repeated `spaceman_worktrees_prune` calls no longer pick the same worktrees.** A worktree whose removal is still
+  pending is left out, refused ones come after the others and take turns, and one whose folder is already gone counts as
+  removed instead of answering `git_error`. Already-gone folders need upgraded node agents; the rest works with central
+  upgraded alone.
+
 ## [0.1.31] - 2026-12-23
 
 This release continues runs stopped at an API error again, tells someone about runs that stay stopped (at an error or a

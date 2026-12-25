@@ -47,7 +47,7 @@ func (svc *Service) CleanupSummary(ctx context.Context, spaceID string) (Cleanup
 	now := svc.clk.Now()
 	// A worktree whose last removal the node refused at its current HEAD stays refused until it changes: it is not work
 	// for control to be asked about (the same lookup the automatic pass orders by).
-	refused, err := svc.refusedHeads(ctx, spaceID, now.AddDate(0, 0, -MinRefusalWindowDays))
+	answers, err := svc.lastAnswers(ctx, spaceID, now.AddDate(0, 0, -MinRefusalWindowDays))
 	if err != nil {
 		return sum, err
 	}
@@ -59,7 +59,7 @@ func (svc *Service) CleanupSummary(ctx context.Context, spaceID string) (Cleanup
 		if !e.Prunable {
 			continue
 		}
-		if h, ok := refused[[2]string{e.Repo, e.Name}]; ok && h != "" && h == e.Head {
+		if answers[[2]string{e.Repo, e.Name}].refusedAt(e.Head) {
 			continue
 		}
 		sum.Finished++

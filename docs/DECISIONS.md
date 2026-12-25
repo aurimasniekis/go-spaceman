@@ -8661,6 +8661,16 @@
   person or control pushes or discards that work deliberately. Every launch now writes one small file in its run
   directory.
 
+- **Addendum (2026-12-25, repeated prune calls):** a call that answered with removals pending had the next one pick the
+  same worktrees, and the ones gone by then answered `git_error`. Central's selection (`Candidates`, so the tool and the
+  retention pass) now leaves out a worktree with a removal on its way (a command still to be delivered, or accepted less
+  than 30 minutes ago, without an answer) and one removed since the report that lists it; refused ones are ordered by the
+  time of their refusal, oldest first, after the others. The node answers `removed` when nothing is at
+  `worktrees/<name>` while the worktrees folder and the repository are there (also when it vanished during the removal),
+  and drops git's stale entry. No check of an existing folder changed. Tests (simulated): `internal/worktrees`
+  `TestPruneDoesNotPickPendingRemovals`, `TestPrunePendingEnds`, `TestPruneDoesNotPickRemovedBeforeTheReport`,
+  `TestPruneRotatesRefused`; `internal/agent` `TestWorktreeRemoveCommandGoneCountsAsRemoved`.
+
 ### ADR-0108 — Node connection events: fleet.node.disconnected after a grace, fleet.node.connected on recovery (security-relevant change)
 
 - **Status:** Accepted, 2026-11-28 (v0.1.20). Amends ADR-0104 (the `ingest_own` allow-list) and ADR-0106 (what fleet

@@ -614,9 +614,34 @@ func (a *Agent) removeWorktree(ctx context.Context, spaceID, space string, src p
 		// check fails closed on a commit still missing (removalTips).
 		return a.removalTips(ctx, g, spaceID, repoDir, src)
 	}
-	return removeWorktreeSafely(ctx, g, worktreeRemoval{Space: space, Repo: src.Path, Name: name}, removalHooks{
+	serial := func(repoDir string) func() { return a.runLock("worktree-remove/" + spaceID + "/" + repoDir) }
+	out, err := removeWorktreeSafely(ctx, g, worktreeRemoval{Space: space, Repo: src.Path, Name: name}, removalHooks{
 		fetch:  fetch,
 		claim:  func(ctx context.Context, dir string) (func(), error) { return a.claimWorktree(ctx, spaceID, dir) },
-		serial: func(repoDir string) func() { return a.runLock("worktree-remove/" + spaceID + "/" + repoDir) },
+		serial: serial,
 	})
+	// A worktree that is gone, before this removal or while it ran (another removal of it finished), counts as removed.
+	if err == nil || RefusalCode(err) == RefuseInvalid || !worktreeGone(space, src.Path, name) {
+		return out, err
+	}
+	repo := filepath.Join(space, filepath.FromSlash(src.Path))
+	defer serial(repo)()
+	// Drops git's entry of the folder, as after every removal; a failure does not bring the worktree back.
+	_, _ = g.run(ctx, repo, "worktree", "prune")
+	return removedWorktree{Path: "worktrees/" + name, Branch: out.Branch, Head: out.Head}, nil
+}
+
+// worktreeGone reports whether nothing is at worktrees/<name> of the space, while the worktrees folder and the
+// repository's main folder are there as expected (a missing space or repository says nothing about the worktree).
+func worktreeGone(space, repo, name string) bool {
+	rel := filepath.FromSlash(repo)
+	if noSymlinkParents(space, rel) != nil || !isRepoDir(filepath.Join(space, rel)) {
+		return false
+	}
+	root := filepath.Join(space, "worktrees")
+	if fi, err := os.Lstat(root); err != nil || !fi.IsDir() {
+		return false
+	}
+	_, err := os.Lstat(filepath.Join(root, name))
+	return errors.Is(err, fs.ErrNotExist)
 }
