@@ -642,6 +642,19 @@ func TestInstancePruneOtherCoreUnderLock(t *testing.T) {
 	}
 }
 
+// Without a current core ID the node can't tell a run of another core from its own, so the check is off and the folder
+// is pruned as before. The guard is pinned here: removing it would hold this folder.
+func TestInstancePruneOtherCoreNoCurrentCore(t *testing.T) {
+	e := newIPEnv(t, proto.MinorInstancePrune)
+	e.a.o.RunnerInfo.CoreID = ""
+	dir := e.folder(ipID(1))
+	e.ranOn(e.run(ipID(1), proto.RunLost, 48*time.Hour), "oldcore", "process not found in the runner", nil)
+	e.want(e.a.pruneInstances(context.Background()), 1, nil)
+	if !gone(dir) {
+		t.Fatal("the folder of a run on another core was kept although the node has no current core ID")
+	}
+}
+
 // A launch of the instance that lands after central's verdict keeps the folder.
 func TestInstancePruneLaunchWins(t *testing.T) {
 	e := newIPEnv(t, proto.MinorInstancePrune)
