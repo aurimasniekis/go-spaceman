@@ -65,6 +65,17 @@ func TermFirst(cmd *exec.Cmd) {
 	cmd.WaitDelay = KillDelay
 }
 
+// NoSubmodules returns a git command's arguments with --no-recurse-submodules added to a fetch or a pull. git would
+// otherwise fetch in a populated submodule with that repository's own configuration, which UnsafeConfig never saw. The
+// option outranks fetch.recurseSubmodules and submodule.<name>.fetchRecurseSubmodules, which `-c` settings do not all
+// do. Every git runner of the node passes its arguments through it.
+func NoSubmodules(args []string) []string {
+	if len(args) == 0 || args[0] != "fetch" && args[0] != "pull" {
+		return args
+	}
+	return append([]string{args[0], "--no-recurse-submodules"}, args[1:]...)
+}
+
 // Run executes git in dir and returns stdout.
 func (g *Git) Run(ctx context.Context, dir string, id *Identity, args ...string) (string, error) {
 	return g.RunInput(ctx, dir, id, nil, args...)
@@ -363,7 +374,7 @@ func (g *Git) run(ctx context.Context, dir string, id *Identity, stdin []byte, a
 
 // runEnv is run with extra environment variables (only fixed GIT_* switches; never caller data).
 func (g *Git) runEnv(ctx context.Context, dir string, id *Identity, stdin []byte, extraEnv []string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, g.Bin, append(append([]string{}, safeOpts...), args...)...) //nolint:gosec // fixed git subcommands; arguments are validated by callers
+	cmd := exec.CommandContext(ctx, g.Bin, append(append([]string{}, safeOpts...), NoSubmodules(args)...)...) //nolint:gosec // fixed git subcommands; arguments are validated by callers
 	cmd.Dir = dir
 	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1"}

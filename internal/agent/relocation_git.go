@@ -88,7 +88,7 @@ func (g *projectGit) runEnv(ctx context.Context, dir string, timeout time.Durati
 func (g *projectGit) rawEnv(ctx context.Context, dir string, timeout time.Duration, env []string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, g.bin, append(append([]string{}, safeGitOpts...), args...)...) //nolint:gosec // fixed git subcommands; validated arguments
+	cmd := exec.CommandContext(ctx, g.bin, append(append([]string{}, safeGitOpts...), memory.NoSubmodules(args)...)...) //nolint:gosec // fixed git subcommands; validated arguments
 	cmd.Dir = dir
 	cmd.Env = gitEnv(env...)
 	memory.TermFirst(cmd)
@@ -105,13 +105,30 @@ func (g *projectGit) rawEnv(ctx context.Context, dir string, timeout time.Durati
 // that cannot be one, so no repository's configuration, which agents can write, has a say in where the request goes.
 // The node's own configuration, environment and the key in env apply as everywhere (SM-REPO-005).
 func (g *projectGit) lsRemote(ctx context.Context, env []string, args ...string) (string, error) {
-	limit := g.lsRemoteLimit
-	if limit == 0 {
-		limit = lsRemoteBudget
-	}
-	return g.rawEnv(ctx, string(filepath.Separator), limit, append([]string{"GIT_DIR=" + os.DevNull}, env...),
+	return g.rawEnv(ctx, string(filepath.Separator), g.listLimit(), append([]string{"GIT_DIR=" + os.DevNull}, env...),
 		append([]string{"ls-remote"}, args...)...)
 }
+
+// listLimit is the time one listing of a remote gets.
+func (g *projectGit) listLimit() time.Duration {
+	if g.lsRemoteLimit == 0 {
+		return lsRemoteBudget
+	}
+	return g.lsRemoteLimit
+}
+
+// listingError is a failed listing of a configured URL. Its message says which configuration applied, because a setting
+// kept only in the repository works for the fetch and not for the listing.
+type listingError struct{ err error }
+
+func (e *listingError) Error() string {
+	return "listing the remote failed (listings use only the node's own git configuration): " + e.err.Error()
+}
+
+func (e *listingError) Unwrap() error { return e.err }
+
+// listingFailed is the error of a failed listing; keyed as for sshError.
+func listingFailed(err error, keyed bool) error { return &listingError{sshError(err, keyed)} }
 
 // maxGitErr bounds the stderr kept in a git error. Git and Git LFS print the cause last, so a cut keeps the beginning and
 // the end (clipMiddle), never only the start.

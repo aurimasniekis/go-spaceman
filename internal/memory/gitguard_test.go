@@ -42,6 +42,48 @@ func TestUnsafeConfig(t *testing.T) {
 			t.Errorf("%s outside the repository refused: %v", bad, err)
 		}
 	}
+	// TLS: the settings that replace the trusted CA or the certificate check, plain and for one URL.
+	for _, p := range []string{"http.", "http.https://example.test/r.git.", "http.https://*.example.test."} {
+		for _, k := range []string{"sslCAInfo", "sslCAPath", "proxySSLCAInfo", "sslBackend", "schannelUseSSLCAInfo", "sslCipherList"} {
+			if err := UnsafeConfig(cfg("local", p+k, "x"), true); err == nil {
+				t.Errorf("%s accepted", p+k)
+			}
+		}
+		for _, k := range []string{"sslVerify", "schannelCheckRevoke"} {
+			for _, v := range []string{"false", "FALSE", "no", "off", "0", "", " true ", "maybe"} {
+				if err := UnsafeConfig(cfg("worktree", p+k, v), true); err == nil {
+					t.Errorf("%s=%q accepted", p+k, v)
+				}
+			}
+			for _, v := range []string{"true", "yes", "on", "1"} {
+				if err := UnsafeConfig(cfg("local", p+k, v), true); err != nil {
+					t.Errorf("%s=%q refused: %v", p+k, v, err)
+				}
+			}
+			// A key written without a value is true.
+			if err := UnsafeConfig("local\x00"+p+k+"\x00", true); err != nil {
+				t.Errorf("%s without a value refused: %v", p+k, err)
+			}
+		}
+		for v, refused := range map[string]bool{"sslv3": true, "tlsv1": true, "tlsv1.1": true, "tlsv1.2": false, "tlsv1.3": false} {
+			if err := UnsafeConfig(cfg("local", p+"sslVersion", v), true); (err != nil) != refused {
+				t.Errorf("%ssslVersion=%s: %v", p, v, err)
+			}
+		}
+		for _, k := range []string{"proxy", "extraHeader", "sslCert", "sslKey", "pinnedPubkey"} {
+			if err := UnsafeConfig(cfg("local", p+k, "x"), true); err != nil {
+				t.Errorf("%s refused: %v", p+k, err)
+			}
+		}
+	}
+	// A proxy does not make weakened TLS acceptable.
+	if err := UnsafeConfig(cfg("local", "http.proxy", "http://proxy.example.test:3128")+cfg("local", "http.sslVerify", "false"), true); err == nil {
+		t.Error("a proxy with sslVerify=false accepted")
+	}
+	// The node's own configuration is its operator's.
+	if err := UnsafeConfig(cfg("global", "http.sslCAInfo", "/etc/ca.pem"), true); err != nil {
+		t.Errorf("the node's CA refused: %v", err)
+	}
 	for _, ok := range []string{"core.bare", "remote.origin.url", "remote.origin.fetch", "branch.main.remote", "user.name", "core.hookspath",
 		"filter.lfs.required", "merge.conflictstyle", "diff.renames",
 		"remote.up.stream.url", "remote.https://example.test/r.git.promisor", "remote.https://example.test/r.git.partialclonefilter"} {

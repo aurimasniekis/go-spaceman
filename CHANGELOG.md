@@ -34,6 +34,12 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **Hardening of the node's Git calls (security-relevant).** The node's fetches no longer recurse into submodules, and
+  the check of a repository's own Git configuration refuses settings that weaken TLS, plain or for one URL:
+  verification switched off, another certificate authority or TLS backend, a cipher list, or a version older than TLS
+  1.2. `http.proxy` and `http.extraHeader` stay allowed. A repository that has such a setting in its `.git/config` is
+  refused until it is removed; a private CA belongs in the node's own Git configuration. A failed listing of a remote now
+  says that listings use only the node's own Git configuration. Upgrade the node agent.
 - **Hardening of the check for pushed work (ADR-0107, security-relevant).** When the node asks a repository's configured
   URL what the remote holds (worktree removal and prune, the merged pull request check and the repository report), only
   the node's own Git configuration applies, no longer the repository's; the configuration check refuses more connection

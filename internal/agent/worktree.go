@@ -39,7 +39,7 @@ func prepareWorktree(ctx context.Context, space string, w proto.Worktree) (strin
 	raw := func(args ...string) (string, error) {
 		ctx, cancel := context.WithTimeout(ctx, time.Minute)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, git, append(append(append([]string{}, safeGitOpts...), "-C", repo), args...)...) //nolint:gosec // fixed git subcommands; validated names
+		cmd := exec.CommandContext(ctx, git, append(append(append([]string{}, safeGitOpts...), "-C", repo), memory.NoSubmodules(args)...)...) //nolint:gosec // fixed git subcommands; validated names
 		cmd.Env = gitEnv()
 		memory.TermFirst(cmd)
 		var out, errb bytes.Buffer

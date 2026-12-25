@@ -43,7 +43,7 @@ func mergedPull(ctx context.Context, g *projectGit, src proto.RepoSource, merged
 	defer auth.Close()
 	out, err := g.lsRemote(ctx, auth.Env(), args...)
 	if err != nil {
-		return 0, sshError(err, src.SSHKey != "")
+		return 0, listingFailed(err, src.SSHKey != "")
 	}
 	for ln := range strings.SplitSeq(out, "\n") {
 		// ls-remote matches the end of a ref's name, so a branch named refs/pull/<n>/head is listed too: only the exact ref

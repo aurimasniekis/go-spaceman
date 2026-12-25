@@ -7,7 +7,7 @@ import (
 )
 
 // unsafeConfig matches repository configuration that makes git run a program or reach a transport the daemon did not
-// choose: filter, merge and diff drivers, pagers, editors, SSH and proxy commands, credential helpers, includes,
+// choose (see also weakensTLS): filter, merge and diff drivers, pagers, editors, SSH and proxy commands, credential helpers, includes,
 // URL rewriting and protocol allowances. Agents can write a repository's .git/config, and the node daemon runs git
 // in those repositories (memory checkouts, KB worktrees, writer worktrees, relocation), so such keys would let an
 // agent run code as the daemon. Hooks and fsmonitor are overridden on the command line instead (security review
@@ -23,6 +23,37 @@ var unsafeConfig = regexp.MustCompile(`^(filter\..+\.(clean|smudge|process)|merg
 // `git remote add` refuses in a name). git reads them when it is given that URL itself, so they would change where
 // SpaceMan's request for a configured URL goes.
 var reURLRemote = regexp.MustCompile(`^remote\..*:.*\.(url|pushurl|proxy|proxyauthmethod)$`)
+
+// reTLSReplace matches the http settings, plain or for one URL, that replace the trusted certificate authorities (also
+// the proxy's), the TLS backend that checks certificates, or the ciphers it accepts. A connection with them could be read
+// or changed by someone in between, so they are refused whatever their value. A private CA belongs in the node's own git
+// configuration. http.proxy, http.extraHeader and the client certificate settings stay allowed: real repositories need
+// them, and none of them changes how the server is checked.
+var reTLSReplace = regexp.MustCompile(`^http\.(.+\.)?(sslcainfo|sslcapath|proxysslcainfo|sslbackend|schannelusesslcainfo|sslcipherlist)$`)
+
+// reTLSSwitch matches the http switches that are safe only while on, and reTLSVersion the oldest TLS version accepted.
+var (
+	reTLSSwitch  = regexp.MustCompile(`^http\.(.+\.)?(sslverify|schannelcheckrevoke)$`)
+	reTLSVersion = regexp.MustCompile(`^http\.(.+\.)?sslversion$`)
+)
+
+// weakensTLS reports whether one repository setting weakens how SpaceMan's HTTPS connections are protected. value is as
+// git lists it, lower case; hasValue is false for a key written without "=", which git reads as true.
+func weakensTLS(name, value string, hasValue bool) bool {
+	switch {
+	case reTLSReplace.MatchString(name):
+		return true
+	case reTLSSwitch.MatchString(name):
+		// Anything that is not plainly true is refused.
+		return hasValue && value != "true" && value != "yes" && value != "on" && value != "1"
+	case reTLSVersion.MatchString(name):
+		switch value {
+		case "sslv2", "sslv3", "tlsv1", "tlsv1.0", "tlsv1.1":
+			return true
+		}
+	}
+	return false
+}
 
 // Two keys are unsafe by value only: `git submodule init` writes submodule.<n>.update = rebase|merge|checkout|none,
 // which is legitimate and only a value starting with "!" is a command; pager.<cmd> is a boolean unless it names a
@@ -57,7 +88,7 @@ func UnsafeConfig(list string, scoped bool) error {
 		if scoped && fields[i] != "local" && fields[i] != "worktree" {
 			continue
 		}
-		name, value, _ := strings.Cut(entry, "\n")
+		name, value, hasValue := strings.Cut(entry, "\n")
 		name = strings.ToLower(strings.TrimSpace(name))
 		// git does not trim a quoted value, so pager.<cmd> = "true " names a program: judge it untrimmed. The
 		// submodule update check trims, which errs safe.
@@ -66,6 +97,8 @@ func UnsafeConfig(list string, scoped bool) error {
 		switch {
 		case name == "":
 			continue
+		case weakensTLS(name, raw, hasValue):
+			return fmt.Errorf("the repository's git configuration sets %s, which would weaken TLS for SpaceMan's connections; remove it from .git/config (a setting the node needs belongs in the node's own git configuration)", name)
 		case reURLRemote.MatchString(name):
 			return fmt.Errorf("the repository's git configuration sets %s, which would change where SpaceMan's requests go; remove it from .git/config", name)
 		case unsafeConfig.MatchString(name),

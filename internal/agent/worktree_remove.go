@@ -160,6 +160,10 @@ func removeWorktreeSafely(ctx context.Context, g *projectGit, req worktreeRemova
 		if errors.As(err, &r) {
 			return out, err
 		}
+		var le *listingError
+		if errors.As(err, &le) {
+			return out, refuse(RefuseFetch, "whether the remote has the work is not known: %s", truncateStr(err.Error(), 500))
+		}
 		return out, refuse(RefuseFetch, "fetch failed, so whether the remote has the work is not known: %s", truncateStr(err.Error(), 300))
 	}
 	for _, t := range tips {
