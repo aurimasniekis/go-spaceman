@@ -47,7 +47,7 @@ migrations, 0084 (`merged_pull_requests`) and 0085 (`runs.worked`), no journal m
   calls `hc server restart` harmless there and says what to do instead.
 - **A drain shows in a node's state.** The node in the API has `effective_state`: `draining` for an active node with a
   drain, otherwise the same as `state`. `spaceman node list` shows it in the STATE column. `state` and `drain` are
-  unchanged.
+  unchanged. Works with central upgraded alone.
 
 ### Changed
 
@@ -98,9 +98,9 @@ migrations, 0084 (`merged_pull_requests`) and 0085 (`runs.worked`), no journal m
   started or still working after the upgrade have one. Not yet tried with a real Codex.
 - **A replacement control that never started no longer ends a parked control's wait (ADR-0079).** "Restart now" on a
   replacement that was still starting counted it as having run, so the parked session was lost if the relaunch failed
-  too. A control that ran, was lost and then stopped now counts as having run.
+  too. A control that ran, was lost and then stopped now counts as having run. Works with central upgraded alone.
 - **Control is no longer told that a refused run stays idle when a node drain or a restart brings it back (ADR-0111).**
-  The message says the run restarts by itself, and no longer suggests relaunching it.
+  The message says the run restarts by itself, and no longer suggests relaunching it. Works with central upgraded alone.
 - **A relaunch after a deleted worktree folder gets a checkout again.** The node reused git's entry for the folder
   without looking whether the folder was there, so the run started with nothing checked out. It now drops that one entry
   and checks the branch out again, also when the earlier bug left an empty folder there. A folder moved by hand looks
@@ -135,7 +135,7 @@ migrations, 0084 (`merged_pull_requests`) and 0085 (`runs.worked`), no journal m
 - The node agent's log line "input not delivered" now has a `cause` when the refusal is `send failed`: a fixed name or
   herdr-core's error kind. Such a message notice was not lost before either: it is sent again.
 - **Opening the custom terminal size dialog no longer bounces focus back to the size button.** A key pressed at that
-  moment, such as Escape, went to the button and was lost.
+  moment, such as Escape, went to the button and was lost. Works with central upgraded alone.
 - `scripts/systemd-smoke.sh` with `SM_SMOKE_HC` stopped at its core-crash check, because the test container has no
   `kill` program. Its core-crash check now proves that the runner host brought the core back, which it did not before.
   CI runs both deploy smoke scripts with a real herdr-core nightly and on manual runs, and fails there without one. No
