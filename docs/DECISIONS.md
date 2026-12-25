@@ -8566,7 +8566,8 @@
      work (so no merge, rebase, cherry-pick, revert or bisect in progress, no reference or submodule repository of its own,
      nothing unknown). Otherwise the entry stays and the launch fails with what it holds and what to do. A folder that has
      files but no `.git` file is never touched, and fails the launch.
-     Not covered: a worktree with nothing staged that was moved to outside `worktrees/` can't be told from a deleted one.
+     Not covered: a worktree with nothing staged that was moved to outside `worktrees/`, or to a deeper folder inside it (only a
+     folder directly in `worktrees/` is looked for), can't be told from a deleted one.
      After a relaunch its `.git` file points at the new checkout's entry, so the moved folder must not be used with git any
      more; its files are untouched. The entry's reflog goes with it, as with every `git worktree remove`.
      Without the prune, a gone worktree's entry at another path can hold the branch a launch needs: the launch fails, names

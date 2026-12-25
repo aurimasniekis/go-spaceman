@@ -198,8 +198,9 @@ Worktrees are removed only when control (or a person's tool call) asks. Control 
   folder moved by hand looks the same as a deleted one, so the launch fails instead, and nothing changes, when the entry
   is locked, has staged changes, holds a merge, rebase, cherry-pick, revert or bisect in progress or a commit that no
   branch or tag contains, or when SpaceMan can't be sure. The error says which: move the folder back, or, when nothing of
-  it is needed, run the `git worktree remove` it names. Don't use git in a worktree folder that you moved out of
-  `worktrees/` once its branch was launched again: it shares its state with the new checkout.
+  it is needed, run the `git worktree remove` it names. A folder moved outside `worktrees/`, or to a deeper folder inside it,
+  is not told apart from a deleted one: a launch on its branch can then drop git's entry it still points at. Don't use git in
+  such a moved folder once its branch was launched again: it shares its state with the new checkout.
 - A launch also fails when the worktree's folder has files but no `.git` file (move them out and delete the folder), and
   while its branch is checked out in another worktree. If that one's folder is gone, the error says so: remove that
   worktree with `spaceman_worktree_remove`, then launch again.
