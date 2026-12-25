@@ -250,6 +250,17 @@ jobs:
         run: SM_SMOKE_HC="$(command -v hc || true)" ./scripts/runner-smoke.sh
       - name: systemd units
         run: SM_SMOKE_HC="$(command -v hc || true)" ./scripts/systemd-smoke.sh
+      - name: systemd units, the published v0.1.31 archive
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/v0131"
+          mkdir -p "$dir"
+          cd "$dir"
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/v0.1.31"
+          curl -fsSLO "$url/spaceman_0.1.31_linux_amd64.tar.gz"
+          curl -fsSLO "$url/SHA256SUMS"
+          sha256sum -c --ignore-missing SHA256SUMS
+          SM_SMOKE_HC="$(command -v hc)" "$GITHUB_WORKSPACE/scripts/systemd-smoke.sh" "$dir/spaceman_0.1.31_linux_amd64.tar.gz"
 
   # The browser journey (make e2e) runs nightly and on manual dispatch, not on pull requests or pushes. It drives a real
   # central and node agent with their own herdr-core core and a stub harness (scripts/dev-stack.sh).
