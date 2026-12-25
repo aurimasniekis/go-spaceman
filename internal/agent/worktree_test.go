@@ -70,6 +70,7 @@ func TestPrepareWorktree(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(space, "worktrees", "taken"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	writeFile(t, filepath.Join(space, "worktrees", "taken", "file"), "x")
 	if _, err := prepareWorktree(ctx, space, proto.Worktree{Repo: "repos/api", Branch: "taken"}); err == nil || !strings.Contains(err.Error(), "does not overwrite") {
 		t.Fatalf("foreign folder: %v", err)
 	}

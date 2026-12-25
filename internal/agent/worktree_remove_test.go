@@ -110,7 +110,7 @@ func mustExist(t *testing.T, p string) {
 	}
 }
 
-// ADR-0107: a clean worktree whose HEAD the remote has is removed with git worktree remove and prune; ignored files go
+// ADR-0107: a clean worktree whose HEAD the remote has is removed with git worktree remove; ignored files go
 // with it, the branch stays, and a later launch on the branch gets a fresh worktree at the same commit.
 func TestRemoveWorktreeSafelyRemovesPushedWork(t *testing.T) {
 	e := newRmEnv(t)
