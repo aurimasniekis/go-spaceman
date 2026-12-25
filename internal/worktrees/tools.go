@@ -81,7 +81,7 @@ func Tools(svc *Service) func(r *agenttools.Registry) {
 			"whose HEAD the remote has (on a branch, or as the exact head commit of a merged pull request), that no live run holds and that lies directly inside worktrees/. The branch is kept. Answers with status "+
 			"removed, or refused with the node's refusal code (invalid, outside, not_worktree, locked, no_remote, fetch_failed, live_run, dirty, "+
 			"untracked, unpushed, git_error) and reason, or pending with a command_id when the node has not answered within a minute: ask again "+
-			"with command_id. A worktree removed because of a merged pull request says so in reason. Nothing can force it; a refusal means leave the worktree or have its work pushed.",
+			"with command_id. A worktree removed because of a merged pull request says so in reason. One whose folder is already gone is removed too: git's entry for it goes, which frees its branch, unless it holds work. Nothing can force it; a refusal means leave the worktree or have its work pushed.",
 			kinds, false, func(ctx context.Context, p *fleet.RunPrincipal, in RemoveInput) (any, error) {
 				if in.CommandID != "" {
 					if in.Repo != "" || in.Name != "" {
@@ -97,7 +97,7 @@ func Tools(svc *Service) func(r *agenttools.Registry) {
 		agenttools.Add(r, "spaceman_worktrees_prune", "Remove the worktrees of finished work: those whose owning task is done or cancelled and whose "+
 			"owning run ended (at least older_than_days ago), oldest first, at most limit. Each goes through the same safe removal as "+
 			"spaceman_worktree_remove, so dirty, unpushed or held ones are refused with their code and stay; a later call takes the ones never "+
-			"refused first. A worktree whose removal is still pending is not picked again, and one already gone counts as removed. Unowned worktrees and those of "+
+			"refused first. A worktree whose removal is still pending is not picked again, and one already gone counts as removed unless git's entry for it still holds work. Unowned worktrees and those of "+
 			"failed or open tasks are never picked. Without apply it only lists what it would try. A removal forgets only its own "+
 			"worktree's git entry, never running git worktree prune; there is no separate stale-only prune.",
 			kinds, false, func(ctx context.Context, p *fleet.RunPrincipal, in PruneInput) (any, error) {

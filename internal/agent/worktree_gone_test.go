@@ -36,22 +36,23 @@ func symlink(t *testing.T, to, at string) {
 	}
 }
 
-// A worktree that is gone counts as removed, and nothing is changed: its own stale entry and the entry of another
-// worktree whose folder is away stay.
-func TestRemoveGoneWorktreeChangesNothing(t *testing.T) {
+// A worktree that is gone counts as removed, and git's entry for it goes. The branch and the entry of another worktree
+// whose folder is away stay.
+func TestRemoveGoneWorktreeDropsOnlyItsEntry(t *testing.T) {
 	e := newRmEnv(t)
 	other := e.worktree(t, "spaceman/other", false)
 	away := filepath.Join(e.space, "away")
 	rename(t, other, away)
-	e.gone(t)
 	before := e.entries(t)
+	e.gone(t)
 
-	for range 2 {
+	for i := range 2 {
 		got, err := e.remove("spaceman-gone")
-		if err != nil || got.Path != "worktrees/spaceman-gone" {
+		if err != nil || got.Path != "worktrees/spaceman-gone" || (i == 0 && got.Branch != "spaceman/gone") {
 			t.Fatalf("%+v %v", got, err)
 		}
 	}
+	gitRun(t, e.repo, "rev-parse", "refs/heads/spaceman/gone")
 	if after := e.entries(t); after != before {
 		t.Fatalf("git's entries changed:\n%s\nwas:\n%s", after, before)
 	}

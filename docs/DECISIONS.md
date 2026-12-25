@@ -8546,11 +8546,22 @@
      second check), which deletes that worktree's own administrative files. No `git worktree prune` follows (changed
      2026-12-25): it dropped the entry, and with it the index and any detached commit, of another worktree moved by hand.
      The branch is kept: a removal deletes a checkout, never a ref, so a later launch on that branch gets a fresh worktree
-     at the same commit. A launch whose own worktree folder is gone drops git's entry for that one folder
-     (`git worktree remove`) and checks the branch out again. It fails instead when git refuses (locked) or the entry holds
-     a detached HEAD no ref contains. Without the prune, a gone worktree's entry at another path that holds the branch
-     makes the launch fail with git's "already used by worktree" until it is removed or git prunes it
-     (`TestPrepareWorktreeMissingFolder`, `TestRemoveWorktreeKeepsMovedEntry`, simulated).
+     at the same commit. A launch whose own worktree folder is gone, or is there but empty (what a launch
+     into a deleted folder left before), drops git's entry for that one folder (`git worktree remove`; the empty folder with
+     a plain `rmdir`) and checks the branch out again. A folder moved by hand looks the same as a deleted one, so the entry
+     is dropped only when that loses nothing (`dropGoneWorktree`): the worktree is gone by the rules of the addendum below,
+     the entry's index equals its HEAD, a detached HEAD is on a branch or tag, and the entry holds only files known to be no
+     work (so no merge, rebase, cherry-pick, revert or bisect in progress, no reference or submodule repository of its own,
+     nothing unknown). Otherwise the entry stays and the launch fails with what it holds and what to do. A folder that has
+     files but no `.git` file is never touched, and fails the launch.
+     Not covered: a worktree with nothing staged that was moved to outside `worktrees/` can't be told from a deleted one.
+     After a relaunch its `.git` file points at the new checkout's entry, so the moved folder must not be used with git any
+     more; its files are untouched. The entry's reflog goes with it, as with every `git worktree remove`.
+     Without the prune, a gone worktree's entry at another path can hold the branch a launch needs: the launch fails, names
+     that worktree and says to remove it, and the safe removal drops the entry under the same rules. (`internal/agent`
+     `TestPrepareWorktreeMissingFolder*`, `TestGoneWorktreeKeepsAnEntryThatHoldsSomething`, `TestEmptyWorktreeFolder`,
+     `TestWorktreeFolderWithoutGitFile`, `TestLaunchOnABranchHeldByAGoneWorktree`, `TestRemoveWorktreeKeepsMovedEntry`;
+     simulated.)
   2. **No race with a launch.** A launch takes the space's worktree lock (`worktreeLock`) before it prepares its
      worktree and holds it until it has written its run's work folder (`runs/<run>/workdir`, the resolved path) next to
      the journal; it holds it inside the space's guard lock, so anything that holds the worktree lock for long stalls
@@ -8719,11 +8730,12 @@
   `worktrees/<name>` (also when it vanished during the removal), and only if the worktrees folder is a real, readable
   folder of the space, the repository is reached without a symbolic link, and git has no entry for the worktree that
   records another folder (`git worktree move`), that another folder of `worktrees/` still uses (renamed) or that is
-  locked (answered `locked`). Anything else, including whatever can't be read, keeps its refusal. Nothing on disk is
-  changed and no `git worktree prune` runs: it would drop the entries of every worktree whose folder is away. The stale
-  entry stays; git marks it prunable and the node's report leaves prunable entries out, so central does not offer the
-  worktree again (until that report, the recorded answer excludes it). A folder moved by hand out of `worktrees/` can't
-  be told from a deleted one; its entry stays, so `git worktree repair` works, until git's own prune drops it. No check of an existing folder changed. Tests (simulated): `internal/worktrees`
+  locked (answered `locked`). Anything else, including whatever can't be read, keeps its refusal. No
+  `git worktree prune` runs: it would drop the entries of every worktree whose folder is away. Changed the same day: the
+  gone worktree's own entry is dropped, so `removed` also means that its branch is free, under the rules of decision 1
+  (`dropGoneWorktree`) and the removal's claim (no live run in it); an entry that holds something stays, and the answer is
+  a refusal that says what (`dirty`, `unpushed`, `locked`, `live_run` or `git_error`). No check of an existing folder with
+  anything in it changed. Tests (simulated): `internal/worktrees`
   `TestPruneDoesNotPickPendingRemovals`, `TestPrunePendingEnds`, `TestPruneDoesNotPickRemovedBeforeTheReport`,
   `TestPruneRotatesRefused`; `internal/agent` `TestWorktreeRemoveCommandGoneCountsAsRemoved`, `TestRemoveGone*`.
 
