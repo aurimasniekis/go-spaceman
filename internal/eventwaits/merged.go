@@ -22,8 +22,8 @@ func (svc *Service) recordMerged(ctx context.Context, tx *store.Tx, spaceID stri
 	}
 	head := strings.ToLower(f.headSHA)
 	host := pullRequestHost(f.htmlURL, repo, f.key)
-	number, err := strconv.ParseInt(f.key, 10, 64)
-	if err != nil || host == "" || !proto.IsObjectID(head) {
+	number, _ := strconv.ParseInt(f.key, 10, 64) // parse wrote the key from a positive number
+	if number <= 0 || host == "" || !proto.IsObjectID(head) {
 		return nil
 	}
 	return tx.Q.InsertMergedPullRequest(ctx, db.InsertMergedPullRequestParams{SpaceID: spaceID, Host: host, Repository: strings.ToLower(repo),
