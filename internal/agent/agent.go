@@ -414,6 +414,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err := a.reconcileRunner(ctx); err != nil {
 		a.log.Warn("initial runner reconcile", obs.Err(err))
 	}
+	// Before central is connected: a program that outlived the agent may wait at a dialog (ADR-0102).
+	a.dialogRestore(ctx)
 	// Role renames the journal holds open (deferred, failed, or interrupted by a stop) are tried again now that the
 	// journal knows which runs are still alive (ADR-0093).
 	a.goTrack(func() { a.retryRoleRenames(context.WithoutCancel(ctx), "") })
@@ -597,7 +599,7 @@ func (a *Agent) session(ctx context.Context) error {
 	for _, r := range runs {
 		// The hello carries no hook data (failure class, status-line reset): the minor is not negotiated yet, and a central
 		// below 13 would store a filled reset as the transcript's. reportAllHookData sends it after a minor-13 welcome.
-		hello.Runs = append(hello.Runs, r.report(a.now()))
+		hello.Runs = append(hello.Runs, a.withDialog(r).report(a.now()))
 	}
 	if a.helloStage != nil {
 		a.helloStage()
