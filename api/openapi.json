@@ -15496,6 +15496,24 @@
         ],
         "type": "object"
       },
+      "ProtoNestedRepo": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "description": "Relative to the space folder",
+            "type": "string"
+          },
+          "way_out": {
+            "description": "How to go on without losing anything of it",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "way_out"
+        ],
+        "type": "object"
+      },
       "ProtoPrepareResult": {
         "additionalProperties": false,
         "properties": {
@@ -15678,9 +15696,9 @@
             "type": "string"
           },
           "nested_repositories": {
-            "description": "Git repositories inside the work tree or a worktree, which a relocation does not carry; relative to the space folder",
+            "description": "Git repositories inside the work tree or a worktree, which a relocation does not carry",
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/ProtoNestedRepo"
             },
             "type": "array"
           },

@@ -48,9 +48,17 @@ stateDiagram-v2
    relocation ([Submodules](../guide/repositories#submodules)).
    **Nested repositories.** A Git repository inside a repository or worktree (a clone or `git init` that is not a
    submodule) is not carried: Git records it as a commit pointer at most. The check names each one and it blocks the
-   relocation, with either `dirty_state`. Move it to a folder of its own in the space folder, where it is checked and
-   carried as a repository, or push its work and delete it, then retry. SpaceMan runs no Git inside it, so treat all of it
-   as existing only on the source. Like every ignored file, one in an ignored folder stays behind and is not named.
+   relocation, with either `dirty_state`. SpaceMan runs no Git inside it, so treat all of it as existing only on the
+   source. The reason gives the command that moves it without losing anything, which depends on its `.git`: a folder with a
+   `.git` folder is moved to a folder of its own in the space folder, where it is checked and carried as a repository; a
+   worktree of another repository is moved with `git worktree move`; a repository whose Git folder is somewhere else in
+   the space folder is moved together with it, and one whose Git folder is outside the space folder is moved out of the
+   space and stays on the node. Run the check again afterwards. One that was added with `git add` is reported as a
+   submodule.
+   **Folders of old worktrees.** When a worktree's folder was deleted without `git worktree remove` and something else is
+   there now, such as a clone, Git still lists the worktree. The check names the folder, says what to do, and blocks.
+   **Ignored files.** Files that Git ignores, and Git repositories inside ignored folders, are not checked, named or
+   carried. They stay in the source folder and are deleted with it. The report and the dialog say so.
 3. **Decision.** Memory or uploads that did not sync block the relocation until you retry. Local-only Git state and loose
    files are **refused** by default (`dirty_state = refuse`): push or clean up and retry, or retry with **Export and
    continue** (`dirty_state = export`). Nothing is ever lost silently.

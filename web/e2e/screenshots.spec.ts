@@ -462,6 +462,7 @@ test('documentation screenshots', async ({ page, browser }) => {
     await page.getByRole('button', { name: 'More actions for Payments platform' }).click()
     await page.getByRole('menuitem', { name: 'Relocate…' }).click()
     await expect(page.getByText('Not available as a destination: build-02 (never connected)')).toBeVisible()
+    await expect(page.getByText(/repositories inside ignored folders/)).toBeVisible()
   })
   await capture(page, 'space-create', async () => {
     await page.goto('/spaces')

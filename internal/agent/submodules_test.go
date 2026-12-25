@@ -506,8 +506,8 @@ func TestGoneWorktreeWithSubmodule(t *testing.T) {
 		"a clone at the folder": {arrange: func(t *testing.T, e *unpushedSub) {
 			e.deleteFolder(t)
 			gitRun(t, e.space, "clone", "-q", e.bare, e.wt)
-		}},
-		"another worktree at the folder": {arrange: func(t *testing.T, e *unpushedSub) { e.takeFolder(t) }},
+		}, refused: true, own: "another Git repository"},
+		"another worktree at the folder": {arrange: func(t *testing.T, e *unpushedSub) { e.takeFolder(t) }, refused: true, own: "two entries"},
 		"a .git file that names nothing": {arrange: func(t *testing.T, e *unpushedSub) {
 			writeFile(t, filepath.Join(e.wt, ".git"), "gitdir: "+e.adm+"-x\n")
 		}, refused: true},
@@ -524,7 +524,7 @@ func TestGoneWorktreeWithSubmodule(t *testing.T) {
 		"only a newline":         {arrange: func(t *testing.T, e *unpushedSub) { e.gitdir(t, "\n") }, want: noFolder},
 		"only a space":           {arrange: func(t *testing.T, e *unpushedSub) { e.gitdir(t, " \n") }, want: noFolder},
 		"a path of two lines":    {arrange: func(t *testing.T, e *unpushedSub) { e.gitdir(t, "/a\nb/.git\n") }, want: noFolder},
-		"not the path of a .git": {arrange: func(t *testing.T, e *unpushedSub) { e.gitdir(t, e.wt+"\n") }, want: noFolder, refused: true, own: "submodule lib"},
+		"not the path of a .git": {arrange: func(t *testing.T, e *unpushedSub) { e.gitdir(t, e.wt+"\n") }, want: noFolder, refused: true, own: "do not name each other"},
 		"a trailing space":       {arrange: func(t *testing.T, e *unpushedSub) { e.gitdir(t, e.wt+"/.git \n") }, want: noFolder},
 		"a trailing tab":         {arrange: func(t *testing.T, e *unpushedSub) { e.gitdir(t, e.wt+"/.git\t\n") }, want: noFolder},
 		"a trailing \\v":         {arrange: func(t *testing.T, e *unpushedSub) { e.gitdir(t, e.wt+"/.git\v\n") }, want: noFolder},
@@ -772,8 +772,7 @@ func TestFolderTakenThenGivenBack(t *testing.T) {
 	}) {
 		t.Fatalf("the worktree must be refused by its own check: %q %+v", rc.Error, rc.Worktrees)
 	}
-	var serr *submoduleError
-	if err := e.export(t); !errors.As(err, &serr) {
+	if err := e.export(t); err == nil || !strings.Contains(err.Error(), "worktree worktrees/sub: ") {
 		t.Fatalf("the export must refuse: %v", err)
 	}
 }

@@ -27,9 +27,13 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   folder is left in place, so delete that folder first. Needs upgraded node agents.
 - **A relocation no longer leaves a nested Git repository behind (security-relevant).** A repository cloned or created
   inside another repository or worktree of the space was exported as a commit pointer at most, without its files, and the
-  check showed only an untracked entry. The check now names it (`nested_repository`) and blocks the relocation until you
-  move it to a folder of its own in the space folder or push its work and delete it; an export refuses it too. Upgrade the
-  central server and the node agent. [Relocation](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/relocation.md).
+  check showed only an untracked entry. The check now names it (`nested_repository`) and blocks the relocation, and an
+  export refuses it too. The same goes for a clone, or another repository's worktree, in the folder of a worktree that was
+  deleted without `git worktree remove`: it was taken for that worktree. Each reason has the command that gets it out of
+  the way without losing anything. Upgrade the central server and the node agent.
+  [Relocation](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/relocation.md).
+- **The relocation report no longer says that nothing would be lost.** The report and the dialog now say, before anything
+  moves, that ignored files and Git repositories inside ignored folders are not checked and not carried.
 
 ## [0.1.32] - 2026-12-25
 
