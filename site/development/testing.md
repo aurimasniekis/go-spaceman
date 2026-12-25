@@ -74,7 +74,7 @@ about 14 minutes at the lower cap, measured on a hosted runner); the other packa
 more CPUs, internal/app's serial tests run in a second process at the same time (`RACE_APP_SPLIT`, `0` turns it off).
 
 Every race invocation has a `go test -timeout`: `RACE_APP_TIMEOUT` (25m; CI and the release gate use 35m at the lower
-cap) for `internal/app`, per process, and `RACE_TIMEOUT` (15m) for the other packages, and `GOTRACEBACK=all` is set. A
+cap) for `internal/app`, per process, and `RACE_TIMEOUT` (25m) for the other packages, and `GOTRACEBACK=all` is set. A
 hung test ends as a panic that dumps every goroutine, instead of a run that starves the runner until it is lost (a
 healthy CI run takes about 14 minutes at the lower cap, measured on a hosted runner). With
 `RACE_OUT_DIR` set (CI and the release gate), `scripts/race.sh` keeps each invocation's output there, plus `mem.log`
