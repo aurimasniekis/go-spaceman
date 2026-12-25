@@ -7799,6 +7799,11 @@ export interface components {
             description: string;
             /** @description Set while the node is drained: no new run starts on it */
             drain?: components["schemas"]["FleetNodeDrain"];
+            /**
+             * @description state, except draining while an active node is drained (no new run starts on it)
+             * @enum {string}
+             */
+            effective_state: "pending" | "active" | "draining" | "disabled" | "revoked";
             id: string;
             labels: {
                 [key: string]: string;
@@ -7822,7 +7827,10 @@ export interface components {
              * @description The agent's capacity setting from its last hello; 0 until it connects
              */
             reported_capacity: number;
-            /** @enum {string} */
+            /**
+             * @description What an admin set. A draining node stays active: see effective_state
+             * @enum {string}
+             */
             state: "pending" | "active" | "disabled" | "revoked";
             /** Format: int64 */
             version: number;

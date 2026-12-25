@@ -159,6 +159,10 @@ type Agent struct {
 	// nothing of them is shipped or probed any more, and their local recording is not pending for the prune. Memory
 	// only: after a restart the run's first probe gets the same answer.
 	recordingGone map[string]bool
+	// goneUnlogged counts the runs marked in recordingGone that no summary line has told of yet; goneSummary is the
+	// timer of that line (countGoneRecording).
+	goneUnlogged int
+	goneSummary  *time.Timer
 	// Recording shipping (record.go). sentSeq is the last sequence a send of each run went out for (above acked: on
 	// its way, or lost with a connection). held are records a live shipment kept back while it waited for a catch-up.
 	// catching is set while the catch-up pass runs, on catchUpConn with catchUpCtx (the newest connection's);

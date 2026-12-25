@@ -1141,8 +1141,9 @@ func (a *Agent) recordingAck(ack proto.RecordingAck) {
 		first := a.recordingGoneLocked(ack.RunID)
 		a.mu.Unlock()
 		if first {
-			a.log.Info("central will not store this run's recording: it is no longer shipped", slog.String(obs.FieldRunID, ack.RunID),
+			a.log.Debug("central will not store this run's recording: it is no longer shipped", slog.String(obs.FieldRunID, ack.RunID),
 				slog.String("reason", ack.Gone))
+			a.countGoneRecording()
 		}
 		return
 	}
@@ -1192,6 +1193,33 @@ func (a *Agent) recordingAck(ack proto.RecordingAck) {
 	}
 	if start {
 		a.goTrack(a.catchUpRecordings)
+	}
+}
+
+// goneSummaryQuiet is how long no further run must be refused before the runs counted so far are summed up in one line.
+var goneSummaryQuiet = 10 * time.Second
+
+// countGoneRecording counts one run central will not store a recording of. After a start central says so for every old
+// run, one answer at a time, so they are summed up in one info line once the answers stop (each is a debug line).
+func (a *Agent) countGoneRecording() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.goneUnlogged++
+	if a.goneSummary == nil {
+		a.goneSummary = time.AfterFunc(goneSummaryQuiet, a.logGoneRecordings)
+		return
+	}
+	a.goneSummary.Reset(goneSummaryQuiet)
+}
+
+// logGoneRecordings writes the summary line of the runs counted since the last one.
+func (a *Agent) logGoneRecordings() {
+	a.mu.Lock()
+	n := a.goneUnlogged
+	a.goneUnlogged = 0
+	a.mu.Unlock()
+	if n > 0 {
+		a.log.Info("central will not store the recordings of some runs: they are no longer shipped", slog.Int("runs", n))
 	}
 }
 
