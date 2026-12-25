@@ -38,7 +38,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - **A restart of the node agent no longer forgets an open terminal dialog (ADR-0102, security-relevant).** A run that
   outlives the agent is reported as `blocked_on_dialog` again at once, after a reconnect too, and safe input still does
   not go into the dialog. The node reads the screen of every run it finds running at start, and until it has, safe input
-  to that run is refused as busy and sent later. This takes about 10 seconds; after repeated failed reads the hold ends.
+  to that run is refused as busy and sent later. The node lets input through again about 10 seconds after its start. A
+  waiting message still arrives later than that: it can take a minute or more, and up to 5 minutes for a run in error,
+  because central spaces its retries. A screen read has a time limit, and after repeated failed reads the hold ends.
   A person's input and a takeover work as before. Upgrade the node agent.
 - **Refusals and git errors no longer show credentials from a URL.** The same applies to the output of a KB's check.
   A relocation never writes a URL that could not be shown as a remote's address: it leaves that remote out and says so

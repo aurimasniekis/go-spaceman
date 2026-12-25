@@ -197,14 +197,16 @@ func (a *Agent) command(ctx context.Context, c proto.Command) {
 			refuse(proto.RefusedTakenOver)
 			return
 		}
+		// A program found running at agent start may show a dialog nobody has seen yet: safe input waits, queued at central,
+		// until its screen was read once. Asked before the flag: the first read sets the flag before it ends the wait, so
+		// this order can't miss both.
+		unread := !p.Force && a.dialogUnread(c.RunID)
 		// Safe input never goes into a dialog the run is flagged at (ADR-0102): it would answer it.
 		if !p.Force && a.dialogBlocked(c.RunID) {
 			refuse(proto.RefusedDialog)
 			return
 		}
-		// A program found running at agent start may show a dialog nobody has seen yet: safe input waits, queued at central,
-		// until its screen was read once.
-		if !p.Force && a.dialogUnread(c.RunID) {
+		if unread {
 			refuse(proto.RefusedBusy)
 			return
 		}

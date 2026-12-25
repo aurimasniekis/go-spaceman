@@ -199,6 +199,31 @@ func TestDialogRestartFailingReadEndsTheHold(t *testing.T) {
 	}
 }
 
+// hungScreen is a runner whose screen reads never answer: they end only with their context.
+type hungScreen struct{ *rt.Fake }
+
+func (hungScreen) ReadScreen(ctx context.Context, _ string) (string, error) {
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
+// A screen read that hangs has a time limit and counts as a failed one: it does not hold safe input for ever.
+func TestDialogRestartHangingReadEndsTheHold(t *testing.T) {
+	old := dialogReadTimeout
+	dialogReadTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { dialogReadTimeout = old }) // runs after the agent stopped
+	e := newDialogEnv(t, nil)
+	e.report("idle")
+	e.restart(100*time.Millisecond, func(a *Agent) { a.o.Runner = hungScreen{e.f} })
+	if got := e.input(false); !strings.Contains(got, proto.RefusedBusy) {
+		t.Fatalf("safe input before the first read: %s", got)
+	}
+	waitFor(t, "hold ended", func() bool { return !e.a.dialogUnread(e.run) })
+	if got := e.input(false); !strings.HasPrefix(got, proto.AckAccepted) {
+		t.Fatalf("input after the hold: %s", got)
+	}
+}
+
 // The hello of a reconnect, without a restart, carries the flag too.
 func TestDialogReconnectHelloSaysBlocked(t *testing.T) {
 	e := newDialogEnv(t, nil)

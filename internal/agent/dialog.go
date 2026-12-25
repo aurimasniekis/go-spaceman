@@ -55,6 +55,10 @@ var dialogQuiet = 10 * time.Second
 // dialogRecheckMax bounds the backoff of the re-reads of a flagged run's screen. A variable so tests can shorten it.
 var dialogRecheckMax = 5 * time.Minute
 
+// dialogReadTimeout bounds the reads of one check (the program's state and its screen): one that hangs counts as a failed
+// read, so it can't hold the run's safe input for ever. A variable so tests can shorten it.
+var dialogReadTimeout = 10 * time.Second
+
 // dialogPendingMax bounds the run.dialog messages kept while central is unreachable (oldest dropped first; an open
 // blocked occurrence is sent again from the watch itself on every welcome).
 const dialogPendingMax = 64
@@ -365,7 +369,9 @@ func (a *Agent) dialogCheck(ctx context.Context, runID string) {
 	if err != nil || row.State != proto.RunRunning || row.TerminalID == "" || row.Desired == "stopped" {
 		return
 	}
-	p, err := a.o.Runner.Get(ctx, row.TerminalID)
+	readCtx, cancel := context.WithTimeout(ctx, dialogReadTimeout)
+	defer cancel()
+	p, err := a.o.Runner.Get(readCtx, row.TerminalID)
 	if err != nil {
 		failedRead(err)
 		return
@@ -386,7 +392,7 @@ func (a *Agent) dialogCheck(ctx context.Context, runID string) {
 	if a.takenOver(runID) {
 		return // an operator is at the terminal: nothing is read or typed for them
 	}
-	text, err := scr.ReadScreen(ctx, row.TerminalID)
+	text, err := scr.ReadScreen(readCtx, row.TerminalID)
 	if err != nil {
 		log.Debug("dialog watch: read the screen", obs.Err(err))
 		failedRead(err)
