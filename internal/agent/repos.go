@@ -182,7 +182,7 @@ func (a *Agent) syncRepo(ctx context.Context, g *projectGit, space string, r pro
 	if rc.Error != "" && st.Error == "" {
 		st.Error = rc.Error
 	}
-	if rc.Error == "" {
+	if rc.Error == "" || rc.Head != "" { // an error about part of the work tree (a submodule) leaves these readable
 		st.DefaultHead = g.line(ctx, dir, "rev-parse", "--verify", "--quiet", "refs/heads/"+r.DefaultBranch+"^{commit}")
 		st.Tracking = g.line(ctx, dir, "rev-parse", "--verify", "--quiet", "refs/remotes/"+g.remoteName(ctx, dir, r.URL)+"/"+r.DefaultBranch+"^{commit}")
 		st.LastFetchAt = g.lastFetch(ctx, dir)

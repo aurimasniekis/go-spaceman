@@ -1,0 +1,65 @@
+package agent
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+)
+
+// The node never runs git inside a submodule (memory.NoSubmodules, safeGitOpts): a submodule is a repository of its own,
+// with a configuration the node does not check. So the node can't say what a checked out submodule holds, and whatever
+// decides that a work tree may be removed or carried elsewhere refuses it instead (submodules).
+
+// submoduleError says why a work tree's submodules keep it from being judged clean.
+type submoduleError struct{ reason string }
+
+func (e *submoduleError) Error() string { return e.reason }
+
+const submoduleUnknown = ": SpaceMan does not look inside submodules, so their changes and unpushed commits are not known"
+
+// gitlinkMode is the mode of a submodule's entry in a tree or an index.
+const gitlinkMode = "160000"
+
+// submodules returns a *submoduleError when the work tree at dir has anything at the path of a submodule (of its index
+// or of HEAD), or keeps a submodule's repository in its git folder (also after "git submodule deinit" or "git rm"):
+// either can hold work that exists nowhere else. It reads only the work tree's own index, HEAD and folders.
+func (g *projectGit) submodules(ctx context.Context, dir string) error {
+	staged, err := strictGit(ctx, g, dir, "ls-files", "--stage", "-z")
+	if err != nil {
+		return err
+	}
+	var paths []string
+	for e := range strings.SplitSeq(staged, "\x00") {
+		if meta, p, ok := strings.Cut(e, "\t"); ok && strings.HasPrefix(meta, gitlinkMode+" ") {
+			paths = append(paths, p)
+		}
+	}
+	// A submodule taken out of the index is still one of HEAD, and its folder may still be there.
+	changed, err := strictGit(ctx, g, dir, "diff-index", "--cached", "--no-renames", "-z", "HEAD", "--")
+	if err != nil {
+		if _, herr := strictGit(ctx, g, dir, "rev-parse", "--verify", "--quiet", "HEAD"); herr == nil {
+			return err
+		}
+		changed = "" // no commit yet: the index is all there is
+	}
+	// Records are ":<mode in HEAD> <mode in the index> ..." and the path, each ended by NUL.
+	fields := strings.Split(changed, "\x00")
+	for i := 0; i+1 < len(fields); i += 2 {
+		if strings.HasPrefix(fields[i], ":"+gitlinkMode+" ") {
+			paths = append(paths, fields[i+1])
+		}
+	}
+	for _, p := range paths {
+		if !nothingAt(filepath.Join(dir, filepath.FromSlash(p))) {
+			return &submoduleError{"submodule " + truncateStr(p, 100) + " is checked out or has files" + submoduleUnknown}
+		}
+	}
+	gitDir, err := strictGit(ctx, g, dir, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return err
+	}
+	if !nothingAt(filepath.Join(strings.TrimRight(gitDir, "\n"), "modules")) {
+		return &submoduleError{"the git folder keeps a submodule's repository (modules)" + submoduleUnknown}
+	}
+	return nil
+}

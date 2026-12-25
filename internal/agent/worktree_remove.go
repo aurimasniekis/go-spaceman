@@ -257,8 +257,16 @@ func removeWorktreeSafely(ctx context.Context, g *projectGit, req worktreeRemova
 //     from git status and from git worktree remove;
 //   - untracked files, judged by the tree's .gitignore files only: the repository's info/exclude and core.excludesFile
 //     are ignored here, because agents can write them to hide any file;
-//   - a git repository anywhere below the top (ignored or not), which may hold its own unpushed work.
+//   - a git repository anywhere below the top (ignored or not), which may hold its own unpushed work;
+//   - anything of a submodule (projectGit.submodules), which SpaceMan does not look into.
 func cleanTree(ctx context.Context, g *projectGit, dir string) error {
+	if err := g.submodules(ctx, dir); err != nil {
+		var sub *submoduleError
+		if errors.As(err, &sub) {
+			return refuse(RefuseUntracked, "%s", sub.reason)
+		}
+		return refuse(RefuseGit, "git: %s", truncateStr(err.Error(), 300))
+	}
 	// Staged changes: the index against HEAD (no stat data involved).
 	staged, err := strictGit(ctx, g, dir, "diff-index", "--cached", "--name-only", "-z", "HEAD", "--")
 	if err != nil {

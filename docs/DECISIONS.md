@@ -8541,6 +8541,15 @@
        configuration is its operator's. Tested (simulated): `internal/agent` `TestNodeFetchesLeaveSubmodulesAlone`,
        `TestRemovalListsOutsideTheRepository`, `TestRemovalRefusalNamesTheListing`; `internal/memory`
        `TestUnsafeConfig`.
+       *Hardening (2026-12-25, security-relevant):* the node runs no Git inside a submodule, whose configuration it does
+       not check. Every runner passes status and diffs through `memory.NoSubmodules` (`--ignore-submodules=dirty`, which
+       outranks `submodule.<name>.ignore`), the project runners set `submodule.recurse=false`, and a snapshot (`git add`,
+       which has no such option) is refused first. What a submodule holds is then unknown, never clean
+       (`projectGit.submodules`): anything but an empty folder at a gitlink of the index or of HEAD, or a non-empty
+       `modules` folder in the work tree's Git folder, refuses the removal (`untracked`) and the export, and is an error
+       of the repository or worktree in the report, which blocks a relocation. Tested (simulated): `internal/agent`
+       `TestNodeGitStaysOutOfSubmodules`, `TestNodeCheckoutsDoNotRecurseIntoSubmodules`,
+       `TestRemoveWorktreeRefusesSubmoduleWork`, `TestSubmoduleNotCheckedOut`.
      - **No run** (`live_run`): no live or launching run of the space works in the worktree, in a folder inside it or
        in a folder that contains it (decision 2). A live run whose work folder is not recorded, or recorded as anything
        but an absolute path, counts as using every worktree.

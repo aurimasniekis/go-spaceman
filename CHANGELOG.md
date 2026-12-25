@@ -44,6 +44,12 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   1.2. `http.proxy` and `http.extraHeader` stay allowed. A repository that has such a setting in its `.git/config` is
   refused until it is removed; a private CA belongs in the node's own Git configuration. A failed listing of a remote now
   says that listings use only the node's own Git configuration. Upgrade the node agent.
+- **Hardening of the node's Git calls around submodules (security-relevant).** The node no longer runs Git inside a
+  submodule: not for a status or a comparison, and not for a checkout, reset or restore. It therefore can't say what a
+  checked out submodule holds, and treats that as unknown, never as clean. A worktree that has one (or a submodule
+  folder with files, or a submodule's repository still kept in its Git folder) is not removed (`untracked`), and a
+  repository or worktree like that shows the reason in the repository report and blocks a relocation. A repository whose
+  submodules were never checked out works as before. Upgrade the node agent.
 - **A relaunch after a deleted worktree folder gets a checkout again.** The node reused git's entry for the folder
   without looking whether the folder was there, so the run started with nothing checked out. It now drops that one entry
   and checks the branch out again, also when the earlier bug left an empty folder there. A folder moved by hand looks

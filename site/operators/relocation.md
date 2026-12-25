@@ -44,7 +44,8 @@ stateDiagram-v2
 2. **Check.** The source flushes and syncs role memory, ships recordings and uploads transcripts, waits until central has
    acknowledged them, and inspects the space folder: every repository and worktree (changed and untracked files, branches
    with commits that are not on their upstream or on any remote, a detached HEAD, stashes, missing remotes) and any file
-   outside a repository.
+   outside a repository. A repository or worktree with a checked out submodule can't be inspected and blocks the
+   relocation ([Submodules](../guide/repositories#submodules)).
 3. **Decision.** Memory or uploads that did not sync block the relocation until you retry. Local-only Git state and loose
    files are **refused** by default (`dirty_state = refuse`): push or clean up and retry, or retry with **Export and
    continue** (`dirty_state = export`). Nothing is ever lost silently.

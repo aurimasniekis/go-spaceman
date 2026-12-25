@@ -139,8 +139,8 @@ includes, URL rewrites) or would weaken TLS, plain or for one URL: `http.sslVeri
 switched off, another certificate authority or TLS backend (`http.sslCAInfo`, `http.sslCAPath`, `http.proxySSLCAInfo`,
 `http.sslBackend`, `http.schannelUseSSLCAInfo`), `http.sslCipherList`, or an `http.sslVersion` older than TLS 1.2.
 `http.proxy` and `http.extraHeader` stay allowed. A private CA belongs in the node's own Git configuration (for
-example `http.https://git.example.com/.sslCAInfo` in the node user's `~/.gitconfig`). The node's fetches don't
-recurse into submodules.
+example `http.https://git.example.com/.sslCAInfo` in the node user's `~/.gitconfig`). The node never runs Git
+inside a submodule, so it can't say what a checked out one holds: see [Submodules](#submodules).
 
 When the node asks a configured URL what the remote holds (the sync's report and the checks of a worktree removal), only
 the node's own Git configuration applies, not the repository's. A proxy, a header or another setting that such a listing
@@ -287,6 +287,20 @@ when central restarts. The counts come from the node's last repository report. T
 spaceman limits set --space payments --set worktree_cleanup_message_days=7
 spaceman limits set --space payments --set worktree_cleanup_message_days=0
 ```
+
+## Submodules
+
+A submodule is a repository of its own, and the node does not run Git inside it: fetches, status, comparisons and
+checkouts stop at the superproject. A commit staged or checked out for a submodule still counts as a change. What is
+inside a checked out submodule (changed or untracked files, unpushed commits) is unknown to SpaceMan, so a main folder or
+worktree is never treated as clean when it has
+
+- anything at a submodule's path other than an empty folder, or
+- a submodule's repository in its Git folder (`modules`), which stays after `git submodule deinit` or `git rm`.
+
+Such a worktree is not removed (`untracked`), and the repository report shows the reason in place of a clean status. A
+[relocation](../operators/relocation) is blocked: push the submodules' work and use a clone without checked out
+submodules, or move what you need by hand. A repository whose submodules were never checked out is not affected.
 
 ## Limitations
 

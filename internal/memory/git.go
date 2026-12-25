@@ -65,16 +65,31 @@ func TermFirst(cmd *exec.Cmd) {
 	cmd.WaitDelay = KillDelay
 }
 
-// NoSubmodules returns a git command's arguments with --no-recurse-submodules added to a fetch or a pull. git would
-// otherwise fetch in a populated submodule with that repository's own configuration, which UnsafeConfig never saw. The
-// option outranks every setting, also the repository's submodule.<name>.fetchRecurseSubmodules, which a
-// `-c fetch.recurseSubmodules=false` does not. Every git runner of the node passes its arguments through it; for the
-// memory runner, whose safeOpts already keep git out of submodules, it is a second layer.
+// NoSubmodules returns a git command's arguments with the option that keeps it out of a populated submodule, where git
+// would run with that repository's own configuration, which UnsafeConfig never saw:
+//
+//   - a fetch or a pull gets --no-recurse-submodules. It outranks every setting, also the repository's
+//     submodule.<name>.fetchRecurseSubmodules, which a `-c fetch.recurseSubmodules=false` does not;
+//   - status and the diffs get --ignore-submodules=dirty, which likewise outranks submodule.<name>.ignore. git then does
+//     not look at a submodule's work tree but still reports another commit checked out or staged.
+//
+// An option given later in the arguments still wins. "git add" has no such option (see Gitlinks). Every git runner of
+// the node passes its arguments through it; for the memory runner, whose checks already refuse submodules, it is a
+// second layer.
 func NoSubmodules(args []string) []string {
-	if len(args) == 0 || args[0] != "fetch" && args[0] != "pull" {
+	if len(args) == 0 {
 		return args
 	}
-	return append([]string{args[0], "--no-recurse-submodules"}, args[1:]...)
+	var opt string
+	switch args[0] {
+	case "fetch", "pull":
+		opt = "--no-recurse-submodules"
+	case "status", "diff", "diff-index", "diff-files":
+		opt = "--ignore-submodules=dirty"
+	default:
+		return args
+	}
+	return append([]string{args[0], opt}, args[1:]...)
 }
 
 // Run executes git in dir and returns stdout.
