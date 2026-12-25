@@ -134,10 +134,28 @@ stopped (`stopped_by_restart`) are resumed by central within a cap; see [after a
 agent killed between starting a program and recording it, a program that exits while the agent is down, and central and
 the agent restarting together.
 
-herdr-core itself may crash or be restarted (`hc server restart`) without ending the runs. The agent reconnects by itself,
-finds its runs again and continues their recordings after a marked gap. Stops wait until herdr-core is back; input sent
-meanwhile is refused, and an open terminal takeover ends. If herdr-core stays away for 3 seconds the agent starts it again,
-so stop the agent before you stop its herdr-core on purpose. `hc server stop` ends every run on the node.
+herdr-core itself may crash or restart without ending the runs. The agent reconnects by itself, finds its runs again and
+continues their recordings after a marked gap. Stops wait until herdr-core is back; input sent meanwhile is refused, and an
+open terminal takeover ends. Without a [runner host](#keep-runs-across-agent-restarts), the agent starts a herdr-core that
+stays away for 3 seconds again, so stop the agent before you stop its herdr-core on purpose. `hc server stop` ends every
+run on the node.
+
+**Don't run `hc` by hand against the herdr-core of a node with a runner host**, above all not `hc server restart`. The new
+core starts from your shell, so it runs outside the runner host's unit (`spaceman-runner.service` by default), and new runs
+can end up outside too, without the unit's sandbox and resource limits. It depends on the holder, the herdr-core process
+that starts each run. A new core of the same version keeps using the holder that is already there, so new runs normally
+stay in the unit. They start outside when the outside core starts a holder of its own: there was none yet, or the
+herdr-core version changed. Any `hc` command in the second or two after a herdr-core crash, while no core answers, starts a
+core in the same way.
+
+To restart herdr-core, [drain](#draining-a-node) the node with `park`, restart the runner host
+(`sudo systemctl restart spaceman-runner`, or your name for the unit; in containers, the runner's container) and lift the
+drain. The same puts a core that is already outside back. You can tell that it is: the runner host logs the warning
+`herdr-core runs outside the runner host's cgroup`, and the **Nodes** page shows the node's runner in red with the reason.
+Both only warn; SpaceMan never stops or moves such a core by itself.
+Both look at the core only, not at the holder. If the outside core started a holder, then dies, and the runner host brings
+back a core inside the unit, the red runner clears but new runs still start under the outside holder. A warning that went
+away without a restart of the runner host therefore does not prove that new runs are inside the unit.
 
 ### Keep runs across agent restarts
 

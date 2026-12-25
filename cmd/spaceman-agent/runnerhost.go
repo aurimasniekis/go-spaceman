@@ -64,6 +64,7 @@ func openCore(ctx context.Context, cfg *config.AgentConfig, log *slog.Logger) (*
 			log.Warn("no runner host holds the core lock: herdr-core runs, but its runs end with whatever unit or container started it",
 				obs.Err(err))
 		}
+		ro.Problem = hc.CorePlacementProblem(core.Home)
 		return c, ro, func() {}, nil
 	}
 	lock, err := hc.LockCore(ctx, core.Home, hc.CoreOwner{Owner: hc.OwnerAgent, Version: buildinfo.Get().Version})
