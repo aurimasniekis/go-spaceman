@@ -3,9 +3,11 @@ package hc
 import (
 	"bufio"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -119,14 +121,38 @@ func fakeCoreProcess() {
 			}
 			b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 0, "result": Hello{Generation: generation, Version: "0.0.1", Framed: true, Core: Core{ID: id}}})
 			_, _ = conn.Write(append(b, '\n'))
-			_, _ = br.WriteTo(discard{})
+			serveStatus(br, conn, state)
 		}()
 	}
 }
 
-type discard struct{}
-
-func (discard) Write(p []byte) (int, error) { return len(p), nil }
+// serveStatus answers server.status with the holder the state file "holder" names, none without it, and ignores the rest.
+func serveStatus(r io.Reader, w io.Writer, state string) {
+	for {
+		var hdr [9]byte
+		if _, err := io.ReadFull(r, hdr[:]); err != nil {
+			return
+		}
+		body := make([]byte, binary.LittleEndian.Uint32(hdr[5:9]))
+		if _, err := io.ReadFull(r, body); err != nil {
+			return
+		}
+		var req struct {
+			ID     int64  `json:"id"`
+			Method string `json:"method"`
+		}
+		if json.Unmarshal(body, &req) != nil || req.Method != "server.status" {
+			continue
+		}
+		var holder any
+		if b, err := os.ReadFile(filepath.Join(state, "holder")); err == nil {
+			pid, _ := strconv.Atoi(string(b))
+			holder = map[string]any{"current": true, "pid": pid}
+		}
+		reply(w, req.ID, map[string]any{"holder": holder})
+		_ = os.WriteFile(filepath.Join(state, "asked"), []byte("yes"), 0o600)
+	}
+}
 
 type fakeHC struct {
 	t *testing.T

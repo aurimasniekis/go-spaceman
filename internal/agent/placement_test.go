@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"sync/atomic"
 	"testing"
 
@@ -14,8 +15,8 @@ type placedRunner struct {
 	reconnected chan struct{}
 }
 
-func (p *placedRunner) Problem() string              { s, _ := p.problem.Load().(string); return s }
-func (p *placedRunner) Reconnected() <-chan struct{} { return p.reconnected }
+func (p *placedRunner) Problem(context.Context) string { s, _ := p.problem.Load().(string); return s }
+func (p *placedRunner) Reconnected() <-chan struct{}   { return p.reconnected }
 
 // ADR-0127: a core that came back in the wrong place is reported as the runner's error at once, not at the next interval.
 func TestCapabilitiesReportRunnerPlacement(t *testing.T) {

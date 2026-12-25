@@ -158,7 +158,7 @@ type Versioned interface{ Version() string }
 // Placed is implemented by runners whose core can end up somewhere it shouldn't (ADR-0127).
 type Placed interface {
 	// Problem says what is wrong with where the core runs, "" when nothing is or it can't be told.
-	Problem() string
+	Problem(ctx context.Context) string
 	// Reconnected receives after a lost connection to the core was replaced, so the core may be another process.
 	Reconnected() <-chan struct{}
 }

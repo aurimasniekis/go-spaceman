@@ -154,9 +154,26 @@ To restart herdr-core, [drain](#draining-a-node) the node with `park`, restart t
 drain. The same puts a core that is already outside back. You can tell that it is: the runner host logs the warning
 `herdr-core runs outside the runner host's cgroup`, and the **Nodes** page shows the node's runner in red with the reason.
 Both only warn; SpaceMan never stops or moves such a core by itself.
-Both look at the core only, not at the holder. If the outside core started a holder, then dies, and the runner host brings
-back a core inside the unit, the red runner clears but new runs still start under the outside holder. A warning that went
-away without a restart of the runner host therefore does not prove that new runs are inside the unit.
+Both look at the holder that starts new runs too. A holder that the outside core started stays outside when that core dies
+and the runner host brings back a core inside the unit; the warning and the red runner then name the holder.
+
+A restart does not replace such a holder. Drain the node with `park`, stop the runner host, wait 10 seconds and start it
+again, then lift the drain:
+
+```sh
+sudo systemctl stop spaceman-runner   # stops spaceman-agent too
+sleep 10
+sudo systemctl start spaceman-agent   # brings the runner host with it
+```
+
+A holder without programs exits a few seconds after its herdr-core is gone, and a restart brings herdr-core back sooner.
+The drain matters too: stopping the runner host's systemd unit does not end what an outside holder runs, so a holder with
+programs stays, keeps taking new runs and is reported again. In containers, restarting the runner's container is enough,
+since it ends every process in it.
+
+Where this can't be told, neither the warning nor the red runner says anything: for one, the agent running on the host of a
+runner host's container, whose own log still warns. A red runner that went away therefore does not prove that new runs are
+inside the unit.
 
 ### Keep runs across agent restarts
 

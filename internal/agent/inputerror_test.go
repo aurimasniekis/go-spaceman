@@ -32,9 +32,10 @@ func TestSafeInputAtError(t *testing.T) {
 	if got := send(); !strings.HasPrefix(got, proto.AckAccepted) || len(e.f.Inputs(e.term)) != 1 {
 		t.Fatalf("at an API error: %s, inputs %v", got, e.f.Inputs(e.term))
 	}
-	e.a.dlg.mu.Lock()
-	e.a.dlg.watchLocked(e.run).blocked = &proto.RunDialog{}
-	e.a.dlg.mu.Unlock()
+	// The watch flags it from the screen itself: a flag set by hand is cleared by the watch's next read of a screen
+	// without a dialog, which may run before the command does.
+	e.show(fixture(t, "claude-unknown.txt"))
+	waitFor(t, "flagged", func() bool { return e.a.dialogBlocked(e.run) })
 	if got := send(); got != proto.AckRejected+": "+proto.RefusedDialog || len(e.f.Inputs(e.term)) != 1 {
 		t.Fatalf("at a flagged dialog: %s, inputs %v", got, e.f.Inputs(e.term))
 	}

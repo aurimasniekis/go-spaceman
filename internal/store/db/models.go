@@ -1314,6 +1314,7 @@ type Run struct {
 	FailureRetries     int64
 	TurnEndedAt        sql.NullInt64
 	AccountRefused     int64
+	Worked             int64
 }
 
 type RunCredential struct {

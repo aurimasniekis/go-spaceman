@@ -22,6 +22,7 @@ type HostOptions struct {
 	Log         *slog.Logger
 
 	cgroup cgroupLookup // tests; nil: /proc
+	args   argsLookup   // tests; nil: /proc
 }
 
 // hostStartTimeout bounds one start of the core. It runs to its end even when the host is told to stop meanwhile, so the
@@ -48,6 +49,9 @@ func RunHost(ctx context.Context, o HostOptions) error {
 	}
 	if o.cgroup == nil {
 		o.cgroup = procCgroup
+	}
+	if o.args == nil {
+		o.args = procArgs
 	}
 	if err := o.Core.validate(); err != nil {
 		return err
@@ -80,7 +84,7 @@ func RunHost(ctx context.Context, o HostOptions) error {
 	}
 	id := c.hello.Core.ID
 	o.Log.Info("herdr-core is running", slog.String("hc_core", id), slog.String("hc_version", c.hello.Version))
-	o.checkPlacement(c)
+	o.checkPlacement(ctx, c)
 
 	ro := ReconnectOptions{Start: start, StartAfter: o.StartAfter, Log: o.Log}.withDefaults()
 	backoff := ro.MinBackoff
@@ -108,13 +112,13 @@ func RunHost(ctx context.Context, o HostOptions) error {
 			return fmt.Errorf("%w (%s, expected %s)", ErrCoreChanged, got, id)
 		}
 		o.Log.Info("herdr-core is back", slog.Duration("away", time.Since(lost)), slog.String("hc_version", c.hello.Version))
-		o.checkPlacement(c)
+		o.checkPlacement(ctx, c)
 	}
 }
 
-// checkPlacement warns when the core the host is connected to runs outside the host's own cgroup, whatever its unit is
-// called. It only warns: stopping or moving that core would end runs.
-func (o HostOptions) checkPlacement(c *Client) {
+// checkPlacement warns when the core the host is connected to, or the holder that core starts new programs with, runs
+// outside the host's own cgroup, whatever its unit is called. It only warns: stopping or moving either would end runs.
+func (o HostOptions) checkPlacement(ctx context.Context, c *Client) {
 	outside, core, host, err := coreOutside(c, os.Getpid(), o.cgroup)
 	switch {
 	case err != nil:
@@ -123,6 +127,17 @@ func (o HostOptions) checkPlacement(c *Client) {
 		o.Log.Warn("herdr-core runs outside the runner host's cgroup, for example after hc was run by hand: programs it starts "+
 			"may miss this unit's or container's sandbox and limits and may not end with it. To move it back, drain the node "+
 			"and restart the runner host", slog.String("core_cgroup", core), slog.String("host_cgroup", host))
+	}
+	// A stop that arrives meanwhile does not cancel the look: it is short.
+	outside, holder, host, err := holderOutside(context.WithoutCancel(ctx), c, os.Getpid(), o.cgroup, o.args)
+	switch {
+	case err != nil:
+		o.Log.Info("can't check whether herdr-core's holder is in the runner host's cgroup", obs.Err(err))
+	case outside:
+		o.Log.Warn("the herdr-core holder that starts new runs is outside the runner host's cgroup, for example after hc was "+
+			"run by hand: programs it starts may miss this unit's or container's sandbox and limits and may not end with it. To "+
+			"replace it, drain the node, stop the runner host, and start it again after 10 seconds (a restart is too quick)",
+			slog.String("holder_cgroup", holder), slog.String("host_cgroup", host))
 	}
 }
 

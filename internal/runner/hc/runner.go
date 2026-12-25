@@ -74,8 +74,8 @@ type Runner struct {
 	coreID string
 	stop   context.CancelFunc // ends the reconnect loop; nil without one
 
-	reconnected chan struct{}        // signalled after a lost connection was replaced
-	problem     func(*Client) string // ReconnectOptions.Problem
+	reconnected chan struct{}                         // signalled after a lost connection was replaced
+	problem     func(context.Context, *Client) string // ReconnectOptions.Problem
 
 	mu     sync.Mutex
 	c      *Client
@@ -103,11 +103,11 @@ func (r *Runner) call(ctx context.Context, method string, params, out any) error
 func (r *Runner) Version() string { return r.client().hello.Version }
 
 // Problem implements runner.Placed.
-func (r *Runner) Problem() string {
+func (r *Runner) Problem(ctx context.Context) string {
 	if r.problem == nil {
 		return ""
 	}
-	return r.problem(r.client())
+	return r.problem(ctx, r.client())
 }
 
 // Reconnected implements runner.Placed.

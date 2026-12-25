@@ -6246,6 +6246,18 @@
            it never had a task. Otherwise no retry is written, and control gets only the ordinary run-ended message.
          - **The supervisor** neither restarts nor counts a control that has a limit wait (swept at its limit, or a failed
            resume).
+         - **Amended 2026-12-25: what a failed `--resume` is, and parking in the first turn.**
+           - "Before its first turn" was read from the turn count alone, which stays 0 for a worker's whole task, so a
+             resumed worker that exited after hours of work was started again fresh. A resume now failed only when the run
+             ends without having reported `working` or finished a turn. A program reports `working` only once it took
+             its prompt; Claude Code reports no status before its main screen, and a failed `--resume` exits before it.
+             Only the latest status is stored, so central keeps `runs.worked` (migration 0085, forward-only). No time
+             rule. The same decides an account switch: a run that worked and ended switched successfully.
+           - A run parked at its limit before its first finished turn keeps its session, with a switch or without
+             (`limitSwitchSession`).
+           - **Tests:** `internal/fleet` `TestUsageLimitParkInFirstTurnKeepsSession`,
+             `TestResumedRunThatWorkedIsNotResumedFresh`, `TestAccountSwitchResumedRunWorkedThenEnded`; `internal/control`
+             `TestUsageLimitResumedNotice`. Simulated only (scripted node, fake clock).
   6. **Release.** A worker's wait is released after `max_wait` (default 7 days, Q2): the task returns to `ready`
      with its assignee cleared and control is told. A control wait is never released.
      - **Amended 2026-11-14 (UL-7).**
@@ -9975,9 +9987,13 @@
   its own. The host now compares the cgroup of the process listening on the socket with its own, at the first connection and
   after every reconnect, whatever its unit is called, and warns. An `external` agent makes the same comparison with the
   lock's owner and reports it as the runner's error. **It only warns:** it never stops or moves a core, which would end runs
-  or need privileges the unit doesn't have. It compares the core, not the holder that starts the programs: a holder that an
-  outside core started stays outside, and keeps taking new runs, after the warning cleared with a core inside. Where the cgroups can't be read or compared (another PID namespace), the host
-  says so at info level and the agent reports nothing.
+  or need privileges the unit doesn't have. Both also compare the holder that takes new runs (`server.status`,
+  S-15), since a holder that an outside core started stays outside, and keeps taking new runs, after a core inside is back.
+  The lock records the host's process ID in the host's PID namespace, and the core names its holder in its own: a process is
+  believed only when its command line has the subcommand expected (`runner-host`, `hold`). Without that, an agent outside
+  the runner host's container compared some other process's cgroup and reported a problem that was not there. A restart of
+  the unit does not replace an outside holder (S-15): the advice is to drain, stop the runner host and start it 10 s later. Where the
+  cgroups can't be read or compared, the host says so at info level and the agent reports nothing.
 - **Note, 2026-12-25: a run stopped in its first turn keeps its conversation.** The first real drain with park interrupted
   a worker in the middle of a command at the deadline, and it came back without its conversation. The park kept a session only for
   a run that had finished a turn, and a worker does its whole task in its first one. That rule assumed the harness saves nothing
@@ -9991,7 +10007,8 @@
   - A run that does come back without its conversation is told that earlier work may be in its worktree, and control is
     told that the conversation is gone and why. The event said "fresh" only after a relocation before.
   - Unchanged: a run parked at a usage limit in its first turn without an account switch, and a control the supervisor starts
-    again, still resume only after a finished turn.
+    again, still resume only after a finished turn. (The usage-limit park was changed the same day, ADR-0079's
+    amendment; the supervisor's start is still unchanged: it needs its own single fresh retry first.)
   - **Tests:** `internal/app` `TestParkedByForceResumesTheConversation`; `internal/fleet`
     `TestDrainParkByForceKeepsTheConversation`, `TestDrainParkSessionAtTheEnd`, `TestPlannedRestartDeadline`,
     `TestRestartSessionAndPrompt`; `internal/agent` `TestCodexSession`; `internal/control` `TestPlannedRestartNotices`.
