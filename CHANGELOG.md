@@ -20,6 +20,11 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   pending is left out, refused ones come after the others and take turns, and one whose folder is already gone counts as
   removed instead of answering `git_error`. Already-gone folders need upgraded node agents; the rest works with central
   upgraded alone.
+- **A replacement control that never started no longer ends a parked control's wait (ADR-0079).** "Restart now" on a
+  replacement that was still starting counted it as having run, so the parked session was lost if the relaunch failed
+  too. A control that ran, was lost and then stopped now counts as having run.
+- **Control is no longer told that a refused run stays idle when a node drain or a restart brings it back (ADR-0111).**
+  The message says the run restarts by itself, and no longer suggests relaunching it.
 
 ## [0.1.31] - 2026-12-23
 

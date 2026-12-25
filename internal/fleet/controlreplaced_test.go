@@ -24,6 +24,10 @@ func TestControlRan(t *testing.T) {
 		{"ran and lost", proto.RunLost, "", 1, 2, true},
 		{"failed launch", proto.RunFailed, "", 2, 2, false},
 		{"stopped before start", proto.RunExited, nodeStoppedBeforeStart, 2, 2, false},
+		{"restarted before start", proto.RunExited, EndPlannedRestart, 2, 2, false},
+		{"restarted after it ran", proto.RunExited, EndPlannedRestart, 1, 2, true},
+		{"ran, lost, then stopped", proto.RunExited, nodeStoppedBeforeStart, 1, 2, true},
+		{"lost before start, then stopped", proto.RunExited, nodeStoppedBeforeStart, 3, 2, false},
 	} {
 		r := db.Run{Observed: c.observed, EndReason: c.reason}
 		if c.started != 0 {
@@ -68,5 +72,32 @@ func TestControlResumeMeetsAStartingControl(t *testing.T) {
 	e.due()
 	if got := e.wait(w.ID); got.State != WaitResumed {
 		t.Fatalf("after the other control failed: %s %q", got.State, got.LastError)
+	}
+}
+
+// "Restart now" on a replacement still starting ends it with the planned restart's reason, not the node's "stopped
+// before start": it never ran, so the parked control keeps its wait in case the relaunch fails too.
+func TestRestartedStartingControlKeepsParkedWait(t *testing.T) {
+	e := newParkEnv(t)
+	e.limited("run_ctl", "control", proto.LimitSevenDay, dur(36*time.Hour), 0, 3)
+	e.end("run_ctl", proto.RunExited, "exited")
+	w := e.waitOf("run_ctl")
+	e.exec(`UPDATE usage_limits SET cleared_at = 1, cleared_by = 'test'`)
+
+	e.clk.Advance(time.Minute)
+	// The parked run no longer holds the control slot, as after a launch beside it.
+	e.exec(`UPDATE runs SET desired = 'stopped' WHERE id = 'run_ctl'`)
+	e.exec(`INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, desired, observed, launch_json,
+		created_at, created_by, updated_at) VALUES ('run_new', 'spc_a', 'nod_1', 1, 'control', 'control', 'claude-code', ?,
+		'running', 'starting', '{"account_ref":"acc_1","prompt":"be control"}', ?, 't', 0)`, e.instance("run_new"), e.clk.Now().UnixMicro())
+	if _, err := e.svc.RestartRun(e.ctx, holdActor, "run_new", RestartNow, ""); err != nil {
+		t.Fatal(err)
+	}
+	e.end("run_new", proto.RunExited, nodeStoppedBeforeStart)
+	if r, err := e.s.R().GetRun(e.ctx, "run_new"); err != nil || r.EndReason != EndPlannedRestart {
+		t.Fatalf("replacement ended %q (%v), want %s", r.EndReason, err, EndPlannedRestart)
+	}
+	if got := e.wait(w.ID); got.State != WaitWaiting {
+		t.Fatalf("the parked control's wait: %s %q", got.State, got.LastError)
 	}
 }

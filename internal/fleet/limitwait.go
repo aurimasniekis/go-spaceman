@@ -578,10 +578,17 @@ func (svc *Service) settleWaitTx(ctx context.Context, tx *store.Tx, w db.LimitWa
 
 // controlRan reports whether the node ever reported the control run running. Only such a run replaces a parked control
 // (ADR-0079): until then the launch may still fail, and the parked control must keep its wait. A launch that fails, or
-// is stopped before it starts, gets a started_at too, in the very report that ends it.
+// is stopped before it starts, gets a started_at too, in the very report that ends it: a run that started before it
+// ended has run, however it ended. Otherwise its end tells, and a planned restart of a run still starting replaces the
+// node's "stopped before start" with its own reason.
 func controlRan(r db.Run) bool {
-	return r.StartedAt.Valid && r.EndReason != nodeStoppedBeforeStart &&
-		(r.Observed != proto.RunFailed || r.StartedAt.Int64 < r.EndedAt.Int64)
+	switch {
+	case !r.StartedAt.Valid:
+		return false
+	case !r.EndedAt.Valid || r.StartedAt.Int64 < r.EndedAt.Int64:
+		return true
+	}
+	return r.Observed != proto.RunFailed && r.EndReason != nodeStoppedBeforeStart && r.EndReason != EndPlannedRestart
 }
 
 // controlSuccessors looks at the control runs newer than a parked one: whether any of them has run (the parked control
