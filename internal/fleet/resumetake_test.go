@@ -56,23 +56,28 @@ func TestUsageLimitParkInFirstTurnKeepsSession(t *testing.T) {
 // when it only showed a dialog (blocked).
 func TestResumedRunThatWorkedIsNotResumedFresh(t *testing.T) {
 	for _, c := range []struct {
-		name  string
-		live  []string // statuses reported while it runs
-		last  string   // the status in its end report
-		retry bool
+		name   string
+		stored string   // the status central already has for the run, without runs.worked: a run live during the upgrade
+		live   []string // statuses reported while it runs
+		last   string   // the status in its end report
+		retry  bool
 	}{
-		{"working, then exits", []string{"working"}, "working", false},
-		{"working, then idle", []string{"working", "idle"}, "idle", false},
-		{"working, then a permission prompt", []string{"working", "blocked"}, "blocked", false},
-		{"working, then the status cleared", []string{"working", ""}, "", false},
-		{"working seen only in the end report", nil, "working", false},
-		{"never reported", nil, "", true},
-		{"idle only", []string{"idle"}, "idle", true},
-		{"a dialog only", []string{"blocked"}, "blocked", true},
+		{name: "working before the upgrade, then exits with the status cleared", stored: "working"},
+		{"working, then exits", "", []string{"working"}, "working", false},
+		{"working, then idle", "", []string{"working", "idle"}, "idle", false},
+		{"working, then a permission prompt", "", []string{"working", "blocked"}, "blocked", false},
+		{"working, then the status cleared", "", []string{"working", ""}, "", false},
+		{"working seen only in the end report", "", nil, "working", false},
+		{"never reported", "", nil, "", true},
+		{"idle only", "", []string{"idle"}, "idle", true},
+		{"a dialog only", "", []string{"blocked"}, "blocked", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newParkEnv(t)
 			id := e.parkAndResume()
+			if c.stored != "" {
+				e.exec(`UPDATE runs SET observed = 'running', status = ?, worked = 0 WHERE id = ?`, c.stored, id)
+			}
 			for _, s := range c.live {
 				e.says(id, proto.RunRunning, s)
 			}
