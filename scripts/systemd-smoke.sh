@@ -30,7 +30,7 @@
 #   9. with SM_SMOKE_HC: a program in the runner keeps running over an agent restart, an agent stop and a core crash, the
 #      runner brings the core back without restarting itself; a core restarted by hand lands outside the unit and the
 #      runner warns; a holder that core starts stays outside, and the runner still warns once its own core is back;
-#      without programs a restart of the runner replaces that holder; and stopping the runner ends the program, the
+#      without programs, a stop of the runner and a later start replace that holder; and stopping the runner ends the program, the
 #      agent, the core and its holder
 #
 # Container settings, chosen as the least privilege that works on Docker Desktop 29.8 (cgroup v2, linux VM):
@@ -483,7 +483,7 @@ in_runner_unit "$own_core" || fail "the core is not in the runner's unit: $(in_c
 wait_for 30 runner_said "$holder_outside" 0 || fail "no warning about the outside holder: $(runner_tail)"
 echo "core $own_core is in the unit, holder $holder is not, and the runner warned"
 
-step "split: without programs, as after a drain, restarting the runner replaces the outside holder"
+step "split: without programs, as after a drain, stopping the runner and starting it later replaces the outside holder"
 # A unit stop does not end what an outside holder runs: end its program first.
 program=$(running "sleep 4242 ")
 # shellcheck disable=SC2016 # expanded in the container
@@ -492,9 +492,12 @@ no_program() { [[ -z $(running "sleep 4242 ") ]]; }
 wait_for 30 no_program || fail "the program is still there: $(running "sleep 4242 ")"
 starts=$(runner_logged 'herdr-core is running')
 warned=$(runner_logged "$holder_outside")
-in_c systemctl restart spaceman-runner
+# An idle holder exits a few seconds after its core is gone, so a restart, which brings a core back at once, keeps it.
+in_c systemctl stop spaceman-runner
+sleep 10
+no_holder || fail "the idle outside holder is still there 10 s after the stop: $(hc_pids hold)"
+in_c systemctl start spaceman-agent
 wait_for 30 runner_said 'herdr-core is running' "$starts" || fail "the runner started no core: $(runner_tail)"
-wait_for 30 no_holder || fail "the outside holder is still there: $(hc_pids hold)"
 runner_hc run --bg --name smoke3 --cwd /var/lib/spaceman-agent -- sleep 4242 >/dev/null
 holder=$(hc_pids hold)
 [[ $holder =~ ^[0-9]+$ ]] || fail "want one new holder, got '$holder'"

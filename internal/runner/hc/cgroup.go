@@ -21,7 +21,7 @@ const CoreOutsideMessage = "herdr-core runs outside the runner host's cgroup (wa
 
 // HolderOutsideMessage is the node problem an agent reports when only that holder is outside.
 const HolderOutsideMessage = "the herdr-core holder that starts new runs is outside the runner host's cgroup (was hc run by " +
-	"hand?): new runs may miss its sandbox and limits; drain the node, then restart the runner host"
+	"hand?): new runs may miss its sandbox and limits; drain the node, stop the runner host, and start it again after 10 seconds"
 
 // cgroupLookup returns the control group of a process.
 type cgroupLookup func(pid int) (string, error)

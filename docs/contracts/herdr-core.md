@@ -293,6 +293,8 @@ SIGKILL of the core. `TestRealHolderPlacement` in `internal/runner/hc` (`go test
   started was its child.
 - **A unit stop, as the core's SIGTERM followed by `server stop`** (systemd signals the core and the runner host together):
   a holder that got no signal stays with its programs, and the next core adopts it as current. A holder whose programs have
-  all ended was gone within 6 s. CI repeats this under systemd (`scripts/systemd-smoke.sh`).
+  all ended exited about 3 s after its core was gone. **A core that is back sooner keeps it:** with a new core 0, 0.5 or
+  2 s later the idle holder stayed and stayed current, with 4 s it was gone. `systemctl restart` of the runner host is that
+  quick. CI checks the stop, wait and start under systemd (`scripts/systemd-smoke.sh`).
 - **`hc schema` starts a core** when none answers, like other client commands: isolate it as for any spike.
 - **Unverified:** what `holder` says between a restart into another herdr-core version and the next new terminal.

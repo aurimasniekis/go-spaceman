@@ -136,7 +136,7 @@ func (o HostOptions) checkPlacement(ctx context.Context, c *Client) {
 	case outside:
 		o.Log.Warn("the herdr-core holder that starts new runs is outside the runner host's cgroup, for example after hc was "+
 			"run by hand: programs it starts may miss this unit's or container's sandbox and limits and may not end with it. To "+
-			"replace it, drain the node and restart the runner host",
+			"replace it, drain the node, stop the runner host, and start it again after 10 seconds (a restart is too quick)",
 			slog.String("holder_cgroup", holder), slog.String("host_cgroup", host))
 	}
 }
