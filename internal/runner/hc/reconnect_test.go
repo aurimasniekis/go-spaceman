@@ -306,8 +306,8 @@ func TestReconnectChecksTheNewCoreForProblems(t *testing.T) {
 	defer cancel()
 	rc := newRestartCore(t)
 	rc.start("core1", "0.1.17")
-	r := reconnecting(t, ctx, rc, ReconnectOptions{Problem: func(c *Client) string { return "core " + c.hello.Version }})
-	if got := r.Problem(); got != "core 0.1.17" {
+	r := reconnecting(t, ctx, rc, ReconnectOptions{Problem: func(_ context.Context, c *Client) string { return "core " + c.hello.Version }})
+	if got := r.Problem(ctx); got != "core 0.1.17" {
 		t.Fatalf("problem %q", got)
 	}
 	select {
@@ -322,7 +322,7 @@ func TestReconnectChecksTheNewCoreForProblems(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("the reconnect was not signalled")
 	}
-	if got := r.Problem(); got != "core 0.1.23" {
+	if got := r.Problem(ctx); got != "core 0.1.23" {
 		t.Fatalf("problem after the reconnect %q", got)
 	}
 }

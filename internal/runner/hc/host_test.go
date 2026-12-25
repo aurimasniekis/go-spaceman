@@ -150,6 +150,7 @@ func serveStatus(r io.Reader, w io.Writer, state string) {
 			holder = map[string]any{"current": true, "pid": pid}
 		}
 		reply(w, req.ID, map[string]any{"holder": holder})
+		_ = os.WriteFile(filepath.Join(state, "asked"), []byte("yes"), 0o600)
 	}
 }
 

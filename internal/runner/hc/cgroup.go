@@ -120,12 +120,12 @@ func parseCgroup(b []byte) (string, error) {
 // CorePlacementProblem returns a check for ReconnectOptions.Problem, for an agent whose runner host owns the core:
 // CoreOutsideMessage or HolderOutsideMessage when the core or its holder is outside that host's cgroup, "" when both are
 // inside or that can't be told (the agent in another container than the runner host, or on the host of one, for two).
-func CorePlacementProblem(home string) func(*Client) string {
+func CorePlacementProblem(home string) func(context.Context, *Client) string {
 	return corePlacementProblem(home, procCgroup, procArgs)
 }
 
-func corePlacementProblem(home string, cgroup cgroupLookup, args argsLookup) func(*Client) string {
-	return func(c *Client) string {
+func corePlacementProblem(home string, cgroup cgroupLookup, args argsLookup) func(context.Context, *Client) string {
+	return func(ctx context.Context, c *Client) string {
 		owner, err := ReadCoreOwner(home)
 		if err != nil || owner == nil || owner.Owner != OwnerRunnerHost {
 			return ""
@@ -138,7 +138,7 @@ func corePlacementProblem(home string, cgroup cgroupLookup, args argsLookup) fun
 		if outside, _, _, err := coreOutside(c, owner.PID, cgroup); err == nil && outside {
 			return CoreOutsideMessage
 		}
-		if outside, _, _, err := holderOutside(context.Background(), c, owner.PID, cgroup, args); err == nil && outside {
+		if outside, _, _, err := holderOutside(ctx, c, owner.PID, cgroup, args); err == nil && outside {
 			return HolderOutsideMessage
 		}
 		return ""

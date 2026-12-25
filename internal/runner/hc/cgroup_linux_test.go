@@ -108,6 +108,8 @@ func TestRunHostWarnsAboutACoreOutsideItsCgroup(t *testing.T) {
 				}
 			}
 			said("herdr-core is running", 1)
+			// The look at the holder asks the core: kill it only after the answer.
+			eventually(t, "the holder is asked for", func() bool { return f.state("asked") != "" })
 			first := f.state("pid")
 			f.kill() // the check is made again for the core that comes back
 			said("herdr-core is back", 1)
@@ -155,7 +157,7 @@ func TestCorePlacementProblem(t *testing.T) {
 	const own, away = "/r.service", "/user.scope"
 	runnerHost := argv("spaceman-agent", "runner-host", "--config", "/etc/a.yaml")
 	check := func(cgroup cgroupLookup, args argsLookup) string {
-		return corePlacementProblem(f.o.Home, cgroup, args)(c)
+		return corePlacementProblem(f.o.Home, cgroup, args)(context.Background(), c)
 	}
 	if got := check(lookup(own, away), runnerHost); got != "" {
 		t.Errorf("without a runner host: %q", got)

@@ -155,7 +155,8 @@ drain. The same puts a core that is already outside back. You can tell that it i
 Both only warn; SpaceMan never stops or moves such a core by itself.
 Both look at the holder that starts new runs too. A holder that the outside core started stays outside when that core dies
 and the runner host brings back a core inside the unit; the warning and the red runner then name the holder, and the same
-drain and restart replaces it. Where this can't be told, neither of them says anything: for one, the agent running on the
+drain and restart replaces it. The drain matters here: stopping or restarting the runner host's systemd unit does not end
+what an outside holder runs, so a holder with programs stays, keeps taking new runs and is reported again. Where this can't be told, neither of them says anything: for one, the agent running on the
 host of a runner host's container, whose own log still warns. A red runner that went away therefore does not prove that new
 runs are inside the unit.
 
