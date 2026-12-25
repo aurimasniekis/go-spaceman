@@ -194,7 +194,8 @@ func TestWorktreeRemoveCommandReportsEachRefusal(t *testing.T) {
 	}
 }
 
-// A worktree whose folder is already gone counts as removed, and git's entry of it is dropped; the branch stays. Without
+// A worktree whose folder is already gone counts as removed. Nothing is pruned: git keeps its entry, marked prunable, so
+// the node's report no longer lists the worktree and central has nothing to offer again; the branch stays. Without
 // the worktrees folder nothing is said about it.
 func TestWorktreeRemoveCommandGoneCountsAsRemoved(t *testing.T) {
 	e := newRmEnv(t)
@@ -207,8 +208,12 @@ func TestWorktreeRemoveCommandGoneCountsAsRemoved(t *testing.T) {
 	if rep.Result != proto.WorktreeRemovedOK || rep.Code != "" || rep.Path != "worktrees/spaceman-pushed" {
 		t.Fatalf("report %+v", rep)
 	}
-	if list := gitRun(t, e.repo, "worktree", "list", "--porcelain"); strings.Contains(list, "spaceman-pushed") {
-		t.Fatalf("git still lists the worktree:\n%s", list)
+	g, err := newProjectGit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wts, err := g.worktrees(context.Background(), e.repo); err != nil || len(wts) != 0 {
+		t.Fatalf("the report would still list it: %+v %v", wts, err)
 	}
 	gitRun(t, e.repo, "rev-parse", "--verify", "refs/heads/spaceman/pushed")
 
