@@ -15,7 +15,11 @@ type submoduleError struct{ reason string }
 
 func (e *submoduleError) Error() string { return e.reason }
 
-const submoduleUnknown = ": SpaceMan does not look inside submodules, so their changes and unpushed commits are not known"
+// submoduleUnknown ends every submoduleError: why, and the way out (the user guide, "Submodules").
+const submoduleUnknown = ": SpaceMan does not look inside submodules, so their changes and unpushed commits are not known." +
+	" To go on, push all of their work, run \"git submodule deinit --all\" in this checkout, move away any files still" +
+	" at their paths, then delete the \"modules\" folder in this checkout's own Git folder (\"git rev-parse --git-dir\");" +
+	" deinit alone is not enough"
 
 // gitlinkMode is the mode of a submodule's entry in a tree or an index.
 const gitlinkMode = "160000"

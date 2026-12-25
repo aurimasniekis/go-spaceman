@@ -299,8 +299,15 @@ worktree is never treated as clean when it has
 - a submodule's repository in its Git folder (`modules`), which stays after `git submodule deinit` or `git rm`.
 
 Such a worktree is not removed (`untracked`), and the repository report shows the reason in place of a clean status. A
-[relocation](../operators/relocation) is blocked: push the submodules' work and use a clone without checked out
-submodules, or move what you need by hand. A repository whose submodules were never checked out is not affected.
+[relocation](../operators/relocation) is blocked. A repository whose submodules were never checked out is not affected.
+
+To let such a checkout be removed or relocated again:
+
+1. Push all of the submodules' work, or copy it elsewhere: changes, untracked files, every branch and stash. The steps
+   below delete what is only in this checkout.
+2. In that checkout, run `git submodule deinit --all`, and move away any files still at a submodule's path.
+3. Delete the `modules` folder in that checkout's own Git folder, which `git rev-parse --git-dir` prints (for a
+   worktree it is under the repository's `.git/worktrees/`). `deinit` alone is not enough.
 
 ## Limitations
 

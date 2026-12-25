@@ -34,8 +34,9 @@ var safeGitOpts = []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonit
 	"-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", "-c", "core.autocrlf=false", "-c", "init.defaultBranch=main",
 	// The ext transport runs a program named in the URL; a remote an agent wrote into .git/config must never reach it.
 	"-c", "protocol.ext.allow=never",
-	// No checkout, reset or restore moves into a submodule, and status never summarizes one: see memory.NoSubmodules.
-	"-c", "submodule.recurse=false", "-c", "status.submoduleSummary=false"}
+	// No checkout, reset or restore moves into a submodule, status never summarizes one and a diff never shows one's
+	// own diff: see memory.NoSubmodules.
+	"-c", "submodule.recurse=false", "-c", "status.submoduleSummary=false", "-c", "diff.submodule=short"}
 
 // projectGit runs git for a space's repositories.
 type projectGit struct {

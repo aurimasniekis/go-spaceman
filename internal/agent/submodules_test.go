@@ -133,6 +133,106 @@ func TestNodeGitStaysOutOfSubmodules(t *testing.T) {
 	}
 }
 
+// The removal checks put "-c" settings before the subcommand, which must not keep the options off; and
+// diff.submodule=diff would have "git diff" run a diff inside a submodule with another commit checked out.
+func TestStrictGitStaysOutOfSubmodules(t *testing.T) {
+	ctx := context.Background()
+	e := newSubEnv(t)
+	g, err := newProjectGit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub := e.populate(t, e.repo)
+	e.arm(t, sub)
+	for _, args := range [][]string{{"status"}, {"diff"}, {"diff-index", "HEAD"}, {"diff-files"}} {
+		e.stale(t, sub)
+		if _, err := strictGit(ctx, g, e.repo, args...); err != nil {
+			t.Fatal(err)
+		}
+		e.notRun(t)
+	}
+
+	writeFile(t, filepath.Join(sub, "f"), "two\n")
+	gitRun(t, sub, "-c", "filter.x.clean=cat", "commit", "-q", "-a", "-m", "two")
+	gitRun(t, sub, "config", "diff.external", "touch '"+e.ran+"'; :")
+	gitRun(t, e.repo, "config", "diff.submodule", "diff")
+	// The fixture works: plain git does run the program.
+	gitRun(t, e.repo, "diff", "--ignore-submodules=dirty")
+	if err := os.Remove(e.ran); err != nil {
+		t.Fatalf("the fixture's program does not run: %v", err)
+	}
+	if _, err := g.run(ctx, e.repo, "diff"); err != nil {
+		t.Fatal(err)
+	}
+	e.notRun(t)
+}
+
+// Cached counts are not kept for a worktree whose refresh finds a submodule it can't judge: it is unchecked at once.
+func TestCachedCleanWorktreeWithSubmodule(t *testing.T) {
+	ctx := context.Background()
+	e := newSubEnv(t)
+	g, err := newProjectGit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt := e.worktree(t, "spaceman/sub", true)
+	report := func() proto.WorktreeCheck {
+		b := e.a.newWtBudget()
+		b.idle = 0
+		rc := g.inspectRepoBudget(ctx, e.space, "repos/api", b)
+		b.spend(ctx, g)
+		return rc.Worktrees[0]
+	}
+	if w := report(); w.Status != proto.WorktreeStatusFresh {
+		t.Fatalf("%+v", w)
+	}
+	e.populate(t, wt)
+	// The counts are due for a refresh, and nothing the stamp reads tells of the submodule.
+	for path, c := range e.a.wtStatus.m {
+		stamp, ok := worktreeStamp(path)
+		if !ok {
+			t.Fatal("no stamp")
+		}
+		c.stamp, c.at = stamp, c.at.Add(-2*repoStatusRefresh)
+		e.a.wtStatus.put(path, c)
+	}
+	for range 2 {
+		w := report()
+		if w.Status != proto.WorktreeStatusUnchecked || w.StatusAt != nil || !strings.Contains(w.Error, "submodule lib") {
+			t.Fatalf("the report must not keep the old counts: %+v", w)
+		}
+	}
+}
+
+// The way out that the refusal names: after deinit and the removal of the "modules" folder of the worktree's own git
+// folder, the worktree is judged and removed again. Deinit alone is not enough.
+func TestRemoveWorktreeAfterSubmoduleCleanedUp(t *testing.T) {
+	e := newSubEnv(t)
+	wt := e.worktree(t, "spaceman/sub", true)
+	e.populate(t, wt)
+	refused := func() {
+		t.Helper()
+		_, err := e.remove("spaceman-sub")
+		if RefusalCode(err) != RefuseUntracked {
+			t.Fatalf("want a refusal, got %v", err)
+		}
+		for _, want := range []string{"submodule deinit --all", `"modules" folder`} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("the refusal must say what to do (%s): %v", want, err)
+			}
+		}
+	}
+	refused()
+	gitRun(t, wt, "submodule", "deinit", "-q", "--all")
+	refused()
+	if err := os.RemoveAll(filepath.Join(gitRun(t, wt, "rev-parse", "--absolute-git-dir"), "modules")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.remove("spaceman-sub"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // With submodule.recurse set, checkout, switch, reset and restore would move the submodule with its own configuration.
 func TestNodeCheckoutsDoNotRecurseIntoSubmodules(t *testing.T) {
 	ctx := context.Background()

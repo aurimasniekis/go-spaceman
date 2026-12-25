@@ -56,7 +56,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   checked out submodule holds, and treats that as unknown, never as clean. A worktree that has one (or a submodule
   folder with files, or a submodule's repository still kept in its Git folder) is not removed (`untracked`), and a
   repository or worktree like that shows the reason in the repository report and blocks a relocation. A repository whose
-  submodules were never checked out works as before. Upgrade the node agent.
+  submodules were never checked out works as before. The reason says how to go on; see "Submodules" in the repositories
+  guide. Upgrade the node agent.
 - **A relaunch after a deleted worktree folder gets a checkout again.** The node reused git's entry for the folder
   without looking whether the folder was there, so the run started with nothing checked out. It now drops that one entry
   and checks the branch out again, also when the earlier bug left an empty folder there. A folder moved by hand looks

@@ -8553,7 +8553,12 @@
        which has no such option) is refused first. What a submodule holds is then unknown, never clean
        (`projectGit.submodules`): anything but an empty folder at a gitlink of the index or of HEAD, or a non-empty
        `modules` folder in the work tree's Git folder, refuses the removal (`untracked`) and the export, and is an error
-       of the repository or worktree in the report, which blocks a relocation. Tested (simulated): `internal/agent`
+       of the repository or worktree in the report, which blocks a relocation. Cached counts of such a worktree are
+       dropped when a refresh finds it. The reason names the way out (push the work, `git submodule deinit --all`,
+       delete the `modules` folder of that checkout's Git folder). The check and the snapshot's `git add` are separate
+       steps, so the check holds for the folder as it was read; a relocation stops the space's runs first. Tested
+       (simulated): `internal/agent` `TestStrictGitStaysOutOfSubmodules`, `TestCachedCleanWorktreeWithSubmodule`,
+       `TestRemoveWorktreeAfterSubmoduleCleanedUp`,
        `TestNodeGitStaysOutOfSubmodules`, `TestNodeCheckoutsDoNotRecurseIntoSubmodules`,
        `TestRemoveWorktreeRefusesSubmoduleWork`, `TestSubmoduleNotCheckedOut`.
      - **No run** (`live_run`): no live or launching run of the space works in the worktree, in a folder inside it or

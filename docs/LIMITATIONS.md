@@ -498,7 +498,9 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
 - **Exports have limits.** 4 GiB per relocation; ignored files are not carried; staged and unstaged changes arrive as
   unstaged changes; worktrees outside the space folder and linked worktrees of outside repositories block the check;
   a checked out submodule, or a submodule's repository kept in the Git folder, blocks the check (the node never runs
-  Git inside a submodule), and it blocks the safe worktree removal too.
+  Git inside a submodule), and it blocks the safe worktree removal too. The submodule check and the `git add` of a
+  snapshot are separate steps, so the check holds for the folder as it was read; a relocation stops the space's runs
+  first.
 - **Credentials in remote URLs are dropped.** The destination clones with its own Git authentication; a remote that only
   works with credentials embedded in its URL fails to clone (the relocation blocks with the error).
 - **Some repository URLs can't be carried.** A URL with an `@` in its path or a non-ASCII host name is not shown,
