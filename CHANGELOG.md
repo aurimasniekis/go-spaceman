@@ -23,6 +23,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - **A replacement control that never started no longer ends a parked control's wait (ADR-0079).** "Restart now" on a
   replacement that was still starting counted it as having run, so the parked session was lost if the relaunch failed
   too. A control that ran, was lost and then stopped now counts as having run.
+- **Opening the custom terminal size dialog no longer bounces focus back to the size button.** A key pressed at that
+  moment, such as Escape, went to the button and was lost.
 - **Control is no longer told that a refused run stays idle when a node drain or a restart brings it back (ADR-0111).**
   The message says the run restarts by itself, and no longer suggests relaunching it.
 
