@@ -6,7 +6,6 @@ settings:
 
 overrides:
   katex: ^0.18.2
-  postcss-selector-parser: 7.1.8
 
 importers:
 
