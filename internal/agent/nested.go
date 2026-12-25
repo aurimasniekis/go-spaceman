@@ -7,8 +7,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -91,7 +91,7 @@ func (g *projectGit) ownWorktrees(ctx context.Context, space, rel string, wts []
 				stale = e.adm
 			}
 		}
-		w.Dirty, w.Untracked, w.Error = 0, 0, takenWorktree(space, repo, adms, abs, stale, isOwn(own, abs))
+		w.Dirty, w.Untracked, w.Error = 0, 0, takenWorktree(ctx, space, repo, adms, abs, stale, isOwn(own, abs))
 	}
 	return own, trees, nil
 }
@@ -104,38 +104,38 @@ func isOwn(own []os.FileInfo, abs string) bool {
 
 // takenWorktree says why the worktree that git lists at abs can't be carried, and how to go on. stale is git's entry for
 // it, if known; other says that another worktree of the repository is at the folder.
-func takenWorktree(space, repo, adms, abs, stale string, other bool) string {
+func takenWorktree(ctx context.Context, space, repo, adms, abs, stale string, other bool) string {
 	const lost = " A relocation does not carry the old worktree's own staged changes, or a commit of it that is on no branch."
 	_, err := os.Lstat(filepath.Join(abs, ".git"))
 	if notThere(err) {
 		return "git's entry for this worktree is locked, but its folder is gone or is no checkout. If it was moved, move it back." +
 			" Otherwise run \"git -C " + shownPath(repo) + " worktree unlock " + shownPath(abs) + "\"." + lost
 	}
-	if other && stale != "" {
-		return "git has two entries for this folder, and it belongs to the other one. Move the old entry out of the space (\"mv " +
-			shownPath(stale) + " " + newOutside + "\"); nothing is deleted." + lost
-	}
 	if other {
-		return "git has two entries for this folder, and it belongs to the other one. The old entry is a folder in " + shownPath(adms) +
-			" whose gitdir file names this folder; move it out of the space. Nothing is deleted." + lost
+		entry := "a folder in " + shownPath(adms) + " whose gitdir file names this folder"
+		if stale != "" {
+			entry = shownPath(stale)
+		}
+		return "git has two entries for this folder, and it belongs to the other one. The old entry is " + entry +
+			"; move it out of the space, unless a worktree that was moved still needs it. Nothing is deleted." + lost
 	}
 	target, err := gitLinkTarget(abs)
 	inRepo := err == nil && realPath(filepath.Dir(target)) == realPath(adms)
 	if fi, lerr := os.Lstat(filepath.Join(abs, ".git")); lerr == nil && fi.Mode().IsRegular() && (inRepo || errors.Is(err, fs.ErrNotExist)) {
-		cmd := "git -C " + shownPath(repo) + " worktree repair"
+		cmd := ""
 		if inRepo { // the folder's link is right, so git finds the entry from the folder
-			cmd += " " + shownPath(abs)
+			cmd = repairCommand(repo, target, abs)
+		} else if stale != "" {
+			cmd = repairCommand(repo, stale, "")
 		}
-		then := "nothing is deleted."
-		if inRepo {
-			then = "its files are then kept, but its Git folder stays in the repository and is deleted with the source folder."
+		if cmd != "" {
+			cmd = " If it is this worktree, run \"" + cmd + "\" and check again. Otherwise:"
 		}
 		return "git's entry for this worktree and the folder's .git file do not name each other, so SpaceMan can't tell what is there." +
-			" If it is this worktree, run \"" + cmd + "\". Otherwise move the folder out of the space (\"mv " +
-			shownPath(abs) + " " + newOutside + "\"); " + then + lost
+			cmd + saveFirst + lost
 	}
 	return "git has a worktree of " + shownPath(filepath.Base(repo)) + " at this folder, but something else is there now, such as another Git repository. " +
-		wayOut(space, abs) + lost
+		wayOut(ctx, space, abs) + lost
 }
 
 // notThere reports an error for a path that does not exist, also because a parent is a file.
@@ -222,7 +222,7 @@ func (g *projectGit) nestedIn(ctx context.Context, space, rel string, rc *proto.
 			if slices.ContainsFunc(rc.Worktrees, func(w proto.WorktreeCheck) bool { return w.Path == p }) {
 				continue // named by the worktree's own error
 			}
-			out := wayOut(space, filepath.Join(space, filepath.FromSlash(p)))
+			out := wayOut(ctx, space, filepath.Join(space, filepath.FromSlash(p)))
 			if f.tracked {
 				out += " Files in it that " + shownPath(tree) + " tracks then count as deleted there."
 			}
@@ -241,11 +241,14 @@ func (g *projectGit) nestedIn(ctx context.Context, space, rel string, rc *proto.
 	return slices.CompactFunc(all, func(a, b proto.NestedRepo) bool { return a.Path == b.Path }), err
 }
 
-// The folder a person puts into a printed command.
-const (
-	newInside  = "<a new folder in the space folder>"
-	newOutside = "<a new folder outside the space>"
-)
+// newInside is the folder a person puts into the printed command.
+const newInside = "<a new folder in the space folder>"
+
+// saveFirst is the advice where no command is printed.
+const saveFirst = " Save the work in this folder and in each one named here: commit and push it, or copy it out of the space," +
+	" including stashes, staged changes and uncommitted files (those of a worktree, except its files, are in its repository's Git folder," +
+	" so a copy of the worktree's folder does not have them). Then remove each worktree with \"git worktree remove\", without --force," +
+	" delete what is left of this folder, and check again."
 
 // gitLinkTarget is the Git folder that the .git file or symbolic link in the folder at abs names, with every link resolved.
 func gitLinkTarget(abs string) (string, error) {
@@ -271,158 +274,179 @@ func gitLinkTarget(abs string) (string, error) {
 	return filepath.EvalSymlinks(target)
 }
 
-var reCoreWorktree = regexp.MustCompile(`(?i)\bworktree\s*=`)
-
 // wayOut says how a person gets the Git repository at abs out of the way of a relocation without losing anything of it.
-// Where its Git folder is decides that: moving only the folder leaves a repository that can't be carried when .git is a file.
-// A command is printed only for a state that is positively recognised here; every other state gets advice without one,
-// which names what would be lost. Agents can write that file, so no command touches a Git folder outside the space folder.
-// Nothing is run or changed here.
-func wayOut(space, abs string) string {
-	const (
-		end     = " Or delete it, once nothing in it is needed: uncommitted files, stashes and unpushed commits go with it."
-		carried = " That folder must not exist yet nor be inside a repository; the next check covers it as a repository of its own."
-		unknown = "SpaceMan can't tell where its Git data is or what a move would keep, so it prints no command." +
-			" Commit and push what you need from it and copy out any other files you need, then delete this folder:" +
-			" uncommitted files, staged changes, stashes and unpushed commits left in it can be lost."
-	)
-	from := shownPath(abs)
-	outside := "Move it out of the space (\"mv " + from + " " + newOutside + "\"): it then stays on this node and is not carried." +
-		" If its .git is a relative link, correct the link there." + end
-	fi, err := os.Lstat(filepath.Join(abs, ".git"))
-	if err != nil {
-		return unknown
+// Moving a folder can cut a worktree off from its repository, and the next check would not see that one. So there is one
+// command that moves something, a plain mv, and it is printed only when all of this is established: the repository has a
+// complete .git folder of its own and no linked worktree, nothing below it is a repository or a worktree, and its name can
+// be printed. In every other state the text names what was found. Nothing is run or changed here.
+func wayOut(ctx context.Context, space, abs string) string {
+	if cmd := repairRenamed(space, abs); cmd != "" {
+		return "It is a worktree that was moved without git, so tell git where it is (\"" + cmd + "\")." +
+			" The next check then covers it as a worktree."
 	}
-	if fi.IsDir() {
-		git := filepath.Join(abs, ".git")
-		below, stray := worktreesBelow(git, abs)
-		if stray != "" {
-			return strayWorktree(git, stray)
-		}
-		return "Move it to a folder of its own (\"mv " + from + " " + newInside + repair(git, below) + "\")." + carried + end
-	}
-	target, err := gitLinkTarget(abs)
-	if err != nil {
-		return unknown
-	}
-	kept := inSpace(space, target) // the Git folder is deleted with the source folder unless it is carried
-	entries := filepath.Dir(target)
-	common := filepath.Dir(entries)
-	ownRepo := filepath.Base(common) == ".git" // not a bare repository, which a relocation does not carry
-	if filepath.Base(entries) == "worktrees" {
-		folder, there := entryWorktree(target)
+	why := ""
+	gitDir := filepath.Join(abs, ".git")
+	if fi, err := os.Lstat(gitDir); err != nil || !fi.IsDir() {
+		target, err := gitLinkTarget(abs)
 		switch {
-		case there && realPath(folder) == realPath(abs):
-			// A repository in the space folder carries its worktrees there. Any other one's worktree would block again.
-			what := "It is a worktree of another repository (Git folder " + shownPath(common) + ")"
-			if kept && !ownRepo {
-				return what + ", a bare repository in the space folder, which a relocation does not carry. That Git folder is deleted with the source folder," +
-					" and with it this worktree's staged changes and every commit and stash that is not pushed, even if you move this folder out of the space." +
-					" Commit and push what you need, copy out any other files you need, then delete this folder."
+		case err != nil:
+			why = " SpaceMan can't tell where its Git folder is."
+		case filepath.Base(filepath.Dir(target)) == "worktrees":
+			why = " It is a worktree of the repository with the Git folder " + shownPath(filepath.Dir(filepath.Dir(target))) + "."
+			if at, there := entryWorktree(target); !there && at != "" {
+				why += " Git has it at " + shownPath(at) + "."
 			}
-			to, then, more := newInside, " The next check covers it as a worktree of that repository; the new folder must not exist yet nor be inside a repository.", ""
-			if !kept {
-				to, then = newOutside, " It then stays on this node and is not carried."
-			} else {
-				// git moves only this worktree's own link: those of worktrees inside it need a repair.
-				below, _ := worktreesBelow(common, abs)
-				more = repair(common, below)
-				if len(below) == 0 {
-					more = ""
-				}
-			}
-			return what + ", so move it with git (\"git -C " + from + " worktree move " + from + " " + to + more + "\")." + then + end
-		case !there && folder != "" && kept && ownRepo && fi.Mode().IsRegular():
-			// The worktree was moved without git: its entry still names the old folder.
-			if _, err := os.Lstat(filepath.Join(folder, ".git")); notThere(err) {
-				return "It is a worktree that was moved without git (Git folder " + shownPath(common) + "), so tell git where it is (\"git -C " +
-					shownPath(filepath.Dir(common)) + " worktree repair " + from + "\"). The next check then covers it as a worktree." +
-					" Moving it out of the space instead would not keep its staged changes, stashes or commits: those are in that Git folder," +
-					" which is deleted with the source folder."
-			}
+		default:
+			why = " Its Git folder is somewhere else: " + shownPath(target) + "."
 		}
-	}
-	if !kept {
-		return outside
-	}
-	lost := "Its Git folder " + shownPath(target) + " is in the space folder and is deleted with the source folder, even if you move this folder out of the space. "
-	if filepath.Base(target) == ".git" || !ownGitFolder(target) {
-		return lost + unknown
-	}
-	source := shownPath(target)
-	if inSpace(abs, target) { // it moves along with the folder
-		rel, err := filepath.Rel(realPath(abs), realPath(target))
-		if err != nil || !printable(rel) {
-			return unknown
+		if err == nil && inSpace(space, target) { // agents can write the link, so nothing outside the space is read
+			gitDir = target
 		}
-		source = newInside + "/" + shownPath(rel)
+	} else if !ownGitFolder(gitDir) {
+		why = " Its .git folder is not a complete Git folder."
 	}
-	below, stray := worktreesBelow(target, abs)
-	if stray != "" {
-		return strayWorktree(target, stray)
+	found, all := cutOff(ctx, gitDir, abs, maxLooked)
+	if why == "" && len(found) == 0 && all && printable(abs) {
+		return "Move it to a folder of its own (\"mv " + shownPath(abs) + " " + newInside + "\")." +
+			" That folder must not exist yet nor be inside a repository; the next check covers it as a repository of its own." +
+			" Or delete it, once nothing in it is needed: uncommitted files, stashes and unpushed commits go with it."
 	}
-	cmd := "mv " + from + " " + newInside + " && rm " + newInside + "/.git && mv " + source + " " + newInside + "/.git"
-	// The setting names the old folder, and SpaceMan refuses a repository that has it.
-	if b, err := os.ReadFile(filepath.Join(target, "config")); err != nil || reCoreWorktree.Match(b) { //nolint:gosec // a git folder in the space folder
-		cmd += " && git --git-dir=" + newInside + "/.git config --unset-all core.worktree"
+	if len(found) > 0 {
+		const shown = 5
+		var names []string
+		for _, p := range found[:min(shown, len(found))] {
+			names = append(names, shownPath(p))
+		}
+		why += " It has linked worktrees, or there are worktrees or repositories inside it: " + strings.Join(names, ", ")
+		if more := len(found) - shown; more > 0 {
+			why += " and " + strconv.Itoa(more) + " more"
+		}
+		why += "."
 	}
-	return "Its Git folder is somewhere else, so move both to a folder of its own (\"" + cmd + repair(target, below) + "\")." + carried + end
+	if !all {
+		why += " SpaceMan could not look at everything in it, so there may be worktrees or repositories that are not named here."
+	}
+	if !printable(abs) {
+		why += " Its path has characters that can't be shown."
+	}
+	return "Don't move this folder: that can cut a worktree off from its repository, and the next check would not notice." + why + saveFirst
 }
 
-// worktreesBelow looks at the worktrees of the Git folder at gitDir: below are the folders of those inside abs, relative
-// to it. stray is set when one of them is not where git has it, or can't be named in a command: it can be anywhere, so a
-// move could cut it off unnoticed.
-func worktreesBelow(gitDir, abs string) (below []string, stray string) {
-	dir := filepath.Join(gitDir, "worktrees")
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if notThere(err) {
-			return nil, ""
-		}
-		return nil, dir
-	}
-	for _, d := range entries {
-		adm := filepath.Join(dir, d.Name())
-		if fi, err := os.Stat(adm); err == nil && !fi.IsDir() {
-			continue // a stray file, which git ignores too
-		}
-		folder, there := entryWorktree(adm)
-		if !there {
-			stray = adm
-			continue
-		}
-		if !inSpace(abs, folder) {
-			continue
-		}
-		rel, err := filepath.Rel(realPath(abs), realPath(folder))
-		if err != nil || !printable(rel) {
-			stray = adm
-			continue
-		}
-		below = append(below, rel)
-	}
-	return below, stray
+// othersInPlace reports whether every worktree of the repository except the one of git's entry adm is at its folder. "git
+// worktree repair" is advised only then: it also rewrites the .git file at the folder of every other entry, even one that
+// another repository's worktree has taken, which cuts that one off.
+func othersInPlace(adm string) bool {
+	entries, err := os.ReadDir(filepath.Dir(adm))
+	return err == nil && !slices.ContainsFunc(entries, func(d os.DirEntry) bool {
+		other := filepath.Join(filepath.Dir(adm), d.Name())
+		_, there := entryWorktree(other)
+		return !there && realPath(other) != realPath(adm)
+	})
 }
 
-// repair is the end of a command that moves a repository to newInside: git finds the worktrees that moved along with it,
-// those in below, only by their new paths.
-func repair(gitDir string, below []string) string {
-	if entries, err := os.ReadDir(filepath.Join(gitDir, "worktrees")); err != nil || len(entries) == 0 {
+// repairCommand tells git where the worktree of git's entry adm is: at abs, or, when abs is "", where the entry says. It
+// moves nothing. It is "" where it could do harm (othersInPlace).
+func repairCommand(repo, adm, abs string) string {
+	if !othersInPlace(adm) || !printable(repo) || !printable(abs) {
 		return ""
 	}
-	cmd := " && git -C " + newInside + " worktree repair"
-	for _, rel := range below {
-		cmd += " " + shownPath("./"+rel)
+	cmd := "git -C " + shownPath(repo) + " worktree repair"
+	if abs != "" {
+		cmd += " " + shownPath(abs)
 	}
 	return cmd
 }
 
-// strayWorktree is the advice for a repository that has a worktree entry, adm, whose worktree is not where it says.
-func strayWorktree(gitDir, adm string) string {
-	return "git has a worktree entry in " + shownPath(gitDir) + " that does not match a folder (" + shownPath(adm) + "), so SpaceMan prints no command:" +
-		" moving this repository could cut that worktree off, and its uncommitted files would stay behind without being named." +
-		" If the worktree was moved, move it back. If it is gone, remove that entry: its staged changes and commits on no branch go with it." +
-		" Then check again."
+// repairRenamed is the repairCommand for a worktree at abs that was renamed without git, of a repository in the space
+// folder: its entry still names the old folder, and no checkout is there. It is "" for anything else.
+func repairRenamed(space, abs string) string {
+	fi, err := os.Lstat(filepath.Join(abs, ".git"))
+	if err != nil || !fi.Mode().IsRegular() {
+		return ""
+	}
+	adm, err := gitLinkTarget(abs)
+	if err != nil {
+		return ""
+	}
+	common := filepath.Dir(filepath.Dir(adm))
+	if filepath.Base(filepath.Dir(adm)) != "worktrees" || filepath.Base(common) != ".git" || !inSpace(space, common) {
+		return ""
+	}
+	old, there := entryWorktree(adm)
+	if _, err := os.Lstat(filepath.Join(old, ".git")); there || old == "" || !notThere(err) {
+		return ""
+	}
+	return repairCommand(filepath.Dir(common), adm, abs)
+}
+
+// maxLooked bounds how many files and folders cutOff looks at.
+const maxLooked = 200_000
+
+// cutOff returns what a move of the repository at abs could cut off: the worktrees that its Git folder gitDir has an
+// entry for, wherever they are, and every worktree and repository below abs, of whatever repository, also in ignored
+// folders and in its .git. all is false when it could not look at everything: something can't be read, or there is more
+// than limit.
+func cutOff(ctx context.Context, gitDir, abs string, limit int) (found []string, all bool) {
+	all = true
+	seen := map[string]bool{}
+	add := func(p string) {
+		if real := realPath(p); !seen[real] {
+			seen[real] = true
+			found = append(found, p)
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(gitDir, "worktrees"))
+	if err != nil && !notThere(err) {
+		all = false
+	}
+	for _, d := range entries {
+		adm := filepath.Join(gitDir, "worktrees", d.Name())
+		folder, _ := entryWorktree(adm)
+		if folder == "" {
+			folder = adm
+		}
+		add(folder)
+	}
+	looked := 0
+	_ = filepath.WalkDir(abs, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			all = false
+			return nil //nolint:nilerr // go on with the rest, to name what is there
+		}
+		if looked++; looked > limit || ctx.Err() != nil {
+			all = false
+			return fs.SkipAll
+		}
+		switch {
+		case p == abs || p == filepath.Join(abs, ".git"):
+		case d.Name() == ".git":
+			add(filepath.Dir(p))
+		case d.IsDir():
+			bare, err := bareRepository(p)
+			if err != nil {
+				all = false
+			}
+			if bare {
+				add(p)
+			}
+		}
+		return nil
+	})
+	return found, all
+}
+
+// bareRepository reports whether the folder at dir looks like a Git folder: a bare repository, or the Git folder of a
+// repository that is somewhere else.
+func bareRepository(dir string) (bool, error) {
+	for _, name := range []string{"HEAD", "objects"} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); err != nil {
+			if notThere(err) {
+				err = nil
+			}
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // printable reports whether shownPath shows p as it is.

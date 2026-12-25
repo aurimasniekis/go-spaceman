@@ -431,6 +431,7 @@ func (e *unpushedSub) takeFolder(t *testing.T) string {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(entry, "gitdir"), e.wt+"/.git\n")
+	t.Cleanup(func() { _ = os.RemoveAll(entry) })
 	return entry
 }
 
@@ -754,6 +755,21 @@ func TestGoneSubmodulesUnreadableLink(t *testing.T) {
 	var serr *submoduleError
 	if err := e.g.goneSubmodules(context.Background(), e.repo); !errors.As(err, &serr) {
 		t.Fatalf("not refused: %v", err)
+	}
+}
+
+// "git worktree repair" would also change the folder of another entry, so it is not advised while one is not in place.
+func TestGoneWorktreeRepairNotAdvised(t *testing.T) {
+	e := newUnpushedSub(t)
+	e.deleteFolder(t)
+	other := e.wt + "-other"
+	gitRun(t, e.repo, "worktree", "add", "-q", "--detach", other)
+	if rc := e.g.inspectRepo(context.Background(), e.space, "repos/api"); !strings.Contains(rc.Error, "worktree repair") {
+		t.Fatalf("every other worktree is in place: %q", rc.Error)
+	}
+	removeAll(t, other)
+	if rc := e.g.inspectRepo(context.Background(), e.space, "repos/api"); rc.Error == "" || strings.Contains(rc.Error, "worktree repair") {
+		t.Fatalf("want a refusal without the repair: %q", rc.Error)
 	}
 }
 

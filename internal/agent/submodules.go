@@ -164,9 +164,13 @@ func (g *projectGit) goneSubmodules(ctx context.Context, dir string) error {
 		if folder != "" {
 			why = "that worktree is not at its folder " + shownPath(folder) + " (it is gone, or something else is there)"
 		}
+		repair := ""
+		if othersInPlace(adm) {
+			repair = ", or run \"git worktree repair <its folder>\" in the repository"
+		}
 		return &submoduleError{"git keeps a submodule's repository of a worktree in " + shownPath(kept) +
 			", which may hold commits that exist nowhere else, but " + why +
-			". If the worktree was only moved, move it back, or run \"git worktree repair <its folder>\" in the repository." +
+			". If the worktree was only moved, move it back" + repair + "." +
 			" Otherwise move that folder out of the space (\"mv " + shownPath(kept) + " <a new folder outside the space>\")." +
 			" Nothing is deleted: each submodule's repository stays readable there (\"git --git-dir=<that folder>/<submodule> --work-tree=.\")." +
 			" A relocation does not carry the gone worktree's own staged changes"}
