@@ -118,6 +118,46 @@ goes down skips the artifact upload.
 | `make screenshots` | Regenerates the documentation screenshots ([details](/development/screenshots)) and audits every captured page with axe (WCAG 2.1 A/AA) in both themes; any violation fails the run |
 | `make site-check` | Builds the site, checks Mermaid diagrams and API reference drift, and audits every site page with axe in both color schemes |
 
+### Deploy smoke scripts
+
+`scripts/systemd-smoke.sh` installs a release archive under systemd in a Debian 13 container and runs the shipped units.
+`scripts/runner-smoke.sh` runs the two-container node example. Both need Docker (`runner-smoke.sh` with the Compose
+plugin) on a Linux host that lets the systemd container remount its own cgroup tree; CI uses `ubuntu-24.04` (amd64).
+
+Without a real herdr-core they use a stand-in and skip the checks that a run survives the agent and a core crash, and
+the last line says so: `PASS (without a real herdr-core: …)`. With one they end in `PASS (with a real herdr-core)`.
+`SM_SMOKE_REQUIRE_HC=1` fails the run without one, as CI does nightly and on manual runs.
+
+The core is the static Linux herdr-core of the version CI pins (`HC_VERSION` and `HC_SHA256` in
+`.github/workflows/ci.yaml`). On amd64:
+
+```sh
+mkdir hc && cd hc
+curl -fsSLO https://releases.herdr.dev/core/0.1.17/herdr-core-linux-x86_64.tar.gz
+echo "82ec44043f6894bfdb716b979b87cda43fd7fa46b0104e7b7bd93e64d1a9b877  herdr-core-linux-x86_64.tar.gz" | sha256sum -c -
+tar -xzf herdr-core-linux-x86_64.tar.gz herdr-core
+export SM_SMOKE_HC="$PWD/herdr-core" SM_SMOKE_REQUIRE_HC=1
+cd ..
+scripts/runner-smoke.sh    # builds the agent image from the checkout
+scripts/systemd-smoke.sh   # builds the release archive from the checkout (needs Go)
+```
+
+To check a released version, give each script the published artifact; it then builds no SpaceMan binary. For v0.1.31,
+with the same two variables set:
+
+```sh
+url=https://github.com/aurimasniekis/go-spaceman/releases/download/v0.1.31
+curl -fsSLO "$url/spaceman_0.1.31_linux_amd64.tar.gz"
+curl -fsSLO "$url/SHA256SUMS"
+sha256sum -c --ignore-missing SHA256SUMS
+scripts/systemd-smoke.sh spaceman_0.1.31_linux_amd64.tar.gz
+scripts/runner-smoke.sh docker.io/aurimasniekis/spaceman-agent:0.1.31
+```
+
+The scripts, the Compose file and the example configuration still come from the checkout. `systemd-smoke.sh` also
+requires the archive's units to equal the checkout's `deploy/systemd`. When a later change to a unit breaks that, check
+out the release's tag and copy the newer `scripts/systemd-smoke.sh` into it.
+
 ### A fast loop for one spec
 
 `make e2e` builds the UI and the binaries, starts a fresh stack and runs the whole suite (23 minutes on a shared 32-CPU node, 30 before the

@@ -235,6 +235,9 @@ jobs:
     name: deploy smoke (systemd units, node containers)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      # Nightly and on manual dispatch the scripts must run their real-core checks: without SM_SMOKE_HC they fail.
+      SM_SMOKE_REQUIRE_HC: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -245,11 +248,11 @@ jobs:
       - name: install herdr-core (hc)
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: ./scripts/ci-install-hc.sh
-      # SM_SMOKE_HC stays empty when the step above was skipped, and the scripts then use their stand-in only.
+      # The step above sets SM_SMOKE_HC. When it was skipped, the scripts use their stand-in only.
       - name: node containers
-        run: SM_SMOKE_HC="$(command -v hc || true)" ./scripts/runner-smoke.sh
+        run: ./scripts/runner-smoke.sh
       - name: systemd units
-        run: SM_SMOKE_HC="$(command -v hc || true)" ./scripts/systemd-smoke.sh
+        run: ./scripts/systemd-smoke.sh
 
   # The browser journey (make e2e) runs nightly and on manual dispatch, not on pull requests or pushes. It drives a real
   # central and node agent with their own herdr-core core and a stub harness (scripts/dev-stack.sh).

@@ -2,7 +2,8 @@
 # Container smoke test of the two-container node (ADR-0127, deploy/examples/node/compose.yaml).
 #
 # Usage: scripts/runner-smoke.sh [AGENT_IMAGE]
-#   AGENT_IMAGE is a spaceman-agent base image (Dockerfile.agent); without it the script builds one.
+#   AGENT_IMAGE is a spaceman-agent base image (Dockerfile.agent); without it the script builds one. How to run it against
+#   a released image: site/development/testing.md.
 #
 # Without a real herdr-core (public CI), with a stand-in "hc" whose core fails at its first start and leaves a detached
 # process behind:
@@ -11,7 +12,9 @@
 #   3. the runner container ends after the failed first start, and so takes the left-behind process with it
 # With SM_SMOKE_HC=/path/to/hc (a static Linux herdr-core for the Docker host's architecture) also:
 #   4. a program in the runner keeps running over a restart and a recreation of the agent container
-#   5. stopping the runner ends it
+#   5. stopping the runner ends it, and a started runner has no holder of the old core
+# SM_SMOKE_REQUIRE_HC=1 fails the run without a real core (CI sets it nightly and on manual runs). The last line says
+# which it was.
 #
 # It uses a Compose project of its own and removes only that project, its volumes and the images it built.
 # Needs docker with the compose plugin.
@@ -19,6 +22,13 @@ set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 base=${1:-}
+if [[ -n ${SM_SMOKE_HC:-} ]]; then
+  [[ -f $SM_SMOKE_HC ]] || { echo "FAIL: SM_SMOKE_HC: no file at '$SM_SMOKE_HC'" >&2; exit 1; }
+elif [[ ${SM_SMOKE_REQUIRE_HC:-} == 1 ]]; then
+  echo "FAIL: SM_SMOKE_REQUIRE_HC=1 and SM_SMOKE_HC is empty: a real herdr-core is required" >&2
+  exit 1
+fi
+mode="without a real herdr-core: checks 4-5 skipped"
 id="spaceman-runner-smoke-$$"
 work=$(mktemp -d)
 images=()
@@ -32,7 +42,7 @@ cleanup() {
   compose down -v --remove-orphans >/dev/null 2>&1 || true
   if ((${#images[@]})); then docker rmi "${images[@]}" >/dev/null 2>&1 || true; fi
   rm -rf "$work"
-  if [[ $rc -eq 0 ]]; then echo "runner smoke: PASS"; else echo "runner smoke: FAIL" >&2; fi
+  if [[ $rc -eq 0 ]]; then echo "runner smoke: PASS ($mode)"; else echo "runner smoke: FAIL" >&2; fi
 }
 trap cleanup EXIT
 
@@ -122,15 +132,34 @@ program_pid() {
     [ "$(tr "\0" " " <"$f" 2>/dev/null)" = "sleep 4242 " ] && { d=${f%/cmdline}; echo "${d#/proc/}"; }; done; true'
 }
 
+# hc_pids [serve|hold] prints the PIDs in the runner container of the core, of the holders, or of every herdr-core process.
+hc_pids() {
+  # shellcheck disable=SC2016 # expanded in the container
+  compose exec -T runner sh -c 'for d in /proc/[0-9]*; do
+    case $(cat "$d/comm" 2>/dev/null) in herdr-core | hc) ;; *) continue ;; esac
+    [ -z "$0" ] || tr "\0" "\n" <"$d/cmdline" 2>/dev/null | grep -qx "$0" || continue
+    echo "${d#/proc/}"
+  done; true' "${1:-}"
+}
+# runner_starts counts the times the runner host said its core runs.
+runner_starts() { compose logs --no-color runner 2>/dev/null | grep -c 'herdr-core is running' || true; }
+# wait_runner N waits for start N+1. No hc call before it: a client call starts a core when there is none.
+wait_runner() {
+  for _ in $(seq 1 120); do
+    [[ $(runner_starts) -gt $1 ]] && return 0
+    sleep 0.25
+  done
+  fail "the runner started no core"
+}
+
 step "real herdr-core: start the node"
 # Not a credential: central does not exist, so the agent keeps trying to connect.
 compose run --rm -T --no-deps --entrypoint sh agent \
   -c 'umask 077; echo placeholder-not-a-credential >/var/lib/spaceman-agent/node.credential'
 compose up -d
-for _ in $(seq 1 60); do
-  runner_hc ls >/dev/null 2>&1 && break
-  sleep 0.5
-done
+wait_runner 0
+core=$(hc_pids serve)
+[[ $core =~ ^[0-9]+$ ]] || fail "want one core process, got '$core'"
 runner_hc run --bg --name smoke --cwd /tmp -- sleep 4242 >/dev/null
 pid=$(program_pid)
 [[ -n $pid ]] || fail "the smoke program did not start"
@@ -145,11 +174,14 @@ sleep 3
 echo "same program, PID $pid"
 
 step "stopping the runner ends the program"
+starts=$(runner_starts)
 compose stop runner >/dev/null
+# A stopped container has no process left: the program, the core and its holder went with it.
+[[ $(compose ps --status running --services) != *runner* ]] || fail "the runner container still runs"
 compose start runner >/dev/null
-for _ in $(seq 1 60); do
-  runner_hc ls >/dev/null 2>&1 && break
-  sleep 0.5
-done
+wait_runner "$starts"
 [[ -z $(program_pid) ]] || fail "still there after the runner stopped"
-echo "gone"
+[[ $(hc_pids serve) =~ ^[0-9]+$ ]] || fail "want one core process after the start, got '$(hc_pids serve)'"
+[[ -z $(hc_pids hold) ]] || fail "a holder is there after the start: $(hc_pids hold)"
+echo "gone; a new core and no holder"
+mode="with a real herdr-core"
