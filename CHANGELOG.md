@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **The node agent never deletes the folder of an instance whose program is still running (ADR-0126).** The deletion of
+  ended instances' folders went by the node's journal and central, so a run wrongly recorded as ended would have lost its
+  folder under its program. No way to get there is known; this is a second safeguard. The node now asks the runner too:
+  it keeps the folder of every run with a live program, and every folder while the runner can't answer or has a live
+  program of this agent that the journal ties to no instance. Upgrade the node agent.
 - **A replacement control that never started no longer ends a parked control's wait (ADR-0079).** "Restart now" on a
   replacement that was still starting counted it as having run, so the parked session was lost if the relaunch failed
   too. A control that ran, was lost and then stopped now counts as having run.

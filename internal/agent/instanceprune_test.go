@@ -16,6 +16,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/harness"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/recording"
+	"github.com/aurimasniekis/go-spaceman/internal/runner"
 	"github.com/aurimasniekis/go-spaceman/internal/runner/runnertest"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 )
@@ -82,7 +83,11 @@ func newIPEnvWith(t *testing.T, minor int, o *InstancePruneOptions) *ipEnv {
 		a.snapshotReconciled = sync.OnceFunc(func() { close(reconciled) })
 		runAgent2(t, a, fc.srv.URL)
 		waitUntil(t, "connected", func() bool { c, _ := a.connMinor(); return c })
-		<-reconciled
+		select {
+		case <-reconciled:
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for the first runner snapshot's reconcile")
+		}
 	}
 	return e
 }
@@ -390,6 +395,105 @@ func TestInstancePruneNeedsCentral(t *testing.T) {
 	})
 }
 
+// program starts a live terminal of the instance's run on the fake runner, as this agent launches it when own.
+func (e *ipEnv) program(id string, own bool) *runner.Process {
+	e.Helper()
+	run := "run_" + strings.TrimPrefix(id, "ins_")
+	dir := e.a.runDir(run)
+	if !own {
+		dir = filepath.Join(e.TempDir(), run)
+	}
+	p, err := e.a.o.Runner.Start(context.Background(), runner.Spec{Name: RunName(run),
+		Argv:   []string{"spaceman-agent", "--secrets-file", filepath.Join(dir, SecretsFile), "--", "claude"},
+		Labels: map[string]string{"spaceman.managed": "1", "spaceman.run": run, "spaceman.space": ipSpace}})
+	if err != nil {
+		e.Error(err)
+	}
+	return p
+}
+
+// A run the journal ended long ago, wrongly, keeps its folder while the runner has its program live; one whose program
+// ended goes. So does a folder an interrupted pass set aside.
+func TestInstancePruneLiveProgram(t *testing.T) {
+	ctx := context.Background()
+	e := newIPEnv(t, proto.MinorInstancePrune)
+	live, dead, aside := e.folder(ipID(1)), e.folder(ipID(2)), e.folder(ipID(3))
+	for _, n := range []int{1, 2, 3} {
+		e.run(ipID(n), proto.RunLost, 48*time.Hour)
+	}
+	p1 := e.program(ipID(1), true)
+	e.a.o.Runner.(*runnertest.Fake).Exit(e.program(ipID(2), true).ID, 0, "exited")
+	e.program(ipID(3), true)
+	aside3 := filepath.Join(e.space, "instances", prunedPrefix+ipID(3))
+	if err := os.Rename(aside, aside3); err != nil {
+		t.Fatal(err)
+	}
+	e.want(e.a.pruneInstances(ctx), 1, map[string]int{keepLive: 2})
+	if gone(live) || gone(aside3) || !gone(dead) {
+		t.Fatal("wrong folders deleted")
+	}
+	if s := e.log.String(); !strings.Contains(s, "program is still live") {
+		t.Fatalf("log %s", s)
+	}
+	e.a.o.Runner.(*runnertest.Fake).Exit(p1.ID, 0, "exited")
+	e.want(e.a.pruneInstances(ctx), 1, map[string]int{keepLive: 1})
+	if !gone(live) || gone(aside3) {
+		t.Fatal("wrong folders deleted")
+	}
+}
+
+// A program that is live only when central has already agreed keeps the folder too, and so does a runner that stops
+// answering then.
+func TestInstancePruneAsksRunnerUnderLock(t *testing.T) {
+	for _, c := range []struct {
+		keep string
+		then func(e *ipEnv, id string)
+	}{
+		{keepLive, func(e *ipEnv, id string) { e.program(id, true) }},
+		{keepNoRunner, func(e *ipEnv, _ string) { e.a.o.Runner.(*runnertest.Fake).Away() }},
+	} {
+		t.Run(c.keep, func(t *testing.T) {
+			e := newIPEnv(t, proto.MinorInstancePrune)
+			dir := e.folder(ipID(1))
+			e.run(ipID(1), proto.RunLost, 48*time.Hour)
+			e.a.beforeStage = func(id string) { c.then(e, id) }
+			e.want(e.a.pruneInstances(context.Background()), 0, map[string]int{c.keep: 1})
+			if gone(dir) {
+				t.Fatal("deleted")
+			}
+		})
+	}
+}
+
+// A runner that can't answer keeps every folder, what was set aside too, and central is not asked. So does a live
+// program of this agent that the journal ties to no instance; another agent's does not.
+func TestInstancePruneLiveProgramsUnknown(t *testing.T) {
+	ctx := context.Background()
+	for name, hide := range map[string]func(e *ipEnv){
+		"runner unreachable":      func(e *ipEnv) { e.a.o.Runner.(*runnertest.Fake).Away() },
+		"program of no known run": func(e *ipEnv) { e.program(ipID(9), true) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newIPEnv(t, proto.MinorInstancePrune)
+			dir := e.folder(ipID(1))
+			e.run(ipID(1), proto.RunExited, 48*time.Hour)
+			aside := filepath.Join(e.space, "instances", prunedPrefix+ipID(2))
+			write(t, aside, "f", "x")
+			hide(e)
+			e.want(e.a.pruneInstances(ctx), 0, map[string]int{keepNoRunner: 2})
+			if gone(dir) || gone(filepath.Join(aside, "f")) || e.asked.Load() != 0 {
+				t.Fatal("something was deleted or asked")
+			}
+		})
+	}
+	t.Run("another agent's program", func(t *testing.T) {
+		e := newIPEnv(t, proto.MinorInstancePrune)
+		e.folder(ipID(1))
+		e.program(ipID(9), false)
+		e.want(e.a.pruneInstances(ctx), 1, nil)
+	})
+}
+
 // A launch of the instance that lands after central's verdict keeps the folder.
 func TestInstancePruneLaunchWins(t *testing.T) {
 	e := newIPEnv(t, proto.MinorInstancePrune)
@@ -448,6 +552,10 @@ func TestInstanceLaunchWaitsForInstanceLock(t *testing.T) {
 	waitUntil(t, "the launch to wait for the instance's lock", func() bool { return e.lockRefs(id) == 2 })
 	if _, err := e.a.j.getRun(context.Background(), run); err == nil {
 		t.Fatal("the run was journaled without the instance's lock")
+	}
+	// Marked in flight before the row exists: whoever sees the row (a reconcile, the prune) sees the mark too.
+	if !e.a.launchRunning(run) {
+		t.Fatal("the run is not marked in flight before its row is inserted")
 	}
 	unlock()
 	<-done
