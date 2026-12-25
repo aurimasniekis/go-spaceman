@@ -32,7 +32,8 @@ GATE := $(CURDIR)/scripts/gate-slot.sh
 # modernc.org's transpiled SQLite only (it doubled the CPU inside write transactions); the race detector stays on.
 # scripts/race.sh runs internal/app, the critical path (its end-to-end tests add up to about an hour of test time under
 # the race detector), as its own go test invocation started first, alongside one for every other package; with 16 or
-# more CPUs its serial tests run in a second process next to its parallel ones (RACE_APP_SPLIT).
+# more CPUs its serial tests run in a second process next to its parallel ones (RACE_APP_SPLIT). internal/agent's tests
+# can be split into processes of their own too (RACE_AGENT_SHARDS), and RACE_SCOPE=agent|rest runs just it or all but it.
 # RACE_PARALLEL caps t.Parallel tests per package for the other packages (go test's default is GOMAXPROCS, multiplied by
 # the packages running at once), so a many-core machine doesn't starve leases and write transactions; 4 matches CI's
 # runners. RACE_APP_PARALLEL is internal/app's own cap: empty means min(16, nproc/2), at least 4; CI sets 2 (race-detector memory on 16 GB runners).

@@ -3665,6 +3665,13 @@
   - **Note (2026-12-23, nightly e2e):** e2e runs nightly in CI, and on manual dispatch of the `ci` workflow, with
     herdr-core installed from its public release (version and SHA-256 pinned in `ci.yaml`). It is not run on pull
     requests or pushes. This replaces "no workflow runs e2e" in the note above; the local release-preparation run stays.
+- **Update, 2026-12-25 (internal/agent's race run):** `internal/agent` had grown to 865–910 s under `-race` on a hosted
+  runner, run beside every other package. Nearly all its tests run one after another and mostly wait, so
+  `scripts/race.sh` deals its top-level tests out to `RACE_AGENT_SHARDS` processes (the last one runs whatever the
+  others skip, so each test runs exactly once), and CI runs them in a job of their own (`RACE_SCOPE=agent`, 4
+  processes), the race job running the rest (`RACE_SCOPE=rest`). Separate processes keep package variables and the
+  environment private without editing a test. `t.Parallel` across the package was not chosen: many tests set package
+  variables or the environment. The release workflow still runs every package in one job.
 
 ### ADR-0070 — The write-transaction guard measures lock hold time; local race runs use the test cache (security-relevant change)
 - **Status:** Accepted, 2026-11-08 (operator approval of the gate wait-time plan, questions Q1 and Q2; subtask T3).

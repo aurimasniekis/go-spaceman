@@ -128,6 +128,7 @@ jobs:
           SM_TEST_TX_STRICT: "1"
           RACE_APP_PARALLEL: "2"
           RACE_APP_TIMEOUT: 35m # slower at the lower cap; the job limit below stays above it
+          RACE_SCOPE: rest # internal/agent has its own job (race-agent)
           RACE_OUT_DIR: ${{ runner.temp }}/race-out
         # RACE_COUNT=1: every test runs, never a cached pass from the restored build cache (only local runs cache).
         run: make race RACE_COUNT=1
@@ -138,6 +139,46 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: race-output
+          path: ${{ runner.temp }}/race-out
+          if-no-files-found: warn
+          retention-days: 14
+
+  # internal/agent's race run, alone on its runner: its tests mostly wait and run one after another, so they are dealt out
+  # to several processes (scripts/race.sh, RACE_AGENT_SHARDS). Among the other packages it took about 15 minutes.
+  race-agent:
+    name: go race tests (internal/agent)
+    runs-on: ubuntu-24.04
+    # Above go test's 25 m per shard (RACE_TIMEOUT), with room for checkout, cache restore and a cold build.
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Go module and build cache (race, internal/agent)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-race-agent-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum', 'tools/go.sum') }}
+          restore-keys: go-race-agent-${{ runner.os }}-
+      - name: race tests
+        env:
+          SM_TEST_TX_MAX: 1s # as the race job
+          SM_TEST_TX_STRICT: "1"
+          RACE_SCOPE: agent
+          RACE_AGENT_SHARDS: "4"
+          RACE_OUT_DIR: ${{ runner.temp }}/race-out
+        run: make race RACE_COUNT=1
+      - name: upload race output
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: race-output-agent
           path: ${{ runner.temp }}/race-out
           if-no-files-found: warn
           retention-days: 14
