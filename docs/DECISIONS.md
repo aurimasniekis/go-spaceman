@@ -8513,6 +8513,14 @@
        branch deleted on the remote stops counting at once. The URL in the repository's own configuration is never used
        (agents can change it), so an unconfigured repository's worktrees are never removed by this path. A failed
        fetch or listing refuses: whether the remote has the work is then not known.
+       *Hardening (2026-12-25):* every listing of a configured URL (this one, decision 10's and the sync's report) runs
+       outside any repository, so only the node's own Git configuration applies to it. The fetch has to run in the
+       repository; what it brings vouches for nothing, and the configuration check also refuses connection settings in
+       the repository for a remote named like a URL. Settings kept only in a repository's `.git/config`, or under the
+       node's `includeIf "gitdir:…"`, don't apply to the listings: they belong in the node's own configuration, else the
+       listing fails and the removal refuses. Tested (simulated): `internal/agent`
+       `TestRepositoryConfigurationCannotRedirectTheRemote`, `TestRemoveWorktreePushedToFileURL`; `internal/memory`
+       `TestUnsafeConfig`.
      - **No run** (`live_run`): no live or launching run of the space works in the worktree, in a folder inside it or
        in a folder that contains it (decision 2). A live run whose work folder is not recorded, or recorded as anything
        but an absolute path, counts as using every worktree.

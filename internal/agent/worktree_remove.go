@@ -624,8 +624,8 @@ func (a *Agent) removeWorktree(ctx context.Context, spaceID, space string, src p
 	serial := func(repoDir string) func() { return a.runLock("worktree-remove/" + spaceID + "/" + repoDir) }
 	out, err := removeWorktreeSafely(ctx, g, worktreeRemoval{Space: space, Repo: src.Path, Name: name}, removalHooks{
 		fetch: fetch,
-		merged: func(ctx context.Context, repoDir, head string) (int64, error) {
-			return mergedPull(ctx, g, repoDir, src, merged, head)
+		merged: func(ctx context.Context, _, head string) (int64, error) {
+			return mergedPull(ctx, g, src, merged, head)
 		},
 		claim:  func(ctx context.Context, dir string) (func(), error) { return a.claimWorktree(ctx, spaceID, dir) },
 		serial: serial,

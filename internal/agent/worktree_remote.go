@@ -134,7 +134,7 @@ func (a *Agent) removalTips(ctx context.Context, g *projectGit, spaceID, repoDir
 			return nil, err
 		}
 		defer auth.Close()
-		ls, err := g.runEnv(ctx, repoDir, lsRemoteBudget, auth.Env(), "ls-remote", "--heads", "--", src.URL)
+		ls, err := g.lsRemote(ctx, auth.Env(), "--heads", "--", src.URL)
 		if err != nil {
 			return nil, sshError(err, src.SSHKey != "")
 		}

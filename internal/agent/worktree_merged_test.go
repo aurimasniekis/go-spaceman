@@ -127,18 +127,18 @@ func TestMergedPullIgnoresLookalikeBranch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, err := mergedPull(context.Background(), g, e.repo, e.src, []proto.MergedPull{{Number: 9, Head: head}}, head); err == nil {
+	if n, err := mergedPull(context.Background(), g, e.src, []proto.MergedPull{{Number: 9, Head: head}}, head); err == nil {
 		t.Fatalf("pull request %d was accepted", n)
 	}
 	// (Not a push: git would take the lookalike branch as its target.)
 	gitRun(t, e.bare, "update-ref", pullHeadRef(9), head)
-	if n, err := mergedPull(context.Background(), g, e.repo, e.src, []proto.MergedPull{{Number: 9, Head: head}}, head); err != nil || n != 9 {
+	if n, err := mergedPull(context.Background(), g, e.src, []proto.MergedPull{{Number: 9, Head: head}}, head); err != nil || n != 9 {
 		t.Fatalf("the real ref: %d %v", n, err)
 	}
 	// The remote can't be asked: no proof.
 	src := e.src
 	src.URL = filepath.Join(t.TempDir(), "missing.git")
-	if n, err := mergedPull(context.Background(), g, e.repo, src, []proto.MergedPull{{Number: 9, Head: head}}, head); err == nil || errors.Is(err, errNoMergedPull) {
+	if n, err := mergedPull(context.Background(), g, src, []proto.MergedPull{{Number: 9, Head: head}}, head); err == nil || errors.Is(err, errNoMergedPull) {
 		t.Fatalf("an unreachable remote: %d %v", n, err)
 	}
 }
@@ -151,27 +151,28 @@ func TestMergedPullAsksOnlyForTheHead(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := []proto.MergedPull{{Number: 9, Head: strings.Repeat("ab", 20)}}
-	if _, err := mergedPull(context.Background(), g, e.repo, e.src, other, strings.Repeat("cd", 20)); !errors.Is(err, errNoMergedPull) {
+	if _, err := mergedPull(context.Background(), g, e.src, other, strings.Repeat("cd", 20)); !errors.Is(err, errNoMergedPull) {
 		t.Fatalf("got %v", err)
 	}
 }
 
 // A remote that does not answer is given up on (the listing's time limit): no proof.
 func TestMergedPullGivesUpOnASilentRemote(t *testing.T) {
-	if testing.Short() {
-		t.Skip("waits for the time limit")
-	}
 	wrapper := newRemoteGit(t)
 	e := newRmEnv(t)
 	g, err := newProjectGit()
 	if err != nil {
 		t.Fatal(err)
 	}
+	if lsRemoteBudget != 30*time.Second || g.lsRemoteLimit != 0 {
+		t.Fatalf("the default limit changed: %s %s", lsRemoteBudget, g.lsRemoteLimit)
+	}
+	g.lsRemoteLimit = time.Second
 	head := gitRun(t, e.repo, "rev-parse", "HEAD")
 	wrapper.set(t, "hang", "", true)
 	start := time.Now()
-	n, err := mergedPull(context.Background(), g, e.repo, e.src, []proto.MergedPull{{Number: 9, Head: head}}, head)
-	if took := time.Since(start); err == nil || errors.Is(err, errNoMergedPull) || took < lsRemoteBudget || took > 4*lsRemoteBudget {
+	n, err := mergedPull(context.Background(), g, e.src, []proto.MergedPull{{Number: 9, Head: head}}, head)
+	if took := time.Since(start); err == nil || errors.Is(err, errNoMergedPull) || took < g.lsRemoteLimit || took > 20*time.Second {
 		t.Fatalf("%d %v after %s", n, err, took)
 	}
 }
