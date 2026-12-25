@@ -20,7 +20,7 @@ import (
 // wtCmd builds a space.worktree.remove command of the env's space and repository.
 func (e *rmEnv) wtCmd(t *testing.T, name string) proto.Command {
 	t.Helper()
-	b, err := json.Marshal(proto.WorktreeRemovePayload{Repository: e.src, Name: name})
+	b, err := json.Marshal(proto.WorktreeRemovePayload{Repository: e.src, Name: name, MergedPulls: e.merged})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,11 +289,26 @@ func TestDescribeRemoval(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var rep proto.WorktreeRemoved
-			describeRemoval(&rep, tc.err)
+			describeRemoval(&rep, "", tc.err)
 			if rep.Result != tc.result || rep.Code != tc.code || !strings.Contains(rep.Reason, tc.reasonPart) || (tc.reasonPart == "" && rep.Reason != "") {
 				t.Fatalf("report %+v", rep)
 			}
 		})
+	}
+}
+
+// A removal the usual rule did not allow says why it was allowed, also when only the prune after it failed; a refusal
+// keeps its own reason.
+func TestDescribeRemovalSaysWhyAllowed(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{{nil, "merged"}, {&pruneError{err: errors.New("boom")}, "merged; the worktree was removed but git worktree prune failed: boom"}, {refuse(RefuseGit, "git broke"), "git broke"}} {
+		var rep proto.WorktreeRemoved
+		describeRemoval(&rep, "merged", tc.err)
+		if rep.Reason != tc.want {
+			t.Errorf("%v: reason %q, want %q", tc.err, rep.Reason, tc.want)
+		}
 	}
 }
 

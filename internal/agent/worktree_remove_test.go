@@ -27,6 +27,7 @@ type rmEnv struct {
 	seed    string
 	repo    string
 	src     proto.RepoSource
+	merged  []proto.MergedPull // what central names with a removal
 }
 
 func newRmEnv(t *testing.T) *rmEnv {
@@ -65,7 +66,7 @@ func (e *rmEnv) worktree(t *testing.T, branch string, push bool) string {
 }
 
 func (e *rmEnv) remove(name string) (removedWorktree, error) {
-	return e.a.removeWorktree(context.Background(), e.spaceID, e.space, e.src, name)
+	return e.a.removeWorktree(context.Background(), e.spaceID, e.space, e.src, name, e.merged)
 }
 
 // liveRun journals a live run of the space (pending, as a launch first writes it) and, when work is set, its work folder.
@@ -319,7 +320,7 @@ func TestRemoveWorktreeSafelyRefusesPathEscapes(t *testing.T) {
 	for _, repo := range []string{"", "../repos/api", "/repos/api", "worktrees/spaceman-kept", "repos/../repos/api"} {
 		src := e.src
 		src.Path = repo
-		_, err := e.a.removeWorktree(context.Background(), e.spaceID, e.space, src, "spaceman-kept")
+		_, err := e.a.removeWorktree(context.Background(), e.spaceID, e.space, src, "spaceman-kept", nil)
 		wantRefused(t, err, RefuseInvalid)
 	}
 
@@ -361,7 +362,7 @@ func TestRemoveWorktreeSafelyRefusesPathEscapes(t *testing.T) {
 	}
 	src := e.src
 	src.Path = "linked/api"
-	_, err = e.a.removeWorktree(context.Background(), e.spaceID, e.space, src, "spaceman-kept")
+	_, err = e.a.removeWorktree(context.Background(), e.spaceID, e.space, src, "spaceman-kept", nil)
 	wantRefused(t, err, RefuseOutside)
 
 	// A locked worktree.

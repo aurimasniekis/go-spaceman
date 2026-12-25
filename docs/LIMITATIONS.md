@@ -646,6 +646,14 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   (SM-HUI-008, ADR-0050).
 
 ## Control and repositories
+- **A merged pull request vouches for a worktree only through events.** A worktree whose commits are on no remote branch is
+  removable when its HEAD is the head of a merged pull request (ADR-0107 decision 10), which SpaceMan knows only from a
+  subscription that delivers the pull request's `closed` event; without one it stays `unpushed`. GitHub only: another
+  forge has no such events here. The configured URL must name the repository as the events do (host, owner, name), so a
+  renamed repository or an SSH host alias gives no match. A worktree behind the merged head (say after "Update branch" on
+  GitHub) stays too. Merges are remembered for a year. A worktree that an older node agent refused after its merge was
+  recorded counts as refused (tried last, left out of the cleanup message) until it is removed or the refusal ages out. Simulated evidence only
+  (temporary repositories with a `refs/pull/<number>/head` ref); not run against GitHub.
 - **Repository reports follow events, not a clock.** The node reports a space's configured repositories (remote,
   default branch, last fetch, changes, unpushed commits, worktrees) when a repository is added or edited, when the node
   connects, when a run of the space ends and on **Sync now**; nothing polls idle spaces (SM-ARCH-004). A report can be

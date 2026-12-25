@@ -101,7 +101,7 @@ type Outcome struct {
 	Name      string    `json:"name" doc:"The worktree's folder name inside worktrees/"`
 	Status    string    `json:"status" enum:"pending,removed,refused,error" doc:"pending: queued, the node has not answered yet (ask again with command_id); removed: gone, the branch is kept; refused: nothing changed, see code; error: the node could not tell, nothing is known to be removed"`
 	Code      string    `json:"code,omitempty" doc:"The refusal code, verbatim: invalid, outside, not_worktree, locked, no_remote, fetch_failed, live_run, dirty, untracked, unpushed or git_error"`
-	Reason    string    `json:"reason,omitempty" doc:"Why, as the node (or central, for live_run) said it; untrusted text"`
+	Reason    string    `json:"reason,omitempty" doc:"Why, as the node (or central, for live_run) said it; for a removed worktree whose HEAD is on no remote branch, the merged pull request that allowed it; untrusted text"`
 	By        string    `json:"by,omitempty" enum:"node,central" doc:"Who decided: central refuses a worktree a live run holds before asking the node"`
 	Branch    string    `json:"branch,omitempty"`
 	Head      string    `json:"head,omitempty"`
@@ -173,7 +173,11 @@ func (svc *Service) Request(ctx context.Context, actor audit.Actor, spaceID, rep
 				Outcome: audit.OutcomeDenied, Details: map[string]any{"space_id": spaceID, "repo": rep.Path, "name": name, "code": CodeLiveRun, "run_id": holder}})
 			return err
 		}
-		p := proto.WorktreeRemovePayload{Repository: repos.Source(*rep), Name: name}
+		merged, _, err := mergedPulls(ctx, tx.Q, spaceID, rep.Url, head)
+		if err != nil {
+			return err
+		}
+		p := proto.WorktreeRemovePayload{Repository: repos.Source(*rep), Name: name, MergedPulls: merged}
 		if err := p.Validate(); err != nil {
 			return apperr.New(apperr.CodeInvalid, "%s", err.Error())
 		}

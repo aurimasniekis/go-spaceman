@@ -12,6 +12,19 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   drain, otherwise the same as `state`. `spaceman node list` shows it in the STATE column. `state` and `drain` are
   unchanged.
 
+### Changed
+
+- **Finished worktrees of squash-merged pull requests can be removed (ADR-0107 decision 10, security-relevant).** After a
+  squash or rebase merge with the branch deleted, the worktree's commits are on no branch of the remote, so every cleanup
+  refused it as `unpushed`. A worktree whose HEAD is exactly the head commit of a merged pull request of that repository now
+  counts as pushed, for one removal and for the prune. It takes two proofs: a pull request event the space received says it
+  was merged, and the repository's configured remote still names that commit as the pull request's head
+  (`refs/pull/<number>/head`). The result says why it was allowed. Without both proofs, with a commit on top, or for a pull
+  request closed without a merge, it still refuses, and so do all other checks. **Needs upgraded node agents**; older ones
+  keep refusing. The space needs a subscription that delivers its pull requests' `closed` events. Merges from before the
+  upgrade are known only for the last 72 hours; replay the subscription (without fresh items), after upgrading the node
+  agents, to add those the event stream still holds. Central migration 0084 (`merged_pull_requests`, rows kept for a year); no new node protocol minor.
+
 ### Fixed
 
 - **The node agent also asks the runner before it deletes an ended instance's folder (ADR-0126).** The deletion went by

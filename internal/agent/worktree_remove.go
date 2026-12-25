@@ -19,10 +19,10 @@ import (
 // Worktree removal (ADR-0107). Every removal of a worktree goes through removeWorktreeSafely, whatever asks for it (an
 // agent tool, the scheduled cleanup or the auto-prune of a finished task). It removes only what can be rebuilt from the
 // remote: a worktree of a configured repository, inside the space's worktrees folder, that no live or launching run
-// uses, with nothing changed or untracked, whose HEAD the remote has (checked after a fetch). Anything it can't be sure
-// of is refused: a failed fetch, a git error, a run whose work folder is not known. It never forces: git's own
-// "worktree remove" (which refuses an unclean or locked worktree by itself) followed by "worktree prune". The branch is
-// kept: removing a worktree deletes a checkout, never a ref.
+// uses, with nothing changed or untracked, whose HEAD the remote has (checked after a fetch), on a branch or as the head
+// of a merged pull request. Anything it can't be sure of is refused: a failed fetch, a git error, a run whose work folder
+// is not known. It never forces: git's own "worktree remove" (which refuses an unclean or locked worktree by itself)
+// followed by "worktree prune". The branch is kept: removing a worktree deletes a checkout, never a ref.
 
 // workdirFile holds a run's work folder (the space folder's real path joined with the folder the run works in), written
 // at launch under the space's worktree lock, so a removal knows which runs use which worktree. It survives an agent
@@ -40,7 +40,7 @@ const (
 	RefuseLiveRun     = "live_run"     // a live or launching run works in it, or a live run's work folder is not known
 	RefuseDirty       = "dirty"        // changed tracked files
 	RefuseUntracked   = "untracked"    // untracked files that are not ignored
-	RefuseUnpushed    = "unpushed"     // HEAD is not reachable from the remote's tracking refs, or there is no HEAD
+	RefuseUnpushed    = "unpushed"     // HEAD is on no branch of the remote and not a merged pull request's head, or there is no HEAD
 	RefuseGit         = "git_error"    // a git command failed, so the state is not known
 )
 
@@ -84,6 +84,10 @@ type removalHooks struct {
 	// only for the check and the mark, never across the slow checks or the removal: launches wait on it inside the
 	// space's guard lock, and must not wait for a big tree to be read.
 	claim func(ctx context.Context, dir string) (release func(), err error)
+	// merged, when set, is asked about a head that is on none of the remote's branches: it returns the number of the
+	// merged pull request whose head commit it is, by central's record and by the remote's own word, or an error that says
+	// why there is no such proof (errNoMergedPull: central named none). Any error refuses the removal as unpushed.
+	merged func(ctx context.Context, repoDir, head string) (number int64, err error)
 	// serial, when set, serializes the last re-check and the git worktree remove and prune with the repository's other
 	// removals (removals of one repository share a fetch, so they reach this step together); the result unlocks.
 	serial func(repoDir string) (unlock func())
@@ -94,6 +98,8 @@ type removedWorktree struct {
 	Path   string // relative to the space folder
 	Branch string // kept
 	Head   string
+	// Allowed says why HEAD counted as pushed when no branch of the remote has it; empty for the usual rule.
+	Allowed string
 }
 
 // removeWorktreeSafely removes one worktree, or refuses with a *WorktreeRefusal and leaves everything as it was.
@@ -157,7 +163,7 @@ func removeWorktreeSafely(ctx context.Context, g *projectGit, req worktreeRemova
 		return out, refuse(RefuseFetch, "fetch failed, so whether the remote has the work is not known: %s", truncateStr(err.Error(), 300))
 	}
 	for _, t := range tips {
-		if !isObjectID(t) {
+		if !proto.IsObjectID(t) {
 			return out, refuse(RefuseFetch, "the remote listed an invalid commit")
 		}
 	}
@@ -204,7 +210,19 @@ func removeWorktreeSafely(ctx context.Context, g *projectGit, req worktreeRemova
 		return out, refuse(RefuseGit, "git rev-list: %s", truncateStr(err.Error(), 300))
 	}
 	if strings.TrimSpace(ahead) != "" {
-		return out, refuse(RefuseUnpushed, "HEAD %s has commits the remote's branches do not have", short(head))
+		number, err := int64(0), errNoMergedPull
+		if h.merged != nil {
+			number, err = h.merged(ctx, repo, head)
+		}
+		switch {
+		case errors.Is(err, errNoMergedPull):
+			return out, refuse(RefuseUnpushed, "HEAD %s has commits the remote's branches do not have", short(head))
+		case err != nil:
+			return out, refuse(RefuseUnpushed, "HEAD %s has commits the remote's branches do not have, and it could not be confirmed as the head of a merged pull request: %s",
+				short(head), truncateStr(err.Error(), 300))
+		}
+		out.Allowed = fmt.Sprintf("no branch of the remote has HEAD %s, but it is exactly the head commit of the merged pull request #%d, which the remote keeps as %s",
+			short(head), number, pullHeadRef(number))
 	}
 	if h.serial != nil {
 		defer h.serial(repo)()
@@ -340,19 +358,6 @@ func firstPath(out string) string {
 		}
 	}
 	return ""
-}
-
-// isObjectID reports whether s is a full SHA-1 or SHA-256 object name.
-func isObjectID(s string) bool {
-	if len(s) != 40 && len(s) != 64 {
-		return false
-	}
-	for _, c := range s {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
 }
 
 // strictGit runs git for the removal's checks with what the repository's configuration must not change (strictOpts),
@@ -599,7 +604,8 @@ func within(p, base string) bool {
 // removeWorktree removes a worktree of a configured repository of the space (ADR-0107), through removeWorktreeSafely.
 // The fetch uses the repository's configured URL and SpaceMan key, never the URL in the repository's own
 // configuration, which agents can change.
-func (a *Agent) removeWorktree(ctx context.Context, spaceID, space string, src proto.RepoSource, name string) (removedWorktree, error) {
+// merged are the merged pull requests central knows with the worktree's HEAD (mergedPull checks them against the remote).
+func (a *Agent) removeWorktree(ctx context.Context, spaceID, space string, src proto.RepoSource, name string, merged []proto.MergedPull) (removedWorktree, error) {
 	g, err := newProjectGit()
 	if err != nil {
 		return removedWorktree{}, refuse(RefuseGit, "%s", err.Error())
@@ -617,7 +623,10 @@ func (a *Agent) removeWorktree(ctx context.Context, spaceID, space string, src p
 	}
 	serial := func(repoDir string) func() { return a.runLock("worktree-remove/" + spaceID + "/" + repoDir) }
 	out, err := removeWorktreeSafely(ctx, g, worktreeRemoval{Space: space, Repo: src.Path, Name: name}, removalHooks{
-		fetch:  fetch,
+		fetch: fetch,
+		merged: func(ctx context.Context, repoDir, head string) (int64, error) {
+			return mergedPull(ctx, g, repoDir, src, merged, head)
+		},
 		claim:  func(ctx context.Context, dir string) (func(), error) { return a.claimWorktree(ctx, spaceID, dir) },
 		serial: serial,
 	})

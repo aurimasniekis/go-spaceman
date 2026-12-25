@@ -164,7 +164,7 @@ func (a *Agent) removalTips(ctx context.Context, g *projectGit, spaceID, repoDir
 func (a *Agent) missingTips(ctx context.Context, g *projectGit, repoDir string, tips []string) bool {
 	want := map[string]bool{}
 	for _, t := range tips {
-		if !isObjectID(t) {
+		if !proto.IsObjectID(t) {
 			return false // refused by the removal anyway
 		}
 		want[t] = true
