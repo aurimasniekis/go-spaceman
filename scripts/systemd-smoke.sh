@@ -4,7 +4,8 @@
 #
 # Usage: scripts/systemd-smoke.sh [ARCHIVE]
 #   SM_SMOKE_HC=/path/to/hc (a static Linux herdr-core for the container's architecture) adds the checks that need a real
-#   core: check 9.
+#   core: check 9. SM_SMOKE_REQUIRE_HC=1 fails the run without one (CI sets it nightly and on manual runs). The last line
+#   says which it was. How to run it against a released version: site/development/testing.md.
 #   ARCHIVE is a spaceman_<version>_linux_<arch>.tar.gz for the Docker VM's architecture. Without it, the script builds
 #   one with scripts/release-build.sh into a temp dir (UI embedded when web/dist exists, otherwise ALLOW_NO_UI=1).
 #   SMOKE_ARCH=amd64|arm64 selects another architecture under Docker's emulation. On Docker Desktop 29.8 (arm64 Mac)
@@ -26,8 +27,9 @@
 #   8. the split (spaceman-runner.service and the agent's drop-in, ADR-0127), with a stand-in "hc" whose core fails at its
 #      first start and leaves a detached process behind: the failed runner leaves no process, the agent unit installs its
 #      helper as root and waits for the runner as its own user, and starts even when that install fails
-#   9. with SM_SMOKE_HC: a program in the runner keeps running over an agent restart, an agent stop and a core crash, and
-#      stopping the runner ends it and the agent
+#   9. with SM_SMOKE_HC: a program in the runner keeps running over an agent restart, an agent stop and a core crash, the
+#      runner brings the core back without restarting itself, and stopping the runner ends the program, the agent, the core
+#      and its holder
 #
 # Container settings, chosen as the least privilege that works on Docker Desktop 29.8 (cgroup v2, linux VM):
 #   --cgroupns=private --cap-add SYS_ADMIN, and PID 1 is `sh -c 'mount -o remount,rw /sys/fs/cgroup; exec /sbin/init'`.
@@ -46,6 +48,13 @@ set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 archive=${1:-}
+if [[ -n ${SM_SMOKE_HC:-} ]]; then
+  [[ -f $SM_SMOKE_HC ]] || { echo "FAIL: SM_SMOKE_HC: no file at '$SM_SMOKE_HC'" >&2; exit 1; }
+elif [[ ${SM_SMOKE_REQUIRE_HC:-} == 1 ]]; then
+  echo "FAIL: SM_SMOKE_REQUIRE_HC=1 and SM_SMOKE_HC is empty: a real herdr-core is required" >&2
+  exit 1
+fi
+mode="without a real herdr-core: check 9 skipped"
 
 # Debian 13 (trixie), pinned by index digest (docker buildx imagetools inspect debian:trixie, 2026-11-03).
 base_image=docker.io/library/debian:trixie@sha256:2dc419c6d7fe3dad0a2f9fd469c34cc90b0f9ba642d8fde837fe3d7d34a0e7f1
@@ -64,7 +73,7 @@ cleanup() {
   fi
   if $built_image; then docker rmi "$tag" >/dev/null 2>&1 || true; fi
   rm -rf "$work"
-  if [[ $rc -eq 0 ]]; then echo "systemd smoke: PASS"; else echo "systemd smoke: FAIL" >&2; fi
+  if [[ $rc -eq 0 ]]; then echo "systemd smoke: PASS ($mode)"; else echo "systemd smoke: FAIL" >&2; fi
 }
 trap cleanup EXIT
 
@@ -355,18 +364,40 @@ in_c rm /usr/local/bin/hc
 docker cp "$(readlink -f "$SM_SMOKE_HC")" "$cid:/usr/local/bin/herdr-core" >/dev/null
 sh_c 'chown root:root /usr/local/bin/herdr-core && chmod 0755 /usr/local/bin/herdr-core && ln -s herdr-core /usr/local/bin/hc
 systemctl reset-failed'
-in_c systemctl start spaceman-agent
 # The session, socket and state directories the runner host gives hc with the example configuration.
 runner_hc() {
   in_c runuser -u spaceman-agent -- env HC_SESSION=spaceman HC_SOCKET=/run/spaceman-agent/hc.sock \
     XDG_STATE_HOME=/var/lib/spaceman-agent/hc/state XDG_CONFIG_HOME=/var/lib/spaceman-agent/hc/config \
     XDG_RUNTIME_DIR=/var/lib/spaceman-agent/hc/runtime hc "$@"
 }
-wait_for 30 runner_hc ls || fail "no core: $(in_c journalctl -u spaceman-runner -o cat --no-pager | tail -n 8)"
+# hc_pids [serve|hold] prints the PIDs of the core, of the holders, or without an argument of every herdr-core process.
+hc_pids() {
+  # shellcheck disable=SC2016 # expanded in the container
+  in_c sh -c 'for d in /proc/[0-9]*; do
+    case $(cat "$d/comm" 2>/dev/null) in herdr-core | hc) ;; *) continue ;; esac
+    [ -z "$0" ] || tr "\0" "\n" <"$d/cmdline" 2>/dev/null | grep -qx "$0" || continue
+    echo "${d#/proc/}"
+  done; true' "${1:-}"
+}
+in_runner_unit() { [[ $(in_c cat "/proc/$1/cgroup") == */spaceman-runner.service ]]; }
+# runner_logged MESSAGE counts the runner host's own journal lines with MESSAGE.
+runner_logged() { in_c journalctl -u spaceman-runner _COMM=spaceman-agent -o cat --no-pager | grep -c "$1" || true; }
+runner_said() { [[ $(runner_logged "$1") -gt $2 ]]; }
+runner_tail() { in_c journalctl -u spaceman-runner -o cat --no-pager | tail -n 8; }
+
+# No hc call before the runner says its core runs: a client call starts a core when there is none, outside the unit.
+started=$(runner_logged 'herdr-core is running')
+in_c systemctl start spaceman-agent
+wait_for 30 runner_said 'herdr-core is running' "$started" || fail "the runner started no core: $(runner_tail)"
+core=$(hc_pids serve)
+[[ $core =~ ^[0-9]+$ ]] || fail "want one core process, got '$core'"
+in_runner_unit "$core" || fail "the core is not in the runner's unit: $(in_c cat "/proc/$core/cgroup")"
 runner_hc run --bg --name smoke --cwd /var/lib/spaceman-agent -- sleep 4242 >/dev/null
 program=$(running "sleep 4242 ")
-[[ -n $program ]] || fail "the smoke program did not start"
+[[ $program =~ ^[0-9]+$ ]] || fail "want one smoke program, got '$program'"
+in_runner_unit "$program" || fail "the program is not in the runner's unit: $(in_c cat "/proc/$program/cgroup")"
 alive() { [[ $(running "sleep 4242 ") == "$program" ]]; }
+echo "core $core and program $program run in spaceman-runner.service"
 
 step "split: the program survives an agent restart, an agent stop and a core crash"
 runner_pid=$(in_c systemctl show -P MainPID spaceman-runner)
@@ -377,22 +408,35 @@ alive || fail "lost when the agent stopped"
 in_c test -S /run/spaceman-agent/hc.sock || fail "the sockets went away with the agent"
 in_c systemctl start spaceman-agent
 [[ $(in_c systemctl is-active spaceman-agent) == active ]] || fail "the agent did not come back"
-# shellcheck disable=SC2016 # expanded in the container
-core=$(in_c sh -c 'for d in /proc/[0-9]*; do
-  case $(cat "$d/comm" 2>/dev/null) in herdr-core | hc) tr "\0" "\n" <"$d/cmdline" | grep -qx serve && echo "${d#/proc/}" ;; esac; done; true')
-[[ $core =~ ^[0-9]+$ ]] || fail "want one core process, got '$core'"
+[[ $(hc_pids serve) == "$core" ]] || fail "the core changed with the agent: '$(hc_pids serve)', was $core"
+back=$(runner_logged 'herdr-core is back')
 # The shell's kill: the image has no kill program (that is procps).
 # shellcheck disable=SC2016 # expanded in the container
 in_c sh -c 'kill -9 "$1"' _ "$core"
-sleep 3
-alive || fail "lost when the core crashed"
-wait_for 30 runner_hc ls || fail "the runner did not bring the core back"
+# No hc call until the runner is shown to have brought the core back: a client call would start one itself. So does the
+# program's holder, after about 3 s (docs/contracts/herdr-core.md S-12), but its core stays its child, while the
+# runner's "hc server start" leaves one that is not.
+wait_for 30 runner_said 'herdr-core is back' "$back" ||
+  fail "the runner did not bring the core back (core processes now: '$(hc_pids serve | tr '\n' ' ')'): $(runner_tail)"
+new_core=$(hc_pids serve)
+[[ $new_core =~ ^[0-9]+$ && $new_core != "$core" ]] || fail "want one new core process, got '$new_core' (was $core)"
+in_runner_unit "$new_core" || fail "the new core is not in the runner's unit: $(in_c cat "/proc/$new_core/cgroup")"
+parent=$(in_c sed -n 's/^PPid:[[:space:]]*//p' "/proc/$new_core/status")
+holders=$(hc_pids hold)
+[[ -n $holders ]] || fail "no holder"
+if grep -qx "$parent" <<<"$holders"; then fail "the holder started the new core (parent $parent), not the runner"; fi
 [[ $(in_c systemctl show -P MainPID spaceman-runner) == "$runner_pid" ]] || fail "the runner host restarted"
+alive || fail "lost when the core crashed"
+listed=$(runner_hc ls)
+[[ $listed == *'"name":"smoke","state":"live"'* ]] || fail "the new core does not list the program as live: $listed"
+echo "core $core killed; the runner (PID $runner_pid, not restarted) brought back core $new_core (parent $parent)"
 echo "same program, PID $program"
 
-step "split: stopping the runner ends the program and the agent"
+step "split: stopping the runner ends the program, the agent, the core and its holder"
 in_c systemctl stop spaceman-runner
 [[ -z $(running "sleep 4242 ") ]] || fail "the program outlived the runner"
+left=$(hc_pids)
+[[ -z $left ]] || fail "herdr-core processes left after the stop: $(tr '\n' ' ' <<<"$left")"
 [[ $(in_c systemctl is-active spaceman-agent || true) == inactive ]] || fail "the agent is still active"
-echo "gone; agent inactive"
-
+echo "gone; no herdr-core process; agent inactive"
+mode="with a real herdr-core"

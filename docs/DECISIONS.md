@@ -6484,9 +6484,9 @@
   until the old reset, and then resumed the replaced instance's old session. Now:
   - A newer control run replaces a parked one only once the node has reported it running. An accepted launch can still
     fail on the node (credentials, harness, workspace) or be stopped before it starts, and the parked control then keeps
-    its wait. Both set the run's `started_at` in the report that ends it, so "has run" is: a `started_at`, not ended as
-    "stopped before start", and, when failed, started before it ended. A run whose only report is a failure therefore
-    never counts.
+    its wait. Both set the run's `started_at` in the report that ends it, so "has run" is: a `started_at` earlier than its
+    end, however it ended; with both set by one report, not failed and not ended as "stopped before start" or
+    `planned_restart` (a restart of a run still starting). A run whose only report is a failure therefore never counts.
   - The report that first shows such a run running cancels the older control waits as `superseded`, ending a switch tied
     to one and auditing each as the system.
   - A due wait whose space has a newer control run that is live but has not run is put off (`control_starting`), also
@@ -8922,7 +8922,8 @@
      spaces, and an operator who turned automation off keeps it off.
   5. **Gateway runs are untouched.** A Harbor Pilot run's account is the gateway's: no hold, no move, no message.
   6. **Who is told.** Control gets one message per run and class when the run stays where it is (with the class, what
-     it means, why it wasn't moved, and when the hold ends), and one per switch when a moved run continues on the new
+     it means, why it wasn't moved, and when the hold ends; a run a node drain or a planned restart has a wait for is
+     instead said to come back by itself), and one per switch when a moved run continues on the new
      account. When the account is held and the run could not move, the space's people get one informational human
      action per account, class and day (reserved dedup namespace `account-failure:`), saying how to fix it and when the
      hold expires on its own. Control's own refusal is told to the people, not to control. No message carries a secret,

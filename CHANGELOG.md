@@ -9,8 +9,14 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 ### Fixed
 
 - `scripts/systemd-smoke.sh` with `SM_SMOKE_HC` stopped at its core-crash check, because the test container has no
-  `kill` program. CI now runs both deploy smoke scripts with a real herdr-core nightly and on manual runs. No change to
-  the released binaries or units.
+  `kill` program. Its core-crash check now proves that the runner host brought the core back, which it did not before.
+  CI runs both deploy smoke scripts with a real herdr-core nightly and on manual runs, and fails there without one. No
+  change to the released binaries or units.
+- **A replacement control that never started no longer ends a parked control's wait (ADR-0079).** "Restart now" on a
+  replacement that was still starting counted it as having run, so the parked session was lost if the relaunch failed
+  too. A control that ran, was lost and then stopped now counts as having run.
+- **Control is no longer told that a refused run stays idle when a node drain or a restart brings it back (ADR-0111).**
+  The message says the run restarts by itself, and no longer suggests relaunching it.
 
 ## [0.1.31] - 2026-12-23
 

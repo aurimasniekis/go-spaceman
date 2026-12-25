@@ -451,3 +451,23 @@ func TestFailureVerificationRequiredTellsControl(t *testing.T) {
 		t.Fatal("verification_required held or moved")
 	}
 }
+
+// The report that carries the failure class can also be the one that parks the run on a draining node: control is told
+// after the park, so it sees that the run comes back.
+func TestAccountFailureToldAfterDrainPark(t *testing.T) {
+	e := newFailEnv(t)
+	parked := false
+	e.svc.opts.OnAccountFailureTx = func(ctx context.Context, tx *store.Tx, ev AccountFailureEvent) error {
+		w, err := tx.Q.GetLimitWaitByRun(ctx, ev.Run.ID)
+		parked = err == nil && w.State == WaitWaiting
+		return nil
+	}
+	e.budget = -1 // no switch, so control is told at once
+	e.running("run_w", "worker", 2)
+	e.freport("run_w", "working", 2, "", false)
+	e.drain(DrainPark)
+	e.freport("run_w", "error", 3, "authentication_failed", false)
+	if e.stops("run_w") != 1 || !parked {
+		t.Fatalf("%d stops, parked when told: %v", e.stops("run_w"), parked)
+	}
+}
