@@ -56,8 +56,14 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   the node's journal and central, so a run wrongly recorded as ended could have lost its folder under its program. The
   node now keeps the folder of every run that the runner lists with a live program, and every folder while the runner
   or the journal can't answer. A live program of this agent that the journal ties to no instance keeps its space's
-  folders. This is a second safeguard: it covers only what the runner lists, not a program on a herdr-core the node no
-  longer reaches. Upgrade the node agent.
+  folders. This is a second safeguard: the runner lists only the programs of the core the node is connected to (see the
+  next entry for runs of another core). Upgrade the node agent.
+- **The node agent keeps the folder of a run that was on another herdr-core (ADR-0126).** When a core with another ID
+  takes over, for example after `runner.session` or `runner.socket` changed while the old core kept running, the old
+  core's programs may run on although the new core doesn't list them: their runs are marked lost, and the deletion would
+  then have taken their folders. A run of another core whose end that core never reported now keeps its instance's folder
+  for as long as the node's journal keeps ended runs (`journal_retention`, 30 days by default), and the pass logs a
+  warning. Stop any program still running on the old core. Upgrade the node agent.
 - `scripts/systemd-smoke.sh` with `SM_SMOKE_HC` stopped at its core-crash check, because the test container has no
   `kill` program. Its core-crash check now proves that the runner host brought the core back, which it did not before.
   CI runs both deploy smoke scripts with a real herdr-core nightly and on manual runs, and fails there without one. No
