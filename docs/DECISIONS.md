@@ -9965,6 +9965,25 @@
   or need privileges the unit doesn't have. It compares the core, not the holder that starts the programs: a holder that an
   outside core started stays outside, and keeps taking new runs, after the warning cleared with a core inside. Where the cgroups can't be read or compared (another PID namespace), the host
   says so at info level and the agent reports nothing.
+- **Note, 2026-12-25: a run stopped in its first turn keeps its conversation.** The first real drain with park interrupted
+  a worker in the middle of a command at the deadline, and it came back without its conversation. The park kept a session only for
+  a run that had finished a turn, and a worker does its whole task in its first one. That rule assumed the harness saves nothing
+  before a turn ends, which is wrong (harnesses.md, "`--resume` of a session killed in its first turn").
+  - A planned restart, a drain's park and the resume after an agent restart (ADR-0098) now resume the run's session once its
+    program has reported a status. One that never did never got to its prompt. A resume that fails anyway ends at once and gets
+    ADR-0079's one fresh retry, so a wrong guess costs one launch, not the work.
+  - Codex names its session itself, and the node never read that name, so no Codex run could be resumed, idle or not. The node
+    now reads it from the run's rollout files (the earliest one since the launch that is no sub-agent's and no `codex exec`'s). A
+    name first reported with the run's end still reaches its wait.
+  - A run that does come back without its conversation is told that earlier work may be in its worktree, and control is
+    told that the conversation is gone and why. The event said "fresh" only after a relocation before.
+  - Unchanged: a run parked at a usage limit in its first turn without an account switch, and a control the supervisor starts
+    again, still resume only after a finished turn.
+  - **Tests:** `internal/app` `TestParkedByForceResumesTheConversation`; `internal/fleet`
+    `TestDrainParkByForceKeepsTheConversation`, `TestDrainParkSessionAtTheEnd`, `TestPlannedRestartDeadline`,
+    `TestRestartSessionAndPrompt`; `internal/agent` `TestCodexSession`; `internal/control` `TestPlannedRestartNotices`.
+    Simulated, with a stand-in for the program. Claude Code's part is verified live against a scripted API; Codex's file
+    format is read from its source, not tried with a real Codex.
 - **Evidence so far:** spike S-9 in `docs/contracts/herdr-core.md` (hc 0.1.17 on Linux): programs survive a core restart and
   crash, and the restart and recreation of a separate agent container; the lease guard still ends them when the agent stays
   away. S-12 (T8) swapped the core from 0.1.17 to 0.1.23 under stub programs, which stayed live. CI runs the units under

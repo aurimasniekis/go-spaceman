@@ -34,6 +34,19 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **A run interrupted in its first turn keeps its conversation when it comes back (ADR-0127).** A drain with `park` or a restart
+  that interrupted a worker in the middle of its first turn brought it back in a new session with its original prompt: SpaceMan
+  resumed a session only after a finished turn, and a worker does its whole task in one. Runs stopped by a drain, a restart or
+  a restart of the node agent now resume their conversation. For Claude Code this works with central upgraded alone.
+- **Codex runs can be resumed (ADR-0127).** The node never learned a Codex run's session ID, so a Codex run always came back
+  in a new session. It now reads the ID from the session files Codex writes. Needs upgraded node agents, and only runs
+  started or still working after the upgrade have one. Not yet tried with a real Codex.
+- **A run that comes back without its conversation is told so, and so is control.** Its prompt says that earlier work may be in
+  its worktree, and control's message says that the conversation is gone and why. Central's log line "parked run resumed" said
+  `fresh: false` for such a run; `fresh` is now right, and `relocated` says whether the space moved node. Works with central
+  upgraded alone.
+- The node agent's log line "input not delivered" now has a `cause` when the refusal is `send failed`: a fixed name or
+  herdr-core's error kind. Such a message notice was not lost before either: it is sent again.
 - **Hardening of the check for pushed work (ADR-0107, security-relevant).** When the node asks a repository's configured
   URL what the remote holds (worktree removal and prune, the merged pull request check and the repository report), only
   the node's own Git configuration applies, no longer the repository's; the configuration check refuses more connection

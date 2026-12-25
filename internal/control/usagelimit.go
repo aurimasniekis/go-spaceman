@@ -113,7 +113,7 @@ func (sv *Supervisor) OnLimitWaitTx(ctx context.Context, tx *store.Tx, ev fleet.
 			key, subject = "limit-wait-resumed:"+w.ID, fmt.Sprintf("%s run resumed after an agent restart", w.Role)
 			how := "with its session, in the same worktree"
 			if ev.Fresh {
-				how = "in a fresh session (the space moved to another node), with its original prompt"
+				how = freshHow(ev)
 			}
 			body = fmt.Sprintf("Run %s (%s, %s) was stopped by an agent restart and resumed as run %s on the same instance, %s.%s Don't relaunch it.",
 				w.RunID, w.RunKind, w.Role, ev.NewRunID, how, taskNow(task, ev.NewRunID))
@@ -137,8 +137,12 @@ func (sv *Supervisor) OnLimitWaitTx(ctx context.Context, tx *store.Tx, ev fleet.
 		switch ev.Change {
 		case fleet.LimitWaitResumed:
 			key, subject = "limit-wait-resumed:"+w.ID, fmt.Sprintf("%s run restarted (operator restart or node drain)", w.Role)
-			body = fmt.Sprintf("An operator's restart or node drain stopped run %s (%s, %s); it continues as run %s on the same instance and worktree, with its session "+
-				"if it had one to resume.%s Don't relaunch or reassign it.", w.RunID, w.RunKind, w.Role, ev.NewRunID, taskNow(task, ev.NewRunID))
+			how := "with its session"
+			if ev.Fresh {
+				how = freshHow(ev)
+			}
+			body = fmt.Sprintf("An operator's restart or node drain stopped run %s (%s, %s); it continues as run %s on the same instance and worktree, %s.%s "+
+				"Don't relaunch or reassign it.", w.RunID, w.RunKind, w.Role, ev.NewRunID, how, taskNow(task, ev.NewRunID))
 		case fleet.LimitWaitReleased:
 			key, subject = "limit-wait-released:"+w.ID, fmt.Sprintf("%s run given up after a planned restart", w.Role)
 			body = fmt.Sprintf("Run %s (%s, %s) was stopped by an operator's restart or node drain and was not resumed; SpaceMan gave up on it (%s).%s",
@@ -239,16 +243,20 @@ func (sv *Supervisor) OnLimitWaitTx(ctx context.Context, tx *store.Tx, ev fleet.
 				accountName(ctx, tx, sw.ToAccountID), how, taskNow(task, ev.NewRunID), sw.ID)
 			break
 		}
-		if !ev.FirstResume && !ev.Fresh {
+		if !ev.FirstResume && !ev.Relocated {
 			return nil
 		}
 		key, subject = "limit-wait-resumed:"+w.ID, fmt.Sprintf("%s run resumed after its usage limit", w.Role)
 		body = fmt.Sprintf("Run %s (%s, %s), parked at its usage limit, was resumed as run %s on the same instance with its session.%s",
 			w.RunID, w.RunKind, w.Role, ev.NewRunID, taskNow(task, ev.NewRunID))
 		if ev.Fresh {
-			body = fmt.Sprintf("Run %s (%s, %s), parked at its usage limit, was resumed as run %s in a fresh session: the space moved to another node "+
-				"since, so its conversation could not be carried over. It was given its original prompt again and works from the workspace's state.%s",
-				w.RunID, w.RunKind, w.Role, ev.NewRunID, taskNow(task, ev.NewRunID))
+			why := "it had no finished turn, so SpaceMan kept no session to resume"
+			if ev.Relocated {
+				why = "the space moved to another node since, so its conversation could not be carried over"
+			}
+			body = fmt.Sprintf("Run %s (%s, %s), parked at its usage limit, was resumed as run %s in a fresh session: %s. "+
+				"It was given its original prompt again and works from the workspace's state.%s",
+				w.RunID, w.RunKind, w.Role, ev.NewRunID, why, taskNow(task, ev.NewRunID))
 		}
 	case fleet.LimitWaitReleased:
 		key, subject = "limit-wait-released:"+w.ID, fmt.Sprintf("%s run given up at its usage limit", w.Role)
@@ -270,6 +278,15 @@ func (sv *Supervisor) OnLimitWaitTx(ctx context.Context, tx *store.Tx, ev fleet.
 	}
 	_, err := sv.msgs.NotifyControlTx(ctx, tx, w.SpaceID, key, subject, body)
 	return err
+}
+
+// freshHow words how a run that SpaceMan or an agent restart stopped came back without its conversation.
+func freshHow(ev fleet.LimitWaitEvent) string {
+	why := "there was no conversation to resume, or resuming it failed"
+	if ev.Relocated {
+		why = "the space moved to another node"
+	}
+	return "in a fresh session WITHOUT its earlier conversation (" + why + "): it got its original prompt again and was told to look for earlier work in its worktree"
 }
 
 // accountName names an account for control (its name, never a secret); its ID when it is gone.

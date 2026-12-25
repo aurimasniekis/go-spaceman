@@ -887,6 +887,18 @@ func resumableSession(ctx context.Context, q *db.Queries, r db.Run) (string, err
 	return r.SessionID, nil
 }
 
+// interruptedSession is the session a run resumes that SpaceMan or a restart of the node's agent stopped, maybe in the
+// middle of a turn: resumableSession's or, before the run's first finished turn, the run's own once its program had
+// reported a status. A worker does its whole task in its first turn, and the harness saves the conversation as it goes, not at
+// the turn's end. A program that never reported one never got to its prompt, so there is no conversation. If the session
+// can't be resumed after all, the resumed run ends at once and starts over in a fresh one (resumeFailedTx).
+func interruptedSession(ctx context.Context, q *db.Queries, r db.Run) (string, error) {
+	if s, err := resumableSession(ctx, q, r); err != nil || s != "" || r.Status == "" {
+		return s, err
+	}
+	return r.SessionID, nil
+}
+
 // limitSwitchSession is the session a usage-limit switch resumes: resumableSession's, or the run's own when it is a fresh
 // run, or a run itself resumed fresh (its wait had no session), whose first turn ended at the limit. The turn count only
 // moves on a finished turn, and a turn that ends in the limit error doesn't count, but the harness took the run's prompt,

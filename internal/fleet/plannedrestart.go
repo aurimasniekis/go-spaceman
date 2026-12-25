@@ -245,7 +245,7 @@ func (svc *Service) parkRestartTx(ctx context.Context, tx *store.Tx, w *db.Limit
 	if finished {
 		return svc.giveUpRestartTx(ctx, tx, w, taskID, hasEnded)
 	}
-	if w.SessionID, err = resumableSession(ctx, tx.Q, r); err != nil {
+	if w.SessionID, err = interruptedSession(ctx, tx.Q, r); err != nil {
 		return err
 	}
 	if r.Kind != "control" {
@@ -382,7 +382,17 @@ func (svc *Service) restartEndTx(ctx context.Context, tx *store.Tx, r db.Run) (b
 	}
 	switch {
 	case !restartArmed(w):
-		if err := svc.deferWaitTx(ctx, tx, w, tx.Now, ""); err != nil {
+		if w.SessionID == "" {
+			// The run's last reports may name a session that wasn't known when it was parked: Codex tells it late.
+			if w.SessionID, err = interruptedSession(ctx, tx.Q, r); err != nil {
+				return false, err
+			}
+		}
+		if n, err := tx.Q.ParkPlannedRestart(ctx, db.ParkPlannedRestartParams{SessionID: w.SessionID, TaskID: w.TaskID, ResumeAt: tx.NowMicros(),
+			ReleaseAt: w.ReleaseAt, Now: tx.NowMicros(), ID: w.ID, Version: w.Version}); err != nil || n == 0 {
+			return true, err
+		}
+		if err := svc.record(ctx, tx, w.SpaceID, "limit_wait", w.ID, "updated", w.Version+1); err != nil {
 			return false, err
 		}
 		tx.AfterCommit(svc.wakeDeadlines)

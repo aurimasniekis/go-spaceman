@@ -285,7 +285,8 @@ func TestRestartStableReset(t *testing.T) {
 }
 
 // A second restart keeps the original prompt for a later fresh session, and a resumed run restarted before its first turn
-// keeps the session; a first run that never finished a turn has none to resume. A diagnostic run is resumed too.
+// keeps the session, as does a run stopped in the middle of its first turn; one whose program never reported a status has none
+// to resume. A diagnostic run is resumed too.
 func TestRestartSessionAndPrompt(t *testing.T) {
 	e := newParkEnv(t)
 	e.running("run_w", "worker", "running", 1)
@@ -302,12 +303,21 @@ func TestRestartSessionAndPrompt(t *testing.T) {
 		t.Fatalf("launch_json %s", w.LaunchJson)
 	}
 
+	m := newParkEnv(t)
+	m.running("run_w", "worker", "running", 0)
+	m.task("tsk_1", "run_w", "running")
+	m.status("run_w", "working", 0)
+	m.end("run_w", proto.RunExited, EndStoppedByRestart)
+	if w := m.waitOf("run_w"); w.SessionID != "ses_run_w" {
+		t.Fatalf("a run stopped in its first turn lost its session: %+v", w)
+	}
+
 	f := newParkEnv(t)
 	f.running("run_w", "worker", "running", 0)
 	f.task("tsk_1", "run_w", "running")
 	f.end("run_w", proto.RunExited, EndStoppedByRestart)
 	if w := f.waitOf("run_w"); w.SessionID != "" {
-		t.Fatalf("a run that finished no turn kept session %q", w.SessionID)
+		t.Fatalf("a run that never got to its prompt kept session %q", w.SessionID)
 	}
 	f.clk.Advance(time.Minute)
 	f.due()

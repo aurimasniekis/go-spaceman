@@ -110,6 +110,9 @@
   after the first refresh. The copy stays on the node (0600, readable by the agent's user and root) and is not removed
   when the account is deleted. A real ChatGPT login has not been used: the layout was verified with codex-cli 0.166.0
   using an API-key file (ADR-0053, SM-ACCT-002).
+- **Resuming a Codex run is not verified with a real Codex.** The node reads the session ID from the rollout file whose format was
+  read from Codex's source (`docs/contracts/harnesses.md`). If a version writes it differently, the run comes back in a fresh
+  session and is told so.
 - **No real Codex run on an OpenAI account yet.** There is no Codex or OpenAI credential to run with. Real codex-cli
   0.166.0 runs through SpaceMan were made only against Harbor Pilot `serve --demo` with synthetic upstreams
   (`TestRealHarborPilotGatewayRuns`, 2026-11-08). They show the launch through the shim, a model turn and a second
