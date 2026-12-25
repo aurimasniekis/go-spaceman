@@ -60,6 +60,9 @@ over several passes. The node asks central about each folder first. Kept, whatev
 
 - instances with a program still running on the node, whatever is recorded about its run, and every folder while the
   node can't tell which programs are running;
+- instances with a run that was on another herdr-core than the one the node uses now (another core ID), unless that core
+  reported that the run ended: its program may still be running there. This lasts as long as the node's journal keeps
+  ended runs (`journal_retention`, 30 days by default);
 - instances that may run again: a live run, a usage-limit wait, an account switch, a relocation of the space, an open
   knowledge-base session, control, a dream's own instance, or a run that holds an unfinished task;
 - instances with a transcript or recording central has not stored in full, a session with transcripts in two project

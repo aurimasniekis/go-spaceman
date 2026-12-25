@@ -30,6 +30,10 @@ import (
 // run whose program the runner still has live, whatever the journal says of the run, and a runner that can't answer
 // keeps every folder. A live program of this agent that the journal ties to no instance keeps its space's folders.
 //
+// The runner lists only the programs of the core the node is connected to. After a core with another ID took over (another
+// session or socket, say), the old core's programs may still run unlisted, so a run of another core keeps its folder
+// unless that core reported its end, for as long as the journal keeps an ended run.
+//
 // A folder is first renamed to .pruned-<id> beside the others (one step, so a launch never meets a half-deleted folder),
 // then deleted entry by entry on a thread with idle I/O priority, rate limited. Every step is relative to an open folder
 // handle and no symbolic link is followed: a link is removed, never what it points at. A pass that is interrupted leaves
@@ -73,6 +77,7 @@ const (
 	keepLive      = "live_program"   // the runner has a live program of a run the journal ended
 	keepNoRunner  = "no_runner"      // the runner or the journal can't say which programs are live
 	keepUnmatched = "unmatched"      // a live program of the space that no journaled instance accounts for
+	keepOtherCore = "other_core"     // a run of another core, which never reported its end: its program may still run
 	keepOther     = "other"
 )
 
@@ -205,21 +210,32 @@ func (a *Agent) pruneSpaceInstances(ctx context.Context, spaceID, workdir string
 		}
 		return
 	}
-	// What an interrupted pass set aside is finished first: it was already decided. A live program still holds it back.
-	aside = slices.DeleteFunc(aside, func(name string) bool {
-		if !live[strings.TrimPrefix(name, prunedPrefix)] {
-			return false
-		}
-		p.kept[keepLive]++
-		return true
-	})
-	a.deleteAside(ctx, log, root, aside, p)
-	left := func() int { return instancePruneFolders - p.folders }
 	runs, err := a.j.runs(ctx, false)
 	if err != nil {
 		p.failed++
 		return
 	}
+	elsewhere := map[string]bool{} // instances with a run that may still be running on another core
+	for _, r := range runs {
+		if a.mayRunOnOtherCore(r.CoreID, r.Reason, r.ExitCode != nil, r.UpdatedAt) {
+			elsewhere[r.InstanceID] = true
+		}
+	}
+	// What an interrupted pass set aside is finished first: it was already decided. A program that may be live still
+	// holds it back.
+	aside = slices.DeleteFunc(aside, func(name string) bool {
+		switch id := strings.TrimPrefix(name, prunedPrefix); {
+		case live[id]:
+			p.kept[keepLive]++
+		case elsewhere[id]:
+			p.kept[keepOtherCore]++
+		default:
+			return false
+		}
+		return true
+	})
+	a.deleteAside(ctx, log, root, aside, p)
+	left := func() int { return instancePruneFolders - p.folders }
 	cutoff := a.now().Add(-a.o.InstancePrune.Retention).UnixMicro()
 	busy := map[string]string{}
 	for _, r := range runs {
@@ -230,7 +246,12 @@ func (a *Agent) pruneSpaceInstances(ctx context.Context, spaceID, workdir string
 			busy[r.InstanceID] = proto.PruneKeepRecent
 		}
 	}
+	onOtherCore := 0
 	found = slices.DeleteFunc(found, func(id string) bool {
+		if busy[id] == "" && !live[id] && elsewhere[id] {
+			onOtherCore++
+			busy[id] = keepOtherCore
+		}
 		if busy[id] == "" && live[id] {
 			log.Warn("instance prune: folder kept, an ended run's program is still live", slog.String("instance.id", id))
 			busy[id] = keepLive
@@ -241,6 +262,10 @@ func (a *Agent) pruneSpaceInstances(ctx context.Context, spaceID, workdir string
 		}
 		return false
 	})
+	if onOtherCore > 0 {
+		log.Warn("instance prune: folders kept, their runs were on another herdr-core that did not report their end; "+
+			"stop any program still running there", slog.Int("folders", onOtherCore))
+	}
 	positions := map[string]map[string]int64{} // dream configuration → read positions
 	for batch := range slices.Chunk(found, proto.InstancePruneMax) {
 		if left() <= 0 || ctx.Err() != nil {
@@ -315,6 +340,22 @@ func (a *Agent) liveInstances(ctx context.Context, spaceID string) (live map[str
 		}
 	}
 	return live, unmatched, nil
+}
+
+// mayRunOnOtherCore reports whether a journaled run's program may still run where the runner's list doesn't show it: it
+// was started on another core than the one the node is connected to, and that core never reported it finished (an exit
+// code, or one of herdr-core's reasons). That the current core doesn't list it proves nothing. A run is held this way no
+// longer than the journal keeps an ended run, so a core that is gone for good doesn't keep its folders forever.
+func (a *Agent) mayRunOnOtherCore(coreID, reason string, exited bool, updatedAt int64) bool {
+	current := a.o.RunnerInfo.CoreID
+	if current == "" || coreID == "" || coreID == current || exited {
+		return false
+	}
+	switch reason {
+	case "exited", "killed", "signaled", "server_stop", "host_shutdown", "holder_lost", "stopped_by_restart":
+		return false
+	}
+	return updatedAt >= a.now().Add(-a.retention()).UnixMicro()
 }
 
 // openInstances opens spaces/<workdir>/instances, refusing a link at either level (openDir).
@@ -410,6 +451,8 @@ func (a *Agent) setInstanceAside(ctx context.Context, root *os.Root, spaceID str
 			return proto.PruneKeepRecent, nil
 		case a.recordingPending(r.id):
 			return keepRecording, nil
+		case a.mayRunOnOtherCore(r.coreID, r.reason, r.exited, r.updatedAt):
+			return keepOtherCore, nil
 		}
 	}
 	if pending {
@@ -567,14 +610,15 @@ func (m *memManager) unpublished(ctx context.Context, spaceID, instance string) 
 }
 
 type instanceRun struct {
-	id, state string
-	updatedAt int64
+	id, state, coreID, reason string
+	exited                    bool // the journal has an exit code
+	updatedAt                 int64
 }
 
 // instanceUse reads an instance's journaled runs and whether any of them has a transcript upload, a final usage report
 // or dream positions that are not finished.
 func (j *Journal) instanceUse(ctx context.Context, instanceID string) (runs []instanceRun, pending bool, err error) {
-	rows, err := j.s.ReadDB().QueryContext(ctx, `SELECT run_id, state, updated_at,
+	rows, err := j.s.ReadDB().QueryContext(ctx, `SELECT run_id, state, core_id, reason, exit_code IS NOT NULL, updated_at,
 		EXISTS (SELECT 1 FROM transcript_uploads t WHERE t.run_id = r.run_id AND t.done = 0)
 		OR EXISTS (SELECT 1 FROM usage_finals u WHERE u.run_id = r.run_id AND u.acked = 0)
 		OR EXISTS (SELECT 1 FROM dream_pending d WHERE d.run_id = r.run_id)
@@ -586,7 +630,7 @@ func (j *Journal) instanceUse(ctx context.Context, instanceID string) (runs []in
 	for rows.Next() {
 		var r instanceRun
 		var p bool
-		if err := rows.Scan(&r.id, &r.state, &r.updatedAt, &p); err != nil {
+		if err := rows.Scan(&r.id, &r.state, &r.coreID, &r.reason, &r.exited, &r.updatedAt, &p); err != nil {
 			return nil, false, err
 		}
 		runs, pending = append(runs, r), pending || p

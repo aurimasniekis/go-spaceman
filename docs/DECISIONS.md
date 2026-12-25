@@ -9887,6 +9887,11 @@
      a live program keeps the folder, whatever state the journal gives the run. A runner or journal that does not answer
      keeps every folder. A live program of this agent that the journal ties to no instance keeps the folders of the space
      in its `spaceman.space` label, or every folder when the label names no space. Both include what was set aside.
+   The runner lists only the connected core's programs (amended 2026-12-25): a run journaled with another core ID, whose
+   end that core never reported (no exit code and none of herdr-core's end reasons), keeps the folder too, also when it
+   was set aside, until the run is older than `journal_retention` (30 days by default), when the journal forgets it
+   anyway. A program still running on the old core after that is no longer protected. Evidence for when this happens:
+   docs/contracts/herdr-core.md S-14.
   5. **Fails closed.** No connection, no answer in 30 seconds, an older central, an error or any doubt keeps the folder.
      The next pass asks again.
   6. **Kept because the folder holds the only full copy:** a transcript over 64 MiB (central keeps only its start), Codex
