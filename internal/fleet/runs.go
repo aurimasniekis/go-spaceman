@@ -1143,6 +1143,7 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 			// When the run is parked depends on its limit (the limit-wait job's next due time).
 			tx.AfterCommit(svc.wakeDeadlines)
 		}
+		var refused *AccountFailureEvent // told once the run is parked, if this report parks it
 		if failureChanged {
 			// An account-level class holds the account and moves the run; one that ended cancels its move (ADR-0111).
 			fr := r
@@ -1150,9 +1151,11 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 				fr.SessionID = rep.SessionID
 			}
 			fr.Turn = max(fr.Turn, int64(min(rep.Turn, math.MaxInt64))) //nolint:gosec // saturated
-			if err := svc.accountFailureTx(ctx, tx, fr, r.Failure, failure, !ended(rep.State)); err != nil {
+			ev, err := svc.accountFailureTx(ctx, tx, fr, r.Failure, failure, !ended(rep.State))
+			if err != nil {
 				return err
 			}
+			refused = ev
 			if err := svc.runFailureTx(ctx, tx, r, failure); err != nil {
 				return err
 			}
@@ -1338,7 +1341,12 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 			if err := svc.switchAtIdleTx(ctx, tx, r.ID, rep.Status, rep.StatusKind); err != nil {
 				return err
 			}
-			return svc.switchBackAtIdleTx(ctx, tx, r.ID, rep.Status)
+			if err := svc.switchBackAtIdleTx(ctx, tx, r.ID, rep.Status); err != nil {
+				return err
+			}
+		}
+		if refused != nil {
+			return svc.tellAccountFailureTx(ctx, tx, *refused)
 		}
 		return nil
 	})

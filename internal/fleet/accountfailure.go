@@ -98,62 +98,63 @@ func switchDue(r db.Run, sw db.AccountSwitch) bool {
 
 // accountFailureTx runs in the report transaction after a run's stored failure class changed from prev to next. r is
 // the run with the report's session and turn. A new account class holds the account and decides a switch; a class that
-// ended cancels the switch it armed.
-func (svc *Service) accountFailureTx(ctx context.Context, tx *store.Tx, r db.Run, prev, next string, live bool) error {
+// ended cancels the switch it armed. It returns what to tell of a new account class (nil: nothing): the caller tells it
+// with tellAccountFailureTx once the report has parked what it parks, so the message knows whether the run comes back.
+func (svc *Service) accountFailureTx(ctx context.Context, tx *store.Tx, r db.Run, prev, next string, live bool) (*AccountFailureEvent, error) {
 	if !AccountFailureClass(next) {
 		if !AccountFailureClass(prev) {
-			return nil
+			return nil, nil
 		}
 		sw, err := tx.Q.GetPendingAccountSwitchByRun(ctx, r.ID)
 		if errors.Is(err, sql.ErrNoRows) || err == nil && sw.Cause != SwitchCauseAccountFailure {
-			return nil
+			return nil, nil
 		} else if err != nil {
-			return err
+			return nil, err
 		}
 		_, _, err = svc.moveSwitchTx(ctx, tx, sw, SwitchCancelled, SwitchFailureCleared, nil)
-		return err
+		return nil, err
 	}
 	if next == prev {
-		return nil
+		return nil, nil
 	}
 	scope, account, _, ok := limitScope(r, "")
 	if !ok || scope != LimitScopeAccount {
-		return nil // a gateway run, or a run with no account: nothing of ours refused it
+		return nil, nil // a gateway run, or a run with no account: nothing of ours refused it
 	}
 	// The run's own later turns are never evidence that the account works: a lost hook would make a failed turn look clean.
 	if err := tx.Q.SetRunAccountRefused(ctx, r.ID); err != nil {
-		return err
+		return nil, err
 	}
 	// A run another switch started that is refused before its first turn: that switch failed.
 	if sw, err := tx.Q.GetResumedAccountSwitchByNewRun(ctx, r.ID); err == nil {
 		if _, _, err := svc.moveSwitchTx(ctx, tx, sw, SwitchFailed, SwitchFailedAtOnce, nil); err != nil {
-			return err
+			return nil, err
 		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
-		return err
+		return nil, err
 	}
 	r.Failure = next
 	ev := AccountFailureEvent{Run: runFromRow(r), Class: next, AccountID: account}
 	ul := svc.ulSettings(ctx, tx.Q, r.SpaceID)
 	if !ul.Failover {
 		ev.Reason = SwitchFailoverOff
-		return svc.tellAccountFailureTx(ctx, tx, ev)
+		return &ev, nil
 	}
 	ends, err := svc.openFailureHoldTx(ctx, tx, r, account, next)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	ev.Held, ev.HoldEndsAt = true, ends
 	sw, reason, err := svc.armFailureSwitchTx(ctx, tx, r, account, next, ul, live)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if sw != nil {
 		out := accountSwitchFromRow(*sw)
 		ev.Switch = &out
 	}
 	ev.Reason = reason
-	return svc.tellAccountFailureTx(ctx, tx, ev)
+	return &ev, nil
 }
 
 func (svc *Service) tellAccountFailureTx(ctx context.Context, tx *store.Tx, ev AccountFailureEvent) error {
