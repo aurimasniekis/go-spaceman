@@ -87,8 +87,14 @@ func TestPrunePendingEnds(t *testing.T) {
 			t.Fatalf("command %s: %v", s, got)
 		}
 	}
+	// The window is 30 minutes long (written out, so that a change of the constant shows).
 	state("accepted")
-	f.clk.Advance(pendingRemovalWindow + time.Second)
+	f.clk.Advance(29 * time.Minute)
+	f.reportWith()
+	if got := f.candidateNames(0); len(got) != 0 {
+		t.Fatalf("accepted 29 minutes ago: %v", got)
+	}
+	f.clk.Advance(time.Minute + time.Second)
 	f.reportWith()
 	if got := f.candidateNames(0); len(got) != 1 {
 		t.Fatalf("accepted and never answered: %v", got)

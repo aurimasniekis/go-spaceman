@@ -534,7 +534,7 @@ func (a *Agent) capabilities(ctx context.Context) proto.Capabilities {
 		info.Version = v.Version()
 	}
 	if p, ok := a.o.Runner.(runner.Placed); ok && info.Error == "" {
-		info.Error = p.Problem()
+		info.Error = p.Problem(ctx)
 	}
 	c := proto.Capabilities{OS: runtime.GOOS, Arch: runtime.GOARCH, Runner: info, Features: []string{"lease-guard", "launch-shim", "recording.zstd"}}
 	for _, kind := range []string{harness.KindClaude, harness.KindCodex} {

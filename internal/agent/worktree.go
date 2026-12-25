@@ -1,14 +1,15 @@
 package agent
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,9 +19,11 @@ import (
 
 // prepareWorktree gives a writer its own git worktree (SM-REPO-002): space/worktrees/<branch>, a worktree of the
 // repository at space/<repo> on the branch (created from the base when it does not exist). An existing worktree of
-// that repository at that folder is reused. Nothing is ever reset, deleted, forced or pushed (SM-REPO-006), and git
-// runs with the node's own environment, so the node's git configuration and credentials are used, never replaced
-// (SM-REPO-005), with hooks and fsmonitor disabled. It returns the worktree folder.
+// that repository at that folder is reused while it is a checkout. When the folder is gone or empty, git's entry for that
+// one folder is dropped, if that loses nothing (dropGoneWorktree), and the worktree is checked out again. No file or
+// branch is ever reset, deleted, forced or pushed (SM-REPO-006), and git runs with the node's own environment, so the
+// node's git configuration and credentials are used, never replaced (SM-REPO-005), with hooks and fsmonitor disabled. It
+// returns the worktree folder.
 // worktreeDir is the folder of the worktree a launch uses: the branch's name in the space's worktrees folder.
 func worktreeDir(space string, w proto.Worktree) string {
 	return filepath.Join(space, "worktrees", strings.ReplaceAll(w.Branch, "/", "-"))
@@ -72,6 +75,10 @@ func prepareWorktree(ctx context.Context, space string, w proto.Worktree) (strin
 	if err := guard(); err != nil {
 		return "", fmt.Errorf("%s: %w", w.Repo, err)
 	}
+	// Before the listing is matched: with the worktrees folder deleted too, its real path would not be known.
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		return "", err
+	}
 	list, err := run("worktree", "list", "--porcelain")
 	if err != nil {
 		return "", err
@@ -80,17 +87,35 @@ func prepareWorktree(ctx context.Context, space string, w proto.Worktree) (strin
 	if r, err := filepath.EvalSymlinks(filepath.Dir(dir)); err == nil {
 		realDir = filepath.Join(r, filepath.Base(dir))
 	}
-	sc := bufio.NewScanner(strings.NewReader(list))
-	for sc.Scan() {
-		if p, ok := strings.CutPrefix(sc.Text(), "worktree "); ok && (p == dir || p == realDir) {
+	name := filepath.Base(dir)
+	repoRel := strings.TrimPrefix(filepath.ToSlash(filepath.Clean("/"+w.Repo)), "/")
+	if _, ok := findWorktreeEntry(list, dir, realDir); ok {
+		_, err := os.Lstat(filepath.Join(dir, ".git"))
+		switch {
+		case err == nil:
 			return dir, nil // already this repository's worktree: reuse it as it is
+		case !errors.Is(err, fs.ErrNotExist):
+			return "", fmt.Errorf("worktrees/%s can't be read, so whether it is a checkout is not known", name)
+		case !nothingAt(dir):
+			return "", fmt.Errorf("worktrees/%s has no .git file, so it is no checkout, and it is not an empty folder; SpaceMan does not overwrite it. Move what is needed out of it and delete it, then launch again", name)
 		}
+		if _, err := dropGoneWorktree(ctx, &projectGit{bin: git}, space, repoRel, name); err != nil {
+			var r *WorktreeRefusal
+			if errors.As(err, &r) {
+				err = errors.New(r.Reason)
+			}
+			return "", err
+		}
+	} else if !nothingAt(dir) {
+		return "", fmt.Errorf("worktrees/%s exists but is not a worktree of %s; SpaceMan does not overwrite it", name, w.Repo)
 	}
-	if _, err := os.Stat(dir); err == nil {
-		return "", fmt.Errorf("worktrees/%s exists but is not a worktree of %s; SpaceMan does not overwrite it", filepath.Base(dir), w.Repo)
-	}
-	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
-		return "", err
+	if at := goneHolder(repo, w.Branch); at != "" {
+		if filepath.Dir(at) == filepath.Dir(realDir) || filepath.Dir(at) == filepath.Dir(dir) {
+			return "", fmt.Errorf("git still has branch %s in worktrees/%s, but that folder is gone or is no checkout any more. If it was deleted, remove that worktree (spaceman_worktree_remove with repo %s and name %s; the branch is kept), then launch again. If it was moved, move it back",
+				w.Branch, filepath.Base(at), repoRel, filepath.Base(at))
+		}
+		return "", fmt.Errorf("git still has branch %s in a folder outside worktrees/ that is gone or is no checkout any more: \"git worktree list\" in %s shows it. If it was deleted, run \"git worktree remove <folder>\" there, then launch again. If it was moved, move it back",
+			w.Branch, repoRel)
 	}
 	if _, err := run("rev-parse", "--verify", "--quiet", "refs/heads/"+w.Branch); err == nil {
 		_, err = run("worktree", "add", dir, w.Branch)
@@ -102,4 +127,35 @@ func prepareWorktree(ctx context.Context, space string, w proto.Worktree) (strin
 	}
 	_, err = run("worktree", "add", "-b", w.Branch, dir, base)
 	return dir, err
+}
+
+// worktreeEntry is one worktree as "git worktree list --porcelain" shows it.
+type worktreeEntry struct {
+	path, head string
+	branch     string // without refs/heads/; empty when detached
+	detached   bool
+}
+
+// findWorktreeEntry returns the listed worktree at one of the paths.
+func findWorktreeEntry(list string, paths ...string) (worktreeEntry, bool) {
+	for block := range strings.SplitSeq(list, "\n\n") {
+		var e worktreeEntry
+		for line := range strings.SplitSeq(block, "\n") {
+			key, value, _ := strings.Cut(line, " ")
+			switch key {
+			case "worktree":
+				e.path = value
+			case "HEAD":
+				e.head = value
+			case "branch":
+				e.branch = strings.TrimPrefix(value, "refs/heads/")
+			case "detached":
+				e.detached = true
+			}
+		}
+		if slices.Contains(paths, e.path) {
+			return e, true
+		}
+	}
+	return worktreeEntry{}, false
 }

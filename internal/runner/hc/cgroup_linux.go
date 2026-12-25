@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strings"
 	"syscall"
 )
 
@@ -32,6 +33,14 @@ func (c *Client) peerPID() (int, error) {
 		return 0, errors.New("the process is not visible from here (another PID namespace)")
 	}
 	return int(cred.Pid), nil
+}
+
+func procArgs(pid int) ([]string, error) {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+	if err != nil {
+		return nil, err
+	}
+	return strings.Split(strings.TrimSuffix(string(b), "\x00"), "\x00"), nil
 }
 
 func procCgroup(pid int) (string, error) {

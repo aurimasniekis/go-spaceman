@@ -13,8 +13,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   unchanged.
 - **A herdr-core outside the runner host's unit is reported (ADR-0127).** After `hc server restart` run by hand, the core
   runs outside the unit's sandbox and limits, and new runs can too, depending on which holder starts them. The runner host
-  now logs a warning, and the **Nodes** page shows the node's runner in red. Nothing is stopped or moved. Only the core is
-  checked: a holder left outside can still take new runs while the warning is gone, until the runner host is restarted. The red runner needs an upgraded node agent only; the warning
+  now logs a warning, and the **Nodes** page shows the node's runner in red. Nothing is stopped or moved. The holder that
+  starts new runs is checked too, so one that the outside core started is still reported after a core inside the unit is
+  back. The red runner needs an upgraded node agent only; the warning
   in the runner host's log starts when the runner host is restarted, which ends the node's runs, so it can wait.
   [Node operations](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/nodes.md#restarts) no longer
   calls `hc server restart` harmless there and says what to do instead.
@@ -39,6 +40,20 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   not go into the dialog. The node reads the screen of every run it finds running at start, and until it has, safe input
   to that run is refused as busy and sent later. This takes about 10 seconds; after repeated failed reads the hold ends.
   A person's input and a takeover work as before. Upgrade the node agent.
+- **A relaunch after a deleted worktree folder gets a checkout again.** The node reused git's entry for the folder
+  without looking whether the folder was there, so the run started with nothing checked out. It now drops that one entry
+  and checks the branch out again, also when the earlier bug left an empty folder there. A folder moved by hand looks
+  deleted, so the entry stays and the launch fails with a reason when the entry is locked, has staged changes, a merge,
+  rebase, cherry-pick, revert or bisect in progress or a commit on no branch or tag, or when SpaceMan can't be sure. A
+  folder with files but without its `.git` file fails the launch too, where it was used as it was. Needs upgraded node
+  agents.
+- **A deleted worktree that still holds a branch no longer blocks it for good.** A launch on that branch now says which
+  worktree it is, that its folder is gone and what to do. Removing that worktree through SpaceMan drops git's entry, by the
+  same rules as above; before, the answer was `removed` while the entry stayed. Needs upgraded node agents.
+- **Removing a worktree no longer runs `git worktree prune`.** The prune also dropped git's entry (index, detached
+  commits) of another worktree that had been moved by hand. Stale entries of worktrees deleted by hand now stay until they
+  are removed or git prunes them itself. The check of a knowledge base proposal no longer runs it either. Needs upgraded
+  node agents.
 - **A run parked at a usage limit in its first turn keeps its conversation (ADR-0079).** Without an account switch, it came
   back in a new session with its original prompt. Control's message for a fresh session no longer says "it had no finished turn".
 - **A resumed run that crashes later is no longer taken for a failed resume (ADR-0079).** A worker that had worked for hours

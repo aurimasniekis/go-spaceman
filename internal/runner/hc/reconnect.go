@@ -35,7 +35,7 @@ type ReconnectOptions struct {
 	// CoreChanged, when set, is called once with ErrCoreChanged when another core answers. The Runner then gives up.
 	CoreChanged func(error)
 	// Problem, when set, says what is wrong with where the connected core runs, "" when nothing is (Runner.Problem).
-	Problem func(*Client) string
+	Problem func(context.Context, *Client) string
 	Log     *slog.Logger
 }
 
