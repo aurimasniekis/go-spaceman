@@ -7,7 +7,8 @@
 #   - with SM_GATE_SLOTS=1 a second run prints a waiting line and runs after the first;
 #   - a holder killed with kill -9 releases its slot;
 #   - race.sh stopped with TERM exits at once and stops every go test invocation (a fake GO);
-#   - race.sh exiting normally with RACE_OUT_DIR leaves no sampler sleep behind (a fake GO and sleep).
+#   - race.sh exiting normally with RACE_OUT_DIR leaves no sampler sleep behind (a fake GO and sleep);
+#   - internal/agent's shards deal out every top-level test once, and RACE_SCOPE=rest leaves the package out (a fake GO).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -118,6 +119,41 @@ if (( rc == 0 && elapsed <= 5 && sleeps >= 1 && alive == 0 )) && [[ "$out" == *"
   ok "race.sh exits at once with RACE_OUT_DIR: no sampler sleep left behind"
 else
   bad "race.sh normal exit: exit $rc after $elapsed s, $sleeps sampler sleep(s), $alive still running: $out"
+fi
+
+# internal/agent's shards: a fake go records each `go test` command line.
+cat >"$tmp/go-args" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+  list) printf 'github.com/aurimasniekis/go-spaceman/internal/%s\n' app agent x ;;
+  test) echo "$*" >>"$FAKE_GO_ARGS" ;;
+esac
+EOF
+chmod +x "$tmp/go-args"
+export FAKE_GO_ARGS="$tmp/args"
+: >"$FAKE_GO_ARGS"
+rc=0
+out=$(cd "$root" && GO="$tmp/go-args" RACE_SCOPE=agent RACE_AGENT_SHARDS=3 timeout 60 ./scripts/race.sh 2>&1) || rc=$?
+grep 'internal/agent$' "$FAKE_GO_ARGS" | grep -v -- ' -c ' >"$tmp/shards" || true
+grep -ho '^func Test[A-Za-z0-9_]*(t \*testing\.T)' "$root"/internal/agent/*_test.go | sed 's/^func //; s/(.*//' | sort -u >"$tmp/tests"
+sed -n 's/.* -run ^(\([^)]*\))\$ .*/\1/p' "$tmp/shards" | tr '|' '\n' | sort >"$tmp/run"
+sed -n 's/.* -skip ^(\([^)]*\))\$ .*/\1/p' "$tmp/shards" | tr '|' '\n' | sort >"$tmp/skip"
+# The -run lists are disjoint tests of the package, the last shard skips exactly those, and it keeps some for itself.
+if (( rc == 0 )) && [[ $(wc -l <"$tmp/shards") -eq 3 && -s "$tmp/run" && -z $(uniq -d "$tmp/run") ]] &&
+  cmp -s "$tmp/run" "$tmp/skip" && [[ -z $(comm -23 "$tmp/run" "$tmp/tests") && -n $(comm -13 "$tmp/run" "$tmp/tests") ]] &&
+  ! grep -q 'internal/app\|internal/x' "$FAKE_GO_ARGS"; then
+  ok "race.sh: internal/agent's shards run every test once"
+else
+  bad "race.sh agent shards: exit $rc: $out"
+fi
+: >"$FAKE_GO_ARGS"
+rc=0
+out=$(cd "$root" && GO="$tmp/go-args" RACE_SCOPE=rest RACE_APP_SPLIT=0 timeout 60 ./scripts/race.sh 2>&1) || rc=$?
+if (( rc == 0 )) && grep -q 'internal/app$' "$FAKE_GO_ARGS" && grep -q 'internal/x$' "$FAKE_GO_ARGS" &&
+  ! grep -q 'internal/agent' "$FAKE_GO_ARGS"; then
+  ok "race.sh RACE_SCOPE=rest: every package but internal/agent"
+else
+  bad "race.sh rest scope: exit $rc: $out"
 fi
 
 (( fails == 0 )) || { echo "$fails check(s) failed" >&2; exit 1; }
