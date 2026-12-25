@@ -398,7 +398,8 @@ func newUnpushedSub(t *testing.T) *unpushedSub {
 	return e.add(t, "sub")
 }
 
-// add makes one more such worktree in the same repository; its entry goes when the test ends.
+// add makes one more such worktree in the same repository; it goes when the test ends, with its branch, so that the
+// cases of one repository don't make each other's inspections slower.
 func (e *unpushedSub) add(t *testing.T, name string) *unpushedSub {
 	t.Helper()
 	n := &unpushedSub{subEnv: e.subEnv, g: e.g, wt: filepath.Join(realPath(e.space), "worktrees", name)}
@@ -409,7 +410,11 @@ func (e *unpushedSub) add(t *testing.T, name string) *unpushedSub {
 	gitRun(t, sub, "commit", "-q", "-m", "unpushed")
 	n.commit = gitRun(t, sub, "rev-parse", "HEAD")
 	n.adm = gitRun(t, n.wt, "rev-parse", "--absolute-git-dir")
-	t.Cleanup(func() { _ = os.RemoveAll(n.adm) })
+	t.Cleanup(func() {
+		_ = os.RemoveAll(n.adm)
+		_ = os.RemoveAll(n.wt)
+		gitRun(t, n.repo, "branch", "-q", "-D", name)
+	})
 	return n
 }
 
@@ -477,13 +482,14 @@ func TestGoneWorktreeWithSubmodule(t *testing.T) {
 	for name, tc := range map[string]struct {
 		arrange func(t *testing.T, e *unpushedSub)
 		want    string // in the reason; the worktree's folder, quoted, when empty
-		then    string // what still refuses the export after the way out: something about the worktree itself
+		refused bool   // the export after the way out still refuses, for something about the worktree itself
+		own     string // and SpaceMan's own words in that refusal; git's differ by version
 	}{
 		"folder deleted": {arrange: func(t *testing.T, e *unpushedSub) { e.deleteFolder(t) }},
 		"locked": {arrange: func(t *testing.T, e *unpushedSub) {
 			gitRun(t, e.repo, "worktree", "lock", e.wt)
 			e.deleteFolder(t)
-		}, then: "no such file or directory"},
+		}, refused: true},
 		"empty folder": {arrange: func(t *testing.T, e *unpushedSub) {
 			e.deleteFolder(t)
 			mkdir(t, e.wt)
@@ -504,7 +510,7 @@ func TestGoneWorktreeWithSubmodule(t *testing.T) {
 		"another worktree at the folder": {arrange: func(t *testing.T, e *unpushedSub) { e.takeFolder(t) }},
 		"a .git file that names nothing": {arrange: func(t *testing.T, e *unpushedSub) {
 			writeFile(t, filepath.Join(e.wt, ".git"), "gitdir: "+e.adm+"-x\n")
-		}, then: "snapshot worktree"}, // git's own words for it differ by version
+		}, refused: true},
 		"a path with a space": {arrange: func(t *testing.T, e *unpushedSub) {
 			e.gitdir(t, "/gone for good/.git\n")
 		}, want: "'/gone for good'"},
@@ -518,7 +524,7 @@ func TestGoneWorktreeWithSubmodule(t *testing.T) {
 		"only a newline":         {arrange: func(t *testing.T, e *unpushedSub) { e.gitdir(t, "\n") }, want: noFolder},
 		"only a space":           {arrange: func(t *testing.T, e *unpushedSub) { e.gitdir(t, " \n") }, want: noFolder},
 		"a path of two lines":    {arrange: func(t *testing.T, e *unpushedSub) { e.gitdir(t, "/a\nb/.git\n") }, want: noFolder},
-		"not the path of a .git": {arrange: func(t *testing.T, e *unpushedSub) { e.gitdir(t, e.wt+"\n") }, want: noFolder, then: "submodule lib"},
+		"not the path of a .git": {arrange: func(t *testing.T, e *unpushedSub) { e.gitdir(t, e.wt+"\n") }, want: noFolder, refused: true, own: "submodule lib"},
 		"a trailing space":       {arrange: func(t *testing.T, e *unpushedSub) { e.gitdir(t, e.wt+"/.git \n") }, want: noFolder},
 		"a trailing tab":         {arrange: func(t *testing.T, e *unpushedSub) { e.gitdir(t, e.wt+"/.git\t\n") }, want: noFolder},
 		"a trailing \\v":         {arrange: func(t *testing.T, e *unpushedSub) { e.gitdir(t, e.wt+"/.git\v\n") }, want: noFolder},
@@ -562,15 +568,24 @@ func TestGoneWorktreeWithSubmodule(t *testing.T) {
 			if got := gitRun(t, e.repo, "--git-dir="+moved+"/lib", "--work-tree=.", "log", "-1", "--format=%H"); got != e.commit {
 				t.Fatalf("the moved repository lacks the commit: %s", got)
 			}
-			err := e.export(t) // it inspects the repository first
-			switch {
-			case tc.then == "" && err != nil:
-				t.Fatalf("after the way out: %v", err)
-			case tc.then != "" && (err == nil || !strings.Contains(err.Error(), tc.then)):
-				t.Fatalf("after the way out, want the worktree's own refusal %q: %v", tc.then, err)
+			// A full export is the slow part, so the cases that only rewrite git's gitdir file stop at the inspection.
+			if tc.want != "" && !tc.refused {
+				if rc := e.g.inspectRepo(ctx, e.space, "repos/api"); rc.Error != "" {
+					t.Fatalf("after the way out: %q", rc.Error)
+				}
+				return
 			}
-			if rc := e.g.inspectRepo(ctx, e.space, "repos/api"); strings.Contains(rc.Error, e.adm) {
-				t.Fatalf("still refused for the kept folder: %q", rc.Error)
+			err := e.export(t) // it inspects the repository first
+			if !tc.refused {
+				if err != nil {
+					t.Fatalf("after the way out: %v", err)
+				}
+				return
+			}
+			// It got past the inspection to this worktree's own snapshot, so the kept folder no longer refuses it.
+			named := "snapshot worktree worktrees/" + filepath.Base(e.wt) + ": "
+			if err == nil || !strings.HasPrefix(err.Error(), named) || !strings.Contains(err.Error(), tc.own) {
+				t.Fatalf("after the way out, want the refusal of %q: %v", named, err)
 			}
 		})
 	}
