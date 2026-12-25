@@ -210,6 +210,10 @@ func testReplacedControl(t *testing.T, mode string) {
 		if c := runsOf(old.InstanceID); c != 1 {
 			t.Fatalf("resumed beside a starting control: %d runs of its instance", c)
 		}
+		// The put-off wait claims nothing: the starting control is still wanted.
+		if d := e.run1(newer.ID).Desired; d != "running" {
+			t.Fatalf("the starting control is wanted %q", d)
+		}
 		report(newer, newGen, proto.RunRunning, "ses-new", nil)
 		if w := wait(); w.State != fleet.WaitCancelled || w.LastError != fleet.WaitSuperseded {
 			t.Fatalf("the replaced control's wait: %+v", w)

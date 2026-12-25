@@ -2,6 +2,8 @@ package control
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -73,11 +75,21 @@ func (sv *Supervisor) OnAccountFailureTx(ctx context.Context, tx *store.Tx, ev f
 	if !ev.Held {
 		held = "The account is not held."
 	}
+	// A run with a wait (a drain or a restart parked it, or is about to) comes back by itself.
+	next, todo := "The run stays idle where it is.", "Fix the account (or ask an operator to), then message or relaunch the run; "+
+		"relaunching it on the same account fails the same way."
+	w, err := tx.Q.GetLimitWaitByRun(ctx, r.ID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err == nil && (w.State == fleet.WaitWaiting || w.State == fleet.WaitResuming) {
+		next = "SpaceMan restarts this run by itself, as a new run on the same instance, once nothing holds it back."
+		todo = "Fix the account (or ask an operator to); don't relaunch or reassign the run."
+	}
 	body := fmt.Sprintf("Run %s (%s, %s) stopped because account %s was refused by the provider: %s (StopFailure %s). It was not moved to another "+
-		"account: %s. %s The run stays idle where it is.%s Fix the account (or ask an operator to), then message or relaunch the run; "+
-		"relaunching it on the same account fails the same way.", r.ID, r.Kind, r.Role, acct, failureClassText(ev.Class), ev.Class,
-		failureReasonText(ev.Reason), held, limitTask(ctx, tx, r.ID))
-	_, err := sv.msgs.NotifyControlTx(ctx, tx, r.SpaceID, fmt.Sprintf("account-failure:%s:%s", r.ID, ev.Class),
+		"account: %s. %s %s%s %s", r.ID, r.Kind, r.Role, acct, failureClassText(ev.Class), ev.Class,
+		failureReasonText(ev.Reason), held, next, limitTask(ctx, tx, r.ID), todo)
+	_, err = sv.msgs.NotifyControlTx(ctx, tx, r.SpaceID, fmt.Sprintf("account-failure:%s:%s", r.ID, ev.Class),
 		fmt.Sprintf("%s run refused by its account (%s)", r.Role, ev.Class), body)
 	return err
 }
