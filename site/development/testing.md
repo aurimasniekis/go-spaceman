@@ -69,9 +69,9 @@ exits, even when it's killed.
 
 `make race` runs `internal/app`, the slowest package, as its own `go test -race` next to the others, with its own
 `-parallel` cap `RACE_APP_PARALLEL` (`min(16, nproc/2)`, at least 4; CI and the release gate use 2, because under
-`-race` an `internal/app` test binary reached 10-12 GB resident at 4 and exhausted 16 GB hosted runners; the run takes
-about 27 minutes at the lower cap, measured on a hosted runner); the other packages keep `RACE_PARALLEL` (4). On 16 or
-more CPUs, internal/app's serial tests run in a second process at the same time (`RACE_APP_SPLIT`, `0` turns it off).
+`-race` an `internal/app` test binary reached 10-12 GB resident at 4 and exhausted 16 GB hosted runners; CI's job for
+every package except `internal/agent` takes about 16 minutes at the lower cap, measured on a hosted runner); the other
+packages keep `RACE_PARALLEL` (4). On 16 or more CPUs, internal/app's serial tests run in a second process at the same time (`RACE_APP_SPLIT`, `0` turns it off).
 
 `internal/agent` is the next slowest: nearly all its tests run one after another and mostly wait. With
 `RACE_AGENT_SHARDS` above 1 (the default is 4 on 16 or more CPUs, otherwise 1) its top-level tests are dealt out to that
@@ -83,8 +83,8 @@ artifact `race-output-agent`); the other race job runs everything else (`RACE_SC
 Every race invocation has a `go test -timeout`: `RACE_APP_TIMEOUT` (25m; CI and the release gate use 35m at the lower
 cap) for `internal/app`, per process, and `RACE_TIMEOUT` (25m) for the other packages (per process for
 `internal/agent`'s), and `GOTRACEBACK=all` is set. A
-hung test ends as a panic that dumps every goroutine, instead of a run that starves the runner until it is lost (a
-healthy CI run takes about 27 minutes at the lower cap, measured on a hosted runner). With
+hung test ends as a panic that dumps every goroutine, instead of a run that starves the runner until it is lost (on a
+hosted runner a healthy CI run takes about 16 minutes for that job and 2 to 3 for `internal/agent`'s). With
 `RACE_OUT_DIR` set (CI and the release gate), `scripts/race.sh` keeps each invocation's output there, plus `mem.log`
 (memory and the largest processes every 20 s); both workflows upload the directory as the `race-output` artifact when the
 job fails or is cancelled. `RACE_P` caps how many packages run at once (`go test -p`).
