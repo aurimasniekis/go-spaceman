@@ -8555,6 +8555,22 @@
        configuration is its operator's. Tested (simulated): `internal/agent` `TestNodeFetchesLeaveSubmodulesAlone`,
        `TestRemovalListsOutsideTheRepository`, `TestRemovalRefusalNamesTheListing`; `internal/memory`
        `TestUnsafeConfig`.
+       *Hardening (2026-12-25, security-relevant):* the node runs no Git inside a submodule, whose configuration it does
+       not check. Every runner passes status and diffs through `memory.NoSubmodules` (`--ignore-submodules=dirty`, which
+       outranks `submodule.<name>.ignore`), the project runners set `submodule.recurse=false`, and a snapshot (`git add`,
+       which has no such option) is refused first. What a submodule holds is then unknown, never clean
+       (`projectGit.submodules`): anything but an empty folder at a gitlink of the index or of HEAD, or a non-empty
+       `modules` folder in the work tree's Git folder, refuses the removal (`untracked`) and the export, and is an error
+       of the repository or worktree in the report, which blocks a relocation. Cached counts of such a worktree are
+       dropped when a refresh finds it. The reason names the way out (push the work, `git submodule deinit --all`,
+       delete the `modules` folder of that checkout's Git folder). A worktree that is not at its folder any more but whose
+       entry keeps a submodule's repository is refused too, and there the way out deletes nothing: move that `modules`
+       folder out of the space. The check and the snapshot's `git add` are separate
+       steps, so the check holds for the folder as it was read; a relocation stops the space's runs first. Tested
+       (simulated): `internal/agent` `TestStrictGitStaysOutOfSubmodules`, `TestCachedCleanWorktreeWithSubmodule`,
+       `TestRemoveWorktreeAfterSubmoduleCleanedUp`,
+       `TestNodeGitStaysOutOfSubmodules`, `TestNodeCheckoutsDoNotRecurseIntoSubmodules`,
+       `TestRemoveWorktreeRefusesSubmoduleWork`, `TestSubmoduleNotCheckedOut`.
      - **No run** (`live_run`): no live or launching run of the space works in the worktree, in a folder inside it or
        in a folder that contains it (decision 2). A live run whose work folder is not recorded, or recorded as anything
        but an absolute path, counts as using every worktree.
@@ -8588,7 +8604,8 @@
      work (so no merge, rebase, cherry-pick, revert or bisect in progress, no reference or submodule repository of its own,
      nothing unknown). Otherwise the entry stays and the launch fails with what it holds and what to do. A folder that has
      files but no `.git` file is never touched, and fails the launch.
-     Not covered: a worktree with nothing staged that was moved to outside `worktrees/` can't be told from a deleted one.
+     Not covered: a worktree with nothing staged that was moved to outside `worktrees/`, or to a deeper folder inside it (only a
+     folder directly in `worktrees/` is looked for), can't be told from a deleted one.
      After a relaunch its `.git` file points at the new checkout's entry, so the moved folder must not be used with git any
      more; its files are untouched. The entry's reflog goes with it, as with every `git worktree remove`.
      Without the prune, a gone worktree's entry at another path can hold the branch a launch needs: the launch fails, names

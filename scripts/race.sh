@@ -23,7 +23,7 @@
 #   RACE_APP_PARALLEL  go test -parallel for internal/app (default min(16, nproc/2), at least 4; CI sets 2)
 #   RACE_APP_SPLIT     1 runs internal/app's serial tests in a process of their own, 0 doesn't (default 1 with 16 or
 #                      more CPUs, else 0)
-#   RACE_TIMEOUT       go test -timeout for every package except internal/app (default 15m)
+#   RACE_TIMEOUT       go test -timeout for every package except internal/app (default 25m)
 #   RACE_APP_TIMEOUT   go test -timeout for internal/app, per process (default 25m)
 #   RACE_P             go test -p (packages run at once) for the other packages when set (default: go's, GOMAXPROCS)
 #   RACE_OUT_DIR       when set, every invocation's output is kept there (app-*.out, others.out) instead of a
@@ -50,7 +50,7 @@ for v in RACE_PARALLEL RACE_APP_PARALLEL; do
 done
 [[ "$RACE_APP_SPLIT" =~ ^[01]$ ]] || { echo "race: RACE_APP_SPLIT must be 0 or 1" >&2; exit 2; }
 [[ -z "${RACE_COUNT:-}" || "$RACE_COUNT" =~ ^[1-9][0-9]*$ ]] || { echo "race: RACE_COUNT must be a positive integer" >&2; exit 2; }
-RACE_TIMEOUT="${RACE_TIMEOUT:-15m}"
+RACE_TIMEOUT="${RACE_TIMEOUT:-25m}"
 RACE_APP_TIMEOUT="${RACE_APP_TIMEOUT:-25m}"
 [[ -z "${RACE_P:-}" || "$RACE_P" =~ ^[1-9][0-9]*$ ]] || { echo "race: RACE_P must be a positive integer" >&2; exit 2; }
 # A hung test must end as a Go panic that dumps every goroutine (go test -timeout, on top of GOTRACEBACK=all for

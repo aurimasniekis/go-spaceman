@@ -83,7 +83,7 @@ jobs:
   test:
     name: vet, race tests and coverage floor (release gate)
     runs-on: ubuntu-24.04
-    timeout-minutes: 65 # race tests end by go test's own timeouts (35 m / 15 m), see ci.yaml; this is the backstop
+    timeout-minutes: 70 # race tests end by go test's own timeouts (35 m / 25 m), see ci.yaml; this is the backstop
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

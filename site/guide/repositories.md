@@ -138,9 +138,11 @@ whose own `.git/config` would run a program (filter, merge or diff drivers, SSH 
 includes, URL rewrites) or would weaken TLS, plain or for one URL: `http.sslVerify` or `http.schannelCheckRevoke`
 switched off, another certificate authority or TLS backend (`http.sslCAInfo`, `http.sslCAPath`, `http.proxySSLCAInfo`,
 `http.sslBackend`, `http.schannelUseSSLCAInfo`), `http.sslCipherList`, or an `http.sslVersion` older than TLS 1.2.
-`http.proxy` and `http.extraHeader` stay allowed. A private CA belongs in the node's own Git configuration (for
-example `http.https://git.example.com/.sslCAInfo` in the node user's `~/.gitconfig`). The node's fetches don't
-recurse into submodules.
+A remote whose name is a URL can't set its connection in the repository either: `remote.<url>.url`, `.pushurl`,
+`.proxy` and `.proxyAuthMethod` are refused too. `http.proxy` and `http.extraHeader` stay allowed. A private CA belongs
+in the node's own Git configuration (for example `http.https://git.example.com/.sslCAInfo` in the node user's
+`~/.gitconfig`). The node never runs Git inside a submodule, so it can't say what a checked out one holds: see
+[Submodules](#submodules).
 
 When the node asks a configured URL what the remote holds (the sync's report and the checks of a worktree removal), only
 the node's own Git configuration applies, not the repository's. A proxy, a header or another setting that such a listing
@@ -207,8 +209,9 @@ Worktrees are removed only when control (or a person's tool call) asks. Control 
   folder moved by hand looks the same as a deleted one, so the launch fails instead, and nothing changes, when the entry
   is locked, has staged changes, holds a merge, rebase, cherry-pick, revert or bisect in progress or a commit that no
   branch or tag contains, or when SpaceMan can't be sure. The error says which: move the folder back, or, when nothing of
-  it is needed, run the `git worktree remove` it names. Don't use git in a worktree folder that you moved out of
-  `worktrees/` once its branch was launched again: it shares its state with the new checkout.
+  it is needed, run the `git worktree remove` it names. A folder moved outside `worktrees/`, or to a deeper folder inside it,
+  is not told apart from a deleted one: a launch on its branch can then drop git's entry it still points at. Don't use git in
+  such a moved folder once its branch was launched again: it shares its state with the new checkout.
 - A launch also fails when the worktree's folder has files but no `.git` file (move them out and delete the folder), and
   while its branch is checked out in another worktree. If that one's folder is gone, the error says so: remove that
   worktree with `spaceman_worktree_remove`, then launch again.
@@ -287,6 +290,44 @@ when central restarts. The counts come from the node's last repository report. T
 spaceman limits set --space payments --set worktree_cleanup_message_days=7
 spaceman limits set --space payments --set worktree_cleanup_message_days=0
 ```
+
+## Submodules
+
+A submodule is a repository of its own, and the node does not run Git inside it: fetches, status, comparisons and
+checkouts stop at the superproject. A commit staged or checked out for a submodule still counts as a change. What is
+inside a checked out submodule (changed or untracked files, unpushed commits) is unknown to SpaceMan, so a main folder or
+worktree is never treated as clean when it has
+
+- anything at a submodule's path other than an empty folder, or
+- a submodule's repository in its Git folder (`modules`), which stays after `git submodule deinit` or `git rm`.
+
+Such a worktree is not removed (`untracked`), and the repository report shows the reason in place of a clean status. A
+[relocation](../operators/relocation) is blocked. A repository whose submodules were never checked out is not affected.
+
+To let such a checkout be removed or relocated again:
+
+1. Push all of the submodules' work, or copy it elsewhere: changes, untracked files, every branch and stash. The steps
+   below delete what is only in this checkout.
+2. In that checkout, run `git submodule deinit --all`, and move away any files still at a submodule's path. `deinit`
+   stops when a submodule has changes or is on a commit its parent doesn't record; once everything is pushed or copied,
+   add `--force`.
+3. Delete the `modules` folder in that checkout's own Git folder, which `git rev-parse --git-dir` prints (for a
+   worktree it is under the repository's `.git/worktrees/`). `deinit` alone is not enough.
+
+When a worktree's folder is gone, or something else is at its path (an empty folder, leftover files, a clone, another
+worktree), git's entry for the worktree can still keep a submodule's repository. That blocks a relocation of the whole
+repository, and the report names the folders. If the worktree was only moved, move it back, or run
+`git worktree repair <its folder>` in the repository. Otherwise move the `modules` folder the report names
+out of the space, to a folder that doesn't exist yet:
+
+```sh
+mv '<repository>/.git/worktrees/<name>/modules' <a new folder outside the space>
+```
+
+Nothing is deleted. Each submodule's repository stays readable there, with its stashes, staged changes and unpushed
+commits: `git --git-dir=<that folder>/<submodule> --work-tree=. log --all`. A relocation does not carry the gone
+worktree's own staged changes. A worktree that is locked and missing, or whose `.git` file is broken, can still block
+the relocation by itself; the report then says why.
 
 ## Limitations
 

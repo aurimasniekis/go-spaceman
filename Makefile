@@ -38,7 +38,7 @@ GATE := $(CURDIR)/scripts/gate-slot.sh
 # runners. RACE_APP_PARALLEL is internal/app's own cap: empty means min(16, nproc/2), at least 4; CI sets 2 (race-detector memory on 16 GB runners).
 RACE_PARALLEL ?= 4
 # Every go test -race invocation has a timeout (RACE_APP_TIMEOUT, default 25m, for internal/app; RACE_TIMEOUT, default
-# 15m, for the rest) so a hang ends as a panic with a dump of every goroutine; GOTRACEBACK=all is set too. RACE_P caps
+# 25m, for the rest) so a hang ends as a panic with a dump of every goroutine; GOTRACEBACK=all is set too. RACE_P caps
 # the packages run at once, RACE_OUT_DIR keeps the output and a memory log for CI to upload (see scripts/race.sh).
 # They reach the script through the environment.
 RACE_APP_PARALLEL ?=

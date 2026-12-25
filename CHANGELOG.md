@@ -6,8 +6,25 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Security
+
+- **Hardening of the node's Git calls around submodules (security-relevant).** The node no longer runs Git inside a
+  submodule: not for a status or a comparison, and not for a checkout, reset or restore. It therefore can't say what a
+  checked out submodule holds, and treats that as unknown, never as clean. A worktree that has one (or a submodule
+  folder with files, or a submodule's repository still kept in its Git folder) is not removed (`untracked`), and a
+  repository or worktree like that shows the reason in the repository report and blocks a relocation. So does a worktree
+  whose folder is gone or taken by something else while git still keeps its submodule's repository; there the way on is to
+  move the kept `modules` folder out of the space, which deletes nothing. A repository whose
+  submodules were never checked out works as before. The reason says how to go on; see "Submodules" in the repositories guide. Upgrade the node agent.
+
 ### Fixed
 
+- **A finished rebase or a failed tag no longer blocks a deleted worktree's launch or removal.** A rebase whose last commit
+  stopped at a conflict or an edit leaves `REBASE_HEAD` in git's entry of the worktree after it is continued or skipped to its
+  end, and a tag that failed leaves `TAG_EDITMSG`; the check refused both as work in progress although nothing was in progress.
+  Only these two names are newly allowed. A rebase still in progress (its `rebase-merge` or `rebase-apply` folder) and every
+  other unknown name still refuse. The error for a kept entry also says that git's `worktree remove` refuses while an empty
+  folder is left in place, so delete that folder first. Needs upgraded node agents.
 - **A relocation no longer leaves a nested Git repository behind (security-relevant).** A repository cloned or created
   inside another repository or worktree of the space was exported as a commit pointer at most, without its files, and the
   check showed only an untracked entry. The check now names it (`nested_repository`) and blocks the relocation until you
@@ -36,7 +53,7 @@ migrations, 0084 (`merged_pull_requests`) and 0085 (`runs.worked`), no journal m
   calls `hc server restart` harmless there and says what to do instead.
 - **A drain shows in a node's state.** The node in the API has `effective_state`: `draining` for an active node with a
   drain, otherwise the same as `state`. `spaceman node list` shows it in the STATE column. `state` and `drain` are
-  unchanged.
+  unchanged. Works with central upgraded alone.
 
 ### Changed
 
@@ -87,9 +104,9 @@ migrations, 0084 (`merged_pull_requests`) and 0085 (`runs.worked`), no journal m
   started or still working after the upgrade have one. Not yet tried with a real Codex.
 - **A replacement control that never started no longer ends a parked control's wait (ADR-0079).** "Restart now" on a
   replacement that was still starting counted it as having run, so the parked session was lost if the relaunch failed
-  too. A control that ran, was lost and then stopped now counts as having run.
+  too. A control that ran, was lost and then stopped now counts as having run. Works with central upgraded alone.
 - **Control is no longer told that a refused run stays idle when a node drain or a restart brings it back (ADR-0111).**
-  The message says the run restarts by itself, and no longer suggests relaunching it.
+  The message says the run restarts by itself, and no longer suggests relaunching it. Works with central upgraded alone.
 - **A relaunch after a deleted worktree folder gets a checkout again.** The node reused git's entry for the folder
   without looking whether the folder was there, so the run started with nothing checked out. It now drops that one entry
   and checks the branch out again, also when the earlier bug left an empty folder there. A folder moved by hand looks
@@ -124,7 +141,7 @@ migrations, 0084 (`merged_pull_requests`) and 0085 (`runs.worked`), no journal m
 - The node agent's log line "input not delivered" now has a `cause` when the refusal is `send failed`: a fixed name or
   herdr-core's error kind. Such a message notice was not lost before either: it is sent again.
 - **Opening the custom terminal size dialog no longer bounces focus back to the size button.** A key pressed at that
-  moment, such as Escape, went to the button and was lost.
+  moment, such as Escape, went to the button and was lost. Works with central upgraded alone.
 - `scripts/systemd-smoke.sh` with `SM_SMOKE_HC` stopped at its core-crash check, because the test container has no
   `kill` program. Its core-crash check now proves that the runner host brought the core back, which it did not before.
   CI runs both deploy smoke scripts with a real herdr-core nightly and on manual runs, and fails there without one. No

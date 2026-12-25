@@ -44,7 +44,8 @@ stateDiagram-v2
 2. **Check.** The source flushes and syncs role memory, ships recordings and uploads transcripts, waits until central has
    acknowledged them, and inspects the space folder: every repository and worktree (changed and untracked files, branches
    with commits that are not on their upstream or on any remote, a detached HEAD, stashes, missing remotes) and any file
-   outside a repository.
+   outside a repository. A repository or worktree with a checked out submodule can't be inspected and blocks the
+   relocation ([Submodules](../guide/repositories#submodules)).
    **Nested repositories.** A Git repository inside a repository or worktree (a clone or `git init` that is not a
    submodule) is not carried: Git records it as a commit pointer at most. The check names each one and it blocks the
    relocation, with either `dirty_state`. Move it to a folder of its own in the space folder, where it is checked and

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -81,6 +82,12 @@ func (c *wtStatusCache) get(path string) (wtCached, bool) {
 	defer c.mu.Unlock()
 	v, ok := c.m[path]
 	return v, ok
+}
+
+func (c *wtStatusCache) drop(path string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.m, path)
 }
 
 func (c *wtStatusCache) put(path string, v wtCached) {
@@ -186,8 +193,8 @@ type wtPending struct {
 	head string
 }
 
-// wtRun runs git status for one pending worktree and records the result.
-func (g *projectGit) wtRun(ctx context.Context, b *wtBudget, w *proto.WorktreeCheck, p wtPending, stamp time.Time, stampOK bool) {
+// wtRun runs git status for one pending worktree and records the result; it returns the error it records.
+func (g *projectGit) wtRun(ctx context.Context, b *wtBudget, w *proto.WorktreeCheck, p wtPending, stamp time.Time, stampOK bool) error {
 	// GIT_OPTIONAL_LOCKS=0: the status does not refresh (rewrite) the worktree's index, so it neither changes the
 	// activity stamp it is cached against nor contends with the worktree's own git commands. A status that never
 	// refreshes the index hashes again, every time, each file whose stat data no longer matches it: after a relocation
@@ -208,17 +215,18 @@ func (g *projectGit) wtRun(ctx context.Context, b *wtBudget, w *proto.WorktreeCh
 			w.Status = proto.WorktreeStatusUnchecked
 		}
 		w.Error = err.Error()
-		return
+		return err
 	}
 	w.Dirty, w.Untracked = d, u
 	if b == nil {
-		return
+		return nil
 	}
 	now := b.now()
 	w.Status, w.StatusAt = proto.WorktreeStatusFresh, &now
 	if stampOK {
 		b.cache.put(p.path, wtCached{stamp: stamp, head: p.head, dirty: d, untracked: u, at: now})
 	}
+	return nil
 }
 
 // worktreeStatuses fills in the counts of the pending worktrees. With a nil budget every one runs git status; with a
@@ -226,7 +234,7 @@ func (g *projectGit) wtRun(ctx context.Context, b *wtBudget, w *proto.WorktreeCh
 func (g *projectGit) worktreeStatuses(ctx context.Context, b *wtBudget, wcs []proto.WorktreeCheck, pend []wtPending) {
 	if b == nil {
 		for _, p := range pend {
-			g.wtRun(ctx, nil, &wcs[p.i], p, time.Time{}, false)
+			_ = g.wtRun(ctx, nil, &wcs[p.i], p, time.Time{}, false) // recorded on the worktree
 		}
 		return
 	}
@@ -290,15 +298,22 @@ func (b *wtBudget) spend(ctx context.Context, g *projectGit) {
 		}
 		b.left--
 		if w.Status != proto.WorktreeStatusCached {
-			g.wtRun(ctx, b, w, j.p, j.stamp, j.ok)
+			_ = g.wtRun(ctx, b, w, j.p, j.stamp, j.ok) // recorded on the worktree
 			continue
 		}
 		saved := *w
-		if g.wtRun(ctx, b, w, j.p, j.stamp, j.ok); w.Error != "" { // a failed refresh keeps the older counts, still labelled cached
-			err := w.Error
+		if err := g.wtRun(ctx, b, w, j.p, j.stamp, j.ok); err != nil {
+			// The counts of a work tree with a submodule that can't be judged are not the whole of it, so older ones say
+			// nothing: they are dropped. Any other failed refresh keeps them, still labelled cached.
+			var sub *submoduleError
+			if errors.As(err, &sub) {
+				b.cache.drop(j.p.path)
+				unchecked(w, err.Error())
+				continue
+			}
 			*w = saved
 			if expired(w) {
-				unchecked(w, "status not checked: the cached counts are older than "+repoStatusMaxAge.String()+" and the refresh failed: "+err)
+				unchecked(w, "status not checked: the cached counts are older than "+repoStatusMaxAge.String()+" and the refresh failed: "+err.Error())
 			}
 		}
 	}
