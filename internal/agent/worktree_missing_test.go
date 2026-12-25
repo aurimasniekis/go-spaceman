@@ -191,6 +191,15 @@ func TestGoneWorktreeKeepsAnEntryThatHoldsSomething(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
+		"rebase state with REBASE_HEAD": {code: RefuseDirty, want: "a rebase is in progress", do: func(t *testing.T, e *rmEnv, _ string) {
+			if err := os.Mkdir(admin(e, "rebase-merge"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, admin(e, "REBASE_HEAD"), "0000000000000000000000000000000000000000\n")
+		}},
+		"unknown name": {code: RefuseDirty, want: "FOO_HEAD", do: func(t *testing.T, e *rmEnv, _ string) {
+			writeFile(t, admin(e, "FOO_HEAD"), "unknown\n")
+		}},
 		"reference of its own": {code: RefuseUnpushed, want: "references of its own", do: func(t *testing.T, _ *rmEnv, dir string) {
 			gitRun(t, dir, "update-ref", "refs/worktree/kept", "HEAD")
 		}},
@@ -210,7 +219,7 @@ func TestGoneWorktreeKeepsAnEntryThatHoldsSomething(t *testing.T) {
 			before := tree(t, admin(e))
 
 			_, err := e.launch("spaceman/x")
-			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "move it back") || strings.Contains(err.Error(), "worktree not removed") {
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "move it back") || !strings.Contains(err.Error(), "git worktree remove refuses while it is there") || strings.Contains(err.Error(), "worktree not removed") {
 				t.Errorf("launch: %v, want an error with %q and what to do", err, tc.want)
 			}
 			_, err = e.remove("spaceman-x")
@@ -367,4 +376,61 @@ func removeAll(t *testing.T, p string) {
 	if err := os.RemoveAll(p); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A rebase that stopped at a conflict and was finished, and a tag, leave REBASE_HEAD and TAG_EDITMSG in a worktree's entry
+// with nothing in progress: a gone folder's entry holding only them is dropped, for a launch and for a removal.
+func TestGoneWorktreeFinishedOperationFiles(t *testing.T) {
+	for _, name := range []string{"REBASE_HEAD", "TAG_EDITMSG"} {
+		t.Run(name+" launch", func(t *testing.T) {
+			e := newRmEnv(t)
+			dir := e.worktree(t, "spaceman/done", true)
+			writeFile(t, filepath.Join(e.repo, ".git", "worktrees", "spaceman-done", name), "left behind\n")
+			removeAll(t, dir)
+
+			again, err := e.launch("spaceman/done")
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustExist(t, filepath.Join(again, "work.txt"))
+			if st := gitRun(t, again, "status", "--porcelain"); st != "" {
+				t.Fatalf("not a full checkout:\n%s", st)
+			}
+		})
+		t.Run(name+" removal", func(t *testing.T) {
+			e := newRmEnv(t)
+			dir := e.worktree(t, "spaceman/done", true)
+			writeFile(t, filepath.Join(e.repo, ".git", "worktrees", "spaceman-done", name), "left behind\n")
+			removeAll(t, dir)
+
+			if _, err := e.remove("spaceman-done"); err != nil {
+				t.Fatal(err)
+			}
+			wantRemoved(t, dir)
+			if strings.Contains(e.entries(t), "spaceman-done") {
+				t.Fatal("the entry stays")
+			}
+		})
+	}
+}
+
+// The launch error says that an empty folder left in place makes git's "worktree remove" fail, and the command really does
+// fail until the folder is deleted.
+func TestGoneWorktreeEmptyFolderHint(t *testing.T) {
+	e := newRmEnv(t)
+	dir := e.worktree(t, "spaceman/x", true)
+	writeFile(t, filepath.Join(dir, "staged.txt"), "staged\n")
+	gitRun(t, dir, "add", "staged.txt")
+	rename(t, dir, filepath.Join(e.space, "moved"))
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := e.launch("spaceman/x")
+	if err == nil || !strings.Contains(err.Error(), "delete the empty folder at worktrees/spaceman-x") {
+		t.Fatalf("launch: %v, want the empty folder hint", err)
+	}
+	gitFails(t, e.repo, "worktree", "remove", "worktrees/spaceman-x")
+	removeAll(t, dir)
+	gitRun(t, e.repo, "worktree", "remove", "worktrees/spaceman-x")
 }

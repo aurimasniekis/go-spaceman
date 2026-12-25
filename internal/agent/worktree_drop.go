@@ -32,8 +32,8 @@ func nothingAt(dir string) bool {
 // drop those of other worktrees that are away.
 func dropGoneWorktree(ctx context.Context, g *projectGit, space, repo, name string) (worktreeEntry, error) {
 	keep := func(code, why string) error {
-		return refuse(code, "%s, so SpaceMan keeps git's entry for worktrees/%s in %s. If its folder was moved, move it back; if it was deleted and nothing of it is needed, run \"git worktree remove worktrees/%s\" in %s",
-			why, name, repo, name, repo)
+		return refuse(code, "%s, so SpaceMan keeps git's entry for worktrees/%s in %s. If its folder was moved, move it back. If it was deleted and nothing of it is needed, delete the empty folder at worktrees/%s if one is left there (git worktree remove refuses while it is there), then run \"git worktree remove worktrees/%s\" in %s",
+			why, name, repo, name, name, repo)
 	}
 	gone, locked, admin := worktreeGone(space, repo, name)
 	switch {
@@ -68,9 +68,11 @@ func dropGoneWorktree(ctx context.Context, g *projectGit, space, repo, name stri
 }
 
 // ordinaryState are the names in a worktree's entry that hold no work of their own (the index and refs are looked into).
-// Any other name keeps the entry: an operation in progress, a submodule's repository (modules), a lock, or something this
-// list does not know.
-var ordinaryState = []string{"HEAD", "ORIG_HEAD", "FETCH_HEAD", "AUTO_MERGE", "COMMIT_EDITMSG", "MERGE_RR", "commondir", "gitdir", "index", "logs", "refs"}
+// REBASE_HEAD (left by a rebase that stopped at a conflict and was finished) and TAG_EDITMSG (left by a tag) stay after
+// their operation has ended, so they are allowed too. A rebase still in progress has its rebase-merge or rebase-apply
+// folder, which operationState refuses. Any other name keeps the entry: an operation in progress, a submodule's repository
+// (modules), a lock, or something this list does not know.
+var ordinaryState = []string{"HEAD", "ORIG_HEAD", "FETCH_HEAD", "AUTO_MERGE", "COMMIT_EDITMSG", "MERGE_RR", "REBASE_HEAD", "TAG_EDITMSG", "commondir", "gitdir", "index", "logs", "refs"}
 
 // operationState names the operation a file or folder in a worktree's entry belongs to.
 var operationState = []struct{ prefix, operation string }{

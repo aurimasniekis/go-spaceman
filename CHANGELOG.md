@@ -35,6 +35,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **A finished rebase or tag no longer blocks a deleted worktree's launch or removal.** A rebase that stopped at a conflict and was finished leaves `REBASE_HEAD` in git's entry of the worktree, and a tag leaves `TAG_EDITMSG`; the check refused both as work in progress although nothing was in progress. Only these two names are allowed now. A rebase still in progress (its `rebase-merge` or `rebase-apply` folder) and every other name still refuse. The error for a kept entry also says that git's `worktree remove` refuses while an empty folder is left in place, so delete that folder first. Needs upgraded node agents.
 - **A relaunch after a deleted worktree folder gets a checkout again.** The node reused git's entry for the folder
   without looking whether the folder was there, so the run started with nothing checked out. It now drops that one entry
   and checks the branch out again, also when the earlier bug left an empty folder there. A folder moved by hand looks
