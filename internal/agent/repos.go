@@ -154,7 +154,7 @@ func (a *Agent) syncRepo(ctx context.Context, g *projectGit, space string, r pro
 			st.Error = "url " + err.Error()
 			r.URL = ""
 		} else {
-			st.Remote = g.remoteState(ctx, space, r.URL, r.DefaultBranch, env)
+			st.Remote = g.remoteState(ctx, r.URL, r.DefaultBranch, env)
 		}
 	}
 	present := isRepoDir(dir)
@@ -228,7 +228,7 @@ func (a *Agent) ensureRepo(ctx context.Context, log *slog.Logger, runID, spaceID
 	}
 	defer auth.Close()
 	return a.whileCloning(dir, func() error {
-		return g.cloneSource(ctx, space, r, g.remoteState(ctx, space, r.URL, r.DefaultBranch, auth.Env()), auth.Env())
+		return g.cloneSource(ctx, space, r, g.remoteState(ctx, r.URL, r.DefaultBranch, auth.Env()), auth.Env())
 	})
 }
 
@@ -298,9 +298,9 @@ func isRepoDir(dir string) bool {
 }
 
 // remoteState asks the remote for its default branch (git ls-remote): whether it answers and where the branch points.
-func (g *projectGit) remoteState(ctx context.Context, space, rawURL, branch string, env []string) *proto.RepoRemoteState {
+func (g *projectGit) remoteState(ctx context.Context, rawURL, branch string, env []string) *proto.RepoRemoteState {
 	rs := &proto.RepoRemoteState{URL: proto.RedactRepoURL(rawURL)}
-	out, err := g.runEnv(ctx, space, lsRemoteBudget, env, "ls-remote", "--", rawURL, "refs/heads/"+branch)
+	out, err := g.lsRemote(ctx, env, "--", rawURL, "refs/heads/"+branch)
 	if err != nil {
 		rs.Error = truncateStr(sshError(err, len(env) > 0).Error(), 300)
 		return rs

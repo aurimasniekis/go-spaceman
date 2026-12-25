@@ -29,7 +29,9 @@ func TestUnsafeConfig(t *testing.T) {
 		"diff.x.command", "diff.external", "core.sshCommand", "core.gitProxy", "core.pager", "include.path", "includeIf.gitdir:/x.path",
 		"credential.helper", "credential.https://example.test.helper", "protocol.ext.allow", "protocol.allow", "url.ext::sh.insteadOf",
 		"remote.origin.uploadpack", "uploadpack.packObjectsHook", "gpg.program", "gpg.ssh.program", "gpg.ssh.defaultKeyCommand", "sequence.editor", "core.editor", "core.worktree", "core.WorkTree", "gc.recentObjectsHook", "hook.x.command", "hook.x.event", "Hook.pre.Command", "trailer.x.cmd", "interactive.diffFilter",
-		"difftool.x.cmd", "difftool.x.path", "mergetool.x.cmd", "mergetool.x.path", "browser.x.cmd", "browser.x.path", "man.x.cmd", "man.x.path", "web.browser"} {
+		"difftool.x.cmd", "difftool.x.path", "mergetool.x.cmd", "mergetool.x.path", "browser.x.cmd", "browser.x.path", "man.x.cmd", "man.x.path", "web.browser",
+		"remote.file:///srv/r.git.url", "remote.https://example.test/r.git.proxy", "remote.ssh://example.test/r.git.proxyAuthMethod",
+		"remote.git@example.test:o/r.git.pushurl"} {
 		if err := UnsafeConfig(cfg("local", bad, "x"), true); err == nil {
 			t.Errorf("%s accepted", bad)
 		}
@@ -41,7 +43,8 @@ func TestUnsafeConfig(t *testing.T) {
 		}
 	}
 	for _, ok := range []string{"core.bare", "remote.origin.url", "remote.origin.fetch", "branch.main.remote", "user.name", "core.hookspath",
-		"filter.lfs.required", "merge.conflictstyle", "diff.renames"} {
+		"filter.lfs.required", "merge.conflictstyle", "diff.renames",
+		"remote.up.stream.url", "remote.https://example.test/r.git.promisor", "remote.https://example.test/r.git.partialclonefilter"} {
 		if err := UnsafeConfig(cfg("local", ok, "x"), true); err != nil {
 			t.Errorf("%s refused: %v", ok, err)
 		}

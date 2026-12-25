@@ -38,7 +38,11 @@ var safeGitOpts = []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonit
 	"-c", "protocol.ext.allow=never"}
 
 // projectGit runs git for a space's repositories.
-type projectGit struct{ bin string }
+type projectGit struct {
+	bin string
+	// lsRemoteLimit bounds one listing of a remote (0: lsRemoteBudget); tests shorten it.
+	lsRemoteLimit time.Duration
+}
 
 func newProjectGit() (*projectGit, error) {
 	p, err := exec.LookPath("git")
@@ -95,6 +99,18 @@ func (g *projectGit) rawEnv(ctx context.Context, dir string, timeout time.Durati
 		return out.String(), fmt.Errorf("git %s: %s", args[0], firstNonEmpty(msg, err.Error()))
 	}
 	return out.String(), nil
+}
+
+// lsRemote asks a configured URL for its refs (git ls-remote args), from outside any repository: GIT_DIR names a path
+// that cannot be one, so no repository's configuration, which agents can write, has a say in where the request goes.
+// The node's own configuration, environment and the key in env apply as everywhere (SM-REPO-005).
+func (g *projectGit) lsRemote(ctx context.Context, env []string, args ...string) (string, error) {
+	limit := g.lsRemoteLimit
+	if limit == 0 {
+		limit = lsRemoteBudget
+	}
+	return g.rawEnv(ctx, string(filepath.Separator), limit, append([]string{"GIT_DIR=" + os.DevNull}, env...),
+		append([]string{"ls-remote"}, args...)...)
 }
 
 // maxGitErr bounds the stderr kept in a git error. Git and Git LFS print the cause last, so a cut keeps the beginning and

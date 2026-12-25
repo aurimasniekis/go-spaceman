@@ -27,6 +27,11 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **Hardening of the check for pushed work (ADR-0107, security-relevant).** When the node asks a repository's configured
+  URL what the remote holds (worktree removal and prune, the merged pull request check and the repository report), only
+  the node's own Git configuration applies, no longer the repository's; the configuration check refuses more connection
+  settings in a repository. A setting these requests need must be in the node's Git configuration: one kept only in a
+  repository's `.git/config`, or under `includeIf "gitdir:…"`, no longer applies to them. Upgrade the node agent.
 - **The node agent also asks the runner before it deletes an ended instance's folder (ADR-0126).** The deletion went by
   the node's journal and central, so a run wrongly recorded as ended could have lost its folder under its program. The
   node now keeps the folder of every run that the runner lists with a live program, and every folder while the runner
