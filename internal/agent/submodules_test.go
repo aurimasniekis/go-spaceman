@@ -204,6 +204,46 @@ func TestCachedCleanWorktreeWithSubmodule(t *testing.T) {
 	}
 }
 
+// A refresh that finds a submodule the node can't judge drops the counts it cached: they are not the whole of the work
+// tree, so the report must not keep them for the next one either.
+func TestCachedCountsDroppedWhenSubmoduleCheckedOut(t *testing.T) {
+	ctx := context.Background()
+	e := newSubEnv(t)
+	g, err := newProjectGit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt := e.worktree(t, "spaceman/sub-drop", true)
+	report := func() proto.WorktreeCheck {
+		b := e.a.newWtBudget()
+		b.idle = 0
+		rc := g.inspectRepoBudget(ctx, e.space, "repos/api", b)
+		b.spend(ctx, g)
+		return rc.Worktrees[0]
+	}
+	if w := report(); w.Status != proto.WorktreeStatusFresh {
+		t.Fatalf("%+v", w)
+	}
+	if _, ok := e.a.wtStatus.get(wt); !ok {
+		t.Fatal("the clean counts were not cached")
+	}
+	e.populate(t, wt)
+	for path, c := range e.a.wtStatus.m {
+		stamp, ok := worktreeStamp(path)
+		if !ok {
+			t.Fatal("no stamp")
+		}
+		c.stamp, c.at = stamp, c.at.Add(-2*repoStatusRefresh)
+		e.a.wtStatus.put(path, c)
+	}
+	if w := report(); w.Status != proto.WorktreeStatusUnchecked || !strings.Contains(w.Error, "submodule lib") {
+		t.Fatalf("the report must not show the old counts: %+v", w)
+	}
+	if _, ok := e.a.wtStatus.get(wt); ok {
+		t.Fatal("the cache kept the counts of a work tree with a submodule the node can't judge")
+	}
+}
+
 // The way out that the refusal names: after deinit and the removal of the "modules" folder of the worktree's own git
 // folder, the worktree is judged and removed again. Deinit alone is not enough.
 func TestRemoveWorktreeAfterSubmoduleCleanedUp(t *testing.T) {

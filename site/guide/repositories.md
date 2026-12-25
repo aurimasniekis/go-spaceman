@@ -305,7 +305,9 @@ To let such a checkout be removed or relocated again:
 
 1. Push all of the submodules' work, or copy it elsewhere: changes, untracked files, every branch and stash. The steps
    below delete what is only in this checkout.
-2. In that checkout, run `git submodule deinit --all`, and move away any files still at a submodule's path.
+2. In that checkout, run `git submodule deinit --all`, and move away any files still at a submodule's path. `deinit`
+   stops when a submodule has changes or is on a commit its parent doesn't record; once everything is pushed or copied,
+   add `--force`.
 3. Delete the `modules` folder in that checkout's own Git folder, which `git rev-parse --git-dir` prints (for a
    worktree it is under the repository's `.git/worktrees/`). `deinit` alone is not enough.
 
