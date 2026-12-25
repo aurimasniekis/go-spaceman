@@ -74,13 +74,18 @@ type Runner struct {
 	coreID string
 	stop   context.CancelFunc // ends the reconnect loop; nil without one
 
+	reconnected chan struct{}        // signalled after a lost connection was replaced
+	problem     func(*Client) string // ReconnectOptions.Problem
+
 	mu     sync.Mutex
 	c      *Client
 	closed bool
 }
 
 // New wraps a connected client.
-func New(c *Client) *Runner { return &Runner{c: c, coreID: c.hello.Core.ID} }
+func New(c *Client) *Runner {
+	return &Runner{c: c, coreID: c.hello.Core.ID, reconnected: make(chan struct{}, 1)}
+}
 
 // client returns the current connection. While the core is away it is the lost one, whose calls fail at once with
 // runner.ErrUnavailable.
@@ -96,6 +101,17 @@ func (r *Runner) call(ctx context.Context, method string, params, out any) error
 
 // Version implements runner.Versioned: the version of the core this Runner is, or was last, connected to.
 func (r *Runner) Version() string { return r.client().hello.Version }
+
+// Problem implements runner.Placed.
+func (r *Runner) Problem() string {
+	if r.problem == nil {
+		return ""
+	}
+	return r.problem(r.client())
+}
+
+// Reconnected implements runner.Placed.
+func (r *Runner) Reconnected() <-chan struct{} { return r.reconnected }
 
 // Close closes the connection and stops reconnecting (running programs keep running; herdr-core owns them).
 func (r *Runner) Close() error {
@@ -475,5 +491,6 @@ var (
 	_ runner.Screen = (*Runner)(nil)
 
 	_ runner.Versioned = (*Runner)(nil)
+	_ runner.Placed    = (*Runner)(nil)
 )
 var _ io.Closer = (*Runner)(nil)

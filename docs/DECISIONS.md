@@ -9907,11 +9907,19 @@
 - **Consequences:** agent upgrades and configuration changes no longer cost work. Nodes have two units to deploy and two
   versions to track. The switch to the new layout ends a node's runs one last time. Changes to the runner's image,
   toolchain or environment still restart all of its runs, by parking them.
+- **Note, 2026-12-25: a core outside the runner host's cgroup.** `hc` run by hand (`hc server restart`, or any command
+  while no core answers) starts the core from that shell, outside the unit, with the same core ID, so the host took it for
+  its own. The host now compares the cgroup of the process listening on the socket with its own, at the first connection and
+  after every reconnect, whatever its unit is called, and warns. An `external` agent makes the same comparison with the
+  lock's owner and reports it as the runner's error. **It only warns:** it never stops or moves a core, which would end runs
+  or need privileges the unit doesn't have. Where the cgroups can't be read or compared (another PID namespace), the host
+  says so at info level and the agent reports nothing.
 - **Evidence so far:** spike S-9 in `docs/contracts/herdr-core.md` (hc 0.1.17 on Linux): programs survive a core restart and
   crash, and the restart and recreation of a separate agent container; the lease guard still ends them when the agent stays
   away. S-12 (T8) swapped the core from 0.1.17 to 0.1.23 under stub programs, which stayed live. CI runs the units under
-  systemd and the example's containers with a stand-in for herdr-core. Not verified: the units or containers with a real
-  herdr-core, other version pairs, and a real harness.
+  systemd (in a container) and the example's containers with a stand-in for herdr-core on pull requests, and also with a
+  real herdr-core nightly and on manual dispatch (`scripts/systemd-smoke.sh`, `scripts/runner-smoke.sh`): a stub program
+  survives the agent, and under systemd a core crash. Not verified: a real node, a real harness and other version pairs.
 
 ### ADR-0128 — A run stopped at an API error takes input, a refused retry is no retry, and control hears of every run that stays stopped (security-relevant change)
 

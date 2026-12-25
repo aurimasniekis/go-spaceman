@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/obs"
@@ -19,6 +20,8 @@ type HostOptions struct {
 	// StopTimeout bounds stopping the core and its programs (default 30 s).
 	StopTimeout time.Duration
 	Log         *slog.Logger
+
+	cgroup cgroupLookup // tests; nil: /proc
 }
 
 // hostStartTimeout bounds one start of the core. It runs to its end even when the host is told to stop meanwhile, so the
@@ -42,6 +45,9 @@ func RunHost(ctx context.Context, o HostOptions) error {
 	}
 	if o.Log == nil {
 		o.Log = slog.New(slog.DiscardHandler)
+	}
+	if o.cgroup == nil {
+		o.cgroup = procCgroup
 	}
 	if err := o.Core.validate(); err != nil {
 		return err
@@ -74,6 +80,7 @@ func RunHost(ctx context.Context, o HostOptions) error {
 	}
 	id := c.hello.Core.ID
 	o.Log.Info("herdr-core is running", slog.String("hc_core", id), slog.String("hc_version", c.hello.Version))
+	o.checkPlacement(c)
 
 	ro := ReconnectOptions{Start: start, StartAfter: o.StartAfter, Log: o.Log}.withDefaults()
 	backoff := ro.MinBackoff
@@ -101,6 +108,21 @@ func RunHost(ctx context.Context, o HostOptions) error {
 			return fmt.Errorf("%w (%s, expected %s)", ErrCoreChanged, got, id)
 		}
 		o.Log.Info("herdr-core is back", slog.Duration("away", time.Since(lost)), slog.String("hc_version", c.hello.Version))
+		o.checkPlacement(c)
+	}
+}
+
+// checkPlacement warns when the core the host is connected to runs outside the host's own cgroup, whatever its unit is
+// called. It only warns: stopping or moving that core would end runs.
+func (o HostOptions) checkPlacement(c *Client) {
+	outside, core, host, err := coreOutside(c, os.Getpid(), o.cgroup)
+	switch {
+	case err != nil:
+		o.Log.Info("can't check whether herdr-core runs in the runner host's cgroup", obs.Err(err))
+	case outside:
+		o.Log.Warn("herdr-core runs outside the runner host's cgroup, for example after hc was run by hand: programs it starts "+
+			"may miss this unit's or container's sandbox and limits and may not end with it. To move it back, drain the node "+
+			"and restart the runner host", slog.String("core_cgroup", core), slog.String("host_cgroup", host))
 	}
 }
 

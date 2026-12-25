@@ -34,7 +34,9 @@ type ReconnectOptions struct {
 	MinBackoff, MaxBackoff time.Duration
 	// CoreChanged, when set, is called once with ErrCoreChanged when another core answers. The Runner then gives up.
 	CoreChanged func(error)
-	Log         *slog.Logger
+	// Problem, when set, says what is wrong with where the connected core runs, "" when nothing is (Runner.Problem).
+	Problem func(*Client) string
+	Log     *slog.Logger
 }
 
 func (o ReconnectOptions) withDefaults() ReconnectOptions {
@@ -66,6 +68,7 @@ func NewReconnecting(ctx context.Context, c *Client, o ReconnectOptions) *Runner
 	ctx, cancel := context.WithCancel(ctx)
 	r := New(c)
 	r.stop = cancel
+	r.problem = o.Problem
 	go r.keepConnected(ctx, o)
 	return r
 }
@@ -100,6 +103,10 @@ func (r *Runner) keepConnected(ctx context.Context, o ReconnectOptions) {
 		}
 		r.c = next
 		r.mu.Unlock()
+		select {
+		case r.reconnected <- struct{}{}:
+		default: // one pending signal is enough
+		}
 		o.Log.Info("herdr-core connection restored", slog.Duration("away", time.Since(lost)), slog.String("hc_version", next.hello.Version))
 	}
 }

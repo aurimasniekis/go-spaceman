@@ -28,8 +28,8 @@
 #      first start and leaves a detached process behind: the failed runner leaves no process, the agent unit installs its
 #      helper as root and waits for the runner as its own user, and starts even when that install fails
 #   9. with SM_SMOKE_HC: a program in the runner keeps running over an agent restart, an agent stop and a core crash, the
-#      runner brings the core back without restarting itself, and stopping the runner ends the program, the agent, the core
-#      and its holder
+#      runner brings the core back without restarting itself; a core restarted by hand lands outside the unit and the
+#      runner warns; and stopping the runner ends the program, the agent, the core and its holder
 #
 # Container settings, chosen as the least privilege that works on Docker Desktop 29.8 (cgroup v2, linux VM):
 #   --cgroupns=private --cap-add SYS_ADMIN, and PID 1 is `sh -c 'mount -o remount,rw /sys/fs/cgroup; exec /sbin/init'`.
@@ -431,6 +431,17 @@ listed=$(runner_hc ls)
 [[ $listed == *'"name":"smoke","state":"live"'* ]] || fail "the new core does not list the program as live: $listed"
 echo "core $core killed; the runner (PID $runner_pid, not restarted) brought back core $new_core (parent $parent)"
 echo "same program, PID $program"
+
+step "split: a core restarted by hand runs outside the unit, and the runner warns"
+outside='herdr-core runs outside'
+[[ $(runner_logged "$outside") == 0 ]] || fail "warned about a core of the runner's own: $(runner_tail)"
+runner_hc server restart >/dev/null
+wait_for 30 runner_said "$outside" 0 || fail "no warning after hc server restart: $(runner_tail)"
+hand_core=$(hc_pids serve)
+[[ $hand_core =~ ^[0-9]+$ && $hand_core != "$new_core" ]] || fail "want one new core process, got '$hand_core' (was $new_core)"
+if in_runner_unit "$hand_core"; then fail "the core restarted by hand is in the runner's unit"; fi
+alive || fail "lost when the core was restarted by hand"
+echo "core $hand_core is in $(in_c cat "/proc/$hand_core/cgroup"), and the runner warned"
 
 step "split: stopping the runner ends the program, the agent, the core and its holder"
 in_c systemctl stop spaceman-runner
