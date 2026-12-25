@@ -138,7 +138,7 @@ whose own `.git/config` would run a program (filter, merge or diff drivers, SSH 
 includes, URL rewrites) or would weaken TLS, plain or for one URL: `http.sslVerify` or `http.schannelCheckRevoke`
 switched off, another certificate authority or TLS backend (`http.sslCAInfo`, `http.sslCAPath`, `http.proxySSLCAInfo`,
 `http.sslBackend`, `http.schannelUseSSLCAInfo`), `http.sslCipherList`, or an `http.sslVersion` older than TLS 1.2.
-`http.proxy` and `http.extraHeader` stay allowed. A private CA belongs in the node's own Git configuration (for
+A remote whose name is a URL can't set its connection in the repository either: `remote.<url>.url`, `.pushurl`, `.proxy` and `.proxyAuthMethod` are refused too. `http.proxy` and `http.extraHeader` stay allowed. A private CA belongs in the node's own Git configuration (for
 example `http.https://git.example.com/.sslCAInfo` in the node user's `~/.gitconfig`). The node's fetches don't
 recurse into submodules.
 

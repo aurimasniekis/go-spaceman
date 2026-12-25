@@ -105,7 +105,7 @@ blocked again at once and reads the screen of every run it finds running. Until 
 runs is refused as busy and sent later.
 
 The node lets input through again about 10 seconds after its start. A waiting message still arrives later than that: it
-can take a minute or more, and up to 5 minutes for a run in error, because central spaces its retries.
+can take a minute or more, and up to 5 minutes for a run in error, because central spaces its retries. For a run in error, after three refused notices in one turn the next ones come an hour apart, until the run's next turn.
 
 A screen read has a time limit, and a run whose screen cannot be read is held only for a few tries. A person can still
 type, with a takeover too.
