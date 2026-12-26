@@ -21,6 +21,12 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - Hardening of the Markdown sanitizer, continued: a rendered body keeps IDs, keyboard focus and visually hidden text only
   where the renderer itself writes them. Popover and `name` attributes are not allowed. A heading and a footnote no
   longer share an ID, and a link to a footnote with a non-ASCII label scrolls to its note.
+- Hardening of Mermaid diagrams: labels keep their text formatting and inline colors, without images or media, and styles
+  refer only to the diagram itself. A diagram with image shapes, actor icons from an address or, anywhere in its text or
+  configuration, a CSS function that takes an address (such as `url(` written directly before its bracket) shows its
+  source and the reason instead. Styles are plain CSS: values with colors, calculations, transforms, gradients and simple
+  effects, without escapes or comments. Blocks, groups, subgraphs, loops and composite states nest up to 10 levels. Diagrams
+  can't set the label sanitizer, the C4 element colors or the Sankey link color from their own configuration.
 - **Hardening of the node's Git calls around submodules (security-relevant).** The node no longer runs Git inside a
   submodule: not for a status or a comparison, and not for a checkout, reset or restore. It therefore can't say what a
   checked out submodule holds, and treats that as unknown, never as clean. A worktree that has one (or a submodule

@@ -1,13 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const m = vi.hoisted(() => ({ initialize: vi.fn(), render: vi.fn() }))
+const m = vi.hoisted(() => ({ initialize: vi.fn(), parse: vi.fn(), render: vi.fn(), mermaidAPI: { getDiagramFromText: vi.fn() } }))
 vi.mock('mermaid', () => ({ default: m }))
 
-import { mermaidConfig, renderMermaid } from './mermaid'
+import { mermaidConfig, namesResource, plainStyle, renderMermaid } from './mermaid'
 
 beforeEach(() => {
   m.initialize.mockReset()
   m.render.mockReset()
+  m.parse.mockReset()
+  m.parse.mockResolvedValue({ config: {} })
+  m.mermaidAPI.getDiagramFromText.mockReset()
+  m.mermaidAPI.getDiagramFromText.mockImplementation(async (text: string) => ({ db: {}, text }))
 })
 
 describe('mermaid', () => {
@@ -61,6 +65,93 @@ describe('mermaid', () => {
     expect(m.render).not.toHaveBeenCalled()
   })
 
+  it('passes mermaid a label sanitizer setting that a diagram cannot override', () => {
+    const cfg = mermaidConfig('light')
+    const dp = cfg.dompurifyConfig!
+    expect(dp.FORBID_TAGS).toEqual(expect.arrayContaining(['style', 'img', 'video', 'audio', 'source', 'track', 'input', 'map', 'area', 'picture']))
+    expect(dp.FORBID_ATTR).toEqual(expect.arrayContaining(['background', 'poster', 'srcset', 'usemap']))
+    expect(cfg.secure).toEqual(expect.arrayContaining(['dompurifyConfig', 'linkColor', 'person_bg_color', 'external_component_queue_border_color']))
+  })
+
+  it('keeps inline styles that fetch nothing and drops the others', async () => {
+    m.render.mockResolvedValue({
+      svg: '<svg><style>.a{fill:url(#grad)}</style><style>.b{background:url(/x)}</style><rect filter="url(#shadow)" fill="url(/x.svg#a)"/><foreignObject><div>' +
+        '<span style="color: red">plain</span><span style="background: url(/x)">url</span><span style="background: u\\72l(/x)">escape</span>' +
+        '<span style="background: image-set(\'/x\' 1x)">set</span><video poster="/x"></video><table background="/x"></table></div></foreignObject></svg>',
+    })
+    const svg = await renderMermaid('graph TD; A-->B', 'light')
+    expect(svg).toContain('style="color: red"')
+    expect(svg).toContain('url(#grad)')
+    expect(svg).toContain('filter="url(#shadow)"')
+    expect(svg).not.toMatch(/\/x|<video|background=/)
+  })
+
+  it('refuses diagram features that fetch without label sanitizing', async () => {
+    const parsed = (db: object, text = '') => m.mermaidAPI.getDiagramFromText.mockResolvedValueOnce({ db, text })
+    parsed({ getVertices: () => new Map([['A', { img: '/x' }]]) })
+    await expect(renderMermaid('a', 'light')).rejects.toThrow(/Image shapes/)
+    parsed({ getActors: () => new Map([['A', { properties: { icon: '/x' } }]]) })
+    await expect(renderMermaid('b', 'light')).rejects.toThrow(/Actor icons/)
+    // In the source, in the text mermaid reads from it, and in the configuration it decoded.
+    await expect(renderMermaid('C4Context\n Person(a, "A", "d", $bgColor="url(/x)")', 'light')).rejects.toThrow(/Styles that load/)
+    parsed({}, 'block-beta\n a style a fill:url(/x)')
+    await expect(renderMermaid('c', 'light')).rejects.toThrow(/Styles that load/)
+    m.parse.mockResolvedValueOnce({ config: { journey: { actorColours: ['red', 'url(/x)'] } } })
+    await expect(renderMermaid('d', 'light')).rejects.toThrow(/Styles that load/)
+    expect(m.render).not.toHaveBeenCalled()
+
+    m.render.mockResolvedValue({ svg: '<svg></svg>' })
+    parsed({ getActors: () => new Map([['A', { properties: { icon: '@clock' } }]]) }, 'flowchart LR\n A["style (logo)"]\n style A fill:#eee,stroke:red')
+    await expect(renderMermaid('e', 'light')).resolves.toContain('<svg')
+  })
+
+  // The source, and what mermaid stores of it.
+  it.each<[string, string, object]>([
+    ['a state style', 'stateDiagram-v2\n A\n style A fill:\\7;5rl(/x.svg#a)', { getStates: () => new Map([['A', { id: 'A', styles: ['fill:\\75rl(/x.svg#a)'] }]]) }],
+    ['a state style with a space', 'stateDiagram-v2\n A\n style A fill:\\75; rl(/x.svg#a)', { nodes: [{ id: 'A', cssStyles: ['fill:\\75 rl(/x.svg#a)'] }] }],
+    ['a state class', 'stateDiagram-v2\n classDef c --x:\\75r/*\\2a/x*/l(/x.svg#a),fill:var(--x)\n [*] --> A:::c', { classes: new Map([['c', { styles: ['--x:\\75r/*\\2a/x*/l(/x.svg#a)', 'fill:var(--x)'] }]]) }],
+    ['a block class', 'block-beta\n a\n classDef c fill:\\7;5rl(/x.svg#a)\n class a c', { getClasses: () => new Map([['c', { styles: ['fill:\\75rl(/x.svg#a)'] }]]) }],
+    ['a value in two parts', 'a', { styles: ['--x:u/*', '*/rl(/x)'] }],
+    ['a name', 'a', { classes: new Map([['x{fill:\\75rl(/x)}', {}]]) }],
+    ['a value outside a style', 'a', { getMessages: () => [{ message: '\\75rl(/x)' }] }],
+  ])('refuses %s that names a resource once mermaid has read it', async (_, source, db) => {
+    m.mermaidAPI.getDiagramFromText.mockResolvedValueOnce({ db, text: source })
+    await expect(renderMermaid(source, 'light')).rejects.toThrow(/Styles that load/)
+    expect(m.render).not.toHaveBeenCalled()
+  })
+
+  it('reads any parsed diagram, and refuses one it cannot read', async () => {
+    m.render.mockResolvedValue({ svg: '<svg></svg>' })
+    const parsed = (db: object) => m.mermaidAPI.getDiagramFromText.mockResolvedValueOnce({ db, text: '' })
+    const loop: Record<string, unknown> = { id: 'A', styles: ['fill:rgb(1', '2', '3)', 'stroke:#333'], label: 'src/* (x)', methods: ['+style(url)', 'color(int c)'], links: { 'Color docs': 'https://example.com/Color_(x)' } }
+    loop.parent = loop
+    class DB {
+      items = [loop, null, 1]
+      getItem(id: string) { return this.items[id.length] }
+      setItem() { throw new Error('not a getter') }
+    }
+    parsed(new DB())
+    await expect(renderMermaid('a', 'light')).resolves.toContain('<svg')
+    parsed({ getItems: () => { throw new Error('not ready') } })
+    await expect(renderMermaid('b', 'light')).rejects.toThrow('not ready')
+    parsed({ items: Array.from({ length: 200_001 }, (_, i) => i) })
+    await expect(renderMermaid('c', 'light')).rejects.toThrow(/too large to check/)
+  })
+
+  it('refuses blocks and groups that nest too deep, as mermaid parsed them', async () => {
+    m.render.mockResolvedValue({ svg: '<svg></svg>' })
+    const blocks = (n: number): object => (n ? { children: [blocks(n - 1)] } : {})
+    const groups = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `g${i}`, in: i ? `g${i - 1}` : undefined }))
+    for (const db of [{ getBlocks: () => [blocks(10)] }, { getGroups: () => groups(10) }]) {
+      m.mermaidAPI.getDiagramFromText.mockResolvedValueOnce({ db, text: '' })
+      await expect(renderMermaid('a', 'light')).resolves.toContain('<svg')
+    }
+    for (const db of [{ getBlocks: () => [blocks(11)] }, { getGroups: () => groups(11) }, { getGroups: () => [{ id: 'a', in: 'b' }, { id: 'b', in: 'a' }] }]) {
+      m.mermaidAPI.getDiagramFromText.mockResolvedValueOnce({ db, text: '' })
+      await expect(renderMermaid('b', 'light')).rejects.toThrow(/more than 10 levels/)
+    }
+  })
+
   it('removes images from HTML labels, whatever their URL', async () => {
     m.render.mockResolvedValue({
       svg: '<svg><foreignObject><div><img src="/api/v1/auth/logout"><img src="https://tracker.example/p.gif" srcset="https://tracker.example/p2.gif 2x"><span>label</span></div></foreignObject></svg>',
@@ -112,5 +203,60 @@ describe('mermaid', () => {
     })
     await Promise.all([renderMermaid('a', 'light'), renderMermaid('b', 'dark'), renderMermaid('c', 'light')])
     expect(most).toBe(1)
+  })
+})
+
+describe('namesResource', () => {
+  it.each([
+    'fill:url(/x.svg#a)', 'fill:URL( "/x" )', 'fill:url(#a)', 'url(', 'a style a fill:url(/x)', 'src("/x")', 'image("/x")', "image-set('/x' 1x)",
+    "-webkit-image-set('/x' 1x)", '-moz-image-rect(/x, 0, 0, 0, 0)', 'cross-fade(a, b)', '-webkit-cross-fade(a, b)', "filter('/x', blur(1px))", '@import "/x"', '@IMPORT/x',
+    // CSS escapes and comments, and entity codes (also one inside the other).
+    'u\\72l(/x)', '\\75 rl(/x)', '\\000055RL(/x)', 'ur\\l(/x)', 'u/**/r/* * */l(/x)', 'url/**/(/x)', 'u#114;l(/x)', 'url#lpar;/x)', 'u&#x72;l(/x)', 'u&#114l(/x)',
+    'uﬂ°°114¶ßl(/x)', '#commat;import "/x"', 'u#92;72l(/x)', 'u#35;114;l(/x)',
+    // A comment ends where it ends as written, not as decoded.
+    'u/*\\2a/x*/rl(/x)', '\\75r/*\\2a/x*/l(/x)', '\\75/*\\2a/*/ rl(/x)',
+    // Characters that don't end the name.
+    'ur;l(/x)', 'url;(/x)', 'u,r,l(/x)', 'ur!importantl(/x)',
+  ])('refuses %s', (text) => {
+    expect(namesResource(text)).toBe(true)
+  })
+
+  it.each([
+    'flowchart LR\n A["Style image (logo)"] --> B["url (cached), src (main)"]',
+    'flowchart LR\n A["x\n style image (jpg)"]\n style A fill:#f9f,stroke:#333,stroke-width:4px',
+    'C4Context\n Person(a, "A", "C:\\temp and image (jpg)")\n UpdateElementStyle(a, $bgColor="#c00")\n Person(b, "back\\slash")',
+    'flowchart LR\n A["curl(1), get_url(x), loadImage(y)"] --> B["list.filter(x)"]',
+    'classDiagram\n class Image {\n +String src\n +load(url) Image\n +filter(list) List\n }',
+    'sequenceDiagram\n rect rgb(200, 220, 255)\n A->>B: 100#37; of #quot;images#quot;#59; url\n end',
+    'flowchart LR\n classDef a fill:hsl(10, 20%, 30%),color:#900;\n A["$$\\frac{x}{2}$$"]',
+    '%%{init: {"flowchart": {"curve": "basis"}}}%%\nflowchart LR\n %% image, then src\n A --> B',
+    'flowchart LR\n A["user@important.example"] --> B["@imported"]',
+  ])('passes %s', (text) => {
+    expect(namesResource(text)).toBe(false)
+  })
+
+  it('stays fast on repetitive text', () => {
+    const start = performance.now()
+    for (const part of ['u/*', 'u;', '@i', '\\\\', ' -a', 'i/**/', '#amp;', '&#38', '/*', '*/', '(', 'a', 'rgb(']) {
+      namesResource(part.repeat(10_000 / part.length))
+      plainStyle(part.repeat(10_000 / part.length))
+    }
+    expect(performance.now() - start).toBeLessThan(2_000)
+  })
+})
+
+describe('plainStyle', () => {
+  it.each([
+    'fill:#f9f', 'stroke-width:4px !important', 'fill:rgb(1', '3)', 'color:RGBA(1, 2, 3, .5)', 'stroke:hsl(10 20% 30% / 50%)', '--x:red', 'fill:var(--x)',
+    'transform:translateX(calc(1px + 2px))', 'filter:drop-shadow(1px 1px 2px rgb(0 0 0 / 50%))', "font-family:'Open Sans', sans-serif", 'fill:#abc;', '',
+  ])('takes %s', (css) => {
+    expect(plainStyle(css)).toBe(true)
+  })
+
+  it.each([
+    'fill:url(/x)', 'fill:\\75rl(/x)', 'fill:r\\65 d', '--x:u/*', '*/rl(/x)', 'fill:rl(/x)', 'fill:(/x)', 'fill:url (/x)', 'color:ufill:x;rl(/x)', 'fill:url#lpar;/x)', 'fill:#92;75rl',
+    'fill:element(#a)', `fill:${'x'.repeat(40)}rgb(1)`,
+  ])('refuses %s', (css) => {
+    expect(plainStyle(css)).toBe(false)
   })
 })

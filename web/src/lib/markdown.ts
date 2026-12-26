@@ -51,6 +51,12 @@ export const MARKDOWN_LIMITS = {
    * 4,000 bare node IDs fit in 10,000 characters (7 seconds in one task). Longer diagrams show their source.
    */
   diagramStatements: 500,
+  /**
+   * Levels of nesting (blocks, groups, subgraphs, loops, composite states): layout work grows with them too. Up to this
+   * many, every diagram type draws in under 0.1 seconds more than a flat one in Chromium; ordinary diagrams nest two or
+   * three.
+   */
+  diagramNesting: 10,
   /** Characters of diagram source per body; diagrams past the budget show their source. */
   diagramBudget: 25_000,
   /**
@@ -80,6 +86,46 @@ export function diagramStatements(source: string): number {
   return n
 }
 
+// What opens and closes a level, by diagram type.
+const BLOCK_LEVELS = /(?:^|\s)(?:block|(end))(?![\w-])/g
+const SEQUENCE_LEVELS = /^[^\S\n]*(?:(?:loop|alt|opt|par|par_over|critical|break|rect|box)(?=\s)(?!\s*[-<])|(end)\b)/gm
+const OTHER_LEVELS = /(?:^|;)[^\S\n]*(?:subgraph\b|(end\b(?! note)|\}))|\{[^\S\n]*$/gm
+const GROUP = /^[^\S\n]*group\s+([\w-]+).*\sin\s+([\w-]+)[^\S\n]*$/gm
+
+/** The longest chain of groups inside groups, counted up to one more than the limit (a chain may also be a circle). */
+export function groupNesting(parents: Map<string, string>): number {
+  let deepest = 0
+  for (const start of parents.keys()) {
+    let n = 1
+    for (let g = parents.get(start); g !== undefined && n <= MARKDOWN_LIMITS.diagramNesting; g = parents.get(g)) n++
+    deepest = Math.max(deepest, n)
+  }
+  return deepest
+}
+
+/**
+ * How many levels a diagram nests, read from its text without mermaid's parser. lib/mermaid counts the types that are
+ * slow to nest once more in what mermaid parsed.
+ */
+export function diagramNesting(source: string): number {
+  // With one kind of line end, the space before and after a line's text ([^\S\n]) is read once, however much there is.
+  const text = source
+    .replace(/\r\n?|[\u{2028}\u{2029}]/gu, '\n')
+    .replace(/^\s*---[^\S\n]*\n[\s\S]*?\n[^\S\n]*---[^\S\n]*\n/, '')
+    .replace(/%%\{[\s\S]*?\}%%/g, '')
+    .replace(/^[^\S\n]*%%.*$/gm, '')
+    .replace(/"[^"\n]*"/g, '""')
+    .trimStart()
+  const levels = /^block(?:-beta)?\s/.test(text) ? BLOCK_LEVELS : text.startsWith('sequenceDiagram') ? SEQUENCE_LEVELS : OTHER_LEVELS
+  let depth = 0
+  let deepest = groupNesting(new Map(Array.from(text.matchAll(GROUP), (m) => [m[1], m[2]])))
+  for (const m of text.replace(/^\S+/, '').matchAll(levels)) {
+    depth = m[1] ? Math.max(0, depth - 1) : depth + 1
+    deepest = Math.max(deepest, depth)
+  }
+  return deepest
+}
+
 export type DiagramPlan =
   | { render: 'auto' | 'click' }
   | { render: 'never'; reason: string }
@@ -97,6 +143,7 @@ export function planDiagrams(sources: string[]): DiagramPlan[] {
     if (src.length > L.diagramSource) return { render: 'never', reason: `The diagram is longer than ${L.diagramSource} characters.` }
     const statements = diagramStatements(src)
     if (statements > L.diagramStatements) return { render: 'never', reason: `The diagram has more than ${L.diagramStatements} statements.` }
+    if (diagramNesting(src) > L.diagramNesting) return { render: 'never', reason: `The diagram nests more than ${L.diagramNesting} levels.` }
     if (src.length > budget) return { render: 'never', reason: `This body's diagrams are longer than ${L.diagramBudget} characters in all.` }
     budget -= src.length
     return { render: statements <= L.diagramAuto.statements && src.length <= L.diagramAuto.characters ? 'auto' : 'click' }
