@@ -115,10 +115,10 @@ const MAX_VALUES = 200_000
  */
 function checkValues(roots: [key: string, value: unknown][]) {
   const seen = { style: new Set<unknown>(), other: new Set<unknown>() }
-  const queue = roots.map(([key, value]) => ({ value, style: STYLE_KEY.test(key) }))
+  const queue: { value: unknown; style: boolean; labels?: boolean }[] = roots.map(([key, value]) => ({ value, style: STYLE_KEY.test(key) }))
   for (let at = 0; at < queue.length; at++) {
     if (at > MAX_VALUES) throw new Error('The diagram is too large to check.')
-    const { value, style } = queue[at]
+    const { value, style, labels } = queue[at]
     const known = style ? seen.style : seen.other
     if (known.has(value) || !value || (typeof value !== 'string' && typeof value !== 'object')) continue
     known.add(value)
@@ -128,7 +128,10 @@ function checkValues(roots: [key: string, value: unknown][]) {
       for (const v of value instanceof Map ? [...value.keys(), ...value.values()] : value) queue.push({ value: v, style })
     } else {
       // Keys with a $ lead from what langium parsed into its grammar.
-      for (const [k, v] of Object.entries(value)) if (!k.startsWith('$')) queue.push({ value: v, style: style || STYLE_KEY.test(k) })
+      // The keys of an actor's links are the titles the diagram gave them ("color" is one), not names of styles.
+      for (const [k, v] of Object.entries(value)) {
+        if (!k.startsWith('$')) queue.push({ value: v, style: style || (!labels && STYLE_KEY.test(k)), labels: k === 'links' })
+      }
     }
   }
 }
@@ -217,6 +220,37 @@ function sanitizeSVG(svg: string): string {
   })
 }
 
+/** A directive as mermaid removes it from a diagram (11.17.2). */
+const DIRECTIVE = /%{2}{\s*(?:(\w+)\s*:|(\w+))\s*(?:(\w+)|((?:(?!}%{2}).|\r?\n)*))?\s*(?:}%{2})?/gi
+
+/** Days per unit of a gantt task length. */
+const DAYS: Record<string, number> = { y: 365, M: 30, w: 7, d: 1, h: 1 / 24, m: 1 / 1_440, s: 1 / 86_400, ms: 1 / 86_400_000 }
+
+function checkBlocks(count: number) {
+  if (count > MARKDOWN_LIMITS.diagramBlocks) throw new Error(`The diagram has more than ${MARKDOWN_LIMITS.diagramBlocks} blocks and spaces.`)
+}
+
+/**
+ * Refuses numbers that mermaid multiplies its work by while it parses, so before it does: the spaces of a block diagram
+ * ("space:N", in all) and the task lengths of a gantt chart with excluded dates. The text is read without directives and
+ * comment lines, which mermaid removes and which could split a number.
+ */
+function checkNumbers(source: string) {
+  let text = source.replace(/\r\n?/g, '\n')
+  for (let before = ''; before !== text; ) {
+    before = text
+    text = text.replace(DIRECTIVE, '').replace(/^\s*%%(?!{)[^\n]+\n?/gm, '')
+  }
+  const sum = (pattern: RegExp, value: (m: RegExpMatchArray) => number) => Array.from(text.matchAll(pattern)).reduce((n, m) => n + value(m), 0)
+  if (/^\s*block/m.test(text)) checkBlocks(sum(/space:(\d+)/g, (m) => Number(m[1])))
+  if (/^\s*gantt/m.test(text) && /\bexcludes\s/i.test(text)) {
+    const days = sum(/(\d+(?:\.\d+)?)(ms|[yMwdhms])(?!\w)/g, (m) => Number(m[1]) * DAYS[m[2]])
+    if (days > MARKDOWN_LIMITS.diagramGanttDays) {
+      throw new Error(`The diagram's task lengths add up to more than ${MARKDOWN_LIMITS.diagramGanttDays} days, the limit with excluded dates.`)
+    }
+  }
+}
+
 interface Block {
   children?: Block[]
 }
@@ -230,12 +264,20 @@ interface ParsedDiagram {
   getActors?: () => { values: () => Iterable<unknown> }
   getBlocks?: () => Block[]
   getGroups?: () => { id: string; in?: string }[]
+  getPacket?: () => unknown[]
 }
 
+/** How deep the parsed blocks or groups nest; refuses too many blocks on the way. */
 function parsedNesting(db: ParsedDiagram): number {
   let blocks = 0
+  const top = db.getBlocks?.() ?? []
+  let count = top.length
+  checkBlocks(count)
   const inside = (level: Block[]) => level.flatMap((b) => b.children ?? [])
-  for (let level = inside(db.getBlocks?.() ?? []); level.length; level = inside(level)) blocks++
+  for (let level = inside(top); level.length; level = inside(level)) {
+    blocks++
+    checkBlocks((count += level.length))
+  }
   const groups = (db.getGroups?.() ?? []).flatMap((g): [string, string][] => (g.in ? [[g.id, g.in]] : []))
   return Math.max(blocks, groupNesting(new Map(groups)))
 }
@@ -247,7 +289,8 @@ function checkNesting(levels: number) {
 const NAMED = 'Styles that load a resource are not supported in diagrams here.'
 
 /**
- * Refuses the diagram features that would fetch a resource and that dompurifyConfig doesn't govern; the view then shows
+ * Refuses the diagram features that would fetch a resource and that dompurifyConfig doesn't govern, what mermaid rewrites
+ * after its own sanitizer and what is too large to draw; the view then shows
  * the reason and the source. One rule covers styles wherever a diagram type takes them: the source names no resource in
  * CSS, nor does what mermaid reads from it (its text without comments and directives, its decoded configuration and
  * every value it parsed), and the parsed styles are plain ones.
@@ -259,6 +302,11 @@ async function checkFeatures(source: string): Promise<void> {
   const diagram = await mermaid.mermaidAPI.getDiagramFromText(source)
   const db = diagram.db as ParsedDiagram
   checkNesting(parsedNesting(db))
+  if ((db.getPacket?.().length ?? 0) > MARKDOWN_LIMITS.diagramPacketRows) {
+    throw new Error(`The diagram has more than ${MARKDOWN_LIMITS.diagramPacketRows} packet rows.`)
+  }
+  // Event modeling data is cut up and re-wrapped as HTML after mermaid sanitized it: no markup there at all.
+  if (diagram.type === 'eventmodeling' && diagram.text.includes('<')) throw new Error('"<" is not supported in event modeling diagrams here.')
   checkValues([['text', diagram.text], ['config', config], ...parsedValues(db)])
   if (Array.from(db.getVertices?.().values() ?? []).some((v) => v.img)) throw new Error('Image shapes are not supported in diagrams here.')
   // An icon starting with @ names a symbol of the diagram itself.
@@ -271,6 +319,7 @@ async function render(source: string, scheme: Scheme): Promise<string> {
   if (source.length > MARKDOWN_LIMITS.diagramSource) throw new Error(`The diagram is longer than ${MARKDOWN_LIMITS.diagramSource} characters.`)
   if (diagramStatements(source) > MARKDOWN_LIMITS.diagramStatements) throw new Error(`The diagram has more than ${MARKDOWN_LIMITS.diagramStatements} statements.`)
   checkNesting(diagramNesting(source))
+  checkNumbers(source)
   const id = `sm-mermaid-${++seq}`
   mermaid.initialize(mermaidConfig(scheme))
   await checkFeatures(source)
