@@ -795,6 +795,44 @@ func TestUnlistedWorktreeFolderInSpace(t *testing.T) {
 	}
 }
 
+// A copy of a worktree folder is unlisted while the entry rightly names the original: the reason says which folder it
+// names and does not advise changing it.
+func TestUnlistedWorktreeCopy(t *testing.T) {
+	e := newUnpushedSub(t)
+	link, err := os.ReadFile(filepath.Join(e.wt, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(e.space, "worktrees", "copy", ".git"), string(link))
+	_, _, _, errs := e.g.inspectSpace(context.Background(), e.space)
+	wantNamed(t, errs, "worktrees/copy has a .git file", e.wt)
+}
+
+// A worktree of a nested repository is unlisted although the entry names its folder.
+func TestUnlistedWorktreeOfNestedRepository(t *testing.T) {
+	e := newUnpushedSub(t)
+	nested := filepath.Join(e.repo, "nested")
+	gitRun(t, e.repo, "init", "-q", nested)
+	gitRun(t, nested, "commit", "-q", "--allow-empty", "-m", "nested")
+	wt := filepath.Join(e.space, "worktrees", "nested")
+	gitRun(t, nested, "worktree", "add", "-q", "--detach", wt)
+	_, _, _, errs := e.g.inspectSpace(context.Background(), e.space)
+	wantNamed(t, errs, "worktrees/nested has a .git file", wt)
+}
+
+func wantNamed(t *testing.T, errs []string, start, folder string) {
+	t.Helper()
+	got := strings.Join(errs, "\n")
+	for _, want := range []string{start, "The gitdir file there names the worktree folder " + shownPath(realPath(folder))} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("the error must have %q: %q", want, got)
+		}
+	}
+	if strings.Contains(got, "has to name") {
+		t.Fatalf("the gitdir file must not be advised to change: %q", got)
+	}
+}
+
 // "git worktree repair" would also change the folder of another entry, so it is not advised while one is not in place.
 func TestGoneWorktreeRepairNotAdvised(t *testing.T) {
 	e := newUnpushedSub(t)

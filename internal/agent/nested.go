@@ -255,8 +255,8 @@ func saveFirst(unnamed bool) string {
 		" or copy it out of the space. That means commits, also those on no branch (give them a branch first), stashes, staged" +
 		" changes, uncommitted files, and ignored files that you still need. A copy of a worktree's folder does not have its" +
 		" commits, stashes or staged changes: those are in its repository's Git folder. Then remove each worktree with" +
-		" \"git worktree remove\", without --force: it drops commits that are on no branch and deletes ignored files without" +
-		" asking. Then delete what is left of this folder, and check again."
+		" \"git worktree remove\", without --force. Even without --force, this command drops commits that are on no branch" +
+		" and deletes ignored files without asking. Then delete what is left of this folder, and check again."
 }
 
 // gitLinkTarget is the Git folder that the .git file or symbolic link in the folder at abs names, with every link resolved.
