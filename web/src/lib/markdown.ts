@@ -155,7 +155,12 @@ export function limitNesting(md: string): string {
 }
 
 const ATTACHMENT_SRC = new RegExp(`^${API_PREFIX}/spaces/[^/?#]+/attachments/${ID}/content$`)
-const FORBID_TAGS = ['style', 'form', 'iframe', 'frame', 'object', 'embed', 'svg', 'math', 'button', 'textarea', 'select', 'link', 'meta', 'base']
+const FORBID_TAGS = ['style', 'form', 'iframe', 'frame', 'object', 'embed', 'svg', 'math', 'button', 'textarea', 'select', 'link', 'meta', 'base',
+  // Image maps navigate from a click without passing the link rules below, and media elements load what they name
+  // without passing the image rule. The renderer produces neither and bodies need neither.
+  'map', 'area', 'audio', 'video', 'source', 'track']
+/** Attributes that load or navigate outside the link and image rules, or that style the body. */
+const FORBID_ATTR = ['style', 'srcset', 'sizes', 'usemap', 'ismap', 'background', 'poster']
 
 /** State of the one render in progress (rendering is synchronous, so module state is safe). */
 const current = { prefix: 'user-content-', slugs: new Map<string, number>(), resolve: ((id: string) => id) as AttachmentResolver, resolved: new Set<string>() }
@@ -281,7 +286,7 @@ export interface RenderOptions {
  * Renders untrusted Markdown to sanitized HTML (SM-ATT-003, SM-UI-005): GFM (tables, task lists, strikethrough,
  * autolinks, footnotes, heading anchors), attachment references resolved, code blocks marked for highlighting and
  * Mermaid fences marked for diagrams (components/markdown does both, lazily). No scripts, styles, event handlers,
- * frames, forms, javascript: URLs or remote images.
+ * frames, forms, image maps, media elements, javascript: URLs or remote images.
  */
 export function renderMarkdown(md: string, spaceId: string, opts: RenderOptions = {}): string {
   current.prefix = (opts.idPrefix ?? 'user-content-').replace(/[^A-Za-z0-9_-]/g, '')
@@ -295,5 +300,5 @@ export function renderMarkdown(md: string, spaceId: string, opts: RenderOptions 
     // A pathological body (for example nesting deep enough to exhaust the parser's stack) shows as plain text.
     html = `<pre tabindex="0">${escapeHTML(md)}</pre>`
   }
-  return purify().sanitize(html, { FORBID_TAGS, FORBID_ATTR: ['style', 'srcset', 'sizes'] })
+  return purify().sanitize(html, { FORBID_TAGS, FORBID_ATTR })
 }

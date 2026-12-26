@@ -204,3 +204,36 @@ describe('hostile input', () => {
     expect(diagram).not.toContain('<svg')
   })
 })
+
+describe('allowed elements and attributes', () => {
+  const parse = (md: string) => new DOMParser().parseFromString(`<body>${renderMarkdown(md, 'spc_1')}</body>`, 'text/html').body
+  const image = `![shot](spaceman://attachment/${id})`
+  const attached = `<img src="spaceman://attachment/${id}" alt="shot"`
+
+  it.each([
+    `${attached} usemap="#m"><map name="m"><area shape="default" href="https://evil.example/"></map>`,
+    `${attached} usemap="#user-content-m">\n\n<map id="user-content-m" name="user-content-m"><area shape="rect" coords="0,0,9999,9999" href="//evil.example/"></map>`,
+    `<MAP NAME=m><AREA SHAPE=default HREF=https://evil.example/></MAP>\n\n${attached} USEMAP=#m>`,
+    `<area shape="default" href="/inbox">`,
+    `<a href="https://example.com">${attached} ismap></a>`,
+    `<video src="/api/v1/auth/me" poster="/api/v1/spaces" autoplay></video>`,
+    `<video controls><source src="https://evil.example/a.mp4"><track src="/api/v1/spaces" default></video>`,
+    `<audio src="https://evil.example/a.mp3" preload="auto" autoplay></audio>`,
+    `<picture><source src="https://evil.example/a.png" media="all">${attached}></picture>`,
+    `<source src="/api/v1/spaces"><track src="/api/v1/spaces">`,
+    '<table background="https://evil.example/p.gif"><tbody background="/p"><tr background="/p"><td background="https://evil.example/p.gif">x</td></tr></tbody></table>',
+    '<div background="/p" poster="/p" usemap="#m" ismap>x</div>',
+  ])('neutralizes %s', (md) => {
+    const body = parse(md)
+    expect(body.querySelectorAll('map, area, audio, video, source, track')).toHaveLength(0)
+    expect(body.querySelectorAll('[usemap], [ismap], [background], [poster]')).toHaveLength(0)
+    for (const el of Array.from(body.querySelectorAll('[href]'))) expect(el.tagName).toBe('A')
+    for (const el of Array.from(body.querySelectorAll('[src]'))) expect(el.getAttribute('src')).toBe(`/api/v1/spaces/spc_1/attachments/${id}/content`)
+  })
+
+  it('keeps the image and the surrounding text', () => {
+    const body = parse(`before <map name="m">inside<area href="https://evil.example/"></map> after\n\n${image}\n\n${attached} usemap="#m">`)
+    expect(body.textContent).toContain('before inside after')
+    expect(body.querySelectorAll('img')).toHaveLength(2)
+  })
+})

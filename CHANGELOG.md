@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Security
 
+- Hardening of the Markdown sanitizer: a narrower set of allowed HTML elements and attributes in rendered bodies.
 - **Hardening of the node's Git calls around submodules (security-relevant).** The node no longer runs Git inside a
   submodule: not for a status or a comparison, and not for a checkout, reset or restore. It therefore can't say what a
   checked out submodule holds, and treats that as unknown, never as clean. A worktree that has one (or a submodule
