@@ -450,6 +450,62 @@ func TestLaunchIntoReducedFolder(t *testing.T) {
 	}
 }
 
+// A resume of an old session in a reduced folder goes on from its transcript, and makes the instance active again: no pass
+// reduces or deletes the folder while the run lives, however old its row, or within the retention after it ended.
+func TestInstancePruneReducedFolderResumed(t *testing.T) {
+	ctx := context.Background()
+	a, f := ccAgent(t, t.TempDir(), nil, func(o *Options) { o.InstancePrune = &InstancePruneOptions{Retention: day, FirstDelay: time.Hour} })
+	e := &ipEnv{T: t, a: a, space: a.spaceDir("cc"), log: &syncBuffer{}}
+	id := ipID(1)
+	dir := e.full(id)
+	root, err := a.openInstances("cc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	aside, err := a.reduceInstance(ctx, root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p instancePass
+	if a.deleteAside(ctx, a.log, root, []string{aside}, &p); p.reduced != 1 {
+		t.Fatalf("pass %+v", p)
+	}
+	e.wantTree(dir, irReduced)
+
+	a.launch(ctx, proto.Command{CommandID: "cmd_1", Kind: proto.CmdLaunch, SpaceID: ccSpace, RunID: "run_again", Generation: 1},
+		proto.LaunchPayload{Harness: "claude-code", Kind: "worker", Role: "implementor", InstanceID: id, SessionID: ipSession, Resume: true})
+	if _, argv := runSpec(t, f, "run_again"); !slices.Contains(argv, "--resume") || !slices.Contains(argv, ipSession) {
+		t.Fatalf("argv %v", argv)
+	}
+	full := folderTree(t, dir)
+	if full[irMain] != ipLog || full["claude/settings.json"] == "" {
+		t.Fatalf("launched into %v", full)
+	}
+	// Both the pass's own look at the journal and the check under the lock, which comes after central's word, hold it.
+	kept := func(reason string) {
+		t.Helper()
+		e.want(a.pruneInstances(ctx), 0, map[string]int{reason: 1})
+		cutoff := a.now().Add(-day).UnixMicro()
+		aside, got, err := a.setInstanceAside(ctx, root, ccSpace, *ipPrune(id, "drm_1"), cutoff, map[string]map[string]int64{})
+		if aside != "" || got != reason || err != nil {
+			t.Fatalf("aside %q, kept for %q, %v, want %q", aside, got, err, reason)
+		}
+		e.wantTree(dir, full)
+	}
+	kept(proto.PruneKeepActive)
+	e.exec(`UPDATE runs SET updated_at = ? WHERE run_id = 'run_again'`, a.now().Add(-48*time.Hour).UnixMicro())
+	kept(proto.PruneKeepActive)
+
+	ps, err := f.List(ctx, map[string]string{"spaceman.run": "run_again"}, true)
+	if err != nil || len(ps) != 1 {
+		t.Fatalf("%v %v", ps, err)
+	}
+	f.Exit(ps[0].ID, 0, "exited")
+	e.exec(`UPDATE runs SET state = ?, updated_at = ? WHERE run_id = 'run_again'`, proto.RunExited, a.now().Add(-23*time.Hour).UnixMicro())
+	kept(proto.PruneKeepRecent)
+}
+
 // Reductions count for the pass's cap, folders that were reduced before don't: they never keep the ones after them waiting.
 func TestInstancePruneReduceCap(t *testing.T) {
 	prev := instancePruneFolders
