@@ -83,6 +83,7 @@ type Service struct {
 	// webhookBatch and webhookBatchBytes, set by tests only, bound one batch of a webhook delete.
 	webhookBatch      int64
 	webhookBatchBytes int64
+	webhookBudgets    webhookBudgets // changed by tests only
 	stateMu           sync.Mutex
 	states            map[string]runState
 }
@@ -98,7 +99,8 @@ func New(s *store.Store, kr *keyring.Keyring, aw *audit.Writer, ch *changefeed.R
 	if o.DeliveryRetention <= 0 {
 		o.DeliveryRetention = 30 * 24 * time.Hour
 	}
-	return &Service{s: s, kr: kr, audit: aw, changes: ch, inbox: ib, att: att, o: o, changed: make(chan struct{}, 1), states: map[string]runState{}}
+	return &Service{s: s, kr: kr, audit: aw, changes: ch, inbox: ib, att: att, o: o, changed: make(chan struct{}, 1), states: map[string]runState{},
+		webhookBudgets: defaultWebhookBudgets()}
 }
 
 // Changed is signalled (coalesced) whenever connections or subscriptions change.

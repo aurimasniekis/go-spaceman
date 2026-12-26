@@ -102,6 +102,15 @@ every 30 seconds. Durable pending counts take one consumer-info request per subs
 cannot be reached is left out of the sum. Rate-limited events are counted with origin `live`, because they are
 refused before the delivery history is read.
 
+### Webhook sources
+
+These cover the endpoint for GitLab webhooks, `POST /webhooks/gitlab/<hook id>` (ADR-0129). No webhook source can be created
+yet, so every request is `unknown`. No label names a source, a space, a project or an address.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `spaceman_webhook_requests_total` | counter | `result` | Requests by result. Answered 200: `stored`, `repeat` (a message stored before), `unsupported` (an event type SpaceMan does not handle), `no_project`. Refused before the request was verified: `unknown` (no such hook id), `inactive` (the source is disabled or its space archived), `bad_method`, `bad_type` (not JSON), `bad_address` (outside the allowed addresses), `bad_headers`, `bad_message_id`, `bad_timestamp` (more than 5 minutes off), `bad_credentials` (a wrong signature or token), `too_large` (over 4 MiB), `bad_read` (the body did not arrive in time). Refused although verified: `bad_body` (not a GitLab event), `rate_limited` (over 3,000 a minute for one source), `busy` (no place to read or process the body in time), `store_full` (the waiting events of all sources reached 1 GiB) and `error` (a storage or other internal failure). |
+
 ### Telegram updates
 
 These cover the Telegram bot's inbound side (ADR-0083): the webhook route `POST /telegram/webhook/<hook id>` and the

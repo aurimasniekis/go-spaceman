@@ -22,7 +22,8 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/webhooks/gitlab"
 )
 
-// Webhook sources (ADR-0129): GitLab events received by webhook. Nothing receives one yet (no endpoint, no API).
+// Webhook sources (ADR-0129): GitLab events received by webhook, through the endpoint in internal/webhooks.
+// Nothing outside this service creates one yet (no API).
 //
 // Only installation administrators create, change, rotate or delete a source, a space's own included. This service takes
 // the actor and does not check that: its callers must.

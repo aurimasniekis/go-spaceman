@@ -44,6 +44,11 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Changed
 
+- **Central has an endpoint for GitLab webhooks, which nothing can use yet (ADR-0129, planned, security-relevant).**
+  `POST /webhooks/gitlab/<id>` on the main host answers 404 to every request, because no webhook source can be created. The
+  Mini App host answers 404 as well. New setting `webhooks.public_base_url` (environment
+  `SPACEMAN_WEBHOOKS_PUBLIC_BASE_URL`), for a public address other than `public_url`, and new metric
+  `spaceman_webhook_requests_total`. Leave the path behind the sign-in of your proxy for now.
 - **Migrations 0086 and 0087 prepare central's database for GitLab webhooks (ADR-0129, planned).** Existing event
   connections and subscriptions stay as they are, and nothing uses the new tables yet. Central migrates at its
   first start and writes the usual snapshot before.

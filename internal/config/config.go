@@ -76,6 +76,25 @@ type Config struct {
 	Retention RetentionConfig `yaml:"retention"`
 	Shutdown  ShutdownConfig  `yaml:"shutdown"`
 	Telegram  TelegramConfig  `yaml:"telegram"`
+	Webhooks  WebhooksConfig  `yaml:"webhooks"`
+}
+
+// WebhooksConfig holds the settings of webhook sources (ADR-0129). The sources themselves are not configured here.
+type WebhooksConfig struct {
+	// PublicBaseURL is the public base URL GitLab posts webhooks to (e.g. https://hooks.example.com), for a deployment
+	// whose public_url is not reachable from there. https only, a lower-case host, no credentials, query or fragment.
+	// Empty: public_url. Only webhook sources use it. A path prefix is for the reverse proxy: it must strip the prefix
+	// before forwarding, because central serves only /webhooks/gitlab/<id>. The host must differ from
+	// telegram.miniapp_host, which answers 404 to webhooks. Nothing creates a webhook source yet.
+	PublicBaseURL string `yaml:"public_base_url"`
+}
+
+// WebhookBaseURL is the public address webhook sources are reached at: webhooks.public_base_url, otherwise public_url.
+func (c *Config) WebhookBaseURL() string {
+	if c.Webhooks.PublicBaseURL != "" {
+		return c.Webhooks.PublicBaseURL
+	}
+	return c.PublicURL
 }
 
 // TelegramConfig holds the Telegram settings that belong to the deployment rather than the API (ADR-0083). The bot

@@ -10234,8 +10234,8 @@
 
 ### ADR-0129 — GitLab events by webhook: webhook sources, an authenticated public endpoint, durable intake and space grants (security-relevant change)
 
-- **Status:** Proposed, 2026-12-26. **Planned: only the normaliser (GL-T3), the storage (migrations `0086` and `0087`) and the source service
-  (GL-T2) are built; nothing receives a webhook yet.** Operator request: receive GitLab events by webhook, without NATS. The operator answered the five questions below on 2026-12-26. Requirements SM-EVT-021…028
+- **Status:** Proposed, 2026-12-26. **Planned: only the normaliser (GL-T3), the storage (migrations `0086` and `0087`), the source service
+  (GL-T2), the endpoint and the durable intake (GL-T4) are built; no source can be created yet, and nothing delivers an event.** Operator request: receive GitLab events by webhook, without NATS. The operator answered the five questions below on 2026-12-26. Requirements SM-EVT-021…028
   (`docs/GOAL.md`), threats T-66…T-77 (`docs/THREAT_MODEL.md`), GitLab facts in `docs/contracts/gitlab-webhooks.md`.
 - **Security-relevant because:** central will get a public endpoint that unauthenticated clients can reach and that must be
   let past the sign-in in front of central; event content from a second kind of sender reaches agents; and one source may
@@ -10476,6 +10476,26 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   Check the budgets with the `GetWebhookBacklog…` queries and the 1 GiB total with `GetWebhookStoredBytes`, never with
   a sum over deliveries or targets: that took 10 to 12 ms per budget of a space, source or the total at 200,000 waiting
   rows. A delivery's `body_bytes` must be the size of its body, and 0 once the body has gone (the database checks it).
+  - **Built 2026-12-26** (`internal/webhooks`; `internal/events/webhookintake.go`). What the decisions left open:
+    - The route is matched before the `ServeMux`, also for an unclean path and `/webhooks/gitlab`: the mux would answer those
+      with a redirect, which GitLab counts as success. A failed read of the source is a 404, because a 503 would tell that the
+      source exists. A verified body that is no GitLab event is a 404 too.
+    - A failed attempt is a request to a known, enabled source that was not verified, except one refused for its declared
+      length (it cost nothing, and GitLab itself sends such bodies). A disabled source answers only the bare 404. Limits by
+      address take an IPv6 /64 as one address, and remember at most 1,000 failing addresses per source; beyond that a new
+      one counts as over the limit, which refuses nothing that verifies.
+    - In secret-token mode the token is checked before the body is read and again after it, so a secret dropped meanwhile
+      is not accepted. The body slot is held until the answer, so it bounds the bodies in memory. At most 2 bodies are
+      normalised at once, each of another source; a request waits 2 s for a slot and 5 s to be normalised, then gets 503.
+      An event that was verified is stored even when GitLab has stopped waiting.
+    - A repeat that names another project than the stored message queues nothing: GitLab resends the body it logged, and
+      in secret-token mode the message ID proves nothing.
+    - Targets are made for disabled subscriptions too, within the budgets, as a durable consumer keeps what arrives
+      meanwhile. One request expires at most 1,000 targets, because it holds the only writer; the next one goes on.
+      Events waiting longer than 7 days expire when their subscription gets another one; for idle subscriptions GL-T9
+      has to do it.
+    - `Handler.Results` returns a source's requests by result since central started, for installation administrators only
+      (GL-T6). The audit summary of refusals (decision 9) is GL-T6's too.
 - **GL-T5 (delivery, boundary).** The ingestion rate limit is applied by the Pulse handler (`throttle` in
   `internal/events/ingest.go`), **not** by `Process`, so the new source applies it itself. `reconcile` and `refreshMetrics`
   treat a connection without a Pulse client as an error: both must branch on the connection kind. The grant, confidential and

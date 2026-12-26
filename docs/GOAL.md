@@ -259,7 +259,8 @@ Each requirement is a single obligation. Its status lives in `docs/TRACEABILITY.
 - SM-EVT-019 Direct GitHub webhooks, if added, validate signatures and dedup. They do not replace Pulse/NATS.
 - SM-EVT-020 An agent can wait on an event its space receives, with a timeout, without polling; the wait is durable in central and resolves once (ADR-0123).
 
-SM-EVT-021…028 are **planned, not built** (operator addition, §9; design in ADR-0129, Proposed, security-relevant change).
+SM-EVT-021…028 are **planned and partly built**: nobody can create a source yet and nothing delivers an event
+(operator addition, §9; design in ADR-0129, Proposed, security-relevant change; status per requirement in TRACEABILITY).
 - SM-EVT-021 **GitLab webhook sources.** GitLab events are received by webhook, without NATS, through sources owned by the
   installation or by one space. Only installation administrators create, change, rotate or delete a source or a grant,
   each time with step-up. A space sees its own source, status and deliveries read-only, never the secret; other spaces
@@ -669,4 +670,4 @@ procedure, requirement traceability. No unsupported production-readiness claims.
 | 2026-11-15 | Account switching: a usage limit moves a run to another account of its pool (the same session, resumed) unless the reset is near (then the run waits); per-run usage logged per account, role and space; a launch-time headroom gate, off by default. Design in ADR-0090 (Accepted, security-relevant change; operator answers 2026-11-15). | SM-ACCT-003 (amended), SM-ACCT-007, SM-RUN-007, SM-OBS-007 |
 | 2026-11-19 | Interactive dialogs on a run's terminal: known startup dialogs are answered from a registry, unknown ones flag the run `blocked_on_dialog`, notify control and the operators and publish `run.dialog_detected`; permission, tool-approval and login dialogs are never answered. | SM-RUN-002 (amended, ADR-0102) |
 | 2026-11-20 | Operator UI batch for v0.1.16: a cross-space Usage page with account windows, an itemised Attention list, Overview with usage, and the Configuration, Integrations and Access settings as tabbed hubs (existing URLs kept). Design in ADR-0103 (Accepted). | SM-UI-008, SM-UI-009, SM-UI-010 (new); SM-UI-003 (evidence changes, ADR-0103) |
-| 2026-12-26 | GitLab events by webhook, without NATS, for the whole installation or one space. **Planned, not built.** Design in ADR-0129 (Proposed, security-relevant change; operator answers 2026-12-26). | SM-EVT-021…028 (new) |
+| 2026-12-26 | GitLab events by webhook, without NATS, for the whole installation or one space. **Planned, partly built.** Design in ADR-0129 (Proposed, security-relevant change; operator answers 2026-12-26). | SM-EVT-021…028 (new) |

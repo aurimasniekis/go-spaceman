@@ -170,3 +170,73 @@ WITH actual AS (
 SELECT w.connection_id, w.stored_bytes, CAST(coalesce(a.body_bytes, 0) AS INTEGER) AS actual_bytes
 FROM webhook_sources w LEFT JOIN actual a ON a.connection_id = w.connection_id
 WHERE w.stored_bytes <> coalesce(a.body_bytes, 0) ORDER BY w.connection_id;
+
+-- The intake of the public endpoint (decisions 4 and 6). What a request's path names; no secret, and no body is read.
+-- name: GetWebhookEndpoint :one
+SELECT c.id, c.url, c.enabled, w.source_key, w.auth_mode, w.allowed_addresses_json, w.last_event_at,
+  CAST(coalesce(s.state = 'archived', 0) AS INTEGER) AS archived
+FROM webhook_sources w JOIN event_connections c ON c.id = w.connection_id LEFT JOIN spaces s ON s.id = c.space_id
+WHERE w.hook_id = ?;
+
+-- name: TouchWebhookSource :exec
+UPDATE webhook_sources SET last_event_at = CAST(sqlc.arg(now) AS INTEGER) WHERE connection_id = sqlc.arg(connection_id);
+
+-- name: GetWebhookDeliveryByMessage :one
+SELECT id, subject, project_path, project_id, unmatched, body_bytes FROM webhook_deliveries
+WHERE connection_id = ? AND id_kind = ? AND message_id = ?;
+
+-- name: GetWebhookDeliveryByHash :one
+SELECT id, subject, project_path, project_id, unmatched, body_bytes FROM webhook_deliveries
+WHERE connection_id = sqlc.arg(connection_id) AND body_hash = sqlc.arg(body_hash) AND received_at > sqlc.arg(since)
+ORDER BY received_at DESC LIMIT 1;
+
+-- name: InsertWebhookDelivery :exec
+INSERT INTO webhook_deliveries (id, connection_id, id_kind, message_id, body_hash, subject, event, action, project_path, project_id,
+  confidential, unmatched, received_at, body_bytes, body)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- A repeat whose stored body has gone brings its own, with what describes it (its project is the same). A stored body is
+-- never replaced.
+-- name: RestoreWebhookDeliveryBody :execrows
+UPDATE webhook_deliveries SET subject = sqlc.arg(subject), event = sqlc.arg(event), action = sqlc.arg(action),
+  confidential = sqlc.arg(confidential), body_bytes = sqlc.arg(body_bytes), body = sqlc.arg(body)
+WHERE id = sqlc.arg(id) AND body IS NULL;
+
+-- name: MarkWebhookDeliveryMatched :exec
+UPDATE webhook_deliveries SET unmatched = 0 WHERE id = ?;
+
+-- name: ListWebhookGrantSpaces :many
+SELECT DISTINCT space_id FROM webhook_grants WHERE connection_id = ? ORDER BY space_id;
+
+-- Disabled subscriptions too: like a durable consumer, they find what arrived meanwhile when they are enabled again.
+-- name: ListWebhookSubscriptions :many
+SELECT s.id, s.space_id, s.effective_subject FROM event_subscriptions s JOIN spaces p ON p.id = s.space_id
+WHERE s.connection_id = ? AND p.state <> 'archived' ORDER BY s.id;
+
+-- name: ListWebhookTargetStates :many
+SELECT subscription_id, state FROM webhook_delivery_targets WHERE delivery_id = ?;
+
+-- A subscription that has the message, waiting or done, keeps its target as it is.
+-- name: QueueWebhookTarget :execrows
+INSERT INTO webhook_delivery_targets (delivery_id, subscription_id, connection_id, space_id, queued_at, body_bytes)
+VALUES (sqlc.arg(delivery_id), sqlc.arg(subscription_id), sqlc.arg(connection_id), sqlc.arg(space_id), sqlc.arg(now), sqlc.arg(body_bytes))
+ON CONFLICT (delivery_id, subscription_id) DO UPDATE SET state = 'waiting', queued_at = excluded.queued_at, body_bytes = excluded.body_bytes,
+  attempts = 0, next_attempt_at = NULL, finished_at = NULL, detail = ''
+WHERE webhook_delivery_targets.state = 'expired';
+
+-- name: ListOldestWebhookTargets :many
+SELECT delivery_id, subscription_id, queued_at, body_bytes FROM webhook_delivery_targets
+WHERE subscription_id = sqlc.arg(subscription_id) AND state = 'waiting' ORDER BY queued_at LIMIT sqlc.arg(batch);
+
+-- name: ListOldestWebhookTargetsOfSpace :many
+SELECT delivery_id, subscription_id, queued_at, body_bytes FROM webhook_delivery_targets
+WHERE space_id = sqlc.arg(space_id) AND state = 'waiting' ORDER BY queued_at LIMIT sqlc.arg(batch);
+
+-- name: ExpireWebhookTarget :execrows
+UPDATE webhook_delivery_targets SET state = 'expired', finished_at = sqlc.arg(now), next_attempt_at = NULL, detail = sqlc.arg(detail)
+WHERE delivery_id = sqlc.arg(delivery_id) AND subscription_id = sqlc.arg(subscription_id) AND state = 'waiting';
+
+-- name: ClearFinishedWebhookBody :execrows
+UPDATE webhook_deliveries SET body = NULL, body_bytes = 0
+WHERE webhook_deliveries.id = sqlc.arg(id) AND body IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM webhook_delivery_targets t WHERE t.delivery_id = webhook_deliveries.id AND t.state = 'waiting');

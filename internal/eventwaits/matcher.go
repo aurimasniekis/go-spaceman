@@ -297,8 +297,8 @@ func intersect(a, b string) bool {
 	}
 }
 
-// subjectMatches reports whether a concrete subject matches a NATS filter.
-func subjectMatches(filter, subject string) bool {
+// SubjectMatches reports whether a concrete subject matches a NATS filter.
+func SubjectMatches(filter, subject string) bool {
 	return !strings.ContainsAny(subject, "*>") && intersect(filter, subject)
 }
 
