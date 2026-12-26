@@ -10234,7 +10234,7 @@
 
 ### ADR-0129 — GitLab events by webhook: webhook sources, an authenticated public endpoint, durable intake and space grants (security-relevant change)
 
-- **Status:** Proposed, 2026-12-26. **Planned: nothing of this is built.** Operator request: receive GitLab events by webhook,
+- **Status:** Proposed, 2026-12-26. **Planned: only the normaliser (GL-T3) is built; nothing receives a webhook yet.** Operator request: receive GitLab events by webhook,
   without NATS. The operator answered the five questions below on 2026-12-26. Requirements SM-EVT-021…028
   (`docs/GOAL.md`), threats T-66…T-77 (`docs/THREAT_MODEL.md`), GitLab facts in `docs/contracts/gitlab-webhooks.md`.
 - **Security-relevant because:** central will get a public endpoint that unauthenticated clients can reach and that must be

@@ -104,13 +104,45 @@ security-relevant change, in `docs/DECISIONS.md`; SM-EVT-021…028 in `docs/GOAL
 | A pipeline's `object_attributes.root_pipeline_id` is the top of its parent-child hierarchy. The code read follows only links within one project; SpaceMan still treats it as a possible upstream pipeline's ID. | docs EV; source PLB, PIH (2026-12-26) |
 | An event about something that belongs to a group and no project has no `project`: a group-level epic arrives as `work_item` (group webhooks only). | docs EV; source ISD (2026-12-26) |
 
+## Comment actions before edits sent events
+
+| Fact | Source |
+|---|---|
+| At 13.12 a comment event's data has no `object_attributes.action`, and editing a comment runs no webhooks. At 16.11 it has an action, and editing runs them. The normaliser therefore reads a missing comment action as `create`. | source `lib/gitlab/data_builder/note.rb`, `app/services/notes/update_service.rb` at `v13.12.0-ee` and `v16.11.0-ee` (2026-12-26) |
+
 ## Body types
 
 The type is `object_kind` in the body (docs EV, 2026-12-26). The planned design reads these: `push`, `tag_push`, `issue`,
 `work_item` (other work item types than issues), `note`, `merge_request`, `pipeline`, `build` (a job), `deployment` and
 `release`. A merge request `update` has `object_attributes.oldrev` only when the code changed. Other types are counted and
-ignored. Field-level shapes are recorded here when the normaliser is built, with samples labelled as derived from the
-documentation until real payloads replace them.
+ignored. The field shapes below come from the examples on that page, with samples derived from them in
+`internal/webhooks/gitlab/testdata/derived` (names and values invented) until real payloads replace them.
+
+## Fields the normaliser reads
+
+The allowlist itself is `internal/webhooks/gitlab/allowlist.go`; a field that is not listed there, or has another type, is
+not stored (docs EV, 2026-12-26).
+
+| `object_kind` | Event | Action | `resource`: number, SHA, ref, status, link |
+|---|---|---|---|
+| `push` | `push` | `created` (`before` all zeros), `deleted` (`after` all zeros), else `updated` | `checkout_sha` or `after`; `ref` without `refs/heads/` |
+| `tag_push` | `tag_push` | as `push` | as `push`, without `refs/tags/` |
+| `issue`, `work_item` | `issue` | `object_attributes.action` | `object_attributes`: `iid`, `state`, `url` |
+| `note` | `note` | `object_attributes.action`, else `create` | by `noteable_type`: the target's `iid` or ID; `object_attributes.url` |
+| `merge_request` | `merge_request` | `object_attributes.action`; `update` with `oldrev` is `new_commits` | `iid`, `last_commit.id`, `source_branch`, `state`, `url` |
+| `pipeline` | `pipeline` | `object_attributes.status` | `object_attributes`: `id`, `sha`, `ref`, `status`, `url` |
+| `build` | `job` | `build_status` | `build_id`, `sha`, `ref`, `build_status`; the body has no job link |
+| `deployment` | `deployment` | `status` | `deployment_id`, `short_sha`, `ref`, `status`, `deployable_url` |
+| `release` | `release` | `action` | `id`, `commit.id`, `tag`, `url` |
+
+- An action or status that is not a word of lower-case letters and `_` becomes `unknown` or is left out.
+- The actor is `approver` (a deployment approval or rejection), else `user`, else `user_id` and `user_username` (push and
+  tag). The documented release body names nobody, so its login is empty.
+- `payload.is_default_branch` is added to a push: its `ref` is `refs/heads/` plus `project.default_branch`.
+- A body without a valid `project.path_with_namespace` is counted and not delivered.
+- References to other projects are marked in the stored body and removed per reader (`gitlab.Filter`): `source_pipeline`
+  and `root_pipeline_id`, a fork's `source` and `source_project_id`, and every kept link that is not below the event's
+  own project. A reference known only by ID is always removed.
 
 ## Which fields say that an event is confidential
 
