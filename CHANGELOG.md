@@ -15,6 +15,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 ### Security
 
 - Hardening of the Markdown sanitizer: a narrower set of allowed HTML elements and attributes in rendered bodies.
+- Hardening of the Markdown sanitizer, continued: a rendered body keeps only the classes and data attributes the renderer
+  itself writes (for footnotes, code blocks, tables, diagrams and heading links). The `dialog` and `label` elements and
+  the `download` attribute are not allowed.
 - Hardening of Mermaid diagrams: labels keep their text formatting and inline colors, without images or media, and styles
   refer only to the diagram itself. A diagram with image shapes, actor icons from an address or styles that name a
   resource shows its source and the reason instead. Diagrams can't set the label sanitizer, the C4 element colors or the

@@ -158,9 +158,14 @@ const ATTACHMENT_SRC = new RegExp(`^${API_PREFIX}/spaces/[^/?#]+/attachments/${I
 const FORBID_TAGS = ['style', 'form', 'iframe', 'frame', 'object', 'embed', 'svg', 'math', 'button', 'textarea', 'select', 'link', 'meta', 'base',
   // Image maps navigate from a click without passing the link rules below, and media elements load what they name
   // without passing the image rule. The renderer produces neither and bodies need neither.
-  'map', 'area', 'audio', 'video', 'source', 'track']
+  'map', 'area', 'audio', 'video', 'source', 'track', 'dialog', 'label']
 /** Attributes that load or navigate outside the link and image rules, or that style the body. */
-const FORBID_ATTR = ['style', 'srcset', 'sizes', 'usemap', 'ismap', 'background', 'poster']
+const FORBID_ATTR = ['style', 'srcset', 'sizes', 'usemap', 'ismap', 'background', 'poster', 'download']
+
+// Hardening: a body keeps only the classes and data attributes the renderer below (and marked-footnote) writes. Add any
+// new one here, or sanitizing removes it.
+const OWN_CLASS = /^(?:sm-anchor|sm-codeblock|sm-mermaid|sm-table|footnotes|sr-only|language-[a-z0-9_+#.-]{1,32})$/
+const OWN_DATA = new Set(['data-lang', 'data-sm-mermaid', 'data-footnotes', 'data-sm-fn-ref', 'data-sm-fn-backref'])
 
 /** State of the one render in progress (rendering is synchronous, so module state is safe). */
 const current = { prefix: 'user-content-', slugs: new Map<string, number>(), resolve: ((id: string) => id) as AttachmentResolver, resolved: new Set<string>() }
@@ -231,6 +236,11 @@ function purify(): Purifier {
     }
   })
   p.addHook('uponSanitizeAttribute', (_node, data) => {
+    if (data.attrName === 'class') {
+      data.attrValue = data.attrValue.split(/\s+/).filter((c) => OWN_CLASS.test(c)).join(' ')
+      if (!data.attrValue) data.keepAttr = false
+    }
+    if (data.attrName.startsWith('data-') && !OWN_DATA.has(data.attrName)) data.keepAttr = false
     // A resolver may return blob: URLs (another transport's attachments), which DOMPurify's URI allow-list drops. Keep
     // exactly the URLs the resolver produced for this body; a blob: URL written in the body is still removed.
     if ((data.attrName === 'src' || data.attrName === 'href') && /^blob:/i.test(data.attrValue) && current.resolved.has(data.attrValue)) data.forceKeepAttr = true
@@ -286,7 +296,8 @@ export interface RenderOptions {
  * Renders untrusted Markdown to sanitized HTML (SM-ATT-003, SM-UI-005): GFM (tables, task lists, strikethrough,
  * autolinks, footnotes, heading anchors), attachment references resolved, code blocks marked for highlighting and
  * Mermaid fences marked for diagrams (components/markdown does both, lazily). No scripts, styles, event handlers,
- * frames, forms, image maps, media elements, javascript: URLs or remote images.
+ * frames, forms, dialogs, labels, image maps, media elements, downloads, javascript: URLs or remote images; classes and
+ * data attributes are limited to the renderer's own.
  */
 export function renderMarkdown(md: string, spaceId: string, opts: RenderOptions = {}): string {
   current.prefix = (opts.idPrefix ?? 'user-content-').replace(/[^A-Za-z0-9_-]/g, '')
