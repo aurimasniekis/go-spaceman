@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const m = vi.hoisted(() => ({ initialize: vi.fn(), render: vi.fn() }))
+const m = vi.hoisted(() => ({ initialize: vi.fn(), render: vi.fn(), mermaidAPI: { getDiagramFromText: vi.fn() } }))
 vi.mock('mermaid', () => ({ default: m }))
 
 import { mermaidConfig, renderMermaid } from './mermaid'
@@ -8,6 +8,8 @@ import { mermaidConfig, renderMermaid } from './mermaid'
 beforeEach(() => {
   m.initialize.mockReset()
   m.render.mockReset()
+  m.mermaidAPI.getDiagramFromText.mockReset()
+  m.mermaidAPI.getDiagramFromText.mockImplementation(async (text: string) => ({ db: {}, text }))
 })
 
 describe('mermaid', () => {
@@ -59,6 +61,44 @@ describe('mermaid', () => {
     await expect(renderMermaid('graph TD;' + Array.from({ length: 1000 }, (_, i) => `N${i}`).join(';'), 'light')).rejects.toThrow(/more than 500 statements/)
     await expect(renderMermaid('graph TD\n' + Array.from({ length: 600 }, (_, i) => `N${i}`).join(' & '), 'light')).rejects.toThrow(/more than 500 statements/)
     expect(m.render).not.toHaveBeenCalled()
+  })
+
+  it('passes mermaid a label sanitizer setting that a diagram cannot override', () => {
+    const cfg = mermaidConfig('light')
+    const dp = cfg.dompurifyConfig!
+    expect(dp.FORBID_TAGS).toEqual(expect.arrayContaining(['style', 'img', 'video', 'audio', 'source', 'track', 'input', 'map', 'area', 'picture']))
+    expect(dp.FORBID_ATTR).toEqual(expect.arrayContaining(['background', 'poster', 'srcset', 'usemap']))
+    expect(cfg.secure).toEqual(expect.arrayContaining(['dompurifyConfig', 'linkColor', 'person_bg_color', 'external_component_queue_border_color']))
+  })
+
+  it('keeps inline styles that fetch nothing and drops the others', async () => {
+    m.render.mockResolvedValue({
+      svg: '<svg><style>.a{fill:url(#grad)}</style><style>.b{background:url(/x)}</style><rect filter="url(#shadow)" fill="url(/x.svg#a)"/><foreignObject><div>' +
+        '<span style="color: red">plain</span><span style="background: url(/x)">url</span><span style="background: u\\72l(/x)">escape</span>' +
+        '<span style="background: image-set(\'/x\' 1x)">set</span><video poster="/x"></video><table background="/x"></table></div></foreignObject></svg>',
+    })
+    const svg = await renderMermaid('graph TD; A-->B', 'light')
+    expect(svg).toContain('style="color: red"')
+    expect(svg).toContain('url(#grad)')
+    expect(svg).toContain('filter="url(#shadow)"')
+    expect(svg).not.toMatch(/\/x|<video|background=/)
+  })
+
+  it('refuses diagram features that fetch without label sanitizing', async () => {
+    const parsed = (db: object, text = '') => m.mermaidAPI.getDiagramFromText.mockResolvedValueOnce({ db, text })
+    parsed({ getVertices: () => new Map([['A', { img: '/x' }]]) })
+    await expect(renderMermaid('a', 'light')).rejects.toThrow(/Image shapes/)
+    parsed({ getActors: () => new Map([['A', { properties: { icon: '/x' } }]]) })
+    await expect(renderMermaid('b', 'light')).rejects.toThrow(/Actor icons/)
+    for (const text of ['block-beta\n a\n style a background-image:url(/x)', 'stateDiagram-v2\n classDef c fill:URL(/x)', 'C4Context\n UpdateElementStyle(a,\n $bgColor="url(/x)")']) {
+      parsed({}, text)
+      await expect(renderMermaid('c', 'light')).rejects.toThrow(/Styles that load/)
+    }
+    expect(m.render).not.toHaveBeenCalled()
+
+    m.render.mockResolvedValue({ svg: '<svg></svg>' })
+    parsed({ getActors: () => new Map([['A', { properties: { icon: '@clock' } }]]) }, 'flowchart LR\n A["url(x) style"]\n style A fill:url(#g),stroke:red')
+    await expect(renderMermaid('d', 'light')).resolves.toContain('<svg')
   })
 
   it('removes images from HTML labels, whatever their URL', async () => {
