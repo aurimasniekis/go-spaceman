@@ -1,0 +1,29 @@
+{
+  "object_kind": "tag_push",
+  "event_name": "tag_push",
+  "before": "0000000000000000000000000000000000000000",
+  "after": "2222222222222222222222222222222222222222",
+  "ref": "refs/tags/v1.0.0",
+  "ref_protected": true,
+  "checkout_sha": "2222222222222222222222222222222222222222",
+  "user_id": 11,
+  "user_name": "Alice Example",
+  "user_username": "alice",
+  "user_email": "alice@example.com",
+  "user_avatar": "https://gitlab.example.com/uploads/a.png",
+  "project_id": 7,
+  "project": {
+    "id": 7,
+    "name": "Widgets",
+    "description": "Invented project",
+    "web_url": "https://gitlab.example.com/acme/tools/widgets",
+    "avatar_url": "https://gitlab.example.com/uploads/p.png",
+    "git_ssh_url": "git@gitlab.example.com:acme/tools/widgets.git",
+    "namespace": "Tools",
+    "path_with_namespace": "acme/tools/widgets",
+    "default_branch": "main"
+  },
+  "commits": [],
+  "total_commits_count": 0,
+  "message": "First release"
+}

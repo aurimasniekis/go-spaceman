@@ -1,0 +1,40 @@
+{
+  "object_kind": "release",
+  "id": 1,
+  "created_at": "2026-01-02T03:04:05Z",
+  "description": "First release",
+  "name": "v1.0.0",
+  "tag": "v1.0.0",
+  "action": "create",
+  "project": {
+    "id": 7,
+    "name": "Widgets",
+    "description": "Invented project",
+    "web_url": "https://gitlab.example.com/acme/tools/widgets",
+    "avatar_url": "https://gitlab.example.com/uploads/p.png",
+    "git_ssh_url": "git@gitlab.example.com:acme/tools/widgets.git",
+    "namespace": "Tools",
+    "path_with_namespace": "acme/tools/widgets",
+    "default_branch": "main"
+  },
+  "url": "https://gitlab.example.com/acme/tools/widgets/-/releases/v1.0.0",
+  "assets": {
+    "count": 1,
+    "links": [
+      {
+        "url": "https://downloads.example.net/x"
+      }
+    ]
+  },
+  "commit": {
+    "id": "2222222222222222222222222222222222222222",
+    "title": "Add a widget",
+    "message": "Add a widget\n",
+    "timestamp": "2026-01-02T03:04:05Z",
+    "url": "https://gitlab.example.com/acme/tools/widgets/-/commit/2222222222222222222222222222222222222222",
+    "author": {
+      "name": "Bob Example",
+      "email": "bob@example.com"
+    }
+  }
+}
