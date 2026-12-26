@@ -1,5 +1,5 @@
 import { Drawer, MantineProvider } from '@mantine/core'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { Attachment } from '@/api/client'
 import { AttachmentList } from './AttachmentList'
@@ -66,6 +66,70 @@ describe('image viewer from an attachment list', () => {
     await gone()
   })
 
+  it('clamps a long name in the title', async () => {
+    const name = 'a very long name '.repeat(400).trim()
+    wrap(<AttachmentList spaceId="spc_1" list={[att('a', name)]} />)
+    fireEvent.click(screen.getByRole('button', { name: `Open ${name}` }))
+    await dialog(name)
+    expect(document.querySelector('.sm-viewer-title [data-line-clamp]')).toHaveTextContent(name)
+  })
+
+  it('offers actual size again when the window shrinks the image, and takes it back when it fits', async () => {
+    const observers: (() => void)[] = []
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private cb: () => void) {}
+      observe(el: Element) {
+        if (el.tagName === 'IMG') observers.push(this.cb)
+      }
+      unobserve() {}
+      disconnect() {}
+    })
+    try {
+      wrap(<AttachmentList spaceId="spc_1" list={[list[0]]} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Open one.png' }))
+      await dialog('one.png')
+      let width = 800
+      Object.defineProperty(shown()!, 'naturalWidth', { value: 800 })
+      Object.defineProperty(shown()!, 'clientWidth', { get: () => width })
+      fireEvent.load(shown()!)
+      const toggle = screen.getByRole('button', { name: 'Actual size' })
+      expect(toggle).toBeDisabled()
+      width = 400
+      act(() => observers.at(-1)!())
+      expect(toggle).toBeEnabled()
+      width = 800
+      act(() => observers.at(-1)!())
+      expect(toggle).toBeDisabled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('focuses the image area at actual size and keeps the focus in the dialog after it', async () => {
+    wrap(<AttachmentList spaceId="spc_1" list={list} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open one.png' }))
+    await dialog('one.png')
+    Object.defineProperty(shown()!, 'naturalWidth', { value: 3000 })
+    fireEvent.load(shown()!)
+    fireEvent.click(shown()!)
+    const area = screen.getByRole('group', { name: /actual size/ })
+    expect(area).toHaveFocus()
+    // The arrows scroll there; they do not step.
+    press('ArrowRight')
+    expect(screen.getByRole('dialog', { name: 'one.png' })).toBeInTheDocument()
+    fireEvent.click(shown()!)
+    expect(area).toHaveFocus()
+    press('ArrowRight')
+    await dialog('two.png')
+    expect(document.querySelector('.sm-viewer')).toContainElement(document.activeElement as HTMLElement)
+    Object.defineProperty(shown()!, 'naturalWidth', { value: 3000 })
+    fireEvent.load(shown()!)
+    fireEvent.click(shown()!)
+    expect(screen.getByRole('group', { name: /actual size/ })).toHaveFocus()
+    press('Escape')
+    await gone()
+  })
+
   it('says when an image cannot be loaded', async () => {
     wrap(<AttachmentList spaceId="spc_1" list={[list[0]]} />)
     fireEvent.click(screen.getByRole('button', { name: 'Open one.png' }))
@@ -120,6 +184,31 @@ describe('image viewer from a Markdown body', () => {
     }
     // Opening and closing did not render the body again.
     expect(chart.isConnected).toBe(true)
+  })
+})
+
+describe('image viewer when the text renders again', () => {
+  const view = (source: string) => (
+    <MantineProvider>
+      <Drawer opened onClose={() => {}} title="Task">
+        {source && <section><MarkdownView source={source} spaceId="spc_1" /></section>}
+      </Drawer>
+    </MantineProvider>
+  )
+  const chart = `![chart](spaceman://attachment/${id('a')})`
+
+  it.each([
+    ['without the image', 'No chart any more.', () => document.querySelector('.sm-markdown')!],
+    ['with another image', `![other](spaceman://attachment/${id('b')})`, () => document.querySelector('.sm-markdown')!],
+    ['not at all', '', () => document.querySelector('.mantine-Drawer-body')!],
+  ])('moves the focus to the text or the drawer when it renders %s', async (_, next, target) => {
+    const r = render(view(chart))
+    fireEvent.click(await screen.findByRole('button', { name: 'Open chart' }))
+    await dialog('chart')
+    await waitFor(() => expect(document.querySelector('.sm-viewer')).toContainElement(document.activeElement as HTMLElement))
+    r.rerender(view(next))
+    await gone()
+    await waitFor(() => expect(target()).toHaveFocus())
   })
 })
 

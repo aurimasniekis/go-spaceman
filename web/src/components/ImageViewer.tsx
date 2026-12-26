@@ -1,7 +1,7 @@
 import { ActionIcon, Alert, Anchor, Box, Button, Center, Group, Loader, Modal, Text, getDefaultZIndex } from '@mantine/core'
 import { useMediaQuery } from '@mantine/hooks'
 import { IconChevronLeft, IconChevronRight, IconDownload, IconExternalLink, IconZoomIn, IconZoomOut } from '@tabler/icons-react'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useAttachmentsHost } from '@/components/attachmentsHost'
 import './ImageViewer.css'
 
@@ -33,9 +33,32 @@ window.addEventListener(
 )
 
 /**
+ * What had the focus can be gone when the viewer closes (the text rendered again, or its view left): the focus then goes
+ * to the nearest element around it that is still there (the text, or the drawer), never to the page behind.
+ */
+function useFocusFallback(open: boolean) {
+  useEffect(() => {
+    if (!open) return
+    const opener = document.activeElement
+    const around: HTMLElement[] = []
+    for (let el = opener?.parentElement; el && el !== document.body; el = el.parentElement) around.push(el)
+    return () => {
+      // After the dialog's own return of the focus (10 ms), which cannot reach an element that is gone.
+      window.setTimeout(() => {
+        if (!opener || opener.isConnected) return
+        const el = around.find((e) => e.isConnected)
+        if (!el) return
+        if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1')
+        el.focus({ preventScroll: true })
+      }, 20)
+    }
+  }, [open])
+}
+
+/**
  * Shows one image of a list as large as the window allows (never larger than it is), or at its actual size with
- * scrolling. It stacks above the drawer or modal it was opened from, and focus returns to what opened it. Keep it
- * mounted while closed (index null): that is what returns the focus.
+ * scrolling. It stacks above the drawer or modal it was opened from, and focus returns to what opened it (or near it, when
+ * that is gone). Keep it mounted while closed (index null): that is what returns the focus.
  */
 export function ImageViewer({ images, index, onIndex, onClose }: { images: ViewerImage[]; index: number | null; onIndex: (i: number) => void; onClose: () => void }) {
   const narrow = useMediaQuery('(max-width: 48em)')
@@ -53,6 +76,9 @@ export function ImageViewer({ images, index, onIndex, onClose }: { images: Viewe
   const step = (d: number) => {
     if (index === null) return
     reset()
+    // The image area is replaced with its image: a focus in it moves to the dialog rather than to the page.
+    const area = document.activeElement?.closest('.sm-viewer-stage')
+    area?.closest<HTMLElement>('.sm-viewer')?.focus()
     onIndex((index + d + images.length) % images.length)
   }
   const close = () => {
@@ -61,6 +87,7 @@ export function ImageViewer({ images, index, onIndex, onClose }: { images: Viewe
   }
   const latest = useRef({ close, step })
   latest.current = { close, step }
+  useFocusFallback(open)
 
   useEffect(() => {
     if (!open) return
@@ -89,7 +116,8 @@ export function ImageViewer({ images, index, onIndex, onClose }: { images: Viewe
     <Modal
       opened={open}
       onClose={close}
-      title={image?.name}
+      // A long name (a Markdown image's alt text) must not push the image out.
+      title={<Text component="span" inherit lineClamp={3}>{image?.name}</Text>}
       size="100%"
       fullScreen={narrow}
       centered
@@ -152,6 +180,23 @@ function Picture({ image, zoomed, zoomable, onToggle, onScaled, onClose }: {
   // The host may release a preview's blob once it leaves the view, so the viewer asks for the image itself.
   const [src, setSrc] = useState<string | null>(hosted ? null : image.src)
   const [failed, setFailed] = useState(false)
+  const stage = useRef<HTMLDivElement>(null)
+  const img = useRef<HTMLImageElement>(null)
+  // At actual size the arrow keys scroll the image area, so it takes the focus.
+  useEffect(() => {
+    if (zoomed) stage.current?.focus({ preventScroll: true })
+  }, [zoomed])
+  const measure = useCallback(() => {
+    const el = img.current
+    if (el && el.naturalWidth && !zoomed) onScaled(el.naturalWidth > el.clientWidth || el.naturalHeight > el.clientHeight)
+  }, [zoomed, onScaled])
+  // Whether the window shrinks the image changes with its size and orientation.
+  useEffect(() => {
+    if (!img.current || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(img.current)
+    return () => observer.disconnect()
+  }, [measure, src, failed])
   useEffect(() => {
     if (!host || !image.spaceId || !image.id) return
     let live = true
@@ -175,24 +220,24 @@ function Picture({ image, zoomed, zoomable, onToggle, onScaled, onClose }: {
   if (!src) return <Center className="sm-viewer-stage"><Loader aria-label="Loading image" /></Center>
   return (
     <Box
+      ref={stage}
       className="sm-viewer-stage"
       data-zoomed={zoomed || undefined}
-      tabIndex={zoomed ? 0 : undefined}
+      // Focusable at both sizes: removing tabindex from the focused area would drop the focus to the page.
+      tabIndex={zoomed ? 0 : -1}
       role={zoomed ? 'group' : undefined}
       aria-label={zoomed ? 'Image at actual size, scrollable' : undefined}
       // The empty space around the image is outside it: a click there closes, as one outside the dialog does.
       onClick={(e) => e.target === e.currentTarget && !zoomed && onClose()}
     >
       <img
+        ref={img}
         src={src}
         alt={image.name}
         data-zoomable={zoomable || undefined}
         onClick={zoomable ? onToggle : undefined}
         onError={() => setFailed(true)}
-        onLoad={(e) => {
-          const el = e.currentTarget
-          if (!zoomed) onScaled(el.naturalWidth > el.clientWidth || el.naturalHeight > el.clientHeight)
-        }}
+        onLoad={measure}
       />
     </Box>
   )

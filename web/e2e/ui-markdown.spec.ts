@@ -76,9 +76,16 @@ test('an inbox item renders tables, code, a diagram and an image in both themes 
       await expect(md.locator('.sm-table table')).toBeVisible()
 
       // The attachment image loads through the session cookie.
-      const img = md.getByRole('img', { name: 'batch chart' })
+      const img = md.getByRole('button', { name: 'Open batch chart' })
       await expect(img).toHaveAttribute('src', `/api/v1/spaces/${sp.id}/attachments/${att.id}/content`)
       await expect.poll(() => img.evaluate((e: HTMLImageElement) => e.complete && e.naturalWidth)).toBe(4)
+      // It opens in the image viewer, which Escape closes.
+      await img.click()
+      const viewer = page.getByRole('dialog', { name: 'batch chart' })
+      await expect(viewer.getByRole('img', { name: 'batch chart' })).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(viewer).toBeHidden()
+      await expect(img).toBeFocused()
 
       // Highlighted code with a copy button.
       await expect(md.locator('code[data-lang="go"] .th-keyword').first()).toHaveText('func')
