@@ -24,7 +24,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - Hardening of Mermaid diagrams: labels keep their text formatting and inline colors, without images or media, and styles
   refer only to the diagram itself. A diagram with image shapes, actor icons from an address or, anywhere in its text or
   configuration, a CSS function that takes an address (such as `url(` written directly before its bracket) shows its
-  source and the reason instead. Blocks, groups, subgraphs, loops and composite states nest up to 10 levels. Diagrams
+  source and the reason instead. Styles are plain CSS: values with colors, calculations, transforms, gradients and simple
+  effects, without escapes or comments. Blocks, groups, subgraphs, loops and composite states nest up to 10 levels. Diagrams
   can't set the label sanitizer, the C4 element colors or the Sankey link color from their own configuration.
 - **Hardening of the node's Git calls around submodules (security-relevant).** The node no longer runs Git inside a
   submodule: not for a status or a comparison, and not for a checkout, reset or restore. It therefore can't say what a

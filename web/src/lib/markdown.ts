@@ -90,7 +90,7 @@ export function diagramStatements(source: string): number {
 const BLOCK_LEVELS = /(?:^|\s)(?:block|(end))(?![\w-])/g
 const SEQUENCE_LEVELS = /^[^\S\n]*(?:(?:loop|alt|opt|par|par_over|critical|break|rect|box)(?=\s)(?!\s*[-<])|(end)\b)/gm
 const OTHER_LEVELS = /(?:^|;)[^\S\n]*(?:subgraph\b|(end\b(?! note)|\}))|\{[^\S\n]*$/gm
-const GROUP = /^\s*group\s+([\w-]+).*\sin\s+([\w-]+)\s*$/gm
+const GROUP = /^[^\S\n]*group\s+([\w-]+).*\sin\s+([\w-]+)[^\S\n]*$/gm
 
 /** The longest chain of groups inside groups, counted up to one more than the limit (a chain may also be a circle). */
 export function groupNesting(parents: Map<string, string>): number {
@@ -108,10 +108,12 @@ export function groupNesting(parents: Map<string, string>): number {
  * slow to nest once more in what mermaid parsed.
  */
 export function diagramNesting(source: string): number {
+  // With one kind of line end, the space before and after a line's text ([^\S\n]) is read once, however much there is.
   const text = source
-    .replace(/^\s*---\s*\n[\s\S]*?\n\s*---\s*\n/, '')
+    .replace(/\r\n?|[\u{2028}\u{2029}]/gu, '\n')
+    .replace(/^\s*---[^\S\n]*\n[\s\S]*?\n[^\S\n]*---[^\S\n]*\n/, '')
     .replace(/%%\{[\s\S]*?\}%%/g, '')
-    .replace(/^\s*%%.*$/gm, '')
+    .replace(/^[^\S\n]*%%.*$/gm, '')
     .replace(/"[^"\n]*"/g, '""')
     .trimStart()
   const levels = /^block(?:-beta)?\s/.test(text) ? BLOCK_LEVELS : text.startsWith('sequenceDiagram') ? SEQUENCE_LEVELS : OTHER_LEVELS

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const m = vi.hoisted(() => ({ initialize: vi.fn(), parse: vi.fn(), render: vi.fn(), mermaidAPI: { getDiagramFromText: vi.fn() } }))
 vi.mock('mermaid', () => ({ default: m }))
 
-import { mermaidConfig, namesResource, renderMermaid } from './mermaid'
+import { mermaidConfig, namesResource, plainStyle, renderMermaid } from './mermaid'
 
 beforeEach(() => {
   m.initialize.mockReset()
@@ -105,6 +105,39 @@ describe('mermaid', () => {
     await expect(renderMermaid('e', 'light')).resolves.toContain('<svg')
   })
 
+  // The source, and what mermaid stores of it.
+  it.each<[string, string, object]>([
+    ['a state style', 'stateDiagram-v2\n A\n style A fill:\\7;5rl(/x.svg#a)', { getStates: () => new Map([['A', { id: 'A', styles: ['fill:\\75rl(/x.svg#a)'] }]]) }],
+    ['a state style with a space', 'stateDiagram-v2\n A\n style A fill:\\75; rl(/x.svg#a)', { nodes: [{ id: 'A', cssStyles: ['fill:\\75 rl(/x.svg#a)'] }] }],
+    ['a state class', 'stateDiagram-v2\n classDef c --x:\\75r/*\\2a/x*/l(/x.svg#a),fill:var(--x)\n [*] --> A:::c', { classes: new Map([['c', { styles: ['--x:\\75r/*\\2a/x*/l(/x.svg#a)', 'fill:var(--x)'] }]]) }],
+    ['a block class', 'block-beta\n a\n classDef c fill:\\7;5rl(/x.svg#a)\n class a c', { getClasses: () => new Map([['c', { styles: ['fill:\\75rl(/x.svg#a)'] }]]) }],
+    ['a value in two parts', 'a', { styles: ['--x:u/*', '*/rl(/x)'] }],
+    ['a name', 'a', { classes: new Map([['x{fill:\\75rl(/x)}', {}]]) }],
+    ['a value outside a style', 'a', { getMessages: () => [{ message: '\\75rl(/x)' }] }],
+  ])('refuses %s that names a resource once mermaid has read it', async (_, source, db) => {
+    m.mermaidAPI.getDiagramFromText.mockResolvedValueOnce({ db, text: source })
+    await expect(renderMermaid(source, 'light')).rejects.toThrow(/Styles that load/)
+    expect(m.render).not.toHaveBeenCalled()
+  })
+
+  it('reads any parsed diagram, and refuses one it cannot read', async () => {
+    m.render.mockResolvedValue({ svg: '<svg></svg>' })
+    const parsed = (db: object) => m.mermaidAPI.getDiagramFromText.mockResolvedValueOnce({ db, text: '' })
+    const loop: Record<string, unknown> = { id: 'A', styles: ['fill:rgb(1', '2', '3)', 'stroke:#333'], label: 'src/* (x)', methods: ['+style(url)', 'color(int c)'], links: { 'Color docs': 'https://example.com/Color_(x)' } }
+    loop.parent = loop
+    class DB {
+      items = [loop, null, 1]
+      getItem(id: string) { return this.items[id.length] }
+      setItem() { throw new Error('not a getter') }
+    }
+    parsed(new DB())
+    await expect(renderMermaid('a', 'light')).resolves.toContain('<svg')
+    parsed({ getItems: () => { throw new Error('not ready') } })
+    await expect(renderMermaid('b', 'light')).rejects.toThrow('not ready')
+    parsed({ items: Array.from({ length: 200_001 }, (_, i) => i) })
+    await expect(renderMermaid('c', 'light')).rejects.toThrow(/too large to check/)
+  })
+
   it('refuses blocks and groups that nest too deep, as mermaid parsed them', async () => {
     m.render.mockResolvedValue({ svg: '<svg></svg>' })
     const blocks = (n: number): object => (n ? { children: [blocks(n - 1)] } : {})
@@ -180,6 +213,8 @@ describe('namesResource', () => {
     // CSS escapes and comments, and entity codes (also one inside the other).
     'u\\72l(/x)', '\\75 rl(/x)', '\\000055RL(/x)', 'ur\\l(/x)', 'u/**/r/* * */l(/x)', 'url/**/(/x)', 'u#114;l(/x)', 'url#lpar;/x)', 'u&#x72;l(/x)', 'u&#114l(/x)',
     'uﬂ°°114¶ßl(/x)', '#commat;import "/x"', 'u#92;72l(/x)', 'u#35;114;l(/x)',
+    // A comment ends where it ends as written, not as decoded.
+    'u/*\\2a/x*/rl(/x)', '\\75r/*\\2a/x*/l(/x)', '\\75/*\\2a/*/ rl(/x)',
     // Characters that don't end the name.
     'ur;l(/x)', 'url;(/x)', 'u,r,l(/x)', 'ur!importantl(/x)',
   ])('refuses %s', (text) => {
@@ -202,7 +237,26 @@ describe('namesResource', () => {
 
   it('stays fast on repetitive text', () => {
     const start = performance.now()
-    for (const part of ['u/*', 'u;', '@i', '\\\\', ' -a', 'i/**/', '#amp;', '&#38']) namesResource(part.repeat(10_000 / part.length))
+    for (const part of ['u/*', 'u;', '@i', '\\\\', ' -a', 'i/**/', '#amp;', '&#38', '/*', '*/', '(', 'a', 'rgb(']) {
+      namesResource(part.repeat(10_000 / part.length))
+      plainStyle(part.repeat(10_000 / part.length))
+    }
     expect(performance.now() - start).toBeLessThan(2_000)
+  })
+})
+
+describe('plainStyle', () => {
+  it.each([
+    'fill:#f9f', 'stroke-width:4px !important', 'fill:rgb(1', '3)', 'color:RGBA(1, 2, 3, .5)', 'stroke:hsl(10 20% 30% / 50%)', '--x:red', 'fill:var(--x)',
+    'transform:translateX(calc(1px + 2px))', 'filter:drop-shadow(1px 1px 2px rgb(0 0 0 / 50%))', "font-family:'Open Sans', sans-serif", 'fill:#abc;', '',
+  ])('takes %s', (css) => {
+    expect(plainStyle(css)).toBe(true)
+  })
+
+  it.each([
+    'fill:url(/x)', 'fill:\\75rl(/x)', 'fill:r\\65 d', '--x:u/*', '*/rl(/x)', 'fill:rl(/x)', 'fill:(/x)', 'fill:url (/x)', 'color:ufill:x;rl(/x)', 'fill:url#lpar;/x)', 'fill:#92;75rl',
+    'fill:element(#a)', `fill:${'x'.repeat(40)}rgb(1)`,
+  ])('refuses %s', (css) => {
+    expect(plainStyle(css)).toBe(false)
   })
 })

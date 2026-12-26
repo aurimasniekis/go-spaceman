@@ -70,6 +70,10 @@ const styles: [string, string][] = [
   ['state1-lines', `stateDiagram\n A\n classDef c\n fill:${fill('state1-lines')}\n class A c`],
   ['state-parts', `stateDiagram-v2\n A\n style A fill:ur;l(${u('state-parts.svg#a')})`],
   ['state-property', `stateDiagram-v2\n classDef c --x:u/**/rl(${u('state-property.svg#a')}),fill:var(--x)\n [*] --> A:::c`],
+  ['state-escape', `stateDiagram-v2\n A\n style A fill:\\7;5rl(${u('state-escape.svg#a')})`],
+  ['state-escape-space', `stateDiagram-v2\n A\n style A fill:\\75; rl(${u('state-escape-space.svg#a')})`],
+  ['state-comment', `stateDiagram-v2\n classDef c --x:\\75r/*\\2a/x*/l(${u('state-comment.svg#a')}),fill:var(--x)\n [*] --> A:::c`],
+  ['block-escape', `block-beta\n a\n classDef c fill:\\7;5rl(${u('block-escape.svg#a')})\n class a c`],
   ['c4-directive', `C4Context\n Person(a, "A", "d", $bgColor="u%%{x:y}%%rl(${u('c4-directive.svg#a')})")`],
 ]
 /** On a page of its own. */
@@ -82,6 +86,8 @@ const ordinary = [
   'flowchart LR\n A["x\n style image (jpg)"] --> B["url (cached), curl(1)"]\n style A fill:#ffeeee,stroke:#333333',
   'C4Context\n Person(a, "A", "C:\\temp and image (jpg)")\n UpdateElementStyle(a, $bgColor="#cc0000")\n Person(b, "back\\slash")',
   'stateDiagram-v2\n classDef bad fill:#ff0000,color:white\n A --> B: src (main)\n class B bad',
+  'stateDiagram-v2\n classDef c fill:rgb(255, 238, 238),stroke:hsl(10, 60%, 40%)\n A: a/* (b)\n style A stroke-dasharray:5 5\n class A c',
+  'classDiagram\n class Image {\n +style(url) void\n +color(int c)\n }\n style Image fill:#ffeeee',
   `block-beta\n${'block\n'.repeat(10)}a["deep"]\n${'end\n'.repeat(10)}`,
 ]
 /** Nested deeper than drawn; the last one only as mermaid reads it. */
@@ -132,7 +138,8 @@ test('drawing hostile diagrams requests nothing they name', async ({ browser }) 
 
 test('a style that names a resource is refused wherever it stands', async ({ browser }) => {
   test.setTimeout(180_000)
-  for (const cases of [styles, rectangle]) {
+  // A body draws up to 20 diagrams.
+  for (const cases of [styles.slice(0, 12), styles.slice(12), rectangle]) {
     const { ctx, figs, requested } = await draw(browser, 'styles', cases.map(([, src]) => src))
     for (const [i, [name]] of cases.entries()) {
       expect.soft(requested.filter((r) => r.replace(/\.svg$/, '') === name), `requests of ${name}`).toEqual([])

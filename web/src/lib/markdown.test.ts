@@ -1,4 +1,4 @@
-import { diagramNesting, diagramStatements, limitNesting, planDiagrams, referenceAttachments, referencedAttachments, renderMarkdown, resolveAttachments } from './markdown'
+import { diagramNesting, diagramStatements, limitNesting, MARKDOWN_LIMITS, planDiagrams, referenceAttachments, referencedAttachments, renderMarkdown, resolveAttachments } from './markdown'
 
 const id = 'att_01m6e3fshfe1d8efqs2sd4hyma'
 
@@ -220,6 +220,16 @@ describe('hostile input', () => {
     expect(side('stateDiagram-v2', 'state s {\n a\n}\nnote right of a\n x\nend note')).toBe(1)
     expect(side('erDiagram', 'A {\n string x\n}')).toBe(1)
     expect(side('flowchart LR', 'box --> block')).toBe(0)
+  })
+
+  it('reads the nesting of repetitive text fast, and past its front matter', () => {
+    expect(diagramNesting('---\ntitle: x {\n---\nflowchart LR\nsubgraph s\na\nend')).toBe(1)
+    expect(diagramNesting('---  \r\ntitle: x {\r\n --- \r\n%% subgraph a\r\nflowchart LR\r\nsubgraph s\r\na\r\nend')).toBe(1)
+    const start = performance.now()
+    for (const part of ['\n', ' \n', '\r', ' ', '\t', '\u{2028}', '---\n', ' ---', '%%{', '%%{x}', '%%\n', '"', '{ ', ';', '; ', 'group ', 'group a in ', ' in a', 'loop ', 'loop\n', 'end\n', 'block ']) {
+      for (const head of ['', '---\n', '---', 'group a', 'sequenceDiagram\n', 'block-beta\n', '%%{']) diagramNesting(head + part.repeat(MARKDOWN_LIMITS.diagramSource / part.length))
+    }
+    expect(performance.now() - start).toBeLessThan(2_000)
   })
 
   it('renders a huge body and a huge diagram as text', () => {

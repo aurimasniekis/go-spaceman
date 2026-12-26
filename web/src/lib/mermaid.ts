@@ -64,10 +64,16 @@ const decodeEntities = (s: string) =>
     .replace(/&#(?:x([\da-f]+)|(\d+));?/gi, (_, hex?: string, dec?: string) => char(hex ? parseInt(hex, 16) : parseInt(dec!, 10)))
     .replace(/(?:&|#|ﬂ°°?)(\w+)(?:;|¶ß)/g, (m, code: string) => (/^\d+$/.test(code) ? char(parseInt(code, 10)) : (ENTITIES.get(code.toLowerCase()) ?? m)))
 
-/** Whether a text names a resource in CSS, as it is written or once its escapes and entity codes are decoded. */
+/** A text without its CSS comments (an open one runs to the end); they are found before escapes are decoded, as in CSS. */
+const withoutComments = (s: string) => s.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '')
+
+/**
+ * Whether a text names a resource in CSS, as it is written or once its comments are removed and its escapes and entity
+ * codes are decoded.
+ */
 export function namesResource(text: string): boolean {
   for (let i = 0; i < 4; i++) {
-    if (RESOURCE.test(text) || RESOURCE.test(decodeCSS(text))) return true
+    if ([text, withoutComments(text)].some((s) => RESOURCE.test(s) || RESOURCE.test(decodeCSS(s)))) return true
     const decoded = decodeEntities(text)
     if (decoded === text) return false
     text = decoded
@@ -80,10 +86,72 @@ function cssFetches(css: string): boolean {
   return css.includes('\\') || namesResource(css.replace(/url\(\s*(["']?)#[\w.:-]*\1\s*\)/gi, ''))
 }
 
-/** The strings anywhere in a parsed configuration. */
-function strings(value: unknown): string[] {
-  if (typeof value === 'string') return [value]
-  return value && typeof value === 'object' ? Object.values(value).flatMap(strings) : []
+// The CSS functions a style may use: colors, calculations, transforms, gradients and simple effects.
+const STYLE_FUNCTIONS = new Set([
+  'rgb', 'rgba', 'hsl', 'hsla', 'hwb', 'lab', 'lch', 'oklab', 'oklch', 'color', 'color-mix', 'light-dark', 'var', 'calc', 'min', 'max', 'clamp',
+  'translate', 'translatex', 'translatey', 'rotate', 'scale', 'scalex', 'scaley', 'skew', 'skewx', 'skewy', 'matrix',
+  'linear-gradient', 'radial-gradient', 'conic-gradient', 'drop-shadow', 'blur', 'brightness', 'contrast', 'grayscale', 'opacity', 'saturate',
+  'cubic-bezier', 'steps',
+])
+
+/**
+ * Whether a value is a plain style: no escapes or comments, and a bracket only after one of the functions above. Such a
+ * value stays plain when mermaid cuts it up or joins it with others.
+ */
+export function plainStyle(css: string): boolean {
+  const text = decodeEntities(css)
+  if (/\\|\/\*|\*\//.test(text) || namesResource(css)) return false
+  // The slice is longer than any of the names.
+  return text.split('(').slice(0, -1).every((before) => STYLE_FUNCTIONS.has(/[^\s(),:;]*$/.exec(before.slice(-20))![0].toLowerCase()))
+}
+
+// The properties of parsed diagrams and configurations that hold styles (names mermaid gives, not the diagram).
+const STYLE_KEY = /^(?=[a-z])\w*(?:[sS]tyles?|[sS]tyleClass(?:es)?|[cC]olou?rs?|[fF]ills?|[sS]troke)$/
+const MAX_VALUES = 200_000
+
+/**
+ * Refuses values that name a resource, whatever holds them: every string in them is read, and what is stored as a style
+ * must be a plain one. Bounded, and safe with values that refer to each other.
+ */
+function checkValues(roots: [key: string, value: unknown][]) {
+  const seen = { style: new Set<unknown>(), other: new Set<unknown>() }
+  const queue = roots.map(([key, value]) => ({ value, style: STYLE_KEY.test(key) }))
+  for (let at = 0; at < queue.length; at++) {
+    if (at > MAX_VALUES) throw new Error('The diagram is too large to check.')
+    const { value, style } = queue[at]
+    const known = style ? seen.style : seen.other
+    if (known.has(value) || !value || (typeof value !== 'string' && typeof value !== 'object')) continue
+    known.add(value)
+    if (typeof value === 'string') {
+      if (style ? !plainStyle(value) : namesResource(value)) throw new Error(NAMED)
+    } else if (value instanceof Map || value instanceof Set || Array.isArray(value)) {
+      for (const v of value instanceof Map ? [...value.keys(), ...value.values()] : value) queue.push({ value: v, style })
+    } else {
+      // Keys with a $ lead from what langium parsed into its grammar.
+      for (const [k, v] of Object.entries(value)) if (!k.startsWith('$')) queue.push({ value: v, style: style || STYLE_KEY.test(k) })
+    }
+  }
+}
+
+/**
+ * What a parsed diagram holds: its fields and what its getters return, called without arguments (some types keep their
+ * values in the module and have getters only). A getter that needs an argument may throw; it returns one of the values
+ * another getter lists.
+ */
+function parsedValues(db: object): [string, unknown][] {
+  const names = new Set<string>()
+  for (let o = db; o && o !== Object.prototype; o = Object.getPrototypeOf(o) as object) for (const k of Object.getOwnPropertyNames(o)) names.add(k)
+  return Array.from(names, (name): [string, unknown] => {
+    const value = (db as Record<string, unknown>)[name]
+    if (typeof value !== 'function') return [name, value]
+    if (!name.startsWith('get')) return [name, undefined]
+    try {
+      return [name, value.call(db)]
+    } catch (e) {
+      if (value.length) return [name, undefined]
+      throw e
+    }
+  })
 }
 
 // Attributes whose value is read as CSS.
@@ -176,23 +244,22 @@ function checkNesting(levels: number) {
   if (levels > MARKDOWN_LIMITS.diagramNesting) throw new Error(`The diagram nests more than ${MARKDOWN_LIMITS.diagramNesting} levels.`)
 }
 
-function checkResources(texts: string[]) {
-  if (texts.some(namesResource)) throw new Error('Styles that load a resource are not supported in diagrams here.')
-}
+const NAMED = 'Styles that load a resource are not supported in diagrams here.'
 
 /**
  * Refuses the diagram features that would fetch a resource and that dompurifyConfig doesn't govern; the view then shows
  * the reason and the source. One rule covers styles wherever a diagram type takes them: the source names no resource in
- * CSS, nor does what mermaid reads from it (its text without comments and directives, its decoded configuration).
+ * CSS, nor does what mermaid reads from it (its text without comments and directives, its decoded configuration and
+ * every value it parsed), and the parsed styles are plain ones.
  */
 async function checkFeatures(source: string): Promise<void> {
-  checkResources([source])
+  checkValues([['source', source]])
   // Also puts the diagram's configuration in effect for the parse below, as render does.
   const { config } = await mermaid.parse(source)
   const diagram = await mermaid.mermaidAPI.getDiagramFromText(source)
-  checkResources([diagram.text, ...strings(config)])
   const db = diagram.db as ParsedDiagram
   checkNesting(parsedNesting(db))
+  checkValues([['text', diagram.text], ['config', config], ...parsedValues(db)])
   if (Array.from(db.getVertices?.().values() ?? []).some((v) => v.img)) throw new Error('Image shapes are not supported in diagrams here.')
   // An icon starting with @ names a symbol of the diagram itself.
   const actors = Array.from(db.getActors?.().values() ?? [])
