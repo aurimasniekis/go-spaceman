@@ -2,19 +2,21 @@
 INSERT INTO event_connections (id, name, kind, url, creds_enc, client_id, ca_pem, stream, enabled, created_at, created_by, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
+-- Pulse connections only: a webhook source is a row of the same table, read through queries/webhooks.sql. The Pulse API and
+-- the connection manager must not see one.
 -- name: GetEventConnection :one
-SELECT * FROM event_connections WHERE id = ?;
+SELECT * FROM event_connections WHERE id = ? AND kind = 'pulse';
 
 -- name: ListEventConnections :many
-SELECT * FROM event_connections ORDER BY name;
+SELECT * FROM event_connections WHERE kind = 'pulse' ORDER BY name;
 
 -- name: UpdateEventConnection :execrows
 UPDATE event_connections SET name = sqlc.arg(name), url = sqlc.arg(url), creds_enc = sqlc.arg(creds_enc), client_id = sqlc.arg(client_id),
   ca_pem = sqlc.arg(ca_pem), stream = sqlc.arg(stream), enabled = sqlc.arg(enabled), version = version + 1, updated_at = sqlc.arg(now)
-WHERE id = sqlc.arg(id) AND version = sqlc.arg(version);
+WHERE id = sqlc.arg(id) AND version = sqlc.arg(version) AND kind = 'pulse';
 
 -- name: DeleteEventConnection :execrows
-DELETE FROM event_connections WHERE event_connections.id = ? AND NOT EXISTS (SELECT 1 FROM event_subscriptions s WHERE s.connection_id = event_connections.id);
+DELETE FROM event_connections WHERE event_connections.id = ? AND event_connections.kind = 'pulse' AND NOT EXISTS (SELECT 1 FROM event_subscriptions s WHERE s.connection_id = event_connections.id);
 
 -- name: InsertEventTemplate :exec
 INSERT INTO event_templates (id, slug, name, description, builtin, created_at, created_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?);

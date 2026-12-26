@@ -10234,8 +10234,8 @@
 
 ### ADR-0129 — GitLab events by webhook: webhook sources, an authenticated public endpoint, durable intake and space grants (security-relevant change)
 
-- **Status:** Proposed, 2026-12-26. **Planned: only the normaliser (GL-T3) and the storage (migrations `0086` and `0087`) are built; nothing
-  receives a webhook yet.** Operator request: receive GitLab events by webhook, without NATS. The operator answered the five questions below on 2026-12-26. Requirements SM-EVT-021…028
+- **Status:** Proposed, 2026-12-26. **Planned: only the normaliser (GL-T3), the storage (migrations `0086` and `0087`) and the source service
+  (GL-T2) are built; nothing receives a webhook yet.** Operator request: receive GitLab events by webhook, without NATS. The operator answered the five questions below on 2026-12-26. Requirements SM-EVT-021…028
   (`docs/GOAL.md`), threats T-66…T-77 (`docs/THREAT_MODEL.md`), GitLab facts in `docs/contracts/gitlab-webhooks.md`.
 - **Security-relevant because:** central will get a public endpoint that unauthenticated clients can reach and that must be
   let past the sign-in in front of central; event content from a second kind of sender reaches agents; and one source may
@@ -10432,11 +10432,26 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
     migration of GL-T11 the same way if it needs `NO TRANSACTION`.
   - **Running totals.** `webhook_backlogs` has the waiting events and bytes of each subscription, and
     `webhook_sources.stored_bytes` the stored bodies of each source. Triggers keep both, because targets and deliveries also
-    go by cascade; no service code writes them. A migration that rebuilds a table with these triggers must create them again.
-  - **Left to the service:** a subscription may use a space's own source only in that space. The database does not enforce it,
-    and a subscription of another space would block that space's deletion. `ListEventConnections` and
-    `GetEventConnection` return every kind, so `/event-connections` and the Pulse create, update and delete must filter by
-    kind before the first source can exist.
+    go by cascade; no service code writes them.
+  - **Rebuilding tables with these triggers.** The triggers are on `webhook_delivery_targets` and `webhook_deliveries` and
+    write `webhook_backlogs` and `webhook_sources`. A migration that rebuilds any of the four drops all seven triggers first
+    and creates them again at its end, after the rows are copied: dropping a table with triggers drops them without a word
+    (the totals then stop moving), renaming a table while a trigger names a missing one fails, and a trigger that exists
+    during the copy counts every row a second time. Such a rebuild needs foreign keys off, as below, or dropping the old
+    table cascades into its children. Never `REPLACE` on these tables: the row it removes skips the delete triggers.
+    `Service.CheckWebhookTotals` recomputes both totals and reports a difference (GL-T9 schedules it).
+  - **Service built 2026-12-26** (`internal/events`: `webhooksources.go`, `webhookaccess.go`, `webhookcleanup.go`; no
+    endpoint, delivery, API or UI). It takes the actor and does not authorize: GL-T6 does.
+    - `WebhookAccess` is the one space check, for subscription creation (done), assignment (GL-T4) and `Process` (GL-T5):
+      `Covers` for the event's project and `KeepsReference` for `gitlab.Stored.Filter`. A space's own source is that
+      space's only; an installation source needs a grant; the allowed-projects list narrows both. A grant pinned to a
+      project ID keeps no cross-project reference, which carries no ID. To a space without access a source does not exist.
+    - `ListEventConnections`, `GetEventConnection` and the Pulse update and delete see Pulse connections only, so the
+      connection manager never takes a webhook source up. Webhook subscriptions are durable, start `new`, take no cursor or
+      replay and show no consumer or grant.
+    - No read returns a secret. A request is verified with `MatchWebhookSecret`, which hands the current key, and during the
+      overlap the previous one, to the verifier. A space reads its sources without the hook ID. Secret-token mode needs
+      `Options.WebhookBaseURL` (`public_url`; GL-T4 adds `webhooks.public_base_url`) to be `https`.
 - **GL-T3 (normaliser).** Pure code in `internal/webhooks/gitlab`, with a fuzz test. Body types are listed in the contract;
   issues and work items are one event. Missing fields are not errors (payloads differ between versions), except as decision
   8 says. Test a custom webhook template's output (validly signed, any shape): it must be refused or counted, never crash
@@ -10468,8 +10483,9 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   settings and audited. Secrets are read from standard input or a file, never an argument; one is returned only once, when
   SpaceMan generated it.
   - **Deleting a source or a space with many deliveries** in one statement holds the only writer for seconds (4.6 s for
-    200,000 deliveries). Disable the source, delete its deliveries in batches of about 1,000 in their own transactions, then
-    the source or the space. `ix_webhook_deliveries_source` serves the batches.
+    200,000 deliveries). Built in GL-T2: `DeleteWebhookSource` disables the source and deletes its deliveries 1,000 to a
+    transaction before the source, and `PurgeSpace` first calls `DrainSpaceWebhooks`, which does the same for the targets of
+    the space's subscriptions and the deliveries of its own sources. The API calls these.
   - The list of events that matched no grant reads `ix_webhook_deliveries_unmatched`: write `unmatched = 1` in the query, not a
     parameter, or SQLite cannot use it.
 - **GL-T7 (templates).** All take the variables `repository`, `owner` (top-level group), `group` (path prefix) and

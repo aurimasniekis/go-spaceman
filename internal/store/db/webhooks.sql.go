@@ -10,6 +10,28 @@ import (
 	"database/sql"
 )
 
+const countSubscriptionsOfConnection = `-- name: CountSubscriptionsOfConnection :one
+SELECT count(*) FROM event_subscriptions WHERE connection_id = ?
+`
+
+func (q *Queries) CountSubscriptionsOfConnection(ctx context.Context, connectionID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countSubscriptionsOfConnection, connectionID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countWebhookSourceKey = `-- name: CountWebhookSourceKey :one
+SELECT count(*) FROM webhook_sources WHERE source_key = ?
+`
+
+func (q *Queries) CountWebhookSourceKey(ctx context.Context, sourceKey string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countWebhookSourceKey, sourceKey)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const deleteWebhookConnection = `-- name: DeleteWebhookConnection :execrows
 DELETE FROM event_connections WHERE event_connections.id = ?1 AND event_connections.version = ?2
   AND event_connections.kind = 'gitlab_webhook'
@@ -30,6 +52,26 @@ func (q *Queries) DeleteWebhookConnection(ctx context.Context, arg DeleteWebhook
 	return result.RowsAffected()
 }
 
+const deleteWebhookDeliveriesBatch = `-- name: DeleteWebhookDeliveriesBatch :execrows
+DELETE FROM webhook_deliveries WHERE id IN (
+  SELECT d.id FROM webhook_deliveries d WHERE d.connection_id = ?1 LIMIT ?2)
+`
+
+type DeleteWebhookDeliveriesBatchParams struct {
+	ConnectionID string
+	Batch        int64
+}
+
+// Deleting a source or a space with many deliveries in one statement holds the only writer for seconds, so their rows go
+// first, in batches of their own transactions.
+func (q *Queries) DeleteWebhookDeliveriesBatch(ctx context.Context, arg DeleteWebhookDeliveriesBatchParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteWebhookDeliveriesBatch, arg.ConnectionID, arg.Batch)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteWebhookGrant = `-- name: DeleteWebhookGrant :execrows
 DELETE FROM webhook_grants WHERE id = ? AND connection_id = ?
 `
@@ -41,6 +83,42 @@ type DeleteWebhookGrantParams struct {
 
 func (q *Queries) DeleteWebhookGrant(ctx context.Context, arg DeleteWebhookGrantParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, deleteWebhookGrant, arg.ID, arg.ConnectionID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteWebhookTargetsBatch = `-- name: DeleteWebhookTargetsBatch :execrows
+DELETE FROM webhook_delivery_targets WHERE webhook_delivery_targets.subscription_id = ?1 AND delivery_id IN (
+  SELECT t.delivery_id FROM webhook_delivery_targets t WHERE t.subscription_id = ?1 LIMIT ?2)
+`
+
+type DeleteWebhookTargetsBatchParams struct {
+	SubscriptionID string
+	Batch          int64
+}
+
+func (q *Queries) DeleteWebhookTargetsBatch(ctx context.Context, arg DeleteWebhookTargetsBatchParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteWebhookTargetsBatch, arg.SubscriptionID, arg.Batch)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const disableWebhookSourcesOfSpace = `-- name: DisableWebhookSourcesOfSpace :execrows
+UPDATE event_connections SET enabled = 0, version = version + 1, updated_at = ?1
+WHERE space_id = ?2 AND kind = 'gitlab_webhook' AND enabled = 1
+`
+
+type DisableWebhookSourcesOfSpaceParams struct {
+	Now     int64
+	SpaceID sql.NullString
+}
+
+func (q *Queries) DisableWebhookSourcesOfSpace(ctx context.Context, arg DisableWebhookSourcesOfSpaceParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, disableWebhookSourcesOfSpace, arg.Now, arg.SpaceID)
 	if err != nil {
 		return 0, err
 	}
@@ -262,6 +340,10 @@ type InsertWebhookConnectionParams struct {
 
 // Webhook sources (ADR-0129): the sources, their secrets and the grants of spaces. A source is a row in event_connections
 // (kind gitlab_webhook) and one in webhook_sources with the same ID; its version is the connection's.
+//
+// Never write REPLACE (INSERT OR REPLACE, UPDATE OR REPLACE) on webhook_sources, webhook_deliveries or
+// webhook_delivery_targets: the row it removes skips the delete triggers (recursive_triggers is off), so the running totals
+// in webhook_backlogs and stored_bytes go wrong for good. Use ON CONFLICT ... DO UPDATE or DO NOTHING.
 func (q *Queries) InsertWebhookConnection(ctx context.Context, arg InsertWebhookConnectionParams) error {
 	_, err := q.db.ExecContext(ctx, insertWebhookConnection,
 		arg.ID,
@@ -336,6 +418,94 @@ func (q *Queries) InsertWebhookSource(ctx context.Context, arg InsertWebhookSour
 		arg.AllowedAddressesJson,
 	)
 	return err
+}
+
+const listSubscriptionIDsOfSpace = `-- name: ListSubscriptionIDsOfSpace :many
+SELECT id FROM event_subscriptions WHERE space_id = ? ORDER BY id
+`
+
+// The subscriptions that keep their space from being deleted in batches: all of the space's.
+func (q *Queries) ListSubscriptionIDsOfSpace(ctx context.Context, spaceID string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listSubscriptionIDsOfSpace, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWebhookBacklogDifferences = `-- name: ListWebhookBacklogDifferences :many
+WITH actual AS (
+  SELECT t.subscription_id, t.connection_id, t.space_id, count(*) AS events, sum(t.body_bytes) AS body_bytes
+  FROM webhook_delivery_targets t WHERE t.state = 'waiting' GROUP BY t.subscription_id, t.connection_id, t.space_id
+), differences AS (
+  SELECT b.subscription_id, b.events AS stored_events, b.body_bytes AS stored_bytes,
+    coalesce(a.events, 0) AS actual_events, coalesce(a.body_bytes, 0) AS actual_bytes
+  FROM webhook_backlogs b LEFT JOIN actual a
+    ON a.subscription_id = b.subscription_id AND a.connection_id = b.connection_id AND a.space_id = b.space_id
+  WHERE b.events <> coalesce(a.events, 0) OR b.body_bytes <> coalesce(a.body_bytes, 0)
+  UNION ALL
+  SELECT a.subscription_id, 0, 0, a.events, a.body_bytes FROM actual a
+  WHERE NOT EXISTS (SELECT 1 FROM webhook_backlogs b
+    WHERE b.subscription_id = a.subscription_id AND b.connection_id = a.connection_id AND b.space_id = a.space_id)
+)
+SELECT CAST(subscription_id AS TEXT) AS subscription_id, CAST(stored_events AS INTEGER) AS stored_events,
+  CAST(stored_bytes AS INTEGER) AS stored_bytes, CAST(actual_events AS INTEGER) AS actual_events,
+  CAST(actual_bytes AS INTEGER) AS actual_bytes
+FROM differences ORDER BY subscription_id
+`
+
+type ListWebhookBacklogDifferencesRow struct {
+	SubscriptionID string
+	StoredEvents   int64
+	StoredBytes    int64
+	ActualEvents   int64
+	ActualBytes    int64
+}
+
+// The running totals that differ from what targets and deliveries add up to. Each is one statement, so it compares one
+// state of the database. Empty unless a trigger was lost or skipped.
+func (q *Queries) ListWebhookBacklogDifferences(ctx context.Context) ([]ListWebhookBacklogDifferencesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listWebhookBacklogDifferences)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListWebhookBacklogDifferencesRow{}
+	for rows.Next() {
+		var i ListWebhookBacklogDifferencesRow
+		if err := rows.Scan(
+			&i.SubscriptionID,
+			&i.StoredEvents,
+			&i.StoredBytes,
+			&i.ActualEvents,
+			&i.ActualBytes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listWebhookGrants = `-- name: ListWebhookGrants :many
@@ -539,6 +709,44 @@ func (q *Queries) ListWebhookSourcesOfSpace(ctx context.Context, spaceID sql.Nul
 			&i.AllowedAddressesJson,
 			&i.LastEventAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWebhookStoredBytesDifferences = `-- name: ListWebhookStoredBytesDifferences :many
+WITH actual AS (
+  SELECT d.connection_id, sum(d.body_bytes) AS body_bytes FROM webhook_deliveries d GROUP BY d.connection_id
+)
+SELECT w.connection_id, w.stored_bytes, CAST(coalesce(a.body_bytes, 0) AS INTEGER) AS actual_bytes
+FROM webhook_sources w LEFT JOIN actual a ON a.connection_id = w.connection_id
+WHERE w.stored_bytes <> coalesce(a.body_bytes, 0) ORDER BY w.connection_id
+`
+
+type ListWebhookStoredBytesDifferencesRow struct {
+	ConnectionID string
+	StoredBytes  int64
+	ActualBytes  int64
+}
+
+func (q *Queries) ListWebhookStoredBytesDifferences(ctx context.Context) ([]ListWebhookStoredBytesDifferencesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listWebhookStoredBytesDifferences)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListWebhookStoredBytesDifferencesRow{}
+	for rows.Next() {
+		var i ListWebhookStoredBytesDifferencesRow
+		if err := rows.Scan(&i.ConnectionID, &i.StoredBytes, &i.ActualBytes); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -1,5 +1,9 @@
 -- Webhook sources (ADR-0129): the sources, their secrets and the grants of spaces. A source is a row in event_connections
 -- (kind gitlab_webhook) and one in webhook_sources with the same ID; its version is the connection's.
+--
+-- Never write REPLACE (INSERT OR REPLACE, UPDATE OR REPLACE) on webhook_sources, webhook_deliveries or
+-- webhook_delivery_targets: the row it removes skips the delete triggers (recursive_triggers is off), so the running totals
+-- in webhook_backlogs and stored_bytes go wrong for good. Use ON CONFLICT ... DO UPDATE or DO NOTHING.
 
 -- name: InsertWebhookConnection :exec
 INSERT INTO event_connections (id, name, kind, url, creds_enc, client_id, stream, enabled, space_id, created_at, created_by, updated_at)
@@ -105,3 +109,57 @@ ORDER BY b.body_bytes DESC, b.subscription_id LIMIT 1;
 -- The bodies stored for all sources; above the limit the endpoint answers 503.
 -- name: GetWebhookStoredBytes :one
 SELECT CAST(coalesce(sum(stored_bytes), 0) AS INTEGER) FROM webhook_sources;
+
+-- name: CountWebhookSourceKey :one
+SELECT count(*) FROM webhook_sources WHERE source_key = ?;
+
+-- name: CountSubscriptionsOfConnection :one
+SELECT count(*) FROM event_subscriptions WHERE connection_id = ?;
+
+-- Deleting a source or a space with many deliveries in one statement holds the only writer for seconds, so their rows go
+-- first, in batches of their own transactions.
+-- name: DeleteWebhookDeliveriesBatch :execrows
+DELETE FROM webhook_deliveries WHERE id IN (
+  SELECT d.id FROM webhook_deliveries d WHERE d.connection_id = sqlc.arg(connection_id) LIMIT sqlc.arg(batch));
+
+-- name: DeleteWebhookTargetsBatch :execrows
+DELETE FROM webhook_delivery_targets WHERE webhook_delivery_targets.subscription_id = sqlc.arg(subscription_id) AND delivery_id IN (
+  SELECT t.delivery_id FROM webhook_delivery_targets t WHERE t.subscription_id = sqlc.arg(subscription_id) LIMIT sqlc.arg(batch));
+
+-- The subscriptions that keep their space from being deleted in batches: all of the space's.
+-- name: ListSubscriptionIDsOfSpace :many
+SELECT id FROM event_subscriptions WHERE space_id = ? ORDER BY id;
+
+-- name: DisableWebhookSourcesOfSpace :execrows
+UPDATE event_connections SET enabled = 0, version = version + 1, updated_at = sqlc.arg(now)
+WHERE space_id = sqlc.arg(space_id) AND kind = 'gitlab_webhook' AND enabled = 1;
+
+-- The running totals that differ from what targets and deliveries add up to. Each is one statement, so it compares one
+-- state of the database. Empty unless a trigger was lost or skipped.
+-- name: ListWebhookBacklogDifferences :many
+WITH actual AS (
+  SELECT t.subscription_id, t.connection_id, t.space_id, count(*) AS events, sum(t.body_bytes) AS body_bytes
+  FROM webhook_delivery_targets t WHERE t.state = 'waiting' GROUP BY t.subscription_id, t.connection_id, t.space_id
+), differences AS (
+  SELECT b.subscription_id, b.events AS stored_events, b.body_bytes AS stored_bytes,
+    coalesce(a.events, 0) AS actual_events, coalesce(a.body_bytes, 0) AS actual_bytes
+  FROM webhook_backlogs b LEFT JOIN actual a
+    ON a.subscription_id = b.subscription_id AND a.connection_id = b.connection_id AND a.space_id = b.space_id
+  WHERE b.events <> coalesce(a.events, 0) OR b.body_bytes <> coalesce(a.body_bytes, 0)
+  UNION ALL
+  SELECT a.subscription_id, 0, 0, a.events, a.body_bytes FROM actual a
+  WHERE NOT EXISTS (SELECT 1 FROM webhook_backlogs b
+    WHERE b.subscription_id = a.subscription_id AND b.connection_id = a.connection_id AND b.space_id = a.space_id)
+)
+SELECT CAST(subscription_id AS TEXT) AS subscription_id, CAST(stored_events AS INTEGER) AS stored_events,
+  CAST(stored_bytes AS INTEGER) AS stored_bytes, CAST(actual_events AS INTEGER) AS actual_events,
+  CAST(actual_bytes AS INTEGER) AS actual_bytes
+FROM differences ORDER BY subscription_id;
+
+-- name: ListWebhookStoredBytesDifferences :many
+WITH actual AS (
+  SELECT d.connection_id, sum(d.body_bytes) AS body_bytes FROM webhook_deliveries d GROUP BY d.connection_id
+)
+SELECT w.connection_id, w.stored_bytes, CAST(coalesce(a.body_bytes, 0) AS INTEGER) AS actual_bytes
+FROM webhook_sources w LEFT JOIN actual a ON a.connection_id = w.connection_id
+WHERE w.stored_bytes <> coalesce(a.body_bytes, 0) ORDER BY w.connection_id;

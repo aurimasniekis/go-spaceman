@@ -60,7 +60,7 @@ func (q *Queries) CountOpenQuarantine(ctx context.Context, subscriptionID string
 }
 
 const deleteEventConnection = `-- name: DeleteEventConnection :execrows
-DELETE FROM event_connections WHERE event_connections.id = ? AND NOT EXISTS (SELECT 1 FROM event_subscriptions s WHERE s.connection_id = event_connections.id)
+DELETE FROM event_connections WHERE event_connections.id = ? AND event_connections.kind = 'pulse' AND NOT EXISTS (SELECT 1 FROM event_subscriptions s WHERE s.connection_id = event_connections.id)
 `
 
 func (q *Queries) DeleteEventConnection(ctx context.Context, id string) (int64, error) {
@@ -96,9 +96,11 @@ func (q *Queries) DeleteEventSubscription(ctx context.Context, id string) (int64
 }
 
 const getEventConnection = `-- name: GetEventConnection :one
-SELECT id, name, kind, url, creds_enc, client_id, ca_pem, stream, enabled, version, created_at, created_by, updated_at, space_id FROM event_connections WHERE id = ?
+SELECT id, name, kind, url, creds_enc, client_id, ca_pem, stream, enabled, version, created_at, created_by, updated_at, space_id FROM event_connections WHERE id = ? AND kind = 'pulse'
 `
 
+// Pulse connections only: a webhook source is a row of the same table, read through queries/webhooks.sql. The Pulse API and
+// the connection manager must not see one.
 func (q *Queries) GetEventConnection(ctx context.Context, id string) (EventConnection, error) {
 	row := q.db.QueryRowContext(ctx, getEventConnection, id)
 	var i EventConnection
@@ -594,7 +596,7 @@ func (q *Queries) LatestPublishedTemplateVersion(ctx context.Context, templateID
 }
 
 const listEventConnections = `-- name: ListEventConnections :many
-SELECT id, name, kind, url, creds_enc, client_id, ca_pem, stream, enabled, version, created_at, created_by, updated_at, space_id FROM event_connections ORDER BY name
+SELECT id, name, kind, url, creds_enc, client_id, ca_pem, stream, enabled, version, created_at, created_by, updated_at, space_id FROM event_connections WHERE kind = 'pulse' ORDER BY name
 `
 
 func (q *Queries) ListEventConnections(ctx context.Context) ([]EventConnection, error) {
@@ -1217,7 +1219,7 @@ func (q *Queries) TouchSubscription(ctx context.Context, arg TouchSubscriptionPa
 const updateEventConnection = `-- name: UpdateEventConnection :execrows
 UPDATE event_connections SET name = ?1, url = ?2, creds_enc = ?3, client_id = ?4,
   ca_pem = ?5, stream = ?6, enabled = ?7, version = version + 1, updated_at = ?8
-WHERE id = ?9 AND version = ?10
+WHERE id = ?9 AND version = ?10 AND kind = 'pulse'
 `
 
 type UpdateEventConnectionParams struct {

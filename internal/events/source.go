@@ -15,7 +15,8 @@ import (
 //     (ack, terminate, or negative acknowledgement and redelivery);
 //   - DeliveryCore: a plain core NATS subscription (ADR-0042); nothing acknowledges, nothing redelivers.
 //
-// There is no other inbound source (no direct webhooks, SM-EVT-019). Sources are compiled in, never loaded.
+// There is no other inbound source yet: webhook sources (ADR-0129) are stored, but nothing receives or delivers their
+// events. There are no direct GitHub webhooks (SM-EVT-019). Sources are compiled in, never loaded.
 type Source interface {
 	// Delivery is the subscription delivery mode the source serves.
 	Delivery() string
