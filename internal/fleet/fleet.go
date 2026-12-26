@@ -73,6 +73,10 @@ type Options struct {
 	// AddStarterRoles gives a new space the starter roles when its creation asks for them (ADR-0051). Nil: the option
 	// is refused.
 	AddStarterRoles func(ctx context.Context, actor audit.Actor, spaceID string) ([]string, error)
+	// BeforeSpacePurge is called before a space is purged, outside any transaction, to delete in batches what would make
+	// the purge hold the writer for long. It runs before the purge checks that the space is archived, so it must check that
+	// itself. An error stops the purge.
+	BeforeSpacePurge func(ctx context.Context, spaceID string) error
 	// OnSpacePurged is called after a space was purged, with its runs' IDs, to delete artifacts kept elsewhere
 	// (transcripts). Nil: nothing more is deleted.
 	OnSpacePurged func(ctx context.Context, runIDs []string)

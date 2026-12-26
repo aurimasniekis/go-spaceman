@@ -9666,6 +9666,7 @@
 | K-16 | Usage-limit behaviour not verified live (`docs/contracts/harnesses.md`, "Claude Code usage limits"): `--resume` with a **different real claude.ai account** (only different tokens against a fake API were tried; the binary has an `account_switch` auto-continue cancel); whether SpaceMan's interrupt counts as `ctrl_c` and cancels the auto-continue timer; auto-continue across a node agent restart that adopts the process; the `seven_day_opus` and `seven_day_sonnet` kinds; whether Claude Code reports OSC 7501 `error` (rather than `idle` or `done`) when a turn ends at a limit (the node scans on all three, so detection doesn't depend on it). A real limit can't be forced. Also unverified: how a real `--resume` of a parked session fails (a missing or unreadable session file), which UL-7 treats as a run that ends `failed` or `exited` before its first turn and restarts once in a fresh session (simulated only). | SM-RUN-004, SM-RUN-005 (real evidence) | Failover (ADR-0079 decision 8, off by default) is checked with two real accounts before it is relied on (T6/T7); the rest is recorded when a live limit is observed on a SpaceMan run. None had been observed when the work was documented (UL-12, 2026-11-14). ADR-0079 never interrupts a keep-alive run and parks by ending the process, so neither design path depends on the timer questions |
 | K-17 | Account switching not verified with **two real claude.ai accounts** (ADR-0090; plan S-1, T1): `--resume` of a session under a different real account; `oauthAccount` in `.claude.json` after the change; whether the status line shows the new account's `rate_limits`; whether `StopFailure` and `Notification` fire as documented at a real limit (only if one can be reached cheaply). The Codex half (plan S-2, C1) is separate. Two subscription tokens come from the operator out of band; no token, email or account identity goes into the repository, logs or attachments. | SM-RUN-007, SM-ACCT-007 (real evidence) | Recorded in `docs/contracts/harnesses.md` when plan T1 runs. Until then the switch is implemented and simulated only (AGENTS.md status rules). Covers the switch path of K-16 |
 | K-18 | Failover on a refused account and the transient-error retry (ADR-0111) not verified with a **real** refused account or a real API error: how Claude Code reports `authentication_failed`, `oauth_org_not_allowed`, `account_on_hold`, `billing_error`, `overloaded` and `server_error` through StopFailure in a live session; whether the program stays idle or exits after one; whether a typed retry prompt continues the turn. None was seen on the node in the 14 days before the change (2026-11-30). **Partly answered on 2026-12-23** (ADR-0128, Claude Code 2.1.357 with a scripted local API): after a 500, 529 or 400 the program stays at its prompt with status `error`, and typed text starts a new turn; a 401 is reported as `blocked` with kind `auth`. Still open: the StopFailure classes of real errors, and a refused real account. | SM-RUN-007 (real evidence) | Recorded in `docs/contracts/harnesses.md` when one is observed. Until then the hold, the move and the retry are implemented and simulated only (fake reports, fake clock) |
+| K-19 | GitLab webhooks (ADR-0129, planned): every GitLab fact in `docs/contracts/gitlab-webhooks.md` is from documentation or source reading, none observed against a live GitLab. | SM-EVT-021…028 (real evidence) | Real check (GL-T10) once the public path is open and a test project exists. |
 
 ### ADR-0120 — SpaceMan stops a finished worker run after it sat idle past hand-back (`worker_stop_after_handback_minutes`)
 
@@ -10230,3 +10231,307 @@
     `internal/control` `TestStoppedControlRunTellsOperators`; `internal/messages`
     `TestNotifierFailedCommitDoesNotDelayErrorNotice`. Simulated; the turn rule is herdr-core's documented one, not tried
     with a live 401.
+
+### ADR-0129 — GitLab events by webhook: webhook sources, an authenticated public endpoint, durable intake and space grants (security-relevant change)
+
+- **Status:** Proposed, 2026-12-26. **Planned: only the normaliser (GL-T3), the storage (migrations `0086` and `0087`) and the source service
+  (GL-T2) are built; nothing receives a webhook yet.** Operator request: receive GitLab events by webhook, without NATS. The operator answered the five questions below on 2026-12-26. Requirements SM-EVT-021…028
+  (`docs/GOAL.md`), threats T-66…T-77 (`docs/THREAT_MODEL.md`), GitLab facts in `docs/contracts/gitlab-webhooks.md`.
+- **Security-relevant because:** central will get a public endpoint that unauthenticated clients can reach and that must be
+  let past the sign-in in front of central; event content from a second kind of sender reaches agents; and one source may
+  feed several spaces.
+- **Context:** events reach SpaceMan only over Pulse connections (go-pulse, ADR-0042), and `internal/events/source.go` states
+  that there is no direct webhook source. GitLab cannot sign in, sends a failed delivery again only when a person asks for
+  it, and disables a webhook that keeps failing. So a lost answer is a lost event, and GitLab's success mark says nothing
+  about whether SpaceMan got it (a redirect counts as success). SM-INBOX-001 already allows authenticated webhook ingress.
+  SM-EVT-019 (direct GitHub webhooks) is unchanged and nothing here replaces Pulse.
+
+#### Operator answers (2026-12-26)
+
+| # | Question | Answer |
+|---|---|---|
+| 1 | Which GitLab, and which plan? Group webhooks need Premium or Ultimate. | Self-managed and gitlab.com, Free and Premium or Ultimate, with project and group webhooks. No GitLab version is assumed, so secret-token mode (needed before 19.0) matters as much as signing mode. |
+| 2 | May one path on central be reachable from the internet without the sign-in page? | Yes, only `POST /webhooks/gitlab/…`; everything else stays behind sign-in. |
+| 3 | Who manages a source, also one owned by a single space? | Installation administrators only: create, change, rotate and delete. People of the space see its source, status and deliveries read-only, as their role allows, never the secret, and manage subscriptions as usual. |
+| 4 | What lands in the inbox by default? | Merge requests, comments, issues, releases and failed pipelines, jobs and deployments, and in their templates new tags and pushes to the default branch. Successful runs, other pushes and merge request edits only when a subscription turns them on. |
+| 5 | Can agents wait for a GitLab pipeline or merge request in the first release? | Yes (SM-EVT-028). |
+
+#### Decision
+
+1. **Webhook sources.** A new kind of event connection, owned by the installation or by one space. **Only installation
+   administrators create, change, rotate or delete sources**, space sources included, each time with step-up, so SpaceMan
+   MCP and Telegram cannot open an endpoint. A space source is visible to its space only ("not found" elsewhere), read-only
+   as the person's role allows, and is deleted with the space. There is no new space permission and no space-scoped
+   step-up.
+2. **Grants and the space boundary.** An installation source reaches a space only through an administrator's grant naming
+   projects (`group/project`) or groups (`group/`, subgroups included). Paths compare by whole segments, without regard to
+   case. The grant is checked when a subscription is created, when an event is assigned, and **inside
+   `Service.Process`, for every origin**: live delivery, retry and quarantine reprocessing, which calls `Process` without
+   going through a source. It fails closed, as fleet-scope grants do (ADR-0106). A revoked grant therefore stops waiting
+   and quarantined events (reprocessing one is refused with the reason); items made while it held stay. An event outside a
+   grant leaves no trace in the space. Events matching no grant are listed for installation administrators only, with
+   project path and event type.
+   **References to other projects** are removed by the same step, per space, before a filter, a wait, a quarantine entry, an
+   item or its attachment sees the event: a pipeline's upstream project (`source_pipeline.project`: path, ID, URL, and the
+   upstream IDs with it), in pipeline and job events alike, `object_attributes.root_pipeline_id` (it goes with the upstream
+   IDs) and, for a merge request from a fork, the fork's project (path, name, namespace, ID and URLs, commit URLs
+   included), in merge request events and in comments on merge requests (`merge_request.source`).
+   A fork runs its merge requests' pipelines itself, so where a pipeline event's `merge_request` has another target project
+   than the event's (or names none and links elsewhere), the whole `merge_request` is such a reference, to the target
+   project.
+   Such a reference stays only when that project is itself inside the space's grant or, for a space
+   source, its allowed-projects list; without a list only the event's own project stays. **Forks:** a merge request belongs
+   to its target project, which is what the grant names; its branch names, title and commits stay. Project names that people
+   write into free text cannot be removed.
+3. **One source is one trust boundary.** Whoever holds its secret can forge events for every project it covers. An
+   installation source feeding several spaces should therefore have one webhook, on the group. With project webhooks, a
+   project whose maintainers must not affect the others gets its own source. A source can carry an allowed-projects list,
+   and the UI says all this at creation.
+4. **Endpoint.** `POST /webhooks/gitlab/<hook id>` (16 random bytes, base64url), its own route on the main host outside the
+   API handler, like the Telegram webhook; the Mini App host answers 404. In order:
+   1. Known enabled source, method and content type, optional address allowlist. An unknown hook ID gets the bare 404, is
+      only counted and touches no known source's limits.
+   2. Checks on the headers, before the body is read. Secret-token mode: a constant-time comparison of SHA-256 hashes of
+      the token. Signing mode: a `webhook-id` within the bounds of decision 6, a well-formed `webhook-signature` and a
+      `webhook-timestamp` at most 5 minutes off.
+   3. A body slot: at most 4 MiB, read within 10 s. Each enabled source has one slot of its own and shares a pool of 8,
+      of which one source takes at most 2 and one client address at most 4. A request that finds none waits briefly, then
+      gets 503. So another source's slow or failing requests never take a source's last slot.
+   4. Signing mode: HMAC-SHA256 over the raw bytes, compared in constant time with every `v1` signature.
+   5. A limit on accepted requests per source (3,000 per minute), then parse and clean, store in one transaction and
+      answer 200 with an empty body, also for a repeated message ID.
+      **Normalise before the write transaction:** a hostile body within the size limit takes a few hundred milliseconds
+      to read, which must not hold the one writer.
+
+   The **failed-attempt limit** is kept per source **and** client address (30 per minute), never per address alone: a
+   GitLab sends all its webhooks from one address or a small range. The limit itself never refuses a request that verifies. Beyond it,
+   further failing requests of that pair get 429 and are only counted, and in signing mode, where a request cannot be
+   judged before its body is read, the pair is held to one body slot. Every refusal before verification is the same bare
+   404, except 413, 429 and 503, which only a known hook ID can produce. An authentic event of an unsupported type gets 200
+   and is only counted. Real reasons show on the source's page and in metrics.
+5. **Secrets.** Signing token (default, recommended from GitLab 19.0): generated by GitLab and pasted in, or generated by
+   SpaceMan and shown once, for webhooks made through GitLab's API or Terraform. Secret token (GitLab before 19.0):
+   generated by SpaceMan and shown once. Neither mode is a fallback: both are built and tested to the same standard.
+   - A token that GitLab's UI generates belongs to one webhook, so a pasted token means **one webhook per source**.
+     Several webhooks on one source, or a rotation without a gap, use a token generated by SpaceMan and set on the webhooks
+     through GitLab's API (see the contract for what its UI code would allow).
+   - The mode is fixed on the source: a signing-mode source ignores `X-Gitlab-Token` and accepts only a valid signature,
+     and a secret-token source ignores the signature.
+   - **Secret-token mode has no replay protection beyond the token.** The message ID and body are not authenticated and
+     the token travels in every request, so anyone who sees one request can resend it or forge others until the secret is
+     rotated. It is accepted only over TLS (the source cannot be created unless the public address is `https`, and GitLab's
+     SSL verification stays on), the address allowlist is advised, and the UI says all this when the mode is chosen.
+   - Secrets are sealed with the keyring (`PurposeCredential`, bound to the source) and never returned, logged or audited.
+   - Rotation **within a mode** keeps the old secret until a chosen time (default 24 hours, at most 7 days) or drops it at
+     once. **A change of mode has no overlap:** the old secret ends at once, so a leaked secret token cannot be used after
+     the move to signing. GitLab sends both headers when a webhook has both tokens, so adding the signing token in GitLab
+     first, then changing the source's mode, then removing the secret token in GitLab loses nothing.
+6. **Message ID, durable intake and delivery.**
+   - **Message ID.** Signing mode: only the signed `webhook-id`. Secret-token mode: `webhook-id` (19.0 and later), else
+     `Idempotency-Key` (17.4 and later), else a SHA-256 over the source, the `X-Gitlab-Event` header and the raw body,
+     which counts as a repeat only within 10 minutes. A header ID is 1 to 128 characters of `A-Z a-z 0-9 . _ : -`; a
+     present header outside that is refused, not replaced by the next rule. The three kinds never match each other. **GitLab
+     before 17.4** sends no ID: two identical bodies within the window make one event, and a resend after it, or one whose
+     body GitLab changed (the API resend redacts e-mail values), can make a second item (after the window the same body is
+     a new event with a new event ID).
+   - **Stored key.** Every delivery row gets its own event ID, which `Process` uses for its deduplication. A header ID is
+     stored with its kind, and source, kind and value are unique **for header IDs only**. A hash is not part of that key:
+     it has its own column with a non-unique index and is looked up with the received time (the 10 minutes) in the same
+     transaction as the insert, so the same body after the window gets a second row.
+   - One row per accepted message (a repeat adds none) and one target row per subscription, in the same transaction, so
+     each subscription has its own position, retries and attempt count. **The row, with its ID or hash, is kept 30 days
+     from receipt**, also after its body has gone. **Duplicates are per target, not per message:** a repeat adds targets
+     for matching subscriptions that have none or only an expired one. It uses the stored body while there is one and takes
+     the new request's body only when the stored one is gone, so a resend never changes what another subscription is still
+     waiting to process. A target dropped because no grant held is removed, so it counts as none. So a resend
+     after a grant or a subscription was added reaches it, and one already handled gets nothing twice.
+   - A GitLab `events.Source` (ADR-0048) runs one worker per subscription and calls the existing processing path: rate
+     limit, filters, deduplication, quarantine, inbox, waits. The connection manager picks by connection kind and opens no
+     Pulse client for it. Subscriptions are `durable`, start `new` only (no replay; quarantine reprocessing works) and
+     pass stream sequence 0. Bodies go once every target is finished; an event with no target keeps none.
+   - **Budgets**, smallest first; a body counts for every subscription still waiting for it. A subscription holds at most
+     10,000 waiting events and 64 MiB for at most 7 days; a space at most 128 MiB; a source at most 256 MiB. Over one of
+     these, the oldest targets of that subscription or space are recorded as expired and shown; for a source, those of the
+     space holding the most are picked first, then of the subscription holding the most in that space, so a space with many
+     small subscriptions cannot push out another's one larger one. So one paused space fills its own budget and stops nobody else. The total of 1 GiB,
+     above which the endpoint answers 503, is only the last guard.
+7. **Event shape and cleaning.** Internal subject `evt.gitlab.<source key>.webhook.<event>.<action>`, never published on NATS.
+   The body has the outer shape of the GitHub events (`repository`, `actor`, `resource`, `payload`), `owner` being the
+   top-level group, so the existing scope filters work. `payload` keeps **only fields on an allowlist per event type**,
+   never a copy minus some keys: no pipeline variables, e-mail fields or avatar URLs, and references to other projects only
+   in the known places that decision 2 filters. Links on a host other than the source's GitLab address are dropped. At most
+   1 MiB, dropping job and commit lists and marking the event as shortened. The type comes from the verified body
+   (`object_kind`), never from `X-Gitlab-Event`. An event without a project (a group-level epic arrives as a `work_item`
+   with no `project`) has no `repository`: it is counted and not delivered. A merge request `update` with `oldrev` is the action `new_commits`.
+8. **Templates and confidential content.** Nine built-in templates: merge request, note, issue, pipeline, job, deployment,
+   release, tag and push, with the defaults of question 4 and `exclude_author`. Titles carry only values GitLab
+   constrains; free text goes in the body, truncated; instructions use subscription variables only.
+   **`include_confidential` is a setting of the subscription, off by default, enforced in `Process`** for every origin, not
+   a flag inside a template: with it off, a confidential issue or work item and a confidential or internal comment are
+   dropped before any template, wait, quarantine entry, item or attachment, custom definitions included. It fails closed:
+   the normaliser marks an event confidential when any of the body fields listed in the contract ("Which fields say that an
+   event is confidential") says so, and an issue or comment that says nothing either way counts as confidential. For a
+   comment, `event_type: "note"` says it is not confidential, unless another listed field says otherwise. Reprocessing a
+   quarantine entry that this setting now drops is **refused with the reason**, like a revoked grant (decision 2), and the
+   entry is not marked `reprocessed`: a silent drop would look like success.
+9. **Management.** `/webhook-sources` for installation administrators (all writes, with grants and rotation) and
+   `/spaces/{space_id}/webhook-sources` to read a space's own sources and their recent deliveries, a CLI command per
+   operation (ADR-0040), a UI and later Terraform. `/event-connections` keeps returning Pulse connections only. Every change
+   is audited without the secret; refusals are summed up at most once a minute per source. Metric labels come from fixed
+   lists.
+10. **Storage.** Forward-only migrations. The first rebuilds `event_connections` for the new kind and the owning space; the
+    second adds tables for source details, grants, deliveries, targets and running totals, and `include_confidential` on
+    `event_subscriptions` (a plain added column). The waits one (decision 13) rebuilds `event_waits`, whose `CHECK` lists
+    today's five kinds, and `event_facts`, whose primary key gains the source, and adds the source to
+    `event_wait_coverage`. Backups carry sources, sealed secrets and waiting events; space export carries neither secrets
+    nor hook ids.
+11. **Public path.** The proxy in front of central lets `POST /webhooks/gitlab/`, and nothing else, through without sign-in
+    or redirect, serves it over TLS only, passes the body and the `Content-Type`, `webhook-*`, `Idempotency-Key` and
+    `X-Gitlab-*` headers unchanged, sets `X-Forwarded-For` (and is in `http.trusted_proxies`) and logs no headers or bodies
+    there. A setting `webhooks.public_base_url` covers a public address other than `public_url`. The check: an unsigned
+    POST from outside gets SpaceMan's bare 404, then a test sent from GitLab appears in the source's deliveries. The setup
+    steps also tell people to turn on **Log successful deliveries** on the webhook (GitLab 19.7 and later leaves it off
+    for new ones), without which a lost event that GitLab took for delivered cannot be resent.
+12. **Other senders.** Only verification and normalising sit behind a small Go interface, with one implementation. No
+    generic source and no provider setting.
+13. **Waits.** `spaceman_wait_for` (ADR-0123) gets the kinds `gitlab_pipeline` (by commit, merge request or pipeline id) and
+    `gitlab_merge_request` (merged, closed, approved, new commits), resolved from facts recorded even when a subscription's
+    filters drop the event, and only from events the space may see (after the grant and confidential checks). **The source
+    is part of the key** of facts, coverage and matching (empty for Pulse), so equal project paths and IDs of two sources
+    never overwrite or resolve each other. A wait for a project that two sources deliver to the space names the source or is
+    refused. A GitLab pipeline can restart under the same id and has no attempt number, so waits need their own ordering
+    rule: a retried pipeline does not resolve a wait with its old result, and events out of order do not move a state
+    backwards.
+
+The limits in decisions 4 and 6 are proposals, not measurements; they are checked against central's write speed and memory
+when built.
+
+Work order (planned): GL-T1 this record and the contract; GL-T2 migration and source service; GL-T3 normaliser; GL-T4
+endpoint and intake; GL-T5 delivery and the space boundary; GL-T6 API, authorization, audit, CLI; GL-T7 templates; GL-T8 UI;
+GL-T9 retention, metrics, backup, operator guide; GL-T10 check against a real GitLab; GL-T11 waits; then GL-T12 Terraform.
+The first release is GL-T1…T11. GL-T4 and GL-T5 each get a security review.
+
+#### Notes for implementation
+
+Corrections to the first plan, and what a task needs beyond the decisions above.
+
+- **GL-T2 (migration, sources, grants).** `event_subscriptions` references `event_connections` and has child tables that
+  cascade, so copy the pattern of migration `0080` or `0025` (`NO TRANSACTION`, `PRAGMA foreign_keys = OFF`, an explicit
+  transaction, the pragma on again), **not** `0074` or `0081`: with foreign keys on, dropping a referenced table fails.
+  Test on a filled database and run `PRAGMA foreign_key_check`. Grants follow a path, so a new project that takes over a
+  renamed project's path inherits its grant: consider also pinning the project ID. Code: `internal/store`,
+  `internal/events`.
+  - **Storage built 2026-12-26** (migrations `0086` and `0087`, `queries/webhooks.sql`; no service yet). The connection kind is
+    `gitlab_webhook` and `event_connections.space_id` is the owner (NULL: the installation; only a webhook source can have
+    one). The source key is a column of its own that stays when a source is renamed. A grant is one row per project or group
+    path, unique without regard to case, with an optional project ID for a project. Both secret slots are bound to the source,
+    not to the slot, so a rotation moves the ciphertext.
+  - **Two migrations, on purpose.** Goose records a `NO TRANSACTION` migration only after its own `COMMIT`. If central stops
+    between the two, the next start runs it again, so `0086` holds only the rebuild, which can run twice. Everything that
+    cannot (`CREATE TABLE`, `ADD COLUMN`) is in `0087`, which goose commits together with its version row. Split the
+    migration of GL-T11 the same way if it needs `NO TRANSACTION`.
+  - **Running totals.** `webhook_backlogs` has the waiting events and bytes of each subscription, and
+    `webhook_sources.stored_bytes` the stored bodies of each source. Triggers keep both, because targets and deliveries also
+    go by cascade; no service code writes them.
+  - **Rebuilding tables with these triggers.** The triggers are on `webhook_delivery_targets` and `webhook_deliveries` and
+    write `webhook_backlogs` and `webhook_sources`. A migration that rebuilds any of the four drops all seven triggers first
+    and creates them again at its end, after the rows are copied: dropping a table with triggers drops them without a word
+    (the totals then stop moving), renaming a table while a trigger names a missing one fails, and a trigger that exists
+    during the copy counts every row a second time. Such a rebuild needs foreign keys off, as below, or dropping the old
+    table cascades into its children. Never `REPLACE` on these tables: the row it removes skips the delete triggers.
+    `Service.CheckWebhookTotals` recomputes both totals and reports a difference (GL-T9 schedules it).
+  - **Service built 2026-12-26** (`internal/events`: `webhooksources.go`, `webhookaccess.go`, `webhookcleanup.go`; no
+    endpoint, delivery, API or UI). It takes the actor and does not authorize: GL-T6 does.
+    - `WebhookAccess` is the one space check, for subscription creation (done), assignment (GL-T4) and `Process` (GL-T5):
+      `Covers` for the event's project and `KeepsReference` for `gitlab.Stored.Filter`. A space's own source is that
+      space's only; an installation source needs a grant; the allowed-projects list narrows both. A grant pinned to a
+      project ID keeps no cross-project reference, which carries no ID. To a space without access a source does not exist.
+    - `ListEventConnections`, `GetEventConnection` and the Pulse update and delete see Pulse connections only, so the
+      connection manager never takes a webhook source up. Webhook subscriptions are durable, start `new`, take no cursor or
+      replay and show no consumer or grant.
+    - No read returns a secret. A request is verified with `MatchWebhookSecret`, which hands the current key, and during the
+      overlap the previous one, to the verifier. A space reads its sources without the hook ID. Secret-token mode needs
+      `Options.WebhookBaseURL` (`public_url`; GL-T4 adds `webhooks.public_base_url`) to be `https`.
+- **GL-T3 (normaliser).** Pure code in `internal/webhooks/gitlab`, with a fuzz test. Body types are listed in the contract;
+  issues and work items are one event. Missing fields are not errors (payloads differ between versions), except as decision
+  8 says. Test a custom webhook template's output (validly signed, any shape): it must be refused or counted, never crash
+  or pass unlisted fields. Label samples as derived from the documentation. Shape:
+  `{"schema_version": 1, "gitlab": {"event", "action", "confidential"}, "repository": {"id", "full_name", "owner": {"login"}},
+  "actor": {"id", "login"}, "resource": {"kind", "number", "sha", "ref", "status", "url"}, "payload": {}}`.
+- **GL-T4 (endpoint, intake).** New `internal/webhooks`, wired in `internal/app/central.go` and `internal/config`. Bodies over
+  4 MiB (GitLab sends up to 25 MB) and bursts over the per-source limit are refused, lost and count towards GitLab's
+  auto-disabling: show them on the source. Test each limit with one source misbehaving and another healthy behind the same
+  address.
+  Call `gitlab.Normalise` before `store.Writer.Tx`, never inside it (decision 4), and store `Event.Data.ForStorage()`.
+  Its cost on a hostile 4 MiB body (about 0.3 s and 260 MiB of allocations for empty objects under a name it reads) also
+  bounds how many bodies are worth normalising at once.
+  Check the budgets with the `GetWebhookBacklog…` queries and the 1 GiB total with `GetWebhookStoredBytes`, never with
+  a sum over deliveries or targets: that took 10 to 12 ms per budget of a space, source or the total at 200,000 waiting
+  rows. A delivery's `body_bytes` must be the size of its body, and 0 once the body has gone (the database checks it).
+- **GL-T5 (delivery, boundary).** The ingestion rate limit is applied by the Pulse handler (`throttle` in
+  `internal/events/ingest.go`), **not** by `Process`, so the new source applies it itself. `reconcile` and `refreshMetrics`
+  treat a connection without a Pulse client as an error: both must branch on the connection kind. The grant, confidential and
+  cross-project checks go into `Process`, ahead of the template, the waits and quarantine. Change the "no direct webhooks"
+  comment in `internal/events/source.go`. Pulse tests pass unchanged.
+  - **Bodies of a deleted subscription.** Its targets go by cascade, the bodies do not, and they count towards the 1 GiB until
+    the 30-day cleanup. When a subscription is deleted, clear the bodies of its waiting messages that no other target waits
+    for, in the same transaction or in batches after it. No schema is needed.
+  - **Over a budget,** expire the oldest targets of the subscription (`ix_webhook_targets_sub`) or of the space
+    (`ix_webhook_targets_space`, only with `state = 'waiting'` written in the query). For a source,
+    `GetLargestWebhookBacklogOfSource` names the subscription to take them from.
+- **GL-T6 (API, CLI).** Grants under `/webhook-sources/{id}/grants`. `include_confidential` is set like other subscription
+  settings and audited. Secrets are read from standard input or a file, never an argument; one is returned only once, when
+  SpaceMan generated it.
+  - **Deleting a source or a space with many deliveries** in one statement holds the only writer for seconds (4.6 s for
+    200,000 deliveries). Built in GL-T2: `DeleteWebhookSource` disables the source and deletes its deliveries 1,000 to a
+    transaction before the source, and `PurgeSpace` first calls `DrainSpaceWebhooks`, which does the same for the targets of
+    the space's subscriptions and the deliveries of its own sources. The API calls these.
+  - The list of events that matched no grant reads `ix_webhook_deliveries_unmatched`: write `unmatched = 1` in the query, not a
+    parameter, or SQLite cannot use it.
+- **GL-T7 (templates).** All take the variables `repository`, `owner` (top-level group), `group` (path prefix) and
+  `exclude_author`. Default actions, urgency and flags:
+
+  | Template | Accepted by default | Urgency | Flag |
+  |---|---|---|---|
+  | `gitlab-merge-request` | open, reopen, close, merge, approved, unapproved | normal | `include_updates` |
+  | `gitlab-note` | new comments on merge requests and issues | normal | |
+  | `gitlab-issue` | open, reopen, close | normal | |
+  | `gitlab-pipeline` | failed, canceled | high | `include_successes` |
+  | `gitlab-job` | failed and not allowed to fail | high | `include_successes` |
+  | `gitlab-deployment` | failed, blocked, rejected | high | `include_successes` |
+  | `gitlab-release` | create | normal | |
+  | `gitlab-tag` | created | low | |
+  | `gitlab-push` | default branch only | low | `all_branches` |
+
+  The help text for pipelines says to leave `exclude_author` empty (an agent needs to hear that its own push failed), and
+  that subscribing to pipelines and jobs reports one failure twice.
+- **GL-T8 (UI).** A source stays "waiting for the first event" until a verified one arrives. Setup shows the URL, the
+  secret step, the triggers to tick, **Log successful deliveries**, and the warnings of decisions 3 and 5.
+- **GL-T9 (operations).** Restore (`internal/backup/apply.go`) resets every subscription's cursor: it must **skip webhook
+  subscriptions** (without a non-zero sequence it would set `start_policy = 'time'` and count them as replaying). Events
+  accepted after the backup are lost although GitLab saw a 200, and a restore brings back dropped secrets and revoked
+  grants: the operator guide says to review grants and rotate after one, and LIMITATIONS records both, with the lost bodies
+  and bursts of GL-T4. The guide also covers decision 11, the mode change, resending and overlapping group and project
+  webhooks.
+  Housekeeping also clears stored bodies that no target waits for (`ix_webhook_deliveries_stored`), as a second line behind
+  GL-T5, and deletes in batches as in GL-T6.
+- **GL-T10 (real check).** Also record what GitLab's UI does with a signing token (decision 5), and which deliveries it
+  logs.
+- **GL-T11 (waits).** `internal/eventwaits`, `internal/agenttools`; the migration and keys of decisions 10 and 13.
+
+- **Alternatives rejected:**
+  - A bridge publishing GitLab events to NATS, like pulse-github: the operator asked for no NATS, it is another service to
+    run, and space sources would need Pulse grants.
+  - The Telegram intake as it is: it queues in memory and accepts loss on restart, and GitLab does not send again by itself.
+  - Processing inside the request: one event can mean several synced writes per space, and slow answers disable the webhook.
+  - Polling GitLab's API: needs a GitLab token in central, is slower and uses API quota.
+  - SpaceMan creating the webhooks: needs a token with Maintainer or Owner rights. Can be added later.
+  - Routing by project without grants: any space operator could subscribe to any project of the installation source.
+  - A separate table instead of `event_connections`: `event_subscriptions.connection_id` is a required foreign key, so this
+    would rebuild the subscriptions table, whose child tables cascade on delete.
+- **Consequences:** central gets an internet-facing endpoint. A space cannot create, rotate or disable its own source: it
+  asks an installation administrator, also after a leak. Events are lost while SpaceMan is unreachable until someone
+  resends them in GitLab, which GitLab's history and logging settings limit, and a push of more branches or tags than
+  GitLab's limit (3 by default) never arrives (LIMITATIONS, Event ingestion). A secret-token source is as strong as the
+  secrecy of each request that carries its token (THREAT_MODEL T-66, T-67). The migration is the step that is costly to
+  undo. No route answers anything but 404 until a source can be created.

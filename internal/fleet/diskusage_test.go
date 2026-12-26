@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -81,6 +82,31 @@ func TestPurgeSpaceDeletesDiskUsage(t *testing.T) {
 	}
 	if n := e.count(`SELECT count(*) FROM disk_usage_daily`); n != 1 {
 		t.Errorf("daily rows left: %d", n)
+	}
+}
+
+// What the hook deletes in batches goes before the purge's own transaction; a failure of it keeps the space.
+func TestPurgeSpaceCallsBeforeSpacePurge(t *testing.T) {
+	e := newGWEnv(t)
+	e.exec(`UPDATE spaces SET state = 'archived' WHERE id = 'spc_a'`)
+	failed := errors.New("drain failed")
+	var asked []string
+	e.svc.opts.BeforeSpacePurge = func(_ context.Context, spaceID string) error {
+		asked = append(asked, spaceID)
+		return failed
+	}
+	if err := e.svc.PurgeSpace(context.Background(), audit.System, "spc_a"); !errors.Is(err, failed) {
+		t.Fatalf("purge: %v", err)
+	}
+	if n := e.count(`SELECT count(*) FROM spaces WHERE id = 'spc_a'`); n != 1 || len(asked) != 1 || asked[0] != "spc_a" {
+		t.Fatalf("space %d, hook calls %v", n, asked)
+	}
+	failed = nil
+	if err := e.svc.PurgeSpace(context.Background(), audit.System, "spc_a"); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.count(`SELECT count(*) FROM spaces WHERE id = 'spc_a'`); n != 0 || len(asked) != 2 {
+		t.Fatalf("space %d, hook calls %v", n, asked)
 	}
 }
 

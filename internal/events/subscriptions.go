@@ -293,8 +293,12 @@ func (svc *Service) CreateSubscription(ctx context.Context, actor audit.Actor, s
 		if sp.State == "archived" {
 			return apperr.New(apperr.CodePrecondition, "the space is archived")
 		}
-		if _, err := tx.Q.GetEventConnection(ctx, in.ConnectionID); errors.Is(err, sql.ErrNoRows) {
-			return apperr.New(apperr.CodeInvalid, "connection %q not found", in.ConnectionID)
+		if webhook, err := isWebhookConnection(ctx, tx.Q, in.ConnectionID); err != nil {
+			return err
+		} else if webhook {
+			if err := webhookSubscriptionAllowed(ctx, tx.Q, spaceID, in); err != nil {
+				return err
+			}
 		}
 		def, tmplID, verID, custom, err := svc.resolve(ctx, tx.Q, in.TemplateVersionID, in.Custom)
 		if err != nil {
@@ -370,6 +374,13 @@ func (svc *Service) UpdateSubscription(ctx context.Context, actor audit.Actor, s
 		if core && in.Start != nil {
 			return errCoreCursor("setting a cursor (start now or replay)")
 		}
+		webhook, err := isWebhookConnection(ctx, tx.Q, cur.ConnectionID)
+		if err != nil {
+			return err
+		}
+		if webhook && in.Start != nil {
+			return errWebhookCursor()
+		}
 		versionID := in.TemplateVersionID
 		if versionID == "" && in.Custom == nil {
 			versionID, in.Custom = cur.TemplateVersionID.String, nil
@@ -400,7 +411,7 @@ func (svc *Service) UpdateSubscription(ctx context.Context, actor audit.Actor, s
 		}
 		gen, replay := cur.CursorGeneration, cur.Replay
 		policy, st, ss := cur.StartPolicy, cur.StartTime, cur.StartSeq
-		if b.Subject != cur.EffectiveSubject && in.Start == nil && !core {
+		if b.Subject != cur.EffectiveSubject && in.Start == nil && !core && !webhook {
 			return apperr.New(apperr.CodeInvalid, "the subject changes from %s to %s: choose where the new consumer starts (start.policy)", cur.EffectiveSubject, b.Subject)
 		}
 		if in.Start != nil {
@@ -555,8 +566,11 @@ func (svc *Service) subFromRow(ctx context.Context, r db.EventSubscription) (*Su
 	if r.Delivery == DeliveryCore {
 		// No consumer: a plain subscription, which Pulse's subscribe grant allows (docs/contracts/pulse.md).
 		s.Durable, s.Grant = "", "subscribe:"+r.EffectiveSubject
+	} else if c, err := svc.s.R().GetEventConnection(ctx, r.ConnectionID); errors.Is(err, sql.ErrNoRows) {
+		// A webhook source: no consumer, grant or cursor.
+		s.Durable, s.Pending = "", false
 	} else {
-		if c, err := svc.s.R().GetEventConnection(ctx, r.ConnectionID); err == nil {
+		if err == nil {
 			s.Consumer = c.ClientID + "_" + r.Durable
 		}
 		s.Grant = "durable:" + r.EffectiveSubject + ":" + r.Durable

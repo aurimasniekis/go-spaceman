@@ -321,6 +321,11 @@ func (svc *Service) SetSpaceState(ctx context.Context, actor audit.Actor, id str
 // artifacts.recording_reconcile_absent sweep (untouched for 24h) removes it. Deleting the recordings before the commit
 // would lose them when the commit fails, and no other order avoids the window without a schema change.
 func (svc *Service) PurgeSpace(ctx context.Context, actor audit.Actor, id string) error {
+	if svc.opts.BeforeSpacePurge != nil {
+		if err := svc.opts.BeforeSpacePurge(ctx, id); err != nil {
+			return err
+		}
+	}
 	var runIDs []string
 	err := svc.s.W().TxNamed(ctx, "fleet.purge_space", func(tx *store.Tx) error {
 		sp, err := tx.Q.GetSpace(ctx, id)

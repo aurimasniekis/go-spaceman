@@ -339,6 +339,7 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 			return c.Catalog.AddStarterRoles(ctx, actor, spaceID)
 		},
 		// The notifier is created below; these hooks only run once the server serves.
+		BeforeSpacePurge: func(ctx context.Context, spaceID string) error { return c.Events.DrainSpaceWebhooks(ctx, spaceID) },
 		OnSpacePurged: func(ctx context.Context, runIDs []string) {
 			if c.Usage != nil {
 				c.Usage.PurgeTranscripts(ctx, runIDs)
@@ -708,7 +709,7 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 	c.Fleet.Hub().Tools = c.Watchdog.Tools(c.Limits.ToolCalls(c.Tools.Dispatch))
 	c.Fleet.Hub().Stage = c.Tools.Stage // the bytes of agent uploads (ADR-0109)
 	c.HarborPilotWaits = harborpilot.NewGatewayWaits(c.HarborPilotBudgets, c.Fleet, wakeDeadlines)
-	evOpts := events.Options{Clock: o.Clock, Metrics: m, Waits: c.EventWaits, Log: obs.Component(log, "events"), OnAccepted: c.gatewayQuotaKick, RateFor: func(ctx context.Context, spaceID string) int64 {
+	evOpts := events.Options{Clock: o.Clock, WebhookBaseURL: cfg.PublicURL, Metrics: m, Waits: c.EventWaits, Log: obs.Component(log, "events"), OnAccepted: c.gatewayQuotaKick, RateFor: func(ctx context.Context, spaceID string) int64 {
 		return c.Limits.Value(ctx, nil, spaceID, limits.IngestPerMinute)
 	}, DepthFor: func(ctx context.Context, spaceID string) int64 {
 		return c.Limits.Value(ctx, nil, spaceID, limits.EventDepth) // bounded automation across installations (SM-EVT-016)

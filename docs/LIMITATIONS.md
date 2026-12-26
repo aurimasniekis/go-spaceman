@@ -24,6 +24,18 @@
 - **Pulse connections only.** Connections use the go-pulse SDK with Pulse `.creds` (a client tag is required), also for
   core NATS subscriptions; a plain NATS server without Pulse-issued credentials cannot be connected. Direct GitHub
   webhooks are not implemented (SM-EVT-019).
+- **No GitLab events yet.** Receiving GitLab webhooks is planned (ADR-0129, SM-EVT-021…028) and not built: central has no
+  endpoint for them. The planned design will still have gaps: an event sent while SpaceMan is unreachable is lost unless a
+  person resends it from GitLab, which keeps a limited history and may be set not to log deliveries; and a push of more
+  branches or tags than GitLab's limit (3 by default) sends no webhook. Also planned to remain: GitLab 19.7 and later does
+  not log successful deliveries of a new webhook unless that is turned on, so an event something else answered with success
+  cannot be resent; bodies over 4 MiB and bursts over 3,000 a minute per source are refused and lost, and count towards
+  GitLab's disabling of the webhook; a secret-token source (needed before GitLab 19.0) has no replay protection beyond the
+  token, and before 17.4 duplicates are recognised only by identical bodies within 10 minutes, so of two real events with
+  the same body in that time **the second is lost**; events without a project (group-level epics) are counted and not
+  delivered; restoring a backup loses the
+  events accepted after it and brings back dropped secrets and revoked grants; and a grant follows a path, so a new project
+  that takes over a renamed project's path inherits it.
 - **Core NATS subscriptions lose messages by design.** No replay, redelivery or cursor; messages are lost while SpaceMan
   is down or disconnected, after a storage failure, when the client drops them as a slow consumer, and over the
   ingestion rate. Subjects must still be Pulse subjects under `evt.`. Without a `Nats-Msg-Id`, messages are

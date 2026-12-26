@@ -69,6 +69,7 @@ const (
 	EventTemplVer  = "etv"
 	Subscription   = "sub"
 	Quarantine     = "qrn"
+	WebhookGrant   = "whg" // grant of a webhook source's projects to a space (ADR-0129)
 	MemoryColl     = "mem"
 	KBRepo         = "kbr"
 	KBSession      = "kbs"

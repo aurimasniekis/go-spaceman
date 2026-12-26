@@ -126,6 +126,11 @@ func (svc *Service) Replay(ctx context.Context, actor audit.Actor, spaceID, subI
 		if cur.Delivery == DeliveryCore {
 			return errCoreCursor("a replay")
 		}
+		if webhook, err := isWebhookConnection(ctx, tx.Q, cur.ConnectionID); err != nil {
+			return err
+		} else if webhook {
+			return errWebhookCursor()
+		}
 		gen := cur.CursorGeneration + 1
 		policy, st, ss := cursorCols(c)
 		n, err := tx.Q.SetSubscriptionCursor(ctx, db.SetSubscriptionCursorParams{CursorGeneration: gen, StartPolicy: policy, StartTime: st, StartSeq: ss,
