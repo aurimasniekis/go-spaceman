@@ -21,10 +21,10 @@ func FuzzNormalise(f *testing.F) {
 		if err != nil {
 			return
 		}
-		if len(ev.Data) > MaxData || !json.Valid(ev.Data) {
-			t.Fatalf("size %d", len(ev.Data))
+		if len(ev.Data.ForStorage()) > MaxData || !json.Valid(ev.Data.ForStorage()) {
+			t.Fatalf("size %d", len(ev.Data.ForStorage()))
 		}
-		data, err := Filter(ev.Data, func(string) bool { return false })
+		data, err := ev.Data.Filter(func(string) bool { return false })
 		if err != nil {
 			t.Fatal(err)
 		}

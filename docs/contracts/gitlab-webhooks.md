@@ -102,6 +102,8 @@ security-relevant change, in `docs/DECISIONS.md`; SM-EVT-021…028 in `docs/GOAL
 | A comment on a merge request carries `merge_request` with the same `source` project object, so the fork's. | source NTD, MRB; docs EV (2026-12-26) |
 | A **job** event of a pipeline with an upstream has `source_pipeline` too (`project`, `pipeline_id`, `job_id`), at the latest from 16.4. | docs EV; source JOB, also at 16.4 (2026-12-26) |
 | A pipeline's `object_attributes.root_pipeline_id` is the top of its parent-child hierarchy. The code read follows only links within one project; SpaceMan still treats it as a possible upstream pipeline's ID. | docs EV; source PLB, PIH (2026-12-26) |
+| A pipeline's `merge_request` belongs to its target project, and a fork runs its merge requests' pipelines itself by default, so there `project` is the fork and `merge_request` the upstream project's. | docs EV; source PLB (2026-12-26) |
+| A project or group path segment may start with a dot: `PATH_START_CHAR` is `[a-zA-Z0-9_\.]`. | source `lib/gitlab/path_regex.rb` at `v13.12.0-ee` and `master` (2026-12-26) |
 | An event about something that belongs to a group and no project has no `project`: a group-level epic arrives as `work_item` (group webhooks only). | docs EV; source ISD (2026-12-26) |
 
 ## Comment actions before edits sent events
@@ -139,10 +141,15 @@ not stored (docs EV, 2026-12-26).
 - The actor is `approver` (a deployment approval or rejection), else `user`, else `user_id` and `user_username` (push and
   tag). The documented release body names nobody, so its login is empty.
 - `payload.is_default_branch` is added to a push: its `ref` is `refs/heads/` plus `project.default_branch`.
-- A body without a valid `project.path_with_namespace` is counted and not delivered.
-- References to other projects are marked in the stored body and removed per reader (`gitlab.Filter`): `source_pipeline`
-  and `root_pipeline_id`, a fork's `source` and `source_project_id`, and every kept link that is not below the event's
-  own project. A reference known only by ID is always removed.
+- A body without a valid `project.path_with_namespace` is counted and not delivered. A path segment and a username may
+  start with a dot; `.` and `..` are refused.
+- A pipeline keeps at most 500 `builds` and 500 `bridges`; an event with more is marked as shortened.
+- References to other projects are marked in the stored body and removed per reader (`gitlab.Stored.Filter`):
+  `source_pipeline` and `root_pipeline_id`, a fork's `source` and `source_project_id`, and every kept link that is not below
+  the event's own project. A reference known only by ID is always removed.
+- In a pipeline event, a `merge_request` whose `target_project_id` is not the event's project ID is marked as a whole, as
+  a reference to the project in its `url`; so is one without that ID (or in an event without a project ID) whose link is
+  not below the event's own project.
 
 ## Which fields say that an event is confidential
 

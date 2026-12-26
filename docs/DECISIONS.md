@@ -10275,7 +10275,11 @@
    item or its attachment sees the event: a pipeline's upstream project (`source_pipeline.project`: path, ID, URL, and the
    upstream IDs with it), in pipeline and job events alike, `object_attributes.root_pipeline_id` (it goes with the upstream
    IDs) and, for a merge request from a fork, the fork's project (path, name, namespace, ID and URLs, commit URLs
-   included), in merge request events and in comments on merge requests (`merge_request.source`). Such a reference stays only when that project is itself inside the space's grant or, for a space
+   included), in merge request events and in comments on merge requests (`merge_request.source`).
+   A fork runs its merge requests' pipelines itself, so where a pipeline event's `merge_request` has another target project
+   than the event's (or names none and links elsewhere), the whole `merge_request` is such a reference, to the target
+   project.
+   Such a reference stays only when that project is itself inside the space's grant or, for a space
    source, its allowed-projects list; without a list only the event's own project stays. **Forks:** a merge request belongs
    to its target project, which is what the grant names; its branch names, title and commits stay. Project names that people
    write into free text cannot be removed.
@@ -10294,8 +10298,10 @@
       of which one source takes at most 2 and one client address at most 4. A request that finds none waits briefly, then
       gets 503. So another source's slow or failing requests never take a source's last slot.
    4. Signing mode: HMAC-SHA256 over the raw bytes, compared in constant time with every `v1` signature.
-   5. A limit on accepted requests per source (3,000 per minute), then parse, clean and store in one transaction and
+   5. A limit on accepted requests per source (3,000 per minute), then parse and clean, store in one transaction and
       answer 200 with an empty body, also for a repeated message ID.
+      **Normalise before the write transaction:** a hostile body within the size limit takes a few hundred milliseconds
+      to read, which must not hold the one writer.
 
    The **failed-attempt limit** is kept per source **and** client address (30 per minute), never per address alone: a
    GitLab sends all its webhooks from one address or a small range. The limit itself never refuses a request that verifies. Beyond it,
@@ -10425,6 +10431,9 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   4 MiB (GitLab sends up to 25 MB) and bursts over the per-source limit are refused, lost and count towards GitLab's
   auto-disabling: show them on the source. Test each limit with one source misbehaving and another healthy behind the same
   address.
+  Call `gitlab.Normalise` before `store.Writer.Tx`, never inside it (decision 4), and store `Event.Data.ForStorage()`.
+  Its cost on a hostile 4 MiB body (about 0.3 s and 260 MiB of allocations for empty objects under a name it reads) also
+  bounds how many bodies are worth normalising at once.
 - **GL-T5 (delivery, boundary).** The ingestion rate limit is applied by the Pulse handler (`throttle` in
   `internal/events/ingest.go`), **not** by `Process`, so the new source applies it itself. `reconcile` and `refreshMetrics`
   treat a connection without a Pulse client as an error: both must branch on the connection kind. The grant, confidential and

@@ -1,6 +1,8 @@
 package gitlab
 
 import (
+	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,7 +20,7 @@ type reference struct {
 }
 
 // references marks what mentions another project in doc (ADR-0129 decision 2): the upstream pipeline, the fork of a
-// merge request and any link that is not below the event's own project.
+// merge request, the upstream merge request of a fork's pipeline and any link that is not below the event's own project.
 func references(doc, in map[string]any, project string, projectID int64, links address) []reference {
 	var refs []reference
 	payload, _ := doc["payload"].(map[string]any)
@@ -65,6 +67,26 @@ func references(doc, in map[string]any, project string, projectID int64, links a
 		}
 		refs = append(refs, reference{Project: otherPath(p), Drop: []string{
 			"payload." + key + ".source", "payload." + key + ".source_project_id"}})
+	}
+
+	// A fork runs the pipelines of its merge requests itself, and their merge_request belongs to the project the fork was
+	// made from.
+	if object(payload, "merge_request") != nil && str(in, "object_kind") == EventPipeline {
+		mr := object(in, "merge_request")
+		targetID := integer(mr["target_project_id"])
+		link := str(mr, "url")
+		p, ok := links.path(link)
+		p, _, isMR := strings.Cut(p, "/-/")
+		ownLink := ok && own(p)
+		otherTarget := targetID != 0 && projectID != 0 && targetID != projectID
+		// Without both IDs only the link can tell, and with a target but no project ID it has to say so.
+		unknown := (targetID == 0 && link != "" && !ownLink) || (targetID != 0 && projectID == 0 && !ownLink)
+		if otherTarget || unknown {
+			if !isMR || own(p) {
+				p = ""
+			}
+			refs = append(refs, reference{Project: otherPath(p), Drop: []string{"payload.merge_request"}})
+		}
 	}
 
 	// Every link kept that is not below the event's own project, commit links of a fork included.
@@ -127,29 +149,72 @@ func walkLinks(at string, v any, f func(at, link string)) {
 	}
 }
 
+// Stored is an event body as it is kept: cleaned, and still holding what it says about other projects. It is a struct,
+// not a byte slice, so that it cannot be passed on where a body is expected without saying which of its two ways out is
+// meant.
+type Stored struct{ raw []byte }
+
+// FromStorage is the body that ForStorage returned.
+func FromStorage(data []byte) Stored { return Stored{data} }
+
+// ForStorage is the body with its marks, for the database only. Every reader of an event uses Filter.
+func (s Stored) ForStorage() []byte { return s.raw }
+
+var errMarks = errors.New("damaged reference marks")
+
 // Filter prepares a stored event for one reader: it removes every reference to another project that keep does not
 // accept (the space's grant, or a space source's allowed projects) and the marks themselves. keep is called with a
-// project path as GitLab wrote it; a reference that names no project is removed without asking. Every consumer of
-// Event.Data calls this before a filter, a wait, a quarantine entry, an item or its attachment sees the event.
-func Filter(data []byte, keep func(project string) bool) ([]byte, error) {
-	doc, err := decodeObject(data)
+// project path as GitLab wrote it; a reference that names no project is removed without asking. Every consumer calls
+// this before a filter, a wait, a quarantine entry, an item or its attachment sees the event. It returns nothing when
+// the marks are not as Normalise writes them, because what they were to remove is then unknown.
+func (s Stored) Filter(keep func(project string) bool) ([]byte, error) {
+	doc, err := decodeObject(s.raw)
 	if err != nil {
 		return nil, err
 	}
-	marks, _ := doc[refsKey].([]any)
+	v, marked := doc[refsKey]
 	delete(doc, refsKey)
+	marks, ok := v.([]any)
+	if marked && !ok {
+		return nil, fmt.Errorf("gitlab: %w", errMarks)
+	}
 	for _, m := range marks {
-		mark, _ := m.(map[string]any)
-		if p := str(mark, "project"); p != "" && keep(p) {
+		p, drop, err := readMark(m)
+		if err != nil {
+			return nil, fmt.Errorf("gitlab: %w", err)
+		}
+		if p != "" && keep(p) {
 			continue
 		}
-		drop, _ := mark["drop"].([]any)
-		for _, d := range drop {
-			path, _ := d.(string)
+		for _, path := range drop {
 			remove(doc, strings.Split(path, "."))
 		}
 	}
 	return encode(doc)
+}
+
+func readMark(v any) (project string, drop []string, err error) {
+	mark, ok := v.(map[string]any)
+	if !ok {
+		return "", nil, errMarks
+	}
+	if p, present := mark["project"]; present {
+		if project, ok = p.(string); !ok {
+			return "", nil, errMarks
+		}
+	}
+	list, ok := mark["drop"].([]any)
+	if !ok || len(list) == 0 {
+		return "", nil, errMarks
+	}
+	for _, e := range list {
+		path, ok := e.(string)
+		if !ok || path == "" {
+			return "", nil, errMarks
+		}
+		drop = append(drop, path)
+	}
+	return project, drop, nil
 }
 
 // remove deletes the object member at path, if it is there.

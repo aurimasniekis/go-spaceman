@@ -114,7 +114,7 @@
 | SM-EVT-022 | GL-T2, T5, T6 | todo | — |  | Planned, not built (ADR-0129, Proposed). |
 | SM-EVT-023 | GL-T4 | todo | — |  | Planned, not built (ADR-0129, Proposed). |
 | SM-EVT-024 | GL-T4, T5, T9 | todo | — |  | Planned, not built (ADR-0129, Proposed). |
-| SM-EVT-025 | GL-T3, T5, T7 | partial | `internal/webhooks/gitlab` `TestBodyTypes`, `TestCustomTemplate`, `TestConfidential`, `TestUpstreamPipeline`, `TestForkMergeRequest`, `TestForeignLinks`, `TestLinks`, `TestSizeLimit`, `FuzzNormalise` | none (samples derived from GitLab's documentation) | Only the normaliser (GL-T3) is built; nothing receives a webhook yet (ADR-0129, Proposed). |
+| SM-EVT-025 | GL-T3, T5, T7 | partial | `internal/webhooks/gitlab` `TestBodyTypes`, `TestCustomTemplate`, `TestConfidential`, `TestUpstreamPipeline`, `TestForkMergeRequest`, `TestForkPipelineMergeRequest`, `TestLeadingDot`, `TestDamagedMarks`, `TestForeignLinks`, `TestLinks`, `TestSizeLimit`, `FuzzNormalise` | none (samples derived from GitLab's documentation) | Only the normaliser (GL-T3) is built; nothing receives a webhook yet (ADR-0129, Proposed). |
 | SM-EVT-026 | GL-T2, T6 | todo | — |  | Planned, not built (ADR-0129, Proposed). |
 | SM-EVT-027 | GL-T6…T9, T12 | todo | — |  | Planned, not built (ADR-0129, Proposed). |
 | SM-EVT-028 | GL-T11 | todo | — |  | Planned, not built (ADR-0129, Proposed). |

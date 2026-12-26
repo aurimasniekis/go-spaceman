@@ -62,19 +62,22 @@ type Event struct {
 	Project      string // path with namespace, as GitLab wrote it
 	ProjectID    int64  // 0 when the body has none
 	Subject      string
-	// Data is the JSON body to store. It may hold marked references to other projects: every reader must pass it through
-	// Filter first.
-	Data []byte
-	// Shortened is true when lists or text were dropped to stay within MaxData.
+	// Data is the body to store. It may hold marked references to other projects, so it gives up its content only to
+	// its Filter method and to the store.
+	Data Stored
+	// Shortened is true when jobs, lists or text were dropped to stay within the limits.
 	Shortened bool
 }
 
 var (
 	sourceKeyRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,38}$`)
 	tokenRE     = regexp.MustCompile(`^[a-z][a-z_]{0,31}$`)
-	loginRE     = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}$`)
-	segmentRE   = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
+	loginRE     = regexp.MustCompile(`^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,254}$`)
+	segmentRE   = regexp.MustCompile(`^[A-Za-z0-9_.][A-Za-z0-9_.-]*$`)
 )
+
+// A path segment and a login may start with a dot (GitLab's PATH_START_CHAR), but "." and ".." name nothing.
+func dotSegment(s string) bool { return s == "." || s == ".." }
 
 // Normalise reads one request body. It does not verify the request: the caller has done that. Missing fields are not
 // errors, because payloads differ between GitLab versions.
@@ -82,7 +85,7 @@ func Normalise(body []byte, o Options) (*Event, error) {
 	if !sourceKeyRE.MatchString(o.SourceKey) {
 		return nil, fmt.Errorf("gitlab: invalid source key %q", o.SourceKey)
 	}
-	in, err := decodeObject(body)
+	in, err := decodeBody(body)
 	if err != nil {
 		return nil, err
 	}
@@ -125,9 +128,15 @@ func Normalise(body []byte, o Options) (*Event, error) {
 		"resource":       resource,
 		"payload":        payload,
 	}
-	if ev.Data, ev.Shortened, err = fit(doc, in, path, projectID, links); err != nil {
+	if name == EventPipeline && (longer(in["builds"], maxJobs) || longer(in["bridges"], maxJobs)) {
+		markShortened(doc)
+		ev.Shortened = true
+	}
+	data, cut, err := fit(doc, in, path, projectID, links)
+	if err != nil {
 		return nil, err
 	}
+	ev.Data, ev.Shortened = Stored{data}, ev.Shortened || cut
 	return ev, nil
 }
 
@@ -135,6 +144,45 @@ var eventNames = map[string]string{
 	"push": EventPush, "tag_push": EventTagPush, "issue": EventIssue, "work_item": EventIssue, "note": EventNote,
 	"merge_request": EventMergeRequest, "pipeline": EventPipeline, "build": EventJob, "deployment": EventDeployment,
 	"release": EventRelease,
+}
+
+// readKeys are the top-level members of a request body that are read: those of the allowlist, and the few that only
+// decide something. decodeBody skips every other one, so a member read from the body must be in one of the two.
+var readKeys = func() map[string]bool {
+	keys := map[string]bool{"object_kind": true, "project_id": true, "event_type": true, "user": true, "user_id": true,
+		"user_username": true, "approver": true}
+	for _, f := range shapes {
+		for k := range f {
+			keys[k] = true
+		}
+	}
+	return keys
+}()
+
+// decodeBody reads a request body as decodeObject does, but builds only the members in readKeys: a body may be 4 MiB of
+// small values under a name nothing reads, which cost far more decoded than as bytes. The whole body is still checked.
+func decodeBody(body []byte) (map[string]any, error) {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	if raw == nil {
+		return nil, fmt.Errorf("%w: not a single JSON object", ErrInvalid)
+	}
+	in := make(map[string]any, len(readKeys))
+	for k, r := range raw {
+		if !readKeys[k] {
+			continue
+		}
+		dec := json.NewDecoder(bytes.NewReader(r))
+		dec.UseNumber()
+		var v any
+		if err := dec.Decode(&v); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
+		}
+		in[k] = v
+	}
+	return in, nil
 }
 
 // decodeObject reads exactly one JSON object, keeping numbers as written.
@@ -160,7 +208,7 @@ func validProjectPath(p string) bool {
 		return false
 	}
 	for _, s := range segments {
-		if !segmentRE.MatchString(s) {
+		if !segmentRE.MatchString(s) || dotSegment(s) {
 			return false
 		}
 	}
@@ -270,7 +318,7 @@ func actorOf(in map[string]any) map[string]any {
 		id, login = integer(in["user_id"]), str(in, "user_username")
 	}
 	// Item titles carry the login, so a custom template cannot put free text there.
-	if !loginRE.MatchString(login) {
+	if !loginRE.MatchString(login) || dotSegment(login) {
 		login = ""
 	}
 	actor := map[string]any{"login": login}
@@ -396,9 +444,19 @@ func fit(doc, in map[string]any, project string, projectID int64, links address)
 		steps[0]()
 		steps = steps[1:]
 		shortened = true
-		info, _ := doc["gitlab"].(map[string]any)
-		info["shortened"] = true
+		markShortened(doc)
 	}
+}
+
+func markShortened(doc map[string]any) {
+	info, _ := doc["gitlab"].(map[string]any)
+	info["shortened"] = true
+}
+
+// longer reports whether v is a list of more than n elements.
+func longer(v any, n int) bool {
+	l, _ := v.([]any)
+	return len(l) > n
 }
 
 func shorten(v any, n int) any {

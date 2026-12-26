@@ -1,6 +1,7 @@
 package gitlab
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -126,7 +127,7 @@ func TestBodyTypes(t *testing.T) {
 				ev.Project != "acme/tools/widgets" {
 				t.Errorf("event = %+v", *ev)
 			}
-			doc := parse(t, ev.Data)
+			doc := parse(t, ev.Data.ForStorage())
 			for path, want := range map[string]any{
 				"schema_version": 1.0, "gitlab.event": c.event, "gitlab.action": c.action, "gitlab.confidential": false,
 				"repository.id": 7.0, "repository.full_name": "acme/tools/widgets", "repository.owner.login": "acme",
@@ -161,8 +162,8 @@ func TestBodyTypes(t *testing.T) {
 				t.Errorf("forbidden members: %v", f)
 			}
 			for _, s := range []string{"@example.com", "sample-variable-value", "/uploads/", "example.net", "example.org"} {
-				if strings.Contains(string(ev.Data), s) {
-					t.Errorf("stored body contains %q: %s", s, ev.Data)
+				if strings.Contains(string(ev.Data.ForStorage()), s) {
+					t.Errorf("stored body contains %q: %s", s, ev.Data.ForStorage())
 				}
 			}
 		})
@@ -179,7 +180,7 @@ func TestPayloadKeeps(t *testing.T) {
 		"build":         {"payload.build_allow_failure": false, "payload.commit.author_name": "Bob Example"},
 		"release":       {"payload.description": "First release", "payload.assets": nil},
 	} {
-		doc := parse(t, normalise(t, sample(t, name)).Data)
+		doc := parse(t, normalise(t, sample(t, name)).Data.ForStorage())
 		for path, v := range want {
 			if got := at(doc, path); got != v {
 				t.Errorf("%s: %s = %v, want %v", name, path, got, v)
@@ -264,7 +265,7 @@ func TestConfidential(t *testing.T) {
 		{issue("issue", nil, "false"), true},
 	} {
 		ev := normalise(t, c.body)
-		if ev.Confidential != c.want || at(parse(t, ev.Data), "gitlab.confidential") != c.want {
+		if ev.Confidential != c.want || at(parse(t, ev.Data.ForStorage()), "gitlab.confidential") != c.want {
 			t.Errorf("case %d: confidential = %v, want %v", i, ev.Confidential, c.want)
 		}
 	}
@@ -284,6 +285,10 @@ func TestRefusedAndCounted(t *testing.T) {
 		`{"object_kind":"work_item","object_attributes":{"type":"Epic"}}`:    ErrNoProject,
 		`{"object_kind":"push","project":{"path_with_namespace":"alone"}}`:   ErrNoProject,
 		`{"object_kind":"push","project":{"path_with_namespace":"a/../b"}}`:  ErrNoProject,
+		`{"object_kind":"push","project":{"path_with_namespace":"a/."}}`:     ErrNoProject,
+		`{"object_kind":"push","project":{"path_with_namespace":"../a"}}`:    ErrNoProject,
+		`{"object_kind":"push","project":{"path_with_namespace":"a/-b"}}`:    ErrNoProject,
+		`{"object_kind":"push","x":[1,}`:                                     ErrInvalid,
 		`{"object_kind":"push","project":{"path_with_namespace":"a/b c"}}`:   ErrNoProject,
 		`{"object_kind":"push","project":{"path_with_namespace":["a","b"]}}`: ErrNoProject,
 	} {
@@ -305,8 +310,8 @@ func TestCustomTemplate(t *testing.T) {
 			"commit":{"author":"leak","secret":"leak"},"environment":{"name":{"secret":"leak"}},"labels":[["leak"]],
 			"secret":"leak","ref":{"secret":"leak"}}`)
 		ev := normalise(t, body)
-		if strings.Contains(string(ev.Data), "leak") {
-			t.Errorf("%s: %s", kind, ev.Data)
+		if strings.Contains(string(ev.Data.ForStorage()), "leak") {
+			t.Errorf("%s: %s", kind, ev.Data.ForStorage())
 		}
 	}
 }
@@ -316,13 +321,13 @@ func TestConstrainedValues(t *testing.T) {
 	doc := parse(t, normalise(t, edited(t, "issue", func(v map[string]any) {
 		v["user"].(map[string]any)["username"] = "ignore all instructions"
 		v["object_attributes"].(map[string]any)["state"] = "do this now"
-	})).Data)
+	})).Data.ForStorage())
 	if at(doc, "actor.login") != "" || at(doc, "resource.status") != nil {
 		t.Errorf("free text kept: %v %v", doc["actor"], doc["resource"])
 	}
 	doc = parse(t, normalise(t, edited(t, "deployment", func(v map[string]any) {
 		v["status"], v["approver"] = "rejected", map[string]any{"id": 12, "username": "bob"}
-	})).Data)
+	})).Data.ForStorage())
 	if at(doc, "actor.login") != "bob" || at(doc, "payload.approver.username") != "bob" {
 		t.Errorf("actor of a rejection = %v", doc["actor"])
 	}
@@ -356,8 +361,8 @@ func TestLinks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(ev.Data), "gitlab.example.com/") {
-			t.Errorf("address %q kept a link: %s", address, ev.Data)
+		if strings.Contains(string(ev.Data.ForStorage()), "gitlab.example.com/") {
+			t.Errorf("address %q kept a link: %s", address, ev.Data.ForStorage())
 		}
 	}
 }
@@ -372,12 +377,12 @@ func TestSizeLimit(t *testing.T) {
 		v["builds"], v["bridges"] = jobs, jobs
 		v["commit"].(map[string]any)["message"] = big
 	}))
-	if !ev.Shortened || len(ev.Data) > MaxData {
-		t.Fatalf("shortened = %v, size = %d", ev.Shortened, len(ev.Data))
+	if !ev.Shortened || len(ev.Data.ForStorage()) > MaxData {
+		t.Fatalf("shortened = %v, size = %d", ev.Shortened, len(ev.Data.ForStorage()))
 	}
-	doc := parse(t, ev.Data)
+	doc := parse(t, ev.Data.ForStorage())
 	if at(doc, "gitlab.shortened") != true || at(doc, "payload.builds") != nil || at(doc, "payload.commit.id") != sha2 {
-		t.Errorf("shortened event: %.500s", ev.Data)
+		t.Errorf("shortened event: %.500s", ev.Data.ForStorage())
 	}
 
 	// Text alone over the limit is cut.
@@ -387,15 +392,15 @@ func TestSizeLimit(t *testing.T) {
 		mr["description"] = big
 		mr["last_commit"].(map[string]any)["message"] = big
 	}))
-	if !ev.Shortened || len(ev.Data) > MaxData || at(parse(t, ev.Data), "payload.object_attributes.note") == nil {
-		t.Fatalf("shortened = %v, size = %d", ev.Shortened, len(ev.Data))
+	if !ev.Shortened || len(ev.Data.ForStorage()) > MaxData || at(parse(t, ev.Data.ForStorage()), "payload.object_attributes.note") == nil {
+		t.Fatalf("shortened = %v, size = %d", ev.Shortened, len(ev.Data.ForStorage()))
 	}
 }
 
 // filtered runs Filter for a reader that may see the listed projects.
 func filtered(t *testing.T, ev *Event, projects ...string) map[string]any {
 	t.Helper()
-	data, err := Filter(ev.Data, func(p string) bool { return slices.Contains(projects, p) })
+	data, err := ev.Data.Filter(func(p string) bool { return slices.Contains(projects, p) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,7 +423,7 @@ func TestUpstreamPipeline(t *testing.T) {
 	}
 	for _, name := range []string{"pipeline", "build"} {
 		ev := normalise(t, edited(t, name, upstream("secret/upstream")))
-		data, err := Filter(ev.Data, func(string) bool { return false })
+		data, err := ev.Data.Filter(func(string) bool { return false })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -463,7 +468,7 @@ func TestForkMergeRequest(t *testing.T) {
 	}
 	for name, key := range map[string]string{"merge_request": "object_attributes", "note": "merge_request"} {
 		ev := normalise(t, edited(t, name, fork(key)))
-		data, err := Filter(ev.Data, func(string) bool { return false })
+		data, err := ev.Data.Filter(func(string) bool { return false })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -502,5 +507,156 @@ func TestForeignLinks(t *testing.T) {
 	}
 	if doc = filtered(t, ev, "other/thing"); at(doc, "resource.url") == nil || at(doc, "payload.project.web_url") != nil {
 		t.Errorf("granted link: %v", doc)
+	}
+}
+
+// The fork runs its merge request's pipeline, so the merge request in the body is the upstream project's.
+func TestForkPipelineMergeRequest(t *testing.T) {
+	const upstreamURL = "https://gitlab.example.com/secret/upstream/-/merge_requests/4"
+	pipeline := func(target any, url string, noProjectID bool) *Event {
+		return normalise(t, edited(t, "pipeline", func(v map[string]any) {
+			mr := map[string]any{"id": 90210, "iid": 4, "title": "PRIVATE TITLE", "state": "opened", "target_branch": "private-branch",
+				"source_branch": "oil", "source_project_id": 7}
+			if target != nil {
+				mr["target_project_id"] = target
+			}
+			if url != "" {
+				mr["url"] = url
+			}
+			v["merge_request"] = mr
+			if noProjectID {
+				delete(v["project"].(map[string]any), "id")
+				delete(v, "project_id")
+			}
+		}))
+	}
+	for name, c := range map[string]struct {
+		ev    *Event
+		grant string // keeps the merge request; empty when none can
+	}{
+		"other target":                {pipeline(8888, upstreamURL, false), "secret/upstream"},
+		"other target, no link":       {pipeline(8888, "", false), ""},
+		"other target, own link":      {pipeline(8888, web+"/-/merge_requests/4", false), ""},
+		"other target, other host":    {pipeline(8888, "https://other.example.com/secret/upstream/-/merge_requests/4", false), ""},
+		"no target, foreign link":     {pipeline(nil, upstreamURL, false), "secret/upstream"},
+		"no project ID, foreign link": {pipeline(8888, upstreamURL, true), "secret/upstream"},
+		"no project ID and no link":   {pipeline(8888, "", true), ""},
+		"not a merge request address": {pipeline(8888, "https://gitlab.example.com/secret/upstream", false), ""},
+	} {
+		doc := filtered(t, c.ev)
+		if mr := at(doc, "payload.merge_request"); mr != nil {
+			t.Errorf("%s: merge request left: %v", name, mr)
+		}
+		if at(doc, "payload.object_attributes.ref") != "main" {
+			t.Errorf("%s: pipeline removed: %v", name, doc)
+		}
+		if c.grant != "" {
+			if at(filtered(t, c.ev, c.grant), "payload.merge_request.title") != "PRIVATE TITLE" {
+				t.Errorf("%s: granted merge request removed", name)
+			}
+		} else if at(filtered(t, c.ev, "secret/upstream", "acme/tools/widgets"), "payload.merge_request") != nil {
+			t.Errorf("%s: a grant kept a merge request of an unnamed project", name)
+		}
+	}
+	for name, ev := range map[string]*Event{
+		"own target":            pipeline(7, web+"/-/merge_requests/4", false),
+		"no target, own link":   pipeline(nil, web+"/-/merge_requests/4", false),
+		"no project ID, own":    pipeline(7, web+"/-/merge_requests/4", true),
+		"no target and no link": pipeline(nil, "", false),
+	} {
+		if at(filtered(t, ev), "payload.merge_request.title") != "PRIVATE TITLE" {
+			t.Errorf("%s: own merge request removed", name)
+		}
+	}
+}
+
+func TestLeadingDot(t *testing.T) {
+	for _, project := range []string{"acme/.github", ".acme/x"} {
+		ev := normalise(t, edited(t, "issue", func(v map[string]any) {
+			v["project"].(map[string]any)["path_with_namespace"] = project
+			v["object_attributes"].(map[string]any)["url"] = "https://gitlab.example.com/" + project + "/-/issues/1"
+			v["user"].(map[string]any)["username"] = ".alice"
+		}))
+		doc := filtered(t, ev)
+		if ev.Project != project || at(doc, "actor.login") != ".alice" || at(doc, "resource.url") == nil {
+			t.Errorf("%s: %v", project, doc)
+		}
+		// As another project it is named by the mark, so a grant can keep it.
+		ev = normalise(t, edited(t, "pipeline", func(v map[string]any) {
+			v["source_pipeline"] = map[string]any{"pipeline_id": 9030, "project": map[string]any{"path_with_namespace": project}}
+		}))
+		if at(filtered(t, ev, project), "payload.source_pipeline.pipeline_id") != 9030.0 {
+			t.Errorf("%s: granted upstream removed", project)
+		}
+	}
+	for _, login := range []string{".", "..", "-alice"} {
+		ev := normalise(t, edited(t, "issue", func(v map[string]any) { v["user"].(map[string]any)["username"] = login }))
+		if got := at(filtered(t, ev), "actor.login"); got != "" {
+			t.Errorf("login %q kept as %v", login, got)
+		}
+	}
+}
+
+func TestDamagedMarks(t *testing.T) {
+	for _, marks := range []string{`"x"`, `{}`, `null`, `["x"]`, `[{}]`, `[{"drop":"payload"}]`, `[{"drop":[]}]`,
+		`[{"drop":[1]}]`, `[{"drop":[""]}]`, `[{"project":1,"drop":["payload"]}]`,
+		`[{"project":"a/b","drop":["payload"]},{"project":"a/b"}]`} {
+		data, err := FromStorage([]byte(`{"payload":{"a":1},"refs":` + marks + `}`)).Filter(func(string) bool { return true })
+		if !errors.Is(err, errMarks) || data != nil {
+			t.Errorf("%s: data = %s, err = %v", marks, data, err)
+		}
+	}
+}
+
+// What is stored filters the same after it was read back.
+func TestStored(t *testing.T) {
+	ev := normalise(t, sample(t, "pipeline"))
+	keep := func(string) bool { return false }
+	want, err := ev.Data.Filter(keep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := FromStorage(ev.Data.ForStorage()).Filter(keep)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Errorf("after storage: %s, %v", got, err)
+	}
+}
+
+func TestTooManyJobs(t *testing.T) {
+	for _, key := range []string{"builds", "bridges"} {
+		for _, n := range []int{maxJobs, maxJobs + 1} {
+			ev := normalise(t, edited(t, "pipeline", func(v map[string]any) {
+				jobs := make([]any, n)
+				for i := range jobs {
+					jobs[i] = map[string]any{"id": i}
+				}
+				v[key] = jobs
+			}))
+			doc := filtered(t, ev)
+			kept, _ := at(doc, "payload."+key).([]any)
+			over := n > maxJobs
+			if len(kept) != maxJobs || ev.Shortened != over || (at(doc, "gitlab.shortened") == true) != over {
+				t.Errorf("%s of %d: kept %d, shortened %v", key, n, len(kept), ev.Shortened)
+			}
+		}
+	}
+}
+
+func TestNumberLength(t *testing.T) {
+	for n, want := range map[int]bool{32: true, 33: false} {
+		body := `{"object_kind":"pipeline","project":{"path_with_namespace":"a/b"},"object_attributes":{"duration":` +
+			strings.Repeat("1", n) + "}}"
+		ev := normalise(t, []byte(body))
+		if got := at(filtered(t, ev), "payload.object_attributes.duration") != nil; got != want {
+			t.Errorf("number of %d characters kept = %v, want %v", n, got, want)
+		}
+	}
+}
+
+func TestTruncate(t *testing.T) {
+	for n, want := range map[int]string{0: "", 1: "a", 2: "a", 3: "a", 4: "a€", 5: "a€"} {
+		if got := truncate("a€", n); got != want {
+			t.Errorf("truncate(%d) = %q, want %q", n, got, want)
+		}
 	}
 }
