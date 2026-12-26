@@ -4,11 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
+	"time"
 
+	"github.com/aurimasniekis/go-spaceman/internal/clock"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 )
 
@@ -23,6 +27,32 @@ var webhookBaseRows = []string{
 		VALUES ('ecn_2', 'other', 'pulse', 'tls://y', x'0102ff', 'second', 'PEM', 'OTHER', 0, 7, 3, 'u', 4)`,
 }
 
+// Subscriptions of both connections, with a row in every table that hangs on them.
+var webhookEventRows = []string{
+	`INSERT INTO event_templates (id, slug, name, created_at, created_by, updated_at) VALUES ('etp_1', 'tpl', 'T', 0, 't', 0)`,
+	`INSERT INTO event_template_versions (id, template_id, version, status, definition_json, created_at, created_by) VALUES ('etv_1', 'etp_1', 1, 'published', '{}', 0, 't')`,
+	`INSERT INTO event_subscriptions (id, space_id, name, connection_id, template_id, template_version_id, follow, vars_json, effective_subject, durable, enabled,
+			cursor_generation, applied_generation, start_policy, start_time, start_seq, replay, last_event_at, version, created_at, created_by, updated_at, delivery,
+			while_paused, ingest_own, ingest_own_scope)
+			VALUES ('sub_1', 'spc_a', 'prs', 'ecn_1', 'etp_1', 'etv_1', 'latest', '{"a":1}', 'evt.github.x', 'sm-1', 1, 3, 2, 'seq', 5, 6, 1, 7, 8, 9, 't', 10,
+			'durable', 'stop', 1, 'fleet')`,
+	`INSERT INTO event_subscriptions (id, space_id, name, connection_id, custom_json, effective_subject, durable, created_at, created_by, updated_at, delivery)
+			VALUES ('sub_2', 'spc_b', 'core', 'ecn_2', '{}', 'evt.x', 'sm-2', 0, 't', 0, 'core')`,
+	`INSERT INTO event_deliveries (subscription_id, event_id, subject, type, stream_seq, outcome, inbox_item_id, detail, at, origin, attempt, replay_id)
+			VALUES ('sub_1', 'e1', 'evt.github.x', 'x', 11, 'accepted', 'inb_1', '', 1, 'live', 1, ''), ('sub_1', 'e1', 'evt.github.x', 'x', 11, 'duplicate', '', 'd', 2, 'redelivery', 2, ''),
+			('sub_2', 'e2', 'evt.x', '', 0, 'quarantined', '', 'bad', 3, 'live', 1, '')`,
+	`INSERT INTO event_quarantine (id, subscription_id, event_id, subject, event_time, payload, error, status, created_at, depth)
+			VALUES ('qrn_1', 'sub_2', 'e2', 'evt.x', 1, x'7b7d', 'bad', 'open', 2, 1), ('qrn_2', 'sub_1', 'e3', 'evt.github.x', 1, x'7b', 'bad', 'discarded', 2, 0)`,
+	`INSERT INTO subscription_replays (id, subscription_id, space_id, generation, policy, reason, requested_by, requested_at) VALUES ('rpl_1', 'sub_1', 'spc_a', 2, 'all', 'r', 't', 1)`,
+	`INSERT INTO event_fleet_scope_grants (space_id, reason, granted_at, granted_by) VALUES ('spc_a', 'ops', 1, 't')`,
+	`INSERT INTO event_facts (space_id, repository, kind, object_key, head_sha, subscription_id, event_id, received_at) VALUES ('spc_a', 'o/r', 'workflow_run', '1', 'abc', 'sub_1', 'e1', 1)`,
+	`INSERT INTO event_wait_coverage (space_id, subscription_id, repository, seen_at) VALUES ('spc_a', 'sub_1', 'o/r', 1)`,
+	`INSERT INTO event_waits (id, space_id, instance_id, created_run_id, run_kind, kind, repository, matcher_json, matcher_hash, covered_by, lookback, deadline, created_by, created_at)
+			VALUES ('ewt_1', 'spc_a', 'ins_1', 'run_1', 'worker', 'workflow_run', 'o/r', '{}', 'h', '["sub_1"]', 1, 9, 't', 1)`,
+	`INSERT INTO inbox_items (id, space_id, source_kind, source_id, title, content_type, subscription_id, received_at, created_by, updated_at)
+			VALUES ('inb_1', 'spc_a', 'event', 'e1', 'PR', 'text/markdown', 'sub_1', 1, 't', 1)`,
+}
+
 // 0086 rebuilds event_connections, which event_subscriptions references (ADR-0129): on a filled database at 0085 every row
 // of every table stays as it was, nothing cascades, no foreign key is violated and foreign keys are enforced again.
 func TestWebhookSourcesMigrationKeepsData(t *testing.T) {
@@ -34,30 +64,7 @@ func TestWebhookSourcesMigrationKeepsData(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustExec(ctx, t, s, webhookBaseRows...)
-	mustExec(ctx, t, s,
-		`INSERT INTO event_templates (id, slug, name, created_at, created_by, updated_at) VALUES ('etp_1', 'tpl', 'T', 0, 't', 0)`,
-		`INSERT INTO event_template_versions (id, template_id, version, status, definition_json, created_at, created_by) VALUES ('etv_1', 'etp_1', 1, 'published', '{}', 0, 't')`,
-		`INSERT INTO event_subscriptions (id, space_id, name, connection_id, template_id, template_version_id, follow, vars_json, effective_subject, durable, enabled,
-			cursor_generation, applied_generation, start_policy, start_time, start_seq, replay, last_event_at, version, created_at, created_by, updated_at, delivery,
-			while_paused, ingest_own, ingest_own_scope)
-			VALUES ('sub_1', 'spc_a', 'prs', 'ecn_1', 'etp_1', 'etv_1', 'latest', '{"a":1}', 'evt.github.x', 'sm-1', 1, 3, 2, 'seq', 5, 6, 1, 7, 8, 9, 't', 10,
-			'durable', 'stop', 1, 'fleet')`,
-		`INSERT INTO event_subscriptions (id, space_id, name, connection_id, custom_json, effective_subject, durable, created_at, created_by, updated_at, delivery)
-			VALUES ('sub_2', 'spc_b', 'core', 'ecn_2', '{}', 'evt.x', 'sm-2', 0, 't', 0, 'core')`,
-		`INSERT INTO event_deliveries (subscription_id, event_id, subject, type, stream_seq, outcome, inbox_item_id, detail, at, origin, attempt, replay_id)
-			VALUES ('sub_1', 'e1', 'evt.github.x', 'x', 11, 'accepted', 'inb_1', '', 1, 'live', 1, ''), ('sub_1', 'e1', 'evt.github.x', 'x', 11, 'duplicate', '', 'd', 2, 'redelivery', 2, ''),
-			('sub_2', 'e2', 'evt.x', '', 0, 'quarantined', '', 'bad', 3, 'live', 1, '')`,
-		`INSERT INTO event_quarantine (id, subscription_id, event_id, subject, event_time, payload, error, status, created_at, depth)
-			VALUES ('qrn_1', 'sub_2', 'e2', 'evt.x', 1, x'7b7d', 'bad', 'open', 2, 1), ('qrn_2', 'sub_1', 'e3', 'evt.github.x', 1, x'7b', 'bad', 'discarded', 2, 0)`,
-		`INSERT INTO subscription_replays (id, subscription_id, space_id, generation, policy, reason, requested_by, requested_at) VALUES ('rpl_1', 'sub_1', 'spc_a', 2, 'all', 'r', 't', 1)`,
-		`INSERT INTO event_fleet_scope_grants (space_id, reason, granted_at, granted_by) VALUES ('spc_a', 'ops', 1, 't')`,
-		`INSERT INTO event_facts (space_id, repository, kind, object_key, head_sha, subscription_id, event_id, received_at) VALUES ('spc_a', 'o/r', 'workflow_run', '1', 'abc', 'sub_1', 'e1', 1)`,
-		`INSERT INTO event_wait_coverage (space_id, subscription_id, repository, seen_at) VALUES ('spc_a', 'sub_1', 'o/r', 1)`,
-		`INSERT INTO event_waits (id, space_id, instance_id, created_run_id, run_kind, kind, repository, matcher_json, matcher_hash, covered_by, lookback, deadline, created_by, created_at)
-			VALUES ('ewt_1', 'spc_a', 'ins_1', 'run_1', 'worker', 'workflow_run', 'o/r', '{}', 'h', '["sub_1"]', 1, 9, 't', 1)`,
-		`INSERT INTO inbox_items (id, space_id, source_kind, source_id, title, content_type, subscription_id, received_at, created_by, updated_at)
-			VALUES ('inb_1', 'spc_a', 'event', 'e1', 'PR', 'text/markdown', 'sub_1', 1, 't', 1)`,
-	)
+	mustExec(ctx, t, s, webhookEventRows...)
 	before := dumpRows(ctx, t, s, nil)
 	if len(before) < 14 {
 		t.Fatalf("only %d tables have rows: %v", len(before), before)
@@ -68,22 +75,7 @@ func TestWebhookSourcesMigrationKeepsData(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	cur, latest, err := SchemaVersions(ctx, s.rdb, EmbeddedMigrations())
-	if err != nil || cur != latest || latest < 86 {
-		t.Fatalf("after the upgrade: version %d of %d, %v; want all applied, at least 0086", cur, latest, err)
-	}
-	after := dumpRows(ctx, t, s, before)
-	for table, want := range before {
-		if got := after[table]; !slices.Equal(got.rows, want.rows) {
-			t.Errorf("%s after the upgrade:\n got %q\nwant %q", table, got.rows, want.rows)
-		}
-	}
-	if n := queryInt(ctx, t, s, `SELECT count(*) FROM pragma_foreign_key_check`); n != 0 {
-		t.Errorf("%d foreign key violations", n)
-	}
-	if n := queryInt(ctx, t, s, `SELECT foreign_keys FROM pragma_foreign_keys`); n != 1 {
-		t.Error("foreign keys are off after the migration")
-	}
+	checkMigrated(ctx, t, s, before)
 	if n := queryInt(ctx, t, s, `SELECT count(*) FROM pragma_foreign_key_list('event_subscriptions') WHERE "table" = 'event_connections'`); n != 1 {
 		t.Errorf("event_subscriptions has %d foreign keys to event_connections, want 1", n)
 	}
@@ -126,6 +118,107 @@ func TestWebhookSourcesMigrationKeepsData(t *testing.T) {
 	}
 	if n, err := q.DeleteEventConnection(ctx, "ecn_1"); err != nil || n != 1 {
 		t.Errorf("delete of an unused connection: %d, %v", n, err)
+	}
+}
+
+// openAt opens the database in dir, a second later than the call before, so that every pre-migration snapshot has its own
+// name.
+func openAt(ctx context.Context, dir string, c *clock.Fake, migrations fs.FS) (*Store, error) {
+	c.Advance(time.Second)
+	return Open(ctx, Options{DataDir: dir, Migrations: migrations, Clock: c})
+}
+
+// Goose records 0086, which has no transaction of goose's, only after its COMMIT. When that record is lost, the next start
+// runs 0086 again, on the new schema, and goes on to 0087; no row changes.
+func TestWebhookConnectionsMigrationRunsTwice(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir, c := filepath.Join(t.TempDir(), "data"), clock.NewFake(time.Unix(1_800_000_000, 0))
+	s, err := openAt(ctx, dir, c, embeddedUpTo(t, "0085"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(ctx, t, s, webhookBaseRows...)
+	mustExec(ctx, t, s, webhookEventRows...)
+	before := dumpRows(ctx, t, s, nil)
+	_ = s.Close()
+
+	if s, err = openAt(ctx, dir, c, embeddedUpTo(t, "0086")); err != nil {
+		t.Fatal(err)
+	}
+	schema := queryStrings(ctx, t, s, schemaSQL)
+	mustExec(ctx, t, s, `DELETE FROM goose_db_version WHERE version_id = 86`)
+	_ = s.Close()
+
+	if s, err = openAt(ctx, dir, c, embeddedUpTo(t, "0086")); err != nil {
+		t.Fatalf("0086 a second time: %v", err)
+	}
+	if got := queryStrings(ctx, t, s, schemaSQL); !slices.Equal(got, schema) {
+		t.Errorf("schema after the second run:\n got %q\nwant %q", got, schema)
+	}
+	mustExec(ctx, t, s, `DELETE FROM goose_db_version WHERE version_id = 86`)
+	_ = s.Close()
+
+	if s, err = openAt(ctx, dir, c, nil); err != nil {
+		t.Fatalf("0086 a third time, then the rest: %v", err)
+	}
+	defer s.Close()
+	checkMigrated(ctx, t, s, before)
+}
+
+// A failure anywhere in 0086 leaves the database as it was at 0085, and a later start with a working 0086 succeeds.
+func TestWebhookConnectionsMigrationFailure(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const name = "0086_webhook_connections.sql"
+	good, err := fs.ReadFile(EmbeddedMigrations(), name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ what, before string }{
+		{"before the drop", "DROP TABLE event_connections;"},
+		{"after the drop", "ALTER TABLE event_connections_new RENAME"},
+		{"after the rename", "CREATE INDEX ix_event_connections_space"},
+		{"before the commit", "COMMIT;\n\nPRAGMA"},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			t.Parallel()
+			dir, clk := filepath.Join(t.TempDir(), "data"), clock.NewFake(time.Unix(1_800_000_000, 0))
+			s, err := openAt(ctx, dir, clk, embeddedUpTo(t, "0085"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustExec(ctx, t, s, webhookBaseRows...)
+			mustExec(ctx, t, s, webhookEventRows...)
+			before, schema := dumpRows(ctx, t, s, nil), queryStrings(ctx, t, s, schemaSQL)
+			_ = s.Close()
+
+			if n := strings.Count(string(good), c.before); n != 1 {
+				t.Fatalf("%q is %d times in the migration, want once", c.before, n)
+			}
+			broken := embeddedUpTo(t, "0086").(fstest.MapFS)
+			broken[name] = &fstest.MapFile{Data: []byte(strings.Replace(string(good), c.before, "INSERT INTO no_such_table VALUES (1);\n"+c.before, 1))}
+			for range 2 {
+				if _, err := openAt(ctx, dir, clk, broken); err == nil || !strings.Contains(err.Error(), "no_such_table") {
+					t.Fatalf("a broken 0086: %v, want the injected error", err)
+				}
+			}
+
+			if s, err = openAt(ctx, dir, clk, embeddedUpTo(t, "0085")); err != nil {
+				t.Fatal(err)
+			}
+			if got := queryStrings(ctx, t, s, schemaSQL); !slices.Equal(got, schema) {
+				t.Errorf("schema after the failure:\n got %q\nwant %q", got, schema)
+			}
+			checkRows(ctx, t, s, before)
+			_ = s.Close()
+
+			if s, err = openAt(ctx, dir, clk, nil); err != nil {
+				t.Fatalf("the migration after a failed one: %v", err)
+			}
+			defer s.Close()
+			checkMigrated(ctx, t, s, before)
+		})
 	}
 }
 
@@ -216,6 +309,108 @@ func TestWebhookDeliveryKeys(t *testing.T) {
 	mustFail(ctx, t, s, "FOREIGN KEY", header("d7", "ecn_1", "webhook_id", "m4")) // a Pulse connection
 	mustFail(ctx, t, s, "CHECK", `UPDATE webhook_delivery_targets SET state = 'done' WHERE subscription_id = 'sub_ai'`)
 	mustExec(ctx, t, s, `UPDATE webhook_delivery_targets SET state = 'done', finished_at = 2 WHERE subscription_id = 'sub_ai'`)
+}
+
+// The totals behind the budgets follow every way a target or a body comes and goes, cascades included.
+func TestWebhookBacklogTotals(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, q := openWebhookStore(ctx, t) // a waiting target of 2 bytes for each of sub_aa, sub_ai, sub_bb, sub_bi
+	check := func(what string) {
+		t.Helper()
+		const waiting = `SELECT subscription_id || ' ' || connection_id || ' ' || space_id || ' ' || count(*) || ' ' || sum(body_bytes) AS v
+			FROM webhook_delivery_targets WHERE state = 'waiting' GROUP BY subscription_id ORDER BY v`
+		const totals = `SELECT subscription_id || ' ' || connection_id || ' ' || space_id || ' ' || events || ' ' || body_bytes AS v
+			FROM webhook_backlogs WHERE events <> 0 OR body_bytes <> 0 ORDER BY v`
+		if got, want := queryStrings(ctx, t, s, totals), queryStrings(ctx, t, s, waiting); !slices.Equal(got, want) {
+			t.Errorf("%s: backlogs %q, want %q", what, got, want)
+		}
+		if n := queryInt(ctx, t, s, `SELECT count(*) FROM webhook_sources w WHERE stored_bytes <>
+			(SELECT coalesce(sum(length(body)), 0) FROM webhook_deliveries d WHERE d.connection_id = w.connection_id)`); n != 0 {
+			t.Errorf("%s: stored_bytes is wrong for %d sources", what, n)
+		}
+	}
+	check("new")
+	for i := range 3 {
+		mustExec(ctx, t, s,
+			fmt.Sprintf(`INSERT INTO webhook_deliveries (id, connection_id, id_kind, message_id, subject, event, received_at, body_bytes, body)
+				VALUES ('x%[1]d', 'ecn_i', 'webhook_id', 'x%[1]d', 's', 'push', 2, 10, zeroblob(10))`, i),
+			fmt.Sprintf(`INSERT INTO webhook_delivery_targets (delivery_id, subscription_id, connection_id, space_id, queued_at, body_bytes)
+				VALUES ('x%[1]d', 'sub_ai', 'ecn_i', 'spc_a', 2, 10), ('x%[1]d', 'sub_bi', 'ecn_i', 'spc_b', 2, 10)`, i))
+	}
+	check("three more messages")
+	if r, err := q.GetWebhookBacklog(ctx, "sub_ai"); err != nil || r.Events != 4 || r.BodyBytes != 32 {
+		t.Errorf("subscription: %+v, %v; want 4 events, 32 bytes", r, err)
+	}
+	if r, err := q.GetWebhookBacklogOfSpace(ctx, "spc_a"); err != nil || r.Events != 5 || r.BodyBytes != 34 {
+		t.Errorf("space: %+v, %v; want 5 events, 34 bytes", r, err)
+	}
+	if r, err := q.GetWebhookBacklogOfSource(ctx, "ecn_i"); err != nil || r.Events != 8 || r.BodyBytes != 64 {
+		t.Errorf("source: %+v, %v; want 8 events, 64 bytes", r, err)
+	}
+	if n, err := q.GetWebhookStoredBytes(ctx); err != nil || n != 36 {
+		t.Errorf("stored: %d, %v; want 36", n, err)
+	}
+	if r, err := q.GetWebhookBacklog(ctx, "sub_a1"); err != nil || r.Events != 0 || r.BodyBytes != 0 {
+		t.Errorf("a subscription without targets: %+v, %v", r, err)
+	}
+
+	mustExec(ctx, t, s, `UPDATE webhook_delivery_targets SET attempts = 1, next_attempt_at = 5 WHERE subscription_id = 'sub_ai'`)
+	check("a retry")
+	mustExec(ctx, t, s, `UPDATE webhook_delivery_targets SET state = 'done', finished_at = 3 WHERE delivery_id = 'x0'`,
+		`UPDATE webhook_deliveries SET body = NULL, body_bytes = 0 WHERE id = 'x0'`,
+		`UPDATE webhook_delivery_targets SET state = 'expired', finished_at = 3 WHERE delivery_id = 'x1' AND subscription_id = 'sub_ai'`)
+	check("done and expired")
+	mustFail(ctx, t, s, "CHECK", `UPDATE webhook_deliveries SET body = NULL WHERE id = 'x1'`)
+	// A repeat makes an expired target wait again, and adds one that isn't there.
+	mustExec(ctx, t, s, `INSERT INTO webhook_delivery_targets (delivery_id, subscription_id, connection_id, space_id, queued_at, body_bytes)
+		VALUES ('x1', 'sub_ai', 'ecn_i', 'spc_a', 4, 7), ('x1', 'sub_bi', 'ecn_i', 'spc_b', 4, 7)
+		ON CONFLICT (delivery_id, subscription_id) DO UPDATE SET state = 'waiting', finished_at = NULL, queued_at = excluded.queued_at, body_bytes = excluded.body_bytes
+		WHERE state = 'expired'`)
+	check("a repeat")
+	mustExec(ctx, t, s, `DELETE FROM webhook_delivery_targets WHERE delivery_id = 'x1' AND subscription_id = 'sub_bi'`)
+	check("a target dropped")
+	mustExec(ctx, t, s, `DELETE FROM webhook_deliveries WHERE id = 'x2'`)
+	check("a message deleted")
+
+	// The space with the most of the source goes first, not the largest subscription of all.
+	mustExec(ctx, t, s, `INSERT INTO event_subscriptions (id, space_id, name, connection_id, custom_json, effective_subject, durable, created_at, created_by, updated_at)
+			VALUES ('sub_ai2', 'spc_a', 'second', 'ecn_i', '{}', 'evt.>', 'sm-ai2', 0, 't', 0)`,
+		`INSERT INTO webhook_delivery_targets (delivery_id, subscription_id, connection_id, space_id, queued_at, body_bytes)
+			VALUES ('x1', 'sub_ai2', 'ecn_i', 'spc_a', 5, 8), ('x1', 'sub_bi', 'ecn_i', 'spc_b', 5, 10)`)
+	check("a second subscription")
+	if r, err := q.GetLargestWebhookBacklogOfSource(ctx, "ecn_i"); err != nil || r.SubscriptionID != "sub_ai" || r.SpaceID != "spc_a" || r.BodyBytes != 9 {
+		t.Errorf("largest: %+v, %v; want sub_ai of spc_a with 9 bytes (spc_a 17, spc_b 12 in one)", r, err)
+	}
+
+	if _, err := q.DeleteEventSubscription(ctx, "sub_ai"); err != nil {
+		t.Fatal(err)
+	}
+	check("a subscription deleted")
+	if _, err := q.DeleteSpace(ctx, "spc_a"); err != nil {
+		t.Fatal(err)
+	}
+	check("a space deleted")
+	if got := queryStrings(ctx, t, s, `SELECT subscription_id AS v FROM webhook_backlogs ORDER BY v`); !slices.Equal(got, []string{"sub_bb", "sub_bi"}) {
+		t.Errorf("backlogs after the space went: %q", got)
+	}
+}
+
+// The reads that run while a source or space has a long history use an index in time order, without sorting.
+func TestWebhookIndexesServeTimeOrder(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, _ := openWebhookStore(ctx, t)
+	for _, c := range []struct{ index, query string }{
+		{"ix_webhook_targets_space", `SELECT delivery_id, subscription_id FROM webhook_delivery_targets WHERE space_id = 'spc_a' AND state = 'waiting' ORDER BY queued_at LIMIT 10`},
+		{"ix_webhook_targets_sub", `SELECT delivery_id FROM webhook_delivery_targets WHERE subscription_id = 'sub_ai' AND state = 'waiting' ORDER BY queued_at LIMIT 10`},
+		{"ix_webhook_deliveries_unmatched", `SELECT id, event, project_path FROM webhook_deliveries WHERE connection_id = 'ecn_i' AND unmatched = 1 ORDER BY received_at DESC LIMIT 50`},
+		{"ix_webhook_deliveries_stored", `SELECT id FROM webhook_deliveries WHERE body IS NOT NULL ORDER BY received_at LIMIT 10`},
+	} {
+		if p := queryPlan(ctx, t, s, c.query); !strings.Contains(p, c.index) || strings.Contains(p, "TEMP B-TREE") {
+			t.Errorf("%s: plan %q", c.index, p)
+		}
+	}
 }
 
 // The queries of the source service: versions, the two secret slots, grants and deletion.
@@ -325,6 +520,36 @@ func TestWebhookSourceQueries(t *testing.T) {
 	one("delete a Pulse connection", n, err, 0)
 	if n := queryInt(ctx, t, s, `SELECT (SELECT count(*) FROM webhook_grants) + (SELECT count(*) FROM webhook_deliveries WHERE connection_id = 'ecn_i')`); n != 0 {
 		t.Errorf("%d grants and deliveries left of a deleted source", n)
+	}
+}
+
+// schemaSQL reads the whole schema, for a comparison.
+const schemaSQL = `SELECT type || ' ' || name || ' ' || coalesce(sql, '') AS v FROM sqlite_master WHERE name <> 'goose_db_version' ORDER BY v`
+
+// checkMigrated checks that every migration is applied, that the rows of before are unchanged, and the foreign keys.
+func checkMigrated(ctx context.Context, t *testing.T, s *Store, before map[string]tableRows) {
+	t.Helper()
+	cur, latest, err := SchemaVersions(ctx, s.rdb, EmbeddedMigrations())
+	if err != nil || cur != latest || latest < 87 {
+		t.Fatalf("after the upgrade: version %d of %d, %v; want all applied, at least 0087", cur, latest, err)
+	}
+	checkRows(ctx, t, s, before)
+}
+
+// checkRows checks that the rows of before are unchanged, that no foreign key is violated and that they are enforced.
+func checkRows(ctx context.Context, t *testing.T, s *Store, before map[string]tableRows) {
+	t.Helper()
+	after := dumpRows(ctx, t, s, before)
+	for table, want := range before {
+		if got := after[table]; !slices.Equal(got.rows, want.rows) {
+			t.Errorf("%s after the upgrade:\n got %q\nwant %q", table, got.rows, want.rows)
+		}
+	}
+	if n := queryInt(ctx, t, s, `SELECT count(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Errorf("%d foreign key violations", n)
+	}
+	if n := queryInt(ctx, t, s, `SELECT foreign_keys FROM pragma_foreign_keys`); n != 1 {
+		t.Error("foreign keys are off after the migration")
 	}
 }
 

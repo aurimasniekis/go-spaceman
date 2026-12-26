@@ -73,6 +73,87 @@ func (q *Queries) DropPreviousWebhookSecret(ctx context.Context, connectionID st
 	return result.RowsAffected()
 }
 
+const getLargestWebhookBacklogOfSource = `-- name: GetLargestWebhookBacklogOfSource :one
+SELECT b.subscription_id, b.space_id, b.events, b.body_bytes FROM webhook_backlogs b
+WHERE b.connection_id = ?1 AND b.events > 0 AND b.space_id = (
+  SELECT m.space_id FROM webhook_backlogs m WHERE m.connection_id = ?1 AND m.events > 0
+  GROUP BY m.space_id ORDER BY sum(m.body_bytes) DESC, m.space_id LIMIT 1)
+ORDER BY b.body_bytes DESC, b.subscription_id LIMIT 1
+`
+
+type GetLargestWebhookBacklogOfSourceRow struct {
+	SubscriptionID string
+	SpaceID        string
+	Events         int64
+	BodyBytes      int64
+}
+
+// Whose oldest targets expire when a source is over its budget: the space holding the most of the source, then the
+// subscription holding the most of the source in that space.
+func (q *Queries) GetLargestWebhookBacklogOfSource(ctx context.Context, connectionID string) (GetLargestWebhookBacklogOfSourceRow, error) {
+	row := q.db.QueryRowContext(ctx, getLargestWebhookBacklogOfSource, connectionID)
+	var i GetLargestWebhookBacklogOfSourceRow
+	err := row.Scan(
+		&i.SubscriptionID,
+		&i.SpaceID,
+		&i.Events,
+		&i.BodyBytes,
+	)
+	return i, err
+}
+
+const getWebhookBacklog = `-- name: GetWebhookBacklog :one
+SELECT CAST(coalesce(sum(events), 0) AS INTEGER) AS events, CAST(coalesce(sum(body_bytes), 0) AS INTEGER) AS body_bytes
+FROM webhook_backlogs WHERE subscription_id = ?
+`
+
+type GetWebhookBacklogRow struct {
+	Events    int64
+	BodyBytes int64
+}
+
+// The budgets (decision 6). Triggers keep webhook_backlogs and stored_bytes, so nothing else writes them.
+func (q *Queries) GetWebhookBacklog(ctx context.Context, subscriptionID string) (GetWebhookBacklogRow, error) {
+	row := q.db.QueryRowContext(ctx, getWebhookBacklog, subscriptionID)
+	var i GetWebhookBacklogRow
+	err := row.Scan(&i.Events, &i.BodyBytes)
+	return i, err
+}
+
+const getWebhookBacklogOfSource = `-- name: GetWebhookBacklogOfSource :one
+SELECT CAST(coalesce(sum(events), 0) AS INTEGER) AS events, CAST(coalesce(sum(body_bytes), 0) AS INTEGER) AS body_bytes
+FROM webhook_backlogs WHERE connection_id = ?
+`
+
+type GetWebhookBacklogOfSourceRow struct {
+	Events    int64
+	BodyBytes int64
+}
+
+func (q *Queries) GetWebhookBacklogOfSource(ctx context.Context, connectionID string) (GetWebhookBacklogOfSourceRow, error) {
+	row := q.db.QueryRowContext(ctx, getWebhookBacklogOfSource, connectionID)
+	var i GetWebhookBacklogOfSourceRow
+	err := row.Scan(&i.Events, &i.BodyBytes)
+	return i, err
+}
+
+const getWebhookBacklogOfSpace = `-- name: GetWebhookBacklogOfSpace :one
+SELECT CAST(coalesce(sum(events), 0) AS INTEGER) AS events, CAST(coalesce(sum(body_bytes), 0) AS INTEGER) AS body_bytes
+FROM webhook_backlogs WHERE space_id = ?
+`
+
+type GetWebhookBacklogOfSpaceRow struct {
+	Events    int64
+	BodyBytes int64
+}
+
+func (q *Queries) GetWebhookBacklogOfSpace(ctx context.Context, spaceID string) (GetWebhookBacklogOfSpaceRow, error) {
+	row := q.db.QueryRowContext(ctx, getWebhookBacklogOfSpace, spaceID)
+	var i GetWebhookBacklogOfSpaceRow
+	err := row.Scan(&i.Events, &i.BodyBytes)
+	return i, err
+}
+
 const getWebhookSource = `-- name: GetWebhookSource :one
 SELECT c.id, c.name, c.kind, c.url, c.enabled, c.space_id, c.version, c.created_at, c.created_by, c.updated_at, w.hook_id, w.source_key, w.auth_mode,
   w.secret_set_at, w.previous_secret_until, w.allowed_projects_json, w.allowed_addresses_json, w.last_event_at
@@ -148,6 +229,18 @@ func (q *Queries) GetWebhookSourceSecrets(ctx context.Context, connectionID stri
 		&i.PreviousSecretUntil,
 	)
 	return i, err
+}
+
+const getWebhookStoredBytes = `-- name: GetWebhookStoredBytes :one
+SELECT CAST(coalesce(sum(stored_bytes), 0) AS INTEGER) FROM webhook_sources
+`
+
+// The bodies stored for all sources; above the limit the endpoint answers 503.
+func (q *Queries) GetWebhookStoredBytes(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getWebhookStoredBytes)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const insertWebhookConnection = `-- name: InsertWebhookConnection :exec

@@ -44,9 +44,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Changed
 
-- **Migration 0086 prepares central's database for GitLab webhooks (ADR-0129, planned).** Existing event connections and
-  subscriptions stay as they are, and nothing uses the new tables yet. Central migrates at its first start and writes the
-  usual snapshot before.
+- **Migrations 0086 and 0087 prepare central's database for GitLab webhooks (ADR-0129, planned).** Existing event
+  connections and subscriptions stay as they are, and nothing uses the new tables yet. Central migrates at its
+  first start and writes the usual snapshot before.
 - **An ended instance's folder that only a scheduled dream still holds keeps just its transcripts (ADR-0126).** A dream
   reads a limited amount per run, newest first, so in a busy space thousands of folders were kept whole for up to
   `journal_retention`, each with its own copy of the plugins. When the unread transcripts are the only reason to keep a

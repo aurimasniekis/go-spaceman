@@ -10234,7 +10234,7 @@
 
 ### ADR-0129 — GitLab events by webhook: webhook sources, an authenticated public endpoint, durable intake and space grants (security-relevant change)
 
-- **Status:** Proposed, 2026-12-26. **Planned: only the storage is built (migration `0086`); nothing uses it yet.**
+- **Status:** Proposed, 2026-12-26. **Planned: only the storage is built (migrations `0086` and `0087`); nothing uses it yet.**
   Operator request: receive GitLab events by webhook, without NATS. The operator answered the five questions below on 2026-12-26. Requirements SM-EVT-021…028
   (`docs/GOAL.md`), threats T-66…T-77 (`docs/THREAT_MODEL.md`), GitLab facts in `docs/contracts/gitlab-webhooks.md`.
 - **Security-relevant because:** central will get a public endpoint that unauthenticated clients can reach and that must be
@@ -10373,8 +10373,8 @@
    operation (ADR-0040), a UI and later Terraform. `/event-connections` keeps returning Pulse connections only. Every change
    is audited without the secret; refusals are summed up at most once a minute per source. Metric labels come from fixed
    lists.
-10. **Storage.** Forward-only migrations. The first rebuilds `event_connections` for the new kind and the owning space,
-    adds tables for source details, grants, deliveries and targets, and adds `include_confidential` to
+10. **Storage.** Forward-only migrations. The first rebuilds `event_connections` for the new kind and the owning space; the
+    second adds tables for source details, grants, deliveries, targets and running totals, and `include_confidential` on
     `event_subscriptions` (a plain added column). The waits one (decision 13) rebuilds `event_waits`, whose `CHECK` lists
     today's five kinds, and `event_facts`, whose primary key gains the source, and adds the source to
     `event_wait_coverage`. Backups carry sources, sealed secrets and waiting events; space export carries neither secrets
@@ -10415,11 +10415,18 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   Test on a filled database and run `PRAGMA foreign_key_check`. Grants follow a path, so a new project that takes over a
   renamed project's path inherits its grant: consider also pinning the project ID. Code: `internal/store`,
   `internal/events`.
-  - **Storage built 2026-12-26** (migration `0086`, `queries/webhooks.sql`; no service yet). The connection kind is
+  - **Storage built 2026-12-26** (migrations `0086` and `0087`, `queries/webhooks.sql`; no service yet). The connection kind is
     `gitlab_webhook` and `event_connections.space_id` is the owner (NULL: the installation; only a webhook source can have
     one). The source key is a column of its own that stays when a source is renamed. A grant is one row per project or group
     path, unique without regard to case, with an optional project ID for a project. Both secret slots are bound to the source,
     not to the slot, so a rotation moves the ciphertext.
+  - **Two migrations, on purpose.** Goose records a `NO TRANSACTION` migration only after its own `COMMIT`. If central stops
+    between the two, the next start runs it again, so `0086` holds only the rebuild, which can run twice. Everything that
+    cannot (`CREATE TABLE`, `ADD COLUMN`) is in `0087`, which goose commits together with its version row. Split the
+    migration of GL-T11 the same way if it needs `NO TRANSACTION`.
+  - **Running totals.** `webhook_backlogs` has the waiting events and bytes of each subscription, and
+    `webhook_sources.stored_bytes` the stored bodies of each source. Triggers keep both, because targets and deliveries also
+    go by cascade; no service code writes them. A migration that rebuilds a table with these triggers must create them again.
   - **Left to the service:** a subscription may use a space's own source only in that space. The database does not enforce it,
     and a subscription of another space would block that space's deletion. `ListEventConnections` and
     `GetEventConnection` return every kind, so `/event-connections` and the Pulse create, update and delete must filter by
@@ -10433,15 +10440,28 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
 - **GL-T4 (endpoint, intake).** New `internal/webhooks`, wired in `internal/app/central.go` and `internal/config`. Bodies over
   4 MiB (GitLab sends up to 25 MB) and bursts over the per-source limit are refused, lost and count towards GitLab's
   auto-disabling: show them on the source. Test each limit with one source misbehaving and another healthy behind the same
-  address.
+  address. Check the budgets with the `GetWebhookBacklog…` queries and the 1 GiB total with `GetWebhookStoredBytes`, never with
+  a sum over deliveries or targets: that took 10 to 12 ms per budget of a space, source or the total at 200,000 waiting
+  rows. A delivery's `body_bytes` must be the size of its body, and 0 once the body has gone (the database checks it).
 - **GL-T5 (delivery, boundary).** The ingestion rate limit is applied by the Pulse handler (`throttle` in
   `internal/events/ingest.go`), **not** by `Process`, so the new source applies it itself. `reconcile` and `refreshMetrics`
   treat a connection without a Pulse client as an error: both must branch on the connection kind. The grant, confidential and
   cross-project checks go into `Process`, ahead of the template, the waits and quarantine. Change the "no direct webhooks"
   comment in `internal/events/source.go`. Pulse tests pass unchanged.
+  - **Bodies of a deleted subscription.** Its targets go by cascade, the bodies do not, and they count towards the 1 GiB until
+    the 30-day cleanup. When a subscription is deleted, clear the bodies of its waiting messages that no other target waits
+    for, in the same transaction or in batches after it. No schema is needed.
+  - **Over a budget,** expire the oldest targets of the subscription (`ix_webhook_targets_sub`) or of the space
+    (`ix_webhook_targets_space`, only with `state = 'waiting'` written in the query). For a source,
+    `GetLargestWebhookBacklogOfSource` names the subscription to take them from.
 - **GL-T6 (API, CLI).** Grants under `/webhook-sources/{id}/grants`. `include_confidential` is set like other subscription
   settings and audited. Secrets are read from standard input or a file, never an argument; one is returned only once, when
   SpaceMan generated it.
+  - **Deleting a source or a space with many deliveries** in one statement holds the only writer for seconds (4.6 s for
+    200,000 deliveries). Disable the source, delete its deliveries in batches of about 1,000 in their own transactions, then
+    the source or the space. `ix_webhook_deliveries_source` serves the batches.
+  - The list of events that matched no grant reads `ix_webhook_deliveries_unmatched`: write `unmatched = 1` in the query, not a
+    parameter, or SQLite cannot use it.
 - **GL-T7 (templates).** All take the variables `repository`, `owner` (top-level group), `group` (path prefix) and
   `exclude_author`. Default actions, urgency and flags:
 
@@ -10467,6 +10487,8 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   grants: the operator guide says to review grants and rotate after one, and LIMITATIONS records both, with the lost bodies
   and bursts of GL-T4. The guide also covers decision 11, the mode change, resending and overlapping group and project
   webhooks.
+  Housekeeping also clears stored bodies that no target waits for (`ix_webhook_deliveries_stored`), as a second line behind
+  GL-T5, and deletes in batches as in GL-T6.
 - **GL-T10 (real check).** Also record what GitLab's UI does with a signing token (decision 5), and which deliveries it
   logs.
 - **GL-T11 (waits).** `internal/eventwaits`, `internal/agenttools`; the migration and keys of decisions 10 and 13.

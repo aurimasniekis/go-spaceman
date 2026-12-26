@@ -1,55 +1,15 @@
--- 0086_webhook_sources: webhook sources, a second kind of event connection, for GitLab events (ADR-0129, planned: no
--- service or endpoint uses these tables yet).
---
--- event_connections is rebuilt to allow the kind 'gitlab_webhook' (SQLite cannot alter a CHECK constraint) and gets an
--- owning space: NULL is the installation, which owns every existing connection. event_subscriptions references it and
--- has child tables that cascade, so foreign keys are off while the table is replaced, as in 0025 and 0080. The writer
--- pool has one connection, so the foreign-key pragma below applies to the statements that follow.
+-- 0087_webhook_sources: what the webhook sources of 0086 need besides their connection (ADR-0129, planned: no service or
+-- endpoint uses these tables yet). An ordinary migration: goose commits it together with its version row.
 --
 -- webhook_sources             what only a webhook source has: its endpoint, authentication mode and sealed secrets.
 -- webhook_grants              the projects and groups of an installation source that a space may see. No row, no event.
 -- webhook_deliveries          one row per accepted message, committed before the sender gets its 200; kept 30 days.
 -- webhook_delivery_targets    one row per message and subscription: each subscription has its own position and retries.
+-- webhook_backlogs            running totals of the waiting targets, for the budgets.
 -- event_subscriptions.include_confidential
 --                             off for every existing subscription; ingestion is to enforce it (decision 8).
 
--- +goose NO TRANSACTION
 -- +goose Up
-PRAGMA foreign_keys = OFF;
-
-BEGIN;
-
-CREATE TABLE event_connections_new (
-  id          TEXT PRIMARY KEY,
-  name        TEXT NOT NULL UNIQUE,
-  kind        TEXT NOT NULL CHECK (kind IN ('pulse', 'gitlab_webhook')),
-  -- pulse: the NATS address. gitlab_webhook: the address of the GitLab the events come from.
-  url         TEXT NOT NULL,
-  -- pulse: .creds content sealed with the keyring (purpose credential); never returned by the API. gitlab_webhook: empty,
-  -- its secrets are in webhook_sources.
-  creds_enc   BLOB NOT NULL,
-  client_id   TEXT NOT NULL,
-  ca_pem      TEXT NOT NULL DEFAULT '',
-  stream      TEXT NOT NULL DEFAULT 'EVENTS',
-  enabled     INTEGER NOT NULL DEFAULT 1,
-  version     INTEGER NOT NULL DEFAULT 1,
-  created_at  INTEGER NOT NULL,
-  created_by  TEXT NOT NULL,
-  updated_at  INTEGER NOT NULL,
-  -- The space that owns a webhook source, which goes with the space. NULL: the installation. Pulse connections are
-  -- always the installation's.
-  space_id    TEXT REFERENCES spaces (id) ON DELETE CASCADE,
-  CHECK (space_id IS NULL OR kind = 'gitlab_webhook')
-) STRICT, WITHOUT ROWID;
-
-INSERT INTO event_connections_new (id, name, kind, url, creds_enc, client_id, ca_pem, stream, enabled, version, created_at, created_by, updated_at)
-SELECT id, name, kind, url, creds_enc, client_id, ca_pem, stream, enabled, version, created_at, created_by, updated_at FROM event_connections;
-
-DROP TABLE event_connections;
-ALTER TABLE event_connections_new RENAME TO event_connections;
-
-CREATE INDEX ix_event_connections_space ON event_connections (space_id) WHERE space_id IS NOT NULL;
-
 CREATE TABLE webhook_sources (
   connection_id          TEXT PRIMARY KEY REFERENCES event_connections (id) ON DELETE CASCADE,
   -- The unguessable part of the endpoint's path.
@@ -68,6 +28,8 @@ CREATE TABLE webhook_sources (
   allowed_addresses_json TEXT NOT NULL DEFAULT '[]',
   -- The last verified event; NULL while the source waits for its first one.
   last_event_at          INTEGER,
+  -- The size of the stored bodies of its messages, kept by the triggers below: the total over all sources has a limit.
+  stored_bytes           INTEGER NOT NULL DEFAULT 0,
   CHECK ((previous_secret_enc IS NULL) = (previous_secret_until IS NULL))
 ) STRICT, WITHOUT ROWID;
 
@@ -109,23 +71,26 @@ CREATE TABLE webhook_deliveries (
   -- 1: no grant covered the event when it was received (listed for installation administrators only).
   unmatched     INTEGER NOT NULL DEFAULT 0 CHECK (unmatched IN (0, 1)),
   received_at   INTEGER NOT NULL,
+  -- The size of the stored body, so 0 once it has gone.
   body_bytes    INTEGER NOT NULL DEFAULT 0,
   -- The cleaned event; NULL once every target is finished, or when there is none.
   body          BLOB,
   UNIQUE (connection_id, id_kind, message_id),
   CHECK ((id_kind = 'body_hash') = (message_id IS NULL)),
-  CHECK ((id_kind = 'body_hash') = (body_hash IS NOT NULL))
+  CHECK ((id_kind = 'body_hash') = (body_hash IS NOT NULL)),
+  CHECK (body_bytes = coalesce(length(body), 0))
 ) STRICT;
 
 CREATE INDEX ix_webhook_deliveries_hash ON webhook_deliveries (connection_id, body_hash, received_at) WHERE body_hash IS NOT NULL;
 CREATE INDEX ix_webhook_deliveries_source ON webhook_deliveries (connection_id, received_at DESC);
 CREATE INDEX ix_webhook_deliveries_received ON webhook_deliveries (received_at);
-CREATE INDEX ix_webhook_deliveries_stored ON webhook_deliveries (body_bytes) WHERE body IS NOT NULL;
+CREATE INDEX ix_webhook_deliveries_unmatched ON webhook_deliveries (connection_id, received_at DESC) WHERE unmatched = 1;
+CREATE INDEX ix_webhook_deliveries_stored ON webhook_deliveries (received_at) WHERE body IS NOT NULL;
 
 CREATE TABLE webhook_delivery_targets (
   delivery_id     TEXT NOT NULL REFERENCES webhook_deliveries (id) ON DELETE CASCADE,
   subscription_id TEXT NOT NULL REFERENCES event_subscriptions (id) ON DELETE CASCADE,
-  -- Copies for the budgets per source and space; they never change for a subscription.
+  -- Copies for the budgets per source and space. Like the subscription, they never change.
   connection_id   TEXT NOT NULL,
   space_id        TEXT NOT NULL,
   state           TEXT NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting', 'done', 'expired')),
@@ -141,14 +106,74 @@ CREATE TABLE webhook_delivery_targets (
 ) STRICT, WITHOUT ROWID;
 
 CREATE INDEX ix_webhook_targets_sub ON webhook_delivery_targets (subscription_id, state, queued_at, body_bytes);
-CREATE INDEX ix_webhook_targets_budget ON webhook_delivery_targets (connection_id, space_id, subscription_id, body_bytes) WHERE state = 'waiting';
-CREATE INDEX ix_webhook_targets_space ON webhook_delivery_targets (space_id, subscription_id, body_bytes) WHERE state = 'waiting';
+-- A space's oldest waiting targets, which expire first when it is over its budget.
+CREATE INDEX ix_webhook_targets_space ON webhook_delivery_targets (space_id, queued_at) WHERE state = 'waiting';
+
+-- What waits per subscription. The budgets of a space and of a source are sums over its few rows, so checking them does
+-- not get slower with the number of waiting messages.
+CREATE TABLE webhook_backlogs (
+  subscription_id TEXT PRIMARY KEY REFERENCES event_subscriptions (id) ON DELETE CASCADE,
+  connection_id   TEXT NOT NULL,
+  space_id        TEXT NOT NULL,
+  events          INTEGER NOT NULL,
+  body_bytes      INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+
+-- Triggers keep the two totals exact, because targets and deliveries also go by cascade, without a query of ours. A
+-- migration that rebuilds one of these tables has to create its triggers again, and REPLACE on them would skip the delete
+-- triggers.
+-- +goose StatementBegin
+CREATE TRIGGER tr_webhook_targets_insert AFTER INSERT ON webhook_delivery_targets WHEN NEW.state = 'waiting'
+BEGIN
+  INSERT INTO webhook_backlogs (subscription_id, connection_id, space_id, events, body_bytes)
+  VALUES (NEW.subscription_id, NEW.connection_id, NEW.space_id, 1, NEW.body_bytes)
+  ON CONFLICT (subscription_id) DO UPDATE SET events = events + 1, body_bytes = body_bytes + excluded.body_bytes;
+END;
+-- +goose StatementEnd
+
+-- An expired target can wait again, with another body.
+-- +goose StatementBegin
+CREATE TRIGGER tr_webhook_targets_update AFTER UPDATE OF state, body_bytes ON webhook_delivery_targets
+WHEN OLD.state = 'waiting' OR NEW.state = 'waiting'
+BEGIN
+  INSERT INTO webhook_backlogs (subscription_id, connection_id, space_id, events, body_bytes)
+  VALUES (NEW.subscription_id, NEW.connection_id, NEW.space_id, 0, 0)
+  ON CONFLICT (subscription_id) DO NOTHING;
+  UPDATE webhook_backlogs SET events = events + (NEW.state = 'waiting') - (OLD.state = 'waiting'),
+    body_bytes = body_bytes + iif(NEW.state = 'waiting', NEW.body_bytes, 0) - iif(OLD.state = 'waiting', OLD.body_bytes, 0)
+  WHERE subscription_id = NEW.subscription_id;
+END;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE TRIGGER tr_webhook_targets_delete AFTER DELETE ON webhook_delivery_targets WHEN OLD.state = 'waiting'
+BEGIN
+  UPDATE webhook_backlogs SET events = events - 1, body_bytes = body_bytes - OLD.body_bytes WHERE subscription_id = OLD.subscription_id;
+END;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE TRIGGER tr_webhook_deliveries_insert AFTER INSERT ON webhook_deliveries WHEN NEW.body_bytes > 0
+BEGIN
+  UPDATE webhook_sources SET stored_bytes = stored_bytes + NEW.body_bytes WHERE connection_id = NEW.connection_id;
+END;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE TRIGGER tr_webhook_deliveries_update AFTER UPDATE OF body_bytes ON webhook_deliveries WHEN NEW.body_bytes <> OLD.body_bytes
+BEGIN
+  UPDATE webhook_sources SET stored_bytes = stored_bytes + NEW.body_bytes - OLD.body_bytes WHERE connection_id = NEW.connection_id;
+END;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE TRIGGER tr_webhook_deliveries_delete AFTER DELETE ON webhook_deliveries WHEN OLD.body_bytes > 0
+BEGIN
+  UPDATE webhook_sources SET stored_bytes = stored_bytes - OLD.body_bytes WHERE connection_id = OLD.connection_id;
+END;
+-- +goose StatementEnd
 
 ALTER TABLE event_subscriptions ADD COLUMN include_confidential INTEGER NOT NULL DEFAULT 0 CHECK (include_confidential IN (0, 1));
-
-COMMIT;
-
-PRAGMA foreign_keys = ON;
 
 -- +goose Down
 SELECT 'forward-only migrations: restore the pre-migration snapshot instead';

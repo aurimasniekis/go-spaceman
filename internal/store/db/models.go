@@ -1935,6 +1935,14 @@ type WebSession struct {
 	DisplayID         string
 }
 
+type WebhookBacklog struct {
+	SubscriptionID string
+	ConnectionID   string
+	SpaceID        string
+	Events         int64
+	BodyBytes      int64
+}
+
 type WebhookDelivery struct {
 	ID           string
 	ConnectionID string
@@ -1989,6 +1997,7 @@ type WebhookSource struct {
 	AllowedProjectsJson  string
 	AllowedAddressesJson string
 	LastEventAt          sql.NullInt64
+	StoredBytes          int64
 }
 
 type XspacePeer struct {

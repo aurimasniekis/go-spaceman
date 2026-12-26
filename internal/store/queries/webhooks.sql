@@ -79,3 +79,29 @@ SELECT * FROM webhook_grants WHERE connection_id = ? AND space_id = ? ORDER BY p
 
 -- name: DeleteWebhookGrant :execrows
 DELETE FROM webhook_grants WHERE id = ? AND connection_id = ?;
+
+-- The budgets (decision 6). Triggers keep webhook_backlogs and stored_bytes, so nothing else writes them.
+-- name: GetWebhookBacklog :one
+SELECT CAST(coalesce(sum(events), 0) AS INTEGER) AS events, CAST(coalesce(sum(body_bytes), 0) AS INTEGER) AS body_bytes
+FROM webhook_backlogs WHERE subscription_id = ?;
+
+-- name: GetWebhookBacklogOfSpace :one
+SELECT CAST(coalesce(sum(events), 0) AS INTEGER) AS events, CAST(coalesce(sum(body_bytes), 0) AS INTEGER) AS body_bytes
+FROM webhook_backlogs WHERE space_id = ?;
+
+-- name: GetWebhookBacklogOfSource :one
+SELECT CAST(coalesce(sum(events), 0) AS INTEGER) AS events, CAST(coalesce(sum(body_bytes), 0) AS INTEGER) AS body_bytes
+FROM webhook_backlogs WHERE connection_id = ?;
+
+-- Whose oldest targets expire when a source is over its budget: the space holding the most of the source, then the
+-- subscription holding the most of the source in that space.
+-- name: GetLargestWebhookBacklogOfSource :one
+SELECT b.subscription_id, b.space_id, b.events, b.body_bytes FROM webhook_backlogs b
+WHERE b.connection_id = sqlc.arg(connection_id) AND b.events > 0 AND b.space_id = (
+  SELECT m.space_id FROM webhook_backlogs m WHERE m.connection_id = sqlc.arg(connection_id) AND m.events > 0
+  GROUP BY m.space_id ORDER BY sum(m.body_bytes) DESC, m.space_id LIMIT 1)
+ORDER BY b.body_bytes DESC, b.subscription_id LIMIT 1;
+
+-- The bodies stored for all sources; above the limit the endpoint answers 503.
+-- name: GetWebhookStoredBytes :one
+SELECT CAST(coalesce(sum(stored_bytes), 0) AS INTEGER) FROM webhook_sources;
