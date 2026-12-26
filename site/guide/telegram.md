@@ -137,7 +137,8 @@ Pages:
 - **Overview**: needs-attention count, active runs and spaces.
 - **Space overview** and **Needs you**: the forms for every human-action type, with inbox cards and **View diagram** for
   Mermaid.
-- **Inbox**, with images shown inline and attachments as one-time download links.
+- **Inbox**, with images shown inline (tap one to [open it large](/guide/inbox#attachments)) and attachments as
+  one-time download links.
 - **Queue**: the same list as the bot, drag to reorder, the task sheet, and **New task** (operators). A read-only
   **Next** card shows what the queue picks next, without recording the decision.
 - **Runs** and a run's page. With the space's `terminal_watch` on, the run page shows the run's **live terminal,

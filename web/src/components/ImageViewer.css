@@ -1,0 +1,71 @@
+/* The dialog is as large as the window allows; the image takes what the name and the buttons leave. */
+.sm-viewer {
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - var(--modal-y-offset, 5dvh) * 2);
+}
+
+.sm-viewer[data-full-screen] {
+  height: 100dvh;
+}
+
+.sm-viewer-header {
+  flex: none;
+}
+
+.sm-viewer-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sm-viewer-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--mantine-spacing-xs);
+  min-height: 0;
+}
+
+.sm-viewer-stage {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.sm-viewer-stage[data-zoomed] {
+  overflow: auto;
+}
+
+/* margin: auto centres the image and, unlike justify-content, keeps all of a larger one reachable by scrolling. */
+.sm-viewer-stage > img {
+  margin: auto;
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.sm-viewer-stage > img[data-zoomable] {
+  cursor: zoom-in;
+}
+
+.sm-viewer-stage[data-zoomed] > img {
+  flex: none;
+  max-width: none;
+  max-height: none;
+  cursor: zoom-out;
+}
+
+/* The buttons that open the viewer. */
+.sm-preview {
+  display: block;
+  width: 100%;
+  border-radius: var(--mantine-radius-sm);
+  cursor: zoom-in;
+}
+
+.sm-markdown img[role='button'] {
+  cursor: zoom-in;
+}

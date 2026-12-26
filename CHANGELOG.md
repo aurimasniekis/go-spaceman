@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Added
+
+- **Attached images open large.** Clicking an image, in an attachment list or in a text, opens it in a viewer: fitted to
+  the window or at actual size with scrolling, with previous and next, **Open in new tab** and **Download**. Until now
+  only downloading it showed it at full size. In the Telegram Mini App the viewer has no **Open in new tab**.
+
 ### Security
 
 - **Hardening of the node's Git calls around submodules (security-relevant).** The node no longer runs Git inside a
