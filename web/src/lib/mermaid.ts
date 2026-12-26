@@ -6,7 +6,7 @@
  */
 import DOMPurify from 'dompurify'
 import mermaid, { type MermaidConfig } from 'mermaid'
-import { diagramStatements, MARKDOWN_LIMITS } from '@/lib/markdown'
+import { diagramNesting, diagramStatements, groupNesting, MARKDOWN_LIMITS } from '@/lib/markdown'
 import { lightOwl, nightOwl } from '@/theme/nightowl'
 
 export type Scheme = 'light' | 'dark'
@@ -34,17 +34,56 @@ const C4_ELEMENTS = [
 ]
 const PAINT_KEYS = ['linkColor', ...C4_ELEMENTS.flatMap((e) => [`${e}_bg_color`, `${e}_border_color`])]
 
-// Statements whose arguments mermaid applies as CSS, which dompurifyConfig never sees: to the end of the line, and for
-// C4's (their arguments can span lines) to the end of the diagram.
-const STYLE_STATEMENT = /(?:^|[\n\r;{}])\s*(?:style|classDef|linkStyle|todayMarker)\s[^\n\r]*/gi
-const C4_STYLE = /Update\w*Style[\s\S]*/i
-
+// Characters and comments that don't end a name in a value.
+const DROPPED = String.raw`(?:[;,]|!important|/\*(?:[^*]|\*(?!/))*\*/)*`
+const word = (name: string) => Array.from(name).join(DROPPED)
 /**
- * Whether CSS could fetch something: any url() other than a reference to an element of the same document, the other
- * functions and at-rules that take an address, or an escape that could spell one of them.
+ * The CSS functions that take the address of a resource (filter() takes one as a string; what else it takes is one of the
+ * others), and @import. A function's name stands directly before its bracket: with a space between them CSS sees no
+ * function (the same in Chromium, Firefox and WebKit), so "image (logo)" is ordinary text.
  */
+const RESOURCE = new RegExp(
+  [
+    String.raw`(?:^|[^\w-])(?:-[a-z]+-)?(?:${['url', 'src', 'image', 'image-set', 'image-rect', 'cross-fade'].map(word).join('|')})${DROPPED}\(`,
+    String.raw`(?:^|[^\w-])${word('filter')}${DROPPED}\(\s*["']`,
+    String.raw`${word('@import')}(?![\w-])`,
+  ].join('|'),
+  'i',
+)
+
+const char = (code: number) => (code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '�')
+/** The named character references that matter to CSS. */
+const ENTITIES = new Map(Object.entries({ lpar: '(', commat: '@', bsol: '\\', sol: '/', ast: '*', midast: '*', quot: '"', apos: "'", num: '#', amp: '&', semi: ';', comma: ',' }))
+
+/** CSS escapes as the characters they stand for. */
+const decodeCSS = (s: string) => s.replace(/\\(?:([\da-f]{1,6})(?:\r\n|\s)?|([^\n\r\f]))/gi, (_, hex?: string, c?: string) => (hex ? char(parseInt(hex, 16)) : c!))
+
+/** HTML character references and mermaid's entity codes (#40; or #lpar;, also in the form mermaid holds them while it renders). */
+const decodeEntities = (s: string) =>
+  s
+    .replace(/&#(?:x([\da-f]+)|(\d+));?/gi, (_, hex?: string, dec?: string) => char(hex ? parseInt(hex, 16) : parseInt(dec!, 10)))
+    .replace(/(?:&|#|ﬂ°°?)(\w+)(?:;|¶ß)/g, (m, code: string) => (/^\d+$/.test(code) ? char(parseInt(code, 10)) : (ENTITIES.get(code.toLowerCase()) ?? m)))
+
+/** Whether a text names a resource in CSS, as it is written or once its escapes and entity codes are decoded. */
+export function namesResource(text: string): boolean {
+  for (let i = 0; i < 4; i++) {
+    if (RESOURCE.test(text) || RESOURCE.test(decodeCSS(text))) return true
+    const decoded = decodeEntities(text)
+    if (decoded === text) return false
+    text = decoded
+  }
+  return true // Encoded again and again, which nothing ordinary is.
+}
+
+/** Whether a finished style could fetch something: it names a resource outside the diagram, or holds an escape. */
 function cssFetches(css: string): boolean {
-  return /url\s*\(|image-set\s*\(|image\s*\(|src\s*\(|@import|\\/i.test(css.replace(/url\(\s*(["']?)#[\w.:-]*\1\s*\)/gi, ''))
+  return css.includes('\\') || namesResource(css.replace(/url\(\s*(["']?)#[\w.:-]*\1\s*\)/gi, ''))
+}
+
+/** The strings anywhere in a parsed configuration. */
+function strings(value: unknown): string[] {
+  if (typeof value === 'string') return [value]
+  return value && typeof value === 'object' ? Object.values(value).flatMap(strings) : []
 }
 
 // Attributes whose value is read as CSS.
@@ -110,31 +149,61 @@ function sanitizeSVG(svg: string): string {
   })
 }
 
-/** The parts of mermaid's parsed diagrams that name an image (flowchart shapes, sequence actors). */
-interface ImageSources {
+interface Block {
+  children?: Block[]
+}
+
+/**
+ * The parts of mermaid's parsed diagrams that name an image (flowchart shapes, sequence actors) or are slow to nest
+ * (blocks, architecture groups).
+ */
+interface ParsedDiagram {
   getVertices?: () => Map<string, { img?: unknown }>
   getActors?: () => { values: () => Iterable<unknown> }
+  getBlocks?: () => Block[]
+  getGroups?: () => { id: string; in?: string }[]
+}
+
+function parsedNesting(db: ParsedDiagram): number {
+  let blocks = 0
+  const inside = (level: Block[]) => level.flatMap((b) => b.children ?? [])
+  for (let level = inside(db.getBlocks?.() ?? []); level.length; level = inside(level)) blocks++
+  const groups = (db.getGroups?.() ?? []).flatMap((g): [string, string][] => (g.in ? [[g.id, g.in]] : []))
+  return Math.max(blocks, groupNesting(new Map(groups)))
+}
+
+function checkNesting(levels: number) {
+  if (levels > MARKDOWN_LIMITS.diagramNesting) throw new Error(`The diagram nests more than ${MARKDOWN_LIMITS.diagramNesting} levels.`)
+}
+
+function checkResources(texts: string[]) {
+  if (texts.some(namesResource)) throw new Error('Styles that load a resource are not supported in diagrams here.')
 }
 
 /**
  * Refuses the diagram features that would fetch a resource and that dompurifyConfig doesn't govern; the view then shows
- * the reason and the source. It looks at what mermaid parsed (after it dropped comments and directives).
+ * the reason and the source. One rule covers styles wherever a diagram type takes them: the source names no resource in
+ * CSS, nor does what mermaid reads from it (its text without comments and directives, its decoded configuration).
  */
 async function checkFeatures(source: string): Promise<void> {
+  checkResources([source])
+  // Also puts the diagram's configuration in effect for the parse below, as render does.
+  const { config } = await mermaid.parse(source)
   const diagram = await mermaid.mermaidAPI.getDiagramFromText(source)
-  const db = diagram.db as ImageSources
+  checkResources([diagram.text, ...strings(config)])
+  const db = diagram.db as ParsedDiagram
+  checkNesting(parsedNesting(db))
   if (Array.from(db.getVertices?.().values() ?? []).some((v) => v.img)) throw new Error('Image shapes are not supported in diagrams here.')
   // An icon starting with @ names a symbol of the diagram itself.
   const actors = Array.from(db.getActors?.().values() ?? [])
   const icons = actors.map((a) => (a as { properties?: { icon?: unknown } }).properties?.icon)
   if (icons.some((i) => i && !String(i).trim().startsWith('@'))) throw new Error('Actor icons from an address are not supported in diagrams here.')
-  const styles = [...(diagram.text.match(STYLE_STATEMENT) ?? []), ...(diagram.text.match(C4_STYLE) ?? [])]
-  if (styles.some(cssFetches)) throw new Error('Styles that load a resource are not supported in diagrams here.')
 }
 
 async function render(source: string, scheme: Scheme): Promise<string> {
   if (source.length > MARKDOWN_LIMITS.diagramSource) throw new Error(`The diagram is longer than ${MARKDOWN_LIMITS.diagramSource} characters.`)
   if (diagramStatements(source) > MARKDOWN_LIMITS.diagramStatements) throw new Error(`The diagram has more than ${MARKDOWN_LIMITS.diagramStatements} statements.`)
+  checkNesting(diagramNesting(source))
   const id = `sm-mermaid-${++seq}`
   mermaid.initialize(mermaidConfig(scheme))
   await checkFeatures(source)

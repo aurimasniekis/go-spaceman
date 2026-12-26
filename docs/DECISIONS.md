@@ -4651,7 +4651,8 @@
     2026-11-14), a render costs about 2.5-5 ms per node for flowcharts, class, state, ER and block diagrams and more for
     mind maps (50 nodes about 0.7 s, 100 about 1.4 s). So: a diagram has at most 500 statements (lines, `;` and `&`
     separated parts) and a body's diagrams at most 25,000 characters of source in all; a diagram over either renders
-    as its source with the reason. A diagram of at most 50 statements and 2,500 characters renders on its own when
+    as its source with the reason (amended: so does one whose blocks, groups or loops nest more than 10 levels). A
+    diagram of at most 50 statements and 2,500 characters renders on its own when
     near the viewport; a larger one shows a "Render diagram" button and renders only when clicked.
     `e2e/ui-markdown-diagrams.spec.ts` renders the slowest kinds at the automatic limit and checks that no long task
     runs 1 s or more (amended: the product target stays about 1 s per diagram; the e2e bound is 1.2× that, 1.2 s, as load

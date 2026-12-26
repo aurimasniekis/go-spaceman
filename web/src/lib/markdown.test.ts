@@ -1,4 +1,4 @@
-import { diagramStatements, limitNesting, planDiagrams, referenceAttachments, referencedAttachments, renderMarkdown, resolveAttachments } from './markdown'
+import { diagramNesting, diagramStatements, limitNesting, planDiagrams, referenceAttachments, referencedAttachments, renderMarkdown, resolveAttachments } from './markdown'
 
 const id = 'att_01m6e3fshfe1d8efqs2sd4hyma'
 
@@ -194,6 +194,32 @@ describe('hostile input', () => {
     const long = 'graph TD\nA["' + 'x'.repeat(9000) + '"]'
     expect(planDiagrams([long, long, long, nodes(3)]).map((p) => p.render)).toEqual(['click', 'click', 'never', 'auto'])
     expect(planDiagrams(Array.from({ length: 21 }, () => nodes(2)))[20]).toMatchObject({ render: 'never' })
+  })
+
+  it('limits how deep a diagram nests', () => {
+    const nest = (head: string, open: string, close: string, n: number) => [head, ...Array.from({ length: n }, (_, i) => open.replace('#', String(i))), 'a', ...Array.from({ length: n }, () => close)].join('\n')
+    for (const [head, open, close] of [
+      ['block-beta', 'block', 'end'], ['block-beta', 'block:b#["x"]', 'end'], ['flowchart TD', 'subgraph s#', 'end'], ['stateDiagram-v2', 'state s# {', '}'],
+      ['classDiagram', 'namespace n# {', '}'], ['C4Context', 'Boundary(b#, "b") {', '}'], ['sequenceDiagram', 'loop x', 'end'], ['sequenceDiagram', 'rect rgb(1, 2, 3)', 'end'],
+    ]) {
+      expect(diagramNesting(nest(head, open, close, 3))).toBe(3)
+      expect(planDiagrams([nest(head, open, close, 10)])).toEqual([{ render: 'auto' }])
+      expect(planDiagrams([nest(head, open, close, 11)])[0]).toMatchObject({ render: 'never', reason: expect.stringMatching(/more than 10 levels/) })
+    }
+    const groups = (n: number) => 'architecture-beta\n' + Array.from({ length: n }, (_, i) => `group g${i}(cloud)[G]${i ? ` in g${i - 1}` : ''}`).join('\n')
+    expect(diagramNesting(groups(10))).toBe(10)
+    expect(planDiagrams([groups(11)])[0]).toMatchObject({ render: 'never' })
+    expect(planDiagrams(['architecture-beta\ngroup a(cloud)[A] in b\ngroup b(cloud)[B] in a'])[0]).toMatchObject({ render: 'never' })
+  })
+
+  it('counts levels, not blocks side by side', () => {
+    const side = (head: string, part: string) => diagramNesting([head, ...Array.from({ length: 20 }, () => part)].join('\n'))
+    expect(side('block-beta', 'block:g["a block"]\n x\nend')).toBe(1)
+    expect(side('flowchart LR', 'subgraph s\n a\nend')).toBe(1)
+    expect(side('sequenceDiagram', 'alt x\n A->>B: loop\nelse y\n box->>B: x\nend')).toBe(1)
+    expect(side('stateDiagram-v2', 'state s {\n a\n}\nnote right of a\n x\nend note')).toBe(1)
+    expect(side('erDiagram', 'A {\n string x\n}')).toBe(1)
+    expect(side('flowchart LR', 'box --> block')).toBe(0)
   })
 
   it('renders a huge body and a huge diagram as text', () => {

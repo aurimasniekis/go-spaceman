@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { type Browser, expect, test } from '@playwright/test'
 
 import { open, seedItem } from './markdown'
 
@@ -26,33 +26,74 @@ const rendered = [
     `<input type=image src=${u('input')}>`,
     `<picture><source srcset=${u('picture')}><img></picture>`,
     `<table background=${u('table')}><tr><td background=${u('cell')}>x</td></tr></table>`,
-    `<span style='display:block;width:9px;height:9px;background-image:${css('style')}'>x</span>`,
-    `<span style='display:block;width:9px;height:9px;background-image:u\\72l(${u('escape')})'>x</span>`,
     `<svg width=9 height=9><image href=${u('svg-image')} width=9 height=9 /></svg>`,
-    `<svg width=9 height=9><filter id=f><feImage href=${u('fe-image')} /></filter><rect width=9 height=9 filter='url(#f)'/></svg>`,
   ),
   `sequenceDiagram\n A->>B: <img src=${u('message')}>\n Note over A: <img src=${u('note')}>`,
   `classDiagram\n class A["<img src=${u('class')}>"]`,
   init({ dompurifyConfig: { FORBID_TAGS: [], FORBID_ATTR: [] } }, flow(`<img src=${u('override')}>`)),
-  init({ c4: { person_bg_color: css('c4-fill.svg#a'), person_border_color: css('c4-border.svg#a') } }, 'C4Context\n Person(a, "A")'),
-  init({ sankey: { linkColor: css('sankey.svg#a') } }, 'sankey-beta\n a,b,1'),
 ]
 
+const NAMED = 'Styles that load a resource are not supported'
 /** Diagrams that are refused, with the reason shown above their source. */
 const refused: [string, string][] = [
+  [flow(`<span style='display:block;width:9px;height:9px;background-image:${css('style')}'>x</span>`), NAMED],
+  [flow(`<span style='display:block;width:9px;height:9px;background-image:u\\72l(${u('escape')})'>x</span>`), NAMED],
+  [flow(`<svg width=9 height=9><filter id=f><feImage href=${u('fe-image')} /></filter><rect width=9 height=9 filter='url(#f)'/></svg>`), NAMED],
+  [init({ c4: { person_bg_color: css('c4-fill.svg#a'), person_border_color: css('c4-border.svg#a') } }, 'C4Context\n Person(a, "A")'), NAMED],
+  [init({ sankey: { linkColor: css('sankey.svg#a') } }, 'sankey-beta\n a,b,1'), NAMED],
   [`flowchart LR\n A@{ img: "${u('image-shape')}", h: 20 } --> B`, 'Image shapes are not supported'],
   [`sequenceDiagram\n participant A\n properties A: {"icon": "${u('actor-icon')}"}\n A->>A: x`, 'Actor icons from an address are not supported'],
-  [`block-beta\n a\n style a background-image:${css('block-style')}`, 'Styles that load a resource are not supported'],
-  [`stateDiagram-v2\n classDef c background-image:${css('state-class')}\n [*] --> a:::c`, 'Styles that load a resource are not supported'],
-  [`C4Context\n Person(a, "A")\n UpdateElementStyle(a, $borderColor="${css('c4-style.svg#a')}")`, 'Styles that load a resource are not supported'],
+  [`block-beta\n a\n style a background-image:${css('block-style')}`, NAMED],
+  [`stateDiagram-v2\n classDef c background-image:${css('state-class')}\n [*] --> a:::c`, NAMED],
+  [`C4Context\n Person(a, "A")\n UpdateElementStyle(a, $borderColor="${css('c4-style.svg#a')}")`, NAMED],
 ]
 
 const formatted = flow("<b>bold</b><br/><span style='color:rgb(255, 0, 0)'>red</span>", '`**markdown bold**`')
 
-test('drawing hostile diagrams requests nothing they name', async ({ browser }) => {
-  test.setTimeout(180_000)
-  const sources = [...rendered, formatted, ...refused.map(([src]) => src)]
-  const { base, state, sp, item } = await seedItem(browser, 'hardening', 'Diagram hardening', () =>
+/** Styles that name a resource, wherever a diagram type takes them; one probe each. */
+const fill = (name: string) => css(`${name}.svg#a`)
+const styles: [string, string][] = [
+  ['c4-context', `C4Context\n Person(a, "A", "d", $bgColor="${fill('c4-context')}")`],
+  ['c4-container', `C4Container\n ContainerDb(a, "A", "t", "d", $borderColor="${fill('c4-container')}")`],
+  ['c4-component', `C4Component\n ContainerDb(a, "A", "t", "d", $bgColor="${fill('c4-component')}")`],
+  ['c4-dynamic', `C4Dynamic\n Person(a, "A", "d", $bgColor="${fill('c4-dynamic')}")`],
+  ['c4-deployment', `C4Deployment\n ContainerDb(a, "A", "t", "d", $bgColor="${fill('c4-deployment')}")`],
+  ['c4-font', `C4Context\n Person(a, "A", "d", $fontColor="${fill('c4-font')}")`],
+  ['c4-escape', `C4Context\n Person(a, "A", "d", $bgColor="u\\72l(${u('c4-escape.svg#a')})")`],
+  ['block-style', `block-beta\n a style a fill:${fill('block-style')}`],
+  ['block-class', `block-beta\n a classDef c fill:${fill('block-class')}\n class a c`],
+  ['block-lines', `block-beta\n a\n classDef c\n fill:${fill('block-lines')}\n class a c`],
+  ['block-set', `block-beta\n a style a background-image:image-set('${u('block-set')}' 1x)`],
+  ['state-style', `stateDiagram-v2\n A style A fill:${fill('state-style')}`],
+  ['state-lines', `stateDiagram-v2\n A\n classDef c\n fill:${fill('state-lines')}\n class A c`],
+  ['state1-style', `stateDiagram\n A style A fill:${fill('state1-style')}`],
+  ['state1-lines', `stateDiagram\n A\n classDef c\n fill:${fill('state1-lines')}\n class A c`],
+  ['state-parts', `stateDiagram-v2\n A\n style A fill:ur;l(${u('state-parts.svg#a')})`],
+  ['state-property', `stateDiagram-v2\n classDef c --x:u/**/rl(${u('state-property.svg#a')}),fill:var(--x)\n [*] --> A:::c`],
+  ['c4-directive', `C4Context\n Person(a, "A", "d", $bgColor="u%%{x:y}%%rl(${u('c4-directive.svg#a')})")`],
+]
+/** On a page of its own. */
+const rectangle: [string, string][] = [
+  ['sequence-rect', `sequenceDiagram\n participant A\n links A: {"Docs": "https://example.com/"}\n rect ${css('sequence-rect')}\n A->>A: x\n end`],
+]
+
+/** Ordinary diagrams with words the rule above looks for. */
+const ordinary = [
+  'flowchart LR\n A["x\n style image (jpg)"] --> B["url (cached), curl(1)"]\n style A fill:#ffeeee,stroke:#333333',
+  'C4Context\n Person(a, "A", "C:\\temp and image (jpg)")\n UpdateElementStyle(a, $bgColor="#cc0000")\n Person(b, "back\\slash")',
+  'stateDiagram-v2\n classDef bad fill:#ff0000,color:white\n A --> B: src (main)\n class B bad',
+  `block-beta\n${'block\n'.repeat(10)}a["deep"]\n${'end\n'.repeat(10)}`,
+]
+/** Nested deeper than drawn; the last one only as mermaid reads it. */
+const nested = [
+  `block-beta\n${'block\n'.repeat(24)}a\n${'end\n'.repeat(24)}`,
+  `architecture-beta\n${Array.from({ length: 24 }, (_, i) => `group g${i}(cloud)[G]${i ? ` in g${i - 1}` : ''}`).join('\n')}`,
+  `block-beta\n${Array.from({ length: 11 }, (_, i) => `block b${i}["\nend\n"]`).join('\n')}\n${'end\n'.repeat(11)}`,
+]
+
+/** Opens an item with the diagrams, draws each and returns their figures and the probes requested meanwhile. */
+async function draw(browser: Browser, name: string, sources: string[]) {
+  const { base, state, sp, item } = await seedItem(browser, name, 'Diagram hardening', () =>
     sources.map((s, i) => `### Diagram ${i}\n\n\`\`\`mermaid\n${s}\n\`\`\``).join('\n\n'))
   const ctx = await browser.newContext({ baseURL: base, storageState: state, viewport: { width: 1280, height: 900 } })
   const page = await ctx.newPage()
@@ -70,6 +111,12 @@ test('drawing hostile diagrams requests nothing they name', async ({ browser }) 
     await expect(figs.nth(i)).toHaveAttribute('data-state', /rendered|error/, { timeout: 30_000 })
   }
   await page.waitForTimeout(500)
+  return { ctx, figs, requested }
+}
+
+test('drawing hostile diagrams requests nothing they name', async ({ browser }) => {
+  test.setTimeout(180_000)
+  const { ctx, figs, requested } = await draw(browser, 'hardening', [...rendered, formatted, ...refused.map(([src]) => src)])
   expect(requested).toEqual([])
 
   for (let i = 0; i <= rendered.length; i++) await expect(figs.nth(i), `diagram ${i}`).toHaveAttribute('data-state', 'rendered')
@@ -80,5 +127,26 @@ test('drawing hostile diagrams requests nothing they name', async ({ browser }) 
   for (const [i, [, reason]] of refused.entries()) {
     await expect(figs.nth(rendered.length + 1 + i).getByRole('status')).toContainText(reason)
   }
+  await ctx.close()
+})
+
+test('a style that names a resource is refused wherever it stands', async ({ browser }) => {
+  test.setTimeout(180_000)
+  for (const cases of [styles, rectangle]) {
+    const { ctx, figs, requested } = await draw(browser, 'styles', cases.map(([, src]) => src))
+    for (const [i, [name]] of cases.entries()) {
+      expect.soft(requested.filter((r) => r.replace(/\.svg$/, '') === name), `requests of ${name}`).toEqual([])
+      await expect.soft(figs.nth(i).getByRole('status'), name).toContainText(NAMED, { timeout: 1_000 })
+      await expect.soft(figs.nth(i).locator('details')).toHaveAttribute('open', { timeout: 1_000 })
+    }
+    await ctx.close()
+  }
+})
+
+test('ordinary diagrams draw, and nesting has a limit', async ({ browser }) => {
+  test.setTimeout(120_000)
+  const { ctx, figs } = await draw(browser, 'nesting', [...ordinary, ...nested])
+  for (let i = 0; i < ordinary.length; i++) await expect(figs.nth(i), `diagram ${i}`).toHaveAttribute('data-state', 'rendered')
+  for (let i = 0; i < nested.length; i++) await expect(figs.nth(ordinary.length + i).getByRole('status')).toContainText('more than 10 levels')
   await ctx.close()
 })

@@ -1,13 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const m = vi.hoisted(() => ({ initialize: vi.fn(), render: vi.fn(), mermaidAPI: { getDiagramFromText: vi.fn() } }))
+const m = vi.hoisted(() => ({ initialize: vi.fn(), parse: vi.fn(), render: vi.fn(), mermaidAPI: { getDiagramFromText: vi.fn() } }))
 vi.mock('mermaid', () => ({ default: m }))
 
-import { mermaidConfig, renderMermaid } from './mermaid'
+import { mermaidConfig, namesResource, renderMermaid } from './mermaid'
 
 beforeEach(() => {
   m.initialize.mockReset()
   m.render.mockReset()
+  m.parse.mockReset()
+  m.parse.mockResolvedValue({ config: {} })
   m.mermaidAPI.getDiagramFromText.mockReset()
   m.mermaidAPI.getDiagramFromText.mockImplementation(async (text: string) => ({ db: {}, text }))
 })
@@ -90,15 +92,31 @@ describe('mermaid', () => {
     await expect(renderMermaid('a', 'light')).rejects.toThrow(/Image shapes/)
     parsed({ getActors: () => new Map([['A', { properties: { icon: '/x' } }]]) })
     await expect(renderMermaid('b', 'light')).rejects.toThrow(/Actor icons/)
-    for (const text of ['block-beta\n a\n style a background-image:url(/x)', 'stateDiagram-v2\n classDef c fill:URL(/x)', 'C4Context\n UpdateElementStyle(a,\n $bgColor="url(/x)")']) {
-      parsed({}, text)
-      await expect(renderMermaid('c', 'light')).rejects.toThrow(/Styles that load/)
-    }
+    // In the source, in the text mermaid reads from it, and in the configuration it decoded.
+    await expect(renderMermaid('C4Context\n Person(a, "A", "d", $bgColor="url(/x)")', 'light')).rejects.toThrow(/Styles that load/)
+    parsed({}, 'block-beta\n a style a fill:url(/x)')
+    await expect(renderMermaid('c', 'light')).rejects.toThrow(/Styles that load/)
+    m.parse.mockResolvedValueOnce({ config: { journey: { actorColours: ['red', 'url(/x)'] } } })
+    await expect(renderMermaid('d', 'light')).rejects.toThrow(/Styles that load/)
     expect(m.render).not.toHaveBeenCalled()
 
     m.render.mockResolvedValue({ svg: '<svg></svg>' })
-    parsed({ getActors: () => new Map([['A', { properties: { icon: '@clock' } }]]) }, 'flowchart LR\n A["url(x) style"]\n style A fill:url(#g),stroke:red')
-    await expect(renderMermaid('d', 'light')).resolves.toContain('<svg')
+    parsed({ getActors: () => new Map([['A', { properties: { icon: '@clock' } }]]) }, 'flowchart LR\n A["style (logo)"]\n style A fill:#eee,stroke:red')
+    await expect(renderMermaid('e', 'light')).resolves.toContain('<svg')
+  })
+
+  it('refuses blocks and groups that nest too deep, as mermaid parsed them', async () => {
+    m.render.mockResolvedValue({ svg: '<svg></svg>' })
+    const blocks = (n: number): object => (n ? { children: [blocks(n - 1)] } : {})
+    const groups = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `g${i}`, in: i ? `g${i - 1}` : undefined }))
+    for (const db of [{ getBlocks: () => [blocks(10)] }, { getGroups: () => groups(10) }]) {
+      m.mermaidAPI.getDiagramFromText.mockResolvedValueOnce({ db, text: '' })
+      await expect(renderMermaid('a', 'light')).resolves.toContain('<svg')
+    }
+    for (const db of [{ getBlocks: () => [blocks(11)] }, { getGroups: () => groups(11) }, { getGroups: () => [{ id: 'a', in: 'b' }, { id: 'b', in: 'a' }] }]) {
+      m.mermaidAPI.getDiagramFromText.mockResolvedValueOnce({ db, text: '' })
+      await expect(renderMermaid('b', 'light')).rejects.toThrow(/more than 10 levels/)
+    }
   })
 
   it('removes images from HTML labels, whatever their URL', async () => {
@@ -152,5 +170,39 @@ describe('mermaid', () => {
     })
     await Promise.all([renderMermaid('a', 'light'), renderMermaid('b', 'dark'), renderMermaid('c', 'light')])
     expect(most).toBe(1)
+  })
+})
+
+describe('namesResource', () => {
+  it.each([
+    'fill:url(/x.svg#a)', 'fill:URL( "/x" )', 'fill:url(#a)', 'url(', 'a style a fill:url(/x)', 'src("/x")', 'image("/x")', "image-set('/x' 1x)",
+    "-webkit-image-set('/x' 1x)", '-moz-image-rect(/x, 0, 0, 0, 0)', 'cross-fade(a, b)', '-webkit-cross-fade(a, b)', "filter('/x', blur(1px))", '@import "/x"', '@IMPORT/x',
+    // CSS escapes and comments, and entity codes (also one inside the other).
+    'u\\72l(/x)', '\\75 rl(/x)', '\\000055RL(/x)', 'ur\\l(/x)', 'u/**/r/* * */l(/x)', 'url/**/(/x)', 'u#114;l(/x)', 'url#lpar;/x)', 'u&#x72;l(/x)', 'u&#114l(/x)',
+    'uﬂ°°114¶ßl(/x)', '#commat;import "/x"', 'u#92;72l(/x)', 'u#35;114;l(/x)',
+    // Characters that don't end the name.
+    'ur;l(/x)', 'url;(/x)', 'u,r,l(/x)', 'ur!importantl(/x)',
+  ])('refuses %s', (text) => {
+    expect(namesResource(text)).toBe(true)
+  })
+
+  it.each([
+    'flowchart LR\n A["Style image (logo)"] --> B["url (cached), src (main)"]',
+    'flowchart LR\n A["x\n style image (jpg)"]\n style A fill:#f9f,stroke:#333,stroke-width:4px',
+    'C4Context\n Person(a, "A", "C:\\temp and image (jpg)")\n UpdateElementStyle(a, $bgColor="#c00")\n Person(b, "back\\slash")',
+    'flowchart LR\n A["curl(1), get_url(x), loadImage(y)"] --> B["list.filter(x)"]',
+    'classDiagram\n class Image {\n +String src\n +load(url) Image\n +filter(list) List\n }',
+    'sequenceDiagram\n rect rgb(200, 220, 255)\n A->>B: 100#37; of #quot;images#quot;#59; url\n end',
+    'flowchart LR\n classDef a fill:hsl(10, 20%, 30%),color:#900;\n A["$$\\frac{x}{2}$$"]',
+    '%%{init: {"flowchart": {"curve": "basis"}}}%%\nflowchart LR\n %% image, then src\n A --> B',
+    'flowchart LR\n A["user@important.example"] --> B["@imported"]',
+  ])('passes %s', (text) => {
+    expect(namesResource(text)).toBe(false)
+  })
+
+  it('stays fast on repetitive text', () => {
+    const start = performance.now()
+    for (const part of ['u/*', 'u;', '@i', '\\\\', ' -a', 'i/**/', '#amp;', '&#38']) namesResource(part.repeat(10_000 / part.length))
+    expect(performance.now() - start).toBeLessThan(2_000)
   })
 })
