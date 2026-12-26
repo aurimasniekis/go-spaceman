@@ -101,7 +101,7 @@ type Outcome struct {
 	Name      string    `json:"name" doc:"The worktree's folder name inside worktrees/"`
 	Status    string    `json:"status" enum:"pending,removed,refused,error" doc:"pending: queued, the node has not answered yet (ask again with command_id); removed: gone, the branch is kept; refused: nothing changed, see code; error: the node could not tell, nothing is known to be removed"`
 	Code      string    `json:"code,omitempty" doc:"The refusal code, verbatim: invalid, outside, not_worktree, locked, no_remote, fetch_failed, live_run, dirty, untracked, unpushed or git_error"`
-	Reason    string    `json:"reason,omitempty" doc:"Why, as the node (or central, for live_run) said it; untrusted text"`
+	Reason    string    `json:"reason,omitempty" doc:"Why, as the node (or central, for live_run) said it; for a removed worktree whose HEAD is on no remote branch, the merged pull request that allowed it; untrusted text"`
 	By        string    `json:"by,omitempty" enum:"node,central" doc:"Who decided: central refuses a worktree a live run holds before asking the node"`
 	Branch    string    `json:"branch,omitempty"`
 	Head      string    `json:"head,omitempty"`
@@ -173,7 +173,11 @@ func (svc *Service) Request(ctx context.Context, actor audit.Actor, spaceID, rep
 				Outcome: audit.OutcomeDenied, Details: map[string]any{"space_id": spaceID, "repo": rep.Path, "name": name, "code": CodeLiveRun, "run_id": holder}})
 			return err
 		}
-		p := proto.WorktreeRemovePayload{Repository: repos.Source(*rep), Name: name}
+		merged, _, err := mergedPulls(ctx, tx.Q, spaceID, rep.Url, head)
+		if err != nil {
+			return err
+		}
+		p := proto.WorktreeRemovePayload{Repository: repos.Source(*rep), Name: name, MergedPulls: merged}
 		if err := p.Validate(); err != nil {
 			return apperr.New(apperr.CodeInvalid, "%s", err.Error())
 		}
@@ -407,14 +411,53 @@ func (svc *Service) listed(ctx context.Context, q *db.Queries, sp db.Space, rep 
 	return "", false, nil
 }
 
-// refusedHeads maps (repository folder, worktree name) of the space to the HEAD the node reported when its latest
-// answer for that worktree was a refusal. The node reports a HEAD only for the refusals made after it cleaned the tree
-// (not for dirty, untracked, locked, fetch_failed, no_remote or outside), so the HEAD the listing showed when the
-// removal was requested stands in for a missing one. A worktree whose latest answer was anything else is absent. Only
+// removalAnswer is the node's latest answer to a removal of one worktree.
+type removalAnswer struct {
+	result string
+	// head is the HEAD the node reported. It reports one only for the refusals made after it cleaned the tree (not for
+	// dirty, untracked, locked, fetch_failed, no_remote or outside), so the HEAD the listing showed when the removal was
+	// requested stands in for a missing one.
+	head string
+	at   time.Time
+}
+
+// refusedAt reports whether the answer is a refusal of the worktree as it is at head.
+func (r removalAnswer) refusedAt(head string) bool {
+	return r.result == StatusRefused && r.head != "" && r.head == head
+}
+
+// pendingRemovalWindow is how long a removal the node accepted and never answered keeps its worktree out of the
+// candidates: longer than the node's fetch and checks take; after it the answer is taken as lost.
+const pendingRemovalWindow = 30 * time.Minute
+
+// pendingRemovals is the set of (repository folder, worktree name) of the space with a removal on its way: a command
+// for the space's node that is still to be delivered, or was accepted within pendingRemovalWindow, and has no answer.
+func (svc *Service) pendingRemovals(ctx context.Context, spaceID string) (map[[2]string]bool, error) {
+	rows, err := svc.s.ReadDB().QueryContext(ctx, `SELECT json_extract(c.payload_json, '$.repository.path'), json_extract(c.payload_json, '$.name')
+		FROM node_commands c WHERE c.node_id = (SELECT node_id FROM spaces WHERE id = ?) AND c.space_id = ? AND c.kind = ?
+		AND (c.state IN ('pending', 'sent') OR (c.state IN ('accepted', 'duplicate') AND coalesce(c.acked_at, c.created_at) >= ?))
+		AND NOT EXISTS (SELECT 1 FROM audit_events a WHERE a.target_type = ? AND a.target_id = c.id AND a.action = ?)`,
+		spaceID, spaceID, proto.CmdWorktreeRemove, svc.clk.Now().Add(-pendingRemovalWindow).UnixMicro(), TargetType, ActionResult)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[[2]string]bool{}
+	for rows.Next() {
+		var repo, name sql.NullString
+		if err := rows.Scan(&repo, &name); err != nil {
+			return nil, err
+		}
+		out[[2]string{repo.String, name.String}] = true
+	}
+	return out, rows.Err()
+}
+
+// lastAnswers maps (repository folder, worktree name) of the space to the node's latest answer for that worktree. Only
 // answers newer than since are read, and of those the newest 5000.
-func (svc *Service) refusedHeads(ctx context.Context, spaceID string, since time.Time) (map[[2]string]string, error) {
+func (svc *Service) lastAnswers(ctx context.Context, spaceID string, since time.Time) (map[[2]string]removalAnswer, error) {
 	rows, err := svc.s.ReadDB().QueryContext(ctx, `SELECT json_extract(q.details_json, '$.repo'), json_extract(q.details_json, '$.name'),
-		json_extract(a.details_json, '$.result'), coalesce(nullif(json_extract(a.details_json, '$.head'), ''), json_extract(q.details_json, '$.head'))
+		json_extract(a.details_json, '$.result'), coalesce(nullif(json_extract(a.details_json, '$.head'), ''), json_extract(q.details_json, '$.head')), a.at
 		FROM audit_events a JOIN audit_events q ON q.target_type = a.target_type AND q.target_id = a.target_id AND q.action = ?
 		WHERE a.target_type = ? AND a.action = ? AND a.at >= ? AND json_extract(a.details_json, '$.space_id') = ? ORDER BY a.seq DESC LIMIT 5000`,
 		ActionRequested, TargetType, ActionResult, since.UnixMicro(), spaceID)
@@ -422,20 +465,16 @@ func (svc *Service) refusedHeads(ctx context.Context, spaceID string, since time
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[[2]string]string{}
-	seen := map[[2]string]bool{}
+	out := map[[2]string]removalAnswer{}
 	for rows.Next() {
 		var repo, name, result, head sql.NullString
-		if err := rows.Scan(&repo, &name, &result, &head); err != nil {
+		var at int64
+		if err := rows.Scan(&repo, &name, &result, &head, &at); err != nil {
 			return nil, err
 		}
 		k := [2]string{repo.String, name.String}
-		if seen[k] {
-			continue
-		}
-		seen[k] = true
-		if result.String == StatusRefused {
-			out[k] = head.String
+		if _, ok := out[k]; !ok {
+			out[k] = removalAnswer{result: result.String, head: head.String, at: time.UnixMicro(at).UTC()}
 		}
 	}
 	return out, rows.Err()

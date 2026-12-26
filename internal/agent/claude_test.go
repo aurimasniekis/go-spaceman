@@ -95,10 +95,14 @@ func TestManagedClaudeLaunch(t *testing.T) {
 	if argv[0] != want || !filepath.IsAbs(argv[0]) {
 		t.Fatalf("harness argv[0] = %q, want %q", argv[0], want)
 	}
-	for _, k := range []string{"DISABLE_AUTOUPDATER", "DISABLE_UPDATES"} {
+	for _, k := range []string{"DISABLE_AUTOUPDATER", "DISABLE_UPDATES", harness.ClaudeNoOfficialMarketplaceEnv} {
 		if spec.Env[k] != "1" {
 			t.Errorf("run env %s = %q, want 1", k, spec.Env[k])
 		}
+	}
+	// herdr-core starts the launcher shim with the run env, and the shim scrubs CLAUDE_CODE_*: the switch survives it.
+	if kv := harness.ClaudeNoOfficialMarketplaceEnv + "=1"; !slices.Contains(scrubEnv([]string{kv}), kv) {
+		t.Errorf("the launcher shim drops %s", kv)
 	}
 	r := getRun(t, a, "run_cc1")
 	if r.State != proto.RunRunning {

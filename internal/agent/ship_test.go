@@ -138,6 +138,16 @@ type shipEnv struct {
 	// lose, when set, is asked about each recording message central receives: true loses it (not stored, not
 	// acknowledged), as if it went with its connection.
 	lose func(c proto.RecordingChunk) bool
+	// gone answers each recording message of a listed run with a recording.ack carrying that reason (a central at
+	// minor 19 or later that will never store the run's recording, ADR-0114); refused runs get no answer at all (an
+	// older central refusing a run that is not the node's); deleted runs are acked up to the message's highest
+	// sequence and nothing is stored (an older central whose copy of the run was deleted: a probe is answered 0).
+	// got counts the recording messages central received per run.
+	gone    map[string]string
+	refused map[string]bool
+	deleted map[string]bool
+	got     map[string]int
+	gotRecs map[string]int
 	// drop, when set, closes the connection on a message, losing it (wsCentral.drop); skip loses it and keeps the
 	// connection (wsCentral.skip).
 	drop func(env proto.Envelope) bool
@@ -231,6 +241,30 @@ func (e *shipEnv) apply(env proto.Envelope) {
 		e.t.Fatal(err)
 	}
 	if e.lose != nil && e.lose(c) {
+		return
+	}
+	if e.got == nil {
+		e.got = map[string]int{}
+	}
+	e.got[c.RunID]++
+	if e.gotRecs == nil {
+		e.gotRecs = map[string]int{}
+	}
+	e.gotRecs[c.RunID] += len(c.Records)
+	switch {
+	case e.gone[c.RunID] != "":
+		e.a.recordingAck(proto.RecordingAck{RunID: c.RunID, Gone: e.gone[c.RunID]})
+		return
+	case e.refused[c.RunID]:
+		return
+	case e.deleted[c.RunID]:
+		var high uint64
+		for _, raw := range c.Records {
+			var r recording.Record
+			_ = json.Unmarshal(raw, &r)
+			high = max(high, r.Seq)
+		}
+		e.a.recordingAck(proto.RecordingAck{RunID: c.RunID, Seq: high})
 		return
 	}
 	for _, raw := range c.Records {

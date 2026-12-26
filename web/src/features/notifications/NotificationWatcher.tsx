@@ -4,6 +4,7 @@ import { api, unwrap } from '@/api/client'
 import { useMe, useNotificationPrefs, useSpaces } from '@/api/queries'
 import { changeListeners, type Change } from '@/api/watch'
 import { closeButtonProps } from '@/lib/notify'
+import { useNeedsDrawer } from '@/features/attention/needsDrawer'
 import { announcements } from './notify'
 
 /**
@@ -16,6 +17,9 @@ export function NotificationWatcher() {
   const userId = me?.user?.id ?? ''
   const prefs = useNotificationPrefs(!!userId && !me?.limited).data
   const spaces = useSpaces().data
+  const drawer = useNeedsDrawer()
+  const openDrawer = useRef(drawer.open)
+  openDrawer.current = drawer.open
   const since = useRef(Date.now())
   const seen = useRef(new Set<string>())
   const state = useRef({ prefs, spaces, userId })
@@ -34,7 +38,9 @@ export function NotificationWatcher() {
             notifications.show({ color: 'owlBlue', title: n.title, message: n.body, closeButtonProps })
             if (p.desktop && typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
               try {
-                new Notification(n.title, { body: n.body, tag: n.key })
+                const note = new Notification(n.title, { body: n.body, tag: n.key })
+                // Clicking it brings this tab forward and opens the action in the drawer, wherever the user was.
+                note.onclick = () => { window.focus(); openDrawer.current(a.space_id, a.id); note.close() }
               } catch {
                 // some browsers only allow notifications from a service worker; the in-app one was shown
               }

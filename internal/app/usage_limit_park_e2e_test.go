@@ -160,6 +160,9 @@ func TestUsageLimitParkAndResume(t *testing.T) {
 	if tk := e.task(sp.ID, task.ID); tk.Status != queue.Running || tk.AssigneeRun != w1.ID {
 		t.Fatalf("parked task %+v", tk)
 	}
+	if moving, err := e.c.Fleet.RunMoving(ctx, w1.ID); err != nil || !moving {
+		t.Fatalf("parked run moving %v %v", moving, err)
+	}
 	eventually(t, "control told it parked", func() bool { return systemToControl(t, e, sp.ID, "parked at its usage limit") == 1 })
 
 	// The node goes away; the reset comes.
@@ -320,19 +323,17 @@ func TestUsageLimitControlResumeFailsRestartsFresh(t *testing.T) {
 	eventually(t, "control parked", func() bool { w, _ := e.c.Fleet.LimitWaitForRun(ctx, ctrl.ID); return w != nil })
 
 	clk.Set(reset.Add(2 * time.Minute))
-	// The wait's job may look between the clock moving and the lease renewal (any late kick does it): it puts the
-	// resume off because the lease has lapsed. Force that order; the renewal must bring the resume forward by itself.
-	e.c.Human.Kick()
-	eventually(t, "resume put off: lease lapsed", func() bool {
-		w, _ := e.c.Fleet.LimitWaitForRun(ctx, ctrl.ID)
-		return w != nil && w.LastError == fleet.WaitNodeOffline && w.State == fleet.WaitWaiting
-	})
+	// The clock jump lapsed the lease. Either the heartbeat or a late command dispatch (every pass renews the node's
+	// leases) grants it again, before or after the wait's job looks. A job that looks first puts the resume off and the
+	// grant brings it forward; otherwise it resumes at once. Both must end in the resume. The put-off order itself is
+	// forced in fleet's TestLeaseGrantWakesNodeOfflineWaits.
 	n.send(t, proto.TypeHeartbeat, proto.Heartbeat{Leases: []proto.LeaseState{}}) // renews the lease at the new time
+	e.c.Human.Kick()
 	cmd, p := n.launchFor(t, ctrl.InstanceID, ctrl.ID)
 	if !p.Resume || p.SessionID != "ses-ctl" {
 		t.Fatalf("resume %+v", p)
 	}
-	// --resume fails: the run ends before its first turn.
+	// --resume fails: the run ends before it reports any status.
 	n.send(t, proto.TypeRunReport, proto.RunReport{RunID: cmd.RunID, SpaceID: sp.ID, Generation: cmd.Generation, State: proto.RunFailed, Reason: "error",
 		Error: "no conversation found", ObservedAt: time.Now().UTC()})
 	cmd2, p2 := n.launchFor(t, ctrl.InstanceID, ctrl.ID, cmd.RunID)

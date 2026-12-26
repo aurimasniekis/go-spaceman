@@ -11,6 +11,8 @@ import { ErrorAlert, errorMessage } from '@/components/ErrorAlert'
 import { PageHeader } from '@/components/PageHeader'
 import { SecretModal } from '@/components/SecretModal'
 import { NodeState } from '@/components/StatusBadge'
+import { NodeCapacity } from '@/features/nodes/NodeCapacity'
+import { NodeDrain } from '@/features/nodes/NodeDrain'
 import { capabilitiesStale, NodeHarnesses } from '@/features/nodes/NodeHarnesses'
 import { hasGlobal } from '@/lib/access'
 import { ago, datetime, isSet } from '@/lib/format'
@@ -61,7 +63,12 @@ function NodesPage() {
             id: 'name', header: 'Name', accessorFn: (n) => n.name,
             cell: ({ row: { original: n } }) => <><Text size="sm" fw={500}>{n.name}</Text><Text size="xs" c="dimmed" className="mono">{n.id}</Text></>,
           },
-          { id: 'state', header: 'State', accessorFn: (n) => `${n.state} ${n.connected ? 'connected' : 'offline'}`, cell: ({ row: { original: n } }) => <NodeState node={n} /> },
+          { id: 'state', header: 'State', accessorFn: (n) => `${n.state} ${n.connected ? 'connected' : 'offline'}${n.drain ? ' draining' : ''}`, cell: ({ row: { original: n } }) => (
+            <Group gap={4}>
+              <NodeState node={n} />
+              {n.drain && <Tooltip label={`No new run starts here; ${n.live_runs} live left`}><Badge color="owlYellow" variant="light">draining</Badge></Tooltip>}
+            </Group>
+          ) },
           {
             id: 'agent', header: 'Agent', accessorFn: (n) => n.agent_version,
             cell: ({ row: { original: n } }) => <><Text size="sm" className="mono">{n.agent_version || '—'}</Text><Text size="xs" c="dimmed">{n.capabilities.os}/{n.capabilities.arch}</Text></>,
@@ -114,7 +121,13 @@ function NodesPage() {
           } satisfies ColumnDef<Node, unknown>] : []),
         ] satisfies ColumnDef<Node, unknown>[]} />
       <Drawer opened={!!detail} onClose={() => setSelected(null)} position="right" size="lg" title={detail ? `Node ${detail.name}` : 'Node'}>
-        {detail && <NodeHarnesses node={detail} />}
+        {detail && (
+          <Stack gap="lg">
+            <NodeCapacity key={detail.id} node={detail} admin={admin} />
+            <NodeDrain key={`drain-${detail.id}`} node={detail} admin={admin} />
+            <NodeHarnesses node={detail} />
+          </Stack>
+        )}
       </Drawer>
       <CreateNodeModal opened={creating} onClose={() => setCreating(false)} onCreated={(token, node, expires) => setEnrollment({ token, node, expires })} />
       <SecretModal title={`Enrollment token for ${enrollment?.node ?? ''}`} secret={enrollment?.token ?? null} onClose={() => setEnrollment(null)}>

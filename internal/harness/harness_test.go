@@ -137,7 +137,7 @@ func TestClaudeBuild(t *testing.T) {
 	seed := l.MergeJSON["/data/spaces/spc_a/instances/ins_1/claude/.claude.json"]
 	projects, _ := seed["projects"].(map[string]any)
 	if len(l.MergeJSON) != 1 || seed["hasCompletedOnboarding"] != true || len(projects) != 1 ||
-		projects["/data/spaces/spc_a/work"].(map[string]any)["hasTrustDialogAccepted"] != true {
+		projects["/data/spaces/spc_a/work"].(map[string]any)["hasTrustDialogAccepted"] != true || seed["lspRecommendationDisabled"] != true {
 		t.Fatalf("claude state %v", l.MergeJSON)
 	}
 	// The profile's settings.json keys are owned at every launch (ADR-0059), plus the classic renderer when the profile
@@ -190,6 +190,12 @@ func TestClaudeBuild(t *testing.T) {
 	l, err = Claude{}.Build(ctxFor(proto.LaunchPayload{SessionID: "0b5e3c1e-1111-4222-8333-444455556666", Resume: true}))
 	if err != nil || !slices.Contains(l.Argv, "--resume") || slices.Contains(l.Argv, "--session-id") {
 		t.Fatalf("resume argv %v %v", l.Argv, err)
+	}
+	// A resumed session takes the launch's model, so a restart can move it to another one (ADR-0125).
+	l, err = Claude{}.Build(ctxFor(proto.LaunchPayload{SessionID: "0b5e3c1e-1111-4222-8333-444455556666", Resume: true, Model: "claude-opus-5-6"}))
+	if err != nil || !strings.Contains(strings.Join(l.Argv, " "), "--resume 0b5e3c1e-1111-4222-8333-444455556666") ||
+		!strings.Contains(strings.Join(l.Argv, " "), "--model claude-opus-5-6") {
+		t.Fatalf("resume with a model: argv %v %v", l.Argv, err)
 	}
 	for _, bad := range []proto.LaunchPayload{
 		{SessionID: "not-a-uuid", Resume: true},
@@ -254,11 +260,11 @@ func TestCodexBuild(t *testing.T) {
 		t.Fatal("a login without its account was accepted")
 	}
 	l, err = Codex{}.Build(func() Context {
-		c := ctxFor(proto.LaunchPayload{Resume: true, SessionID: "019a2b3c-4d5e-7f00"})
+		c := ctxFor(proto.LaunchPayload{Resume: true, SessionID: "019a2b3c-4d5e-7f00", Model: "gpt-6"})
 		c.Binary = "codex"
 		return c
 	}())
-	if err != nil || !strings.Contains(strings.Join(l.Argv, " "), "resume 019a2b3c-4d5e-7f00") {
+	if err != nil || !strings.Contains(strings.Join(l.Argv, " "), "resume 019a2b3c-4d5e-7f00") || !strings.Contains(strings.Join(l.Argv, " "), "-m gpt-6") {
 		t.Fatalf("resume %v %v", l.Argv, err)
 	}
 	for _, bad := range []proto.LaunchPayload{{Resume: true}, {Settings: map[string]string{"sandbox": "root"}}, {Settings: map[string]string{"approval": "always"}}} {
@@ -513,6 +519,9 @@ func TestClaudeUpdaterOff(t *testing.T) {
 			t.Errorf("%s is in the secret environment", k)
 		}
 	}
+	if l.Env[ClaudeNoOfficialMarketplaceEnv] != "1" {
+		t.Errorf("%s = %q, want 1", ClaudeNoOfficialMarketplaceEnv, l.Env[ClaudeNoOfficialMarketplaceEnv])
+	}
 	c.SelfUpdate = true
 	l, err = Claude{}.Build(c)
 	if err != nil {
@@ -690,6 +699,12 @@ func TestClaudeCodeModeSeed(t *testing.T) {
 			}
 			if seed["hasCompletedOnboarding"] != true {
 				t.Fatalf("seed lost first-run state: %v", seed)
+			}
+			if seed["lspRecommendationDisabled"] != true {
+				t.Fatalf("seed does not disable LSP recommendations: %v", seed)
+			}
+			if env, _ := seed["autoModeEnvSetup"].(map[string]any); env["dismissed"] != true {
+				t.Fatalf("seed does not dismiss the auto mode environment dialog: %v", seed)
 			}
 			for _, k := range ClaudeCodeModeAcceptedKeys {
 				if got := seed[k] == true; got != tc.want {

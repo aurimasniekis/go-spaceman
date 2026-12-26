@@ -196,8 +196,25 @@ func (a *App) runExtra() []*cobra.Command {
 	}
 }
 
+var diskCols = []col{c("SPACE", "space_id"), c("NODE", "node_id"), c("TOTAL BYTES", "total_bytes"), c("COMPLETE", "complete")}
+
+// diskUsageCmd lists the spaces' disk usage (ADR-0121): the latest periodic scan of each node, not a live figure.
+func (a *App) diskUsageCmd() *cobra.Command {
+	return a.cmd(opts{use: "disk-usage", short: "Disk usage per space and node from the nodes' latest scans (not live)", op: "list-disk-usage",
+		long: "Lists the spaces you can read with the bytes of disk they use on each node, from the node's latest periodic scan. With node:read " +
+			"the output also holds each node's file system and node-level categories. See also: spaceman space disk-usage, spaceman node disk-usage.",
+		example: "spaceman disk-usage --node-id nod_01… -o json",
+		query:   []qflag{qs("node-id", "node_id", "only this node ID"), qs("space-id", "space_id", "only this space ID")},
+		view:    view{items: "items", cols: diskCols, empty: "No disk usage measured yet."}})
+}
+
 func (a *App) spaceExtra() []*cobra.Command {
 	return []*cobra.Command{
+		a.cmd(opts{use: "disk-usage", short: "A space's disk usage on each node, by category (the latest scan, not live)", op: "get-space-disk-usage", args: spaceArg(),
+			view: view{items: "items", cols: diskCols, empty: "No disk usage measured yet."}}),
+		a.cmd(opts{use: "disk-usage-history", short: "A space's daily disk usage totals per node (90 days)", op: "get-space-disk-usage-history", args: spaceArg(),
+			query: []qflag{qs("days", "days", "how many days back (default 30, at most 90)")},
+			view:  view{items: "items", cols: []col{c("DAY", "day"), c("NODE", "node_id"), c("TOTAL BYTES", "total_bytes")}, empty: "No history yet."}}),
 		a.cmd(opts{use: "usage", short: "A space's usage totals and runs (runs with unknown usage are counted separately)", op: "get-space-usage",
 			args: spaceArg()}),
 	}

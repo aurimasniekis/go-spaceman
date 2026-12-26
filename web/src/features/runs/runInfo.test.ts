@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Run } from '@/api/client'
-import { agentMessageBody, isBlockedOnDialog, formatDuration, runLabels, runStateText, runTitle, runTone, sortRuns } from './runInfo'
+import { agentMessageBody, isBlockedOnDialog, formatDuration, runLabels, runStateText, runWaitsBadgeText, runTitle, runTone, sortRuns } from './runInfo'
 
 const base = { id: 'run_1', role: 'control', kind: 'control', harness: 'claude-code', observed: 'running', desired: 'running', turn: 0,
   created_at: '2026-11-06T10:00:00Z', started_at: '2026-11-06T10:00:00Z' } as unknown as Run
@@ -29,6 +29,19 @@ describe('run display', () => {
     expect(runStateText(run({ status: 'idle', failure: 'authentication_failed' }), now)).toBe('idle · authentication failed')
     expect(runStateText(run({ status: 'working', failure: 'overloaded' }), now)).not.toContain('overloaded')
     expect(runStateText(run({ observed: 'exited', ended_at: '2026-11-06T10:10:30Z', end_reason: 'usage_limit' }), now)).toBe('exited 2m ago · usage limit')
+  })
+  it('says waiting for event for an idle run with open event waits, and badges a working one (ADR-0123)', () => {
+    const waits = (open: number, next_deadline?: string) => ({ open, next_deadline, label: 'workflow_run owner/repo@1a2b3c4' })
+    expect(runStateText(run({ status: 'idle', waits: waits(1, '2026-11-06T10:36:30Z') }), now)).toBe('waiting for event · 24m left')
+    expect(runStateText(run({ status: 'idle', waits: waits(2, '2026-11-06T10:12:00Z') }), now)).toBe('waiting for event')
+    expect(runStateText(run({ status: 'idle', waits: waits(0) }), now)).toBe('idle')
+    // A usage limit wins; a working run keeps its state and gets the badge.
+    expect(runStateText(run({ status: 'idle', waits: waits(1), limit: { kind: 'five_hour', since: '2026-11-06T10:00:00Z' } }), now)).toBe('at usage limit')
+    expect(runStateText(run({ status: 'working', waits: waits(1, '2026-11-06T10:36:30Z') }), now)).toBe('working · 12m')
+    expect(runWaitsBadgeText(run({ status: 'working', waits: waits(1) }))).toBe('1 wait')
+    expect(runWaitsBadgeText(run({ status: 'working', waits: waits(3) }))).toBe('3 waits')
+    expect(runWaitsBadgeText(run({ status: 'idle', waits: waits(1) }))).toBeNull()
+    expect(runWaitsBadgeText(run({ status: 'working' }))).toBeNull()
   })
   it('says blocked on dialog instead of waiting for input', () => {
     const blocked = run({ status: 'blocked', status_kind: 'dialog' })

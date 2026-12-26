@@ -52,11 +52,11 @@ site theme to see the Light Owl variants.
 <Shot name="terminal-replay" alt="Replay of a finished run with play, speed and seek controls" caption="Replay with seeking and speed" />
 </div>
 
-SpaceMan has not been released. The [project status](/guide/status) page lists what is implemented and how it was
+SpaceMan is [released on GitHub](https://github.com/aurimasniekis/go-spaceman/releases). The [project status](/guide/status) page lists what is implemented and how it was
 tested (simulated or against the real dependency), and the [known limitations](/reference/limitations) page lists what
 is missing. Codex support is implemented but has not been run against a real Codex yet.
 
-This site is built from the repository (`make site`) and has **not been published**: the GitHub Pages workflow exists
-but has never run. [Publishing the site](/development/publishing) explains how to publish it.
+This site is built from the repository (`make site`) and published to GitHub Pages from `main`.
+[Publishing the site](/development/publishing) explains how.
 
 </div>

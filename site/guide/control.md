@@ -84,6 +84,13 @@ because the space moved node), or when SpaceMan gave up on it and its task is ba
 reassign a parked run's task: its wait brings it back. A parked control is not started for new work either; its wait
 brings it back, with its session, at the reset.
 
+## Waiting for events
+
+Control waits with [`spaceman_wait_for`](./event-waits) instead of scheduling checks: when CI finishes for a commit, or a
+pull request is merged, SpaceMan messages control with the result. Control's idle stop is unchanged, and the result starts
+it again with its session resumed. Control's waits are listed with `spaceman_waits_list` (the whole space's, or one
+run's) and dropped with `spaceman_wait_cancel`.
+
 ## Starting and stopping on its own
 
 You do not have to keep control running. When work waits for control and no control run is live, SpaceMan **starts
@@ -94,8 +101,12 @@ was stopped). The control that starts, or one an operator launches later, is tol
 not acknowledged yet.
 
 - It **resumes the last control run**: the same role, harness, instance and account, and the same session when the
-  last run finished at least one turn. A space that never had a control run gets its control role (the space role
+  last run had started working. After a failed resume ([Recovery](#recovery)) it starts in a new session, with auto-start's
+  own prompt and a note that the conversation is lost. A space that never had a control run gets its control role (the space role
   named `control`, or the first role whose template is of kind control).
+- The **model and harness settings** are the ones the [role and its profile](./roles-and-prompts) say now, not the last
+  run's, so a profile moved to another model moves control at its next start. Only what was chosen at a launch over the
+  role and profile (`spaceman run launch --model`, for example) carries on to the next one.
 - It does not start control while the space is paused, archived or relocating, or while its node is away. The work
   waits until then.
 - When the launch is refused, for example because no account fits or a budget is spent, SpaceMan raises a human action,
@@ -117,14 +128,29 @@ A control that is alive and idle can still leave work waiting: a worker's messag
 review whose worker finished, a run that ended, or free worker slots while tasks are ready. The **watchdog** notices
 this and reminds control.
 
+A worker slot is free only when both the space (`max_concurrent_runs`) and its node have room: the node's [capacity](/operators/nodes#node-capacity)
+is shared by every space on the node. While the node is full, ready tasks do not remind control; when nothing else
+waits, the watchdog's state says `node_full`. It looks again every minute, so control is reminded soon after room
+appears. A node that is [being drained](/operators/nodes#draining-a-node) counts as full, and the watchdog does not restart a
+control on it. When only ready tasks wait and control has finished no turn since its last reminder, a full node does not
+reset the reminder count, so an unresponsive control is still escalated. A worker that handed its task back, including
+as failed or cancelled, holds its slot until it is stopped (`worker_stop_after_handback_minutes`).
+
 - **When.** Work has waited longer than the space's **Control watchdog** limit (`control_watchdog_minutes`, 15 by
   default, 0 turns it off) and control has done nothing for that long: no tool call, no new turn.
 - **The reminder.** One line typed into control's terminal, naming only counts ("3 unacknowledged messages, 1 failed
   run are waiting for you…"). It carries no message text, titles or identifiers; control reads those through its
   tools. The first reminder goes out at once; the next ones follow after 5 minutes, then 10, 20 and 40, up to an hour.
   Each reminder is audited.
-- **Left alone.** The watchdog never reminds a control that is working, waiting for a person, at a usage limit or
+- **Left alone.** The watchdog never reminds a control that is working (except a control waiting only on background
+  shells or monitors, and, with `notice_while_working` on, a Claude Code control in the middle of a turn, which queues
+  the reminder; message notices reach such a turn once per new batch, at most one a minute), waiting for a person, at a usage limit or
   taken over, nor in a space that is paused or archived.
+- **A control stuck at its limit.** A limited control gets no reminder, but the space's people get one notice, "Control
+  is still at its usage limit in …", when its limit's known reset passed 15 minutes ago (the 10-minute park grace and a
+  5-minute margin) and nothing is scheduled to bring it back: no park, wait or account switch. It names the account and
+  the limit kind, comes once per limit window (also across restarts of central), and waits 5 minutes after central
+  starts so that a park on the first round is not reported. It does not depend on the nudge settings.
 - **Reviews and ended runs.** A backlog made only of reviews and ended runs gets a single reminder and never
   escalates, and so does one found after central restarts. They count only if they arrived after control's last
   activity: control was told, and a review may rightly wait a long time.
@@ -156,21 +182,51 @@ this and reminds control.
   runs, SpaceMan cannot tell, so such a worker can get a reminder (which says so) and control a notice; the worker
   answers by messaging control. After a restart, a message the worker sent control counts as its last act.
 
+- **Finished workers are stopped.** A live worker run that sits idle at its prompt after its task was handed back (review,
+  blocked, done, failed or cancelled) or is gone or reassigned is stopped (interrupt) after `worker_stop_after_handback_minutes` (5 by
+  default, 0 never), audited as `worker-autostop` with the reason "auto-stop: task handed back". Control gets one
+  notification per pass naming the runs stopped. A run in the middle of a turn, at a dialog or usage limit, waiting for a
+  person or taken over is never stopped, and its clock starts over when its task runs again, its turn advances or the
+  task changes. The worktree and session stay, so control can launch a worker for the task again. After central
+  restarts, the clock starts again.
+
+- **Workers left open after their task is finished.** A live worker run that has been idle for
+  `worker_idle_watchdog_minutes` while its task is done, failed or cancelled gets control one notification naming the
+  run and the task, asking it to stop the run with `spaceman_worker_stop` or give it its next step, and one reminder
+  if the run is still open and idle as long again. Only while `worker_stop_after_handback_minutes` is 0: with it on, the run
+  is stopped instead (done, failed and cancelled are among the statuses it stops, and so is review, on purpose). It comes once per task status; a worker whose task is in review is not reported (the review is already waiting for control), and nothing
+  is typed into the worker.
+
+- **Workers stuck at a limit or an account failure.** A live worker whose usage limit has a known reset that passed
+  `worker_idle_watchdog_minutes` plus SpaceMan's own 10-minute park grace ago and is still open, or that sits idle that long with an account-level failure class
+  (authentication, organisation, account hold, billing, cloud credentials, verification) and no running task, gets control
+  one notification naming the run, its task and the class, once per episode and not again after central restarts. A
+  limit with no known reset, a transient failure (overloaded, server error, output cap), a run already waiting for its
+  limit or about to switch accounts, and a worker whose task is still running (the hand-back check above names the
+  failure class in its notice) are not reported.
+
 The five settings are [limits](./limits) of the space; lowering one applies from the watchdog's next pass.
 
 ## Recovery
 
 If a control run ends while it was still wanted (it crashed or its harness exited), SpaceMan starts a new control run
-on the same instance, **resuming its session** when the harness supports it. Recovery is bounded: after three restarts
-within an hour, SpaceMan stops and raises an urgent [human action](./human-actions), "Control keeps stopping", with the
+on the same instance, **resuming its session** when the harness supports it, also when it ended in the middle of its first
+turn. If resuming doesn't work, SpaceMan starts control in a **new session**, with its original prompt and a note that says
+so. That is when the resumed run ends before it starts working, or when the session was resumed twice without finishing a turn,
+also by auto-start or a person. A resumed run cut off from outside before it works, for example by a lost node or a
+restart of the node agent, doesn't give the session up at once, and one whose program never started isn't counted. Recovery is
+bounded: after three restarts within an hour, not counting that new session, SpaceMan stops and raises an urgent [human action](./human-actions), "Control keeps stopping", with the
 steps to check. A control run that an operator stopped, or one in a paused space, is never restarted.
 
 An operator **restarts control** by stopping its run (Runs, or `spaceman run stop`) and launching control again:
 SpaceMan never restarts a run an operator stopped, and a second control run is refused while one is wanted. With
 auto-start on, the next waiting work starts a stopped control again. Turn auto-start off to keep it stopped.
 
-A restart resumes the session only when the run finished at least one turn. A session with no turn was never saved,
-so it cannot be resumed.
+A restart takes the model and settings the same way as auto-start above: the role's and profile's current ones, except
+what a launch chose over them. The same holds when a run resumes after a [usage limit](./usage-limits). If a profile
+has no model, a resumed Claude session keeps its last model (`--resume` without `--model`).
+
+A restart resumes the session only when the run had started working. Before that there is no conversation to resume.
 
 ## Diagnostics
 

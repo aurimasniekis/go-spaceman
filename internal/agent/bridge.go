@@ -5,10 +5,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"slices"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/aurimasniekis/go-spaceman/internal/buildinfo"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
+	"github.com/aurimasniekis/go-spaceman/internal/obs"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 )
 
@@ -54,26 +56,20 @@ type WhoAmI struct {
 	Generation int64  `json:"lease_generation"`
 }
 
-// rememberRunToken keeps a run token's hash in memory so the bridge socket can authenticate the run's tool calls.
-func (a *Agent) rememberRunToken(runID, token string) {
+// rememberRunToken journals the hash of a run's token (never the token), so the bridge socket can authenticate the run's
+// tool calls, also after an agent restart that the run survived (ADR-0127).
+func (a *Agent) rememberRunToken(ctx context.Context, runID, token string) error {
 	if token == "" {
-		return
+		return nil
 	}
 	h := sha256.Sum256([]byte(token))
-	a.mu.Lock()
-	if a.runTokens == nil {
-		a.runTokens = map[string][32]byte{}
-	}
-	a.runTokens[runID] = h
-	a.mu.Unlock()
+	return a.j.setRunToken(ctx, runID, h[:])
 }
 
-func (a *Agent) checkRunToken(runID, token string) bool {
-	a.mu.Lock()
-	want, ok := a.runTokens[runID]
-	a.mu.Unlock()
+// tokenMatches reports whether token is the run's. A run without a journaled hash (it has none, or it ended) matches nothing.
+func (r runRow) tokenMatches(token string) bool {
 	got := sha256.Sum256([]byte(token))
-	return ok && subtle.ConstantTimeCompare(want[:], got[:]) == 1
+	return subtle.ConstantTimeCompare(r.TokenHash, got[:]) == 1
 }
 
 // ServeBridge listens on the agent's bridge socket until ctx ends.
@@ -87,6 +83,9 @@ func (a *Agent) ServeBridge(ctx context.Context) error {
 		return err
 	}
 	_ = os.Chmod(a.o.BridgeSocket, 0o600)
+	a.mu.Lock()
+	a.bridgeSince = a.now()
+	a.mu.Unlock()
 	go func() { <-ctx.Done(); _ = ln.Close() }()
 	for {
 		c, err := ln.Accept()
@@ -145,12 +144,23 @@ func (a *Agent) serveBridgeConn(ctx context.Context, c net.Conn) {
 }
 
 func (a *Agent) bridgeCall(ctx context.Context, req bridgeRequest) bridgeResponse {
-	if !a.checkRunToken(req.Run, req.Token) {
+	r, err := a.j.getRun(ctx, req.Run)
+	// A stopping agent's journal reads fail with its context: say so, not that the run is unauthenticated.
+	if ctx.Err() != nil {
+		return restartingResponse
+	}
+	// An unknown run is an ordinary refusal; any other read error is the journal's and would otherwise be invisible.
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		a.log.Warn("journal run for a bridge call", slog.String(obs.FieldRunID, req.Run), obs.Err(err))
+	}
+	if err != nil || !r.tokenMatches(req.Token) {
 		return bridgeResponse{Error: "unauthenticated run"}
 	}
-	r, err := a.j.getRun(ctx, req.Run)
-	if err != nil || ended(r.State) {
+	if ended(r.State) {
 		return bridgeResponse{Error: "run is not active"}
+	}
+	if callsCentral(req.Tool) && a.starting() {
+		return restartingResponse
 	}
 	switch req.Tool {
 	default:
@@ -161,6 +171,8 @@ func (a *Agent) bridgeCall(ctx context.Context, req bridgeRequest) bridgeRespons
 		return a.statusLineIntake(ctx, req)
 	case proto.ToolAttachmentSave:
 		return a.saveAttachment(ctx, r, req)
+	case proto.ToolAttachmentUpload:
+		return a.uploadAttachment(ctx, r, req)
 	case "whoami":
 		b, _ := json.Marshal(WhoAmI{RunID: r.RunID, SpaceID: r.SpaceID, Kind: r.Kind, Role: r.Role, Harness: r.Harness, InstanceID: r.InstanceID,
 			State: r.State, Generation: r.Generation})
@@ -218,9 +230,9 @@ func (a *Agent) forwardTool(ctx context.Context, req bridgeRequest) bridgeRespon
 		}
 		return bridgeResponse{OK: true, Result: res.Result}
 	case <-t.C:
-		return bridgeResponse{Error: "SpaceMan did not answer in time; the call may or may not have taken effect, check before retrying", Code: "unavailable"}
+		return bridgeResponse{Error: "SpaceMan did not answer in time; " + callMayHaveRun, Code: "unavailable"}
 	case <-ctx.Done():
-		return bridgeResponse{Error: "the node agent is shutting down", Code: "unavailable"}
+		return bridgeResponse{Error: "the node agent is shutting down; " + callMayHaveRun, Code: "unavailable"}
 	}
 }
 
@@ -241,29 +253,18 @@ func (a *Agent) toolResult(res proto.ToolResult) {
 // only the local tools are served and spaceman_ping says why.
 func MCPBridge(ctx context.Context, in io.Reader, out io.Writer, run, socket string) error {
 	token := os.Getenv("SPACEMAN_RUN_TOKEN")
-	call := func(ctx context.Context, tool string, args json.RawMessage) (json.RawMessage, error) {
-		var d net.Dialer
-		c, err := d.DialContext(ctx, "unix", socket)
+	callWithin := func(ctx context.Context, wait time.Duration, tool string, args json.RawMessage) (json.RawMessage, error) {
+		res, err := callAgent(ctx, socket, bridgeRequest{Run: run, Token: token, Tool: tool, Args: args}, wait)
 		if err != nil {
-			return nil, fmt.Errorf("the SpaceMan node agent is not reachable: %w", err)
-		}
-		defer c.Close()
-		deadline := bridgeTimeout
-		if tool == proto.ToolAttachmentSave {
-			deadline = saveTimeout
-		}
-		_ = c.SetDeadline(time.Now().Add(deadline + 5*time.Second))
-		if err := json.NewEncoder(c).Encode(bridgeRequest{Run: run, Token: token, Tool: tool, Args: args}); err != nil {
-			return nil, err
-		}
-		var res bridgeResponse
-		if err := json.NewDecoder(bufio.NewReader(c)).Decode(&res); err != nil {
 			return nil, err
 		}
 		if !res.OK {
 			return nil, errors.New(res.Error)
 		}
 		return res.Result, nil
+	}
+	call := func(ctx context.Context, tool string, args json.RawMessage) (json.RawMessage, error) {
+		return callWithin(ctx, bridgeRestartWait, tool, args)
 	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "spaceman", Version: buildinfo.Get().Version}, nil)
 	mcp.AddTool(s, &mcp.Tool{Name: "spaceman_whoami", Description: "Your SpaceMan identity: run, space, role, agent kind and harness."},
@@ -286,7 +287,11 @@ func MCPBridge(ctx context.Context, in io.Reader, out io.Writer, run, socket str
 			err = json.Unmarshal(raw, &m)
 			return nil, m, err
 		})
-	catalog := fetchCatalog(ctx, call)
+	// The catalog is read before the harness's MCP handshake is answered, which it does not wait long for, so this call
+	// does not wait for a restarting agent beyond fetchCatalog's own brief retries.
+	catalog := fetchCatalog(ctx, func(ctx context.Context, tool string, args json.RawMessage) (json.RawMessage, error) {
+		return callWithin(ctx, 0, tool, args)
+	})
 	if slices.ContainsFunc(catalog, func(t proto.AgentTool) bool { return t.Name == proto.ToolAttachmentGet }) {
 		addAttachmentSave(s, call)
 	}

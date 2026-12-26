@@ -85,6 +85,8 @@ func newFleetEnvClock(t *testing.T, clk clock.Clock, opts ...func(*config.Config
 	cfg.Limits.ControlWatchdogMinutes = 0
 	// Nor into workers' terminals (the hand-back check).
 	cfg.Limits.WorkerIdleWatchdogMinutes = 0
+	// Nor does it stop workers that handed back.
+	cfg.Limits.WorkerStopAfterHandbackMinutes = 0
 	for _, o := range opts {
 		o(cfg)
 	}
@@ -217,7 +219,7 @@ func (e *fleetEnv) startAgent() {
 		e.t.Fatal(err)
 	}
 	a := agent.New(j, agent.Options{DataDir: e.agentDir, CentralURL: e.srv.URL, Credential: e.cred, Runner: e.run,
-		RunnerInfo: proto.RunnerInfo{Kind: "fake", CoreID: "fakecore"}, HarnessBinaries: map[string]string{hns.KindClaude: "/usr/bin/true", hns.KindCodex: "/usr/bin/true"},
+		RunnerInfo: proto.RunnerInfo{Kind: "fake", CoreID: "fakecore", Mode: "external"}, HarnessBinaries: map[string]string{hns.KindClaude: "/usr/bin/true", hns.KindCodex: "/usr/bin/true"},
 		AgentBinary: "/usr/bin/true", BridgeSocket: e.bridge, ReconnectMax: 200 * time.Millisecond, MemoryStatusInterval: 200 * time.Millisecond, Capacity: 4, Log: testLog()})
 	e.agent, e.agentFn, e.agentJ, e.done = a, cancel, j, make(chan struct{})
 	go func() { _ = a.Run(ctx); close(e.done) }()
@@ -268,7 +270,7 @@ func TestFleetLifecycle(t *testing.T) {
 	nodeID := nodes[0].ID
 	eventually(t, "node connected", func() bool { n, _ := e.c.Fleet.GetNode(ctx, nodeID); return n.Connected && n.State == "active" })
 	n, _ := e.c.Fleet.GetNode(ctx, nodeID)
-	if n.Capabilities.Runner.Kind != "fake" || len(n.Capabilities.Harnesses) != 2 {
+	if n.Capabilities.Runner.Kind != "fake" || n.Capabilities.Runner.Mode != "external" || len(n.Capabilities.Harnesses) != 2 {
 		t.Fatalf("capabilities %+v", n.Capabilities)
 	}
 

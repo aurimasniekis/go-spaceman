@@ -14,6 +14,30 @@ SELECT * FROM nodes ORDER BY name;
 -- name: UpdateNodeMeta :execrows
 UPDATE nodes SET name = ?, description = ?, labels_json = ?, version = version + 1, updated_at = ? WHERE id = ? AND version = ?;
 
+-- name: SetNodeCapacityOverride :execrows
+UPDATE nodes SET capacity_override = ?, version = version + 1, updated_at = ? WHERE id = ? AND version = ?;
+
+-- A drain (ADR-0127): mode '' lifts it, with both times NULL.
+-- name: SetNodeDrain :execrows
+UPDATE nodes SET drain_mode = sqlc.arg(drain_mode), drain_started_at = sqlc.narg(drain_started_at), drain_deadline = sqlc.narg(drain_deadline),
+  version = version + 1, updated_at = sqlc.arg(now)
+WHERE id = sqlc.arg(id);
+
+-- name: ListDrainingNodes :many
+SELECT * FROM nodes WHERE drain_mode <> '' ORDER BY id;
+
+-- The live runs a drain still has to stop: every wanted run of a node drained with stop, and those that can be parked of
+-- one drained with park. Not limited, so runs that must be left alone for now never hide others.
+-- name: ListRunsToDrain :many
+SELECT * FROM runs
+WHERE desired = 'running' AND observed IN ('pending', 'starting', 'running', 'stopping', 'unknown')
+  AND node_id IN (SELECT n.id FROM nodes n WHERE n.drain_mode = 'stop' OR n.drain_mode = 'park' AND runs.kind IN ('control', 'worker', 'diagnostic'))
+ORDER BY created_at, id;
+
+-- The live runs (fleet.Live) of each node that has any.
+-- name: CountLiveRunsByNode :many
+SELECT node_id, count(*) AS n FROM runs WHERE observed IN ('pending', 'starting', 'running', 'stopping', 'unknown') GROUP BY node_id;
+
 -- name: SetNodeState :execrows
 UPDATE nodes SET state = ?, version = version + 1, updated_at = ? WHERE id = ?;
 
@@ -33,6 +57,18 @@ UPDATE nodes SET last_seen_at = ? WHERE id = ?;
 
 -- name: RecordNodeDisconnect :exec
 UPDATE nodes SET last_disconnect_at = ?, updated_at = ? WHERE id = ?;
+
+-- Node connection events (ADR-0108): set when fleet.node.disconnected is published, cleared (with fleet.node.connected)
+-- by the node's next connection.
+-- name: SetNodeOfflineReported :execrows
+UPDATE nodes SET offline_reported_at = sqlc.arg(now) WHERE id = sqlc.arg(id) AND offline_reported_at IS NULL;
+
+-- name: ClearNodeOfflineReported :execrows
+UPDATE nodes SET offline_reported_at = NULL WHERE id = ? AND offline_reported_at IS NOT NULL;
+
+-- Enrolled nodes not yet reported offline: the candidates for a report after a central start (ADR-0108).
+-- name: ListNodesUnreportedOffline :many
+SELECT id FROM nodes WHERE state = 'active' AND offline_reported_at IS NULL ORDER BY id;
 
 -- name: InsertNodeEnrollment :exec
 INSERT INTO node_enrollments (mac, node_id, hint, expires_at, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?);
@@ -191,8 +227,21 @@ FROM run_credentials c JOIN runs r ON r.id = c.run_id WHERE c.mac = ?;
 -- name: RevokeRunCredentials :execrows
 UPDATE run_credentials SET revoked_at = ? WHERE run_id = ? AND revoked_at IS NULL;
 
+-- The fresh retry of a control whose session could not be resumed is not counted (ADR-0056).
 -- name: CountRunsCreatedBy :one
-SELECT count(*) FROM runs WHERE space_id = ? AND kind = ? AND created_by = ? AND created_at >= ?;
+SELECT count(*) FROM runs WHERE space_id = ? AND kind = ? AND created_by = ? AND created_at >= ?
+  AND coalesce(json_extract(manifest_json, '$.session.fresh_retry'), 0) = 0;
+
+-- The launch of the run that began a session: resumes keep the session's ID, and their prompt is only a note.
+-- name: GetFirstLaunchOfSession :one
+SELECT launch_json FROM runs WHERE space_id = ? AND instance_id = ? AND session_id = ? ORDER BY created_at, id LIMIT 1;
+
+-- The runs that resumed a session and finished no turn, since the last run of the session that did (ADR-0056).
+-- name: ListResumesSinceTurn :many
+SELECT r.* FROM runs r WHERE r.space_id = sqlc.arg(space_id) AND r.instance_id = sqlc.arg(instance_id) AND r.session_id = sqlc.arg(session_id)
+  AND r.turn = 0 AND coalesce(json_extract(r.manifest_json, '$.session.resumed'), 0) = 1
+  AND NOT EXISTS (SELECT 1 FROM runs t WHERE t.space_id = r.space_id AND t.instance_id = r.instance_id AND t.session_id = r.session_id
+    AND t.turn > 0 AND (t.created_at > r.created_at OR t.created_at = r.created_at AND t.id > r.id));
 
 -- name: GetLatestControlRun :one
 SELECT * FROM runs WHERE space_id = ? AND kind = 'control' ORDER BY created_at DESC, id DESC LIMIT 1;

@@ -12,6 +12,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/events/template"
+	"github.com/aurimasniekis/go-spaceman/internal/eventwaits"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
@@ -58,6 +59,7 @@ var builtins = []builtin{
 	{"github-pr-review-comment", "GitHub pull request review comments", "New inline comments on pull request diffs (evt.github.<account>.webhook.pull_request_review_comment.created).", template.GitHubPullRequestReviewComment, ""},
 	{"github-issue-comment", "GitHub issue comments", "New comments on issues, not pull requests (evt.github.<account>.webhook.issue_comment.created).", template.GitHubIssueComment, ""},
 	{"github-workflow-run", "GitHub Actions workflow runs", "Completed workflow runs, by default only those that failed, timed out, were cancelled or failed to start (conclusions failure, timed_out, cancelled or startup_failure; evt.github.<account>.webhook.workflow_run.completed).", template.GitHubWorkflowRun, ""},
+	{"github-workflow-run-progress", "GitHub Actions workflow run progress", "Facts only, never an inbox item: every workflow run action (requested, in_progress, completed) is recorded for event waits, so a re-run in progress is known (evt.github.<account>.webhook.workflow_run.*). Subscribe next to github-workflow-run.", template.GitHubWorkflowRunProgress, ""},
 	{"github-check-suite", "GitHub check suites", "Completed check suites of any CI app, by default only those that failed, timed out, were cancelled or failed to start (conclusions failure, timed_out, cancelled or startup_failure; evt.github.<account>.webhook.check_suite.completed).", template.GitHubCheckSuite, ""},
 	{"harbor-pilot-budget", "Harbor Pilot budgets", "Harbor Pilot budget warnings and exhausted budgets (evt.harborpilot.budget.threshold.*); project_id routes a project's budgets to its space.", template.HarborPilotBudget, harborPilotSeedNotes},
 	{"harbor-pilot-quota", "Harbor Pilot quota windows", "Harbor Pilot provider quota windows that ran out or recovered (evt.harborpilot.quota.window.*); not scoped to a project.", template.HarborPilotQuota, harborPilotSeedNotes},
@@ -385,6 +387,11 @@ func (svc *Service) moveFollowers(ctx context.Context, tx *store.Tx, templateID,
 			return nil, err
 		}
 		if err := svc.changes.Record(ctx, tx, s.SpaceID, "event_subscription", s.ID, "updated", s.Version+1); err != nil {
+			return nil, err
+		}
+		// The new version may narrow the subscription's scope (ADR-0123 decision B); its subject is unchanged.
+		if err := svc.recheckWaits(ctx, tx, eventwaits.CoverageChange{SpaceID: s.SpaceID, SubscriptionID: s.ID, Name: s.Name,
+			Reason: eventwaits.ReasonSubscriptionChanged}); err != nil {
 			return nil, err
 		}
 	}

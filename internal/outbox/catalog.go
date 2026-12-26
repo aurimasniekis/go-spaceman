@@ -77,6 +77,8 @@ var (
 	XSpaceStateName        = Name{"xspace", "request", "state_changed", 1}
 	RunDialogDetectedName  = Name{"fleet", "run", "dialog_detected", 1}
 	RunDialogClearedName   = Name{"fleet", "run", "dialog_cleared", 1}
+	NodeDisconnectedName   = Name{"fleet", "node", "disconnected", 1}
+	NodeConnectedName      = Name{"fleet", "node", "connected", 1}
 )
 
 // Run describes a run in run lifecycle events.
@@ -134,6 +136,38 @@ type RunDialogDetected struct {
 type RunDialogCleared struct {
 	RunDialog
 	ClearedAt time.Time `json:"cleared_at"`
+}
+
+// Node describes a node agent in the node connection events (ADR-0108): its ID and operator-given name and labels,
+// when central last heard from it, and the spaces pinned to it (IDs and slugs; archived spaces are left out). It never
+// carries the node's address, description, capabilities or credentials. A node event belongs to no single space: it is
+// installation-wide (outbox space_id ""), and Spaces says which spaces it concerns.
+type Node struct {
+	NodeID     string            `json:"node_id"`
+	Name       string            `json:"name"`
+	Labels     map[string]string `json:"labels"`
+	Spaces     []NodeSpace       `json:"spaces"`
+	LastSeenAt *time.Time        `json:"last_seen_at,omitempty"` // absent: never seen
+}
+
+// NodeSpace identifies a space pinned to a node.
+type NodeSpace struct {
+	SpaceID string `json:"space_id"`
+	Slug    string `json:"slug"`
+}
+
+// NodeDisconnected: a node's agent has been disconnected for longer than nodes.offline_event_grace. Once per outage: a
+// reconnect within the grace publishes nothing.
+type NodeDisconnected struct {
+	Node
+	DisconnectedAt time.Time `json:"disconnected_at"` // when the connection ended (or, if central never saw it end, last seen)
+}
+
+// NodeConnected: a node reported by NodeDisconnected connected again (a recovery). Routine reconnects publish nothing.
+type NodeConnected struct {
+	Node
+	DisconnectedAt time.Time `json:"disconnected_at"` // as in the NodeDisconnected of this outage
+	ConnectedAt    time.Time `json:"connected_at"`
 }
 
 // UsageLimit describes an account hold (ADR-0079): one exhausted account (or gateway) window as one space saw it.
@@ -341,6 +375,8 @@ func (RunStarted) eventName() Name             { return RunStartedName }
 func (RunEnded) eventName() Name               { return RunEndedName }
 func (RunDialogDetected) eventName() Name      { return RunDialogDetectedName }
 func (RunDialogCleared) eventName() Name       { return RunDialogClearedName }
+func (NodeDisconnected) eventName() Name       { return NodeDisconnectedName }
+func (NodeConnected) eventName() Name          { return NodeConnectedName }
 func (UsageLimitReached) eventName() Name      { return UsageLimitReachedName }
 func (UsageLimitCleared) eventName() Name      { return UsageLimitClearedName }
 func (AccountSwitchStarted) eventName() Name   { return SwitchStartedName }
@@ -375,6 +411,9 @@ func (p ApprovalExecuted) spaceID() string   { return p.SpaceID }
 func (p MemorySynced) spaceID() string       { return p.SpaceID }
 func (p KBProposalAccepted) spaceID() string { return p.SpaceID }
 func (p XSpaceRequest) spaceID() string      { return p.SpaceID }
+
+// A node event is installation-wide (ADR-0108): it is about a node, which several spaces (or none) may be pinned to.
+func (Node) spaceID() string { return "" }
 
 // HumanEvent returns the lifecycle event of a human action entering status (open/in_progress → created; resolved,
 // cancelled, expired), or nil for a status that publishes nothing.
@@ -415,6 +454,8 @@ func Catalog() []CatalogEntry {
 	xs := XSpaceRequest{SpaceID: "spc_…", Side: "destination", RequestID: "xrq_…", SourceSpaceID: "spc_…", DestSpaceID: "spc_…", Kind: "question",
 		State: "pending", Depth: 1, CorrelationID: "xrq_…"}
 	xsDone := xs
+	seen := reset.Add(-90 * time.Second)
+	node := Node{NodeID: "nod_…", Name: "build-1", Labels: map[string]string{"site": "lab"}, Spaces: []NodeSpace{{SpaceID: "spc_…", Slug: "payments"}}, LastSeenAt: &seen}
 	xsDone.Side, xsDone.State = "source", "completed"
 	return []CatalogEntry{
 		{RunLaunchedName, RunLaunched{run}, "A launch was accepted and queued for the space's node."},
@@ -422,6 +463,10 @@ func Catalog() []CatalogEntry {
 		{RunEndedName, RunEnded{Run: run, State: "exited", EndReason: "exited", ExitCode: &code}, "The run exited, failed or was lost."},
 		{RunDialogDetectedName, RunDialogDetected{dlg}, "A run waits at an interactive dialog SpaceMan does not answer (blocked_on_dialog); once per occurrence."},
 		{RunDialogClearedName, RunDialogCleared{RunDialog: dlg, ClearedAt: reset}, "The dialog of a run_dialog_detected is gone."},
+		{NodeDisconnectedName, NodeDisconnected{Node: node, DisconnectedAt: reset.Add(-time.Minute)},
+			"A node's agent stayed disconnected past the grace (nodes.offline_event_grace); once per outage."},
+		{NodeConnectedName, NodeConnected{Node: node, DisconnectedAt: reset.Add(-time.Minute), ConnectedAt: reset.Add(time.Hour)},
+			"A node reported by node_disconnected connected again."},
 		{UsageLimitReachedName, UsageLimitReached{ul}, "A run's report opened a hold on its account in its space (once per hold)."},
 		{UsageLimitClearedName, UsageLimitCleared{UsageLimit: ul, ClearedBy: "run:run_…"}, "A hold on an account was cleared."},
 		{SwitchStartedName, AccountSwitchStarted{AccountSwitch{SpaceID: "spc_…", SwitchID: "asw_…", InstanceID: "ins_…", FromRunID: "run_…",

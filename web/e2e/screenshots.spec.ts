@@ -462,6 +462,7 @@ test('documentation screenshots', async ({ page, browser }) => {
     await page.getByRole('button', { name: 'More actions for Payments platform' }).click()
     await page.getByRole('menuitem', { name: 'Relocate…' }).click()
     await expect(page.getByText('Not available as a destination: build-02 (never connected)')).toBeVisible()
+    await expect(page.getByText(/repositories inside ignored folders/)).toBeVisible()
   })
   await capture(page, 'space-create', async () => {
     await page.goto('/spaces')
@@ -759,6 +760,26 @@ test('documentation screenshots', async ({ page, browser }) => {
     await expect(page.getByTestId('usage-not-counted')).toContainText('4 Codex runs')
     await expect(page.getByTestId('usage-account-team-claude')).toContainText('64 % used')
   })
+  // The Disk view: invented figures of one scan per space on two nodes, one measurement stale, with a node card.
+  const GiB = 1024 ** 3
+  const dcat = (name: string, g: number, complete = true) => ({ name, bytes: Math.round(g * GiB), files: Math.round(g * 900), complete })
+  const dscan = (node: string, o: Record<string, unknown> = {}) => ({ node_id: node, scan_id: 'scn_' + node, started_at: stamp(at - 24 * 60_000), finished_at: stamp(at - 23 * 60_000), reported_at: stamp(at - 22 * 60_000),
+    interval_seconds: 3600, complete: true, off: false, stale: false, ...o })
+  const lvl = { fs_total_bytes: 240 * GiB, fs_free_bytes: 131 * GiB, entries: 61_204, dropped: 0, skipped_mounts: 0 }
+  const dnode = node.node.id
+  const drow = (space: string, g: [string, number][], total: number, o: Record<string, unknown> = {}) => ({ space_id: space, node_id: dnode, total_bytes: Math.round(total * GiB), complete: true,
+    categories: g.map(([n, v]) => dcat(n, v)), scan: dscan(dnode, { node_level: lvl, ...o }) })
+  await stub('**/api/v1/disk-usage', { items: [
+    drow(payments.id, [['repositories', 4.2], ['worktrees', 2.6], ['work', 1.1], ['sessions', 0.8], ['harness', 0.4], ['memory', 0.1]], 9.2),
+    drow(docs.id, [['repositories', 0.9], ['worktrees', 0.3], ['sessions', 0.2]], 1.4, { stale: true }) ],
+    nodes: [{ node_id: dnode, reported: true, scan: dscan(dnode, { node_level: lvl }), categories: [dcat('harness_versions', 3.4), dcat('journal', 0.2), dcat('retained', 1.8), dcat('tmp', 0.3)],
+      spaces: [{ space_id: payments.id, name: 'Payments platform', total_bytes: Math.round(9.2 * GiB), complete: true }, { space_id: docs.id, name: 'Docs site', total_bytes: Math.round(1.4 * GiB), complete: true },
+        { space_id: '', name: '', other: true, total_bytes: Math.round(3.1 * GiB), complete: true }] }] })
+  await capture(page, 'usage-disk', async () => {
+    await page.goto('/usage?view=disk')
+    await expect(page.getByTestId('disk-node')).toContainText('Other spaces')
+    await expect(page.getByTestId('disk-stale')).toBeVisible()
+  })
   await page.unrouteAll({ behavior: 'ignoreErrors' })
   await capture(page, 'human-types', async () => {
     await page.goto('/human-types')
@@ -958,6 +979,19 @@ test('documentation screenshots', async ({ page, browser }) => {
     await expect(page.getByText('Review the wording of the refunds API reference')).toBeVisible()
     await expect(page.getByText('reminded', { exact: true }).first()).toBeVisible()
   })
+  // The top bar's bell lists what waits for a person; an item opens in a side drawer over the page the user is on.
+  await capture(page, 'needs-you-bell', async () => {
+    await page.goto('/')
+    await page.getByRole('button', { name: /^Needs you, \d+ pending$/ }).click()
+    await expect(page.getByText('Review the wording of the refunds API reference')).toBeVisible()
+  })
+  await capture(page, 'needs-you-drawer', async () => {
+    await page.goto('/')
+    await page.getByRole('button', { name: /^Needs you, \d+ pending$/ }).click()
+    await page.getByRole('listitem', { name: /Review the wording of the refunds API reference/ }).click()
+    await expect(page.getByRole('dialog', { name: 'Needs you' })).toBeVisible()
+    await expect(page).toHaveURL(/\/\?needs=/)
+  })
   await capture(page, 'human-messages', async () => {
     await page.goto('/human?tab=messages')
     await expect(page.getByRole('listitem', { name: /Settlement retry change is ready for your review/ })).toBeVisible()
@@ -971,7 +1005,7 @@ test('documentation screenshots', async ({ page, browser }) => {
   await capture(page, 'human-policy-inbox', async () => {
     await page.goto(`/spaces/${payments.id}/human`)
     await page.getByRole('button', { name: 'Policies' }).click()
-    await page.getByRole('row', { name: /^Question/ }).getByRole('button', { name: 'Edit' }).click()
+    await page.getByRole('row', { name: /^Question(?!s)/ }).getByRole('button', { name: 'Edit' }).click()
     await page.getByRole('textbox', { name: 'Responses in the inbox' }).click()
     await page.getByRole('option', { name: 'Also an inbox item when routed to control or the operators' }).click()
     await expect(page.getByText('never the response itself')).toBeVisible()

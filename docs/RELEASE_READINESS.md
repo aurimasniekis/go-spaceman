@@ -19,6 +19,10 @@
 >
 > **v0.1.4 (2026-11-14):** §18 records the patch release: what it contains since v0.1.3, its upgrade notes and the
 > known issues it ships with.
+>
+> **Note (2026-12-23):** releases have since been published, with images on Docker Hub and the documentation site on
+> GitHub Pages (see the [changelog](https://github.com/aurimasniekis/go-spaceman/blob/main/CHANGELOG.md)). Sections 1
+> and 9 are the 2026-11-03 report and keep its original verdict as history.
 
 ## 1. Verdict
 

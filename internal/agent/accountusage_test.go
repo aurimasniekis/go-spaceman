@@ -94,7 +94,9 @@ func TestStatusLineFillsWrapUpLimitOnTheWire(t *testing.T) {
 		startAgent(t, a, fc, clk)
 		fc.next(t, proto.TypeHello)
 		ccLaunchEarlier(t, a, "run_wrap")
-		a.rememberRunToken("run_wrap", "tok")
+		if err := a.rememberRunToken(context.Background(), "run_wrap", "tok"); err != nil {
+			t.Fatal(err)
+		}
 		t.Setenv("SPACEMAN_RUN_TOKEN", "tok")
 		waitFor(t, "bridge socket", func() bool { _, err := os.Stat(a.o.BridgeSocket); return err == nil })
 		row := getRun(t, a, "run_wrap")

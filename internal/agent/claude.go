@@ -33,6 +33,9 @@ type ClaudeOptions struct {
 	// SelfUpdate lets unmanaged runs update themselves: without it every Claude Code run gets the updater-off
 	// variables. Managed runs always get them (nothing would launch a self-updated copy).
 	SelfUpdate bool
+	// TrustedManagedSettings are the organisation settings a managed-settings approval dialog may be accepted for
+	// (harness.claude.trusted_managed_settings, ADR-0112). Saved with each run's launch facts.
+	TrustedManagedSettings []string
 }
 
 // managedClaude reports whether this node manages Claude Code.

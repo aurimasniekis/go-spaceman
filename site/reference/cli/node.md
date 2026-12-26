@@ -2,20 +2,39 @@
 
 # spaceman node
 
-Nodes: list, enroll, edit, disable, enable and revoke.
+Nodes: list, enroll, edit, set capacity, disable, enable and revoke.
 
 Aliases: `nodes`.
 
 | Subcommand | Description |
 |---|---|
+| [`spaceman node clear-capacity`](#spaceman-node-clear-capacity) | Remove a node's capacity override: the agent's own setting applies again |
 | [`spaceman node create`](#spaceman-node-create) | Register a node and issue its one-time enrollment token |
 | [`spaceman node disable`](#spaceman-node-disable) | Disable a node (no new runs; its lease stays) |
+| [`spaceman node disk-usage`](#spaceman-node-disk-usage) | A node's disk usage: file system, node-level categories and the total per space (latest scan, not live) |
+| [`spaceman node drain`](#spaceman-node-drain) | Empty a node: no new runs, and its live runs go on (wait), are parked (park) or are stopped (stop) |
 | [`spaceman node enable`](#spaceman-node-enable) | Enable a disabled node |
 | [`spaceman node enrollment`](#spaceman-node-enrollment) | Issue a new one-time enrollment token for a pending node |
 | [`spaceman node get`](#spaceman-node-get) | Show a node (ID or name) |
 | [`spaceman node list`](#spaceman-node-list) | List nodes |
 | [`spaceman node revoke`](#spaceman-node-revoke) | Revoke a node permanently (its credentials stop working) |
+| [`spaceman node set-capacity`](#spaceman-node-set-capacity) | Override how many worker and diagnostic runs a node takes (1-256) |
+| [`spaceman node undrain`](#spaceman-node-undrain) | Lift a node's drain: new runs start again and parked runs resume |
 | [`spaceman node update`](#spaceman-node-update) | Edit a node's name, description and labels (only the flags given change) |
+
+## spaceman node clear-capacity
+
+Remove a node's capacity override: the agent's own setting applies again.
+
+```sh
+spaceman node clear-capacity <node> [flags]
+```
+
+API: `get-node`, `set-node-capacity` ([HTTP API](../api)).
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--if-match` | string |  | expected object version (from an earlier read); default: the version read just before the change |
 
 ## spaceman node create
 
@@ -52,6 +71,40 @@ spaceman node disable <node> [flags]
 ```
 
 API: `set-node-state` ([HTTP API](../api)).
+
+## spaceman node disk-usage
+
+A node's disk usage: file system, node-level categories and the total per space (latest scan, not live).
+
+```sh
+spaceman node disk-usage <node> [flags]
+```
+
+API: `get-node-disk-usage` ([HTTP API](../api)).
+
+## spaceman node drain
+
+Empty a node: no new runs, and its live runs go on (wait), are parked (park) or are stopped (stop).
+
+Refuses new launches on the node until `node undrain`. wait lets live runs end by themselves. park parks each run at its next idle point, or interrupts it after 10 minutes, and resumes it when the drain is lifted. stop stops them for good. The node is empty when `node get` shows live_runs 0.
+
+```sh
+spaceman node drain <node> [flags]
+```
+
+API: `drain-node` ([HTTP API](../api)).
+
+Example:
+
+```sh
+spaceman node drain build-01 --mode park --reason "new runner image"
+```
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `-f`, `--file` | string |  | request body as a JSON or YAML file (- reads standard input); flags override its fields |
+| `--mode` | string |  | wait, park or stop (required) |
+| `--reason` | string |  | reason, recorded in the audit log |
 
 ## spaceman node enable
 
@@ -112,6 +165,32 @@ API: `set-node-state` ([HTTP API](../api)).
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--yes` | bool |  | confirm: revoke the node permanently |
+
+## spaceman node set-capacity
+
+Override how many worker and diagnostic runs a node takes (1-256).
+
+Sets the capacity central admits launches against, in place of the agent's capacity setting. Running runs are not stopped.
+
+```sh
+spaceman node set-capacity <node> <capacity> [flags]
+```
+
+API: `get-node`, `set-node-capacity` ([HTTP API](../api)).
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--if-match` | string |  | expected object version (from an earlier read); default: the version read just before the change |
+
+## spaceman node undrain
+
+Lift a node's drain: new runs start again and parked runs resume.
+
+```sh
+spaceman node undrain <node> [flags]
+```
+
+API: `lift-node-drain` ([HTTP API](../api)).
 
 ## spaceman node update
 

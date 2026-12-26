@@ -11,7 +11,7 @@ Go (the version in `go.mod`), Node.js 24, pnpm, and for the end-to-end and real 
 | Command | What it runs |
 |---|---|
 | `make check-fast` | The inner loop: `go vet`, the custom analyzers, golangci-lint, the traceability check, the analyzer tests and every Go test without the race detector, from go test's cache (only what changed runs again). `make sqlc-check` and `make api-check` run when their inputs changed since the merge base with `origin/main`. |
-| `make check` | The gate to run once before pushing: `go vet`, the custom analyzers, golangci-lint, the requirement traceability check, the analyzer tests, the coverage floor (one `go test -cover` run over the security-critical packages) and the race-enabled tests, in that order, stopping at the first failure |
+| `make check` | The full gate. CI runs its parts as separate jobs on every pull request; run it locally once per release, on the final tree: `go vet`, the custom analyzers, golangci-lint, the requirement traceability check, the analyzer tests, the coverage floor (one `go test -cover` run over the security-critical packages) and the race-enabled tests, in that order, stopping at the first failure |
 | `make web-check` | UI typecheck, unit tests (vitest) and the production build |
 | `make api-check` | Regenerates `api/openapi.json` and the UI's TypeScript types and fails on drift |
 | `make site-check` | Builds this site (dead links, screenshot references), parses every Mermaid diagram, checks the API, CLI and configuration references for drift and audits every page with axe. The audit runs only when something the site is built from changed against `main` (`scripts/site-affected.sh`, the same rule CI uses); `SM_SITE_A11Y=1` runs it regardless. `make site-verify` runs all of it except the audit; `make site-a11y` runs only the audit, on the built site, split over `SM_A11Y_SHARDS` parallel Chromium workers (default: a quarter of the CPUs, 1 to 8). |
@@ -23,7 +23,8 @@ Go (the version in `go.mod`), Node.js 24, pnpm, and for the end-to-end and real 
 |---|---|---|
 | `ci` | every pull request and push to `main` | lint, vet, sqlc drift, analyzer tests and traceability; race tests; the coverage floor; the login timing comparison (`make test-login-timing`, on its own runner); the web checks and API drift; `make site-verify`; govulncheck and gitleaks |
 | `ci` | pull requests that change `site/`, `docs/`, `web/`, `api/`, `CHANGELOG.md`, the `Makefile`, `ci.yaml` or `scripts/site-affected.sh` (the rule lives in that script), and every push to `main` | the site's axe audit (`make site-a11y`, two shards) |
-| `ci` | nightly | all of the above with the full audit, and every fuzz target for 10 minutes |
+| `ci` | nightly | all of the above with the full audit, every fuzz target for 10 minutes, the browser journey (`make e2e`), and the deploy smoke scripts with a real herdr-core |
+| `ci` | manual runs | the pull request jobs with the full audit, the browser journey and the deploy smoke scripts with a real herdr-core (no fuzzing) |
 | `release` | `v*` tags and manual runs | vet, race tests, the coverage floor, the login timing comparison, a 10 s fuzz smoke and the full `make site-check`; no archive or image is built until they pass |
 
 Store-backed tests fail when a write transaction holds the write lock for longer than 100 ms (Hallpass HP-DB-004), or
@@ -31,8 +32,8 @@ the value of `SM_TEST_TX_MAX`. Time spent waiting for the writer and retrying a 
 (ADR-0070). A test binary built with the race detector defaults to 500 ms instead, as `make race` already
 sets, because the detector slows SQLite several-fold. Without the race detector, the 100 ms limit applies to
 `make test`, `make coverage` and a bare `go test`; `make check-fast` sets `SM_TEST_TX_MAX=500ms`. GitHub's hosted
-runners are slower, so the coverage and race steps in `ci` and `release` use 1 s, and the login-timing and fuzz
-jobs 250 ms (ADR-0062).
+runners are slower, so the coverage and race steps in `ci` and `release` use 1 s, the login-timing jobs in `ci` and `release`
+500 ms (their store setup holds the lock longer than the timing check needs), and the fuzz jobs 250 ms (ADR-0062).
 On a machine whose one-minute load average is over its CPU count (read from `/proc/loadavg`), a hold that exceeds the
 bound is compared with the bound times 1 plus that ratio, up to 8 times, whether the bound is the default or an
 `SM_TEST_TX_MAX` value. An idle machine, a system without `/proc/loadavg` and `SM_TEST_TX_STRICT=1` keep the bound as it
@@ -68,14 +69,23 @@ exits, even when it's killed.
 
 `make race` runs `internal/app`, the slowest package, as its own `go test -race` next to the others, with its own
 `-parallel` cap `RACE_APP_PARALLEL` (`min(16, nproc/2)`, at least 4; CI and the release gate use 2, because under
-`-race` an `internal/app` test binary reached 10-12 GB resident at 4 and exhausted 16 GB hosted runners; the run takes
-about 14 minutes at the lower cap, measured on a hosted runner); the other packages keep `RACE_PARALLEL` (4). On 16 or
-more CPUs, internal/app's serial tests run in a second process at the same time (`RACE_APP_SPLIT`, `0` turns it off).
+`-race` an `internal/app` test binary reached 10-12 GB resident at 4 and exhausted 16 GB hosted runners; CI's job for
+every package except `internal/agent` takes about 16 to 23 minutes at the lower cap, measured on a hosted runner); the
+other packages keep `RACE_PARALLEL` (4). On 16 or more CPUs, internal/app's serial tests run in a second process at the
+same time (`RACE_APP_SPLIT`, `0` turns it off).
+
+`internal/agent` is the next slowest: nearly all its tests run one after another and mostly wait. With
+`RACE_AGENT_SHARDS` above 1 (the default is 4 on 16 or more CPUs, otherwise 1) its top-level tests are dealt out to that
+many processes running at the same time, so each test still runs exactly once and none runs beside another in its
+process. CI runs it that way in a job of its own (`go race tests (internal/agent)`, `RACE_SCOPE=agent`, 4 processes,
+artifact `race-output-agent`); the other race job runs everything else (`RACE_SCOPE=rest`). `make race` without
+`RACE_SCOPE`, as locally and in the release gate, runs every package.
 
 Every race invocation has a `go test -timeout`: `RACE_APP_TIMEOUT` (25m; CI and the release gate use 35m at the lower
-cap) for `internal/app`, per process, and `RACE_TIMEOUT` (15m) for the other packages, and `GOTRACEBACK=all` is set. A
-hung test ends as a panic that dumps every goroutine, instead of a run that starves the runner until it is lost (a
-healthy CI run takes about 14 minutes at the lower cap, measured on a hosted runner). With
+cap) for `internal/app`, per process, and `RACE_TIMEOUT` (25m) for the other packages (per process for
+`internal/agent`'s), and `GOTRACEBACK=all` is set. A
+hung test ends as a panic that dumps every goroutine, instead of a run that starves the runner until it is lost (on a
+hosted runner a healthy CI run takes about 16 to 23 minutes for that job and 2 to 3 for `internal/agent`'s). With
 `RACE_OUT_DIR` set (CI and the release gate), `scripts/race.sh` keeps each invocation's output there, plus `mem.log`
 (memory and the largest processes every 20 s); both workflows upload the directory as the `race-output` artifact when the
 job fails or is cancelled. `RACE_P` caps how many packages run at once (`go test -p`).
@@ -116,6 +126,46 @@ goes down skips the artifact upload.
 | `make demo` | The scripted end-to-end demonstration ([details](/development/demo)): thirty steps against a real central, two real agents with their own herdr-core cores, devpulse and devmcp, through the browser, the API and the CLI. Stub harness by default; `SPACEMAN_DEMO_REAL=1` makes the Claude Code worker real. |
 | `make screenshots` | Regenerates the documentation screenshots ([details](/development/screenshots)) and audits every captured page with axe (WCAG 2.1 A/AA) in both themes; any violation fails the run |
 | `make site-check` | Builds the site, checks Mermaid diagrams and API reference drift, and audits every site page with axe in both color schemes |
+
+### Deploy smoke scripts
+
+`scripts/systemd-smoke.sh` installs a release archive under systemd in a Debian 13 container and runs the shipped units.
+`scripts/runner-smoke.sh` runs the two-container node example. Both need Docker (`runner-smoke.sh` with the Compose
+plugin) on a Linux host that lets the systemd container remount its own cgroup tree; CI uses `ubuntu-24.04` (amd64).
+
+Without a real herdr-core they use a stand-in and skip the checks that a run survives the agent and a core crash, and
+the last line says so: `PASS (without a real herdr-core: …)`. With one they end in `PASS (with a real herdr-core)`.
+`SM_SMOKE_REQUIRE_HC=1` fails the run without one, as CI does nightly and on manual runs.
+
+The core is the static Linux herdr-core of the version CI pins (`HC_VERSION` and `HC_SHA256` in
+`.github/workflows/ci.yaml`). On amd64:
+
+```sh
+mkdir hc && cd hc
+curl -fsSLO https://releases.herdr.dev/core/0.1.17/herdr-core-linux-x86_64.tar.gz
+echo "82ec44043f6894bfdb716b979b87cda43fd7fa46b0104e7b7bd93e64d1a9b877  herdr-core-linux-x86_64.tar.gz" | sha256sum -c -
+tar -xzf herdr-core-linux-x86_64.tar.gz herdr-core
+export SM_SMOKE_HC="$PWD/herdr-core" SM_SMOKE_REQUIRE_HC=1
+cd ..
+scripts/runner-smoke.sh    # builds the agent image from the checkout
+scripts/systemd-smoke.sh   # builds the release archive from the checkout (needs Go)
+```
+
+To check a released version, give each script the published artifact; it then builds no SpaceMan binary. For v0.1.32,
+with the same two variables set:
+
+```sh
+url=https://github.com/aurimasniekis/go-spaceman/releases/download/v0.1.32
+curl -fsSLO "$url/spaceman_0.1.32_linux_amd64.tar.gz"
+curl -fsSLO "$url/SHA256SUMS"
+sha256sum -c --ignore-missing SHA256SUMS
+scripts/systemd-smoke.sh spaceman_0.1.32_linux_amd64.tar.gz
+scripts/runner-smoke.sh docker.io/aurimasniekis/spaceman-agent:0.1.32
+```
+
+The scripts, the Compose file and the example configuration still come from the checkout. `systemd-smoke.sh` also
+requires the archive's units to equal the checkout's `deploy/systemd`. When a later change to a unit breaks that, check
+out the release's tag and copy the newer `scripts/systemd-smoke.sh` into it.
 
 ### A fast loop for one spec
 

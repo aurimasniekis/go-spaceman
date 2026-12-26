@@ -15,7 +15,7 @@ case "${os}_${arch}" in
   *) echo "unsupported platform ${os}_${arch}" >&2; exit 1 ;;
 esac
 mkdir -p bin
-if [[ -x bin/sqlc ]] && bin/sqlc version | grep -q "v${VERSION}"; then exit 0; fi
+if [[ -x bin/sqlc && $(bin/sqlc version) == *"v${VERSION}"* ]]; then exit 0; fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 file="sqlc_${VERSION}_${os}_${arch}.tar.gz"

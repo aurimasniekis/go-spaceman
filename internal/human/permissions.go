@@ -60,7 +60,7 @@ type TypePermissionInput struct {
 var reAgentRole = regexp.MustCompile(`^[a-z][a-z0-9-]{0,47}$`)
 
 // BuiltinTypes are the built-in action types.
-var BuiltinTypes = []string{TypeQuestion, TypeApproval, TypeTodo, TypeMessage}
+var BuiltinTypes = []string{TypeQuestion, TypeQuestions, TypeApproval, TypeTodo, TypeMessage}
 
 // DefaultTypePermission is the permission of a type that has none stored.
 func DefaultTypePermission(spaceID, actionType, slug string) TypePermission {
@@ -122,7 +122,7 @@ func resolveActionType(ctx context.Context, q *db.Queries, ref string) (string, 
 		return ref, "", nil
 	}
 	if ref == "" || ref == TypeCustom {
-		return "", "", apperr.New(apperr.CodeInvalid, "name a built-in type (question, approval, todo, message) or a custom type's ID or slug")
+		return "", "", apperr.New(apperr.CodeInvalid, "name a built-in type (question, questions, approval, todo, message) or a custom type's ID or slug")
 	}
 	var t db.HumanType
 	var err error

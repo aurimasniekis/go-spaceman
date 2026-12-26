@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "spaceman": {
+      "args": [
+        "mcp-bridge",
+        "--run",
+        "run_00000000000000000000000001",
+        "--socket",
+        "/run/spaceman/bridge.sock"
+      ],
+      "command": "/opt/spaceman/spaceman-agent",
+      "type": "stdio"
+    }
+  }
+}

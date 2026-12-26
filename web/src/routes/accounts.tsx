@@ -1,3 +1,4 @@
+import { NameCell } from '@/components/NameCell'
 import { ActionIcon, Badge, Button, Card, Group, Menu, Modal, Stack, Table, Text } from '@mantine/core'
 import { IconDots, IconPlus } from '@tabler/icons-react'
 import { useQueryClient } from '@tanstack/react-query'
@@ -46,8 +47,7 @@ function AccountsPage() {
             {(accounts.data ?? []).map((a) => (
               <Table.Tr key={a.id}>
                 <Table.Td>
-                  <Group gap="xs"><Text size="sm" fw={500}>{a.name}</Text>{!a.enabled && <Badge size="xs" color="gray">disabled</Badge>}</Group>
-                  {a.description && <Text size="xs" c="dimmed">{a.description}</Text>}
+                  <NameCell name={<Text size="sm" fw={500}>{a.name}</Text>} badge={!a.enabled && <Badge size="xs" color="gray">disabled</Badge>} description={a.description} />
                 </Table.Td>
                 <Table.Td><Text size="sm">{label(a.kind)}</Text></Table.Td>
                 <Table.Td><Badge variant="light">{a.harness === 'codex' ? 'Codex' : 'Claude Code'}</Badge></Table.Td>

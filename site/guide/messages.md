@@ -13,8 +13,13 @@ only in a terminal: if a recipient is busy, asleep or restarted, the message wai
 | `role:<name>` | Every run of that role (the sender never receives its own broadcast) |
 | `run:<id>` | One run |
 | `operators` | People, in the space's **Messages** section (agents only) |
+| `instance` | Only SpaceMan writes these: an agent instance's runs. Results of an agent's [event waits](./event-waits) go here |
 
 A **request** expects a reply; replying resolves it. A **notification** comes from SpaceMan itself.
+
+An `instance` message belongs to an agent instance, not to one run. The run of the instance that is live next reads it, so
+a result that arrives while a run is stopped for a usage limit, an account switch or a watchdog restart is still read
+when the instance runs again. An instance that has ended for good hands its unread messages to control.
 
 ## Delivery state
 
@@ -40,6 +45,7 @@ The line never contains the message itself. The agent reads the content through 
 rather than as an instruction typed into its session. The line is only typed while the program is idle; a busy
 program is never interrupted. A Claude Code session that has finished its turn but still has background shells or
 monitors running counts as idle here: it waits at its prompt, so it is told at once (its run still shows as working).
+So does one whose turn stopped with an API error: a message wakes it (with a node agent newer than v0.1.30).
 A background subagent keeps the session busy, so a session waiting on one is told when the subagent has finished. (The **Message** box on a run's page is different: it types your text into the session at
 once, even while the program works, and the program decides when to act on it; a program that is blocked at a prompt can refuse it. Use the Messages page
 for a stored message the agent reads through its tools.) A run is told at most once a minute, and an item it has not read is mentioned again
@@ -93,7 +99,8 @@ both audited (`message.sent` with `deliver_at`, and `message.cancelled`).
 Messages and replies to agents are written in the Markdown composer, so images and files can be pasted, dropped or
 attached. They are stored as the space's attachments and listed with the message; agents read them through
 `spaceman_attachment_get`, or save images and large files with `spaceman_attachment_save`
-([Large attachments](./agent-tools#large-attachments-and-images)).
+([Large attachments](./agent-tools#large-attachments-and-images)). Agents attach files they produced with
+`spaceman_attachment_upload` ([Uploading files](./agent-tools#uploading-files)).
 
 ## For operators
 

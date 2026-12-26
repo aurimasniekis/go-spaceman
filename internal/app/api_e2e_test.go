@@ -18,9 +18,11 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/api"
 	"github.com/aurimasniekis/go-spaceman/internal/app"
 	"github.com/aurimasniekis/go-spaceman/internal/auth"
+	"github.com/aurimasniekis/go-spaceman/internal/authz"
 	"github.com/aurimasniekis/go-spaceman/internal/clock"
 	"github.com/aurimasniekis/go-spaceman/internal/config"
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
+	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/keyring"
 	"github.com/aurimasniekis/go-spaceman/internal/store/storetest"
 )
@@ -384,6 +386,99 @@ func TestEveryOperationHasARule(t *testing.T) {
 		t.Fatalf("operations without an authorization rule: %v", missing)
 	}
 	_ = a
+}
+
+// SM-LIMIT-001: only an admin (node:write) sets or clears a node's capacity override, with If-Match.
+func TestAPINodeCapacityOverride(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	rootSecret, _, _ := h.c.Auth.IssueRootToken(context.Background())
+	root := h.client()
+	root.bearer = rootSecret
+	tokenFor := func(email, role string) *client {
+		expect(t, root.do("POST", "/users", map[string]any{"email": email, "display_name": role,
+			"password": "correct horse battery staple", "grants": []map[string]string{{"role": role, "domain": "*"}}}), 201)
+		c := h.client()
+		c.bearer = loginAndIssueToken(t, h, email, []map[string]string{{"role": role, "domain": "*"}})
+		return c
+	}
+	adm, op, viewer := tokenFor("ada@example.com", "admin"), tokenFor("oli@example.com", "operator"), tokenFor("bob@example.com", "viewer")
+	var created struct {
+		Node fleet.Node `json:"node"`
+	}
+	r := adm.do("POST", "/nodes", map[string]any{"name": "build-1"}, "Idempotency-Key", "node-capacity-1")
+	expect(t, r, 201)
+	r.json(t, &created)
+	path, match := "/nodes/"+created.Node.ID+"/capacity", func(v int64) string { return fmt.Sprintf(`"%d"`, v) }
+	set := map[string]any{"capacity_override": 7}
+	expect(t, viewer.do("PUT", path, set, "If-Match", match(created.Node.Version)), 403)
+	expect(t, op.do("PUT", path, set, "If-Match", match(created.Node.Version)), 403)
+	expect(t, adm.do("PUT", path, set), 428)
+	expect(t, adm.do("PUT", path, map[string]any{"capacity_override": 257}, "If-Match", match(created.Node.Version)), 422)
+	expect(t, adm.do("PUT", path, map[string]any{}, "If-Match", match(created.Node.Version)), 422)
+	var got fleet.Node
+	r = adm.do("PUT", path, set, "If-Match", match(created.Node.Version))
+	expect(t, r, 200)
+	r.json(t, &got)
+	if got.Capacity != 7 || got.CapacityOverride == nil || *got.CapacityOverride != 7 || got.ReportedCapacity != 0 {
+		t.Fatalf("set %+v", got)
+	}
+	var cleared fleet.Node
+	r = adm.do("PUT", path, map[string]any{"capacity_override": nil}, "If-Match", match(got.Version))
+	expect(t, r, 200)
+	r.json(t, &cleared)
+	if cleared.Capacity != 0 || cleared.CapacityOverride != nil {
+		t.Fatalf("cleared %+v", cleared)
+	}
+}
+
+// ADR-0127: only an admin (node:write) drains a node and lifts the drain; the node shows the drain and its live runs.
+func TestAPINodeDrain(t *testing.T) {
+	t.Parallel()
+	// Both operations are step-up: a browser session needs a recent sign-in with its second factor.
+	for _, op := range []string{"drain-node", "lift-node-drain"} {
+		if r := api.FleetRules[op]; !r.Reauth || !r.MFA || r.Perm != authz.NodeWrite {
+			t.Fatalf("%s rule %+v, want StepUp(node:write)", op, r)
+		}
+	}
+	h := newHarness(t)
+	rootSecret, _, _ := h.c.Auth.IssueRootToken(context.Background())
+	root := h.client()
+	root.bearer = rootSecret
+	tokenFor := func(email, role string) *client {
+		expect(t, root.do("POST", "/users", map[string]any{"email": email, "display_name": role,
+			"password": "correct horse battery staple", "grants": []map[string]string{{"role": role, "domain": "*"}}}), 201)
+		c := h.client()
+		c.bearer = loginAndIssueToken(t, h, email, []map[string]string{{"role": role, "domain": "*"}})
+		return c
+	}
+	adm, op := tokenFor("ada@example.com", "admin"), tokenFor("oli@example.com", "operator")
+	var created struct {
+		Node fleet.Node `json:"node"`
+	}
+	r := adm.do("POST", "/nodes", map[string]any{"name": "build-1"}, "Idempotency-Key", "node-drain-1")
+	expect(t, r, 201)
+	r.json(t, &created)
+	path := "/nodes/" + created.Node.ID + "/drain"
+	expect(t, op.do("POST", path, map[string]any{"mode": "park"}), 403)
+	expect(t, op.do("POST", path+"/lift", nil), 403)
+	expect(t, adm.do("POST", path, map[string]any{}), 422)
+	expect(t, adm.do("POST", path, map[string]any{"mode": "pause"}), 422)
+	expect(t, adm.do("POST", "/nodes/"+ids.New(ids.Node)+"/drain", map[string]any{"mode": "park"}), 404)
+	r = adm.do("POST", path, map[string]any{"mode": "park", "reason": "new runner image"})
+	expect(t, r, 200)
+	var got fleet.Node
+	r.json(t, &got)
+	if got.Drain == nil || got.Drain.Mode != "park" || got.Drain.Deadline == nil || got.LiveRuns != 0 {
+		t.Fatalf("draining %+v", got)
+	}
+	r = adm.do("POST", path+"/lift", nil)
+	expect(t, r, 200)
+	var lifted fleet.Node
+	r.json(t, &lifted)
+	if lifted.Drain != nil {
+		t.Fatalf("lifted %+v", lifted.Drain)
+	}
 }
 
 // SM-NODE-001: a node's name, description and labels are edited with If-Match (PUT /nodes/{id}); its state and

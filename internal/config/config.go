@@ -200,14 +200,22 @@ type LimitsConfig struct {
 	ControlWatchdogNudges int64 `yaml:"control_watchdog_nudges"`
 	// ControlWatchdogRestart also restarts control when the watchdog escalates (1: on; 0: off, the default).
 	ControlWatchdogRestart int64 `yaml:"control_watchdog_restart"`
+	// NoticeWhileWorking also types notices and watchdog reminders into a Claude Code run in the middle of a turn, which
+	// queues them (ADR-0110; 1: on, the default; 0: only at the prompt). Accepted risk: a permission prompt that opens
+	// just as a notice is typed is answered by it.
+	NoticeWhileWorking int64 `yaml:"notice_while_working"`
 	// WorkerStartWatchdogMinutes is how long a running worker run's program may go without connecting to SpaceMan
 	// (loading its SpaceMan tools or calling one) after it started before control is notified (0: off; default 10; at
 	// most 1440).
 	WorkerStartWatchdogMinutes int64 `yaml:"worker_start_watchdog_minutes"`
 	// WorkerIdleWatchdogMinutes is how long a live worker run may sit idle with its task still running, without handing
-	// it back or messaging control, before SpaceMan reminds it in its terminal; as long again and control is notified
-	// (0: off; default 10; at most 1440).
+	// it back or messaging control, before SpaceMan reminds it in its terminal; as long again and control is notified.
+	// Also how long a run may stay at a usage limit past its known reset and the park grace, or idle with an account-level failure class
+	// and no running task, before control is notified (0: off; default 10; at most 1440).
 	WorkerIdleWatchdogMinutes int64 `yaml:"worker_idle_watchdog_minutes"`
+	// WorkerStopAfterHandbackMinutes is how long a live worker run may sit idle at its prompt after its task left running
+	// (review, blocked, done, or gone) before SpaceMan stops it and tells control (0: never; default 5; at most 1440).
+	WorkerStopAfterHandbackMinutes int64 `yaml:"worker_stop_after_handback_minutes"`
 	// TerminalCols is the width new runs' terminals are held at (ADR-0075): 40-400 columns, or 0 (the default) for the
 	// node's runner.terminal_size. A size applies only when terminal_rows is set too.
 	TerminalCols int64 `yaml:"terminal_cols"`
@@ -241,9 +249,20 @@ type LimitsConfig struct {
 	// are never moved because of it.
 	UsageLimitMinHeadroomPercent int64 `yaml:"usage_limit_min_headroom_percent"`
 	// UsageLimitSwitchBack moves a run that a usage limit moved to another account back to the account it was moved
-	// away from once that account has reset, at the run's next idle point (1: on, the default; 0: off; applies only with
-	// usage_limit_failover on; ADR-0105).
+	// away from once that account has reset, at the run's next idle point, and the same for a run that failover started
+	// on another account; SpaceMan's own restarts and resumes start on the original account when it can take them (1: on,
+	// the default; 0: off; applies only with usage_limit_failover on; ADR-0105, ADR-0118).
 	UsageLimitSwitchBack int64 `yaml:"usage_limit_switch_back"`
+	// UsageLimitFailureRetryAfterMinutes is how long a run stays idle after a turn stopped with a transient API error
+	// (StopFailure overloaded or server_error) before SpaceMan types one retry prompt into it; after two retries control
+	// is told instead (0-240, default 5; 0: never retry; ADR-0111).
+	UsageLimitFailureRetryAfterMinutes int64 `yaml:"usage_limit_failure_retry_after_minutes"`
+	// EventWaitMaxMinutes is the longest timeout an agent may ask for in an event wait (1-10080, default 1440; ADR-0123).
+	EventWaitMaxMinutes int64 `yaml:"event_wait_max_minutes"`
+	// EventWaitsPerInstance is the open event waits one agent instance may have (1-100, default 10; ADR-0123).
+	EventWaitsPerInstance int64 `yaml:"event_waits_per_instance"`
+	// EventWaitsPerSpace is the open event waits a space may have (1-1000, default 100; ADR-0123).
+	EventWaitsPerSpace int64 `yaml:"event_waits_per_space"`
 }
 
 // BackupsConfig configures where central keeps backups and the backup schedule (SM-STORE-005, ADR-0031). Manual
@@ -398,6 +417,10 @@ type NodesConfig struct {
 	DisconnectGrace Duration `yaml:"disconnect_grace"`
 	// EnrollmentTTL is how long a node enrollment token stays valid (1m to 720h).
 	EnrollmentTTL Duration `yaml:"enrollment_ttl"`
+	// OfflineEventGrace is how long a node's agent must stay disconnected before central publishes
+	// fleet.node.disconnected (ADR-0108; 1s to 24h). A reconnect within it (an agent upgrade, a network blip) publishes
+	// nothing; after a central start, an enrolled node gets the same grace to connect.
+	OfflineEventGrace Duration `yaml:"offline_event_grace"`
 	// CommandTimeout is validated (1s to 10m) but not read by this build; node commands use their own fixed timeouts.
 	CommandTimeout Duration `yaml:"command_timeout"`
 }

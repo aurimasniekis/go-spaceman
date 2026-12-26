@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aurimasniekis/go-spaceman/internal/memory"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 )
 
@@ -218,22 +220,91 @@ func checkIssuesForTest(repos []proto.RepoCheck, loose proto.LooseCheck) int {
 	return n
 }
 
-// Remote URLs never carry credentials to central.
-func TestRedactURL(t *testing.T) {
-	for in, want := range map[string]string{
-		"https://user:tok3n@example.test/a.git": "https://example.test/a.git",
-		"https://example.test/a.git":            "https://example.test/a.git",
-		"git@example.test:a/b.git":              "git@example.test:a/b.git",
-		"ssh://git@example.test/a/b.git":        "ssh://git@example.test/a/b.git",
-		"ssh://git:pw@example.test/a/b.git":     "ssh://example.test/a/b.git",
-		"https://user@example.test/a.git":       "https://example.test/a.git",
-		"/srv/git/a.git":                        "/srv/git/a.git",
+// Remote URLs, and a branch's remote that is itself a URL, never carry credentials to central.
+func TestInspectRepoShowsNoCredentials(t *testing.T) {
+	g, err := newProjectGit()
+	if err != nil {
+		t.Skip("git not installed")
+	}
+	// The made-up credentials all hold "zz".
+	for raw, want := range map[string]string{
+		"https://zzuser:zz%@host.example/o":           "https://host.example/o",
+		"https://host.example/o?access_token=zztoken": "https://host.example/o",
+		"https://zzuser:zz/pa@host.example/o":         memory.NotShown,
 	} {
-		got, _ := redactURL(in)
-		if got != want {
-			t.Errorf("redact %q = %q, want %q", in, got, want)
+		space := t.TempDir()
+		dir := filepath.Join(space, "r")
+		gitRun(t, space, "init", "-q", "-b", "main", dir)
+		gitRun(t, dir, "commit", "-q", "--allow-empty", "-m", "x")
+		gitRun(t, dir, "remote", "add", "origin", raw)
+		gitRun(t, dir, "config", "branch.main.remote", raw)
+		gitRun(t, dir, "config", "remote."+raw+".prune", "true")
+		rc := g.inspectRepo(context.Background(), space, "r")
+		if b, _ := json.Marshal(rc); strings.Contains(string(b), "zz") {
+			t.Errorf("%s: the report shows credentials: %s", raw, b)
+		}
+		if rc.Error != "" || len(rc.Branches) != 1 || rc.Branches[0].Remote != want {
+			t.Errorf("%s: got %+v", raw, rc)
+		}
+		if !slices.Contains(rc.Remotes, proto.GitRemote{Name: "origin", URL: want, Redacted: true}) {
+			t.Errorf("%s: remotes %+v", raw, rc.Remotes)
 		}
 	}
+	if got := shownRemote("team@origin"); got != "team@origin" {
+		t.Errorf("a plain remote name became %q", got)
+	}
+}
+
+// The placeholder for a URL that could not be shown is never written as a remote's address: the remote is left out with
+// a warning, in a clone (a further remote) and in a restore (every remote, origin included).
+func TestRelocationNeverWritesThePlaceholderURL(t *testing.T) {
+	g, err := newProjectGit()
+	if err != nil {
+		t.Skip("git not installed")
+	}
+	ctx := context.Background()
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "src")
+	gitRun(t, tmp, "init", "-q", "-b", "main", src)
+	gitRun(t, src, "commit", "-q", "--allow-empty", "-m", "x")
+	head := gitRun(t, src, "rev-parse", "HEAD")
+	bundle := filepath.Join(tmp, "r.bundle")
+	gitRun(t, src, "bundle", "create", "-q", bundle, "--all")
+	space := filepath.Join(tmp, "space")
+	check := func(t *testing.T, pr proto.PreparedRepo, remotes string, left ...string) {
+		t.Helper()
+		dir := filepath.Join(space, pr.Path)
+		if cfg := readFile(t, filepath.Join(dir, ".git", "config")); strings.Contains(cfg, memory.NotShown) {
+			t.Fatalf("the placeholder is in .git/config:\n%s", cfg)
+		}
+		if got := gitRun(t, dir, "remote"); strings.TrimSpace(got) != remotes {
+			t.Fatalf("remotes %q, want %q", got, remotes)
+		}
+		for _, name := range left {
+			if !slices.ContainsFunc(pr.Warnings, func(w string) bool {
+				return strings.Contains(w, "remote "+name+" ") && strings.Contains(w, "left out")
+			}) {
+				t.Fatalf("no warning for %s: %q", name, pr.Warnings)
+			}
+		}
+	}
+	t.Run("clone", func(t *testing.T) {
+		pr, err := g.cloneRepo(ctx, space, proto.RelocateRepo{Path: "cloned", Branch: "main", Head: strings.TrimSpace(head),
+			Remotes: []proto.GitRemote{{Name: "origin", URL: src}, {Name: "up", URL: memory.NotShown}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(t, pr, "origin", "up")
+	})
+	t.Run("restore", func(t *testing.T) {
+		pr, err := g.restoreRepo(ctx, space, proto.ExportedRepo{Path: "restored", Branch: "main", Head: strings.TrimSpace(head),
+			Remotes:  []proto.GitRemote{{Name: "origin", URL: memory.NotShown}, {Name: "up", URL: memory.NotShown}, {Name: "ok", URL: src}},
+			Branches: []proto.BranchCheck{{Name: "main", Remote: "origin", Merge: "refs/heads/main"}}}, bundle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(t, pr, "ok", "origin", "up")
+	})
 }
 
 // Archives from another node cannot write outside the space folder or through a symlink.
@@ -346,14 +417,14 @@ func TestAddWorktreesRefusesEscapes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range []string{"../escape", "/abs/path", "instances/ins_1/x", "dreams/run_x", "proj/sub/git"} {
-		if err := g.addWorktrees(ctx, space, repo, []proto.ExportedWorktree{{Path: p, Branch: "side"}}); err == nil {
+		if _, err := g.addWorktrees(ctx, space, repo, []proto.ExportedWorktree{{Path: p, Branch: "side"}}); err == nil {
 			t.Errorf("worktree path %q accepted", p)
 		}
 	}
 	if ents, _ := os.ReadDir(outside); len(ents) != 0 {
 		t.Fatal("a worktree was created outside the space folder")
 	}
-	if err := g.addWorktrees(ctx, space, repo, []proto.ExportedWorktree{{Path: "worktrees/side", Branch: "side"}}); err != nil {
+	if _, err := g.addWorktrees(ctx, space, repo, []proto.ExportedWorktree{{Path: "worktrees/side", Branch: "side"}}); err != nil {
 		t.Fatalf("a normal worktree path: %v", err)
 	}
 }

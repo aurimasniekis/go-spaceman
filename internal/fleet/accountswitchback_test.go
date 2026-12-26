@@ -315,6 +315,11 @@ func TestSwitchBackNotWhen(t *testing.T) {
 		}, func(e *backEnv, _ string) {
 			e.exec(`UPDATE execution_leases SET node_id = 'nod_1' WHERE space_id = 'spc_a'`)
 		}},
+		{"node draining", func(e *backEnv, _ string) {
+			e.exec(`UPDATE nodes SET drain_mode = 'wait', drain_started_at = 1 WHERE id = 'nod_1'`)
+		}, func(e *backEnv, _ string) {
+			e.exec(`UPDATE nodes SET drain_mode = '', drain_started_at = NULL WHERE id = 'nod_1'`)
+		}},
 		{"space paused", func(e *backEnv, _ string) { e.exec(`UPDATE spaces SET state = 'paused' WHERE id = 'spc_a'`) },
 			func(e *backEnv, _ string) { e.exec(`UPDATE spaces SET state = 'active' WHERE id = 'spc_a'`) }},
 		{"moved for another cause", func(e *backEnv, _ string) {
@@ -323,9 +328,10 @@ func TestSwitchBackNotWhen(t *testing.T) {
 			e.exec(`UPDATE account_switches SET cause = 'usage_limit' WHERE from_run_id = 'run_w'`)
 		}},
 		{"relaunched on another account since", func(e *backEnv, run string) {
-			e.exec(`UPDATE runs SET launch_json = json_set(launch_json, '$.account_ref', 'acc_3') WHERE id = ?`, run)
+			// A person's launch: a relaunch by SpaceMan alone with no record would have the default as home (ADR-0118).
+			e.exec(`UPDATE runs SET launch_json = json_set(launch_json, '$.account_ref', 'acc_3'), created_by = 'user:usr_op' WHERE id = ?`, run)
 		}, func(e *backEnv, run string) {
-			e.exec(`UPDATE runs SET launch_json = json_set(launch_json, '$.account_ref', 'acc_2') WHERE id = ?`, run)
+			e.exec(`UPDATE runs SET launch_json = json_set(launch_json, '$.account_ref', 'acc_2'), created_by = 'system:usage-limit' WHERE id = ?`, run)
 		}},
 		{"gateway run", func(e *backEnv, run string) {
 			e.exec(`UPDATE runs SET launch_json = json_set(launch_json, '$.gateway', json('{"kind":"harbor-pilot","project_id":"prj_1"}')) WHERE id = ?`, run)

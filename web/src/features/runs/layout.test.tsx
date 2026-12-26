@@ -45,12 +45,13 @@ const runs = [run('run_control', { role: 'control', kind: 'control' }), ...Array
 const spaces = [{ id: SPACE, name: 'SpaceMan', slug: 'spaceman', state: 'active', node_id: 'nod_1' }] as unknown as Space[]
 
 /** Renders inside Mantine, a seeded query client and a router (links in the inspector and the workspace need one). */
-async function show(ui: ReactNode, shown: Run[] = runs) {
+async function show(ui: ReactNode, shown: Run[] = runs, accounts?: unknown[]) {
   const qc = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } })
   qc.setQueryData(keys.me, me)
   qc.setQueryData(keys.spaces, spaces)
   qc.setQueryData(keys.space(SPACE), spaces[0])
   qc.setQueryData(keys.nodes, [])
+  if (accounts) qc.setQueryData(keys.spaceAccounts(SPACE), accounts)
   qc.setQueryData(runsQuery(SPACE).queryKey, shown)
   for (const r of shown) qc.setQueryData(keys.run(SPACE, r.id), r)
   const router = createRouter({ routeTree: createRootRoute({ component: () => <>{ui}</> }), history: createMemoryHistory({ initialEntries: ['/'] }) })
@@ -122,6 +123,24 @@ describe('run header', () => {
     expect(screen.getByTestId('run-header-state')).not.toHaveTextContent('blocked on dialog')
   })
 
+  it('lets a long account name shrink with an ellipsis on a phone, and keeps the full name in its tooltip', async () => {
+    narrow = true
+    const long = `team-${'a'.repeat(58)}` // 63 characters, the longest account name
+    const withAccount = run('run_w0', { role: 'reviewer', launch: { account_ref: 'acc_long' } })
+    await show(<RunWorkbench spaceId={SPACE} run={withAccount} mode="live" onMode={() => {}} inspectorDefault={false} />,
+      [run('run_control', { role: 'control', kind: 'control' }), withAccount],
+      [{ account_id: 'acc_long', name: long, harness: 'claude-code', default: true, enabled: true }])
+    const chip = screen.getByTestId('run-header-account')
+    expect(chip).toHaveTextContent(long)
+    expect(chip.style.flexShrink).toBe('1')
+    expect(chip.style.minWidth).toBe('0px')
+    expect(chip.style.maxWidth).toBe('100%')
+    expect(chip.style.overflow).toBe('hidden')
+    expect(chip.style.textOverflow).toBe('ellipsis')
+    fireEvent.mouseEnter(chip)
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(`Claude account: ${long}`)
+  })
+
   it('puts the actions on their own row of icon buttons on a phone', async () => {
     narrow = true
     await show(<RunWorkbench spaceId={SPACE} run={r} mode="live" onMode={() => {}} inspectorDefault />)
@@ -132,11 +151,23 @@ describe('run header', () => {
     expect(takeover).toHaveTextContent('')
     expect(stop).toHaveTextContent('')
     expect(within(actions).getByRole('radiogroup', { name: 'Terminal view' })).toBeInTheDocument()
-    // The kind and harness give way on a phone; the role, turn and state stay on the first row.
+    // The kind and harness give way on a phone. The left side wraps there (run-header-who), so the role, turn, state and
+    // account chip can move to a second line when they don't fit; the actions take their own row.
     expect(screen.getByTestId('run-header-who')).not.toHaveTextContent('Worker')
     expect(screen.getByTestId('run-header-turn')).toBeInTheDocument()
     // The inspector stacks under the terminal instead of taking 300 px beside it.
     expect(screen.getByTestId('run-body').style.gridTemplateColumns).toBe('minmax(0, 1fr)')
+  })
+
+  it('wraps the role, state and account on a phone instead of widening the page', async () => {
+    narrow = true
+    const ended = run('run_w0', { observed: 'exited', ended_at: '2026-11-07T09:00:00Z', end_reason: 'stopped' })
+    await show(<RunWorkbench spaceId={SPACE} run={ended} mode="replay" onMode={() => {}} inspectorDefault={false} />)
+    expect(screen.getByTestId('run-header-who').style.getPropertyValue('--group-wrap')).toBe('wrap')
+    const state = screen.getByTestId('run-header-state')
+    expect(state.style.whiteSpace).toBe('')
+    expect(state.style.minWidth).toBe('0px')
+    expect(state.style.overflowWrap).toBe('anywhere')
   })
 
   it('keeps the inspector beside the terminal on a desktop', async () => {

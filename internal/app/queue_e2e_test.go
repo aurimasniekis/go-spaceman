@@ -2,6 +2,8 @@ package app_test
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/aurimasniekis/go-spaceman/internal/api"
@@ -85,4 +87,39 @@ func TestQueueOverHTTP(t *testing.T) {
 	viewer.bearer = loginAndIssueToken(t, h, "vic@example.com", []map[string]string{{"role": "viewer", "domain": sp.ID}})
 	expect(t, viewer.do("GET", base+"/tasks", nil), 200)
 	expect(t, viewer.do("POST", base+"/tasks/"+task.ID+"/move", map[string]any{"to": "top"}), 403)
+}
+
+// A task made from an inbox item that would carry more than 20 attachments in all is refused, not cut to 20.
+func TestCreateTaskFromInboxItemOverAttachmentCapHTTP(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := context.Background()
+	rootSecret, _, _ := h.c.Auth.IssueRootToken(ctx)
+	root := h.client()
+	root.bearer = rootSecret
+	actor := audit.Actor{Type: audit.ActorUser, ID: "usr_test"}
+	en, _ := h.c.Fleet.CreateNode(ctx, actor, fleet.CreateNodeInput{Name: "node-a"})
+	sp, err := h.c.Fleet.CreateSpace(ctx, actor, fleet.CreateSpaceInput{Slug: "alpha", Name: "Alpha", NodeID: en.Node.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for i := range 21 {
+		a, err := h.c.Attachments.Upload(ctx, actor, sp.ID, fmt.Sprintf("f%d.txt", i), strings.NewReader(fmt.Sprintf("content %d", i)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, a.ID)
+	}
+	base := "/spaces/" + sp.ID
+	var item inbox.Item
+	root.do("POST", base+"/inbox", map[string]any{"body": "many files", "attachment_ids": ids[:20]}).json(t, &item)
+	expect(t, root.do("POST", base+"/tasks", map[string]any{"title": "Too many", "from_inbox_item": item.ID, "attachment_ids": ids[20:]}), 422)
+	var t2 queue.Task
+	r := root.do("POST", base+"/tasks", map[string]any{"title": "Exactly 20", "from_inbox_item": item.ID, "attachment_ids": ids[:1]})
+	expect(t, r, 201)
+	r.json(t, &t2)
+	if len(t2.Attachments) != 20 {
+		t.Fatalf("task attachments %d, want 20", len(t2.Attachments))
+	}
 }

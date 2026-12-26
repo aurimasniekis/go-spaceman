@@ -50,6 +50,25 @@ var WorktreeRefusalCodes = []string{"invalid", "outside", "not_worktree", "locke
 type WorktreeRemovePayload struct {
 	Repository RepoSource `json:"repository"`
 	Name       string     `json:"name" doc:"The worktree's folder name inside the space's worktrees folder"`
+	// MergedPulls are the merged pull requests of this repository whose head is the worktree's last reported HEAD, as far
+	// as central knows from events (ADR-0107 decision 10). Each is only a claim: the node lets one stand in for a pushed
+	// HEAD when the repository's remote names the same commit as that pull request's head. There is no minor version for
+	// it: a node that does not know the field ignores it and refuses as before.
+	MergedPulls []MergedPull `json:"merged_pulls,omitempty"`
+}
+
+// MergedPull is a merged pull request and its head commit.
+type MergedPull struct {
+	Number int64  `json:"number"`
+	Head   string `json:"head"`
+}
+
+// MaxMergedPulls bounds WorktreeRemovePayload.MergedPulls.
+const MaxMergedPulls = 5
+
+// IsObjectID reports whether s is a full SHA-1 or SHA-256 object name in lower case.
+func IsObjectID(s string) bool {
+	return (len(s) == 40 || len(s) == 64) && strings.Trim(s, "0123456789abcdef") == ""
 }
 
 // Redacted returns a copy without the repository's key (stored payloads never hold it).
@@ -67,6 +86,13 @@ func (p WorktreeRemovePayload) Validate() error {
 		return errors.New("invalid repository path")
 	case p.Name == "" || len(p.Name) > 255 || strings.ContainsAny(p.Name, "/\\\x00"):
 		return errors.New("invalid worktree name")
+	case len(p.MergedPulls) > MaxMergedPulls:
+		return errors.New("too many merged pull requests")
+	}
+	for _, m := range p.MergedPulls {
+		if m.Number <= 0 || !IsObjectID(m.Head) {
+			return errors.New("invalid merged pull request")
+		}
 	}
 	return nil
 }
@@ -80,7 +106,9 @@ type WorktreeRemoved struct {
 	Result    string `json:"result" doc:"removed, refused or error"`
 	// Code is the refusal code of a refused removal (invalid, outside, not_worktree, locked, no_remote, fetch_failed,
 	// live_run, dirty, untracked, unpushed, git_error); empty otherwise.
-	Code   string `json:"code,omitempty"`
+	Code string `json:"code,omitempty"`
+	// Reason says why a removal was refused or failed, or, for a removed worktree, why it was allowed when that was not
+	// the usual rule (the head of a merged pull request).
 	Reason string `json:"reason,omitempty"`
 	// Path, Branch and Head describe what was (or would have been) removed, as far as the node got: the path relative
 	// to the space folder, the kept branch and the checked-out commit.

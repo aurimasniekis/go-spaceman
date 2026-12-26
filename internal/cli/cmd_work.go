@@ -9,14 +9,15 @@ import (
 )
 
 var (
-	inboxCols    = []col{c("ID", "id"), c("STATUS", "status"), c("URGENCY", "urgency"), c("SOURCE", "source_kind"), c("TITLE", "title"), c("RECEIVED", "received_at")}
-	taskCols     = []col{c("ID", "id"), c("POS", "position"), c("STATUS", "status"), c("PRIORITY", "priority"), c("KIND", "kind"), c("ROLE", "assignee_role"), c("TITLE", "title")}
-	humanCols    = []col{c("ID", "id"), c("SPACE", "space_id"), c("TYPE", "type"), c("STATUS", "status"), c("PRIORITY", "priority"), c("ASSIGNEE", "assignee"), c("TITLE", "title")}
-	scheduleCols = []col{c("ID", "id"), c("NAME", "name"), c("KIND", "kind"), c("CRON", "cron"), c("EVERY(S)", "interval_seconds"), c("TARGET", "target"), c("ENABLED", "enabled"), c("NEXT", "next_at")}
-	holdCols     = []col{c("ID", "id"), c("SCOPE", "scope"), c("ACCOUNT", "account_id"), c("GATEWAY", "gateway_ref"), c("KIND", "kind"), c("RESETS", "resets_at"), c("SHARED", "shared"), c("SEEN", "seen_at"), c("CLEARED", "cleared_at")}
-	waitCols     = []col{c("ID", "id"), c("RUN", "run_id"), c("ROLE", "role"), c("TASK", "task_id"), c("STATE", "state"), c("RESUME", "resume_at"), c("RELEASE", "release_at"), c("ATTEMPTS", "attempts")}
-	switchCols   = []col{c("ID", "id"), c("ROLE", "role"), c("CAUSE", "cause"), c("FROM", "from_account_id"), c("TO", "to_account_id"), c("STATE", "state"), c("REASON", "reason"), c("FROM RUN", "from_run_id"), c("NEW RUN", "new_run_id"), c("CREATED", "created_at")}
-	limitCols    = []col{c("KEY", "key"), c("VALUE", "value"), c("UNIT", "unit"), c("SOURCE", "source"), c("OVERRIDE", "override"), c("DEFAULT", "default"), c("LABEL", "label")}
+	inboxCols     = []col{c("ID", "id"), c("STATUS", "status"), c("URGENCY", "urgency"), c("SOURCE", "source_kind"), c("TITLE", "title"), c("RECEIVED", "received_at")}
+	taskCols      = []col{c("ID", "id"), c("POS", "position"), c("STATUS", "status"), c("PRIORITY", "priority"), c("KIND", "kind"), c("ROLE", "assignee_role"), c("TITLE", "title")}
+	humanCols     = []col{c("ID", "id"), c("SPACE", "space_id"), c("TYPE", "type"), c("STATUS", "status"), c("PRIORITY", "priority"), c("ASSIGNEE", "assignee"), c("TITLE", "title")}
+	scheduleCols  = []col{c("ID", "id"), c("NAME", "name"), c("KIND", "kind"), c("CRON", "cron"), c("EVERY(S)", "interval_seconds"), c("TARGET", "target"), c("ENABLED", "enabled"), c("NEXT", "next_at")}
+	holdCols      = []col{c("ID", "id"), c("SCOPE", "scope"), c("ACCOUNT", "account_id"), c("GATEWAY", "gateway_ref"), c("KIND", "kind"), c("RESETS", "resets_at"), c("SHARED", "shared"), c("SEEN", "seen_at"), c("CLEARED", "cleared_at")}
+	waitCols      = []col{c("ID", "id"), c("RUN", "run_id"), c("ROLE", "role"), c("TASK", "task_id"), c("STATE", "state"), c("RESUME", "resume_at"), c("RELEASE", "release_at"), c("ATTEMPTS", "attempts")}
+	switchCols    = []col{c("ID", "id"), c("ROLE", "role"), c("CAUSE", "cause"), c("FROM", "from_account_id"), c("TO", "to_account_id"), c("STATE", "state"), c("REASON", "reason"), c("FROM RUN", "from_run_id"), c("NEW RUN", "new_run_id"), c("CREATED", "created_at")}
+	eventWaitCols = []col{c("ID", "id"), c("STATE", "state"), c("KIND", "kind"), c("LABEL", "label"), c("DEADLINE", "deadline"), c("INSTANCE", "instance_id"), c("CREATED", "created_at")}
+	limitCols     = []col{c("KEY", "key"), c("VALUE", "value"), c("UNIT", "unit"), c("SOURCE", "source"), c("OVERRIDE", "override"), c("DEFAULT", "default"), c("LABEL", "label")}
 )
 
 func (a *App) inboxCmd() *cobra.Command {
@@ -118,7 +119,7 @@ func (a *App) humanCmd() *cobra.Command {
 			example: "spaceman human respond --space payments hac_01... --outcome approved --note \"ok for staging\"",
 			form: func(f *form) {
 				f.str("outcome", "outcome", "outcome (required; one of the action type's outcomes)").text("answer", "answer", "answer text").
-					str("note", "note", "note").doc("data", "data", "structured response (JSON or YAML file, - for standard input)")
+					str("note", "note", "note").doc("answers", "answers", "questions actions: the answer to each question by ID (JSON or YAML file)").doc("data", "data", "structured response (JSON or YAML file, - for standard input)")
 			}}),
 		a.cmd(opts{use: "cancel", short: "Cancel a human action", op: "cancel-human-action", get: "get-human-action", scoped: true, args: pos("action"),
 			form: func(f *form) { f.str("reason", "reason", "reason") }}),
@@ -147,6 +148,17 @@ func (a *App) scheduleCmd() *cobra.Command {
 			scoped: true, args: pos("schedule"), form: sched}),
 		a.cmd(opts{use: "preview", short: "The next occurrences of a schedule definition, without saving it", op: "preview-schedule", scoped: true, form: sched}),
 		a.cmd(opts{use: "delete", short: "Delete a schedule", op: "delete-schedule", scoped: true, args: pos("schedule"), done: "Schedule deleted."}),
+	)
+}
+
+func (a *App) eventWaitsCmd() *cobra.Command {
+	return group("event-waits", "Agents' event waits: list, show and cancel (--space)", []string{"event-wait"},
+		a.cmd(opts{use: "list", short: "A space's event waits (open, and resolved ones for 30 days), newest first", op: "list-event-waits", alias: []string{"ls"}, scoped: true,
+			query: []qflag{qs("run", "run_id", "only waits this run created"), qs("state", "state", "only waits in this state (open, matched, timed_out, uncovered, cancelled, error)")},
+			view:  view{items: "items", cols: eventWaitCols, empty: "No event waits."}}),
+		a.cmd(opts{use: "get", short: "Show an event wait with its progress and outcome", op: "get-event-wait", scoped: true, args: pos("wait")}),
+		a.cmd(opts{use: "cancel", short: "Cancel an open event wait (the agent gets no result message)", op: "cancel-event-wait", get: "get-event-wait",
+			scoped: true, args: pos("wait"), optionalIfMatch: true}),
 	)
 }
 

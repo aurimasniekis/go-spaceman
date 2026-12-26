@@ -67,11 +67,17 @@ const (
 	ControlWatchdog        = "control_watchdog_minutes"
 	ControlWatchdogNudges  = "control_watchdog_nudges"
 	ControlWatchdogRestart = "control_watchdog_restart"
+	// NoticeWhileWorking lets notices (and the watchdog's nudges) be typed into a Claude Code run in the middle of a turn,
+	// which queues them (ADR-0110, accepted risk); 0 keeps notices for runs at their prompt.
+	NoticeWhileWorking = "notice_while_working"
 	// Worker start watchdog: the minutes a live worker run's program may go without connecting to SpaceMan before control is told (0: off).
 	WorkerStartWatchdog = "worker_start_watchdog_minutes"
 	// Worker hand-back watchdog: the minutes a live worker may sit idle with its task still running before it is reminded
 	// to hand the task back, and as long again before control is told (0: off).
 	WorkerIdleWatchdog = "worker_idle_watchdog_minutes"
+	// Worker auto-stop: the minutes a live worker run may sit idle at its prompt after its task left running (review,
+	// blocked, done, or gone) before SpaceMan stops it (0: never; ADR-0120).
+	WorkerStopAfterHandback = "worker_stop_after_handback_minutes"
 	// A new run's terminal size (ADR-0075).
 	TerminalCols = "terminal_cols"
 	TerminalRows = "terminal_rows"
@@ -93,6 +99,13 @@ const (
 	// UsageLimitSwitchBack moves a run that a usage limit moved to another account back to its original account once
 	// that account has reset, at an idle point (ADR-0105; 1: on, the default).
 	UsageLimitSwitchBack = "usage_limit_switch_back"
+	// UsageLimitFailureRetryAfter is how many minutes a run idles at a transient API error (StopFailure overloaded or
+	// server_error) before SpaceMan types one retry prompt into it (ADR-0111; 0: never).
+	UsageLimitFailureRetryAfter = "usage_limit_failure_retry_after_minutes"
+	// Event waits (ADR-0123 §8): the longest timeout of a wait, and the open waits per agent instance and per space.
+	EventWaitMaxMinutes   = "event_wait_max_minutes"
+	EventWaitsPerInstance = "event_waits_per_instance"
+	EventWaitsPerSpace    = "event_waits_per_space"
 )
 
 // RetentionKeys are the limits that delete data in the daily retention pass.
@@ -203,12 +216,18 @@ var Defs = []Def{
 	{Key: ControlWatchdogRestart, Label: "Control watchdog restart", Unit: "switch",
 		Scope:    "when the watchdog escalates, also stop control and start it again, resuming its session, within the supervisor's restart budget (default off)",
 		Enforced: "control watchdog", OnLower: "Turning it off never stops a running control.", Overridable: true},
+	{Key: NoticeWhileWorking, Label: "Notices while working", Unit: "switch",
+		Scope:    "also type message notices and the control watchdog's reminders into a Claude Code run in the middle of a turn, which queues them until the turn's next step (default on). Accepted risk: a permission prompt that opens just as a notice is typed is answered by it (ADR-0110). Off: notices wait until the run is at its prompt",
+		Enforced: "message notifier, control watchdog and the node's safe input (never into a dialog, a takeover or a usage-limit wait; other harnesses always wait)", OnLower: "Applies to the next notice.", Overridable: true},
 	{Key: WorkerStartWatchdog, Label: "Worker start watchdog", Unit: "minutes", ZeroNone: true,
 		Scope:    "how long a running worker run's program may go without connecting to SpaceMan (loading its SpaceMan tools or calling one) after it started before control gets a notification naming the run and its task (0: off)",
 		Enforced: "control watchdog (one notification per run)", OnLower: "Applies from the watchdog's next pass.", Overridable: true},
 	{Key: WorkerIdleWatchdog, Label: "Worker hand-back watchdog", Unit: "minutes", ZeroNone: true,
 		Scope:    "how long a live worker run may sit idle (its turn ended) with its task still running, without handing it back (review or blocked) or messaging control, before SpaceMan types one reminder into its terminal; as long again unanswered and control gets one notification (0: off)",
 		Enforced: "control watchdog (never while the worker is working, waiting for a person, at a usage limit or taken over; once per idle stretch)", OnLower: "Applies from the watchdog's next pass.", Overridable: true},
+	{Key: WorkerStopAfterHandback, Label: "Stop finished workers", Unit: "minutes", ZeroNone: true,
+		Scope:    "how long a live worker run may sit idle at its prompt after its task was handed back (review, blocked or done) or is gone or reassigned before SpaceMan stops it (interrupt; its worktree and session stay) and control gets one notification (0: never stop)",
+		Enforced: "control watchdog (never while the worker is mid-turn, at a dialog or usage limit, waiting for a person or taken over, nor once its task runs again)", OnLower: "Applies from the watchdog's next pass; a run already idle longer than the new value is stopped then.", Overridable: true},
 	{Key: TerminalCols, Label: "Terminal columns", Unit: "columns",
 		Scope: "the width new runs' terminals are held at (40-400; 0: the node's default size); applies only with terminal rows set too", ZeroNone: true,
 		Enforced: "run launch (the node holds the size)", OnLower: terminalLower, Overridable: true},
@@ -237,8 +256,20 @@ var Defs = []Def{
 		Scope:    "a new agent (a launch or a fresh resume) does not start on an account when a window with known usage leaves less than this percentage free; it uses the next eligible account of its pool, or the launch is refused until the earliest reset. An account with no known usage is not refused, a running agent is never moved because of it (0: off)",
 		Enforced: "launches and resumes (account choice)", OnLower: "Applies to launches from then on; running agents are untouched.", Overridable: true},
 	{Key: UsageLimitSwitchBack, Label: "Switch back after a reset", Unit: "switch",
-		Scope:    "with usage-limit failover on, a run that a usage limit moved to another account of its pool goes back to the account it was moved away from once that account's limit has reset and it is eligible again, at the run's next idle point between turns (never mid-turn; at most once per agent instance in 6 hours)",
-		Enforced: "run reports and the usage-limit job (switch-back decision)", OnLower: "Turning it off starts no new switch-back; one already under way resumes the run on the account it was on.", Overridable: true},
+		Scope:    "with usage-limit failover on, a run that a usage limit moved to another account of its pool goes back to the account it was moved away from once that account's limit has reset and it is eligible again, at the run's next idle point between turns (never mid-turn; at most once per agent instance in 6 hours); the same for a run that failover started on another account, and SpaceMan's own restarts and resumes start on the original account when it can take them",
+		Enforced: "run reports, the usage-limit job (switch-back decision), and SpaceMan's restarts and resumes (account choice)", OnLower: "Turning it off starts no new switch-back; one already under way resumes the run on the account it was on.", Overridable: true},
+	{Key: UsageLimitFailureRetryAfter, Label: "Retry after an API error", Unit: "minutes", ZeroNone: true,
+		Scope:    "a run whose turn stopped with a transient API error (overloaded or server_error) and that is still idle this many minutes later gets one prompt asking it to continue; at most two per episode, then control is told instead (0: never retry)",
+		Enforced: "the failure-retry job (deadline timer)", OnLower: "Applies to runs idle at an API error from then on.", Overridable: true},
+	{Key: EventWaitMaxMinutes, Label: "Longest event wait", Unit: "minutes",
+		Scope:    "the longest timeout an agent may ask for when it waits for a CI result, pull request event or subscribed event (1,440 is 24 hours)",
+		Enforced: "the event wait tools (a longer timeout is refused)", OnLower: "Open waits keep their deadline; only new waits are bounded.", Overridable: true},
+	{Key: EventWaitsPerInstance, Label: "Open event waits per agent", Unit: "count",
+		Scope:    "open event waits one agent instance may have at once",
+		Enforced: "the event wait tools (a new wait is refused)", OnLower: neverStops, Overridable: true},
+	{Key: EventWaitsPerSpace, Label: "Open event waits per space", Unit: "count",
+		Scope:    "open event waits all agents of the space may have at once",
+		Enforced: "the event wait tools (a new wait is refused)", OnLower: neverStops, Overridable: true},
 }
 
 const terminalLower = "Runs already started keep their size; an operator with terminal takeover can resize a live run's terminal."
@@ -296,6 +327,10 @@ type Service struct {
 	Stop func(ctx context.Context, actor audit.Actor, runID, reason string) error
 	// Notify sends a notification to a space's operators (and to control when toControl), deduplicated by key.
 	Notify func(ctx context.Context, spaceID, subject, body, key string, toControl bool) error
+	// OnSwitchLoosened is called after a commit that turned usage-limit failover on or loosened a switch guard (the
+	// headroom gate, the daily switch budget, the near-reset window): limited runs and waits of the space are
+	// re-evaluated (ADR-0090 amendment). Nil: nothing is.
+	OnSwitchLoosened func(ctx context.Context, spaceID string)
 	// OnChange is called after a commit that changed limits (wakes the deadline timer).
 	OnChange func()
 	// AuditDays is the installation's audit retention (config retention.audit_days; 0 keeps), shown with the limits.
@@ -473,11 +508,15 @@ func (svc *Service) related(ctx context.Context, q *db.Queries, spaceID string) 
 	if sp, err := q.GetSpace(ctx, spaceID); err == nil {
 		if n, err := q.GetNode(ctx, sp.NodeID); err == nil {
 			v := "unknown until the node connects"
-			if n.Capacity > 0 {
-				v = fmt.Sprintf("%d worker and diagnostic runs", n.Capacity)
+			capacity := n.Capacity
+			if n.CapacityOverride.Valid {
+				capacity = n.CapacityOverride.Int64
+			}
+			if capacity > 0 {
+				v = fmt.Sprintf("%d worker and diagnostic runs", capacity)
 			}
 			out = append(out, Related{Key: "node_capacity", Label: "Node capacity (" + n.Name + ")", Value: v, Source: "node",
-				EditAt: "the node agent's capacity setting; shared by every space on the node"})
+				EditAt: "Nodes (an admin's override of the node agent's capacity setting); shared by every space on the node"})
 		}
 	}
 	if kbs, err := q.ListKBs(ctx, spaceID); err == nil {
@@ -536,7 +575,7 @@ func (svc *Service) Set(ctx context.Context, actor audit.Actor, spaceID string, 
 		return nil, err
 	}
 	js, _ := json.Marshal(in.Values)
-	var lowered bool
+	var lowered, loosened bool
 	err := svc.s.W().TxNamed(ctx, "limits.set", func(tx *store.Tx) error {
 		if _, err := tx.Q.GetSpace(ctx, spaceID); err != nil {
 			return apperr.New(apperr.CodeNotFound, "space not found")
@@ -582,6 +621,7 @@ func (svc *Service) Set(ctx context.Context, actor audit.Actor, spaceID string, 
 			}
 		}
 		lowered = after.Get(ConcurrentRuns) < before.Get(ConcurrentRuns)
+		loosened = switchLoosened(before, after)
 		if err := svc.changes.Record(ctx, tx, spaceID, "space_limits", spaceID, action, next); err != nil {
 			return err
 		}
@@ -598,7 +638,25 @@ func (svc *Service) Set(ctx context.Context, actor audit.Actor, spaceID string, 
 	if lowered && in.OnLower == Stop {
 		svc.stopBeyond(ctx, actor, spaceID)
 	}
+	if loosened && svc.OnSwitchLoosened != nil {
+		svc.OnSwitchLoosened(ctx, spaceID)
+	}
 	return svc.Effective(ctx, spaceID)
+}
+
+// switchLoosened reports whether a change turned usage-limit failover on or let more runs switch: a lower headroom gate
+// (0 is off), a larger daily budget, or a smaller near-reset window.
+func switchLoosened(before, after Values) bool {
+	gate := func(v int64) int64 {
+		if v <= 0 {
+			return 0
+		}
+		return v
+	}
+	return (before.Get(UsageLimitFailover) == 0 && after.Get(UsageLimitFailover) != 0) ||
+		gate(after.Get(UsageLimitMinHeadroomPercent)) < gate(before.Get(UsageLimitMinHeadroomPercent)) ||
+		after.Get(UsageLimitSwitchMaxPerDay) > before.Get(UsageLimitSwitchMaxPerDay) ||
+		after.Get(UsageLimitWaitIfResetWithin) < before.Get(UsageLimitWaitIfResetWithin)
 }
 
 // stopBeyond stops the newest worker and diagnostic runs beyond the space's concurrency limit (on_lower=stop).

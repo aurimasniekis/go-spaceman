@@ -117,6 +117,7 @@ export function applyChange(qc: QueryClient, c: Change) {
       invalidate(qc, ['space-accounts'])
       invalidate(qc, ['role-pools'])
       invalidate(qc, ['account-windows'])
+      invalidate(qc, ['run']) // an open run's restart_needed notice
       break
     case 'run':
       if (c.space_id) {
@@ -129,6 +130,7 @@ export function applyChange(qc: QueryClient, c: Change) {
     case 'node':
       invalidate(qc, keys.nodes)
       invalidate(qc, keys.node(c.resource_id))
+      invalidate(qc, ['run']) // an open run's restart_needed notice
       break
     case 'inbox_item':
       if (c.space_id) {
@@ -225,6 +227,13 @@ export function applyChange(qc: QueryClient, c: Change) {
       break
     case 'limit_wait':
       if (c.space_id) invalidate(qc, keys.limitWaits(c.space_id))
+      break
+    case 'event_wait':
+      // A wait is also the run's "waiting for event" state and badge (Run.waits is derived on read).
+      if (c.space_id) {
+        invalidate(qc, keys.eventWaitsAll(c.space_id))
+        invalidate(qc, keys.runs(c.space_id))
+      }
       break
     case 'schedule':
       if (c.space_id) invalidate(qc, keys.schedules(c.space_id))

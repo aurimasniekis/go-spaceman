@@ -54,6 +54,8 @@ const (
 	rHuman           = "acts as a person on a human action (answers, assigns, moves, comments or routes it)"
 	rApproval        = "approvals are a person's decision; an agent never reads or decides them through these tools"
 	rTakeover        = "terminal takeover and input belong to a person at the keyboard"
+	rRestart         = "whether an agent may restart runs is undecided (ADR-0127); until then a person does it"
+	rDrain           = "draining a node stays with people (ADR-0127)"
 	rUsers           = "user accounts and identities are managed by people only"
 	rTokens          = "token management: an agent never mints, lists or revokes credentials"
 	rSignIn          = "sign-in providers and settings are managed by people only"
@@ -259,6 +261,11 @@ var Table = map[string]Entry{
 	"reject-kb-proposal": {Write, rSpaceWrite},
 	"update-kb":          {Write, rSpaceWrite},
 
+	// Event waits (ADR-0123): reading is run:read, cancelling is run:control.
+	"cancel-event-wait": {Write, rSpaceWrite},
+	"get-event-wait":    {Read, rRead},
+	"list-event-waits":  {Read, rRead},
+
 	// Limits.
 	"get-space-limits": {Read, rRead},
 	"set-space-limits": {Write, rSpaceWrite},
@@ -301,10 +308,14 @@ var Table = map[string]Entry{
 	"send-message":    {Write, rSpaceWrite},
 
 	// Nodes.
-	"get-node":       {Read, rRead},
-	"list-nodes":     {Read, rRead},
-	"update-node":    {Dangerous, "changes a node's labels, which decide where runs are placed"},
-	"set-node-state": {Dangerous, "drains or disables a node, stopping its runs"},
+	"get-node":          {Read, rRead},
+	"list-nodes":        {Read, rRead},
+	"update-node":       {Dangerous, "changes a node's labels, which decide where runs are placed"},
+	"set-node-state":    {Dangerous, "drains or disables a node, stopping its runs"},
+	"set-node-capacity": {Dangerous, "changes how many runs a node takes, across every space on it"},
+	// Step-up too; whatever their rule, never an agent's.
+	"drain-node":      {Excluded, rDrain},
+	"lift-node-drain": {Excluded, rDrain},
 	// Step-up (excluded by their rule); the fallback: they return a one-time enrollment secret.
 	"create-node":        {Excluded, "returns a one-time node enrollment secret"},
 	"reissue-enrollment": {Excluded, "returns a one-time node enrollment secret"},
@@ -402,6 +413,8 @@ var Table = map[string]Entry{
 	"resume-limit-wait":       {Write, rSpaceWrite},
 	"release-limit-wait":      {Write, rSpaceWrite},
 	"stop-run":                {Write, rSpaceWrite},
+	"restart-run":             {Excluded, rRestart},
+	"cancel-run-restart":      {Excluded, rRestart},
 	"start-takeover":          {Excluded, rTakeover},
 	"end-takeover":            {Excluded, rTakeover},
 	"renew-takeover":          {Excluded, rTakeover},
@@ -483,6 +496,11 @@ var Table = map[string]Entry{
 	"get-space-usage": {Read, rRead},
 	// The cross-space ledger series (ADR-0103): filtered to the spaces the token reads.
 	"get-usage-series": {Read, rFiltered},
+	// Disk usage (ADR-0121): sizes per category; the cross-space list returns only the spaces the token reads.
+	"get-space-disk-usage":         {Read, rRead},
+	"get-space-disk-usage-history": {Read, rRead},
+	"list-disk-usage":              {Read, rFiltered},
+	"get-node-disk-usage":          {Read, rRead},
 	// The usage ledger (ADR-0090): numbers and IDs only.
 	"get-space-usage-series":     {Read, rRead},
 	"get-account-usage":          {Read, rRead},

@@ -27,6 +27,7 @@ type rmEnv struct {
 	seed    string
 	repo    string
 	src     proto.RepoSource
+	merged  []proto.MergedPull // what central names with a removal
 }
 
 func newRmEnv(t *testing.T) *rmEnv {
@@ -65,7 +66,7 @@ func (e *rmEnv) worktree(t *testing.T, branch string, push bool) string {
 }
 
 func (e *rmEnv) remove(name string) (removedWorktree, error) {
-	return e.a.removeWorktree(context.Background(), e.spaceID, e.space, e.src, name)
+	return e.a.removeWorktree(context.Background(), e.spaceID, e.space, e.src, name, e.merged)
 }
 
 // liveRun journals a live run of the space (pending, as a launch first writes it) and, when work is set, its work folder.
@@ -109,7 +110,7 @@ func mustExist(t *testing.T, p string) {
 	}
 }
 
-// ADR-0107: a clean worktree whose HEAD the remote has is removed with git worktree remove and prune; ignored files go
+// ADR-0107: a clean worktree whose HEAD the remote has is removed with git worktree remove; ignored files go
 // with it, the branch stays, and a later launch on the branch gets a fresh worktree at the same commit.
 func TestRemoveWorktreeSafelyRemovesPushedWork(t *testing.T) {
 	e := newRmEnv(t)
@@ -319,7 +320,7 @@ func TestRemoveWorktreeSafelyRefusesPathEscapes(t *testing.T) {
 	for _, repo := range []string{"", "../repos/api", "/repos/api", "worktrees/spaceman-kept", "repos/../repos/api"} {
 		src := e.src
 		src.Path = repo
-		_, err := e.a.removeWorktree(context.Background(), e.spaceID, e.space, src, "spaceman-kept")
+		_, err := e.a.removeWorktree(context.Background(), e.spaceID, e.space, src, "spaceman-kept", nil)
 		wantRefused(t, err, RefuseInvalid)
 	}
 
@@ -350,8 +351,10 @@ func TestRemoveWorktreeSafelyRefusesPathEscapes(t *testing.T) {
 	}
 	_, err = e.remove("main")
 	wantRefused(t, err, RefuseOutside)
-	_, err = e.remove("missing")
-	wantRefused(t, err, RefuseOutside)
+	// Nothing at all there counts as removed already.
+	if _, err = e.remove("missing"); err != nil {
+		t.Fatalf("a folder that is not there: %v", err)
+	}
 
 	// A repository named through a symlinked parent folder.
 	if err := os.Symlink(filepath.Join(e.space, "repos"), filepath.Join(e.space, "linked")); err != nil {
@@ -359,7 +362,7 @@ func TestRemoveWorktreeSafelyRefusesPathEscapes(t *testing.T) {
 	}
 	src := e.src
 	src.Path = "linked/api"
-	_, err = e.a.removeWorktree(context.Background(), e.spaceID, e.space, src, "spaceman-kept")
+	_, err = e.a.removeWorktree(context.Background(), e.spaceID, e.space, src, "spaceman-kept", nil)
 	wantRefused(t, err, RefuseOutside)
 
 	// A locked worktree.

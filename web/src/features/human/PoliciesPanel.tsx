@@ -9,7 +9,7 @@ import { notifyError, notifyOk } from '@/lib/notify'
 import { typeLabel } from './badges'
 
 type PolicyType = HumanPolicy['action_type']
-const TYPES: PolicyType[] = ['all', 'question', 'approval', 'todo', 'message', 'custom']
+const TYPES: PolicyType[] = ['all', 'question', 'questions', 'approval', 'todo', 'message', 'custom']
 const typeName = (t: PolicyType) => (t === 'all' ? 'Every type' : t === 'custom' ? 'Custom types' : typeLabel[t])
 const ROLE_RE = /^[a-z][a-z0-9-]{0,47}$/
 

@@ -3,6 +3,7 @@ package spacemanmcp_test
 import (
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -110,6 +111,11 @@ func TestHardExclusions(t *testing.T) {
 		"move-human-action", "route-human-notification", "takeover-input", "send-input", "end-takeover", "renew-takeover",
 		"list-users", "get-user", "list-all-tokens", "get-root-token", "list-oidc-providers", "get-oidc-test-login",
 		"upload-attachment",
+		// Whether an agent may restart runs is undecided (ADR-0127, Q4).
+		"restart-run",
+		"cancel-run-restart",
+		// Draining a node stays with people (ADR-0127).
+		"drain-node", "lift-node-drain",
 		// Personal session operations (a filtered read is not one).
 		"logout", "list-my-tokens", "get-notification-preferences",
 		// Harbor Pilot connection writes need a step-up (dangerous if they ever stop needing one).
@@ -136,7 +142,7 @@ func TestHardExclusions(t *testing.T) {
 	filtered := []string{"list-spaces", "list-event-connections", "get-event-connection", "list-event-templates",
 		"get-event-template", "preview-event-template", "get-attention", "list-account-kinds", "list-limit-definitions",
 		"list-pending-human-actions", "get-restore-state", "list-space-telegram", "list-account-windows", "get-usage-series",
-		"list-operator-messages"}
+		"list-operator-messages", "list-disk-usage"}
 	for _, id := range filtered {
 		if tl, ok := c.Tool(strings.ReplaceAll(id, "-", "_")); !ok || tl.Class != spacemanmcp.Read {
 			t.Errorf("%s: %+v, want a read tool", id, tl)
@@ -281,7 +287,7 @@ func TestSchemasAreValidObjects(t *testing.T) {
 // or overwrite, so the tool must not require it or promise a 428. Every other If-Match tool calls Version() (a missing
 // header is a 428) and must require it. Keep this list in step with the handlers (api.OptionalIfMatch).
 var optionalIfMatchTools = []string{
-	"ack_message", "delete_space_repository", "generate_repository_ssh_key", "move_task", "put_space_harbor_pilot",
+	"ack_message", "cancel_event_wait", "delete_space_repository", "generate_repository_ssh_key", "move_task", "put_space_harbor_pilot",
 	"put_xspace_peer", "remove_repository_ssh_key", "rename_space_role", "resolve_message", "rotate_git_ssh_key", "save_harness_profile",
 	"save_human_type_draft", "save_prompt_draft", "save_role_template", "save_skill_draft", "set_human_policy",
 	"set_human_type_permission", "set_space_accounts", "set_space_human_policy", "set_space_limits", "update_xspace_settings",
@@ -386,7 +392,7 @@ func TestPresetsAreDeterministic(t *testing.T) {
 	if len(admin) <= len(operate) || len(operate) <= len(read) || !slices.Contains(read, "get_space") || slices.Contains(read, "create_task") {
 		t.Errorf("read %d, operate %d, admin %d", len(read), len(operate), len(admin))
 	}
-	if spacemanmcp.DefaultPreset != spacemanmcp.PresetAdmin || spacemanmcp.PresetAdmin.Grants("")[0] != global[0] {
+	if spacemanmcp.DefaultPreset != spacemanmcp.PresetAdmin || !reflect.DeepEqual(spacemanmcp.PresetAdmin.Grants("")[0], global[0]) {
 		t.Error("the default preset is not admin@*")
 	}
 	custom := sel(spacemanmcp.Selection{Preset: spacemanmcp.PresetCustom, Tools: []string{"save_harness_profile", "get_space"}})
@@ -401,6 +407,49 @@ func TestPresetsAreDeterministic(t *testing.T) {
 		if _, err := c.Select(bad, global); err == nil {
 			t.Errorf("selection %+v accepted", bad)
 		}
+	}
+}
+
+// A narrowed grant reaches an operation through its own-items permission only when it holds it (ADR-0117): inbox:write
+// alone gives no list_inbox or get_inbox_item, adding inbox:read_own does.
+func TestReachableOwnClauseNeedsOwnPermission(t *testing.T) {
+	t.Parallel()
+	c := catalog(t)
+	g := func(perms ...string) []authz.Grant {
+		return []authz.Grant{{Role: authz.RoleOperator, Domain: authz.Global, Permissions: perms}}
+	}
+	for _, name := range []string{"list_inbox", "get_inbox_item"} {
+		tl, ok := c.Tool(name)
+		if !ok {
+			t.Fatalf("no tool %s", name)
+		}
+		if spacemanmcp.Reachable(tl, g("inbox:write")) {
+			t.Errorf("%s reachable with inbox:write alone", name)
+		}
+		if !spacemanmcp.Reachable(tl, g("inbox:write", "inbox:read_own")) {
+			t.Errorf("%s not reachable with inbox:read_own", name)
+		}
+	}
+	// set_inbox_status is own-scoped too: inbox:write with inbox:read_own reaches it, and neither permission alone does.
+	set, ok := c.Tool("set_inbox_status")
+	if !ok {
+		t.Fatal("no tool set_inbox_status")
+	}
+	if spacemanmcp.Reachable(set, g("inbox:write")) {
+		t.Error("set_inbox_status reachable with inbox:write alone")
+	}
+	if spacemanmcp.Reachable(set, g("inbox:read_own")) {
+		t.Error("set_inbox_status reachable with inbox:read_own alone")
+	}
+	if !spacemanmcp.Reachable(set, g("inbox:write", "inbox:read_own")) {
+		t.Error("set_inbox_status not reachable with inbox:write and inbox:read_own")
+	}
+	sel, err := c.Select(spacemanmcp.Selection{Tools: []string{"list_inbox", "create_inbox_item"}}, g("inbox:write"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := names(sel); slices.Contains(n, "list_inbox") || !slices.Contains(n, "create_inbox_item") {
+		t.Errorf("catalog for inbox:write alone: %v", n)
 	}
 }
 

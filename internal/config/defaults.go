@@ -42,6 +42,7 @@ func Default() *Config {
 			DisconnectGrace:   Duration(2 * time.Minute),
 			EnrollmentTTL:     Duration(24 * time.Hour),
 			CommandTimeout:    Duration(30 * time.Second),
+			OfflineEventGrace: Duration(2 * time.Minute),
 		},
 		Artifacts: ArtifactsConfig{Backend: "local", SpaceQuotaBytes: 1 << 30, RecordingReconcileInterval: Duration(24 * time.Hour)},
 		Harness:   HarnessPolicy{MaxPermissionMode: "auto"},
@@ -51,9 +52,11 @@ func Default() *Config {
 		Limits: LimitsConfig{MaxConcurrentRuns: 8, MaxTopLevelTasks: 1, MaxKBSessions: 8, SupportDepth: 1, MaxHumanPending: 500,
 			MaxHumanPendingPerRun: 25, MaxToolCallsPerRun: 5000, IngestPerMinute: 600, EventDepth: 8, BudgetWarnPercent: 80, RecordingQuotaBytes: 512 << 20,
 			ExportMaxBytes: 2 << 30, ControlAutostart: 1, ControlIdleStopMinutes: 30,
-			WorktreeCleanupMessageDays: 0, ControlWatchdogMinutes: 15, ControlWatchdogNudges: 3, WorkerStartWatchdogMinutes: 10, WorkerIdleWatchdogMinutes: 10,
+			WorktreeCleanupMessageDays: 0, ControlWatchdogMinutes: 15, ControlWatchdogNudges: 3, NoticeWhileWorking: 1, WorkerStartWatchdogMinutes: 10, WorkerIdleWatchdogMinutes: 10, WorkerStopAfterHandbackMinutes: 5,
 			UsageLimitKeepAliveMaxMinutes: 360, UsageLimitMaxWaitHours: 168, UsageLimitNotifyAfterHours: 12,
-			UsageLimitWaitIfResetWithin: 15, UsageLimitSwitchMaxPerDay: 6, UsageLimitSwitchBack: 1},
+			UsageLimitWaitIfResetWithin: 15, UsageLimitSwitchMaxPerDay: 6, UsageLimitSwitchBack: 1,
+			UsageLimitFailureRetryAfterMinutes: 5,
+			EventWaitMaxMinutes:                1440, EventWaitsPerInstance: 10, EventWaitsPerSpace: 100},
 		Shutdown: ShutdownConfig{Timeout: Duration(30 * time.Second)},
 		Telegram: TelegramConfig{APIBaseURL: botapi.DefaultBaseURL},
 	}
@@ -69,9 +72,11 @@ func DefaultAgent() *AgentConfig {
 			ReconnectMax:   Duration(30 * time.Second),
 		},
 		Runner: RunnerConfig{
-			HCBinary: "hc",
-			Session:  "spaceman",
-			Socket:   "/run/spaceman-agent/hc.sock",
+			Mode:       RunnerEmbedded,
+			HelpersDir: "/usr/local/lib/spaceman-agent/helpers",
+			HCBinary:   "hc",
+			Session:    "spaceman",
+			Socket:     "/run/spaceman-agent/hc.sock",
 			// herdr-core starts programs at 200x120 when nobody is attached; agents laid out for 120 rows are far taller
 			// than a browser shows.
 			TerminalSize: "160x48",
@@ -90,9 +95,15 @@ func DefaultAgent() *AgentConfig {
 				DownloadTimeout: Duration(dist.DefaultDownloadTimeout),
 			},
 		},
-		Log:              defaultLog(),
-		Capacity:         4,
-		JournalRetention: Duration(30 * 24 * time.Hour),
-		Memory:           AgentMemoryConfig{FastForward: true},
+		Log:               defaultLog(),
+		Capacity:          4,
+		JournalRetention:  Duration(30 * 24 * time.Hour),
+		InstanceRetention: Duration(24 * time.Hour),
+		Memory:            AgentMemoryConfig{FastForward: true},
+		DiskUsage: DiskUsageConfig{
+			Interval:            Duration(time.Hour),
+			Budget:              Duration(10 * time.Minute),
+			MaxEntriesPerSecond: 20000,
+		},
 	}
 }

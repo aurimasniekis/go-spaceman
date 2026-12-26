@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -43,7 +44,7 @@ var safeOpts = []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=
 	"-c", "advice.detachedHead=false", "-c", "merge.conflictStyle=merge",
 	"-c", "gc.autoDetach=false", "-c", "maintenance.autoDetach=false",
 	"-c", "submodule.recurse=false", "-c", "diff.ignoreSubmodules=all", "-c", "status.submoduleSummary=false",
-	"-c", "fetch.recurseSubmodules=false", "-c", "push.recurseSubmodules=no",
+	"-c", "diff.submodule=short", "-c", "fetch.recurseSubmodules=false", "-c", "push.recurseSubmodules=no",
 	// The node's own ignore and attributes files are not read: a FIFO or a program-bearing path named there would
 	// apply to every checkout (the repository's own .gitignore, .gitattributes and info/ files are checked by the walks).
 	"-c", "core.excludesFile=/dev/null", "-c", "core.attributesFile=/dev/null"}
@@ -65,6 +66,39 @@ func TermFirst(cmd *exec.Cmd) {
 	cmd.WaitDelay = KillDelay
 }
 
+// NoSubmodules returns a git command's arguments with the option that keeps it out of a populated submodule, where git
+// would run with that repository's own configuration, which UnsafeConfig never saw:
+//
+//   - a fetch or a pull gets --no-recurse-submodules. It outranks every setting, also the repository's
+//     submodule.<name>.fetchRecurseSubmodules, which a `-c fetch.recurseSubmodules=false` does not;
+//   - status and the diffs get --ignore-submodules=dirty, which likewise outranks submodule.<name>.ignore. git then does
+//     not look at a submodule's work tree but still reports another commit checked out or staged.
+//
+// The subcommand may follow "-c <setting>" and "-C <folder>" pairs.
+//
+// An option given later in the arguments still wins. "git add" has no such option (see Gitlinks). Every git runner of
+// the node passes its arguments through it; for the memory runner, whose checks already refuse submodules, it is a
+// second layer.
+func NoSubmodules(args []string) []string {
+	i := 0 // the subcommand
+	for i+1 < len(args) && (args[i] == "-c" || args[i] == "-C") {
+		i += 2
+	}
+	if i >= len(args) {
+		return args
+	}
+	var opt string
+	switch args[i] {
+	case "fetch", "pull":
+		opt = "--no-recurse-submodules"
+	case "status", "diff", "diff-index", "diff-files":
+		opt = "--ignore-submodules=dirty"
+	default:
+		return args
+	}
+	return slices.Insert(slices.Clone(args), i+1, opt)
+}
+
 // Run executes git in dir and returns stdout.
 func (g *Git) Run(ctx context.Context, dir string, id *Identity, args ...string) (string, error) {
 	return g.RunInput(ctx, dir, id, nil, args...)
@@ -73,7 +107,7 @@ func (g *Git) Run(ctx context.Context, dir string, id *Identity, args ...string)
 // RunInput is Run with stdin. Inside an existing repository the repository's configuration is checked first and git
 // is not run when it would execute a configured program (UnsafeConfig).
 func (g *Git) RunInput(ctx context.Context, dir string, id *Identity, stdin []byte, args ...string) (string, error) {
-	return g.runInput(ctx, dir, id, stdin, false, args...)
+	return g.runInput(ctx, dir, id, stdin, false, nil, args...)
 }
 
 // RunCheckout is Run for an instance or memory checkout: dir must be a checkout with its own .git directory, and a
@@ -81,10 +115,17 @@ func (g *Git) RunInput(ctx context.Context, dir string, id *Identity, stdin []by
 // (no .git) is a bare repository to git, one that can point at another repository, and nothing would have checked it.
 // .git must be a real directory of its own (checkoutFiles), for every command, config and version included.
 func (g *Git) RunCheckout(ctx context.Context, dir string, id *Identity, args ...string) (string, error) {
-	return g.runInput(ctx, dir, id, nil, true, args...)
+	return g.runInput(ctx, dir, id, nil, true, nil, args...)
 }
 
-func (g *Git) runInput(ctx context.Context, dir string, id *Identity, stdin []byte, checkout bool, args ...string) (string, error) {
+// RunCheckoutNoLocks is RunCheckout with GIT_OPTIONAL_LOCKS=0, for reads made outside the collection lock (the status
+// report): git status then does not take index.lock to write back a refreshed index, so it never holds the lock a
+// checkpoint's git add or commit needs, and no git SpaceMan runs outside the collection lock takes index.lock.
+func (g *Git) RunCheckoutNoLocks(ctx context.Context, dir string, args ...string) (string, error) {
+	return g.runInput(ctx, dir, nil, nil, true, []string{"GIT_OPTIONAL_LOCKS=0"}, args...)
+}
+
+func (g *Git) runInput(ctx context.Context, dir string, id *Identity, stdin []byte, checkout bool, extraEnv []string, args ...string) (string, error) {
 	if checkout && len(args) > 0 {
 		// Required for every command (config and version are not Guarded): a gitdir file or a symlinked .git would
 		// let config write another repository's configuration.
@@ -127,7 +168,7 @@ func (g *Git) runInput(ctx context.Context, dir string, id *Identity, stdin []by
 			}
 		}
 	}
-	return g.run(ctx, dir, id, stdin, args...)
+	return g.runEnv(ctx, dir, id, stdin, extraEnv, args...)
 }
 
 // CheckoutIdentity refuses a checkout whose git dir, common dir or work tree is not its own folder. Agents can write
@@ -351,7 +392,12 @@ func (g *Git) Gitlinks(ctx context.Context, dir string) error {
 }
 
 func (g *Git) run(ctx context.Context, dir string, id *Identity, stdin []byte, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, g.Bin, append(append([]string{}, safeOpts...), args...)...) //nolint:gosec // fixed git subcommands; arguments are validated by callers
+	return g.runEnv(ctx, dir, id, stdin, nil, args...)
+}
+
+// runEnv is run with extra environment variables (only fixed GIT_* switches; never caller data).
+func (g *Git) runEnv(ctx context.Context, dir string, id *Identity, stdin []byte, extraEnv []string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, g.Bin, append(append([]string{}, safeOpts...), NoSubmodules(args)...)...) //nolint:gosec // fixed git subcommands; arguments are validated by callers
 	cmd.Dir = dir
 	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1"}
@@ -363,7 +409,7 @@ func (g *Git) run(ctx context.Context, dir string, id *Identity, stdin []byte, a
 	if id != nil {
 		env = append(env, "GIT_AUTHOR_NAME="+id.Name, "GIT_AUTHOR_EMAIL="+id.Email, "GIT_COMMITTER_NAME="+id.Name, "GIT_COMMITTER_EMAIL="+id.Email)
 	}
-	cmd.Env = env
+	cmd.Env = append(env, extraEnv...)
 	// SIGTERM first so git removes its lock files; a grandchild holding the pipes open must not block Wait.
 	TermFirst(cmd)
 	if stdin != nil {
@@ -372,7 +418,7 @@ func (g *Git) run(ctx context.Context, dir string, id *Identity, stdin []byte, a
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(errb.String())
+		msg := RedactText(strings.TrimSpace(errb.String()))
 		if len(msg) > 500 {
 			msg = msg[:500]
 		}

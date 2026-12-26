@@ -48,7 +48,7 @@ type APIToken struct {
 	LastUsedIP   string     `json:"last_used_ip,omitempty"`
 	RevokedAt    *time.Time `json:"revoked_at,omitempty"`
 	RevokedBy    string     `json:"revoked_by,omitempty"`
-	// ParentTokenID is the API token that issued this one, if any (ADR-0058).
+	// ParentTokenID is the API token that issued this one, if any (ADR-0117).
 	ParentTokenID string `json:"parent_token_id,omitempty"`
 	// Purpose is set for internal tokens (ADR-0063), which have no secret and can never be used as a bearer.
 	Purpose string `json:"purpose,omitempty"`
@@ -74,10 +74,20 @@ func apiTokenFromRow(r db.ApiToken) *APIToken {
 }
 
 // CreateAPIToken issues a token for the calling user scoped to grants, each of which must be covered by the caller's
-// own grants. The token is returned once. A token either expires after ttl or, with neverExpires (and ttl zero), never expires
-// (ADR-0053). An administrator token may issue tokens, which it then parents; a token issued by a token may not
-// (ADR-0058).
+// own current grants and, when a token issues it, by that token's grants too (ADR-0019, ADR-0117): a token can never
+// mint a broader token. A grant may be narrowed to some permissions of its role (ADR-0117). The token is returned once.
+// A token either expires after ttl or, with neverExpires (and ttl zero), never expires (ADR-0053). An administrator
+// token may issue tokens, which it then parents; a token issued by a token may not (ADR-0117).
 func (svc *Service) CreateAPIToken(ctx context.Context, p *Principal, name string, scope []GrantInput, ttl time.Duration, neverExpires bool) (*APIToken, string, error) {
+	in := make([]TokenGrantInput, len(scope))
+	for i, g := range scope {
+		in[i] = TokenGrantInput{Role: g.Role, Domain: g.Domain}
+	}
+	return svc.CreateScopedAPIToken(ctx, p, name, in, ttl, neverExpires)
+}
+
+// CreateScopedAPIToken is CreateAPIToken with grants that may each be narrowed to a permission list (ADR-0117).
+func (svc *Service) CreateScopedAPIToken(ctx context.Context, p *Principal, name string, scope []TokenGrantInput, ttl time.Duration, neverExpires bool) (*APIToken, string, error) {
 	name = strings.TrimSpace(name)
 	v := &apperr.Validation{}
 	if name == "" || utf8.RuneCountInString(name) > 100 {
@@ -86,17 +96,12 @@ func (svc *Service) CreateAPIToken(ctx context.Context, p *Principal, name strin
 	if p.User == nil {
 		return nil, "", apperr.New(apperr.CodeForbidden, "only users can issue API tokens; create a user first")
 	}
-	grants, gerr := validGrants(scope)
+	grants, gerr := validTokenGrants(scope)
 	if gerr != nil {
 		return nil, "", gerr
 	}
 	if len(grants) == 0 {
 		v.Add("grants", "at least one grant is required")
-	}
-	for i, g := range grants {
-		if !authz.Covers(p.User.Grants, authz.Grant{Role: g.Role, Domain: g.Domain}) {
-			v.Add("grants", "entry %d (%s in %s) exceeds your own grants", i, g.Role, g.Domain)
-		}
 	}
 	switch {
 	case neverExpires && ttl != 0:
@@ -126,6 +131,9 @@ func (svc *Service) CreateAPIToken(ctx context.Context, p *Principal, name strin
 	}
 	id := ids.New(ids.APIToken)
 	err = svc.s.W().TxNamed(ctx, "auth.create_api_token", func(tx *store.Tx) error {
+		if err := tokenGrantsCovered(ctx, tx, p, grants); err != nil {
+			return err
+		}
 		expires, details := tx.Now.Add(ttl), map[string]any{"name": name, "grants": grants, "expires_in": ttl.String()}
 		if neverExpires {
 			expires, details = neverExpiresAt, map[string]any{"name": name, "grants": grants, "never_expires": true}
@@ -139,7 +147,7 @@ func (svc *Service) CreateAPIToken(ctx context.Context, p *Principal, name strin
 			ParentTokenID: sql.NullString{String: p.TokenID, Valid: p.TokenID != ""}}); err != nil {
 			return err
 		}
-		if err := svc.insertGrants(ctx, tx, TokenSubject(id), grants, "token", actor); err != nil {
+		if err := svc.insertGrantRows(ctx, tx, TokenSubject(id), grants, "token", actor); err != nil {
 			return err
 		}
 		_, err := svc.audit.Append(ctx, tx, audit.Event{Actor: actor, Action: "api_token.created",
@@ -151,6 +159,44 @@ func (svc *Service) CreateAPIToken(ctx context.Context, p *Principal, name strin
 	}
 	t, err := svc.GetAPIToken(ctx, id)
 	return t, token, err
+}
+
+// tokenGrantsCovered checks every requested grant against the user's grants as they are now (not as they were when
+// the request was authenticated) and, when a token issues the new one, against that token's own grants (ADR-0019,
+// ADR-0117), as CreateInternalTokenTx does. A token can therefore never mint a token broader than itself.
+func tokenGrantsCovered(ctx context.Context, tx *store.Tx, p *Principal, grants []TokenGrantInput) error {
+	userRows, err := tx.Q.ListRoleGrantsBySubject(ctx, UserSubject(p.User.ID))
+	if err != nil {
+		return err
+	}
+	owner := grantsFromRows(userRows)
+	var issuer []authz.Grant
+	if p.TokenID != "" {
+		rows, err := tx.Q.ListRoleGrantsBySubject(ctx, TokenSubject(p.TokenID))
+		if err != nil {
+			return err
+		}
+		issuer = grantsFromRows(rows)
+	}
+	v := &apperr.Validation{}
+	for i, g := range grants {
+		want := g.Grant()
+		if !authz.Covers(owner, want) {
+			v.Add("grants", "entry %d (%s) exceeds your own grants", i, grantLabel(g))
+		} else if p.TokenID != "" && !authz.Covers(issuer, want) {
+			v.Add("grants", "entry %d (%s) exceeds the grants of the token you are using", i, grantLabel(g))
+		}
+	}
+	return v.Err()
+}
+
+// grantLabel renders a grant for messages: "operator in spc_…", with its permissions when narrowed.
+func grantLabel(g TokenGrantInput) string {
+	s := string(g.Role) + " in " + g.Domain
+	if len(g.Permissions) > 0 {
+		s += " narrowed to " + strings.Join(g.Permissions, ", ")
+	}
+	return s
 }
 
 // GetAPIToken returns one token's metadata.
@@ -204,7 +250,7 @@ func (svc *Service) tokensWithGrants(ctx context.Context, rows []db.ApiToken) ([
 	return out, nil
 }
 
-// RevokeAPIToken stops a token at once, together with the tokens it issued (ADR-0058). Revoking a revoked token is a
+// RevokeAPIToken stops a token at once, together with the tokens it issued (ADR-0117). Revoking a revoked token is a
 // no-op.
 func (svc *Service) RevokeAPIToken(ctx context.Context, actor audit.Actor, id string) (*APIToken, error) {
 	err := svc.s.W().TxNamed(ctx, "auth.revoke_api_token", func(tx *store.Tx) error {

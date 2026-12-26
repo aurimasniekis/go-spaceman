@@ -37,6 +37,9 @@ const (
 	FieldSubscription  = "spaceman.subscription_id"
 	FieldConnectionID  = "spaceman.connection_id"
 	FieldComponent     = "spaceman.component"
+
+	// FieldHarnessVersion is the harness (Claude Code) version a run runs: a log key, never a metric label.
+	FieldHarnessVersion = "harness.version"
 )
 
 // LogConfig selects the log level (debug, info, warn, error) and format (json, text).

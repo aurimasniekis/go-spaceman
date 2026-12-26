@@ -124,28 +124,63 @@ func New(s *store.Store, aw *audit.Writer, ch *changefeed.Recorder, dir string, 
 	return &Service{s: s, audit: aw, changes: ch, dir: dir, spool: spool, store: store, archive: archive, log: log}
 }
 
-func (svc *Service) owned(ctx context.Context, nodeID, runID string) (db.Run, error) {
+// Why central refuses a node's usage or transcript for good (the node stops sending it).
+const (
+	refusedInvalidRun  = "invalid run"
+	refusedNotAssigned = "the run is not assigned to this node"
+)
+
+// ownedRun returns the run when it is nodeID's. refused says why it never will be (a malformed ID, an unknown run,
+// another node's run); err is a failure to read it that may pass (a busy database, an ended context), not a refusal.
+func (svc *Service) ownedRun(ctx context.Context, nodeID, runID string) (r db.Run, refused string, err error) {
 	if !reRun.MatchString(runID) {
-		return db.Run{}, errors.New("invalid run")
+		return db.Run{}, refusedInvalidRun, nil
 	}
-	r, err := svc.s.R().GetRun(ctx, runID)
-	if err != nil || r.NodeID != nodeID {
-		return db.Run{}, errors.New("the run is not assigned to this node")
+	r, err = svc.s.R().GetRun(ctx, runID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return db.Run{}, refusedNotAssigned, nil
+	case err != nil:
+		return db.Run{}, "", err
+	case r.NodeID != nodeID:
+		return db.Run{}, refusedNotAssigned, nil
+	}
+	return r, "", nil
+}
+
+func (svc *Service) owned(ctx context.Context, nodeID, runID string) (db.Run, error) {
+	r, refused, err := svc.ownedRun(ctx, nodeID, runID)
+	if err != nil {
+		return db.Run{}, errors.New("internal error")
+	}
+	if refused != "" {
+		return db.Run{}, errors.New(refused)
 	}
 	return r, nil
 }
 
-// Report stores a run's usage from its node. Once a final report is stored, later reports change nothing.
-func (svc *Service) Report(ctx context.Context, nodeID string, rep proto.UsageReport) {
-	r, err := svc.owned(ctx, nodeID, rep.RunID)
+// Report stores a run's usage from its node. Once a final report is stored, later reports change nothing, and a report
+// equal to the stored usage writes nothing (no change entry, ADR-0113). settled is true when the report is stored or
+// refused for good (ack.Error says why); false when storing it failed in a way that may pass, so a final report is left
+// unanswered and the node sends it again. ack.Final says whether central now holds the run's usage as final.
+func (svc *Service) Report(ctx context.Context, nodeID string, rep proto.UsageReport) (ack proto.UsageAck, settled bool) {
+	ack = proto.UsageAck{RunID: rep.RunID}
+	r, refused, err := svc.ownedRun(ctx, nodeID, rep.RunID)
 	if err != nil {
-		return
+		svc.log.Warn("store usage: run not read", slog.Any("error", err))
+		return ack, false
+	}
+	if refused != "" {
+		ack.Error = refused
+		return ack, true
 	}
 	if rep.Source != proto.UsageClaudeTranscript && rep.Source != proto.UsageUnavailable {
-		return
+		ack.Error = "invalid usage source"
+		return ack, true
 	}
 	if len(rep.Models) > 50 || len(rep.Note) > 500 {
-		return
+		ack.Error = "too many models or too long a note"
+		return ack, true
 	}
 	models, _ := json.Marshal(nonNil(rep.Models))
 	est := ""
@@ -161,24 +196,44 @@ func (svc *Service) Report(ctx context.Context, nodeID string, rep proto.UsageRe
 	if rep.Final {
 		final = 1
 	}
+	isFinal := false
 	err = svc.s.W().TxNamed(ctx, "usage.report", func(tx *store.Tx) error {
 		kept, err := tx.Q.UpsertRunUsage(ctx, db.UpsertRunUsageParams{RunID: r.ID, SpaceID: r.SpaceID, Source: rep.Source, ModelsJson: string(models), EstimateJson: est,
 			TranscriptBytes: tb, Final: final, Note: rep.Note, UpdatedAt: tx.NowMicros(), AccountID: runAccount(r), Role: r.Role, Harness: r.Harness})
 		if err != nil {
 			return err
 		}
+		if kept == 0 {
+			// Not kept: the row is final (or Harbor Pilot's usage was not replaced), or the report equals the stored
+			// usage. Nothing is booked and no change entry is written; only the windows of a run whose usage is not final
+			// yet are still news (a repeat report whose windows moved).
+			u, err := tx.Q.GetRunUsage(ctx, r.ID)
+			if err != nil {
+				return err
+			}
+			if isFinal = u.Final == 1; isFinal {
+				return nil
+			}
+			return svc.recordWindows(ctx, tx, r, runAccount(r), rep.Windows)
+		}
+		isFinal = rep.Final
 		// Only a report the row kept is booked: a late report after the final one changes nothing, and a report that adds
 		// nothing new (a repeat) books nothing.
-		if kept > 0 && rep.Source == proto.UsageClaudeTranscript {
+		if rep.Source == proto.UsageClaudeTranscript {
 			if err := svc.account(ctx, tx, r, rep); err != nil {
 				return err
 			}
+		} else if err := svc.recordWindows(ctx, tx, r, runAccount(r), rep.Windows); err != nil {
+			return err
 		}
 		return svc.changes.Record(ctx, tx, r.SpaceID, "run", r.ID, "updated", 0)
 	})
 	if err != nil {
 		svc.log.Warn("store usage", slog.String("run.id", r.ID), slog.Any("error", err))
+		return ack, false
 	}
+	ack.Final = isFinal
+	return ack, true
 }
 
 func nonNil(m []proto.ModelUsage) []proto.ModelUsage {

@@ -177,6 +177,9 @@ func principalKeyOf(p *auth.Principal) string {
 		return "anonymous"
 	case p.RootTokenID != "":
 		return "root:" + p.RootTokenID
+	case p.User != nil && p.TokenID != "":
+		// Two tokens of one user keep their idempotency keys apart: one token never replays another's result.
+		return "user:" + p.User.ID + ":token:" + p.TokenID
 	case p.User != nil:
 		return "user:" + p.User.ID
 	}

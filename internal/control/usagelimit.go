@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -112,7 +113,7 @@ func (sv *Supervisor) OnLimitWaitTx(ctx context.Context, tx *store.Tx, ev fleet.
 			key, subject = "limit-wait-resumed:"+w.ID, fmt.Sprintf("%s run resumed after an agent restart", w.Role)
 			how := "with its session, in the same worktree"
 			if ev.Fresh {
-				how = "in a fresh session (the space moved to another node), with its original prompt"
+				how = freshHow(ev)
 			}
 			body = fmt.Sprintf("Run %s (%s, %s) was stopped by an agent restart and resumed as run %s on the same instance, %s.%s Don't relaunch it.",
 				w.RunID, w.RunKind, w.Role, ev.NewRunID, how, taskNow(task, ev.NewRunID))
@@ -125,6 +126,37 @@ func (sv *Supervisor) OnLimitWaitTx(ctx context.Context, tx *store.Tx, ev fleet.
 			case "review":
 				body += " The task stays in review, waiting for acceptance; only its assignee was cleared."
 			}
+		default:
+			return nil
+		}
+		_, err := sv.msgs.NotifyControlTx(ctx, tx, w.SpaceID, key, subject, body)
+		return err
+	}
+	if w.Cause == fleet.WaitCausePlannedRestart {
+		// A run somebody restarted on purpose (ADR-0127): told once, when it continues or when it could not.
+		switch ev.Change {
+		case fleet.LimitWaitResumed:
+			key, subject = "limit-wait-resumed:"+w.ID, fmt.Sprintf("%s run restarted (operator restart or node drain)", w.Role)
+			how := "with its session"
+			if ev.Fresh {
+				how = freshHow(ev)
+			}
+			body = fmt.Sprintf("An operator's restart or node drain stopped run %s (%s, %s); it continues as run %s on the same instance and worktree, %s.%s "+
+				"Don't relaunch or reassign it.", w.RunID, w.RunKind, w.Role, ev.NewRunID, how, taskNow(task, ev.NewRunID))
+		case fleet.LimitWaitReleased:
+			key, subject = "limit-wait-released:"+w.ID, fmt.Sprintf("%s run given up after a planned restart", w.Role)
+			body = fmt.Sprintf("Run %s (%s, %s) was stopped by an operator's restart or node drain and was not resumed; SpaceMan gave up on it (%s).%s",
+				w.RunID, w.RunKind, w.Role, w.LastError, task)
+			switch ev.TaskStatus {
+			case "ready":
+				body += " The task is back in the queue, ready and unassigned: launch a worker for it."
+			case "review":
+				body += " The task stays in review, waiting for acceptance; only its assignee was cleared."
+			}
+		case fleet.LimitWaitResumeFailed:
+			key, subject = "limit-wait-resume-failed:"+w.ID, fmt.Sprintf("%s run's resume failed; restarted fresh", w.Role)
+			body = fmt.Sprintf("Run %s (%s, %s), stopped by an operator's restart or node drain, ended before it started working: resuming its session failed. SpaceMan starts "+
+				"it again now in a fresh session with its original prompt, on the same instance.%s", w.RunID, w.RunKind, w.Role, task)
 		default:
 			return nil
 		}
@@ -160,13 +192,16 @@ func (sv *Supervisor) OnLimitWaitTx(ctx context.Context, tx *store.Tx, ev fleet.
 			}
 		case fleet.LimitWaitResumeFailed:
 			key, subject = "limit-wait-resume-failed:"+w.ID, fmt.Sprintf("%s run's resume failed; restarted fresh", w.Role)
-			body = fmt.Sprintf("Run %s (%s, %s), moved back to its original account, ended before its first turn: resuming its session failed. "+
+			body = fmt.Sprintf("Run %s (%s, %s), moved back to its original account, ended before it started working: resuming its session failed. "+
 				"SpaceMan starts it again now in a fresh session with its original prompt, on the same instance.%s", w.RunID, w.RunKind, w.Role, task)
 		default:
 			return nil
 		}
 		_, err := sv.msgs.NotifyControlTx(ctx, tx, w.SpaceID, key, subject, body)
 		return err
+	}
+	if w.Cause == fleet.WaitCauseAccountFailure {
+		return sv.accountFailureWaitTx(ctx, tx, ev, task)
 	}
 	switch ev.Change {
 	case fleet.LimitWaitParked:
@@ -208,16 +243,20 @@ func (sv *Supervisor) OnLimitWaitTx(ctx context.Context, tx *store.Tx, ev fleet.
 				accountName(ctx, tx, sw.ToAccountID), how, taskNow(task, ev.NewRunID), sw.ID)
 			break
 		}
-		if !ev.FirstResume && !ev.Fresh {
+		if !ev.FirstResume && !ev.Relocated {
 			return nil
 		}
 		key, subject = "limit-wait-resumed:"+w.ID, fmt.Sprintf("%s run resumed after its usage limit", w.Role)
 		body = fmt.Sprintf("Run %s (%s, %s), parked at its usage limit, was resumed as run %s on the same instance with its session.%s",
 			w.RunID, w.RunKind, w.Role, ev.NewRunID, taskNow(task, ev.NewRunID))
 		if ev.Fresh {
-			body = fmt.Sprintf("Run %s (%s, %s), parked at its usage limit, was resumed as run %s in a fresh session: the space moved to another node "+
-				"since, so its conversation could not be carried over. It was given its original prompt again and works from the workspace's state.%s",
-				w.RunID, w.RunKind, w.Role, ev.NewRunID, taskNow(task, ev.NewRunID))
+			why := "SpaceMan had no session of it to resume, or resuming it failed"
+			if ev.Relocated {
+				why = "the space moved to another node since, so its conversation could not be carried over"
+			}
+			body = fmt.Sprintf("Run %s (%s, %s), parked at its usage limit, was resumed as run %s in a fresh session: %s. "+
+				"It was given its original prompt again and works from the workspace's state.%s",
+				w.RunID, w.RunKind, w.Role, ev.NewRunID, why, taskNow(task, ev.NewRunID))
 		}
 	case fleet.LimitWaitReleased:
 		key, subject = "limit-wait-released:"+w.ID, fmt.Sprintf("%s run given up at its usage limit", w.Role)
@@ -231,7 +270,7 @@ func (sv *Supervisor) OnLimitWaitTx(ctx context.Context, tx *store.Tx, ev fleet.
 		}
 	case fleet.LimitWaitResumeFailed:
 		key, subject = "limit-wait-resume-failed:"+w.ID, fmt.Sprintf("%s run's resume failed; restarted fresh", w.Role)
-		body = fmt.Sprintf("Run %s (%s, %s), resumed after its usage limit, ended before its first turn: resuming its session failed. SpaceMan "+
+		body = fmt.Sprintf("Run %s (%s, %s), resumed after its usage limit, ended before it started working: resuming its session failed. SpaceMan "+
 			"starts it again now in a fresh session with its original prompt, on the same instance (only once; a fresh start that fails is "+
 			"reported as usual).%s", w.RunID, w.RunKind, w.Role, task)
 	default:
@@ -239,6 +278,15 @@ func (sv *Supervisor) OnLimitWaitTx(ctx context.Context, tx *store.Tx, ev fleet.
 	}
 	_, err := sv.msgs.NotifyControlTx(ctx, tx, w.SpaceID, key, subject, body)
 	return err
+}
+
+// freshHow words how a run that SpaceMan or an agent restart stopped came back without its conversation.
+func freshHow(ev fleet.LimitWaitEvent) string {
+	why := "there was no conversation to resume, or resuming it failed"
+	if ev.Relocated {
+		why = "the space moved to another node"
+	}
+	return "in a fresh session WITHOUT its earlier conversation (" + why + "): it got its original prompt again and was told to look for earlier work in its worktree"
 }
 
 // accountName names an account for control (its name, never a secret); its ID when it is gone.
@@ -376,4 +424,47 @@ func (sv *Supervisor) TellPoolExhausted(ctx context.Context) (int, error) {
 		}
 	}
 	return n, errors.Join(errs...)
+}
+
+// OnPoolWidenedTx tells control, once per pool re-evaluation that moved something, that runs waiting at a usage limit
+// continue on an account that just joined their pool (fleet OnPoolWidenedTx, ADR-0090 amendment). Each resume and
+// switch still gets its own message; this one says why it came early. The key is the first wait or switch it names
+// (a wait with its version, so one woken again later is announced again), so the same work is never announced twice.
+func (sv *Supervisor) OnPoolWidenedTx(ctx context.Context, tx *store.Tx, ev fleet.PoolWidened) error {
+	if len(ev.Woken)+len(ev.Armed) == 0 {
+		return nil
+	}
+	why := map[string]string{
+		fleet.PoolChangeBindings:      "the space's accounts or their order changed",
+		fleet.PoolChangeRolePool:      "a role's account pool changed",
+		fleet.PoolChangeAccountEnable: "an account was enabled",
+		fleet.PoolChangeHoldCleared:   "an operator cleared an account's usage-limit hold",
+		fleet.PoolChangeLimits:        "the space's usage-limit failover or switch limits changed",
+	}[ev.Cause]
+	if why == "" {
+		why = "the space's account pool changed"
+	}
+	var parts []string
+	keys := make([]string, 0, len(ev.Woken)+len(ev.Armed))
+	if len(ev.Woken) > 0 {
+		runs := make([]string, 0, len(ev.Woken))
+		for _, w := range ev.Woken {
+			runs = append(runs, fmt.Sprintf("%s (%s)", w.RunID, w.Role))
+			keys = append(keys, fmt.Sprintf("%s@%d", w.ID, w.Version)) // a wait woken again later is a new episode
+		}
+		parts = append(parts, fmt.Sprintf("%d parked run(s) resume now instead of at their reset: %s.", len(ev.Woken), strings.Join(runs, ", ")))
+	}
+	if len(ev.Armed) > 0 {
+		runs := make([]string, 0, len(ev.Armed))
+		for _, sw := range ev.Armed {
+			runs = append(runs, fmt.Sprintf("%s (%s) to account %s", sw.FromRunID, sw.Role, accountName(ctx, tx, sw.ToAccountID)))
+			keys = append(keys, sw.ID)
+		}
+		parts = append(parts, fmt.Sprintf("%d run(s) kept alive at their limit move at their idle point: %s.", len(ev.Armed), strings.Join(runs, ", ")))
+	}
+	slices.Sort(keys)
+	body := fmt.Sprintf("SpaceMan re-checked the runs waiting at a usage limit because %s, and their pool now has an account they can use. %s "+
+		"You get the usual message when each one continues. Don't relaunch or reassign them.", why, strings.Join(parts, " "))
+	_, err := sv.msgs.NotifyControlTx(ctx, tx, ev.SpaceID, "account-pool-widened:"+keys[0], "Runs at a usage limit continue on a newly available account", body)
+	return err
 }

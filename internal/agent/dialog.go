@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -43,6 +44,10 @@ import (
 // A program that itself reports blocked with a kind (OSC 7501 permission, question, auth) is never read or answered: it
 // is already shown as blocked, and permission prompts belong to the approval path. Nothing is read or typed while an
 // operator has the terminal taken over. The screen text never makes a run look idle or done.
+//
+// A program that outlived the agent may show a dialog the new process knows nothing of. At start (dialogRestore) the flag
+// of a saved open occurrence is restored before central is connected, and every live run is read once dialogQuiet after
+// the start, whatever it draws meanwhile. Until that first read safe input to the run is refused as busy.
 
 // dialogQuiet is how long a run's output must be quiet before its screen is read. A variable so tests can shorten it.
 var dialogQuiet = 10 * time.Second
@@ -50,9 +55,16 @@ var dialogQuiet = 10 * time.Second
 // dialogRecheckMax bounds the backoff of the re-reads of a flagged run's screen. A variable so tests can shorten it.
 var dialogRecheckMax = 5 * time.Minute
 
+// dialogReadTimeout bounds the reads of one check (the program's state and its screen): one that hangs counts as a failed
+// read, so it can't hold the run's safe input for ever. A variable so tests can shorten it.
+var dialogReadTimeout = 10 * time.Second
+
 // dialogPendingMax bounds the run.dialog messages kept while central is unreachable (oldest dropped first; an open
 // blocked occurrence is sent again from the watch itself on every welcome).
 const dialogPendingMax = 64
+
+// dialogFirstReadTries is how many failed reads of an adopted run's screen end the hold of its safe input.
+const dialogFirstReadTries = 6
 
 // dialogContextFile holds what a run's dialog answers may depend on, written at launch (it survives an agent restart).
 const dialogContextFile = "dialog.json"
@@ -68,6 +80,9 @@ type dialogLaunch struct {
 	Dirs     []string `json:"dirs,omitempty"`
 	Home     string   `json:"home,omitempty"`
 	CodeMode bool     `json:"code_mode,omitempty"`
+	// TrustedSettings are the trusted organisation settings at launch (harness.claude.trusted_managed_settings,
+	// ADR-0112): a later configuration change does not change what a running run's dialog may be answered with.
+	TrustedSettings []string `json:"trusted_managed_settings,omitempty"`
 }
 
 // dialogWatch is one run's watch state.
@@ -84,7 +99,20 @@ type dialogWatch struct {
 	secretsKnown bool
 	// backoff is the delay before the next re-read of a flagged run's screen (0: not flagged).
 	backoff time.Duration
+	// unread is set for a run found live at agent start until its screen was read once: safe input waits for that.
+	unread bool
+	// failed counts the reads of an unread run's screen that failed.
+	failed int
 }
+
+// firstRead is what a check made of a run's screen, for a run not read since the agent started.
+type firstRead int
+
+const (
+	firstReadLater  firstRead = iota // not read, or what it showed is not settled: read again
+	firstReadFailed                  // the read failed: read again, up to dialogFirstReadTries times
+	firstReadDone                    // read: safe input is no longer held
+)
 
 // dialogs is the agent's watch state; the zero value is ready to use.
 type dialogs struct {
@@ -138,6 +166,7 @@ func (a *Agent) saveDialogLaunch(runID, kind, version string, dirs []string, bui
 				}
 			}
 		}
+		l.TrustedSettings = slices.Clone(a.o.Claude.TrustedManagedSettings)
 	}
 	var keep []string
 	for _, s := range secrets {
@@ -148,6 +177,7 @@ func (a *Agent) saveDialogLaunch(runID, kind, version string, dirs []string, bui
 	a.dlg.mu.Lock()
 	w := a.dlg.watchLocked(runID)
 	w.secrets, w.secretsKnown = keep, true
+	w.unread = false // launched by this process: not a program it found running
 	a.dlg.mu.Unlock()
 	return writeJSONFile(filepath.Join(a.runDir(runID), dialogContextFile), l)
 }
@@ -159,7 +189,8 @@ func (a *Agent) dialogContext(row runRow) dialog.Context {
 	if b, err := os.ReadFile(filepath.Join(a.runDir(row.RunID), dialogContextFile)); err == nil { //nolint:gosec // a fixed name in the run's own directory
 		_ = json.Unmarshal(b, &l)
 	}
-	c := dialog.Context{Harness: row.Harness, Version: l.Version, Dirs: l.Dirs, Home: l.Home, CodeMode: l.CodeMode}
+	c := dialog.Context{Harness: row.Harness, Version: l.Version, Dirs: l.Dirs, Home: l.Home, CodeMode: l.CodeMode,
+		TrustedSettings: l.TrustedSettings}
 	if c.Version == "" {
 		c.Version = row.Bin.Version
 	}
@@ -174,7 +205,78 @@ func (a *Agent) dialogOutput(ctx context.Context, runID string) {
 	}
 	a.dlg.mu.Lock()
 	defer a.dlg.mu.Unlock()
-	a.dialogArmLocked(ctx, runID, a.dlg.watchLocked(runID), dialogQuiet)
+	w := a.dlg.watchLocked(runID)
+	if w.unread && w.timer != nil {
+		return // the first read after an agent start is not put off by a program that keeps drawing
+	}
+	a.dialogArmLocked(ctx, runID, w, dialogQuiet)
+}
+
+// dialogRestore runs at agent start, before central is connected, for the runs the journal holds as live: it restores the
+// flag of an occurrence saved for the run's generation, holds safe input until the screen is read and arms that read.
+func (a *Agent) dialogRestore(ctx context.Context) {
+	if _, ok := a.o.Runner.(runner.Screen); !ok {
+		return
+	}
+	runs, err := a.j.runs(ctx, true)
+	if err != nil {
+		a.log.Warn("dialog watch: read the live runs", obs.Err(err))
+		return
+	}
+	for _, row := range runs {
+		open, flagged := a.loadOpenDialog(row)
+		a.dlg.mu.Lock()
+		w := a.dlg.watchLocked(row.RunID)
+		w.unread = true
+		if flagged {
+			w.blocked = &open
+		}
+		// A recorder attached by the start's reconcile may have armed a timer that ends with that recorder.
+		if w.timer != nil {
+			w.timer.Stop()
+			w.timer = nil
+		}
+		a.dialogArmLocked(ctx, row.RunID, w, dialogQuiet)
+		a.dlg.mu.Unlock()
+	}
+}
+
+// dialogUnread reports whether a run was found live at agent start and its screen has not been read since.
+func (a *Agent) dialogUnread(runID string) bool {
+	a.dlg.mu.Lock()
+	defer a.dlg.mu.Unlock()
+	w := a.dlg.runs[runID]
+	return w != nil && w.unread
+}
+
+// dialogFirstRead settles a check of a run not read since the agent started: the hold of its safe input ends, or the
+// screen is read again after dialogQuiet. Called under the run's dialog lock.
+func (a *Agent) dialogFirstRead(ctx context.Context, runID string, got firstRead) {
+	if ctx.Err() != nil {
+		return
+	}
+	a.dlg.mu.Lock()
+	defer a.dlg.mu.Unlock()
+	w := a.dlg.runs[runID]
+	if w == nil || !w.unread {
+		return
+	}
+	if got == firstReadFailed {
+		w.failed++
+		if w.failed >= dialogFirstReadTries {
+			a.log.Warn("dialog watch: the screen of a run found at start cannot be read; its input is no longer held",
+				slog.String(obs.FieldRunID, runID))
+			got = firstReadDone
+		}
+	}
+	if got == firstReadDone {
+		w.unread = false
+		if w.blocked != nil {
+			return // the flag's re-reads go on
+		}
+	}
+	// After the first read too: output that arrived during it did not re-arm the timer.
+	a.dialogArmLocked(ctx, runID, w, dialogQuiet)
 }
 
 // dialogArmLocked (re)arms a run's timer to read its screen after delay (a.dlg.mu held).
@@ -247,6 +349,14 @@ func (a *Agent) dialogCheck(ctx context.Context, runID string) {
 	// One check at a time per run (the run's lock is not taken: a launch holds it while it observes).
 	unlock := a.dialogLock(runID)
 	defer unlock()
+	first := firstReadLater
+	defer func() { a.dialogFirstRead(ctx, runID, first) }() // runs after dialogBackoff: its delay wins
+	// failedRead counts against the hold, unless the core is away: nothing can be typed then either.
+	failedRead := func(err error) {
+		if !errors.Is(err, runner.ErrUnavailable) {
+			first = firstReadFailed
+		}
+	}
 	defer a.dialogBackoff(ctx, runID) // a run still flagged after this read is read again later
 	log := a.log.With(slog.String(obs.FieldRunID, runID))
 	row, err := a.j.getRun(ctx, runID)
@@ -259,24 +369,33 @@ func (a *Agent) dialogCheck(ctx context.Context, runID string) {
 	if err != nil || row.State != proto.RunRunning || row.TerminalID == "" || row.Desired == "stopped" {
 		return
 	}
-	p, err := a.o.Runner.Get(ctx, row.TerminalID)
-	if err != nil || p.State != runner.StateLive {
+	readCtx, cancel := context.WithTimeout(ctx, dialogReadTimeout)
+	defer cancel()
+	p, err := a.o.Runner.Get(readCtx, row.TerminalID)
+	if err != nil {
+		failedRead(err)
+		return
+	}
+	if p.State != runner.StateLive {
 		return
 	}
 	switch {
 	case p.Status.State == "blocked" && p.Status.Kind != "":
 		// The program reports its own permission, question or auth prompt: shown as blocked already, never answered.
+		first = firstReadDone
 		return
 	case p.Status.State == "working" && p.Status.Kind != runner.KindBackground:
 		a.dialogClearLocked(ctx, row)
+		first = firstReadDone
 		return
 	}
 	if a.takenOver(runID) {
 		return // an operator is at the terminal: nothing is read or typed for them
 	}
-	text, err := scr.ReadScreen(ctx, row.TerminalID)
+	text, err := scr.ReadScreen(readCtx, row.TerminalID)
 	if err != nil {
 		log.Debug("dialog watch: read the screen", obs.Err(err))
+		failedRead(err)
 		return
 	}
 	// The run may have ended while its screen was read. Its end hooks wait for this lock before they drop the watch, so
@@ -288,6 +407,7 @@ func (a *Agent) dialogCheck(ctx context.Context, runID string) {
 	switch res.Kind {
 	case dialog.None:
 		a.dialogClearLocked(ctx, row)
+		first = firstReadDone
 	case dialog.Known:
 		a.dlg.mu.Lock()
 		w := a.dlg.runs[runID]
@@ -306,12 +426,14 @@ func (a *Agent) dialogCheck(ctx context.Context, runID string) {
 			// Answered and still there: SpaceMan does not try again, a person looks at it.
 			res.Kind, res.Signal = dialog.Unknown, dialog.SignalStuck
 			a.dialogFlag(ctx, row, res)
+			first = firstReadDone
 			return
 		}
 		if p.Status.State != "" {
 			// The program reports a status, so it is past its startup dialogs: what looks like one is not answered.
 			res.Kind, res.Signal = dialog.Unknown, dialog.SignalWithheld
 			a.dialogFlag(ctx, row, res)
+			first = firstReadDone
 			return
 		}
 		a.dialogClearLocked(ctx, row)
@@ -333,6 +455,7 @@ func (a *Agent) dialogCheck(ctx context.Context, runID string) {
 		a.dialogRecheck(runID) // look again even if the answer draws nothing
 	case dialog.Unknown:
 		a.dialogFlag(ctx, row, res)
+		first = firstReadDone
 	}
 }
 
@@ -382,6 +505,11 @@ func (a *Agent) dialogFlag(ctx context.Context, row runRow, res dialog.Result) {
 		slog.String("dialog", res.ID), slog.String("signal", res.Signal))
 	a.dialogQueueReport(row)
 	a.dialogQueue(d)
+	// A run stopped at Claude Code's limit prompt waits at a dialog: scan for the limit now, so its hold is placed while
+	// the run is live (not only when it ends).
+	if row.Harness == harness.KindClaude {
+		a.limitKickIn(context.WithoutCancel(ctx), row.RunID, limitSettle, true)
+	}
 }
 
 // loadOpenDialog reads the open occurrence an earlier agent process saved for this run (and generation).

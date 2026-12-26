@@ -97,6 +97,19 @@ an interactive tool). **Take over terminal** on a running run's page lets one pe
 
 From the command line: `spaceman run takeover start|type|renew|end` ([CLI reference](/reference/cli/run)).
 
+## Dialogs across a node agent restart
+
+A run that waits at a dialog SpaceMan does not answer shows as `blocked_on_dialog`, and safe input (notices and other
+automated messages) does not go into it. A run can outlive the node agent, so a restarted agent shows the run as
+blocked again at once and reads the screen of every run it finds running. Until that first read, safe input to those
+runs is refused as busy and sent later.
+
+The node lets input through again about 10 seconds after its start. A waiting message still arrives later than that: it
+can take a minute or more, and up to 5 minutes for a run in error, because central spaces its retries. For a run in error, after three refused notices in one turn the next ones come an hour apart, until the run's next turn.
+
+A screen read has a time limit, and a run whose screen cannot be read is held only for a few tries. A person can still
+type, with a takeover too.
+
 ## Terminal size
 
 A run's terminal has one size, which every viewer shares. The size belongs to the run, not to your browser. Your

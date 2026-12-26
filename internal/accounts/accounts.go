@@ -133,6 +133,26 @@ type Service struct {
 	kr      *keyring.Keyring
 	audit   *audit.Writer
 	changes *changefeed.Recorder
+	// OnPoolChange is called after a commit that may have widened spaces' account pools (their bindings or priorities, a
+	// role's pool, an account enabled), with the cause and the spaces: their limited runs and waits are re-evaluated
+	// (ADR-0090 amendment, pool widening). Nil: nothing is.
+	OnPoolChange func(ctx context.Context, cause string, spaceIDs ...string)
+	// OnSecretRotated is called after a commit that replaced an account's secret: the holds a refused credential placed
+	// on it end (ADR-0111). Nil: nothing is.
+	OnSecretRotated func(ctx context.Context, accountID string)
+}
+
+// Pool-change causes (OnPoolChange).
+const (
+	PoolChangeBindings      = "bindings"
+	PoolChangeRolePool      = "role_pool"
+	PoolChangeAccountEnable = "account_enabled"
+)
+
+func (svc *Service) poolChanged(ctx context.Context, cause string, spaceIDs ...string) {
+	if svc.OnPoolChange != nil && len(spaceIDs) > 0 {
+		svc.OnPoolChange(ctx, cause, spaceIDs...)
+	}
 }
 
 // New returns the service.
@@ -324,7 +344,9 @@ func (svc *Service) Update(ctx context.Context, actor audit.Actor, id string, ve
 		}
 	}
 	md, _ := json.Marshal(nonNil(in.Metadata))
+	var enabled []string // the spaces of an account this update enabled
 	err = svc.s.W().TxNamed(ctx, "accounts.update", func(tx *store.Tx) error {
+		enabled = nil
 		cur, err := tx.Q.GetAccount(ctx, id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return errNotFound
@@ -336,6 +358,11 @@ func (svc *Service) Update(ctx context.Context, actor audit.Actor, id string, ve
 		}
 		if other, err := tx.Q.GetAccountByName(ctx, in.Name); err == nil && other.ID != id {
 			return apperr.New(apperr.CodeAlreadyExists, "an account named %q exists", in.Name)
+		}
+		if cur.Enabled == 0 && in.Enabled {
+			if enabled, err = tx.Q.ListAccountSpaceIDs(ctx, id); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.Q.UpdateAccount(ctx, db.UpdateAccountParams{Name: in.Name, Description: in.Description, MetadataJson: string(md), Enabled: b2i(in.Enabled),
 			Now: tx.NowMicros(), ID: id, Version: version}); err != nil {
@@ -357,6 +384,10 @@ func (svc *Service) Update(ctx context.Context, actor audit.Actor, id string, ve
 	})
 	if err != nil {
 		return nil, err
+	}
+	svc.poolChanged(ctx, PoolChangeAccountEnable, enabled...)
+	if sealed != nil && svc.OnSecretRotated != nil {
+		svc.OnSecretRotated(ctx, id)
 	}
 	return svc.Get(ctx, id)
 }
@@ -500,6 +531,9 @@ func (svc *Service) SetRolePool(ctx context.Context, actor audit.Actor, spaceID,
 			Details: map[string]any{"role": role, "accounts": ids, "priorities": prios}})
 		return err
 	})
+	if err == nil {
+		svc.poolChanged(ctx, PoolChangeRolePool, spaceID)
+	}
 	return version, err
 }
 
@@ -588,6 +622,7 @@ func (svc *Service) SetBindingsIf(ctx context.Context, actor audit.Actor, spaceI
 	if err != nil {
 		return nil, err
 	}
+	svc.poolChanged(ctx, PoolChangeBindings, spaceID)
 	return svc.Bindings(ctx, spaceID)
 }
 
@@ -732,6 +767,50 @@ func PoolAccountsQ(ctx context.Context, q *db.Queries, spaceID, harness, role st
 		out = append(out, c.AccountID)
 	}
 	return out, nil
+}
+
+// Preferred returns the accounts a launch of role that names no account would choose with none avoided (ADR-0122): the space's default for the harness, or its only usable account, when role has no pool of its own;
+// otherwise the role pool's usable accounts at its best priority, in binding order. Fewer live runs only break ties
+// among those, so any of them is as good as another. It is empty when nothing would be chosen (no default among
+// several, no usable account).
+func Preferred(ctx context.Context, q *db.Queries, spaceID, harness, role string) ([]string, error) {
+	bs, err := bindings(ctx, q, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	var usable []Binding
+	for _, b := range bs {
+		if b.Harness == harness && b.Enabled {
+			usable = append(usable, b)
+		}
+	}
+	cands, scoped, err := candidates(ctx, q, spaceID, harness, role, bs, usable)
+	if err != nil {
+		return nil, err
+	}
+	if scoped {
+		slices.SortStableFunc(cands, func(a, b candidate) int { return a.order - b.order })
+		best := 0
+		for i, c := range cands {
+			if i == 0 || c.priority < best {
+				best = c.priority
+			}
+		}
+		var out []string
+		for _, c := range cands {
+			if c.priority == best {
+				out = append(out, c.AccountID)
+			}
+		}
+		return out, nil
+	}
+	id, err := pick(usable, harness, "")
+	if apperr.CodeOf(err) == apperr.CodePrecondition {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	return []string{id}, nil
 }
 
 // candidate is an account of the pool in play: its priority there and its place in the space's binding order.

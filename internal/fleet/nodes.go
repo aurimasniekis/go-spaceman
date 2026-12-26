@@ -35,24 +35,32 @@ var reNodeName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
 // Node is a registered execution node (no secrets).
 type Node struct {
-	ID            string             `json:"id"`
-	Name          string             `json:"name"`
-	Description   string             `json:"description"`
-	State         string             `json:"state" enum:"pending,active,disabled,revoked"`
-	Labels        map[string]string  `json:"labels"`
-	AgentVersion  string             `json:"agent_version,omitempty"`
-	ProtocolMinor int64              `json:"protocol_minor"`
-	Capabilities  proto.Capabilities `json:"capabilities"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	State       string `json:"state" enum:"pending,active,disabled,revoked" doc:"What an admin set. A draining node stays active: see effective_state"`
+	// EffectiveState is State, except "draining" for an active node with a drain (ADR-0127).
+	EffectiveState string             `json:"effective_state" enum:"pending,active,draining,disabled,revoked" doc:"state, except draining while an active node is drained (no new run starts on it)"`
+	Labels         map[string]string  `json:"labels"`
+	AgentVersion   string             `json:"agent_version,omitempty"`
+	ProtocolMinor  int64              `json:"protocol_minor"`
+	Capabilities   proto.Capabilities `json:"capabilities"`
 	// CapabilitiesUpdatedAt is when the node last reported its capabilities: at connect, and from protocol minor 11 on
 	// also when a managed harness's cache or channel targets change and at least every 30 minutes (ADR-0077).
 	CapabilitiesUpdatedAt *time.Time `json:"capabilities_updated_at,omitempty"`
-	Capacity              int64      `json:"capacity"`
-	Connected             bool       `json:"connected"`
-	LastSeenAt            *time.Time `json:"last_seen_at,omitempty"`
-	LastConnectAt         *time.Time `json:"last_connect_at,omitempty"`
-	LastDisconnectAt      *time.Time `json:"last_disconnect_at,omitempty"`
-	Version               int64      `json:"version"`
-	CreatedAt             time.Time  `json:"created_at"`
+	// Capacity is the effective capacity, which admission uses: CapacityOverride when set, else ReportedCapacity.
+	Capacity         int64  `json:"capacity"`
+	ReportedCapacity int64  `json:"reported_capacity" doc:"The agent's capacity setting from its last hello; 0 until it connects"`
+	CapacityOverride *int64 `json:"capacity_override,omitempty" doc:"Set by an admin in place of the reported capacity"`
+	// Drain is set while the node is being emptied on purpose (ADR-0127).
+	Drain            *NodeDrain `json:"drain,omitempty" doc:"Set while the node is drained: no new run starts on it"`
+	LiveRuns         int64      `json:"live_runs" doc:"Runs of every space that have not ended on the node, as far as central knows; 0 on a draining node means its runner can be restarted"`
+	Connected        bool       `json:"connected"`
+	LastSeenAt       *time.Time `json:"last_seen_at,omitempty"`
+	LastConnectAt    *time.Time `json:"last_connect_at,omitempty"`
+	LastDisconnectAt *time.Time `json:"last_disconnect_at,omitempty"`
+	Version          int64      `json:"version"`
+	CreatedAt        time.Time  `json:"created_at"`
 }
 
 func microsPtr(v sql.NullInt64) *time.Time {
@@ -65,8 +73,16 @@ func microsPtr(v sql.NullInt64) *time.Time {
 
 func (svc *Service) nodeFromRow(r db.Node) *Node {
 	n := &Node{ID: r.ID, Name: r.Name, Description: r.Description, State: r.State, Labels: map[string]string{}, AgentVersion: r.AgentVersion,
-		ProtocolMinor: r.ProtocolMinor, Capacity: r.Capacity, LastSeenAt: microsPtr(r.LastSeenAt), LastConnectAt: microsPtr(r.LastConnectAt),
+		ProtocolMinor: r.ProtocolMinor, Capacity: r.Capacity, ReportedCapacity: r.Capacity, LastSeenAt: microsPtr(r.LastSeenAt), LastConnectAt: microsPtr(r.LastConnectAt),
 		LastDisconnectAt: microsPtr(r.LastDisconnectAt), CapabilitiesUpdatedAt: microsPtr(r.CapabilitiesUpdatedAt), Version: r.Version, CreatedAt: time.UnixMicro(r.CreatedAt).UTC()}
+	if r.CapacityOverride.Valid {
+		n.Capacity, n.CapacityOverride = r.CapacityOverride.Int64, &r.CapacityOverride.Int64
+	}
+	n.Drain = drainOf(r)
+	n.EffectiveState = n.State
+	if n.State == "active" && n.Drain != nil {
+		n.EffectiveState = "draining"
+	}
 	_ = json.Unmarshal([]byte(r.LabelsJson), &n.Labels)
 	_ = json.Unmarshal([]byte(r.CapabilitiesJson), &n.Capabilities)
 	if n.Capabilities.Harnesses == nil {
@@ -213,6 +229,47 @@ func (svc *Service) UpdateNode(ctx context.Context, actor audit.Actor, id string
 		}
 		_, err = svc.audit.Append(ctx, tx, audit.Event{Actor: actor, Action: "node.updated", Target: audit.Target{Type: "node", ID: id},
 			Details: map[string]any{"name": in.Name, "previous_name": cur.Name}})
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return svc.GetNode(ctx, id)
+}
+
+// SetNodeCapacity sets or, with nil, clears a node's capacity override (version-checked, SM-LIMIT-001). Admission
+// follows at once; a capacity below the live runs stops none of them.
+func (svc *Service) SetNodeCapacity(ctx context.Context, actor audit.Actor, id string, version int64, override *int64) (*Node, error) {
+	if override != nil && (*override < 1 || *override > 256) {
+		return nil, apperr.New(apperr.CodeInvalid, "capacity_override must be within 1..256, or null")
+	}
+	var next sql.NullInt64
+	if override != nil {
+		next = sql.NullInt64{Int64: *override, Valid: true}
+	}
+	err := svc.s.W().TxNamed(ctx, "fleet.set_node_capacity", func(tx *store.Tx) error {
+		cur, err := tx.Q.GetNode(ctx, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return errNodeNotFound
+		} else if err != nil {
+			return err
+		}
+		n, err := tx.Q.SetNodeCapacityOverride(ctx, db.SetNodeCapacityOverrideParams{CapacityOverride: next, UpdatedAt: tx.NowMicros(), ID: id, Version: version})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return apperr.New(apperr.CodeConflict, "the node changed (version %d, you sent %d); reload and retry", cur.Version, version)
+		}
+		if err := svc.record(ctx, tx, "", "node", id, "updated", version+1); err != nil {
+			return err
+		}
+		details := map[string]any{"capacity_override": override, "previous_override": nil, "reported_capacity": cur.Capacity}
+		if cur.CapacityOverride.Valid {
+			details["previous_override"] = cur.CapacityOverride.Int64
+		}
+		_, err = svc.audit.Append(ctx, tx, audit.Event{Actor: actor, Action: "node.capacity_set", Target: audit.Target{Type: "node", ID: id},
+			Details: details})
 		return err
 	})
 	if err != nil {
@@ -434,7 +491,26 @@ func (svc *Service) GetNode(ctx context.Context, id string) (*Node, error) {
 	} else if err != nil {
 		return nil, err
 	}
-	return svc.nodeFromRow(r), nil
+	live, err := svc.liveRuns(ctx)
+	if err != nil {
+		return nil, err
+	}
+	n := svc.nodeFromRow(r)
+	n.LiveRuns = live[id]
+	return n, nil
+}
+
+// liveRuns counts the live runs of each node that has any.
+func (svc *Service) liveRuns(ctx context.Context) (map[string]int64, error) {
+	rows, err := svc.s.R().CountLiveRunsByNode(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]int64, len(rows))
+	for _, r := range rows {
+		out[r.NodeID] = r.N
+	}
+	return out, nil
 }
 
 // ListNodes returns every node.
@@ -443,9 +519,15 @@ func (svc *Service) ListNodes(ctx context.Context) ([]*Node, error) {
 	if err != nil {
 		return nil, err
 	}
+	live, err := svc.liveRuns(ctx)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]*Node, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, svc.nodeFromRow(r))
+		n := svc.nodeFromRow(r)
+		n.LiveRuns = live[r.ID]
+		out = append(out, n)
 	}
 	return out, nil
 }
@@ -485,6 +567,9 @@ func (svc *Service) SetNodeState(ctx context.Context, actor audit.Actor, id, sta
 	})
 	if err != nil {
 		return nil, err
+	}
+	if state == "revoked" {
+		svc.opts.Metrics.NodeForget(id) // it can never connect again; a live connection's end checks this too
 	}
 	if state != "active" {
 		svc.hub.Disconnect(id, "node "+state)

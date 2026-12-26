@@ -161,6 +161,11 @@ func TestKBAcceptConflictAndValidatorLeaveCheckoutAlone(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(f2.repo, "c.md")); err == nil {
 		t.Fatal("working tree changed before the validator passed")
 	}
+	// The validator's output is shown without the credentials of a URL in it.
+	res := f2.accept(c2, "sh", "-c", "echo 'fatal: https://madeupuser:madeup@git.example.invalid/o' >&2; exit 1")
+	if !strings.Contains(res.Detail, "https://git.example.invalid/o") || strings.Contains(res.Detail, "madeup") {
+		t.Fatalf("validator output: %+v", res)
+	}
 	// A validator that passes lets the ref and the checkout move together.
 	if res := f2.accept(c2, "true"); res.Result != proto.KBMerged {
 		t.Fatalf("validator ok: %+v", res)
@@ -360,5 +365,26 @@ func TestKBAcceptTargetMovesDuringValidator(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(f.repo, "c.md")); err == nil {
 		t.Fatal("working tree changed")
+	}
+}
+
+// The validator's temporary worktree leaves no entry in git, also when the validator breaks its checkout, and the entry
+// of a worktree that is away stays.
+func TestKBValidateDropsOnlyItsOwnEntry(t *testing.T) {
+	for name, script := range map[string]string{"valid": "true", "breaks its checkout": "rm .git"} {
+		t.Run(name, func(t *testing.T) {
+			f := newKBFixture(t)
+			c := f.propose(t, "c.md", "c\n")
+			away := filepath.Join(t.TempDir(), "away")
+			rename(t, f.sessDir, away)
+			before := strings.Count(gitRun(t, f.repo, "worktree", "list", "--porcelain"), "worktree ")
+			if res := f.accept(c, "sh", "-c", script); res.Result != proto.KBMerged {
+				t.Fatalf("result %+v", res)
+			}
+			if after := gitRun(t, f.repo, "worktree", "list", "--porcelain"); strings.Count(after, "worktree ") != before {
+				t.Fatalf("want %d entries:\n%s", before, after)
+			}
+			gitRun(t, away, "rev-parse", "HEAD")
+		})
 	}
 }

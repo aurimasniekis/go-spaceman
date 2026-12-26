@@ -86,6 +86,57 @@ func TestHumanTypesMigrationKeepsData(t *testing.T) {
 	}
 }
 
+// 0080 rebuilds human_actions and human_policies to allow the type 'questions': rows, their children and foreign keys
+// survive.
+func TestHumanQuestionsMigrationKeepsData(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := filepath.Join(t.TempDir(), "data")
+	s, err := Open(ctx, Options{DataDir: dir, Migrations: embeddedUpTo(t, "0079")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO nodes (id, name, state, created_at, created_by, updated_at) VALUES ('nod_1', 'n1', 'active', 0, 't', 0)`,
+		`INSERT INTO spaces (id, slug, name, node_id, state, workdir, created_at, created_by, updated_at) VALUES ('spc_a', 'aaa', 'A', 'nod_1', 'active', 'a', 0, 't', 0)`,
+		`INSERT INTO human_actions (id, space_id, type, title, requester_kind, rank, status, outcome, reminder_count, escalated_from, created_at, created_by, updated_at)
+		 VALUES ('hum_1', 'spc_a', 'question', 'Which?', 'agent', 1, 'resolved', 'answered', 2, 'normal', 0, 't', 0)`,
+		`INSERT INTO human_comments (id, action_id, body, author, created_at) VALUES ('cmt_1', 'hum_1', 'hello', 'usr', 0)`,
+		`INSERT INTO human_policies (id, space_id, action_type, response_inbox, created_at, created_by, updated_at, updated_by) VALUES ('hpo_1', NULL, 'question', 'routed', 0, 't', 0, 't')`,
+	} {
+		if _, err := s.wdb.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	_ = s.Close()
+	s, err = Open(ctx, Options{DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var reminders int
+	var from string
+	if err := s.rdb.QueryRowContext(ctx, `SELECT reminder_count, escalated_from FROM human_actions WHERE id = 'hum_1'`).Scan(&reminders, &from); err != nil || reminders != 2 || from != "normal" {
+		t.Fatalf("action after migration: %d %q %v", reminders, from, err)
+	}
+	var inbox string
+	if err := s.rdb.QueryRowContext(ctx, `SELECT response_inbox FROM human_policies WHERE id = 'hpo_1'`).Scan(&inbox); err != nil || inbox != "routed" {
+		t.Fatalf("policy after migration: %q %v", inbox, err)
+	}
+	var violations, comments int
+	if err := s.wdb.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM pragma_foreign_key_check), (SELECT count(*) FROM human_comments)`).Scan(&violations, &comments); err != nil || violations != 0 || comments != 1 {
+		t.Fatalf("children: violations %d comments %d %v", violations, comments, err)
+	}
+	for _, q := range []string{
+		`INSERT INTO human_actions (id, space_id, type, title, requester_kind, rank, created_at, created_by, updated_at) VALUES ('hum_2', 'spc_a', 'questions', 'Many', 'agent', 2, 0, 't', 0)`,
+		`INSERT INTO human_policies (id, space_id, action_type, created_at, created_by, updated_at, updated_by) VALUES ('hpo_2', NULL, 'questions', 0, 't', 0, 't')`,
+	} {
+		if _, err := s.wdb.ExecContext(ctx, q); err != nil {
+			t.Fatalf("questions refused: %v", err)
+		}
+	}
+}
+
 // 0024 adds reminders, escalation, routing and policies: existing actions and notifications keep their data, a
 // notification keeps its requester run as both target and original run, and pending actions have no schedule until
 // central recomputes it (human.Service.Recover).

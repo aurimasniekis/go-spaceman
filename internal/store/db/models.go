@@ -219,6 +219,37 @@ type Change struct {
 	Version      int64
 }
 
+type DiskUsage struct {
+	NodeID   string
+	SpaceID  string
+	Category string
+	Bytes    int64
+	Files    int64
+	Complete int64
+}
+
+type DiskUsageDaily struct {
+	NodeID  string
+	SpaceID string
+	Day     int64
+	Bytes   int64
+}
+
+type DiskUsageScan struct {
+	NodeID        string
+	ScanID        string
+	StartedAt     int64
+	FinishedAt    int64
+	ReportedAt    int64
+	Complete      int64
+	IntervalUs    int64
+	FsTotal       int64
+	FsFree        int64
+	Entries       int64
+	SkippedMounts int64
+	Dropped       int64
+}
+
 type DreamConfig struct {
 	ID                  string
 	SpaceID             string
@@ -291,6 +322,26 @@ type EventDelivery struct {
 	Origin         string
 	Attempt        int64
 	ReplayID       string
+}
+
+type EventFact struct {
+	SpaceID        string
+	Repository     string
+	Kind           string
+	ObjectKey      string
+	HeadSha        string
+	Name           string
+	Path           string
+	PullRequests   string
+	Status         string
+	Conclusion     string
+	Attempt        int64
+	PrState        string
+	HtmlUrl        string
+	SubscriptionID string
+	EventID        string
+	InboxItemID    string
+	ReceivedAt     int64
 }
 
 type EventFleetScopeGrant struct {
@@ -386,6 +437,39 @@ type EventTemplateVersion struct {
 	CreatedAt      int64
 	CreatedBy      string
 	PublishedAt    sql.NullInt64
+}
+
+type EventWait struct {
+	ID            string
+	SpaceID       string
+	InstanceID    string
+	CreatedRunID  string
+	RunKind       string
+	Kind          string
+	Repository    string
+	MatcherJson   string
+	MatcherHash   string
+	CoveredBy     string
+	Note          string
+	Lookback      int64
+	AfterAttempts string
+	ProgressJson  string
+	Deadline      int64
+	State         string
+	OutcomeJson   string
+	EndReason     string
+	MessageID     string
+	CreatedBy     string
+	CreatedAt     int64
+	ResolvedAt    sql.NullInt64
+	Version       int64
+}
+
+type EventWaitCoverage struct {
+	SpaceID        string
+	SubscriptionID string
+	Repository     string
+	SeenAt         int64
 }
 
 type ExecutionLease struct {
@@ -643,6 +727,7 @@ type InboxItem struct {
 	Version        int64
 	NoticeDeferred int64
 	Depth          int64
+	SourceTokenID  string
 }
 
 type KbProposal struct {
@@ -839,6 +924,15 @@ type MemoryConflict struct {
 	Folder       string
 }
 
+type MergedPullRequest struct {
+	SpaceID    string
+	Host       string
+	Repository string
+	HeadSha    string
+	Number     int64
+	RecordedAt int64
+}
+
 type Message struct {
 	ID             string
 	SpaceID        string
@@ -865,6 +959,8 @@ type Message struct {
 	CreatedAt      int64
 	Version        int64
 	DeliverAt      sql.NullInt64
+	RoutedFrom     string
+	RouteReason    string
 }
 
 type MfaTotp struct {
@@ -901,6 +997,11 @@ type Node struct {
 	CreatedBy             string
 	UpdatedAt             int64
 	CapabilitiesUpdatedAt sql.NullInt64
+	OfflineReportedAt     sql.NullInt64
+	CapacityOverride      sql.NullInt64
+	DrainMode             string
+	DrainStartedAt        sql.NullInt64
+	DrainDeadline         sql.NullInt64
 }
 
 type NodeCommand struct {
@@ -1125,13 +1226,14 @@ type RetentionPass struct {
 }
 
 type RoleGrant struct {
-	Subject   string
-	Role      string
-	Domain    string
-	Source    string
-	SourceRef string
-	CreatedAt int64
-	CreatedBy string
+	Subject     string
+	Role        string
+	Domain      string
+	Source      string
+	SourceRef   string
+	CreatedAt   int64
+	CreatedBy   string
+	Permissions string
 }
 
 type RoleTemplate struct {
@@ -1207,6 +1309,12 @@ type Run struct {
 	LimitResetsAt      sql.NullInt64
 	LimitSince         sql.NullInt64
 	Failure            string
+	FailureAt          sql.NullInt64
+	FailureSince       sql.NullInt64
+	FailureRetries     int64
+	TurnEndedAt        sql.NullInt64
+	AccountRefused     int64
+	Worked             int64
 }
 
 type RunCredential struct {

@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,10 +33,17 @@ const exportRefs = "refs/spaceman-relocation/"
 var safeGitOpts = []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "advice.detachedHead=false",
 	"-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", "-c", "core.autocrlf=false", "-c", "init.defaultBranch=main",
 	// The ext transport runs a program named in the URL; a remote an agent wrote into .git/config must never reach it.
-	"-c", "protocol.ext.allow=never"}
+	"-c", "protocol.ext.allow=never",
+	// No checkout, reset or restore moves into a submodule, status never summarizes one and a diff never shows one's
+	// own diff: see memory.NoSubmodules.
+	"-c", "submodule.recurse=false", "-c", "status.submoduleSummary=false", "-c", "diff.submodule=short"}
 
 // projectGit runs git for a space's repositories.
-type projectGit struct{ bin string }
+type projectGit struct {
+	bin string
+	// lsRemoteLimit bounds one listing of a remote (0: lsRemoteBudget); tests shorten it.
+	lsRemoteLimit time.Duration
+}
 
 func newProjectGit() (*projectGit, error) {
 	p, err := exec.LookPath("git")
@@ -83,24 +89,90 @@ func (g *projectGit) runEnv(ctx context.Context, dir string, timeout time.Durati
 func (g *projectGit) rawEnv(ctx context.Context, dir string, timeout time.Duration, env []string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, g.bin, append(append([]string{}, safeGitOpts...), args...)...) //nolint:gosec // fixed git subcommands; validated arguments
+	cmd := exec.CommandContext(ctx, g.bin, append(append([]string{}, safeGitOpts...), memory.NoSubmodules(args)...)...) //nolint:gosec // fixed git subcommands; validated arguments
 	cmd.Dir = dir
 	cmd.Env = gitEnv(env...)
 	memory.TermFirst(cmd)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(errb.String())
-		if len(msg) > 300 {
-			msg = msg[:300]
-		}
+		msg := clipMiddle(memory.RedactText(strings.TrimSpace(errb.String())), maxGitErr)
 		return out.String(), fmt.Errorf("git %s: %s", args[0], firstNonEmpty(msg, err.Error()))
 	}
 	return out.String(), nil
 }
 
+// lsRemote asks a configured URL for its refs (git ls-remote args), from outside any repository: GIT_DIR names a path
+// that cannot be one, so no repository's configuration, which agents can write, has a say in where the request goes.
+// The node's own configuration, environment and the key in env apply as everywhere (SM-REPO-005).
+func (g *projectGit) lsRemote(ctx context.Context, env []string, args ...string) (string, error) {
+	return g.rawEnv(ctx, string(filepath.Separator), g.listLimit(), append([]string{"GIT_DIR=" + os.DevNull}, env...),
+		append([]string{"ls-remote"}, args...)...)
+}
+
+// listLimit is the time one listing of a remote gets.
+func (g *projectGit) listLimit() time.Duration {
+	if g.lsRemoteLimit == 0 {
+		return lsRemoteBudget
+	}
+	return g.lsRemoteLimit
+}
+
+// listingError is a failed listing of a configured URL. Its message says which configuration applied, because a setting
+// kept only in the repository works for the fetch and not for the listing.
+type listingError struct{ err error }
+
+func (e *listingError) Error() string {
+	return "listing the remote failed (listings use only the node's own git configuration): " + e.err.Error()
+}
+
+func (e *listingError) Unwrap() error { return e.err }
+
+// listingFailed is the error of a failed listing; keyed as for sshError.
+func listingFailed(err error, keyed bool) error { return &listingError{sshError(err, keyed)} }
+
+// maxGitErr bounds the stderr kept in a git error. Git and Git LFS print the cause last, so a cut keeps the beginning and
+// the end (clipMiddle), never only the start.
+const maxGitErr = 4096
+
+// lfsEndpoint is the Git LFS endpoint git-lfs derives from a remote URL: for http(s), the URL with ".git" added when
+// missing plus "/info/lfs". Other remotes (SSH) are passed through: git-lfs asks the SSH host itself.
+func lfsEndpoint(remote string) string {
+	l := strings.ToLower(remote)
+	if !strings.HasPrefix(l, "http://") && !strings.HasPrefix(l, "https://") {
+		return remote
+	}
+	u := strings.TrimRight(remote, "/")
+	if !strings.HasSuffix(u, ".git") {
+		u += ".git"
+	}
+	return u + "/info/lfs"
+}
+
+// clipMiddle shortens s to about n bytes, keeping a quarter from the start and the rest from the end (where the cause
+// is) and marking the cut. It never splits a UTF-8 character.
+func clipMiddle(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	head := n / 4
+	tail := n - head
+	marker := fmt.Sprintf("\n[… %d bytes cut …]\n", len(s)-head-tail)
+	return strings.ToValidUTF8(s[:head], "") + marker + strings.ToValidUTF8(s[len(s)-tail:], "")
+}
+
 func (g *projectGit) run(ctx context.Context, dir string, args ...string) (string, error) {
 	return g.runEnv(ctx, dir, 2*time.Minute, nil, args...)
+}
+
+// skipSmudge keeps Git LFS's smudge filter from downloading during a checkout, a worktree add or a restore: the files
+// are written as pointers, so a missing object (the destination may have no LFS credentials) never blocks the
+// preparation. pullLFS then downloads them with the clone's own authentication.
+var skipSmudge = "GIT_LFS_SKIP_SMUDGE=1"
+
+// runSkip is run with the LFS smudge filter off.
+func (g *projectGit) runSkip(ctx context.Context, dir string, args ...string) (string, error) {
+	return g.runEnv(ctx, dir, 2*time.Minute, []string{skipSmudge}, args...)
 }
 
 func (g *projectGit) line(ctx context.Context, dir string, args ...string) string {
@@ -123,19 +195,6 @@ func firstNonEmpty(s ...string) string {
 		}
 	}
 	return ""
-}
-
-// redactURL removes user information (credentials) from a remote URL. An SSH URL keeps a user name without a password
-// (ssh://git@host/…): it names the account to log in as, not a credential, and the URL does not work without it.
-func redactURL(raw string) (string, bool) {
-	if u, err := url.Parse(raw); err == nil && u.User != nil && u.Scheme != "" {
-		if _, hasPassword := u.User.Password(); !hasPassword && proto.IsSSHURL(raw) {
-			return raw, false
-		}
-		u.User = nil
-		return u.String(), true
-	}
-	return raw, false
 }
 
 // spaceLayout is what a walk of the space folder finds.
@@ -199,7 +258,7 @@ func walkSpace(space string) (spaceLayout, error) {
 	}
 	insts, _ := os.ReadDir(filepath.Join(space, "instances"))
 	for _, i := range insts {
-		if !i.IsDir() {
+		if _, aside := asideID(i.Name()); !i.IsDir() || aside {
 			continue
 		}
 		ic := proto.InstanceCheck{InstanceID: i.Name()}
@@ -242,7 +301,7 @@ func (g *projectGit) inspectSpace(ctx context.Context, space string) (repos []pr
 	}
 	claimed := map[string]bool{}
 	for _, rel := range l.repos {
-		rc := g.inspectRepo(ctx, space, rel)
+		rc := g.relocationRepo(ctx, space, rel)
 		for _, w := range rc.Worktrees {
 			claimed[w.Path] = true
 		}
@@ -250,10 +309,31 @@ func (g *projectGit) inspectSpace(ctx context.Context, space string) (repos []pr
 	}
 	for _, p := range l.linked {
 		if !claimed[p] {
-			errs = append(errs, p+" is a linked worktree or submodule of a repository outside the space folder; SpaceMan cannot relocate it")
+			errs = append(errs, p+unclaimed(space, p))
 		}
 	}
 	return repos, loose, instances, errs
+}
+
+// unclaimed says why the folder at p, which has a .git file and which no repository's report lists as a worktree, can't
+// be relocated.
+func unclaimed(space, p string) string {
+	target, err := gitLinkTarget(filepath.Join(space, filepath.FromSlash(p)))
+	if err != nil || !inSpace(space, target) {
+		return " is a linked worktree or submodule of a repository outside the space folder; SpaceMan cannot relocate it"
+	}
+	why := " has a .git file that leads to " + shownPath(target) + " in the space folder, but no repository's report lists a" +
+		" worktree at this folder; SpaceMan cannot relocate it"
+	if filepath.Base(filepath.Dir(target)) == "worktrees" {
+		// A worktree that is there keeps its entry: the folder here is a copy of it, or is blocked for another reason,
+		// which is reported on its own.
+		if folder, there := entryWorktree(target); there {
+			why += ". The gitdir file there names the worktree folder " + shownPath(folder)
+		} else {
+			why += ". The gitdir file there has to name this folder's .git file"
+		}
+	}
+	return why
 }
 
 func statusCounts(out string) (dirty, untracked int, paths []string) {
@@ -283,13 +363,15 @@ func (g *projectGit) status(ctx context.Context, dir string) (int, int, []string
 	return g.statusEnv(ctx, dir, nil)
 }
 
+// statusEnv counts a work tree's changed and untracked files. With submodules that can't be judged it returns the counts
+// and a *submoduleError: they are not the whole of the work tree.
 func (g *projectGit) statusEnv(ctx context.Context, dir string, env []string) (int, int, []string, error) {
 	out, err := g.runEnv(ctx, dir, 2*time.Minute, env, "status", "--porcelain=v1", "-z", "--untracked-files=normal")
 	if err != nil {
 		return 0, 0, nil, err
 	}
 	d, u, p := statusCounts(out)
-	return d, u, p, nil
+	return d, u, p, g.submodules(ctx, dir)
 }
 
 // inspectRepo reports a repository's remotes, branches (with what is not pushed), changes, stashes and worktrees.
@@ -305,9 +387,12 @@ func (g *projectGit) inspectRepoBudget(ctx context.Context, space, rel string, b
 		rc.Error = "not a usable git repository: " + err.Error()
 		return rc
 	}
-	for _, name := range strings.Fields(g.line(ctx, dir, "remote")) {
-		u, red := redactURL(g.line(ctx, dir, "remote", "get-url", name))
-		rc.Remotes = append(rc.Remotes, proto.GitRemote{Name: name, URL: u, Redacted: red})
+	for name := range strings.SplitSeq(g.line(ctx, dir, "remote"), "\n") {
+		if name == "" {
+			continue
+		}
+		u, red := memory.RedactURL(g.line(ctx, dir, "remote", "get-url", name))
+		rc.Remotes = append(rc.Remotes, proto.GitRemote{Name: shownRemote(name), URL: u, Redacted: red})
 	}
 	rc.Head = g.line(ctx, dir, "rev-parse", "--verify", "--quiet", "HEAD")
 	rc.Branch = g.line(ctx, dir, "symbolic-ref", "--short", "--quiet", "HEAD")
@@ -317,7 +402,7 @@ func (g *projectGit) inspectRepoBudget(ctx context.Context, space, rel string, b
 		if len(f) != 3 || f[0] == "" {
 			continue
 		}
-		b := proto.BranchCheck{Name: f[0], Commit: f[1], Remote: g.line(ctx, dir, "config", "--get", "branch."+f[0]+".remote"),
+		b := proto.BranchCheck{Name: f[0], Commit: f[1], Remote: shownRemote(g.line(ctx, dir, "config", "--get", "branch."+f[0]+".remote")),
 			Merge: g.line(ctx, dir, "config", "--get", "branch."+f[0]+".merge")}
 		if f[2] != "" && g.line(ctx, dir, "rev-parse", "--verify", "--quiet", f[2]) != "" {
 			b.Unpushed = g.count(ctx, dir, f[2]+".."+"refs/heads/"+f[0])
@@ -333,7 +418,11 @@ func (g *projectGit) inspectRepoBudget(ctx context.Context, space, rel string, b
 	var err error
 	if rc.Dirty, rc.Untracked, rc.Paths, err = g.status(ctx, dir); err != nil {
 		rc.Error = err.Error()
-		return rc
+		var sub *submoduleError
+		if !errors.As(err, &sub) {
+			return rc
+		}
+		// The rest of the report still holds, the worktrees too.
 	}
 	if st := g.line(ctx, dir, "stash", "list", "--format=%H"); st != "" {
 		rc.Stashes = len(strings.Split(st, "\n"))
@@ -342,6 +431,10 @@ func (g *projectGit) inspectRepoBudget(ctx context.Context, space, rel string, b
 	if err != nil {
 		rc.Error = err.Error()
 		return rc
+	}
+	// The report still lists the other worktrees; the error blocks a relocation of the whole repository.
+	if err := g.goneSubmodules(ctx, dir); err != nil && rc.Error == "" {
+		rc.Error = err.Error()
 	}
 	realSpace := realPath(space)
 	var pend []wtPending
@@ -359,6 +452,16 @@ func (g *projectGit) inspectRepoBudget(ctx context.Context, space, rel string, b
 	}
 	g.worktreeStatuses(ctx, b, rc.Worktrees, pend)
 	return rc
+}
+
+// shownRemote is a remote's name, or the value of branch.<name>.remote, as it is reported. Either can be a URL, whose
+// credentials are removed. A plain name stays as it is, also with an "@".
+func shownRemote(s string) string {
+	if !strings.ContainsAny(s, ":/?#%") {
+		return s
+	}
+	shown, _ := memory.RedactURL(s)
+	return shown
 }
 
 type worktree struct{ path, head, branch string }
@@ -404,6 +507,10 @@ var exportIdent = []string{"GIT_AUTHOR_NAME=SpaceMan relocation", "GIT_AUTHOR_EM
 // snapshot returns a commit holding the work tree's changed and untracked (not ignored) files on top of HEAD, built in a
 // temporary index so the repository's own index, work tree and refs are untouched; "" when nothing changed.
 func (g *projectGit) snapshot(ctx context.Context, dir, head string) (string, error) {
+	// "git add" runs git inside a checked out submodule whatever the options say, so such a work tree is not read at all.
+	if err := g.submodules(ctx, dir); err != nil {
+		return "", err
+	}
 	f, err := os.CreateTemp("", "spaceman-relocation-index-*")
 	if err != nil {
 		return "", err
@@ -446,10 +553,24 @@ func (g *projectGit) snapshot(ctx context.Context, dir, head string) (string, er
 // and every stash entry, to out. The temporary refs it needs are removed again.
 func (g *projectGit) exportRepo(ctx context.Context, space, rel, out string) (proto.ExportedRepo, error) {
 	dir := filepath.Join(space, filepath.FromSlash(rel))
-	rc := g.inspectRepo(ctx, space, rel)
+	rc := g.relocationRepo(ctx, space, rel)
 	if rc.Error != "" {
 		return proto.ExportedRepo{}, errors.New(rc.Error)
 	}
+	if len(rc.Nested) > 0 {
+		var paths []string
+		for _, n := range rc.Nested {
+			paths = append(paths, n.Path)
+		}
+		return proto.ExportedRepo{}, fmt.Errorf("an export would not carry the nested Git repositories %s; cancel the relocation, "+
+			"run the precheck, which says how to go on for each, and relocate again", truncateStr(strings.Join(paths, ", "), 600))
+	}
+	for _, w := range rc.Worktrees {
+		if w.Error != "" {
+			return proto.ExportedRepo{}, fmt.Errorf("snapshot worktree %s: %s", w.Path, w.Error)
+		}
+	}
+	var err error
 	ex := proto.ExportedRepo{Path: rel, Blob: filepath.Base(out), Branch: rc.Branch, Head: rc.Head, Remotes: rc.Remotes, Branches: rc.Branches,
 		Worktrees: []proto.ExportedWorktree{}, Stashes: []proto.ExportedStash{}}
 	var refs []string
@@ -466,7 +587,6 @@ func (g *projectGit) exportRepo(ctx context.Context, space, rel, out string) (pr
 		refs = append(refs, ref)
 		return nil
 	}
-	var err error
 	if ex.Snapshot, err = g.snapshot(ctx, dir, rc.Head); err != nil {
 		return ex, fmt.Errorf("snapshot the work tree: %w", err)
 	}
@@ -519,8 +639,9 @@ func (g *projectGit) exportRepo(ctx context.Context, space, rel, out string) (pr
 // cloneRepo materializes a repository whose state is pushed: a clone from its remote at the source's commit, with the
 // source's local branches and worktrees. A repository with a SpaceMan SSH key (rr.Source carries it) is cloned from its
 // configured URL with that key and its pinned host keys, as a normal clone is (ADR-0057); any other repository with the
-// destination node's own Git authentication. The clone is the only step that reaches the remote: the checkout,
-// branches, upstreams and worktrees that follow are local.
+// destination node's own Git authentication. The clone is the only step that reaches the remote for git objects: the
+// checkout, branches, upstreams and worktrees that follow are local (their LFS smudge is skipped), and the Git LFS
+// download that follows them is pinned to the remote's own endpoint (pullLFS).
 func (g *projectGit) cloneRepo(ctx context.Context, space string, rr proto.RelocateRepo) (proto.PreparedRepo, error) {
 	dir := filepath.Join(space, filepath.FromSlash(rr.Path))
 	if len(rr.Remotes) == 0 {
@@ -545,6 +666,9 @@ func (g *projectGit) cloneRepo(ctx context.Context, space string, rr proto.Reloc
 			}
 		}
 	}
+	if !usableURL(from.URL) {
+		return proto.PreparedRepo{}, fmt.Errorf("the URL of %s's remote %s could not be carried without risking a credential in it; set a URL without credentials on the source", rr.Path, from.Name)
+	}
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return proto.PreparedRepo{}, err
 	}
@@ -557,8 +681,12 @@ func (g *projectGit) cloneRepo(ctx context.Context, space string, rr proto.Reloc
 	if err := g.cloneWith(ctx, space, src, append(args, "--", from.URL, dir)); err != nil {
 		return proto.PreparedRepo{}, fmt.Errorf("clone %s: %w", rr.Path, sshError(err, keyed))
 	}
+	var left []string
 	for _, r := range rr.Remotes {
 		switch {
+		case !usableURL(r.URL):
+			// A keyed clone's own remote keeps the configured URL it was cloned from.
+			left = append(left, leftOut(rr.Path, r.Name, r.Name == from.Name))
 		case r.Name != from.Name:
 			if _, err := g.run(ctx, dir, "remote", "add", r.Name, r.URL); err != nil {
 				return proto.PreparedRepo{}, err
@@ -576,7 +704,7 @@ func (g *projectGit) cloneRepo(ctx context.Context, space string, rr proto.Reloc
 		} else {
 			co = append(co, "--detach", rr.Head)
 		}
-		if _, err := g.run(ctx, dir, co...); err != nil {
+		if _, err := g.runSkip(ctx, dir, co...); err != nil {
 			return proto.PreparedRepo{}, fmt.Errorf("check out %s at the source's commit: %w", rr.Path, err)
 		}
 	}
@@ -590,10 +718,29 @@ func (g *projectGit) cloneRepo(ctx context.Context, space string, rr proto.Reloc
 			return proto.PreparedRepo{}, err
 		}
 	}
-	if err := g.addWorktrees(ctx, space, dir, rr.Worktrees); err != nil {
+	wdirs, err := g.addWorktrees(ctx, space, dir, rr.Worktrees)
+	if err != nil {
 		return proto.PreparedRepo{}, err
 	}
-	return g.prepared(ctx, rr.Path, dir, false, len(rr.Worktrees))
+	// The key is only ever used with the URL cloned from; a pull is pinned to it too (see pullLFS).
+	warnings := g.pullLFS(ctx, rr.Path, dir, wdirs, src, from.URL)
+	pr, err := g.prepared(ctx, rr.Path, dir, false, len(rr.Worktrees))
+	pr.Warnings = append(left, warnings...)
+	return pr, err
+}
+
+// usableURL reports whether the URL of a relocated remote may be given to git. The source reports memory.NotShown for a
+// URL it could not show without risking a credential: that text is no address and is never written as one.
+func usableURL(url string) bool { return url != memory.NotShown }
+
+// leftOut is the warning for a remote whose URL was not carried. kept: the destination has the remote anyway, with the
+// configured URL it was cloned from.
+func leftOut(repoPath, remote string, kept bool) string {
+	what := "the remote is left out"
+	if kept {
+		what = "the remote keeps the configured URL"
+	}
+	return clipMiddle(memory.RedactText(fmt.Sprintf("%s: the URL of remote %s could not be carried without risking a credential in it; %s", repoPath, remote, what)), 1500)
 }
 
 // relocSource is the configured repository whose SpaceMan SSH key a relocated repository clones with, and whether it has one.
@@ -612,12 +759,12 @@ func (g *projectGit) cloneWith(ctx context.Context, space string, src proto.Repo
 		return err
 	}
 	defer auth.Close()
-	_, err = g.runEnv(ctx, space, 30*time.Minute, auth.Env(), args...)
+	_, err = g.runEnv(ctx, space, 30*time.Minute, append(auth.Env(), skipSmudge), args...)
 	return err
 }
 
 func (g *projectGit) setUpstream(ctx context.Context, dir string, b proto.BranchCheck) error {
-	if b.Remote == "" || b.Merge == "" {
+	if b.Remote == "" || b.Remote == memory.NotShown || b.Merge == "" {
 		return nil
 	}
 	if _, err := g.run(ctx, dir, "config", "branch."+b.Name+".remote", b.Remote); err != nil {
@@ -627,28 +774,30 @@ func (g *projectGit) setUpstream(ctx context.Context, dir string, b proto.Branch
 	return err
 }
 
-func (g *projectGit) addWorktrees(ctx context.Context, space, dir string, wts []proto.ExportedWorktree) error {
+func (g *projectGit) addWorktrees(ctx context.Context, space, dir string, wts []proto.ExportedWorktree) ([]string, error) {
+	var made []string
 	for _, w := range wts {
 		// The path comes from the source node's report. It must stay inside the space folder, outside its reserved
 		// folders, and must not pass through a symlink: the repository just checked out may contain committed
 		// symlinks, and git would create the worktree wherever one points (security review SR-M02).
 		if !safeRel(w.Path) || underReserved(filepath.Clean(filepath.FromSlash(w.Path)), "dreams") {
-			return fmt.Errorf("invalid worktree path %q", w.Path)
+			return nil, fmt.Errorf("invalid worktree path %q", w.Path)
 		}
 		rel := filepath.FromSlash(w.Path)
 		if err := noSymlinkParents(space, rel); err != nil {
-			return fmt.Errorf("worktree %s: %w", w.Path, err)
+			return nil, fmt.Errorf("worktree %s: %w", w.Path, err)
 		}
 		wdir := filepath.Join(space, rel)
-		if _, err := os.Lstat(wdir); err == nil {
-			return fmt.Errorf("worktree %s: the folder already exists on the destination", w.Path)
+		// The snapshot of a work tree leaves an empty folder for a worktree inside it that is not ignored.
+		if _, err := os.Lstat(wdir); err == nil && !emptyDir(wdir) {
+			return nil, fmt.Errorf("worktree %s: the folder already exists on the destination", w.Path)
 		}
 		if err := os.MkdirAll(filepath.Dir(wdir), 0o700); err != nil {
-			return err
+			return nil, err
 		}
 		// MkdirAll may have created parents; re-check that none of them is (or became) a symlink.
 		if err := noSymlinkParents(space, rel); err != nil {
-			return fmt.Errorf("worktree %s: %w", w.Path, err)
+			return nil, fmt.Errorf("worktree %s: %w", w.Path, err)
 		}
 		args := []string{"worktree", "add", "--quiet"}
 		if w.Branch != "" {
@@ -656,16 +805,85 @@ func (g *projectGit) addWorktrees(ctx context.Context, space, dir string, wts []
 		} else {
 			args = append(args, "--detach", wdir, w.Head)
 		}
-		if _, err := g.run(ctx, dir, args...); err != nil {
-			return fmt.Errorf("worktree %s: %w", w.Path, err)
+		if _, err := g.runSkip(ctx, dir, args...); err != nil {
+			return nil, fmt.Errorf("worktree %s: %w", w.Path, err)
 		}
 		if w.Snapshot != "" {
-			if _, err := g.run(ctx, wdir, "restore", "--source="+w.Snapshot, "--worktree", "--", ":/"); err != nil {
-				return fmt.Errorf("restore the changes of worktree %s: %w", w.Path, err)
+			if _, err := g.runSkip(ctx, wdir, "restore", "--source="+w.Snapshot, "--worktree", "--", ":/"); err != nil {
+				return nil, fmt.Errorf("restore the changes of worktree %s: %w", w.Path, err)
 			}
 		}
+		made = append(made, wdir)
 	}
-	return nil
+	return made, nil
+}
+
+// emptyDir reports whether p is a folder, not a link to one, with nothing in it.
+func emptyDir(p string) bool {
+	fi, err := os.Lstat(p)
+	if err != nil || !fi.IsDir() {
+		return false
+	}
+	entries, err := os.ReadDir(p)
+	return err == nil && len(entries) == 0
+}
+
+const lfsPullTimeout = 15 * time.Minute
+
+// usesLFS reports whether the checked-out tree of dir has a .gitattributes rule with filter=lfs.
+func (g *projectGit) usesLFS(ctx context.Context, dir string) bool {
+	out, err := g.run(ctx, dir, "grep", "-l", "-e", "filter=lfs", "--", ".gitattributes", ":(glob)**/.gitattributes")
+	return err == nil && strings.TrimSpace(out) != ""
+}
+
+// pullLFS downloads the Git LFS files of a repository and of its worktrees after a checkout that skipped the smudge
+// filter. It never fails the preparation: a missing git-lfs, missing credentials or an unreachable server come back as
+// warnings (naming the repository and keeping the end of the LFS error) and the files stay pointers.
+//
+// It authenticates like the clone did: src's SpaceMan key through newRepoAuth when it has one, else the node's own Git
+// authentication. git-lfs reads the repository's committed .lfsconfig, whose lfs.url could name any host and so
+// receive the key or the node's credentials. The pull is therefore pinned to the URL the repository was cloned from
+// (lfs.url in the command's own configuration outranks .lfsconfig) and a .lfsconfig that names an endpoint is reported
+// and ignored. Hooks are off (safeGitOpts) and git's configuration guard applies like for every git call here.
+func (g *projectGit) pullLFS(ctx context.Context, repoPath, dir string, wdirs []string, src proto.RepoSource, remoteURL string) []string {
+	var todo []string
+	for _, d := range append([]string{dir}, wdirs...) {
+		if g.usesLFS(ctx, d) {
+			todo = append(todo, d)
+		}
+	}
+	if len(todo) == 0 {
+		return nil
+	}
+	warn := func(format string, a ...any) string {
+		return clipMiddle(memory.RedactText(repoPath+": Git LFS files were not downloaded and stay pointers: "+fmt.Sprintf(format, a...)), 1500)
+	}
+	if remoteURL == "" {
+		return []string{warn("the repository has no remote to download from")}
+	}
+	if _, err := g.run(ctx, dir, "lfs", "version"); err != nil {
+		return []string{warn("git lfs is not usable on this node (%v)", err)}
+	}
+	var warnings []string
+	if out, err := g.run(ctx, dir, "config", "--blob", "HEAD:.lfsconfig", "--get-regexp", `^(lfs\.(push)?url|remote\..*\.lfs(push)?url)$`); err == nil && strings.TrimSpace(out) != "" {
+		warnings = append(warnings, clipMiddle(repoPath+": the repository's .lfsconfig names its own LFS endpoint; it is ignored and the remote's own URL is used", 1500))
+	}
+	auth, err := newRepoAuth(ctx, src)
+	if err != nil {
+		return append(warnings, warn("%v", err))
+	}
+	defer auth.Close()
+	env := append(auth.Env(), "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=lfs.url", "GIT_CONFIG_VALUE_0="+lfsEndpoint(remoteURL))
+	for _, d := range todo {
+		if _, err := g.runEnv(ctx, d, lfsPullTimeout, env, "lfs", "pull"); err != nil {
+			where := ""
+			if d != dir {
+				where = " in worktree " + filepath.Base(d)
+			}
+			warnings = append(warnings, warn("%v%s", err, where))
+		}
+	}
+	return warnings
 }
 
 func (g *projectGit) prepared(ctx context.Context, rel, dir string, exported bool, worktrees int) (proto.PreparedRepo, error) {
@@ -706,7 +924,16 @@ func (g *projectGit) restoreRepo(ctx context.Context, space string, ex proto.Exp
 			_, _ = g.run(context.WithoutCancel(ctx), dir, "update-ref", "-d", r)
 		}
 	}()
+	var originURL string
+	var left []string
 	for _, r := range ex.Remotes {
+		if originURL == "" || r.Name == "origin" {
+			originURL = r.URL
+		}
+		if !usableURL(r.URL) {
+			left = append(left, leftOut(ex.Path, r.Name, false))
+			continue
+		}
 		if _, err := g.run(ctx, dir, "remote", "add", r.Name, r.URL); err != nil {
 			return proto.PreparedRepo{}, err
 		}
@@ -722,17 +949,17 @@ func (g *projectGit) restoreRepo(ctx context.Context, space string, ex proto.Exp
 			return proto.PreparedRepo{}, err
 		}
 		if ex.Head != "" {
-			if _, err := g.run(ctx, dir, "checkout", "--quiet", "--force", ex.Branch); err != nil {
+			if _, err := g.runSkip(ctx, dir, "checkout", "--quiet", "--force", ex.Branch); err != nil {
 				return proto.PreparedRepo{}, err
 			}
 		}
 	case ex.Head != "":
-		if _, err := g.run(ctx, dir, "checkout", "--quiet", "--force", "--detach", ex.Head); err != nil {
+		if _, err := g.runSkip(ctx, dir, "checkout", "--quiet", "--force", "--detach", ex.Head); err != nil {
 			return proto.PreparedRepo{}, err
 		}
 	}
 	if ex.Snapshot != "" {
-		if _, err := g.run(ctx, dir, "restore", "--source="+ex.Snapshot, "--worktree", "--", ":/"); err != nil {
+		if _, err := g.runSkip(ctx, dir, "restore", "--source="+ex.Snapshot, "--worktree", "--", ":/"); err != nil {
 			return proto.PreparedRepo{}, fmt.Errorf("restore the uncommitted changes of %s: %w", ex.Path, err)
 		}
 	}
@@ -742,10 +969,18 @@ func (g *projectGit) restoreRepo(ctx context.Context, space string, ex proto.Exp
 			return proto.PreparedRepo{}, fmt.Errorf("restore stash %d of %s: %w", i, ex.Path, err)
 		}
 	}
-	if err := g.addWorktrees(ctx, space, dir, ex.Worktrees); err != nil {
+	wdirs, err := g.addWorktrees(ctx, space, dir, ex.Worktrees)
+	if err != nil {
 		return proto.PreparedRepo{}, err
 	}
-	return g.prepared(ctx, ex.Path, dir, true, len(ex.Worktrees))
+	// An exported repository carries no configured source: the node's own Git authentication downloads LFS files.
+	if !usableURL(originURL) {
+		originURL = ""
+	}
+	warnings := g.pullLFS(ctx, ex.Path, dir, wdirs, proto.RepoSource{}, originURL)
+	pr, err := g.prepared(ctx, ex.Path, dir, true, len(ex.Worktrees))
+	pr.Warnings = append(left, warnings...)
+	return pr, err
 }
 
 // writeLoose archives the loose files (paths relative to space) as tar.gz: regular files and symlinks only.

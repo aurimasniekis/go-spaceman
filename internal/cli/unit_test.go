@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -549,6 +550,52 @@ func TestInputDocuments(t *testing.T) {
 	}
 }
 
+// node drain sends the mode and the reason, node undrain lifts it (ADR-0127).
+func TestNodeDrain(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	const id = "nod_00000000000000000000000001"
+	node := func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
+		reply(w, 200, map[string]any{"id": id, "name": "n1", "live_runs": 2})
+	}
+	f.on("POST /nodes/"+id+"/drain", node)
+	f.on("POST /nodes/"+id+"/drain/lift", node)
+	e := f.env()
+	e.ok(t, "node", "drain", id, "--mode", "park", "--reason", "new image")
+	if got := f.last("POST", "/nodes/"+id+"/drain").body; got["mode"] != "park" || got["reason"] != "new image" {
+		t.Fatalf("body %v", got)
+	}
+	e.ok(t, "node", "undrain", id)
+	f.last("POST", "/nodes/"+id+"/drain/lift")
+	e.code(t, ExitUsage, "node", "drain")
+}
+
+// run restart sends when and the reason, and leaves when to central by default (ADR-0127).
+func TestRunRestart(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	f.on("POST /spaces/"+spaceID+"/runs/run_x/restart", func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
+		reply(w, 202, map[string]any{"id": "lwt_x", "run_id": "run_x", "state": "waiting", "cause": "planned_restart"})
+	})
+	e := f.env()
+	e.ok(t, "run", "restart", "--space", spaceID, "run_x")
+	if got := f.last("POST", "/spaces/"+spaceID+"/runs/run_x/restart").body; got["when"] != nil {
+		t.Fatalf("default body %v", got)
+	}
+	e.ok(t, "run", "restart", "--space", spaceID, "run_x", "--when", "now", "--reason", "new version")
+	if got := f.last("POST", "/spaces/"+spaceID+"/runs/run_x/restart").body; got["when"] != "now" || got["reason"] != "new version" {
+		t.Fatalf("body %v", got)
+	}
+	e.code(t, ExitUsage, "run", "restart", "--space", spaceID)
+
+	f.on("POST /spaces/"+spaceID+"/runs/run_x/restart/cancel", func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
+		reply(w, 200, map[string]any{"id": "lwt_x", "run_id": "run_x", "state": "cancelled", "cause": "planned_restart"})
+	})
+	e.ok(t, "run", "cancel-restart", "--space", spaceID, "run_x")
+	f.last("POST", "/spaces/"+spaceID+"/runs/run_x/restart/cancel")
+	e.code(t, ExitUsage, "run", "cancel-restart", "--space", spaceID)
+}
+
 // Bodies from --file (JSON or YAML) with flags on top, inputs from standard input, and the input-validation errors.
 func TestFormInputs(t *testing.T) {
 	t.Parallel()
@@ -765,6 +812,15 @@ func TestBuiltBodies(t *testing.T) {
 		t.Fatalf("secret file %q", b)
 	}
 	e.code(t, ExitUsage, "token", "create", "ci", "--grant", "root")
+	// A narrowed token grant (ADR-0117): ROLE[:SPACE]+PERMISSION...; user grants refuse the suffix.
+	e.ok(t, "token", "create", "intake", "--grant", "operator+inbox:write+inbox:read_own,viewer:pay+queue:read_own", "--expires-in-days", "30")
+	gs = f.last("POST", "/tokens").body["grants"].([]any)
+	if g0, g1 := gs[0].(map[string]any), gs[1].(map[string]any); g0["domain"] != "*" || g0["role"] != "operator" ||
+		!slicesEqualAny(g0["permissions"], "inbox:write", "inbox:read_own") || g1["domain"] != spaceID || !slicesEqualAny(g1["permissions"], "queue:read_own") {
+		t.Fatalf("narrowed grants %v", gs)
+	}
+	e.code(t, ExitUsage, "token", "create", "ci", "--grant", "operator+", "--expires-in-days", "30")
+	e.code(t, ExitUsage, "user", "create", "--display-name", "Ada", "--grant", "operator+inbox:write")
 	file := writeFile(t, "grants.json", `{"grants":[{"role":"viewer","domain":"*"}]}`, 0o644)
 	e.ok(t, "token", "create", "ci", "-f", file)
 	f.json("GET /tokens", 200, map[string]any{"items": []any{}})
@@ -774,6 +830,11 @@ func TestBuiltBodies(t *testing.T) {
 	}
 	if out := e.ok(t, "token", "list", "--all-users"); !strings.Contains(out, "admin:*") {
 		t.Fatalf("all tokens %s", out)
+	}
+	f.json("GET /tokens", 200, map[string]any{"items": []any{map[string]any{"id": "atk_2", "grants": []any{map[string]any{"role": "operator", "domain": "*",
+		"permissions": []any{"inbox:read_own", "inbox:write"}}}}}})
+	if out := e.ok(t, "token", "list"); !strings.Contains(out, "operator:*+inbox:read_own+inbox:write") {
+		t.Fatalf("narrowed grant not shown: %s", out)
 	}
 	f.json("DELETE /admin/tokens/atk_1", 200, map[string]any{"id": "atk_1"})
 	e.ok(t, "token", "revoke", "atk_1", "--any")
@@ -917,4 +978,68 @@ func TestHintFor(t *testing.T) {
 			t.Errorf("%s: hint %q, want it to contain %q", c.name, got, c.want)
 		}
 	}
+}
+
+func TestNodeCapacityOverride(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	f.json("GET /nodes/"+nodeID, 200, map[string]any{"id": nodeID, "name": "n1", "version": 3})
+	f.json("PUT /nodes/"+nodeID+"/capacity", 200, map[string]any{"id": nodeID, "name": "n1", "version": 4})
+	route := "/nodes/" + nodeID + "/capacity"
+	e := f.env()
+
+	// set-capacity sends the number as an integer, guarded by the node's version.
+	e.ok(t, "node", "set-capacity", nodeID, "8")
+	put := f.last("PUT", route)
+	if v, ok := put.body["capacity_override"].(float64); !ok || v != 8 {
+		t.Fatalf("set body %v", put.body)
+	}
+	if !strings.Contains(put.header.Get("If-Match"), "3") {
+		t.Fatalf("set If-Match %q", put.header.Get("If-Match"))
+	}
+
+	// The bounds 1 and 256 are accepted.
+	for _, n := range []string{"1", "256"} {
+		e.ok(t, "node", "set-capacity", nodeID, n)
+		want, _ := strconv.Atoi(n)
+		if v, ok := f.last("PUT", route).body["capacity_override"].(float64); !ok || v != float64(want) {
+			t.Fatalf("set %s body %v", n, f.last("PUT", route).body)
+		}
+	}
+
+	// Anything outside 1-256, or not a whole number, is refused before a PUT is sent.
+	puts := f.count("PUT", route)
+	for _, bad := range []string{"0", "-1", "257", "1000", "abc", "1.5", ""} {
+		r := e.code(t, ExitUsage, "node", "set-capacity", nodeID, "--", bad)
+		if !strings.Contains(r.err, "from 1 to 256") {
+			t.Fatalf("set %q: err %q", bad, r.err)
+		}
+	}
+	if got := f.count("PUT", route); got != puts {
+		t.Fatalf("invalid capacity sent %d PUT(s)", got-puts)
+	}
+
+	// clear-capacity sends an explicit null, not an omitted field.
+	e.ok(t, "node", "clear-capacity", nodeID)
+	clear := f.last("PUT", route)
+	if v, ok := clear.body["capacity_override"]; !ok || v != nil {
+		t.Fatalf("clear body %v", clear.body)
+	}
+	if !strings.Contains(string(clear.raw), `"capacity_override":null`) {
+		t.Fatalf("clear raw body %s", clear.raw)
+	}
+}
+
+// slicesEqualAny reports whether a decoded JSON list holds exactly want, in order.
+func slicesEqualAny(v any, want ...string) bool {
+	l, ok := v.([]any)
+	if !ok || len(l) != len(want) {
+		return false
+	}
+	for i, w := range want {
+		if l[i] != w {
+			return false
+		}
+	}
+	return true
 }

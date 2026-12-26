@@ -21,6 +21,10 @@ Each one is an ordinary role template (`starter-<role>`) with a published prompt
 `starter-claude-code` harness profile; a `starter-codex` profile is there too. SpaceMan adds them once, at the first
 start. Edit them, or delete what you do not need: a deleted starter is not added back.
 
+The starter prompts tell an agent to wait for CI and other events with `spaceman_wait_for` instead of polling, and existing
+installations keep their prompts as they are. In a space with an enabled event subscription, every run also gets that
+instruction from SpaceMan's built-in orientation, which comes before the role's own prompt.
+
 A space gets the roles when you ask for it:
 
 - **New space:** keep **Add the starter roles** ticked in the create dialog (`--starter-roles` with `spaceman space

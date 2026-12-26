@@ -93,6 +93,7 @@ func (c *Config) Validate() error {
 	v.durationRange("nodes.disconnect_grace", c.Nodes.DisconnectGrace, 0, time.Hour)
 	v.durationRange("nodes.enrollment_ttl", c.Nodes.EnrollmentTTL, time.Minute, 30*24*time.Hour)
 	v.durationRange("nodes.command_timeout", c.Nodes.CommandTimeout, time.Second, 10*time.Minute)
+	v.durationRange("nodes.offline_event_grace", c.Nodes.OfflineEventGrace, time.Second, 24*time.Hour)
 
 	switch c.Harness.MaxPermissionMode {
 	case "plan", "default", "dontAsk", "acceptEdits", "auto", "bypassPermissions":
@@ -271,10 +272,14 @@ var LimitRanges = map[string][2]int64{
 	"control_watchdog_minutes": {0, 1440},
 	"control_watchdog_nudges":  {0, 20},
 	"control_watchdog_restart": {0, 1},
+	// Notices while working (ADR-0110): a switch.
+	"notice_while_working": {0, 1},
 	// Worker start watchdog: minutes a worker's program may go without connecting to SpaceMan before control is told (0: off).
 	"worker_start_watchdog_minutes": {0, 1440},
 	// Worker hand-back watchdog: minutes an idle worker may keep its task running before it is reminded (0: off).
 	"worker_idle_watchdog_minutes": {0, 1440},
+	// Worker auto-stop: minutes a handed-back worker may sit idle before it is stopped (0: never).
+	"worker_stop_after_handback_minutes": {0, 1440},
 	// A new run's terminal size (ADR-0075): 0 is the node's runner.terminal_size; otherwise the terminal size bounds
 	// (TerminalLimitFloor).
 	"terminal_cols": {0, proto.TerminalMaxCols},
@@ -294,6 +299,12 @@ var LimitRanges = map[string][2]int64{
 	"usage_limit_min_headroom_percent": {0, 100},
 	// Switch back to the original account after its reset (ADR-0105).
 	"usage_limit_switch_back": {0, 1},
+	// Minutes a run idles at a transient API error before its retry prompt (ADR-0111; 0: never).
+	"usage_limit_failure_retry_after_minutes": {0, 240},
+	// Event waits (ADR-0123 §8).
+	"event_wait_max_minutes":   {1, 10080},
+	"event_waits_per_instance": {1, 100},
+	"event_waits_per_space":    {1, 1000},
 }
 
 // TerminalLimitFloor is the smallest value other than 0 that the terminal_cols and terminal_rows limits accept.
@@ -314,12 +325,14 @@ func (c *Config) LimitValues() map[string]int64 {
 		"recording_quota_bytes": l.RecordingQuotaBytes, "export_max_bytes": l.ExportMaxBytes,
 		"control_autostart": l.ControlAutostart, "control_idle_stop_minutes": l.ControlIdleStopMinutes,
 		"control_watchdog_minutes": l.ControlWatchdogMinutes, "control_watchdog_nudges": l.ControlWatchdogNudges,
-		"control_watchdog_restart": l.ControlWatchdogRestart, "worker_start_watchdog_minutes": l.WorkerStartWatchdogMinutes,
-		"worker_idle_watchdog_minutes": l.WorkerIdleWatchdogMinutes, "terminal_cols": l.TerminalCols, "terminal_rows": l.TerminalRows,
+		"control_watchdog_restart": l.ControlWatchdogRestart, "notice_while_working": l.NoticeWhileWorking, "worker_start_watchdog_minutes": l.WorkerStartWatchdogMinutes,
+		"worker_idle_watchdog_minutes": l.WorkerIdleWatchdogMinutes, "worker_stop_after_handback_minutes": l.WorkerStopAfterHandbackMinutes, "terminal_cols": l.TerminalCols, "terminal_rows": l.TerminalRows,
 		"usage_limit_failover": l.UsageLimitFailover, "usage_limit_keep_alive_max_minutes": l.UsageLimitKeepAliveMaxMinutes,
 		"usage_limit_max_wait_hours": l.UsageLimitMaxWaitHours, "usage_limit_notify_after_hours": l.UsageLimitNotifyAfterHours,
 		"usage_limit_wait_if_reset_within": l.UsageLimitWaitIfResetWithin, "usage_limit_switch_max_per_day": l.UsageLimitSwitchMaxPerDay,
-		"usage_limit_min_headroom_percent": l.UsageLimitMinHeadroomPercent, "usage_limit_switch_back": l.UsageLimitSwitchBack}
+		"usage_limit_min_headroom_percent": l.UsageLimitMinHeadroomPercent, "usage_limit_switch_back": l.UsageLimitSwitchBack,
+		"usage_limit_failure_retry_after_minutes": l.UsageLimitFailureRetryAfterMinutes,
+		"event_wait_max_minutes":                  l.EventWaitMaxMinutes, "event_waits_per_instance": l.EventWaitsPerInstance, "event_waits_per_space": l.EventWaitsPerSpace}
 }
 
 func (v *validator) limits(c *Config) {
@@ -350,41 +363,81 @@ func (c *AgentConfig) Validate() error {
 	v := &validator{}
 	v.mode(c.Mode)
 	prod := c.IsProduction()
-	if !filepath.IsAbs(c.DataDir) {
-		v.add("data_dir must be an absolute path")
-	}
+	v.dataDir(c.DataDir)
 	v.publicURL("central.url", c.Central.URL, prod)
 	if !filepath.IsAbs(c.Central.CredentialFile) {
 		v.add("central.credential_file must be an absolute path")
 	}
 	v.durationRange("central.reconnect_max", c.Central.ReconnectMax, time.Second, 10*time.Minute)
-	if c.Runner.HCBinary == "" {
-		v.add("runner.hc_binary is required")
-	}
-	if !hcSessionRe.MatchString(c.Runner.Session) {
-		v.add("runner.session must match %s", hcSessionRe)
-	} else if c.Runner.Session == "default" {
-		v.add("runner.session must not be \"default\": SpaceMan never shares the operator's herdr-core core")
-	}
-	if !filepath.IsAbs(c.Runner.Socket) {
-		v.add("runner.socket must be an absolute path")
-	} else if len(c.Runner.Socket) > MaxSocketPath {
-		v.add("runner.socket is %d bytes; unix socket paths must be at most %d bytes", len(c.Runner.Socket), MaxSocketPath)
-	}
-	if _, _, err := ParseTerminalSize(c.Runner.TerminalSize); err != nil {
-		v.add("runner.terminal_size: %v", err)
-	}
+	v.runner(c.Runner)
 	if c.ManagementListen != "" {
 		v.listen("management_listen", c.ManagementListen)
 	}
 	v.durationRange("journal_retention", c.JournalRetention, 30*24*time.Hour, 365*24*time.Hour)
+	if c.InstanceRetention != 0 {
+		v.durationRange("instance_retention", c.InstanceRetention, time.Hour, 365*24*time.Hour)
+	}
 	if c.Capacity < 1 || c.Capacity > 256 {
 		v.add("capacity must be within 1..256")
 	}
 	v.claudeCode(c.Harness.Claude)
 	v.envPassthrough(c.Harness.EnvPassthrough)
+	v.diskUsage(c.DiskUsage)
 	v.logConfig(c.Log)
 	return v.err()
+}
+
+func (v *validator) dataDir(dir string) {
+	if !filepath.IsAbs(dir) {
+		v.add("data_dir must be an absolute path")
+	}
+}
+
+func (v *validator) runner(c RunnerConfig) {
+	if c.Mode != RunnerEmbedded && c.Mode != RunnerExternal {
+		v.add("runner.mode must be %q or %q, got %q", RunnerEmbedded, RunnerExternal, c.Mode)
+	}
+	if c.Mode == RunnerExternal {
+		v.helpersDir(c.HelpersDir)
+	}
+	if c.HCBinary == "" {
+		v.add("runner.hc_binary is required")
+	}
+	if !hcSessionRe.MatchString(c.Session) {
+		v.add("runner.session must match %s", hcSessionRe)
+	} else if c.Session == "default" {
+		v.add("runner.session must not be \"default\": SpaceMan never shares the operator's herdr-core core")
+	}
+	if !filepath.IsAbs(c.Socket) {
+		v.add("runner.socket must be an absolute path")
+	} else if len(c.Socket) > MaxSocketPath {
+		v.add("runner.socket is %d bytes; unix socket paths must be at most %d bytes", len(c.Socket), MaxSocketPath)
+	}
+	if _, _, err := ParseTerminalSize(c.TerminalSize); err != nil {
+		v.add("runner.terminal_size: %v", err)
+	}
+}
+
+func (v *validator) helpersDir(dir string) {
+	if !filepath.IsAbs(dir) {
+		v.add("runner.helpers_dir must be an absolute path")
+	}
+}
+
+// MaxDiskEntriesPerSecond bounds disk_usage.max_entries_per_second.
+const MaxDiskEntriesPerSecond = 10_000_000
+
+func (v *validator) diskUsage(c DiskUsageConfig) {
+	if c.Interval != 0 {
+		v.durationRange("disk_usage.interval", c.Interval, 10*time.Minute, 24*time.Hour)
+	}
+	v.durationRange("disk_usage.budget", c.Budget, time.Minute, time.Hour)
+	if c.Interval != 0 && c.Budget > c.Interval {
+		v.add("disk_usage.budget (%s) must be at most disk_usage.interval (%s)", c.Budget.D(), c.Interval.D())
+	}
+	if c.MaxEntriesPerSecond < 0 || c.MaxEntriesPerSecond > MaxDiskEntriesPerSecond {
+		v.add("disk_usage.max_entries_per_second must be within 0..%d, got %d", MaxDiskEntriesPerSecond, c.MaxEntriesPerSecond)
+	}
 }
 
 func (v *validator) claudeCode(c ClaudeCodeConfig) {
@@ -404,6 +457,14 @@ func (v *validator) claudeCode(c ClaudeCodeConfig) {
 	v.durationRange("harness.claude.download_timeout", c.DownloadTimeout, 30*time.Second, 2*time.Hour)
 	if c.Manage && c.SelfUpdate {
 		v.add("harness.claude.self_update can't be on with harness.claude.manage: managed runs never update themselves")
+	}
+	if n := len(c.TrustedManagedSettings); n > 20 {
+		v.add("harness.claude.trusted_managed_settings holds at most 20 settings, got %d", n)
+	}
+	for _, s := range c.TrustedManagedSettings {
+		if strings.TrimSpace(s) == "" || len(s) > 500 || strings.ContainsFunc(s, unicode.IsControl) {
+			v.add("harness.claude.trusted_managed_settings: %q must be one non-empty line of at most 500 characters", s)
+		}
 	}
 }
 

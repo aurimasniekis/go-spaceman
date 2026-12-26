@@ -22,6 +22,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/attachments"
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/events/template"
+	"github.com/aurimasniekis/go-spaceman/internal/eventwaits"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/inbox"
 	"github.com/aurimasniekis/go-spaceman/internal/obs"
@@ -133,7 +134,17 @@ func (svc *Service) Process(ctx context.Context, subID string, e template.Event,
 	}
 	if !res.Accepted {
 		outcome = OutcomeFiltered
-		return svc.deliver(ctx, r, e, seq, o, OutcomeFiltered, "", res.SkipReason)
+		if err := svc.deliver(ctx, r, e, seq, o, OutcomeFiltered, "", res.SkipReason); err != nil {
+			return err
+		}
+		// A filtered event skipped the depth check above; the wait side applies it itself.
+		if svc.o.Waits == nil {
+			return nil
+		}
+		if depth, err := parseDepth(e.Depth); err == nil && (o.Kind == OriginReprocess || depth < svc.depthLimit(ctx, r.SpaceID)) {
+			return svc.observeWaits(ctx, r, bound, e, o, OutcomeFiltered, "")
+		}
+		return nil
 	}
 	// Bounded automation (SM-EVT-016, ADR-0049): an event that already went through too many SpaceMan ingestions is
 	// quarantined, not turned into an item. Reprocessing it is an operator's decision and is not checked again.
@@ -195,6 +206,45 @@ func (svc *Service) Process(ctx context.Context, subID string, e template.Event,
 		}
 		svc.o.OnAccepted(slug, e)
 	}
+	return svc.observeWaits(ctx, r, bound, e, o, outcome, it.ID)
+}
+
+// maxObserveAttempts bounds how often a failing Observe naks one event on one subscription (ADR-0123 §5.1): from this
+// delivery attempt on, the failure is logged and counted and the event is acknowledged, so ingestion never stalls on the
+// wait feature.
+const maxObserveAttempts = 5
+
+// observeWaits hands a delivered event to the event-wait observer, which records facts. It runs after the delivery is
+// recorded, never for a quarantined event. A storage error is returned (the event is redelivered, and a redelivery
+// records a duplicate and runs this again) up to maxObserveAttempts; on a core subscription, which cannot be redelivered,
+// and from the last attempt on, it is only logged and counted.
+func (svc *Service) observeWaits(ctx context.Context, r db.EventSubscription, bound *template.Bound, e template.Event, o Origin, outcome, itemID string) error {
+	if svc.o.Waits == nil {
+		return nil
+	}
+	err := svc.hookAfterDeliver
+	if err == nil {
+		err = svc.o.Waits.Observe(ctx, eventwaits.Observation{SpaceID: r.SpaceID, SubscriptionID: r.ID, Event: e, Outcome: outcome, InboxItemID: itemID,
+			InScope: bound.InScope(e), AccountWide: bound.AccountWide(), Origin: o.Kind})
+	}
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		// Cancelled (a halt's drain timeout, shutdown), not failed: a durable event is nak'd so it is redelivered and its fact
+		// is not lost; a core one cannot be redelivered. Neither is counted or logged.
+		if r.Delivery != DeliveryCore {
+			return err
+		}
+		return nil
+	}
+	if r.Delivery != DeliveryCore && o.attempt < maxObserveAttempts {
+		return err
+	}
+	svc.o.Metrics.EventWaitObserveFailure()
+	if svc.o.Log != nil {
+		svc.o.Log.Warn("event wait observe failed", slog.String("subscription", r.ID), slog.String("event_id", e.ID), obs.Err(err))
+	}
 	return nil
 }
 
@@ -206,8 +256,9 @@ const OwnOriginDetail = "published by this SpaceMan (spaceman-origin); not re-in
 const OwnCausedDetail = "published by this SpaceMan with a spaceman-depth that is not 0 (an ingestion led to it) or not readable; ingest_own admits own events at depth 0 only"
 
 // OwnOtherSpaceDetail is the delivery detail of an own event that a subscription with ingest_own does not ingest: its
-// data.space_id is not the subscription's space, or is missing or unreadable (ADR-0104).
-const OwnOtherSpaceDetail = "published by this SpaceMan for another space, or with no readable data.space_id; ingest_own admits an own event only for the subscription's own space"
+// data.space_id is not the subscription's space, or is missing or unreadable (ADR-0104); for a node event, the
+// subscription's space is not among its data.spaces, or its data.node_id is missing or unreadable (ADR-0108).
+const OwnOtherSpaceDetail = "published by this SpaceMan for another space (or a node this space is not pinned to), or with no readable data.space_id (data.node_id for a node event); ingest_own admits an own event only for the subscription's own space"
 
 // OwnFleetUngrantedDetail is the delivery detail of another space's own dialog event on a subscription with
 // ingest_own_scope fleet whose space no longer holds the fleet-scope grant (ADR-0106): the scope fails closed.
@@ -224,13 +275,16 @@ func (svc *Service) ownEvent(e pulse.Event) bool {
 //   - the event's subject is on the allow-list (ownIngestSubjects), whatever the subscription's filter;
 //   - its data.space_id equals the subscription's space (missing or unreadable means not admitted): one space never
 //     ingests another space's run dialogs, unless the subscription's ingest_own_scope is fleet and its space holds the
-//     operator's fleet-scope grant, read now (ADR-0106); a revoked grant fails closed;
+//     operator's fleet-scope grant, read now (ADR-0106); a revoked grant fails closed. A node event (ADR-0108) has no
+//     data.space_id: it counts as the subscription's space's when that space is among its data.spaces (pinned to the
+//     node), and otherwise needs the same fleet scope and grant;
 //   - its spaceman-depth is absent or 0: no ingestion led to it. Everything an ingestion causes (the item, a task made
 //     from it, their events) carries depth 1 or more, so an own event caused by ingestion is never ingested again.
 //
 // Otherwise it is acknowledged and recorded as filtered (false). An admitted event then goes through the same rate
 // limit, depth limit (event_depth), filtering, deduplication and quarantine as any other. It is returned as it is to
-// be processed: on a fleet-scoped subscription with its data reduced to fleetDataFields.
+// be processed: on a fleet-scoped subscription with its data reduced to fleetDataFields (fleetNodeFields for a node
+// event), and on a space-scoped one with a node event's data.spaces reduced to the subscription's own space.
 func (svc *Service) admitOwn(ctx context.Context, subID string, e template.Event, seq uint64) (template.Event, bool, error) {
 	r, err := svc.s.R().GetEventSubscription(ctx, subID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -244,9 +298,15 @@ func (svc *Service) admitOwn(ctx context.Context, subID string, e template.Event
 	}
 	if detail == "" {
 		if r.IngestOwnScope != ScopeFleet {
+			if nodeSubject(e.Subject) {
+				// A space-scoped subscription learns nothing about the other spaces pinned to the node (ADR-0108).
+				if e.Data, err = ownSpaceOnly(e.Data, r.SpaceID); err != nil {
+					return e, false, err
+				}
+			}
 			return e, true, nil
 		}
-		if e.Data, err = fleetData(e.Data); err == nil {
+		if e.Data, err = fleetData(e.Subject, e.Data); err == nil {
 			return e, true, nil
 		}
 		detail = OwnOtherSpaceDetail // unreachable: ownDetail read the data as an object
@@ -264,12 +324,27 @@ func (svc *Service) ownDetail(ctx context.Context, r db.EventSubscription, e tem
 	}
 	var d struct {
 		SpaceID string `json:"space_id"`
+		NodeID  string `json:"node_id"`
+		Spaces  []struct {
+			SpaceID string `json:"space_id"`
+		} `json:"spaces"`
 	}
-	readable := json.Unmarshal(e.Data, &d) == nil && d.SpaceID != ""
+	readable := json.Unmarshal(e.Data, &d) == nil
+	inSpace := d.SpaceID == r.SpaceID
+	if nodeSubject(e.Subject) {
+		// A node event names no single space (ADR-0108): it is this space's when this space is pinned to the node.
+		readable = readable && d.NodeID != ""
+		inSpace = false
+		for _, s := range d.Spaces {
+			inSpace = inSpace || s.SpaceID == r.SpaceID
+		}
+	} else {
+		readable = readable && d.SpaceID != ""
+	}
 	if !readable {
 		return OwnOtherSpaceDetail, nil
 	}
-	if d.SpaceID != r.SpaceID {
+	if !inSpace {
 		if r.IngestOwnScope != ScopeFleet {
 			return OwnOtherSpaceDetail, nil
 		}
@@ -373,6 +448,18 @@ func truncate(s string, n int) string {
 type runState struct {
 	state string
 	err   string
+}
+
+// SourceState is a subscription's runtime state and last error, for the result of a wait that timed out. A subscription
+// the manager has not recorded a state for yet (central just started) is "unknown", not "stopped".
+func (svc *Service) SourceState(subID string) (string, string) {
+	svc.stateMu.Lock()
+	st, ok := svc.states[subID]
+	svc.stateMu.Unlock()
+	if !ok {
+		return "unknown", ""
+	}
+	return st.state, st.err
 }
 
 func (svc *Service) setState(subID, state, errText string) {

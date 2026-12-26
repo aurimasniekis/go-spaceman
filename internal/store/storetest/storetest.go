@@ -18,14 +18,14 @@ import (
 // MaxTxDuration is the longest a write transaction may hold the write lock in tests (Hallpass HP-DB-004). Time spent
 // waiting for the writer and SQLITE_BUSY retries does not count (ADR-0070).
 // SM_TEST_TX_MAX overrides it for slow runners, and every bound stretches on an oversubscribed machine (effectiveMax); without the race detector the default matches the requirement. On
-// GitHub's hosted runners CI's coverage and race steps use 1s, its login-timing and fuzz jobs 250ms (ADR-0062).
+// GitHub's hosted runners CI's coverage and race steps use 1s, its login-timing job 500ms and its fuzz job 250ms (ADR-0062).
 //
 // A binary built with the race detector defaults to RaceMaxTxDuration instead: the detector slows the pure-Go SQLite
 // several-fold, so a legitimate transaction (purging a space cascades over about forty child tables) takes 60-300 ms
 // on a loaded machine while it takes tens of ms without it. scripts/race.sh and `make check` already relax the guard
 // this way; the default makes a bare `go test -race` agree with them. The 100 ms requirement stays enforced by the
 // non-race runs: `make test`, `make coverage` and bare `go test`. `make check-fast` sets SM_TEST_TX_MAX=500ms, and
-// hosted CI uses 1s or 250ms (ADR-0062).
+// hosted CI uses 1s, 500ms or 250ms (ADR-0062).
 var MaxTxDuration = func() time.Duration {
 	if v, err := time.ParseDuration(os.Getenv("SM_TEST_TX_MAX")); err == nil && v > 0 {
 		return v
@@ -76,6 +76,12 @@ const Readers = 2
 
 // WithReaders sets the store's reader pool size (store.Options.Readers; 0 means the production default).
 func WithReaders(n int) Option { return func(o *store.Options) { o.Readers = n } }
+
+// WithCommitFault sets store.Options.CommitFault: a non-nil error fails the commit as a busy writer would. Tests only.
+func WithCommitFault(f func() error) Option { return func(o *store.Options) { o.CommitFault = f } }
+
+// WithBusyRetry sets store.Options.BusyRetry: it runs after each attempt that failed with ErrBusy. Tests only.
+func WithBusyRetry(f func()) Option { return func(o *store.Options) { o.BusyRetry = f } }
 
 // Open opens a store in a new temporary data directory and closes it at test cleanup. Any write transaction that holds
 // the write lock for longer than MaxTxDuration fails the test, whether it committed or failed, unless its context was

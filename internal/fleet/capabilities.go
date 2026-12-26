@@ -4,9 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
@@ -188,9 +192,43 @@ func (h *Hub) nodeCapabilities(ctx context.Context, s *session, env proto.Envelo
 		if !newest {
 			return nil
 		}
+		prev, err := tx.Q.GetNode(ctx, s.nodeID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		} else if err != nil {
+			return err
+		}
 		now := tx.NowMicros()
-		_, err := tx.Q.RecordNodeCapabilities(ctx, db.RecordNodeCapabilitiesParams{CapabilitiesJson: caps,
-			Now: sql.NullInt64{Int64: now, Valid: true}, ID: s.nodeID})
-		return err
+		if _, err := tx.Q.RecordNodeCapabilities(ctx, db.RecordNodeCapabilitiesParams{CapabilitiesJson: caps,
+			Now: sql.NullInt64{Int64: now, Valid: true}, ID: s.nodeID}); err != nil {
+			return err
+		}
+		return h.svc.recordHarnessChange(ctx, tx, prev, caps)
 	})
+}
+
+// recordHarnessChange records a node change when caps, about to replace prev's capabilities, holds other harnesses, so
+// that an open page refetches what depends on them (a run's harness_version). A reconnect or a periodic report that
+// repeats them records nothing.
+func (svc *Service) recordHarnessChange(ctx context.Context, tx *store.Tx, prev db.Node, caps string) error {
+	// A managed harness re-resolves its channels every 15 minutes, so resolved_at moves on nearly every report: it is
+	// stored with the capabilities but is not a change, and is cleared before the comparison.
+	harnesses := func(s string) []proto.HarnessInfo {
+		var c proto.Capabilities
+		if json.Unmarshal([]byte(s), &c) != nil {
+			return nil
+		}
+		for i := range c.Harnesses {
+			for ch, r := range c.Harnesses[i].Resolved {
+				r.ResolvedAt = time.Time{}
+				c.Harnesses[i].Resolved[ch] = r
+			}
+		}
+		return c.Harnesses
+	}
+	if slices.EqualFunc(harnesses(prev.CapabilitiesJson), harnesses(caps),
+		func(a, b proto.HarnessInfo) bool { return reflect.DeepEqual(a, b) }) {
+		return nil
+	}
+	return svc.record(ctx, tx, "", "node", prev.ID, "updated", prev.Version)
 }

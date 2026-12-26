@@ -56,12 +56,22 @@ ORDER BY created_at DESC, id DESC LIMIT 1;
 SELECT * FROM account_switches WHERE space_id = ? AND instance_id = ? AND cause = 'switch_back' AND state <> 'cancelled'
 ORDER BY created_at DESC, id DESC LIMIT 1;
 
--- Live runs between turns whose instance's newest switch moved it at a usage limit: the runs that may go back to their
--- chain's origin account (ADR-0105), after the run id given, a page at a time. The rest of the decision is made per run.
+-- Live runs between turns, at no limit of their own, of the kinds a usage limit parks: the runs that may go back to
+-- their home account (ADR-0105, ADR-0118), after the run id given, a page at a time. Whether a run's account stands in
+-- for another (a usage-limit switch, or failover at its launch) is decided per run.
 -- name: ListSwitchBackCandidates :many
-SELECT r.id AS run_id, s.origin_account_id FROM runs r
-JOIN account_switches s ON s.id = (SELECT s2.id FROM account_switches s2 WHERE s2.space_id = r.space_id AND s2.instance_id = r.instance_id
-    AND s2.state NOT IN ('fell_back', 'cancelled') ORDER BY s2.created_at DESC, s2.id DESC LIMIT 1)
+SELECT r.id FROM runs r
 WHERE r.id > ? AND r.observed = 'running' AND r.desired = 'running' AND r.status IN ('idle', 'done') AND r.limit_kind = ''
-  AND s.cause = 'usage_limit' AND s.state IN ('succeeded', 'failed') AND s.origin_account_id <> '' AND s.origin_account_id <> s.to_account_id
+  AND r.kind IN ('control', 'worker', 'diagnostic')
 ORDER BY r.id LIMIT ?;
+
+-- An instance's runs, newest first (ADR-0118: where its account came from).
+-- name: ListRecentRunsOfInstance :many
+SELECT id, harness, role, launch_json, manifest_json, created_at, created_by FROM runs WHERE space_id = ? AND instance_id = ? ORDER BY created_at DESC, id DESC LIMIT ?;
+
+-- The next page of an instance's runs, newest first, older than (after_created, after_id): homeAccount walks back past
+-- one page.
+-- name: ListRunsOfInstanceBefore :many
+SELECT id, harness, role, launch_json, manifest_json, created_at, created_by FROM runs WHERE space_id = sqlc.arg(space_id) AND instance_id = sqlc.arg(instance_id)
+  AND (created_at, id) < (CAST(sqlc.arg(after_created) AS INTEGER), CAST(sqlc.arg(after_id) AS TEXT))
+ORDER BY created_at DESC, id DESC LIMIT sqlc.arg(lim);

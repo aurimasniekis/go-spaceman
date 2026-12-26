@@ -252,7 +252,9 @@ func startHookAgentMinor(t *testing.T, minor int, drop func(proto.Envelope) bool
 	fc.next(t, proto.TypeHello)
 	runID = "run_hook"
 	ccLaunchEarlier(t, a, runID)
-	a.rememberRunToken(runID, "run-token-value")
+	if err := a.rememberRunToken(context.Background(), runID, "run-token-value"); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("SPACEMAN_RUN_TOKEN", "run-token-value")
 	socket = a.o.BridgeSocket
 	waitFor(t, "bridge socket", func() bool { _, err := os.Stat(socket); return err == nil })

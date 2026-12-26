@@ -41,7 +41,14 @@ func grantsOf(m map[string]any) string {
 	out := make([]string, 0, len(gs))
 	for _, g := range gs {
 		gm, _ := g.(map[string]any)
-		out = append(out, cell(gm["role"])+":"+cell(gm["domain"]))
+		s := cell(gm["role"]) + ":" + cell(gm["domain"])
+		if ps, _ := gm["permissions"].([]any); len(ps) > 0 {
+			// A narrowed token grant (ADR-0117), in the --grant syntax.
+			for _, p := range ps {
+				s += "+" + cell(p)
+			}
+		}
+		out = append(out, s)
 	}
 	return strings.Join(out, ",")
 }
@@ -125,14 +132,29 @@ func (a *App) xspaceCmd() *cobra.Command {
 	return group("xspace", "Cross-space collaboration: peers, requests and settings", []string{"cross-space"}, peers, reqs, settings)
 }
 
-// grantList parses --grant ROLE[:DOMAIN] (DOMAIN a space ID or slug, default "*").
-func (a *App) grantList(ctx context.Context, raw []string) ([]any, error) {
+// grantList parses --grant ROLE[:DOMAIN] (DOMAIN a space ID or slug, default "*"). With scoped, a grant may end in
+// +PERMISSION... to narrow it to those permissions of its role (API tokens, ADR-0117), e.g.
+// operator:*+inbox:write+inbox:read_own. The server validates the names.
+func (a *App) grantList(ctx context.Context, raw []string, scoped bool) ([]any, error) {
 	out := []any{}
 	for _, g := range raw {
 		for _, p := range strings.Split(g, ",") {
 			p = strings.TrimSpace(p)
 			if p == "" {
 				continue
+			}
+			p, permList, narrowed := strings.Cut(p, "+")
+			var perms []string
+			if narrowed {
+				if !scoped {
+					return nil, usageErrorf("--grant %q: only API token grants take +PERMISSION", p)
+				}
+				for _, n := range strings.Split(permList, "+") {
+					if n = strings.TrimSpace(n); n == "" {
+						return nil, usageErrorf("--grant %q: empty permission name", p)
+					}
+					perms = append(perms, n)
+				}
 			}
 			role, domain, ok := strings.Cut(p, ":")
 			if !ok || domain == "" {
@@ -150,13 +172,26 @@ func (a *App) grantList(ctx context.Context, raw []string) ([]any, error) {
 			default:
 				return nil, usageErrorf("--grant role must be viewer, operator or admin, got %q", role)
 			}
-			out = append(out, map[string]any{"role": role, "domain": domain})
+			m := map[string]any{"role": role, "domain": domain}
+			if perms != nil {
+				m["permissions"] = perms
+			}
+			out = append(out, m)
 		}
 	}
 	return out, nil
 }
 
-func (a *App) grantsPrepare(ctx context.Context, _ *cobra.Command, _ *call, body map[string]any) error {
+func (a *App) grantsPrepare(ctx context.Context, cmd *cobra.Command, c *call, body map[string]any) error {
+	return a.prepareGrants(ctx, cmd, c, body, false)
+}
+
+// tokenGrantsPrepare is grantsPrepare for API tokens, whose grants may be narrowed to permissions (ADR-0117).
+func (a *App) tokenGrantsPrepare(ctx context.Context, cmd *cobra.Command, c *call, body map[string]any) error {
+	return a.prepareGrants(ctx, cmd, c, body, true)
+}
+
+func (a *App) prepareGrants(ctx context.Context, _ *cobra.Command, _ *call, body map[string]any, scoped bool) error {
 	raw, ok := body["grants"].([]any)
 	if !ok {
 		return nil
@@ -170,7 +205,7 @@ func (a *App) grantsPrepare(ctx context.Context, _ *cobra.Command, _ *call, body
 			return nil
 		}
 	}
-	gs, err := a.grantList(ctx, strs)
+	gs, err := a.grantList(ctx, strs, scoped)
 	if err != nil {
 		return err
 	}
@@ -186,6 +221,9 @@ func profileBase(u map[string]any) map[string]any {
 }
 
 const grantHelp = "grant ROLE[:SPACE] (viewer, operator or admin; SPACE an ID or slug, default * = every space and global administration)"
+
+const tokenGrantHelp = "grant ROLE[:SPACE][+PERMISSION...] (viewer, operator or admin; SPACE an ID or slug, default * = every space and " +
+	"global administration; +PERMISSION narrows the grant to those permissions of the role, e.g. operator:*+inbox:write+inbox:read_own)"
 
 func (a *App) userCmd() *cobra.Command {
 	return group("user", "Users: list, show, create, disable, enable, grants, reset tokens and identities", []string{"users"},
@@ -251,14 +289,17 @@ func (a *App) tokenCmd() *cobra.Command {
 		list,
 		a.cmd(opts{use: "create", short: "Create an API token for yourself; the secret is shown once", op: "create-api-token", idem: true,
 			bodyArgs: []string{"name"}, secret: "secret",
-			long: "The token acts for you with the given grants, each within your own; it loses anything you lose. The root token cannot " +
+			long: "The token acts for you with the given grants, each within your own (and within the token you use, if any); it loses " +
+				"anything you lose. A grant may be narrowed to some permissions of its role with +PERMISSION: inbox:read_own and " +
+				"queue:read_own read only the inbox items the token filed and the tasks they are linked to. The root token cannot " +
 				"create API tokens (it is not a user).",
-			example: "spaceman token create terraform --grant admin --expires-in-days 90 --secret-file ~/.config/spaceman/terraform.token",
+			example: "spaceman token create terraform --grant admin --expires-in-days 90 --secret-file ~/.config/spaceman/terraform.token\n" +
+				"spaceman token create intake --grant 'operator:*+inbox:write+inbox:read_own+queue:read_own' --expires-in-days 90",
 			form: func(f *form) {
-				f.list("grant", "grants", grantHelp+" (required)").integer("expires-in-days", "expires_in_days", "expiry in days, 1-366 (required unless --never-expires)").
+				f.list("grant", "grants", tokenGrantHelp+" (required)").integer("expires-in-days", "expires_in_days", "expiry in days, 1-366 (required unless --never-expires)").
 					boolean("never-expires", "never_expires", "no expiry")
 			},
-			prepare: a.grantsPrepare, view: view{first: []string{"secret", "token"}}}),
+			prepare: a.tokenGrantsPrepare, view: view{first: []string{"secret", "token"}}}),
 		revoke,
 	)
 }

@@ -70,6 +70,7 @@ func TestPrepareWorktree(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(space, "worktrees", "taken"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	writeFile(t, filepath.Join(space, "worktrees", "taken", "file"), "x")
 	if _, err := prepareWorktree(ctx, space, proto.Worktree{Repo: "repos/api", Branch: "taken"}); err == nil || !strings.Contains(err.Error(), "does not overwrite") {
 		t.Fatalf("foreign folder: %v", err)
 	}
@@ -121,5 +122,19 @@ func TestPrepareWorktreeRunsNoRepositoryCode(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("the repository's filter ran in the node daemon")
+	}
+}
+
+// git's own error names the setting it can't read; the credentials of a URL in the name are not shown.
+func TestPrepareWorktreeShowsNoCredentials(t *testing.T) {
+	space := t.TempDir()
+	repo := filepath.Join(space, "repos", "api")
+	gitRun(t, space, "init", "-q", "-b", "main", repo)
+	gitRun(t, repo, "commit", "-q", "--allow-empty", "-m", "init")
+	gitRun(t, repo, "branch", "feature")
+	gitRun(t, repo, "config", "remote.https://zzuser:zz'pass@host.example/o.prune", "maybe")
+	_, err := prepareWorktree(context.Background(), space, proto.Worktree{Repo: "repos/api", Branch: "new", Base: "feature"})
+	if err == nil || strings.Contains(err.Error(), "zz") || !strings.Contains(err.Error(), "https://host.example/o.prune") {
+		t.Fatalf("got %v", err)
 	}
 }

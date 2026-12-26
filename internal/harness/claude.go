@@ -372,6 +372,13 @@ func stringsOf(v any) []string {
 // ClaudeUpdaterOffEnv are the variables set to "1" in a Claude Code run unless the node lets it update itself.
 var ClaudeUpdaterOffEnv = []string{"DISABLE_AUTOUPDATER", "DISABLE_UPDATES"}
 
+// ClaudeNoOfficialMarketplaceEnv is set to "1" in every Claude Code run. Without it, Claude Code copies Anthropic's
+// official plugin marketplace (about 23 MB) into each fresh CLAUDE_CONFIG_DIR, one copy per instance. A marketplace a
+// profile's claude_settings name (enabledPlugins, extraKnownMarketplaces) is still installed (verified with Claude
+// Code 2.1.317, docs/contracts/harnesses.md). The launcher shim scrubs inherited CLAUDE_CODE_* variables and lets this
+// one through.
+const ClaudeNoOfficialMarketplaceEnv = "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL"
+
 // Build implements Harness.
 func (Claude) Build(c Context) (Launch, error) {
 	if err := checkCommon(c); err != nil {
@@ -469,6 +476,7 @@ func (Claude) Build(c Context) (Launch, error) {
 	}
 	env := commonEnv(c)
 	env["CLAUDE_CONFIG_DIR"] = cfg
+	env[ClaudeNoOfficialMarketplaceEnv] = "1"
 	if !c.SelfUpdate {
 		// The node decides the version (ADR-0077): DISABLE_AUTOUPDATER stops the background updater, DISABLE_UPDATES also
 		// refuses an explicit `claude update` from the agent's shell (spike, docs/contracts/harnesses.md). Both are
@@ -514,13 +522,20 @@ const ClaudeCodeModeEnv = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"
 var ClaudeCodeModeAcceptedKeys = []string{"codeModeCaveatsAcceptedV1", "codeModeAutoModeCaveatAcceptedV1"}
 
 // claudeSeed is what SpaceMan merges into the run's .claude.json before a launch: first-run done, a theme, trust for the
-// directories it provisions and, when the profile's settings env turns Code Mode on, the Code Mode caveats accepted.
+// directories it provisions, LSP plugin recommendations disabled and, when the profile's settings env turns Code Mode on, the Code Mode caveats accepted.
 // The operator opted in by setting the env, so the run starts in Code Mode instead of waiting at its opt-in dialog.
 func claudeSeed(c Context, own map[string]any) map[string]any {
 	seed := map[string]any{
 		"hasCompletedOnboarding": true,
 		"theme":                  "dark",
 		"projects":               trustedProjects(c),
+		// Claude Code's "LSP plugin recommendation" dialog (a .rs, .go ... file opened) stops an unattended run mid-session.
+		// Option 4 of the dialog stores this key; it is read as `=== true` (strings of 2.1.336, not documented).
+		"lspRecommendationDisabled": true,
+		// Claude Code's "Teach auto mode about your environment?" dialog (auto mode, after repeated denials) stops an
+		// unattended run. "Don't show again" stores autoModeEnvSetup.dismissed, read as truthy (strings of 2.1.317, not
+		// documented). Only the dismissed flag is seeded, so the dialog's counters are kept.
+		"autoModeEnvSetup": map[string]any{"dismissed": true},
 	}
 	if claudeCodeModeOn(own) {
 		for _, k := range ClaudeCodeModeAcceptedKeys {

@@ -1,6 +1,6 @@
 # Human actions
 
-A **human action** is a request for a person: a question, a permission approval, a to-do, or a message. Human actions
+A **human action** is a request for a person: a question (or several at once), a permission approval, a to-do, or a message. Human actions
 are kept apart from the [inbox](./inbox) (incoming material), the [execution queue](./queue) (accepted work) and agent
 messaging, so a person always sees one list of what waits for them.
 
@@ -9,6 +9,16 @@ across the spaces you can read, oldest first, and its badge counts them. Spaces 
 counted.
 
 <Shot name="human-global" alt="Needs you page listing a blocking question, an approval, two to-dos and an informational message across two spaces" caption="Everything waiting for a person, across spaces" />
+
+The **bell** in the top bar shows how many actions are waiting for a person, on every page. Click it for a list of the newest
+ones with their type, space and age; **All in Needs you** opens the full page. Click an item, in the bell, in the Needs you
+list or on a desktop notification, and it opens in a **side drawer** over the page you are on, with the same request, answer
+form, assignment and comments as the space's list. Esc or the close button returns you to where you were. The drawer is in the
+address as `?needs=<space id>:<action id>`, so the link can be shared and the browser's Back and Forward buttons open and close it.
+
+<Shot name="needs-you-bell" alt="The Overview with the Needs you bell in the top bar showing a count and a dropdown of pending actions with their space and age" caption="The bell lists the newest pending actions" />
+
+<Shot name="needs-you-drawer" alt="A pending approval open in a side drawer over the Overview, with the bell's count still in the top bar" caption="An item opens in a drawer without leaving the page" />
 
 The **Messages** tab next to the list shows the messages agents sent to operators from every space you can read. Acknowledge one in place, or open it to reply or resolve; filter by unread or all, space and kind.
 
@@ -84,9 +94,38 @@ browser; nothing sets it without you.
 | Type | Asks for | Response |
 |---|---|---|
 | **Question** | An answer: one of the offered options, a written answer, or both | **Send answer**: outcome *answered* |
+| **Questions** | Several questions at once, each with options (one choice or several) and/or a written answer | **Send answers**: outcome *answered*, one answer per question |
 | **Approval** | Permission to do something | **Approve** or **Deny** (a denial says why) |
 | **To-do** | Something a person does outside SpaceMan, optionally as a checklist | **Mark completed** once every step is ticked |
 | **Message** | Attention. It is informational (*FYI*) unless it needs an acknowledgement | **Acknowledge** |
+
+### Questions
+
+Use `questions` when several decisions are needed at once, instead of a numbered list in one free-text question. The
+request is `{questions: [...]}` with 1 to 50 questions, each:
+
+| Field | Meaning |
+|---|---|
+| `id` | Required, unique in the request (letters, digits, `_`, `-`, `.`; at most 64 characters): the key of its answer |
+| `prompt` | Required: the question, written as Markdown (at most 2,000 characters; line breaks are kept) |
+| `options` | Up to 20 offered choices; none means a free-text question |
+| `multi` | More than one option may be chosen (checkboxes instead of radio buttons); needs options |
+| `allow_text` | A written answer is allowed next to the options (always on without options) |
+| `required` | The question must be answered (default: optional) |
+| `default` | Preselected options (one unless `multi`); for a free-text question the first entry prefills the text |
+
+A prompt takes Markdown: paragraphs, lists, bold, links and code blocks, so a long question can be laid out instead of
+run together. The web form and the answered view render it with the same sanitising as an action body (raw HTML is
+never rendered). Only the prompt is Markdown: option labels stay plain text. Leading and trailing blank space is
+trimmed, nothing else is changed, and a prompt over 2,000 characters is refused.
+
+The form shows every question and one **Send answers** button, enabled once the required questions are answered. The
+response is `{answers: {<id>: {choices?: [...], text?: "..."}}}`: SpaceMan refuses unknown IDs, choices that are not
+options, several choices without `multi`, text where it is not allowed, and a missing required answer. Unanswered
+optional questions are left out; at least one question must be answered. The answered view lists each question with its
+answer, and `spaceman_human_get` returns the same structure in `response.answers`. In Telegram a questions card says
+to open it in the app; the form is only on the web. Operators answer at the command line with
+`spaceman human respond --outcome answered --answers-file answers.yaml`.
 
 Each type has its own action, so a person never "approves" a question or "acknowledges" an approval. Comments are
 discussion: they never count as a response, and they can be added after an action is closed to explain a decision.
@@ -111,6 +150,8 @@ plain text only, so a type can never run code in the UI.
 <Shot name="human-types" alt="Deploy window type with request and response schemas, form metadata, outcomes scheduled and declined, priority high and a 24-hour expiry" caption="A custom type in the catalog" />
 
 - Types are versioned like prompts: you edit a draft and **publish** an immutable version.
+- A type's slug cannot be the name of a built-in type: `question`, `questions`, `approval`, `todo`, `message` and `custom` are reserved,
+  because type permissions name the built-in types by those words. Type permissions accept a custom type's ID or its slug.
 - A space enables a type under **Human actions → Types**: following the latest version or pinned to one, and
   optionally under its own label as a variant.
 - People choose an enabled type when creating an action; agents find them with `spaceman_human_types`.

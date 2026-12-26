@@ -46,8 +46,12 @@ func (svc *Service) CleanupSummary(ctx context.Context, spaceID string) (Cleanup
 	}
 	now := svc.clk.Now()
 	// A worktree whose last removal the node refused at its current HEAD stays refused until it changes: it is not work
-	// for control to be asked about (the same lookup the automatic pass orders by).
-	refused, err := svc.refusedHeads(ctx, spaceID, now.AddDate(0, 0, -MinRefusalWindowDays))
+	// for control to be asked about (the same lookup the automatic pass orders by), unless its pull request was merged since.
+	answers, err := svc.lastAnswers(ctx, spaceID, now.AddDate(0, 0, -MinRefusalWindowDays))
+	if err != nil {
+		return sum, err
+	}
+	refused, err := svc.stillRefused(ctx, spaceID, answers)
 	if err != nil {
 		return sum, err
 	}
@@ -59,7 +63,9 @@ func (svc *Service) CleanupSummary(ctx context.Context, spaceID string) (Cleanup
 		if !e.Prunable {
 			continue
 		}
-		if h, ok := refused[[2]string{e.Repo, e.Name}]; ok && h != "" && h == e.Head {
+		if again, err := refused(e); err != nil {
+			return sum, err
+		} else if again {
 			continue
 		}
 		sum.Finished++
@@ -129,7 +135,7 @@ func cleanupBody(sum CleanupSummary, every int64) string {
 		sum.Total, sum.Finished, sum.OldestDays)
 	fmt.Fprintf(&b, "- %d were not created by a SpaceMan run; they are never pruned and are removed only when you ask for that one.\n\n", sum.Unowned)
 	b.WriteString("Review them with `spaceman_worktrees_list` and tidy the finished ones with `spaceman_worktrees_prune` (it removes nothing without `apply`) ")
-	b.WriteString("or `spaceman_worktree_remove` for one worktree. The node refuses any worktree that has unpushed commits, uncommitted or untracked files, or a live run, and says why. ")
+	b.WriteString("or `spaceman_worktree_remove` for one worktree. The node refuses any worktree that has unpushed commits (the exact head of a merged pull request counts as pushed), uncommitted or untracked files, or a live run, and says why. ")
 	b.WriteString("The counts come from the node's last repository report.\n")
 	return b.String()
 }

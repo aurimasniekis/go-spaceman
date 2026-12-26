@@ -44,7 +44,30 @@ stateDiagram-v2
 2. **Check.** The source flushes and syncs role memory, ships recordings and uploads transcripts, waits until central has
    acknowledged them, and inspects the space folder: every repository and worktree (changed and untracked files, branches
    with commits that are not on their upstream or on any remote, a detached HEAD, stashes, missing remotes) and any file
-   outside a repository.
+   outside a repository. A repository or worktree with a checked out submodule can't be inspected and blocks the
+   relocation ([Submodules](../guide/repositories#submodules)).
+   **Nested repositories.** A Git repository inside a repository or worktree (a clone or `git init` that is not a
+   submodule) is not carried: Git records it as a commit pointer at most. The check names each one and it blocks the
+   relocation, with either `dirty_state`. SpaceMan runs no Git inside it, so treat all of it as existing only on the
+   source. The reason gives a command to move it to a folder of its own in the space folder, where it is checked and
+   carried as a repository, only when all of this is certain: it has an ordinary `.git` folder, Git has no linked
+   worktree for it, and there is no other repository or worktree anywhere inside it, ignored folders included. In every
+   other case don't move the folder: that can cut a worktree off from its repository, and the next check would not notice.
+   The reason then names what was found, at most five by name; look for the others first. In the folder and in each
+   repository and worktree inside it or linked to it, commit and push the work, or copy it out of the space: commits,
+   also those on no branch (give them a branch first), stashes, staged changes, uncommitted files, and ignored files you
+   still need. A copy of a worktree's folder does not have its commits, stashes or staged changes. Then remove the
+   worktrees with `git worktree remove`, without `--force`. Even without `--force`, this command drops commits on no
+   branch and deletes ignored files without asking. Then delete what is left. SpaceMan looks through at most 200000 files and folders of such a
+   repository; above that, the reason says so, and deleting folders that can be rebuilt, which hold no repository and no
+   work of yours, and checking again may be enough. A worktree that was only renamed without git gets a
+   `git worktree repair` command when every other worktree of
+   its repository is at its folder. Run the check again afterwards. One that was added with
+   `git add` is reported as a submodule.
+   **Folders of old worktrees.** When a worktree's folder was deleted without `git worktree remove` and something else is
+   there now, such as a clone, Git still lists the worktree. The check names the folder, says what to do, and blocks.
+   **Ignored files.** Files that Git ignores, and Git repositories inside ignored folders, are not checked, named or
+   carried. They stay in the source folder and are deleted with it. The report and the dialog say so.
 3. **Decision.** Memory or uploads that did not sync block the relocation until you retry. Local-only Git state and loose
    files are **refused** by default (`dirty_state = refuse`): push or clean up and retry, or retry with **Export and
    continue** (`dirty_state = export`). Nothing is ever lost silently.
@@ -60,6 +83,15 @@ stateDiagram-v2
    command, logged or audited. Other repositories are cloned with the destination's own Git authentication. Keyed
    repositories the source never cloned are cloned by the first repository sync after the move. Central compares every repository's commit and every
    memory head with what it sent. A folder of the same space already on the destination is moved aside, never deleted.
+   **Git LFS.** Checkouts, worktrees and restores run with the LFS smudge filter off, so an LFS object the destination
+   cannot download never blocks Prepare. When a repository (or one of its worktrees) has `filter=lfs` rules, the
+   destination then runs `git lfs pull` (15 minutes at most per checkout) with the same authentication as the clone: the
+   repository's SpaceMan SSH key when it has one, else the node's own Git authentication. The pull is pinned to the URL
+   the repository was cloned from, so a committed `.lfsconfig` that names another endpoint cannot receive the key or
+   the node's credentials; it is ignored and reported. If `git lfs` is missing or the download fails, the relocation
+   still completes and the repository's entry in the relocation's *prepared* result carries a warning that names the
+   repository and ends with Git LFS's own error; the files stay LFS pointers until you run `git lfs pull` there. The space's relocation card lists these warnings. Git
+   errors in a relocation keep their beginning and their end (the cause), within about 4 KB.
 6. **Finalize.** In one database transaction the space's node becomes the destination and its execution lease moves there
    with a higher generation. The source can no longer run, report or sync anything for the space: whatever it still has is
    fenced and stopped.
@@ -107,4 +139,6 @@ refused, as *denied*), `relocation.checked`, `relocation.refused`, `relocation.b
 - An older destination agent ignores a repository's SpaceMan SSH key and clones with its own Git authentication.
 - For a repository with a SpaceMan SSH key, the destination receives the key at Prepare, before the lease moves: the
   destination of a cancelled or failed relocation has held the key in memory. Nothing is stored on that node.
+- LFS objects are not part of an export: a changed LFS file's content, and LFS objects that exist only on the source, do not
+  move (the export carries the pointers). Carrying `.git/lfs/objects` is a possible follow-up.
 - See [Known limitations](/reference/limitations) for the rest.

@@ -23,6 +23,16 @@ const stateColor: Record<Relocation['state'], string> = {
 
 export const relocationLabel = (s: Relocation['state']) => s.replace('_', ' ')
 
+/** What no check sees (ADR-0037), said before anything moves: the inspection reads what Git lists, never ignored files. */
+export function RelocationNotChecked() {
+  return (
+    <Text size="sm">
+      Not checked and not carried: files Git ignores, and Git repositories inside ignored folders. They stay in the source folder and are deleted
+      with it.
+    </Text>
+  )
+}
+
 /** The source's inspection: what a clean relocation would lose (exportable) and what stops it. */
 export function RelocationReport({ r }: { r: Relocation }) {
   const repos = r.report?.repositories ?? []
@@ -63,7 +73,7 @@ export function RelocationReport({ r }: { r: Relocation }) {
       )}
       {r.report && repos.length === 0 && <Text size="sm" c="dimmed">No repositories in the space folder.</Text>}
       {r.issues.length === 0 && r.report ? (
-        <Text size="sm" c="owlGreen">Clean: everything is pushed and synced; nothing would be lost.</Text>
+        <Text size="sm" c="owlGreen">Clean: everything the check covers is pushed and synced.</Text>
       ) : (
         <List size="sm" spacing={2}>
           {r.issues.map((i, n) => (
@@ -76,9 +86,29 @@ export function RelocationReport({ r }: { r: Relocation }) {
           ))}
         </List>
       )}
+      {r.report && <RelocationNotChecked />}
       {(r.report?.instances ?? []).length > 0 && (
         <Text size="xs" c="dimmed">{r.report!.instances.length} native harness session folder(s) stay on the source: fresh session, project continuity only.</Text>
       )}
+    </Stack>
+  )
+}
+
+/** Problems the destination hit that did not stop the preparation (for example Git LFS files left as pointers), per repository. */
+export function RelocationWarnings({ r }: { r: Relocation }) {
+  const items = (r.prepared?.repos ?? []).flatMap((x) => (x.warnings ?? []).map((text) => ({ path: x.path, text })))
+  if (items.length === 0) return null
+  return (
+    <Stack gap={2} role="alert" aria-label="Relocation warnings">
+      <Badge size="xs" color="owlYellow" w="fit-content">warnings</Badge>
+      <List size="sm" spacing={2}>
+        {items.map((i, n) => (
+          <List.Item key={n}>
+            <Text span className="mono" size="sm">{i.path}: </Text>
+            <Text span size="sm" style={{ whiteSpace: 'pre-wrap' }}>{i.text}</Text>
+          </List.Item>
+        ))}
+      </List>
     </Stack>
   )
 }
@@ -140,6 +170,7 @@ export function RelocationCard({ spaceId, canMove }: { spaceId: string; canMove:
           </Group>
         )}
         {r.error && <Text size="sm" c={r.state === 'done' ? undefined : 'owlRed'}>{r.error}</Text>}
+        <RelocationWarnings r={r} />
         {r.mode === 'clean' && (r.report || r.issues.length > 0) && <RelocationReport r={r} />}
         {r.loss && (
           <Stack gap={2}>

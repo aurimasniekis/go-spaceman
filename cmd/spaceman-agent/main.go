@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -46,7 +47,7 @@ func newRoot() *cobra.Command {
 	g := &globals{}
 	root := &cobra.Command{Use: "spaceman-agent", Short: "SpaceMan node agent", SilenceUsage: true, SilenceErrors: true}
 	root.PersistentFlags().StringVarP(&g.configPath, "config", "c", os.Getenv("SPACEMAN_AGENT_CONFIG"), "configuration file (env SPACEMAN_AGENT_CONFIG)")
-	root.AddCommand(versionCmd(), enrollCmd(g), runCmd(g), launchCmd(), leaseGuardCmd(), mcpBridgeCmd(), hookCmd(), statuslineCmd())
+	root.AddCommand(versionCmd(), enrollCmd(g), runCmd(g), runnerHostCmd(g), checkCmd(g), installHelperCmd(g), launchCmd(), leaseGuardCmd(), mcpBridgeCmd(), hookCmd(), statuslineCmd())
 	return root
 }
 
@@ -90,7 +91,8 @@ func httpClient(cfg *config.AgentConfig) (*http.Client, error) {
 // (ADR-0077).
 func claudeOptions(cfg *config.AgentConfig, log *slog.Logger) (agent.ClaudeOptions, error) {
 	cc := cfg.Harness.Claude
-	o := agent.ClaudeOptions{Channel: cc.Channel, DownloadTimeout: cc.DownloadTimeout.D(), KeepPinned: cc.CacheKeepPinned, SelfUpdate: cc.SelfUpdate}
+	o := agent.ClaudeOptions{Channel: cc.Channel, DownloadTimeout: cc.DownloadTimeout.D(), KeepPinned: cc.CacheKeepPinned, SelfUpdate: cc.SelfUpdate,
+		TrustedManagedSettings: slices.Clone(cc.TrustedManagedSettings)}
 	if !cc.Manage {
 		return o, nil
 	}
@@ -162,6 +164,9 @@ func enrollCmd(g *globals) *cobra.Command {
 	return cmd
 }
 
+// coreStartAfter is how long herdr-core may be away before the agent starts it again.
+const coreStartAfter = 3 * time.Second
+
 func runCmd(g *globals) *cobra.Command {
 	return &cobra.Command{
 		Use:   "run",
@@ -181,13 +186,20 @@ func runCmd(g *globals) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			hcBin := cfg.Runner.HCBinary
-			client, err := hc.EnsureCore(ctx, hc.CoreOptions{Binary: hcBin, Session: cfg.Runner.Session, Socket: cfg.Runner.Socket, Home: filepath.Join(cfg.DataDir, "hc"),
-				TerminalSize: cfg.Runner.TerminalSize})
+			client, reconnect, release, err := openCore(ctx, cfg, obs.Component(log, "hc"))
 			if err != nil {
+				if ctx.Err() != nil {
+					return nil // stopped while it waited for the core
+				}
 				return fmt.Errorf("herdr-core: %w", err)
 			}
-			rn := hc.New(client)
+			defer release()
+			// When another core answers, the agent ends with an error: its service manager starts it again, and that start
+			// reconciles every run by its label.
+			runCtx, fatal := context.WithCancelCause(ctx)
+			defer fatal(nil)
+			reconnect.CoreChanged = fatal
+			rn := hc.NewReconnecting(runCtx, client, reconnect)
 			defer rn.Close()
 			j, err := agent.OpenJournal(ctx, filepath.Join(cfg.DataDir, "journal"), obs.Component(log, "journal"), nil)
 			if err != nil {
@@ -206,19 +218,46 @@ func runCmd(g *globals) *cobra.Command {
 			if claude.Dist != nil {
 				defer claude.Dist.Close() // after the agent: launches waiting for a download fail
 			}
+			var helper func() (string, error)
+			if cfg.Runner.Mode == config.RunnerExternal {
+				// Runs outlive this binary's file, so they are launched with its root-owned helper entry (ADR-0127). Without
+				// one the agent still runs and adopts, and refuses each launch.
+				helper = func() (string, error) { return selfHelper(cfg.Runner.HelpersDir) }
+				if _, err := helper(); err != nil {
+					log.Error("launches are refused", obs.Err(err))
+				}
+			}
 			a := agent.New(j, agent.Options{
 				DataDir: cfg.DataDir, CentralURL: cfg.Central.URL, Credential: strings.TrimSpace(string(cred)), HTTPClient: hcl, Runner: rn,
-				RunnerInfo:      proto.RunnerInfo{Kind: "herdr-core", Version: client.Hello().Version, CoreID: client.Hello().Core.ID},
+				RunnerInfo: proto.RunnerInfo{Kind: "herdr-core", Version: client.Hello().Version, CoreID: client.Hello().Core.ID,
+					Mode: string(cfg.Runner.Mode)},
 				HarnessBinaries: map[string]string{harness.KindClaude: cfg.Harness.ClaudeBinary, harness.KindCodex: cfg.Harness.CodexBinary},
-				AgentBinary:     self, BridgeSocket: filepath.Join(filepath.Dir(cfg.Runner.Socket), "bridge.sock"), Capacity: cfg.Capacity, JournalRetention: cfg.JournalRetention.D(),
+				AgentBinary:     self, Helper: helper, BridgeSocket: filepath.Join(filepath.Dir(cfg.Runner.Socket), "bridge.sock"), Capacity: cfg.Capacity, JournalRetention: cfg.JournalRetention.D(),
 				NoMemoryFastForward: noMemoryFastForward(cfg), EnvPassthrough: cfg.Harness.EnvPassthrough,
 				ReconnectMax: cfg.Central.ReconnectMax.D(), Log: log, DefaultCols: defCols, DefaultRows: defRows, Claude: claude,
+				DiskUsage:     diskUsageOptions(cfg),
+				InstancePrune: &agent.InstancePruneOptions{Retention: cfg.InstanceRetention.D()},
 			})
 			log.Info("spaceman-agent starting", slog.String("central", cfg.Central.URL), slog.String("hc_core", client.Hello().Core.ID),
-				slog.String("hc_version", client.Hello().Version))
-			return a.Run(ctx)
+				slog.String("hc_version", client.Hello().Version), slog.String("runner_mode", string(cfg.Runner.Mode)))
+			if err := a.Run(runCtx); err != nil {
+				return err
+			}
+			if ctx.Err() == nil {
+				if cause := context.Cause(runCtx); cause != nil {
+					return fmt.Errorf("herdr-core: %w", cause)
+				}
+			}
+			return nil
 		},
 	}
+}
+
+// diskUsageOptions maps disk_usage (ADR-0121) to the agent option; interval 0 keeps the option, so the node reports the
+// measurement as off.
+func diskUsageOptions(cfg *config.AgentConfig) *agent.DiskUsageOptions {
+	return &agent.DiskUsageOptions{Interval: cfg.DiskUsage.Interval.D(), Budget: cfg.DiskUsage.Budget.D(),
+		MaxEntriesPerSecond: cfg.DiskUsage.MaxEntriesPerSecond}
 }
 
 // noMemoryFastForward maps memory.fast_forward (ADR-0094's kill switch) to the agent option, which is its negation.

@@ -44,6 +44,50 @@ It is sent only when the space has a finished worktree that the node has not ref
 Uploads that no item ever used are still collected after a day by the hourly attachment collection, whatever the
 retention period.
 
+## Ended instances' folders on the node
+
+Each agent instance has a folder on its node with the harness's configuration, caches, saved attachments and local
+transcripts. The node agent deletes it once the instance's last run ended longer ago than `instance_retention`, a setting
+of the **node agent** ([configuration](/reference/configuration), 24 hours by default), not a limit of the space:
+
+```yaml
+instance_retention: 24h      # 1h to 1 year; 0 keeps every folder
+```
+
+The agent reads its configuration when it starts, so restart it after a change. A pass runs every hour (the first one 10
+to 20 minutes after the agent starts) and deletes at most 50 folders, slowly and at idle I/O priority, so a backlog clears
+over several passes. The node asks central about each folder first. Kept, whatever their age:
+
+- instances with a program still running on the node, whatever is recorded about its run, and every folder while the
+  node can't tell which programs are running;
+- instances with a run that was on another herdr-core than the one the node uses now (another core ID), unless that core
+  reported that the run ended: its program may still be running there. This lasts as long as the node's journal keeps
+  ended runs (`journal_retention`, 30 days by default);
+- instances that may run again: a live run, a usage-limit wait, an account switch, a relocation of the space, an open
+  knowledge-base session, control, a dream's own instance, or a run that holds an unfinished task;
+- instances with a transcript or recording central has not stored in full, a session with transcripts in two project
+  folders, or role memory it has not acknowledged;
+- instances with a transcript over 64 MiB, because central keeps only its start, and instances with Codex sessions, which
+  are never uploaded;
+- instances whose transcripts a scheduled dream still has to read, reduced to those transcripts when nothing else on this
+  list applies (see below);
+- every folder, while central is not reachable or older than this release.
+
+Only the instance's own folder goes: worktrees, repositories, role memory and recordings are elsewhere and stay. After
+that the instance's old conversation can't be resumed, and the transcripts of Claude Code's subagents, which are never
+uploaded, are gone.
+
+A scheduled dream reads a limited number of files and bytes per run, newest first, so in a busy space many folders wait
+for it. Such a folder keeps only what the dream may still read: the transcripts (`.jsonl` files under
+`claude/projects`, subagents' included), unchanged and in place. Everything else in it, such as plugins, caches,
+configuration and saved attachments, is deleted, under the same checks and limits as a whole folder. The folder itself
+goes once the dream has read the transcripts, or when the node's journal forgets the instance's runs
+(`journal_retention`). A launch that names such an instance gets its configuration written anew.
+
+Each pass writes one log line, `instance folders pruned`, with the number of folders deleted (`folders`) and reduced to
+their transcripts (`reduced`), the bytes deleted (`bytes`, of which `reduced_bytes` from reduced folders) and how many
+folders were kept for each reason. A reduced folder still counts as kept for `dream`.
+
 ## The daily pass
 
 One retention pass a day applies every period, in every space, on central's shared deadline timer: nothing polls per

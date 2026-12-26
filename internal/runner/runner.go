@@ -64,9 +64,47 @@ func Classify(s Status) Status {
 }
 
 // TakesNotice reports whether an idle-gated notice may be typed for a program with this status: it is idle, done (a
-// finished turn waiting for input), or working only on background tasks after a finished turn (KindBackground).
+// finished turn waiting for input), working only on background tasks after a finished turn (KindBackground), or Claude
+// Code at error: its turn stopped with an API error and it waits at its prompt for a message to try again
+// (docs/contracts/harnesses.md, "A turn that stops with an API error"; ADR-0128). A dialog is reported as blocked, never
+// as error. What another harness's error means is not verified, so it takes nothing.
 func (s Status) TakesNotice() bool {
-	return s.State == "idle" || s.State == "done" || s.State == "working" && s.Kind == KindBackground
+	return s.State == "idle" || s.State == "done" || s.State == "working" && s.Kind == KindBackground ||
+		s.State == "error" && s.Kind == "" && s.App == "claude-code"
+}
+
+// TakesQueuedNotice reports whether a notice may be typed while the program is in the middle of something: Claude Code
+// reporting plain working (no kind) queues input typed during a turn and takes it at the next turn boundary
+// (docs/contracts/harnesses.md, "Typed input during a turn"; ADR-0110). Never for a dialog (blocked, or any kind other
+// than background, which TakesNotice already covers) and never for another harness, whose queueing is not verified.
+// Accepted risk (ADR-0110): a permission prompt that opens between the core's status check and its Enter is answered.
+func (s Status) TakesQueuedNotice() bool {
+	return s.State == "working" && s.Kind == "" && s.App == "claude-code"
+}
+
+// Gate is how safe input is gated on the program's status (Runner.Send).
+type Gate int
+
+// Gates.
+const (
+	// GateNone types at once (an operator's forced input); herdr-core still refuses a blocked program.
+	GateNone Gate = iota
+	// GateIdle types only while the program takes a notice (Status.TakesNotice).
+	GateIdle
+	// GateQueued also types while a Claude Code program works with no kind (Status.TakesQueuedNotice, ADR-0110).
+	GateQueued
+)
+
+// Accepts reports whether input gated by g may be typed for a program with this status. It is the one predicate of the
+// gate: hc.Runner and the fake runner of the tests both decide with it.
+func (s Status) Accepts(g Gate) bool {
+	switch g {
+	case GateNone:
+		return s.State != "blocked"
+	case GateQueued:
+		return s.TakesNotice() || s.TakesQueuedNotice()
+	}
+	return s.TakesNotice()
 }
 
 // Process is one supervised terminal.
@@ -104,7 +142,26 @@ var (
 	ErrNotFound  = errors.New("runner: terminal not found")
 	ErrFinished  = errors.New("runner: terminal finished")
 	ErrBusy      = errors.New("runner: terminal is not idle")
+	// ErrUnavailable means the runner itself can't be reached (its core is restarting or gone). It says nothing about the
+	// programs, which may well be running: never take it for ErrNotFound. The call may be repeated once the runner is
+	// back, except when ErrUncertain is set too.
+	ErrUnavailable = errors.New("runner: not reachable")
+	// ErrUncertain comes with ErrUnavailable when the connection was lost after the call was sent: it may or may not have
+	// taken effect.
+	ErrUncertain = errors.New("runner: the call may or may not have taken effect")
 )
+
+// Versioned is implemented by runners that can say which version they talk to right now: it changes when the runner's
+// core is upgraded and restarted under a live agent.
+type Versioned interface{ Version() string }
+
+// Placed is implemented by runners whose core can end up somewhere it shouldn't (ADR-0127).
+type Placed interface {
+	// Problem says what is wrong with where the core runs, "" when nothing is or it can't be told.
+	Problem(ctx context.Context) string
+	// Reconnected receives after a lost connection to the core was replaced, so the core may be another process.
+	Reconnected() <-chan struct{}
+}
 
 // Stream is an attached terminal output stream. Frames arrive in order; there are no byte offsets, so a re-attach
 // after any interruption starts with a fresh screen repaint (callers record a gap).
@@ -160,8 +217,9 @@ type Runner interface {
 	Kill(ctx context.Context, id string) (*Process, error)
 	// Interrupt asks the program to stop its current work (Esc for status-reporting programs, else Ctrl+C).
 	Interrupt(ctx context.Context, id string) (outcome string, err error)
-	// Send pastes text and presses Enter; with ifIdle it fails with ErrBusy unless the program reports idle/done.
-	Send(ctx context.Context, id, text string, ifIdle bool) error
+	// Send pastes text and presses Enter. With GateIdle it fails with ErrBusy unless the program takes a notice
+	// (Status.TakesNotice); GateQueued also accepts Status.TakesQueuedNotice.
+	Send(ctx context.Context, id, text string, gate Gate) error
 	Remove(ctx context.Context, id string) error
 	Attach(ctx context.Context, id string, observe bool, cols, rows int) (Stream, *Process, error)
 	// Takeover opens an interactive attach for an operator's takeover (SM-UI-004): input written to the stream reaches

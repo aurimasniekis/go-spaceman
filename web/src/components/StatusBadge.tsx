@@ -32,10 +32,10 @@ export function RunState({ run }: { run: Run }) {
 
 export function SpaceState({ space }: { space: Space }) {
   const color = space.state === 'active' ? 'owlGreen' : space.state === 'paused' ? 'owlYellow' : 'gray'
-  return <Badge color={color}>{space.state}{space.state === 'paused' && space.pause_mode ? ` · ${space.pause_mode}` : ''}</Badge>
+  return <Badge color={color} w="max-content">{space.state}{space.state === 'paused' && space.pause_mode ? ` · ${space.pause_mode}` : ''}</Badge>
 }
 
 export function NodeState({ node }: { node: Node }) {
-  if (node.state !== 'active') return <Badge color={node.state === 'pending' ? 'owlYellow' : 'owlRed'}>{node.state}</Badge>
-  return <Badge color={node.connected ? 'owlGreen' : 'gray'}>{node.connected ? 'connected' : 'offline'}</Badge>
+  if (node.state !== 'active') return <Badge color={node.state === 'pending' ? 'owlYellow' : 'owlRed'} w="max-content">{node.state}</Badge>
+  return <Badge color={node.connected ? 'owlGreen' : 'gray'} w="max-content">{node.connected ? 'connected' : 'offline'}</Badge>
 }

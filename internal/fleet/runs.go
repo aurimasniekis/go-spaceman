@@ -50,11 +50,15 @@ type Run struct {
 	Status     string `json:"status,omitempty" doc:"Program-reported status (OSC 7501): idle, working, done, blocked, error"`
 	StatusKind string `json:"status_kind,omitempty"`
 	Turn       int64  `json:"turn"`
-	Adopted    bool   `json:"adopted"`
+	// Worked is set once the program reported working: it got its prompt, so a conversation exists (migration 0085).
+	Worked  bool `json:"-"`
+	Adopted bool `json:"adopted"`
 	// RecordingDeleted is set once central's copy of the recording was deleted; the recording is then not served.
 	RecordingDeleted bool `json:"-"`
 	// Limit is the run's open usage limit (ADR-0079): a live run with one is waiting for it to reset.
 	Limit *RunLimit `json:"limit,omitempty" doc:"The run's open usage limit, as its node reported it (node protocol 1.12 or later); a live run with one is waiting for the limit to reset"`
+	// Waits is derived on read, for a live run only (ADR-0123 §9.1); an ended run of the instance has none.
+	Waits *RunWaits `json:"waits,omitempty" doc:"The open event waits of the run's agent instance: how many, the earliest timeout and what it waits for; absent without one"`
 	// Failure is the latest non-limit failure class Claude Code reported for the run (node protocol 1.13 or later).
 	Failure string `json:"failure,omitempty" enum:"authentication_failed,oauth_org_not_allowed,account_on_hold,verification_required,billing_error,overloaded,invalid_request,model_not_found,server_error,unknown,max_output_tokens,cloud_credential_error" doc:"The latest failure class Claude Code reported for the run (not a usage limit); a run health signal (node protocol 1.13 or later)"`
 	// HarnessVersion, HarnessRequested and HarnessFallback are what the node reported launching (minor ≥ 11, ADR-0077).
@@ -62,9 +66,11 @@ type Run struct {
 	HarnessRequested string     `json:"harness_requested,omitempty" doc:"What the run asked for: the profile's pin, else the node's channel (latest, stable or X.Y.Z)"`
 	HarnessFallback  string     `json:"harness_fallback,omitempty" doc:"Why another version than the request's target ran (a node-managed channel whose target was not cached yet or unavailable); absent when the target ran"`
 	Launch           LaunchSpec `json:"launch"`
-	Version          int64      `json:"version"`
-	CreatedAt        time.Time  `json:"created_at"`
-	CreatedBy        string     `json:"created_by" doc:"Who launched it: user:<id>, agent:<run id>, root or system:<component>"`
+	// RestartNeeded is filled for live runs by the API's run reads (AttachRestartNeeded, ADR-0127). It only informs.
+	RestartNeeded []string  `json:"restart_needed,omitempty" enum:"harness_version,model,settings,prompt,skills,mcp,account" doc:"What a restart of this live run would change, compared with its launch (ADR-0127). It only informs: SpaceMan never restarts a run for it. Set on run reads"`
+	Version       int64     `json:"version"`
+	CreatedAt     time.Time `json:"created_at"`
+	CreatedBy     string    `json:"created_by" doc:"Who launched it: user:<id>, agent:<run id>, root or system:<component>"`
 	// Manifest is the non-secret resolved configuration the run started with (SM-PROMPT-004): prompt versions and
 	// content, profile, template and space-role revisions, effective values with their origins, account reference,
 	// dependency and policy versions.
@@ -91,12 +97,17 @@ type LaunchSpec struct {
 	AccountRef string            `json:"account_ref,omitempty"`
 	// Gateway is set when the run's model traffic goes through an LLM gateway instead of an account (ADR-0060).
 	Gateway *GatewaySpec `json:"gateway,omitempty"`
+	// ModelOverride and SettingsOverride are what the launch itself chose over the role and profile; Model and Settings
+	// are what they resolved to. SpaceMan's own restarts and resumes carry only the overrides, so everything else follows
+	// the role and profile as they are then (ADR-0125). Runs launched by an earlier version have neither.
+	ModelOverride    string            `json:"model_override,omitempty" doc:"The model the launch chose over the role and profile; absent when they decided it"`
+	SettingsOverride map[string]string `json:"settings_override,omitempty" doc:"The harness settings the launch chose over the role and profile; absent when they decided them"`
 }
 
 func runFromRow(r db.Run) *Run {
 	out := &Run{ID: r.ID, SpaceID: r.SpaceID, NodeID: r.NodeID, Generation: r.Generation, Kind: r.Kind, Role: r.Role, Harness: r.Harness,
 		InstanceID: r.InstanceID, SessionID: r.SessionID, Desired: r.Desired, Observed: r.Observed, TerminalID: r.TerminalID, PID: r.Pid,
-		EndReason: r.EndReason, Error: r.Error, Status: r.Status, StatusKind: r.StatusKind, Turn: r.Turn, Adopted: r.Adopted == 1, RecordingDeleted: r.RecordingDeletedAt.Valid, Version: r.Version,
+		EndReason: r.EndReason, Error: r.Error, Status: r.Status, StatusKind: r.StatusKind, Turn: r.Turn, Worked: r.Worked != 0, Adopted: r.Adopted == 1, RecordingDeleted: r.RecordingDeletedAt.Valid, Version: r.Version,
 		HarnessVersion: r.HarnessVersion, HarnessRequested: r.HarnessRequested, HarnessFallback: r.HarnessFallback,
 		CreatedAt: time.UnixMicro(r.CreatedAt).UTC(), CreatedBy: r.CreatedBy, Manifest: json.RawMessage(r.ManifestJson), StartedAt: microsPtr(r.StartedAt), EndedAt: microsPtr(r.EndedAt), ObservedAt: microsPtr(r.ObservedAt)}
 	if r.ExitCode.Valid {
@@ -108,6 +119,37 @@ func runFromRow(r db.Run) *Run {
 	out.Limit = runLimitOf(r)
 	out.Failure = r.Failure
 	return out
+}
+
+// ResumedSession is the session the run was launched to resume (its manifest's session entry), or "" for a run started
+// fresh and for one launched before central recorded it.
+func (r *Run) ResumedSession() string {
+	var m struct {
+		Session struct {
+			Requested string `json:"requested"`
+			Resumed   bool   `json:"resumed"`
+		} `json:"session"`
+	}
+	if json.Unmarshal(r.Manifest, &m) != nil || !m.Session.Resumed {
+		return ""
+	}
+	return m.Session.Requested
+}
+
+// Interrupted reports whether a run ended for a reason that says nothing about its program or conversation: the program
+// was lost or stopped from outside, or never started. Failed is always the latter: central sets it for a launch it could
+// not send, a node only while no program runs yet. A program that exited or was ended by a signal is not interrupted: the
+// reason doesn't tell more.
+func (r *Run) Interrupted() bool {
+	if r.Observed == proto.RunLost || r.Observed == proto.RunFailed {
+		return true
+	}
+	switch r.EndReason {
+	case "holder_lost", "server_stop", "host_shutdown", "killed", "stopped", "lease_expired", EndStoppedByRestart, nodeStoppedBeforeStart,
+		EndUsageLimit, EndPlannedRestart, EndStaleNotOnNode, EndStaleLeaseLost, relocatedSourceUnavailable:
+		return true
+	}
+	return false
 }
 
 var (
@@ -143,6 +185,14 @@ type LaunchInput struct {
 	// and the launch can't widen the pool (ADR-0090). A ref that left a scoped pool is dropped and the pool picks.
 	// Operator- and API-launched runs that name an account leave it unset and keep the named account.
 	RequirePoolMember bool `json:"-"`
+	// FreshRetryOf is the session a control could not be resumed in, when this launch starts it again in a new one (not
+	// part of the API). The manifest records it, and CountRunsCreatedBy leaves such a run out.
+	FreshRetryOf string `json:"-"`
+	// ReturnHome is set by SpaceMan's own restarts and resumes of an instance (not part of the API, ADR-0118): with
+	// failover and switching back on, a named AccountRef that stands in for the instance's home account (homeAccount) is
+	// replaced by the home account when that one can take the launch (not held, through the headroom gate). When it
+	// can't, the stand-in stays and the launch records it as failover from the home account, so the evidence carries on.
+	ReturnHome bool `json:"-"`
 	// RecordingMaxBytes is the space's recording quota, filled by launch resolution (not part of the API).
 	RecordingMaxBytes int64 `json:"-"`
 	// TerminalSize is the size the run's terminal is held at from the start: the space's terminal_cols and
@@ -158,9 +208,11 @@ type LaunchInput struct {
 }
 
 // LaunchRun creates a run pinned to the space's node and current lease generation and queues the launch command.
-// New work is refused while the space is paused, archived or relocating, or when the node holds no valid lease
-// (it is disconnected): disconnected nodes start no new work (SM-NODE-007), and placement never changes (SM-INV-003).
+// New work is refused while the space is paused, archived or relocating, while its node is drained (ADR-0127), or when
+// the node holds no valid lease (it is disconnected): disconnected nodes start no new work (SM-NODE-007), and placement never changes (SM-INV-003).
 func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID string, in LaunchInput) (*Run, error) {
+	// Resolution replaces Model and Settings with the effective values: keep what the caller chose.
+	modelOverride, settingsOverride := in.Model, in.Settings
 	var resolved map[string]any
 	if svc.opts.ResolveLaunch != nil {
 		var err error
@@ -217,6 +269,7 @@ func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID st
 	if in.InstanceID == "" {
 		in.InstanceID = ids.New(ids.Instance)
 	}
+	requestedAccount := in.AccountRef
 	runID := ids.New(ids.Run)
 	var nodeID string
 	err := svc.s.W().TxNamed(ctx, "fleet.launch_run", func(tx *store.Tx) error {
@@ -233,6 +286,11 @@ func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID st
 			return apperr.New(apperr.CodePrecondition, "the space is paused (%s); resume it to start work", sp.PauseMode)
 		case sp.DesiredNodeID.Valid:
 			return apperr.New(apperr.CodePrecondition, "the space is relocating; launches are blocked until it finishes")
+		}
+		if refused, err := nodeDraining(ctx, tx.Q, sp.NodeID); err != nil {
+			return err
+		} else if refused != nil {
+			return refused
 		}
 		if err := renameHold(ctx, tx.Q, spaceID, in); err != nil {
 			return err
@@ -263,6 +321,17 @@ func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID st
 				resolved["session"] = map[string]any{"requested": in.SessionID, "resumed": false,
 					"reason": "the native session is on another node (the space was relocated); fresh session, project continuity only"}
 				in.SessionID = ""
+			}
+		}
+		if in.SessionID != "" || in.FreshRetryOf != "" {
+			if resolved == nil {
+				resolved = map[string]any{}
+			}
+			if in.SessionID != "" {
+				resolved["session"] = map[string]any{"requested": in.SessionID, "resumed": true}
+			} else {
+				resolved["session"] = map[string]any{"requested": in.FreshRetryOf, "resumed": false, "fresh_retry": true,
+					"reason": "resuming the session failed; fresh session"}
 			}
 		}
 		ul := UsageLimitSettings{KeepAliveMax: DefaultLimitKeepAliveMax}
@@ -301,6 +370,35 @@ func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID st
 			// the launch. Running agents are never moved for it.
 			gated := svc.withHeadroom(ctx, tx.Q, ul, avoid)
 			ref := in.AccountRef
+			// A restart or resume of an instance on a stand-in account goes home when the home account can take it
+			// (ADR-0118); otherwise it stays on the stand-in, recorded as failover from home below.
+			home, homeAvoided := "", false
+			if in.ReturnHome && ref != "" && gated != nil && ul.Failover && ul.SwitchBack {
+				if home, err = homeAccount(ctx, tx.Q, spaceID, in.InstanceID, ref); err != nil {
+					return err
+				}
+				if home != "" {
+					if homeAvoided, err = gated(home); err != nil {
+						return err
+					}
+					// Home must also be what a switch would pick with it preferred: bound, enabled and in the role's pool, so
+					// ResolveAccount accepts it. Otherwise the restart stays on the stand-in.
+					if !homeAvoided {
+						target, err := svc.switchTargetTx(ctx, tx, spaceID, in.Harness, in.Role, ref, home)
+						if err != nil {
+							return err
+						}
+						homeAvoided = target != home
+					}
+					if !homeAvoided {
+						if resolved == nil {
+							resolved = map[string]any{}
+						}
+						resolved["account_home"] = map[string]any{"from": ref, "to": home}
+						ref = home
+					}
+				}
+			}
 			// Role pools apply only while failover or the headroom gate is on (ADR-0090 decisions 3 and 4): with both off the
 			// resolver ignores them, so a run launched on the space default outside the pool keeps its account. With the
 			// gate on the pool governs, and a ref outside it is dropped so the gate picks within the pool.
@@ -320,7 +418,12 @@ func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID st
 			}
 			avoid = gated
 			if avoid != nil {
-				if base, err := svc.opts.ResolveAccount(ctx, tx, spaceID, in.Harness, in.Role, ref, func(string) (bool, error) { return false, nil }); err == nil && base != in.AccountRef {
+				base, err := svc.opts.ResolveAccount(ctx, tx, spaceID, in.Harness, in.Role, ref, func(string) (bool, error) { return false, nil })
+				if homeAvoided {
+					// The home account couldn't take the restart: the stand-in is failover from home (ADR-0118).
+					base, err = home, nil
+				}
+				if err == nil && base != in.AccountRef {
 					if resolved == nil {
 						resolved = map[string]any{}
 					}
@@ -368,7 +471,7 @@ func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID st
 			}
 		}
 		spec := LaunchSpec{Prompt: in.Prompt, SystemText: in.SystemText, Model: in.Model, Settings: in.Settings, Workspace: in.Workspace, Worktree: in.Worktree,
-			AccountRef: in.AccountRef, Gateway: gw}
+			AccountRef: in.AccountRef, Gateway: gw, ModelOverride: modelOverride, SettingsOverride: settingsOverride}
 		specJSON, _ := json.Marshal(spec)
 		m := map[string]any{"harness": in.Harness, "role": in.Role, "kind": in.Kind, "lease_generation": lease.Generation,
 			"account_ref": in.AccountRef, "model": in.Model, "settings": in.Settings, "dependencies": dependencyVersions(ctx, tx, sp.NodeID, in.Harness, in.HarnessVersion)}
@@ -423,10 +526,28 @@ func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID st
 		return nil, err
 	}
 	svc.hub.Kick(nodeID)
+	svc.logLaunchAccount(spaceID, runID, actor, requestedAccount, in.AccountRef, resolved)
 	if svc.opts.OnRunLaunched != nil {
 		svc.opts.OnRunLaunched(runID)
 	}
 	return svc.GetRun(ctx, runID)
+}
+
+// logLaunchAccount logs the account a launch resolved to, what it named, and why they differ (going home, failover), so
+// an account choice can be traced from central's log. Account IDs only: no secret, no prompt.
+func (svc *Service) logLaunchAccount(spaceID, runID string, actor audit.Actor, requested, chosen string, resolved map[string]any) {
+	if chosen == "" {
+		return
+	}
+	attrs := []any{slog.String(obs.FieldSpaceID, spaceID), slog.String(obs.FieldRunID, runID), slog.String("launch.actor", actorRef(actor)),
+		slog.String("account.id", chosen), slog.String("account.requested", requested)}
+	if h, ok := resolved["account_home"].(map[string]any); ok {
+		attrs = append(attrs, slog.Any("account.home_from", h["from"]))
+	}
+	if f, ok := resolved["account_failover"].(map[string]any); ok {
+		attrs = append(attrs, slog.Any("account.failover_from", f["from"]), slog.Any("account.failover_reason", f["reason"]))
+	}
+	svc.opts.Log.Info("run account chosen", attrs...)
 }
 
 // ReasonRoleRenamePending names a launch held by a role rename whose memory move the node has not reported done yet
@@ -492,7 +613,12 @@ var ErrLimitWaiting = apperr.New(apperr.CodePrecondition, "the run is waiting fo
 
 // QueueNotice queues safe (idle-gated) input for a running run inside the caller's transaction and returns the
 // command ID; the node refuses it while the program is busy (SM-COMM-003). Call KickRun after the commit.
-func (svc *Service) QueueNotice(ctx context.Context, tx *store.Tx, runID, text string) (string, error) {
+func (svc *Service) QueueNotice(ctx context.Context, tx *store.Tx, runID, text string, working bool) (string, error) {
+	return svc.queueNotice(ctx, tx, runID, text, "notice:"+ids.New(ids.Message), working)
+}
+
+// queueNotice is QueueNotice with the command's idempotency key, which tells the kinds of notices apart.
+func (svc *Service) queueNotice(ctx context.Context, tx *store.Tx, runID, text, key string, working bool) (string, error) {
 	r, err := tx.Q.GetRun(ctx, runID)
 	if err != nil {
 		return "", err
@@ -507,13 +633,15 @@ func (svc *Service) QueueNotice(ctx context.Context, tx *store.Tx, runID, text s
 	if err := refuseIfTakenOver(ctx, tx, r.ID); err != nil {
 		return "", err
 	}
-	return svc.queueCommandID(ctx, tx, r.NodeID, r.SpaceID, r.ID, r.Generation, proto.CmdInput, "notice:"+ids.New(ids.Message), proto.InputPayload{Text: text})
+	return svc.queueCommandID(ctx, tx, r.NodeID, r.SpaceID, r.ID, r.Generation, proto.CmdInput, key,
+		// working: the node may also type it into a Claude Code turn, which queues it (ADR-0110); only Claude Code is verified.
+		proto.InputPayload{Text: text, Working: working && r.Harness == "claude-code"})
 }
 
 // NudgeRun types an idle-gated notice into a running run's terminal and audits it as action, in one transaction, then
 // wakes the run's node (the control watchdog, ADR-0099). It is refused like every notice: the run is not running, is
 // waiting for its usage limit to reset (ErrLimitWaiting) or an operator has taken over its terminal (ErrTakenOver).
-func (svc *Service) NudgeRun(ctx context.Context, actor audit.Actor, runID, text, action string, details map[string]any) error {
+func (svc *Service) NudgeRun(ctx context.Context, actor audit.Actor, runID, text string, working bool, action string, details map[string]any) error {
 	var nodeID string
 	err := svc.s.W().TxNamed(ctx, "fleet.nudge_run", func(tx *store.Tx) error {
 		r, err := tx.Q.GetRun(ctx, runID)
@@ -523,7 +651,7 @@ func (svc *Service) NudgeRun(ctx context.Context, actor audit.Actor, runID, text
 			return err
 		}
 		nodeID = r.NodeID
-		if _, err := svc.QueueNotice(ctx, tx, runID, text); err != nil {
+		if _, err := svc.QueueNotice(ctx, tx, runID, text, working); err != nil {
 			return err
 		}
 		_, err = svc.audit.Append(ctx, tx, audit.Event{Actor: actor, Action: action, Target: audit.Target{Type: "run", ID: runID},
@@ -555,9 +683,36 @@ func (svc *Service) MarkEndedRunStopped(ctx context.Context, runID string) error
 	})
 }
 
-// CountRunsCreatedBy counts a space's runs of a kind created by an actor since a time (bounded recovery).
+// CountRunsCreatedBy counts a space's runs of a kind created by an actor since a time (bounded recovery), without the
+// fresh retries of failed resumes (LaunchInput.FreshRetryOf).
 func (svc *Service) CountRunsCreatedBy(ctx context.Context, spaceID, kind string, actor audit.Actor, since time.Time) (int64, error) {
 	return svc.s.R().CountRunsCreatedBy(ctx, db.CountRunsCreatedByParams{SpaceID: spaceID, Kind: kind, CreatedBy: actorRef(actor), CreatedAt: since.UnixMicro()})
+}
+
+// SessionPrompt returns the prompt of the run that began an instance's session, or "" when none is known.
+func (svc *Service) SessionPrompt(ctx context.Context, spaceID, instanceID, sessionID string) (string, error) {
+	b, err := svc.s.R().GetFirstLaunchOfSession(ctx, db.GetFirstLaunchOfSessionParams{SpaceID: spaceID, InstanceID: instanceID, SessionID: sessionID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	var spec LaunchSpec
+	err = json.Unmarshal([]byte(b), &spec)
+	return spec.Prompt, err
+}
+
+// ResumesSinceTurn counts the control runs that resumed an instance's session since it last finished a turn, whoever
+// started them. One whose program never ran isn't counted.
+func (svc *Service) ResumesSinceTurn(ctx context.Context, spaceID, instanceID, sessionID string) (int, error) {
+	runs, err := svc.s.R().ListResumesSinceTurn(ctx, db.ListResumesSinceTurnParams{SpaceID: spaceID, InstanceID: instanceID, SessionID: sessionID})
+	n := 0
+	for _, r := range runs {
+		if controlRan(r) {
+			n++
+		}
+	}
+	return n, err
 }
 
 // LatestControlRun returns the space's newest control run, in any state (control auto-start resumes it, ADR-0056).
@@ -720,6 +875,8 @@ func (svc *Service) StopRun(ctx context.Context, actor audit.Actor, runID, mode,
 	return svc.GetRun(ctx, runID)
 }
 
+// Each stop request carries its own idempotency key: a fixed key per run and mode made a repeat stop (a second
+// interrupt after the first was delivered and acted on) a silent no-op, so the run was never stopped again.
 func (svc *Service) stopRunTx(ctx context.Context, tx *store.Tx, r db.Run, mode, reason string) error {
 	if _, err := tx.Q.SetRunDesired(ctx, db.SetRunDesiredParams{Desired: "stopped", UpdatedAt: tx.NowMicros(), ID: r.ID}); err != nil {
 		return err
@@ -728,9 +885,17 @@ func (svc *Service) stopRunTx(ctx context.Context, tx *store.Tx, r db.Run, mode,
 	if _, err := tx.Q.CancelRunCommands(ctx, db.CancelRunCommandsParams{Reason: "stop requested before delivery", RunID: sql.NullString{String: r.ID, Valid: true}}); err != nil {
 		return err
 	}
-	if err := svc.queueCommand(ctx, tx, r.NodeID, r.SpaceID, r.ID, r.Generation, proto.CmdStop, "stop:"+r.ID+":"+mode,
-		proto.StopPayload{Mode: mode, Grace: 15, Reason: reason}); err != nil {
+	// An undelivered stop of the same mode is already queued and still carries this request: a second one would only be
+	// a second stop for the node, so a burst of retries queues one.
+	modes, err := undeliveredStopModes(ctx, tx, r.ID)
+	if err != nil {
 		return err
+	}
+	if !slices.Contains(modes, mode) {
+		if err := svc.queueCommand(ctx, tx, r.NodeID, r.SpaceID, r.ID, r.Generation, proto.CmdStop, "stop:"+r.ID+":"+mode+":"+ids.New(ids.Command),
+			proto.StopPayload{Mode: mode, Grace: 15, Reason: reason}); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.Q.RevokeRunCredentials(ctx, db.RevokeRunCredentialsParams{RevokedAt: sql.NullInt64{Int64: tx.NowMicros(), Valid: true}, RunID: r.ID}); err != nil {
 		return err
@@ -739,6 +904,43 @@ func (svc *Service) stopRunTx(ctx context.Context, tx *store.Tx, r db.Run, mode,
 		return err
 	}
 	return svc.record(ctx, tx, r.SpaceID, "run", r.ID, "updated", r.Version+1)
+}
+
+// undeliveredStopModes lists the mode of each stop command of a run that the node has not acknowledged (pending or sent):
+// the stops still on their way to it.
+func undeliveredStopModes(ctx context.Context, tx *store.Tx, runID string) ([]string, error) {
+	cmds, err := tx.Q.ListCommandsByRun(ctx, sql.NullString{String: runID, Valid: true})
+	if err != nil {
+		return nil, err
+	}
+	var modes []string
+	for _, c := range cmds {
+		if c.Kind != proto.CmdStop || (c.State != "pending" && c.State != "sent") {
+			continue
+		}
+		var p proto.StopPayload
+		if err := json.Unmarshal([]byte(c.PayloadJson), &p); err != nil {
+			return nil, err
+		}
+		modes = append(modes, p.Mode)
+	}
+	return modes, nil
+}
+
+// queueReconcileStop queues the stop a live run that central wants stopped needs, when a report of it arrives. Each
+// attempt has its own key: a fixed key fired once per run, so a run that survived its first stop never got another. It
+// queues nothing while an undelivered stop is pending for the run, so the reports that keep arriving while that stop is
+// on its way do not pile up stops.
+func (svc *Service) queueReconcileStop(ctx context.Context, tx *store.Tx, r db.Run) error {
+	modes, err := undeliveredStopModes(ctx, tx, r.ID)
+	if err != nil {
+		return err
+	}
+	if len(modes) > 0 {
+		return nil
+	}
+	return svc.queueCommand(ctx, tx, r.NodeID, r.SpaceID, r.ID, r.Generation, proto.CmdStop, "stop:"+r.ID+":reconcile:"+ids.New(ids.Command),
+		proto.StopPayload{Mode: "interrupt", Grace: 15, Reason: "central wants this run stopped"})
 }
 
 // SendInput queues safe input for a run (delivered only when the program reports idle, unless forced).
@@ -807,6 +1009,9 @@ func (svc *Service) GetRun(ctx context.Context, id string) (*Run, error) {
 		return nil, err
 	}
 	out.TerminalSizing = svc.TerminalSizing(r.NodeID)
+	if err := svc.attachWaits(ctx, out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -840,6 +1045,9 @@ func (svc *Service) ListRuns(ctx context.Context, spaceID string, limit int) ([]
 	out := make([]*Run, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, runFromRow(r))
+	}
+	if err := svc.attachWaitsOfSpace(ctx, spaceID, out); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -909,8 +1117,7 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 					slog.String(obs.FieldRunID, r.ID), slog.String("run.recorded_state", r.Observed), slog.String("run.reported_state", rep.State))
 			})
 			if r.Desired == "stopped" {
-				return svc.queueCommand(ctx, tx, r.NodeID, r.SpaceID, r.ID, r.Generation, proto.CmdStop, "stop:"+r.ID+":reconcile",
-					proto.StopPayload{Mode: "interrupt", Grace: 15, Reason: "central wants this run stopped"})
+				return svc.queueReconcileStop(ctx, tx, r)
 			}
 			return nil
 		}
@@ -933,16 +1140,20 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 		// The override applies to the report that ends the run; an end already recorded keeps its reason (only an end
 		// recorded as usage_limit is restored when a later report repeats the node's own reason).
 		// A run central stopped to park it at its limit (it has a limit wait) ended because of the limit too (UL-7).
-		parked := false
+		// One central stopped for a planned restart says so (ADR-0127).
+		parked, restarted := false, false
 		if sweep == nil && ended(rep.State) && !ended(r.Observed) && r.Desired == "stopped" {
-			if _, err := tx.Q.GetLimitWaitByRun(ctx, r.ID); err == nil {
-				parked = true
+			if w, err := tx.Q.GetLimitWaitByRun(ctx, r.ID); err == nil {
+				parked = w.Cause != WaitCausePlannedRestart
+				restarted = !parked && w.State != WaitCancelled && !restartArmed(w)
 			} else if !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
 		}
 		if sweep == nil && ended(rep.State) && (!ended(r.Observed) && (nextLimit.kind != "" && r.Desired != "stopped" || parked) || ended(r.Observed) && r.EndReason == EndUsageLimit) {
 			rep.Reason = EndUsageLimit
+		} else if sweep == nil && ended(rep.State) && (restarted || ended(r.Observed) && r.EndReason == EndPlannedRestart) {
+			rep.Reason = EndPlannedRestart
 		}
 		// A report that changes nothing (every hello re-reports the node's whole journal, ended runs included) writes
 		// nothing: no version, no change-feed entry, so a reconnect doesn't make every open UI refetch its runs.
@@ -1006,6 +1217,23 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 			// When the run is parked depends on its limit (the limit-wait job's next due time).
 			tx.AfterCommit(svc.wakeDeadlines)
 		}
+		var refused *AccountFailureEvent // told once the run is parked, if this report parks it
+		if failureChanged {
+			// An account-level class holds the account and moves the run; one that ended cancels its move (ADR-0111).
+			fr := r
+			if rep.SessionID != "" {
+				fr.SessionID = rep.SessionID
+			}
+			fr.Turn = max(fr.Turn, int64(min(rep.Turn, math.MaxInt64))) //nolint:gosec // saturated
+			ev, err := svc.accountFailureTx(ctx, tx, fr, r.Failure, failure, !ended(rep.State))
+			if err != nil {
+				return err
+			}
+			refused = ev
+			if err := svc.runFailureTx(ctx, tx, r, failure); err != nil {
+				return err
+			}
+		}
 		if sweep != nil {
 			// Nothing for the run may reach the node any more, and the node is no longer told to keep it (sendReconcile).
 			if _, err := tx.Q.CancelAllRunCommands(ctx, db.CancelAllRunCommandsParams{Reason: "run ended by the stale-run sweeper", RunID: sql.NullString{String: r.ID, Valid: true}}); err != nil {
@@ -1031,8 +1259,7 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 			}
 		}
 		if r.Desired == "stopped" && !ended(rep.State) {
-			if err := svc.queueCommand(ctx, tx, r.NodeID, r.SpaceID, r.ID, r.Generation, proto.CmdStop, "stop:"+r.ID+":reconcile",
-				proto.StopPayload{Mode: "interrupt", Grace: 15, Reason: "central wants this run stopped"}); err != nil {
+			if err := svc.queueReconcileStop(ctx, tx, r); err != nil {
 				return err
 			}
 		}
@@ -1040,16 +1267,78 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 		if err := svc.switchTurnTx(ctx, tx, r, int64(min(rep.Turn, math.MaxInt64)), nextLimit); err != nil { //nolint:gosec // saturated
 			return err
 		}
+		// A program that reports working got its prompt, so a --resume it was started with took, however the run ends later
+		// (resumeFailedTx, switchEndedTx). Only the latest status is stored, and the turn count moves only when a turn ends.
+		if r.Worked == 0 && (r.Status == "working" || rep.Status == "working") {
+			if err := tx.Q.SetRunWorked(ctx, r.ID); err != nil {
+				return err
+			}
+			r.Worked = 1
+		}
+		// A report that advances the turn counter is when the turn ended: the evidence below is ordered after it.
+		// So is a report that the run stopped at an error, whose turn count may follow in a later report (ADR-0128).
+		turnEnded := int64(min(rep.Turn, math.MaxInt64)) > r.Turn //nolint:gosec // saturated
+		stopped := !ended(rep.State) && rep.Status == "error" && (r.Status != rep.Status || r.Observed != rep.State || turnEnded)
+		// A run blocked at its sign-in prompt stopped as well: the time it got there is stored too, also when the report
+		// that says so carries no new turn.
+		signIn := !ended(rep.State) && stoppedAtSignIn(rep.Status, rep.StatusKind)
+		atSignIn := signIn && (r.Status != rep.Status || r.StatusKind != rep.StatusKind)
+		if turnEnded || atSignIn || stopped && r.Status != rep.Status {
+			if err := tx.Q.SetRunTurnEnded(ctx, db.SetRunTurnEndedParams{Now: sql.NullInt64{Int64: tx.NowMicros(), Valid: true}, ID: r.ID}); err != nil {
+				return err
+			}
+		}
+		// The previous turn finished without a failure (ADR-0111): never decided at that turn's own idle report, whose
+		// StopFailure class may still be on its way, only when the next turn starts a settle time later with no class.
+		if sweep == nil && cleanTurnEvidence(r, rep, failure, tx.Now) {
+			// It ends an episode of transient failures: its retries start again.
+			if r.FailureRetries != 0 || r.FailureSince.Valid {
+				n, err := tx.Q.ResetRunFailureEpisode(ctx, db.ResetRunFailureEpisodeParams{Now: tx.NowMicros(), ID: r.ID})
+				if err != nil {
+					return err
+				}
+				version += n
+			}
+			// And the run's account works, so its account-failure holds end (never on a run its account refused).
+			if err := svc.accountWorksTx(ctx, tx, r); err != nil {
+				return err
+			}
+		}
 		// A limit that clears while the program is idle counts as turning idle: the notices held for it go out and
 		// control's idle stop is armed again (ADR-0079 decision 3).
 		limitCleared := limitChanged && curLimit.kind != "" && nextLimit.kind == ""
 		becameIdle = !ended(rep.State) && (rep.Status == "idle" || rep.Status == "done") && (r.Status != rep.Status || r.Observed != rep.State || limitCleared)
 		takesNotice = !ended(rep.State) && rep.Status == "working" && rep.StatusKind == proto.StatusKindBackground &&
 			(r.Status != rep.Status || r.StatusKind != rep.StatusKind || r.Observed != rep.State || limitCleared)
+		// A run stopped at an error is at its prompt too: messages may be noticed, its retry prompt falls due, and if
+		// nothing continues it control is told (ADR-0128).
+		if stopped || !ended(rep.State) && rep.Status == "error" && limitCleared {
+			takesNotice = true
+			tx.AfterCommit(svc.wakeDeadlines)
+		}
+		if atSignIn || signIn && (limitCleared || r.Observed != rep.State) {
+			tx.AfterCommit(svc.wakeDeadlines) // nothing is noticed there: only whether it is told that it stays
+		}
 		justEnded = ended(rep.State) && !ended(r.Observed)
+		// A run that turns idle at a transient API error is due for its retry prompt after a while (ADR-0111).
+		if stored := r.Failure; becameIdle && (TransientFailureClass(stored) && !failureChanged || failureChanged && TransientFailureClass(failure)) {
+			tx.AfterCommit(svc.wakeDeadlines)
+		}
 		if !r.StartedAt.Valid && (rep.State == proto.RunRunning || (justEnded && rep.State == proto.RunExited)) {
 			if err := svc.runEvent(ctx, tx, r, outbox.RunStarted{Run: outboxRun(r), Adopted: rep.Adopted}); err != nil {
 				return err
+			}
+		}
+		// A control the node reports running for the first time replaces a parked one (ADR-0079).
+		if r.Kind == "control" && !controlRan(r) {
+			cur, err := tx.Q.GetRun(ctx, r.ID)
+			if err != nil {
+				return err
+			}
+			if controlRan(cur) {
+				if err := svc.supersedeControlWaitsTx(ctx, tx, audit.System, cur); err != nil {
+					return err
+				}
 			}
 		}
 		if justEnded {
@@ -1059,9 +1348,19 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 			if err := svc.clearRunDialogsTx(ctx, tx, r); err != nil {
 				return err
 			}
+			// A planned restart brings the run back however it ended (ADR-0127); no other wait is written then.
+			er := r
+			if rep.SessionID != "" {
+				er.SessionID = rep.SessionID
+			}
+			er.Turn = max(er.Turn, int64(min(rep.Turn, math.MaxInt64))) //nolint:gosec // saturated
+			restarting, err := svc.restartEndTx(ctx, tx, er)
+			if err != nil {
+				return err
+			}
 			// A run that ends, or is lost or swept, while at its limit is parked: it comes back at the reset (ADR-0079
 			// decision 4). One somebody asked to stop is not.
-			if nextLimit.kind != "" && r.Desired != "stopped" {
+			if !restarting && nextLimit.kind != "" && r.Desired != "stopped" {
 				pr := r
 				if rep.SessionID != "" {
 					pr.SessionID = rep.SessionID
@@ -1074,7 +1373,7 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 				if err := svc.parkEndedTx(ctx, tx, pr, nextLimit, why); err != nil {
 					return err
 				}
-			} else if sweep == nil && r.Desired == "running" && nodeReason == EndStoppedByRestart && rep.State == proto.RunExited {
+			} else if !restarting && sweep == nil && r.Desired == "running" && nodeReason == EndStoppedByRestart && rep.State == proto.RunExited {
 				// An agent restart stopped a run that was still wanted: resume it, or give it up after the cap (ADR-0098).
 				sid := r.SessionID
 				if rep.SessionID != "" {
@@ -1083,8 +1382,10 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 				if err := svc.restartEndedTx(ctx, tx, r, sid, max(r.Turn, int64(min(rep.Turn, math.MaxInt64)))); err != nil { //nolint:gosec // saturated
 					return err
 				}
-			} else if sweep == nil && r.Desired != "stopped" && r.Turn == 0 && rep.Turn == 0 && (rep.State == proto.RunFailed || rep.State == proto.RunExited) {
-				// A resumed run that ended before its first turn: its --resume may have failed (review S4).
+			} else if !restarting && sweep == nil && r.Desired != "stopped" && r.Turn == 0 && rep.Turn == 0 && r.Worked == 0 &&
+				(rep.State == proto.RunFailed || rep.State == proto.RunExited) {
+				// A resumed run that ended before it started working: its --resume may have failed (review S4). One that
+				// worked and ends later, also in its first turn, is an ordinary end.
 				if err := svc.resumeFailedTx(ctx, tx, r); err != nil {
 					return err
 				}
@@ -1115,10 +1416,21 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 		// An armed account switch parks the run at its idle point (ADR-0090 §3.4 step 2); a run a usage limit moved goes
 		// back to its original account at one once that account has reset (ADR-0105).
 		if sweep == nil && !ended(rep.State) {
-			if err := svc.switchAtIdleTx(ctx, tx, r.ID, rep.Status); err != nil {
+			if err := svc.restartAtIdleTx(ctx, tx, r.ID, rep.Status); err != nil { // a planned restart goes first
 				return err
 			}
-			return svc.switchBackAtIdleTx(ctx, tx, r.ID, rep.Status)
+			if err := svc.drainAtIdleTx(ctx, tx, r.ID, rep.Status, rep.StatusKind); err != nil { // its node is being drained
+				return err
+			}
+			if err := svc.switchAtIdleTx(ctx, tx, r.ID, rep.Status, rep.StatusKind); err != nil {
+				return err
+			}
+			if err := svc.switchBackAtIdleTx(ctx, tx, r.ID, rep.Status); err != nil {
+				return err
+			}
+		}
+		if refused != nil {
+			return svc.tellAccountFailureTx(ctx, tx, *refused)
 		}
 		return nil
 	})
@@ -1222,6 +1534,10 @@ func (svc *Service) runEvent(ctx context.Context, tx *store.Tx, r db.Run, p outb
 }
 
 func ended(s string) bool { return s == proto.RunExited || s == proto.RunFailed || s == proto.RunLost }
+
+// nodeStoppedBeforeStart is the node's end reason for a run stopped before its program started: it exits without ever
+// having run.
+const nodeStoppedBeforeStart = "stopped before start"
 
 // RunUnknown is the observed state central records for the runs of a node that disconnected (SM-NODE-005); nodes
 // never report it.

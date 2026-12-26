@@ -4,9 +4,9 @@ Upgrading SpaceMan means swapping the binary or the image. Central migrates its 
 
 ::: warning Status
 SpaceMan has the pieces an upgrade relies on: forward-only migrations, the automatic pre-migration snapshot, refusal of
-a newer schema, sealed backups with an offline restore, and `/readyz`. No version has been released yet, though, so an
-upgrade from one release to the next has never been exercised. Running central and nodes on different versions has not
-been tested either.
+a newer schema, sealed backups with an offline restore, and `/readyz`. Running central and nodes on different versions
+has not been tested as a whole installation, and a new agent taking over running programs has not been verified with a
+real herdr-core under systemd or in containers.
 :::
 
 ## Rules
@@ -20,6 +20,8 @@ been tested either.
   without that lower one, refuses to start with `database is missing migrations lower than its schema version` and
   names it. This applies to central and to each node agent's journal. A database restored from an older backup has no
   such gap and migrates forward.
+- **Central's migrations 0082 and 0083** (v0.1.30: the node capacity override, and node drain) add columns to `nodes`. They
+  are forward-only like the others: an older central refuses the migrated database, so going back means a restore ([Rollback](#rollback)).
 - **Never run an older binary on a newer schema.** It refuses to start with `database schema is newer than this binary`.
   Do not work around this.
 - **The KEK does not change during an upgrade.** Keep it available. Snapshots and backups are useless without it.
@@ -35,6 +37,78 @@ been tested either.
    sudo -u spaceman spaceman -c /etc/spaceman/spaceman.yaml backup verify bkp_…
    ```
 4. Confirm that you have an offline copy of the KEK whose ID matches the one in the backup manifest.
+
+## Version notes (v0.1.32)
+
+Upgrade central first, then the node agents, with a sealed backup taken first ([Before upgrading](#before-upgrading)).
+
+- **Forward-only migrations in central.** It applies 0084 (the table `merged_pull_requests`) and 0085 (the column
+  `runs.worked`). An older central refuses the migrated database, so going back means a restore ([Rollback](#rollback)).
+  There is no journal migration and no new node protocol minor (still 21).
+- **Check the repositories' Git settings before you upgrade an agent.** The upgraded agent refuses a repository whose own
+  `.git/config` weakens TLS or sets a connection on a remote whose name is a URL (`remote.<url>.url`, `.pushurl`, `.proxy`, `.proxyAuthMethod`), and it asks a configured URL what the remote holds with the node's own Git configuration
+  only. Move a private CA, a proxy, a header or another setting these requests need into the node's Git configuration
+  ([Repositories](/guide/repositories)).
+- **Upgrade the node agents too.** Many fixes need them; the `CHANGELOG.md` entry says which work with central upgraded
+  alone.
+- **Upgrading an agent with a runner host** (`runner.mode: external`) keeps the runs: follow
+  [Upgrade a node](#upgrade-a-node-systemd), or [in containers](#upgrade-a-node-in-containers). The runner host keeps its
+  old binary until it is restarted, and only then does it log the new warning about a herdr-core outside its unit. That
+  restart ends the node's runs, so it can wait; drain the node with `park` first. The upgraded agent alone already
+  shows such a core on the **Nodes** page, where it can tell ([Restarts](/operators/nodes#restarts)).
+- **Upgrading an agent without a runner host** (`runner.mode: embedded`, the default) ends every run on the node:
+  [drain the node](/operators/nodes#draining-a-node) with `park`, wait until no live run is left (`spaceman node get <node>` shows `live_runs`; `park` can take up to 10 minutes and leaves some runs alone), upgrade the agent and lift the drain. With central
+  already upgraded, a parked Claude Code run keeps its conversation, also in its first turn. A Codex run parked before its
+  agent was upgraded starts a new session.
+- **Squash-merged pull requests.** To let finished worktrees of merged pull requests be removed, the space needs a
+  subscription that delivers their `closed` events. Upgrade the node agents before you replay it for earlier merges
+  ([Squash-merged pull requests](/guide/repositories#squash-merged-pull-requests)).
+- **Coming from v0.1.30 or older,** read the [v0.1.31](#version-notes-v0-1-31) and
+  [v0.1.30](#version-notes-v0-1-30) notes as well.
+
+## Version notes (v0.1.31)
+
+Upgrade central first, then the node agents, with a sealed backup taken first ([Before upgrading](#before-upgrading)).
+
+- **No migrations and no new node protocol minor** (still 21). Nothing in central's database or an agent's journal changes
+  from v0.1.30.
+- **Upgrade the node agents too.** Only an upgraded agent types the retry prompt and messages into a Claude Code run that
+  stopped at an API error. The `CHANGELOG.md` entry says which fixes work with central upgraded alone.
+- **Restarting an agent can end the node's runs.** An agent of v0.1.29 or older, and a v0.1.30 agent without a runner host
+  (`runner.mode: embedded`, the default), run herdr-core themselves: [drain the node](/operators/nodes#draining-a-node)
+  with `park`, upgrade the agent and lift the drain. With a runner host the runs keep running
+  ([Upgrade a node](#upgrade-a-node-systemd)).
+- **Coming from v0.1.29 or older,** read the [v0.1.30 notes](#version-notes-v0-1-30) as well.
+
+## Version notes (v0.1.30)
+
+Upgrade central first, then the nodes, with a sealed backup taken first ([Before upgrading](#before-upgrading)).
+
+- **Forward-only migrations.** Central applies 0082 (a nullable column for the node capacity override) and 0083 (three
+  columns of node drain). The node agent's journal applies 0012. An older binary refuses the migrated database, so going
+  back means restoring the backup or the journal snapshot ([Rollback](#rollback)).
+- **`instance_retention` is on by default (24 hours).** An agent on v0.1.30 deletes the folders of ended agent instances
+  once central runs v0.1.30 too (protocol minor 21). To keep every folder, set `instance_retention: 0` in
+  `/etc/spaceman-agent/agent.yaml` after you stop the old agent and before you start the new one
+  ([why](#instance-retention-key)).
+- **The API's `capacity` is the effective capacity.** A node's `capacity` is the admin override (`capacity_override`) when
+  one is set, and otherwise the value its agent reported (`reported_capacity`). A client that read `capacity` as the agent's
+  own report should read `reported_capacity` now.
+- **Upgrading a node from v0.1.29 ends its runs**, because that agent runs herdr-core itself. Do it in this order:
+  1. Upgrade central first.
+  2. Drain the node with `park` (`spaceman node drain <node> --mode park`) and wait until no live run is left.
+     [`park` leaves some runs alone](/operators/nodes#draining-a-node): wait for them or stop them.
+  3. Upgrade the agent ([Upgrade a node](#upgrade-a-node-systemd), "Without a runner host").
+  4. Lift the drain (`spaceman node undrain <node>`): the parked runs resume.
+
+  Only where the runs outlive the agent (for example, an agent run as a plain process) do they go on, and then their
+  SpaceMan tool calls are [refused until each is restarted](#runs-from-v0-1-29).
+- **`runner.mode` stays `embedded` unless you set it.** Upgrading does not move a node to a runner host; see
+  [Switch a node to a runner host](#switch-a-node-to-a-runner-host) for that.
+- **The marketplace switch.** From the upgraded agent on, every Claude Code run gets
+  `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1`, so no instance copies the official plugin marketplace (about 23 MB
+  each). Existing copies stay until their instance folder is removed, and a plugin a profile enables from that marketplace is
+  still installed.
 
 ## Upgrade central (systemd)
 
@@ -62,20 +136,90 @@ disconnect policy ([Nodes and leases](/operators/nodes)). Keep the downtime shor
 
 ## Upgrade a node (systemd)
 
-Restarting `spaceman-agent.service` ends every run on the node (see
-[the agent unit](/operators/install#agent-sandbox)). Let runs finish, or pause the node's
-spaces, then:
+With a [runner host](/operators/install#node-agent-with-systemd) (`runner.mode: external`), an agent upgrade keeps the
+runs: no drain and no pause. Do the slow steps first, because the agent has to be back within the
+[lease](/operators/nodes#execution-leases): about 165 seconds with the default settings, or the runs end.
+
+```sh
+new=/usr/local/lib/spaceman-agent/releases/<new version>
+sudo install -d -m 0755 $new
+sudo install -m 0755 -o root -g root spaceman_NEW_linux_amd64/spaceman-agent $new/
+sudo $new/spaceman-agent -c /etc/spaceman-agent/agent.yaml install-helper
+sudo -u spaceman-agent HOME=/var/lib/spaceman-agent $new/spaceman-agent -c /etc/spaceman-agent/agent.yaml check
+```
+
+Only when [`check`](/operators/nodes#check-before-a-restart) passes:
+
+```sh
+sudo ln -sfn $new/spaceman-agent /usr/local/bin/spaceman-agent
+sudo install -m 0644 spaceman_NEW_linux_amd64/systemd/spaceman-agent.service /etc/systemd/system/   # if it changed
+sudo systemctl daemon-reload
+sudo systemctl restart spaceman-agent
+spaceman node get <node>                           # connected, with the same number of live runs
+```
+
+The runner host keeps running the binary it was started with. **Restarting `spaceman-runner` ends every run**, so do it
+only for a change that needs it (its unit, its environment, herdr-core, or a release note that says so), after a
+[drain](/operators/nodes#draining-a-node) with `park`. Keep old releases' helper folders while runs started with them live.
+
+**Without a runner host** (`embedded`), restarting `spaceman-agent.service` ends every run on the node.
+[Drain the node](/operators/nodes#draining-a-node) first: with `park` its runs stop at an idle point and resume when you lift
+the drain after the upgrade. When no live run is left, run `check` as above, then:
 
 ```sh
 sudo systemctl stop spaceman-agent
-sudo install -m 0755 -o root -g root spaceman_NEW_linux_amd64/spaceman-agent /usr/local/bin/spaceman-agent
+sudo ln -sfn $new/spaceman-agent /usr/local/bin/spaceman-agent   # or install the binary there, as before
 sudo install -m 0644 spaceman_NEW_linux_amd64/systemd/spaceman-agent.service /etc/systemd/system/   # if it changed
 sudo systemctl daemon-reload
 sudo systemctl start spaceman-agent
 ```
 
+The agent migrates its own journal (`<data_dir>/journal/spaceman.db`) at startup and first writes a snapshot to
+`<data_dir>/journal/backups/`, as central does for its database. An older agent refuses a migrated journal, so rolling an
+agent back past a journal migration means restoring that snapshot. Runs launched after the snapshot are not in it. From
+v0.1.30 on, the agent stops the programs of such runs at its start, and central resumes the workers among them that have an
+open task. The `CHANGELOG.md` entry says when a release has a journal migration.
+
+<a id="runs-from-v0-1-29"></a>
+
+::: warning Upgrading from v0.1.29 or older ends the node's runs
+Such an agent runs herdr-core itself, so with the shipped unit or a single container, stopping it ends every run on the
+node. Upgrade central first, [drain the node](/operators/nodes#draining-a-node) with `park`, upgrade the agent and lift the
+drain. A run that does outlive the old agent (for example, one of an agent run as a plain process) keeps running, but its
+SpaceMan tool calls are refused (`unauthenticated run`), because that agent did not store what the new one needs to
+recognise them. Restart each such run with **Restart** on the run page or `spaceman run restart <run>`.
+:::
+
+<a id="instance-retention-key"></a>
+
+::: warning Ended instances' folders are deleted
+A node agent with [`instance_retention`](/guide/retention#ended-instances-folders-on-the-node) support deletes the folders of
+ended agent instances, **on by default**. The first pass runs 10 to 20 minutes after the agent starts. To keep every folder,
+set `instance_retention: 0` in the agent's configuration after you stop the old agent and before you start the new one.
+v0.1.29 and older do not know the key and refuse an unknown one, so an old agent that starts with it set does not start.
+Remove it if you roll back.
+:::
+
 Upgrade herdr-core and the harnesses separately, on your own schedule. The node reports their versions to central in
-its capability inventory.
+its capability inventory. Adoption of running programs across two herdr-core versions is not verified: drain the node and
+restart the runner host for a herdr-core upgrade.
+
+### Switch a node to a runner host
+
+A node that runs the agent unit alone keeps working after an upgrade. To switch it over, once: **this ends the node's runs
+one last time**, because running programs can't move to another unit.
+
+1. Upgrade the node to a release with `spaceman-runner.service`.
+2. [Drain the node](/operators/nodes#draining-a-node) with `park` and wait until no live run is left.
+3. `sudo systemctl stop spaceman-agent`.
+4. Set `runner.mode: external` in `/etc/spaceman-agent/agent.yaml`. Move `PATH`, limits and other settings for runs from
+   your changes to the agent unit to the runner unit.
+5. Install `spaceman-runner.service` and the drop-in `spaceman-agent.service.d/10-runner.conf` from the release
+   ([installation](/operators/install#node-agent-with-systemd)), then `sudo systemctl daemon-reload`.
+6. `sudo systemctl enable --now spaceman-runner spaceman-agent`, and lift the drain.
+
+To go back: drain, stop both units, set `runner.mode: embedded`, remove the drop-in, `daemon-reload`, disable
+`spaceman-runner` and start the agent. The data directory is the same.
 
 ## Upgrade with containers
 
@@ -86,6 +230,20 @@ docker compose logs -f spaceman
 ```
 
 Tag images by version (or reference them by digest), never by `latest`, so that a restart cannot upgrade implicitly.
+
+## Upgrade a node in containers
+
+With the [two-container example](/operators/containers#node-agent-in-containers-operator-built), change only
+`SM_AGENT_IMAGE` and name the services, with `--no-deps`, so that Compose leaves the runner alone:
+
+```sh
+docker compose pull agent                                   # or build the new image first
+docker compose run --rm --no-deps install-helper
+docker compose run --rm --no-deps agent check
+docker compose up -d --no-deps agent
+```
+
+A new `SM_RUNNER_IMAGE` recreates the runner and **ends every run**: drain the node first.
 
 ## Rollback
 

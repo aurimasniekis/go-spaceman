@@ -724,6 +724,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/disk-usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Disk usage across the spaces you can read
+         * @description One entry per space and node for the spaces where the caller has space:read; never another space's figures. With node:read the response also holds each node's file system and node-level categories.
+         */
+        get: operations["list-disk-usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/event-connections": {
         parameters: {
             query?: never;
@@ -770,7 +790,7 @@ export interface paths {
         };
         /**
          * Spaces allowed fleet-scoped ingest_own
-         * @description The spaces whose subscriptions may set ingest_own_scope fleet: ingest every space's run dialog events (ADR-0106). Installation administrators only.
+         * @description The spaces whose subscriptions may set ingest_own_scope fleet: ingest every space's run dialog events and every node's connection events (ADR-0106, ADR-0108). Installation administrators only.
          */
         get: operations["list-event-fleet-scope-grants"];
         put?: never;
@@ -795,13 +815,13 @@ export interface paths {
         get: operations["get-event-fleet-scope-grant"];
         /**
          * Allow a space fleet-scoped ingest_own
-         * @description Lets the space's subscriptions set ingest_own_scope fleet, so they ingest the run dialog events (evt.spaceman.fleet.run.dialog_detected and _cleared, depth 0, identifying fields only) of every space. Idempotent: granting again replaces the reason. Needs system:write with step-up; never reachable through SpaceMan MCP or Telegram.
+         * @description Lets the space's subscriptions set ingest_own_scope fleet, so they ingest the run dialog events (evt.spaceman.fleet.run.dialog_detected and _cleared, depth 0, identifying fields only) of every space and the node connection events (evt.spaceman.fleet.node.disconnected and .connected) of every node. Idempotent: granting again replaces the reason. Needs system:write with step-up; never reachable through SpaceMan MCP or Telegram.
          */
         put: operations["put-event-fleet-scope-grant"];
         post?: never;
         /**
          * Revoke a space's fleet-scope grant
-         * @description Takes effect with the next event: the space's fleet-scoped subscriptions then filter other spaces' dialog events (they keep their own space's). Updating such a subscription is refused until its ingest_own_scope is set back to space. 404 when the space holds no grant.
+         * @description Takes effect with the next event: the space's fleet-scoped subscriptions then filter other spaces' dialog events and the node events of nodes the space is not pinned to (they keep their own space's). Updating such a subscription is refused until its ingest_own_scope is set back to space. 404 when the space holds no grant.
          */
         delete: operations["delete-event-fleet-scope-grant"];
         options?: never;
@@ -1572,6 +1592,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/nodes/{node_id}/capacity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set or clear a node's capacity override
+         * @description capacity_override replaces the capacity the node's agent reports, for every new launch; null clears it. Running runs are never stopped. Audited.
+         */
+        put: operations["set-node-capacity"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{node_id}/disk-usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A node's disk usage: file system, node-level categories and the total per space
+         * @description From the node's latest periodic scan. A node that has not reported returns reported=false (an agent without disk usage reporting, or no scan yet). Only the spaces the caller can read (space:read) are listed by ID and name; the bytes of all other spaces are folded into one entry with other=true, no ID and no name, so the totals still add up. A deleted space's row has an empty name.
+         */
+        get: operations["get-node-disk-usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{node_id}/drain": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Drain a node: no new runs, and its live runs go on, are parked or are stopped
+         * @description Refuses every new launch on the node until the drain is lifted. With wait, live runs go on until they end. With park, they are parked at their next idle point, or interrupted after 10 minutes without one, and resume with their session, worktree and task when the drain is lifted. With stop, they are stopped and not resumed. park leaves alone, and live_runs keeps counting: knowledge-base and dreamer runs, runs whose task is finished, runs whose terminal is taken over and runs of a relocating space. Another mode changes a drain under way; runs already parked still resume when it is lifted. The node can be restarted when live_runs is 0. Audited.
+         */
+        post: operations["drain-node"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{node_id}/drain/lift": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Lift a node's drain: launches are admitted again and parked runs resume
+         * @description Parked runs resume a few at a time, through every launch check. Runs the drain had not parked or stopped yet go on. Lifting no drain changes nothing. Audited.
+         */
+        post: operations["lift-node-drain"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/nodes/{node_id}/enrollment": {
         parameters: {
             query?: never;
@@ -2249,6 +2349,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/spaces/{space_id}/disk-usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A space's disk usage on each node that reported it
+         * @description Figures from each node's latest periodic scan (not live): bytes of disk blocks per category, when they were measured, whether the measurement is complete and whether it is stale. The file system and scan counters of the node are included only with node:read.
+         */
+        get: operations["get-space-disk-usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/spaces/{space_id}/disk-usage/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A space's daily disk usage totals per node
+         * @description One total per node and UTC day, kept 90 days.
+         */
+        get: operations["get-space-disk-usage-history"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/spaces/{space_id}/dreams": {
         parameters: {
             query?: never;
@@ -2315,6 +2455,63 @@ export interface paths {
          * @description Starts a dreamer run unless one of this configuration is still going.
          */
         post: operations["start-dream"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/spaces/{space_id}/event-waits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The space's event waits (open, and resolved ones for 30 days), newest first
+         * @description An event wait is an agent's request to be woken when a CI result, pull request event or subscribed event arrives (ADR-0123). Filter by the run that created the wait and by state.
+         */
+        get: operations["list-event-waits"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/spaces/{space_id}/event-waits/{wait_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One event wait with its progress and outcome */
+        get: operations["get-event-wait"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/spaces/{space_id}/event-waits/{wait_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel an open event wait
+         * @description The agent gets no result message. A wait that is no longer open answers 409. With If-Match the cancel applies only to that version of the wait.
+         */
+        post: operations["cancel-event-wait"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2739,7 +2936,7 @@ export interface paths {
         };
         /**
          * List a space's inbox
-         * @description Newest first. Bodies are untrusted content.
+         * @description Newest first. Bodies are untrusted content. An API token with inbox:read_own instead of inbox:read gets only the items it filed, and counts of those.
          */
         get: operations["list-inbox"];
         put?: never;
@@ -2761,7 +2958,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get an inbox item with its attachments */
+        /**
+         * Get an inbox item with its attachments
+         * @description An API token with inbox:read_own instead of inbox:read gets only an item it filed; any other is not found.
+         */
         get: operations["get-inbox-item"];
         put?: never;
         post?: never;
@@ -2909,7 +3109,7 @@ export interface paths {
         put?: never;
         /**
          * Give up on a run parked at a usage limit
-         * @description Ends the wait without resuming the run. Its task, if it is still the parked run's, goes back to the queue, ready and unassigned, and control is told. Audited.
+         * @description Ends the wait without resuming the run. Its task, if it is still the parked run's, goes back to the queue, ready and unassigned, and control is told. A planned restart whose run is still alive (last_error waiting_for_idle) is refused: use cancel-run-restart. Audited.
          */
         post: operations["release-limit-wait"];
         delete?: never;
@@ -3704,6 +3904,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/spaces/{space_id}/runs/{run_id}/restart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restart a run
+         * @description Stops a live run and starts it again as a new run of the same instance, with its session (or, when it has not finished a turn, its original prompt), worktree and task, through every launch check. With when idle (the default) the run is stopped at its next idle point and interrupted after 10 minutes without one; with now it is interrupted at once. Returns the wait that brings the run back: follow it to new_run_id. While its last_error is waiting_for_idle the run is still alive, and cancel-run-restart calls the restart off. Such a restart does not stop the run while the space is paused or relocating, its node is not connected or its terminal is taken over; its deadline moves on. now does not wait for a takeover. Repeating the request changes nothing, except that now ends the wait for the idle point. A run whose task finishes while its restart waits is left running and not restarted: the wait ends cancelled with task_moved. Knowledge-base and dreamer runs, and a run whose task is already finished, are refused. Audited.
+         */
+        post: operations["restart-run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/spaces/{space_id}/runs/{run_id}/restart/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel a run's waiting restart
+         * @description Calls off a restart that still waits for the run's idle point: the run and its task go on. It never gives a run up: once the run is being stopped or has restarted, or when no restart is waiting, it is refused with a precondition error and nothing changes. Returns the cancelled wait. Audited.
+         */
+        post: operations["cancel-run-restart"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/spaces/{space_id}/runs/{run_id}/stop": {
         parameters: {
             query?: never;
@@ -4102,7 +4342,7 @@ export interface paths {
         };
         /**
          * A space's queue in its effective order
-         * @description Ready tasks carry the reasons they are not eligible now (waiting).
+         * @description Ready tasks carry the reasons they are not eligible now (waiting). An API token with queue:read_own instead of queue:read gets only the tasks the inbox items it filed are linked to, and no queue policy.
          */
         get: operations["list-tasks"];
         put?: never;
@@ -4124,7 +4364,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** A task */
+        /**
+         * A task
+         * @description An API token with queue:read_own instead of queue:read gets only a task an inbox item it filed is linked to; any other is not found.
+         */
         get: operations["get-task"];
         /** Edit a task */
         put: operations["update-task"];
@@ -4406,7 +4649,7 @@ export interface paths {
         };
         /**
          * A space's control watchdog state
-         * @description What the control watchdog (ADR-0099) saw at its last pass over the space: why it left control alone, or how many reminders it sent and whether it escalated, with the waiting work as counts. Read-only; the watchdog is configured with the control_watchdog_minutes, control_watchdog_nudges, control_watchdog_restart, worker_start_watchdog_minutes and worker_idle_watchdog_minutes limits (the last two watch workers: one whose program never connected to SpaceMan, and an idle one whose task is still running).
+         * @description What the control watchdog (ADR-0099) saw at its last pass over the space: why it left control alone, or how many reminders it sent and whether it escalated, with the waiting work as counts. Read-only; the watchdog is configured with the control_watchdog_minutes, control_watchdog_nudges, control_watchdog_restart, worker_start_watchdog_minutes and worker_idle_watchdog_minutes limits (the last two watch workers: one whose program never connected to SpaceMan, and an idle one whose task is still running) and worker_stop_after_handback_minutes (stops a finished worker run after it sat idle past its hand-back, ADR-0120).
          */
         get: operations["get-space-watchdog"];
         put?: never;
@@ -4950,7 +5193,7 @@ export interface paths {
         put?: never;
         /**
          * Create an API token
-         * @description The token acts for you with the given grants, each of which must be within your own grants. Requests are authorized as both the token and you, so the token loses anything you lose.
+         * @description The token acts for you with the given grants, each of which must be within your own grants and, when you use a token, within that token's grants. A grant may list permissions of its role to narrow it to them (for example inbox:write, inbox:read_own and queue:read_own). Requests are authorized as both the token and you, so the token loses anything you lose.
          */
         post: operations["create-api-token"];
         delete?: never;
@@ -5845,6 +6088,14 @@ export interface components {
             last_seen_at: string;
             user_agent: string;
         };
+        AuthTokenGrantInput: {
+            /** @description A space ID, or "*" for every space and global administration */
+            domain: string;
+            /** @description Narrows the grant to these permissions of its role ("object:action", such as inbox:write or inbox:read_own). Each must be held by the role and effective in the domain; unknown names are refused. Omit for the whole role. */
+            permissions?: string[];
+            /** @enum {string} */
+            role: "viewer" | "operator" | "admin";
+        };
         AuthUser: {
             /**
              * Format: uri
@@ -5874,6 +6125,8 @@ export interface components {
         };
         AuthzGrant: {
             domain: string;
+            /** @description Set when the grant is narrowed to these permissions of its role (API tokens only) */
+            permissions?: string[];
             role: string;
             source: string;
             source_ref?: string;
@@ -6375,7 +6628,7 @@ export interface components {
              * @description Only holds of this kind; every kind when absent
              * @enum {string}
              */
-            kind?: "five_hour" | "seven_day" | "seven_day_opus" | "seven_day_sonnet" | "seven_day_overage_included" | "overage" | "unknown";
+            kind?: "five_hour" | "seven_day" | "seven_day_opus" | "seven_day_sonnet" | "seven_day_overage_included" | "overage" | "unknown" | "authentication_failed" | "oauth_org_not_allowed" | "account_on_hold" | "billing_error";
         };
         CloseSpaceRoleRenameInput: {
             /**
@@ -6439,7 +6692,7 @@ export interface components {
             readonly $schema?: string;
             /** Format: int64 */
             expires_in_days?: number;
-            grants: components["schemas"]["AuthGrantInput"][];
+            grants: components["schemas"]["AuthTokenGrantInput"][];
             name: string;
             never_expires?: boolean;
         };
@@ -6529,12 +6782,12 @@ export interface components {
             follow_up_of?: string;
             /** @enum {string} */
             priority?: "low" | "normal" | "high" | "urgent";
-            /** @description Type-specific request: question {options, allow_text}, approval {action, details}, todo {steps}, message {requires_ack} */
+            /** @description Type-specific request: question {options, allow_text}, questions {questions: [{id, prompt, options, multi, allow_text, required, default}]}, approval {action, details}, todo {steps}, message {requires_ack} */
             request?: unknown;
             task_id?: string;
             title: string;
             /** @enum {string} */
-            type: "question" | "approval" | "todo" | "message" | "custom";
+            type: "question" | "questions" | "approval" | "todo" | "message" | "custom";
             /** @description For type custom: a catalog type enabled in the space */
             type_slug?: string;
         };
@@ -6609,6 +6862,116 @@ export interface components {
              */
             readonly $schema?: string;
             lines: components["schemas"]["CatalogDiffLine"][];
+        };
+        DiskCategory: {
+            /**
+             * Format: int64
+             * @description Disk blocks in use (not the apparent size)
+             */
+            bytes: number;
+            /** @description False when the scan stopped or could not read part of the category: the figure is a lower bound */
+            complete: boolean;
+            /** Format: int64 */
+            files: number;
+            /** @description Category: repositories, worktrees, work, sessions, harness, attachments, memory or runs for a space; harness_versions, journal, retained, relocations, tmp, unattributed or other for a node */
+            name: string;
+        };
+        DiskNodeLevel: {
+            /**
+             * Format: int64
+             * @description Entries of the report that central dropped as invalid or unknown
+             */
+            dropped: number;
+            /**
+             * Format: int64
+             * @description Directory entries the scan visited
+             */
+            entries: number;
+            /** Format: int64 */
+            fs_free_bytes: number;
+            /** Format: int64 */
+            fs_total_bytes: number;
+            /** Format: int64 */
+            skipped_mounts: number;
+        };
+        DiskScan: {
+            complete: boolean;
+            /**
+             * Format: date-time
+             * @description When the figures were measured
+             */
+            finished_at: string;
+            /**
+             * Format: int64
+             * @description The node's scan interval; 0 means the measurement is off on this node
+             */
+            interval_seconds: number;
+            node_id: string;
+            /** @description Present only with node:read */
+            node_level?: components["schemas"]["DiskNodeLevel"];
+            /** @description The measurement is switched off on the node (interval 0) */
+            off: boolean;
+            /** Format: date-time */
+            reported_at: string;
+            scan_id: string;
+            /** @description The scan finished more than three intervals ago, or the node is disconnected */
+            stale: boolean;
+            /** Format: date-time */
+            started_at: string;
+        };
+        DiskSpaceTotal: {
+            complete: boolean;
+            /** @description Empty for a deleted space (its figures remain until the next scan) and for the 'other spaces' entry */
+            name: string;
+            /** @description The entry folds the spaces the caller cannot read into one total, with no ID and no name */
+            other?: boolean;
+            space_id: string;
+            /** Format: int64 */
+            total_bytes: number;
+        };
+        DiskUsageDay: {
+            /**
+             * Format: date-time
+             * @description Start of the UTC day
+             */
+            day: string;
+            node_id: string;
+            /** Format: int64 */
+            total_bytes: number;
+        };
+        DiskUsageHistory: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/DiskUsageHistory.json
+             */
+            readonly $schema?: string;
+            /** @description Oldest first */
+            items: components["schemas"]["DiskUsageDay"][];
+        };
+        DiskUsageList: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/DiskUsageList.json
+             */
+            readonly $schema?: string;
+            /** @description One entry per (space, node), spaces with space:read only */
+            items: components["schemas"]["SpaceDiskUsage"][];
+            /** @description Present only with node:read: one entry per node that reported */
+            nodes?: components["schemas"]["NodeDiskUsage"][];
+        };
+        "Drain-nodeRequest": {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/Drain-nodeRequest.json
+             */
+            readonly $schema?: string;
+            /** @enum {string} */
+            mode: "wait" | "park" | "stop";
+            /** @description Why, for the audit log */
+            reason?: string;
         };
         "Dream-runsResponse": {
             /**
@@ -6983,10 +7346,10 @@ export interface components {
             /** @description The Pulse grant this subscription needs: durable:<subject>:<durable>, or subscribe:<subject> for core */
             grant: string;
             id: string;
-            /** @description Ingest events this SpaceMan published itself (its spaceman-origin) on this subscription. Off by default: own events are filtered as a loop guard. Allowed only when the subject is exactly evt.spaceman.fleet.run.dialog_detected or evt.spaceman.fleet.run.dialog_cleared; refused for anything else, such as inbox or task events. Only own events at automation depth 0 are ingested, so SpaceMan's events about what an ingestion caused (its items and their tasks) are never ingested again; event_depth still applies. */
+            /** @description Ingest events this SpaceMan published itself (its spaceman-origin) on this subscription. Off by default: own events are filtered as a loop guard. Allowed only when the subject is exactly evt.spaceman.fleet.run.dialog_detected, evt.spaceman.fleet.run.dialog_cleared, evt.spaceman.fleet.node.disconnected or evt.spaceman.fleet.node.connected; refused for anything else, such as inbox or task events. Only own events at automation depth 0 are ingested, so SpaceMan's events about what an ingestion caused (its items and their tasks) are never ingested again; event_depth still applies. */
             ingest_own: boolean;
             /**
-             * @description Whose run dialog events ingest_own admits: space (default) only this space's; fleet every space's, only while this space holds an installation administrator's fleet-scope grant (checked for every event: after a revocation other spaces' events are filtered). A fleet-scoped subscription ingests only the identifying fields of the event data: space_id, run_id, dialog_id, dialog, signal, detected_at, cleared_at.
+             * @description Whose own events ingest_own admits: space (default) only this space's run dialog events, and the node events of the node this space is pinned to, with data.spaces reduced to this space (the node's other spaces are not listed); fleet every space's and every node's, only while this space holds an installation administrator's fleet-scope grant (checked for every event: after a revocation other spaces' events are filtered). A fleet-scoped subscription ingests only the identifying fields of a dialog event's data: space_id, run_id, dialog_id, dialog, signal, detected_at, cleared_at; node events keep theirs: node_id, name, labels, spaces, last_seen_at, disconnected_at, connected_at.
              * @enum {string}
              */
             ingest_own_scope: "space" | "fleet";
@@ -7065,14 +7428,125 @@ export interface components {
             /** Format: int64 */
             version: number;
         };
+        EventwaitsEventSeen: {
+            event_id: string;
+            inbox_item_id?: string;
+            /** Format: int64 */
+            received_at: number;
+            subject: string;
+            subscription: string;
+            subscription_id: string;
+        };
+        EventwaitsMatcher: {
+            actions?: string[];
+            app?: string;
+            filters?: components["schemas"]["TemplateFilter"][];
+            fresh?: boolean;
+            head_sha?: string;
+            kind: string;
+            /** Format: int64 */
+            min_attempt?: number;
+            /** Format: int64 */
+            pull_request?: number;
+            repository?: string;
+            /** Format: int64 */
+            run_id?: number;
+            subject?: string;
+            workflows?: string[];
+        };
+        EventwaitsOutcome: {
+            /** Format: int64 */
+            completed?: number;
+            event?: components["schemas"]["EventwaitsEventSeen"];
+            /** Format: int64 */
+            expected?: number;
+            failing?: components["schemas"]["EventwaitsSourceIssue"][];
+            lookback?: boolean;
+            paused?: string[];
+            pull_request?: components["schemas"]["EventwaitsSeen"];
+            reason?: string;
+            result?: string;
+            runs?: components["schemas"]["EventwaitsSeen"][];
+            subscriptions?: string[];
+        };
+        EventwaitsProgress: {
+            entries?: {
+                [key: string]: components["schemas"]["EventwaitsSeen"];
+            };
+            paths?: {
+                [key: string]: string[];
+            };
+        };
+        EventwaitsSeen: {
+            /** Format: int64 */
+            attempt?: number;
+            conclusion?: string;
+            event_id?: string;
+            head_sha?: string;
+            html_url?: string;
+            inbox_item_id?: string;
+            kind: string;
+            name?: string;
+            object_id: string;
+            path?: string;
+            pr_state?: string;
+            pull_requests?: number[];
+            /** Format: int64 */
+            received_at?: number;
+            status?: string;
+            subscription_id?: string;
+        };
+        EventwaitsSourceIssue: {
+            cause?: string;
+            connection?: string;
+            state?: string;
+            subscription: string;
+        };
+        EventwaitsWait: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/EventwaitsWait.json
+             */
+            readonly $schema?: string;
+            after_attempts?: {
+                [key: string]: number;
+            };
+            covered_by: string[];
+            /** Format: date-time */
+            created_at: string;
+            created_by: string;
+            created_run_id: string;
+            /** Format: date-time */
+            deadline: string;
+            end_reason?: string;
+            id: string;
+            instance_id: string;
+            kind: string;
+            label: string;
+            lookback: boolean;
+            matcher: components["schemas"]["EventwaitsMatcher"];
+            message_id?: string;
+            note?: string;
+            outcome: components["schemas"]["EventwaitsOutcome"];
+            progress: components["schemas"]["EventwaitsProgress"];
+            repository?: string;
+            /** Format: date-time */
+            resolved_at?: string;
+            run_kind: string;
+            space_id: string;
+            state: string;
+            /** Format: int64 */
+            version: number;
+        };
         FleetAccountSwitch: {
             /** Format: date-time */
             armed_until?: string;
             /**
-             * @description usage_limit: moved away from an account at its limit; operator: moved by a person; switch_back: moved back to the account a chain of usage-limit switches started from, after its reset (ADR-0105)
+             * @description usage_limit: moved away from an account at its limit; operator: moved by a person; switch_back: moved back to the account a chain of usage-limit switches started from, after its reset (ADR-0105); account_failure: moved away from an account that refused the run (an account-level StopFailure class, ADR-0111)
              * @enum {string}
              */
-            cause: "usage_limit" | "operator" | "switch_back";
+            cause: "usage_limit" | "operator" | "switch_back" | "account_failure";
             /** Format: date-time */
             created_at: string;
             from_account_id: string;
@@ -7081,7 +7555,7 @@ export interface components {
             harness: "claude-code" | "codex";
             id: string;
             instance_id: string;
-            /** @description The limit that caused a usage_limit switch; empty for a switch_back */
+            /** @description The limit that caused a usage_limit switch, or the StopFailure class of an account_failure switch; empty for a switch_back */
             limit_kind: string;
             /** Format: date-time */
             limit_resets_at?: string;
@@ -7200,9 +7674,15 @@ export interface components {
             account_ref?: string;
             gateway?: components["schemas"]["FleetGatewaySpec"];
             model?: string;
+            /** @description The model the launch chose over the role and profile; absent when they decided it */
+            model_override?: string;
             /** @description Omitted from run lists unless include=prompt */
             prompt?: string;
             settings?: {
+                [key: string]: string;
+            };
+            /** @description The harness settings the launch chose over the role and profile; absent when they decided them */
+            settings_override?: {
                 [key: string]: string;
             };
             /** @description Omitted from run lists unless include=prompt */
@@ -7231,10 +7711,10 @@ export interface components {
             /** Format: int64 */
             attempts: number;
             /**
-             * @description Why the wait exists when it is not a usage limit: agent_restart, the run ended stopped_by_restart while wanted (ADR-0098); switch_back, the run was parked to move back to its original account (ADR-0105)
+             * @description Why the wait exists when it is not a usage limit: planned_restart, somebody restarts the run on purpose (ADR-0127; while last_error is waiting_for_idle the run is still alive and resume_at is when it is interrupted); agent_restart, the run ended stopped_by_restart while wanted (ADR-0098); switch_back, the run was parked to move back to its original account (ADR-0105); account_failure, the run was parked to move off an account that refused it (ADR-0111)
              * @enum {string}
              */
-            cause?: "agent_restart" | "switch_back";
+            cause?: "agent_restart" | "switch_back" | "account_failure" | "planned_restart";
             /** Format: date-time */
             created_at: string;
             /** @enum {string} */
@@ -7308,10 +7788,22 @@ export interface components {
             capabilities_updated_at?: string;
             /** Format: int64 */
             capacity: number;
+            /**
+             * Format: int64
+             * @description Set by an admin in place of the reported capacity
+             */
+            capacity_override?: number;
             connected: boolean;
             /** Format: date-time */
             created_at: string;
             description: string;
+            /** @description Set while the node is drained: no new run starts on it */
+            drain?: components["schemas"]["FleetNodeDrain"];
+            /**
+             * @description state, except draining while an active node is drained (no new run starts on it)
+             * @enum {string}
+             */
+            effective_state: "pending" | "active" | "draining" | "disabled" | "revoked";
             id: string;
             labels: {
                 [key: string]: string;
@@ -7322,13 +7814,40 @@ export interface components {
             last_disconnect_at?: string;
             /** Format: date-time */
             last_seen_at?: string;
+            /**
+             * Format: int64
+             * @description Runs of every space that have not ended on the node, as far as central knows; 0 on a draining node means its runner can be restarted
+             */
+            live_runs: number;
             name: string;
             /** Format: int64 */
             protocol_minor: number;
-            /** @enum {string} */
+            /**
+             * Format: int64
+             * @description The agent's capacity setting from its last hello; 0 until it connects
+             */
+            reported_capacity: number;
+            /**
+             * @description What an admin set. A draining node stays active: see effective_state
+             * @enum {string}
+             */
             state: "pending" | "active" | "disabled" | "revoked";
             /** Format: int64 */
             version: number;
+        };
+        FleetNodeDrain: {
+            /**
+             * Format: date-time
+             * @description Only with park: when runs that found no idle point are interrupted
+             */
+            deadline?: string;
+            /**
+             * @description What happens to the live runs: wait, they go on until they end; park, they are parked at their next idle point or at the deadline and resume when the drain is lifted; stop, they are stopped and not resumed
+             * @enum {string}
+             */
+            mode: "wait" | "park" | "stop";
+            /** Format: date-time */
+            started_at: string;
         };
         FleetNodeEnrollment: {
             /**
@@ -7496,6 +8015,8 @@ export interface components {
             observed_at?: string;
             /** Format: int64 */
             pid?: number;
+            /** @description What a restart of this live run would change, compared with its launch (ADR-0127). It only informs: SpaceMan never restarts a run for it. Set on run reads */
+            restart_needed?: ("harness_version" | "model" | "settings" | "prompt" | "skills" | "mcp" | "account")[];
             role: string;
             session_id?: string;
             space_id: string;
@@ -7515,6 +8036,8 @@ export interface components {
             turn: number;
             /** Format: int64 */
             version: number;
+            /** @description The open event waits of the run's agent instance: how many, the earliest timeout and what it waits for; absent without one */
+            waits?: components["schemas"]["FleetRunWaits"];
         };
         FleetRunDialog: {
             answer?: string;
@@ -7545,6 +8068,20 @@ export interface components {
              */
             since: string;
         };
+        FleetRunWaits: {
+            /** @description What the next wait to time out waits for, built from constrained fields only */
+            label?: string;
+            /**
+             * Format: date-time
+             * @description The earliest timeout among them
+             */
+            next_deadline?: string;
+            /**
+             * Format: int64
+             * @description Open event waits of the run's agent instance
+             */
+            open: number;
+        };
         FleetScopeBody: {
             /**
              * Format: uri
@@ -7552,7 +8089,7 @@ export interface components {
              * @example /api/v1/schemas/FleetScopeBody.json
              */
             readonly $schema?: string;
-            /** @description Why this space may ingest every space's run dialog events (recorded on the grant and in the audit log) */
+            /** @description Why this space may ingest every space's run dialog events and every node's connection events (recorded on the grant and in the audit log) */
             reason?: string;
         };
         FleetSpace: {
@@ -7701,15 +8238,18 @@ export interface components {
             check_at?: string;
             /** Format: date-time */
             cleared_at?: string;
-            /** @description run:<id> (a run of this space reported the limit over), evidence (a run of another space did, or the window it was seen in ended), expired (its window passed with no reset seen), reset, quota_board or budget_status (Harbor Pilot showed it recovered), or who cleared it */
+            /** @description run:<id> (a run of this space reported the limit over), evidence (a run of another space did, or the window it was seen in ended), expired (its window passed with no reset seen), reset, quota_board or budget_status (Harbor Pilot showed it recovered), secret_rotated (the account's secret was replaced), or who cleared it */
             cleared_by?: string;
             first_run_id?: string;
             /** @description harbor-pilot (a quota exhaustion: the whole connection) or harbor-pilot:project:<id> (a project's budget) */
             gateway_ref?: string;
             /** @description Absent on a shared hold */
             id?: string;
-            /** @enum {string} */
-            kind: "five_hour" | "seven_day" | "seven_day_opus" | "seven_day_sonnet" | "seven_day_overage_included" | "overage" | "gateway_quota" | "gateway_budget" | "unknown";
+            /**
+             * @description The usage-limit window, or the StopFailure class that refused the account (authentication_failed, oauth_org_not_allowed, account_on_hold, billing_error; source stop_failure, ADR-0111)
+             * @enum {string}
+             */
+            kind: "five_hour" | "seven_day" | "seven_day_opus" | "seven_day_sonnet" | "seven_day_overage_included" | "overage" | "gateway_quota" | "gateway_budget" | "unknown" | "authentication_failed" | "oauth_org_not_allowed" | "account_on_hold" | "billing_error";
             /**
              * Format: date-time
              * @description Absent when unknown
@@ -7722,7 +8262,7 @@ export interface components {
             /** @description Opened by another space's run on an account or gateway this space uses; it holds this space too */
             shared?: boolean;
             /** @enum {string} */
-            source: "transcript" | "quota_board" | "budget_status" | "operator";
+            source: "transcript" | "quota_board" | "budget_status" | "operator" | "stop_failure";
             /** @description The space whose run opened it; absent on a shared hold */
             space_id?: string;
             /** Format: int64 */
@@ -8457,7 +8997,7 @@ export interface components {
             task_id?: string;
             title: string;
             /** @enum {string} */
-            type: "question" | "approval" | "todo" | "message" | "custom";
+            type: "question" | "approval" | "todo" | "message" | "questions" | "custom";
             /** @description For custom types, the catalog type */
             type_slug?: string;
             type_spec?: components["schemas"]["HumanTypeSpec"];
@@ -8568,7 +9108,7 @@ export interface components {
              */
             readonly $schema?: string;
             /** @enum {string} */
-            action_type: "all" | "question" | "approval" | "todo" | "message" | "custom";
+            action_type: "all" | "question" | "questions" | "approval" | "todo" | "message" | "custom";
             /**
              * Format: int64
              * @description Escalate this long after the action was asked; 0: never
@@ -8693,6 +9233,12 @@ export interface components {
             successor_role: string;
             /** @description Wake an idle requester with a one-line terminal notice (otherwise it reads the response the next time it checks its messages) */
             wake_idle: boolean;
+        };
+        HumanQuestionAnswer: {
+            /** @description The chosen options */
+            choices?: string[];
+            /** @description The typed answer */
+            text?: string;
         };
         HumanSpaceType: {
             /** Format: int64 */
@@ -8905,6 +9451,8 @@ export interface components {
             /** @enum {string} */
             source_kind: "operator" | "worker" | "human_response" | "dreamer" | "kb" | "cross_space" | "event" | "webhook" | "schedule";
             source_label?: string;
+            /** @description The API token an operator item was filed with (ADR-0117) */
+            source_token_id?: string;
             space_id: string;
             /** @enum {string} */
             status: "new" | "in_progress" | "deferred" | "rejected" | "done";
@@ -9593,6 +10141,15 @@ export interface components {
             readonly $schema?: string;
             items: components["schemas"]["EventsTemplate"][];
         };
+        "List-event-waitsResponse": {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/List-event-waitsResponse.json
+             */
+            readonly $schema?: string;
+            items: components["schemas"]["EventwaitsWait"][];
+        };
         "List-git-ssh-keysResponse": {
             /**
              * Format: uri
@@ -10088,13 +10645,23 @@ export interface components {
             resolution?: string;
             /** Format: date-time */
             resolved_at?: string;
+            /**
+             * @description Why it was routed: instance_ended (the instance ended for good with it unread)
+             * @enum {string}
+             */
+            route_reason?: "" | "instance_ended";
+            /** @description Where the message was addressed before SpaceMan routed it, such as instance:<id> */
+            routed_from?: string;
             space_id: string;
             /** @enum {string} */
             state: "stored" | "available" | "acknowledged" | "resolved";
             subject: string;
             to_id?: string;
-            /** @enum {string} */
-            to_kind: "run" | "role" | "control" | "operators";
+            /**
+             * @description instance: to an agent instance (SpaceMan's own results, such as an event wait's), read by whichever run of it is live
+             * @enum {string}
+             */
+            to_kind: "run" | "role" | "control" | "operators" | "instance";
             /** Format: int64 */
             version: number;
         };
@@ -10119,6 +10686,21 @@ export interface components {
             before_id?: string;
             /** @enum {string} */
             to?: "top" | "bottom";
+        };
+        NodeDiskUsage: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/NodeDiskUsage.json
+             */
+            readonly $schema?: string;
+            categories: components["schemas"]["DiskCategory"][];
+            node_id: string;
+            /** @description False when the node has not reported disk usage yet (no measurement, or an agent too old to report) */
+            reported: boolean;
+            scan?: components["schemas"]["DiskScan"];
+            /** @description Per-space totals with the space's name as a label */
+            spaces?: components["schemas"]["DiskSpaceTotal"][];
         };
         NotificationPrefs: {
             /**
@@ -10406,6 +10988,13 @@ export interface components {
             resolution?: string;
             /** Format: date-time */
             resolved_at?: string;
+            /**
+             * @description Why it was routed: instance_ended (the instance ended for good with it unread)
+             * @enum {string}
+             */
+            route_reason?: "" | "instance_ended";
+            /** @description Where the message was addressed before SpaceMan routed it, such as instance:<id> */
+            routed_from?: string;
             space_id: string;
             space_name: string;
             space_slug: string;
@@ -10413,8 +11002,11 @@ export interface components {
             state: "stored" | "available" | "acknowledged" | "resolved";
             subject: string;
             to_id?: string;
-            /** @enum {string} */
-            to_kind: "run" | "role" | "control" | "operators";
+            /**
+             * @description instance: to an agent instance (SpaceMan's own results, such as an event wait's), read by whichever run of it is live
+             * @enum {string}
+             */
+            to_kind: "run" | "role" | "control" | "operators" | "instance";
             /** Format: int64 */
             version: number;
         };
@@ -10785,6 +11377,12 @@ export interface components {
             /** Format: int64 */
             requests: number;
         };
+        ProtoNestedRepo: {
+            /** @description Relative to the space folder */
+            path: string;
+            /** @description How to go on without losing anything of it */
+            way_out: string;
+        };
         ProtoPrepareResult: {
             /** Format: int64 */
             loose_files: number;
@@ -10812,6 +11410,8 @@ export interface components {
             stashes: number;
             /** Format: int64 */
             untracked: number;
+            /** @description Problems that did not stop the preparation, such as Git LFS files that could not be downloaded and stay pointers */
+            warnings?: string[];
             /** Format: int64 */
             worktrees: number;
         };
@@ -10845,6 +11445,8 @@ export interface components {
             dirty: number;
             error?: string;
             head?: string;
+            /** @description Git repositories inside the work tree or a worktree, which a relocation does not carry */
+            nested_repositories?: components["schemas"]["ProtoNestedRepo"][];
             /** @description Relative to the space folder */
             path: string;
             /** @description Up to 20 changed or untracked paths */
@@ -10868,6 +11470,7 @@ export interface components {
             core_id: string;
             error?: string;
             kind: string;
+            mode?: string;
             version: string;
         };
         ProtoSpaceCheck: {
@@ -11553,6 +12156,10 @@ export interface components {
              */
             readonly $schema?: string;
             answer?: string;
+            /** @description Questions actions: the answer to each question, by its ID */
+            answers?: {
+                [key: string]: components["schemas"]["HumanQuestionAnswer"];
+            };
             /** @description Attachments of this space the response references */
             attachment_ids?: string[];
             /** @description Custom types: the response, validated against the type version's response schema */
@@ -11560,6 +12167,21 @@ export interface components {
             note?: string;
             /** @description answered, approved, denied, completed, acknowledged, or a custom type's outcome */
             outcome: string;
+        };
+        "Restart-runRequest": {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/Restart-runRequest.json
+             */
+            readonly $schema?: string;
+            /** @description Why, for the audit log */
+            reason?: string;
+            /**
+             * @description idle (default) or now
+             * @enum {string}
+             */
+            when?: "idle" | "now";
         };
         RestoreNotice: {
             /**
@@ -11981,6 +12603,16 @@ export interface components {
             reason?: string;
             /** @enum {string} */
             status: "new" | "in_progress" | "deferred" | "rejected" | "done";
+        };
+        "Set-node-capacityRequest": {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/Set-node-capacityRequest.json
+             */
+            readonly $schema?: string;
+            /** Format: int64 */
+            capacity_override: number | null;
         };
         "Set-node-stateRequest": {
             /**
@@ -12590,6 +13222,25 @@ export interface components {
             accounts_version: number;
             items: components["schemas"]["AccountsBinding"][];
         };
+        SpaceDiskUsage: {
+            categories: components["schemas"]["DiskCategory"][];
+            /** @description False when the scan or any of the space's categories is incomplete */
+            complete: boolean;
+            node_id: string;
+            scan: components["schemas"]["DiskScan"];
+            space_id: string;
+            /** Format: int64 */
+            total_bytes: number;
+        };
+        SpaceDiskUsageList: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/SpaceDiskUsageList.json
+             */
+            readonly $schema?: string;
+            items: components["schemas"]["SpaceDiskUsage"][];
+        };
         SpaceRoleInput: {
             /**
              * Format: uri
@@ -12670,7 +13321,7 @@ export interface components {
             checked_at?: string;
             control_run?: string;
             escalated: boolean;
-            /** @description Why the last pass left the space alone (off, space_not_active, no_live_control, taken_over, usage_limit, waiting_for_person, busy, no_backlog, recently_active); empty while the watchdog is reminding */
+            /** @description Why the last pass left the space alone (off, space_not_active, no_live_control, taken_over, usage_limit, waiting_for_person, busy, no_backlog, node_full, recently_active); empty while the watchdog is reminding */
             guard?: string;
             /** Format: date-time */
             last_activity?: string;
@@ -12776,10 +13427,10 @@ export interface components {
             delivery?: "durable" | "core";
             /** @enum {string} */
             follow?: "pinned" | "latest";
-            /** @description Ingest events this SpaceMan published itself (its spaceman-origin) on this subscription; off by default, when they are filtered as a loop guard. Allowed only when the subscription's subject is exactly evt.spaceman.fleet.run.dialog_detected or evt.spaceman.fleet.run.dialog_cleared; any other subject (inbox, task and every event ingestion can cause) is refused with 422. Only own events at automation depth 0 are ingested, so SpaceMan's events about what an ingestion caused (its items and their tasks) are never ingested again; event_depth still applies. */
+            /** @description Ingest events this SpaceMan published itself (its spaceman-origin) on this subscription; off by default, when they are filtered as a loop guard. Allowed only when the subscription's subject is exactly evt.spaceman.fleet.run.dialog_detected, evt.spaceman.fleet.run.dialog_cleared, evt.spaceman.fleet.node.disconnected or evt.spaceman.fleet.node.connected; any other subject (inbox, task and every event ingestion can cause) is refused with 422. Only own events at automation depth 0 are ingested, so SpaceMan's events about what an ingestion caused (its items and their tasks) are never ingested again; event_depth still applies. */
             ingest_own?: boolean;
             /**
-             * @description Whose run dialog events ingest_own admits: space (default) only this space's; fleet every space's. fleet needs ingest_own and a fleet-scope grant for this space, which only an installation administrator gives (PUT /event-fleet-scope-grants/{space_id}); without one it is refused with 403. The grant is checked again for every event, so after a revocation other spaces' events are filtered. The subjects stay the two dialog events and the depth 0. A fleet-scoped subscription ingests only these data fields: space_id, run_id, dialog_id, dialog, signal, detected_at, cleared_at.
+             * @description Whose own events ingest_own admits: space (default) only this space's run dialog events, and the node events of the node this space is pinned to; fleet every space's and every node's. fleet needs ingest_own and a fleet-scope grant for this space, which only an installation administrator gives (PUT /event-fleet-scope-grants/{space_id}); without one it is refused with 403. The grant is checked again for every event, so after a revocation other spaces' events are filtered. The subjects stay the allow-list of ingest_own and the depth 0. A fleet-scoped subscription ingests only these data fields of a dialog event: space_id, run_id, dialog_id, dialog, signal, detected_at, cleared_at; node events keep theirs (node_id, name, labels, spaces, last_seen_at, disconnected_at, connected_at).
              * @enum {string}
              */
             ingest_own_scope?: "space" | "fleet";
@@ -12807,10 +13458,10 @@ export interface components {
             enabled: boolean;
             /** @enum {string} */
             follow?: "pinned" | "latest";
-            /** @description Ingest events this SpaceMan published itself (its spaceman-origin) on this subscription; off by default, when they are filtered as a loop guard. Allowed only when the subscription's subject is exactly evt.spaceman.fleet.run.dialog_detected or evt.spaceman.fleet.run.dialog_cleared; any other subject (inbox, task and every event ingestion can cause) is refused with 422. Only own events at automation depth 0 are ingested, so SpaceMan's events about what an ingestion caused (its items and their tasks) are never ingested again; event_depth still applies. Omitted: unchanged; a subject change keeps it only on an allowed subject. */
+            /** @description Ingest events this SpaceMan published itself (its spaceman-origin) on this subscription; off by default, when they are filtered as a loop guard. Allowed only when the subscription's subject is exactly evt.spaceman.fleet.run.dialog_detected, evt.spaceman.fleet.run.dialog_cleared, evt.spaceman.fleet.node.disconnected or evt.spaceman.fleet.node.connected; any other subject (inbox, task and every event ingestion can cause) is refused with 422. Only own events at automation depth 0 are ingested, so SpaceMan's events about what an ingestion caused (its items and their tasks) are never ingested again; event_depth still applies. Omitted: unchanged; a subject change keeps it only on an allowed subject. */
             ingest_own?: boolean;
             /**
-             * @description Whose run dialog events ingest_own admits: space (default) only this space's; fleet every space's. fleet needs ingest_own and a fleet-scope grant for this space, which only an installation administrator gives (PUT /event-fleet-scope-grants/{space_id}); without one it is refused with 403. The grant is checked again for every event, so after a revocation other spaces' events are filtered. The subjects stay the two dialog events and the depth 0. A fleet-scoped subscription ingests only these data fields: space_id, run_id, dialog_id, dialog, signal, detected_at, cleared_at. Omitted: unchanged, except that turning ingest_own off returns it to space. While it stays fleet, an update is refused once the space has lost its grant.
+             * @description Whose own events ingest_own admits: space (default) only this space's run dialog events, and the node events of the node this space is pinned to; fleet every space's and every node's. fleet needs ingest_own and a fleet-scope grant for this space, which only an installation administrator gives (PUT /event-fleet-scope-grants/{space_id}); without one it is refused with 403. The grant is checked again for every event, so after a revocation other spaces' events are filtered. The subjects stay the allow-list of ingest_own and the depth 0. A fleet-scoped subscription ingests only these data fields of a dialog event: space_id, run_id, dialog_id, dialog, signal, detected_at, cleared_at; node events keep theirs (node_id, name, labels, spaces, last_seen_at, disconnected_at, connected_at). Omitted: unchanged, except that turning ingest_own off returns it to space. While it stays fleet, an update is refused once the space has lost its grant.
              * @enum {string}
              */
             ingest_own_scope?: "space" | "fleet";
@@ -13069,6 +13720,8 @@ export interface components {
         TemplateDefinition: {
             body: string;
             correlation?: string;
+            /** @description Events are recorded and feed event waits, but never make an inbox item */
+            facts_only?: boolean;
             filters: components["schemas"]["TemplateFilter"][];
             input_schema?: unknown;
             /** @description Rendered guidance for control, stored with the item */
@@ -15174,6 +15827,40 @@ export interface operations {
             };
         };
     };
+    "list-disk-usage": {
+        parameters: {
+            query?: {
+                /** @description Only this node */
+                node_id?: string;
+                /** @description Only this space */
+                space_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiskUsageList"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "list-event-connections": {
         parameters: {
             query?: never;
@@ -16109,7 +16796,7 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description One type */
-                type?: "question" | "approval" | "todo" | "message" | "custom" | "";
+                type?: "question" | "questions" | "approval" | "todo" | "message" | "custom" | "";
                 /** @description Search the title and Markdown body (case-insensitive; every word must occur) */
                 q?: string;
                 /** @description One status */
@@ -16191,7 +16878,7 @@ export interface operations {
                 "If-Match"?: string;
             };
             path: {
-                action_type: "all" | "question" | "approval" | "todo" | "message" | "custom";
+                action_type: "all" | "question" | "questions" | "approval" | "todo" | "message" | "custom";
             };
             cookie?: never;
         };
@@ -16226,7 +16913,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                action_type: "all" | "question" | "approval" | "todo" | "message" | "custom";
+                action_type: "all" | "question" | "questions" | "approval" | "todo" | "message" | "custom";
             };
             cookie?: never;
         };
@@ -17259,6 +17946,141 @@ export interface operations {
                 "application/json": components["schemas"]["FleetUpdateNodeInput"];
             };
         };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetNode"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "set-node-capacity": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The resource version this update was based on, as "<version>" (required) */
+                "If-Match"?: string;
+            };
+            path: {
+                node_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Set-node-capacityRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetNode"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-node-disk-usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeDiskUsage"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "drain-node": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Drain-nodeRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetNode"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "lift-node-drain": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description OK */
             200: {
@@ -18966,6 +19788,71 @@ export interface operations {
             };
         };
     };
+    "get-space-disk-usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceDiskUsageList"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-space-disk-usage-history": {
+        parameters: {
+            query?: {
+                /** @description How many days back, at most 90 */
+                days?: number;
+            };
+            header?: never;
+            path: {
+                space_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiskUsageHistory"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "list-dreams": {
         parameters: {
             query?: never;
@@ -19124,6 +20011,111 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DreamRun"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-event-waits": {
+        parameters: {
+            query?: {
+                /** @description Only waits this run created */
+                run_id?: string;
+                /** @description Only waits in this state */
+                state?: "open" | "matched" | "timed_out" | "uncovered" | "cancelled" | "error";
+            };
+            header?: never;
+            path: {
+                space_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["List-event-waitsResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-event-wait": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space_id: string;
+                wait_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventwaitsWait"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "cancel-event-wait": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The resource version this update was based on, as "<version>" (optional: without it the resource is created or overwritten) [optional] */
+                "If-Match"?: string;
+            };
+            path: {
+                space_id: string;
+                wait_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventwaitsWait"];
                 };
             };
             /** @description Error */
@@ -19338,7 +20330,7 @@ export interface operations {
             query?: {
                 pending?: boolean;
                 /** @description One type */
-                type?: "question" | "approval" | "todo" | "message" | "custom" | "";
+                type?: "question" | "questions" | "approval" | "todo" | "message" | "custom" | "";
                 /** @description Search the title and Markdown body (case-insensitive; every word must occur) */
                 q?: string;
                 /** @description One status */
@@ -19796,7 +20788,7 @@ export interface operations {
             };
             path: {
                 space_id: string;
-                action_type: "all" | "question" | "approval" | "todo" | "message" | "custom";
+                action_type: "all" | "question" | "questions" | "approval" | "todo" | "message" | "custom";
             };
             cookie?: never;
         };
@@ -19832,7 +20824,7 @@ export interface operations {
             header?: never;
             path: {
                 space_id: string;
-                action_type: "all" | "question" | "approval" | "todo" | "message" | "custom";
+                action_type: "all" | "question" | "questions" | "approval" | "todo" | "message" | "custom";
             };
             cookie?: never;
         };
@@ -19924,7 +20916,7 @@ export interface operations {
             header?: never;
             path: {
                 space_id: string;
-                /** @description question, approval, todo, message, or a custom type's ID or slug */
+                /** @description question, questions, approval, todo, message, or a custom type's ID or slug */
                 action_type: string;
             };
             cookie?: never;
@@ -19961,7 +20953,7 @@ export interface operations {
             };
             path: {
                 space_id: string;
-                /** @description question, approval, todo, message, or a custom type's ID or slug */
+                /** @description question, questions, approval, todo, message, or a custom type's ID or slug */
                 action_type: string;
             };
             cookie?: never;
@@ -19999,7 +20991,7 @@ export interface operations {
             header?: never;
             path: {
                 space_id: string;
-                /** @description question, approval, todo, message, or a custom type's ID or slug */
+                /** @description question, questions, approval, todo, message, or a custom type's ID or slug */
                 action_type: string;
             };
             cookie?: never;
@@ -22318,6 +23310,74 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "restart-run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Restart-runRequest"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetLimitWait"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "cancel-run-restart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetLimitWait"];
+                };
             };
             /** @description Error */
             default: {

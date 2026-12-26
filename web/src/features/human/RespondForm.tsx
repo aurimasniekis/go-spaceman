@@ -10,6 +10,7 @@ import { errorMessage } from '@/components/ErrorAlert'
 import { MarkdownView } from '@/components/MarkdownView'
 import type { ApprovalReq, MessageReq, QuestionReq, TodoReq } from './badges'
 import { useActionApproval } from './EnforcedApproval'
+import { QuestionsForm } from './QuestionsForm'
 import { SchemaForm } from './SchemaForm'
 import { Composer } from '@/components/composer/Composer'
 
@@ -20,7 +21,11 @@ type Outcome = string
  * approved or denied, a to-do is completed and a message is acknowledged. The response is sent with If-Match, so a stale
  * form never overwrites another person's response.
  */
-export function RespondForm({ action, canDecide, onDone }: { action: HumanAction; canDecide: boolean; onDone?: (a: HumanAction) => void }) {
+export function RespondForm(props: { action: HumanAction; canDecide: boolean; onDone?: (a: HumanAction) => void }) {
+  return props.action.type === 'questions' ? <QuestionsForm action={props.action} onDone={props.onDone} /> : <SingleRespondForm {...props} />
+}
+
+function SingleRespondForm({ action, canDecide, onDone }: { action: HumanAction; canDecide: boolean; onDone?: (a: HumanAction) => void }) {
   const qc = useQueryClient()
   const [error, setError] = useState('')
   const enforced = useActionApproval(action)

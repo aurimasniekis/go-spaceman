@@ -102,6 +102,12 @@ const (
 	WorktreeStatusUnchecked = "unchecked"
 )
 
+// NestedRepo is a Git repository inside a repository's work tree or one of its worktrees. A relocation does not carry it.
+type NestedRepo struct {
+	Path   string `json:"path" doc:"Relative to the space folder"`
+	WayOut string `json:"way_out" doc:"How to go on without losing anything of it"`
+}
+
 // RepoCheck is one repository in the space folder as the source sees it.
 type RepoCheck struct {
 	Path      string          `json:"path" doc:"Relative to the space folder"`
@@ -115,6 +121,7 @@ type RepoCheck struct {
 	Stashes   int             `json:"stashes"`
 	Detached  int             `json:"detached_unpushed" doc:"Commits reachable only from a detached HEAD"`
 	Worktrees []WorktreeCheck `json:"worktrees"`
+	Nested    []NestedRepo    `json:"nested_repositories,omitempty" doc:"Git repositories inside the work tree or a worktree, which a relocation does not carry"`
 	Error     string          `json:"error,omitempty"`
 }
 
@@ -243,14 +250,15 @@ type RelocateReleasePayload struct {
 
 // PreparedRepo is one materialized repository.
 type PreparedRepo struct {
-	Path      string `json:"path"`
-	Head      string `json:"head,omitempty"`
-	Branch    string `json:"branch,omitempty"`
-	Exported  bool   `json:"exported" doc:"Restored from the exported bundle rather than cloned"`
-	Worktrees int    `json:"worktrees"`
-	Dirty     int    `json:"dirty" doc:"Changed tracked files after restoring"`
-	Untracked int    `json:"untracked"`
-	Stashes   int    `json:"stashes"`
+	Path      string   `json:"path"`
+	Head      string   `json:"head,omitempty"`
+	Branch    string   `json:"branch,omitempty"`
+	Exported  bool     `json:"exported" doc:"Restored from the exported bundle rather than cloned"`
+	Worktrees int      `json:"worktrees"`
+	Dirty     int      `json:"dirty" doc:"Changed tracked files after restoring"`
+	Untracked int      `json:"untracked"`
+	Stashes   int      `json:"stashes"`
+	Warnings  []string `json:"warnings,omitempty" doc:"Problems that did not stop the preparation, such as Git LFS files that could not be downloaded and stay pointers"`
 }
 
 // PreparedMemory is one restored collection.

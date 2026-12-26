@@ -469,12 +469,125 @@ func (q *Queries) ListArmedAccountSwitchesDue(ctx context.Context, arg ListArmed
 	return items, nil
 }
 
+const listRecentRunsOfInstance = `-- name: ListRecentRunsOfInstance :many
+SELECT id, harness, role, launch_json, manifest_json, created_at, created_by FROM runs WHERE space_id = ? AND instance_id = ? ORDER BY created_at DESC, id DESC LIMIT ?
+`
+
+type ListRecentRunsOfInstanceParams struct {
+	SpaceID    string
+	InstanceID string
+	Limit      int64
+}
+
+type ListRecentRunsOfInstanceRow struct {
+	ID           string
+	Harness      string
+	Role         string
+	LaunchJson   string
+	ManifestJson string
+	CreatedAt    int64
+	CreatedBy    string
+}
+
+// An instance's runs, newest first (ADR-0118: where its account came from).
+func (q *Queries) ListRecentRunsOfInstance(ctx context.Context, arg ListRecentRunsOfInstanceParams) ([]ListRecentRunsOfInstanceRow, error) {
+	rows, err := q.db.QueryContext(ctx, listRecentRunsOfInstance, arg.SpaceID, arg.InstanceID, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRecentRunsOfInstanceRow{}
+	for rows.Next() {
+		var i ListRecentRunsOfInstanceRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Harness,
+			&i.Role,
+			&i.LaunchJson,
+			&i.ManifestJson,
+			&i.CreatedAt,
+			&i.CreatedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRunsOfInstanceBefore = `-- name: ListRunsOfInstanceBefore :many
+SELECT id, harness, role, launch_json, manifest_json, created_at, created_by FROM runs WHERE space_id = ?1 AND instance_id = ?2
+  AND (created_at, id) < (CAST(?3 AS INTEGER), CAST(?4 AS TEXT))
+ORDER BY created_at DESC, id DESC LIMIT ?5
+`
+
+type ListRunsOfInstanceBeforeParams struct {
+	SpaceID      string
+	InstanceID   string
+	AfterCreated int64
+	AfterID      string
+	Lim          int64
+}
+
+type ListRunsOfInstanceBeforeRow struct {
+	ID           string
+	Harness      string
+	Role         string
+	LaunchJson   string
+	ManifestJson string
+	CreatedAt    int64
+	CreatedBy    string
+}
+
+// The next page of an instance's runs, newest first, older than (after_created, after_id): homeAccount walks back past
+// one page.
+func (q *Queries) ListRunsOfInstanceBefore(ctx context.Context, arg ListRunsOfInstanceBeforeParams) ([]ListRunsOfInstanceBeforeRow, error) {
+	rows, err := q.db.QueryContext(ctx, listRunsOfInstanceBefore,
+		arg.SpaceID,
+		arg.InstanceID,
+		arg.AfterCreated,
+		arg.AfterID,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRunsOfInstanceBeforeRow{}
+	for rows.Next() {
+		var i ListRunsOfInstanceBeforeRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Harness,
+			&i.Role,
+			&i.LaunchJson,
+			&i.ManifestJson,
+			&i.CreatedAt,
+			&i.CreatedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSwitchBackCandidates = `-- name: ListSwitchBackCandidates :many
-SELECT r.id AS run_id, s.origin_account_id FROM runs r
-JOIN account_switches s ON s.id = (SELECT s2.id FROM account_switches s2 WHERE s2.space_id = r.space_id AND s2.instance_id = r.instance_id
-    AND s2.state NOT IN ('fell_back', 'cancelled') ORDER BY s2.created_at DESC, s2.id DESC LIMIT 1)
+SELECT r.id FROM runs r
 WHERE r.id > ? AND r.observed = 'running' AND r.desired = 'running' AND r.status IN ('idle', 'done') AND r.limit_kind = ''
-  AND s.cause = 'usage_limit' AND s.state IN ('succeeded', 'failed') AND s.origin_account_id <> '' AND s.origin_account_id <> s.to_account_id
+  AND r.kind IN ('control', 'worker', 'diagnostic')
 ORDER BY r.id LIMIT ?
 `
 
@@ -483,26 +596,22 @@ type ListSwitchBackCandidatesParams struct {
 	Limit int64
 }
 
-type ListSwitchBackCandidatesRow struct {
-	RunID           string
-	OriginAccountID string
-}
-
-// Live runs between turns whose instance's newest switch moved it at a usage limit: the runs that may go back to their
-// chain's origin account (ADR-0105), after the run id given, a page at a time. The rest of the decision is made per run.
-func (q *Queries) ListSwitchBackCandidates(ctx context.Context, arg ListSwitchBackCandidatesParams) ([]ListSwitchBackCandidatesRow, error) {
+// Live runs between turns, at no limit of their own, of the kinds a usage limit parks: the runs that may go back to
+// their home account (ADR-0105, ADR-0118), after the run id given, a page at a time. Whether a run's account stands in
+// for another (a usage-limit switch, or failover at its launch) is decided per run.
+func (q *Queries) ListSwitchBackCandidates(ctx context.Context, arg ListSwitchBackCandidatesParams) ([]string, error) {
 	rows, err := q.db.QueryContext(ctx, listSwitchBackCandidates, arg.ID, arg.Limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListSwitchBackCandidatesRow{}
+	items := []string{}
 	for rows.Next() {
-		var i ListSwitchBackCandidatesRow
-		if err := rows.Scan(&i.RunID, &i.OriginAccountID); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		items = append(items, i)
+		items = append(items, id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

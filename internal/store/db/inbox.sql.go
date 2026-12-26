@@ -54,8 +54,49 @@ func (q *Queries) CountInboxByStatus(ctx context.Context, spaceID string) ([]Cou
 	return items, nil
 }
 
+const countOwnInboxByStatus = `-- name: CountOwnInboxByStatus :many
+SELECT status, count(*) AS n FROM inbox_items
+WHERE space_id = ?1 AND source_kind = 'operator' AND source_id = ?2
+  AND source_token_id = ?3 AND source_token_id <> ''
+GROUP BY status
+`
+
+type CountOwnInboxByStatusParams struct {
+	SpaceID string
+	UserID  string
+	TokenID string
+}
+
+type CountOwnInboxByStatusRow struct {
+	Status string
+	N      int64
+}
+
+func (q *Queries) CountOwnInboxByStatus(ctx context.Context, arg CountOwnInboxByStatusParams) ([]CountOwnInboxByStatusRow, error) {
+	rows, err := q.db.QueryContext(ctx, countOwnInboxByStatus, arg.SpaceID, arg.UserID, arg.TokenID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CountOwnInboxByStatusRow{}
+	for rows.Next() {
+		var i CountOwnInboxByStatusRow
+		if err := rows.Scan(&i.Status, &i.N); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getInboxItem = `-- name: GetInboxItem :one
-SELECT id, space_id, source_kind, source_id, source_label, title, content_type, body, payload_ref, correlation_id, dedup_key, trusted_json, subscription_id, urgency, status, status_reason, defer_until, linked_kind, linked_id, received_at, created_by, updated_at, version, notice_deferred, depth FROM inbox_items WHERE id = ?
+SELECT id, space_id, source_kind, source_id, source_label, title, content_type, body, payload_ref, correlation_id, dedup_key, trusted_json, subscription_id, urgency, status, status_reason, defer_until, linked_kind, linked_id, received_at, created_by, updated_at, version, notice_deferred, depth, source_token_id FROM inbox_items WHERE id = ?
 `
 
 func (q *Queries) GetInboxItem(ctx context.Context, id string) (InboxItem, error) {
@@ -87,12 +128,13 @@ func (q *Queries) GetInboxItem(ctx context.Context, id string) (InboxItem, error
 		&i.Version,
 		&i.NoticeDeferred,
 		&i.Depth,
+		&i.SourceTokenID,
 	)
 	return i, err
 }
 
 const getInboxItemByDedup = `-- name: GetInboxItemByDedup :one
-SELECT id, space_id, source_kind, source_id, source_label, title, content_type, body, payload_ref, correlation_id, dedup_key, trusted_json, subscription_id, urgency, status, status_reason, defer_until, linked_kind, linked_id, received_at, created_by, updated_at, version, notice_deferred, depth FROM inbox_items WHERE space_id = ? AND source_kind = ? AND dedup_key = ?
+SELECT id, space_id, source_kind, source_id, source_label, title, content_type, body, payload_ref, correlation_id, dedup_key, trusted_json, subscription_id, urgency, status, status_reason, defer_until, linked_kind, linked_id, received_at, created_by, updated_at, version, notice_deferred, depth, source_token_id FROM inbox_items WHERE space_id = ? AND source_kind = ? AND dedup_key = ?
 `
 
 type GetInboxItemByDedupParams struct {
@@ -130,14 +172,15 @@ func (q *Queries) GetInboxItemByDedup(ctx context.Context, arg GetInboxItemByDed
 		&i.Version,
 		&i.NoticeDeferred,
 		&i.Depth,
+		&i.SourceTokenID,
 	)
 	return i, err
 }
 
 const insertInboxItem = `-- name: InsertInboxItem :execrows
 INSERT INTO inbox_items (id, space_id, source_kind, source_id, source_label, title, content_type, body, payload_ref, correlation_id,
-  dedup_key, trusted_json, subscription_id, urgency, received_at, created_by, updated_at, notice_deferred, depth)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  dedup_key, trusted_json, subscription_id, urgency, received_at, created_by, updated_at, notice_deferred, depth, source_token_id)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT DO NOTHING
 `
 
@@ -161,6 +204,7 @@ type InsertInboxItemParams struct {
 	UpdatedAt      int64
 	NoticeDeferred int64
 	Depth          int64
+	SourceTokenID  string
 }
 
 func (q *Queries) InsertInboxItem(ctx context.Context, arg InsertInboxItemParams) (int64, error) {
@@ -184,6 +228,7 @@ func (q *Queries) InsertInboxItem(ctx context.Context, arg InsertInboxItemParams
 		arg.UpdatedAt,
 		arg.NoticeDeferred,
 		arg.Depth,
+		arg.SourceTokenID,
 	)
 	if err != nil {
 		return 0, err
@@ -192,7 +237,7 @@ func (q *Queries) InsertInboxItem(ctx context.Context, arg InsertInboxItemParams
 }
 
 const listDeferredInboxNotices = `-- name: ListDeferredInboxNotices :many
-SELECT id, space_id, source_kind, source_id, source_label, title, content_type, body, payload_ref, correlation_id, dedup_key, trusted_json, subscription_id, urgency, status, status_reason, defer_until, linked_kind, linked_id, received_at, created_by, updated_at, version, notice_deferred, depth FROM inbox_items WHERE space_id = ? AND notice_deferred = 1 ORDER BY received_at, id LIMIT ?
+SELECT id, space_id, source_kind, source_id, source_label, title, content_type, body, payload_ref, correlation_id, dedup_key, trusted_json, subscription_id, urgency, status, status_reason, defer_until, linked_kind, linked_id, received_at, created_by, updated_at, version, notice_deferred, depth, source_token_id FROM inbox_items WHERE space_id = ? AND notice_deferred = 1 ORDER BY received_at, id LIMIT ?
 `
 
 type ListDeferredInboxNoticesParams struct {
@@ -235,6 +280,7 @@ func (q *Queries) ListDeferredInboxNotices(ctx context.Context, arg ListDeferred
 			&i.Version,
 			&i.NoticeDeferred,
 			&i.Depth,
+			&i.SourceTokenID,
 		); err != nil {
 			return nil, err
 		}
@@ -250,7 +296,7 @@ func (q *Queries) ListDeferredInboxNotices(ctx context.Context, arg ListDeferred
 }
 
 const listInboxItems = `-- name: ListInboxItems :many
-SELECT id, space_id, source_kind, source_id, source_label, title, content_type, body, payload_ref, correlation_id, dedup_key, trusted_json, subscription_id, urgency, status, status_reason, defer_until, linked_kind, linked_id, received_at, created_by, updated_at, version, notice_deferred, depth FROM inbox_items
+SELECT id, space_id, source_kind, source_id, source_label, title, content_type, body, payload_ref, correlation_id, dedup_key, trusted_json, subscription_id, urgency, status, status_reason, defer_until, linked_kind, linked_id, received_at, created_by, updated_at, version, notice_deferred, depth, source_token_id FROM inbox_items
 WHERE space_id = ?1
   AND (?2 = '' OR status = ?2)
   AND (?3 = 0 OR received_at < ?3 OR (received_at = ?3 AND id < ?4))
@@ -307,10 +353,128 @@ func (q *Queries) ListInboxItems(ctx context.Context, arg ListInboxItemsParams) 
 			&i.Version,
 			&i.NoticeDeferred,
 			&i.Depth,
+			&i.SourceTokenID,
 		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOwnInboxItems = `-- name: ListOwnInboxItems :many
+
+SELECT id, space_id, source_kind, source_id, source_label, title, content_type, body, payload_ref, correlation_id, dedup_key, trusted_json, subscription_id, urgency, status, status_reason, defer_until, linked_kind, linked_id, received_at, created_by, updated_at, version, notice_deferred, depth, source_token_id FROM inbox_items
+WHERE space_id = ?1 AND source_kind = 'operator' AND source_id = ?2
+  AND source_token_id = ?3 AND source_token_id <> ''
+  AND (?4 = '' OR status = ?4)
+  AND (?5 = 0 OR received_at < ?5 OR (received_at = ?5 AND id < ?6))
+ORDER BY received_at DESC, id DESC
+LIMIT ?7
+`
+
+type ListOwnInboxItemsParams struct {
+	SpaceID  string
+	UserID   string
+	TokenID  string
+	Status   interface{}
+	BeforeAt interface{}
+	BeforeID string
+	Lim      int64
+}
+
+// Own-item reads (ADR-0117): only the operator items one user filed with one API token. The token ID is never empty
+// here (the API grants the own scope only to API tokens).
+func (q *Queries) ListOwnInboxItems(ctx context.Context, arg ListOwnInboxItemsParams) ([]InboxItem, error) {
+	rows, err := q.db.QueryContext(ctx, listOwnInboxItems,
+		arg.SpaceID,
+		arg.UserID,
+		arg.TokenID,
+		arg.Status,
+		arg.BeforeAt,
+		arg.BeforeID,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []InboxItem{}
+	for rows.Next() {
+		var i InboxItem
+		if err := rows.Scan(
+			&i.ID,
+			&i.SpaceID,
+			&i.SourceKind,
+			&i.SourceID,
+			&i.SourceLabel,
+			&i.Title,
+			&i.ContentType,
+			&i.Body,
+			&i.PayloadRef,
+			&i.CorrelationID,
+			&i.DedupKey,
+			&i.TrustedJson,
+			&i.SubscriptionID,
+			&i.Urgency,
+			&i.Status,
+			&i.StatusReason,
+			&i.DeferUntil,
+			&i.LinkedKind,
+			&i.LinkedID,
+			&i.ReceivedAt,
+			&i.CreatedBy,
+			&i.UpdatedAt,
+			&i.Version,
+			&i.NoticeDeferred,
+			&i.Depth,
+			&i.SourceTokenID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOwnLinkedTaskIDs = `-- name: ListOwnLinkedTaskIDs :many
+SELECT DISTINCT linked_id FROM inbox_items
+WHERE space_id = ?1 AND source_kind = 'operator' AND source_id = ?2
+  AND source_token_id = ?3 AND source_token_id <> '' AND linked_kind = 'task' AND linked_id <> ''
+ORDER BY linked_id
+`
+
+type ListOwnLinkedTaskIDsParams struct {
+	SpaceID string
+	UserID  string
+	TokenID string
+}
+
+func (q *Queries) ListOwnLinkedTaskIDs(ctx context.Context, arg ListOwnLinkedTaskIDsParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listOwnLinkedTaskIDs, arg.SpaceID, arg.UserID, arg.TokenID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var linked_id string
+		if err := rows.Scan(&linked_id); err != nil {
+			return nil, err
+		}
+		items = append(items, linked_id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

@@ -11,7 +11,7 @@ SELECT * FROM human_actions WHERE id = ?;
 SELECT * FROM human_actions WHERE space_id = ? AND dedup_key = ?;
 
 -- name: ListHumanActions :many
-SELECT * FROM human_actions WHERE space_id = ? ORDER BY CASE WHEN status IN ('open', 'in_progress') THEN 0 ELSE 1 END, rank, created_at DESC LIMIT ?;
+SELECT * FROM human_actions WHERE space_id = ? ORDER BY CASE WHEN status IN ('open', 'in_progress') THEN 0 ELSE 1 END, CASE WHEN status IN ('open', 'in_progress') THEN rank ELSE 0 END, created_at DESC, id DESC LIMIT ?;
 
 -- name: ListPendingHumanActions :many
 SELECT * FROM human_actions WHERE status IN ('open', 'in_progress') ORDER BY created_at LIMIT ?;

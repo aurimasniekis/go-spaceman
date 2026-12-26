@@ -14,6 +14,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
 	"github.com/aurimasniekis/go-spaceman/internal/human"
 	"github.com/aurimasniekis/go-spaceman/internal/limits"
+	"github.com/aurimasniekis/go-spaceman/internal/messages"
 	"github.com/aurimasniekis/go-spaceman/internal/obs"
 )
 
@@ -48,6 +49,8 @@ type lifecycle struct {
 	// deferred holds back auto-start per space while the account control would use is held at a usage limit (ADR-0079
 	// decision 7), guarded by startMu.
 	deferred map[string]deferral
+	// parkedLogged is the wait per space that auto-start last logged holding back for, guarded by startMu.
+	parkedLogged map[string]string
 }
 
 // deferral is a space whose control start waits for a usage-limit hold: until its reset or its next probe.
@@ -72,7 +75,11 @@ func (sv *Supervisor) ControlWanted(ctx context.Context, spaceID string) {
 		return
 	}
 	// Control parked at its usage limit comes back through its wait, with its session, at the reset (ADR-0079).
-	if parked, err := sv.fl.ControlParked(ctx, spaceID); err != nil || parked {
+	if w, err := sv.fl.ControlWait(ctx, spaceID); err != nil {
+		sv.log.Warn("read control's usage-limit wait", slog.String("space.id", spaceID), obs.Err(err))
+		return
+	} else if w != nil {
+		sv.logParked(spaceID, w)
 		return
 	}
 	sp, err := sv.fl.GetSpace(ctx, spaceID)
@@ -89,17 +96,21 @@ func (sv *Supervisor) ControlWanted(ctx context.Context, spaceID string) {
 		sv.attention(ctx, spaceID, sp.Name, "control-autostart-limit", fmt.Sprintf("SpaceMan started control %d times in the last %s for waiting work and stopped starting it. Check the last control run's terminal, then launch control again.", n, sv.Window))
 		return
 	}
-	li := fleet.LaunchInput{Kind: agenttools.KindControl, Prompt: autostartPrompt, RequirePoolMember: true}
+	// ReturnHome: a control the last run's account stood in for goes home when it can (ADR-0118).
+	li := fleet.LaunchInput{Kind: agenttools.KindControl, Prompt: autostartPrompt, RequirePoolMember: true, ReturnHome: true}
 	last, err := sv.fl.LatestControlRun(ctx, spaceID)
 	switch {
 	case err == nil:
-		li.Role, li.Harness, li.InstanceID, li.Model, li.Settings = last.Role, last.Harness, last.InstanceID, last.Launch.Model, last.Launch.Settings
+		li.Role, li.Harness, li.InstanceID, li.Model, li.Settings = last.Role, last.Harness, last.InstanceID, last.Launch.ModelOverride, last.Launch.SettingsOverride
 		if li.Role, err = sv.currentRole(ctx, spaceID, li.Role); err != nil {
 			sv.log.Warn("resolve control role", obs.Err(err))
 			return
 		}
 		li.AccountRef, li.Workspace = last.Launch.AccountRef, last.Launch.Workspace
-		li.SessionID = resumable(last)
+		c := sv.continueFrom(ctx, last, false)
+		if li.SessionID = c.session; c.failed != "" {
+			li.Prompt = autostartPrompt + " " + lostNote
+		}
 	case sv.ControlRole != nil:
 		if li.Role, err = sv.ControlRole(ctx, spaceID); err != nil {
 			sv.log.Warn("find control role", obs.Err(err))
@@ -129,11 +140,30 @@ func (sv *Supervisor) ControlWanted(ctx context.Context, spaceID string) {
 			sv.log.Info("control start held: its role's rename waits for the node", slog.String("space.id", spaceID), slog.String("node.id", rp.NodeID))
 			return
 		}
+		if fleet.IsNodeDraining(err) {
+			// A person is draining the node (ADR-0127): the next sweep starts control once the drain is lifted.
+			sv.log.Info("control start held: the node is being drained", slog.String("space.id", spaceID))
+			return
+		}
 		sv.log.Warn("start control", slog.String("space.id", spaceID), obs.Err(err))
 		sv.attention(ctx, spaceID, sp.Name, "control-autostart-refused", "Work is waiting for control, but SpaceMan could not start it: "+err.Error()+". Fix the cause (control role, account, budget), then launch control or wait for the next event.")
 		return
 	}
 	sv.log.Info("control started for waiting work", slog.String("space.id", spaceID), slog.String(obs.FieldRunID, r.ID))
+}
+
+// logParked says once per wait, not on every sweep, that auto-start leaves a parked control to its wait. Callers hold
+// startMu.
+func (sv *Supervisor) logParked(spaceID string, w *fleet.LimitWait) {
+	if sv.parkedLogged[spaceID] == w.ID {
+		return
+	}
+	if sv.parkedLogged == nil {
+		sv.parkedLogged = map[string]string{}
+	}
+	sv.parkedLogged[spaceID] = w.ID
+	sv.log.Info("control not started: it is parked at a usage limit and its wait brings it back", slog.String("space.id", spaceID),
+		slog.String("limit_wait.id", w.ID), slog.Time("resume_at", w.ResumeAt))
 }
 
 // currentRole is the current name of a role read from a past run: the role may have been renamed since (ADR-0093).
@@ -200,20 +230,15 @@ func (sv *Supervisor) OnHoldsCleared(hs []fleet.ClearedHold) {
 			} else if h.GatewayRef != "harbor-pilot" {
 				what = "the space's Harbor Pilot project budget"
 			}
+			who := "An operator cleared"
+			if h.By == fleet.ClearedBySecretRotated {
+				who = "The account's secret was rotated, which cleared"
+			}
 			sv.notify(ctx, h.SpaceID, "usage-limit-cleared:"+h.LimitID, "Usage-limit hold cleared: "+what,
-				fmt.Sprintf("An operator cleared this space's %s usage-limit hold on %s. Launches on it are no longer refused because of it; "+
+				fmt.Sprintf(who+" this space's %s usage-limit hold on %s. Launches on it are no longer refused because of it; "+
 					"a hold another space still has on it would still refuse them (spaceman_runs_list shows runs waiting at a limit).", h.Kind, what))
 		}
 	})
-}
-
-// resumable returns the session a new control run resumes: the last run's, unless it never finished a turn (a session
-// with no turn was never saved, and resuming it fails).
-func resumable(r *fleet.Run) string {
-	if r.Turn == 0 {
-		return ""
-	}
-	return r.SessionID
 }
 
 func (sv *Supervisor) attention(ctx context.Context, spaceID, spaceName, kind, body string) {
@@ -280,6 +305,15 @@ func (sv *Supervisor) armIdle(ctx context.Context, r *fleet.Run) {
 // idleCheck stops a control run that is still idle at the same turn it was armed at. Control stays while an operator
 // has its terminal or something waits for it that it has not been shown (the notifier is about to wake it); the timer
 // starts over then.
+// runSince is when a run started (when it was created if it has not): a response fetched before then and never
+// acknowledged is one the run inherited, and still waits for it.
+func runSince(r *fleet.Run) time.Time {
+	if r.StartedAt != nil {
+		return *r.StartedAt
+	}
+	return r.CreatedAt
+}
+
 func (sv *Supervisor) idleCheck(ctx context.Context, runID string, turn int64) {
 	sv.idleMu.Lock()
 	delete(sv.idle, runID)
@@ -291,7 +325,7 @@ func (sv *Supervisor) idleCheck(ctx context.Context, runID string, turn int64) {
 	if r.Limit != nil {
 		return // at a usage limit since the timer was armed: the clear arms a new one (ADR-0079 decision 3)
 	}
-	waiting, err := sv.msgs.Waiting(ctx, r.SpaceID, r.ID, r.Role, true)
+	waiting, err := sv.msgs.Waiting(ctx, messages.Recipient{SpaceID: r.SpaceID, RunID: r.ID, Role: r.Role, InstanceID: r.InstanceID, Control: true}, runSince(r))
 	if err != nil {
 		sv.log.Warn("check waiting control items", obs.Err(err))
 		return

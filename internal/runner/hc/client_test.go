@@ -46,39 +46,44 @@ func startFake(t *testing.T, handle func(fc *fakeCore, w io.Writer, req map[stri
 		if err != nil {
 			return
 		}
-		defer conn.Close()
-		br := bufio.NewReader(conn)
-		if _, err := br.ReadBytes('\n'); err != nil {
-			return
-		}
-		hello, _ := json.Marshal(map[string]any{"id": 0, "jsonrpc": "2.0", "result": map[string]any{"framed": true, "generation": 1, "version": "0.1.16",
-			"core": map[string]any{"id": "core1", "name": "fake"}}})
-		_, _ = conn.Write(append(hello, '\n'))
-		for {
-			var hdr [9]byte
-			if _, err := io.ReadFull(br, hdr[:]); err != nil {
-				return
-			}
-			ch, kind, n := binary.LittleEndian.Uint32(hdr[:4]), hdr[4], binary.LittleEndian.Uint32(hdr[5:9])
-			data := make([]byte, n)
-			if _, err := io.ReadFull(br, data); err != nil {
-				return
-			}
-			switch {
-			case ch == 0:
-				var req map[string]any
-				_ = json.Unmarshal(data, &req)
-				handle(fc, conn, req)
-			case kind == KindCredit:
-				fc.credits <- binary.LittleEndian.Uint32(data)
-			case kind == KindResize:
-				fc.resizes <- [2]uint16{binary.LittleEndian.Uint16(data[:2]), binary.LittleEndian.Uint16(data[2:])}
-			case kind == KindData:
-				fc.inputs <- data
-			}
-		}
+		fc.serve(conn, "core1", "0.1.16", handle)
 	}()
 	return fc, sock
+}
+
+// serve answers the handshake as the given core and then every request with handle, until the connection ends.
+func (fc *fakeCore) serve(conn net.Conn, coreID, version string, handle func(fc *fakeCore, w io.Writer, req map[string]any)) {
+	defer conn.Close()
+	br := bufio.NewReader(conn)
+	if _, err := br.ReadBytes('\n'); err != nil {
+		return
+	}
+	hello, _ := json.Marshal(map[string]any{"id": 0, "jsonrpc": "2.0", "result": map[string]any{"framed": true, "generation": 1, "version": version,
+		"core": map[string]any{"id": coreID, "name": "fake"}}})
+	_, _ = conn.Write(append(hello, '\n'))
+	for {
+		var hdr [9]byte
+		if _, err := io.ReadFull(br, hdr[:]); err != nil {
+			return
+		}
+		ch, kind, n := binary.LittleEndian.Uint32(hdr[:4]), hdr[4], binary.LittleEndian.Uint32(hdr[5:9])
+		data := make([]byte, n)
+		if _, err := io.ReadFull(br, data); err != nil {
+			return
+		}
+		switch {
+		case ch == 0:
+			var req map[string]any
+			_ = json.Unmarshal(data, &req)
+			handle(fc, conn, req)
+		case kind == KindCredit:
+			fc.credits <- binary.LittleEndian.Uint32(data)
+		case kind == KindResize:
+			fc.resizes <- [2]uint16{binary.LittleEndian.Uint16(data[:2]), binary.LittleEndian.Uint16(data[2:])}
+		case kind == KindData:
+			fc.inputs <- data
+		}
+	}
 }
 
 func writeFrame(w io.Writer, ch uint32, kind byte, data []byte) {
@@ -238,13 +243,13 @@ func TestClientInterruptKillSend(t *testing.T) {
 		t.Fatalf("kill: %+v %v", p, err)
 	}
 	params("terminal.kill")
-	if err := r.Send(ctx, "t3", "you have 1 message", false); err != nil {
+	if err := r.Send(ctx, "t3", "you have 1 message", runner.GateNone); err != nil {
 		t.Fatal(err)
 	}
 	if sp := params("terminal.send"); sp["text"] != "you have 1 message" || sp["if"] != nil {
 		t.Fatalf("send params %v", sp)
 	}
-	if err := r.Send(ctx, "t3", "notice", true); !errors.Is(err, runner.ErrBusy) {
+	if err := r.Send(ctx, "t3", "notice", runner.GateIdle); !errors.Is(err, runner.ErrBusy) {
 		t.Fatalf("idle-gated send to a busy program: %v", err)
 	}
 	if sp := params("terminal.send"); sp["if"] != "idle" {
@@ -291,7 +296,7 @@ func TestClientReadScreenAndKeys(t *testing.T) {
 }
 
 func TestEventDecoding(t *testing.T) {
-	r := &Runner{c: &Client{hello: Hello{Core: Core{ID: "core1"}}}}
+	r := New(&Client{hello: Hello{Core: Core{ID: "core1"}}})
 	ev, ok := r.decodeEvent([]byte(`{"jsonrpc":"2.0","method":"event","params":{"data":{"exit_code":2,"finished_ms":1,"reason":"exited","signal":null},"seq":37,"terminal":"t11","type":"finished"}}`))
 	if !ok || ev.Kind != "finished" || ev.Seq != 37 || ev.TerminalID != "t11" || !strings.Contains(string(ev.Data), `"exit_code":2`) {
 		t.Fatalf("finished event %+v", ev)
@@ -330,18 +335,37 @@ func TestCoreOptionsValidation(t *testing.T) {
 
 // An idle-gated send that herdr-core refuses (status_mismatch: its gate takes only `idle`) is typed ungated when the
 // program, read again, reports done or works only on background tasks after a finished turn (Claude Code's `working`
-// with "… still running", ADR-0100). A program in the middle of a turn stays refused.
+// with "… still running", ADR-0100). A program in the middle of a turn stays refused, unless the send is GateQueued and
+// the program is Claude Code working with no kind: then it is sent with `if: working` (ADR-0110). A dialog, another
+// harness or an unknown status is refused either way.
 func TestSendIdleGateFallback(t *testing.T) {
+	working := map[string]any{"state": "working", "app": "claude-code", "msg": "Reading files"}
 	for _, tc := range []struct {
 		name   string
 		status map[string]any
+		gate   runner.Gate
 		typed  bool
+		second any // the fallback send's `if`
 	}{
-		{"done", map[string]any{"state": "done", "app": "claude-code"}, true},
-		{"background", map[string]any{"state": "working", "app": "claude-code", "msg": "2 shells, 1 monitor still running"}, true},
-		{"working", map[string]any{"state": "working", "app": "claude-code", "msg": "Reading files"}, false},
-		{"working-other-app", map[string]any{"state": "working", "app": "codex", "msg": "1 shell still running"}, false},
-		{"blocked", map[string]any{"state": "blocked", "app": "claude-code", "kind": "permission"}, false},
+		{"done", map[string]any{"state": "done", "app": "claude-code"}, runner.GateIdle, true, nil},
+		{"background", map[string]any{"state": "working", "app": "claude-code", "msg": "2 shells, 1 monitor still running"}, runner.GateIdle, true, nil},
+		{"error", map[string]any{"state": "error", "app": "claude-code", "msg": "API Error: 500"}, runner.GateIdle, true, nil},
+		{"error, other app", map[string]any{"state": "error", "app": "codex"}, runner.GateIdle, false, nil},
+		{"error, no app", map[string]any{"state": "error"}, runner.GateIdle, false, nil},
+		{"queued: error", map[string]any{"state": "error", "app": "claude-code"}, runner.GateQueued, true, nil},
+		{"working", working, runner.GateIdle, false, nil},
+		{"working-other-app", map[string]any{"state": "working", "app": "codex", "msg": "1 shell still running"}, runner.GateIdle, false, nil},
+		{"blocked", map[string]any{"state": "blocked", "app": "claude-code", "kind": "permission"}, runner.GateIdle, false, nil},
+		{"queued: done", map[string]any{"state": "done", "app": "claude-code"}, runner.GateQueued, true, nil},
+		{"queued: background", map[string]any{"state": "working", "app": "claude-code", "msg": "1 shell still running"}, runner.GateQueued, true, nil},
+		{"queued: working", working, runner.GateQueued, true, "working"},
+		{"queued: working, no message", map[string]any{"state": "working", "app": "claude-code"}, runner.GateQueued, true, "working"},
+		{"queued: codex working", map[string]any{"state": "working", "app": "codex"}, runner.GateQueued, false, nil},
+		{"queued: no app", map[string]any{"state": "working"}, runner.GateQueued, false, nil},
+		{"queued: blocked permission", map[string]any{"state": "blocked", "app": "claude-code", "kind": "permission"}, runner.GateQueued, false, nil},
+		{"queued: blocked question", map[string]any{"state": "blocked", "app": "claude-code", "kind": "question"}, runner.GateQueued, false, nil},
+		{"queued: working with a kind", map[string]any{"state": "working", "app": "claude-code", "kind": "auth"}, runner.GateQueued, false, nil},
+		{"queued: no status", nil, runner.GateQueued, false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sends := make(chan map[string]any, 4)
@@ -368,7 +392,7 @@ func TestSendIdleGateFallback(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer c.Close()
-			err = New(c).Send(ctx, "t3", "notice", true)
+			err = New(c).Send(ctx, "t3", "notice", tc.gate)
 			if gated := <-sends; gated["if"] != "idle" {
 				t.Fatalf("first send %v, want idle-gated", gated)
 			}
@@ -381,8 +405,8 @@ func TestSendIdleGateFallback(t *testing.T) {
 			if err != nil {
 				t.Fatalf("send: %v", err)
 			}
-			if ungated := <-sends; ungated["if"] != nil || ungated["text"] != "notice" {
-				t.Fatalf("fallback send %v", ungated)
+			if second := <-sends; second["if"] != tc.second || second["text"] != "notice" {
+				t.Fatalf("fallback send %v, want if %v", second, tc.second)
 			}
 		})
 	}

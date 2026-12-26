@@ -175,7 +175,7 @@ func TestSpacemanMCPExecutorParity(t *testing.T) {
 	if res, isErr := call(adaMCP, "create_space", map[string]any{"body": map[string]any{"slug": "delta", "name": "Delta", "node_id": en.Node.ID}}); isErr || res.Status != 201 {
 		t.Fatalf("second create: %+v", res)
 	}
-	cur, _ := call(adaMCP, "get_space", map[string]any{"space_id": a.ID})
+	cur, _ := call(adaMCP, "get_space", map[string]any{"space_id": a.ID, "view": "advanced"})
 	var sp map[string]any
 	_ = json.Unmarshal(cur.Body, &sp)
 	upd := map[string]any{"name": "Renamed"}

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sync"
 	"time"
 
@@ -123,8 +125,8 @@ func (a *Agent) command(ctx context.Context, c proto.Command) {
 	}
 	if c.Kind != proto.CmdStop {
 		if _, ok := a.lease(c.SpaceID, c.Generation); !ok {
-			a.j.commandDone(ctx, c.CommandID, "rejected", "no valid lease for this space and generation")
-			a.ack(ctx, c, proto.AckRejected, "no valid lease for this space and generation")
+			a.j.commandDone(ctx, c.CommandID, "rejected", proto.RefusedNoLease)
+			a.ack(ctx, c, proto.AckRejected, proto.RefusedNoLease)
 			return
 		}
 	}
@@ -158,35 +160,70 @@ func (a *Agent) command(ctx context.Context, c proto.Command) {
 	case proto.CmdDreamDone:
 		a.handleDreamCommit(ctx, c)
 	case proto.CmdInterrupt:
-		a.ack(ctx, c, proto.AckAccepted, "")
+		// On the session's reader, like input: an interrupt the core can't take now is refused, not kept for later, when it
+		// would stop another turn.
 		if r, err := a.j.getRun(ctx, c.RunID); err == nil && r.TerminalID != "" {
-			_, _ = a.o.Runner.Interrupt(ctx, r.TerminalID)
+			if _, err := a.o.Runner.Interrupt(ctx, r.TerminalID); err != nil {
+				reason := proto.RefusedInterruptFailed
+				switch {
+				case errors.Is(err, runner.ErrUncertain):
+					reason = proto.RefusedInterruptUncertain
+				case errors.Is(err, runner.ErrUnavailable):
+					reason = proto.RefusedInterruptUnreached
+				}
+				a.log.Info("interrupt not delivered", slog.String(obs.FieldRunID, c.RunID), slog.String(proto.RefusalKey, reason), obs.Err(err))
+				a.ack(ctx, c, proto.AckRejected, reason)
+				return
+			}
 		}
+		a.ack(ctx, c, proto.AckAccepted, "")
 	case proto.CmdInput:
 		var p proto.InputPayload
 		_ = json.Unmarshal(c.Payload, &p)
 		r, err := a.j.getRun(ctx, c.RunID)
+		// A refused input is logged with its reason (one of the fixed proto.Refused* texts), never its text (ADR-0119: notices into a working turn).
+		refuse := func(reason string, more ...any) {
+			a.log.Info("input not delivered", append([]any{slog.String(obs.FieldRunID, c.RunID), slog.String(proto.RefusalKey, reason),
+				slog.Bool("force", p.Force), slog.Bool("working", p.Working)}, more...)...)
+			a.ack(ctx, c, proto.AckRejected, reason)
+		}
 		if err != nil || r.TerminalID == "" || ended(r.State) {
-			a.ack(ctx, c, proto.AckRejected, "run is not running")
+			refuse(proto.RefusedNotRunning)
 			return
 		}
 		// Automated input is paused while an operator has taken over the terminal (SM-UI-004).
 		if a.takenOver(c.RunID) {
-			a.ack(ctx, c, proto.AckRejected, "an operator has taken over the terminal; input is paused")
+			refuse(proto.RefusedTakenOver)
 			return
 		}
+		// A program found running at agent start may show a dialog nobody has seen yet: safe input waits, queued at central,
+		// until its screen was read once. Asked before the flag: the first read sets the flag before it ends the wait, so
+		// this order can't miss both.
+		unread := !p.Force && a.dialogUnread(c.RunID)
 		// Safe input never goes into a dialog the run is flagged at (ADR-0102): it would answer it.
 		if !p.Force && a.dialogBlocked(c.RunID) {
-			a.ack(ctx, c, proto.AckRejected, "the program waits at a dialog; input not delivered (safe input)")
+			refuse(proto.RefusedDialog)
+			return
+		}
+		if unread {
+			refuse(proto.RefusedBusy)
 			return
 		}
 		// Under the instance's input gate: a fast-forward of its memory checkout (ADR-0094) finishes first.
-		if err := a.mem.deliverInput(r, func() error { return a.o.Runner.Send(ctx, r.TerminalID, p.Text, !p.Force) }); err != nil {
-			reason := "send failed"
-			if errors.Is(err, runner.ErrBusy) {
-				reason = "the program is busy; input not delivered (safe input)"
+		if err := a.mem.deliverInput(r, func() error { return a.o.Runner.Send(ctx, r.TerminalID, p.Text, inputGate(p)) }); err != nil {
+			reason := proto.RefusedSendFailed
+			switch {
+			case errors.Is(err, runner.ErrBusy):
+				reason = proto.RefusedBusy
+			case errors.Is(err, runner.ErrUncertain):
+				reason = proto.RefusedInputUncertain
+			case errors.Is(err, runner.ErrUnavailable):
+				reason = proto.RefusedInputUnreachable
+			default:
+				refuse(reason, slog.String("cause", sendFailure(err)))
+				return
 			}
-			a.ack(ctx, c, proto.AckRejected, reason)
+			refuse(reason)
 			return
 		}
 		a.ack(ctx, c, proto.AckAccepted, "")
@@ -201,13 +238,20 @@ func (a *Agent) command(ctx context.Context, c proto.Command) {
 func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPayload) {
 	log := a.log.With(slog.String(obs.FieldRunID, c.RunID), slog.String(obs.FieldSpaceID, c.SpaceID))
 	defer a.launchInFlight(c.RunID)()
+	// The cache and role memory report their long waits through the context (launchwait.go).
+	ctx = obs.WithWaitReporter(ctx, launchWaits(log))
 	l, ok := a.lease(c.SpaceID, c.Generation)
 	row := runRow{RunID: c.RunID, SpaceID: c.SpaceID, Generation: c.Generation, Kind: p.Kind, Role: p.Role, Harness: p.Harness, InstanceID: p.InstanceID,
 		TerminalName: RunName(c.RunID), Desired: "running", State: proto.RunPending, SessionID: p.SessionID}
 	// Under the run's lock, so a stop of a run this node had no record of (endUnlaunched) either finishes first (the
 	// insert below is then a no-op and the ended row is read back) or finds this row and leaves it alone.
+	// The instance's lock makes the row and a prune of the instance's folder (instanceprune.go) one after the other: the
+	// prune sees this run, or the folder is gone before the launch creates it again.
+	unlockInstance := a.instanceLock(p.InstanceID)
 	unlockRun := a.runLock(c.RunID)
-	if err := a.j.insertRun(ctx, row); err != nil {
+	err := a.j.insertRun(ctx, row)
+	unlockInstance()
+	if err != nil {
 		unlockRun()
 		log.Error("journal run intent", obs.Err(err))
 		return
@@ -224,7 +268,8 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 		return err == nil && (r.Desired == "stopped" || ended(r.State))
 	}
 	labels := map[string]string{"spaceman.managed": "1", "spaceman.run": c.RunID, "spaceman.space": c.SpaceID}
-	if found, err := a.o.Runner.List(ctx, map[string]string{"spaceman.run": c.RunID}, true); err == nil && len(found) > 0 {
+	found, listErr := a.listCore(ctx, launchCoreWait, map[string]string{"spaceman.run": c.RunID})
+	if listErr == nil && len(found) > 0 {
 		a.adopt(ctx, log, c.RunID, found[0])
 		return
 	}
@@ -306,6 +351,10 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 		fail("no valid lease for this space and generation", nil)
 		return
 	}
+	if errors.Is(listErr, runner.ErrUnavailable) {
+		fail("herdr-core is not reachable", listErr)
+		return
+	}
 	h, err := harness.Get(p.Harness)
 	if err != nil {
 		fail("unknown harness", err)
@@ -346,6 +395,8 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 		}
 		row.State = proto.RunStarting
 		_ = a.j.updateRun(ctx, row)
+		a.preStart.Store(c.RunID, true)
+		defer a.preStart.Delete(c.RunID)
 		unlockStart()
 		a.report(ctx, row)
 		var cancel context.CancelFunc
@@ -379,40 +430,61 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 			return
 		}
 	}
+	space := a.spaceDir(l.Workdir)
+	if p.Worktree != nil && p.Repository != nil && p.Repository.Path == p.Worktree.Repo {
+		// A configured repository is cloned at its first use when its policy allows it (ADR-0044). This happens before
+		// the guard lock is taken: the lock order is guard, then repository, and a launch never waits for the space's
+		// repository lock (a sync, a clone) while it holds the guard lock, which every launch of the space needs.
+		if err := a.ensureRepo(ctx, log, c.RunID, c.SpaceID, space, *p.Repository); err != nil {
+			fail("clone the repository", err)
+			return
+		}
+		if !stillWanted() {
+			return
+		}
+		space = a.spaceDir(l.Workdir)
+	}
 	// The space's guard lock is held until the run is started under the guard, so retiring an idle space's guard
 	// (retireGuard) never ends it under a starting run.
 	if a.beforeEnsureGuard != nil {
 		a.beforeEnsureGuard() // test hook: a stop may land (and retire the guard) here
 	}
 	gl := a.guardLock(c.SpaceID)
-	gl.Lock()
+	lockGuard := func() { a.waitLock(log, stageGuardLock, guardKey(c.SpaceID), "launch of run "+c.RunID, gl.Lock) }
+	unlockGuard := func() {
+		a.setHolder(guardKey(c.SpaceID), "")
+		gl.Unlock()
+	}
+	lockGuard()
 	locked := true
 	defer func() {
 		if locked {
-			gl.Unlock()
+			unlockGuard()
 		}
 	}()
-	guard, err := a.ensureGuard(ctx, c.SpaceID)
+	// Without a helper binary nothing is started or prepared (ADR-0127).
+	helper, err := a.helperBinary()
+	if err != nil {
+		fail("find the helper binary", err)
+		return
+	}
+	// This only fails a launch early that can't have a guard. The run's parent is resolved again right before its start.
+	err = a.awaitCore(ctx, launchCoreWait, func() error { // repeatable: it looks for the guard before it starts one
+		_, err := a.ensureGuard(ctx, c.SpaceID)
+		return err
+	})
 	guardTried = true
 	if err != nil {
 		fail("lease guard unavailable", err)
 		return
 	}
-	space := a.spaceDir(l.Workdir)
 	work := filepath.Join(space, "work")
 	if p.Workspace != "" {
 		work = filepath.Join(space, filepath.Clean("/"+p.Workspace))
 	}
-	if p.Worktree != nil && p.Repository != nil && p.Repository.Path == p.Worktree.Repo {
-		// A configured repository is cloned at its first use when its policy allows it (ADR-0044).
-		if err := a.ensureRepo(ctx, c.SpaceID, space, *p.Repository); err != nil {
-			fail("clone the repository", err)
-			return
-		}
-	}
 	// The worktree is prepared and the run's work folder recorded under the space's worktree lock, so a worktree removal
 	// (ADR-0107) either finishes before this launch looks at the worktree or sees this run using it.
-	unlockWorktrees := a.worktreeLock(c.SpaceID)
+	unlockWorktrees := a.launchWorktreeLock(log, c.SpaceID, c.RunID)
 	if p.Worktree != nil {
 		if a.workBeingRemoved(space, worktreeDir(space, *p.Worktree)) {
 			unlockWorktrees()
@@ -466,7 +538,7 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 	}
 	// The folder was recorded and checked before it was created and resolved; a symlink planted in between could have
 	// pointed it into a worktree a removal has since claimed. Check the final folder and record it, under the lock.
-	unlockWorktrees = a.worktreeLock(c.SpaceID)
+	unlockWorktrees = a.launchWorktreeLock(log, c.SpaceID, c.RunID)
 	if a.workBeingRemoved(space, work) {
 		unlockWorktrees()
 		fail("prepare the work folder", errors.New("a worktree in or around it is being removed; launch again when that is done"))
@@ -526,7 +598,7 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 				return
 			}
 			log.Info("claude code: the version waited for is no longer usable; waiting again", slog.String("version", want.Version), obs.Err(err))
-			gl.Unlock()
+			unlockGuard()
 			locked = false
 			a.stage("unlocked", want)
 			if want, err = a.waitClaude(wctx, waitLimit, requested); err != nil {
@@ -537,15 +609,8 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 			if !stillWanted() {
 				return
 			}
-			gl.Lock()
+			lockGuard()
 			locked = true
-			// The guard may have been retired while the lock was released (no live run in the space).
-			guard, err = a.ensureGuard(ctx, c.SpaceID)
-			guardTried = true
-			if err != nil {
-				fail("lease guard unavailable", err)
-				return
-			}
 		}
 		res := want
 		a.stage("acquired", res)
@@ -565,7 +630,7 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 		log.Info("claude code version resolved", slog.String("requested", res.Requested), slog.String("version", res.Version))
 		bin = res.Path
 	}
-	built, err := h.Build(harness.Context{AgentBinary: a.o.AgentBinary, BridgeSocket: a.o.BridgeSocket, ConfigDir: filepath.Join(space, "instances", p.InstanceID),
+	built, err := h.Build(harness.Context{AgentBinary: helper, BridgeSocket: a.o.BridgeSocket, ConfigDir: filepath.Join(space, "instances", p.InstanceID),
 		SpaceDir: spaceReal, SpaceInstances: spaceInstances(space), WorkDir: work, RunID: c.RunID, SpaceID: c.SpaceID, RunDir: rd, Binary: bin, Payload: p, MemoryDir: memDir, ExtraDirs: dreamMem,
 		AutoMemoryDir: autoMem, SelfUpdate: selfUpdate})
 	if err != nil {
@@ -622,12 +687,15 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 	if err := a.saveDialogLaunch(c.RunID, p.Harness, row.Bin.Version, append([]string{work, memDir}, dreamMem...), built, secretValues); err != nil {
 		log.Warn("dialog watch: save the launch context", obs.Err(err)) // the watch then answers nothing that depends on it
 	}
-	a.rememberRunToken(c.RunID, p.RunToken)
+	if err := a.rememberRunToken(ctx, c.RunID, p.RunToken); err != nil {
+		fail("journal the run token", err)
+		return
+	}
 	if err := writeSecrets(rd, built.SecretEnv, p.RunToken); err != nil {
 		fail("write secret file", err)
 		return
 	}
-	argv := a.wrap(rd, built)
+	argv := a.wrap(helper, rd, built)
 	// The last check before the start, under the run's lock, which stop also takes: a stop either is seen here, or
 	// waits until the program is started and recorded and then stops it.
 	unlock := a.runLock(c.RunID)
@@ -637,25 +705,65 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 		_ = os.Remove(filepath.Join(rd, SecretsFile))
 		return
 	}
+	a.preStart.Delete(c.RunID)
 	row.State, row.SessionID = proto.RunStarting, built.SessionID
 	_ = a.j.updateRun(ctx, row)
+	a.limitStartOffset(ctx, row)
 	a.report(ctx, row)
-	proc, err := a.o.Runner.Start(ctx, runner.Spec{Name: row.TerminalName, Argv: argv, Cwd: work, Env: built.Env, Labels: labels, Parent: guard})
-	if errors.Is(err, runner.ErrNameTaken) {
-		if found, lerr := a.o.Runner.List(ctx, map[string]string{"spaceman.run": c.RunID}, true); lerr == nil && len(found) > 0 {
-			a.notePin(p.HarnessVersion)
-			a.observe(ctx, row, found[0], true)
+	spec := runner.Spec{Name: row.TerminalName, Argv: argv, Cwd: work, Env: built.Env, Labels: labels}
+	var (
+		proc *runner.Process
+		step string
+	)
+	for began := time.Now(); ; {
+		// Resolved before every start: the guard may have ended since the last look (an outage, a retirement while the
+		// guard lock was released), and herdr-core starts a program under a finished parent without an error (S-2).
+		// Nothing would end that run if this agent died (SM-NODE-008).
+		step = "lease guard unavailable"
+		if spec.Parent, err = a.ensureGuard(ctx, c.SpaceID); err == nil {
+			step = "start"
+			proc, err = a.o.Runner.Start(ctx, spec)
+			if errors.Is(err, runner.ErrNameTaken) || errors.Is(err, runner.ErrUncertain) {
+				// The program exists, or the connection to the core was lost with the start under way and it may exist:
+				// its label tells. Only the core can answer, so this waits for an answer without a limit; failing the run
+				// instead could leave its program running unseen.
+				var found []runner.Process
+				lerr := a.answerFromCore(ctx, func() (err error) {
+					found, err = a.o.Runner.List(ctx, map[string]string{"spaceman.run": c.RunID}, true)
+					return err
+				})
+				if lerr != nil {
+					// The agent is stopping. The row stays starting, and the next agent's reconcile finds the program by
+					// its label or marks the run lost.
+					log.Warn("the agent stops before herdr-core said whether the run's program started", obs.Err(lerr))
+					return
+				}
+				if len(found) > 0 {
+					a.notePin(p.HarnessVersion)
+					a.observe(ctx, row, found[0], true)
+					a.checkGuarded(ctx, found[0])
+					return
+				}
+			}
+		}
+		// Not started (never sent, or the core does not have it): start it once the core is back.
+		if !errors.Is(err, runner.ErrUnavailable) || time.Since(began) >= launchCoreWait || !a.pauseForCore(ctx) {
+			break
+		}
+		if !stillWanted() {
+			_ = os.Remove(filepath.Join(rd, SecretsFile))
 			return
 		}
 	}
 	if err != nil {
 		_ = os.Remove(filepath.Join(rd, SecretsFile))
-		fail("start", err)
+		fail(step, err)
 		return
 	}
 	a.notePin(p.HarnessVersion) // only a started run protects its pin from GC (claudePinned)
 	a.launchedRecording(c.RunID)
 	a.observe(ctx, row, *proc, false)
+	a.checkGuarded(ctx, *proc)
 }
 
 // The wait for an adopted program to go after its kill (adopt): tries polls apart. Variables so a test can shorten it.
@@ -682,12 +790,12 @@ func (a *Agent) adopt(ctx context.Context, log *slog.Logger, runID string, found
 	if row.Desired == "stopped" || ended(row.State) {
 		log.Info("launch abandoned: the run was stopped or ended before it was adopted; stopping its program")
 		if found.State == runner.StateLive {
-			if _, err := a.o.Runner.Kill(ctx, found.ID); err != nil {
+			if err := a.killCore(ctx, found.ID); err != nil {
 				log.Warn("kill the program of a stopped run", obs.Err(err))
 			}
 			// Kill may return before the program is gone: wait briefly for it, so the row is not left live.
 			for i := 0; i < adoptKillTries; i++ {
-				p, err := a.o.Runner.Get(ctx, found.ID)
+				p, err := a.getCore(ctx, found.ID)
 				if err == nil {
 					found = *p
 				}
@@ -723,7 +831,7 @@ func (a *Agent) adopt(ctx context.Context, log *slog.Logger, runID string, found
 			// The program may have exited since the last kill-wait read, and the monitor's finished event may have
 			// been dropped before the terminal was recorded: look once more, and do the end work here if it is gone.
 			if atEnd {
-				if again, gerr := a.o.Runner.Get(ctx, found.ID); gerr == nil && again.State == runner.StateFinished {
+				if again, gerr := a.getCore(ctx, found.ID); gerr == nil && again.State == runner.StateFinished {
 					if _, ok := a.endPending.LoadAndDelete(runID); ok {
 						a.runEndHooks(ctx, row, true)
 					}
@@ -736,13 +844,67 @@ func (a *Agent) adopt(ctx context.Context, log *slog.Logger, runID string, found
 		}
 	}
 	a.observe(ctx, row, found, true)
+	a.checkGuarded(ctx, found)
 }
 
-func (a *Agent) wrap(runDir string, l harness.Launch) []string {
+// checkGuarded stops, in the background, the runs whose program is live under a lease guard that is gone. It follows
+// every start and adoption: a guard can end between its resolution and the start, or while herdr-core is away. A guard
+// that is still live after the program started is enough, since herdr-core ends the program when that guard ends later.
+func (a *Agent) checkGuarded(ctx context.Context, programs ...runner.Process) {
+	ctx = context.WithoutCancel(ctx)
+	// When the agent stops before the check is done, the next agent adopts the run and checks it then.
+	a.goTrack(func() {
+		gone := map[string]bool{} // by guard: a space's runs share one
+		for _, p := range programs {
+			if p.State != runner.StateLive || p.Parent == "" {
+				continue
+			}
+			dead, seen := gone[p.Parent]
+			if !seen {
+				g, err := a.askCore(ctx, p.Parent)
+				if err != nil && !errors.Is(err, runner.ErrNotFound) {
+					return // the agent stops
+				}
+				dead = err != nil || g.State != runner.StateLive
+				gone[p.Parent] = dead
+			}
+			if !dead {
+				continue
+			}
+			// A guard is retired after its last run ended, so look at the program again before calling it unguarded.
+			if now, err := a.askCore(ctx, p.ID); err != nil || now.State != runner.StateLive {
+				continue
+			}
+			a.stopUnguarded(ctx, p.Labels["spaceman.run"])
+		}
+	})
+}
+
+// stopUnguarded ends a run whose lease guard is gone and records why.
+func (a *Agent) stopUnguarded(ctx context.Context, runID string) {
+	const reason = "the run's lease guard ended, so nothing would stop the run if the node agent died"
+	unlock := a.runLock(runID)
+	unlockObs := a.observeLock(runID)
+	row, err := a.j.getRun(ctx, runID)
+	live := err == nil && !ended(row.State)
+	if live {
+		row.Error = reason
+		_ = a.j.updateRun(ctx, row)
+	}
+	unlockObs()
+	unlock()
+	if !live {
+		return
+	}
+	a.log.Warn("stopping a run without a lease guard", slog.String(obs.FieldRunID, runID))
+	a.stop(ctx, runID, "kill", 0, reason)
+}
+
+func (a *Agent) wrap(helper, runDir string, l harness.Launch) []string {
 	if a.o.Wrap != nil {
 		return a.o.Wrap(runDir, l)
 	}
-	return append([]string{a.o.AgentBinary, "launch", "--secrets-file", filepath.Join(runDir, SecretsFile), "--"}, l.Argv...)
+	return append([]string{helper, "launch", "--secrets-file", filepath.Join(runDir, SecretsFile), "--"}, l.Argv...)
 }
 
 // observe updates a run from the runner's view of its process.
@@ -764,6 +926,10 @@ func (a *Agent) observe(ctx context.Context, row runRow, p runner.Process, adopt
 			row.State = proto.RunLost
 		}
 	}
+	session := row.SessionID
+	if session == "" && (row.Status != "" || ended(row.State)) {
+		session = a.codexSession(ctx, row) // Codex starts it by itself: known only once the conversation began
+	}
 	// Reading the previous row and writing the new one are one step, so of two concurrent observes (the monitor's and a
 	// stop's) exactly one sees the run end and runs its end work. (Not the run's own lock: a launch and adopt call
 	// observe while holding it.)
@@ -775,12 +941,19 @@ func (a *Agent) observe(ctx context.Context, row runRow, p runner.Process, adopt
 		unlockObs()
 		return
 	}
+	if row.SessionID == "" {
+		row.SessionID = cmp.Or(prev.SessionID, session) // a concurrent observe may have found it first
+	}
 	_ = a.j.updateRun(ctx, row)
 	unlockObs()
 	if row.Status == "working" {
 		a.failureEnded(row.RunID, prev.Status != "working")
 	}
 	a.dialogObserved(ctx, prev, row)
+	if ended(row.State) && !ended(prev.State) && row.Harness == harness.KindClaude {
+		// The limit a run's end reveals is journaled before the ended report goes (limitScanBeforeEnd).
+		a.limitScanBeforeEnd(ctx, row.RunID)
+	}
 	// Read again under limitSend: of two concurrent observes, the one that sends second sends the newer journal state.
 	a.reportCurrent(ctx, row)
 	if p.State == runner.StateLive {
@@ -901,6 +1074,15 @@ func (a *Agent) stop(ctx context.Context, runID, mode string, grace time.Duratio
 		return
 	}
 	if row.TerminalID == "" {
+		if _, waiting := a.preStart.Load(runID); row.State == proto.RunStarting && !waiting {
+			// The start was made and nothing said whether the program runs: a launch gives up its lock in this state only
+			// when the agent stops (or died). Keep the row unended so the next reconcile finds the program or marks the
+			// run lost.
+			_ = a.j.updateRun(ctx, row)
+			unlockObs()
+			unlock()
+			return
+		}
 		row.State, row.Reason = proto.RunExited, "stopped before start"
 		_ = a.j.updateRun(ctx, row)
 		unlockObs()
@@ -916,27 +1098,34 @@ func (a *Agent) stop(ctx context.Context, runID, mode string, grace time.Duratio
 	unlock()
 	a.report(ctx, row)
 	if mode != "kill" {
-		_, _ = a.o.Runner.Interrupt(ctx, row.TerminalID)
+		a.interruptCore(ctx, row.TerminalID)
 		if grace <= 0 {
 			grace = 15 * time.Second
 		}
 		deadline := time.Now().Add(grace)
 		for time.Now().Before(deadline) {
-			p, err := a.o.Runner.Get(ctx, row.TerminalID)
+			p, err := a.getCore(ctx, row.TerminalID)
 			if err != nil || p.State == runner.StateFinished {
 				break
 			}
 			time.Sleep(250 * time.Millisecond)
 		}
 	}
-	if p, err := a.o.Runner.Get(ctx, row.TerminalID); err == nil && p.State == runner.StateLive {
-		if _, err := a.o.Runner.Kill(ctx, row.TerminalID); err != nil {
+	// A core that is away does not end the stop: the program may still run, so the kill waits for the core to come back.
+	p, err := a.getCore(ctx, row.TerminalID)
+	if err == nil && p.State == runner.StateLive {
+		err = a.killCore(ctx, row.TerminalID)
+		if err != nil {
 			a.log.Warn("kill", slog.String(obs.FieldRunID, runID), obs.Err(err))
 		}
 	}
+	if errors.Is(err, runner.ErrUnavailable) {
+		a.log.Warn("the agent stops before herdr-core could end the run; central or the lease guard ends it", slog.String(obs.FieldRunID, runID))
+		return
+	}
 	a.log.Info("run stopped", slog.String(obs.FieldRunID, runID), slog.String("reason", reason))
 	// The finished event (monitor) records the final state; record it here too in case events are delayed.
-	if p, err := a.o.Runner.Get(ctx, row.TerminalID); err == nil {
+	if p, err := a.getCore(ctx, row.TerminalID); err == nil {
 		row, _ = a.j.getRun(ctx, runID)
 		a.observe(ctx, row, *p, false)
 	}
@@ -960,6 +1149,7 @@ func (a *Agent) reconcileDesired(ctx context.Context, rec proto.Reconcile) {
 	for _, d := range rec.Runs {
 		want[d.RunID] = d
 	}
+	a.setDesired(ctx, want)
 	runs, err := a.j.runs(ctx, true)
 	if err != nil {
 		return
@@ -1001,7 +1191,8 @@ func (a *Agent) launchRunning(runID string) bool {
 	return a.launching[runID] > 0
 }
 
-// reconcileRunner re-reads every managed terminal and brings the journal up to date (startup, missed events).
+// reconcileRunner re-reads every managed terminal and brings the journal up to date (startup, missed events). A live run
+// terminal without a live run in the journal is stopped (stopOrphans).
 func (a *Agent) reconcileRunner(ctx context.Context) error {
 	procs, err := a.o.Runner.List(ctx, map[string]string{"spaceman.managed": "1"}, true)
 	if err != nil {
@@ -1017,6 +1208,8 @@ func (a *Agent) reconcileRunner(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var programs []runner.Process
+	defer func() { a.checkGuarded(ctx, programs...) }()
 	for _, r := range runs {
 		p, ok := byRun[r.RunID]
 		if !ok {
@@ -1044,6 +1237,7 @@ func (a *Agent) reconcileRunner(ctx context.Context) error {
 		switch {
 		case ok:
 			a.observe(ctx, r, p, r.TerminalID == "" || r.TerminalID != p.ID)
+			programs = append(programs, p)
 		case r.State == proto.RunPending:
 			// Intent journaled but never started (crash before start): leave it for central's reconcile; a launch
 			// re-delivery is a duplicate, so mark it failed rather than starting it silently. Re-checked and written
@@ -1060,6 +1254,7 @@ func (a *Agent) reconcileRunner(ctx context.Context) error {
 			_ = a.j.updateRun(ctx, fresh)
 			unlockObs()
 			unlock()
+			a.reportCurrent(ctx, fresh) // a core that comes back under a connected agent: no hello follows to tell central
 			a.runEndHooks(ctx, fresh, false)
 		default:
 			unlock := a.runLock(r.RunID)
@@ -1080,16 +1275,29 @@ func (a *Agent) reconcileRunner(ctx context.Context) error {
 			_ = a.j.updateRun(ctx, fresh)
 			unlockObs()
 			unlock()
+			a.reportCurrent(ctx, fresh)
 			a.runEndHooks(ctx, fresh, fresh.TerminalID != "") // a program that ran: its memory flush and final usage still matter
 		}
 	}
+	a.stopOrphans(ctx, procs, runs)
 	return nil
 }
 
-// monitor follows runner events to keep run states and statuses current (no polling).
+// monitor follows runner events to keep run states and statuses current (no polling). A subscription ends with its
+// connection to the core; the next one starts with a snapshot, whose reconcile adopts the runs by their labels, catches up
+// on what happened meanwhile and starts recorders that ended.
 func (a *Agent) monitor(ctx context.Context) {
 	for ctx.Err() == nil {
 		evs, err := a.o.Runner.Subscribe(ctx, map[string]string{"spaceman.managed": "1"})
+		if errors.Is(err, runner.ErrUnavailable) {
+			// The runner logs the outage and reconnects by itself: follow soon after it is back.
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(coreRetry):
+			}
+			continue
+		}
 		if err != nil {
 			a.log.Warn("runner events", obs.Err(err))
 			select {
@@ -1176,6 +1384,14 @@ func (a *Agent) enforce(ctx context.Context) {
 	}
 }
 
+// helperBinary is the executable a run or lease guard started now calls back into.
+func (a *Agent) helperBinary() (string, error) {
+	if a.o.Helper != nil {
+		return a.o.Helper()
+	}
+	return a.o.AgentBinary, nil
+}
+
 // ensureGuard returns the space's live lease-guard terminal, starting it if needed (ADR-0017).
 func (a *Agent) ensureGuard(ctx context.Context, spaceID string) (string, error) {
 	name := GuardName(spaceID)
@@ -1189,7 +1405,11 @@ func (a *Agent) ensureGuard(ctx context.Context, spaceID string) (string, error)
 		}
 		_ = a.o.Runner.Remove(ctx, p.ID)
 	}
-	p, err := a.o.Runner.Start(ctx, runner.Spec{Name: name, Argv: []string{a.o.AgentBinary, "lease-guard", "--lease-file", a.leaseFile(spaceID)},
+	helper, err := a.helperBinary()
+	if err != nil {
+		return "", err
+	}
+	p, err := a.o.Runner.Start(ctx, runner.Spec{Name: name, Argv: []string{helper, "lease-guard", "--lease-file", a.leaseFile(spaceID)},
 		Cwd: a.o.DataDir, Labels: map[string]string{"spaceman.guard": spaceID}})
 	if errors.Is(err, runner.ErrNameTaken) {
 		if found, lerr := a.o.Runner.List(ctx, map[string]string{"spaceman.guard": spaceID}, false); lerr == nil && len(found) > 0 {
@@ -1250,9 +1470,7 @@ func (a *Agent) guardLock(spaceID string) *sync.Mutex {
 // space without runs keeps no process polling its lease file. The guard has nothing left to end, and the next launch
 // starts a new one before its run.
 func (a *Agent) retireGuard(ctx context.Context, spaceID string) {
-	gl := a.guardLock(spaceID)
-	gl.Lock()
-	defer gl.Unlock()
+	defer a.lockHeld(a.guardLock(spaceID), guardKey(spaceID), "guard retirement")()
 	live, err := a.o.Runner.List(ctx, map[string]string{"spaceman.managed": "1", "spaceman.space": spaceID}, false)
 	if err != nil || len(live) > 0 {
 		return
@@ -1344,9 +1562,40 @@ func spaceInstances(space string) []string {
 	}
 	var out []string
 	for _, e := range entries {
-		if e.IsDir() {
+		if _, aside := asideID(e.Name()); e.IsDir() && !aside {
 			out = append(out, e.Name())
 		}
 	}
 	return out
+}
+
+// sendFailure names, for the log, why herdr-core failed an input that proto.RefusedSendFailed reports: a fixed name or the
+// core's own error kind, never its message.
+func sendFailure(err error) string {
+	var core interface{ ErrorKind() string }
+	switch {
+	case errors.Is(err, runner.ErrNotFound):
+		return "terminal_not_found"
+	case errors.Is(err, runner.ErrFinished):
+		return "terminal_finished"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.As(err, &core) && reErrorKind.MatchString(core.ErrorKind()):
+		return "core:" + core.ErrorKind()
+	}
+	return "unknown"
+}
+
+var reErrorKind = regexp.MustCompile(`^[a-z_]{1,40}$`)
+
+// inputGate is how a run.input command is gated: forced input (an operator's) types at once, a notice waits for a
+// program that takes it, and one marked Working may also be queued into a Claude Code turn (ADR-0110).
+func inputGate(p proto.InputPayload) runner.Gate {
+	switch {
+	case p.Force:
+		return runner.GateNone
+	case p.Working:
+		return runner.GateQueued
+	}
+	return runner.GateIdle
 }
