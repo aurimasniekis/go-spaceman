@@ -141,7 +141,7 @@ writes text into a project it covers, and anyone on the internet who can reach t
 | T-73 | Secrets or personal data in payloads reach agents and storage | Pipeline variables, e-mail fields and avatar URLs removed before storage; bodies deleted after processing. Text that people type into comments cannot be cleaned |
 | T-74 | Confidential issues and comments reach agents that should not see them | Off by default, a separate flag per subscription |
 | T-75 | A loop: an agent comments, the event arrives, the agent answers | `exclude_author` and the rate limit. GitLab events carry no SpaceMan depth, so the depth limit does not help |
-| T-76 | A webhook secret leaks, or an agent or a space admin opens or widens an endpoint without cause | Secrets sealed, write-only and rotatable, the old one droppable at once; every write needs step-up (not reachable over MCP or Telegram) and is audited |
+| T-76 | A webhook secret leaks, or an agent or a person without the authority opens or widens an endpoint | Secrets sealed, write-only and rotatable, the old one droppable at once; only installation administrators write sources and grants, with step-up (not reachable over MCP or Telegram), and every write is audited |
 | T-77 | Events are lost unnoticed: central is unreachable, or a proxy answers with a redirect or sign-in page that GitLab counts as success | Commit before 200; a source stays "waiting for the first event" until a verified one arrives; setup is confirmed in SpaceMan, not by GitLab's mark. Loss during an outage remains until someone resends |
 
 ## Telegram bot and Mini App (ADR-0083, SM-TG-001…014)

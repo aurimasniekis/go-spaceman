@@ -261,8 +261,9 @@ Each requirement is a single obligation. Its status lives in `docs/TRACEABILITY.
 
 SM-EVT-021…028 are **planned, not built** (operator addition, §9; design in ADR-0129, Proposed, security-relevant change).
 - SM-EVT-021 **GitLab webhook sources.** GitLab events are received by webhook, without NATS, through sources owned by the
-  installation (managed by installation administrators) or by one space (managed by its admins, invisible to other spaces).
-  Creating or changing a source or a grant needs step-up. Pulse connections stay as they are.
+  installation or by one space. Only installation administrators create, change, rotate or delete a source or a grant,
+  each time with step-up. A space sees its own source, status and deliveries read-only, never the secret; other spaces
+  don't see it. Pulse connections stay as they are.
 - SM-EVT-022 **Space boundary.** An installation source reaches a space only through a grant naming projects or groups,
   matched by whole path segments without regard to case, checked at subscription, assignment and processing, failing closed.
   An event outside a grant leaves no trace in the space; unmatched events are shown to installation administrators only.
@@ -279,7 +280,7 @@ SM-EVT-021…028 are **planned, not built** (operator addition, §9; design in A
   bounded overlap or dropped at once.
 - SM-EVT-027 **Management.** Sources, grants, rotation and recent deliveries and refusals are available through the API, CLI,
   UI and Terraform, audited, with metrics of bounded labels and built-in GitLab templates.
-- SM-EVT-028 **GitLab waits** (after the first release). An agent can wait for a GitLab pipeline or merge request its space
+- SM-EVT-028 **GitLab waits** (part of the first release). An agent can wait for a GitLab pipeline or merge request its space
   receives, including a success that a subscription's filters drop.
 
 ### SM-QUEUE — Execution queue and preemption
@@ -662,5 +663,5 @@ procedure, requirement traceability. No unsupported production-readiness claims.
 | 2026-11-13 | A native Telegram bot and Mini App: a linked person handles spaces, inbox, queue and "needs you" from Telegram as their own SpaceMan user, never wider and never step-up; notifications without fan-out; the Mini App on its own cookieless host; every setting through the API and Terraform, the token write-only; digests in each user's own timezone. Design in ADR-0083 (Proposed, security-relevant change; operator answers 2026-11-14). | SM-TG-001…014 |
 | 2026-11-15 | Account switching: a usage limit moves a run to another account of its pool (the same session, resumed) unless the reset is near (then the run waits); per-run usage logged per account, role and space; a launch-time headroom gate, off by default. Design in ADR-0090 (Accepted, security-relevant change; operator answers 2026-11-15). | SM-ACCT-003 (amended), SM-ACCT-007, SM-RUN-007, SM-OBS-007 |
 | 2026-11-19 | Interactive dialogs on a run's terminal: known startup dialogs are answered from a registry, unknown ones flag the run `blocked_on_dialog`, notify control and the operators and publish `run.dialog_detected`; permission, tool-approval and login dialogs are never answered. | SM-RUN-002 (amended, ADR-0102) |
-| 2026-12-26 | GitLab events by webhook, without NATS, for the whole installation or one space. **Planned, not built.** Design in ADR-0129 (Proposed, security-relevant change; operator answers open). | SM-EVT-021…028 (new) |
 | 2026-11-20 | Operator UI batch for v0.1.16: a cross-space Usage page with account windows, an itemised Attention list, Overview with usage, and the Configuration, Integrations and Access settings as tabbed hubs (existing URLs kept). Design in ADR-0103 (Accepted). | SM-UI-008, SM-UI-009, SM-UI-010 (new); SM-UI-003 (evidence changes, ADR-0103) |
+| 2026-12-26 | GitLab events by webhook, without NATS, for the whole installation or one space. **Planned, not built.** Design in ADR-0129 (Proposed, security-relevant change; operator answers 2026-12-26). | SM-EVT-021…028 (new) |
