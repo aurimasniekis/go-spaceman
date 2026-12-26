@@ -32,6 +32,21 @@ describe('gantt charts with excluded dates', () => {
     expect(performance.now() - start).toBeLessThan(10_000)
   })
 
+  // Mermaid works the dates out again on every ask, with the ones of the ask before: E's late end, then A's, then each D's.
+  it('asks for the tasks once', async () => {
+    const source = gantt(
+      iso,
+      'excludes 1900-01-01',
+      'C :c, 2000-01-01, 1d',
+      'A :a, after c e, 1d',
+      ...Array.from({ length: 5 }, (_, i) => `D${i} :d${i}, 2000-01-01, until a`),
+      'E :e, 2000-01-01, 9999-01-01',
+    )
+    const start = performance.now()
+    await expect(renderMermaid(source, 'light')).resolves.toContain('<svg')
+    expect(performance.now() - start).toBeLessThan(5_000)
+  }, 120_000)
+
   it('refuses a long date format', async () => {
     await expect(renderMermaid(gantt('dateFormat ' + 'YYYY-'.repeat(20), 'A :a, 2000, 1d'), 'light')).rejects.toThrow('date format is longer than 64')
   })

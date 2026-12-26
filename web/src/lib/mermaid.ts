@@ -139,12 +139,13 @@ function checkValues(roots: [key: string, value: unknown][]) {
 /**
  * What a parsed diagram holds: its fields and what its getters return, called without arguments (some types keep their
  * values in the module and have getters only). A getter that needs an argument may throw; it returns one of the values
- * another getter lists.
+ * another getter lists. What is known already is taken as it is, and its getter is not called.
  */
-function parsedValues(db: object): [string, unknown][] {
+function parsedValues(db: object, known: Map<string, unknown>): [string, unknown][] {
   const names = new Set<string>()
   for (let o = db; o && o !== Object.prototype; o = Object.getPrototypeOf(o) as object) for (const k of Object.getOwnPropertyNames(o)) names.add(k)
   return Array.from(names, (name): [string, unknown] => {
+    if (known.has(name)) return [name, known.get(name)]
     const value = (db as Record<string, unknown>)[name]
     if (typeof value !== 'function') return [name, value]
     if (!name.startsWith('get')) return [name, undefined]
@@ -252,8 +253,10 @@ interface Gantt {
  * excluded one. It does that when the tasks are first asked for, not while it parses, and the days follow from
  * dependencies and the date format, not only from the text: so ask for them here, and stop the walk at the limit. Every
  * walked day looks itself up in the chart's included dates (once or twice), which is where the days are counted.
+ * Returns the tasks: mermaid works the dates out again on each ask, from those of the ask before, which can take far
+ * longer, so they are asked for only here.
  */
-function checkGantt(db: Gantt) {
+function checkGantt(db: Gantt): unknown {
   // Each day is also written out in the date format.
   if (db.getDateFormat().length > MARKDOWN_LIMITS.diagramGanttDateFormat) {
     throw new Error(`The diagram's date format is longer than ${MARKDOWN_LIMITS.diagramGanttDateFormat} characters.`)
@@ -267,7 +270,7 @@ function checkGantt(db: Gantt) {
     return included.indexOf(date) >= 0
   }
   try {
-    db.getTasks()
+    return db.getTasks()
   } finally {
     Reflect.deleteProperty(included, 'includes')
   }
@@ -324,14 +327,14 @@ async function checkFeatures(source: string): Promise<void> {
   const diagram = await mermaid.mermaidAPI.getDiagramFromText(source)
   const db = diagram.db as ParsedDiagram
   checkNesting(parsedNesting(db))
-  // Before anything else asks for the tasks.
-  if (diagram.type === 'gantt') checkGantt(diagram.db as unknown as Gantt)
+  const known = new Map<string, unknown>()
+  if (diagram.type === 'gantt') known.set('getTasks', checkGantt(diagram.db as unknown as Gantt))
   if ((db.getPacket?.().length ?? 0) > MARKDOWN_LIMITS.diagramPacketRows) {
     throw new Error(`The diagram has more than ${MARKDOWN_LIMITS.diagramPacketRows} packet rows.`)
   }
   // Event modeling data is cut up and re-wrapped as HTML after mermaid sanitized it: no markup there at all.
   if (diagram.type === 'eventmodeling' && diagram.text.includes('<')) throw new Error('"<" is not supported in event modeling diagrams here.')
-  checkValues([['text', diagram.text], ['config', config], ...parsedValues(db)])
+  checkValues([['text', diagram.text], ['config', config], ...parsedValues(db, known)])
   if (Array.from(db.getVertices?.().values() ?? []).some((v) => v.img)) throw new Error('Image shapes are not supported in diagrams here.')
   // An icon starting with @ names a symbol of the diagram itself.
   const actors = Array.from(db.getActors?.().values() ?? [])
