@@ -1,7 +1,7 @@
 # Publishing SpaceMan events
 
 SpaceMan can publish its own lifecycle events to [Pulse](https://github.com/aurimasniekis/go-pulse): runs launching
-and ending, tasks changing state, inbox items arriving, human actions and approvals being decided, memory and knowledge
+and ending, tasks changing state, inbox items arriving and changing status, human actions and approvals being decided, memory and knowledge
 bases changing. Other systems subscribe to them like any Pulse event. Publishing is separate from
 [receiving events](/guide/events) and is **off by default**.
 
@@ -89,6 +89,7 @@ in a way that is not purely additive gets a new type version (`.v2`).
 | `evt.spaceman.queue.task.created` | `spaceman.queue.task_created.v1` | `space_id`, `task_id`, `parent_id`, `kind`, `priority`, `assignee_role`, `origin_kind`, `origin_id`, `status` |
 | `evt.spaceman.queue.task.status_changed` | `spaceman.queue.task_status_changed.v1` | the task fields, `from`, `to`, `preempted` |
 | `evt.spaceman.inbox.item.created` | `spaceman.inbox.item_created.v1` | `space_id`, `item_id`, `source_kind`, `source_id`, `subscription_id`, `urgency` |
+| `evt.spaceman.inbox.item.status_changed` | `spaceman.inbox.item_status_changed.v1` | `space_id`, `item_id`, `from`, `to` (`new`, `in_progress`, `deferred`, `rejected`, `done`), `linked_kind`, `linked_id` (the item's link after the change; absent without one, or when it is not a plain identifier), `correlation_id` (the item's correlation, else its `item_id`). Once per change of status, however it was made: by a person, a token, control, a task created from the item or a cross-space request. A change of only the reason, deferral time or link publishes nothing |
 | `evt.spaceman.human.action.created` | `spaceman.human.action_created.v1` | `space_id`, `action_id`, `type`, `type_slug`, `type_version`, `status`, `priority`, `requester_kind`, `task_id`, `blocks_task`, `follow_up_of` |
 | `evt.spaceman.human.action.resolved` | `spaceman.human.action_resolved.v1` | the action fields and `outcome` |
 | `evt.spaceman.human.action.cancelled` | `spaceman.human.action_cancelled.v1` | the action fields |
