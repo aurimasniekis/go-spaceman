@@ -14,7 +14,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   folder with files, or a submodule's repository still kept in its Git folder) is not removed (`untracked`), and a
   repository or worktree like that shows the reason in the repository report and blocks a relocation. So does a worktree
   whose folder is gone or taken by something else while git still keeps its submodule's repository; there the way on is to
-  move the kept `modules` folder out of the space, which deletes nothing. A repository whose
+  move the kept `modules` folder out of the space, which deletes nothing; where the worktree's folder is still there, the
+  reason says to copy the submodules' files first, because git can't read them in that folder afterwards. A repository whose
   submodules were never checked out works as before. The reason says how to go on; see "Submodules" in the repositories guide. Upgrade the node agent.
 
 ### Fixed
@@ -31,7 +32,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   export refuses it too. The same goes for a clone, or another repository's worktree, in the folder of a worktree that was
   deleted without `git worktree remove`: it was taken for that worktree. The reason has the command that moves a
   self-contained repository to a folder of its own. Where a move could cut a worktree off from its repository, there is no
-  such command: the reason names the worktrees and repositories found and says how to save their work first. The advice to
+  such command: the reason names the worktrees and repositories found and says how to save their work first, also commits
+  on no branch and needed ignored files, and, when a folder holds more files than SpaceMan looks through, the limit. A
+  worktree folder in the space that no repository lists is no longer said to belong to a repository outside it. The advice to
   run `git worktree repair` is now given only while every other worktree of the repository is at its folder, because git
   can otherwise take over another repository's worktree. Upgrade the central server and the node agent.
   [Relocation](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/relocation.md).

@@ -171,6 +171,8 @@ func (g *projectGit) goneSubmodules(ctx context.Context, dir string) error {
 		return &submoduleError{"git keeps a submodule's repository of a worktree in " + shownPath(kept) +
 			", which may hold commits that exist nowhere else, but " + why +
 			". If the worktree was only moved, move it back" + repair + "." +
+			" If the worktree's folder is still there, first copy the files of its submodules elsewhere: after the next step git" +
+			" can't read them there (\"git submodule deinit --all\" fails), and with --force it deletes the uncommitted ones." +
 			" Otherwise move that folder out of the space (\"mv " + shownPath(kept) + " <a new folder outside the space>\")." +
 			" Nothing is deleted: each submodule's repository stays readable there (\"git --git-dir=<that folder>/<submodule> --work-tree=.\")." +
 			" A relocation does not carry the gone worktree's own staged changes"}

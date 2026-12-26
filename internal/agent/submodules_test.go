@@ -546,7 +546,8 @@ func TestGoneWorktreeWithSubmodule(t *testing.T) {
 			if want == "" {
 				want = "'" + e.wt + "'"
 			}
-			for _, want := range []string{want, "worktree repair", "mv '" + e.adm + "/modules' "} {
+			for _, want := range []string{want, "worktree repair", "mv '" + e.adm + "/modules' ",
+				"first copy the files of its submodules", "deletes the uncommitted ones"} {
 				if !strings.Contains(rc.Error, want) {
 					t.Fatalf("the reason must have %q: %q", want, rc.Error)
 				}
@@ -566,7 +567,7 @@ func TestGoneWorktreeWithSubmodule(t *testing.T) {
 			// The way out, as printed: the folder is moved out of the space, and nothing of it is lost.
 			moved := filepath.Join(t.TempDir(), "kept")
 			sh(t, e.repo, printedMove(t, rc.Error, moved))
-			if got := gitRun(t, e.repo, "--git-dir="+moved+"/lib", "--work-tree=.", "log", "-1", "--format=%H"); got != e.commit {
+			if got := gitRun(t, e.repo, append(printedRead(t, rc.Error, moved+"/lib"), "log", "-1", "--format=%H")...); got != e.commit {
 				t.Fatalf("the moved repository lacks the commit: %s", got)
 			}
 			// A full export is the slow part, so the cases that only rewrite git's gitdir file stop at the inspection.
@@ -603,6 +604,22 @@ func printedMove(t *testing.T, reason, to string) string {
 	return "mv " + from + " '" + to + "'"
 }
 
+// printedRead is the arguments of the "git" command of a reason that reads a kept repository, for the one now at dir.
+func printedRead(t *testing.T, reason, dir string) []string {
+	t.Helper()
+	_, rest, _ := strings.Cut(reason, `readable there ("git `)
+	cmd, _, ok := strings.Cut(rest, `")`)
+	if !ok || !strings.Contains(cmd, "<that folder>/<submodule>") {
+		t.Fatalf("no read command: %q", reason)
+	}
+	// The placeholder has a space, and dir may have one: split first, with a word in the placeholder's place.
+	args := strings.Fields(strings.Replace(cmd, "<that folder>/<submodule>", "KEPT", 1))
+	for i := range args {
+		args[i] = strings.Replace(args[i], "KEPT", dir, 1)
+	}
+	return args
+}
+
 // Moving the kept folder away loses nothing of the submodule's repository: stashes, staged changes and unpushed commits.
 func TestGoneWorktreeKeptFolderMovedAway(t *testing.T) {
 	e := newUnpushedSub(t)
@@ -617,9 +634,11 @@ func TestGoneWorktreeKeptFolderMovedAway(t *testing.T) {
 	e.deleteFolder(t)
 
 	moved := filepath.Join(t.TempDir(), "kept")
-	sh(t, e.repo, printedMove(t, e.g.inspectRepo(context.Background(), e.space, "repos/api").Error, moved))
+	reason := e.g.inspectRepo(context.Background(), e.space, "repos/api").Error
+	sh(t, e.repo, printedMove(t, reason, moved))
+	read := printedRead(t, reason, moved+"/lib")
 	kept := func(args ...string) string {
-		return gitRun(t, e.repo, append([]string{"--git-dir=" + moved + "/lib", "--work-tree=."}, args...)...)
+		return gitRun(t, e.repo, append(slices.Clone(read), args...)...)
 	}
 	if got := kept("stash", "list", "--format=%H %gs"); got != stashes || strings.Count(got, "\n") != 1 {
 		t.Fatalf("stashes: %q, want %q", got, stashes)
@@ -755,6 +774,24 @@ func TestGoneSubmodulesUnreadableLink(t *testing.T) {
 	var serr *submoduleError
 	if err := e.g.goneSubmodules(context.Background(), e.repo); !errors.As(err, &serr) {
 		t.Fatalf("not refused: %v", err)
+	}
+}
+
+// A worktree folder in the space that no repository lists, here because the gitdir file has a character git does not
+// trim, is not said to belong to a repository outside the space.
+func TestUnlistedWorktreeFolderInSpace(t *testing.T) {
+	e := newUnpushedSub(t)
+	e.gitdir(t, e.wt+"/.git\v\n")
+	_, _, _, errs := e.g.inspectSpace(context.Background(), e.space)
+	got := strings.Join(errs, "\n")
+	for _, want := range []string{"worktrees/sub has a .git file", "in the space folder", "no repository's report lists",
+		"has to name this folder's .git file"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("the error must have %q: %q", want, got)
+		}
+	}
+	if strings.Contains(got, "outside the space folder") {
+		t.Fatalf("wrong wording: %q", got)
 	}
 }
 
