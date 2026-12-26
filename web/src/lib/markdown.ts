@@ -52,6 +52,17 @@ export const MARKDOWN_LIMITS = {
    */
   diagramStatements: 500,
   /**
+   * Blocks and spaces of one block diagram (about 5 ms of layout per block and 2 ms per space in Chromium; "space:N" and
+   * many blocks on one line stay short).
+   */
+  diagramBlocks: 200,
+  /** Rows of one packet diagram (one short field can span thousands). */
+  diagramPacketRows: 512,
+  /** Days a gantt chart with excluded dates may make mermaid walk, one by one (about 14 µs each). */
+  diagramGanttDays: 36_500,
+  /** Characters of a gantt chart's date format: mermaid writes every walked day in it. */
+  diagramGanttDateFormat: 64,
+  /**
    * Levels of nesting (blocks, groups, subgraphs, loops, composite states): layout work grows with them too. Up to this
    * many, every diagram type draws in under 0.1 seconds more than a flat one in Chromium; ordinary diagrams nest two or
    * three.

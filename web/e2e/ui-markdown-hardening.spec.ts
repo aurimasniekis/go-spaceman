@@ -97,6 +97,27 @@ const nested = [
   `block-beta\n${Array.from({ length: 11 }, (_, i) => `block b${i}["\nend\n"]`).join('\n')}\n${'end\n'.repeat(11)}`,
 ]
 
+/** Diagrams with more to draw than allowed, and the reason shown. */
+const large: [string, string][] = [
+  ['block-beta\n a space:20000 b', 'more than 200 blocks and spaces'],
+  ['block-beta\n a ' + 'space:100 '.repeat(3), 'more than 200 blocks and spaces'],
+  ['block-beta\n ' + Array.from({ length: 201 }, (_, i) => `n${i}`).join(' '), 'more than 200 blocks and spaces'],
+  ['packet-beta\n 0-1000000: "a"', 'more than 512 packet rows'],
+  [['gantt', ' dateFormat YYYY-MM-DD', ' excludes weekends', ...Array.from({ length: 10 }, (_, i) => ` t${i} :a${i}, 2000-01-01, 6000d`)].join('\n'), 'more than 36500 days'],
+  ['gantt\n dateFormat YYYY-MM-DD\n excludes 1900-01-01\n B :b, 9999-01-01, 1d\n A :a, 1000-01-01, until b', 'more than 36500 days'],
+  ['gantt\n dateFormat YYYY/MM/DD\n excludes 1900-01-01\n A :a, 1000/01/01, 9999/01/01', 'more than 36500 days'],
+  [['gantt', ' dateFormat YYYY-MM-DD', ' excludes monday,tuesday,wednesday,thursday,friday,saturday,sunday', ' includes 2026-12-01', ...Array.from({ length: 40 }, (_, i) => ` t${i} :a${i}, 2000-01-01, 1d`)].join('\n'), 'more than 36500 days'],
+  ['eventmodeling\ntf 01 evt Start \`json\`{ "a": "<b>" }', '"<" is not supported'],
+]
+const largest = [
+  'block-beta\n columns 3\n a space:2 b:2 c space:190',
+  'packet-beta\n 0-15: "Source Port"\n 16-31: "Destination Port"',
+  'gantt\n dateFormat YYYY-MM-DD\n excludes weekends\n Design :d, 2026-01-05, 30d\n Build :after d, 12w',
+  'gantt\n dateFormat YYYY-MM-DD\n excludes weekends\n Deploy build 12345678d :a, 2026-01-05, 2d\n Retention policy 100y records :after a, 3d',
+  'eventmodeling\ntf 01 ui CartUI\ntf 02 cmd AddItem \`json\`{ "quantity": 1 }\ntf 03 evt ItemAdded',
+  'sequenceDiagram\n participant A\n links A: {"color": "https://example.com/a_(b)"}\n A->>A: x',
+]
+
 /** Opens an item with the diagrams, draws each and returns their figures and the probes requested meanwhile. */
 async function draw(browser: Browser, name: string, sources: string[]) {
   const { base, state, sp, item } = await seedItem(browser, name, 'Diagram hardening', () =>
@@ -148,6 +169,16 @@ test('a style that names a resource is refused wherever it stands', async ({ bro
     }
     await ctx.close()
   }
+})
+
+test('a diagram with too much to draw shows its source and the reason', async ({ browser }) => {
+  test.setTimeout(120_000)
+  const { ctx, figs } = await draw(browser, 'large', [...largest, ...large.map(([src]) => src)])
+  for (let i = 0; i < largest.length; i++) await expect(figs.nth(i), `diagram ${i}`).toHaveAttribute('data-state', 'rendered')
+  for (const [i, [, reason]] of large.entries()) {
+    await expect(figs.nth(largest.length + i).getByRole('status')).toContainText(reason)
+  }
+  await ctx.close()
 })
 
 test('ordinary diagrams draw, and nesting has a limit', async ({ browser }) => {

@@ -57,6 +57,59 @@ describe('mermaid', () => {
     expect(order).toEqual(['r1', 'turn', 'r2'])
   })
 
+  it('refuses too many block spaces before mermaid reads them, in one number or many', async () => {
+    for (const src of [
+      'block-beta\n a space:201 b',
+      'block-beta\n a space:2000000000',
+      'block\n a ' + 'space:21 '.repeat(10),
+      // Mermaid removes directives and comment lines, which may split a number.
+      'block-beta\n a space:2%%{x:y}%%000',
+      '%% note\n%%{init: {}}%%\nblock-beta\n a space:201',
+    ]) {
+      await expect(renderMermaid(src, 'light'), src).rejects.toThrow('more than 200 blocks and spaces')
+    }
+    expect(m.parse).not.toHaveBeenCalled()
+
+    m.render.mockResolvedValue({ svg: '<svg></svg>' })
+    await expect(renderMermaid('block-beta\n columns 3\n a space:2 b:3 space:198', 'light')).resolves.toContain('<svg')
+    await expect(renderMermaid('flowchart LR\n A["disk space:4096 MB"]', 'light')).resolves.toContain('<svg')
+  })
+
+  it('refuses too many parsed blocks and packet rows', async () => {
+    const parsed = (db: object) => m.mermaidAPI.getDiagramFromText.mockImplementation(async (text: string) => ({ db, text }))
+    const blocks = (n: number) => Array.from({ length: n }, () => ({}))
+    m.render.mockResolvedValue({ svg: '<svg></svg>' })
+
+    parsed({ getBlocks: () => [...blocks(100), { children: blocks(100) }] })
+    await expect(renderMermaid('block-beta\n a', 'light')).rejects.toThrow('more than 200 blocks and spaces')
+    parsed({ getBlocks: () => [...blocks(99), { children: blocks(100) }] })
+    await expect(renderMermaid('block-beta\n a', 'light')).resolves.toContain('<svg')
+
+    parsed({ getPacket: () => blocks(513) })
+    await expect(renderMermaid('packet-beta\n 0-100000: "a"', 'light')).rejects.toThrow('more than 512 packet rows')
+    parsed({ getPacket: () => blocks(512) })
+    await expect(renderMermaid('packet-beta\n 0-31: "a"', 'light')).resolves.toContain('<svg')
+
+  })
+
+  it('refuses "<" in event modeling, whose text mermaid rewrites after sanitizing it', async () => {
+    m.mermaidAPI.getDiagramFromText.mockImplementation(async (text: string) => ({ db: {}, text, type: 'eventmodeling' }))
+    m.render.mockResolvedValue({ svg: '<svg></svg>' })
+    await expect(renderMermaid('eventmodeling\ntf 01 ui A `json`{ "a": "<b>" }', 'light')).rejects.toThrow('"<" is not supported')
+    expect(m.render).not.toHaveBeenCalled()
+    await expect(renderMermaid('eventmodeling\ntf 01 ui A `json`{ "a": 1 }', 'light')).resolves.toContain('<svg')
+  })
+
+  it("takes a link's title for a title, not for the name of a style", async () => {
+    const actors = (links: object) => ({ getActors: () => new Map([['A', { links }]]) })
+    m.mermaidAPI.getDiagramFromText.mockImplementation(async (text: string) => ({ db: actors({ color: 'https://example.com/a_(b)' }), text }))
+    m.render.mockResolvedValue({ svg: '<svg></svg>' })
+    await expect(renderMermaid('sequenceDiagram\n link A: color @ https://example.com/', 'light')).resolves.toContain('<svg')
+    // An address that names a resource is still refused.
+    m.mermaidAPI.getDiagramFromText.mockImplementation(async (text: string) => ({ db: actors({ color: 'url(x)' }), text }))
+    await expect(renderMermaid('sequenceDiagram\n link A: color @ x', 'light')).rejects.toThrow('load a resource')
+  })
+
   it('rejects oversized sources without calling mermaid', async () => {
     await expect(renderMermaid('graph TD\n' + 'A-->B\n'.repeat(5000), 'light')).rejects.toThrow(/longer than 10000/)
     // 4,000 bare node IDs fit in 10,000 characters but took 7 seconds: the statement count is capped too.
