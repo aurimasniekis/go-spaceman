@@ -127,9 +127,11 @@ export function MarkdownView({ source, spaceId, resolveAttachment }: { source: s
     setDiagrams((prev) => (prev.length || found.length ? found : prev))
     // A link to one of this body's headings or footnotes (opened in a new tab, or the page reloaded): the body renders
     // after the browser looked for the target, so scroll to it now.
-    const target = safeDecode(window.location.hash.slice(1))
+    // Percent-encoded footnote IDs match the address as it is, others once decoded. Only the page's first element with the
+    // ID counts: two views of the same body share a prefix until the second one has its own.
+    const target = window.location.hash.slice(1)
     if (!scrolled.current && target.startsWith(idPrefix)) {
-      const el = root.ownerDocument.getElementById(target)
+      const el = root.ownerDocument.getElementById(target) ?? root.ownerDocument.getElementById(safeDecode(target))
       if (el && root.contains(el)) {
         scrolled.current = true
         el.scrollIntoView?.()
