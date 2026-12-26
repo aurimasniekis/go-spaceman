@@ -227,8 +227,14 @@ FROM run_credentials c JOIN runs r ON r.id = c.run_id WHERE c.mac = ?;
 -- name: RevokeRunCredentials :execrows
 UPDATE run_credentials SET revoked_at = ? WHERE run_id = ? AND revoked_at IS NULL;
 
+-- The fresh retry of a control whose session could not be resumed is not counted (ADR-0056).
 -- name: CountRunsCreatedBy :one
-SELECT count(*) FROM runs WHERE space_id = ? AND kind = ? AND created_by = ? AND created_at >= ?;
+SELECT count(*) FROM runs WHERE space_id = ? AND kind = ? AND created_by = ? AND created_at >= ?
+  AND coalesce(json_extract(manifest_json, '$.session.fresh_retry'), 0) = 0;
+
+-- The launch of the run that began a session: resumes keep the session's ID, and their prompt is only a note.
+-- name: GetFirstLaunchOfSession :one
+SELECT launch_json FROM runs WHERE space_id = ? AND instance_id = ? AND session_id = ? ORDER BY created_at, id LIMIT 1;
 
 -- name: GetLatestControlRun :one
 SELECT * FROM runs WHERE space_id = ? AND kind = 'control' ORDER BY created_at DESC, id DESC LIMIT 1;

@@ -2305,7 +2305,8 @@
     The launch resumes the newest control run: role, harness, instance, model, settings, account and workspace
     *(amended by ADR-0125: the model and settings are the role's and profile's current ones, except what a launch chose
     over them)*. It
-    resumes that run's session only when the run finished a turn, because a session with no turn was never saved. A
+    resumes that run's session only when the run finished a turn, because a session with no turn was never saved
+    *(amended 2026-12-26, below: also in its first turn, once it worked)*. A
     space that never had a control run gets its control role: the space role named `control` when its template is of
     kind control, otherwise the first such role by name. A refused launch (account, budget, relocation, validation)
     raises a high-priority human action, "Control could not start", deduplicated per hour. The unique index on one
@@ -2321,7 +2322,8 @@
     installation defaults, per-space overrides, audit, the API, the Limits page and Terraform without a new resource.
     The in-process test environment defaults both to off so run counts stay predictable. `TestControlAutostart` turns
     them on.
-  - Control recovery after a crash (bounded restarts) now also resumes a session only when it finished a turn.
+  - Control recovery after a crash (bounded restarts) now also resumes a session only when it finished a turn *(amended
+    2026-12-26, below)*.
 - **Consequences:**
   - Control costs harness time only while there is work. Each start after an idle stop is a new run, with a new
     recording and a new run token.
@@ -2336,6 +2338,29 @@
   space can start one (it had a control run or has a space role of kind control), as a pending, waking notification.
   The sweep then starts control for it, and that control, or one an operator launches later, gets one notice per
   unacknowledged response. With auto-start off, or with no control to start, it stays undeliverable as before.
+- **Amendment (2026-12-26, the conversation in the first turn):** a control started again after it ended in its first turn
+  began anew, although the harness had saved its conversation (ADR-0127, "forced park"). The turn rule stood in for a missing
+  bound: a session that can't be resumed must not use up the restart budget. One decision
+  (`internal/control/continue.go`) now serves the supervisor's restart, the watchdog's (ADR-0099) and auto-start:
+  - A run that finished a turn, or reported `working` in its first one (`runs.worked`), is resumed. One that never worked has
+    no conversation and starts fresh.
+  - A resume that finished no turn is a **failed resume** when it never worked, or when it was already the supervisor's own
+    resume and ended within the restart window (one hour): a conversation that keeps ending the program is tried once. Control
+    then starts in a new conversation, with the prompt that began the old one. This fresh retry is not counted in the restart
+    budget and starts also when the budget is spent. It can't loop: it is never a resume, so it earns no second retry, and each
+    one needs a resume before it, which has a budget of its own or was somebody's launch.
+  - An end that says nothing about the conversation is not a failed resume: a lost holder or node, an agent restart, a kill, an
+    expired lease, a planned restart, a usage limit, a launch that was never sent (`Run.Interrupted`). The session is resumed
+    again, counted like any restart. The watchdog's own stop is no such reason: a resume that didn't answer it has failed.
+  - Not told apart, so taken as the program's own end: `signaled` (a crash or a kill from outside SpaceMan), and a launch
+    the node reports as failed (its reason is only a text).
+  - A control that ended at a usage limit, or has a limit wait, is left to the wait as before (ADR-0079).
+  - The prompt says whether the conversation goes on. No migration: the run's manifest records a resume (`session.requested`,
+    `resumed`) and a fresh retry (`fresh_retry`). A run launched by an earlier version has no such record and counts as
+    started fresh.
+  - **Tests:** `internal/control` `TestControlContinuesConversation`, `TestControlFreshRetryOutsideBudget`,
+    `TestControlRestartOnAnotherNode`; `internal/app` `TestControlFirstTurnCrashResumesThenStartsFresh`. Simulated, with a
+    scripted node.
 
 ### ADR-0057 — Repository SSH keys held by SpaceMan (security-relevant)
 - **Status:** Accepted, 2026-11-05 (operator decision; amends ADR-0044, which offered no SpaceMan-held Git credentials).
@@ -7802,7 +7827,7 @@
      - when `control_watchdog_restart` is on, also restarts control once per episode: it stops the run (interrupt,
        then kill after the grace) as `system:control-watchdog`, and when the run has ended relaunches it the way
        recovery does (same role, harness, instance, model, settings, account and workspace, resuming the session when it
-       finished a turn; *amended by ADR-0125: the model and settings are the role's and profile's current ones, except
+       finished a turn; *amended by ADR-0056's amendment of 2026-12-26: also in its first turn, once it worked;* *amended by ADR-0125: the model and settings are the role's and profile's current ones, except
        what a launch chose over them*), with a prompt that says why. Restarts count against the supervisor's restart budget
        (`MaxRestarts` per hour, SM-CTRL-002); past the budget the human action is all that happens.
        The restart count lives in central's memory: if central restarts between the stop and the run ending, it is lost
@@ -10075,7 +10100,7 @@
     told that the conversation is gone and why. The event said "fresh" only after a relocation before.
   - Unchanged: a run parked at a usage limit in its first turn without an account switch, and a control the supervisor starts
     again, still resume only after a finished turn. (The usage-limit park was changed the same day, ADR-0079's
-    amendment; the supervisor's start is still unchanged: it needs its own single fresh retry first.)
+    amendment, and the supervisor's start on 2026-12-26, ADR-0056's amendment.)
   - **Tests:** `internal/app` `TestParkedByForceResumesTheConversation`; `internal/fleet`
     `TestDrainParkByForceKeepsTheConversation`, `TestDrainParkSessionAtTheEnd`, `TestPlannedRestartDeadline`,
     `TestRestartSessionAndPrompt`; `internal/agent` `TestCodexSession`; `internal/control` `TestPlannedRestartNotices`.

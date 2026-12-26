@@ -730,7 +730,7 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   attachments expire); event deliveries and outbound events follow installation-wide retention; audit retention is
   installation-wide. A space's storage quota still bounds new uploads and deletes nothing (SM-SPACE-001).
 - **Restart budget is per space and hour.** Three supervisor restarts per hour; the counter is durable (runs created
-  by the supervisor), not configurable yet.
+  by the supervisor, without the one fresh start after a failed resume), not configurable yet.
 - **Repository-local Git programs are refused.** The node daemon refuses to run Git in a repository whose own
   `.git/config` would make Git run a program: filter, merge or diff drivers, SSH or proxy commands, credential
   helpers, includes, URL rewrites. This covers memory checkouts, KB and writer worktrees, and relocation (ADR-0039). A

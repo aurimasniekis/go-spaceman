@@ -209,8 +209,12 @@ The five settings are [limits](./limits) of the space; lowering one applies from
 ## Recovery
 
 If a control run ends while it was still wanted (it crashed or its harness exited), SpaceMan starts a new control run
-on the same instance, **resuming its session** when the harness supports it. Recovery is bounded: after three restarts
-within an hour, SpaceMan stops and raises an urgent [human action](./human-actions), "Control keeps stopping", with the
+on the same instance, **resuming its session** when the harness supports it, also when it ended in the middle of its first
+turn. If resuming doesn't work (the new run ends before it starts working, or it ends again within an hour without finishing a
+turn), SpaceMan starts control once more in a **new session**, with its original prompt. The prompt tells control whether its
+conversation goes on. When the run was cut off from outside, for example by a lost node or a restart of the node agent,
+the session is not given up but resumed again. Recovery is bounded: after three restarts within an hour, not counting that new
+session, SpaceMan stops and raises an urgent [human action](./human-actions), "Control keeps stopping", with the
 steps to check. A control run that an operator stopped, or one in a paused space, is never restarted.
 
 An operator **restarts control** by stopping its run (Runs, or `spaceman run stop`) and launching control again:

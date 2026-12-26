@@ -119,6 +119,7 @@ func (q *Queries) CountLiveRunsByNode(ctx context.Context) ([]CountLiveRunsByNod
 
 const countRunsCreatedBy = `-- name: CountRunsCreatedBy :one
 SELECT count(*) FROM runs WHERE space_id = ? AND kind = ? AND created_by = ? AND created_at >= ?
+  AND coalesce(json_extract(manifest_json, '$.session.fresh_retry'), 0) = 0
 `
 
 type CountRunsCreatedByParams struct {
@@ -128,6 +129,7 @@ type CountRunsCreatedByParams struct {
 	CreatedAt int64
 }
 
+// The fresh retry of a control whose session could not be resumed is not counted (ADR-0056).
 func (q *Queries) CountRunsCreatedBy(ctx context.Context, arg CountRunsCreatedByParams) (int64, error) {
 	row := q.db.QueryRowContext(ctx, countRunsCreatedBy,
 		arg.SpaceID,
@@ -187,6 +189,24 @@ func (q *Queries) GetActiveRunToken(ctx context.Context, runID string) ([]byte, 
 	var token_enc []byte
 	err := row.Scan(&token_enc)
 	return token_enc, err
+}
+
+const getFirstLaunchOfSession = `-- name: GetFirstLaunchOfSession :one
+SELECT launch_json FROM runs WHERE space_id = ? AND instance_id = ? AND session_id = ? ORDER BY created_at, id LIMIT 1
+`
+
+type GetFirstLaunchOfSessionParams struct {
+	SpaceID    string
+	InstanceID string
+	SessionID  string
+}
+
+// The launch of the run that began a session: resumes keep the session's ID, and their prompt is only a note.
+func (q *Queries) GetFirstLaunchOfSession(ctx context.Context, arg GetFirstLaunchOfSessionParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, getFirstLaunchOfSession, arg.SpaceID, arg.InstanceID, arg.SessionID)
+	var launch_json string
+	err := row.Scan(&launch_json)
+	return launch_json, err
 }
 
 const getLatestControlRun = `-- name: GetLatestControlRun :one
