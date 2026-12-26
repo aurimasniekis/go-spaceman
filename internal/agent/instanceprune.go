@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -39,6 +40,11 @@ import (
 // handle and no symbolic link is followed: a link is removed, never what it points at. A pass that is interrupted leaves
 // .pruned- folders, which the next pass finishes. Only the instance folder goes: role memory, auto memory, worktrees,
 // recordings and repositories live elsewhere.
+//
+// A folder that only a scheduled dream still holds is reduced instead: under the same lock, everything in it but the
+// transcripts the dream may read is renamed into .reduced-<id> beside the others, laid out as in the instance folder, and
+// deleted like a folder set aside. The transcripts are never touched, so a pass can stop anywhere: the next one deletes
+// what was moved and moves the rest.
 
 // InstancePruneOptions configure the deletion of ended instances' folders (agent configuration instance_retention).
 type InstancePruneOptions struct {
@@ -50,12 +56,24 @@ type InstancePruneOptions struct {
 	Interval time.Duration
 }
 
-// prunedPrefix marks an instance folder that was set aside for deletion.
-const prunedPrefix = ".pruned-"
+const (
+	// prunedPrefix marks an instance folder that was set aside for deletion.
+	prunedPrefix = ".pruned-"
+	// reducedPrefix marks what was taken out of an instance folder that keeps only its transcripts, for deletion.
+	reducedPrefix = ".reduced-"
+)
+
+// asideID is the instance a folder set aside for deletion is of; ok is false for any other name.
+func asideID(name string) (id string, ok bool) {
+	if id, ok = strings.CutPrefix(name, prunedPrefix); ok {
+		return id, true
+	}
+	return strings.CutPrefix(name, reducedPrefix)
+}
 
 // The pace of the prune. Variables for tests.
 var (
-	// instancePruneFolders bounds the folders one pass deletes: a backlog clears over several passes.
+	// instancePruneFolders bounds the folders one pass deletes or reduces: a backlog clears over several passes.
 	instancePruneFolders = 50
 	// instancePruneRate bounds the entries deleted per second.
 	instancePruneRate = 500
@@ -88,11 +106,14 @@ var centralKeepReasons = []string{proto.PruneKeepUnknown, proto.PruneKeepNotPlac
 // instancePass is what one pass did.
 type instancePass struct {
 	folders int   // folders deleted
+	reduced int   // folders kept for a dream that lost everything but their transcripts
 	bytes   int64 // the sizes of the regular files deleted
-	failed  int   // folders that could not be set aside or deleted completely
-	capped  bool  // more folders may be waiting: the pass stopped at its cap or budget
-	kept    map[string]int
-	skipped string // why nothing was asked
+	// reducedBytes is the part of bytes that came out of reduced folders.
+	reducedBytes int64
+	failed       int  // folders that could not be set aside or deleted completely
+	capped       bool // more folders may be waiting: the pass stopped at its cap or budget
+	kept         map[string]int
+	skipped      string // why nothing was asked
 }
 
 func (a *Agent) instanceLock(instanceID string) func() { return a.runLock("instance/" + instanceID) }
@@ -153,7 +174,8 @@ func (a *Agent) pruneInstances(ctx context.Context) instancePass {
 		}
 		a.pruneSpaceInstances(pctx, id, spaces[id], &p)
 	}
-	attrs := []any{slog.Int("folders", p.folders), slog.Int64("bytes", p.bytes), slog.Any("kept", p.kept), slog.Int("failed", p.failed),
+	attrs := []any{slog.Int("folders", p.folders), slog.Int("reduced", p.reduced), slog.Int64("bytes", p.bytes),
+		slog.Int64("reduced_bytes", p.reducedBytes), slog.Any("kept", p.kept), slog.Int("failed", p.failed),
 		slog.Bool("more", p.capped), slog.Duration("took", time.Since(start))}
 	if p.skipped != "" {
 		attrs = append(attrs, slog.String("not_asked", p.skipped))
@@ -183,10 +205,10 @@ func (a *Agent) pruneSpaceInstances(ctx context.Context, spaceID, workdir string
 	}
 	var aside, found []string
 	for _, e := range entries {
-		id, pruned := strings.CutPrefix(e.Name(), prunedPrefix)
+		id, set := asideID(e.Name())
 		switch {
 		case !e.IsDir() || !ids.Valid(ids.Instance, id): // IsDir is false for a symbolic link
-		case pruned:
+		case set:
 			aside = append(aside, e.Name())
 		default:
 			found = append(found, id)
@@ -224,7 +246,7 @@ func (a *Agent) pruneSpaceInstances(ctx context.Context, spaceID, workdir string
 	// What an interrupted pass set aside is finished first: it was already decided. A program that may be live still
 	// holds it back.
 	aside = slices.DeleteFunc(aside, func(name string) bool {
-		switch id := strings.TrimPrefix(name, prunedPrefix); {
+		switch id, _ := asideID(name); {
 		case live[id]:
 			p.kept[keepLive]++
 		case elsewhere[id]:
@@ -235,10 +257,12 @@ func (a *Agent) pruneSpaceInstances(ctx context.Context, spaceID, workdir string
 		return true
 	})
 	a.deleteAside(ctx, log, root, aside, p)
-	left := func() int { return instancePruneFolders - p.folders }
+	left := func() int { return instancePruneFolders - p.folders - p.reduced }
 	cutoff := a.now().Add(-a.o.InstancePrune.Retention).UnixMicro()
 	busy := map[string]string{}
+	changed := map[string]int64{} // instance → the last change of its journaled runs
 	for _, r := range runs {
+		changed[r.InstanceID] = max(changed[r.InstanceID], r.UpdatedAt)
 		switch {
 		case !ended(r.State):
 			busy[r.InstanceID] = proto.PruneKeepActive
@@ -295,16 +319,20 @@ func (a *Agent) pruneSpaceInstances(ctx context.Context, spaceID, workdir string
 				}
 				p.kept[v.Reason]++
 				continue
+			case a.dreamStillHolds(ctx, root, v, changed[id], positions):
+				p.kept[keepDream]++
+				continue
 			}
-			reason, err := a.setInstanceAside(ctx, root, spaceID, v, cutoff, positions)
+			name, reason, err := a.setInstanceAside(ctx, root, spaceID, v, cutoff, positions)
+			if name != "" {
+				aside = append(aside, name)
+			}
 			switch {
 			case err != nil:
 				p.failed++
 				log.Warn("instance prune: folder kept", slog.String("instance.id", id), obs.Err(err))
 			case reason != "":
 				p.kept[reason]++
-			default:
-				aside = append(aside, prunedPrefix+id)
 			}
 		}
 		a.deleteAside(ctx, log, root, aside, p)
@@ -432,52 +460,279 @@ func (a *Agent) instancePruneVerdict(v proto.InstancePruneVerdict) {
 
 // setInstanceAside checks an instance central lets go once more and renames its folder, both under the instance's lock:
 // a launch of the instance journals its run under it, so either the run is seen here or the launch creates a new folder.
-// It returns why the folder is kept ("" when it was set aside).
-func (a *Agent) setInstanceAside(ctx context.Context, root *os.Root, spaceID string, v proto.InstanceVerdict, cutoff int64, positions map[string]map[string]int64) (string, error) {
+// A folder that only a dream holds is reduced to its transcripts instead (reduceInstance). It returns the name of the
+// folder to delete now, if any, and why the instance's folder is kept ("" when it was set aside).
+func (a *Agent) setInstanceAside(ctx context.Context, root *os.Root, spaceID string, v proto.InstanceVerdict, cutoff int64, positions map[string]map[string]int64) (aside, reason string, err error) {
 	if a.beforeStage != nil {
 		a.beforeStage(v.InstanceID)
 	}
 	defer a.instanceLock(v.InstanceID)()
 	runs, pending, err := a.j.instanceUse(ctx, v.InstanceID)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
+	changed := int64(0)
 	for _, r := range runs {
+		changed = max(changed, r.updatedAt)
 		_, live := a.endPending.Load(r.id) // the row ended, its adopted program has not
 		switch {
 		case !ended(r.state) || live || a.launchRunning(r.id):
-			return proto.PruneKeepActive, nil
+			return "", proto.PruneKeepActive, nil
 		case r.updatedAt >= cutoff:
-			return proto.PruneKeepRecent, nil
+			return "", proto.PruneKeepRecent, nil
 		case a.recordingPending(r.id):
-			return keepRecording, nil
+			return "", keepRecording, nil
 		case a.mayRunOnOtherCore(r.coreID, r.reason, r.exited, r.updatedAt):
-			return keepOtherCore, nil
+			return "", keepOtherCore, nil
 		}
 	}
 	if pending {
-		return keepPending, nil
+		return "", keepPending, nil
 	}
 	live, unmatched, err := a.liveInstances(ctx, spaceID)
 	if err != nil {
-		return keepNoRunner, nil //nolint:nilerr // the runner's silence is a reason to keep, not a failed deletion
+		return "", keepNoRunner, nil //nolint:nilerr // the runner's silence is a reason to keep, not a failed deletion
 	}
 	if len(unmatched) > 0 {
-		return keepUnmatched, nil // the next pass logs the program
+		return "", keepUnmatched, nil // the next pass logs the program
 	}
 	if live[v.InstanceID] {
-		return keepLive, nil
+		return "", keepLive, nil
 	}
 	if a.mem.unpublished(ctx, spaceID, v.InstanceID) {
-		return keepMemory, nil
+		return "", keepMemory, nil
 	}
-	if reason, err := a.transcriptsHeld(ctx, root, v, len(runs) > 0, positions); err != nil || reason != "" {
-		return reason, err
+	reason, unread, err := a.transcriptsHeld(ctx, root, v, len(runs) > 0, positions)
+	if err == nil {
+		err = ctx.Err()
 	}
-	if err := ctx.Err(); err != nil {
+	switch {
+	case err != nil:
+		return "", "", err
+	case reason == keepDream: // the only reason: everything else was checked first
+		aside, err = a.reduceInstance(ctx, root, v.InstanceID)
+		if err != nil {
+			return aside, "", errors.New("not reduced to its transcripts completely: " + removeErrClass(err))
+		}
+		if a.dreamHeld == nil {
+			a.dreamHeld = map[string]dreamHold{}
+		}
+		a.dreamHeld[v.InstanceID] = dreamHold{unread: unread, changed: changed}
+		return aside, reason, nil
+	case reason != "":
+		return "", reason, nil
+	}
+	if err := root.Rename(v.InstanceID, prunedPrefix+v.InstanceID); err != nil {
+		return "", "", err
+	}
+	return prunedPrefix + v.InstanceID, "", nil
+}
+
+// unreadFile is a transcript some dream has not read to its end: its path under instances/ and its size.
+type unreadFile struct {
+	path string
+	size int64
+}
+
+// dreamHold is what a pass remembers of a folder it left with nothing but transcripts, so that the next passes don't walk
+// it (and don't ask the runner, git and the journal about it) while the dream has not read that one transcript.
+type dreamHold struct {
+	unread  unreadFile
+	changed int64 // the last change of the instance's journaled runs: a later run may have filled the folder again
+}
+
+// dreamStillHolds reports whether a folder an earlier pass left with only its transcripts still waits for a dream. It can
+// only keep a folder; when it is not sure, the full checks decide.
+func (a *Agent) dreamStillHolds(ctx context.Context, root *os.Root, v proto.InstanceVerdict, changed int64, positions map[string]map[string]int64) bool {
+	h, ok := a.dreamHeld[v.InstanceID]
+	if !ok {
+		return false
+	}
+	if changed != 0 && changed == h.changed && a.loadPositions(ctx, v.Dreams, positions) == nil && unreadBy(v.Dreams, positions, h.unread) {
+		if fi, err := root.Lstat(filepath.FromSlash(h.unread.path)); err == nil && fi.Mode().IsRegular() && fi.Size() == h.unread.size {
+			return true
+		}
+	}
+	delete(a.dreamHeld, v.InstanceID)
+	return false
+}
+
+// loadPositions reads the read positions of the dreams that positions does not have yet.
+func (a *Agent) loadPositions(ctx context.Context, dreams []string, positions map[string]map[string]int64) error {
+	for _, d := range dreams {
+		if positions[d] == nil {
+			pos, err := a.j.dreamPositions(ctx, d)
+			if err != nil {
+				return err
+			}
+			positions[d] = pos
+		}
+	}
+	return nil
+}
+
+// unreadBy reports whether one of the dreams has not read a transcript to its end.
+func unreadBy(dreams []string, positions map[string]map[string]int64, f unreadFile) bool {
+	return f.size > 0 && slices.ContainsFunc(dreams, func(d string) bool { return positions[d][filepath.FromSlash(f.path)] != f.size })
+}
+
+// reduceInstance takes everything out of an instance's folder but its transcripts: the regular .jsonl files under
+// claude/projects, which stay where they are, and the folders they are in. The caller holds the instance's lock and has
+// checked that nothing but a dream needs the folder. What goes is renamed into .reduced-<id>, whose name is returned when
+// something was moved, also with an error: the rest then waits for the next pass. A folder that holds only transcripts is
+// left as it is.
+func (a *Agent) reduceInstance(ctx context.Context, root *os.Root, id string) (aside string, err error) {
+	r := reducer{ctx: ctx, moved: a.reduceMoved, stage: func() (*os.Root, error) {
+		if err := root.Mkdir(reducedPrefix+id, 0o700); err != nil {
+			return nil, err // it exists when an earlier one could not be deleted: that comes first
+		}
+		aside = reducedPrefix + id
+		return openDir(root, aside, false)
+	}}
+	defer r.close()
+	if r.dev, r.mnt, err = folderMount(root); err != nil {
 		return "", err
 	}
-	return "", root.Rename(v.InstanceID, prunedPrefix+v.InstanceID)
+	var dirs [3]*os.Root // <id>, <id>/claude, <id>/claude/projects
+	parent := root
+	for i, name := range []string{id, "claude", "projects"} {
+		fi, err := parent.Lstat(name)
+		if err != nil {
+			return "", err
+		}
+		if dirs[i], err = openOwn(parent, name, fi, r.dev, r.mnt); err != nil {
+			return "", err
+		}
+		defer dirs[i].Close()
+		parent = dirs[i]
+	}
+	_, err = r.sift(dirs[2], true)
+	err = errors.Join(err, r.moveAllBut(dirs[1], "projects", 1), r.moveAllBut(dirs[0], "claude", 0))
+	return aside, err // read only now: the moves set it
+}
+
+// reducer moves what is not a transcript out of one instance's folder, through open folder handles.
+type reducer struct {
+	ctx      context.Context
+	stage    func() (*os.Root, error) // creates the folder the entries go to
+	to       [3]*os.Root              // it, its claude and its claude/projects; nil until something is moved
+	dev, mnt uint64
+	n        int
+	moved    func(n int) // test hook: after the nth entry was moved
+}
+
+func (r *reducer) close() {
+	for _, d := range r.to {
+		if d != nil {
+			_ = d.Close()
+		}
+	}
+}
+
+// sift moves everything but transcripts out of dir, a folder in claude/projects or that folder itself (top). A folder
+// without a transcript anywhere below it is left for its parent to move whole. It reports whether dir has to stay.
+func (r *reducer) sift(dir *os.Root, top bool) (stays bool, err error) {
+	names, err := firstNames(dir, -1)
+	if err != nil {
+		return true, err
+	}
+	var loose []string
+	var first error
+	for _, name := range names {
+		if err := r.ctx.Err(); err != nil {
+			return true, err
+		}
+		fi, err := dir.Lstat(name)
+		keep := false
+		switch {
+		case err != nil:
+		case fi.IsDir():
+			var sub *os.Root
+			if sub, err = openOwn(dir, name, fi, r.dev, r.mnt); err == nil {
+				keep, err = r.sift(sub, false)
+				_ = sub.Close()
+			}
+		default:
+			keep = fi.Mode().IsRegular() && strings.HasSuffix(name, ".jsonl")
+		}
+		if err != nil && first == nil {
+			first = err
+		}
+		if keep || err != nil {
+			stays = true
+		} else {
+			loose = append(loose, name)
+		}
+	}
+	if !stays && !top {
+		return false, nil
+	}
+	for _, name := range loose {
+		// Numbered, since entries of several folders come together there.
+		if err := r.move(dir, name, 2, strconv.Itoa(r.n)); err != nil && first == nil {
+			first = err
+		}
+	}
+	return true, first
+}
+
+// moveAllBut moves every entry of dir but the folder keep, under its own name, so the disk usage scan counts it for what
+// it was. In the order of their names: settings.json goes before the record of the keys SpaceMan owns in it
+// (settings.json.spaceman-keys), so a launch after an interruption never meets settings without their record.
+func (r *reducer) moveAllBut(dir *os.Root, keep string, level int) error {
+	names, err := firstNames(dir, -1)
+	if err != nil {
+		return err
+	}
+	slices.Sort(names)
+	var first error
+	for _, name := range names {
+		if name == keep {
+			continue
+		}
+		if err := r.move(dir, name, level, name); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+// move renames an entry into the folder set aside: level 0 is that folder, 1 its claude, 2 its claude/projects.
+func (r *reducer) move(dir *os.Root, name string, level int, as string) error {
+	if err := r.ctx.Err(); err != nil {
+		return err
+	}
+	fi, err := dir.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if fi.IsDir() { // moving a folder needs the right to write it; one on another mount stays
+		d, err := openOwn(dir, name, fi, r.dev, r.mnt)
+		if err != nil {
+			return err
+		}
+		_ = d.Close()
+	}
+	if r.to[0] == nil {
+		if r.to[0], err = r.stage(); err != nil {
+			return err
+		}
+	}
+	for i, sub := range []string{"claude", "projects"}[:level] {
+		if r.to[i+1] == nil {
+			if r.to[i+1], err = openDir(r.to[i], sub, true); err != nil {
+				return err
+			}
+		}
+	}
+	if err := renameEntry(dir, name, r.to[level], as); err != nil {
+		return err
+	}
+	r.n++
+	if r.moved != nil {
+		r.moved(r.n)
+	}
+	return nil
 }
 
 // transcriptsHeld checks the session files in an instance's folder: each Claude Code transcript must be one central
@@ -485,29 +740,24 @@ func (a *Agent) setInstanceAside(ctx context.Context, root *os.Root, spaceID str
 // (central names a session and a size, not which file it got), no Codex session may be there (they are never
 // uploaded), and, while the journal has the instance's runs (a dream finds an instance's role there, dreamEvidence),
 // every scheduled dream that reads the role must have read them to their end. It returns why the folder is kept, or "".
-func (a *Agent) transcriptsHeld(ctx context.Context, root *os.Root, v proto.InstanceVerdict, journaled bool, positions map[string]map[string]int64) (string, error) {
+// keepDream, with a transcript some dream has not read, is returned only when every file was looked at and nothing else
+// keeps the folder.
+func (a *Agent) transcriptsHeld(ctx context.Context, root *os.Root, v proto.InstanceVerdict, journaled bool, positions map[string]map[string]int64) (reason string, unread unreadFile, err error) {
 	stored := map[string]int64{}
 	for _, t := range v.Transcripts {
 		stored[t.SessionID] = max(stored[t.SessionID], t.Bytes)
 	}
 	if journaled {
-		for _, d := range v.Dreams {
-			if positions[d] == nil {
-				pos, err := a.j.dreamPositions(ctx, d)
-				if err != nil {
-					return "", err
-				}
-				positions[d] = pos
-			}
+		if err := a.loadPositions(ctx, v.Dreams, positions); err != nil {
+			return "", unread, err
 		}
 	}
-	reason := ""
 	seen := map[string]bool{} // sessions with a transcript in some project folder
 	for _, sub := range [][2]string{{"claude", "projects"}, {"codex", "sessions"}} {
 		dir := path.Join(v.InstanceID, sub[0], sub[1])
 		there, err := plainDirs(root, v.InstanceID, sub[0], sub[1])
 		if err != nil {
-			return "", err
+			return "", unread, err
 		}
 		if !there {
 			continue
@@ -542,21 +792,20 @@ func (a *Agent) transcriptsHeld(ctx context.Context, root *os.Root, v proto.Inst
 					return fs.SkipAll
 				}
 			}
-			if journaled && fi.Size() > 0 {
-				for _, d := range v.Dreams {
-					if positions[d][filepath.FromSlash(name)] != fi.Size() {
-						reason = keepDream
-						return fs.SkipAll
-					}
-				}
+			// Not the end of the walk: a later file may keep the folder whole.
+			if f := (unreadFile{name, fi.Size()}); journaled && unread.path == "" && unreadBy(v.Dreams, positions, f) {
+				unread = f
 			}
 			return nil
 		})
 		if err != nil || reason != "" {
-			return reason, err
+			return reason, unread, err
 		}
 	}
-	return "", nil
+	if unread.path != "" {
+		return keepDream, unread, nil
+	}
+	return "", unread, nil
 }
 
 // plainDirs reports whether the folder elem[0]/elem[1]/… exists in root with every level a real folder. A level that is
@@ -657,7 +906,16 @@ func (a *Agent) deleteAside(ctx context.Context, log *slog.Logger, root *os.Root
 			return
 		}
 		for _, name := range names {
-			switch err := r.remove(root, name); {
+			before := r.bytes
+			err := r.remove(root, name)
+			reduced := strings.HasPrefix(name, reducedPrefix)
+			if reduced {
+				p.reducedBytes += r.bytes - before
+			}
+			id, _ := asideID(name)
+			switch {
+			case err == nil && reduced:
+				p.reduced++
 			case err == nil:
 				p.folders++
 			case ctx.Err() != nil:
@@ -665,7 +923,7 @@ func (a *Agent) deleteAside(ctx context.Context, log *slog.Logger, root *os.Root
 			default:
 				p.failed++
 				log.Warn("instance prune: a folder is not deleted completely; the next pass tries again",
-					slog.String("instance.id", strings.TrimPrefix(name, prunedPrefix)), slog.String("error", removeErrClass(err)))
+					slog.String("instance.id", id), slog.String("error", removeErrClass(err)))
 			}
 		}
 		p.bytes += r.bytes
@@ -673,7 +931,7 @@ func (a *Agent) deleteAside(ctx context.Context, log *slog.Logger, root *os.Root
 	<-done
 }
 
-// removeErrClass describes a deletion error without a file name (an agent chose the names).
+// removeErrClass describes an error of a check, a move or a deletion without a file name (an agent chose the names).
 func removeErrClass(err error) string {
 	switch {
 	case errors.Is(err, errOtherMount):
@@ -684,6 +942,11 @@ func removeErrClass(err error) string {
 	var pe *fs.PathError
 	if errors.As(err, &pe) {
 		return pe.Err.Error()
+	}
+	for _, known := range []error{context.Canceled, context.DeadlineExceeded, errors.ErrUnsupported} {
+		if errors.Is(err, known) {
+			return known.Error()
+		}
 	}
 	return "could not be deleted"
 }
@@ -729,28 +992,11 @@ func (r *treeRemover) remove(parent *os.Root, name string) error {
 }
 
 func (r *treeRemover) removeContents(parent *os.Root, name string, fi fs.FileInfo) error {
-	const rwx = 0o700
-	dir, err := openDir(parent, name, false)
-	if errors.Is(err, fs.ErrPermission) { // a folder its program made unreadable
-		if err := parent.Chmod(name, rwx); err != nil {
-			return err
-		}
-		dir, err = openDir(parent, name, false)
-	}
+	dir, err := openOwn(parent, name, fi, r.dev, r.mnt)
 	if err != nil {
 		return err
 	}
 	defer dir.Close()
-	if dev, mnt, err := folderMount(dir); err != nil {
-		return err
-	} else if dev != r.dev || mnt != r.mnt {
-		return errOtherMount
-	}
-	if fi.Mode().Perm()&rwx != rwx { // a read-only folder (a module cache) refuses the removal of its entries
-		if err := dir.Chmod(".", rwx); err != nil {
-			return err
-		}
-	}
 	// Deleting while listing may skip entries, so the folder is listed again until it is empty.
 	for {
 		names, err := firstNames(dir, 1000)
@@ -774,6 +1020,35 @@ func (r *treeRemover) removeContents(parent *os.Root, name string, fi fs.FileInf
 	}
 }
 
+// openOwn opens the folder name of parent (openDir; fi is its Lstat) to change what is in it: it must be on the given
+// mount, and it is made readable and writable when its program took that away.
+func openOwn(parent *os.Root, name string, fi fs.FileInfo, dev, mnt uint64) (*os.Root, error) {
+	const rwx = 0o700
+	dir, err := openDir(parent, name, false)
+	if errors.Is(err, fs.ErrPermission) { // a folder its program made unreadable
+		if err := parent.Chmod(name, rwx); err != nil {
+			return nil, err
+		}
+		dir, err = openDir(parent, name, false)
+	}
+	if err != nil {
+		return nil, err
+	}
+	d, m, err := folderMount(dir)
+	if err == nil && (d != dev || m != mnt) {
+		err = errOtherMount
+	}
+	if err == nil && fi.Mode().Perm()&rwx != rwx { // a read-only folder (a module cache) refuses the removal of its entries
+		err = dir.Chmod(".", rwx)
+	}
+	if err != nil {
+		_ = dir.Close()
+		return nil, err
+	}
+	return dir, nil
+}
+
+// firstNames lists up to n entries of a folder, all of them when n is negative.
 func firstNames(dir *os.Root, n int) ([]string, error) {
 	f, err := dir.Open(".")
 	if err != nil {

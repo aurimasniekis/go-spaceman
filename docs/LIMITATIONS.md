@@ -288,9 +288,14 @@
 - **Subagent transcripts are deleted with the folder.** SpaceMan uploads a session's own transcript, not the files Claude
   Code keeps for its subagents, so those exist only on the node until the folder goes.
 - **A deleted instance's conversation can't be resumed.** A launch that names the instance starts with a new folder.
-- **A scheduled dream that never gets to a transcript holds its folder.** While the node's journal has the instance's
-  runs (`journal_retention`), a folder waits until every enabled dream configuration on a schedule that reads the role has
-  read it to the end. A configuration that only runs by hand holds nothing.
+- **A scheduled dream that never gets to a transcript holds it.** While the node's journal has the instance's
+  runs (`journal_retention`), the folder waits until every enabled dream configuration on a schedule that reads the role
+  has read it to the end. When that is the only reason, the folder keeps just its transcripts (`.jsonl` files under
+  `claude/projects`) and the rest is deleted. A configuration that only runs by hand holds nothing.
+- **In a busy space a dream practically never reads old transcripts.** It looks at no more than 5,000 files and folders
+  per run, from the space's instances in random order, and takes the newest transcripts among them, up to `max_files` and
+  `max_bytes` (20 files and 2 MiB by default). While more new transcripts arrive than it reads, the old ones wait until
+  the journal forgets their runs, and then go unread. With more entries than it looks at, it may miss new ones too.
 - **Folders central knows nothing of stay**, for example those of runs newer than a restored backup, and so do those of a
   space that moved away or was deleted.
 - **It needs both sides.** With an older central, or while central is not reachable, nothing is deleted.

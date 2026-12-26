@@ -10026,13 +10026,29 @@
   6. **Kept because the folder holds the only full copy:** a transcript over 64 MiB (central keeps only its start), Codex
      sessions (never uploaded), and transcript bytes that an enabled, scheduled dream which reads the role has not read.
      A dream that only runs by hand holds nothing.
+     **Held by a dream alone (amended 2026-12-26): the folder is reduced to its transcripts.** A dream reads a bounded
+     number of files and bytes per run, newest first, so in a busy space it never catches up, and thousands of folders were
+     kept whole, each with its own copy of the plugins, for the few files the dream may read. When every check of a full
+     deletion passed and the dream is the only reason left (the look at the transcripts no longer ends at the first unread
+     one), the node takes out everything but the regular `.jsonl` files under `claude/projects`, subagents' included, and
+     the folders they are in. Those stay at their paths, unchanged, so a dream finds them and goes on from its stored
+     positions as before. Once it has read them (or its hold ends otherwise), the folder goes as a whole.
   7. **Deletion.** The folder is first renamed to `.pruned-<instance>`, one step, so a launch never meets a half-deleted
      folder; an interrupted deletion is finished by the next pass. Entries are deleted through open folder handles, no
      symbolic link is followed (a link is removed, not its target), and a folder on another file system or mount is left.
+     A reduction (amended 2026-12-26) renames what goes into `.reduced-<instance>`, under the instance's lock and laid out
+     as in the instance's folder (so the disk usage scan counts it for what it was), and then deletes that folder in the
+     same way. The transcripts are never moved. It may stop after any rename: the next pass deletes what was moved and
+     moves the rest. A launch waits for the lock, so it meets the folder before or after the renames.
   8. **Pace.** At most 50 folders and 15 minutes a pass, 500 entries a second, on a thread at idle I/O priority (Linux). A
-     backlog of 731 folders clears in about 15 hours.
-  9. **Log.** Each pass logs `instance folders pruned` with the folders and bytes deleted, the folders kept by reason, the
-     failures and whether more is waiting.
+     backlog of 731 folders clears in about 15 hours. A reduction counts as one of the 50. A folder that is already reduced
+     does not, and it is not walked again: the agent remembers one unread transcript of it and the last change of the
+     instance's runs, and while both still hold, the pass only looks that file up (central is still asked, since a dream may
+     have been disabled). After an agent restart each is checked in full once.
+  9. **Log.** Each pass logs `instance folders pruned` with the folders deleted, the folders reduced, the bytes deleted
+     (and `reduced_bytes`, the part that came out of reduced folders), the folders kept by reason, the failures and whether
+     more is waiting. A reduced folder is still kept for the reason `dream`. One whose reduction was interrupted counts as
+     reduced again when a later pass finishes it.
 - **Compatibility:** a node of minor 21 with an older central asks nothing and deletes nothing. A central of minor 21
   refuses the message from an older session and never sends one unasked. No migration.
 - **Security:** no requirement is relaxed. A verdict alone deletes nothing: it can only name instances the node asked
@@ -10041,6 +10057,15 @@
   a delete command (a stale or repeated command would delete by itself, and the node would need every check anyway);
   deleting by the folder's age (control and knowledge-base instances are old and in use); uploading transcripts whole or
   Codex sessions first (a larger change of its own).
+- **A launch into a reduced folder (amended 2026-12-26):** central does not know what is in a folder, so it allows or
+  refuses a launch that names the instance exactly as after a full deletion; nothing SpaceMan resumes by itself is let go
+  in the first place (decision 3). The launch writes the harness's configuration anew. The one difference: a caller who
+  names an old session of the instance (`session_id`) can still resume it while its transcript is there, without the
+  session's other files (saved tool results, file history); after a full deletion the harness finds no conversation.
+- **Rejected for the reduction (amended 2026-12-26):** moving the transcripts out and deleting the rest (an interruption
+  would hide them from the dream, and their stored positions are by path); copying them elsewhere (twice the space, and
+  the same problem); a marker file or journal column for reduced folders (what is in the folder says it, and the agent
+  only needs a cheap way to skip it); letting go of old unread transcripts (it changes what dreams read).
 - **Consequences:** the node counts the retention from the last change of a run's journal row, so a command that reaches
   the node after the run ended (a repeated stop, sent at the next reconnect) keeps the folder up to one retention longer.
   An instance's old conversation can't be resumed once its folder is gone; a launch that names the

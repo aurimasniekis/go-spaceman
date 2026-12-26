@@ -302,8 +302,7 @@ func TestInstancePruneNodeKeeps(t *testing.T) {
 			old(e)
 			write(e.T, filepath.Join(e.space, "instances", id), "codex/sessions/2026/11/rollout.jsonl", ipLog)
 		}, "no_upload"},
-		{"unread by a scheduled dream", func(e *ipEnv) { old(e); reads(e) }, keepDream},
-		{"read in part by a scheduled dream", func(e *ipEnv) { old(e); reads(e); dream(e, 3) }, keepDream},
+		// Unread ones: TestInstancePruneReduces.
 		{"read by a scheduled dream", func(e *ipEnv) { old(e); reads(e); dream(e, len(ipLog)) }, ""},
 		// Without a journaled run a dream cannot find the instance's role, so it never reads the transcripts.
 		{"unread, but no dream finds it any more", func(e *ipEnv) { reads(e) }, ""},
@@ -321,6 +320,23 @@ func TestInstancePruneNodeKeeps(t *testing.T) {
 			e.want(p, 0, map[string]int{c.keep: 1})
 			if gone(dir) || gone(filepath.Join(dir, "claude", "settings.json")) {
 				t.Fatal("the folder was touched")
+			}
+		})
+		if c.keep == "" {
+			continue
+		}
+		// A transcript no dream has read, found before anything else, hides no other reason: nothing is reduced.
+		t.Run(c.name+", and unread by a dream", func(t *testing.T) {
+			t.Parallel()
+			e := newIPEnv(t, proto.MinorInstancePrune)
+			dir := e.folder(id)
+			write(t, dir, "claude/projects/-a/s/subagents/agent-1.jsonl", ipLog)
+			reads(e)
+			c.prep(e)
+			before := folderTree(t, dir)
+			e.want(e.a.pruneInstances(ctx), 0, map[string]int{c.keep: 1})
+			if after := folderTree(t, dir); !maps.Equal(before, after) {
+				t.Fatalf("the folder was touched: %v, before %v", after, before)
 			}
 		})
 	}
@@ -471,9 +487,10 @@ func TestInstancePruneAsksRunnerUnderLock(t *testing.T) {
 			e := newIPEnv(t, proto.MinorInstancePrune)
 			dir := e.folder(ipID(1))
 			e.run(ipID(1), proto.RunLost, 48*time.Hour)
+			e.verdict = func(id string) *proto.InstanceVerdict { return ipPrune(id, "drm_1") } // it would be reduced
 			e.a.beforeStage = func(id string) { c.then(e, id) }
 			e.want(e.a.pruneInstances(context.Background()), 0, map[string]int{c.keep: 1})
-			if gone(dir) {
+			if gone(filepath.Join(dir, "claude", "settings.json")) {
 				t.Fatal("deleted")
 			}
 		})
@@ -635,9 +652,10 @@ func TestInstancePruneOtherCoreUnderLock(t *testing.T) {
 	e := newIPEnv(t, proto.MinorInstancePrune)
 	dir := e.folder(ipID(1))
 	run := e.run(ipID(1), proto.RunLost, 48*time.Hour)
+	e.verdict = func(id string) *proto.InstanceVerdict { return ipPrune(id, "drm_1") } // it would be reduced
 	e.a.beforeStage = func(string) { e.ranOn(run, "oldcore", "", nil) }
 	e.want(e.a.pruneInstances(context.Background()), 0, map[string]int{keepOtherCore: 1})
-	if gone(dir) {
+	if gone(filepath.Join(dir, "claude", "settings.json")) {
 		t.Fatal("deleted")
 	}
 }

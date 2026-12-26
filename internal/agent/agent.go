@@ -306,6 +306,10 @@ type Agent struct {
 	// guarded by mu. beforeStage, when set (tests), runs before an instance's folder is checked and set aside.
 	pruneAsks   map[string]chan proto.InstancePruneVerdict
 	beforeStage func(instanceID string)
+	// dreamHeld are the instance folders that hold only transcripts a dream has not read, as the prune last left them; only
+	// its pass uses it. reduceMoved, when set (tests), runs after a reduction moved its nth entry.
+	dreamHeld   map[string]dreamHold
+	reduceMoved func(n int)
 }
 
 // agentMaxMinor is the newest protocol minor this agent implements, advertised in the hello. It is a literal on purpose:
