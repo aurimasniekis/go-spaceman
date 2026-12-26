@@ -237,3 +237,41 @@ describe('allowed elements and attributes', () => {
     expect(body.querySelectorAll('img')).toHaveLength(2)
   })
 })
+
+describe('hardening: only the renderer\'s own markup', () => {
+  const parse = (md: string) => new DOMParser().parseFromString(`<body>${renderMarkdown(md, 'spc_1')}</body>`, 'text/html').body
+
+  it('keeps only the renderer\'s own classes', () => {
+    const body = parse('<div class="mantine-Modal-root sm-copy th-token other">a</div>\n\n<p class="x sm-table\ty language-go">b</p>\n\n<span class="">c</span>')
+    expect(Array.from(body.querySelectorAll('[class]')).map((e) => e.getAttribute('class'))).toEqual(['sm-table language-go'])
+    expect(body.textContent).toContain('a')
+  })
+
+  it('keeps only the renderer\'s own data attributes', () => {
+    const body = parse('<div data-sm-mounted="" data-state="x" data-testid="y" DATA-X="z" data-lang="go">a</div>')
+    expect(Array.from(body.querySelector('div')!.attributes).map((a) => a.name)).toEqual(['data-lang'])
+  })
+
+  it('removes dialogs and labels, keeping their text', () => {
+    const body = parse('<dialog open>one</dialog>\n\n<label for="x">two</label>')
+    expect(body.querySelector('dialog, label')).toBeNull()
+    expect(body.textContent).toContain('one')
+    expect(body.textContent).toContain('two')
+  })
+
+  it('removes the download attribute', () => {
+    const body = parse(`<a href="spaceman://attachment/${id}" download="x.txt">a</a> <map name="m"><area href="/b" download></map>`)
+    expect(body.querySelector('a')?.getAttribute('href')).toContain(id)
+    expect(body.querySelector('[download]')).toBeNull()
+  })
+
+  it('keeps what footnotes, task lists, code, diagrams, tables and heading links need', () => {
+    const body = parse('# Title\n\n- [x] done\n\nA[^1] B[^1]\n\n[^1]: s\n\n| a |\n|---|\n| 1 |\n\n```c++\nx\n```\n\n```mermaid\ngraph TD; A\n```')
+    for (const sel of [
+      'a.sm-anchor', 'input[type="checkbox"]', 'section.footnotes[data-footnotes]', 'h2.sr-only', 'a[data-sm-fn-ref]',
+      'a[data-sm-fn-backref]', 'div.sm-table', 'div.sm-codeblock code.language-c\\+\\+[data-lang="c++"]', 'div.sm-mermaid[data-sm-mermaid]',
+    ]) {
+      expect(body.querySelector(sel), sel).not.toBeNull()
+    }
+  })
+})
