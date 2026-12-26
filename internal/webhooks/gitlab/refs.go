@@ -74,11 +74,13 @@ func references(doc, in map[string]any, project string, projectID int64, links a
 	if object(payload, "merge_request") != nil && str(in, "object_kind") == EventPipeline {
 		mr := object(in, "merge_request")
 		targetID := integer(mr["target_project_id"])
+		// A target that is there but is not a project ID cannot be the event's own project.
+		badTarget := mr["target_project_id"] != nil && targetID == 0
 		link := str(mr, "url")
 		p, ok := links.path(link)
 		p, _, isMR := strings.Cut(p, "/-/")
 		ownLink := ok && own(p)
-		otherTarget := targetID != 0 && projectID != 0 && targetID != projectID
+		otherTarget := badTarget || (targetID != 0 && projectID != 0 && targetID != projectID)
 		// Without both IDs only the link can tell, and with a target but no project ID it has to say so.
 		unknown := (targetID == 0 && link != "" && !ownLink) || (targetID != 0 && projectID == 0 && !ownLink)
 		if otherTarget || unknown {

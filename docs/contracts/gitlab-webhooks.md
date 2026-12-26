@@ -147,8 +147,8 @@ not stored (docs EV, 2026-12-26).
 - References to other projects are marked in the stored body and removed per reader (`gitlab.Stored.Filter`):
   `source_pipeline` and `root_pipeline_id`, a fork's `source` and `source_project_id`, and every kept link that is not below
   the event's own project. A reference known only by ID is always removed.
-- In a pipeline event, a `merge_request` whose `target_project_id` is not the event's project ID is marked as a whole, as
-  a reference to the project in its `url`; so is one without that ID (or in an event without a project ID) whose link is
+- In a pipeline event, a `merge_request` whose `target_project_id` is not the event's project ID (one that is there and is
+  not a positive integer included) is marked as a whole, as a reference to the project in its `url`; so is one without that ID (or in an event without a project ID) whose link is
   not below the event's own project.
 
 ## Which fields say that an event is confidential

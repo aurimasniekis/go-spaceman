@@ -542,6 +542,11 @@ func TestForkPipelineMergeRequest(t *testing.T) {
 		"no project ID, foreign link": {pipeline(8888, upstreamURL, true), "secret/upstream"},
 		"no project ID and no link":   {pipeline(8888, "", true), ""},
 		"not a merge request address": {pipeline(8888, "https://gitlab.example.com/secret/upstream", false), ""},
+		"target is a string":          {pipeline("7", upstreamURL, false), "secret/upstream"},
+		"target is zero, own link":    {pipeline(0, web+"/-/merge_requests/4", false), ""},
+		"target is negative, no link": {pipeline(-7, "", false), ""},
+		"target is a fraction":        {pipeline(7.5, "", false), ""},
+		"target is an object":         {pipeline(map[string]any{"id": 7}, web+"/-/merge_requests/4", false), ""},
 	} {
 		doc := filtered(t, c.ev)
 		if mr := at(doc, "payload.merge_request"); mr != nil {
@@ -567,6 +572,18 @@ func TestForkPipelineMergeRequest(t *testing.T) {
 		if at(filtered(t, ev), "payload.merge_request.title") != "PRIVATE TITLE" {
 			t.Errorf("%s: own merge request removed", name)
 		}
+	}
+}
+
+// A body without project.id names its project in project_id, which also decides whose a referenced merge request is.
+func TestProjectIDFallback(t *testing.T) {
+	ev := normalise(t, edited(t, "note", func(v map[string]any) { delete(v["project"].(map[string]any), "id") }))
+	doc := filtered(t, ev)
+	if ev.ProjectID != 7 || at(doc, "repository.id") != 7.0 {
+		t.Errorf("project ID = %d, repository %v", ev.ProjectID, at(doc, "repository"))
+	}
+	if at(doc, "payload.merge_request.source_project_id") != 7.0 {
+		t.Errorf("own source removed: %v", at(doc, "payload.merge_request"))
 	}
 }
 
