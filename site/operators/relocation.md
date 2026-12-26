@@ -53,9 +53,15 @@ stateDiagram-v2
    carried as a repository, only when all of this is certain: it has an ordinary `.git` folder, Git has no linked
    worktree for it, and there is no other repository or worktree anywhere inside it, ignored folders included. In every
    other case don't move the folder: that can cut a worktree off from its repository, and the next check would not notice.
-   The reason then names what was found. Commit and push the work of each one, or copy it out of the space, including
-   stashes, staged changes and uncommitted files; then remove the worktrees with `git worktree remove` and delete what is
-   left. A worktree that was only renamed without git gets a `git worktree repair` command when every other worktree of
+   The reason then names what was found, at most five by name; look for the others first. In the folder and in each
+   repository and worktree inside it or linked to it, commit and push the work, or copy it out of the space: commits,
+   also those on no branch (give them a branch first), stashes, staged changes, uncommitted files, and ignored files you
+   still need. A copy of a worktree's folder does not have its commits, stashes or staged changes. Then remove the
+   worktrees with `git worktree remove`, without `--force` (it drops commits on no branch and deletes ignored files
+   without asking), and delete what is left. SpaceMan looks through at most 200000 files and folders of such a
+   repository; above that, the reason says so, and deleting folders that can be rebuilt, which hold no repository and no
+   work of yours, and checking again may be enough. A worktree that was only renamed without git gets a
+   `git worktree repair` command when every other worktree of
    its repository is at its folder. Run the check again afterwards. One that was added with
    `git add` is reported as a submodule.
    **Folders of old worktrees.** When a worktree's folder was deleted without `git worktree remove` and something else is

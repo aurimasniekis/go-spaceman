@@ -316,10 +316,13 @@ To let such a checkout be removed or relocated again:
 
 When a worktree's folder is gone, or something else is at its path (an empty folder, leftover files, a clone, another
 worktree), git's entry for the worktree can still keep a submodule's repository. That blocks a relocation of the whole
-repository, and the report names the folders. If the worktree was only moved, move it back, or run
+repository, and the report names the folders. So does an entry whose `gitdir` file names the worktree's folder and not
+the folder's `.git` file, although the folder is still there. If the worktree was only moved, move it back, or run
 `git worktree repair <its folder>` in the repository, but only while every other worktree of it is at its folder: git
 also rewrites the `.git` file at the folders of the others. Otherwise move the `modules` folder the report names
-out of the space, to a folder that doesn't exist yet:
+out of the space, to a folder that doesn't exist yet. If the worktree's folder is still there, first copy the files of
+its submodules elsewhere: after the move git can't read them there, `git submodule deinit --all` fails, and with
+`--force` it deletes the uncommitted files.
 
 ```sh
 mv '<repository>/.git/worktrees/<name>/modules' <a new folder outside the space>

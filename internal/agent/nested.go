@@ -129,10 +129,10 @@ func takenWorktree(ctx context.Context, space, repo, adms, abs, stale string, ot
 			cmd = repairCommand(repo, stale, "")
 		}
 		if cmd != "" {
-			cmd = " If it is this worktree, run \"" + cmd + "\" and check again. Otherwise:"
+			cmd = " If it is this worktree, run \"" + cmd + "\" and check again; go on as follows only if it is not."
 		}
 		return "git's entry for this worktree and the folder's .git file do not name each other, so SpaceMan can't tell what is there." +
-			cmd + saveFirst + lost
+			cmd + saveFirst(false) + lost
 	}
 	return "git has a worktree of " + shownPath(filepath.Base(repo)) + " at this folder, but something else is there now, such as another Git repository. " +
 		wayOut(ctx, space, abs) + lost
@@ -244,11 +244,20 @@ func (g *projectGit) nestedIn(ctx context.Context, space, rel string, rc *proto.
 // newInside is the folder a person puts into the printed command.
 const newInside = "<a new folder in the space folder>"
 
-// saveFirst is the advice where no command is printed.
-const saveFirst = " Save the work in this folder and in each one named here: commit and push it, or copy it out of the space," +
-	" including stashes, staged changes and uncommitted files (those of a worktree, except its files, are in its repository's Git folder," +
-	" so a copy of the worktree's folder does not have them). Then remove each worktree with \"git worktree remove\", without --force," +
-	" delete what is left of this folder, and check again."
+// saveFirst is the advice where no command is printed. unnamed says that there may be worktrees or repositories that the
+// reason does not name.
+func saveFirst(unnamed bool) string {
+	others := " and in each one named here"
+	if unnamed {
+		others = ", in each one named here and in every other one linked to it (those are not all named here, so look for them first)"
+	}
+	return " Save the work first, in this folder, in every repository and worktree inside it" + others + ": commit and push it," +
+		" or copy it out of the space. That means commits, also those on no branch (give them a branch first), stashes, staged" +
+		" changes, uncommitted files, and ignored files that you still need. A copy of a worktree's folder does not have its" +
+		" commits, stashes or staged changes: those are in its repository's Git folder. Then remove each worktree with" +
+		" \"git worktree remove\", without --force: it drops commits that are on no branch and deletes ignored files without" +
+		" asking. Then delete what is left of this folder, and check again."
+}
 
 // gitLinkTarget is the Git folder that the .git file or symbolic link in the folder at abs names, with every link resolved.
 func gitLinkTarget(abs string) (string, error) {
@@ -280,6 +289,11 @@ func gitLinkTarget(abs string) (string, error) {
 // complete .git folder of its own and no linked worktree, nothing below it is a repository or a worktree, and its name can
 // be printed. In every other state the text names what was found. Nothing is run or changed here.
 func wayOut(ctx context.Context, space, abs string) string {
+	return wayOutWithin(ctx, space, abs, maxLooked)
+}
+
+// wayOutWithin is wayOut with the bound of the look into the folder.
+func wayOutWithin(ctx context.Context, space, abs string, limit int) string {
 	if cmd := repairRenamed(space, abs); cmd != "" {
 		return "It is a worktree that was moved without git, so tell git where it is (\"" + cmd + "\")." +
 			" The next check then covers it as a worktree."
@@ -305,14 +319,14 @@ func wayOut(ctx context.Context, space, abs string) string {
 	} else if !ownGitFolder(gitDir) {
 		why = " Its .git folder is not a complete Git folder."
 	}
-	found, all := cutOff(ctx, gitDir, abs, maxLooked)
+	found, all, tooMany := cutOff(ctx, gitDir, abs, limit)
 	if why == "" && len(found) == 0 && all && printable(abs) {
 		return "Move it to a folder of its own (\"mv " + shownPath(abs) + " " + newInside + "\")." +
 			" That folder must not exist yet nor be inside a repository; the next check covers it as a repository of its own." +
 			" Or delete it, once nothing in it is needed: uncommitted files, stashes and unpushed commits go with it."
 	}
+	const shown = 5
 	if len(found) > 0 {
-		const shown = 5
 		var names []string
 		for _, p := range found[:min(shown, len(found))] {
 			names = append(names, shownPath(p))
@@ -326,10 +340,15 @@ func wayOut(ctx context.Context, space, abs string) string {
 	if !all {
 		why += " SpaceMan could not look at everything in it, so there may be worktrees or repositories that are not named here."
 	}
+	if tooMany {
+		why += " It holds more than " + strconv.Itoa(limit) + " files and folders, which is as many as SpaceMan looks through." +
+			" Deleting folders that can be rebuilt, such as installed packages or build output, and checking again may be enough;" +
+			" first make sure that they hold no repository and no work of yours."
+	}
 	if !printable(abs) {
 		why += " Its path has characters that can't be shown."
 	}
-	return "Don't move this folder: that can cut a worktree off from its repository, and the next check would not notice." + why + saveFirst
+	return "Don't move this folder: that can cut a worktree off from its repository, and the next check would not notice." + why + saveFirst(!all || len(found) > shown)
 }
 
 // othersInPlace reports whether every worktree of the repository except the one of git's entry adm is at its folder. "git
@@ -385,8 +404,8 @@ const maxLooked = 200_000
 // cutOff returns what a move of the repository at abs could cut off: the worktrees that its Git folder gitDir has an
 // entry for, wherever they are, and every worktree and repository below abs, of whatever repository, also in ignored
 // folders and in its .git. all is false when it could not look at everything: something can't be read, or there is more
-// than limit.
-func cutOff(ctx context.Context, gitDir, abs string, limit int) (found []string, all bool) {
+// than limit (tooMany).
+func cutOff(ctx context.Context, gitDir, abs string, limit int) (found []string, all, tooMany bool) {
 	all = true
 	seen := map[string]bool{}
 	add := func(p string) {
@@ -414,7 +433,7 @@ func cutOff(ctx context.Context, gitDir, abs string, limit int) (found []string,
 			return nil //nolint:nilerr // go on with the rest, to name what is there
 		}
 		if looked++; looked > limit || ctx.Err() != nil {
-			all = false
+			all, tooMany = false, looked > limit
 			return fs.SkipAll
 		}
 		switch {
@@ -432,7 +451,7 @@ func cutOff(ctx context.Context, gitDir, abs string, limit int) (found []string,
 		}
 		return nil
 	})
-	return found, all
+	return found, all, tooMany
 }
 
 // bareRepository reports whether the folder at dir looks like a Git folder: a bare repository, or the Git folder of a
