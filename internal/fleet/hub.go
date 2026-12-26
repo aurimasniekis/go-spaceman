@@ -1252,28 +1252,19 @@ func (h *Hub) dispatch(ctx context.Context, s *session) (retry, ok bool) {
 	return retry, true
 }
 
-// The end reasons of a run whose launch was never sent.
-const (
-	endAccountUnavailable = "account_unavailable"
-	endNodeTooOld         = "node_too_old"
-	endGatewayUnavailable = "gateway_unavailable"
-	endAgentTooOld        = "agent_too_old"
-	endInvalidCommand     = "invalid_command"
-)
-
 // undispatchable returns the end reason for a materialize error that fails the run instead of retrying it, or "".
 func undispatchable(err error) string {
 	switch {
 	case errors.Is(err, ErrCredentialsUnavailable):
-		return endAccountUnavailable
+		return "account_unavailable"
 	case errors.Is(err, ErrNodeTooOld):
-		return endNodeTooOld
+		return "node_too_old"
 	case errors.Is(err, ErrGatewayUnavailable):
-		return endGatewayUnavailable
+		return "gateway_unavailable"
 	case errors.Is(err, ErrAgentTooOld):
-		return endAgentTooOld
+		return "agent_too_old"
 	case errors.Is(err, errBadPayload):
-		return endInvalidCommand
+		return "invalid_command"
 	}
 	return ""
 }

@@ -1256,6 +1256,91 @@ func (q *Queries) ListNodesUnreportedOffline(ctx context.Context) ([]string, err
 	return items, nil
 }
 
+const listResumesSinceTurn = `-- name: ListResumesSinceTurn :many
+SELECT r.id, r.space_id, r.node_id, r.generation, r.kind, r.role, r.harness, r.instance_id, r.session_id, r.desired, r.observed, r.terminal_id, r.core_id, r.identity, r.pid, r.exit_code, r.end_reason, r.error, r.status, r.status_kind, r.turn, r.adopted, r.launch_json, r.manifest_json, r.version, r.created_at, r.created_by, r.started_at, r.ended_at, r.observed_at, r.updated_at, r.recording_deleted_at, r.terminal_cols, r.terminal_rows, r.harness_version, r.harness_requested, r.harness_fallback, r.limit_kind, r.limit_resets_at, r.limit_since, r.failure, r.failure_at, r.failure_since, r.failure_retries, r.turn_ended_at, r.account_refused, r.worked FROM runs r WHERE r.space_id = ?1 AND r.instance_id = ?2 AND r.session_id = ?3
+  AND r.turn = 0 AND coalesce(json_extract(r.manifest_json, '$.session.resumed'), 0) = 1
+  AND NOT EXISTS (SELECT 1 FROM runs t WHERE t.space_id = r.space_id AND t.instance_id = r.instance_id AND t.session_id = r.session_id
+    AND t.turn > 0 AND (t.created_at > r.created_at OR t.created_at = r.created_at AND t.id > r.id))
+`
+
+type ListResumesSinceTurnParams struct {
+	SpaceID    string
+	InstanceID string
+	SessionID  string
+}
+
+// The runs that resumed a session and finished no turn, since the last run of the session that did (ADR-0056).
+func (q *Queries) ListResumesSinceTurn(ctx context.Context, arg ListResumesSinceTurnParams) ([]Run, error) {
+	rows, err := q.db.QueryContext(ctx, listResumesSinceTurn, arg.SpaceID, arg.InstanceID, arg.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Run{}
+	for rows.Next() {
+		var i Run
+		if err := rows.Scan(
+			&i.ID,
+			&i.SpaceID,
+			&i.NodeID,
+			&i.Generation,
+			&i.Kind,
+			&i.Role,
+			&i.Harness,
+			&i.InstanceID,
+			&i.SessionID,
+			&i.Desired,
+			&i.Observed,
+			&i.TerminalID,
+			&i.CoreID,
+			&i.Identity,
+			&i.Pid,
+			&i.ExitCode,
+			&i.EndReason,
+			&i.Error,
+			&i.Status,
+			&i.StatusKind,
+			&i.Turn,
+			&i.Adopted,
+			&i.LaunchJson,
+			&i.ManifestJson,
+			&i.Version,
+			&i.CreatedAt,
+			&i.CreatedBy,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.ObservedAt,
+			&i.UpdatedAt,
+			&i.RecordingDeletedAt,
+			&i.TerminalCols,
+			&i.TerminalRows,
+			&i.HarnessVersion,
+			&i.HarnessRequested,
+			&i.HarnessFallback,
+			&i.LimitKind,
+			&i.LimitResetsAt,
+			&i.LimitSince,
+			&i.Failure,
+			&i.FailureAt,
+			&i.FailureSince,
+			&i.FailureRetries,
+			&i.TurnEndedAt,
+			&i.AccountRefused,
+			&i.Worked,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRunsBySpace = `-- name: ListRunsBySpace :many
 SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked FROM runs WHERE space_id = ? ORDER BY created_at DESC, id DESC LIMIT ?
 `

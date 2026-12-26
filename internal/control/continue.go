@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"log/slog"
+	"strings"
 
 	"github.com/aurimasniekis/go-spaceman/internal/agenttools"
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
@@ -21,15 +22,18 @@ type continuation struct {
 	failed string
 }
 
+// maxResumes is how often a session that finishes no turn is resumed before control starts in a new one.
+const maxResumes = 2
+
 // continueFrom decides how control goes on after run r, which ended (or, for the watchdog, is about to be stopped):
 //   - a run that finished a turn, or reported working in its first one (runs.worked), has a conversation: it is resumed;
-//   - a run that was itself a resume and finished no turn is a failed resume when it never worked, or when it was already
-//     the supervisor's resume and ended within the restart window: the conversation is not tried again;
-//   - unless something else than the program ended it (Run.Interrupted): that says nothing about the conversation, which
-//     is resumed again.
+//   - a resume that ended without ever working has failed, and the conversation is not tried again, unless something else
+//     than the program ended it (Run.Interrupted): that says nothing about the conversation;
+//   - a conversation resumed maxResumes times since it last finished a turn is not tried again, whoever resumed it and
+//     however those runs ended. A resume whose program never ran isn't counted.
 //
 // stalled is the watchdog's restart: control didn't answer, so its end, which the watchdog causes, is not an interruption.
-func (sv *Supervisor) continueFrom(r *fleet.Run, stalled bool) continuation {
+func (sv *Supervisor) continueFrom(ctx context.Context, r *fleet.Run, stalled bool) continuation {
 	if r.Turn > 0 {
 		return continuation{session: r.SessionID}
 	}
@@ -40,16 +44,14 @@ func (sv *Supervisor) continueFrom(r *fleet.Run, stalled bool) continuation {
 		}
 		return continuation{session: r.SessionID}
 	}
-	if r.Interrupted() && !stalled {
-		return continuation{session: r.SessionID}
+	if !r.Worked && (stalled || !r.Interrupted()) {
+		return continuation{failed: resumed}
 	}
-	end := sv.clock.Now()
-	if r.EndedAt != nil {
-		end = *r.EndedAt
+	n, err := sv.fl.ResumesSinceTurn(ctx, r.SpaceID, r.InstanceID, resumed)
+	if err != nil {
+		sv.log.Warn("count the resumes of control's session", slog.String(obs.FieldRunID, r.ID), obs.Err(err)) // the next end counts them again
 	}
-	// A supervisor's resume that lived longer is no longer in the budget: its end is an ordinary crash.
-	tried := r.CreatedBy == "system:"+SupervisorActor.ID && end.Sub(r.CreatedAt) < sv.Window
-	if !r.Worked || tried {
+	if n >= maxResumes {
 		return continuation{failed: resumed}
 	}
 	return continuation{session: r.SessionID}
@@ -63,6 +65,8 @@ func (sv *Supervisor) restartBudget(ctx context.Context, r *fleet.Run, c continu
 }
 
 const (
+	crashRestartReason = "SpaceMan restarted you after your previous session ended unexpectedly."
+
 	continuedNote = "This is your previous conversation, continued. A command that was running when you were stopped was cut off: check what it did before you run it again."
 	lostNote      = "Your previous conversation could not be continued, so this is a new one. Earlier work may exist in the workspace: look before you start."
 	newNote       = "There was no previous conversation to continue, so this is a new one."
@@ -70,7 +74,8 @@ const (
 )
 
 // restartPrompt is a restarted control's prompt: why it was restarted and whether its conversation goes on. A new
-// conversation starts with the prompt that began the previous one: a resumed run's own prompt is only such a note.
+// conversation starts with the prompt that began the previous one (a resumed run's own prompt is only such a note),
+// without the notes of earlier restarts.
 func (sv *Supervisor) restartPrompt(ctx context.Context, r *fleet.Run, c continuation, why string) string {
 	if c.session != "" {
 		return why + " " + continuedNote + " " + checkNote
@@ -88,5 +93,14 @@ func (sv *Supervisor) restartPrompt(ctx context.Context, r *fleet.Run, c continu
 			first = p
 		}
 	}
-	return first + "\n\n" + why + " " + note + " " + checkNote
+	return originalPrompt(first) + "\n\n" + why + " " + note + " " + checkNote
+}
+
+// originalPrompt is a control run's prompt without what earlier restarts put after it: restartPrompt's note, auto-start's,
+// or that of a resume after a usage limit or a planned restart. Versions before the notes began with the same reasons.
+func originalPrompt(p string) string {
+	for _, why := range []string{crashRestartReason, watchdogRestartReason} {
+		p, _, _ = strings.Cut(p, "\n\n"+why)
+	}
+	return strings.TrimSuffix(fleet.WithoutFreshNote(p), " "+lostNote)
 }

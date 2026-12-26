@@ -2344,22 +2344,31 @@
   (`internal/control/continue.go`) now serves the supervisor's restart, the watchdog's (ADR-0099) and auto-start:
   - A run that finished a turn, or reported `working` in its first one (`runs.worked`), is resumed. One that never worked has
     no conversation and starts fresh.
-  - A resume that finished no turn is a **failed resume** when it never worked, or when it was already the supervisor's own
-    resume and ended within the restart window (one hour): a conversation that keeps ending the program is tried once. Control
-    then starts in a new conversation, with the prompt that began the old one. This fresh retry is not counted in the restart
-    budget and starts also when the budget is spent. It can't loop: it is never a resume, so it earns no second retry, and each
-    one needs a resume before it, which has a budget of its own or was somebody's launch.
-  - An end that says nothing about the conversation is not a failed resume: a lost holder or node, an agent restart, a kill, an
-    expired lease, a planned restart, a usage limit, a launch that was never sent (`Run.Interrupted`). The session is resumed
-    again, counted like any restart. The watchdog's own stop is no such reason: a resume that didn't answer it has failed.
-  - Not told apart, so taken as the program's own end: `signaled` (a crash or a kill from outside SpaceMan), and a launch
-    the node reports as failed (its reason is only a text).
+  - A resume that never worked is a **failed resume**: the conversation is not tried again.
+  - An end that says nothing about the conversation is no failed resume: a lost holder or node, an agent restart, a kill, an
+    expired lease, a planned restart, a usage limit, a launch that failed (`Run.Interrupted`). A run is `failed` only when no
+    program started: central could not send the launch, or the node gave it up before the start (its lease, herdr-core, a
+    clone). The session is resumed again, counted like any restart. The watchdog's own stop is no such reason: a resume that
+    never worked and didn't answer it has failed.
+  - **Bound:** a session is resumed at most twice without finishing a turn (`maxResumes`), whoever resumed it (the supervisor,
+    the watchdog, auto-start, a person) and however those runs ended, a stop by a person included. The count starts again
+    when the session finishes a turn. A resume whose program never ran counts only for the restart budget. So one polite stop
+    of a control working in its first turn, resumed or not, keeps the conversation; without the bound auto-start could
+    resume a session that keeps ending its program, or hangs, at every sweep.
+  - After a failed resume, or at the bound, control starts in a new conversation. The supervisor and the watchdog give it the
+    prompt that began the old one, without the notes of earlier restarts, and one note; auto-start its own prompt and the note.
+    The supervisor's fresh retry is not counted in the restart budget and starts also when the budget is spent. It can't loop:
+    it is never a resume, and each one needs a resume before it, which has a budget of its own or was somebody's launch.
+  - Not told apart, so taken as the program's own end: `signaled` (a crash or a kill from outside SpaceMan).
+  - A launch that names a session the harness refuses (a wrong ID) fails before the program starts, so it is tried again until
+    the restart budget is spent; the human action then shows the error.
   - A control that ended at a usage limit, or has a limit wait, is left to the wait as before (ADR-0079).
   - The prompt says whether the conversation goes on. No migration: the run's manifest records a resume (`session.requested`,
     `resumed`) and a fresh retry (`fresh_retry`). A run launched by an earlier version has no such record and counts as
     started fresh.
   - **Tests:** `internal/control` `TestControlContinuesConversation`, `TestControlFreshRetryOutsideBudget`,
-    `TestControlRestartOnAnotherNode`; `internal/app` `TestControlFirstTurnCrashResumesThenStartsFresh`. Simulated, with a
+    `TestControlRestartOnAnotherNode`, `TestControlSweepBoundsResumes`, `TestControlFreshPromptHasOneNote`; `internal/fleet`
+    `TestWithoutFreshNote`; `internal/app` `TestControlFirstTurnCrashResumesThenStartsFresh`. Simulated, with a
     scripted node.
 
 ### ADR-0057 — Repository SSH keys held by SpaceMan (security-relevant)

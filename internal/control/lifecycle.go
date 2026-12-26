@@ -107,7 +107,7 @@ func (sv *Supervisor) ControlWanted(ctx context.Context, spaceID string) {
 			return
 		}
 		li.AccountRef, li.Workspace = last.Launch.AccountRef, last.Launch.Workspace
-		c := sv.continueFrom(last, false)
+		c := sv.continueFrom(ctx, last, false)
 		if li.SessionID = c.session; c.failed != "" {
 			li.Prompt = autostartPrompt + " " + lostNote
 		}

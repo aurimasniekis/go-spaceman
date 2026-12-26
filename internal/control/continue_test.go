@@ -51,11 +51,15 @@ func newContinueEnv(t *testing.T, runs ...ctlRun) *peopleEnv {
 		}
 		launch, _ := json.Marshal(fleet.LaunchSpec{Prompt: r.prompt})
 		created := e.clk.Now().Add(-r.age)
+		started, ended := created, created.Add(r.lived)
+		if r.observed == "failed" || r.reason == "stopped before start" {
+			started = ended // the report that ends a run whose program never ran sets both
+		}
 		e.exec(`INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, turn, worked, desired, observed, end_reason,
-			launch_json, manifest_json, created_at, created_by, updated_at, observed_at, ended_at) VALUES
-			(?, 'spc_a', 'nod_1', 1, 'control', 'control', 'claude-code', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)`,
+			launch_json, manifest_json, created_at, created_by, updated_at, observed_at, started_at, ended_at) VALUES
+			(?, 'spc_a', 'nod_1', 1, 'control', 'control', 'claude-code', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
 			r.id, instance, r.session, r.turn, r.worked, desired, r.observed, r.reason, string(launch), r.manifest, created.UnixMicro(), r.by,
-			created.Add(r.lived).UnixMicro())
+			started.UnixMicro(), ended.UnixMicro())
 	}
 	return e
 }
@@ -79,8 +83,13 @@ func TestControlContinuesConversation(t *testing.T) {
 			age: 20 * time.Minute, lived: 10 * time.Minute}}
 	}
 	fresh := func(r ctlRun) []ctlRun { r.id = "run_1"; return []ctlRun{r} }
-	long := resume(bySupervisor, 1, "exited", "exited")
-	long[1].age, long[1].lived = 90*time.Minute, 80*time.Minute
+	// again puts another resume before the last one.
+	again := func(runs []ctlRun, by string, turn, worked int, observed, reason string) []ctlRun {
+		return []ctlRun{runs[0], {id: "run_0b", by: by, prompt: "note", session: "ses_ctl", manifest: resumedSesCtl, turn: turn, worked: worked, observed: observed,
+			reason: reason, age: 2 * time.Hour, lived: 10 * time.Minute}, runs[1]}
+	}
+	const byAutostart, byPerson = "system:control-autostart", "user:usr_op"
+	crashed := resume(bySupervisor, 1, "exited", "exited")
 	const (
 		cont  = "continued"
 		retry = "fresh retry"
@@ -98,21 +107,31 @@ func TestControlContinuesConversation(t *testing.T) {
 		{"never worked", fresh(ctlRun{by: "user:usr_op", prompt: "be control", session: "ses_ctl", reason: "exited"}), start, ""},
 		{"never worked, lost", fresh(ctlRun{by: "user:usr_op", prompt: "be control", session: "ses_ctl", observed: "lost", reason: "holder_lost"}), start, ""},
 		{"supervisor's resume never worked", resume(bySupervisor, 0, "exited", "exited"), retry, ""},
-		{"supervisor's resume failed", resume(bySupervisor, 0, "failed", ""), retry, ""},
+		{"supervisor's resume failed", resume(bySupervisor, 0, "failed", ""), cont, retry},
 		{"supervisor's resume, ended by a signal", resume(bySupervisor, 0, "exited", "signaled"), retry, ""},
-		{"auto-start's resume never worked", resume("system:control-autostart", 0, "exited", "exited"), retry, ""},
-		{"auto-start's resume worked", resume("system:control-autostart", 1, "exited", "exited"), cont, ""},
-		{"supervisor's resume worked, died in the window", resume(bySupervisor, 1, "exited", "exited"), retry, ""},
-		{"supervisor's resume worked, lived longer", long, cont, ""},
-		// Reasons that say nothing about the conversation. The watchdog causes the end it sees, so they don't count there.
+		{"auto-start's resume never worked", resume(byAutostart, 0, "exited", "exited"), retry, ""},
+		{"auto-start's resume worked", resume(byAutostart, 1, "exited", "exited"), cont, ""},
+		{"supervisor's resume worked", crashed, cont, ""}, // a crash or a polite stop: both end as exited
+		// The bound: two resumes since the last finished turn, whoever started them and however they ended.
+		{"second resume worked", again(crashed, bySupervisor, 0, 1, "exited", "exited"), retry, ""},
+		{"second resume worked, first by auto-start", again(crashed, byAutostart, 0, 1, "exited", "exited"), retry, ""},
+		{"second resume worked, both by auto-start", again(resume(byAutostart, 1, "exited", "exited"), byAutostart, 0, 1, "exited", "exited"), retry, ""},
+		{"second resume hung, both killed", again(resume(byPerson, 0, "exited", "killed"), byAutostart, 0, 0, "exited", "killed"), retry, ""},
+		{"second resume, node lost twice", again(resume(bySupervisor, 1, "lost", "holder_lost"), bySupervisor, 0, 1, "lost", "holder_lost"), retry, ""},
+		{"second resume, first never started", again(crashed, bySupervisor, 0, 0, "failed", ""), cont, ""},
+		{"second resume, first stopped before it started", again(crashed, bySupervisor, 0, 0, "exited", "stopped before start"), cont, ""},
+		{"second resume, first finished a turn", again(crashed, bySupervisor, 1, 1, "exited", "exited"), cont, ""},
+		{"never started again and again", again(resume(bySupervisor, 0, "failed", ""), bySupervisor, 0, 0, "failed", ""), cont, retry},
+		// Reasons that say nothing about the conversation. The watchdog causes the end it sees, so a resume that never
+		// worked has failed there.
 		{"resume cut off, holder lost", resume(bySupervisor, 0, "lost", "holder_lost"), cont, retry},
 		{"resume cut off, node lost", resume(bySupervisor, 0, "lost", fleet.EndStaleLeaseLost), cont, retry},
 		{"resume cut off, agent restart", resume(bySupervisor, 0, "exited", fleet.EndStoppedByRestart), cont, retry},
 		{"resume cut off, killed", resume(bySupervisor, 0, "exited", "killed"), cont, retry},
 		{"resume cut off, planned restart", resume(bySupervisor, 0, "exited", fleet.EndPlannedRestart), cont, retry},
 		{"resume never sent", resume(bySupervisor, 0, "failed", "account_unavailable"), cont, retry},
-		{"resume worked, holder lost", resume(bySupervisor, 1, "lost", "holder_lost"), cont, retry},
-		{"resume worked, agent restart", resume(bySupervisor, 1, "exited", fleet.EndStoppedByRestart), cont, retry},
+		{"resume worked, holder lost", resume(bySupervisor, 1, "lost", "holder_lost"), cont, ""},
+		{"resume worked, agent restart", resume(bySupervisor, 1, "exited", fleet.EndStoppedByRestart), cont, ""},
 	}
 	for _, c := range cases {
 		for _, how := range []string{"supervisor", "watchdog", "autostart"} {
@@ -210,6 +229,84 @@ func TestControlFreshRetryOutsideBudget(t *testing.T) {
 			t.Fatalf("restarted beyond the budget: %+v", r)
 		}
 	})
+}
+
+// endLatest reports the newest control run ended.
+func (e *peopleEnv) endLatest(worked int, reason string) *fleet.Run {
+	e.t.Helper()
+	r, now := e.latestControl(), e.clk.Now()
+	e.exec(`UPDATE runs SET observed = 'exited', end_reason = ?, worked = ?, started_at = ?, ended_at = ? WHERE id = ?`, reason, worked, now.UnixMicro(),
+		now.Add(time.Second).UnixMicro(), r.ID)
+	e.clk.Advance(time.Minute)
+	return r
+}
+
+// With the restart budget spent and work waiting, the sweep resumes one session twice at most, whether it crashes each
+// time or a person stops it each time because it hangs; then control starts in a new one.
+func TestControlSweepBoundsResumes(t *testing.T) {
+	for _, c := range []struct {
+		name, reason string
+		worked       int
+		stopped      bool // by a person: the supervisor leaves it alone
+	}{{"crashes", "exited", 1, false}, {"hangs", "killed", 0, true}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			e := newContinueEnv(t, ctlRun{id: "run_1", by: "user:usr_op", prompt: "be control", session: "ses_ctl", worked: 1, reason: "exited"})
+			e.sv.MaxRestarts = 0
+			e.sv.Limit = func(context.Context, string, string) int64 { return 1 }
+			e.sv.OnRunEnded("run_1")
+			resumes := 0
+			for r := e.latestControl(); ; resumes++ {
+				if r.Observed == "exited" {
+					e.sv.ControlWanted(e.ctx, "spc_a")
+				}
+				if r = e.latestControl(); r.Observed == "exited" {
+					t.Fatal("control was not started for the waiting work")
+				}
+				if r.ResumedSession() == "" {
+					if r.SessionID != "" || strings.Count(r.Launch.Prompt, lostNote) != 1 {
+						t.Fatalf("new conversation %+v", r)
+					}
+					break
+				}
+				if resumes == 2 {
+					t.Fatal("the session was resumed a third time")
+				}
+				if c.stopped {
+					e.exec(`UPDATE runs SET desired = 'stopped' WHERE id = ?`, r.ID)
+				}
+				e.sv.OnRunEnded(e.endLatest(c.worked, c.reason).ID)
+				r = e.latestControl()
+			}
+			if resumes != 2 {
+				t.Fatalf("%d resumes before the new conversation, want 2", resumes)
+			}
+		})
+	}
+}
+
+// A new conversation gets the prompt control first had, without the notes of earlier restarts, and one note.
+func TestControlFreshPromptHasOneNote(t *testing.T) {
+	want := "\n\n" + crashRestartReason + " " + lostNote + " " + checkNote
+	for name, c := range map[string]struct{ first, want string }{
+		"original":         {"be control", "be control"},
+		"restarted":        {"be control\n\n" + crashRestartReason + " " + newNote + " " + checkNote, "be control"},
+		"restarted twice":  {"be control" + want + "\n\n" + watchdogRestartReason + " " + lostNote + " " + checkNote, "be control"},
+		"earlier version":  {"be control\n\n" + crashRestartReason + " " + checkNote, "be control"},
+		"auto-start":       {autostartPrompt, autostartPrompt},
+		"auto-start, lost": {autostartPrompt + " " + lostNote, autostartPrompt},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newContinueEnv(t,
+				ctlRun{id: "run_0", by: "user:usr_op", prompt: c.first, session: "ses_ctl", worked: 1, age: 3 * time.Hour, reason: "exited"},
+				ctlRun{id: "run_1", by: bySupervisor, prompt: crashRestartReason + " " + continuedNote, session: "ses_ctl", manifest: resumedSesCtl, reason: "exited"})
+			e.sv.OnRunEnded("run_1")
+			if r := e.latestControl(); r.Launch.Prompt != c.want+want {
+				t.Fatalf("prompt %q", r.Launch.Prompt)
+			}
+		})
+	}
 }
 
 // A session is local to its node: after the space moved, control starts a new conversation and is told so.

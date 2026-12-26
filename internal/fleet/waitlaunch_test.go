@@ -25,3 +25,18 @@ func TestWaitLaunchCarriesOnlyOverrides(t *testing.T) {
 		})
 	}
 }
+
+// A run that a wait started fresh carries the prompt it had before, followed by a note; WithoutFreshNote gives the prompt back.
+func TestWithoutFreshNote(t *testing.T) {
+	for _, w := range []db.LimitWait{{}, {Cause: WaitCauseRestart}, {Cause: WaitCausePlannedRestart}, {Cause: WaitCauseSwitchBack},
+		{SwitchToAccountID: "acc_2"}, {SwitchToAccountID: "acc_2", Cause: WaitCauseSwitchBack}} {
+		w.LaunchJson = `{"prompt":"be control"}`
+		in, err := waitLaunch(w, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := WithoutFreshNote(in.Prompt); in.Prompt == "be control" || got != "be control" {
+			t.Errorf("cause %q: %q from %q", w.Cause, got, in.Prompt)
+		}
+	}
+}

@@ -101,7 +101,8 @@ was stopped). The control that starts, or one an operator launches later, is tol
 not acknowledged yet.
 
 - It **resumes the last control run**: the same role, harness, instance and account, and the same session when the
-  last run finished at least one turn. A space that never had a control run gets its control role (the space role
+  last run had started working. After a failed resume ([Recovery](#recovery)) it starts in a new session, with auto-start's
+  own prompt and a note that the conversation is lost. A space that never had a control run gets its control role (the space role
   named `control`, or the first role whose template is of kind control).
 - The **model and harness settings** are the ones the [role and its profile](./roles-and-prompts) say now, not the last
   run's, so a profile moved to another model moves control at its next start. Only what was chosen at a launch over the
@@ -210,11 +211,11 @@ The five settings are [limits](./limits) of the space; lowering one applies from
 
 If a control run ends while it was still wanted (it crashed or its harness exited), SpaceMan starts a new control run
 on the same instance, **resuming its session** when the harness supports it, also when it ended in the middle of its first
-turn. If resuming doesn't work (the new run ends before it starts working, or it ends again within an hour without finishing a
-turn), SpaceMan starts control once more in a **new session**, with its original prompt. The prompt tells control whether its
-conversation goes on. When the run was cut off from outside, for example by a lost node or a restart of the node agent,
-the session is not given up but resumed again. Recovery is bounded: after three restarts within an hour, not counting that new
-session, SpaceMan stops and raises an urgent [human action](./human-actions), "Control keeps stopping", with the
+turn. If resuming doesn't work, SpaceMan starts control in a **new session**, with its original prompt and a note that says
+so. That is when the resumed run ends before it starts working, or when the session was resumed twice without finishing a turn,
+also by auto-start or a person. A resumed run cut off from outside before it works, for example by a lost node or a
+restart of the node agent, doesn't give the session up at once, and one whose program never started isn't counted. Recovery is
+bounded: after three restarts within an hour, not counting that new session, SpaceMan stops and raises an urgent [human action](./human-actions), "Control keeps stopping", with the
 steps to check. A control run that an operator stopped, or one in a paused space, is never restarted.
 
 An operator **restarts control** by stopping its run (Runs, or `spaceman run stop`) and launching control again:
@@ -225,8 +226,7 @@ A restart takes the model and settings the same way as auto-start above: the rol
 what a launch chose over them. The same holds when a run resumes after a [usage limit](./usage-limits). If a profile
 has no model, a resumed Claude session keeps its last model (`--resume` without `--model`).
 
-A restart resumes the session only when the run finished at least one turn. A session with no turn was never saved,
-so it cannot be resumed.
+A restart resumes the session only when the run had started working. Before that there is no conversation to resume.
 
 ## Diagnostics
 

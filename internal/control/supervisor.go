@@ -264,7 +264,7 @@ func (sv *Supervisor) recover(ctx context.Context, r *fleet.Run) {
 	if err != nil || sp.State != "active" {
 		return // paused or archived: no new work starts
 	}
-	now, c := sv.clock.Now(), sv.continueFrom(r, false)
+	now, c := sv.clock.Now(), sv.continueFrom(ctx, r, false)
 	n, ok, err := sv.restartBudget(ctx, r, c)
 	if err != nil {
 		sv.log.Warn("count control restarts", obs.Err(err))
@@ -286,7 +286,7 @@ func (sv *Supervisor) recover(ctx context.Context, r *fleet.Run) {
 		}
 		return
 	}
-	sv.relaunch(ctx, r, c, "SpaceMan restarted you after your previous session ended unexpectedly.")
+	sv.relaunch(ctx, r, c, crashRestartReason)
 }
 
 // restartStalled starts control again after the watchdog stopped it (ADR-0099), the way recovery does. The restart
@@ -302,7 +302,7 @@ func (sv *Supervisor) restartStalled(ctx context.Context, r *fleet.Run) {
 		return
 	}
 	sv.log.Info("watchdog: starting stalled control again", slog.String(obs.FieldRunID, r.ID))
-	sv.relaunch(ctx, r, sv.continueFrom(r, true), watchdogRestartReason)
+	sv.relaunch(ctx, r, sv.continueFrom(ctx, r, true), watchdogRestartReason)
 }
 
 // relaunch starts a control run again as the supervisor (counted in its restart budget, except a failed resume's fresh

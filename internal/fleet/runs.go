@@ -137,16 +137,16 @@ func (r *Run) ResumedSession() string {
 }
 
 // Interrupted reports whether a run ended for a reason that says nothing about its program or conversation: the program
-// was lost or stopped from outside, or never started. A program that exited, was ended by a signal, or whose launch the
-// node reports as failed is not: the reason doesn't tell more.
+// was lost or stopped from outside, or never started. Failed is always the latter: central sets it for a launch it could
+// not send, a node only while no program runs yet. A program that exited or was ended by a signal is not interrupted: the
+// reason doesn't tell more.
 func (r *Run) Interrupted() bool {
-	if r.Observed == proto.RunLost {
+	if r.Observed == proto.RunLost || r.Observed == proto.RunFailed {
 		return true
 	}
 	switch r.EndReason {
 	case "holder_lost", "server_stop", "host_shutdown", "killed", "stopped", "lease_expired", EndStoppedByRestart, nodeStoppedBeforeStart,
-		EndUsageLimit, EndPlannedRestart, EndStaleNotOnNode, EndStaleLeaseLost, relocatedSourceUnavailable,
-		endAccountUnavailable, endNodeTooOld, endGatewayUnavailable, endAgentTooOld, endInvalidCommand:
+		EndUsageLimit, EndPlannedRestart, EndStaleNotOnNode, EndStaleLeaseLost, relocatedSourceUnavailable:
 		return true
 	}
 	return false
@@ -700,6 +700,19 @@ func (svc *Service) SessionPrompt(ctx context.Context, spaceID, instanceID, sess
 	var spec LaunchSpec
 	err = json.Unmarshal([]byte(b), &spec)
 	return spec.Prompt, err
+}
+
+// ResumesSinceTurn counts the control runs that resumed an instance's session since it last finished a turn, whoever
+// started them. One whose program never ran isn't counted.
+func (svc *Service) ResumesSinceTurn(ctx context.Context, spaceID, instanceID, sessionID string) (int, error) {
+	runs, err := svc.s.R().ListResumesSinceTurn(ctx, db.ListResumesSinceTurnParams{SpaceID: spaceID, InstanceID: instanceID, SessionID: sessionID})
+	n := 0
+	for _, r := range runs {
+		if controlRan(r) {
+			n++
+		}
+	}
+	return n, err
 }
 
 // LatestControlRun returns the space's newest control run, in any state (control auto-start resumes it, ADR-0056).

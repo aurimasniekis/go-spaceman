@@ -1009,7 +1009,7 @@ func (w *Watchdog) raise(ctx context.Context, spaceID string, r *fleet.Run, ep *
 		}
 	}
 	if restart {
-		c := sv.continueFrom(r, true)
+		c := sv.continueFrom(ctx, r, true)
 		n, ok, err := sv.restartBudget(ctx, r, c)
 		switch {
 		case err != nil:

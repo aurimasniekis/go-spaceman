@@ -22,10 +22,12 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 - **A control that ends in its first turn keeps its conversation (ADR-0056).** The supervisor's restart, the watchdog's restart and
   auto-start began anew unless the last run had finished a turn. They now resume a control that had started working. If
-  resuming doesn't work, control starts once more in a new session with its original prompt; that start is not counted in the
-  three restarts an hour, so a session that can't be resumed no longer keeps control down. A resume cut off from outside (a
-  lost node, a restart of the node agent) is tried again within the budget. Control's prompt says whether its
-  conversation goes on. Works with central upgraded alone; no migration.
+  the resumed run ends without starting to work, or a session was resumed twice without finishing a turn, control starts in a
+  new session. After a restart that new session gets the original prompt and one note; auto-start uses its own prompt and the
+  note. The supervisor's new session is not counted in the three restarts an hour, so a session that can't be resumed no longer
+  keeps control down. A resume whose program never started, or that was cut off from outside before it worked (a lost node, a
+  restart of the node agent), doesn't give the session up. Control's prompt says whether its conversation goes on. Works with central
+  upgraded alone; no migration.
 - **A finished rebase or a failed tag no longer blocks a deleted worktree's launch or removal.** A rebase whose last commit
   stopped at a conflict or an edit leaves `REBASE_HEAD` in git's entry of the worktree after it is continued or skipped to its
   end, and a tag that failed leaves `TAG_EDITMSG`; the check refused both as work in progress although nothing was in progress.
