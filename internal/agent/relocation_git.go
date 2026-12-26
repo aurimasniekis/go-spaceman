@@ -325,7 +325,13 @@ func unclaimed(space, p string) string {
 	why := " has a .git file that leads to " + shownPath(target) + " in the space folder, but no repository's report lists a" +
 		" worktree at this folder; SpaceMan cannot relocate it"
 	if filepath.Base(filepath.Dir(target)) == "worktrees" {
-		why += ". The gitdir file there has to name this folder's .git file"
+		// A worktree that is there keeps its entry: the folder here is a copy of it, or is blocked for another reason,
+		// which is reported on its own.
+		if folder, there := entryWorktree(target); there {
+			why += ". The gitdir file there names the worktree folder " + shownPath(folder)
+		} else {
+			why += ". The gitdir file there has to name this folder's .git file"
+		}
 	}
 	return why
 }
