@@ -19,7 +19,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   itself writes (for footnotes, code blocks, tables, diagrams and heading links). The `dialog` and `label` elements and
   the `download` attribute are not allowed.
 - Hardening of the Markdown sanitizer, continued: a rendered body keeps IDs, keyboard focus and visually hidden text only
-  where the renderer itself writes them. Popover and `name` attributes are not allowed.
+  where the renderer itself writes them. Popover and `name` attributes are not allowed. A heading and a footnote no
+  longer share an ID, and a link to a footnote with a non-ASCII label scrolls to its note.
 - **Hardening of the node's Git calls around submodules (security-relevant).** The node no longer runs Git inside a
   submodule: not for a status or a comparison, and not for a checkout, reset or restore. It therefore can't say what a
   checked out submodule holds, and treats that as unknown, never as clean. A worktree that has one (or a submodule

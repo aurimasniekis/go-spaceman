@@ -110,6 +110,37 @@ describe('MarkdownView', () => {
     }
   })
 
+  it('scrolls once, in the first of two identical bodies', () => {
+    const scroll = vi.fn()
+    Element.prototype.scrollIntoView = scroll
+    window.location.hash = '#user-content-y7ysg-title'
+    try {
+      const { container } = wrap(<><MarkdownView source={'# Title'} spaceId="spc_1" /><MarkdownView source={'# Title'} spaceId="spc_1" /></>)
+      expect(scroll).toHaveBeenCalledTimes(1)
+      expect(scroll.mock.contexts[0]).toBe(container.querySelector('h1'))
+    } finally {
+      window.location.hash = ''
+    }
+  })
+
+  it('scrolls to a footnote whose ID is percent-encoded', () => {
+    const scroll = vi.fn()
+    Element.prototype.scrollIntoView = scroll
+    const source = 'A[^é x]\n\n[^é x]: note'
+    const first = wrap(<MarkdownView source={source} spaceId="spc_1" />)
+    const href = first.container.querySelector('a[data-sm-fn-ref]')!.getAttribute('href')!
+    expect(href).toContain('%C3%A9')
+    first.unmount()
+    window.location.hash = href
+    try {
+      const { container } = wrap(<MarkdownView source={source} spaceId="spc_1" />)
+      expect(scroll).toHaveBeenCalledTimes(1)
+      expect(scroll.mock.contexts[0]).toBe(container.querySelector('li'))
+    } finally {
+      window.location.hash = ''
+    }
+  })
+
   it('gives anchors a prefix from the body that stays the same across loads, unique per view', async () => {
     const first = wrap(<MarkdownView source={'# Title'} spaceId="spc_1" />)
     const id = first.container.querySelector('h1')!.id

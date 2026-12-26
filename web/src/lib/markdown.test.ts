@@ -318,6 +318,30 @@ describe('hardening: IDs, focus and hidden text', () => {
     expect(Array.from(own.querySelectorAll('[tabindex]'), (e) => [e.tagName, e.getAttribute('tabindex')])).toEqual([['DIV', '0'], ['PRE', '0'], ['PRE', '0']])
   })
 
+  it('keeps sr-only off a heading that takes the footnote heading ID', () => {
+    const body = parse('<h2 class="sr-only"\n\n## fn-label < any hidden words >\n\nvisible')
+    expect(body.querySelectorAll('.sr-only')).toHaveLength(0)
+  })
+
+  it('writes the view prefix where raw HTML turns a heading into text', () => {
+    const body = parse('<div><textarea>\n\n# Heading')
+    expect(body.innerHTML).toContain('user-content-v-heading')
+    expect(body.innerHTML).not.toMatch(/sm[0-9a-z]{6,}-/)
+  })
+
+  it('gives a heading and a footnote different IDs', () => {
+    const body = parse('# fn-1\n\n# fn-label\n\nA[^1]\n\n[^1]: note')
+    expect(new Set(ids(body)).size).toBe(ids(body).length)
+    const target = (sel: string) => body.querySelector(`[id="${body.querySelector(sel)!.getAttribute('href')!.slice(1)}"]`)
+    const [one, label] = Array.from(body.querySelectorAll('h1'))
+    expect([one.id, label.id]).toEqual(['user-content-v-fn-1', 'user-content-v-fn-label'])
+    expect(target('h1 a.sm-anchor')).toBe(one)
+    expect(target('a[data-sm-fn-ref]')?.tagName).toBe('LI')
+    expect(target('a[data-sm-fn-backref]')?.textContent).toBe('1')
+    const heading = body.querySelector('h2.sr-only')!
+    expect(body.querySelector('a[data-sm-fn-ref]')!.getAttribute('aria-describedby')).toBe(heading.id)
+  })
+
   it('keeps sr-only on the footnote heading only', () => {
     const body = parse('<h2 class="sr-only">a</h2>\n\n<p class="sr-only">b</p>\n\n<h2 id="user-content-v-fn-label" class="sr-only sm-table">c</h2>\n\nA[^1]\n\n[^1]: <span class="sr-only">d</span>')
     expect(Array.from(body.querySelectorAll('.sr-only'), (e) => [e.tagName, e.id])).toEqual([['H2', 'user-content-v-fn-label']])

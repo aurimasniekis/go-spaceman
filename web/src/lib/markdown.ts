@@ -166,7 +166,7 @@ const FORBID_ATTR = ['style', 'srcset', 'sizes', 'usemap', 'ismap', 'background'
 
 // Hardening: a body keeps only the classes and data attributes the renderer below (and marked-footnote) writes. Add any
 // new one here, or sanitizing removes it. IDs, tabindex and sr-only are limited to where the renderer writes them.
-const OWN_CLASS = /^(?:sm-anchor|sm-codeblock|sm-mermaid|sm-table|footnotes|sr-only|language-[a-z0-9_+#.-]{1,32})$/
+const OWN_CLASS = /^(?:sm-anchor|sm-codeblock|sm-mermaid|sm-table|footnotes|language-[a-z0-9_+#.-]{1,32})$/
 const OWN_DATA = new Set(['data-lang', 'data-sm-mermaid', 'data-footnotes', 'data-sm-fn-ref', 'data-sm-fn-backref'])
 
 /**
@@ -175,8 +175,11 @@ const OWN_DATA = new Set(['data-lang', 'data-sm-mermaid', 'data-footnotes', 'dat
  */
 const MARK = `sm${Array.from(crypto.getRandomValues(new Uint32Array(2)), (n) => n.toString(36)).join('')}-`
 
+// The footnote heading's class as marked-footnote writes it, so that a body's own "sr-only" is told apart and dropped.
+const HIDDEN = `${MARK}sr`
+
 /** State of the one render in progress (rendering is synchronous, so module state is safe). */
-const current = { prefix: 'user-content-', slugs: new Map<string, number>(), resolve: ((id: string) => id) as AttachmentResolver, resolved: new Set<string>() }
+const current = { prefix: 'user-content-', slugs: new Map<string, number>(), resolve: ((id: string) => id) as AttachmentResolver, resolved: new Set<string>(), headings: new Set<string>() }
 
 const escapeHTML = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
 
@@ -185,7 +188,9 @@ function slug(text: string): string {
   const base = text.toLowerCase().replace(/<[^>]*>/g, '').replace(/[^\p{L}\p{N}\s_-]/gu, '').trim().replace(/\s+/g, '-').slice(0, 80) || 'section'
   const n = current.slugs.get(base) ?? 0
   current.slugs.set(base, n + 1)
-  return n ? `${base}-${n}` : base
+  const id = n ? `${base}-${n}` : base
+  current.headings.add(id)
+  return id
 }
 
 /** A fence's language: its first word, restricted to safe characters (it becomes a class and a data attribute). */
@@ -194,7 +199,8 @@ function fenceLang(lang?: string): string {
 }
 
 const marked = new Marked({ gfm: true, breaks: true, async: false })
-marked.use(markedFootnote({ prefixId: `${MARK}fn-`, description: 'Footnotes' }))
+// The ":" tells footnote IDs apart from heading IDs; sanitizing removes it.
+marked.use(markedFootnote({ prefixId: `${MARK}:fn-`, description: 'Footnotes', headingClass: HIDDEN }))
 marked.use({
   renderer: {
     code({ text, lang }: Tokens.Code) {
@@ -218,7 +224,7 @@ marked.use({
   },
   hooks: {
     // marked-footnote names its data attributes after its ID prefix.
-    postprocess: (html: string) => html.replaceAll(`data-${MARK}`, 'data-sm-'),
+    postprocess: (html: string) => html.replaceAll(`data-${MARK}:`, 'data-sm-'),
   },
 })
 
@@ -248,12 +254,18 @@ function purify(): Purifier {
     // The renderer's IDs and the links to them get the view's prefix, so two bodies on one page don't share IDs.
     const hash = name === 'href' ? '#' : ''
     if ((name === 'id' || name === 'href' || name === 'aria-describedby') && value.startsWith(hash + MARK)) {
-      data.attrValue = hash + current.prefix + value.slice(hash.length + MARK.length)
+      let id = value.slice(hash.length + MARK.length)
+      if (id.startsWith(':')) {
+        // A footnote ID. Where a heading has the same one ("fn-1"), the footnote's gets a suffix no heading can have.
+        id = id.slice(1)
+        if (current.headings.has(id)) id += ':note'
+      }
+      data.attrValue = hash + current.prefix + id
     } else if (name === 'id') data.keepAttr = false
     // Only the blocks that scroll (code, diagram source, wide tables) are focusable.
     if (name === 'tabindex' && !(value === '0' && (node.tagName === 'PRE' || (node.tagName === 'DIV' && node.classList.contains('sm-table'))))) data.keepAttr = false
     if (data.attrName === 'class') {
-      data.attrValue = data.attrValue.split(/\s+/).filter((c) => OWN_CLASS.test(c)).join(' ')
+      data.attrValue = data.attrValue.split(/\s+/).map((c) => (c === HIDDEN ? 'sr-only' : OWN_CLASS.test(c) ? c : '')).filter(Boolean).join(' ')
       if (!data.attrValue) data.keepAttr = false
     }
     if (data.attrName.startsWith('data-') && !OWN_DATA.has(data.attrName)) data.keepAttr = false
@@ -262,11 +274,6 @@ function purify(): Purifier {
     if ((data.attrName === 'src' || data.attrName === 'href') && /^blob:/i.test(data.attrValue) && current.resolved.has(data.attrValue)) data.forceKeepAttr = true
   })
   p.addHook('afterSanitizeAttributes', (node) => {
-    // Visually hidden text is the footnote heading only.
-    if (node.classList.contains('sr-only') && !(node.tagName === 'H2' && node.id === `${current.prefix}fn-label`)) {
-      node.classList.remove('sr-only')
-      if (!node.classList.length) node.removeAttribute('class')
-    }
     if (node.tagName === 'A') {
       const href = node.getAttribute('href') ?? ''
       // In-page links (heading anchors, footnotes) stay in the tab; everything else opens a new one without a referrer.
@@ -325,6 +332,7 @@ export function renderMarkdown(md: string, spaceId: string, opts: RenderOptions 
   current.slugs = new Map()
   current.resolve = opts.resolveAttachment ?? spaceAttachments(spaceId)
   current.resolved = new Set()
+  current.headings = new Set()
   let html: string
   try {
     html = marked.parse(limitNesting(md)) as string
@@ -332,5 +340,6 @@ export function renderMarkdown(md: string, spaceId: string, opts: RenderOptions 
     // A pathological body (for example nesting deep enough to exhaust the parser's stack) shows as plain text.
     html = `<pre tabindex="0">${escapeHTML(md)}</pre>`
   }
-  return purify().sanitize(html, { FORBID_TAGS, FORBID_ATTR })
+  // Raw HTML can turn the renderer's markup into text or an attribute value: no mark stays in the output.
+  return purify().sanitize(html, { FORBID_TAGS, FORBID_ATTR }).replaceAll(MARK, current.prefix)
 }
