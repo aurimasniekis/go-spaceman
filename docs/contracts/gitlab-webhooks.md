@@ -6,7 +6,9 @@ security-relevant change, in `docs/DECISIONS.md`; SM-EVT-021…028 in `docs/GOAL
 **How this was established:**
 - Read on **2026-12-26** from GitLab's `master` branch: the documentation pages as their Markdown sources, and the code
   files listed below (head `4007258ea4937d418cc884dc440c0b6ac43f5d72` at the time; the facts citing TOK, PLB or MRB, and
-  the delivery-logging default, at `c69d81d990c67379e18a2fca89a033a1cd487f27` the same day). It can change without notice.
+  the delivery-logging default, at `c69d81d990c67379e18a2fca89a033a1cd487f27` the same day; the facts citing NTD, NTB,
+  ISD, ISB, JOB or PIH, and those on events without a project, from `master` later that day, near
+  `12ab71bd7cdf21c1a78be28fd2789dcb64bab3d0`, and from the release tags named with them). It can change without notice.
 - **No fact here has been observed against a live GitLab.** **docs** means read in the documentation; **source** means read
   in GitLab's code, where the documentation says nothing or something else.
 - Implementors must not invent payload or header shapes (AGENTS.md). A fact SpaceMan needs that isn't here is looked up and
@@ -31,6 +33,12 @@ security-relevant change, in `docs/DECISIONS.md`; SM-EVT-021…028 in `docs/GOAL
 | TOK | `app/assets/javascripts/webhooks/components/webhook_token_input.vue` |
 | PLB | `lib/gitlab/data_builder/pipeline.rb` |
 | MRB | `lib/gitlab/hook_data/merge_request_builder.rb` |
+| NTD | `lib/gitlab/data_builder/note.rb` |
+| NTB | `lib/gitlab/hook_data/note_builder.rb` |
+| ISD | `lib/gitlab/data_builder/issuable.rb` (13.12: `lib/gitlab/hook_data/issuable_builder.rb`) |
+| ISB | `lib/gitlab/hook_data/issue_builder.rb` |
+| JOB | `lib/gitlab/data_builder/build.rb` |
+| PIH | `app/models/ci/pipeline.rb`, `lib/gitlab/ci/pipeline_object_hierarchy.rb` |
 
 ## Authentication
 
@@ -78,6 +86,10 @@ security-relevant change, in `docs/DECISIONS.md`; SM-EVT-021…028 in `docs/GOAL
 | gitlab.com sends from `34.74.90.64/28` and `34.74.226.0/24`. | docs COM (2026-12-26) |
 | GitLab blocks webhook requests to local network addresses until an administrator allows them. | docs SEC (2026-12-26) |
 | Confidential issues (work items) and confidential comments have their own triggers; a comment on a confidential issue has `event_type` `confidential_note`. | docs EV, API (2026-12-26) |
+| GitLab computes a comment's `event_type` from the comment **and its target**: `confidential_note` when either is confidential, else `note` (13.12 and `master`). | source NTD (2026-12-26) |
+| A comment's `object_attributes.internal` is in `master` and **not in 13.12**; when it was added was not established. | source NTB (2026-12-26) |
+| A comment on an issue carries `issue`, with `issue.confidential`. | source NTD, ISB (2026-12-26) |
+| Issue and work item events have `object_attributes.confidential`, and `event_type` `confidential_` plus the object kind when confidential, else the object kind (`issue`, `work_item`). | source ISD, ISB (2026-12-26) |
 | Pipeline payloads include the pipeline's **variables with their values**, and many payloads carry e-mail addresses. | docs EV (2026-12-26) |
 
 ## Content set by the webhook's owner, and references to other projects
@@ -87,6 +99,10 @@ security-relevant change, in `docs/DECISIONS.md`; SM-EVT-021…028 in `docs/GOAL
 | A project or group Maintainer or Owner can set a **custom webhook template** and custom headers, so a correctly signed request can carry a body of any valid JSON shape. | docs WH (2026-12-26) |
 | A pipeline with an upstream has `source_pipeline` with `project` (`id`, `web_url`, `path_with_namespace`), `pipeline_id`, `job_id` and, from 19.2 (flag until 19.5), `bridge_id`. | docs EV; source PLB (2026-12-26) |
 | A merge request payload has `source` and `target` project objects and `source_project_id`; for a fork, `source` is the fork. A pipeline's `merge_request` has `source_project_id` and `target_project_id`. | source MRB, PLB; docs EV (2026-12-26) |
+| A comment on a merge request carries `merge_request` with the same `source` project object, so the fork's. | source NTD, MRB; docs EV (2026-12-26) |
+| A **job** event of a pipeline with an upstream has `source_pipeline` too (`project`, `pipeline_id`, `job_id`), at the latest from 16.4. | docs EV; source JOB, also at 16.4 (2026-12-26) |
+| A pipeline's `object_attributes.root_pipeline_id` is the top of its parent-child hierarchy. The code read follows only links within one project; SpaceMan still treats it as a possible upstream pipeline's ID. | docs EV; source PLB, PIH (2026-12-26) |
+| An event about something that belongs to a group and no project has no `project`: a group-level epic arrives as `work_item` (group webhooks only). | docs EV; source ISD (2026-12-26) |
 
 ## Body types
 
@@ -96,11 +112,22 @@ The type is `object_kind` in the body (docs EV, 2026-12-26). The planned design 
 ignored. Field-level shapes are recorded here when the normaliser is built, with samples labelled as derived from the
 documentation until real payloads replace them.
 
+## Which fields say that an event is confidential
+
+The planned normaliser reads exactly these (ADR-0129 decision 8). One field saying "confidential" is enough.
+
+| Event | Confidential when | Not confidential only when none of those holds and |
+|---|---|---|
+| Comment (`note`) | `event_type` is `confidential_note`, or `object_attributes.internal` is `true` (when present), or `issue.confidential` is `true` | `event_type` is `note`. A missing `internal` changes nothing: without this rule every merge request comment from a GitLab that does not send it would be dropped |
+| Issue or work item (`issue`, `work_item`) | `object_attributes.confidential` is `true`, or `event_type` is `confidential_issue` or `confidential_work_item` | `object_attributes.confidential` is `false`, or `event_type` is `issue` or `work_item` |
+
+Anything else in these two rows counts as confidential.
+
 ## What SpaceMan is planned to do with this
 
 ADR-0129 holds the design: a signature over the raw body with a 5-minute window, or in secret-token mode the token alone
 (no replay protection beyond it); deduplication per subscription on `webhook-id`, else `Idempotency-Key`, else a hash of
-the body for a short time; a commit before the 200; and setup confirmed in SpaceMan rather than by GitLab's success mark,
+the body for a short time (kept beside the unique key, not in it); a commit before the 200; and setup confirmed in SpaceMan rather than by GitLab's success mark,
 with **Log successful deliveries** turned on.
 
 ## Not verified

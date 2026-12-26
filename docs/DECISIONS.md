@@ -10273,8 +10273,9 @@
    project path and event type.
    **References to other projects** are removed by the same step, per space, before a filter, a wait, a quarantine entry, an
    item or its attachment sees the event: a pipeline's upstream project (`source_pipeline.project`: path, ID, URL, and the
-   upstream IDs with it) and, for a merge request from a fork, the fork's project (path, name, namespace, ID and URLs,
-   commit URLs included). Such a reference stays only when that project is itself inside the space's grant or, for a space
+   upstream IDs with it), in pipeline and job events alike, `object_attributes.root_pipeline_id` (it goes with the upstream
+   IDs) and, for a merge request from a fork, the fork's project (path, name, namespace, ID and URLs, commit URLs
+   included), in merge request events and in comments on merge requests (`merge_request.source`). Such a reference stays only when that project is itself inside the space's grant or, for a space
    source, its allowed-projects list; without a list only the event's own project stays. **Forks:** a merge request belongs
    to its target project, which is what the grant names; its branch names, title and commits stay. Project names that people
    write into free text cannot be removed.
@@ -10327,10 +10328,16 @@
      before 17.4** sends no ID: two identical bodies within the window make one event, and a resend after it, or one whose
      body GitLab changed (the API resend redacts e-mail values), can make a second item (after the window the same body is
      a new event with a new event ID).
-   - One row per accepted request (unique on source and message ID) and one target row per subscription, in the same
-     transaction, so each subscription has its own position, retries and attempt count. **Duplicates are per target, not
-     per message:** a repeated ID adds targets for matching subscriptions that have none or only an expired one, taking
-     the body from the new request. A target dropped because no grant held is removed, so it counts as none. So a resend
+   - **Stored key.** Every delivery row gets its own event ID, which `Process` uses for its deduplication. A header ID is
+     stored with its kind, and source, kind and value are unique **for header IDs only**. A hash is not part of that key:
+     it has its own column with a non-unique index and is looked up with the received time (the 10 minutes) in the same
+     transaction as the insert, so the same body after the window gets a second row.
+   - One row per accepted message (a repeat adds none) and one target row per subscription, in the same transaction, so
+     each subscription has its own position, retries and attempt count. **The row, with its ID or hash, is kept 30 days
+     from receipt**, also after its body has gone. **Duplicates are per target, not per message:** a repeat adds targets
+     for matching subscriptions that have none or only an expired one. It uses the stored body while there is one and takes
+     the new request's body only when the stored one is gone, so a resend never changes what another subscription is still
+     waiting to process. A target dropped because no grant held is removed, so it counts as none. So a resend
      after a grant or a subscription was added reaches it, and one already handled gets nothing twice.
    - A GitLab `events.Source` (ADR-0048) runs one worker per subscription and calls the existing processing path: rate
      limit, filters, deduplication, quarantine, inbox, waits. The connection manager picks by connection kind and opens no
@@ -10338,8 +10345,9 @@
      pass stream sequence 0. Bodies go once every target is finished; an event with no target keeps none.
    - **Budgets**, smallest first; a body counts for every subscription still waiting for it. A subscription holds at most
      10,000 waiting events and 64 MiB for at most 7 days; a space at most 128 MiB; a source at most 256 MiB. Over one of
-     these, the oldest targets of that subscription or space (for a source, of the subscription holding the most) are
-     recorded as expired and shown. So one paused space fills its own budget and stops nobody else. The total of 1 GiB,
+     these, the oldest targets of that subscription or space are recorded as expired and shown; for a source, those of the
+     space holding the most are picked first, then of the subscription holding the most in that space, so a space with many
+     small subscriptions cannot push out another's one larger one. So one paused space fills its own budget and stops nobody else. The total of 1 GiB,
      above which the endpoint answers 503, is only the last guard.
 7. **Event shape and cleaning.** Internal subject `evt.gitlab.<source key>.webhook.<event>.<action>`, never published on NATS.
    The body has the outer shape of the GitHub events (`repository`, `actor`, `resource`, `payload`), `owner` being the
@@ -10347,15 +10355,19 @@
    never a copy minus some keys: no pipeline variables, e-mail fields or avatar URLs, and references to other projects only
    in the known places that decision 2 filters. Links on a host other than the source's GitLab address are dropped. At most
    1 MiB, dropping job and commit lists and marking the event as shortened. The type comes from the verified body
-   (`object_kind`), never from `X-Gitlab-Event`. A merge request `update` with `oldrev` is the action `new_commits`.
+   (`object_kind`), never from `X-Gitlab-Event`. An event without a project (a group-level epic arrives as a `work_item`
+   with no `project`) has no `repository`: it is counted and not delivered. A merge request `update` with `oldrev` is the action `new_commits`.
 8. **Templates and confidential content.** Nine built-in templates: merge request, note, issue, pipeline, job, deployment,
    release, tag and push, with the defaults of question 4 and `exclude_author`. Titles carry only values GitLab
    constrains; free text goes in the body, truncated; instructions use subscription variables only.
    **`include_confidential` is a setting of the subscription, off by default, enforced in `Process`** for every origin, not
    a flag inside a template: with it off, a confidential issue or work item and a confidential or internal comment are
    dropped before any template, wait, quarantine entry, item or attachment, custom definitions included. It fails closed:
-   the normaliser marks an event confidential when any body field says so, and an issue or comment that says nothing
-   either way counts as confidential.
+   the normaliser marks an event confidential when any of the body fields listed in the contract ("Which fields say that an
+   event is confidential") says so, and an issue or comment that says nothing either way counts as confidential. For a
+   comment, `event_type: "note"` says it is not confidential, unless another listed field says otherwise. Reprocessing a
+   quarantine entry that this setting now drops is **refused with the reason**, like a revoked grant (decision 2), and the
+   entry is not marked `reprocessed`: a silent drop would look like success.
 9. **Management.** `/webhook-sources` for installation administrators (all writes, with grants and rotation) and
    `/spaces/{space_id}/webhook-sources` to read a space's own sources and their recent deliveries, a CLI command per
    operation (ADR-0040), a UI and later Terraform. `/event-connections` keeps returning Pulse connections only. Every change
