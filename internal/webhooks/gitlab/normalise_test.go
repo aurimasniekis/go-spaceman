@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -636,6 +637,27 @@ func TestStored(t *testing.T) {
 	got, err := FromStorage(ev.Data.ForStorage()).Filter(keep)
 	if err != nil || !bytes.Equal(got, want) {
 		t.Errorf("after storage: %s, %v", got, err)
+	}
+}
+
+func TestFailedJobs(t *testing.T) {
+	ev := normalise(t, edited(t, "pipeline", func(v map[string]any) {
+		job := func(name, status string, allowed bool) map[string]any {
+			return map[string]any{"name": name, "status": status, "allow_failure": allowed}
+		}
+		builds := []any{job("passed", "success", false), job("optional", "failed", true), job("", "failed", false)}
+		for i := range maxFailedJobs {
+			builds = append(builds, job("unit"+strconv.Itoa(i), "failed", false))
+		}
+		v["builds"], v["bridges"] = builds, []any{job("downstream", "failed", false)}
+	}))
+	got, _ := at(filtered(t, ev), "payload.failed_jobs").(string)
+	if !strings.HasPrefix(got, "unit0, unit1, ") || !strings.HasSuffix(got, "unit19 and 1 more") {
+		t.Errorf("failed_jobs = %q", got)
+	}
+	ev = normalise(t, edited(t, "pipeline", func(v map[string]any) { v["builds"] = []any{} }))
+	if got := at(filtered(t, ev), "payload.failed_jobs"); got != nil {
+		t.Errorf("failed_jobs = %v without a failed job", got)
 	}
 }
 

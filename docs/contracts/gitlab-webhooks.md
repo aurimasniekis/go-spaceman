@@ -140,7 +140,10 @@ not stored (docs EV, 2026-12-26).
 - An action or status that is not a word of lower-case letters and `_` becomes `unknown` or is left out.
 - The actor is `approver` (a deployment approval or rejection), else `user`, else `user_id` and `user_username` (push and
   tag). The documented release body names nobody, so its login is empty.
-- `payload.is_default_branch` is added to a push: its `ref` is `refs/heads/` plus `project.default_branch`.
+- Three values are added for the templates. `payload.is_default_branch` of a push: its `ref` is `refs/heads/` plus
+  `project.default_branch`. `payload.target_title` of a comment: the title of its merge request or issue.
+  `payload.failed_jobs` of a pipeline: the names of the jobs and bridges that failed and were not allowed to (at most 20,
+  then "and N more").
 - A body without a valid `project.path_with_namespace` is counted and not delivered. A path segment and a username may
   start with a dot; `.` and `..` are refused.
 - A pipeline keeps at most 500 `builds` and 500 `bridges`; an event with more is marked as shortened.

@@ -401,13 +401,54 @@ func resourceOf(name string, in map[string]any, links address) map[string]any {
 	return out
 }
 
-// derive adds the values a filter cannot compute from two fields.
+// derive adds the values a template cannot compute: a filter compares no two fields, and a body walks no list.
 func derive(name string, in, payload map[string]any) {
-	if name != EventPush {
-		return
+	switch name {
+	case EventNote:
+		// The title of what was commented on: a comment has a merge request or an issue, never both.
+		title := str(object(payload, "merge_request"), "title")
+		if title == "" {
+			title = str(object(payload, "issue"), "title")
+		}
+		if title != "" {
+			payload["target_title"] = title
+		}
+	case EventPush:
+		def := str(object(in, "project"), "default_branch")
+		payload["is_default_branch"] = def != "" && str(in, "ref") == "refs/heads/"+def
+	case EventPipeline:
+		if s := failedJobs(payload); s != "" {
+			payload["failed_jobs"] = s
+		}
 	}
-	def := str(object(in, "project"), "default_branch")
-	payload["is_default_branch"] = def != "" && str(in, "ref") == "refs/heads/"+def
+}
+
+// maxFailedJobs is how many failed jobs of a pipeline are named.
+const maxFailedJobs = 20
+
+// failedJobs names the jobs and bridges of a pipeline that failed and were not allowed to.
+func failedJobs(payload map[string]any) string {
+	var names []string
+	more := 0
+	for _, key := range []string{"builds", "bridges"} {
+		list, _ := payload[key].([]any)
+		for _, e := range list {
+			job, _ := e.(map[string]any)
+			if str(job, "status") != "failed" || job["allow_failure"] == true || str(job, "name") == "" {
+				continue
+			}
+			if len(names) == maxFailedJobs {
+				more++
+				continue
+			}
+			names = append(names, truncate(str(job, "name"), 100))
+		}
+	}
+	s := strings.Join(names, ", ")
+	if more > 0 {
+		s += " and " + strconv.Itoa(more) + " more"
+	}
+	return s
 }
 
 // bulky are the payload lists dropped first from an event that is too large.

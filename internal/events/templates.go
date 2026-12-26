@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
@@ -49,6 +50,12 @@ type builtin struct {
 	notes                   string // version 1's notes; empty means the go-pulse-github contract
 }
 
+const gitlabSeedNotes = "Seeded from the GitLab webhook contract (docs/contracts/gitlab-webhooks.md)."
+
+// listGitLabTemplates puts the GitLab built-ins into the catalog. They are seeded but not listed while no GitLab webhook
+// source can be created (ADR-0129): the change that lets one be created removes this switch and its use.
+var listGitLabTemplates = false
+
 const harborPilotSeedNotes = "Seeded from the Harbor Pilot v0.1.3 events contract (docs/contracts/harbor-pilot.md)."
 
 var builtins = []builtin{
@@ -64,6 +71,15 @@ var builtins = []builtin{
 	{"harbor-pilot-budget", "Harbor Pilot budgets", "Harbor Pilot budget warnings and exhausted budgets (evt.harborpilot.budget.threshold.*); project_id routes a project's budgets to its space.", template.HarborPilotBudget, harborPilotSeedNotes},
 	{"harbor-pilot-quota", "Harbor Pilot quota windows", "Harbor Pilot provider quota windows that ran out or recovered (evt.harborpilot.quota.window.*); not scoped to a project.", template.HarborPilotQuota, harborPilotSeedNotes},
 	{"harbor-pilot-access-blocked", "Harbor Pilot blocked requests", "Model requests Harbor Pilot refused by policy, including blocking-budget refusals (evt.harborpilot.access.request.blocked); not scoped to a project.", template.HarborPilotAccessBlocked, harborPilotSeedNotes},
+	{"gitlab-merge-request", "GitLab merge requests", "Opened, reopened, closed, merged, approved and unapproved merge requests; edits and new commits with include_updates (evt.gitlab.<source>.webhook.merge_request.*).", template.GitLabMergeRequest, gitlabSeedNotes},
+	{"gitlab-note", "GitLab comments", "New comments on merge requests and issues (evt.gitlab.<source>.webhook.note.*).", template.GitLabNote, gitlabSeedNotes},
+	{"gitlab-issue", "GitLab issues", "Opened, reopened and closed issues (evt.gitlab.<source>.webhook.issue.*).", template.GitLabIssue, gitlabSeedNotes},
+	{"gitlab-pipeline", "GitLab pipelines", "Failed and canceled pipelines; successful ones with include_successes. Subscribing to pipelines and jobs reports one failure twice (evt.gitlab.<source>.webhook.pipeline.*).", template.GitLabPipeline, gitlabSeedNotes},
+	{"gitlab-job", "GitLab jobs", "Failed jobs that were not allowed to fail; successful ones with include_successes. Subscribing to pipelines and jobs reports one failure twice (evt.gitlab.<source>.webhook.job.*).", template.GitLabJob, gitlabSeedNotes},
+	{"gitlab-deployment", "GitLab deployments", "Failed, blocked and rejected deployments; successful ones with include_successes (evt.gitlab.<source>.webhook.deployment.*).", template.GitLabDeployment, gitlabSeedNotes},
+	{"gitlab-release", "GitLab releases", "New releases (evt.gitlab.<source>.webhook.release.*).", template.GitLabRelease, gitlabSeedNotes},
+	{"gitlab-tag", "GitLab tags", "New tags (evt.gitlab.<source>.webhook.tag_push.*).", template.GitLabTag, gitlabSeedNotes},
+	{"gitlab-push", "GitLab pushes", "Pushes to the default branch; every branch with all_branches (evt.gitlab.<source>.webhook.push.*).", template.GitLabPush, gitlabSeedNotes},
 }
 
 // builtinVersion is a later published version of a built-in template.
@@ -227,6 +243,9 @@ func (svc *Service) ListTemplates(ctx context.Context) ([]*Template, error) {
 	}
 	out := make([]*Template, 0, len(rows))
 	for _, r := range rows {
+		if r.Builtin == 1 && !listGitLabTemplates && strings.HasPrefix(r.Slug, "gitlab-") {
+			continue
+		}
 		t, err := svc.templateWithVersions(ctx, r)
 		if err != nil {
 			return nil, err

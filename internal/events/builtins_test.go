@@ -31,6 +31,9 @@ func TestSeedBuiltinsSeedsEveryTemplate(t *testing.T) {
 	att := attachments.New(s, attachments.NewLocal(t.TempDir()), aw, attachments.Options{})
 	svc := New(s, kr, aw, ch, inbox.New(s, aw, ch, att), att, Options{Metrics: metrics.New()})
 
+	listGitLabTemplates = true
+	t.Cleanup(func() { listGitLabTemplates = false })
+
 	// An older installation: only the first two built-ins exist.
 	all := builtins
 	builtins = all[:2]
@@ -51,7 +54,9 @@ func TestSeedBuiltinsSeedsEveryTemplate(t *testing.T) {
 		bySlug[x.Slug] = x
 	}
 	want := []string{"github-issue", "github-pull-request", "github-pr-comment", "github-pr-review", "github-pr-review-comment",
-		"github-issue-comment", "github-workflow-run", "github-workflow-run-progress", "github-check-suite", "harbor-pilot-budget", "harbor-pilot-quota", "harbor-pilot-access-blocked"}
+		"github-issue-comment", "github-workflow-run", "github-workflow-run-progress", "github-check-suite", "harbor-pilot-budget", "harbor-pilot-quota", "harbor-pilot-access-blocked",
+		"gitlab-merge-request", "gitlab-note", "gitlab-issue", "gitlab-pipeline", "gitlab-job", "gitlab-deployment", "gitlab-release",
+		"gitlab-tag", "gitlab-push"}
 	if len(ts) != len(want) || len(builtins) != len(want) {
 		t.Fatalf("%d templates, %d built-ins", len(ts), len(builtins))
 	}
@@ -114,13 +119,45 @@ func TestSeedBuiltinsWarnsWhenASlugIsTaken(t *testing.T) {
 	}
 	ts, err := svc.ListTemplates(ctx)
 	must(t, err)
-	if len(ts) != len(builtins) {
+	if len(ts) != len(builtins)-gitlabBuiltins {
 		t.Fatalf("%d templates, %d built-ins", len(ts), len(builtins))
 	}
 	for _, x := range ts {
 		if (x.Slug == "github-check-suite") != (x.ID == mine.ID) || x.Builtin == (x.ID == mine.ID) {
 			t.Errorf("%s: id %s, builtin %v", x.Slug, x.ID, x.Builtin)
 		}
+	}
+}
+
+const gitlabBuiltins = 9
+
+// The GitLab built-ins are seeded, and readable by ID, but not listed while no GitLab source can be created.
+func TestGitLabBuiltinsAreSeededButNotListed(t *testing.T) {
+	t.Parallel()
+	f := newFx(t)
+	listed, err := f.svc.ListTemplates(f.ctx)
+	must(t, err)
+	for _, x := range listed {
+		if strings.HasPrefix(x.Slug, "gitlab-") {
+			t.Errorf("%s is listed", x.Slug)
+		}
+	}
+	rows, err := f.svc.s.R().ListEventTemplates(f.ctx)
+	must(t, err)
+	n := 0
+	for _, r := range rows {
+		if !strings.HasPrefix(r.Slug, "gitlab-") {
+			continue
+		}
+		n++
+		x, err := f.svc.GetTemplate(f.ctx, r.ID)
+		must(t, err)
+		if !x.Builtin || len(x.Versions) != 1 || x.Versions[0].Status != "published" || x.Versions[0].Notes != gitlabSeedNotes {
+			t.Errorf("%s: %+v", x.Slug, x)
+		}
+	}
+	if n != gitlabBuiltins {
+		t.Errorf("%d GitLab templates seeded", n)
 	}
 }
 
