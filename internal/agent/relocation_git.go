@@ -309,10 +309,25 @@ func (g *projectGit) inspectSpace(ctx context.Context, space string) (repos []pr
 	}
 	for _, p := range l.linked {
 		if !claimed[p] {
-			errs = append(errs, p+" is a linked worktree or submodule of a repository outside the space folder; SpaceMan cannot relocate it")
+			errs = append(errs, p+unclaimed(space, p))
 		}
 	}
 	return repos, loose, instances, errs
+}
+
+// unclaimed says why the folder at p, which has a .git file and which no repository's report lists as a worktree, can't
+// be relocated.
+func unclaimed(space, p string) string {
+	target, err := gitLinkTarget(filepath.Join(space, filepath.FromSlash(p)))
+	if err != nil || !inSpace(space, target) {
+		return " is a linked worktree or submodule of a repository outside the space folder; SpaceMan cannot relocate it"
+	}
+	why := " has a .git file that leads to " + shownPath(target) + " in the space folder, but no repository's report lists a" +
+		" worktree at this folder; SpaceMan cannot relocate it"
+	if filepath.Base(filepath.Dir(target)) == "worktrees" {
+		why += ". The gitdir file there has to name this folder's .git file"
+	}
+	return why
 }
 
 func statusCounts(out string) (dirty, untracked int, paths []string) {

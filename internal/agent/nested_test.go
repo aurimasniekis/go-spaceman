@@ -629,10 +629,15 @@ func TestNestedWayOutWithoutCommand(t *testing.T) {
 			want := tc.arrange(t, e, filepath.Join(e.app, folder))
 			text := e.blocked(t, "app/"+folder)
 			noCommand(t, text)
-			for _, w := range append(want, "Don't move this folder", "commit and push") {
+			for _, w := range append(want, "Don't move this folder", "commit and push", "also those on no branch",
+				"does not have its commits", "drops commits that are on no branch", "ignored files") {
 				if !strings.Contains(text, w) {
 					t.Fatalf("the text must have %q: %q", w, text)
 				}
+			}
+			unnamed := slices.Contains(want, unsure) || name == "many repositories"
+			if strings.Contains(text, "those are not all named here") != unnamed {
+				t.Fatalf("whether everything is named: %q", text)
 			}
 			if strings.Contains(text, unsure) != slices.Contains(want, unsure) {
 				t.Fatalf("whether it looked at everything: %q", text)
@@ -648,10 +653,22 @@ func TestCutOffBounded(t *testing.T) {
 		writeFile(t, filepath.Join(dir, n), n)
 	}
 	// The folder itself counts too.
-	if found, all := cutOff(context.Background(), filepath.Join(dir, ".git"), dir, 4); len(found) > 0 || !all {
-		t.Fatalf("within the bound: %q %v", found, all)
+	ctx := context.Background()
+	if found, all, tooMany := cutOff(ctx, filepath.Join(dir, ".git"), dir, 4); len(found) > 0 || !all || tooMany {
+		t.Fatalf("within the bound: %q %v %v", found, all, tooMany)
 	}
-	if _, all := cutOff(context.Background(), filepath.Join(dir, ".git"), dir, 3); all {
+	if _, all, tooMany := cutOff(ctx, filepath.Join(dir, ".git"), dir, 3); all || !tooMany {
 		t.Fatal("a bound that was reached must not count as everything")
+	}
+	const over = "It holds more than 3 files and folders"
+	const rebuild = "Deleting folders that can be rebuilt"
+	text := wayOutWithin(ctx, dir, dir, 3)
+	for _, want := range []string{over, rebuild, "no work of yours", "those are not all named here"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("the text must have %q: %q", want, text)
+		}
+	}
+	if text := wayOutWithin(ctx, dir, dir, 4); strings.Contains(text, rebuild) {
+		t.Fatalf("within the bound: %q", text)
 	}
 }
