@@ -18,6 +18,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - Hardening of the Markdown sanitizer, continued: a rendered body keeps only the classes and data attributes the renderer
   itself writes (for footnotes, code blocks, tables, diagrams and heading links). The `dialog` and `label` elements and
   the `download` attribute are not allowed.
+- Hardening of the Markdown sanitizer, continued: a rendered body keeps IDs, keyboard focus and visually hidden text only
+  where the renderer itself writes them. Popover and `name` attributes are not allowed. A heading and a footnote no
+  longer share an ID, and a link to a footnote with a non-ASCII label scrolls to its note.
 - Hardening of Mermaid diagrams: labels keep their text formatting and inline colors, without images or media, and styles
   refer only to the diagram itself. A diagram with image shapes, actor icons from an address or, anywhere in its text or
   configuration, a CSS function that takes an address (such as `url(` written directly before its bracket) shows its
