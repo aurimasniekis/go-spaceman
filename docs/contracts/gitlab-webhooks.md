@@ -1,0 +1,94 @@
+# Contract: GitLab webhooks
+
+**SpaceMan does not receive GitLab webhooks yet.** This file records what the planned design (ADR-0129, Proposed,
+security-relevant change, in `docs/DECISIONS.md`; SM-EVT-021…028 in `docs/GOAL.md`) relies on.
+
+**How this was established:**
+- Read on **2026-12-26** from GitLab's `master` branch: the documentation pages as their Markdown sources, and the code
+  files listed below (head `4007258ea4937d418cc884dc440c0b6ac43f5d72` at the time). It can change without notice.
+- **No fact here has been observed against a live GitLab.** **docs** means read in the documentation; **source** means read
+  in GitLab's code, where the documentation says nothing or something else.
+- Implementors must not invent payload or header shapes (AGENTS.md). A fact SpaceMan needs that isn't here is looked up and
+  added with its source and date first.
+
+**Sources** (keys used below):
+
+| Key | Page (under https://docs.gitlab.com/) or file (in https://gitlab.com/gitlab-org/gitlab) |
+|---|---|
+| WH | user/project/integrations/webhooks/ |
+| EV | user/project/integrations/webhook_events/ |
+| API | api/project_webhooks/ |
+| LIM | administration/instance_limits/ |
+| SEC | security/webhooks/ |
+| COM | user/gitlab_com/ |
+| SVC | `app/services/web_hook_service.rb` |
+| WRK | `app/workers/web_hook_worker.rb` |
+| DIS | `app/models/concerns/web_hooks/auto_disabling.rb` |
+| LOG | `app/services/web_hooks/log_execution_service.rb` |
+| HOOK | `app/models/concerns/web_hooks/hook.rb` |
+| LIB | `lib/gitlab/web_hooks.rb` |
+
+## Authentication
+
+| Fact | Source |
+|---|---|
+| **Signing token** (recommended; introduced in 19.0, generally available in 19.1): `webhook-signature: v1,<base64>` is HMAC-SHA256 over `{webhook-id}.{webhook-timestamp}.{raw body}`; the key is the base64-decoded part after `whsec_`. The header may hold several space-separated signatures (GitLab sends one today). It follows Standard Webhooks. | docs WH (2026-12-26) |
+| **Secret token** (not recommended for new webhooks): sent in plain text in `X-Gitlab-Token`. | docs WH (2026-12-26) |
+| A webhook can have both; GitLab then sends both headers. | docs WH; source SVC (2026-12-26) |
+| In the UI GitLab generates the signing token and shows it once. Through the API it can be supplied as `signing_token` (`whsec_` plus base64 of 32 bytes). Neither token is returned. | docs WH, API; source HOOK (2026-12-26) |
+| Changing a webhook's URL resets its secret token (the source resets only that one, not the signing token). | docs API; source HOOK (2026-12-26) |
+| `webhook-timestamp` is Unix seconds, set on every send, so a resend carries a new timestamp and signature. | docs WH; source SVC (2026-12-26) |
+
+## Headers and identifiers
+
+| Fact | Source |
+|---|---|
+| Every request has `webhook-id` and `webhook-timestamp` (19.0 and later). `webhook-id` equals `Idempotency-Key` (17.4 and later) and stays the same when a delivery is sent again: **the deduplication key**. | docs WH (2026-12-26) |
+| `X-Gitlab-Event-UUID` is shared by recursive webhooks. | docs WH (2026-12-26) |
+| `X-Gitlab-Webhook-UUID` is called unique per webhook by the page, but the code generates a random one per request. Neither UUID header is used for deduplication. | docs WH; source SVC, LIB (2026-12-26) |
+| `X-Gitlab-Event` names the event type and `X-Gitlab-Instance` the sender. Neither is covered by the signature. | docs WH; source SVC (2026-12-26) |
+
+## Delivery, failure and resending
+
+| Fact | Source |
+|---|---|
+| The receiver should answer 200 or 201 quickly, ideally with an empty body, and process later. | docs WH (2026-12-26) |
+| gitlab.com's webhook timeout is 10 s. | docs COM (2026-12-26) |
+| 4xx, 5xx, timeouts and other HTTP errors are failures. Four in a row disable the webhook for 1 minute, growing to 24 hours; 40 in a row disable it until a test request succeeds. A feature flag controls this (`auto_disabling_web_hooks` on self-managed). | docs WH; source DIS (2026-12-26) |
+| **A failed delivery is not sent again automatically.** The page speaks of "webhook retries" without promising any. In the code an HTTP error or a non-2xx answer ends the job normally (the job's retries only cover unexpected exceptions). | docs WH; source SVC, WRK (2026-12-26) |
+| **A redirect counts as success.** A sign-in page or redirect in front of the endpoint would look healthy in GitLab while every event is lost. | source SVC (2026-12-26) |
+| A person can resend a logged delivery, with the same `Idempotency-Key`: the UI shows the last two days, the API reaches back seven. Not after the URL changed. | docs WH, API (2026-12-26) |
+| A resend through the API uses the logged body, in which GitLab replaces values that are only an e-mail address; an event whose body was not logged cannot be resent. | docs API (2026-12-26) |
+| From 19.7 a webhook can be set not to log successful or failed deliveries, which then are not in the history. | docs WH, API (2026-12-26) |
+
+## Limits and triggers
+
+| Fact | Source |
+|---|---|
+| Maximum payload 25 MB. | docs LIM, COM; source SVC (2026-12-26) |
+| A push of more than 3 branches, or 3 tags, sends no webhook at all (the default of `push_event_hooks_limit`). A push lists at most its 20 newest commits (`total_commits_count` has the real number). | docs EV, LIM (2026-12-26) |
+| gitlab.com limits calls per minute per top-level group: 500 on Free, 1,600 to 13,000 on paid plans and open source; above it all webhooks of the group pause until the next minute. | docs COM (2026-12-26) |
+| Group webhooks need Premium or Ultimate. Identical group and project webhooks both fire. | docs WH (2026-12-26) |
+| gitlab.com sends from `34.74.90.64/28` and `34.74.226.0/24`. | docs COM (2026-12-26) |
+| GitLab blocks webhook requests to local network addresses until an administrator allows them. | docs SEC (2026-12-26) |
+| Confidential issues (work items) and confidential comments have their own triggers; a comment on a confidential issue has `event_type` `confidential_note`. | docs EV, API (2026-12-26) |
+| Pipeline payloads include the pipeline's **variables with their values**, and many payloads carry e-mail addresses. | docs EV (2026-12-26) |
+
+## Body types
+
+The type is `object_kind` in the body (docs EV, 2026-12-26). The planned design reads these: `push`, `tag_push`, `issue`,
+`work_item` (other work item types than issues), `note`, `merge_request`, `pipeline`, `build` (a job), `deployment` and
+`release`. A merge request `update` has `object_attributes.oldrev` only when the code changed. Other types are counted and
+ignored. Field-level shapes are recorded here when the normaliser is built, with samples labelled as derived from the
+documentation until real payloads replace them.
+
+## What SpaceMan is planned to do with this
+
+ADR-0129 holds the design: a signature (or secret token) check over the raw body with a 5-minute window, deduplication on
+`webhook-id`, a commit before the 200, and setup confirmed in SpaceMan rather than by GitLab's success mark.
+
+## Not verified
+
+- Nothing was tried against a live GitLab, gitlab.com or self-managed.
+- No header example for confidential events was found, so the design relies on the body.
+- The code was read in the files above only; extensions of the paid editions were not read.

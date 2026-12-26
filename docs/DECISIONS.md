@@ -9666,6 +9666,7 @@
 | K-16 | Usage-limit behaviour not verified live (`docs/contracts/harnesses.md`, "Claude Code usage limits"): `--resume` with a **different real claude.ai account** (only different tokens against a fake API were tried; the binary has an `account_switch` auto-continue cancel); whether SpaceMan's interrupt counts as `ctrl_c` and cancels the auto-continue timer; auto-continue across a node agent restart that adopts the process; the `seven_day_opus` and `seven_day_sonnet` kinds; whether Claude Code reports OSC 7501 `error` (rather than `idle` or `done`) when a turn ends at a limit (the node scans on all three, so detection doesn't depend on it). A real limit can't be forced. Also unverified: how a real `--resume` of a parked session fails (a missing or unreadable session file), which UL-7 treats as a run that ends `failed` or `exited` before its first turn and restarts once in a fresh session (simulated only). | SM-RUN-004, SM-RUN-005 (real evidence) | Failover (ADR-0079 decision 8, off by default) is checked with two real accounts before it is relied on (T6/T7); the rest is recorded when a live limit is observed on a SpaceMan run. None had been observed when the work was documented (UL-12, 2026-11-14). ADR-0079 never interrupts a keep-alive run and parks by ending the process, so neither design path depends on the timer questions |
 | K-17 | Account switching not verified with **two real claude.ai accounts** (ADR-0090; plan S-1, T1): `--resume` of a session under a different real account; `oauthAccount` in `.claude.json` after the change; whether the status line shows the new account's `rate_limits`; whether `StopFailure` and `Notification` fire as documented at a real limit (only if one can be reached cheaply). The Codex half (plan S-2, C1) is separate. Two subscription tokens come from the operator out of band; no token, email or account identity goes into the repository, logs or attachments. | SM-RUN-007, SM-ACCT-007 (real evidence) | Recorded in `docs/contracts/harnesses.md` when plan T1 runs. Until then the switch is implemented and simulated only (AGENTS.md status rules). Covers the switch path of K-16 |
 | K-18 | Failover on a refused account and the transient-error retry (ADR-0111) not verified with a **real** refused account or a real API error: how Claude Code reports `authentication_failed`, `oauth_org_not_allowed`, `account_on_hold`, `billing_error`, `overloaded` and `server_error` through StopFailure in a live session; whether the program stays idle or exits after one; whether a typed retry prompt continues the turn. None was seen on the node in the 14 days before the change (2026-11-30). **Partly answered on 2026-12-23** (ADR-0128, Claude Code 2.1.357 with a scripted local API): after a 500, 529 or 400 the program stays at its prompt with status `error`, and typed text starts a new turn; a 401 is reported as `blocked` with kind `auth`. Still open: the StopFailure classes of real errors, and a refused real account. | SM-RUN-007 (real evidence) | Recorded in `docs/contracts/harnesses.md` when one is observed. Until then the hold, the move and the retry are implemented and simulated only (fake reports, fake clock) |
+| K-19 | GitLab webhooks (ADR-0129, planned): the operator's answers to its five questions are open, and every GitLab fact in `docs/contracts/gitlab-webhooks.md` is from documentation or source reading, none observed against a live GitLab. | SM-EVT-021…028 | Operator confirms or changes the answers; real check (GL-T10) needs the public path and a test project. |
 
 ### ADR-0120 — SpaceMan stops a finished worker run after it sat idle past hand-back (`worker_stop_after_handback_minutes`)
 
@@ -10230,3 +10231,112 @@
     `internal/control` `TestStoppedControlRunTellsOperators`; `internal/messages`
     `TestNotifierFailedCommitDoesNotDelayErrorNotice`. Simulated; the turn rule is herdr-core's documented one, not tried
     with a live 401.
+
+### ADR-0129 — GitLab events by webhook: webhook sources, an authenticated public endpoint, durable intake and space grants (security-relevant change)
+
+- **Status:** Proposed, 2026-12-26. **Planned: nothing of this is built.** Operator request: receive GitLab events by webhook,
+  without NATS. The answers to the five questions below are the recommended ones and are still **to be confirmed** by the
+  operator. Requirements SM-EVT-021…028 (`docs/GOAL.md`), threats T-66…T-77 (`docs/THREAT_MODEL.md`), GitLab facts in
+  `docs/contracts/gitlab-webhooks.md`.
+- **Security-relevant because:** central will get a public endpoint that unauthenticated clients can reach and that must be
+  let past the sign-in in front of central; event content from a second kind of sender reaches agents; and one source may
+  feed several spaces.
+- **Context:** events reach SpaceMan only over Pulse connections (go-pulse, ADR-0042), and `internal/events/source.go` states
+  that there is no direct webhook source. GitLab cannot sign in, sends a failed delivery again only when a person asks for
+  it, and disables a webhook that keeps failing. So a lost answer is a lost event, and GitLab's success mark says nothing
+  about whether SpaceMan got it (a redirect counts as success). SM-INBOX-001 already allows authenticated webhook ingress.
+  SM-EVT-019 (direct GitHub webhooks) is unchanged and nothing here replaces Pulse.
+
+#### Operator questions
+
+| # | Question | Recommended answer, used below | State |
+|---|---|---|---|
+| 1 | Which GitLab (gitlab.com or self-managed, which version), and which plan? Group webhooks need Premium or Ultimate. | Support both. With group webhooks, one group webhook feeds the installation source; on Free, one source per project. | **to be confirmed** |
+| 2 | May one path on central be reachable from the internet without the sign-in page? | Yes, for `POST /webhooks/gitlab/…` only; everything else stays behind sign-in. A GitLab in the same network only needs to reach it from there. | **to be confirmed** |
+| 3 | Who may create a source for a single space? | That space's admins, after step-up. The installation source and its grants stay with installation administrators. | **to be confirmed** |
+| 4 | What lands in the inbox by default? | Merge requests, comments, issues, releases, new tags, pushes to the default branch, and failed pipelines, jobs and deployments. Successful runs, other pushes and merge request edits only when a subscription turns them on. | **to be confirmed** |
+| 5 | Can agents wait for a GitLab pipeline or merge request in the first release? | No, directly after it (SM-EVT-028). The generic `event` wait (ADR-0123) works before that, for events a subscription accepts. | **to be confirmed** |
+
+#### Decision
+
+1. **Webhook sources.** A new kind of event connection, owned by the installation or by one space. An installation source is
+   created by an installation administrator with step-up; a space source by that space's admins with step-up
+   (permission `webhook_source:write`), is visible only there ("not found" elsewhere) and is deleted with the space. All
+   writes need step-up, so SpaceMan MCP and Telegram cannot open an endpoint.
+2. **Grants.** An installation source reaches a space only through an administrator's grant naming projects
+   (`group/project`) or groups (`group/`, subgroups included). The grant is checked when a subscription is created, when an
+   event is assigned and again when it is processed, and fails closed, as fleet-scope grants do (ADR-0106). Paths compare
+   by whole segments, without regard to case. An event outside a grant leaves no trace in the space. Events matching no
+   grant are listed for installation administrators only, with project path and event type.
+3. **One source is one trust boundary.** Whoever holds its secret can forge events for every project it covers. An
+   installation source feeding several spaces should therefore have one webhook, on the group. With project webhooks, a
+   project whose maintainers must not affect the others gets its own source. A source can carry an allowed-projects list,
+   and the UI says all this at creation.
+4. **Endpoint.** `POST /webhooks/gitlab/<hook id>` (16 random bytes, base64url), its own route on the main host outside the
+   API handler, like the Telegram webhook; the Mini App host answers 404. In order: known enabled source, method and
+   content type, optional address allowlist; a failed-attempt limit per client address (30 per minute); in secret-token
+   mode a constant-time comparison of SHA-256 hashes before the body is read; the body, at most 4 MiB in 10 s and 8
+   unverified bodies at a time; in signing mode HMAC-SHA256 over the raw bytes against every `v1` signature, with
+   `webhook-timestamp` at most 5 minutes off; a limit per source (3,000 per minute); then parse, clean and store in one
+   transaction and answer 200 with an empty body, also for a repeated `webhook-id`. Every refusal before verification is the
+   same bare 404, except 413, 429 and 503. An authentic event of an unsupported type gets 200 and is only counted. Real
+   reasons show on the source's page and in metrics.
+5. **Secrets.** Signing token (default): generated by GitLab and pasted in, or generated by SpaceMan and shown once, for
+   webhooks made through GitLab's API or Terraform. Secret token (GitLab before 19.0): generated by SpaceMan and shown
+   once. The mode is fixed on the source; a signing-mode source ignores `X-Gitlab-Token` and accepts only a valid signature.
+   Secrets are sealed with the keyring (`PurposeCredential`, bound to the source) and never returned, logged or audited.
+   Rotation keeps the old secret until a chosen time (default 24 hours, at most 7 days) or drops it at once; changing the
+   mode is a rotation too.
+6. **Durable intake and delivery.** One row per accepted request (unique on source and `webhook-id`) and one target row per
+   subscription, in the same transaction, so each subscription has its own position, retries and attempt count. A GitLab
+   `events.Source` (ADR-0048) runs one worker per subscription and calls the existing processing path: rate limit, filters,
+   deduplication, quarantine, inbox, waits. The connection manager picks by connection kind and opens no Pulse client for
+   it. Subscriptions are `durable`, start `new` only (no replay; quarantine reprocessing works) and pass stream sequence 0.
+   Bodies go once every target is finished; an event with no target keeps none. A subscription holds at most 10,000 waiting
+   events for at most 7 days, then its own oldest are recorded as expired and shown; above 1 GiB of intake the endpoint
+   answers 503.
+7. **Event shape and cleaning.** Internal subject `evt.gitlab.<source key>.webhook.<event>.<action>`, never published on NATS.
+   The body has the outer shape of the GitHub events (`repository`, `actor`, `resource`, `payload`), `owner` being the
+   top-level group, so the existing scope filters work. Before anything is stored, pipeline variables, every e-mail field
+   and avatar URLs are removed, and links on a host other than the source's GitLab address are dropped. At most 1 MiB,
+   dropping job and commit lists and marking the event as shortened. The type comes from the verified body
+   (`object_kind`), never from `X-Gitlab-Event`. A merge request `update` with `oldrev` is the action `new_commits`.
+8. **Templates.** Nine built-in ones: merge request, note, issue, pipeline, job, deployment, release, tag and push, with the
+   defaults of question 4, `exclude_author`, and `include_confidential` off. Titles carry only values GitLab constrains; free
+   text goes in the body, truncated; instructions use subscription variables only.
+9. **Management.** `/webhook-sources` and `/spaces/{space_id}/webhook-sources` (with grants, rotation, recent deliveries), a
+   CLI command per operation (ADR-0040), a UI and later Terraform. `/event-connections` keeps returning Pulse connections
+   only. Every change is audited without the secret; refusals are summed up at most once a minute per source. Metric labels
+   come from fixed lists.
+10. **Storage.** One forward-only migration rebuilds `event_connections` for the new kind and the owning space and adds
+    tables for source details, grants, deliveries and targets. Backups carry sources, sealed secrets and waiting events;
+    space export carries neither secrets nor hook ids.
+11. **Public path.** The proxy in front of central lets `POST /webhooks/gitlab/`, and nothing else, through without sign-in
+    or redirect, passes the body and the `Content-Type`, `webhook-*`, `Idempotency-Key` and `X-Gitlab-*` headers unchanged,
+    sets `X-Forwarded-For` (and is in `http.trusted_proxies`) and logs no headers or bodies there. A setting
+    `webhooks.public_base_url` covers a public address other than `public_url`. The check: an unsigned POST from outside gets
+    SpaceMan's bare 404, then a test sent from GitLab appears in the source's deliveries.
+12. **Other senders.** Only verification and normalising sit behind a small Go interface, with one implementation. No
+    generic source and no provider setting.
+
+The limits in decisions 4 and 6 are proposals, not measurements; they are checked against central's write speed when built.
+
+Work order (planned): GL-T1 this record and the contract; GL-T2 migration and source service; GL-T3 normaliser; GL-T4
+endpoint and intake; GL-T5 delivery and the space boundary; GL-T6 API, authorization, audit, CLI; GL-T7 templates; GL-T8 UI;
+GL-T9 retention, metrics, backup, operator guide; GL-T10 check against a real GitLab; then GL-T11 waits and GL-T12 Terraform.
+The first release is GL-T1…T10. GL-T4 and GL-T5 each get a security review.
+
+- **Alternatives rejected:**
+  - A bridge publishing GitLab events to NATS, like pulse-github: the operator asked for no NATS, it is another service to
+    run, and space sources would need Pulse grants.
+  - The Telegram intake as it is: it queues in memory and accepts loss on restart, and GitLab does not send again by itself.
+  - Processing inside the request: one event can mean several synced writes per space, and slow answers disable the webhook.
+  - Polling GitLab's API: needs a GitLab token in central, is slower and uses API quota.
+  - SpaceMan creating the webhooks: needs a token with Maintainer or Owner rights. Can be added later.
+  - Routing by project without grants: any space operator could subscribe to any project of the installation source.
+  - A separate table instead of `event_connections`: `event_subscriptions.connection_id` is a required foreign key, so this
+    would rebuild the subscriptions table, whose child tables cascade on delete.
+- **Consequences:** central gets an internet-facing endpoint. Events are lost while SpaceMan is unreachable until someone
+  resends them in GitLab, which GitLab's history and logging settings limit, and a push of more branches or tags than
+  GitLab's limit (3 by default) never arrives (LIMITATIONS, Event ingestion). The migration is the step that is costly to
+  undo. No route answers anything but 404 until a source can be created.

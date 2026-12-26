@@ -24,6 +24,10 @@
 - **Pulse connections only.** Connections use the go-pulse SDK with Pulse `.creds` (a client tag is required), also for
   core NATS subscriptions; a plain NATS server without Pulse-issued credentials cannot be connected. Direct GitHub
   webhooks are not implemented (SM-EVT-019).
+- **No GitLab events yet.** Receiving GitLab webhooks is planned (ADR-0129, SM-EVT-021…028) and not built: central has no
+  endpoint for them. The planned design will still have gaps: an event sent while SpaceMan is unreachable is lost unless a
+  person resends it from GitLab, which keeps a limited history and may be set not to log deliveries; and a push of more
+  branches or tags than GitLab's limit (3 by default) sends no webhook.
 - **Core NATS subscriptions lose messages by design.** No replay, redelivery or cursor; messages are lost while SpaceMan
   is down or disconnected, after a storage failure, when the client drops them as a slow consumer, and over the
   ingestion rate. Subjects must still be Pulse subjects under `evt.`. Without a `Nats-Msg-Id`, messages are
