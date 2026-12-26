@@ -1227,6 +1227,29 @@
   - A source that never returns keeps `source_state = pending`; its folder is untouched until it reconnects.
   - Staged-versus-unstaged distinctions and ignored files are not carried; worktrees outside the space folder and linked
     worktrees of outside repositories block the check.
+- **Amendment (2026-12-25, security-relevant): nested repositories.** A snapshot records an untracked Git repository
+  inside a work tree as a commit pointer, so an export lost its files. The check now names every folder with a `.git`
+  below a repository or worktree (among what a snapshot reads, so not in ignored folders; only real folders, not what a
+  symbolic link leads to) as `nested_repository`, which no dirty-state policy exports, and the export refuses such a
+  repository itself. A gitlink with anything at its path is refused as a submodule, also without a `.gitmodules`.
+  Carrying it was rejected: it would need the folder's Git data and configuration, which the node does not check. The node
+  finds it with `git ls-files` in the outer repository and `lstat`, and runs nothing for this inside it.
+  - The repository's own worktrees are excepted per entry, not per path: Git must list the worktree as not prunable, and
+    an entry in `.git/worktrees` must name its folder, whose `.git` file points back at that entry. Each entry vouches for
+    one listing. A listing without one (a clone at the folder of a deleted worktree, for example) blocks the relocation.
+  - Each reason says how to go on without losing anything. Moving a folder can cut a worktree off from its repository, and
+    the next check would not see it. So the one printed command that moves something is a plain `mv`, and only when all of
+    this is established: a complete `.git` folder, no entry for a linked worktree, no repository or worktree below the
+    folder (ignored folders and the `.git` folder included; bounded, and a reached bound or anything unreadable means "not
+    established"), and a name that can be printed. Every other state names what was found, without a command. `git
+    worktree repair` is advised only while every other worktree of the repository is at its folder: git also rewrites
+    the `.git` file at the others' folders, even one that another repository's worktree has taken.
+  - Ignored files and repositories in ignored folders are not checked; the report and the dialog say so in a fixed
+    sentence, and a clean report no longer claims that nothing would be lost.
+  - Tested (simulated): `internal/agent` `TestRelocationRefusesNestedRepositories`, `TestRelocationRefusesAddedClone`,
+    `TestRelocationRefusesTakenWorktreeFolder`, `TestNestedWayOutMove`, `TestNestedWayOutRepair`,
+    `TestNestedWayOutWithoutCommand`, `TestReplacedTrackedFolderIsNotNested`;
+    `internal/fleet` `TestCheckIssuesNamesNestedRepositories`.
 
 ### ADR-0038 — Cross-space requests: two-sided grants, destination-owned execution, disclosure on the reply (security-relevant change)
 - **Status:** Accepted, 2026-11-03 (M4-06).

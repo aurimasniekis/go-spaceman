@@ -6,7 +6,7 @@ import { useState } from 'react'
 import { api, idempotencyKey, unwrap, type Node, type Space } from '@/api/client'
 import { keys, useNodes, useRelocation } from '@/api/queries'
 import { errorMessage } from '@/components/ErrorAlert'
-import { RelocationReport } from './RelocationCard'
+import { RelocationNotChecked, RelocationReport } from './RelocationCard'
 
 type Repo = { path: string; url: string; branch: string }
 
@@ -177,6 +177,7 @@ export function RelocateModal({ space, opened, onClose }: { space: Space; opened
               </form.Field>
             )}
           </Group>
+          {(sourceDown || !precheck?.report) && <RelocationNotChecked />}
           <Text size="xs" c="dimmed">
             Continuity: repositories, role memory, the inbox, queue, human actions and messages move with the space. Native Claude Code and Codex sessions are
             node-local and are not carried: runs on the destination start a fresh session (project continuity only).

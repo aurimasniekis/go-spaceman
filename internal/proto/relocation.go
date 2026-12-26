@@ -102,6 +102,12 @@ const (
 	WorktreeStatusUnchecked = "unchecked"
 )
 
+// NestedRepo is a Git repository inside a repository's work tree or one of its worktrees. A relocation does not carry it.
+type NestedRepo struct {
+	Path   string `json:"path" doc:"Relative to the space folder"`
+	WayOut string `json:"way_out" doc:"How to go on without losing anything of it"`
+}
+
 // RepoCheck is one repository in the space folder as the source sees it.
 type RepoCheck struct {
 	Path      string          `json:"path" doc:"Relative to the space folder"`
@@ -115,6 +121,7 @@ type RepoCheck struct {
 	Stashes   int             `json:"stashes"`
 	Detached  int             `json:"detached_unpushed" doc:"Commits reachable only from a detached HEAD"`
 	Worktrees []WorktreeCheck `json:"worktrees"`
+	Nested    []NestedRepo    `json:"nested_repositories,omitempty" doc:"Git repositories inside the work tree or a worktree, which a relocation does not carry"`
 	Error     string          `json:"error,omitempty"`
 }
 

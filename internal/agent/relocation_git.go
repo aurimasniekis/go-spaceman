@@ -301,7 +301,7 @@ func (g *projectGit) inspectSpace(ctx context.Context, space string) (repos []pr
 	}
 	claimed := map[string]bool{}
 	for _, rel := range l.repos {
-		rc := g.inspectRepo(ctx, space, rel)
+		rc := g.relocationRepo(ctx, space, rel)
 		for _, w := range rc.Worktrees {
 			claimed[w.Path] = true
 		}
@@ -532,10 +532,24 @@ func (g *projectGit) snapshot(ctx context.Context, dir, head string) (string, er
 // and every stash entry, to out. The temporary refs it needs are removed again.
 func (g *projectGit) exportRepo(ctx context.Context, space, rel, out string) (proto.ExportedRepo, error) {
 	dir := filepath.Join(space, filepath.FromSlash(rel))
-	rc := g.inspectRepo(ctx, space, rel)
+	rc := g.relocationRepo(ctx, space, rel)
 	if rc.Error != "" {
 		return proto.ExportedRepo{}, errors.New(rc.Error)
 	}
+	if len(rc.Nested) > 0 {
+		var paths []string
+		for _, n := range rc.Nested {
+			paths = append(paths, n.Path)
+		}
+		return proto.ExportedRepo{}, fmt.Errorf("an export would not carry the nested Git repositories %s; cancel the relocation, "+
+			"run the precheck, which says how to go on for each, and relocate again", truncateStr(strings.Join(paths, ", "), 600))
+	}
+	for _, w := range rc.Worktrees {
+		if w.Error != "" {
+			return proto.ExportedRepo{}, fmt.Errorf("snapshot worktree %s: %s", w.Path, w.Error)
+		}
+	}
+	var err error
 	ex := proto.ExportedRepo{Path: rel, Blob: filepath.Base(out), Branch: rc.Branch, Head: rc.Head, Remotes: rc.Remotes, Branches: rc.Branches,
 		Worktrees: []proto.ExportedWorktree{}, Stashes: []proto.ExportedStash{}}
 	var refs []string
@@ -552,7 +566,6 @@ func (g *projectGit) exportRepo(ctx context.Context, space, rel, out string) (pr
 		refs = append(refs, ref)
 		return nil
 	}
-	var err error
 	if ex.Snapshot, err = g.snapshot(ctx, dir, rc.Head); err != nil {
 		return ex, fmt.Errorf("snapshot the work tree: %w", err)
 	}
@@ -754,7 +767,8 @@ func (g *projectGit) addWorktrees(ctx context.Context, space, dir string, wts []
 			return nil, fmt.Errorf("worktree %s: %w", w.Path, err)
 		}
 		wdir := filepath.Join(space, rel)
-		if _, err := os.Lstat(wdir); err == nil {
+		// The snapshot of a work tree leaves an empty folder for a worktree inside it that is not ignored.
+		if _, err := os.Lstat(wdir); err == nil && !emptyDir(wdir) {
 			return nil, fmt.Errorf("worktree %s: the folder already exists on the destination", w.Path)
 		}
 		if err := os.MkdirAll(filepath.Dir(wdir), 0o700); err != nil {
@@ -781,6 +795,16 @@ func (g *projectGit) addWorktrees(ctx context.Context, space, dir string, wts []
 		made = append(made, wdir)
 	}
 	return made, nil
+}
+
+// emptyDir reports whether p is a folder, not a link to one, with nothing in it.
+func emptyDir(p string) bool {
+	fi, err := os.Lstat(p)
+	if err != nil || !fi.IsDir() {
+		return false
+	}
+	entries, err := os.ReadDir(p)
+	return err == nil && len(entries) == 0
 }
 
 const lfsPullTimeout = 15 * time.Minute

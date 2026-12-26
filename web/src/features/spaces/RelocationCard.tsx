@@ -23,6 +23,16 @@ const stateColor: Record<Relocation['state'], string> = {
 
 export const relocationLabel = (s: Relocation['state']) => s.replace('_', ' ')
 
+/** What no check sees (ADR-0037), said before anything moves: the inspection reads what Git lists, never ignored files. */
+export function RelocationNotChecked() {
+  return (
+    <Text size="sm">
+      Not checked and not carried: files Git ignores, and Git repositories inside ignored folders. They stay in the source folder and are deleted
+      with it.
+    </Text>
+  )
+}
+
 /** The source's inspection: what a clean relocation would lose (exportable) and what stops it. */
 export function RelocationReport({ r }: { r: Relocation }) {
   const repos = r.report?.repositories ?? []
@@ -63,7 +73,7 @@ export function RelocationReport({ r }: { r: Relocation }) {
       )}
       {r.report && repos.length === 0 && <Text size="sm" c="dimmed">No repositories in the space folder.</Text>}
       {r.issues.length === 0 && r.report ? (
-        <Text size="sm" c="owlGreen">Clean: everything is pushed and synced; nothing would be lost.</Text>
+        <Text size="sm" c="owlGreen">Clean: everything the check covers is pushed and synced.</Text>
       ) : (
         <List size="sm" spacing={2}>
           {r.issues.map((i, n) => (
@@ -76,6 +86,7 @@ export function RelocationReport({ r }: { r: Relocation }) {
           ))}
         </List>
       )}
+      {r.report && <RelocationNotChecked />}
       {(r.report?.instances ?? []).length > 0 && (
         <Text size="xs" c="dimmed">{r.report!.instances.length} native harness session folder(s) stay on the source: fresh session, project continuity only.</Text>
       )}

@@ -2,7 +2,7 @@ import { MantineProvider } from '@mantine/core'
 import { render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Relocation } from '@/api/client'
-import { RelocationWarnings } from './RelocationCard'
+import { RelocationReport, RelocationWarnings } from './RelocationCard'
 
 beforeEach(() => {
   window.matchMedia ??= ((q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, onchange: null, dispatchEvent: () => false })) as unknown as typeof window.matchMedia
@@ -24,5 +24,28 @@ describe('relocation warnings', () => {
     expect(screen.queryByRole('alert')).toBeNull()
     show(undefined)
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+})
+
+describe('relocation report', () => {
+  const report = (issues: unknown[]) =>
+    render(
+      <MantineProvider>
+        <RelocationReport r={{ issues, report: { checked_at: '2026-12-25T08:00:00Z', flushed: true, repositories: [], instances: [] } } as unknown as Relocation} />
+      </MantineProvider>,
+    )
+
+  it('never says that nothing would be lost, and names what is not checked', () => {
+    report([])
+    expect(screen.getByText(/^Clean: everything the check covers/)).toBeInTheDocument()
+    expect(screen.queryByText(/nothing would be lost/)).toBeNull()
+    expect(screen.getByText(/repositories inside ignored folders/)).toBeInTheDocument()
+  })
+
+  it('names a nested repository and still says what is not checked', () => {
+    report([{ code: 'nested_repository', path: 'app/tool', detail: 'Move it.', exportable: false }])
+    expect(screen.getByText('app/tool:')).toBeInTheDocument()
+    expect(screen.getByText(/blocks until resolved/)).toBeInTheDocument()
+    expect(screen.getByText(/repositories inside ignored folders/)).toBeInTheDocument()
   })
 })

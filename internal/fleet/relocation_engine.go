@@ -232,6 +232,10 @@ func checkIssues(c *proto.SpaceCheck) []Issue {
 		add("inspect_error", "", e, false)
 	}
 	for _, r := range c.Repositories {
+		for _, n := range r.Nested {
+			add("nested_repository", n.Path, fmt.Sprintf("a Git repository inside %s that a relocation does not carry: its files, commits, stashes and "+
+				"uncommitted or unpushed work would stay behind. %s", r.Path, n.WayOut), false)
+		}
 		if r.Error != "" {
 			add("inspect_error", r.Path, r.Error, false)
 			continue

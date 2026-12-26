@@ -46,6 +46,22 @@ stateDiagram-v2
    with commits that are not on their upstream or on any remote, a detached HEAD, stashes, missing remotes) and any file
    outside a repository. A repository or worktree with a checked out submodule can't be inspected and blocks the
    relocation ([Submodules](../guide/repositories#submodules)).
+   **Nested repositories.** A Git repository inside a repository or worktree (a clone or `git init` that is not a
+   submodule) is not carried: Git records it as a commit pointer at most. The check names each one and it blocks the
+   relocation, with either `dirty_state`. SpaceMan runs no Git inside it, so treat all of it as existing only on the
+   source. The reason gives a command to move it to a folder of its own in the space folder, where it is checked and
+   carried as a repository, only when all of this is certain: it has an ordinary `.git` folder, Git has no linked
+   worktree for it, and there is no other repository or worktree anywhere inside it, ignored folders included. In every
+   other case don't move the folder: that can cut a worktree off from its repository, and the next check would not notice.
+   The reason then names what was found. Commit and push the work of each one, or copy it out of the space, including
+   stashes, staged changes and uncommitted files; then remove the worktrees with `git worktree remove` and delete what is
+   left. A worktree that was only renamed without git gets a `git worktree repair` command when every other worktree of
+   its repository is at its folder. Run the check again afterwards. One that was added with
+   `git add` is reported as a submodule.
+   **Folders of old worktrees.** When a worktree's folder was deleted without `git worktree remove` and something else is
+   there now, such as a clone, Git still lists the worktree. The check names the folder, says what to do, and blocks.
+   **Ignored files.** Files that Git ignores, and Git repositories inside ignored folders, are not checked, named or
+   carried. They stay in the source folder and are deleted with it. The report and the dialog say so.
 3. **Decision.** Memory or uploads that did not sync block the relocation until you retry. Local-only Git state and loose
    files are **refused** by default (`dirty_state = refuse`): push or clean up and retry, or retry with **Export and
    continue** (`dirty_state = export`). Nothing is ever lost silently.

@@ -11377,6 +11377,12 @@ export interface components {
             /** Format: int64 */
             requests: number;
         };
+        ProtoNestedRepo: {
+            /** @description Relative to the space folder */
+            path: string;
+            /** @description How to go on without losing anything of it */
+            way_out: string;
+        };
         ProtoPrepareResult: {
             /** Format: int64 */
             loose_files: number;
@@ -11439,6 +11445,8 @@ export interface components {
             dirty: number;
             error?: string;
             head?: string;
+            /** @description Git repositories inside the work tree or a worktree, which a relocation does not carry */
+            nested_repositories?: components["schemas"]["ProtoNestedRepo"][];
             /** @description Relative to the space folder */
             path: string;
             /** @description Up to 20 changed or untracked paths */
