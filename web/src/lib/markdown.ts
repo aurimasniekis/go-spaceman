@@ -160,12 +160,20 @@ const FORBID_TAGS = ['style', 'form', 'iframe', 'frame', 'object', 'embed', 'svg
   // without passing the image rule. The renderer produces neither and bodies need neither.
   'map', 'area', 'audio', 'video', 'source', 'track', 'dialog', 'label']
 /** Attributes that load or navigate outside the link and image rules, or that style the body. */
-const FORBID_ATTR = ['style', 'srcset', 'sizes', 'usemap', 'ismap', 'background', 'poster', 'download']
+const FORBID_ATTR = ['style', 'srcset', 'sizes', 'usemap', 'ismap', 'background', 'poster', 'download',
+  // No popovers, and no names to look elements up by.
+  'popover', 'popovertarget', 'popovertargetaction', 'name']
 
 // Hardening: a body keeps only the classes and data attributes the renderer below (and marked-footnote) writes. Add any
-// new one here, or sanitizing removes it.
+// new one here, or sanitizing removes it. IDs, tabindex and sr-only are limited to where the renderer writes them.
 const OWN_CLASS = /^(?:sm-anchor|sm-codeblock|sm-mermaid|sm-table|footnotes|sr-only|language-[a-z0-9_+#.-]{1,32})$/
 const OWN_DATA = new Set(['data-lang', 'data-sm-mermaid', 'data-footnotes', 'data-sm-fn-ref', 'data-sm-fn-backref'])
+
+/**
+ * What the renderer and marked-footnote write their IDs with, new on every page load, so a body's own IDs are told apart
+ * from theirs. Sanitizing swaps it for the view's prefix and drops every other ID.
+ */
+const MARK = `sm${Array.from(crypto.getRandomValues(new Uint32Array(2)), (n) => n.toString(36)).join('')}-`
 
 /** State of the one render in progress (rendering is synchronous, so module state is safe). */
 const current = { prefix: 'user-content-', slugs: new Map<string, number>(), resolve: ((id: string) => id) as AttachmentResolver, resolved: new Set<string>() }
@@ -186,7 +194,7 @@ function fenceLang(lang?: string): string {
 }
 
 const marked = new Marked({ gfm: true, breaks: true, async: false })
-marked.use(markedFootnote({ prefixId: 'sm-fn-', description: 'Footnotes' }))
+marked.use(markedFootnote({ prefixId: `${MARK}fn-`, description: 'Footnotes' }))
 marked.use({
   renderer: {
     code({ text, lang }: Tokens.Code) {
@@ -199,7 +207,7 @@ marked.use({
       return `<div class="sm-codeblock"><pre tabindex="0"><code${cls}>${escapeHTML(text)}</code></pre></div>\n`
     },
     heading({ tokens, depth, text }: Tokens.Heading) {
-      const id = current.prefix + slug(text)
+      const id = MARK + slug(text)
       const inner = this.parser.parseInline(tokens)
       return `<h${depth} id="${id}">${inner}<a class="sm-anchor" href="#${id}" aria-label="Link to this section">#</a></h${depth}>\n`
     },
@@ -209,8 +217,8 @@ marked.use({
     },
   },
   hooks: {
-    // Footnote IDs get the view's prefix too, so two bodies on one page don't share IDs.
-    postprocess: (html: string) => html.replace(/(id="|href="#|aria-describedby=")sm-fn-/g, (_, a: string) => `${a}${current.prefix}fn-`),
+    // marked-footnote names its data attributes after its ID prefix.
+    postprocess: (html: string) => html.replaceAll(`data-${MARK}`, 'data-sm-'),
   },
 })
 
@@ -235,7 +243,15 @@ function purify(): Purifier {
       }
     }
   })
-  p.addHook('uponSanitizeAttribute', (_node, data) => {
+  p.addHook('uponSanitizeAttribute', (node, data) => {
+    const { attrName: name, attrValue: value } = data
+    // The renderer's IDs and the links to them get the view's prefix, so two bodies on one page don't share IDs.
+    const hash = name === 'href' ? '#' : ''
+    if ((name === 'id' || name === 'href' || name === 'aria-describedby') && value.startsWith(hash + MARK)) {
+      data.attrValue = hash + current.prefix + value.slice(hash.length + MARK.length)
+    } else if (name === 'id') data.keepAttr = false
+    // Only the blocks that scroll (code, diagram source, wide tables) are focusable.
+    if (name === 'tabindex' && !(value === '0' && (node.tagName === 'PRE' || (node.tagName === 'DIV' && node.classList.contains('sm-table'))))) data.keepAttr = false
     if (data.attrName === 'class') {
       data.attrValue = data.attrValue.split(/\s+/).filter((c) => OWN_CLASS.test(c)).join(' ')
       if (!data.attrValue) data.keepAttr = false
@@ -246,6 +262,11 @@ function purify(): Purifier {
     if ((data.attrName === 'src' || data.attrName === 'href') && /^blob:/i.test(data.attrValue) && current.resolved.has(data.attrValue)) data.forceKeepAttr = true
   })
   p.addHook('afterSanitizeAttributes', (node) => {
+    // Visually hidden text is the footnote heading only.
+    if (node.classList.contains('sr-only') && !(node.tagName === 'H2' && node.id === `${current.prefix}fn-label`)) {
+      node.classList.remove('sr-only')
+      if (!node.classList.length) node.removeAttribute('class')
+    }
     if (node.tagName === 'A') {
       const href = node.getAttribute('href') ?? ''
       // In-page links (heading anchors, footnotes) stay in the tab; everything else opens a new one without a referrer.
@@ -296,8 +317,8 @@ export interface RenderOptions {
  * Renders untrusted Markdown to sanitized HTML (SM-ATT-003, SM-UI-005): GFM (tables, task lists, strikethrough,
  * autolinks, footnotes, heading anchors), attachment references resolved, code blocks marked for highlighting and
  * Mermaid fences marked for diagrams (components/markdown does both, lazily). No scripts, styles, event handlers,
- * frames, forms, dialogs, labels, image maps, media elements, downloads, javascript: URLs or remote images; classes and
- * data attributes are limited to the renderer's own.
+ * frames, forms, dialogs, labels, image maps, media elements, downloads, popovers, javascript: URLs or remote images;
+ * IDs, classes, data attributes and tabindex are limited to the renderer's own.
  */
 export function renderMarkdown(md: string, spaceId: string, opts: RenderOptions = {}): string {
   current.prefix = (opts.idPrefix ?? 'user-content-').replace(/[^A-Za-z0-9_-]/g, '')

@@ -275,3 +275,52 @@ describe('hardening: only the renderer\'s own markup', () => {
     }
   })
 })
+
+describe('hardening: IDs, focus and hidden text', () => {
+  const parse = (md: string, idPrefix = 'user-content-v-') =>
+    new DOMParser().parseFromString(`<body>${renderMarkdown(md, 'spc_1', { idPrefix })}</body>`, 'text/html').body
+  const ids = (body: HTMLElement) => Array.from(body.querySelectorAll('[id]'), (e) => e.id)
+  const full = '# Title\n\nA[^1] B[^1]\n\n[^1]: s\n\n| a |\n|---|\n| 1 |\n\n```go\nx\n```\n\n```mermaid\ngraph TD; A\n```'
+
+  it.each([
+    '<div id="root">x</div>',
+    '<p ID=main-content>x</p>',
+    '<span id="user-content-v-title">x</span>',
+    '<span id="user-content-v-fn-1">x</span>',
+    '<span id="sm-fn-1">x</span>',
+    '<a id="sm-fn-ref-1" href="#sm-fn-1">x</a>',
+    'A[^1]\n\n[^1]: <b id="sm-fn-label">x</b>',
+    '## Head <em id="mantine-x">x</em>',
+  ])('drops a hand-written ID: %s', (md) => {
+    for (const el of Array.from(parse(md).querySelectorAll('[id]'))) expect(el.textContent, el.outerHTML).not.toMatch(/^x#?$/)
+  })
+
+  it('writes its own IDs and the links to them with the view prefix', () => {
+    const one = parse(full, 'user-content-a-')
+    const two = parse(full, 'user-content-b-')
+    expect(ids(one)).toEqual(['user-content-a-title', 'user-content-a-fn-ref-1', 'user-content-a-fn-ref-1-2', 'user-content-a-fn-label', 'user-content-a-fn-1'])
+    expect(ids(two)).toEqual(ids(one).map((i) => i.replace('-a-', '-b-')))
+    for (const a of Array.from(one.querySelectorAll('a[href^="#"]'))) expect(ids(one)).toContain(a.getAttribute('href')!.slice(1))
+    expect(one.querySelector('a[data-sm-fn-ref]')?.getAttribute('aria-describedby')).toBe('user-content-a-fn-label')
+    expect(one.querySelectorAll('a[data-sm-fn-backref]')).toHaveLength(2)
+  })
+
+  it('removes popovers and names', () => {
+    const body = parse('<div popover="auto" name="a">x</div>\n\n<input type="checkbox" popovertarget="p" popovertargetaction="show" name="q">\n\n<details name="d"><summary name="s">y</summary></details>\n\n<a href="https://example.com" name="n">z</a>')
+    expect(body.querySelectorAll('[popover], [popovertarget], [popovertargetaction], [name]')).toHaveLength(0)
+    expect(body.textContent).toContain('x')
+  })
+
+  it('keeps tabindex only as 0 on code and table blocks', () => {
+    const body = parse('<div tabindex="0">a</div>\n\n<a href="https://example.com" tabindex="1">b</a>\n\n<pre tabindex="5">c</pre>\n\n<div class="sm-table" tabindex="-1">d</div>\n\n<div class="sm-codeblock" tabindex="0">e</div>\n\n<span class="sm-table" tabindex="0">f</span>')
+    expect(body.querySelectorAll('[tabindex]')).toHaveLength(0)
+    const own = parse(full)
+    expect(Array.from(own.querySelectorAll('[tabindex]'), (e) => [e.tagName, e.getAttribute('tabindex')])).toEqual([['DIV', '0'], ['PRE', '0'], ['PRE', '0']])
+  })
+
+  it('keeps sr-only on the footnote heading only', () => {
+    const body = parse('<h2 class="sr-only">a</h2>\n\n<p class="sr-only">b</p>\n\n<h2 id="user-content-v-fn-label" class="sr-only sm-table">c</h2>\n\nA[^1]\n\n[^1]: <span class="sr-only">d</span>')
+    expect(Array.from(body.querySelectorAll('.sr-only'), (e) => [e.tagName, e.id])).toEqual([['H2', 'user-content-v-fn-label']])
+    expect(body.querySelector('h2.sm-table')?.textContent).toBe('c')
+  })
+})

@@ -129,8 +129,8 @@ export function MarkdownView({ source, spaceId, resolveAttachment }: { source: s
     // after the browser looked for the target, so scroll to it now.
     const target = safeDecode(window.location.hash.slice(1))
     if (!scrolled.current && target.startsWith(idPrefix)) {
-      const el = root.ownerDocument.getElementById(target)
-      if (el && root.contains(el)) {
+      const el = Array.from(root.querySelectorAll('[id]')).find((e) => e.id === target)
+      if (el) {
         scrolled.current = true
         el.scrollIntoView?.()
       }
