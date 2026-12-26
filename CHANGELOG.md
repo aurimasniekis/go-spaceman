@@ -28,8 +28,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   effects, without escapes or comments. Blocks, groups, subgraphs, loops and composite states nest up to 10 levels. Diagrams
   can't set the label sanitizer, the C4 element colors or the Sankey link color from their own configuration.
 - Limits for Mermaid diagrams, continued: a block diagram holds up to 200 blocks and spaces, a packet diagram up to 512
-  rows, and the task lengths of a gantt chart with excluded dates add up to at most 36,500 days. Event modeling diagrams
-  can't contain `<`. A diagram over a limit shows its source and the reason. A sequence actor's link may again have a
+  rows, and a gantt chart with excluded dates makes at most 36,500 days be stepped through (its date format is at most 64
+  characters). Event modeling diagrams with HTML tags in their data (any `<`) aren't drawn. A diagram over a limit shows
+  its source and the reason. A sequence actor's link may again have a
   title such as "color".
 - **Hardening of the node's Git calls around submodules (security-relevant).** The node no longer runs Git inside a
   submodule: not for a status or a comparison, and not for a checkout, reset or restore. It therefore can't say what a

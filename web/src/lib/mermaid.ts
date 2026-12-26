@@ -223,31 +223,53 @@ function sanitizeSVG(svg: string): string {
 /** A directive as mermaid removes it from a diagram (11.17.2). */
 const DIRECTIVE = /%{2}{\s*(?:(\w+)\s*:|(\w+))\s*(?:(\w+)|((?:(?!}%{2}).|\r?\n)*))?\s*(?:}%{2})?/gi
 
-/** Days per unit of a gantt task length. */
-const DAYS: Record<string, number> = { y: 365, M: 30, w: 7, d: 1, h: 1 / 24, m: 1 / 1_440, s: 1 / 86_400, ms: 1 / 86_400_000 }
-
 function checkBlocks(count: number) {
   if (count > MARKDOWN_LIMITS.diagramBlocks) throw new Error(`The diagram has more than ${MARKDOWN_LIMITS.diagramBlocks} blocks and spaces.`)
 }
 
 /**
- * Refuses numbers that mermaid multiplies its work by while it parses, so before it does: the spaces of a block diagram
- * ("space:N", in all) and the task lengths of a gantt chart with excluded dates. The text is read without directives and
- * comment lines, which mermaid removes and which could split a number.
+ * Refuses the spaces of a block diagram ("space:N", in all) that mermaid adds one by one while it parses, so before it
+ * does. The text is read without directives and comment lines, which mermaid removes and which could split a number.
  */
-function checkNumbers(source: string) {
+function checkSpaces(source: string) {
   let text = source.replace(/\r\n?/g, '\n')
   for (let before = ''; before !== text; ) {
     before = text
     text = text.replace(DIRECTIVE, '').replace(/^\s*%%(?!{)[^\n]+\n?/gm, '')
   }
-  const sum = (pattern: RegExp, value: (m: RegExpMatchArray) => number) => Array.from(text.matchAll(pattern)).reduce((n, m) => n + value(m), 0)
-  if (/^\s*block/m.test(text)) checkBlocks(sum(/space:(\d+)/g, (m) => Number(m[1])))
-  if (/^\s*gantt/m.test(text) && /\bexcludes\s/i.test(text)) {
-    const days = sum(/(\d+(?:\.\d+)?)(ms|[yMwdhms])(?!\w)/g, (m) => Number(m[1]) * DAYS[m[2]])
-    if (days > MARKDOWN_LIMITS.diagramGanttDays) {
-      throw new Error(`The diagram's task lengths add up to more than ${MARKDOWN_LIMITS.diagramGanttDays} days, the limit with excluded dates.`)
+  if (/^\s*block/m.test(text)) checkBlocks(Array.from(text.matchAll(/space:(\d+)/g)).reduce((n, m) => n + Number(m[1]), 0))
+}
+
+/** The parts of mermaid's parsed gantt chart that decide how many days it walks. */
+interface Gantt {
+  getDateFormat: () => string
+  getIncludes: () => string[]
+  getTasks: () => unknown
+}
+
+/**
+ * With excluded dates mermaid walks every day of a task whose end is not a plain date, and pushes the end on for each
+ * excluded one. It does that when the tasks are first asked for, not while it parses, and the days follow from
+ * dependencies and the date format, not only from the text: so ask for them here, and stop the walk at the limit. Every
+ * walked day looks itself up in the chart's included dates (once or twice), which is where the days are counted.
+ */
+function checkGantt(db: Gantt) {
+  // Each day is also written out in the date format.
+  if (db.getDateFormat().length > MARKDOWN_LIMITS.diagramGanttDateFormat) {
+    throw new Error(`The diagram's date format is longer than ${MARKDOWN_LIMITS.diagramGanttDateFormat} characters.`)
+  }
+  const included = db.getIncludes()
+  let lookups = 0
+  included.includes = (date) => {
+    if (++lookups > 2 * MARKDOWN_LIMITS.diagramGanttDays) {
+      throw new Error(`The diagram has more than ${MARKDOWN_LIMITS.diagramGanttDays} days to step through because of its excluded dates.`)
     }
+    return included.indexOf(date) >= 0
+  }
+  try {
+    db.getTasks()
+  } finally {
+    Reflect.deleteProperty(included, 'includes')
   }
 }
 
@@ -302,6 +324,8 @@ async function checkFeatures(source: string): Promise<void> {
   const diagram = await mermaid.mermaidAPI.getDiagramFromText(source)
   const db = diagram.db as ParsedDiagram
   checkNesting(parsedNesting(db))
+  // Before anything else asks for the tasks.
+  if (diagram.type === 'gantt') checkGantt(diagram.db as unknown as Gantt)
   if ((db.getPacket?.().length ?? 0) > MARKDOWN_LIMITS.diagramPacketRows) {
     throw new Error(`The diagram has more than ${MARKDOWN_LIMITS.diagramPacketRows} packet rows.`)
   }
@@ -319,7 +343,7 @@ async function render(source: string, scheme: Scheme): Promise<string> {
   if (source.length > MARKDOWN_LIMITS.diagramSource) throw new Error(`The diagram is longer than ${MARKDOWN_LIMITS.diagramSource} characters.`)
   if (diagramStatements(source) > MARKDOWN_LIMITS.diagramStatements) throw new Error(`The diagram has more than ${MARKDOWN_LIMITS.diagramStatements} statements.`)
   checkNesting(diagramNesting(source))
-  checkNumbers(source)
+  checkSpaces(source)
   const id = `sm-mermaid-${++seq}`
   mermaid.initialize(mermaidConfig(scheme))
   await checkFeatures(source)

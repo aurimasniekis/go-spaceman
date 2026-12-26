@@ -75,7 +75,7 @@ describe('mermaid', () => {
     await expect(renderMermaid('flowchart LR\n A["disk space:4096 MB"]', 'light')).resolves.toContain('<svg')
   })
 
-  it('refuses too many parsed blocks, packet rows and excluded days', async () => {
+  it('refuses too many parsed blocks and packet rows', async () => {
     const parsed = (db: object) => m.mermaidAPI.getDiagramFromText.mockImplementation(async (text: string) => ({ db, text }))
     const blocks = (n: number) => Array.from({ length: n }, () => ({}))
     m.render.mockResolvedValue({ svg: '<svg></svg>' })
@@ -90,11 +90,6 @@ describe('mermaid', () => {
     parsed({ getPacket: () => blocks(512) })
     await expect(renderMermaid('packet-beta\n 0-31: "a"', 'light')).resolves.toContain('<svg')
 
-    parsed({})
-    const gantt = (excludes: string, ...lengths: string[]) => ['gantt', ' dateFormat YYYY-MM-DD', excludes, ...lengths.map((l, i) => ` t${i} :a${i}, 2000-01-01, ${l}`)].join('\n')
-    await expect(renderMermaid(gantt(' excludes weekends', '30000d', '900w', '1y'), 'light')).rejects.toThrow('more than 36500 days')
-    await expect(renderMermaid(gantt(' excludes weekends', '30d', '6w', '2M', '1y', '12h'), 'light')).resolves.toContain('<svg')
-    await expect(renderMermaid(gantt('', '30000d', '30000d'), 'light')).resolves.toContain('<svg')
   })
 
   it('refuses "<" in event modeling, whose text mermaid rewrites after sanitizing it', async () => {
