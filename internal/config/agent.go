@@ -29,12 +29,13 @@ type AgentConfig struct {
 	JournalRetention Duration `yaml:"journal_retention"`
 	// InstanceRetention is how long an ended agent instance's folder (<data_dir>/spaces/<space>/instances/<id>: the harness's
 	// configuration, caches and local transcripts) is kept after its last run ended (1h to 1 year; default 24h). 0 turns
-	// the deletion off. An hourly pass deletes at most 50 folders, slowly and at idle I/O priority, and only those central
+	// the deletion off. An hourly pass deletes or reduces at most 50 folders, slowly and at idle I/O priority, and only those central
 	// confirms (it needs a central of the same release or later). Kept whatever their age: instances that may run again
 	// (control, open knowledge-base sessions, dreams, usage-limit waits, account switches, unfinished tasks), and folders
 	// that hold the only full copy of something: a transcript not stored at central or longer than the 64 MiB central
 	// keeps, Codex sessions (never uploaded), role memory or a recording central has not acknowledged, and transcripts a
-	// scheduled dream has not read yet. After the deletion the instance's old conversation can't be resumed.
+	// scheduled dream has not read yet: when only a dream holds a folder, everything in it but the transcripts is deleted.
+	// After the deletion the instance's old conversation can't be resumed.
 	InstanceRetention Duration          `yaml:"instance_retention"`
 	Memory            AgentMemoryConfig `yaml:"memory"`
 	DiskUsage         DiskUsageConfig   `yaml:"disk_usage"`

@@ -18,6 +18,17 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   reason says to copy the submodules' files first, because git can't read them in that folder afterwards. A repository whose
   submodules were never checked out works as before. The reason says how to go on; see "Submodules" in the repositories guide. Upgrade the node agent.
 
+### Changed
+
+- **An ended instance's folder that only a scheduled dream still holds keeps just its transcripts (ADR-0126).** A dream
+  reads a limited amount per run, newest first, so in a busy space thousands of folders were kept whole for up to
+  `journal_retention`, each with its own copy of the plugins. When the unread transcripts are the only reason to keep a
+  folder, the hourly pass now deletes everything else in it: the `.jsonl` files under `claude/projects`, subagents'
+  included, stay in place and unchanged, and the folder goes once the dream has read them. Every check of a full deletion
+  applies first. At most 50 folders are deleted or reduced per pass, so a backlog clears over many hours. The log line
+  `instance folders pruned` has two new fields, `reduced` and `reduced_bytes`. `instance_retention: 0` turns this off too.
+  What dreams read does not change. Upgrade the node agent; no migration.
+
 ### Fixed
 
 - **A control that ends in its first turn keeps its conversation (ADR-0056).** The supervisor's restart, the watchdog's restart and

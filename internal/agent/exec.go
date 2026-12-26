@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strings"
 	"sync"
 	"time"
 
@@ -1563,7 +1562,7 @@ func spaceInstances(space string) []string {
 	}
 	var out []string
 	for _, e := range entries {
-		if e.IsDir() && !strings.HasPrefix(e.Name(), prunedPrefix) {
+		if _, aside := asideID(e.Name()); e.IsDir() && !aside {
 			out = append(out, e.Name())
 		}
 	}

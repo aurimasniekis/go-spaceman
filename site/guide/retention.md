@@ -69,15 +69,24 @@ over several passes. The node asks central about each folder first. Kept, whatev
   folders, or role memory it has not acknowledged;
 - instances with a transcript over 64 MiB, because central keeps only its start, and instances with Codex sessions, which
   are never uploaded;
-- instances whose transcripts a scheduled dream still has to read;
+- instances whose transcripts a scheduled dream still has to read, reduced to those transcripts when nothing else on this
+  list applies (see below);
 - every folder, while central is not reachable or older than this release.
 
 Only the instance's own folder goes: worktrees, repositories, role memory and recordings are elsewhere and stay. After
 that the instance's old conversation can't be resumed, and the transcripts of Claude Code's subagents, which are never
 uploaded, are gone.
 
-Each pass writes one log line, `instance folders pruned`, with the number of folders and bytes deleted and how many were
-kept for each reason.
+A scheduled dream reads a limited number of files and bytes per run, newest first, so in a busy space many folders wait
+for it. Such a folder keeps only what the dream may still read: the transcripts (`.jsonl` files under
+`claude/projects`, subagents' included), unchanged and in place. Everything else in it, such as plugins, caches,
+configuration and saved attachments, is deleted, under the same checks and limits as a whole folder. The folder itself
+goes once the dream has read the transcripts, or when the node's journal forgets the instance's runs
+(`journal_retention`). A launch that names such an instance gets its configuration written anew.
+
+Each pass writes one log line, `instance folders pruned`, with the number of folders deleted (`folders`) and reduced to
+their transcripts (`reduced`), the bytes deleted (`bytes`, of which `reduced_bytes` from reduced folders) and how many
+folders were kept for each reason. A reduced folder still counts as kept for `dream`.
 
 ## The daily pass
 

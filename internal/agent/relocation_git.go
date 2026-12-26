@@ -258,7 +258,7 @@ func walkSpace(space string) (spaceLayout, error) {
 	}
 	insts, _ := os.ReadDir(filepath.Join(space, "instances"))
 	for _, i := range insts {
-		if !i.IsDir() || strings.HasPrefix(i.Name(), prunedPrefix) {
+		if _, aside := asideID(i.Name()); !i.IsDir() || aside {
 			continue
 		}
 		ic := proto.InstanceCheck{InstanceID: i.Name()}
