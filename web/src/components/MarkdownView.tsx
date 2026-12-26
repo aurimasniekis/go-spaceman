@@ -2,6 +2,7 @@ import { Box } from '@mantine/core'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useAttachmentsHost } from '@/components/attachmentsHost'
+import { ImageViewer, type ViewerImage } from '@/components/ImageViewer'
 import { type AttachmentResolver, type DiagramPlan, MARKDOWN_LIMITS, planDiagrams, renderMarkdown } from '@/lib/markdown'
 import { enhanceCode } from './markdown/enhance'
 import { MermaidDiagram } from './markdown/MermaidDiagram'
@@ -51,10 +52,13 @@ const safeDecode = (s: string) => {
 
 type Diagram = { el: HTMLElement; source: string; plan: DiagramPlan }
 
+/** The attachment ID in a content URL (what the renderer's default resolver writes). */
+const CONTENT_ID = /\/attachments\/(att_[0-9a-z]{26})\/content$/
+
 /**
  * Displays untrusted Markdown, sanitized, with the space's attachments resolved (SM-ATT-003, SM-UI-005): GFM, heading
- * anchors and footnotes, highlighted code blocks with a copy button, and Mermaid diagrams. The highlighter and mermaid
- * load lazily, only for bodies that need them.
+ * anchors and footnotes, highlighted code blocks with a copy button, Mermaid diagrams, and images that open in the image
+ * viewer (one inside a link keeps its link). The highlighter and mermaid load lazily, only for bodies that need them.
  */
 export function MarkdownView({ source, spaceId, resolveAttachment }: { source: string; spaceId: string; resolveAttachment?: AttachmentResolver }) {
   const idPrefix = useAnchorPrefix(source)
@@ -66,6 +70,46 @@ export function MarkdownView({ source, spaceId, resolveAttachment }: { source: s
   useEffect(() => (host && ref.current ? host.watch(ref.current) : undefined), [host, html])
   const [diagrams, setDiagrams] = useState<Diagram[]>([])
   const scrolled = useRef(false)
+  // Kept while the html is the same: React writes innerHTML again for a new object, which would drop the focused image.
+  const inner = useMemo(() => ({ __html: html }), [html])
+  const [images, setImages] = useState<ViewerImage[]>([])
+  const [viewing, setViewing] = useState<number | null>(null)
+
+  // Makes the body's images open the viewer, by click and by keyboard.
+  useEffect(() => {
+    const root = ref.current
+    if (!root) return
+    const els = Array.from(root.querySelectorAll('img')).filter((img) => !img.closest('a, [data-sm-mermaid]'))
+    const found = els.map((img): ViewerImage => {
+      const src = img.getAttribute('src') ?? ''
+      const name = img.getAttribute('alt') || 'image'
+      img.setAttribute('alt', name)
+      img.setAttribute('tabindex', '0')
+      img.setAttribute('role', 'button')
+      img.setAttribute('aria-haspopup', 'dialog')
+      img.setAttribute('aria-label', `Open ${name}`)
+      const id = host?.refOf(src)?.id ?? CONTENT_ID.exec(src)?.[1]
+      return { src, name, spaceId: spaceId || undefined, id }
+    })
+    setImages((prev) => (prev.length || found.length ? found : prev))
+    setViewing(null)
+    const open = (ev: Event) => {
+      const i = els.indexOf(ev.target as HTMLImageElement)
+      if (i < 0) return
+      ev.preventDefault()
+      els[i].focus()
+      setViewing(i)
+    }
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Enter' || ev.key === ' ') open(ev)
+    }
+    root.addEventListener('click', open)
+    root.addEventListener('keydown', onKey)
+    return () => {
+      root.removeEventListener('click', open)
+      root.removeEventListener('keydown', onKey)
+    }
+  }, [html, host, spaceId])
 
   useEffect(() => {
     const root = ref.current
@@ -97,8 +141,9 @@ export function MarkdownView({ source, spaceId, resolveAttachment }: { source: s
   return (
     <>
       {/* The HTML is produced by marked and sanitized by DOMPurify (scripts, handlers, styles and remote images removed). */}
-      <Box ref={ref} className="sm-markdown" fz="md" dangerouslySetInnerHTML={{ __html: html }} />
+      <Box ref={ref} className="sm-markdown" fz="md" dangerouslySetInnerHTML={inner} />
       {diagrams.map((d, i) => createPortal(<MermaidDiagram source={d.source} plan={d.plan} />, d.el, `${i}`))}
+      {images.length > 0 && <ImageViewer images={images} index={viewing} onIndex={setViewing} onClose={() => setViewing(null)} />}
     </>
   )
 }

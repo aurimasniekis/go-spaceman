@@ -10,6 +10,10 @@ export interface AttachmentsHost {
   resolver(spaceId: string): AttachmentResolver
   /** Loads an attachment's image into a URL an <img> can show (a blob: URL); null when it cannot be shown. */
   load(spaceId: string, id: string): Promise<string | null>
+  /** The attachment a URL the resolver produced stands for. */
+  refOf(url: string): { spaceId: string; id: string } | undefined
+  /** Saves an attachment to the device. */
+  download(spaceId: string, id: string, name: string): Promise<void>
   /** Wires a rendered body's images and links; returns the cleanup. */
   watch(root: HTMLElement): () => void
 }

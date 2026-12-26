@@ -41,6 +41,21 @@ audited.
 
 ## Attachments
 
+Click an image to open it large, or move to it with **Tab** and press **Enter**. This works for the previews under
+**Attachments** and for images inside a text, wherever they appear: inbox items, messages, tasks and human actions. An
+image that is a link stays a link.
+
+- The image fits the window, and a small one is not enlarged. **Actual size**, or a click on the image, shows a larger
+  one in full, with scrolling.
+- With several images, the arrow buttons and the **←** and **→** keys step through them.
+- **Open in new tab** and **Download** are below the image.
+- **Escape**, the close button or a click outside closes the viewer and leaves what is underneath open. On a narrow
+  screen the viewer fills it.
+
+In the Telegram Mini App there is no **Open in new tab**, and **Download** uses a one-time link.
+
+What can be uploaded:
+
 - Uploads are limited to `http.max_upload_bytes` (25 MiB by default) each and `artifacts.space_quota_bytes` (1 GiB) per
   space.
 - The type is detected from the content, not the file name. Only PNG, JPEG, GIF and WebP images are shown inline;
