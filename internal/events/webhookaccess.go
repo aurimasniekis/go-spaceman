@@ -148,6 +148,20 @@ func webhookSubscriptionAllowed(ctx context.Context, q *db.Queries, spaceID stri
 	return nil
 }
 
+// webhookSubjectAllowed checks that the subject of a subscription on a webhook source names that source. Event-wait
+// coverage looks at subjects and not at connections, so a subject of another source or of another kind of event would
+// count as covering a wait that this subscription can never resolve.
+func webhookSubjectAllowed(ctx context.Context, q *db.Queries, sourceID, subject string) error {
+	src, err := q.GetWebhookSource(ctx, sourceID)
+	if err != nil {
+		return err
+	}
+	if prefix := "evt.gitlab." + src.SourceKey + ".webhook."; !strings.HasPrefix(subject, prefix) {
+		return apperr.New(apperr.CodeInvalid, "the subject of a subscription on this source must start with %s, not be %s", prefix, subject)
+	}
+	return nil
+}
+
 // isWebhookConnection reports whether a subscription's connection, which exists, is a webhook source.
 func isWebhookConnection(ctx context.Context, q *db.Queries, id string) (bool, error) {
 	_, err := q.GetEventConnection(ctx, id)

@@ -80,10 +80,11 @@ type Service struct {
 	changed chan struct{}
 	// hookAfterDeliver, set by tests only, makes the wait observation fail as if the process crashed after the delivery.
 	hookAfterDeliver error
-	// webhookBatch, set by tests only, is the size of a batched webhook delete.
-	webhookBatch int64
-	stateMu      sync.Mutex
-	states       map[string]runState
+	// webhookBatch and webhookBatchBytes, set by tests only, bound one batch of a webhook delete.
+	webhookBatch      int64
+	webhookBatchBytes int64
+	stateMu           sync.Mutex
+	states            map[string]runState
 }
 
 // New returns the service.

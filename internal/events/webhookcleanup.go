@@ -14,8 +14,11 @@ import (
 // Deleting a source or a space in one statement cascades through every stored delivery and holds the only writer for
 // seconds, so the rows go first, in batches.
 
-// defaultWebhookBatch is how many rows one transaction deletes.
-const defaultWebhookBatch = 1000
+// What one transaction deletes at most: rows, and for deliveries also the bytes of their bodies, which can be 1 MiB each.
+const (
+	defaultWebhookBatch      = 1000
+	defaultWebhookBatchBytes = 8 << 20
+)
 
 func (svc *Service) webhookBatchSize() int64 {
 	if svc.webhookBatch > 0 {
@@ -24,7 +27,34 @@ func (svc *Service) webhookBatchSize() int64 {
 	return defaultWebhookBatch
 }
 
-// deleteInBatches runs del in transactions of its own until a batch comes out short.
+func (svc *Service) webhookBatchByteLimit() int64 {
+	if svc.webhookBatchBytes > 0 {
+		return svc.webhookBatchBytes
+	}
+	return defaultWebhookBatchBytes
+}
+
+// deleteDeliveriesBatch deletes deliveries of a source: at most batch of them, and fewer when their bodies reach the byte
+// limit, but always one.
+func (svc *Service) deleteDeliveriesBatch(ctx context.Context, tx *store.Tx, sourceID string, batch int64) (int64, error) {
+	sizes, err := tx.Q.ListWebhookDeliverySizes(ctx, db.ListWebhookDeliverySizesParams{ConnectionID: sourceID, Batch: batch})
+	if err != nil {
+		return 0, err
+	}
+	var n, bytes int64
+	for _, size := range sizes {
+		if n > 0 && bytes+size > svc.webhookBatchByteLimit() {
+			break
+		}
+		n, bytes = n+1, bytes+size
+	}
+	if n == 0 {
+		return 0, nil
+	}
+	return tx.Q.DeleteWebhookDeliveriesBatch(ctx, db.DeleteWebhookDeliveriesBatchParams{ConnectionID: sourceID, Batch: n})
+}
+
+// deleteInBatches runs del in transactions of its own until it deletes nothing more.
 func (svc *Service) deleteInBatches(ctx context.Context, txName string, del func(tx *store.Tx, batch int64) (int64, error)) (total int64, err error) {
 	for batch := svc.webhookBatchSize(); ; {
 		var n int64
@@ -35,14 +65,16 @@ func (svc *Service) deleteInBatches(ctx context.Context, txName string, del func
 			return total, err
 		}
 		total += n
-		if n < batch {
+		if n == 0 {
 			return total, nil
 		}
 	}
 }
 
 // DeleteWebhookSource deletes a source that no subscription uses, with its grants and deliveries. It disables the source
-// first; if it stops half way, the source stays, disabled, and can be deleted again.
+// first; if it stops half way, the source stays, disabled, and can be deleted again. Every batch checks that the source is
+// still as that first step left it and unused, so a change of the source or a new subscription stops the delete; what
+// earlier batches deleted stays deleted.
 func (svc *Service) DeleteWebhookSource(ctx context.Context, actor audit.Actor, id string, version int64) error {
 	var name, spaceID string
 	err := svc.changeWebhookSource(ctx, "events.webhook_delete_start", id, version,
@@ -60,13 +92,25 @@ func (svc *Service) DeleteWebhookSource(ctx context.Context, actor audit.Actor, 
 		return err
 	}
 	deliveries, err := svc.deleteInBatches(ctx, "events.webhook_delete_batch", func(tx *store.Tx, batch int64) (int64, error) {
-		return tx.Q.DeleteWebhookDeliveriesBatch(ctx, db.DeleteWebhookDeliveriesBatchParams{ConnectionID: id, Batch: batch})
+		cur, err := tx.Q.GetWebhookSource(ctx, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, notFound("webhook source")
+		} else if err != nil {
+			return 0, err
+		}
+		if cur.Version != version+1 {
+			return 0, errWebhookVersion(version + 1)
+		}
+		if err := unusedWebhookSource(ctx, tx.Q, id); err != nil {
+			return 0, err
+		}
+		return svc.deleteDeliveriesBatch(ctx, tx, id, batch)
 	})
 	if err != nil {
 		return err
 	}
 	err = svc.s.W().TxNamed(ctx, "events.webhook_delete", func(tx *store.Tx) error {
-		// A subscription created meanwhile keeps the source.
+		// As in the batches: the source may have changed since the last one.
 		if err := unusedWebhookSource(ctx, tx.Q, id); err != nil {
 			return err
 		}
@@ -100,8 +144,9 @@ func unusedWebhookSource(ctx context.Context, q *db.Queries, id string) error {
 
 // DrainSpaceWebhooks prepares the purge of an archived space: it disables the space's own sources and deletes, in
 // batches, the targets of its subscriptions and the deliveries of its sources, so that deleting the space cascades over
-// little. It does nothing to a space that is not archived, and stops when the space is restored meanwhile.
-func (svc *Service) DrainSpaceWebhooks(ctx context.Context, spaceID string) error {
+// little. It does nothing to a space that is not archived, and stops when the space is restored meanwhile. Each source it
+// disables is audited as the actor's, in the same transaction.
+func (svc *Service) DrainSpaceWebhooks(ctx context.Context, actor audit.Actor, spaceID string) error {
 	archived := func(q *db.Queries) (bool, error) {
 		sp, err := q.GetSpace(ctx, spaceID)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -117,14 +162,26 @@ func (svc *Service) DrainSpaceWebhooks(ctx context.Context, spaceID string) erro
 		if ok, err = archived(tx.Q); err != nil || !ok {
 			return err
 		}
-		if _, err := tx.Q.DisableWebhookSourcesOfSpace(ctx, db.DisableWebhookSourcesOfSpaceParams{SpaceID: owner, Now: tx.NowMicros()}); err != nil {
-			return err
-		}
 		if subs, err = tx.Q.ListSubscriptionIDsOfSpace(ctx, spaceID); err != nil {
 			return err
 		}
-		sources, err = tx.Q.ListWebhookSourcesOfSpace(ctx, owner)
-		return err
+		if sources, err = tx.Q.ListWebhookSourcesOfSpace(ctx, owner); err != nil {
+			return err
+		}
+		if _, err := tx.Q.DisableWebhookSourcesOfSpace(ctx, db.DisableWebhookSourcesOfSpaceParams{SpaceID: owner, Now: tx.NowMicros()}); err != nil {
+			return err
+		}
+		// sources is as it was before the disabling: one already disabled has nothing to audit, so a rerun adds no row.
+		for _, src := range sources {
+			if src.Enabled != 1 {
+				continue
+			}
+			if _, err := svc.audit.Append(ctx, tx, webhookAudit(actor, "webhook_source.disabled", src.ID,
+				map[string]any{"name": src.Name, "space_id": spaceID, "reason": "space_purge"})); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil || !ok {
 		return err
 	}
@@ -147,7 +204,7 @@ func (svc *Service) DrainSpaceWebhooks(ctx context.Context, spaceID string) erro
 	}
 	for _, src := range sources {
 		if err := drain(func(tx *store.Tx, batch int64) (int64, error) {
-			return tx.Q.DeleteWebhookDeliveriesBatch(ctx, db.DeleteWebhookDeliveriesBatchParams{ConnectionID: src.ID, Batch: batch})
+			return svc.deleteDeliveriesBatch(ctx, tx, src.ID, batch)
 		}); err != nil {
 			return err
 		}

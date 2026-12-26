@@ -10452,6 +10452,10 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
     - No read returns a secret. A request is verified with `MatchWebhookSecret`, which hands the current key, and during the
       overlap the previous one, to the verifier. A space reads its sources without the hook ID. Secret-token mode needs
       `Options.WebhookBaseURL` (`public_url`; GL-T4 adds `webhooks.public_base_url`) to be `https`.
+    - The subject of a webhook subscription must start with `evt.gitlab.<source key>.webhook.` of its own source, on create
+      and update: event-wait coverage looks at subjects, not connections.
+    - Still to add for GL-T4 to T6, none needing a schema change: queries for a source by hook ID, inserts and lookups of
+      deliveries and targets, `last_event_at`, and the installation sources a space has a grant on.
 - **GL-T3 (normaliser).** Pure code in `internal/webhooks/gitlab`, with a fuzz test. Body types are listed in the contract;
   issues and work items are one event. Missing fields are not errors (payloads differ between versions), except as decision
   8 says. Test a custom webhook template's output (validly signed, any shape): it must be refused or counted, never crash
@@ -10462,6 +10466,10 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   4 MiB (GitLab sends up to 25 MB) and bursts over the per-source limit are refused, lost and count towards GitLab's
   auto-disabling: show them on the source. Test each limit with one source misbehaving and another healthy behind the same
   address.
+  `WebhookAccess` does not look at whether the source is enabled or the space archived: check both in the transaction that
+  inserts. No column holds refused requests: counts shown on a source live in memory, metrics or audit. The constant-time
+  comparison of secrets and signatures is the callback given to `MatchWebhookSecret`, so GL-T4 writes and tests it.
+  `allowed_addresses` holds IPv4-mapped entries as IPv4, so unmap the client address before comparing.
   Call `gitlab.Normalise` before `store.Writer.Tx`, never inside it (decision 4), and store `Event.Data.ForStorage()`.
   Its cost on a hostile 4 MiB body (about 0.3 s and 260 MiB of allocations for empty objects under a name it reads) also
   bounds how many bodies are worth normalising at once.
@@ -10473,6 +10481,8 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   treat a connection without a Pulse client as an error: both must branch on the connection kind. The grant, confidential and
   cross-project checks go into `Process`, ahead of the template, the waits and quarantine. Change the "no direct webhooks"
   comment in `internal/events/source.go`. Pulse tests pass unchanged.
+  - **Quarantine** entries keep the stored form with its reference marks and are filtered on every read: a copy filtered
+    once cannot drop a reference whose grant is revoked later.
   - **Bodies of a deleted subscription.** Its targets go by cascade, the bodies do not, and they count towards the 1 GiB until
     the 30-day cleanup. When a subscription is deleted, clear the bodies of its waiting messages that no other target waits
     for, in the same transaction or in batches after it. No schema is needed.
@@ -10482,6 +10492,8 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
 - **GL-T6 (API, CLI).** Grants under `/webhook-sources/{id}/grants`. `include_confidential` is set like other subscription
   settings and audited. Secrets are read from standard input or a file, never an argument; one is returned only once, when
   SpaceMan generated it.
+  - **Subscriptions** take the source key in their subject (see GL-T2), so what creates one has to show the source's key to
+    a space that may see the source.
   - **Deleting a source or a space with many deliveries** in one statement holds the only writer for seconds (4.6 s for
     200,000 deliveries). Built in GL-T2: `DeleteWebhookSource` disables the source and deletes its deliveries 1,000 to a
     transaction before the source, and `PurgeSpace` first calls `DrainSpaceWebhooks`, which does the same for the targets of
@@ -10515,6 +10527,7 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   webhooks.
   Housekeeping also clears stored bodies that no target waits for (`ix_webhook_deliveries_stored`), as a second line behind
   GL-T5, and deletes in batches as in GL-T6.
+  Nothing calls `DropExpiredWebhookSecrets` yet, so an expired secret stays sealed in the database until housekeeping does.
 - **GL-T10 (real check).** Also record what GitLab's UI does with a signing token (decision 5), and which deliveries it
   logs.
 - **GL-T11 (waits).** `internal/eventwaits`, `internal/agenttools`; the migration and keys of decisions 10 and 13.

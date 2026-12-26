@@ -54,7 +54,8 @@ func (q *Queries) DeleteWebhookConnection(ctx context.Context, arg DeleteWebhook
 
 const deleteWebhookDeliveriesBatch = `-- name: DeleteWebhookDeliveriesBatch :execrows
 DELETE FROM webhook_deliveries WHERE id IN (
-  SELECT d.id FROM webhook_deliveries d WHERE d.connection_id = ?1 LIMIT ?2)
+  SELECT d.id FROM webhook_deliveries d WHERE d.connection_id = ?1
+  ORDER BY d.received_at DESC, d.rowid LIMIT ?2)
 `
 
 type DeleteWebhookDeliveriesBatchParams struct {
@@ -62,8 +63,6 @@ type DeleteWebhookDeliveriesBatchParams struct {
 	Batch        int64
 }
 
-// Deleting a source or a space with many deliveries in one statement holds the only writer for seconds, so their rows go
-// first, in batches of their own transactions.
 func (q *Queries) DeleteWebhookDeliveriesBatch(ctx context.Context, arg DeleteWebhookDeliveriesBatchParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, deleteWebhookDeliveriesBatch, arg.ConnectionID, arg.Batch)
 	if err != nil {
@@ -498,6 +497,43 @@ func (q *Queries) ListWebhookBacklogDifferences(ctx context.Context) ([]ListWebh
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWebhookDeliverySizes = `-- name: ListWebhookDeliverySizes :many
+SELECT d.body_bytes FROM webhook_deliveries d WHERE d.connection_id = ?1
+ORDER BY d.received_at DESC, d.rowid LIMIT ?2
+`
+
+type ListWebhookDeliverySizesParams struct {
+	ConnectionID string
+	Batch        int64
+}
+
+// Deleting a source or a space with many deliveries in one statement holds the only writer for seconds, so their rows go
+// first, in batches of their own transactions.
+// A body can be 1 MiB, so a batch is bounded by their sizes too: the sizes are read first. Both statements read the same
+// rows in the same order (received_at, over ix_webhook_deliveries_source), and neither reads a body.
+func (q *Queries) ListWebhookDeliverySizes(ctx context.Context, arg ListWebhookDeliverySizesParams) ([]int64, error) {
+	rows, err := q.db.QueryContext(ctx, listWebhookDeliverySizes, arg.ConnectionID, arg.Batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var body_bytes int64
+		if err := rows.Scan(&body_bytes); err != nil {
+			return nil, err
+		}
+		items = append(items, body_bytes)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

@@ -161,15 +161,32 @@ func validateWebhookFields(v *apperr.Validation, name, gitlabURL string, project
 		v.Add("allowed_addresses", "at most %d entries", maxAllowedAddresses)
 	}
 	for _, a := range addresses {
-		if p, err := netip.ParsePrefix(a); err == nil {
-			as = append(as, p.Masked().String())
-		} else if ip, err := netip.ParseAddr(a); err == nil && ip.Zone() == "" {
-			as = append(as, ip.String())
+		if p, ok := parseAllowedAddress(a); ok {
+			as = append(as, p)
 		} else {
 			v.Add("allowed_addresses", "%q is neither an IP address nor a CIDR range", a)
 		}
 	}
 	return ps, as
+}
+
+// parseAllowedAddress returns an IP address or CIDR range as it is stored. An IPv4-mapped one (::ffff:192.0.2.1) becomes
+// its IPv4 form, which is what a client address is compared as; a range wider than the mapped block has no such form.
+func parseAllowedAddress(s string) (string, bool) {
+	if p, err := netip.ParsePrefix(s); err == nil {
+		if p.Addr().Is4In6() {
+			if p.Bits() < 96 {
+				return "", false
+			}
+			p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+		}
+		return p.Masked().String(), true
+	}
+	ip, err := netip.ParseAddr(s)
+	if err != nil || ip.Zone() != "" {
+		return "", false
+	}
+	return ip.Unmap().String(), true
 }
 
 // signingKey returns the key of a signing token: whsec_ and the base64 of 32 bytes.
@@ -313,21 +330,27 @@ func (svc *Service) CreateWebhookSource(ctx context.Context, actor audit.Actor, 
 		_, err = svc.audit.Append(ctx, tx, webhookAudit(actor, "webhook_source.created", id, map[string]any{"name": in.Name, "space_id": in.SpaceID,
 			"gitlab_url": in.GitLabURL, "auth_mode": in.AuthMode, "enabled": in.Enabled, "allowed_projects": projects,
 			"allowed_addresses": addresses, "secret_generated": secret != ""}))
+		if err != nil {
+			return err
+		}
+		// Read before the commit: a failed read after it would lose a generated secret, which is shown only once.
+		src, err = readWebhookSource(ctx, tx.Q, id)
 		return err
 	})
 	if err != nil {
 		return nil, "", err
 	}
 	svc.notify()
-	if src, err = svc.GetWebhookSource(ctx, id); err != nil {
-		return nil, "", err
-	}
 	return src, secret, nil
 }
 
 // GetWebhookSource returns a source, for installation administrators.
 func (svc *Service) GetWebhookSource(ctx context.Context, id string) (*WebhookSource, error) {
-	r, err := svc.s.R().GetWebhookSource(ctx, id)
+	return readWebhookSource(ctx, svc.s.R(), id)
+}
+
+func readWebhookSource(ctx context.Context, q *db.Queries, id string) (*WebhookSource, error) {
+	r, err := q.GetWebhookSource(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, notFound("webhook source")
 	} else if err != nil {
@@ -482,14 +505,14 @@ func (svc *Service) RotateWebhookSecret(ctx context.Context, actor audit.Actor, 
 				if err != nil {
 					return err
 				}
-				_, err = svc.audit.Append(ctx, tx, webhookAudit(actor, "webhook_source.secret_rotated", id, details))
+				if _, err = svc.audit.Append(ctx, tx, webhookAudit(actor, "webhook_source.secret_rotated", id, details)); err != nil {
+					return err
+				}
+				src, err = readWebhookSource(ctx, tx.Q, id) // before the commit, as in CreateWebhookSource
 				return err
 			}, nil
 		})
 	if err != nil {
-		return nil, "", err
-	}
-	if src, err = svc.GetWebhookSource(ctx, id); err != nil {
 		return nil, "", err
 	}
 	return src, secret, nil
@@ -515,15 +538,15 @@ func (svc *Service) ChangeWebhookAuthMode(ctx context.Context, actor audit.Actor
 					SecretEnc: sealed, Now: tx.NowMicros()}); err != nil {
 					return err
 				}
-				_, err := svc.audit.Append(ctx, tx, webhookAudit(actor, "webhook_source.auth_mode_changed", id,
-					map[string]any{"from": cur.AuthMode, "to": in.AuthMode, "secret_generated": secret != ""}))
+				if _, err := svc.audit.Append(ctx, tx, webhookAudit(actor, "webhook_source.auth_mode_changed", id,
+					map[string]any{"from": cur.AuthMode, "to": in.AuthMode, "secret_generated": secret != ""})); err != nil {
+					return err
+				}
+				src, err = readWebhookSource(ctx, tx.Q, id) // before the commit, as in CreateWebhookSource
 				return err
 			}, nil
 		})
 	if err != nil {
-		return nil, "", err
-	}
-	if src, err = svc.GetWebhookSource(ctx, id); err != nil {
 		return nil, "", err
 	}
 	return src, secret, nil

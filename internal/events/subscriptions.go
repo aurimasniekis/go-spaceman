@@ -293,9 +293,11 @@ func (svc *Service) CreateSubscription(ctx context.Context, actor audit.Actor, s
 		if sp.State == "archived" {
 			return apperr.New(apperr.CodePrecondition, "the space is archived")
 		}
-		if webhook, err := isWebhookConnection(ctx, tx.Q, in.ConnectionID); err != nil {
+		webhook, err := isWebhookConnection(ctx, tx.Q, in.ConnectionID)
+		if err != nil {
 			return err
-		} else if webhook {
+		}
+		if webhook {
 			if err := webhookSubscriptionAllowed(ctx, tx.Q, spaceID, in); err != nil {
 				return err
 			}
@@ -310,6 +312,11 @@ func (svc *Service) CreateSubscription(ctx context.Context, actor audit.Actor, s
 		b, err := def.Bind(in.Vars)
 		if err != nil {
 			return apperr.New(apperr.CodeInvalid, "%v", err)
+		}
+		if webhook {
+			if err := webhookSubjectAllowed(ctx, tx.Q, in.ConnectionID, b.Subject); err != nil {
+				return err
+			}
 		}
 		if in.IngestOwn && !ownIngestAllowed(b.Subject) {
 			return errIngestOwn(b.Subject)
@@ -408,6 +415,11 @@ func (svc *Service) UpdateSubscription(ctx context.Context, actor audit.Actor, s
 		b, err := def.Bind(vars)
 		if err != nil {
 			return apperr.New(apperr.CodeInvalid, "%v", err)
+		}
+		if webhook {
+			if err := webhookSubjectAllowed(ctx, tx.Q, cur.ConnectionID, b.Subject); err != nil {
+				return err
+			}
 		}
 		gen, replay := cur.CursorGeneration, cur.Replay
 		policy, st, ss := cur.StartPolicy, cur.StartTime, cur.StartSeq

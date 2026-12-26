@@ -55,7 +55,11 @@ func (f *fx) source(name, spaceID string) *WebhookSource {
 }
 
 func (f *fx) webhookSub(space, name, sourceID string) (*Subscription, error) {
-	def := template.Definition{Subject: "evt.gitlab." + name + ".webhook.>", Title: "GitLab", Body: "{{data | json}}"}
+	key := "none"
+	if s, err := f.svc.GetWebhookSource(f.ctx, sourceID); err == nil {
+		key = s.SourceKey
+	}
+	def := template.Definition{Subject: "evt.gitlab." + key + ".webhook.>", Title: "GitLab", Body: "{{data | json}}"}
 	return f.svc.CreateSubscription(f.ctx, admin, space, SubscriptionInput{Name: name, ConnectionID: sourceID, Custom: &def})
 }
 
@@ -123,13 +127,13 @@ func TestWebhookSourceLifecycle(t *testing.T) {
 	f := newFx(t)
 	in := sourceInput("gitlab-main", "")
 	in.AllowedProjects = []string{"Team/App", "team/app", "other/"}
-	in.AllowedAddresses = []string{"192.0.2.7/24", "2001:db8::1"}
+	in.AllowedAddresses = []string{"192.0.2.7/24", "2001:db8::1", "::ffff:198.51.100.1", "::ffff:203.0.113.9/120"}
 	s, secret, err := f.svc.CreateWebhookSource(f.ctx, admin, in)
 	must(t, err)
 	if secret == "" || s.AuthMode != WebhookSigning || !s.Enabled || s.SpaceID != "" || s.SourceKey != "gitlab-main" || len(s.HookID) != 22 || s.Version != 1 {
 		t.Fatalf("created %+v", s)
 	}
-	if got := fmt.Sprint(s.AllowedProjects, s.AllowedAddresses); got != "[Team/App other/] [192.0.2.0/24 2001:db8::1]" {
+	if got := fmt.Sprint(s.AllowedProjects, s.AllowedAddresses); got != "[Team/App other/] [192.0.2.0/24 2001:db8::1 198.51.100.1 203.0.113.0/24]" {
 		t.Fatalf("lists %s", got)
 	}
 	up := WebhookSourceUpdate{Name: "gitlab-renamed", GitLabURL: "https://gitlab.example.com/sub", Enabled: false}
@@ -169,6 +173,7 @@ func TestWebhookSourceLifecycle(t *testing.T) {
 		{Name: "ok-name", GitLabURL: "https://gitlab.example.com?x=1"},
 		{Name: "ok-name", GitLabURL: "https://gitlab.example.com", AllowedProjects: []string{"team"}},
 		{Name: "ok-name", GitLabURL: "https://gitlab.example.com", AllowedAddresses: []string{"example.com"}},
+		{Name: "ok-name", GitLabURL: "https://gitlab.example.com", AllowedAddresses: []string{"::ffff:192.0.2.0/24"}},
 		{Name: "ok-name", GitLabURL: "https://gitlab.example.com", AuthMode: "none"},
 	} {
 		_, _, err := f.svc.CreateWebhookSource(f.ctx, admin, bad)
@@ -496,7 +501,16 @@ func TestWebhookSubscriptions(t *testing.T) {
 	}
 	mine, err := f.webhookSub("spc_a", "mine", own.ID)
 	must(t, err)
-	def := template.Definition{Subject: "evt.gitlab.a.webhook.>", Title: "t", Body: "b"}
+	def := template.Definition{Subject: "evt.gitlab.own-a.webhook.push.*", Title: "t", Body: "b"}
+	// The subject names the subscription's own source: waits are covered by subject alone.
+	for _, subject := range []string{"evt.gitlab.shared.webhook.>", "evt.gitlab.own-a-b.webhook.>", "evt.gitlab.*.webhook.>",
+		"evt.gitlab.own-a.>", "evt.github.example.repo.>", "evt.>"} {
+		other := template.Definition{Subject: subject, Title: "t", Body: "b"}
+		_, err := f.svc.CreateSubscription(f.ctx, admin, "spc_a", SubscriptionInput{Name: "other", ConnectionID: own.ID, Custom: &other})
+		wantCode(t, err, apperr.CodeInvalid)
+		_, err = f.svc.UpdateSubscription(f.ctx, admin, "spc_a", mine.ID, mine.Version, SubscriptionUpdate{Enabled: true, Custom: &other})
+		wantCode(t, err, apperr.CodeInvalid)
+	}
 	for _, bad := range []SubscriptionInput{
 		{Name: "core", ConnectionID: own.ID, Custom: &def, Delivery: DeliveryCore},
 		{Name: "all", ConnectionID: own.ID, Custom: &def, Start: Cursor{Policy: StartAll}},
@@ -597,13 +611,13 @@ func TestWebhookSpaceDrain(t *testing.T) {
 	f.stored(own.ID, "spc_a", mine.ID, 25)
 	f.stored(shared.ID, "spc_a", granted.ID, 25)
 
-	must(t, f.svc.DrainSpaceWebhooks(f.ctx, "spc_a")) // not archived: nothing happens
-	must(t, f.svc.DrainSpaceWebhooks(f.ctx, "spc_nope"))
+	must(t, f.svc.DrainSpaceWebhooks(f.ctx, admin, "spc_a")) // not archived: nothing happens
+	must(t, f.svc.DrainSpaceWebhooks(f.ctx, admin, "spc_nope"))
 	if f.count("SELECT count(*) FROM webhook_delivery_targets") != 50 || f.count("SELECT count(*) FROM webhook_deliveries") != 50 {
 		t.Fatal("drained a live space")
 	}
 	f.exec("UPDATE spaces SET state = 'archived' WHERE id = 'spc_a'")
-	must(t, f.svc.DrainSpaceWebhooks(f.ctx, "spc_a"))
+	must(t, f.svc.DrainSpaceWebhooks(f.ctx, admin, "spc_a"))
 	if f.count("SELECT count(*) FROM webhook_delivery_targets") != 0 || f.count("SELECT count(*) FROM webhook_deliveries WHERE connection_id = ?", own.ID) != 0 {
 		t.Fatal("the space's rows remain")
 	}
@@ -617,6 +631,108 @@ func TestWebhookSpaceDrain(t *testing.T) {
 	must(t, err)
 	if len(diffs) != 0 {
 		t.Fatalf("totals after the drain: %+v", diffs)
+	}
+}
+
+// A source that is enabled again, or gets a subscription, while it is being deleted keeps the rest of its events.
+func TestWebhookSourceDeleteStops(t *testing.T) {
+	for name, meanwhile := range map[string]string{
+		"changed":    "UPDATE event_connections SET enabled = 1, version = version + 1 WHERE id = 'SOURCE'",
+		"subscribed": "UPDATE event_subscriptions SET connection_id = 'SOURCE' WHERE id = 'SUB'",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFx(t)
+			f.svc.webhookBatch = 10
+			src, other := f.source("kept", "spc_a"), f.source("other", "spc_a")
+			sub, err := f.webhookSub("spc_a", "mine", other.ID)
+			must(t, err)
+			f.stored(src.ID, "", "", 25)
+			change := strings.NewReplacer("SOURCE", src.ID, "SUB", sub.ID).Replace(meanwhile)
+			f.exec("CREATE TRIGGER t_meanwhile AFTER DELETE ON webhook_deliveries BEGIN " + change + "; END")
+			wantCode(t, f.svc.DeleteWebhookSource(f.ctx, admin, src.ID, src.Version), apperr.CodePrecondition)
+			if n := f.count("SELECT count(*) FROM webhook_deliveries WHERE connection_id = ?", src.ID); n != 15 {
+				t.Fatalf("%d deliveries left after one batch of 10", n)
+			}
+			if f.count("SELECT count(*) FROM audit_events WHERE action = 'webhook_source.deleted'") != 0 {
+				t.Fatal("audited as deleted")
+			}
+		})
+	}
+}
+
+// A batch is bounded by the size of its bodies as well as by its rows, and takes at least one.
+func TestWebhookDeleteBatchBytes(t *testing.T) {
+	f := newFx(t)
+	src := f.source("own-a", "spc_a")
+	f.stored(src.ID, "", "", 7) // bodies of 2 bytes
+	for _, c := range []struct{ rows, bytes, want int64 }{{10, 5, 2}, {10, 1, 1}, {1, 100, 1}, {10, 100, 3}, {10, 100, 0}} {
+		f.svc.webhookBatchBytes = c.bytes
+		var n int64
+		must(t, f.s.W().TxNamed(f.ctx, "test", func(tx *store.Tx) (err error) {
+			n, err = f.svc.deleteDeliveriesBatch(f.ctx, tx, src.ID, c.rows)
+			return err
+		}))
+		if n != c.want {
+			t.Fatalf("a batch of %d rows and %d bytes deleted %d, want %d", c.rows, c.bytes, n, c.want)
+		}
+	}
+	// A whole delete runs past batches that the size cut short.
+	whole := f.source("own-b", "spc_a")
+	f.stored(whole.ID, "", "", 7)
+	f.svc.webhookBatchBytes = 5
+	must(t, f.svc.DeleteWebhookSource(f.ctx, admin, whole.ID, whole.Version))
+	if f.count("SELECT count(*) FROM webhook_deliveries WHERE connection_id = ?", whole.ID) != 0 {
+		t.Fatal("deliveries remain")
+	}
+}
+
+// A drain that stops half way has audited what it disabled, once, also when the space is restored and purged again.
+func TestWebhookSpaceDrainInterrupted(t *testing.T) {
+	f := newFx(t)
+	f.svc.webhookBatch = 10
+	own, off := f.source("own-a", "spc_a"), f.source("own-off", "spc_a")
+	_, err := f.svc.UpdateWebhookSource(f.ctx, admin, off.ID, off.Version, WebhookSourceUpdate{Name: off.Name, GitLabURL: off.GitLabURL})
+	must(t, err)
+	f.stored(own.ID, "", "", 25)
+	audited := func() int {
+		return f.count("SELECT count(*) FROM audit_events WHERE action = 'webhook_source.disabled'")
+	}
+	f.exec("UPDATE spaces SET state = 'archived' WHERE id = 'spc_a'")
+	f.exec("CREATE TRIGGER t_stop BEFORE DELETE ON webhook_deliveries WHEN (SELECT count(*) FROM webhook_deliveries) <= 15 " +
+		"BEGIN SELECT RAISE(ABORT, 'interrupted'); END")
+	if err := f.svc.DrainSpaceWebhooks(f.ctx, admin, "spc_a"); err == nil || !strings.Contains(err.Error(), "interrupted") {
+		t.Fatalf("drain: %v", err)
+	}
+	f.exec("UPDATE spaces SET state = 'active' WHERE id = 'spc_a'")
+	got, err := f.svc.GetWebhookSource(f.ctx, own.ID)
+	must(t, err)
+	if got.Enabled || got.Version != own.Version+1 || f.count("SELECT count(*) FROM webhook_deliveries") != 15 {
+		t.Fatalf("after the interruption: %+v", got)
+	}
+	if audited() != 1 || f.count("SELECT count(*) FROM audit_events WHERE action = 'webhook_source.disabled' AND target_id = ?", own.ID) != 1 {
+		t.Fatalf("%d audit rows", audited())
+	}
+	f.exec("DROP TRIGGER t_stop")
+	f.exec("UPDATE spaces SET state = 'archived' WHERE id = 'spc_a'")
+	must(t, f.svc.DrainSpaceWebhooks(f.ctx, admin, "spc_a"))
+	if audited() != 1 || f.count("SELECT count(*) FROM webhook_deliveries") != 0 {
+		t.Fatalf("after the rerun: %d audit rows", audited())
+	}
+}
+
+// A generated secret is shown once, so nothing that can fail may come between the commit and its return.
+func TestWebhookSecretWithoutReadsAfterCommit(t *testing.T) {
+	f := newFx(t)
+	f.svc.o.WebhookBaseURL = "https://spaceman.example.com"
+	must(t, f.s.ReadDB().Close())
+	s, first, err := f.svc.CreateWebhookSource(f.ctx, admin, sourceInput("own-a", "spc_a"))
+	must(t, err)
+	s2, second, err := f.svc.RotateWebhookSecret(f.ctx, admin, s.ID, s.Version, WebhookRotation{})
+	must(t, err)
+	s3, third, err := f.svc.ChangeWebhookAuthMode(f.ctx, admin, s.ID, s2.Version, WebhookModeChange{AuthMode: WebhookSecretToken})
+	must(t, err)
+	if first == "" || second == "" || third == "" || s2.Version != 2 || s2.PreviousSecretUntil == nil || s3.Version != 3 || s3.AuthMode != WebhookSecretToken {
+		t.Fatalf("returned %+v %+v %+v", s, s2, s3)
 	}
 }
 

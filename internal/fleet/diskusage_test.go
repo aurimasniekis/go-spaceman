@@ -91,7 +91,10 @@ func TestPurgeSpaceCallsBeforeSpacePurge(t *testing.T) {
 	e.exec(`UPDATE spaces SET state = 'archived' WHERE id = 'spc_a'`)
 	failed := errors.New("drain failed")
 	var asked []string
-	e.svc.opts.BeforeSpacePurge = func(_ context.Context, spaceID string) error {
+	e.svc.opts.BeforeSpacePurge = func(_ context.Context, actor audit.Actor, spaceID string) error {
+		if actor != audit.System {
+			t.Errorf("hook actor %+v", actor)
+		}
 		asked = append(asked, spaceID)
 		return failed
 	}

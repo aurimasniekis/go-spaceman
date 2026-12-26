@@ -339,7 +339,9 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 			return c.Catalog.AddStarterRoles(ctx, actor, spaceID)
 		},
 		// The notifier is created below; these hooks only run once the server serves.
-		BeforeSpacePurge: func(ctx context.Context, spaceID string) error { return c.Events.DrainSpaceWebhooks(ctx, spaceID) },
+		BeforeSpacePurge: func(ctx context.Context, actor audit.Actor, spaceID string) error {
+			return c.Events.DrainSpaceWebhooks(ctx, actor, spaceID)
+		},
 		OnSpacePurged: func(ctx context.Context, runIDs []string) {
 			if c.Usage != nil {
 				c.Usage.PurgeTranscripts(ctx, runIDs)

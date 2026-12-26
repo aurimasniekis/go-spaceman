@@ -118,9 +118,16 @@ SELECT count(*) FROM event_subscriptions WHERE connection_id = ?;
 
 -- Deleting a source or a space with many deliveries in one statement holds the only writer for seconds, so their rows go
 -- first, in batches of their own transactions.
+-- A body can be 1 MiB, so a batch is bounded by their sizes too: the sizes are read first. Both statements read the same
+-- rows in the same order (received_at, over ix_webhook_deliveries_source), and neither reads a body.
+-- name: ListWebhookDeliverySizes :many
+SELECT d.body_bytes FROM webhook_deliveries d WHERE d.connection_id = sqlc.arg(connection_id)
+ORDER BY d.received_at DESC, d.rowid LIMIT sqlc.arg(batch);
+
 -- name: DeleteWebhookDeliveriesBatch :execrows
 DELETE FROM webhook_deliveries WHERE id IN (
-  SELECT d.id FROM webhook_deliveries d WHERE d.connection_id = sqlc.arg(connection_id) LIMIT sqlc.arg(batch));
+  SELECT d.id FROM webhook_deliveries d WHERE d.connection_id = sqlc.arg(connection_id)
+  ORDER BY d.received_at DESC, d.rowid LIMIT sqlc.arg(batch));
 
 -- name: DeleteWebhookTargetsBatch :execrows
 DELETE FROM webhook_delivery_targets WHERE webhook_delivery_targets.subscription_id = sqlc.arg(subscription_id) AND delivery_id IN (

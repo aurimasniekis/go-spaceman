@@ -322,7 +322,7 @@ func (svc *Service) SetSpaceState(ctx context.Context, actor audit.Actor, id str
 // would lose them when the commit fails, and no other order avoids the window without a schema change.
 func (svc *Service) PurgeSpace(ctx context.Context, actor audit.Actor, id string) error {
 	if svc.opts.BeforeSpacePurge != nil {
-		if err := svc.opts.BeforeSpacePurge(ctx, id); err != nil {
+		if err := svc.opts.BeforeSpacePurge(ctx, actor, id); err != nil {
 			return err
 		}
 	}
