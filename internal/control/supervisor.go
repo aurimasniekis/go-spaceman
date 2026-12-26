@@ -23,7 +23,7 @@ import (
 //     made ready or moved to review, blocked or failed by someone else, a worker run that ended); the notifier wakes it
 //     when idle, and a
 //     control started later reads them then;
-//   - a control run that ends while still wanted is relaunched, resuming its session, at most MaxRestarts times per
+//   - a control run that ends while still wanted is relaunched, resuming its session (continue.go), at most MaxRestarts times per
 //     Window; after that SpaceMan stops restarting and asks people to look (an urgent human action);
 //   - with no control run live, control is started for waiting work and stopped after its idle time (lifecycle.go,
 //     ADR-0056).
@@ -264,13 +264,13 @@ func (sv *Supervisor) recover(ctx context.Context, r *fleet.Run) {
 	if err != nil || sp.State != "active" {
 		return // paused or archived: no new work starts
 	}
-	now := sv.clock.Now()
-	n, err := sv.fl.CountRunsCreatedBy(ctx, r.SpaceID, agenttools.KindControl, SupervisorActor, now.Add(-sv.Window))
+	now, c := sv.clock.Now(), sv.continueFrom(ctx, r, false)
+	n, ok, err := sv.restartBudget(ctx, r, c)
 	if err != nil {
 		sv.log.Warn("count control restarts", obs.Err(err))
 		return
 	}
-	if n >= sv.MaxRestarts {
+	if !ok {
 		detail := r.Observed
 		if r.Error != "" {
 			detail += ": " + r.Error
@@ -286,7 +286,7 @@ func (sv *Supervisor) recover(ctx context.Context, r *fleet.Run) {
 		}
 		return
 	}
-	sv.relaunch(ctx, r, "SpaceMan restarted you after your previous session ended unexpectedly. Check spaceman_messages, the inbox and the queue, then continue.")
+	sv.relaunch(ctx, r, c, crashRestartReason)
 }
 
 // restartStalled starts control again after the watchdog stopped it (ADR-0099), the way recovery does. The restart
@@ -302,24 +302,28 @@ func (sv *Supervisor) restartStalled(ctx context.Context, r *fleet.Run) {
 		return
 	}
 	sv.log.Info("watchdog: starting stalled control again", slog.String(obs.FieldRunID, r.ID))
-	sv.relaunch(ctx, r, watchdogRestartPrompt)
+	sv.relaunch(ctx, r, sv.continueFrom(ctx, r, true), watchdogRestartReason)
 }
 
-// relaunch starts a control run again as the supervisor (counted in its restart budget): same role, harness, instance,
-// account and workspace, resuming the session when it finished a turn. The model and settings are the role's and
+// relaunch starts a control run again as the supervisor (counted in its restart budget, except a failed resume's fresh
+// retry): same role, harness, instance, account and workspace, with the conversation c says (continueFrom). The model and settings are the role's and
 // profile's as they are now, except what the last launch chose over them (ADR-0125). An account that stood in for the
 // instance's home account gives way to home when that can take it (ADR-0118).
-func (sv *Supervisor) relaunch(ctx context.Context, r *fleet.Run, prompt string) {
+func (sv *Supervisor) relaunch(ctx context.Context, r *fleet.Run, c continuation, why string) {
 	role, err := sv.currentRole(ctx, r.SpaceID, r.Role) // the role may have been renamed since it launched (ADR-0093)
 	if err != nil {
 		sv.log.Warn("resolve control role", slog.String(obs.FieldRunID, r.ID), obs.Err(err))
 		return
 	}
-	li := fleet.LaunchInput{Kind: agenttools.KindControl, Role: role, Harness: r.Harness, InstanceID: r.InstanceID, SessionID: resumable(r),
+	// Sessions are local to a node: a space that moved since starts a new conversation, and its prompt says so.
+	if sp, err := sv.fl.GetSpace(ctx, r.SpaceID); err == nil && sp.NodeID != r.NodeID {
+		c.session = ""
+	}
+	li := fleet.LaunchInput{Kind: agenttools.KindControl, Role: role, Harness: r.Harness, InstanceID: r.InstanceID, SessionID: c.session, FreshRetryOf: c.failed,
 		Model: r.Launch.ModelOverride, Settings: r.Launch.SettingsOverride, AccountRef: r.Launch.AccountRef, Workspace: r.Launch.Workspace, RequirePoolMember: true,
-		ReturnHome: true, Prompt: prompt}
-	if li.SessionID == "" {
-		li.Prompt = r.Launch.Prompt + "\n\n" + li.Prompt
+		ReturnHome: true, Prompt: sv.restartPrompt(ctx, r, c, why)}
+	if c.failed != "" {
+		sv.log.Info("control's conversation could not be resumed; starting it in a new one", slog.String(obs.FieldRunID, r.ID))
 	}
 	if _, err := sv.fl.LaunchRun(ctx, SupervisorActor, r.SpaceID, li); err != nil {
 		if h, ok := fleet.AsHold(err); ok {

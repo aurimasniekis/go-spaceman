@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -1401,6 +1402,14 @@ const (
 		"space moved to another node, or resuming it failed), so this is a fresh session. Continue the task from the state of the workspace; " +
 		"check spaceman_messages first."
 )
+
+// WithoutFreshNote is a run's prompt without the note a resume that started a fresh session put after it (waitLaunch).
+func WithoutFreshNote(prompt string) string {
+	for _, note := range []string{freshPrompt, switchFreshPrompt, restartFreshPrompt, plannedRestartFreshPrompt, switchBackFreshPrompt, switchBackStayFreshPrompt} {
+		prompt, _, _ = strings.Cut(prompt, "\n\n"+note)
+	}
+	return prompt
+}
 
 // waitLaunch is the launch that resumes a wait: the parked run's instance, role, account and workspace, the model and
 // settings its launch chose over the role and profile (ADR-0125), and its session unless fresh.

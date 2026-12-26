@@ -107,7 +107,10 @@ func (sv *Supervisor) ControlWanted(ctx context.Context, spaceID string) {
 			return
 		}
 		li.AccountRef, li.Workspace = last.Launch.AccountRef, last.Launch.Workspace
-		li.SessionID = resumable(last)
+		c := sv.continueFrom(ctx, last, false)
+		if li.SessionID = c.session; c.failed != "" {
+			li.Prompt = autostartPrompt + " " + lostNote
+		}
 	case sv.ControlRole != nil:
 		if li.Role, err = sv.ControlRole(ctx, spaceID); err != nil {
 			sv.log.Warn("find control role", obs.Err(err))
@@ -236,15 +239,6 @@ func (sv *Supervisor) OnHoldsCleared(hs []fleet.ClearedHold) {
 					"a hold another space still has on it would still refuse them (spaceman_runs_list shows runs waiting at a limit).", h.Kind, what))
 		}
 	})
-}
-
-// resumable returns the session a new control run resumes: the last run's, unless it never finished a turn (a session
-// with no turn was never saved, and resuming it fails).
-func resumable(r *fleet.Run) string {
-	if r.Turn == 0 {
-		return ""
-	}
-	return r.SessionID
 }
 
 func (sv *Supervisor) attention(ctx context.Context, spaceID, spaceName, kind, body string) {

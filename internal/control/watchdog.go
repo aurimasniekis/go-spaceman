@@ -986,8 +986,7 @@ func (w *Watchdog) deliver(ctx context.Context, r *fleet.Run, text string, detai
 	return w.sv.fl.NudgeRun(ctx, WatchdogActor, r.ID, text, working, "control.watchdog_nudged", details)
 }
 
-const watchdogRestartPrompt = "SpaceMan's watchdog restarted you: work was waiting for you and you did not answer its reminders. " +
-	"Check spaceman_messages, the inbox and the queue, then continue."
+const watchdogRestartReason = "SpaceMan's watchdog restarted you: work was waiting for you and you did not answer its reminders."
 
 // raise tells the space's people that control does not answer (a human action, deduplicated per episode) and, when the
 // space turned it on, restarts control within the supervisor's restart budget.
@@ -1010,14 +1009,17 @@ func (w *Watchdog) raise(ctx context.Context, spaceID string, r *fleet.Run, ep *
 		}
 	}
 	if restart {
-		n, err := sv.fl.CountRunsCreatedBy(ctx, spaceID, agenttools.KindControl, SupervisorActor, sv.clock.Now().Add(-sv.Window))
+		c := sv.continueFrom(ctx, r, true)
+		n, ok, err := sv.restartBudget(ctx, r, c)
 		switch {
 		case err != nil:
 			sv.log.Warn("watchdog: count control restarts", obs.Err(err))
 			restart = false
-		case n >= sv.MaxRestarts:
+		case !ok:
 			restart = false
 			note = fmt.Sprintf("Control was already restarted %d times in the last %s, so the watchdog did not restart it.", n, sv.Window)
+		case c.session == "":
+			note = "The watchdog is restarting control in a new session."
 		default:
 			note = "The watchdog is restarting control, resuming its session."
 		}

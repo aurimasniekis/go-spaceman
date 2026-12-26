@@ -227,8 +227,21 @@ FROM run_credentials c JOIN runs r ON r.id = c.run_id WHERE c.mac = ?;
 -- name: RevokeRunCredentials :execrows
 UPDATE run_credentials SET revoked_at = ? WHERE run_id = ? AND revoked_at IS NULL;
 
+-- The fresh retry of a control whose session could not be resumed is not counted (ADR-0056).
 -- name: CountRunsCreatedBy :one
-SELECT count(*) FROM runs WHERE space_id = ? AND kind = ? AND created_by = ? AND created_at >= ?;
+SELECT count(*) FROM runs WHERE space_id = ? AND kind = ? AND created_by = ? AND created_at >= ?
+  AND coalesce(json_extract(manifest_json, '$.session.fresh_retry'), 0) = 0;
+
+-- The launch of the run that began a session: resumes keep the session's ID, and their prompt is only a note.
+-- name: GetFirstLaunchOfSession :one
+SELECT launch_json FROM runs WHERE space_id = ? AND instance_id = ? AND session_id = ? ORDER BY created_at, id LIMIT 1;
+
+-- The runs that resumed a session and finished no turn, since the last run of the session that did (ADR-0056).
+-- name: ListResumesSinceTurn :many
+SELECT r.* FROM runs r WHERE r.space_id = sqlc.arg(space_id) AND r.instance_id = sqlc.arg(instance_id) AND r.session_id = sqlc.arg(session_id)
+  AND r.turn = 0 AND coalesce(json_extract(r.manifest_json, '$.session.resumed'), 0) = 1
+  AND NOT EXISTS (SELECT 1 FROM runs t WHERE t.space_id = r.space_id AND t.instance_id = r.instance_id AND t.session_id = r.session_id
+    AND t.turn > 0 AND (t.created_at > r.created_at OR t.created_at = r.created_at AND t.id > r.id));
 
 -- name: GetLatestControlRun :one
 SELECT * FROM runs WHERE space_id = ? AND kind = 'control' ORDER BY created_at DESC, id DESC LIMIT 1;

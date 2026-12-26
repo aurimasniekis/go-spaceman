@@ -50,7 +50,9 @@ type Run struct {
 	Status     string `json:"status,omitempty" doc:"Program-reported status (OSC 7501): idle, working, done, blocked, error"`
 	StatusKind string `json:"status_kind,omitempty"`
 	Turn       int64  `json:"turn"`
-	Adopted    bool   `json:"adopted"`
+	// Worked is set once the program reported working: it got its prompt, so a conversation exists (migration 0085).
+	Worked  bool `json:"-"`
+	Adopted bool `json:"adopted"`
 	// RecordingDeleted is set once central's copy of the recording was deleted; the recording is then not served.
 	RecordingDeleted bool `json:"-"`
 	// Limit is the run's open usage limit (ADR-0079): a live run with one is waiting for it to reset.
@@ -105,7 +107,7 @@ type LaunchSpec struct {
 func runFromRow(r db.Run) *Run {
 	out := &Run{ID: r.ID, SpaceID: r.SpaceID, NodeID: r.NodeID, Generation: r.Generation, Kind: r.Kind, Role: r.Role, Harness: r.Harness,
 		InstanceID: r.InstanceID, SessionID: r.SessionID, Desired: r.Desired, Observed: r.Observed, TerminalID: r.TerminalID, PID: r.Pid,
-		EndReason: r.EndReason, Error: r.Error, Status: r.Status, StatusKind: r.StatusKind, Turn: r.Turn, Adopted: r.Adopted == 1, RecordingDeleted: r.RecordingDeletedAt.Valid, Version: r.Version,
+		EndReason: r.EndReason, Error: r.Error, Status: r.Status, StatusKind: r.StatusKind, Turn: r.Turn, Worked: r.Worked != 0, Adopted: r.Adopted == 1, RecordingDeleted: r.RecordingDeletedAt.Valid, Version: r.Version,
 		HarnessVersion: r.HarnessVersion, HarnessRequested: r.HarnessRequested, HarnessFallback: r.HarnessFallback,
 		CreatedAt: time.UnixMicro(r.CreatedAt).UTC(), CreatedBy: r.CreatedBy, Manifest: json.RawMessage(r.ManifestJson), StartedAt: microsPtr(r.StartedAt), EndedAt: microsPtr(r.EndedAt), ObservedAt: microsPtr(r.ObservedAt)}
 	if r.ExitCode.Valid {
@@ -117,6 +119,37 @@ func runFromRow(r db.Run) *Run {
 	out.Limit = runLimitOf(r)
 	out.Failure = r.Failure
 	return out
+}
+
+// ResumedSession is the session the run was launched to resume (its manifest's session entry), or "" for a run started
+// fresh and for one launched before central recorded it.
+func (r *Run) ResumedSession() string {
+	var m struct {
+		Session struct {
+			Requested string `json:"requested"`
+			Resumed   bool   `json:"resumed"`
+		} `json:"session"`
+	}
+	if json.Unmarshal(r.Manifest, &m) != nil || !m.Session.Resumed {
+		return ""
+	}
+	return m.Session.Requested
+}
+
+// Interrupted reports whether a run ended for a reason that says nothing about its program or conversation: the program
+// was lost or stopped from outside, or never started. Failed is always the latter: central sets it for a launch it could
+// not send, a node only while no program runs yet. A program that exited or was ended by a signal is not interrupted: the
+// reason doesn't tell more.
+func (r *Run) Interrupted() bool {
+	if r.Observed == proto.RunLost || r.Observed == proto.RunFailed {
+		return true
+	}
+	switch r.EndReason {
+	case "holder_lost", "server_stop", "host_shutdown", "killed", "stopped", "lease_expired", EndStoppedByRestart, nodeStoppedBeforeStart,
+		EndUsageLimit, EndPlannedRestart, EndStaleNotOnNode, EndStaleLeaseLost, relocatedSourceUnavailable:
+		return true
+	}
+	return false
 }
 
 var (
@@ -152,6 +185,9 @@ type LaunchInput struct {
 	// and the launch can't widen the pool (ADR-0090). A ref that left a scoped pool is dropped and the pool picks.
 	// Operator- and API-launched runs that name an account leave it unset and keep the named account.
 	RequirePoolMember bool `json:"-"`
+	// FreshRetryOf is the session a control could not be resumed in, when this launch starts it again in a new one (not
+	// part of the API). The manifest records it, and CountRunsCreatedBy leaves such a run out.
+	FreshRetryOf string `json:"-"`
 	// ReturnHome is set by SpaceMan's own restarts and resumes of an instance (not part of the API, ADR-0118): with
 	// failover and switching back on, a named AccountRef that stands in for the instance's home account (homeAccount) is
 	// replaced by the home account when that one can take the launch (not held, through the headroom gate). When it
@@ -285,6 +321,17 @@ func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID st
 				resolved["session"] = map[string]any{"requested": in.SessionID, "resumed": false,
 					"reason": "the native session is on another node (the space was relocated); fresh session, project continuity only"}
 				in.SessionID = ""
+			}
+		}
+		if in.SessionID != "" || in.FreshRetryOf != "" {
+			if resolved == nil {
+				resolved = map[string]any{}
+			}
+			if in.SessionID != "" {
+				resolved["session"] = map[string]any{"requested": in.SessionID, "resumed": true}
+			} else {
+				resolved["session"] = map[string]any{"requested": in.FreshRetryOf, "resumed": false, "fresh_retry": true,
+					"reason": "resuming the session failed; fresh session"}
 			}
 		}
 		ul := UsageLimitSettings{KeepAliveMax: DefaultLimitKeepAliveMax}
@@ -636,9 +683,36 @@ func (svc *Service) MarkEndedRunStopped(ctx context.Context, runID string) error
 	})
 }
 
-// CountRunsCreatedBy counts a space's runs of a kind created by an actor since a time (bounded recovery).
+// CountRunsCreatedBy counts a space's runs of a kind created by an actor since a time (bounded recovery), without the
+// fresh retries of failed resumes (LaunchInput.FreshRetryOf).
 func (svc *Service) CountRunsCreatedBy(ctx context.Context, spaceID, kind string, actor audit.Actor, since time.Time) (int64, error) {
 	return svc.s.R().CountRunsCreatedBy(ctx, db.CountRunsCreatedByParams{SpaceID: spaceID, Kind: kind, CreatedBy: actorRef(actor), CreatedAt: since.UnixMicro()})
+}
+
+// SessionPrompt returns the prompt of the run that began an instance's session, or "" when none is known.
+func (svc *Service) SessionPrompt(ctx context.Context, spaceID, instanceID, sessionID string) (string, error) {
+	b, err := svc.s.R().GetFirstLaunchOfSession(ctx, db.GetFirstLaunchOfSessionParams{SpaceID: spaceID, InstanceID: instanceID, SessionID: sessionID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	var spec LaunchSpec
+	err = json.Unmarshal([]byte(b), &spec)
+	return spec.Prompt, err
+}
+
+// ResumesSinceTurn counts the control runs that resumed an instance's session since it last finished a turn, whoever
+// started them. One whose program never ran isn't counted.
+func (svc *Service) ResumesSinceTurn(ctx context.Context, spaceID, instanceID, sessionID string) (int, error) {
+	runs, err := svc.s.R().ListResumesSinceTurn(ctx, db.ListResumesSinceTurnParams{SpaceID: spaceID, InstanceID: instanceID, SessionID: sessionID})
+	n := 0
+	for _, r := range runs {
+		if controlRan(r) {
+			n++
+		}
+	}
+	return n, err
 }
 
 // LatestControlRun returns the space's newest control run, in any state (control auto-start resumes it, ADR-0056).
