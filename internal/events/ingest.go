@@ -170,6 +170,8 @@ func (svc *Service) Process(ctx context.Context, subID string, e template.Event,
 			dedup += ":" + o.ReplayID // a fresh-items replay makes one new item per event, once per replay
 		}
 	}
+	// The publisher chooses the event ID, so the key is bounded.
+	dedup = template.BoundKey(dedup)
 	in := inbox.CreateInput{SourceKind: "event", SourceID: r.ID, SourceLabel: r.Name, Title: res.Title, ContentType: inbox.Markdown, Body: res.Body,
 		CorrelationID: res.Correlation, DedupKey: dedup, Subscription: r.ID, Urgency: res.Urgency, Trusted: trusted, CausationID: e.ID,
 		// While the space is paused, control hears of the item when it resumes unless the subscription says wake

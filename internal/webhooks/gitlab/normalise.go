@@ -7,6 +7,8 @@ package gitlab
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -368,7 +370,8 @@ func resourceOf(name string, in map[string]any, links address) map[string]any {
 	case EventJob:
 		number, sha, ref, status = integer(in["build_id"]), str(in, "sha"), str(in, "ref"), str(in, "build_status")
 	case EventDeployment:
-		number, sha, ref, status, url = integer(in["deployment_id"]), str(in, "short_sha"), str(in, "ref"), str(in, "status"), str(in, "deployable_url")
+		number, ref, status, url = integer(in["deployment_id"]), str(in, "ref"), str(in, "status"), str(in, "deployable_url")
+		sha = deploymentSHA(in)
 	case EventRelease:
 		number, ref, url = integer(in["id"]), str(in, "tag"), str(in, "url")
 		sha = str(object(in, "commit"), "id")
@@ -401,6 +404,18 @@ func resourceOf(name string, in map[string]any, links address) map[string]any {
 	return out
 }
 
+var fullSHARE = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+
+// deploymentSHA is the full commit ID at the end of commit_url, which pipeline and job events carry too, when it agrees
+// with short_sha; otherwise short_sha, the only ID the body has besides.
+func deploymentSHA(in map[string]any) string {
+	short, url := str(in, "short_sha"), str(in, "commit_url")
+	if full := url[strings.LastIndexByte(url, '/')+1:]; fullSHARE.MatchString(full) && strings.HasPrefix(full, short) {
+		return full
+	}
+	return short
+}
+
 // derive adds the values a template cannot compute: a filter compares no two fields, and a body walks no list.
 func derive(name string, in, payload map[string]any) {
 	switch name {
@@ -416,6 +431,11 @@ func derive(name string, in, payload map[string]any) {
 	case EventPush:
 		def := str(object(in, "project"), "default_branch")
 		payload["is_default_branch"] = def != "" && str(in, "ref") == "refs/heads/"+def
+		// A deleted branch has no commit to be keyed by. A hash of the ref, because a branch name is free text.
+		if zeroSHA(str(in, "after")) {
+			sum := sha256.Sum256([]byte(str(in, "ref")))
+			payload["deleted_key"] = "deleted:" + hex.EncodeToString(sum[:16])
+		}
 	case EventPipeline:
 		if s := failedJobs(payload); s != "" {
 			payload["failed_jobs"] = s

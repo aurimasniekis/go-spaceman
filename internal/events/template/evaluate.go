@@ -2,11 +2,14 @@ package template
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Event is one delivered event (the go-pulse envelope fields SpaceMan uses).
@@ -33,6 +36,24 @@ type Result struct {
 	Instructions string
 	Correlation  string
 	Urgency      string
+}
+
+// MaxKey is the longest dedup or correlation key the inbox takes, in bytes.
+const MaxKey = 256
+
+// BoundKey keeps a dedup or correlation key within MaxKey. A key that fits is returned as it is; a longer one becomes
+// its start, then "#" and the SHA-256 of the whole key, so two long keys that begin alike stay apart.
+func BoundKey(key string) string {
+	if len(key) <= MaxKey {
+		return key
+	}
+	sum := sha256.Sum256([]byte(key))
+	tail := "#" + hex.EncodeToString(sum[:])
+	cut := MaxKey - len(tail)
+	for cut > 0 && !utf8.RuneStart(key[cut]) {
+		cut--
+	}
+	return key[:cut] + tail
 }
 
 // ErrInvalid marks an event that does not satisfy the definition's input requirements; it goes to quarantine.
@@ -229,7 +250,7 @@ func (b *Bound) Apply(e Event) (*Result, error) {
 		max  int
 		vars bool
 	}{{&r.Title, b.Def.Title, MaxTitle, false}, {&r.Body, b.Def.Body, MaxBody, false}, {&r.Instructions, b.Def.Instructions, MaxInstructions, true},
-		{&r.Correlation, b.Def.Correlation, 256, false}} {
+		{&r.Correlation, b.Def.Correlation, 0, false}} {
 		c := ctx
 		if x.vars {
 			// Trusted instructions see only the template's variables, also for versions stored before validation
@@ -240,6 +261,8 @@ func (b *Bound) Apply(e Event) (*Result, error) {
 			return nil, err
 		}
 	}
+	// A rendered key is not cut like text: the mark Render appends would put it over the inbox's limit.
+	r.Correlation = BoundKey(r.Correlation)
 	r.Title = strings.Join(strings.Fields(r.Title), " ")
 	if r.Title == "" {
 		r.Title = e.Type

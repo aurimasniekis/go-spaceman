@@ -52,9 +52,9 @@ type builtin struct {
 
 const gitlabSeedNotes = "Seeded from the GitLab webhook contract (docs/contracts/gitlab-webhooks.md)."
 
-// listGitLabTemplates puts the GitLab built-ins into the catalog. They are seeded but not listed while no GitLab webhook
-// source can be created (ADR-0129): the change that lets one be created removes this switch and its use.
-var listGitLabTemplates = false
+// offerGitLabTemplates seeds the GitLab built-ins, which lists them. A seeded version never changes, so nothing is stored
+// while no GitLab webhook source can be created (ADR-0129): the change that lets one be created turns this on.
+var offerGitLabTemplates = false
 
 const harborPilotSeedNotes = "Seeded from the Harbor Pilot v0.1.3 events contract (docs/contracts/harbor-pilot.md)."
 
@@ -76,7 +76,7 @@ var builtins = []builtin{
 	{"gitlab-issue", "GitLab issues", "Opened, reopened and closed issues (evt.gitlab.<source>.webhook.issue.*).", template.GitLabIssue, gitlabSeedNotes},
 	{"gitlab-pipeline", "GitLab pipelines", "Failed and canceled pipelines; successful ones with include_successes. Subscribing to pipelines and jobs reports one failure twice (evt.gitlab.<source>.webhook.pipeline.*).", template.GitLabPipeline, gitlabSeedNotes},
 	{"gitlab-job", "GitLab jobs", "Failed jobs that were not allowed to fail; successful ones with include_successes. Subscribing to pipelines and jobs reports one failure twice (evt.gitlab.<source>.webhook.job.*).", template.GitLabJob, gitlabSeedNotes},
-	{"gitlab-deployment", "GitLab deployments", "Failed, blocked and rejected deployments; successful ones with include_successes (evt.gitlab.<source>.webhook.deployment.*).", template.GitLabDeployment, gitlabSeedNotes},
+	{"gitlab-deployment", "GitLab deployments", "Failed deployments; blocked and rejected ones with include_blocked_and_rejected, successful ones with include_successes (evt.gitlab.<source>.webhook.deployment.*).", template.GitLabDeployment, gitlabSeedNotes},
 	{"gitlab-release", "GitLab releases", "New releases (evt.gitlab.<source>.webhook.release.*).", template.GitLabRelease, gitlabSeedNotes},
 	{"gitlab-tag", "GitLab tags", "New tags (evt.gitlab.<source>.webhook.tag_push.*).", template.GitLabTag, gitlabSeedNotes},
 	{"gitlab-push", "GitLab pushes", "Pushes to the default branch; every branch with all_branches (evt.gitlab.<source>.webhook.push.*).", template.GitLabPush, gitlabSeedNotes},
@@ -100,6 +100,9 @@ var builtinLaterVersions = map[string][]builtinVersion{
 // later versions a built-in template is missing.
 func (svc *Service) SeedBuiltins(ctx context.Context) error {
 	for _, b := range builtins {
+		if !offerGitLabTemplates && strings.HasPrefix(b.slug, "gitlab-") {
+			continue
+		}
 		if r, err := svc.s.R().GetEventTemplateBySlug(ctx, b.slug); err == nil {
 			if r.Builtin != 1 {
 				svc.o.Log.Warn("built-in event template not seeded: a template already uses its slug", slog.String("slug", b.slug))
@@ -243,9 +246,6 @@ func (svc *Service) ListTemplates(ctx context.Context) ([]*Template, error) {
 	}
 	out := make([]*Template, 0, len(rows))
 	for _, r := range rows {
-		if r.Builtin == 1 && !listGitLabTemplates && strings.HasPrefix(r.Slug, "gitlab-") {
-			continue
-		}
 		t, err := svc.templateWithVersions(ctx, r)
 		if err != nil {
 			return nil, err

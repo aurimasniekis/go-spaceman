@@ -10235,8 +10235,8 @@
 ### ADR-0129 — GitLab events by webhook: webhook sources, an authenticated public endpoint, durable intake and space grants (security-relevant change)
 
 - **Status:** Proposed, 2026-12-26. **Planned: only the normaliser (GL-T3) and the templates (GL-T7) are built; nothing receives a webhook yet.** The nine
-  GitLab templates are seeded but left out of the template catalog until a source can be created; the change that allows
-  that lists them. Operator request: receive GitLab events by webhook,
+  GitLab templates are not stored on an installation until a source can be created, because a seeded version never changes;
+  the change that allows that turns on their seeding, which lists them. Operator request: receive GitLab events by webhook,
   without NATS. The operator answered the five questions below on 2026-12-26. Requirements SM-EVT-021…028
   (`docs/GOAL.md`), threats T-66…T-77 (`docs/THREAT_MODEL.md`), GitLab facts in `docs/contracts/gitlab-webhooks.md`.
 - **Security-relevant because:** central will get a public endpoint that unauthenticated clients can reach and that must be
@@ -10454,13 +10454,18 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   | `gitlab-issue` | open, reopen, close | normal | |
   | `gitlab-pipeline` | failed, canceled | high | `include_successes` |
   | `gitlab-job` | failed and not allowed to fail | high | `include_successes` |
-  | `gitlab-deployment` | failed, blocked, rejected | high | `include_successes` |
+  | `gitlab-deployment` | failed | high | `include_successes`, `include_blocked_and_rejected` |
   | `gitlab-release` | create | normal | |
   | `gitlab-tag` | created | low | |
   | `gitlab-push` | default branch only | low | `all_branches` |
 
-  The help text for pipelines says to leave `exclude_author` empty (an agent needs to hear that its own push failed), and
-  that subscribing to pipelines and jobs reports one failure twice.
+  The help text for pipelines, jobs and deployments says to leave `exclude_author` empty (an agent needs to hear that its
+  own push failed). The pipeline and job descriptions say that subscribing to both reports one failure twice.
+  `blocked` and `rejected` deployments have their own flag (the operator's default is failed ones): GitLab also says
+  `blocked` for a deployment waiting for a manual action, and sends `failed` after `rejected`. Pipelines, jobs, deployments,
+  tags and pushes of one commit share a correlation; a deployment takes the full commit ID from `commit_url`. A deleted
+  branch has a key of its own, from a hash of its ref. A rendered correlation or dedup key over the inbox's 256 bytes (a
+  long project path) becomes its start plus a hash of the whole key.
 - **GL-T8 (UI).** A source stays "waiting for the first event" until a verified one arrives. Setup shows the URL, the
   secret step, the triggers to tick, **Log successful deliveries**, and the warnings of decisions 3 and 5.
 - **GL-T9 (operations).** Restore (`internal/backup/apply.go`) resets every subscription's cursor: it must **skip webhook

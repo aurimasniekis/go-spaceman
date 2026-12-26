@@ -102,6 +102,22 @@ func forbidden(v any) []string {
 	return out
 }
 
+// A deployment takes the full commit ID from commit_url only when it agrees with short_sha.
+func TestDeploymentSHA(t *testing.T) {
+	for url, want := range map[string]string{
+		web + "/-/commit/" + sha2:                          sha2,
+		web + "/-/commit/" + strings.Repeat("3", 40):       "22222222",
+		web + "/-/commit/" + strings.Repeat("2", 39):       "22222222",
+		web + "/-/commit/" + strings.Repeat("2", 40) + "x": "22222222",
+		"": "22222222",
+	} {
+		ev := normalise(t, edited(t, "deployment", func(v map[string]any) { v["commit_url"] = url }))
+		if got := parse(t, ev.Data.ForStorage())["resource"].(map[string]any)["sha"]; got != want {
+			t.Errorf("commit_url %q: sha %v", url, got)
+		}
+	}
+}
+
 func TestBodyTypes(t *testing.T) {
 	cases := []struct {
 		sample, event, action, kind, status, sha, ref, url string
@@ -115,7 +131,7 @@ func TestBodyTypes(t *testing.T) {
 		{"merge_request", "merge_request", "open", "merge_request", "opened", sha2, "oil", web + "/-/merge_requests/16", 16},
 		{"pipeline", "pipeline", "failed", "pipeline", "failed", sha2, "main", web + "/-/pipelines/31", 31},
 		{"build", "job", "failed", "job", "failed", sha2, "main", "", 1977},
-		{"deployment", "deployment", "failed", "deployment", "failed", "22222222", "main", web + "/-/jobs/1977", 15},
+		{"deployment", "deployment", "failed", "deployment", "failed", sha2, "main", web + "/-/jobs/1977", 15},
 		{"release", "release", "create", "release", "", sha2, "v1.0.0", web + "/-/releases/v1.0.0", 1},
 	}
 	for _, c := range cases {

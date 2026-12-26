@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"os"
 	"strings"
 	"testing"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/keyring/keyringtest"
 	"github.com/aurimasniekis/go-spaceman/internal/obs/metrics"
 	"github.com/aurimasniekis/go-spaceman/internal/store/storetest"
+	"github.com/aurimasniekis/go-spaceman/internal/webhooks/gitlab"
 )
 
 // SeedBuiltins publishes every built-in template once, as version 1 of exactly its definition, and an installation
@@ -31,8 +33,8 @@ func TestSeedBuiltinsSeedsEveryTemplate(t *testing.T) {
 	att := attachments.New(s, attachments.NewLocal(t.TempDir()), aw, attachments.Options{})
 	svc := New(s, kr, aw, ch, inbox.New(s, aw, ch, att), att, Options{Metrics: metrics.New()})
 
-	listGitLabTemplates = true
-	t.Cleanup(func() { listGitLabTemplates = false })
+	offerGitLabTemplates = true
+	t.Cleanup(func() { offerGitLabTemplates = false })
 
 	// An older installation: only the first two built-ins exist.
 	all := builtins
@@ -131,33 +133,85 @@ func TestSeedBuiltinsWarnsWhenASlugIsTaken(t *testing.T) {
 
 const gitlabBuiltins = 9
 
-// The GitLab built-ins are seeded, and readable by ID, but not listed while no GitLab source can be created.
-func TestGitLabBuiltinsAreSeededButNotListed(t *testing.T) {
-	t.Parallel()
+// The GitLab built-ins are not stored while no GitLab source can be created; the switch seeds and lists all of them.
+func TestGitLabBuiltinsWaitForTheSwitch(t *testing.T) {
+	// Not parallel: it sets offerGitLabTemplates.
 	f := newFx(t)
-	listed, err := f.svc.ListTemplates(f.ctx)
-	must(t, err)
-	for _, x := range listed {
-		if strings.HasPrefix(x.Slug, "gitlab-") {
-			t.Errorf("%s is listed", x.Slug)
-		}
-	}
-	rows, err := f.svc.s.R().ListEventTemplates(f.ctx)
-	must(t, err)
-	n := 0
-	for _, r := range rows {
-		if !strings.HasPrefix(r.Slug, "gitlab-") {
-			continue
-		}
-		n++
-		x, err := f.svc.GetTemplate(f.ctx, r.ID)
+	count := func() (stored, listed int) {
+		rows, err := f.svc.s.R().ListEventTemplates(f.ctx)
 		must(t, err)
-		if !x.Builtin || len(x.Versions) != 1 || x.Versions[0].Status != "published" || x.Versions[0].Notes != gitlabSeedNotes {
-			t.Errorf("%s: %+v", x.Slug, x)
+		for _, r := range rows {
+			if strings.HasPrefix(r.Slug, "gitlab-") {
+				stored++
+			}
 		}
+		ts, err := f.svc.ListTemplates(f.ctx)
+		must(t, err)
+		for _, x := range ts {
+			if strings.HasPrefix(x.Slug, "gitlab-") {
+				listed++
+				if !x.Builtin || len(x.Versions) != 1 || x.Versions[0].Status != "published" || x.Versions[0].Notes != gitlabSeedNotes {
+					t.Errorf("%s: %+v", x.Slug, x)
+				}
+			}
+		}
+		return stored, listed
 	}
-	if n != gitlabBuiltins {
-		t.Errorf("%d GitLab templates seeded", n)
+	if stored, listed := count(); stored != 0 || listed != 0 {
+		t.Fatalf("%d stored and %d listed with the switch off", stored, listed)
+	}
+	offerGitLabTemplates = true
+	t.Cleanup(func() { offerGitLabTemplates = false })
+	must(t, f.svc.SeedBuiltins(f.ctx))
+	if stored, listed := count(); stored != gitlabBuiltins || listed != gitlabBuiltins {
+		t.Errorf("%d stored and %d listed with the switch on", stored, listed)
+	}
+}
+
+// A project path of GitLab's longest, with the longest source key, makes keys over the inbox's limit: items are still
+// created, and two merge requests of the project stay apart. So does an event ID over the limit.
+func TestGitLabLongKeys(t *testing.T) {
+	// Not parallel: it sets offerGitLabTemplates.
+	offerGitLabTemplates = true
+	t.Cleanup(func() { offerGitLabTemplates = false })
+	f := newFx(t)
+	project := "acme/" + strings.Repeat("p", 250)
+	source := "s" + strings.Repeat("k", 38)
+	raw, err := os.ReadFile("../webhooks/gitlab/testdata/derived/merge_request.json")
+	must(t, err)
+	sub := f.subscribeSlug("spc_a", "long", "gitlab-merge-request", map[string]string{"source_key": source})
+	process := func(id string, number int) string {
+		var m map[string]any
+		must(t, json.Unmarshal(raw, &m))
+		m["project"].(map[string]any)["path_with_namespace"] = project
+		m["object_attributes"].(map[string]any)["iid"] = number
+		body, err := json.Marshal(m)
+		must(t, err)
+		ev, err := gitlab.Normalise(body, gitlab.Options{SourceKey: source, Address: "https://gitlab.example.com"})
+		must(t, err)
+		data, err := ev.Data.Filter(func(string) bool { return false })
+		must(t, err)
+		must(t, f.svc.Process(f.ctx, sub.ID, template.Event{ID: id, Subject: ev.Subject, Type: "gitlab.webhook." + ev.Name,
+			Source: "gitlab", ContentType: "application/json", Data: data}, 1, Origin{}))
+		var item string
+		for _, d := range f.deliveries("spc_a", sub.ID) {
+			if d.EventID == id {
+				item = d.InboxItemID
+			}
+		}
+		it, err := f.inbox.Get(f.ctx, "spc_a", item)
+		must(t, err)
+		if len(it.CorrelationID) != template.MaxKey {
+			t.Errorf("correlation of %d bytes: %q", len(it.CorrelationID), it.CorrelationID)
+		}
+		return it.CorrelationID
+	}
+	first, second := process("first", 16), process("second", 17)
+	if first == second {
+		t.Error("two merge requests share a correlation")
+	}
+	if again := process(strings.Repeat("e", 300), 16); again != first {
+		t.Errorf("one merge request has two correlations: %q %q", first, again)
 	}
 }
 

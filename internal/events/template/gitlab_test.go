@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/aurimasniekis/go-spaceman/internal/webhooks/gitlab"
 )
@@ -113,7 +114,7 @@ var gitlabCases = map[string]gitlabCase{
 		[]string{"Job: ` unit `", "Stage: ` test `", "Reason: ` script_failure `", "Pipeline: 31"},
 		put(map[string]any{"build_name": hostile, "build_stage": hostile, "build_failure_reason": hostile, "ref": hostile})},
 	"deployment": {"deployment", GitLabDeployment,
-		"acme/tools/widgets deployment 15 failed", "gitlab:main:acme/tools/widgets@22222222", "high",
+		"acme/tools/widgets deployment 15 failed", "gitlab:main:acme/tools/widgets@" + glSHA, "high",
 		[]string{"Environment: ` staging `", "` Add a widget `", "/-/jobs/1977"},
 		put(map[string]any{"environment": hostile, "commit_title": hostile, "ref": hostile})},
 	"release": {"release", GitLabRelease,
@@ -218,8 +219,8 @@ func TestGitLabTemplateDefaultsAndFlags(t *testing.T) {
 			[]string{"failed", "canceled"}, []string{"success"}, []string{"created", "pending", "running", "skipped", "manual"}},
 		"job": {"job", "build_status", "include_successes", []string{"failed"}, []string{"success"},
 			[]string{"created", "pending", "running", "canceled"}},
-		"deployment": {"deployment", "status", "include_successes", []string{"failed", "blocked", "rejected"}, []string{"success"},
-			[]string{"created", "running", "canceled", "approved"}},
+		"deployment": {"deployment", "status", "include_successes", []string{"failed"}, []string{"success"},
+			[]string{"created", "running", "canceled", "approved", "blocked", "rejected"}},
 		"release": {"release", "action", "", []string{"create"}, nil, []string{"update"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -305,6 +306,52 @@ func TestGitLabPushAndTag(t *testing.T) {
 	deleted := gitlabEvent(t, "tag_push", put(map[string]any{"before": glSHA, "after": strings.Repeat("0", 40), "checkout_sha": nil}))
 	if r := applyGL(t, GitLabTag(), nil, deleted); r.Accepted {
 		t.Error("deleted tag accepted")
+	}
+}
+
+// Blocked and rejected deployments have their own flag, apart from include_successes.
+func TestGitLabDeploymentHeldFlag(t *testing.T) {
+	for status, want := range map[string]map[string]bool{
+		"failed":   {"": true, "include_successes": true, "include_blocked_and_rejected": true},
+		"success":  {"include_successes": true},
+		"blocked":  {"include_blocked_and_rejected": true},
+		"rejected": {"include_blocked_and_rejected": true},
+		"running":  {},
+	} {
+		e := gitlabEvent(t, "deployment", put(map[string]any{"status": status}))
+		for _, flag := range []string{"", "include_successes", "include_blocked_and_rejected"} {
+			var vars map[string]string
+			if flag != "" {
+				vars = map[string]string{flag: "true"}
+			}
+			if r := applyGL(t, GitLabDeployment(), vars, e); r.Accepted != want[flag] {
+				t.Errorf("%s with %q: accepted=%v %q", status, flag, r.Accepted, r.SkipReason)
+			}
+		}
+	}
+}
+
+func TestGitLabDeletedBranchKeys(t *testing.T) {
+	gone := func(ref string) string {
+		e := gitlabEvent(t, "push", put(map[string]any{"ref": ref, "after": strings.Repeat("0", 40), "checkout_sha": nil}))
+		return applyGL(t, GitLabPush(), map[string]string{"all_branches": "true"}, e).Correlation
+	}
+	one, two := gone("refs/heads/one"), gone("refs/heads/two")
+	if one == two || one != gone("refs/heads/one") || !strings.HasPrefix(one, "gitlab:main:"+glProject+"@deleted:") {
+		t.Errorf("correlations %q and %q", one, two)
+	}
+}
+
+func TestBoundKey(t *testing.T) {
+	for _, short := range []string{"", "gitlab:main:a/b", strings.Repeat("k", MaxKey)} {
+		if got := BoundKey(short); got != short {
+			t.Errorf("a key of %d bytes changed to %q", len(short), got)
+		}
+	}
+	long := strings.Repeat("é", MaxKey)
+	a, b := BoundKey(long+"1"), BoundKey(long+"2")
+	if a == b || len(a) > MaxKey || !utf8.ValidString(a) {
+		t.Errorf("%q and %q", a, b)
 	}
 }
 

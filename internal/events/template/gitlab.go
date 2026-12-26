@@ -1,5 +1,7 @@
 package template
 
+import "slices"
+
 // Seed templates for the events internal/webhooks/gitlab makes of GitLab webhooks (ADR-0129 decision 8 and its GL-T7
 // note; docs/contracts/gitlab-webhooks.md). Their item titles carry only values the normaliser constrains (project path,
 // number, login, action); every free text written by a person or a project (titles, comments, branch, tag, job and
@@ -27,11 +29,20 @@ var (
 	gitlabIssueActions        = []string{"open", "reopen", "close"}
 	gitlabPipelineStatuses    = []string{"failed", "canceled"}
 	gitlabJobStatuses         = []string{"failed"}
-	gitlabDeploymentStatuses  = []string{"failed", "blocked", "rejected"}
-	gitlabSuccesses           = []string{"success"}
+	gitlabDeploymentStatuses  = []string{"failed"}
+	// gitlabDeploymentHeld need their own flag: "blocked" is also a deployment waiting for a manual action, and a
+	// rejected one is followed by a "failed" event.
+	gitlabDeploymentHeld = []string{"blocked", "rejected"}
+	gitlabSuccesses      = []string{"success"}
 )
 
 const gitlabAuthorHelp = "Ignore events whose actor has this username, e.g. the space's own agent account"
+
+// gitlabStarterHelp is exclude_author's help on results of pipelines, jobs and deployments.
+func gitlabStarterHelp(what string) string {
+	return "Ignore " + what + " started by this username. Leave it empty in most cases: an agent needs to hear that " +
+		"its own push failed"
+}
 
 // gitlabVariables are the variables every GitLab template takes, then extra.
 func gitlabVariables(authorHelp string, extra ...Variable) []Variable {
@@ -155,8 +166,8 @@ func GitLabIssue() Definition {
 func GitLabPipeline() Definition {
 	return Definition{
 		Subject: gitlabSubject("pipeline"),
-		Variables: gitlabVariables("Ignore pipelines started by this username. Leave it empty in most cases: an agent needs to hear that "+
-			"its own push failed", gitlabFlag("include_successes", "Set to true to accept successful pipelines too")),
+		Variables: gitlabVariables(gitlabStarterHelp("pipelines"),
+			gitlabFlag("include_successes", "Set to true to accept successful pipelines too")),
 		Filters: gitlabFilters(gitlabActions("include_successes", gitlabPipelineStatuses, gitlabSuccesses)...),
 		Title:   gitlabProject + " pipeline " + gitlabNumber + " {{data.gitlab.action}}",
 		Body: "Pipeline " + gitlabNumber + " of " + gitlabProject + ": **{{data.gitlab.action}}**.\n\n" +
@@ -176,7 +187,7 @@ func GitLabPipeline() Definition {
 func GitLabJob() Definition {
 	return Definition{
 		Subject: gitlabSubject("job"),
-		Variables: gitlabVariables(gitlabAuthorHelp, gitlabFlag("include_successes",
+		Variables: gitlabVariables(gitlabStarterHelp("jobs"), gitlabFlag("include_successes",
 			"Set to true to accept successful jobs too (jobs allowed to fail are always left out)")),
 		Filters: gitlabFilters(append(gitlabActions("include_successes", gitlabJobStatuses, gitlabSuccesses),
 			Filter{Path: "data.payload.build_allow_failure", Op: "ne", Value: "true"})...),
@@ -195,13 +206,26 @@ func GitLabJob() Definition {
 	}
 }
 
-// GitLabDeployment presents failed, blocked and rejected deployments.
+// GitLabDeployment presents failed deployments; blocked, rejected and successful ones need a flag.
 func GitLabDeployment() Definition {
+	statuses := slices.Concat(gitlabDeploymentStatuses, gitlabSuccesses, gitlabDeploymentHeld)
+	// A filter has one condition, so each status a flag adds is taken out again while its flag is unset.
+	filters := []Filter{{Path: "data.gitlab.action", Op: "in", Values: statuses}}
+	for _, x := range gitlabSuccesses {
+		filters = append(filters, Filter{Path: "data.gitlab.action", Op: "ne", Value: x, UnlessSet: "include_successes"})
+	}
+	for _, x := range gitlabDeploymentHeld {
+		filters = append(filters, Filter{Path: "data.gitlab.action", Op: "ne", Value: x, UnlessSet: "include_blocked_and_rejected"})
+	}
 	return Definition{
-		Subject:   gitlabSubject("deployment"),
-		Variables: gitlabVariables(gitlabAuthorHelp, gitlabFlag("include_successes", "Set to true to accept successful deployments too")),
-		Filters:   gitlabFilters(gitlabActions("include_successes", gitlabDeploymentStatuses, gitlabSuccesses)...),
-		Title:     gitlabProject + " deployment " + gitlabNumber + " {{data.gitlab.action}}",
+		Subject: gitlabSubject("deployment"),
+		Variables: gitlabVariables(gitlabStarterHelp("deployments"),
+			gitlabFlag("include_successes", "Set to true to accept successful deployments too"),
+			gitlabFlag("include_blocked_and_rejected", "Set to true to accept blocked and rejected deployments too. GitLab also "+
+				"says blocked when a deployment only waits for someone to start or approve it by hand, and it sends failed "+
+				"after rejected, so one rejection makes two items")),
+		Filters: gitlabFilters(filters...),
+		Title:   gitlabProject + " deployment " + gitlabNumber + " {{data.gitlab.action}}",
 		Body: "Deployment " + gitlabNumber + " of " + gitlabProject + ": **{{data.gitlab.action}}**.\n\n" +
 			"- Environment: " + gitlabText("data.payload.environment") + "\n" +
 			"- Ref: " + gitlabText("data.resource.ref") + "\n" +
@@ -261,7 +285,8 @@ func GitLabPush() Definition {
 			`- Commits: {{data.payload.total_commits_count | default "unknown"}}` + "\n" +
 			"- Compare: " + gitlabText("data.payload.before") + " to " + gitlabText("data.payload.after"),
 		Instructions: gitlabInstructions("A push", "Decide whether this space has anything to do about it."),
-		Correlation:  gitlabCommitKey,
-		Urgency:      "low",
+		// A deleted branch has no commit: the normaliser gives it a key of its own.
+		Correlation: gitlabCommitKey + "{{data.payload.deleted_key}}",
+		Urgency:     "low",
 	}
 }
