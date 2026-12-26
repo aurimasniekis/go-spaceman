@@ -306,6 +306,7 @@ type EventConnection struct {
 	CreatedAt int64
 	CreatedBy string
 	UpdatedAt int64
+	SpaceID   sql.NullString
 }
 
 type EventDelivery struct {
@@ -387,33 +388,34 @@ type EventQuarantine struct {
 }
 
 type EventSubscription struct {
-	ID                string
-	SpaceID           string
-	Name              string
-	ConnectionID      string
-	TemplateID        sql.NullString
-	TemplateVersionID sql.NullString
-	Follow            string
-	CustomJson        sql.NullString
-	VarsJson          string
-	EffectiveSubject  string
-	Durable           string
-	Enabled           int64
-	CursorGeneration  int64
-	AppliedGeneration int64
-	StartPolicy       string
-	StartTime         sql.NullInt64
-	StartSeq          sql.NullInt64
-	Replay            int64
-	LastEventAt       sql.NullInt64
-	Version           int64
-	CreatedAt         int64
-	CreatedBy         string
-	UpdatedAt         int64
-	Delivery          string
-	WhilePaused       string
-	IngestOwn         int64
-	IngestOwnScope    string
+	ID                  string
+	SpaceID             string
+	Name                string
+	ConnectionID        string
+	TemplateID          sql.NullString
+	TemplateVersionID   sql.NullString
+	Follow              string
+	CustomJson          sql.NullString
+	VarsJson            string
+	EffectiveSubject    string
+	Durable             string
+	Enabled             int64
+	CursorGeneration    int64
+	AppliedGeneration   int64
+	StartPolicy         string
+	StartTime           sql.NullInt64
+	StartSeq            sql.NullInt64
+	Replay              int64
+	LastEventAt         sql.NullInt64
+	Version             int64
+	CreatedAt           int64
+	CreatedBy           string
+	UpdatedAt           int64
+	Delivery            string
+	WhilePaused         string
+	IngestOwn           int64
+	IngestOwnScope      string
+	IncludeConfidential int64
 }
 
 type EventTemplate struct {
@@ -1931,6 +1933,62 @@ type WebSession struct {
 	RevokedAt         sql.NullInt64
 	RevokeReason      sql.NullString
 	DisplayID         string
+}
+
+type WebhookDelivery struct {
+	ID           string
+	ConnectionID string
+	IDKind       string
+	MessageID    sql.NullString
+	BodyHash     []byte
+	Subject      string
+	Event        string
+	Action       string
+	ProjectPath  string
+	ProjectID    sql.NullInt64
+	Confidential int64
+	Unmatched    int64
+	ReceivedAt   int64
+	BodyBytes    int64
+	Body         []byte
+}
+
+type WebhookDeliveryTarget struct {
+	DeliveryID     string
+	SubscriptionID string
+	ConnectionID   string
+	SpaceID        string
+	State          string
+	QueuedAt       int64
+	BodyBytes      int64
+	Attempts       int64
+	NextAttemptAt  sql.NullInt64
+	FinishedAt     sql.NullInt64
+	Detail         string
+}
+
+type WebhookGrant struct {
+	ID           string
+	ConnectionID string
+	SpaceID      string
+	Path         string
+	ProjectID    sql.NullInt64
+	CreatedAt    int64
+	CreatedBy    string
+}
+
+type WebhookSource struct {
+	ConnectionID         string
+	HookID               string
+	SourceKey            string
+	AuthMode             string
+	SecretEnc            []byte
+	SecretSetAt          int64
+	PreviousSecretEnc    []byte
+	PreviousSecretUntil  sql.NullInt64
+	AllowedProjectsJson  string
+	AllowedAddressesJson string
+	LastEventAt          sql.NullInt64
 }
 
 type XspacePeer struct {

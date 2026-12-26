@@ -10234,8 +10234,8 @@
 
 ### ADR-0129 — GitLab events by webhook: webhook sources, an authenticated public endpoint, durable intake and space grants (security-relevant change)
 
-- **Status:** Proposed, 2026-12-26. **Planned: nothing of this is built.** Operator request: receive GitLab events by webhook,
-  without NATS. The operator answered the five questions below on 2026-12-26. Requirements SM-EVT-021…028
+- **Status:** Proposed, 2026-12-26. **Planned: only the storage is built (migration `0086`); nothing uses it yet.**
+  Operator request: receive GitLab events by webhook, without NATS. The operator answered the five questions below on 2026-12-26. Requirements SM-EVT-021…028
   (`docs/GOAL.md`), threats T-66…T-77 (`docs/THREAT_MODEL.md`), GitLab facts in `docs/contracts/gitlab-webhooks.md`.
 - **Security-relevant because:** central will get a public endpoint that unauthenticated clients can reach and that must be
   let past the sign-in in front of central; event content from a second kind of sender reaches agents; and one source may
@@ -10415,6 +10415,15 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   Test on a filled database and run `PRAGMA foreign_key_check`. Grants follow a path, so a new project that takes over a
   renamed project's path inherits its grant: consider also pinning the project ID. Code: `internal/store`,
   `internal/events`.
+  - **Storage built 2026-12-26** (migration `0086`, `queries/webhooks.sql`; no service yet). The connection kind is
+    `gitlab_webhook` and `event_connections.space_id` is the owner (NULL: the installation; only a webhook source can have
+    one). The source key is a column of its own that stays when a source is renamed. A grant is one row per project or group
+    path, unique without regard to case, with an optional project ID for a project. Both secret slots are bound to the source,
+    not to the slot, so a rotation moves the ciphertext.
+  - **Left to the service:** a subscription may use a space's own source only in that space. The database does not enforce it,
+    and a subscription of another space would block that space's deletion. `ListEventConnections` and
+    `GetEventConnection` return every kind, so `/event-connections` and the Pulse create, update and delete must filter by
+    kind before the first source can exist.
 - **GL-T3 (normaliser).** Pure code in `internal/webhooks/gitlab`, with a fuzz test. Body types are listed in the contract;
   issues and work items are one event. Missing fields are not errors (payloads differ between versions), except as decision
   8 says. Test a custom webhook template's output (validly signed, any shape): it must be refused or counted, never crash
