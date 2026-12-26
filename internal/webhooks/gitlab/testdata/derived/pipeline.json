@@ -1,0 +1,84 @@
+{
+  "object_kind": "pipeline",
+  "object_attributes": {
+    "id": 31,
+    "iid": 3,
+    "ref": "main",
+    "tag": false,
+    "sha": "2222222222222222222222222222222222222222",
+    "before_sha": "1111111111111111111111111111111111111111",
+    "source": "push",
+    "status": "failed",
+    "stages": [
+      "build",
+      "test"
+    ],
+    "url": "https://gitlab.example.com/acme/tools/widgets/-/pipelines/31",
+    "root_pipeline_id": 31,
+    "variables": [
+      {
+        "key": "DEPLOY_TOKEN",
+        "value": "sample-variable-value"
+      }
+    ]
+  },
+  "user": {
+    "id": 11,
+    "name": "Alice Example",
+    "username": "alice",
+    "avatar_url": "https://gitlab.example.com/uploads/a.png",
+    "email": "alice@example.com"
+  },
+  "project": {
+    "id": 7,
+    "name": "Widgets",
+    "description": "Invented project",
+    "web_url": "https://gitlab.example.com/acme/tools/widgets",
+    "avatar_url": "https://gitlab.example.com/uploads/p.png",
+    "git_ssh_url": "git@gitlab.example.com:acme/tools/widgets.git",
+    "namespace": "Tools",
+    "path_with_namespace": "acme/tools/widgets",
+    "default_branch": "main"
+  },
+  "commit": {
+    "id": "2222222222222222222222222222222222222222",
+    "title": "Add a widget",
+    "message": "Add a widget\n",
+    "timestamp": "2026-01-02T03:04:05Z",
+    "url": "https://gitlab.example.com/acme/tools/widgets/-/commit/2222222222222222222222222222222222222222",
+    "author": {
+      "name": "Bob Example",
+      "email": "bob@example.com"
+    }
+  },
+  "builds": [
+    {
+      "id": 380,
+      "stage": "test",
+      "name": "unit",
+      "status": "failed",
+      "failure_reason": "script_failure",
+      "allow_failure": false,
+      "user": {
+        "id": 11,
+        "name": "Alice Example",
+        "username": "alice",
+        "avatar_url": "https://gitlab.example.com/uploads/a.png",
+        "email": "alice@example.com"
+      },
+      "runner": {
+        "id": 1,
+        "description": "runner"
+      },
+      "artifacts_file": {
+        "filename": null
+      },
+      "variables": [
+        {
+          "key": "A",
+          "value": "sample-variable-value"
+        }
+      ]
+    }
+  ]
+}

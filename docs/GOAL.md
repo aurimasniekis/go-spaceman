@@ -259,6 +259,35 @@ Each requirement is a single obligation. Its status lives in `docs/TRACEABILITY.
 - SM-EVT-019 Direct GitHub webhooks, if added, validate signatures and dedup. They do not replace Pulse/NATS.
 - SM-EVT-020 An agent can wait on an event its space receives, with a timeout, without polling; the wait is durable in central and resolves once (ADR-0123).
 
+SM-EVT-021…028 are **planned, not built** (operator addition, §9; design in ADR-0129, Proposed, security-relevant change).
+- SM-EVT-021 **GitLab webhook sources.** GitLab events are received by webhook, without NATS, through sources owned by the
+  installation or by one space. Only installation administrators create, change, rotate or delete a source or a grant,
+  each time with step-up. A space sees its own source, status and deliveries read-only, never the secret; other spaces
+  don't see it. Pulse connections stay as they are.
+- SM-EVT-022 **Space boundary.** An installation source reaches a space only through a grant naming projects or groups,
+  matched by whole path segments without regard to case, checked at subscription, assignment and processing (every origin,
+  quarantine reprocessing included), failing closed. References to projects outside the grant are removed from what the space
+  sees. An event outside a grant leaves no trace in the space; unmatched events are shown to installation administrators only.
+- SM-EVT-023 **Verification.** A request is accepted only with a valid signature and a recent timestamp, or, for a source in
+  secret-token mode, the secret token over TLS, which gives no replay protection beyond the token and is said to do none;
+  comparisons are constant-time and the modes never substitute for each other. Size, time, concurrency and rate are bounded
+  before verification, per source as well as per address, so that one source's failures never block another source's
+  correctly authenticated requests, and a refusal there does not say why.
+- SM-EVT-024 **Durable intake.** An accepted event is committed before it is acknowledged, deduplicated per subscription on its
+  message ID (with a stated rule for senders that give none) and delivered to each subscription on its own position, through
+  the existing processing path. A repeat reaches a subscription that has not had it. Backlog and retention are bounded per
+  subscription, space and source before any total, and what is dropped is visible.
+- SM-EVT-025 **Untrusted and sensitive content.** Pipeline variables, e-mail fields and avatar URLs are removed before
+  storage, only allowlisted payload fields being kept; payloads and titles are bounded, titles carry no free text, and
+  confidential issues and comments are off unless a subscription turns them on, enforced for every definition and not only
+  the built-in templates.
+- SM-EVT-026 **Webhook secrets** are sealed, never returned after creation, logged or audited, and can be rotated with a
+  bounded overlap or dropped at once. A change of authentication mode has no overlap.
+- SM-EVT-027 **Management.** Sources, grants, rotation and recent deliveries and refusals are available through the API, CLI,
+  UI and Terraform, audited, with metrics of bounded labels and built-in GitLab templates.
+- SM-EVT-028 **GitLab waits** (part of the first release). An agent can wait for a GitLab pipeline or merge request its space
+  receives, including a success that a subscription's filters drop. Equal projects or IDs of different sources stay apart.
+
 ### SM-QUEUE — Execution queue and preemption
 - SM-QUEUE-001 One explicit effective order. Priority and policy set the initial insertion. Operator sorting is authoritative.
 - SM-QUEUE-002 Incident tasks can be dragged down and stay down. No immutable incident lane. Duplicate events never re-promote a manually
@@ -640,3 +669,4 @@ procedure, requirement traceability. No unsupported production-readiness claims.
 | 2026-11-15 | Account switching: a usage limit moves a run to another account of its pool (the same session, resumed) unless the reset is near (then the run waits); per-run usage logged per account, role and space; a launch-time headroom gate, off by default. Design in ADR-0090 (Accepted, security-relevant change; operator answers 2026-11-15). | SM-ACCT-003 (amended), SM-ACCT-007, SM-RUN-007, SM-OBS-007 |
 | 2026-11-19 | Interactive dialogs on a run's terminal: known startup dialogs are answered from a registry, unknown ones flag the run `blocked_on_dialog`, notify control and the operators and publish `run.dialog_detected`; permission, tool-approval and login dialogs are never answered. | SM-RUN-002 (amended, ADR-0102) |
 | 2026-11-20 | Operator UI batch for v0.1.16: a cross-space Usage page with account windows, an itemised Attention list, Overview with usage, and the Configuration, Integrations and Access settings as tabbed hubs (existing URLs kept). Design in ADR-0103 (Accepted). | SM-UI-008, SM-UI-009, SM-UI-010 (new); SM-UI-003 (evidence changes, ADR-0103) |
+| 2026-12-26 | GitLab events by webhook, without NATS, for the whole installation or one space. **Planned, not built.** Design in ADR-0129 (Proposed, security-relevant change; operator answers 2026-12-26). | SM-EVT-021…028 (new) |
