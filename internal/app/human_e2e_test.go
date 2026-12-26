@@ -9,6 +9,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
 	"github.com/aurimasniekis/go-spaceman/internal/human"
+	"github.com/aurimasniekis/go-spaceman/internal/inbox"
 	"github.com/aurimasniekis/go-spaceman/internal/queue"
 )
 
@@ -74,7 +75,7 @@ func TestHumanActionsOverHTTP(t *testing.T) {
 	// SM-INV-011: human actions are records of their own. Asking, blocking, commenting and answering added nothing to
 	// either space's inbox, and the queue holds only the operator's task.
 	for _, id := range []string{sp.ID, other.ID} {
-		if p, err := h.c.Inbox.List(ctx, id, "", "", 100); err != nil || len(p.Items) != 0 {
+		if p, err := h.c.Inbox.List(ctx, id, inbox.Filter{}, "", 100); err != nil || len(p.Items) != 0 {
 			t.Fatalf("human actions reached the inbox of %s: %+v %v", id, p, err)
 		}
 	}

@@ -65,7 +65,7 @@ func must(t *testing.T, err error) {
 }
 
 func (f *fx) items(space string) []*inbox.Item {
-	p, err := f.inbox.List(f.ctx, space, "", "", 100)
+	p, err := f.inbox.List(f.ctx, space, inbox.Filter{}, "", 100)
 	must(f.t, err)
 	return p.Items
 }

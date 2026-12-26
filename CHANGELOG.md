@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **Filter the inbox by correlation ID.** `GET /spaces/{space_id}/inbox` takes `correlation_id` (exact match, at most
+  256 bytes, an empty value is no filter) and `spaceman inbox list` takes `--correlation-id`. It combines with status
+  and paging and narrows the counts too; a token with `inbox:read_own` searches only the items it filed.
 - **Attached images open large.** Clicking an image, in an attachment list or in a text, opens it in a viewer: fitted to
   the window or at actual size with scrolling, with previous and next, **Open in new tab** and **Download**. Until now
   only downloading it showed it at full size. In the Telegram Mini App the viewer has no **Open in new tab**.
