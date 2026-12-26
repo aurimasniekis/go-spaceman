@@ -5,7 +5,8 @@ security-relevant change, in `docs/DECISIONS.md`; SM-EVT-021…028 in `docs/GOAL
 
 **How this was established:**
 - Read on **2026-12-26** from GitLab's `master` branch: the documentation pages as their Markdown sources, and the code
-  files listed below (head `4007258ea4937d418cc884dc440c0b6ac43f5d72` at the time). It can change without notice.
+  files listed below (head `4007258ea4937d418cc884dc440c0b6ac43f5d72` at the time; the facts citing TOK, PLB or MRB, and
+  the delivery-logging default, at `c69d81d990c67379e18a2fca89a033a1cd487f27` the same day). It can change without notice.
 - **No fact here has been observed against a live GitLab.** **docs** means read in the documentation; **source** means read
   in GitLab's code, where the documentation says nothing or something else.
 - Implementors must not invent payload or header shapes (AGENTS.md). A fact SpaceMan needs that isn't here is looked up and
@@ -27,6 +28,9 @@ security-relevant change, in `docs/DECISIONS.md`; SM-EVT-021…028 in `docs/GOAL
 | LOG | `app/services/web_hooks/log_execution_service.rb` |
 | HOOK | `app/models/concerns/web_hooks/hook.rb` |
 | LIB | `lib/gitlab/web_hooks.rb` |
+| TOK | `app/assets/javascripts/webhooks/components/webhook_token_input.vue` |
+| PLB | `lib/gitlab/data_builder/pipeline.rb` |
+| MRB | `lib/gitlab/hook_data/merge_request_builder.rb` |
 
 ## Authentication
 
@@ -35,7 +39,9 @@ security-relevant change, in `docs/DECISIONS.md`; SM-EVT-021…028 in `docs/GOAL
 | **Signing token** (recommended; introduced in 19.0, generally available in 19.1): `webhook-signature: v1,<base64>` is HMAC-SHA256 over `{webhook-id}.{webhook-timestamp}.{raw body}`; the key is the base64-decoded part after `whsec_`. The header may hold several space-separated signatures (GitLab sends one today). It follows Standard Webhooks. | docs WH (2026-12-26) |
 | **Secret token** (not recommended for new webhooks): sent in plain text in `X-Gitlab-Token`. | docs WH (2026-12-26) |
 | A webhook can have both; GitLab then sends both headers. | docs WH; source SVC (2026-12-26) |
-| In the UI GitLab generates the signing token and shows it once. Through the API it can be supplied as `signing_token` (`whsec_` plus base64 of 32 bytes). Neither token is returned. | docs WH, API; source HOOK (2026-12-26) |
+| A webhook holds one signing token. In the UI one is generated (**Generate signing token**) and shown once; the documentation describes no way to enter one. Through the API it can be supplied as `signing_token` (`whsec_` plus base64 of 32 bytes). Neither token is returned. | docs WH, API; source HOOK (2026-12-26) |
+| The UI code generates the token in the browser and shows it, in an editable field, before the form is saved. Whether an entered value is accepted was not tried; SpaceMan does not rely on it. | source TOK (2026-12-26) |
+| A regenerated token takes effect when the form is saved: GitLab signs with it from then on. | source TOK (2026-12-26) |
 | Changing a webhook's URL resets its secret token (the source resets only that one, not the signing token). | docs API; source HOOK (2026-12-26) |
 | `webhook-timestamp` is Unix seconds, set on every send, so a resend carries a new timestamp and signature. | docs WH; source SVC (2026-12-26) |
 
@@ -43,7 +49,7 @@ security-relevant change, in `docs/DECISIONS.md`; SM-EVT-021…028 in `docs/GOAL
 
 | Fact | Source |
 |---|---|
-| Every request has `webhook-id` and `webhook-timestamp` (19.0 and later). `webhook-id` equals `Idempotency-Key` (17.4 and later) and stays the same when a delivery is sent again: **the deduplication key**. | docs WH (2026-12-26) |
+| From 19.0 every request has `webhook-id` and `webhook-timestamp`. From 17.4 it has `Idempotency-Key`, which `webhook-id` equals. Both stay the same when a delivery is sent again. **Before 17.4 there is no message ID.** | docs WH (2026-12-26) |
 | `X-Gitlab-Event-UUID` is shared by recursive webhooks. | docs WH (2026-12-26) |
 | `X-Gitlab-Webhook-UUID` is called unique per webhook by the page, but the code generates a random one per request. Neither UUID header is used for deduplication. | docs WH; source SVC, LIB (2026-12-26) |
 | `X-Gitlab-Event` names the event type and `X-Gitlab-Instance` the sender. Neither is covered by the signature. | docs WH; source SVC (2026-12-26) |
@@ -54,12 +60,12 @@ security-relevant change, in `docs/DECISIONS.md`; SM-EVT-021…028 in `docs/GOAL
 |---|---|
 | The receiver should answer 200 or 201 quickly, ideally with an empty body, and process later. | docs WH (2026-12-26) |
 | gitlab.com's webhook timeout is 10 s. | docs COM (2026-12-26) |
-| 4xx, 5xx, timeouts and other HTTP errors are failures. Four in a row disable the webhook for 1 minute, growing to 24 hours; 40 in a row disable it until a test request succeeds. A feature flag controls this (`auto_disabling_web_hooks` on self-managed). | docs WH; source DIS (2026-12-26) |
+| 4xx, 5xx, timeouts and other HTTP errors are failures. Four in a row disable the webhook for 1 minute, growing to 24 hours; 40 in a row disable it until a test request succeeds. **It may be off:** a feature flag (`auto_disabling_web_hooks`) controls it, the documented history says it was disabled on self-managed for project webhooks (15.10), and the code read enables it for project webhooks only (extensions of the paid editions not read). Don't rely on it either way. | docs WH; source DIS (2026-12-26) |
 | **A failed delivery is not sent again automatically.** The page speaks of "webhook retries" without promising any. In the code an HTTP error or a non-2xx answer ends the job normally (the job's retries only cover unexpected exceptions). | docs WH; source SVC, WRK (2026-12-26) |
 | **A redirect counts as success.** A sign-in page or redirect in front of the endpoint would look healthy in GitLab while every event is lost. | source SVC (2026-12-26) |
 | A person can resend a logged delivery, with the same `Idempotency-Key`: the UI shows the last two days, the API reaches back seven. Not after the URL changed. | docs WH, API (2026-12-26) |
 | A resend through the API uses the logged body, in which GitLab replaces values that are only an e-mail address; an event whose body was not logged cannot be resent. | docs API (2026-12-26) |
-| From 19.7 a webhook can be set not to log successful or failed deliveries, which then are not in the history. | docs WH, API (2026-12-26) |
+| **From 19.7 a new webhook (UI or API) does not log successful deliveries by default**; failed ones it does. Webhooks made before keep logging all until changed. A delivery that was not logged can be neither seen nor resent; test deliveries are always logged. API: `log_successful_deliveries` (default `false`), `log_failed_deliveries` (default `true`). | docs WH, API (2026-12-26) |
 
 ## Limits and triggers
 
@@ -74,6 +80,14 @@ security-relevant change, in `docs/DECISIONS.md`; SM-EVT-021…028 in `docs/GOAL
 | Confidential issues (work items) and confidential comments have their own triggers; a comment on a confidential issue has `event_type` `confidential_note`. | docs EV, API (2026-12-26) |
 | Pipeline payloads include the pipeline's **variables with their values**, and many payloads carry e-mail addresses. | docs EV (2026-12-26) |
 
+## Content set by the webhook's owner, and references to other projects
+
+| Fact | Source |
+|---|---|
+| A project or group Maintainer or Owner can set a **custom webhook template** and custom headers, so a correctly signed request can carry a body of any valid JSON shape. | docs WH (2026-12-26) |
+| A pipeline with an upstream has `source_pipeline` with `project` (`id`, `web_url`, `path_with_namespace`), `pipeline_id`, `job_id` and, from 19.2 (flag until 19.5), `bridge_id`. | docs EV; source PLB (2026-12-26) |
+| A merge request payload has `source` and `target` project objects and `source_project_id`; for a fork, `source` is the fork. A pipeline's `merge_request` has `source_project_id` and `target_project_id`. | source MRB, PLB; docs EV (2026-12-26) |
+
 ## Body types
 
 The type is `object_kind` in the body (docs EV, 2026-12-26). The planned design reads these: `push`, `tag_push`, `issue`,
@@ -84,8 +98,10 @@ documentation until real payloads replace them.
 
 ## What SpaceMan is planned to do with this
 
-ADR-0129 holds the design: a signature (or secret token) check over the raw body with a 5-minute window, deduplication on
-`webhook-id`, a commit before the 200, and setup confirmed in SpaceMan rather than by GitLab's success mark.
+ADR-0129 holds the design: a signature over the raw body with a 5-minute window, or in secret-token mode the token alone
+(no replay protection beyond it); deduplication per subscription on `webhook-id`, else `Idempotency-Key`, else a hash of
+the body for a short time; a commit before the 200; and setup confirmed in SpaceMan rather than by GitLab's success mark,
+with **Log successful deliveries** turned on.
 
 ## Not verified
 

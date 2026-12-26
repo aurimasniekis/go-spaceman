@@ -265,23 +265,28 @@ SM-EVT-021…028 are **planned, not built** (operator addition, §9; design in A
   each time with step-up. A space sees its own source, status and deliveries read-only, never the secret; other spaces
   don't see it. Pulse connections stay as they are.
 - SM-EVT-022 **Space boundary.** An installation source reaches a space only through a grant naming projects or groups,
-  matched by whole path segments without regard to case, checked at subscription, assignment and processing, failing closed.
-  An event outside a grant leaves no trace in the space; unmatched events are shown to installation administrators only.
+  matched by whole path segments without regard to case, checked at subscription, assignment and processing (every origin,
+  quarantine reprocessing included), failing closed. References to projects outside the grant are removed from what the space
+  sees. An event outside a grant leaves no trace in the space; unmatched events are shown to installation administrators only.
 - SM-EVT-023 **Verification.** A request is accepted only with a valid signature and a recent timestamp, or, for a source in
-  secret-token mode, the secret token; comparisons are constant-time and the modes never substitute for each other. Size,
-  time, concurrency and rate are bounded before verification, and a refusal there does not say why.
-- SM-EVT-024 **Durable intake.** An accepted event is committed before it is acknowledged, deduplicated on its message ID and
-  delivered to each subscription on its own position, through the existing processing path. Backlog and retention are
-  bounded, and what is dropped is visible.
+  secret-token mode, the secret token over TLS, which gives no replay protection beyond the token and is said to do none;
+  comparisons are constant-time and the modes never substitute for each other. Size, time, concurrency and rate are bounded
+  before verification, per source as well as per address, so that one source's failures never block another source's
+  correctly authenticated requests, and a refusal there does not say why.
+- SM-EVT-024 **Durable intake.** An accepted event is committed before it is acknowledged, deduplicated per subscription on its
+  message ID (with a stated rule for senders that give none) and delivered to each subscription on its own position, through
+  the existing processing path. A repeat reaches a subscription that has not had it. Backlog and retention are bounded per
+  subscription, space and source before any total, and what is dropped is visible.
 - SM-EVT-025 **Untrusted and sensitive content.** Pipeline variables, e-mail fields and avatar URLs are removed before
-  storage; payloads and titles are bounded, titles carry no free text, and confidential issues and comments are off unless a
-  subscription turns them on.
+  storage, only allowlisted payload fields being kept; payloads and titles are bounded, titles carry no free text, and
+  confidential issues and comments are off unless a subscription turns them on, enforced for every definition and not only
+  the built-in templates.
 - SM-EVT-026 **Webhook secrets** are sealed, never returned after creation, logged or audited, and can be rotated with a
-  bounded overlap or dropped at once.
+  bounded overlap or dropped at once. A change of authentication mode has no overlap.
 - SM-EVT-027 **Management.** Sources, grants, rotation and recent deliveries and refusals are available through the API, CLI,
   UI and Terraform, audited, with metrics of bounded labels and built-in GitLab templates.
 - SM-EVT-028 **GitLab waits** (part of the first release). An agent can wait for a GitLab pipeline or merge request its space
-  receives, including a success that a subscription's filters drop.
+  receives, including a success that a subscription's filters drop. Equal projects or IDs of different sources stay apart.
 
 ### SM-QUEUE — Execution queue and preemption
 - SM-QUEUE-001 One explicit effective order. Priority and policy set the initial insertion. Operator sorting is authoritative.
