@@ -126,6 +126,10 @@ func (svc *Service) LiftNodeDrain(ctx context.Context, actor audit.Actor, id str
 			return err
 		}
 		lifted = true
+		// The runs the drain parked claim their slots from now on (ADR-0131 decision 7).
+		if err := tx.Q.StartNodeSlotClaims(ctx, db.StartNodeSlotClaimsParams{Now: tx.NowMicros(), NodeID: id}); err != nil {
+			return err
+		}
 		return svc.setDrainTx(ctx, tx, actor, n, db.SetNodeDrainParams{}, "node.drain_lifted", map[string]any{"mode": n.DrainMode})
 	})
 	if err != nil {
@@ -150,6 +154,7 @@ func (svc *Service) setDrainTx(ctx context.Context, tx *store.Tx, actor audit.Ac
 		svc.lw.drainAt = time.Time{} // look at its runs now
 		svc.lw.mu.Unlock()
 		svc.wakeDeadlines()
+		svc.slotsChanged()
 	})
 	_, err := svc.audit.Append(ctx, tx, audit.Event{Actor: actor, Action: action, Target: audit.Target{Type: "node", ID: n.ID}, Details: details})
 	return err

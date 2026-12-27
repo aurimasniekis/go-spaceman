@@ -275,6 +275,7 @@ func (svc *Service) SetNodeCapacity(ctx context.Context, actor audit.Actor, id s
 	if err != nil {
 		return nil, err
 	}
+	svc.slotsChanged()
 	return svc.GetNode(ctx, id)
 }
 

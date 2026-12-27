@@ -980,6 +980,8 @@ type LimitWait struct {
 	SwitchToAccountID string
 	AccountSwitchID   string
 	Cause             string
+	FreshRetry        int64
+	SlotClaimFrom     sql.NullInt64
 }
 
 type LoginThrottle struct {
@@ -1164,6 +1166,26 @@ type NodeEnrollment struct {
 	UsedAt    sql.NullInt64
 	CreatedAt int64
 	CreatedBy string
+}
+
+type NodeSlotRequest struct {
+	SpaceID      string
+	ID           string
+	Since        int64
+	ControlAsked int64
+	Holds        int64
+	HoldUntil    sql.NullInt64
+	HoldWaitID   string
+}
+
+type NodeSlotReservation struct {
+	NodeID    string
+	SpaceID   string
+	Slots     int64
+	CreatedAt int64
+	CreatedBy string
+	UpdatedAt int64
+	UpdatedBy string
 }
 
 type NotificationPref struct {
