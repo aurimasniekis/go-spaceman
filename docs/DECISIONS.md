@@ -11192,9 +11192,13 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
      asked for it. The page says so. A reservation is no upper limit: beyond it the space competes like any other. It
      doesn't raise the space's own limit either.
      - Setting one so that the node's reservations exceed its capacity is refused. The sum includes the reservations of
-       paused spaces, which keep nothing now but count again on resume. The capacity can still drop below the sum
-       later (an override, or the agent's own report). Nothing special follows: the rule never keeps more slots than are
-       free, and a waiting space gets its reserved slot before one is kept for a space that doesn't wait.
+       paused spaces, which keep nothing now but count again on resume. A reservation of a space that comes back to the
+       node (moved back from another node, or restored from the archive) counts again without that check, so the sum can
+       pass the capacity then too; nothing is stopped or moved for it. The Nodes page warns that not all reservations can
+       be kept, and the rule copes: it never keeps more slots than are free, a waiting space gets its reserved slot before
+       one is kept for a space that doesn't wait, and the other reservations are kept in the order of the space IDs, so a
+       later one can get fewer slots than it reserves until a reservation or the capacity changes. The capacity can also
+       drop below the sum later (an override, or the agent's own report).
      - Setting one while others use the slots stops nothing. The space is first in the order until it has its slots.
      - Reserving the whole capacity is allowed, with a warning that other spaces then can't start workers there.
   6. **The rule.** *Free slots* are the capacity less the live runs, never below zero. They are dealt one at a time, each to
