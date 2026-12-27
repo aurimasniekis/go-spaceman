@@ -1,0 +1,162 @@
+-- Read-only inquiries from outside (ADR-0130).
+
+-- name: GetInquirySettings :one
+SELECT * FROM inquiry_settings WHERE space_id = ?;
+
+-- name: UpsertInquirySettings :exec
+INSERT INTO inquiry_settings (space_id, enabled, max_level, review_mode, running_max, unfinished_max, held_max, held_token_max,
+  hourly_token_max, daily_max, run_minutes, open_minutes, review_hours, reads_max, read_bytes_max, daily_tokens_max, extra_text,
+  denied_paths_json, public_names_json, link_hosts_json, model, version, updated_at, updated_by)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (space_id) DO UPDATE SET enabled = excluded.enabled, max_level = excluded.max_level, review_mode = excluded.review_mode,
+  running_max = excluded.running_max, unfinished_max = excluded.unfinished_max, held_max = excluded.held_max,
+  held_token_max = excluded.held_token_max, hourly_token_max = excluded.hourly_token_max, daily_max = excluded.daily_max,
+  run_minutes = excluded.run_minutes, open_minutes = excluded.open_minutes, review_hours = excluded.review_hours,
+  reads_max = excluded.reads_max, read_bytes_max = excluded.read_bytes_max, daily_tokens_max = excluded.daily_tokens_max,
+  extra_text = excluded.extra_text, denied_paths_json = excluded.denied_paths_json, public_names_json = excluded.public_names_json,
+  link_hosts_json = excluded.link_hosts_json, model = excluded.model, version = excluded.version, updated_at = excluded.updated_at,
+  updated_by = excluded.updated_by;
+
+-- name: ListInquiryRepositories :many
+SELECT * FROM inquiry_repositories WHERE space_id = ? ORDER BY public_label;
+
+-- name: InsertInquiryRepository :exec
+INSERT INTO inquiry_repositories (space_id, repository_id, branch, public_label, summary_paths_json) VALUES (?, ?, ?, ?, ?);
+
+-- name: DeleteInquiryRepositories :exec
+DELETE FROM inquiry_repositories WHERE space_id = ?;
+
+-- name: CountSpaceRepository :one
+SELECT count(*) FROM space_repositories WHERE id = ? AND space_id = ?;
+
+-- name: InsertInquiry :exec
+INSERT INTO inquiries (id, space_id, user_id, token_id, key_hash, request_hash, question, context, correlation_id, asked_level, level,
+  state, expires_at, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- name: GetInquiry :one
+SELECT * FROM inquiries WHERE id = ?;
+
+-- name: GetInquiryByKey :one
+SELECT * FROM inquiries WHERE space_id = ? AND user_id = ? AND token_id = ? AND key_hash = ?;
+
+-- name: UpdateInquiry :execrows
+UPDATE inquiries SET level = sqlc.arg(level), state = sqlc.arg(state), decline_reason = sqlc.arg(decline_reason),
+  failure_code = sqlc.arg(failure_code), run_id = sqlc.arg(run_id), attempts = sqlc.arg(attempts), account_id = sqlc.arg(account_id),
+  result_kind = sqlc.arg(result_kind), result_decline = sqlc.arg(result_decline), answer = sqlc.arg(answer),
+  evidence_json = sqlc.arg(evidence_json), scan_result = sqlc.arg(scan_result), review_action_id = sqlc.arg(review_action_id),
+  expires_at = sqlc.arg(expires_at), run_deadline_at = sqlc.arg(run_deadline_at), updated_at = sqlc.arg(updated_at),
+  finished_at = sqlc.arg(finished_at), version = version + 1
+WHERE id = sqlc.arg(id) AND version = sqlc.arg(version);
+
+-- name: InsertInquiryRun :exec
+INSERT INTO inquiry_runs (run_id, inquiry_id, attempt, account_id, started_at) VALUES (?, ?, ?, ?, ?);
+
+-- name: MarkInquiryRunFetched :exec
+UPDATE inquiry_runs SET fetched_at = sqlc.arg(now) WHERE run_id = sqlc.arg(run_id) AND inquiry_id = sqlc.arg(inquiry_id) AND fetched_at = 0;
+
+-- name: CountFetchedInquiryRun :one
+SELECT count(*) FROM inquiry_runs WHERE run_id = ? AND inquiry_id = ? AND fetched_at > 0;
+
+-- name: ListNotCurrentInquiryRuns :many
+SELECT r.run_id FROM inquiry_runs r JOIN inquiries i ON i.id = r.inquiry_id
+WHERE i.state <> 'running' OR i.run_id <> r.run_id ORDER BY r.run_id;
+
+-- name: CountInquiryRepositoryUse :one
+-- Whether a held answer's inquiry was pinned to, or read, any of the repositories in the JSON array, and whether
+-- anything says what it could read.
+SELECT CAST(count(*) AS INTEGER) AS known,
+  CAST(coalesce(sum(u.repository_id IN (SELECT value FROM json_each(sqlc.arg(repositories_json)))), 0) AS INTEGER) AS touched
+FROM (SELECT v.repository_id FROM inquiry_revisions v WHERE v.inquiry_id = sqlc.arg(inquiry_id)
+  UNION ALL SELECT d.repository_id FROM inquiry_reads d WHERE d.inquiry_id = sqlc.arg(inquiry_id)) u;
+
+-- name: CountInquiriesByAskerSince :one
+SELECT count(*) FROM inquiries WHERE user_id = ? AND token_id = ? AND created_at > ?;
+
+-- name: CountInquiriesBySpaceSince :one
+SELECT count(*) FROM inquiries WHERE space_id = ? AND created_at > ?;
+
+-- name: CountUnfinishedInquiries :one
+SELECT count(*) FROM inquiries WHERE state IN ('queued', 'running', 'awaiting_review') AND space_id = ?;
+
+-- name: CountHeldInquiries :one
+SELECT count(*) FROM inquiries WHERE state = 'awaiting_review' AND space_id = ?;
+
+-- name: CountHeldInquiriesByAsker :one
+SELECT count(*) FROM inquiries WHERE state = 'awaiting_review' AND user_id = ? AND token_id = ?;
+
+-- name: CountRunningInquiries :one
+SELECT count(*) FROM inquiries WHERE state = 'running' AND space_id = ?;
+
+-- name: CountRunningInquiriesOnNode :one
+SELECT count(*) FROM inquiries i JOIN spaces s ON s.id = i.space_id WHERE i.state = 'running' AND s.node_id = ?;
+
+-- name: ListOpenInquiriesBySpace :many
+SELECT * FROM inquiries WHERE state IN ('queued', 'running', 'awaiting_review') AND space_id = ? ORDER BY id;
+
+-- name: ListOpenInquiriesByAccount :many
+SELECT * FROM inquiries WHERE state IN ('running', 'awaiting_review') AND account_id = ? ORDER BY id;
+
+-- name: ListOpenInquiries :many
+SELECT * FROM inquiries WHERE state IN ('queued', 'running', 'awaiting_review') ORDER BY id;
+
+-- name: ListDueInquiries :many
+SELECT * FROM inquiries WHERE state IN ('queued', 'running', 'awaiting_review')
+  AND (expires_at <= sqlc.arg(now) OR (state = 'running' AND run_deadline_at <= sqlc.arg(now)))
+ORDER BY id LIMIT sqlc.arg(max_rows);
+
+-- name: NextInquiryDeadline :one
+SELECT CAST(coalesce(min(CASE WHEN state = 'running' THEN min(expires_at, run_deadline_at) ELSE expires_at END), 0) AS INTEGER) AS t
+FROM inquiries WHERE state IN ('queued', 'running', 'awaiting_review');
+
+-- name: OldestUnpurgedInquiry :one
+SELECT CAST(coalesce(min(finished_at), 0) AS INTEGER) AS t FROM inquiries WHERE finished_at > 0 AND text_purged_at = 0;
+
+-- name: ListPurgeableInquiries :many
+SELECT id FROM inquiries WHERE finished_at > 0 AND text_purged_at = 0 AND finished_at <= sqlc.arg(before) ORDER BY finished_at LIMIT sqlc.arg(max_rows);
+
+-- name: PurgeInquiryText :exec
+UPDATE inquiries SET question = '', context = '', correlation_id = '', answer = '', evidence_json = '[]', scan_result = '',
+  request_hash = zeroblob(32),
+  text_purged_at = sqlc.arg(now), updated_at = sqlc.arg(now), version = version + 1
+WHERE id = sqlc.arg(id) AND finished_at > 0;
+
+-- name: DeleteInquiryReads :exec
+DELETE FROM inquiry_reads WHERE inquiry_id = ?;
+
+-- name: DeleteInquiryRevisions :exec
+DELETE FROM inquiry_revisions WHERE inquiry_id = ?;
+
+-- name: DeleteInquiryRepositoryRevisions :exec
+-- Forgets the commits an inquiry is pinned to of the repositories in the JSON array.
+DELETE FROM inquiry_revisions WHERE inquiry_id = sqlc.arg(inquiry_id) AND repository_id IN (SELECT value FROM json_each(sqlc.arg(repositories_json)));
+
+-- name: DisableAllInquiries :execrows
+UPDATE inquiry_settings SET enabled = 0, version = version + 1, updated_at = sqlc.arg(now), updated_by = sqlc.arg(by) WHERE enabled = 1;
+
+-- name: BlockInquiryAccount :exec
+INSERT INTO inquiry_account_blocks (account_id, reason, blocked_at) VALUES (?, ?, ?) ON CONFLICT (account_id) DO NOTHING;
+
+-- name: UnblockInquiryAccount :execrows
+DELETE FROM inquiry_account_blocks WHERE account_id = ?;
+
+-- name: CountUsableInquiryAccount :one
+SELECT count(*) FROM accounts a WHERE a.id = ? AND a.enabled = 1
+  AND NOT EXISTS (SELECT 1 FROM inquiry_account_blocks b WHERE b.account_id = a.id);
+
+-- name: GetInquiryByRun :one
+SELECT i.* FROM inquiry_runs r JOIN inquiries i ON i.id = r.inquiry_id WHERE r.run_id = ?;
+
+-- name: PinInquiryRevision :exec
+INSERT INTO inquiry_revisions (inquiry_id, repository_id, commit_id) VALUES (?, ?, ?) ON CONFLICT (inquiry_id, repository_id) DO NOTHING;
+
+-- name: ListInquiryRevisions :many
+SELECT * FROM inquiry_revisions WHERE inquiry_id = ? ORDER BY repository_id;
+
+-- name: InquiryReadTotals :one
+SELECT CAST(coalesce(max(seq), 0) AS INTEGER) AS last_seq, CAST(coalesce(sum(bytes), 0) AS INTEGER) AS bytes
+FROM inquiry_reads WHERE inquiry_id = ?;
+
+-- name: InsertInquiryRead :exec
+INSERT INTO inquiry_reads (inquiry_id, seq, run_id, kind, repository_id, path, commit_id, blob_id, line_from, line_to, bytes, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);

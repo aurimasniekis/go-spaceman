@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -55,6 +56,8 @@ type fleetEnv struct {
 	clk clock.Clock
 	// recCreate creates central's recording segment files on the next startCentral (nil: the filesystem).
 	recCreate func(path string) (recording.File, error)
+	// claude is the Claude Code of the next startAgent ("": a program that does nothing).
+	claude string
 	// agent is the running agent (startAgent), for tests that look at what it has sent.
 	agent *agent.Agent
 }
@@ -219,10 +222,19 @@ func (e *fleetEnv) startAgent() {
 		e.t.Fatal(err)
 	}
 	a := agent.New(j, agent.Options{DataDir: e.agentDir, CentralURL: e.srv.URL, Credential: e.cred, Runner: e.run,
-		RunnerInfo: proto.RunnerInfo{Kind: "fake", CoreID: "fakecore", Mode: "external"}, HarnessBinaries: map[string]string{hns.KindClaude: "/usr/bin/true", hns.KindCodex: "/usr/bin/true"},
+		RunnerInfo: proto.RunnerInfo{Kind: "fake", CoreID: "fakecore", Mode: "external"}, HarnessBinaries: map[string]string{hns.KindClaude: cmp.Or(e.claude, "/usr/bin/true"), hns.KindCodex: "/usr/bin/true"},
 		AgentBinary: "/usr/bin/true", BridgeSocket: e.bridge, ReconnectMax: 200 * time.Millisecond, MemoryStatusInterval: 200 * time.Millisecond, Capacity: 4, Log: testLog()})
 	e.agent, e.agentFn, e.agentJ, e.done = a, cancel, j, make(chan struct{})
 	go func() { _ = a.Run(ctx); close(e.done) }()
+}
+
+// waitNodeWelcomed waits until the agent has read central's welcome. Central lists the node as connected once it
+// registers the session, which is before that: until the welcome is read the node answers tool calls with
+// "unavailable", and it does not read a close either. After a lost connection, wait for central to list the node first:
+// before that the node may still take the closed connection for a live one.
+func (e *fleetEnv) waitNodeWelcomed() {
+	e.t.Helper()
+	eventually(e.t, "node welcomed", e.agent.CentralConnected)
 }
 
 func (e *fleetEnv) stopAgent() {

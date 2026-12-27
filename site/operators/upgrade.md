@@ -22,6 +22,17 @@ real herdr-core under systemd or in containers.
   such gap and migrates forward.
 - **Central's migrations 0082 and 0083** (v0.1.30: the node capacity override, and node drain) add columns to `nodes`. They
   are forward-only like the others: an older central refuses the migrated database, so going back means a restore ([Rollback](#rollback)).
+- **Central's migration 0089** copies the table of runs, before central serves. That takes about a second at the size most
+  installations have; in tests with 100,000 runs it took 12 seconds on a normally loaded machine and 127 seconds on a
+  heavily loaded one. It needs free disk space in the data directory for a copy of the table, written twice (first to the
+  write-ahead log), on top of the pre-migration snapshot. With too little, central exits with
+  `not enough free disk space for migration 0089` and nothing is changed: free some space and start it again. It is
+  forward-only too.
+- **Central's migration 0090 and the node journal's migration 0013** (one column each, for inquiry runs) are
+  forward-only too. An older central refuses a database at 90, and an older agent refuses a journal at 13 and does not
+  start, so this also applies when you roll back only a node. To go back, restore the snapshot written before the upgrade:
+  central's `<data_dir>/backups/pre-migrate-*.db` ([Rollback](#rollback)), and on a node the journal snapshot in
+  `<data_dir>/journal/backups/`. Runs launched after the snapshot are not in it.
 - **Never run an older binary on a newer schema.** It refuses to start with `database schema is newer than this binary`.
   Do not work around this.
 - **The KEK does not change during an upgrade.** Keep it available. Snapshots and backups are useless without it.
@@ -70,8 +81,11 @@ Upgrade central first, then the node agents, with a sealed backup taken first ([
   not reported as clean: the repository report shows the reason, a worktree is not removed, and a relocation is blocked
   until it is dealt with ([Submodules](/guide/repositories#submodules)). A Git repository nested inside a repository or
   worktree blocks a relocation too ([Relocation](/operators/relocation)).
-- **Folders that only a dream holds are reduced to their transcripts.** An hourly pass deletes or reduces at most 50
-  folders in all, so a large backlog takes days to clear ([Retention](/guide/retention)).
+- **Folders that only a dream holds are reduced to their transcripts.** This starts by itself once a node agent is
+  upgraded, and it can't be undone: what is deleted from a folder is gone. An hourly pass deletes or reduces at most 50
+  folders in all, so a large backlog takes days to clear ([Retention](/guide/retention)). To turn it off, set
+  `instance_retention: 0` in the node agent's configuration before you start the upgraded agent (the first pass runs 10
+  to 20 minutes after the start). That turns off the deletion of ended instances' folders too.
 - **After a rollback of an agent,** a folder named `.reduced-<id>` can be left over from an interrupted reduction. The older
   version ignores it; an upgraded agent finishes deleting it.
 - **Reload open browser tabs** after upgrading central, to get the image viewer and the other changes of the web app.

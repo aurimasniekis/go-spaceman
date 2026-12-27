@@ -107,6 +107,11 @@ type Agent struct {
 	// and forwardTool; tests replace them).
 	stagePart    func(context.Context, proto.AttachmentStage) proto.AttachmentStageAck
 	recordUpload func(context.Context, bridgeRequest) bridgeResponse
+	// askInquiry asks central about an inquiry run (sendInquiryCall; tests replace it). inquiryReads are the read tools at
+	// work, and inquiryReplies the calls waiting for an answer, guarded by mu.
+	askInquiry     func(context.Context, proto.InquiryCall) proto.InquiryReply
+	inquiryReads   chan struct{}
+	inquiryReplies map[string]chan proto.InquiryReply
 
 	mu        sync.Mutex
 	loginMu   sync.Mutex // shared harness logins (login.go)
@@ -287,6 +292,9 @@ type Agent struct {
 	preConn bool
 	// helloStage, when set, runs after the hello snapshot and before the connection is set. Tests race a report there.
 	helloStage func()
+	// reportStage, when set, runs after sendReport has decided to send and on which connection, before it sends. Tests
+	// let a connection be set up there.
+	reportStage func()
 	// snapshotReconciled, when set, runs after the monitor has handled a runner "snapshot" event. Tests wait on it so a late
 	// reconcile cannot send a report into a later step.
 	snapshotReconciled func()
@@ -300,6 +308,11 @@ type Agent struct {
 	statusSnaps    map[string]StatusObservation
 	failureClasses map[string]string
 	stopScans      map[string]time.Time
+	// managedSettings are the paths that must not exist when an inquiry run starts (inquiry.go); tests replace them.
+	managedSettings []string
+	// pinSources fetches the repositories an inquiry run may read and pins their commits, before its program starts. An error
+	// ends the run with proto.InquiryNoSource. It is pinInquirySources; tests replace it.
+	pinSources func(ctx context.Context, runID, token string) error
 	// disk is the disk usage measurement (diskusage.go).
 	disk diskState
 	// pruneAsks are the instance.prune_check messages waiting for central's verdict, by check ID (instanceprune.go),
@@ -320,8 +333,9 @@ type Agent struct {
 // journaled and sent again until usage.ack, usagefinal.go). 19 is proto.MinorRecordingGone (a recording.ack with gone
 // ends the run's shipping, recordingGoneLocked in record.go). 20 is proto.MinorDiskUsage (disk.usage reports of the
 // node's disk usage scan, diskusage.go). 21 is proto.MinorInstancePrune (the node asks central before it deletes an ended
-// instance's folder, instanceprune.go).
-const agentMaxMinor = 21
+// instance's folder, instanceprune.go). 22 is proto.MinorInquiry (the locked launch of inquiry runs and their settings
+// check, inquiry.go).
+const agentMaxMinor = 22
 
 // helloMaxMinor is the minor the hello advertises; a variable only so a test can tell it apart from proto.MaxMinor.
 var helloMaxMinor = agentMaxMinor
@@ -337,6 +351,13 @@ func (a *Agent) track(f func()) {
 	a.bgMu.Unlock()
 	defer a.bg.Done()
 	f()
+}
+
+// draining reports that the agent stops: it takes no new background work and waits for what is running.
+func (a *Agent) draining() bool {
+	a.bgMu.Lock()
+	defer a.bgMu.Unlock()
+	return a.stopping
 }
 
 // goTrack is track on its own goroutine. It reports whether f was started: false once the agent is draining.
@@ -384,8 +405,10 @@ func New(j *Journal, o Options) *Agent {
 		o.HTTPClient = http.DefaultClient
 	}
 	a := &Agent{o: o, j: j, log: obs.Component(o.Log, "agent"), leases: map[string]leaseRow{}, heartbeat: 10 * time.Second,
-		recorders: map[string]*recorder{}, wake: make(chan struct{}, 1), guardLocks: map[string]*sync.Mutex{}, runLocks: map[string]*refMutex{}, removing: map[string]bool{}, launching: map[string]int{}, takeovers: map[string]*takeover{}}
-	a.mem = newMemManager(a)
+		recorders: map[string]*recorder{}, wake: make(chan struct{}, 1), guardLocks: map[string]*sync.Mutex{}, runLocks: map[string]*refMutex{}, removing: map[string]bool{}, launching: map[string]int{}, takeovers: map[string]*takeover{},
+		managedSettings: managedSettingsPaths(),
+		inquiryReads:    make(chan struct{}, maxInquiryReads)}
+	a.mem, a.pinSources = newMemManager(a), a.pinInquirySources
 	return a
 }
 
@@ -423,6 +446,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	// Role renames the journal holds open (deferred, failed, or interrupted by a stop) are tried again now that the
 	// journal knows which runs are still alive (ADR-0093).
 	a.goTrack(func() { a.retryRoleRenames(context.WithoutCancel(ctx), "") })
+	a.goTrack(func() { a.sweepInquirySources(context.WithoutCancel(ctx)) })
 	// Managed Claude Code: after the reconcile, so the journal's live and adoptable runs keep their versions.
 	var claudeWG sync.WaitGroup
 	defer claudeWG.Wait()
@@ -716,6 +740,11 @@ func (a *Agent) session(ctx context.Context) error {
 			if err := env.Decode(&ack); err == nil {
 				a.attachmentStageAck(ack)
 			}
+		case proto.TypeInquiryReply:
+			var res proto.InquiryReply
+			if err := env.Decode(&res); err == nil {
+				a.inquiryReply(res)
+			}
 		case proto.TypeTakeoverState:
 			var st proto.TakeoverState
 			if err := env.Decode(&st); err == nil {
@@ -897,9 +926,15 @@ func (a *Agent) sendReport(ctx context.Context, r runRow) {
 		a.mu.Unlock()
 		return
 	}
-	minor := a.minor
+	// The connection is taken with the minor negotiated on it: a report decided before the first connection (minor 0)
+	// must not go out on a connection set up meanwhile, where it would follow the hello without its limit. It is not
+	// lost: the hello is built from the journal, which the report's state is already in.
+	conn, minor := a.conn, a.minor
 	a.mu.Unlock()
-	if err := a.send(ctx, proto.TypeRunReport, a.withHookData(a.withDialog(r).report(a.now())).ForMinor(minor)); err != nil {
+	if a.reportStage != nil {
+		a.reportStage()
+	}
+	if err := a.sendOn(ctx, conn, proto.TypeRunReport, a.withHookData(a.withDialog(r).report(a.now())).ForMinor(minor)); err != nil {
 		a.log.Debug("run report deferred until reconnect", slog.String(obs.FieldRunID, r.RunID))
 	}
 }

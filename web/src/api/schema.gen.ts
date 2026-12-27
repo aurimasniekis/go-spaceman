@@ -8421,7 +8421,7 @@ export interface components {
             id: string;
             instance_id: string;
             /** @enum {string} */
-            kind: "control" | "worker" | "kb" | "dreamer" | "diagnostic";
+            kind: "control" | "worker" | "kb" | "dreamer" | "diagnostic" | "inquiry";
             launch: components["schemas"]["FleetLaunchSpec"];
             /** @description The run's open usage limit, as its node reported it (node protocol 1.12 or later); a live run with one is waiting for the limit to reset */
             limit?: components["schemas"]["FleetRunLimit"];

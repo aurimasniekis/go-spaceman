@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -244,7 +245,14 @@ func TranscriptDownload(svc *usage.Service) RawRoute {
 		Telegram: TelegramExcluded,
 		Handler: func(d *Deps) http.HandlerFunc {
 			return func(w http.ResponseWriter, r *http.Request) {
-				f, t, err := svc.OpenTranscript(r.Context(), r.PathValue("space_id"), r.PathValue("run_id"))
+				spaceID, p := r.PathValue("space_id"), PrincipalFrom(r.Context())
+				f, t, err := svc.OpenTranscript(r.Context(), spaceID, r.PathValue("run_id"), func(kind string) bool {
+					return d.mayReadOutput(p, spaceID, kind)
+				})
+				if errors.Is(err, usage.ErrTranscriptRefused) {
+					writeProblem(w, errInquiryOutput())
+					return
+				}
 				if err != nil {
 					writeProblem(w, newProblem(http.StatusNotFound, "not_found", "no stored transcript", nil))
 					return

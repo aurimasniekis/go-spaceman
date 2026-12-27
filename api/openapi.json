@@ -7192,7 +7192,8 @@
               "worker",
               "kb",
               "dreamer",
-              "diagnostic"
+              "diagnostic",
+              "inquiry"
             ],
             "type": "string"
           },

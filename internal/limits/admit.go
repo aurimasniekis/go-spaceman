@@ -53,8 +53,12 @@ func describeRuns(runs []countedRun) string {
 }
 
 // Admit refuses a launch beyond the space's concurrency limit, the node's capacity, or an exceeded budget. It runs
-// inside the launch transaction, so concurrent launches cannot both take the last slot.
+// inside the launch transaction, so concurrent launches cannot both take the last slot. An inquiry run takes no worker
+// slot and is not under the space's budget: the inquiry service has its own limits (ADR-0130).
 func (svc *Service) Admit(ctx context.Context, tx *store.Tx, a fleet.Admission) error {
+	if a.Kind == proto.KindInquiry {
+		return nil
+	}
 	v, err := svc.For(ctx, tx.Q, a.SpaceID)
 	if err != nil {
 		return err
@@ -262,7 +266,7 @@ func (svc *Service) budget(ctx context.Context, q *db.Queries, spaceID string, v
 // its warning share or its limit. It never stops a run.
 func (svc *Service) OnUsage(ctx context.Context, runID string) {
 	r, err := svc.s.R().GetRun(ctx, runID)
-	if err != nil {
+	if err != nil || r.Kind == proto.KindInquiry {
 		return
 	}
 	v, err := svc.For(ctx, svc.s.R(), r.SpaceID)

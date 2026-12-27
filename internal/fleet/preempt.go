@@ -15,7 +15,8 @@ import (
 // transaction; each returns whether it acted, so the queue can record what really happened. Nothing here touches the
 // network: commands are queued and the caller kicks the node after the commit (KickRun).
 
-// activeWorker returns the run when it is a non-control run of the space that is wanted and has not ended.
+// activeWorker returns the run when it is a run of the space that is wanted and has not ended. Control and inquiry runs
+// are no workers: neither is paused, stopped or noticed for an incident.
 func activeWorker(ctx context.Context, tx *store.Tx, spaceID, runID string) (db.Run, bool, error) {
 	r, err := tx.Q.GetRun(ctx, runID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -23,13 +24,13 @@ func activeWorker(ctx context.Context, tx *store.Tx, spaceID, runID string) (db.
 	} else if err != nil {
 		return r, false, err
 	}
-	if r.SpaceID != spaceID || r.Kind == "control" || r.Desired != "running" || ended(r.Observed) {
+	if r.SpaceID != spaceID || r.Kind == "control" || r.Kind == proto.KindInquiry || r.Desired != "running" || ended(r.Observed) {
 		return r, false, nil
 	}
 	return r, true, nil
 }
 
-// WorkerActive reports whether runID is a live worker (any non-control run) of the space.
+// WorkerActive reports whether runID is a live worker (any run but control and inquiries) of the space.
 func (svc *Service) WorkerActive(ctx context.Context, tx *store.Tx, spaceID, runID string) (bool, error) {
 	_, ok, err := activeWorker(ctx, tx, spaceID, runID)
 	return ok, err

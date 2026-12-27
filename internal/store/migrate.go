@@ -99,6 +99,10 @@ func migrate(ctx context.Context, d *sql.DB, fsys fs.FS, dir string, keep int, c
 		if err := snapshot(ctx, exec, path); err != nil {
 			return fmt.Errorf("pre-migration snapshot: %w", err)
 		}
+		if err := checkRunsRoom(ctx, d, fsys, dir, keep, cur); err != nil {
+			_ = os.Remove(path) // a restart loop must not fill the disk with snapshots
+			return err
+		}
 		log.Info("pre-migration snapshot written", slog.String("path", path), slog.Int64("from", cur), slog.Int64("to", latest))
 		pruneSnapshots(filepath.Join(dir, BackupsDir), keep, log)
 	}
@@ -163,9 +167,19 @@ func checkNoMissing(ctx context.Context, d *sql.DB, fsys fs.FS, cur int64) error
 }
 
 func pruneSnapshots(dir string, keep int, log *slog.Logger) {
+	for _, name := range prunableSnapshots(dir, keep) {
+		p := filepath.Join(dir, name)
+		if err := os.Remove(p); err == nil {
+			log.Info("pruned old pre-migration snapshot", slog.String("path", p))
+		}
+	}
+}
+
+// prunableSnapshots names the pre-migration snapshots in dir beyond the newest keep, oldest first.
+func prunableSnapshots(dir string, keep int) []string {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return
+		return nil
 	}
 	var snaps []string
 	for _, e := range entries {
@@ -174,13 +188,7 @@ func pruneSnapshots(dir string, keep int, log *slog.Logger) {
 		}
 	}
 	sort.Slice(snaps, func(i, j int) bool { return snapTime(snaps[i]) < snapTime(snaps[j]) })
-	for len(snaps) > keep {
-		p := filepath.Join(dir, snaps[0])
-		if err := os.Remove(p); err == nil {
-			log.Info("pruned old pre-migration snapshot", slog.String("path", p))
-		}
-		snaps = snaps[1:]
-	}
+	return snaps[:max(len(snaps)-keep, 0)]
 }
 
 // snapTime extracts the sortable timestamp suffix of a snapshot name.

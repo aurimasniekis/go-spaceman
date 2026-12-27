@@ -210,10 +210,14 @@ func (sv *Supervisor) OnRunEnded(runID string) {
 		if err != nil {
 			return
 		}
+		if r.Kind == agenttools.KindInquiry {
+			return // the inquiry service follows its own runs; control has no part in them (ADR-0130)
+		}
 		if r.Kind != agenttools.KindControl {
 			// A run SpaceMan carries on (a usage limit, an agent or a planned restart, a drain) is announced by its wait's
 			// messages (OnLimitWaitTx), not as ended. This runs after the end is committed, so the wait may be resumed
-			// already. A wait given up at park (its task had finished) announces nothing, so the end is told.
+			// already. A wait given up at park (its task had finished) announces nothing, so the end is told. Later resumes of
+			// one usage-limit chain (no account switch or relocation) are deliberately not announced by OnLimitWaitTx.
 			if w, err := sv.fl.LimitWaitForRun(ctx, r.ID); err != nil || w != nil &&
 				(w.State == fleet.WaitWaiting || w.State == fleet.WaitResuming || w.State == fleet.WaitResumed) {
 				return

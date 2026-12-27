@@ -1,2 +1,6 @@
 edf8495a13583345cc9e27c9ae7d14ff57417498:internal/telegram/settings/settings_test.go:generic-api-key:292
 2fad26f73b09ded24ffc1287b7624b097baa035e:internal/agent/dialog_test.go:jwt:356
+# A made-up test value: the first line of a private key, with no key after it.
+b9d331f847fa7a2187f8c318d6665249ad22fac1:internal/secrets/secrets_test.go:private-key:175
+c50699a81addbe05b78dea7145b16cfc34c856e4:internal/telegram/settings/settings_test.go:generic-api-key:292
+2e5714cb3f0a9ebcccd102d394d357dd00231aa1:internal/telegram/settings/settings_test.go:generic-api-key:292

@@ -13,7 +13,7 @@ a reset within 15 minutes, no session to resume, or the daily move budget spent)
 
 The waiting design is recorded as ADR-0079 and the switching design as ADR-0090 in the [decision log](/security/decisions).
 Before you rely on it, read [what isn't covered](#what-isn-t-covered): no real usage limit has been observed on a
-SpaceMan run yet, and no move has been tried between two real accounts.
+SpaceMan run yet, and moving a run between two real accounts is not verified.
 
 ## What SpaceMan notices
 
@@ -415,10 +415,11 @@ overrides per space ([Limits and budgets](./limits)).
 - **No real usage limit has been observed on a SpaceMan run.** A real subscription limit can't be forced in a test.
   Every test of this feature is simulated: scripted node reports, a fake harness, a fake clock and a fake Harbor Pilot.
   The gateway side was also checked against a real Harbor Pilot demo installation, with a scripted node. Resuming a
-  real parked session, and resuming it under another real account (failover), are not verified.
+  real parked session is not verified. Resuming a session under another real subscription account has been seen to work
+  in production.
 - **Switching isn't verified with two real accounts.** A move, its resume under another account and a whole pool at its
-  limit are tested with simulated accounts and a scripted node only. Whether a session resumes under a different real
-  claude.ai account is not checked yet.
+  limit are tested with simulated accounts and a scripted node only. Of this, only resuming a session under another real
+  subscription account has been seen to work, in production.
 - **A move ends the old process.** Background shells and subagents of the old run end with it, and the new run's prompt
   cache starts cold, which costs an extra uncached request.
 - **The headroom gate is simulated only.** It reads the windows that the status line reports, which only a

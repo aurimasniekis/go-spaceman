@@ -14,7 +14,8 @@
 #   - internal/agent's shards deal out every top-level test once (a fake GO);
 #   - internal/app's two processes, when split, run and skip the same pattern (a fake GO);
 #   - race.sh fails whichever of its go test invocations fails (a fake GO);
-#   - store-tests.sh tests every package whose tests use storetest, without -race (a fake GO).
+#   - store-tests.sh tests every package whose tests use storetest, without -race (a fake GO);
+#   - only test files import storetest, so no helper can hide one of those packages from that list.
 # The machine may be busy, so no check depends on how fast it is: waits poll for what they expect, and the time limits
 # only end a run that hangs.
 set -euo pipefail
@@ -253,7 +254,8 @@ check_failures "default scope" 6 RACE_APP_SPLIT=1 RACE_AGENT_SHARDS=3
 check_failures "RACE_SCOPE=agent" 4 RACE_SCOPE=agent RACE_AGENT_SHARDS=3
 check_failures "RACE_SCOPE=rest" 3 RACE_SCOPE=rest RACE_APP_SPLIT=1
 
-# store-tests.sh: every package whose tests import storetest is in its run, which is without -race. The fake go lists and records; the packages come from the sources, not from the script's own query.
+# store-tests.sh: every package whose tests import storetest is in its run, which is without -race. The fake go lists
+# and records; the packages come from the sources, not from the script's own query.
 cat >"$tmp/go-store" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in
@@ -274,6 +276,16 @@ if (( rc == 0 )) && [[ -n "$users" && -z "$missing" ]] && ! grep -q -- ' -race' 
   ok "store-tests.sh: every store-backed package, without -race"
 else
   bad "store-tests.sh: exit $rc, not tested: ${missing//$'\n'/ }: $out"
+fi
+
+# Both lists above see only a test's own import of storetest, so nothing else may import it: a package that wraps it for
+# other packages' tests would keep those tests out of the store-tests run.
+helpers=$(cd "$root" && grep -rl --include='*.go' --exclude='*_test.go' \
+  '"github.com/aurimasniekis/go-spaceman/internal/store/storetest"' cmd internal test) || true # no match is the pass
+if [[ -z "$helpers" ]]; then
+  ok "storetest: imported by test files only"
+else
+  bad "storetest: imported outside a test file (store-tests.sh would miss its users): ${helpers//$'\n'/ }"
 fi
 
 (( fails == 0 )) || { echo "$fails check(s) failed" >&2; exit 1; }

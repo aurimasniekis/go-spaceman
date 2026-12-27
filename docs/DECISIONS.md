@@ -9684,10 +9684,11 @@
 | K-13 | ~~Harbor Pilot 0.1.1 refuses Claude Code 2.1.317's `system`-role entries in `messages[]` (seen with the default Claude 5 model; `claude-sonnet-4-5` works).~~ **Resolved 2026-11-07:** Harbor Pilot 0.1.2 accepts them (0.1.3 downgrades them only for models known not to support them, its D-042). Re-run with Claude Code 2.1.317 on its default `claude-opus-5-5` through `serve --demo` v0.1.3 with a minted child token: `["user","system"]` got 200 and the turn completed, passed through unchanged on the demo's Anthropic-shaped upstream (`docs/contracts/harnesses.md`, Harbor Pilot 0.1.3 re-run). A real Anthropic upstream is not verified (demo upstreams only). | — | done; SpaceMan requires Harbor Pilot ≥ 0.1.3 (ADR-0060) |
 | K-14 | Signature verification of Claude Code release manifests. Each version has `manifest.json.raw-sig.json` (`RSASSA-PKCS1-v1_5-SHA512` over a fixed prefix plus the manifest, key compiled into Claude Code) and a detached PGP `manifest.json.sig`; neither the key nor the procedure is documented publicly, and OpenPGP is outside the Go standard library and `x/crypto`. Until then the node verifies SHA-256 and size against the manifest only (ADR-0077; LIMITATIONS, Harness distribution). | SM-HARN-006 | Verify the PGP (or raw) signature once Anthropic documents the release key and procedure; re-check on each contract update |
 | K-15 | ~~Usage-limit handling questions Q1–Q9 (failover, maximum wait, keep-alive versus park, node capacity, people, priority at reset, early stop, cross-space holds, gateway estimate).~~ **Resolved 2026-11-13:** the operator accepted every proposed default; recorded in ADR-0079 decision 10. | — | done |
-| K-16 | Usage-limit behaviour not verified live (`docs/contracts/harnesses.md`, "Claude Code usage limits"): `--resume` with a **different real claude.ai account** (only different tokens against a fake API were tried; the binary has an `account_switch` auto-continue cancel); whether SpaceMan's interrupt counts as `ctrl_c` and cancels the auto-continue timer; auto-continue across a node agent restart that adopts the process; the `seven_day_opus` and `seven_day_sonnet` kinds; whether Claude Code reports OSC 7501 `error` (rather than `idle` or `done`) when a turn ends at a limit (the node scans on all three, so detection doesn't depend on it). A real limit can't be forced. Also unverified: how a real `--resume` of a parked session fails (a missing or unreadable session file), which UL-7 treats as a run that ends `failed` or `exited` before its first turn and restarts once in a fresh session (simulated only). | SM-RUN-004, SM-RUN-005 (real evidence) | Failover (ADR-0079 decision 8, off by default) is checked with two real accounts before it is relied on (T6/T7); the rest is recorded when a live limit is observed on a SpaceMan run. None had been observed when the work was documented (UL-12, 2026-11-14). ADR-0079 never interrupts a keep-alive run and parks by ending the process, so neither design path depends on the timer questions |
-| K-17 | Account switching not verified with **two real claude.ai accounts** (ADR-0090; plan S-1, T1): `--resume` of a session under a different real account; `oauthAccount` in `.claude.json` after the change; whether the status line shows the new account's `rate_limits`; whether `StopFailure` and `Notification` fire as documented at a real limit (only if one can be reached cheaply). The Codex half (plan S-2, C1) is separate. Two subscription tokens come from the operator out of band; no token, email or account identity goes into the repository, logs or attachments. | SM-RUN-007, SM-ACCT-007 (real evidence) | Recorded in `docs/contracts/harnesses.md` when plan T1 runs. Until then the switch is implemented and simulated only (AGENTS.md status rules). Covers the switch path of K-16 |
+| K-16 | Usage-limit behaviour not verified live (`docs/contracts/harnesses.md`, "Claude Code usage limits"): what a **different real claude.ai account** does to auto-continue (the binary has an `account_switch` auto-continue cancel; `--resume` under another real subscription account has been seen to work in production, K-17); whether SpaceMan's interrupt counts as `ctrl_c` and cancels the auto-continue timer; auto-continue across a node agent restart that adopts the process; the `seven_day_opus` and `seven_day_sonnet` kinds; whether Claude Code reports OSC 7501 `error` (rather than `idle` or `done`) when a turn ends at a limit (the node scans on all three, so detection doesn't depend on it). A real limit can't be forced. Also unverified: how a real `--resume` of a parked session fails (a missing or unreadable session file), which UL-7 treats as a run that ends `failed` or `exited` before its first turn and restarts once in a fresh session (simulated only). | SM-RUN-004, SM-RUN-005 (real evidence) | Failover (ADR-0079 decision 8, off by default) is checked with two real accounts before it is relied on (T6/T7); the rest is recorded when a live limit is observed on a SpaceMan run. None had been observed when the work was documented (UL-12, 2026-11-14). ADR-0079 never interrupts a keep-alive run and parks by ending the process, so neither design path depends on the timer questions |
+| K-17 | Account switching not verified with **two real claude.ai accounts** (ADR-0090; plan S-1, T1), except that resuming a session under another real subscription account has been seen to work in production. Not verified: `oauthAccount` in `.claude.json` after the change; whether the status line shows the new account's `rate_limits`; whether `StopFailure` and `Notification` fire as documented at a real limit (only if one can be reached cheaply). The Codex half (plan S-2, C1) is separate. Two subscription tokens come from the operator out of band; no token, email or account identity goes into the repository, logs or attachments. | SM-RUN-007, SM-ACCT-007 (real evidence) | Recorded in `docs/contracts/harnesses.md` when plan T1 runs. Until then the switch is implemented and simulated only (AGENTS.md status rules). Covers the switch path of K-16 |
 | K-18 | Failover on a refused account and the transient-error retry (ADR-0111) not verified with a **real** refused account or a real API error: how Claude Code reports `authentication_failed`, `oauth_org_not_allowed`, `account_on_hold`, `billing_error`, `overloaded` and `server_error` through StopFailure in a live session; whether the program stays idle or exits after one; whether a typed retry prompt continues the turn. None was seen on the node in the 14 days before the change (2026-11-30). **Partly answered on 2026-12-23** (ADR-0128, Claude Code 2.1.357 with a scripted local API): after a 500, 529 or 400 the program stays at its prompt with status `error`, and typed text starts a new turn; a 401 is reported as `blocked` with kind `auth`. Still open: the StopFailure classes of real errors, and a refused real account. | SM-RUN-007 (real evidence) | Recorded in `docs/contracts/harnesses.md` when one is observed. Until then the hold, the move and the retry are implemented and simulated only (fake reports, fake clock) |
 | K-19 | GitLab webhooks (ADR-0129, planned): every GitLab fact in `docs/contracts/gitlab-webhooks.md` is from documentation or source reading, none observed against a live GitLab. | SM-EVT-021…028 (real evidence) | Real check (GL-T10) once the public path is open and a test project exists. |
+| K-20 | Inquiries (ADR-0130) not checked against the real API: the gate in `docs/contracts/harnesses.md`, "Locked inquiry launch" (tools and added context on the real version, model and account; the debug log of an organisation without managed settings; feature flags; refusal, usage limit and revoked credential; compaction; launch under herdr-core). | Turning inquiries on anywhere (SM-INQ-021) | open |
 
 ### ADR-0120 — SpaceMan stops a finished worker run after it sat idle past hand-back (`worker_stop_after_handback_minutes`)
 
@@ -10749,3 +10750,270 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   GitLab's limit (3 by default) never arrives (LIMITATIONS, Event ingestion). A secret-token source is as strong as the
   secrecy of each request that carries its token (THREAT_MODEL T-66, T-67). The migration is the step that is costly to
   undo. No route answers anything but 404 until a source can be created.
+
+### ADR-0130 — Read-only inquiries from outside run as their own run kind with no shell, file or network tool (security-relevant change)
+
+- **Status:** Accepted, 2026-12-27 (operator answers and control's decisions). Partly implemented: the data model and
+  the inquiry service (INQ-3), the run kind (INQ-4), the locked launch on the node (INQ-5) and the read tools with their
+  records (INQ-6). Nothing starts or exposes an inquiry yet. Requirements SM-INQ-001…024, threats T-78…T-89.
+- **Security-relevant because:** someone outside the team gets to put text in front of a model, and what it answers leaves
+  the installation, by default without a person looking at it.
+- **Context:** integrators want to ask a space about a project and get an answer with evidence. A space folder is no
+  sandbox and every run on a node shares one OS user (SM-SEC-001), so a run that has a shell can promise neither
+  read-only nor confidentiality. A prompt-injected question must find nothing to call.
+- **Evidence:** `docs/contracts/harnesses.md`, "Locked inquiry launch" (2.1.317 and 2.1.358 against a fake API). It shows
+  that the client's lock holds against the model, and that settings of the account's organisation get through it.
+- **Operator answers (2026-12-27):**
+  1. A locked run kind that reads through recorded tools is enough; no OS isolation. Claude Code only in version 1.
+  2. By default only answers that SpaceMan's scan finds suspicious are held for a person, at every level, technical
+     answers included. A space can choose review of every answer.
+  3. The highest level, `technical_read_only` (source code), is available from the start and is still set per space.
+  4. The model is paid by an existing subscription that an installation administrator chooses for the inquiry pool. No
+     separate API account is required.
+  5. Evidence carries file paths and commit IDs, with the repository's public label instead of its name.
+  6. Inquiry text is kept 30 days.
+- **Control's decisions:** the path is `/spaces/{space_id}/inquiries/{id}`, so that a token limited to one space is checked
+  against that space; there is an extra state `cancelled`; inquiries are off by default and only installation
+  administrators turn them on.
+- **Decision:**
+  1. **Run kind `inquiry`** with six tools: `inquiry_get`, `repo_list`, `repo_read`, `repo_search`, `inquiry_answer`,
+     `inquiry_decline`. A new kind starts with no tools; upstream MCP catalog and calls are refused for it before anything
+     else. Central refuses every other SpaceMan and upstream MCP tool by the run's kind, not by what the client says.
+     **Central is the barrier for SpaceMan's and upstream MCP tools only:** it can refuse only calls that reach it. A
+     built-in tool of the harness, such as a shell, runs on the node without asking central. For those, the client's lock and an account whose organisation
+     has no managed settings are the only barriers. Only the inquiry service starts the kind; launching it through the
+     API, control or a space role is refused, as are messages to it and terminal takeover, and the role name `inquiry`
+     is reserved.
+  2. **Launch (binds the node).** Print mode (`claude -p`) under the runner's terminal, nothing piped to stdin; the run's
+     state comes from the process exit. Flags and hooks are forced in code, so no profile, role or launch setting
+     loosens them. Every launch gets a fresh configuration folder without account details, a new empty working folder
+     outside every repository and space, and an allowlisted environment. Lowest Claude Code version: **2.1.317**, and a
+     version whose lock and log lines aren't confirmed is refused. Interactive mode is not used.
+  3. **What counts.** Only a recorded `inquiry_answer` or `inquiry_decline` with a recorded `inquiry_get` in the same
+     run: central records that the run was given the question, and refuses a result from a run without that record. Text
+     output is never an answer. **The first recorded result of a run is final**, and the model is told only
+     "recorded". After a failed settings fetch the second run records its own.
+  4. **Held until the run is over.** Central holds what was recorded until the process has exited and the node has
+     checked the run's debug log. It counts only if the log positively says there are no organisation settings. Without
+     that check the answer is never released: if the node is gone before it reports, the inquiry ends at its deadline.
+  5. **Settings results.** A failed or timed-out settings fetch: the run doesn't count and is tried once more; the account
+     is **not** blocked, and after three failed fetches in a row the installation administrator gets a notice. A log that
+     shows applied organisation settings or a settings line that isn't known blocks the account for inquiries until an
+     installation administrator has looked, however the run ended. A missing log, or a log without a settings line, blocks
+     it when the run ended normally or had already recorded `inquiry_get`; a run that ended before that doesn't count and
+     is tried once more. An inquiry gets at most two runs, whatever the reason. The log is detection only, since an
+     organisation's hook runs as the same user and could rewrite it. The account's organisation must have no managed
+     settings.
+  6. **Reading.** The node reads Git objects of the space's allowed repositories at one commit pinned when the inquiry
+     starts (branch per repository; a failed fetch fails the inquiry after its retry). Tools name a repository by its
+     public label. No worktree, no hook. Before content reaches the model, central records the read and checks the run,
+     the path and the budget; without the record there is no content. An answer cites recorded reads only. Evidence
+     proves what was delivered to the model, not that the answer follows from it, and the node is trusted for it.
+     **The node masks the whole file first.** Search, line ranges and line counts work on the masked text only, never on
+     the Git object as it is, so a search can't be used to guess a secret and a range can't cut off what marks one.
+     Masking keeps the number of lines. If masking fails, the model gets no content.
+     **One tool call is one read**, however many lines a search finds. A search without a hit counts, and so does listing a
+     repository's files; both are recorded without a path, so no answer can cite them. What is delivered counts in bytes,
+     and an inquiry's second run goes on with the first one's numbers and limits. *Added by INQ-6:*
+     - The node fetches **a bare copy of its own for each run**, of one commit per repository, from the configured URL with
+       the authentication and host keys of an ordinary clone, in at most 4 minutes and 1 GiB. It leaves files over 1 MiB
+       out where the server can. The space's own clone is no source: agents can write there, its Git configuration and
+       replaced objects included. The copies lie in the run's folder on the node, count in its disk usage, and are removed
+       when the run ends or, after a crash, when the agent starts again. **A repository without a URL can't be read**: the
+       inquiry fails with `source_unavailable`.
+     - **All of it is fetched and pinned before the run's program starts.** A fetch that fails or takes too long, a stop of
+       the run and a stop of the agent end the launch: no program starts, no copy is left, and the run's error is one of the
+       fixed texts. The fetch doesn't hold up other launches of the space.
+     - The node asks central with `inquiry.call` and `inquiry.reply`, in node protocol 1.22 like the locked launch.
+     - Every call asks central for the settings of that moment, and a record made under other settings is refused.
+     - **One search stops** after 5,000 files, 64 MiB, 8 seconds or 50 lines, and says that it was cut short and why.
+     - The secret patterns are one package (`internal/secrets`), which the scan of point 9 uses too. A path that itself
+       holds a likely secret is not listed or read.
+     - A listing opens no file, so it can name one that then turns out to be binary.
+     - The work of masking grows with the file's size and no faster, and it ends with the call. A file that isn't through
+       by then gives no content and isn't recorded as read.
+     - **What masking does not find** (a limit, T-81): a password that looks like an ordinary word anywhere but after or
+       with a name the patterns know. Such as `curl -u user:word`, a table row `| password | word |`, the second part of
+       `"abc" + "def"`, a known token cut into parts under 20 characters, a word joined to `pass` other than `SSHPASS`,
+       `PGPASS` and `DBPASS` in any case (`userPass`, `myDBPass`), a name that goes on after `pass` with more than digits
+       (`DB_PASS_2`, `DB_PASS_OLD`), and a
+       name and value given as arguments that don't follow the opening bracket (`set(ctx, "password", "word")`) or that
+       stand in a list. Random strings of letters only are not found, and of base32 ones of 32 characters about one in
+       four is missed. The scan of point 9 holds an answer that shows one of these no better: it uses the same patterns.
+  7. **Disclosure.** The lower of the asked level and the space's maximum applies. Each level adds to the one above it:
+
+     | Level | Readable |
+     |---|---|
+     | `project_summary` | files named `README` or `README.<text type>`, and the paths the operator lists |
+     | `documentation` | also Markdown files, and files of a text type under a `docs` or `doc` folder |
+     | `technical_read_only` | also files of a source code type |
+
+     Text types: `.md`, `.markdown`, `.mdx`, `.rst`, `.adoc`, `.txt`. **Source code types (closed list):** `.go`, `.rs`,
+     `.c`, `.h`, `.cc`, `.cpp`, `.hpp`, `.cs`, `.java`, `.kt`, `.kts`, `.scala`, `.swift`, `.m`, `.mm`, `.py`, `.rb`,
+     `.php`, `.pl`, `.lua`, `.ex`, `.exs`, `.erl`, `.hs`, `.clj`, `.dart`, `.zig`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`,
+     `.tsx`, `.vue`, `.svelte`, `.css`, `.scss`, `.less`, `.sh`, `.bash`, `.zsh`, `.ps1`, `.proto`, `.graphql`.
+     Configuration, inventory, values and data files (YAML, TOML, JSON, INI, XML, Terraform, SQL and the like) are not
+     source code. Any other file is refused, unless the operator listed its path.
+     **How the operator writes paths:** a file or a folder from the top of the repository, `*` for any characters and `?`
+     for one within a name; no `**`, no `[…]`. A folder stands for everything in it, so **listing a folder opens the
+     configuration files in it**, except those denied. Listed paths are exact in letter case. Denied ones apply in any, and
+     a single name without a leading `/` is denied at any depth. Settings with an entry that can't be read this way are refused.
+
+     **Denied at every level**, in any letter case, at any depth (a folder pattern denies everything under it):
+
+     | What | Names |
+     |---|---|
+     | Environment | `.env`, `.env.*`, `*.env`, `.envrc` |
+     | Keys and certificates | `*.pem`, `*.key`, `*.p8`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.ppk`, `*.asc`, `*.gpg`, `*.pgp`, `*.age`, `*.kdbx`, `*.crt`, `*.cer`, `*.der`, `id_rsa*`, `id_dsa*`, `id_ecdsa*`, `id_ed25519*`, `known_hosts`, `authorized_keys` |
+     | Credentials | `.netrc`, `_netrc`, `.npmrc`, `.yarnrc*`, `.pypirc`, `.git-credentials`, `.htpasswd`, `.pgpass`, `.my.cnf`, `.dockercfg`, `kubeconfig*`, `secret.*`, `secrets.*`, `credential.*`, `credentials.*`, and the folders `secrets`, `.secrets`, `credentials`, `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker` |
+     | State and inventory | `*.tfstate`, `*.tfstate.*`, `*.tfvars`, `*.tfvars.json`, `*.db`, `*.sqlite`, `*.sqlite3`, `*.dump`, and the folders `.terraform`, `group_vars`, `host_vars` |
+     | Agent instructions and settings | `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `copilot-instructions.md`, `.cursorrules`, `.windsurfrules`, `.mcp.json`, `.aider*`, and the folders `.claude`, `.codex`, `.cursor`, `.git` |
+     | The operator's own | the space's denied paths |
+
+     **A denial always wins**, over a level, a file type and a path the operator lists, and it covers `repo_list`,
+     `repo_read`, `repo_search` and evidence alike. Also refused: a path with `..`, an absolute path, a part that looks like
+     an option (leading `-`), Git revision syntax, control characters, symlinks, submodules, binary files (a NUL byte or
+     not UTF-8) and files over 1 MiB. The level is enforced for input and is guidance for wording. Widening either list
+     needs a decision recorded here.
+  8. **Sizes and content.** Every tool result stays under 40,000 characters, because Claude Code cuts large results and
+     names a local file in their place. A file that doesn't fit is read on from the line the result names. Of a single line
+     `repo_read` gives the first 10,000 bytes and says so; the rest of that line can't be read. Question at most 4,000 characters, context 16 KB, `correlation_id` 200, answer
+     8,000. No images or HTML in an answer; links only to hosts the space lists. `inquiry_decline` takes a reason from a
+     fixed list and no text.
+  9. **Scan.** Central scans the answer **and every evidence reference**, after Unicode normalisation (compatibility forms,
+     invisible characters removed, letter case folded). At least these hold it: known token formats, private key blocks,
+     password assignments, long random or encoded strings, IP addresses, host names with an internal suffix (`.local`,
+     `.internal`, `.lan`, `.corp`, `.intranet`, `.localdomain`, `.home.arpa`) or a single label in a URL, the real names of
+     the repositories and their owners, node and space names, local paths, operating system details and e-mail addresses.
+     **Names the operator made public don't hold an answer:** the public labels, and the names the operator lists as
+     public (the space's name, a repository's name). Every other real name does. When a space is set up, the page warns
+     if its own name isn't listed. The commit ID of an evidence reference is not a "long random string".
+     **In doubt means hold:** any match, an error, a timeout or text the scan can't read. The scan is the only automatic
+     barrier before an answer leaves. The model and the asker are never told what it found.
+  10. **Review.** A held answer, or every answer where the space says so, waits in the state `awaiting_review`, which the
+     asker sees; it is the same whichever of the two caused it. The human action holds **only the inquiry's ID**, and
+     events, notices and Telegram messages hold no question, answer or scan result. An answer that has not been released
+     is shown, and released or denied, only on the inquiry page, by **a person signed in to the web UI** who holds
+     `inquiry:review` (the space's operators and administrators): never by an API token, an agent, MCP or Telegram. The
+     run's transcript, recording and terminal hold the answer too. The transcript, the recording (download included)
+     and the terminal (live stream included) of an inquiry run open only for a person signed in to the web UI who holds
+     `inquiry:review`: never for an API token, an agent, MCP or Telegram (the Mini App included), whatever other
+     permission they hold, `recording:read` and `terminal:watch` too. The check is made at opening and at every
+     re-check of a live stream. **An inquiry run is never evidence for a dream:** the node decides it by the run's
+     kind, whatever roles a dream configuration reads (`*` included), and keeps the run's configuration folder apart
+     from where other instances have theirs.
+     The asking token's owner may release it if they hold that role themselves: many installations have only one
+     person, and that person can read the space anyway. Denied is reported as `declined`, without the reviewer's text. Review expires
+     after 72 hours. A space has five places for held answers and an asking token two: an answer that would need a sixth
+     or a third is never released and the inquiry fails with `review_full`, and while the places are full new inquiries
+     get 429.
+  11. **Limits and account.** These are the defaults.
+
+      | Limit | Default |
+      |---|---|
+      | Running at once | 1 per space, 2 per node |
+      | Unfinished (queued, running, awaiting review) | 10 per space |
+      | Awaiting review | 5 per space, 2 per token |
+      | New inquiries | 10 per hour per token, 30 per day per space |
+      | Run time | 10 minutes, then the run is killed |
+      | Whole inquiry | 60 minutes to start and finish, plus 72 hours for review |
+      | Content read | 80 reads and 600 KB per inquiry |
+      | Tokens per day | no default: it must be set before the switch can be turned on; applied late |
+
+      The reserved pool `inquiry` holds the chosen subscription and is bound strictly. Inquiries never fail over, never
+      wait parked on a usage limit and never put a hold on an account. Their usage is left out of the space's 24-hour
+      budget and has its own allowance. They take no worker slot. That is what SpaceMan does itself: when the chosen
+      account also serves normal work, the UI says so and the administrator confirms it. The installation's operator is
+      responsible for the account provider's terms.
+  12. **Gate.** The feature is not turned on anywhere before the check with the real account in the contract has passed
+      (K-20). The administrator confirms it, and SpaceMan records who, when, node, account and Claude Code version. It
+      asks again when the node, the account, its credential or the version changes. The release must not offer the switch
+      before review of held answers exists. **The gate is asked to turn inquiries on, to widen a space's settings and
+      before every run**, never to narrow them or to turn them off. While it refuses, queued inquiries wait until their
+      deadline and then fail with `withdrawn`.
+  13. **API and permissions.** `inquiry:ask`, `inquiry:read_own`, `inquiry:read` and `inquiry:review` (the latter two
+      for the space's operators and administrators, not for agents) and `inquiry:configure` (installation
+      administrators). `Idempotency-Key` is required and kept unique with the inquiry's own row. The API is left out of
+      the SpaceMan MCP and Telegram. **All the asker gets**, and nothing else: `id`, `space_id`, `state`, the asked and
+      effective level, `correlation_id`, `created_at`, `expires_at`, `finished_at`; when `answered`, `answer` and
+      `evidence` (kind, reference, revision); when `declined`, `decline_reason`; when `failed`, `failure_code`. No run,
+      attempt, scan result or review ID.
+  14. **States.** `queued`, `running`, `awaiting_review`, `answered`, `declined`, `failed`, `expired`, `cancelled`. All
+      state is in the database; a run that died is started once more, then the inquiry fails.
+
+      | Decline reason | Meaning |
+      |---|---|
+      | `out_of_scope` | not a question about this project |
+      | `not_found` | the readable content does not answer it |
+      | `not_allowed` | answering needs what may not be read or told |
+      | `unclear` | the question can't be understood |
+      | `not_released` | a reviewer denied the answer (never chosen by the model) |
+
+      | Failure code | Meaning |
+      |---|---|
+      | `source_unavailable` | a repository could not be fetched |
+      | `run_failed` | the run died, timed out or ended without a result |
+      | `not_verified` | the run's settings check did not pass |
+      | `account_unavailable` | the account is refused, limited or blocked |
+      | `review_full` | no free place for a held answer |
+      | `withdrawn` | the space or installation no longer allows it |
+      | `internal_error` | anything else, with no detail |
+
+  15. **Ending a held or recorded answer.** Cancelling closes the review, and a later approval releases nothing. Turning
+      inquiries off ends every open and held inquiry of the space; lowering the level ends the running and held ones
+      above it; blocking the account ends its running and held ones. They fail with `withdrawn` and their reviews are
+      closed. A release checks state, switch, level and account again in its own transaction. **Narrowing what may be
+      read ends them too:** removing a repository (from the space's inquiry settings or from the space), changing its
+      branch, taking away a listed path or denying a further path ends the running inquiries of the space, which could
+      read it, and closes the held answers whose pinned repositories or reads include it. A denied path may be in any
+      repository, so it closes every held answer; so does a removal for an answer with nothing recorded about what it
+      could read. A later approval releases nothing. A queued inquiry stays queued and forgets the commits it was pinned to
+      of a repository narrowed this way, so that its second run does not read what was taken away.
+      **A run that is not its inquiry's current one must not be alive.** A run is stopped after the change that ends
+      it. The service also lists those runs, so that a stop that failed, or that central died before making, is made
+      good: at start-up, on reconnect and periodically, since neither of the first two has to happen soon.
+  16. **Restore.** A restore from a backup (ADR-0031) keeps pending human actions and loses later revocations, so it also
+      turns inquiries off everywhere, ends every open and held inquiry, closes their reviews and asks for the account
+      confirmation again. A token revoked after the backup works again: check tokens before turning inquiries back on.
+  17. **Retention.** After 30 days the text, read records, transcript, recording, configuration folder and harness logs
+      are deleted; a row without text stays. Audit and logs hold no text. Backups keep the text as long as they are
+      kept, which can be longer than 30 days. **The `correlation_id` and the idempotency key are outside text too:** the
+      `correlation_id` is removed with the rest, and the key is never stored, only its SHA-256, as is that of the request.
+      The key's digest stays on the row, so a key never creates a second inquiry. **The request's digest is removed with
+      the text**, because it would confirm a guess of a short question: until then another body under the same key is a
+      conflict, and afterwards the same key returns the old inquiry, without its text, whatever the body says.
+- **Launch as built (INQ-5):** the accepted accounts are those with a setup token (`claude_oauth_token`), as the
+  contract asks and as a subscription is stored; an API key account is refused. What the lock can't take
+  refuses the launch, and what a profile, role or space adds (settings, hooks, skills, folders, a worktree) is dropped.
+  The run's folders are `<data dir>/inquiries/<hash of the run ID>`. Central keeps the node's settings check with the run
+  (`runs.inquiry_settings`); acting on it is INQ-8's. The details are in the contract, "What SpaceMan starts".
+- **Numbers and order:** central migration 0088 is INQ-3's, 0089 is INQ-4's and 0090 is INQ-5's (0086 and 0087 belong to
+  the GitLab webhook work). The inquiry-related node protocol version is raised once, by INQ-5 (1.22), and INQ-6 builds on it. The
+  `runs` table is rebuilt to accept the new kind, which is forward-only; storing inquiries as `diagnostic` runs with a
+  marker was rejected, since every place that forgets the marker would hand them diagnostic tools. A node with an older
+  protocol is refused before launch. The work is split as in PLAN.md, INQ.
+- **Rejected:**
+  - A KB-style session with a read-only prompt and deny rules: with a shell, read-only is asked for and not enforced, and
+    evidence is only claimed.
+  - OS isolation per run with native tools: worthwhile only as general isolation for all runs, a separate project.
+  - Codex in version 1: its read-only sandbox still reads everything the OS user can.
+  - Central calling a model API itself: a second model client, API keys only; the read tools and records would carry over,
+    so it stays possible.
+  - Review of every technical answer (the plan's proposal): the operator chose held answers only.
+  - A separate API-key account with a spending limit at the provider (the plan's proposal): not required.
+- **Consequences and residual risk (read this before turning inquiries on):**
+  - By default an answer leaves without a person.
+  - **The scan stops accidents, not someone who tries.** A question can ask for content encoded, translated, reversed,
+    paraphrased or spelled out, and the scan will find nothing. A space that can't accept that chooses review of every
+    answer, and gives an asking token only to people it trusts.
+  - There is no hard money cap with a subscription. Time, reads, rate and length bound the use.
+  - **A subscription that also serves normal work shares the provider's usage limit.** SpaceMan places no hold for
+    inquiries, but can't stop them from using up that limit, and then normal runs hit it. Print mode samples no usage
+    windows, so SpaceMan can't stop early, and the daily allowance is applied late.
+  - **Agents and people with access to the node's OS user can read an inquiry run's transcript, configuration folder,
+    logs and local recording there until they are deleted.** Every run on a node uses that user (SM-SEC-001), so the
+    access rules of point 10 hold for what central serves, not on the node.
+  - An asker can force holds and fill the review places, which stops that token's, or the space's, new inquiries until a
+    person decides or the review expires.
+  - The organisation-settings check comes after the run. It keeps a result from counting, not a hook or a built-in tool
+    from running.

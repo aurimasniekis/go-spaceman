@@ -93,6 +93,9 @@ type Hub struct {
 	WorktreeRemoved func(ctx context.Context, nodeID string, rep proto.WorktreeRemoved)
 	// Stage receives one part of a file a run uploads, after the hub authenticated the run (ADR-0109); nil refuses uploads.
 	Stage func(ctx context.Context, p *RunPrincipal, st proto.AttachmentStage) proto.AttachmentStageAck
+	// InquiryCall answers what a node asks for an inquiry run it reads repositories for, after the hub authenticated the run
+	// (ADR-0130); nil refuses.
+	InquiryCall func(ctx context.Context, runID string, call proto.InquiryCall) (proto.InquiryReply, error)
 	// OnConnected is called (on its own goroutine) once a node's connection is set up and its leases granted.
 	OnConnected func(ctx context.Context, nodeID string)
 
@@ -985,6 +988,8 @@ func (h *Hub) handle(ctx context.Context, s *session, env proto.Envelope) error 
 		return nil
 	case proto.TypeAttachmentStage:
 		return h.attachmentStageMessage(ctx, s, env)
+	case proto.TypeInquiryCall:
+		return h.inquiryCallMessage(ctx, s, env)
 	case proto.TypeRelocationReport:
 		var rep proto.RelocationReport
 		if err := env.Decode(&rep); err != nil {
@@ -1352,6 +1357,11 @@ func (h *Hub) materialize(ctx context.Context, c db.NodeCommand, nodeID string, 
 	var p proto.LaunchPayload
 	if err := json.Unmarshal([]byte(c.PayloadJson), &p); err != nil {
 		return msg, fmt.Errorf("%w: %w", errBadPayload, err)
+	}
+	// An older agent would start an inquiry as an ordinary run, with the harness's own tools (ADR-0130).
+	if p.Kind == proto.KindInquiry && minor < proto.MinorInquiry {
+		return msg, fmt.Errorf("%w: inquiry runs need the locked launch of protocol minor %d; the node negotiated %d: upgrade its agent",
+			ErrNodeTooOld, proto.MinorInquiry, minor)
 	}
 	// An older agent would ignore the settings and run without the rules they add, deny rules included.
 	if len(p.ClaudeSettings) > 0 && minor < proto.MinorClaudeSettings {

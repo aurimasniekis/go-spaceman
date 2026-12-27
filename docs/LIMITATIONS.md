@@ -337,8 +337,7 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   quota board and the all-exhausted 429 of a real `harbor-pilot serve --demo` (v0.1.6 and v0.1.4, 2026-11-14), with a
   scripted node and harness. TRACEABILITY's real-evidence column for SM-RUN-004..006 stays empty until a live limit
   is observed (K-16).
-- **Not verified with real accounts (K-16):** `--resume` of a real parked session, and `--resume` under a different
-  real claude.ai account (failover; only different tokens against a fake API were tried); how a real `--resume` fails
+- **Not verified with real accounts (K-16):** `--resume` of a real parked session; how a real `--resume` fails
   when its session is missing; the `seven_day_opus` and `seven_day_sonnet` kinds; whether Claude Code reports an
   `error` status when a turn ends at its limit (the node scans on idle, error and end, so detection doesn't depend on
   it).
@@ -366,10 +365,10 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
 - **KB support and dreamer runs aren't parked**; their schedulers start them again when needed.
 
 ### Account switching and pools (ADR-0090)
-- **No real two-account evidence.** A move to another claude.ai account, its `--resume` under that account, the
-  `oauthAccount` change, whether the status line shows the new account's windows, and whether the `StopFailure` hook
-  and the notification fire as documented at a real limit are all unverified. Everything is simulated: a fake
-  harness, a fake API, a scripted node and a fake clock.
+- **Little real two-account evidence (K-17).** Resuming a session under another real subscription account has been
+  seen to work in production. A move to another account, the `oauthAccount` change, whether the status line shows the
+  new account's windows, and whether the `StopFailure` hook and the notification fire as documented at a real limit are
+  all unverified: these are simulated, with a fake harness, a fake API, a scripted node and a fake clock.
 - **Headroom gate is simulated only.** With `usage_limit_min_headroom_percent` above 0, a new run (a launch, a resume of a
   parked run or a switch's resume) skips an account whose known window leaves less than that share free, and waits for the
   pool's earliest reset (at most an hour: usage older than an hour no longer counts). It reads the status-line windows of

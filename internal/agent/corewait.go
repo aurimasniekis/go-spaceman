@@ -37,10 +37,7 @@ func (a *Agent) awaitCore(ctx context.Context, limit time.Duration, op func() er
 
 // pauseForCore waits coreRetry; false when ctx ended or the agent drains, so nothing should be tried again.
 func (a *Agent) pauseForCore(ctx context.Context) bool {
-	a.bgMu.Lock()
-	stopping := a.stopping
-	a.bgMu.Unlock()
-	if stopping {
+	if a.draining() {
 		return false
 	}
 	select {
