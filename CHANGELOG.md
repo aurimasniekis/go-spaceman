@@ -56,6 +56,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   between the two restores (operator page on relocation).
 - **The "Newer work is probably on …" alert can be dismissed** once the work is copied (space page, or
   `spaceman space relocate dismiss-newer-work`); no folder is touched.
+- **The API text of `release-relocation`** no longer says that `relocation_id` is required for a move that a restore ended.
 
 ### Added
 
