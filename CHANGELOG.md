@@ -60,8 +60,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   and copies every run: about a second at the size most installations have, and in tests with 100,000 runs 12 seconds on a
   normally loaded machine and 127 seconds on a heavily loaded one. It needs free disk space for a copy of the table, and
   central refuses to start the migration, with nothing changed, when there is too little. **Before you roll back:**
-  central also applies 0090 and 0095 and each node's journal applies 0013, all forward-only. An older central refuses a database
-  at 95 and an older agent does not start on a journal at 13, also when only the node is rolled back. Restore the
+  central also applies 0090, 0095 and 0096 and each node's journal applies 0013, all forward-only. An older central refuses a database
+  at 96 and an older agent does not start on a journal at 13, also when only the node is rolled back. Restore the
   snapshot written before the upgrade: central's `pre-migrate-*.db`, and the agent's in
   `<data_dir>/journal/backups/` ([Upgrade and rollback](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/upgrade.md)). Nodes have the locked launch such
   runs need (node protocol 1.22): Claude Code 2.1.317 or 2.1.358 without built-in tools, with fixed settings, its own
