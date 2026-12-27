@@ -90,6 +90,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **Hardening: nothing of a launch that never started stays on the node.** When the node agent stops in the middle of a
+  launch, ending the run afterwards also removes its secrets file and, for an inquiry, its folders.
 - **A mistyped `workflows` entry of a wait shows.** The wait's row and timeout message name the finished runs of the
   commit that match no entry, and a bare file name such as `ci.yml` is refused.
 - **Inbox reads stay fast at many items.** A list or count filtered by correlation ID, and a token's own-item counts, no

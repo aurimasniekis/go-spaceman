@@ -263,6 +263,8 @@ type Agent struct {
 	// beforeFailWrite and beforeAdoptObserve, when set, run in a launch between its abandoned check and the lock
 	// that guards the write (a failure) or the observe (an adoption) (tests).
 	beforeFailWrite, beforeAdoptObserve func()
+	// atStep, when set (tests), runs at a launch's steps before its program is started, so a test can stop it there.
+	atStep func(step string)
 	// beforeEnsureGuard runs in a launch before it takes the guard lock; onRunEndHooks runs at the start of runEndHooks.
 	// Test hooks.
 	beforeEnsureGuard func()
