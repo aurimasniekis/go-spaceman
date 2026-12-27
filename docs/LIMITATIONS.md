@@ -543,6 +543,9 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
 - **The destination gets a keyed repository's key at Prepare.** For a repository with a SpaceMan SSH key, the
   relocation's destination receives the key in Prepare, before the lease moves, so the destination of a cancelled or
   failed relocation has held the key in memory. Nothing is stored on that node.
+- **After a restore, central knows where a space was last only from the nodes.** The space page names another node with newer
+  work once that node has connected with an agent from v0.1.34 on that still has its journal and the folder. Central compares lease
+  generations, not files, and moves nothing by itself. Spaces created after the backup are unknown to it.
 - **Native sessions are not carried.** Runs on the destination start fresh harness sessions (project continuity only).
 - **Without the source, only central's copies.** The unavailable-source flow restores acknowledged memory, the
   space's configured repositories that have a URL and the repositories the operator lists; everything else on the

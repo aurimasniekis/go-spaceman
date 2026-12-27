@@ -135,10 +135,8 @@ stateDiagram-v2
    also when it is archived or already moving away again. Asking again after it came back deletes only the copy under
    `retained/`, also when the node's journal was restored from an older snapshot. The audit log says why a folder was kept.
 
-   After central was restored from a backup, it may not know of moves made after that backup. For a relocation that
-   finished before the restore, a release therefore asks only for the copy under `retained/`. A folder that was never moved
-   aside stays and is reported as `kept`: look into it on the node, because it may hold newer work, before you delete
-   anything. Then **Ask the node again** clears the entry.
+   After a restore of central a release deletes less: see
+   [After central was restored from a backup](#after-central-was-restored-from-a-backup).
 
 Use **Run precheck** in the dialog (or `precheck: true`) to see the inspection before deciding. A precheck changes
 nothing.
@@ -152,6 +150,24 @@ nothing else: an older folder of the space stays. A node agent before v0.1.34 ca
 keeps the folder; the next move there puts it aside, or delete it by hand. Don't change anything in the source folder
 while a relocation runs: work added after the check may not be carried, and is deleted with the folder when you chose to
 delete it.
+
+## After central was restored from a backup
+
+Central doesn't know what happened after the backup was taken: a space may have moved on, or come back, since.
+
+- **A relocation that was in progress in the backup is ended** by the restore: it is `cancelled` with the reason "ended by a
+  restore". The space stays on the node it has in the backup, paused. Reports that the nodes still send for the move count for
+  nothing, and nothing is deleted on either node, whichever recovery you had chosen. You can start a new relocation at once.
+- The space page lists that relocation with the folders on **both** nodes. Look into them before you delete anything: either may
+  hold the newest work. **I looked into them: clear this entry** (`POST …/relocation/release` with its `relocation_id`) only
+  removes the entry.
+- **Newer work is probably on …** on the space page (`newer_node_id` in the API) names another node that had the space after the
+  backup was taken. Push or copy what you need from the folder there before you resume the space. A relocation to that node
+  doesn't use the folder: it puts it aside under `retained/`. Central knows this from what the nodes report when they connect,
+  so not while that node is offline or has an agent before v0.1.34.
+- **For a relocation that was started before the restore and is finished**, a release asks only for the copy under `retained/`. A
+  folder that was never moved aside stays and is reported as `kept`: look into it on the node, because it may hold newer work,
+  before you delete anything. Then **Ask the node again** clears the entry.
 
 ## When the source node is unavailable
 

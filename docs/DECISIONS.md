@@ -1304,6 +1304,7 @@
   | `done`, source release | a release that failed (`unreachable`) can be asked for again, also when later relocations exist | not possible | same command | sent again until its outcome is reported |
   | `done`, first release (`retain_source`, `delete_source`), the space came back to the source since | asked again: only the copy under `retained/` is touched, a missing one is done (`deleted`) | not possible | same command | not sent again: withdrawn and recorded as `kept` |
   | `done`, end of the retention (`delete_retained`), the space came back to the source since | asked again: only the copy under `retained/` is touched | not possible | same command | sent again: only that copy is touched, a missing one is done |
+  | any step before `done`, central restored from a backup of that moment | not possible: the restore ended it (`cancelled`, source state `kept`) and a new relocation can start at once | already ended; a release of it only clears the entry | stays ended | late reports count for nothing; neither node is sent anything |
   | `cancelled` or `failed`, discard | recorded in the audit log; the copy stays and the next prepare puts it aside | – | same command; files left on central are swept at start | sent again until its outcome is reported |
 
   - **`recovery`** differs only where the source folder is concerned: with `delete` every retry goes back to the check, so
@@ -1335,9 +1336,25 @@
     fails when its journal was restored from a snapshot taken before the space left (it then records the older generation),
     so central, which knows that the space came back, does not ask for the folders in place at all.
   - A restore of central loses that knowledge when the space came back after the backup, and a node journal restored from
-    before the first move would then prove the wrong thing too. So for a relocation that finished before the last applied
-    restore, central asks only for `delete_retained`, and withdraws an open release of a folder in place. A source that
-    was never moved aside is recorded as `kept`, not `deleted`; asking again for a `kept` one clears it.
+    before the first move would then prove the wrong thing too. So for a relocation that was started before the last applied
+    restore, central asks only for `delete_retained`, also when it finalizes one, and withdraws an open release of a folder in
+    place. The start counts, not the end: the end may be a late report. A source that was never moved aside is recorded as
+    `kept`, not `deleted`; asking again for a `kept` one clears it.
+  - **A restore ends every relocation that was in progress in the backup**, in the restore's own transaction (ADR-0031). The nodes
+    send the reports of their last week again on every connect, so such a relocation went on after the restore: the
+    destination's old report of its prepare finished it, the space was assigned to the old copy, and with `delete` the source
+    folder went with everything that was done there since. Now it is `cancelled` with the reason "ended by a restore", the space
+    stays on the node it has in the backup, and no discard is sent: the "prepared" copy may be where the space lived on. Both
+    nodes keep their folders. `cancelled` with the source state `kept` marks this case; the space page lists it until an
+    administrator clears the entry, which sends nothing to a node. A state of its own was rejected: it would have to be added to
+    every place that asks whether a relocation has ended, for a difference that only that entry shows.
+  - **Where the newer work is.** A node's hello names the highest lease generation it ever had of each space whose folder it still
+    has (`last_leases`, optional, from the journal of migration 0016). The restore records each space's generation in the
+    backup (migration 0098, `restored_spaces`). A generation above that and below the restore's step of 1,000,000 was granted
+    after the backup and before the restore; the highest one is where the space was last. When that is not the space's node, the
+    space says so (`newer_node_id`, and an alert on its page). Central decides nothing from it: a person looks first. It
+    doesn't know this while that node is offline, has an older agent, or lost its journal, nor for a space created after the
+    backup. The note ends when the folder is gone from the node, or a relocation carried it or put it aside.
   - The three actions are new names: agents before v0.1.34 can't prove anything and refuse them, so their source folder stays in
     place (`unreachable`) until it is released after an upgrade or the next prepare moves it aside. The alternative, sending them
     the old actions as long as the space was not back, was rejected: nothing on such a node checks it. A release that an older
@@ -1370,6 +1387,9 @@
     `TestEarlierReleaseSparesSpaceThatCameBack` (archived and moving away, `retain` and `delete`),
     `TestRelocationRetryAfterExport`, `TestRelocationCancelKeepsOlderDestinationFolder`,
     `TestRelocationResumesAfterCentralRestart`, `TestRelocationResumesAfterNodeRestart`. No real older agent was run.
+    For a restore: `internal/app` `TestRestoreDuringRelocation` (a real backup at every step, restored after the space moved on),
+    `internal/fleet` `TestRestoreEndsRelocationInProgress`, `TestFinalizeAfterRestoreKeepsTheSource`,
+    `TestNewerNodeAfterRestore`, `TestNewerNodeGoneAfterRelocation`; `internal/agent` `TestLastLeases`.
 
 ### ADR-0038 — Cross-space requests: two-sided grants, destination-owned execution, disclosure on the reply (security-relevant change)
 - **Status:** Accepted, 2026-11-03 (M4-06).

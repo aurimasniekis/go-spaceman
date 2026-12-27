@@ -210,6 +210,7 @@ flowchart LR
   R --> C["queued node commands cancelled, run credentials revoked"]
   R --> S["subscriptions replay from the oldest stored delivery"]
   R --> W["webhook sources disabled"]
+  R --> M["relocations in progress ended, folders kept"]
   R --> A["approvals with uses left revoked; pending ones kept"]
 ```
 
@@ -226,6 +227,10 @@ flowchart LR
 - **GitLab webhook sources** are all **disabled**: a restore can bring back a revoked grant or a dropped secret. An
   installation administrator reviews and enables each one, as [GitLab webhooks](/operators/gitlab#back-up-and-restore)
   describes. Their subscriptions are not replayed, since there is no stream to replay from.
+- **Relocations** that were in progress are **ended** (`cancelled`, "ended by a restore"), because the move may have finished
+  after the backup, and the space may even have come back. Each space stays on the node it has in the backup, late reports
+  of the move change nothing, and no node is told to delete anything. You can start a new relocation at once, but look into
+  the folders first ([below](#after-a-restore-also)).
 - **Human actions** are kept as they were, open ones included.
 - **Approvals.** Pending approvals stay pending with their human actions. An approval's approver and expiry are checked
   again before every use, so a person who lost the permission, or an approval past its validity, never authorizes an
@@ -250,6 +255,11 @@ and how many spaces are still paused. Check each space and its node, then **resu
   installation administrator has reviewed and enabled it, because grants revoked and secrets dropped after the backup are
   back. Events accepted after the backup are lost; resend them from GitLab. Webhook subscriptions are not reset: they have
   no stream to replay, and their waiting events are in the database.
+- **Spaces that moved around the time of the backup.** Before you resume a space, open its page. If another node had the space
+  after the backup was taken, the page names it as soon as that node has reconnected: the newest work is probably there, so
+  push or copy what you need first. Central can't know this while that node is offline or runs an agent before v0.1.34. A
+  relocation that the restore ended is listed with the folders on both nodes; look into them before you delete anything, then
+  clear the entry. See [Relocating a space](/operators/relocation#after-central-was-restored-from-a-backup).
 - Memory that nodes synced after the backup is offered again by the nodes and fast-forwards central's history.
 
 ## Key recovery

@@ -36,11 +36,16 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   folder of an earlier relocation deletes only the retained copy, and the space page says to look into a kept folder
   before deleting it, because central may not know that the space came back. A move
   whose node agent restarted during a step no longer hangs: central sends the step again, and an export made again
-  replaces the files of the first. Migration 0097
-  rebuilds the table of relocations and is forward-only: an older central refuses a database at 97. Node journal
+  replaces the files of the first. Migrations 0097
+  (rebuilds the table of relocations) and 0098 are forward-only: an older central refuses a database at 98. Node journal
   migration 0016 is forward-only too: going back to an older agent means restoring its journal snapshot. A worktree renamed by hand is
   no longer called a folder of a repository outside the space, and a repository's own worktrees stay its own when its
   status check fails. Upgrade the central server and the node agents.
+- **A restore of central ends the relocations that were in progress in the backup.** Such a move went on after the restore: an
+  old report of the destination finished it, the space was assigned to an old copy, and the source folder with newer work
+  could be deleted. The relocation is now cancelled with the reason "ended by a restore", the space stays on its node, both
+  nodes keep their folders, and a new relocation can start at once. The space page lists the folders to look into, and names
+  the other node when that one had the space after the backup was taken (`newer_node_id`; it needs the upgraded node agent).
 - **A refused worktree says what blocks it.** For a deleted worktree the reason names a leftover lock file, a split
   index, other unknown state, or the folder that keeps SpaceMan from being sure; the settings of a sparse checkout no
   longer block. A worktree folder with files but no `.git` file is said to be that, by the launch and by the removal. What
