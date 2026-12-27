@@ -86,7 +86,7 @@ func (w *waitFx) process(sub *Subscription, id, subject string, data []byte, o O
 
 func (w *waitFx) fact(kind, key string) (db.EventFact, bool) {
 	w.t.Helper()
-	f, err := w.s.R().GetEventFact(w.ctx, db.GetEventFactParams{SpaceID: "spc_a", Kind: kind, Repository: testRepository, ObjectKey: key})
+	f, err := w.s.R().GetEventFact(w.ctx, db.GetEventFactParams{SpaceID: "spc_a", Kind: kind, Repository: testRepository, ObjectKey: key, Source: ""})
 	if err != nil {
 		return f, false
 	}

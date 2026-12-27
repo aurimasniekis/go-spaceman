@@ -61,6 +61,9 @@ func RenderResult(w *Wait) (subject, body string) {
 	if o.PullRequest != nil {
 		line("- %s", seenText(*o.PullRequest))
 	}
+	if o.MergeRequest != nil {
+		line("- %s", seenText(*o.MergeRequest))
+	}
 	if e := o.Event; e != nil {
 		line("- Subscription %s, subject %s, event %s, received %s", code(e.Subscription), code(e.Subject), code(e.EventID), stamp(e.ReceivedAt))
 	}
@@ -68,7 +71,7 @@ func RenderResult(w *Wait) (subject, body string) {
 		line("Answered at once from what SpaceMan had already received.")
 	}
 	if len(o.Subscriptions) > 0 {
-		line("Subscriptions: %s", codes(o.Subscriptions))
+		line("Subscriptions: %s", Codes(o.Subscriptions))
 	}
 	for _, f := range o.Failing {
 		t := "Not delivering: subscription " + code(f.Subscription)
@@ -84,7 +87,7 @@ func RenderResult(w *Wait) (subject, body string) {
 		line("%s", t)
 	}
 	if len(o.Paused) > 0 {
-		line("Paused: the space is paused, and %s deliver nothing while it is.", codes(o.Paused))
+		line("Paused: the space is paused, and %s deliver nothing while it is.", Codes(o.Paused))
 	}
 	if o.Reason != "" && w.State != StateTimedOut {
 		line("Why: %s", o.Reason)
@@ -119,6 +122,9 @@ func outcomeText(w *Wait) string {
 		if o.Reason != "" {
 			s += ". " + o.Reason
 		}
+		if len(o.Unlisted) > 0 {
+			s += " Seen, but not in your list: " + Codes(o.Unlisted) + "."
+		}
 		return s
 	case StateUncovered:
 		return "uncovered — no subscription of the space delivers these events any more"
@@ -139,6 +145,15 @@ func waitedFor(w *Wait) string {
 		return s
 	}
 	parts := []string{m.Kind + " on " + m.Repository}
+	if m.MergeRequest != 0 {
+		parts = append(parts, "merge request !"+itoa(m.MergeRequest))
+	}
+	if m.PipelineID != 0 {
+		parts = append(parts, "pipeline "+itoa(m.PipelineID))
+	}
+	if m.Source != "" {
+		parts = append(parts, "source "+code(m.Source))
+	}
 	if m.HeadSHA != "" {
 		parts = append(parts, "commit "+m.HeadSHA)
 	}
@@ -149,7 +164,7 @@ func waitedFor(w *Wait) string {
 		parts = append(parts, "pull request #"+itoa(m.PullRequest))
 	}
 	if len(m.Workflows) > 0 {
-		parts = append(parts, "workflows "+codes(m.Workflows))
+		parts = append(parts, "workflows "+Codes(m.Workflows))
 	}
 	if m.App != "" {
 		parts = append(parts, "app "+code(m.App))
@@ -190,6 +205,14 @@ func seenText(s Seen) string {
 		t = "pull request #" + s.ObjectID + ": " + enumText(s.PRState)
 	case KindPullRequestReview:
 		t = "review " + s.ObjectID + ": " + enumText(s.Conclusion)
+	case KindGitLabPipeline:
+		t = "pipeline " + s.ObjectID
+		if s.Name != "" {
+			t += " (" + code(s.Name) + ")"
+		}
+		t += ": " + enumText(s.Conclusion)
+	case KindGitLabMergeRequest:
+		t = "merge request !" + s.ObjectID + ": " + enumText(s.PRState)
 	default:
 		t = s.Kind + " " + s.ObjectID
 	}
@@ -218,6 +241,9 @@ func inboxItems(o Outcome) []string {
 	if o.PullRequest != nil {
 		add(o.PullRequest.InboxItemID)
 	}
+	if o.MergeRequest != nil {
+		add(o.MergeRequest.InboxItemID)
+	}
 	if o.Event != nil {
 		add(o.Event.InboxItemID)
 	}
@@ -235,10 +261,10 @@ func contains(l []string, s string) bool {
 
 // githubEnums are the conclusion, pull request and review states GitHub documents. They appear as plain words; a value
 // outside them (a payload GitHub did not shape, or a new one) is a one-line code span like any other free text.
-var githubEnums = []string{"success", "failure", "neutral", "cancelled", "skipped", "timed_out", "action_required", "stale", "startup_failure",
+var githubEnums = []string{"success", "failure", "neutral", "cancelled", "skipped", "timed_out", "action_required", "stale", "startup_failure", "failed", "canceled",
 	"open", "closed", "merged", "approved", "changes_requested", "commented", "dismissed", "pending"}
 
-// enumText shows a state or conclusion copied from a payload: plain when it is one of GitHub's, quoted otherwise.
+// enumText shows a state or conclusion copied from a payload: plain when it is one of GitHub's or GitLab's, quoted otherwise.
 func enumText(s string) string {
 	if s == "" || slices.Contains(githubEnums, s) {
 		return orDash(s)
@@ -261,7 +287,8 @@ func code(s string) string {
 	return "`" + truncate(s, maxText) + "`"
 }
 
-func codes(l []string) string {
+// Codes shows untrusted texts as a list of code spans.
+func Codes(l []string) string {
 	out := make([]string, len(l))
 	for i, s := range l {
 		out[i] = code(s)

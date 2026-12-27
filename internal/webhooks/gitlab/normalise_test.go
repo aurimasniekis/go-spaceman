@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -674,6 +675,24 @@ func TestFailedJobs(t *testing.T) {
 	ev = normalise(t, edited(t, "pipeline", func(v map[string]any) { v["builds"] = []any{} }))
 	if got := at(filtered(t, ev), "payload.failed_jobs"); got != nil {
 		t.Errorf("failed_jobs = %v without a failed job", got)
+	}
+}
+
+// The highest job ID orders the events of a retried pipeline, the jobs that are not kept included.
+func TestLatestJobID(t *testing.T) {
+	ev := normalise(t, edited(t, "pipeline", func(v map[string]any) {
+		jobs := make([]any, maxJobs+1)
+		for i := range jobs {
+			jobs[i] = map[string]any{"id": i + 1}
+		}
+		v["builds"], v["bridges"] = jobs, []any{map[string]any{"id": 4}}
+	}))
+	if got := fmt.Sprint(at(filtered(t, ev), "payload.latest_job_id")); got != strconv.Itoa(maxJobs+1) {
+		t.Errorf("latest_job_id = %s", got)
+	}
+	ev = normalise(t, edited(t, "pipeline", func(v map[string]any) { v["builds"], v["bridges"] = []any{}, nil }))
+	if got := at(filtered(t, ev), "payload.latest_job_id"); got != nil {
+		t.Errorf("latest_job_id = %v without jobs", got)
 	}
 }
 

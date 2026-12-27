@@ -318,7 +318,7 @@ export interface paths {
         };
         /**
          * What needs a person
-         * @description One summary of pending human actions, blocked and failed tasks, quarantined events, runs in unknown or failed states, parked runs, open account limits, failed account switches, incoming cross-space requests, budgets near their limit, attachment storage near its quota, disconnected nodes, outbound dead letters, failing backups and storage problems. Each category is included only where you may read it. `items` names the newest of each kind (at most 20 per kind, counts in `item_counts`). Parked runs, account limits, failed switches and incoming requests are not part of `total`. Harbor Pilot budget state is not included yet. Computed on request (no network I/O, one query per category, twelve at most); clients refresh it when the change feed reports a change.
+         * @description One summary of pending human actions, blocked and failed tasks, quarantined events, runs in unknown or failed states, parked runs, open account limits, failed account switches, incoming cross-space requests, budgets near their limit, attachment storage near its quota, disconnected nodes, outbound dead letters, failing backups, storage problems and, for installation administrators, webhook sources that fail, are silent or lose events. Each category is included only where you may read it. `items` names the newest of each kind (at most 20 per kind, counts in `item_counts`). Parked runs, account limits, failed switches and incoming requests are not part of `total`. Harbor Pilot budget state is not included yet. Computed on request (no network I/O, one query per category, fourteen at most); clients refresh it when the change feed reports a change.
          */
         get: operations["get-attention"];
         put?: never;
@@ -6026,6 +6026,8 @@ export interface components {
              * @description Items that need a person; does not include parked runs, account limits, failed account switches or incoming cross-space requests
              */
             total: number;
+            /** @description Webhook sources that fail, are silent or lose events, one row per source and cause (installation administrators only) */
+            webhooks?: components["schemas"]["AttentionWebhook"][];
         };
         AttentionBackups: {
             /** Format: date-time */
@@ -6174,6 +6176,20 @@ export interface components {
             space_id: string;
             /** @enum {string} */
             type: "task" | "run" | "subscription" | "space_usage" | "space_budget" | "xspace_request";
+        };
+        AttentionWebhook: {
+            /**
+             * @description failing: its latest requests were all refused or failed (counted since central started); silent: it used to send and has not for 7 days; losing: events were given up over a budget in the last 24 hours
+             * @enum {string}
+             */
+            cause: "failing" | "silent" | "losing";
+            name: string;
+            /**
+             * Format: date-time
+             * @description failing: the first failure of the run; silent: the last event; losing: the first loss of the last 24 hours
+             */
+            since: string;
+            source_id: string;
         };
         AuditGap: {
             /** Format: int64 */
@@ -7839,12 +7855,17 @@ export interface components {
             head_sha?: string;
             kind: string;
             /** Format: int64 */
+            merge_request?: number;
+            /** Format: int64 */
             min_attempt?: number;
+            /** Format: int64 */
+            pipeline_id?: number;
             /** Format: int64 */
             pull_request?: number;
             repository?: string;
             /** Format: int64 */
             run_id?: number;
+            source?: string;
             subject?: string;
             workflows?: string[];
         };
@@ -7856,20 +7877,26 @@ export interface components {
             expected?: number;
             failing?: components["schemas"]["EventwaitsSourceIssue"][];
             lookback?: boolean;
+            merge_request?: components["schemas"]["EventwaitsSeen"];
             paused?: string[];
             pull_request?: components["schemas"]["EventwaitsSeen"];
             reason?: string;
             result?: string;
             runs?: components["schemas"]["EventwaitsSeen"][];
             subscriptions?: string[];
+            unlisted?: string[];
         };
         EventwaitsProgress: {
             entries?: {
                 [key: string]: components["schemas"]["EventwaitsSeen"];
             };
+            finished?: {
+                [key: string]: number;
+            };
             paths?: {
                 [key: string]: string[];
             };
+            unlisted?: string[];
         };
         EventwaitsSeen: {
             /** Format: int64 */
@@ -7887,6 +7914,7 @@ export interface components {
             pull_requests?: number[];
             /** Format: int64 */
             received_at?: number;
+            source?: string;
             status?: string;
             subscription_id?: string;
         };

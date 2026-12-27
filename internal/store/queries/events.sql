@@ -72,7 +72,8 @@ SELECT * FROM event_subscriptions ORDER BY space_id, name;
 SELECT * FROM event_subscriptions WHERE template_id = ? AND follow = 'latest';
 
 -- name: UpdateEventSubscription :execrows
-UPDATE event_subscriptions SET name = sqlc.arg(name), template_version_id = sqlc.arg(template_version_id), follow = sqlc.arg(follow),
+UPDATE event_subscriptions SET name = sqlc.arg(name), template_id = sqlc.arg(template_id), template_version_id = sqlc.arg(template_version_id),
+  follow = sqlc.arg(follow),
   custom_json = sqlc.arg(custom_json), vars_json = sqlc.arg(vars_json), effective_subject = sqlc.arg(effective_subject), enabled = sqlc.arg(enabled),
   cursor_generation = sqlc.arg(cursor_generation), start_policy = sqlc.arg(start_policy), start_time = sqlc.arg(start_time),
   start_seq = sqlc.arg(start_seq), replay = sqlc.arg(replay), while_paused = sqlc.arg(while_paused),

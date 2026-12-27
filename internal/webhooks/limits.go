@@ -118,6 +118,10 @@ type source struct {
 	swept    time.Time
 	accepted window
 	results  map[metrics.WebhookResult]ResultCount
+	// streak counts the failed requests since the last one that succeeded, streakSince is the first of them and streakLast
+	// the latest.
+	streak                  int
+	streakSince, streakLast time.Time
 }
 
 // sources holds the counters of every known source. A request for an unknown hook ID never gets here.
@@ -286,8 +290,42 @@ func (s *sources) accept(id string, now time.Time) bool {
 func (s *sources) count(id string, r metrics.WebhookResult, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	results := s.get(id).results
-	results[r] = ResultCount{Count: results[r].Count + 1, Last: now}
+	src := s.get(id)
+	src.results[r] = ResultCount{Count: src.results[r].Count + 1, Last: now}
+	switch r {
+	case metrics.WebhookStored, metrics.WebhookRepeat, metrics.WebhookUnsupported, metrics.WebhookNoProject:
+		src.streak = 0
+	case metrics.WebhookInactive: // a disabled source is not failing
+	case metrics.WebhookBadMethod: // GitLab only posts: a browser or a crawler found the address
+	default:
+		if src.streak == 0 || now.Sub(src.streakLast) >= failingFor {
+			src.streak, src.streakSince = 0, now
+		}
+		src.streak++
+		src.streakLast = now
+	}
+}
+
+// failingAfter is how many requests in a row must fail before a source counts as failing; GitLab disables a webhook
+// that keeps failing.
+const failingAfter = 5
+
+// failingFor is how long a source counts as failing after its latest failed request: on a quiet source nothing else would
+// show that the cause is gone, and anyone who knows the address can send requests that fail.
+const failingFor = 24 * time.Hour
+
+// allFailing returns the sources whose latest requests all failed, the latest of them within failingFor, with the first
+// failure of the run.
+func (s *sources) allFailing(now time.Time) map[string]time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]time.Time{}
+	for id, src := range s.m {
+		if src.streak >= failingAfter && now.Sub(src.streakLast) < failingFor {
+			out[id] = src.streakSince
+		}
+	}
+	return out
 }
 
 func (s *sources) results(id string) map[metrics.WebhookResult]ResultCount {

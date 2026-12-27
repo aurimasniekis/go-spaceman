@@ -330,6 +330,7 @@ type EventFact struct {
 	Repository     string
 	Kind           string
 	ObjectKey      string
+	Source         string
 	HeadSha        string
 	Name           string
 	Path           string
@@ -337,6 +338,7 @@ type EventFact struct {
 	Status         string
 	Conclusion     string
 	Attempt        int64
+	StateAt        int64
 	PrState        string
 	HtmlUrl        string
 	SubscriptionID string
@@ -470,6 +472,7 @@ type EventWait struct {
 type EventWaitCoverage struct {
 	SpaceID        string
 	SubscriptionID string
+	Source         string
 	Repository     string
 	SeenAt         int64
 }

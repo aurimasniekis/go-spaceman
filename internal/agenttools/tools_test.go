@@ -147,6 +147,13 @@ func TestInboxAndTasks(t *testing.T) {
 	if len(page.Items) != 1 || page.Items[0].Title != "Finding" {
 		t.Fatalf("list %+v", page)
 	}
+	must(t, f.call(f.wrk, "spaceman_inbox_add", map[string]any{"title": "Ordered", "correlation_id": "order-1"}, nil))
+	for id, n := range map[string]int{"order-1": 1, "order": 0} {
+		must(t, f.call(f.wrk, "spaceman_inbox_list", map[string]any{"correlation_id": id}, &page))
+		if len(page.Items) != n {
+			t.Fatalf("correlation %s: %+v", id, page)
+		}
+	}
 	var got inbox.Item
 	must(t, f.call(f.diag, "spaceman_inbox_get", map[string]any{"item_id": item.ID}, &got))
 	must(t, f.call(f.ctrl, "spaceman_inbox_set_status", map[string]any{"view": "full", "item_id": item.ID, "status": "deferred", "defer_hours": 2, "reason": "later"}, &got))

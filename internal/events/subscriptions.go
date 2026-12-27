@@ -532,7 +532,7 @@ func (svc *Service) UpdateSubscription(ctx context.Context, actor audit.Actor, s
 		if err := checkScope(ctx, tx.Q, spaceID, scope, ingestOwn); err != nil {
 			return err
 		}
-		if _, err := tx.Q.UpdateEventSubscription(ctx, db.UpdateEventSubscriptionParams{Name: name, TemplateVersionID: verID, Follow: follow, CustomJson: custom,
+		if _, err := tx.Q.UpdateEventSubscription(ctx, db.UpdateEventSubscriptionParams{Name: name, TemplateID: templateID, TemplateVersionID: verID, Follow: follow, CustomJson: custom,
 			VarsJson: mustJSON(b.Vars), EffectiveSubject: b.Subject, Enabled: b2i(in.Enabled), CursorGeneration: gen, StartPolicy: policy, StartTime: st,
 			StartSeq: ss, Replay: replay, WhilePaused: whilePaused, IngestOwn: b2i(ingestOwn), IngestOwnScope: scope, Now: tx.NowMicros(), ID: id, Version: version}); err != nil {
 			if isUnique(err) {

@@ -23,6 +23,7 @@ var (
 func (a *App) inboxCmd() *cobra.Command {
 	return group("inbox", "A space's inbox: list, show, add and triage items (--space)", nil,
 		a.cmd(opts{use: "list", short: "Inbox items, newest first", op: "list-inbox", alias: []string{"ls"}, scoped: true, paged: true,
+			long: "Inbox items, newest first, one page at a time, with the number of items per status. With --all every page is printed, and no counts.",
 			query: []qflag{qs("status", "status", "only items with this status (new, in_progress, deferred, rejected, done)"),
 				qs("correlation-id", "correlation_id", "only items with exactly this correlation ID; counts follow it (empty: no filter)"), limitFlag()},
 			view: view{items: "items", cols: inboxCols, empty: "The inbox is empty."}}),

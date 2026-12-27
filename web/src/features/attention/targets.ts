@@ -36,6 +36,13 @@ export const KIND_LABELS: Record<AttentionItem['kind'], string> = {
   budget_notice: 'Budget', run_parked: 'Parked run', account_limit: 'Account limit', account_switch_failed: 'Account switch failed', xspace_request: 'Cross-space request',
 }
 
+/** What is wrong with a webhook source, followed by since when. */
+export const WEBHOOK_CAUSES: Record<NonNullable<Attention['webhooks']>[number]['cause'], string> = {
+  failing: 'keeps failing: every request refused or failed since',
+  silent: 'is silent: its last event came on',
+  losing: 'is losing events to a budget, first on',
+}
+
 /** What the filters keep: a space ID and/or an item kind; empty means all. */
 export type Filters = { space?: string; kind?: string }
 
