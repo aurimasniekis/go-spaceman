@@ -2,7 +2,10 @@ package agent
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -11,6 +14,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/obs"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
+	"github.com/aurimasniekis/go-spaceman/internal/runner"
 )
 
 // What an inquiry run leaves on a node holds its inquiry's text: the run's folder (the configuration folder with the
@@ -95,31 +99,78 @@ func (a *Agent) handleInquiryDiscard(ctx context.Context, c proto.Command) {
 		a.ack(ctx, c, proto.AckRejected, "bad inquiry discard payload")
 		return
 	}
-	a.ack(ctx, c, proto.AckAccepted, "")
+	if _, running := a.discarding.LoadOrStore(c.CommandID, true); running {
+		return // a re-send while the first one still works
+	}
 	ctx = context.WithoutCancel(ctx)
+	// Answered only at the end: central keeps the command, and sends it again, until everything is gone.
 	a.goTrack(func() {
+		defer a.discarding.Delete(c.CommandID)
+		failed := false
 		for _, id := range p.RunIDs {
-			if ids.Valid(ids.Run, id) { // the ID becomes a path below
-				a.discardInquiry(ctx, id, c.SpaceID)
+			if !ids.Valid(ids.Run, id) { // the ID becomes a path below
+				continue
+			}
+			if err := a.discardInquiry(ctx, id, c.SpaceID); err != nil {
+				a.log.Warn("inquiry discard", slog.String(obs.FieldRunID, id), obs.Err(err))
+				failed = true
 			}
 		}
+		if failed {
+			a.ack(ctx, c, proto.AckRejected, proto.RefusedDiscardFailed)
+			return
+		}
 		a.j.commandDone(ctx, c.CommandID, "done", "")
+		a.ack(ctx, c, proto.AckAccepted, "")
 	})
 }
 
-// discardInquiry ends an inquiry run of the space if it still runs and deletes its folders and its recording.
-func (a *Agent) discardInquiry(ctx context.Context, runID, spaceID string) {
-	if r, err := a.j.getRun(ctx, runID); err == nil {
-		if r.SpaceID != spaceID || r.Kind != proto.KindInquiry {
-			return
-		}
-		if !ended(r.State) {
-			a.stop(ctx, runID, "kill", 0, "the space was deleted")
+// discardInquiry ends an inquiry run of the space if it still runs and deletes its folders and its recording. It fails
+// when something is left, or may be written again by a program that did not end.
+func (a *Agent) discardInquiry(ctx context.Context, runID, spaceID string) error {
+	r, err := a.j.getRun(ctx, runID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return err
+	case r.SpaceID != spaceID || r.Kind != proto.KindInquiry:
+		return nil
+	case !ended(r.State):
+		a.stop(ctx, runID, "kill", 0, "the space was deleted")
+		if err := a.programEnded(ctx, runID); err != nil {
+			return err // its folders stay: removing them under a live program would not last
 		}
 	}
 	a.removeInquirySources(runID)
 	a.discardRecording(runID)
 	if err := os.RemoveAll(a.inquiryRoot(runID)); err != nil {
-		a.log.Warn("inquiry folder removal", slog.String(obs.FieldRunID, runID), obs.Err(err))
+		return err
 	}
+	for _, p := range []string{a.inquiryRoot(runID), a.inquirySources(runID), a.RecordingDir(runID)} {
+		if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
+			return errors.New("a folder of the run is left")
+		}
+	}
+	return nil
+}
+
+// programEnded reports nil once a stopped run's program is known to have ended: a stop can return before that.
+func (a *Agent) programEnded(ctx context.Context, runID string) error {
+	r, err := a.j.getRun(ctx, runID)
+	if err != nil || ended(r.State) {
+		return err
+	}
+	if r.TerminalID == "" {
+		return errors.New("the run's program may still be starting")
+	}
+	p, err := a.getCore(ctx, r.TerminalID)
+	switch {
+	case errors.Is(err, runner.ErrNotFound):
+		return nil
+	case err != nil:
+		return err
+	case p.State != runner.StateFinished:
+		return errors.New("the run's program did not end")
+	}
+	return nil
 }

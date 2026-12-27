@@ -10908,6 +10908,9 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
      **Names the operator made public don't hold an answer:** the public labels, and the names the operator lists as
      public (the space's name, a repository's name). Every other real name does. When a space is set up, the page warns
      if its own name isn't listed. The commit ID of an evidence reference is not a "long random string".
+     **A character that shows nothing holds it too** (controls aside: format characters, variation selectors, fillers,
+     tags and the blank Braille pattern), since it can carry text past the person who reads; an emoji's own variation
+     selector and the joiner between two emoji don't. The inquiry page names each of them.
      **In doubt means hold:** any match, an error, a timeout or text the scan can't read. The scan is the only automatic
      barrier before an answer leaves. The model and the asker are never told what it found.
   10. **Review.** A held answer, or every answer where the space says so, waits in the state `awaiting_review`, which the
@@ -11099,8 +11102,9 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   - A node deletes a run's folder, the harness's MCP logs under its `home` included, and the run's recording 30 days
     after they were last written, at its start and hourly. It needs neither central nor its journal for that.
   - Deleting a space queues `inquiry.discard` for each node that ran its inquiries. The command needs no lease and no new
-    protocol version: only a node of 1.22 ran an inquiry. A node that never connects again deletes by its own period,
-    as long as its agent runs.
+    protocol version: only a node of 1.22 ran an inquiry. The node answers it only when everything is gone: a removal
+    that fails, or a program that did not end, is reported, the folders stay and central sends the command again. A
+    node that never connects again deletes by its own period, as long as its agent runs.
   - A space export lists inquiries **without their text** (question, context, `correlation_id`, answer, evidence, scan
     result): an export is open to API tokens and would keep a copy past the period.
 - **Launch as built (INQ-5):** the accepted accounts are those with a setup token (`claude_oauth_token`), as the

@@ -129,6 +129,10 @@ const CmdInquiryDiscard = "inquiry.discard"
 // InquiryDiscardMax bounds the runs one command names.
 const InquiryDiscardMax = 500
 
+// RefusedDiscardFailed is the reason of a node that could not delete everything inquiry.discard names: central keeps
+// the command and sends it again.
+const RefusedDiscardFailed = "discard_failed"
+
 // InquiryDiscardPayload is the body of inquiry.discard.
 type InquiryDiscardPayload struct {
 	RunIDs []string `json:"run_ids"`

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,6 +11,8 @@ import (
 
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
+	"github.com/aurimasniekis/go-spaceman/internal/runner"
+	"github.com/aurimasniekis/go-spaceman/internal/runner/runnertest"
 )
 
 // left makes what an inquiry run leaves: the MCP log under its home, its transcript and its recording.
@@ -107,5 +110,73 @@ func TestInquiryDiscard(t *testing.T) {
 	}
 	if r := getRun(t, a, run); !ended(r.State) {
 		t.Errorf("the run is %s", r.State)
+	}
+}
+
+// stuckRunner is a core whose kill fails.
+type stuckRunner struct{ *runnertest.Fake }
+
+func (stuckRunner) Kill(context.Context, string) (*runner.Process, error) {
+	return nil, errors.New("no")
+}
+
+// SM-INQ-020: a discard that leaves something is not reported as done, so that central sends it again. A program that
+// could not be killed keeps its folders.
+func TestInquiryDiscardFails(t *testing.T) {
+	for name, stuck := range map[string]bool{"removal": false, "kill": true} {
+		t.Run(name, func(t *testing.T) {
+			a := restartableAgent(t, t.TempDir())
+			f := runnertest.New()
+			a.o.Runner = f
+			space, run := ids.New(ids.Space), ids.New(ids.Run)
+			folder, _ := left(t, a, run, 0)
+			journal(t, a, run, space, proto.RunExited)
+			locked := filepath.Join(folder, "config")
+			if stuck {
+				p, err := f.Start(context.Background(), runner.Spec{Name: RunName(run), Argv: []string{"/bin/true"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				r := getRun(t, a, run)
+				r.State, r.TerminalID = proto.RunRunning, p.ID
+				if err := a.j.updateRun(context.Background(), r); err != nil {
+					t.Fatal(err)
+				}
+				a.o.Runner = stuckRunner{f}
+			} else {
+				if os.Geteuid() == 0 {
+					t.Skip("root removes anything")
+				}
+				if err := os.Chmod(locked, 0o500); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+			}
+			payload, _ := json.Marshal(proto.InquiryDiscardPayload{RunIDs: []string{run}})
+			c := proto.Command{CommandID: ids.New(ids.Command), Kind: proto.CmdInquiryDiscard, SpaceID: space, Generation: 1, IdempotencyKey: "inquiry-discard:" + run, Payload: payload}
+			state := func() (s string) {
+				t.Helper()
+				if err := a.j.s.ReadDB().QueryRow(`SELECT state FROM commands WHERE id = ?`, c.CommandID).Scan(&s); err != nil {
+					t.Fatal(err)
+				}
+				return s
+			}
+			a.command(context.Background(), c)
+			a.bg.Wait()
+			if got := state(); got == "done" || !there(folder) {
+				t.Fatalf("command %s, folder kept %v", got, there(folder))
+			}
+			// The re-send finishes once the cause is gone.
+			if stuck {
+				a.o.Runner = f
+			} else if err := os.Chmod(locked, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			a.command(context.Background(), c)
+			a.bg.Wait()
+			if got := state(); got != "done" || there(folder) {
+				t.Fatalf("after the re-send: command %s, folder kept %v", got, there(folder))
+			}
+		})
 	}
 }

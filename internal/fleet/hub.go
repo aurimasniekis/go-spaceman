@@ -358,6 +358,8 @@ type session struct {
 	tools chan struct{}
 	// disk bounds this node's disk.usage handling (ADR-0121): one report in flight, one pending, a minimum gap between accepted reports.
 	disk diskGate
+	// discardRetry is true while a re-send after a failed inquiry.discard pends.
+	discardRetry atomic.Bool
 	// pruning is true while an instance.prune_check of this node is answered: one at a time (ADR-0126).
 	pruning atomic.Bool
 	// memory serializes this node's memory syncs (git runs outside any transaction, one at a time per node).
@@ -811,6 +813,11 @@ func (h *Hub) handle(ctx context.Context, s *session, env proto.Envelope) error 
 		}
 		cmd, _ := svc.s.R().GetNodeCommand(ctx, a.CommandID)
 		svc.opts.Metrics.NodeCommand(metrics.CommandType(cmd.Kind), metrics.CommandResult(a.Result))
+		if cmd.Kind == proto.CmdInquiryDiscard && a.Result == proto.AckRejected && a.Reason == proto.RefusedDiscardFailed && cmd.NodeID == s.nodeID {
+			// Text of a deleted space is still on the node: the command stays undelivered and goes again.
+			h.retryDiscard(s)
+			return nil
+		}
 		if proto.IsRelocation(cmd.Kind) && a.Result == proto.AckRejected && cmd.NodeID == s.nodeID {
 			h.spawn(func() { svc.relocationRejected(context.WithoutCancel(ctx), a.CommandID, truncate(a.Reason, 300)) })
 		}
@@ -1217,6 +1224,20 @@ func (h *Hub) credentialLoop(ctx context.Context, s *session) {
 // transient reason (a failed read, secrets that could not be resolved): the pass is repeated on its own instead of
 // waiting for the next kick, which may never come.
 var dispatchRetryFirst, dispatchRetryMax = 250 * time.Millisecond, 30 * time.Second
+
+// discardRetryAfter is how long after a failed inquiry.discard the node's commands are sent again.
+var discardRetryAfter = time.Minute
+
+// retryDiscard wakes the session's dispatch loop later. One retry pends at a time, however many commands failed.
+func (h *Hub) retryDiscard(s *session) {
+	s.log.Warn("the node could not delete what inquiries left; asking again")
+	if s.discardRetry.CompareAndSwap(false, true) {
+		time.AfterFunc(discardRetryAfter, func() {
+			s.discardRetry.Store(false)
+			s.wake()
+		})
+	}
+}
 
 // dispatchLoop delivers undelivered commands whenever kicked. Delivery is at-least-once: a command stays "sent"
 // until acknowledged and is re-sent on the next connection; the node acknowledges repeats as duplicates.

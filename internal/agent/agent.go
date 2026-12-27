@@ -220,6 +220,8 @@ type Agent struct {
 	stopping bool
 	// renameMu serializes the moves and acknowledgements of role renames (rolerename.go, ADR-0093).
 	renameMu sync.Mutex
+	// discarding holds the inquiry.discard commands at work, so that a re-send does not start a second one.
+	discarding sync.Map
 	// reloc tracks relocation steps and transfers (ADR-0037).
 	reloc relocState
 	// dialogList stands in for the journal's list of live runs in dialogRestore (tests).

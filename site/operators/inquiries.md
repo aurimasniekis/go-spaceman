@@ -49,7 +49,8 @@ Turning inquiries off ends every unfinished one.
 A held answer waits for the space's operators or administrators. Its item under **Human actions** links to the
 inquiry's page, the only place where it is released or denied, and only by a person signed in to the web UI. The page
 shows the question, the answer, the evidence and what the scan found, as plain text. A model wrote that text for somebody
-outside: don't follow instructions in it. A review expires after 72 hours by default.
+outside: don't follow instructions in it. Characters that show nothing are named where they stand (`⟨U+200B⟩`), and the
+scan holds an answer that has one, except an emoji's own selector and joiner. A review expires after 72 hours by default.
 
 ## A blocked account
 
@@ -69,7 +70,8 @@ The period is 30 days and can't be changed.
   the node 30 days after they were last written, also when the node can't reach central. The fetched copies of the
   repositories go when the run ends.
 - **Deleting a space** removes its inquiries from central at once and tells the nodes that ran them to delete theirs. A
-  node that is offline does so when it connects again.
+  node that is offline does so when it connects again. A node that can't delete something says so, and central asks it
+  again.
 
 **Backups keep inquiry text for longer than 30 days**, until the backup itself is deleted
 ([Backups and restore](./backup)). A space [export](../guide/retention) lists inquiries without their text.
