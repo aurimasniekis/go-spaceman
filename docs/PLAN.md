@@ -196,22 +196,14 @@ From the design review of ADR-0130, for the work packages that take them:
   days. Decided by INQ-3 (ADR-0130 point 17): `correlation_id` is removed, of the key only a digest is kept, and the
   request's digest is removed with the text.
 
-What INQ-3 (`internal/inquiries`) leaves to later work packages. INQ-5 to INQ-10 have
-done theirs, as ADR-0130 records; whatever is missing fails closed:
-- INQ-11: before saving a further denied path, tell the administrator how many held answers it closes.
-- INQ-12: the retention period as a setting (the default is 30 days), and whether text removal waits, like other
-  retention, until a restore is acknowledged.
+What INQ-3 (`internal/inquiries`) leaves to later work packages. INQ-5 to INQ-12 have
+done theirs, as ADR-0130 records; whatever is missing fails closed. INQ-12 did not make the retention period a setting:
+it is fixed at 30 days, and text removal does not wait for a restore to be acknowledged.
 - INQ-4: the transcript, recording (download included) and terminal (live stream included) of an inquiry run open only
   for a signed-in web session with `inquiry:review`, checked at opening and at the live stream's re-check; never for an
   API token, an agent, MCP or Telegram (SM-INQ-015). With a test.
 - INQ-4: no dream takes an inquiry run as evidence, decided by run kind on the node, also with transcript roles `*`; the
   run's configuration folder is not where other instances have theirs (SM-INQ-019). With a test.
-- INQ-12: retention and the deletion of a space also remove `<data dir>/inquiries/<hash>` on the node, the MCP logs under
-  its `home` folder included. Nothing removes these folders yet, except when a launch fails before its program starts.
-- INQ-11: say, before saving, that a repository without a URL (clone policy manual) can't be read by inquiries, and show
-  how paths are written (ADR-0130 point 7).
-- INQ-12: the operator page says that backups keep inquiry text beyond 30 days, and that the scan stops accidents, not
-  someone who tries.
 - Open from INQ-8: whether one retry (`CLAUDE_CODE_MAX_RETRIES=1`) is enough for real runs is known only after the checks of
   K-20.
 
@@ -227,8 +219,8 @@ done theirs, as ADR-0130 records; whatever is missing fails closed:
 | INQ-8 | Scheduler, limits, account, recovery, the gate | SM-INQ-008, SM-INQ-009, SM-INQ-017, SM-INQ-018, SM-INQ-021, SM-INQ-024 | implemented and tested (simulated): central runs inquiries; nothing checked with a real account (K-20) |
 | INQ-9 | Public API and permissions | SM-INQ-001, SM-INQ-002, SM-INQ-016, SM-INQ-023 | implemented and tested (simulated): API, permissions and CLI |
 | INQ-10 | Review by a person: the operations and the human action (the page is INQ-11's) | SM-INQ-015, SM-INQ-023 | implemented and tested (simulated) |
-| INQ-11 | Web UI | SM-INQ-022 | todo |
-| INQ-12 | Retention, export, user documentation | SM-INQ-020 | todo |
+| INQ-11 | Web UI | SM-INQ-022 | implemented and tested (simulated): the pages with component tests and an e2e case for CI |
+| INQ-12 | Retention, export, user documentation | SM-INQ-020 | implemented and tested (simulated) |
 | INQ-13 | Terraform provider: inquiry settings (optional) | SM-INQ-001 | todo |
 
 ### FS — Fair sharing of a node's worker slots (operator decision 2026-12-27; ADR-0131, Proposed)

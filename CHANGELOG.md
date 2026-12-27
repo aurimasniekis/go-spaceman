@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **Pages for read-only inquiries (ADR-0130).** A space lists its inquiries, shows a held answer with what the scan found
+  for release or denial, and lets installation administrators set it up and confirm its account. A held answer's human
+  action links to its page. The list of the API tells who asked to a web session only.
+- **What an inquiry leaves is deleted after 30 days (ADR-0130, security-relevant).** Central deletes the transcript and
+  recording of an inquiry run, a node the run's folders and recording, also while it can't reach central. Deleting a
+  space deletes its inquiries on the nodes too. A space export lists inquiries without their text. Guides for operators
+  and integrators.
 - **Attention notice for webhook sources (ADR-0129).** Installation administrators see a GitLab webhook source that keeps
   failing, is silent although it used to send, or loses events to a budget, once per source and cause, until the cause is
   gone. `GET /attention` has a new section `webhooks`. Migration 0092.

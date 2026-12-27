@@ -10772,9 +10772,9 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
 
 ### ADR-0130 — Read-only inquiries from outside run as their own run kind with no shell, file or network tool (security-relevant change)
 
-- **Status:** Accepted, 2026-12-27 (operator answers and control's decisions). Partly implemented: INQ-3 to
-  INQ-10, so a space can be asked over the API and the CLI once an installation administrator has confirmed its account
-  and turned it on. The pages (INQ-11) and the deletion of a run's files after 30 days (INQ-12) are missing. Requirements SM-INQ-001…024, threats T-78…T-89.
+- **Status:** Accepted, 2026-12-27 (operator answers and control's decisions). Implemented: INQ-3 to
+  INQ-12. A space is asked over the API and the CLI once an installation administrator has confirmed its account and
+  turned it on. Requirements SM-INQ-001…024, threats T-78…T-89.
 - **Security-relevant because:** someone outside the team gets to put text in front of a model, and what it answers leaves
   the installation, by default without a person looking at it.
 - **Context:** integrators want to ask a space about a project and get an answer with evidence. A space folder is no
@@ -11067,6 +11067,7 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
     when enough of the counted inquiries have left the window. It is coarse on purpose: an exact time would show when a
     single inquiry was asked, for the daily limit another asker's too. Where no time is known (full places, the daily
     tokens) it is 60 seconds.
+  - The rolling daily count itself still shows a moment to somebody who polls all day; accepted.
   - An inquiry that failed with `review_full` has no `expires_at`.
   - The `Idempotency-Key` (1 to 200 bytes) is kept with the inquiry and not by the general helper, which stores the response.
     The same request again answers 200 with the same inquiry, another request 409.
@@ -11085,6 +11086,23 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   - Whatever ends the inquiry first closes the action: cancelling, turning off, narrowing, removing a repository, a restore.
     Its expiry ends the inquiry, and the other way round.
   - If the space can take no further human action, the inquiry fails with `review_full`; nothing is released unseen.
+- **Pages as built (INQ-11):** a space has an Inquiries page (operators and administrators): the list, an inquiry's page,
+  where a held answer is released or denied, and, for installation administrators, the settings with the account.
+  Outside text is shown as plain text only, never as Markdown, HTML or a link, and control and format characters are
+  named, so none reorders what a reviewer reads. The human action of a held answer links to the page and offers no
+  decision of its own. The list tells who asked only to a web session.
+- **Deletion as built (INQ-12):**
+  - The period is 30 days, **not a setting**: the node deletes on its own and would have to learn another one.
+  - The inquiry's text is removed as before, by central's inquiry loop, also while a restore is not acknowledged.
+  - The daily retention pass deletes central's transcript and recording of an inquiry run that ended 30 days ago,
+    whatever the space keeps. A transcript that a node delivers later goes with the next pass.
+  - A node deletes a run's folder, the harness's MCP logs under its `home` included, and the run's recording 30 days
+    after they were last written, at its start and hourly. It needs neither central nor its journal for that.
+  - Deleting a space queues `inquiry.discard` for each node that ran its inquiries. The command needs no lease and no new
+    protocol version: only a node of 1.22 ran an inquiry. A node that never connects again deletes by its own period,
+    as long as its agent runs.
+  - A space export lists inquiries **without their text** (question, context, `correlation_id`, answer, evidence, scan
+    result): an export is open to API tokens and would keep a copy past the period.
 - **Launch as built (INQ-5):** the accepted accounts are those with a setup token (`claude_oauth_token`), as the
   contract asks and as a subscription is stored; an API key account is refused. What the lock can't take
   refuses the launch, and what a profile, role or space adds (settings, hooks, skills, folders, a worktree) is dropped.
