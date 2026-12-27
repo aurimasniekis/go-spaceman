@@ -15,6 +15,8 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/eventbus"
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
+	"github.com/aurimasniekis/go-spaceman/internal/obs/metrics"
+	"github.com/aurimasniekis/go-spaceman/internal/obs/metrics/metricstest"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 )
 
@@ -302,6 +304,52 @@ func TestSlotMissedHold(t *testing.T) {
 	f.refusedFor("spc_b")
 	f.places("-", "waits control", "-")
 	f.tolds("spc_a: The worker slot held for this space until 09:10 UTC was not used")
+}
+
+// SM-LIMIT-011: what a space could start on a full node leaves out the slots of others, and the metrics count requests,
+// waiting time and unused holds.
+func TestSlotNodeFreeAndMetrics(t *testing.T) {
+	f := newSlotFx(t)
+	m := metrics.New()
+	f.svc.Metrics = m
+	a := []string{f.run("spc_a", "worker"), f.run("spc_a", "worker"), f.run("spc_a", "worker"), f.run("spc_a", "worker")}
+	free := func(space string, want int64) {
+		t.Helper()
+		if got, capped, err := f.svc.NodeFree(f.ctx, space, "nod_1"); err != nil || !capped || got != want {
+			t.Fatalf("free for %s: %d capped %v err %v, want %d", space, got, capped, err, want)
+		}
+	}
+	value := func(name string, want float64, labels ...string) {
+		t.Helper()
+		if got := metricstest.Value(t, m, "spaceman_"+name, labels...); got != want {
+			t.Fatalf("%s %v = %v, want %v", name, labels, got, want)
+		}
+	}
+	f.refusedFor("spc_b")
+	f.endRun(a[0])
+	free("spc_b", 1)
+	free("spc_a", 0) // the slot is B's turn, before a hold says so
+	free("spc_c", 0)
+	f.pass()
+	free("spc_b", 1)
+	free("spc_c", 0)
+	value("node_slot_requests", 1)
+	// The hold runs out: a miss, five unused minutes, and the slot is anybody's.
+	f.clk.Advance(5 * time.Minute)
+	free("spc_c", 1)
+	f.pass()
+	value("node_slot_requests_ended_total", 1, "outcome", "missed")
+	value("node_slot_unused_hold_seconds_total", 300)
+	free("spc_c", 1)
+	f.starts("spc_c")
+	f.refusedFor("spc_b")
+	f.clk.Advance(10 * time.Minute)
+	f.endRun(a[1])
+	f.pass()
+	f.starts("spc_b")
+	value("node_slot_requests_ended_total", 1, "outcome", "used")
+	value("node_slot_wait_seconds", 1)
+	value("node_slot_unused_hold_seconds_total", 300)
 }
 
 // A request nothing came of ends after 24 hours, and control is told.

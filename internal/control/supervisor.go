@@ -46,9 +46,9 @@ type Supervisor struct {
 	Async bool
 	// Watchdog nudges a stalled control (ADR-0099); nil: none (NewWatchdog sets it).
 	Watchdog *Watchdog
-	// NodeFree returns how many more worker and diagnostic runs a node takes, and whether it has a capacity at all
-	// (limits.Service.NodeFree). Nil: the watchdog counts only the space's own limit.
-	NodeFree func(ctx context.Context, nodeID string) (free int64, capped bool, err error)
+	// NodeFree returns how many more worker and diagnostic runs a space could start on its node now, and whether the node
+	// has a capacity at all (limits.Service.NodeFree). Nil: the watchdog counts only the space's own limit.
+	NodeFree func(ctx context.Context, spaceID, nodeID string) (free int64, capped bool, err error)
 
 	lifecycle
 }

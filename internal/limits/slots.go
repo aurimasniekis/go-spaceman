@@ -14,6 +14,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
+	"github.com/aurimasniekis/go-spaceman/internal/obs/metrics"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 )
@@ -58,6 +59,9 @@ func (svc *Service) WakeSlots() {
 // NextSlots is when the node_slots job is next due: zero while no space waits for a slot.
 func (svc *Service) NextSlots(ctx context.Context) (time.Time, error) {
 	r, err := svc.s.R().NextNodeSlotRequest(ctx)
+	if err == nil {
+		svc.Metrics.NodeSlotRequests(r.Requests)
+	}
 	if err != nil || r.Requests == 0 {
 		return time.Time{}, err
 	}
@@ -125,8 +129,11 @@ func (svc *Service) SlotsDue(ctx context.Context) (int, error) {
 
 // nodeSlots are the worker slots of one node as one write transaction sees them.
 type nodeSlots struct {
-	svc      *Service
+	svc *Service
+	// tx is the write transaction; nil for a view, which only reads.
 	tx       *store.Tx
+	q        *db.Queries
+	now      time.Time
 	nodeID   string
 	capacity int64 // 0: the node has no known capacity, so nothing is dealt
 	draining bool
@@ -149,18 +156,6 @@ type slotCaller struct {
 }
 
 func (svc *Service) loadSlots(ctx context.Context, tx *store.Tx, nodeID string) (*nodeSlots, error) {
-	n := &nodeSlots{svc: svc, tx: tx, nodeID: nodeID, reserved: map[string]int{}, parked: map[string][]string{}}
-	node, err := tx.Q.GetNode(ctx, nodeID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return n, nil
-	} else if err != nil {
-		return nil, err
-	}
-	n.draining = node.DrainMode != ""
-	n.capacity = node.Capacity
-	if node.CapacityOverride.Valid {
-		n.capacity = node.CapacityOverride.Int64
-	}
 	// Nobody could use a hold while central was down: the ones open at its start get their full time again.
 	svc.slots.mu.Lock()
 	renewed := svc.slots.renewed
@@ -175,37 +170,60 @@ func (svc *Service) loadSlots(ctx context.Context, tx *store.Tx, nodeID string) 
 			svc.slots.mu.Unlock()
 		})
 	}
-	if n.runs, err = tx.Q.ListLiveWorkRunsOnNode(ctx, nodeID); err != nil {
+	n, err := svc.readSlots(ctx, tx.Q, tx.Now, nodeID)
+	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.Q.ListNodeSlotRequests(ctx, nodeID)
+	n.tx = tx
+	svc.slots.mu.Lock()
+	defer svc.slots.mu.Unlock()
+	for _, m := range n.moves {
+		if ends := fromMicros(m.Since).Add(fleet.MoveKeepsSlot); svc.slots.moveEnds.IsZero() || ends.Before(svc.slots.moveEnds) {
+			svc.slots.moveEnds = ends
+		}
+	}
+	return n, nil
+}
+
+// readSlots reads what the deal of one node depends on. It writes nothing.
+func (svc *Service) readSlots(ctx context.Context, q *db.Queries, now time.Time, nodeID string) (*nodeSlots, error) {
+	n := &nodeSlots{svc: svc, q: q, now: now, nodeID: nodeID, reserved: map[string]int{}, parked: map[string][]string{}}
+	node, err := q.GetNode(ctx, nodeID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return n, nil
+	} else if err != nil {
+		return nil, err
+	}
+	n.draining = node.DrainMode != ""
+	n.capacity = node.Capacity
+	if node.CapacityOverride.Valid {
+		n.capacity = node.CapacityOverride.Int64
+	}
+	if n.runs, err = q.ListLiveWorkRunsOnNode(ctx, nodeID); err != nil {
+		return nil, err
+	}
+	rows, err := q.ListNodeSlotRequests(ctx, nodeID)
 	if err != nil {
 		return nil, err
 	}
 	for i := range rows {
 		n.requests = append(n.requests, &rows[i])
 	}
-	moves, err := tx.Q.ListNodeSlotMoves(ctx, db.ListNodeSlotMovesParams{NodeID: nodeID, After: tx.Now.Add(-fleet.MoveKeepsSlot).UnixMicro()})
+	moves, err := q.ListNodeSlotMoves(ctx, db.ListNodeSlotMovesParams{NodeID: nodeID, After: now.Add(-fleet.MoveKeepsSlot).UnixMicro()})
 	if err != nil {
 		return nil, err
 	}
 	for _, m := range moves {
 		n.moves = append(n.moves, slotClaim{ID: m.ID, Space: m.SpaceID, Since: m.Since})
-		ends := fromMicros(m.Since).Add(fleet.MoveKeepsSlot)
-		svc.slots.mu.Lock()
-		if svc.slots.moveEnds.IsZero() || ends.Before(svc.slots.moveEnds) {
-			svc.slots.moveEnds = ends
-		}
-		svc.slots.mu.Unlock()
 	}
-	waits, err := tx.Q.ListNodeFullWaits(ctx, nodeID)
+	waits, err := q.ListNodeFullWaits(ctx, nodeID)
 	if err != nil {
 		return nil, err
 	}
 	for _, w := range waits {
 		n.parked[w.SpaceID] = append(n.parked[w.SpaceID], w.ID)
 	}
-	res, err := tx.Q.ListNodeSlotReservations(ctx, nodeID)
+	res, err := q.ListNodeSlotReservations(ctx, nodeID)
 	if err != nil {
 		return nil, err
 	}
@@ -246,29 +264,46 @@ func (n *nodeSlots) save(ctx context.Context, r *db.ListNodeSlotRequestsRow) err
 		HoldUntil: r.HoldUntil, HoldWaitID: r.HoldWaitID, SpaceID: r.SpaceID})
 }
 
-func (n *nodeSlots) end(ctx context.Context, r *db.ListNodeSlotRequestsRow) error {
+func (n *nodeSlots) end(ctx context.Context, r *db.ListNodeSlotRequestsRow, outcome metrics.SlotOutcome) error {
 	n.changed++
+	n.tx.AfterCommit(func() { n.svc.Metrics.NodeSlotRequestEnded(outcome) })
 	n.requests = slices.DeleteFunc(n.requests, func(o *db.ListNodeSlotRequestsRow) bool { return o.SpaceID == r.SpaceID })
 	return n.tx.Q.DeleteNodeSlotRequest(ctx, r.SpaceID)
+}
+
+// over says whether a request's time is over, with the outcome it is counted by ("": it isn't) and what control is told.
+func (n *nodeSlots) over(r *db.ListNodeSlotRequestsRow) (outcome metrics.SlotOutcome, why string) {
+	now := n.now.UnixMicro()
+	switch {
+	case r.SpaceState == "archived" || r.ControlAsked == 0 && len(n.parked[r.SpaceID]) == 0:
+		return metrics.SlotRemoved, ""
+	case r.HoldUntil.Valid && r.HoldUntil.Int64 <= now:
+		return metrics.SlotMissed, fmt.Sprintf("The worker slot held for this space until %s was not used and went on.", slotTime(r.HoldUntil.Int64))
+	case !r.HoldUntil.Valid && r.Since+slotRequestMax.Microseconds() <= now:
+		return metrics.SlotExpired, "No worker slot came free for this space in 24 hours."
+	}
+	return "", ""
+}
+
+// countUnused counts how long the request's open hold has kept a slot that nobody used, once the change commits.
+func (n *nodeSlots) countUnused(r *db.ListNodeSlotRequestsRow) {
+	held := min(max(n.now.Sub(fromMicros(r.HoldUntil.Int64).Add(-slotHoldFor)), 0), slotHoldFor)
+	n.tx.AfterCommit(func() { n.svc.Metrics.NodeSlotUnusedHold(held) })
 }
 
 // endOver ends the requests whose time is over: nobody of the space waits any more, its hold ran out unused (one miss
 // ends the request, decision 4), or no slot came free in 24 hours. Control is told when it had asked itself, unless it is
 // the caller, which learns the outcome from its launch. A parked run that missed its hold asks again at its next retry.
 func (n *nodeSlots) endOver(ctx context.Context, c slotCaller) error {
-	now := n.tx.NowMicros()
 	for _, r := range slices.Clone(n.requests) {
-		var why string
-		switch {
-		case r.SpaceState == "archived" || r.ControlAsked == 0 && len(n.parked[r.SpaceID]) == 0:
-		case r.HoldUntil.Valid && r.HoldUntil.Int64 <= now:
-			why = fmt.Sprintf("The worker slot held for this space until %s was not used and went on.", slotTime(r.HoldUntil.Int64))
-		case !r.HoldUntil.Valid && r.Since+slotRequestMax.Microseconds() <= now:
-			why = "No worker slot came free for this space in 24 hours."
-		default:
+		outcome, why := n.over(r)
+		if outcome == "" {
 			continue
 		}
-		if err := n.end(ctx, r); err != nil {
+		if r.HoldUntil.Valid {
+			n.countUnused(r)
+		}
+		if err := n.end(ctx, r, outcome); err != nil {
 			return err
 		}
 		if why == "" || r.ControlAsked == 0 || c.control && c.space == r.SpaceID {
@@ -298,6 +333,32 @@ func (n *nodeSlots) deal(ctx context.Context, c slotCaller) (slotDeal, error) {
 	if n.isMove(c.waitID) {
 		caller = ""
 	}
+	d, err := n.plan(ctx, caller, true)
+	if err != nil {
+		return d, err
+	}
+	for _, r := range n.requests {
+		if r.SpaceID == caller {
+			continue
+		}
+		switch held := r.HoldUntil.Valid; {
+		case d.Holds[r.SpaceID] && !held:
+			err = n.hold(ctx, r)
+		case d.Holds[r.SpaceID]:
+			err = n.passOn(ctx, r)
+		case held:
+			err = n.takeBack(ctx, r)
+		}
+		if err != nil {
+			return d, err
+		}
+	}
+	return d, nil
+}
+
+// plan is the deal as things stand, with caller (a space, or "") among the waiting; it stores nothing. waiting false
+// leaves the waiting spaces out: what the moves, the open holds and the reservations keep.
+func (n *nodeSlots) plan(ctx context.Context, caller string, waiting bool) (slotDeal, error) {
 	st := slotState{Capacity: int(n.capacity), Live: map[string]int{}, Moves: n.moves, Reserved: n.reserved}
 	if n.capacity <= 0 {
 		st.Capacity = slotsUncapped
@@ -332,10 +393,12 @@ func (n *nodeSlots) deal(ctx context.Context, c slotCaller) (slotDeal, error) {
 		claim.Since = r.HoldUntil.Int64
 		st.Holds = append(st.Holds, claim)
 	}
-	if caller != "" && n.request(caller) == nil {
-		st.Waiting = append(st.Waiting, slotClaim{Space: caller, Since: n.tx.NowMicros()})
+	if !waiting {
+		st.Waiting = nil
+	} else if caller != "" && n.request(caller) == nil {
+		st.Waiting = append(st.Waiting, slotClaim{Space: caller, Since: n.now.UnixMicro()})
 	}
-	d, err := dealSlots(st, func(space string) (bool, error) {
+	return dealSlots(st, func(space string) (bool, error) {
 		if space == caller {
 			return true, nil // checked before
 		}
@@ -343,33 +406,13 @@ func (n *nodeSlots) deal(ctx context.Context, c slotCaller) (slotDeal, error) {
 			return false, err
 		}
 		// Reading a budget means reading 24 hours of usage, so it comes last, for the space about to get the slot only.
-		v, err := n.svc.For(ctx, n.tx.Q, space)
+		v, err := n.svc.For(ctx, n.q, space)
 		if err != nil {
 			return false, err
 		}
-		b, err := n.svc.budget(ctx, n.tx.Q, space, v)
+		b, err := n.svc.budget(ctx, n.q, space, v)
 		return err == nil && b.State != BudgetExceeded, err
 	})
-	if err != nil {
-		return d, err
-	}
-	for _, r := range n.requests {
-		if r.SpaceID == caller {
-			continue
-		}
-		switch held := r.HoldUntil.Valid; {
-		case d.Holds[r.SpaceID] && !held:
-			err = n.hold(ctx, r)
-		case d.Holds[r.SpaceID]:
-			err = n.passOn(ctx, r)
-		case held:
-			err = n.takeBack(ctx, r)
-		}
-		if err != nil {
-			return d, err
-		}
-	}
-	return d, nil
 }
 
 // fits reports whether a waiting space can launch now (decision 3), its budget apart.
@@ -377,17 +420,17 @@ func (n *nodeSlots) fits(ctx context.Context, r *db.ListNodeSlotRequestsRow) (bo
 	if n.draining || r.SpaceState != "active" || r.Relocating != 0 {
 		return false, nil
 	}
-	lease, err := n.tx.Q.GetLease(ctx, r.SpaceID)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && (lease.State != "active" || !n.tx.Now.Before(fromMicros(lease.ExpiresAt)) || lease.NodeID != n.nodeID) {
+	lease, err := n.q.GetLease(ctx, r.SpaceID)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && (lease.State != "active" || !n.now.Before(fromMicros(lease.ExpiresAt)) || lease.NodeID != n.nodeID) {
 		return false, nil
 	} else if err != nil {
 		return false, err
 	}
-	v, err := n.svc.For(ctx, n.tx.Q, r.SpaceID)
+	v, err := n.svc.For(ctx, n.q, r.SpaceID)
 	if err != nil {
 		return false, err
 	}
-	live, err := n.tx.Q.ListLiveWorkRunsInSpace(ctx, r.SpaceID)
+	live, err := n.q.ListLiveWorkRunsInSpace(ctx, r.SpaceID)
 	if err != nil {
 		return false, err
 	}
@@ -406,7 +449,7 @@ func (n *nodeSlots) controlCanUse(ctx context.Context, r *db.ListNodeSlotRequest
 	if r.ControlAsked == 0 {
 		return false, nil
 	}
-	at, err := fleet.ControlAtLimit(ctx, n.tx.Q, r.SpaceID)
+	at, err := fleet.ControlAtLimit(ctx, n.q, r.SpaceID)
 	return err == nil && !at, err
 }
 
@@ -468,6 +511,7 @@ func (n *nodeSlots) takeBack(ctx context.Context, r *db.ListNodeSlotRequestsRow)
 	if !r.HoldUntil.Valid {
 		return nil
 	}
+	n.countUnused(r)
 	r.HoldUntil, r.HoldWaitID = sql.NullInt64{}, ""
 	return n.save(ctx, r)
 }
@@ -483,8 +527,14 @@ func (n *nodeSlots) used(ctx context.Context, c slotCaller) error {
 		r.ControlAsked = 0
 	}
 	others := slices.ContainsFunc(n.parked[c.space], func(id string) bool { return id != c.waitID })
+	waited := n.now.Sub(fromMicros(r.Since))
+	// What stays of the request may get the next free slot at once, so the job looks now.
+	n.tx.AfterCommit(func() {
+		n.svc.Metrics.NodeSlotWaited(waited)
+		n.svc.WakeSlots()
+	})
 	if r.ControlAsked == 0 && !others {
-		return n.end(ctx, r)
+		return n.end(ctx, r, metrics.SlotUsed)
 	}
 	r.Since, r.HoldUntil, r.HoldWaitID = n.tx.NowMicros(), sql.NullInt64{}, ""
 	return n.save(ctx, r)
@@ -512,6 +562,9 @@ func (n *nodeSlots) refused(ctx context.Context, c slotCaller) (int64, error) {
 	// A hold that got no slot (the capacity went down) is taken back. A refused move leaves its space's hold to the deal.
 	if r.ControlAsked < asked || r.HoldUntil.Valid && !n.isMove(c.waitID) {
 		r.ControlAsked = max(r.ControlAsked, asked)
+		if r.HoldUntil.Valid && !n.isMove(c.waitID) {
+			n.countUnused(r)
+		}
 		r.HoldUntil, r.HoldWaitID = sql.NullInt64{}, ""
 		return r.Since, n.save(ctx, r)
 	}

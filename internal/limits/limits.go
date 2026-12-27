@@ -27,6 +27,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/changefeed"
 	"github.com/aurimasniekis/go-spaceman/internal/clock"
 	"github.com/aurimasniekis/go-spaceman/internal/config"
+	"github.com/aurimasniekis/go-spaceman/internal/obs/metrics"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 )
@@ -336,6 +337,8 @@ type Service struct {
 	NotifyControlTx func(ctx context.Context, tx *store.Tx, spaceID, dedup, subject, body string) (bool, error)
 	// OnChange is called after a commit that changed limits or slot requests (wakes the deadline timer).
 	OnChange func()
+	// Metrics counts the sharing of worker slots; nil: not counted.
+	Metrics *metrics.Metrics
 	// AuditDays is the installation's audit retention (config retention.audit_days; 0 keeps), shown with the limits.
 	AuditDays int64
 

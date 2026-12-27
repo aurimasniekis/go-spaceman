@@ -56,6 +56,10 @@ func exercise(m *Metrics) {
 	m.SetIngestQuarantine(4)
 	m.IngestReplay()
 	m.WebhookRequest(WebhookStored)
+	m.NodeSlotRequests(1)
+	m.NodeSlotWaited(time.Minute)
+	m.NodeSlotRequestEnded(SlotUsed)
+	m.NodeSlotUnusedHold(time.Second)
 	m.WebhookDelivery(WebhookDelivered)
 	m.WebhookExpired(WebhookExpiredAge, 1)
 	m.WebhookCleanup(WebhookCleanedRows, 1)
@@ -149,6 +153,10 @@ func TestCatalogGolden(t *testing.T) {
 		"spaceman_ingest_replays_total":                  "counter:",
 		"spaceman_event_wait_observe_failures_total":     "counter:",
 		"spaceman_webhook_requests_total":                "counter:result",
+		"spaceman_node_slot_requests":                    "gauge:",
+		"spaceman_node_slot_wait_seconds":                "histogram:",
+		"spaceman_node_slot_requests_ended_total":        "counter:outcome",
+		"spaceman_node_slot_unused_hold_seconds_total":   "counter:",
 		"spaceman_webhook_deliveries_total":              "counter:outcome",
 		"spaceman_webhook_events_expired_total":          "counter:reason",
 		"spaceman_webhook_cleanup_total":                 "counter:kind",

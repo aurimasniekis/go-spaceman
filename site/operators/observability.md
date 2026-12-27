@@ -103,6 +103,17 @@ every 30 seconds. Durable pending counts take one consumer-info request per subs
 cannot be reached is left out of the sum. Rate-limited events are counted with origin `live`, because they are
 refused before the delivery history is read.
 
+### Worker slots
+
+These cover the sharing of a full node's worker slots between spaces (see [Nodes](nodes.md#sharing-a-full-node)). No label names a node or a space.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `spaceman_node_slot_requests` | gauge | | Spaces that wait for a worker slot. A value that stays above zero means a node is too small for its work. |
+| `spaceman_node_slot_wait_seconds` | histogram | | Time from a space's request to the launch that took a slot. |
+| `spaceman_node_slot_requests_ended_total` | counter | `outcome` | How requests ended: `used`, `missed` (the hold ran out), `expired` (no slot in 24 hours) or `removed` (nobody of the space waited any more). A launch that leaves somebody of the space waiting counts no end. |
+| `spaceman_node_slot_unused_hold_seconds_total` | counter | | Time slots were held for a space that did not use them. A hold lasts five minutes. A high rate means spaces don't react to the message: a control that is stopped or never started, or a launch that is refused after the slot was granted, such as for a held account. |
+
 ### Webhook sources
 
 These cover the endpoint for GitLab webhooks, `POST /webhooks/gitlab/<hook id>` (ADR-0129). Sources are made with `spaceman event webhook create`. No label names a source, a space, a project or an address.
