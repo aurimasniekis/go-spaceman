@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,28 @@ import (
 
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
 )
+
+// copyPrivate copies a folder with the modes the agent asks of its journal, whatever the umask.
+func copyPrivate(dst, src string) error {
+	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		to := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(to, 0o700)
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(to, b, 0o600)
+	})
+}
 
 // Asking again for the source folder of a relocation whose space came back never deletes the space there: not with the
 // node's journal as it is, and not with one restored from a snapshot taken before the space left, which records an older
@@ -33,7 +56,7 @@ func TestAskedAgainReleaseSparesSpaceThatCameBack(t *testing.T) {
 
 			journal, snapshot := filepath.Join(a.dir, "journal"), filepath.Join(t.TempDir(), "journal")
 			a.stop()
-			if err := os.CopyFS(snapshot, os.DirFS(journal)); err != nil {
+			if err := copyPrivate(snapshot, journal); err != nil {
 				t.Fatal(err)
 			}
 			a.start()
@@ -81,7 +104,7 @@ func TestAskedAgainReleaseSparesSpaceThatCameBack(t *testing.T) {
 				if err := os.RemoveAll(journal); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.CopyFS(journal, os.DirFS(snapshot)); err != nil {
+				if err := copyPrivate(journal, snapshot); err != nil {
 					t.Fatal(err)
 				}
 				a.start()
