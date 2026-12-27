@@ -440,7 +440,7 @@ func (svc *Service) UpdateSubscription(ctx context.Context, actor audit.Actor, s
 				in.Custom, versionID = &d, ""
 			}
 		}
-		def, _, verID, custom, err := svc.resolve(ctx, tx.Q, versionID, in.Custom)
+		def, templateID, verID, custom, err := svc.resolve(ctx, tx.Q, versionID, in.Custom)
 		if err != nil {
 			return err
 		}
@@ -468,6 +468,18 @@ func (svc *Service) UpdateSubscription(ctx context.Context, actor audit.Actor, s
 		confidential := wasConfidential
 		if in.IncludeConfidential != nil {
 			confidential = *in.IncludeConfidential
+		}
+		// Nothing confidential arrives any more, so what publishing held back for that is released at once (ADR-0129). A
+		// version the request names, other than the current one, stays the caller's choice.
+		released := false
+		if wasConfidential && !confidential && follow == "latest" && templateID.Valid && verID == cur.TemplateVersionID {
+			latest, lb, err := latestKeepingSubject(ctx, tx.Q, templateID.String, vars, b.Subject)
+			if err != nil {
+				return err
+			}
+			if latest != "" && latest != verID.String {
+				b, verID, released = lb, sql.NullString{String: latest, Valid: true}, true
+			}
 		}
 		if confidential {
 			if !webhook {
@@ -551,6 +563,9 @@ func (svc *Service) UpdateSubscription(ctx context.Context, actor audit.Actor, s
 		if confidential != wasConfidential {
 			details["include_confidential_changed"] = true
 		}
+		if released {
+			details["template_version_id"] = verID.String
+		}
 		if in.Start != nil {
 			details["cursor"] = policy
 			details["replay"] = replay == 1
@@ -576,6 +591,25 @@ func (svc *Service) UpdateSubscription(ctx context.Context, actor audit.Actor, s
 	}
 	svc.notify()
 	return svc.GetSubscription(ctx, spaceID, id)
+}
+
+// latestKeepingSubject returns the latest published version of a template and its binding with vars, or "" where that
+// does not bind with them or would change the subject: such a move is never made silently.
+func latestKeepingSubject(ctx context.Context, q *db.Queries, templateID string, vars map[string]string, subject string) (string, *template.Bound, error) {
+	row, err := q.LatestPublishedTemplateVersion(ctx, templateID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil, nil
+	} else if err != nil {
+		return "", nil, err
+	}
+	v, err := versionFromRow(row)
+	if err != nil {
+		return "", nil, err
+	}
+	if b, err := v.Definition.Bind(vars); err == nil && b.Subject == subject {
+		return v.ID, b, nil
+	}
+	return "", nil, nil
 }
 
 // DeleteSubscription removes a subscription; the manager stops its consumer (the consumer itself is left for the Pulse

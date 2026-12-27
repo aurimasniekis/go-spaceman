@@ -201,6 +201,11 @@ func (svc *Service) acceptWebhookTx(ctx context.Context, tx *store.Tx, sourceID,
 		if err := tx.Q.InsertWebhookDelivery(ctx, p); err != nil {
 			return out, err
 		}
+		if src.SpaceID.Valid && !ev.Confidential && gitlab.ValidProjectPath(ev.Project) {
+			if err := tx.Q.TouchWebhookProject(ctx, db.TouchWebhookProjectParams{ConnectionID: sourceID, ProjectPath: ev.Project, LastEventAt: now}); err != nil {
+				return out, err
+			}
+		}
 	case keepBody:
 		eventID, bodyBytes = stored.ID, stored.BodyBytes
 	default:

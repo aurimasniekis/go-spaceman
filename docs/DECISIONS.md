@@ -10409,11 +10409,13 @@
    **Publishing does not widen it (added 2026-12-27):** a subscription that follows the latest version and includes
    confidential events is held at its version when one is published, because publishing needs `template:write` only. Its
    page and API answer say that a newer version waits for an installation administrator
-   (`version_waiting_for_admin`), who moves it by updating it.
+   (`version_waiting_for_admin`), who moves it by updating it. Turning `include_confidential` off releases it: nothing
+   confidential is involved any more, so the same update moves it to the latest published version, unless that version
+   changes the subject or the request names another version.
    **A space does not list confidential events (added 2026-12-27):** its list of a source's recent messages leaves them
    out for everybody in the space, whatever its subscriptions include; only the installation administrators' list shows
-   them, marked. They are left out before the list's limit, the space's `last_event_at` is that of the newest listed
-   message, a confidential event is not queued for a subscription that does not include them (so it takes none of its
+   them, marked. They are left out before the list's limit, the space's `last_event_at` is that of the newest such event of
+   the allowed projects (kept per project, so no number of other messages hides it), a confidential event is not queued for a subscription that does not include them (so it takes none of its
    budget), and such a subscription's waiting and expired counts leave out those queued while it did.
 9. **Management.** `/webhook-sources` for installation administrators (all writes, with grants and rotation) and
    `/spaces/{space_id}/webhook-sources` to read a space's own sources and their recent deliveries, a CLI command per

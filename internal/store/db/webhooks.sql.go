@@ -492,6 +492,54 @@ func (q *Queries) GetWebhookEndpoint(ctx context.Context, hookID string) (GetWeb
 	return i, err
 }
 
+const getWebhookGroupLastEvent = `-- name: GetWebhookGroupLastEvent :one
+SELECT CAST(coalesce(max(last_event_at), 0) AS INTEGER) FROM webhook_project_events
+WHERE connection_id = ?1 AND project_path >= ?2 AND project_path < ?3
+`
+
+type GetWebhookGroupLastEventParams struct {
+	ConnectionID string
+	FromPath     string
+	ToPath       string
+}
+
+func (q *Queries) GetWebhookGroupLastEvent(ctx context.Context, arg GetWebhookGroupLastEventParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getWebhookGroupLastEvent, arg.ConnectionID, arg.FromPath, arg.ToPath)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const getWebhookLastEvent = `-- name: GetWebhookLastEvent :one
+SELECT CAST(coalesce(max(last_event_at), 0) AS INTEGER) FROM webhook_project_events WHERE connection_id = ?
+`
+
+// The newest event of any project of the source, of one project, or of those below a group (from "group/" to "group0",
+// the next character after the slash). 0: none.
+func (q *Queries) GetWebhookLastEvent(ctx context.Context, connectionID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getWebhookLastEvent, connectionID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const getWebhookProjectLastEvent = `-- name: GetWebhookProjectLastEvent :one
+SELECT CAST(coalesce(max(last_event_at), 0) AS INTEGER) FROM webhook_project_events
+WHERE connection_id = ?1 AND project_path = ?2
+`
+
+type GetWebhookProjectLastEventParams struct {
+	ConnectionID string
+	ProjectPath  string
+}
+
+func (q *Queries) GetWebhookProjectLastEvent(ctx context.Context, arg GetWebhookProjectLastEventParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getWebhookProjectLastEvent, arg.ConnectionID, arg.ProjectPath)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const getWebhookSource = `-- name: GetWebhookSource :one
 SELECT c.id, c.name, c.kind, c.url, c.enabled, c.space_id, c.version, c.created_at, c.created_by, c.updated_at, w.hook_id, w.source_key, w.auth_mode,
   w.secret_set_at, w.previous_secret_until, w.allowed_projects_json, w.allowed_addresses_json, w.last_event_at, w.disabled_reason
@@ -941,6 +989,71 @@ func (q *Queries) ListUnmatchedWebhookDeliveries(ctx context.Context, arg ListUn
 	return items, nil
 }
 
+const listVisibleWebhookDeliveries = `-- name: ListVisibleWebhookDeliveries :many
+SELECT d.id, d.received_at, d.event, d.action, d.project_path, d.project_id, d.confidential, d.unmatched,
+  (SELECT count(*) FROM webhook_delivery_targets t WHERE t.delivery_id = d.id AND t.state = 'waiting') AS waiting,
+  (SELECT count(*) FROM webhook_delivery_targets t WHERE t.delivery_id = d.id AND t.state = 'done') AS done,
+  (SELECT count(*) FROM webhook_delivery_targets t WHERE t.delivery_id = d.id AND t.state = 'expired') AS expired
+FROM webhook_deliveries d WHERE d.connection_id = ?1 AND d.confidential = 0
+ORDER BY d.received_at DESC LIMIT ?2
+`
+
+type ListVisibleWebhookDeliveriesParams struct {
+	ConnectionID string
+	Batch        int64
+}
+
+type ListVisibleWebhookDeliveriesRow struct {
+	ID           string
+	ReceivedAt   int64
+	Event        string
+	Action       string
+	ProjectPath  string
+	ProjectID    sql.NullInt64
+	Confidential int64
+	Unmatched    int64
+	Waiting      int64
+	Done         int64
+	Expired      int64
+}
+
+// A space's list leaves confidential events out before the limit, so that a short page does not tell of them.
+// confidential = 0 is written out, or SQLite cannot use the partial index.
+func (q *Queries) ListVisibleWebhookDeliveries(ctx context.Context, arg ListVisibleWebhookDeliveriesParams) ([]ListVisibleWebhookDeliveriesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listVisibleWebhookDeliveries, arg.ConnectionID, arg.Batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListVisibleWebhookDeliveriesRow{}
+	for rows.Next() {
+		var i ListVisibleWebhookDeliveriesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ReceivedAt,
+			&i.Event,
+			&i.Action,
+			&i.ProjectPath,
+			&i.ProjectID,
+			&i.Confidential,
+			&i.Unmatched,
+			&i.Waiting,
+			&i.Done,
+			&i.Expired,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWaitingWebhookTargets = `-- name: ListWaitingWebhookTargets :many
 SELECT delivery_id, body_bytes FROM webhook_delivery_targets WHERE subscription_id = ? AND state = 'waiting' ORDER BY queued_at
 `
@@ -1120,14 +1233,12 @@ SELECT d.id, d.received_at, d.event, d.action, d.project_path, d.project_id, d.c
   (SELECT count(*) FROM webhook_delivery_targets t WHERE t.delivery_id = d.id AND t.state = 'done') AS done,
   (SELECT count(*) FROM webhook_delivery_targets t WHERE t.delivery_id = d.id AND t.state = 'expired') AS expired
 FROM webhook_deliveries d WHERE d.connection_id = ?1
-  AND (d.confidential = 0 OR CAST(?2 AS INTEGER) = 1)
-ORDER BY d.received_at DESC LIMIT ?3
+ORDER BY d.received_at DESC LIMIT ?2
 `
 
 type ListWebhookDeliveriesParams struct {
-	ConnectionID    string
-	ConfidentialToo int64
-	Batch           int64
+	ConnectionID string
+	Batch        int64
 }
 
 type ListWebhookDeliveriesRow struct {
@@ -1144,11 +1255,10 @@ type ListWebhookDeliveriesRow struct {
 	Expired      int64
 }
 
-// A source's newest messages, without their bodies, and what became of their targets. confidential_too is 1 only for the
-// installation administrators: a space's list leaves confidential events out before the limit, so that a short page does
-// not tell of them.
+// A source's newest messages, without their bodies, and what became of their targets: the installation administrators'
+// list, confidential ones included.
 func (q *Queries) ListWebhookDeliveries(ctx context.Context, arg ListWebhookDeliveriesParams) ([]ListWebhookDeliveriesRow, error) {
-	rows, err := q.db.QueryContext(ctx, listWebhookDeliveries, arg.ConnectionID, arg.ConfidentialToo, arg.Batch)
+	rows, err := q.db.QueryContext(ctx, listWebhookDeliveries, arg.ConnectionID, arg.Batch)
 	if err != nil {
 		return nil, err
 	}
@@ -1821,6 +1931,22 @@ type SetSubscriptionIncludeConfidentialParams struct {
 
 func (q *Queries) SetSubscriptionIncludeConfidential(ctx context.Context, arg SetSubscriptionIncludeConfidentialParams) error {
 	_, err := q.db.ExecContext(ctx, setSubscriptionIncludeConfidential, arg.IncludeConfidential, arg.ID)
+	return err
+}
+
+const touchWebhookProject = `-- name: TouchWebhookProject :exec
+INSERT INTO webhook_project_events (connection_id, project_path, last_event_at) VALUES (?1, ?2, ?3)
+ON CONFLICT (connection_id, project_path) DO UPDATE SET last_event_at = excluded.last_event_at
+`
+
+type TouchWebhookProjectParams struct {
+	ConnectionID string
+	ProjectPath  string
+	LastEventAt  int64
+}
+
+func (q *Queries) TouchWebhookProject(ctx context.Context, arg TouchWebhookProjectParams) error {
+	_, err := q.db.ExecContext(ctx, touchWebhookProject, arg.ConnectionID, arg.ProjectPath, arg.LastEventAt)
 	return err
 }
 

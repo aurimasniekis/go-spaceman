@@ -25,6 +25,15 @@ func (q *Queries) CountSilentWebhookSources(ctx context.Context, cutoff int64) (
 	return count, err
 }
 
+const deleteOldWebhookProjectEvents = `-- name: DeleteOldWebhookProjectEvents :exec
+DELETE FROM webhook_project_events WHERE last_event_at < ?1
+`
+
+func (q *Queries) DeleteOldWebhookProjectEvents(ctx context.Context, cutoff int64) error {
+	_, err := q.db.ExecContext(ctx, deleteOldWebhookProjectEvents, cutoff)
+	return err
+}
+
 const deleteQuarantineEntries = `-- name: DeleteQuarantineEntries :many
 DELETE FROM event_quarantine WHERE event_quarantine.id IN (SELECT value FROM json_each(?1))
 RETURNING subscription_id, event_id, status

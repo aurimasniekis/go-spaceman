@@ -150,6 +150,12 @@ func (svc *Service) deleteWebhookRows(ctx context.Context, ids []string) (total 
 
 func (svc *Service) cleanOldWebhookRows(ctx context.Context) (total int64, err error) {
 	cutoff := svc.o.Clock.Now().Add(-svc.webhookLimits.rowAge).UnixMicro()
+	// What a space is told about its source's last event goes with the messages it was taken from.
+	if err := svc.s.W().TxNamed(ctx, "events.webhook_clean_projects", func(tx *store.Tx) error {
+		return tx.Q.DeleteOldWebhookProjectEvents(ctx, cutoff)
+	}); err != nil {
+		return 0, err
+	}
 	for ctx.Err() == nil {
 		ids, err := svc.s.R().ListOldWebhookDeliveries(ctx, db.ListOldWebhookDeliveriesParams{Cutoff: cutoff, Batch: webhookCandidates})
 		if err != nil {

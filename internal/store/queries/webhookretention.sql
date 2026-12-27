@@ -14,6 +14,9 @@ WHERE d.received_at < sqlc.arg(cutoff)
   AND NOT EXISTS (SELECT 1 FROM webhook_delivery_targets t WHERE t.delivery_id = d.id AND t.state = 'waiting')
 ORDER BY d.received_at LIMIT sqlc.arg(batch);
 
+-- name: DeleteOldWebhookProjectEvents :exec
+DELETE FROM webhook_project_events WHERE last_event_at < sqlc.arg(cutoff);
+
 -- Sources with more rows without a body than the limit. body_bytes = 0 is "no body" (a CHECK keeps them equal).
 -- name: ListWebhookSourcesOverRowLimit :many
 SELECT connection_id, count(*) AS bodyless FROM webhook_deliveries WHERE body_bytes = 0

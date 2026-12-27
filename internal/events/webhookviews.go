@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
@@ -36,9 +37,6 @@ type SpaceWebhookSource struct {
 	PreviousSecretUntil *time.Time `json:"previous_secret_until,omitempty"`
 	LastEventAt         *time.Time `json:"last_event_at,omitempty"`
 }
-
-// spaceLastEventLookback is how many of a source's newest messages are searched for the last one a space may see.
-const spaceLastEventLookback = 100
 
 // SpaceWebhookGrant is a project or group of an installation source granted to the space.
 type SpaceWebhookGrant struct {
@@ -102,7 +100,8 @@ func (svc *Service) ListWebhookSourcesForSpace(ctx context.Context, spaceID stri
 // one are all "not found".
 func (svc *Service) WebhookSourceForSpace(ctx context.Context, spaceID, id string) (*SpaceWebhookSource, error) {
 	q := svc.s.R()
-	if _, err := WebhookAccess(ctx, q, id, spaceID); err != nil {
+	scope, err := WebhookAccess(ctx, q, id, spaceID)
+	if err != nil {
 		return nil, err
 	}
 	s, err := svc.readWebhookSource(ctx, q, id)
@@ -114,13 +113,9 @@ func (svc *Service) WebhookSourceForSpace(ctx context.Context, spaceID, id strin
 	if out.Owned {
 		out.AuthMode, out.AllowedProjects, out.AllowedAddresses = s.AuthMode, s.AllowedProjects, s.AllowedAddresses
 		out.SecretSetAt, out.PreviousSecretUntil = &s.SecretSetAt, s.PreviousSecretUntil
-		// The newest message the space's list shows, not the source's own time, which a confidential event moves too.
-		newest, err := svc.ListSpaceWebhookDeliveries(ctx, spaceID, id, spaceLastEventLookback)
-		if err != nil {
+		// Not the source's own time, which confidential events and projects outside the list move too.
+		if out.LastEventAt, err = svc.spaceLastEvent(ctx, id, scope); err != nil {
 			return nil, err
-		}
-		if len(newest) > 0 {
-			out.LastEventAt = &newest[0].ReceivedAt
 		}
 		return out, nil
 	}
@@ -132,6 +127,38 @@ func (svc *Service) WebhookSourceForSpace(ctx context.Context, spaceID, id strin
 		out.Grants = append(out.Grants, SpaceWebhookGrant{Path: r.Path, ProjectID: r.ProjectID.Int64})
 	}
 	return out, nil
+}
+
+// spaceLastEvent returns when the space's own source last had an event that is not confidential of a project the scope
+// covers; nil: none. It looks up the allowed-projects list's entries, so it does not get slower with the messages.
+func (svc *Service) spaceLastEvent(ctx context.Context, sourceID string, scope *WebhookScope) (*time.Time, error) {
+	q := svc.s.R()
+	var last int64
+	if len(scope.allowed) == 0 {
+		var err error
+		if last, err = q.GetWebhookLastEvent(ctx, sourceID); err != nil {
+			return nil, err
+		}
+	}
+	for _, p := range scope.allowed {
+		path := strings.Join(p.segments, "/")
+		var at int64
+		var err error
+		if p.group {
+			at, err = q.GetWebhookGroupLastEvent(ctx, db.GetWebhookGroupLastEventParams{ConnectionID: sourceID, FromPath: path + "/", ToPath: path + "0"})
+		} else {
+			at, err = q.GetWebhookProjectLastEvent(ctx, db.GetWebhookProjectLastEventParams{ConnectionID: sourceID, ProjectPath: path})
+		}
+		if err != nil {
+			return nil, err
+		}
+		last = max(last, at)
+	}
+	if last == 0 {
+		return nil, nil
+	}
+	t := fromMicros(last)
+	return &t, nil
 }
 
 // ListWebhookDeliveries returns a source's newest messages, for installation administrators. unmatched lists only those
@@ -152,23 +179,20 @@ func (svc *Service) ListWebhookDeliveries(ctx context.Context, sourceID string, 
 		}
 		return out, nil
 	}
-	return svc.webhookDeliveries(ctx, sourceID, true, limit)
-}
-
-// webhookDeliveries reads a source's newest messages; confidential ones only for installation administrators.
-func (svc *Service) webhookDeliveries(ctx context.Context, sourceID string, confidentialToo bool, limit int) ([]*WebhookDelivery, error) {
-	out := []*WebhookDelivery{}
-	rows, err := svc.s.R().ListWebhookDeliveries(ctx, db.ListWebhookDeliveriesParams{ConnectionID: sourceID,
-		ConfidentialToo: b2i(confidentialToo), Batch: int64(limit)})
+	rows, err := svc.s.R().ListWebhookDeliveries(ctx, db.ListWebhookDeliveriesParams{ConnectionID: sourceID, Batch: int64(limit)})
 	if err != nil {
 		return nil, err
 	}
 	for _, r := range rows {
-		out = append(out, &WebhookDelivery{ID: r.ID, ReceivedAt: fromMicros(r.ReceivedAt), Event: r.Event, Action: r.Action, Project: r.ProjectPath,
-			ProjectID: r.ProjectID.Int64, Confidential: r.Confidential == 1, Unmatched: r.Unmatched == 1, Waiting: r.Waiting, Done: r.Done,
-			Expired: r.Expired})
+		out = append(out, webhookDeliveryOf(db.ListVisibleWebhookDeliveriesRow(r)))
 	}
 	return out, nil
+}
+
+func webhookDeliveryOf(r db.ListVisibleWebhookDeliveriesRow) *WebhookDelivery {
+	return &WebhookDelivery{ID: r.ID, ReceivedAt: fromMicros(r.ReceivedAt), Event: r.Event, Action: r.Action, Project: r.ProjectPath,
+		ProjectID: r.ProjectID.Int64, Confidential: r.Confidential == 1, Unmatched: r.Unmatched == 1, Waiting: r.Waiting, Done: r.Done,
+		Expired: r.Expired}
 }
 
 // ListSpaceWebhookDeliveries returns the newest messages of a source the space owns. Confidential events are left out for
@@ -184,13 +208,13 @@ func (svc *Service) ListSpaceWebhookDeliveries(ctx context.Context, spaceID, sou
 	if err != nil {
 		return nil, err
 	}
-	all, err := svc.webhookDeliveries(ctx, sourceID, false, limit)
+	rows, err := svc.s.R().ListVisibleWebhookDeliveries(ctx, db.ListVisibleWebhookDeliveriesParams{ConnectionID: sourceID, Batch: int64(limit)})
 	if err != nil {
 		return nil, err
 	}
 	out := []*WebhookDelivery{}
-	for _, d := range all {
-		if scope.Covers(d.Project, d.ProjectID) {
+	for _, r := range rows {
+		if d := webhookDeliveryOf(r); scope.Covers(d.Project, d.ProjectID) {
 			d.Unmatched = false
 			out = append(out, d)
 		}

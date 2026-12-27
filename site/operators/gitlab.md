@@ -196,4 +196,4 @@ refusals without accepted requests in `spaceman_webhook_requests_total` (a sourc
 | 429 / `rate_limited` | Over 3,000 a minute for one source, or many failing requests from one address. |
 | 503 / `busy` or `store_full` | Central is overloaded, or 1 GiB of events waits: look for a paused space or disabled subscription. |
 | GitLab disabled the webhook | It does after repeated failures. Fix the cause, then use **Test**. |
-| Accepted, but no inbox item | No grant covers the project (`deliveries --unmatched`), the subscription's subject or template filters it, it is confidential and the subscription does not include that, or it is in the subscription's quarantine. |
+| Accepted, but no inbox item | No grant covers the project (`deliveries --unmatched`), the subscription's subject or template filters it, it is confidential and the subscription does not include that (turning it on brings no earlier events: resend them from GitLab), or it is in the subscription's quarantine. |

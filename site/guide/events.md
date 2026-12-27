@@ -262,13 +262,15 @@ is removed the subscription stays and receives nothing.
 
 **Confidential issues and comments** are dropped unless the subscription has `include_confidential`. Only an installation
 administrator turns it on, and while it is on, only one changes the subject, variables, definition or following. A space
-operator can turn it off. Publishing a template needs no such administrator, so a subscription that follows the latest
+operator can turn it off. Turning it on does not bring earlier events: what arrived while it was off was not queued for
+the subscription. To get one, resend it from the webhook's recent events in GitLab. Publishing a template needs no such administrator, so a subscription that follows the latest
 version and includes confidential events stays on its version when one is published: its page and
-`version_waiting_for_admin` say so, and an administrator moves it by updating it to that version.
+`version_waiting_for_admin` say so, and an administrator moves it by updating it to that version. Turning confidential
+events off releases it: it moves to the latest version at once, unless that version changes the subject.
 
 A space's own list of a source's recent events (`spaceman event webhook space deliveries`) never shows confidential
-ones, whatever its subscriptions include, and neither does the source's `last_event_at` there. Only the installation
-administrators' list shows them, marked `confidential`.
+ones, whatever its subscriptions include, and neither does the source's `last_event_at` there, which counts only events
+of the allowed projects. Only the installation administrators' list shows them, marked `confidential`.
 
 ## Subscribing a space
 
