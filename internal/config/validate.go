@@ -146,12 +146,19 @@ func (c *Config) Validate() error {
 	if err := checkWebhookBaseURL(c.Telegram.WebhookBaseURL); err != nil {
 		v.add("telegram.webhook_base_url %v", err)
 	}
+	if err := checkWebhookBaseURL(c.Webhooks.PublicBaseURL); err != nil {
+		v.add("webhooks.public_base_url %v", err)
+	}
 	if err := tghost.Check(c.Telegram.MiniAppHost, c.PublicURL); err != nil {
 		v.add("telegram.miniapp_host %v", err)
 	}
-	if h := c.Telegram.MiniAppHost; h != "" && c.Telegram.WebhookBaseURL != "" {
-		if u, err := url.Parse(c.Telegram.WebhookBaseURL); err == nil && strings.EqualFold(strings.TrimSuffix(u.Hostname(), "."), h) {
-			v.add("telegram.webhook_base_url must not use the host of telegram.miniapp_host (%s): central would route the webhook to the Mini App, which answers 404", h)
+	for _, w := range []struct{ name, url string }{{"telegram.webhook_base_url", c.Telegram.WebhookBaseURL}, {"webhooks.public_base_url", c.Webhooks.PublicBaseURL}} {
+		h := c.Telegram.MiniAppHost
+		if h == "" || w.url == "" {
+			continue
+		}
+		if u, err := url.Parse(w.url); err == nil && strings.EqualFold(strings.TrimSuffix(u.Hostname(), "."), h) {
+			v.add("%s must not use the host of telegram.miniapp_host (%s): central would route the webhook to the Mini App, which answers 404", w.name, h)
 		}
 	}
 	return v.err()
@@ -543,15 +550,16 @@ func (v *validator) publicURL(name, raw string, prod bool) {
 	}
 }
 
-// checkWebhookBaseURL validates telegram.webhook_base_url: empty, or an absolute https URL (Telegram only calls HTTPS
-// webhooks) with a lower-case host and no credentials, query or fragment.
+// checkWebhookBaseURL validates telegram.webhook_base_url and webhooks.public_base_url: empty, or an absolute https URL
+// (Telegram only calls HTTPS webhooks, and a GitLab secret token must not travel in the clear) with a lower-case host and
+// no credentials, query or fragment.
 func checkWebhookBaseURL(raw string) error {
 	if raw == "" {
 		return nil
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || u.Scheme != "https" || !strings.HasPrefix(raw, "https://") {
-		return fmt.Errorf("must be an absolute URL starting with lower-case https:// (Telegram only calls HTTPS webhooks), got %q", raw)
+		return fmt.Errorf("must be an absolute URL starting with lower-case https:// (webhooks need HTTPS), got %q", raw)
 	}
 	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.Contains(raw, "?") || strings.Contains(raw, "#") {
 		return errors.New("must not contain credentials, a query or a fragment")

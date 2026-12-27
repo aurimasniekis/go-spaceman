@@ -10,7 +10,8 @@ import { AnchorLink } from '@/components/AnchorLink'
 import { errorMessage, ErrorAlert } from '@/components/ErrorAlert'
 import { coreExplanation, DeliveryBadge, OutcomeBadge, SubscriptionState, whilePausedOptions } from '@/features/events/badges'
 import { DefinitionView } from '@/features/events/DefinitionView'
-import { atLeast, roleIn } from '@/lib/access'
+import { VersionWaiting, WebhookState, type ApplyChange, type Change } from '@/features/events/webhooks/SubscriptionWebhook'
+import { atLeast, hasGlobal, roleIn } from '@/lib/access'
 import { fieldError, required } from '@/lib/form'
 import { ago, datetime } from '@/lib/format'
 import { notifyError, notifyOk } from '@/lib/notify'
@@ -44,11 +45,13 @@ function SubscriptionPage() {
   if (!sub.data) return null
   const s = sub.data
   const core = s.delivery === 'core'
+  const webhook = s.webhook !== undefined
+  const admin = hasGlobal(me, 'admin')
 
-  const update = async (body: { enabled: boolean; start?: Cursor; while_paused?: Subscription['while_paused'] }, msg: string) => {
+  const update = async (body: { enabled: boolean; start?: Cursor; while_paused?: Subscription['while_paused'] } & Change, msg: string, version = s.version) => {
     try {
       const next = unwrap(await api.PUT('/spaces/{space_id}/subscriptions/{subscription_id}', {
-        params: { path: { space_id: spaceId, subscription_id: subscriptionId }, header: { 'If-Match': ifMatch(s.version) } }, body,
+        params: { path: { space_id: spaceId, subscription_id: subscriptionId }, header: { 'If-Match': ifMatch(version) } }, body,
       }))
       qc.setQueryData(keys.subscription(spaceId, subscriptionId), next)
       void qc.invalidateQueries({ queryKey: keys.subscriptions(spaceId) })
@@ -58,6 +61,7 @@ function SubscriptionPage() {
       notifyError(e)
     }
   }
+  const apply: ApplyChange = (change, msg, version) => update({ enabled: s.enabled, ...change }, msg, version)
   const resolve = async (entry: string, action: 'reprocess' | 'discard') => {
     try {
       const r = unwrap(await api.POST('/spaces/{space_id}/subscriptions/{subscription_id}/quarantine/{entry_id}', {
@@ -91,7 +95,7 @@ function SubscriptionPage() {
         {canWrite && (
           <Group gap="xs">
             <Switch label="Enabled" checked={s.enabled} onChange={(e) => void update({ enabled: e.currentTarget.checked }, e.currentTarget.checked ? 'Enabled' : 'Disabled')} />
-            {core ? (
+            {webhook ? null : core ? (
               <Tooltip label="Core NATS keeps no history: there is nothing to replay and no cursor to move." multiline w={280}>
                 <Button variant="default" disabled rightSection={<IconChevronDown size={12} />}>Cursor</Button>
               </Tooltip>
@@ -109,6 +113,8 @@ function SubscriptionPage() {
         )}
       </Group>
       {s.last_error && <ErrorAlert error={new Error(s.last_error)} title="Last error" />}
+      <VersionWaiting sub={s} admin={admin} apply={apply} />
+      <WebhookState spaceId={spaceId} sub={s} canWrite={canWrite} admin={admin} apply={apply} />
       {core && (
         <Alert color="owlYellow" title="Non-durable subscription (core NATS)">
           {coreExplanation} Messages are deduplicated by their Nats-Msg-Id header or, without one, by a hash of their subject, type, source, time and payload.
@@ -118,11 +124,13 @@ function SubscriptionPage() {
         <SimpleGrid cols={{ base: 1, md: 2 }}>
           <Info label="Subject" value={s.subject} />
           <Info label="Variables" value={Object.entries(s.vars).map(([k, v]) => `${k}=${v}`).join('  ')} />
-          {core ? <Info label="Delivery" value="core NATS subscription (no durable consumer)" /> : <Info label="Durable / consumer" value={`${s.durable}  (${s.consumer})`} />}
-          <Info label="Pulse grant to add" value={s.grant} copy />
+          {webhook ? <Info label="Delivery" value="GitLab webhook (new events only)" /> : <>
+            {core ? <Info label="Delivery" value="core NATS subscription (no durable consumer)" /> : <Info label="Durable / consumer" value={`${s.durable}  (${s.consumer})`} />}
+            <Info label="Pulse grant to add" value={s.grant} copy />
+          </>}
         </SimpleGrid>
-        <Text size="xs" c="dimmed" mt="xs">{core ? 'No cursor: core NATS delivers each message once, as it arrives.'
-          : <>Cursor: {s.cursor.policy}{s.cursor.replay ? ' (replay)' : ''}, generation {s.cursor.generation}{s.cursor_pending ? ' — waiting to be applied' : ''}</>}</Text>
+        {!webhook && <Text size="xs" c="dimmed" mt="xs">{core ? 'No cursor: core NATS delivers each message once, as it arrives.'
+          : <>Cursor: {s.cursor.policy}{s.cursor.replay ? ' (replay)' : ''}, generation {s.cursor.generation}{s.cursor_pending ? ' — waiting to be applied' : ''}</>}</Text>}
         <Select mt="sm" maw={420} label="While the space is paused" allowDeselect={false} disabled={!canWrite} value={s.while_paused}
           description={whilePausedOptions.find((o) => o.value === s.while_paused)?.description}
           onChange={(v) => { if (v && v !== s.while_paused) void update({ enabled: s.enabled, while_paused: v as Subscription['while_paused'] }, 'Paused-space policy saved') }}
@@ -132,7 +140,7 @@ function SubscriptionPage() {
         <Tabs.List>
           <Tabs.Tab value="deliveries">Deliveries</Tabs.Tab>
           <Tabs.Tab value="quarantine">Quarantine {s.quarantined > 0 && <Badge ml={4} size="xs" color="owlRed">{s.quarantined}</Badge>}</Tabs.Tab>
-          <Tabs.Tab value="replays">Replays {(replays.data ?? []).length > 0 && <Badge ml={4} size="xs" color="gray">{(replays.data ?? []).length}</Badge>}</Tabs.Tab>
+          {!webhook && <Tabs.Tab value="replays">Replays {(replays.data ?? []).length > 0 && <Badge ml={4} size="xs" color="gray">{(replays.data ?? []).length}</Badge>}</Tabs.Tab>}
           {s.custom && <Tabs.Tab value="definition">Definition</Tabs.Tab>}
         </Tabs.List>
         <Tabs.Panel value="deliveries" pt="sm">
@@ -180,7 +188,7 @@ function SubscriptionPage() {
             {quarantine.isSuccess && quarantine.data.length === 0 && <Text size="sm" c="dimmed">Nothing in quarantine.</Text>}
           </Stack>
         </Tabs.Panel>
-        <Tabs.Panel value="replays" pt="sm">
+        {!webhook && <Tabs.Panel value="replays" pt="sm">
           <Text size="xs" c="dimmed" mb="xs">{core ? 'Core NATS subscriptions cannot be replayed: nothing keeps their messages.'
             : "Every replay is an explicit, audited operation with a reason. Deliveries it causes show the origin Replay; the stream's own retries show Retry."}</Text>
           <Card p={0}>
@@ -204,7 +212,7 @@ function SubscriptionPage() {
               </Table.Tbody>
             </Table>
           </Card>
-        </Tabs.Panel>
+        </Tabs.Panel>}
         {s.custom && (
           <Tabs.Panel value="definition" pt="sm">
             <Card><Stack gap="xs"><Text size="xs" c="dimmed">This subscription's own definition (not from the template catalog).</Text><DefinitionView def={s.custom} /></Stack></Card>

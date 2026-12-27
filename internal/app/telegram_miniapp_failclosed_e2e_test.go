@@ -56,6 +56,7 @@ func failClosedCases(e *miniAppEnv, cookie string) []failClosedCase {
 		{"GET", "/spaces/x", "", nil},
 		{"GET", "/agent/connect", "", nil},
 		{"POST", "/telegram/webhook/abc", "{}", nil},
+		{"POST", "/webhooks/gitlab/abc", "{}", nil},
 		{"POST", api.Prefix + "/auth/login", login, nil},
 		{"GET", api.Prefix + "/auth/me", "", bearer},
 		{"GET", api.Prefix + "/openapi.json", "", nil},
@@ -181,6 +182,8 @@ func TestMiniAppHostFailsClosedWithBot(t *testing.T) {
 			{"GET", api.Prefix + "/openapi.json", "", nil, 404},
 			{"GET", "/agent/connect", "", nil, 404},
 			{"POST", "/telegram/webhook/abc", "{}", nil, 404},
+			{"POST", "/webhooks/gitlab/abc", "{}", nil, 404},
+			{"POST", "/webhooks/gitlab", "{}", nil, 404},
 			{"POST", api.Prefix + "/mcp", "{}", []string{"Authorization", "Bearer " + e.root.bearer}, 404},
 		} {
 			r := e.send(t, host, c.method, c.path, c.body, c.hdr...)

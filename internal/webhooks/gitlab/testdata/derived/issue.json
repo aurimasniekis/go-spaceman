@@ -1,0 +1,46 @@
+{
+  "object_kind": "issue",
+  "event_type": "issue",
+  "user": {
+    "id": 11,
+    "name": "Alice Example",
+    "username": "alice",
+    "avatar_url": "https://gitlab.example.com/uploads/a.png",
+    "email": "alice@example.com"
+  },
+  "project": {
+    "id": 7,
+    "name": "Widgets",
+    "description": "Invented project",
+    "web_url": "https://gitlab.example.com/acme/tools/widgets",
+    "avatar_url": "https://gitlab.example.com/uploads/p.png",
+    "git_ssh_url": "git@gitlab.example.com:acme/tools/widgets.git",
+    "namespace": "Tools",
+    "path_with_namespace": "acme/tools/widgets",
+    "default_branch": "main"
+  },
+  "object_attributes": {
+    "id": 301,
+    "iid": 23,
+    "title": "The widget squeaks",
+    "description": "It squeaks when turned.",
+    "state": "opened",
+    "action": "open",
+    "confidential": false,
+    "type": "Issue",
+    "url": "https://gitlab.example.com/acme/tools/widgets/-/issues/23"
+  },
+  "labels": [
+    {
+      "id": 1,
+      "title": "noise"
+    }
+  ],
+  "assignees": [
+    {
+      "name": "Bob Example",
+      "username": "bob",
+      "avatar_url": "https://gitlab.example.com/uploads/b.png"
+    }
+  ]
+}

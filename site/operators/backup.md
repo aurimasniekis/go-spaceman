@@ -209,6 +209,7 @@ flowchart LR
   R --> U["active runs: unknown, desired stopped"]
   R --> C["queued node commands cancelled, run credentials revoked"]
   R --> S["subscriptions replay from the oldest stored delivery"]
+  R --> W["webhook sources disabled"]
   R --> A["approvals with uses left revoked; pending ones kept"]
 ```
 
@@ -222,6 +223,9 @@ flowchart LR
   installation advanced after the backup never makes the restored one skip events. Ingestion deduplicates by event ID,
   so events the backup already holds are recorded as duplicates; events that arrived after the backup create their inbox
   items again. Expect a burst of replayed deliveries on the first start.
+- **GitLab webhook sources** are all **disabled**: a restore can bring back a revoked grant or a dropped secret. An
+  installation administrator reviews and enables each one, as [GitLab webhooks](/operators/gitlab#back-up-and-restore)
+  describes. Their subscriptions are not replayed, since there is no stream to replay from.
 - **Human actions** are kept as they were, open ones included.
 - **Approvals.** Pending approvals stay pending with their human actions. An approval's approver and expiry are checked
   again before every use, so a person who lost the permission, or an approval past its validity, never authorizes an
@@ -242,6 +246,10 @@ and how many spaces are still paused. Check each space and its node, then **resu
   was rotated after the backup needs a new enrollment token too.
 - Users, tokens and sessions created after the backup do not exist; revoked ones from after the backup are valid again.
   Review **Users** and **API tokens**.
+- [GitLab webhooks](/operators/gitlab#back-up-and-restore): every webhook source is disabled, and delivers nothing until an
+  installation administrator has reviewed and enabled it, because grants revoked and secrets dropped after the backup are
+  back. Events accepted after the backup are lost; resend them from GitLab. Webhook subscriptions are not reset: they have
+  no stream to replay, and their waiting events are in the database.
 - Memory that nodes synced after the backup is offered again by the nodes and fast-forwards central's history.
 
 ## Key recovery

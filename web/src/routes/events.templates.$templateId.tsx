@@ -35,7 +35,7 @@ function TemplatePage() {
       const res = unwrap(await api.POST('/event-template-versions/{version_id}/publish', { params: { path: { version_id: draft.id } } }))
       void qc.invalidateQueries({ queryKey: keys.template(templateId) })
       void qc.invalidateQueries({ queryKey: keys.templates })
-      notifyOk(res.held_subscriptions.length ? `Published v${res.version.version}; ${res.held_subscriptions.length} following subscription(s) stay on their version (subject changed)` : `Published v${res.version.version}`)
+      notifyOk(res.held_subscriptions.length ? `Published v${res.version.version}; ${res.held_subscriptions.length} following subscription(s) stay on their version (changed subject, or confidential events included)` : `Published v${res.version.version}`)
     } catch (e) {
       notifyError(e, 'Could not publish')
     }

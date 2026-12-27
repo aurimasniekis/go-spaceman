@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"log/slog"
 	"path"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/clock"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
+	"github.com/aurimasniekis/go-spaceman/internal/obs"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 )
@@ -50,6 +52,7 @@ type Options struct {
 	// non-positive result uses QuotaBytes.
 	QuotaFor func(ctx context.Context, q *db.Queries, spaceID string) int64
 	Clock    clock.Clock
+	Log      *slog.Logger // nil: the default logger
 }
 
 // Service manages attachments.
@@ -70,6 +73,9 @@ func New(s *store.Store, blobs Blobs, aw *audit.Writer, o Options) *Service {
 	}
 	if o.Clock == nil {
 		o.Clock = clock.System{}
+	}
+	if o.Log == nil {
+		o.Log = slog.Default()
 	}
 	return &Service{s: s, blobs: blobs, audit: aw, o: o}
 }
@@ -118,49 +124,56 @@ func (svc *Service) Upload(ctx context.Context, actor audit.Actor, spaceID, name
 // quota and auditing the upload. The media type is sniffed from the content's first bytes; hint (a type the uploader
 // claims) refines it only where sniffing cannot tell (contentType).
 func (svc *Service) Register(ctx context.Context, actor audit.Actor, spaceID, name string, c Content, hint string) (*Attachment, error) {
-	sum, size := c.SHA256, c.Size
-	mime := contentType(c.Head, hint)
-	a := &Attachment{ID: ids.New(ids.Attachment), SpaceID: spaceID, Name: CleanName(name), Size: size, MIME: mime, SHA256: sum,
-		UploadedBy: actor.ID, Inline: InlineAllowed(mime)}
-	err := svc.s.W().TxNamed(ctx, "attachments.upload", func(tx *store.Tx) error {
-		sp, err := tx.Q.GetSpace(ctx, spaceID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return apperr.New(apperr.CodeNotFound, "space not found")
-		} else if err != nil {
-			return err
-		}
-		if sp.State == "archived" {
-			return apperr.New(apperr.CodePrecondition, "the space is archived")
-		}
-		used, err := tx.Q.SpaceAttachmentBytes(ctx, spaceID)
-		if err != nil {
-			return err
-		}
-		quota := svc.o.QuotaBytes
-		if svc.o.QuotaFor != nil {
-			if n := svc.o.QuotaFor(ctx, tx.Q, spaceID); n > 0 {
-				quota = n
-			}
-		}
-		if used+size > quota {
-			return apperr.New(apperr.CodePrecondition, "the space's attachment quota (%d bytes) is full", quota)
-		}
-		a.CreatedAt = tx.Now
-		if err := tx.Q.InsertAttachment(ctx, db.InsertAttachmentParams{ID: a.ID, SpaceID: spaceID, Sha256: sum, Size: size, Mime: mime,
-			Name: a.Name, UploadedBy: actor.ID, CreatedAt: tx.NowMicros()}); err != nil {
-			return err
-		}
-		if actor.Type == audit.ActorSystem {
-			return nil // retained event payloads: the delivery history records them, the audit log stays about people
-		}
-		_, err = svc.audit.Append(ctx, tx, audit.Event{Actor: actor, Action: "attachment.uploaded", Target: audit.Target{Type: "attachment", ID: a.ID},
-			Details: map[string]any{"space_id": spaceID, "name": a.Name, "size": size, "mime": mime}})
-		return err
-	})
-	if err != nil {
+	a := svc.Prepare(actor, spaceID, name, c, hint)
+	if err := svc.s.W().TxNamed(ctx, "attachments.upload", func(tx *store.Tx) error { return svc.RegisterTx(ctx, tx, actor, a) }); err != nil {
 		return nil, err
 	}
 	return a, nil
+}
+
+// Prepare describes the attachment that content would be in a space, without recording it: RegisterTx does that. With the
+// two, a caller knows the attachment's ID before the transaction that records it with what uses it.
+func (svc *Service) Prepare(actor audit.Actor, spaceID, name string, c Content, hint string) *Attachment {
+	mime := contentType(c.Head, hint)
+	return &Attachment{ID: ids.New(ids.Attachment), SpaceID: spaceID, Name: CleanName(name), Size: c.Size, MIME: mime, SHA256: c.SHA256,
+		UploadedBy: actor.ID, Inline: InlineAllowed(mime)}
+}
+
+// RegisterTx is Register, inside the caller's transaction, for an attachment from Prepare.
+func (svc *Service) RegisterTx(ctx context.Context, tx *store.Tx, actor audit.Actor, a *Attachment) error {
+	sp, err := tx.Q.GetSpace(ctx, a.SpaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return apperr.New(apperr.CodeNotFound, "space not found")
+	} else if err != nil {
+		return err
+	}
+	if sp.State == "archived" {
+		return apperr.New(apperr.CodePrecondition, "the space is archived")
+	}
+	used, err := tx.Q.SpaceAttachmentBytes(ctx, a.SpaceID)
+	if err != nil {
+		return err
+	}
+	quota := svc.o.QuotaBytes
+	if svc.o.QuotaFor != nil {
+		if n := svc.o.QuotaFor(ctx, tx.Q, a.SpaceID); n > 0 {
+			quota = n
+		}
+	}
+	if used+a.Size > quota {
+		return apperr.New(apperr.CodePrecondition, "the space's attachment quota (%d bytes) is full", quota)
+	}
+	a.CreatedAt = tx.Now
+	if err := tx.Q.InsertAttachment(ctx, db.InsertAttachmentParams{ID: a.ID, SpaceID: a.SpaceID, Sha256: a.SHA256, Size: a.Size, Mime: a.MIME,
+		Name: a.Name, UploadedBy: actor.ID, CreatedAt: tx.NowMicros()}); err != nil {
+		return err
+	}
+	if actor.Type == audit.ActorSystem {
+		return nil // retained event payloads: the delivery history records them, the audit log stays about people
+	}
+	_, err = svc.audit.Append(ctx, tx, audit.Event{Actor: actor, Action: "attachment.uploaded", Target: audit.Target{Type: "attachment", ID: a.ID},
+		Details: map[string]any{"space_id": a.SpaceID, "name": a.Name, "size": a.Size, "mime": a.MIME}})
+	return err
 }
 
 // FromRow converts a stored attachment (for packages that list attachments by owner in their own reads).
@@ -258,6 +271,13 @@ func (svc *Service) GC(ctx context.Context) (removedRows int64, removedBlobs int
 	})
 	if err != nil {
 		return 0, 0, err
+	}
+	if spool, ok := svc.blobs.(interface{ RemoveStaleSpool(time.Time) (int, error) }); ok {
+		// The spool's file times are the system's, like the content's below.
+		// A file that cannot be removed must not keep the content below from being collected.
+		if _, err := spool.RemoveStaleSpool(time.Now().Add(-staleSpoolAge)); err != nil {
+			svc.o.Log.Warn("remove stale upload files", obs.Err(err))
+		}
 	}
 	sums, err := svc.blobs.List(ctx)
 	if err != nil {

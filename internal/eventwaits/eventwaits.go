@@ -286,6 +286,28 @@ func trunc(s string) string {
 	return s
 }
 
+// concerned returns what Observe has to do with a delivery: the fact the event states, when fixed, and the space's open
+// waits of the event kind it may count for. Neither means nothing.
+func concerned(ctx context.Context, q *db.Queries, o Observation) (f fact, repo string, fixed bool, generic []db.EventWait, err error) {
+	switch o.Outcome {
+	case outcomeAccepted, outcomeDuplicate, outcomeFiltered, outcomeReplayed:
+		if o.InScope {
+			f, repo, fixed = parse(o.Event)
+		}
+	}
+	if (o.Outcome == outcomeAccepted || o.Outcome == outcomeDuplicate) && !strings.HasPrefix(o.Event.Subject, "evt.spaceman.") {
+		generic, err = q.ListOpenEventWaitsFor(ctx, db.ListOpenEventWaitsForParams{SpaceID: o.SpaceID, Repository: "", Kind: KindEvent})
+	}
+	return f, repo, fixed, generic, err
+}
+
+// Concerns reports, inside the transaction that records a delivery, whether Observe would do anything with it. If not,
+// the caller need not call it: a wait created later is created after the delivery was recorded.
+func (svc *Service) Concerns(ctx context.Context, tx *store.Tx, o Observation) (bool, error) {
+	_, _, fixed, generic, err := concerned(ctx, tx.Q, o)
+	return fixed || len(generic) > 0, err
+}
+
 // Observe records what an event says about its object (the newest state per object wins, ADR-0123 §7) and the
 // repository's coverage, then offers the event to the space's open waits (§5) in the same transaction. The caller has
 // already recorded the delivery and applied the depth check. Observe is idempotent: a redelivery, or a retry after an
@@ -296,29 +318,11 @@ func trunc(s string) string {
 // already offered when it arrived and a wait created since looked it up. The event kind takes only an accepted or
 // duplicate event: the subscription's full filter set passed.
 func (svc *Service) Observe(ctx context.Context, o Observation) error {
-	var (
-		f     fact
-		repo  string
-		fixed bool
-	)
-	switch o.Outcome {
-	case outcomeAccepted, outcomeDuplicate, outcomeFiltered, outcomeReplayed:
-		if o.InScope {
-			f, repo, fixed = parse(o.Event)
-		}
-	}
-	var generic []db.EventWait
-	if (o.Outcome == outcomeAccepted || o.Outcome == outcomeDuplicate) && !strings.HasPrefix(o.Event.Subject, "evt.spaceman.") {
-		// Read outside the transaction: a wait created after this read was created after the delivery was recorded, so
-		// this event could not count for it anyway. The rows are read again inside.
-		rows, err := svc.s.R().ListOpenEventWaitsFor(ctx, db.ListOpenEventWaitsForParams{SpaceID: o.SpaceID, Repository: "", Kind: KindEvent})
-		if err != nil {
-			return err
-		}
-		generic = rows
-	}
-	if !fixed && len(generic) == 0 {
-		return nil
+	// Read outside the transaction: a wait created after this read was created after the delivery was recorded, so
+	// this event could not count for it anyway. The rows are read again inside.
+	f, repo, fixed, generic, err := concerned(ctx, svc.s.R(), o)
+	if err != nil || (!fixed && len(generic) == 0) {
+		return err
 	}
 	_, action, _ := subjectParts(o.Event.Subject)
 	return svc.s.W().TxNamed(ctx, "eventwaits.observe", func(tx *store.Tx) error {

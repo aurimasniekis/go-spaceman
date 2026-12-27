@@ -190,7 +190,7 @@ func TestIntersect(t *testing.T) {
 			t.Errorf("intersect(%s, %s) = %v", tc.a, tc.b, got)
 		}
 	}
-	if subjectMatches("evt.ops.*", "evt.ops.*") || !subjectMatches("evt.ops.*", "evt.ops.deploy") {
+	if SubjectMatches("evt.ops.*", "evt.ops.*") || !SubjectMatches("evt.ops.*", "evt.ops.deploy") {
 		t.Error("subjectMatches")
 	}
 }

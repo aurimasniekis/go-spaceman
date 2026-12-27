@@ -5,7 +5,9 @@ import { ApiError } from '@/api/client'
 export function errorMessage(e: unknown): string {
   if (e instanceof ApiError) {
     const extra = Object.entries(e.fields).map(([f, m]) => `${f}: ${m}`).join('; ')
-    return extra ? `${e.message} (${extra})` : e.message
+    if (!extra) return e.message
+    // "field: problem (and 1 more)" only repeats the list.
+    return /\(and \d+ more\)$/.test(e.message) ? extra : `${e.message} (${extra})`
   }
   return e instanceof Error ? e.message : String(e)
 }
