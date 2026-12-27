@@ -64,13 +64,13 @@ real herdr-core under systemd or in containers.
 
 Upgrade central first, with a sealed backup taken first ([Before upgrading](#before-upgrading)).
 
-- **Forward-only migrations in central.** It applies 0086 to 0098 and 0100. 0086 rebuilds `event_connections` (the existing
+- **Forward-only migrations in central.** It applies 0086 to 0098, 0100 and 0101. 0086 rebuilds `event_connections` (the existing
   connections and their subscriptions stay as they are) and 0087 adds the webhook tables, both for GitLab events by
   webhook. 0088 to 0096 add inquiries, GitLab waits, worker slot sharing and their indexes, 0097 rebuilds the small
   table of relocations, 0098 adds a small table for what nodes report after a restore, and 0100 adds two columns to the
-  fleet-scope grants: who last wrote a grant, and when.
+  fleet-scope grants: who last wrote a grant, and when. 0101 gives each node's report after a restore its own row.
 - **Going back to v0.1.33 is not only swapping the program.** v0.1.33 refuses the migrated database. Before it migrates,
-  central writes a snapshot, `<data_dir>/backups/pre-migrate-0085-0100-<UTC>.db`; going back means restoring data from
+  central writes a snapshot, `<data_dir>/backups/pre-migrate-0085-0101-<UTC>.db`; going back means restoring data from
   before the migration. Once the new version has served nodes, restore the sealed backup instead of the snapshot
   ([Rollback](#rollback) says when each applies, and what is lost).
 - **The node agent's journal applies 0013 to 0016** (inquiry settings, scratch folders, dreams, and the lease generation of
