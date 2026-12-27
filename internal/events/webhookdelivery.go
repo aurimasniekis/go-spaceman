@@ -361,17 +361,15 @@ func (w *webhookWorker) handle(eventID string) error {
 	}
 	// No depth: GitLab does not know SpaceMan's. No stream sequence either: a restore would take it for a Pulse cursor.
 	err = svc.processWebhook(ctx, w.subID, template.Event{ID: eventID, Subject: row.Subject, Type: webhookEventType + row.Event + "." + row.Action + ".v1",
-		Source: webhookEventSource, ContentType: "application/json", Time: fromMicros(row.ReceivedAt)}, gitlab.FromStorage(row.Body), Origin{})
+		Source: webhookEventSource, ContentType: "application/json", Time: fromMicros(row.ReceivedAt)}, gitlab.FromStorage(row.Body), Origin{target: &target})
 	var quarantined *QuarantinedError
 	var refused *webhookRefusal
 	switch {
 	case err == nil, errors.As(err, &quarantined):
-		if err := svc.settleWebhook(ctx, target, func(tx *store.Tx) error {
-			_, err := tx.Q.FinishWebhookTarget(ctx, db.FinishWebhookTargetParams{DeliveryID: eventID, SubscriptionID: w.subID,
-				Now: sql.NullInt64{Int64: tx.NowMicros(), Valid: true}})
-			return err
-		}); err != nil {
-			return err
+		if !target.ended {
+			if err := svc.settleWebhook(ctx, target, func(tx *store.Tx) error { return finishWebhookTarget(ctx, tx, target) }); err != nil {
+				return err
+			}
 		}
 		if w.troubled {
 			w.troubled = false
@@ -398,17 +396,29 @@ func (w *webhookWorker) handle(eventID string) error {
 	})
 }
 
-type webhookTarget struct{ eventID, subID string }
+// webhookTarget is the target a worker handles. ended: it was ended in the transaction that recorded the delivery.
+type webhookTarget struct {
+	eventID, subID string
+	ended          bool
+}
+
+func finishWebhookTarget(ctx context.Context, tx *store.Tx, t webhookTarget) error {
+	_, err := tx.Q.FinishWebhookTarget(ctx, db.FinishWebhookTargetParams{DeliveryID: t.eventID, SubscriptionID: t.subID,
+		Now: sql.NullInt64{Int64: tx.NowMicros(), Valid: true}})
+	return err
+}
 
 // settleWebhook ends a target, and with it the body when nobody else waits for it.
 func (svc *Service) settleWebhook(ctx context.Context, t webhookTarget, end func(tx *store.Tx) error) error {
-	return svc.s.W().TxNamed(ctx, "events.webhook_settle", func(tx *store.Tx) error {
-		if err := end(tx); err != nil {
-			return err
-		}
-		_, err := tx.Q.ClearFinishedWebhookBody(ctx, t.eventID)
+	return svc.s.W().TxNamed(ctx, "events.webhook_settle", func(tx *store.Tx) error { return settleWebhookTx(ctx, tx, t, end) })
+}
+
+func settleWebhookTx(ctx context.Context, tx *store.Tx, t webhookTarget, end func(tx *store.Tx) error) error {
+	if err := end(tx); err != nil {
 		return err
-	})
+	}
+	_, err := tx.Q.ClearFinishedWebhookBody(ctx, t.eventID)
+	return err
 }
 
 // expireOldWebhooks expires one batch of what a subscription has waited for since before cutoff, and returns how many.

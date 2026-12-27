@@ -36,6 +36,8 @@ type Origin struct {
 	Fresh bool
 	// attempt is set by Process from the delivery history.
 	attempt int64
+	// target is set by a webhook worker: the target that the delivery ends.
+	target *webhookTarget
 }
 
 // Replay is one explicit replay of a subscription: who asked, why, from where, and when it took effect.

@@ -10573,6 +10573,19 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
       attachment garbage collection removes it once it is over an hour old.
     - An event the inbox refuses as invalid (for example a correlation key over 256 bytes) would be refused again, so it goes
       to quarantine at once, whichever validation refused it. Other failures are retried. A Pulse event is handled as before.
+    - **One transaction per delivery** (2026-12-27). The transaction that makes the item also records the delivery and ends
+      the target (`inbox.CreateInput.Then`), so these three commit together or not at all; a filtered event's delivery and
+      target end commit together too. While an open event wait of the space is still to hear of the event, the target stays
+      waiting until the wait has, as before, so a failure or a stop in between has the event handled again. An item that
+      existed already, a quarantined or refused event and the Pulse path are recorded as before.
+    - **Delivery rate.** Measured with one event for 200 subscriptions in 100 spaces, no open event waits, the database on
+      local disk, on a shared 10-CPU machine at load 4 to 12: 47 to 63 targets a second with three commits per target, 113 to
+      146 with one, so such an event takes about 1.5 s instead of 3 to 4. The rate is bounded by commits of the single
+      writer, so it depends on the disk and the load (an earlier review measured 22 a second before this change). Another
+      write meanwhile still waits for the webhook transactions queued before it: 41 to 86 ms on average (37 to 49 ms
+      before, 4 to 8 ms idle), for a shorter time. Fewer events handled at once would shorten that wait, at the cost of
+      throughput where storing a payload is slow; letting one webhook transaction at a time queue for the writer halved the
+      gain. Neither is done.
     - Residual: an event filtered out or quarantined is recorded after the first check only, so a revocation in between can
       leave that history or quarantine entry (which every read filters). What a space received while it had the grant stays
       in its inbox.
