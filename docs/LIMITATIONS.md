@@ -813,6 +813,11 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   protocol minor 19 or later. With an older central the node keeps probing such a run with its catch-up backoff (up to
   30 s), and the run's local recording stays until the node's journal is reset. Live output of other runs is not held
   back by it. A node gives up on a gone run in memory only, so after an agent restart it asks once more.
+- **Purging a space does not clean its node at once.** The space's folder stays until an operator deletes it. The local
+  recordings and journal rows of its runs stay until `journal_retention` has passed since each run ended. The node agent
+  deletes them on its hourly prune, after it has connected and central has answered that it will never store them
+  (ADR-0114). With a central below node protocol minor 19, or while the node can't reach central, they stay. There is no
+  immediate deletion.
 - **A write failure on central's own disk** stops central's copy of that recording, and nothing marks it there. The
   node keeps its local recording. Tested: node-side only (`make test-fault`).
 - **Central's retention deletes central's copy only.** `retention_recordings_days` deletes central's copy of an ended

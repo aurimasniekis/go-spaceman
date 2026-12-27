@@ -9524,6 +9524,11 @@
   was kept for ever but never stored either). A central with no recordings directory still answers nothing. A deleted recording's local copy is no longer re-shipped in full after a restart against a central
   at minor 19 or later. Against an older central it still is, paced and behind live output. Nothing about a gone run
   is persisted on the node.
+- **Addendum, 2026-12-27:** the journal prune needs no reconcile for a run central answered `refused` once its final
+  state was sent. Central can never apply that node's report of such a run, and after an agent restart an older ended run
+  is otherwise acknowledged only by a second connection, so a purged space's runs would outlive `journal_retention`.
+  Central also sums up, per connection, the refusals of runs it has no row for in one warning (their number and space
+  IDs, checked and bounded) instead of one each.
 - **Rejected:** a node-side timeout that gives up on an unanswered run (the node can't tell a refusal from a slow or
   restarting central, and giving up would lose records central would have stored); a separate `recording.refused`
   message type (the ack already carries the run and every node version decodes it, ignoring the new field).

@@ -56,8 +56,14 @@ space resumes (the default), or whether the subscription stops until then
 
 A space you no longer use can be **archived**: it admits no work and leaves the Overview list. Archiving needs no
 active runs. **Restore** makes an archived space active again. **Purge** permanently deletes an archived space's
-SpaceMan records (runs, commands, its lease and grants). Purge never touches upstream repositories, and the folder on
-the node is left in place.
+SpaceMan records (runs, commands, its lease and grants). Purge never touches upstream repositories.
+
+A purge does not clean the node at once:
+
+- The space's folder on the node stays. Delete it by hand when you no longer need it.
+- The recordings and journal entries of the space's runs stay on the node until `journal_retention` (30 days by default,
+  see [configuration](/reference/configuration)) has passed since each run ended. The node agent then deletes them, once
+  it has been connected to central and learned that central no longer has the runs.
 
 In the web UI, the space's **More actions** menu (on its overview and on each row of **Spaces**) has **Archive…**,
 **Restore…** and **Purge…**. Each asks for confirmation; purge also asks you to type the space's slug, is offered only
