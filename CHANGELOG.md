@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+## [0.1.34] - 2026-12-27
+
+This release adds GitLab events by webhook, read-only inquiries from outside (off by default), fair sharing of a full
+node's worker slots with reservations, and clean-up of old scratch files, and it hardens relocations, restores and the
+connections between central and the node agents. **Upgrade central first, then the node agents.** Central applies
+migrations 0086 to 0101 and the node agent's journal 0013 to 0016, all forward-only, and the node protocol is now minor
+23: take a sealed backup first. Read
+[Upgrade and rollback](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/upgrade.md#version-notes-v0134)
+before you start: some fixes need the runner host restarted, unread dream transcripts are now given up after 7 days by
+default, and the Terraform provider needs a newer release for the new settings.
+
 ### Fixed
 
 - **A relocation carries the changes of a sparse checkout.** An export left out changed and new files outside the
@@ -131,11 +142,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   keeps working. Central's migration 0089 rebuilds the table of runs and is forward-only. It runs before central serves
   and copies every run: about a second at the size most installations have, and in tests with 100,000 runs 12 seconds on a
   normally loaded machine and 127 seconds on a heavily loaded one. It needs free disk space for a copy of the table, and
-  central refuses to start the migration, with nothing changed, when there is too little. **Before you roll back:**
-  central also applies 0090, 0095 and 0096 and each node's journal applies 0013, all forward-only. An older central refuses a database
-  at 96 and an older agent does not start on a journal at 13, also when only the node is rolled back. Restore the
-  snapshot written before the upgrade: central's `pre-migrate-*.db`, and the agent's in
-  `<data_dir>/journal/backups/` ([Upgrade and rollback](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/upgrade.md)). Nodes have the locked launch such
+  central refuses to start the migration, with nothing changed, when there is too little. It is forward-only, like the release's other migrations (see
+  [Upgrade and rollback](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/upgrade.md#version-notes-v0134)). Nodes have the locked launch such
   runs need (node protocol 1.22): Claude Code 2.1.317 or 2.1.358 without built-in tools, with fixed settings, its own
   folders and an exact environment. They also have the tools with which such a run lists, reads and searches a space's
   allowed repositories: at one commit, fetched before its program starts, within the level and the denied paths, with
@@ -150,7 +158,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   a person looking at them,** unless they show a likely secret, address, internal name or path, or the space reviews every answer. That scan
   stops accidents, not someone who tries.
 - **People review held answers (ADR-0130).** A held answer opens a human action without its text. It is read, and released or
-  denied, only in a web session with `inquiry:review`, for now over the API: there is no page yet. API tokens, agents, the
+  denied, only in a web session with `inquiry:review`. API tokens, agents, the
   SpaceMan MCP and Telegram can't. New permissions: `inquiry:ask`, `inquiry:read` and `inquiry:review` (operators and admins),
   `inquiry:read_own` (viewers too) and `inquiry:configure` (installation administrators). An operator token that isn't
   narrowed can therefore ask as soon as a space has inquiries turned on. The role name `inquiry` can't be given an
@@ -158,9 +166,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Changed
 
-- **Migration 0088 prepares central's database for read-only inquiries from outside (ADR-0130, planned).** It adds
-  tables only; no API, page or agent uses them yet, and like every migration it can't be undone without restoring the
-  snapshot taken before it.
+- **Migration 0088 prepares central's database for read-only inquiries from outside (ADR-0130).** It adds tables only,
+  and like every migration it can't be undone without restoring the snapshot taken before it.
 - **Central has an endpoint for GitLab webhooks (ADR-0129, security-relevant).**
   `POST /webhooks/gitlab/<id>` on the main host answers 404 unless the ID is an enabled webhook source's and the request
   verifies. The Mini App host always answers 404. New setting `webhooks.public_base_url` (environment
@@ -174,7 +181,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   connections and subscriptions stay as they are; 0086 rebuilds the table of event connections. Central migrates at its
   first start and writes the usual snapshot before. **Both are forward-only:** v0.1.33 refuses the migrated database, so
   going back to it means restoring data from before the upgrade, not only swapping the program ([Upgrade and
-  rollback](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/upgrade.md#version-notes-next-version)).
+  rollback](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/upgrade.md#version-notes-v0134)).
 
 ### Fixed
 
@@ -3962,7 +3969,8 @@ First release candidate (pre-release; not production-ready, see docs/RELEASE_REA
 - Product contract (`docs/GOAL.md`), architectural decisions, execution plan, requirement traceability matrix and verified dependency
   contracts for herdr-core, Pulse, go-pulse-github, Porch, Hallpass, Claude Code and Codex.
 
-[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.33...HEAD
+[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.34...HEAD
+[0.1.34]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.33...v0.1.34
 [0.1.33]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.32...v0.1.33
 [0.1.32]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.31...v0.1.32
 [0.1.31]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.30...v0.1.31

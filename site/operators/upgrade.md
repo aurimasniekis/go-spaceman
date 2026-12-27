@@ -60,31 +60,63 @@ real herdr-core under systemd or in containers.
    ```
 4. Confirm that you have an offline copy of the KEK whose ID matches the one in the backup manifest.
 
-## Version notes (next version)
+## Version notes (v0.1.34)
 
-Upgrade central first, with a sealed backup taken first ([Before upgrading](#before-upgrading)).
+Do or know this first:
 
-- **Forward-only migrations in central.** It applies 0086 to 0101. 0086 rebuilds `event_connections` (the existing
-  connections and their subscriptions stay as they are) and 0087 adds the webhook tables, both for GitLab events by
-  webhook. 0088 to 0096 add inquiries, GitLab waits, worker slot sharing and their indexes, 0097 rebuilds the small
-  table of relocations, 0098 adds a small table for what nodes report after a restore, 0099 adds an index on live runs,
-  and 0100 adds two columns to the fleet-scope grants: who last wrote a grant, and when. 0101 gives each node's report
-  after a restore its own row.
-- **Going back to v0.1.33 is not only swapping the program.** v0.1.33 refuses the migrated database. Before it migrates,
-  central writes a snapshot, `<data_dir>/backups/pre-migrate-0085-0101-<UTC>.db`; going back means restoring data from
-  before the migration. Once the new version has served nodes, restore the sealed backup instead of the snapshot
-  ([Rollback](#rollback) says when each applies, and what is lost).
-- **The node agent's journal applies 0013 to 0016** (inquiry settings, scratch folders, dreams, and the lease generation of
-  each space), and the node protocol is now minor 23. All four are forward-only: an older agent refuses the migrated journal and does not
-  start (restore its snapshot to go back).
-- **`dream_unread_retention` is on by default (7 days).** A transcript no dream has read for that long is skipped and no
-  longer keeps its instance's folder. The count starts with the first start of the upgraded agent, so the existing
-  backlog stays readable for another 7 days. For dreams on a schedule the limit is never less than two intervals plus a
-  day; that needs central upgraded too, so with a dream that runs weekly or less often, upgrade central first or set a
-  longer limit. To keep the previous behaviour, set `dream_unread_retention: 0` in the agent's configuration.
+- **Take a sealed backup** ([Before upgrading](#before-upgrading)). Central applies migrations 0086 to 0101 and the node
+  agent's journal migrations 0013 to 0016. All of them are forward-only: v0.1.33 refuses what v0.1.34 has migrated.
+  [Going back](#going-back-to-v0-1-33) means restoring data, not only swapping the program.
+- **Upgrade central first, then the node agents.** Older agents keep working with the new central, but they refuse the
+  new steps that move aside, delete or discard a space's folders after a relocation. A source folder then stays where it
+  is, and a cancelled relocation can leave the destination's copy behind. Upgrade the source and destination agents
+  before you move a space.
+- **A fix in the runner host needs a restart of its service, which ends the node's running agents.** With
+  `runner.mode: external`, upgrading the agent alone keeps the runs, and the runner host keeps running the old code (it
+  can't always stop a herdr-core started outside its unit). The fix takes effect when the runner host next starts, so plan
+  a quiet moment and [drain the node](/operators/nodes#draining-a-node) first. Without a runner host
+  (`runner.mode: embedded`, the default), upgrading the agent itself ends every run on the node: drain it first.
+- **Unread dream transcripts are given up after 7 days, by default.** A transcript no dream has read within that time is
+  skipped and no longer keeps its instance's folder, which the clean-up may then delete. The setting is
+  `dream_unread_retention` in the node agent's configuration; `0` keeps the previous behaviour. The count starts with the
+  first start of the upgraded agent. For dreams on a schedule the limit is never less than two intervals plus a day; that
+  needs central upgraded too, so upgrade central first when a dream runs weekly or less often.
+- **The node agent deletes old scratch files.** Claude Code's session folders under the temporary folder are removed
+  once a run can't be resumed, beside the clean-up of ended instances' folders that agents already had. It needs central
+  and the agent upgraded, and covers only sessions recorded from this release on. `instance_retention: 0` in the node
+  agent's configuration turns off both, the scratch folders and the instance folders.
+- **A full node's free slots are shared differently.** The next free slot goes to the waiting space with the fewest running
+  workers on that node, then to the one that waited longest. Nothing changes while no node is full, and nothing running is
+  stopped. Reserving slots for a space is off until an administrator sets a reservation.
+- **Inquiries (read-only questions from outside) are off** in every space. Before an installation administrator turns
+  them on, read [Before you turn it on](/operators/inquiries#before-you-turn-it-on) and do the checks with a real account
+  described there; the project has not done them. They need upgraded node agents.
+- **Restoring a backup with v0.1.34 ends the relocations that were in progress and turns inquiries off** in every space. It
+  also disables every GitLab webhook source until an installation administrator enables it again.
+- **The Terraform provider needs a newer release than v0.1.14** to manage the new settings for inquiries and GitLab
+  webhook sources.
+What else changes:
+
+- **Central's migrations.** 0086 rebuilds `event_connections` (the existing connections and their subscriptions stay as
+  they are) and 0087 adds the webhook tables, both for GitLab events by webhook. 0088 to 0096 add inquiries, GitLab
+  waits, worker slot sharing and their indexes; 0089 rebuilds the table of runs, which needs free disk space for a copy
+  and can take a while on a large installation. 0097 rebuilds the small table of relocations, 0098 adds a small table
+  for what nodes report after a restore, 0099 adds an index on live runs, 0100 records who last wrote a fleet-scope grant
+  and when, and 0101 gives each node's report after a restore its own row.
+- **The node protocol is now minor 23.** The journal migrations add inquiry settings, scratch folders, dreams and the
+  lease generation of each space.
 - **Let the webhook path through your proxy** before GitLab can reach a source: `POST /webhooks/gitlab/<id>` on the main
   host, and only it, without sign-in ([GitLab webhooks](/operators/gitlab)). The endpoint answers 404 until an
   installation administrator adds a source.
+- **Coming from v0.1.32 or older,** read the [v0.1.33 notes](#version-notes-v0-1-33) as well.
+
+### Going back to v0.1.33
+
+- **Central.** Before it migrates, central writes a snapshot, `<data_dir>/backups/pre-migrate-0085-0101-<UTC>.db`. Once
+  the new version has served nodes, restore the sealed backup taken before the upgrade instead of the snapshot
+  ([Rollback](#rollback) says when each applies, and what is lost).
+- **Node agents.** An older agent does not start on the migrated journal, also when only the node is rolled back. Restore
+  the snapshot the agent wrote before it migrated, in `<data_dir>/journal/backups/`.
 
 ## Version notes (v0.1.33)
 
