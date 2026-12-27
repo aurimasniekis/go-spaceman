@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -113,11 +114,18 @@ func TestInquiryDiscard(t *testing.T) {
 	}
 }
 
-// stuckRunner is a core whose kill fails.
-type stuckRunner struct{ *runnertest.Fake }
+// stuckRunner is a core whose kill fails while stuck is set. The switch is atomic and the agent's runner never changes:
+// the recorder that a stop starts reads it from its own goroutine.
+type stuckRunner struct {
+	*runnertest.Fake
+	stuck *atomic.Bool
+}
 
-func (stuckRunner) Kill(context.Context, string) (*runner.Process, error) {
-	return nil, errors.New("no")
+func (s stuckRunner) Kill(ctx context.Context, id string) (*runner.Process, error) {
+	if s.stuck.Load() {
+		return nil, errors.New("no")
+	}
+	return s.Fake.Kill(ctx, id)
 }
 
 // SM-INQ-020: a discard that leaves something is not reported as done, so that central sends it again. A program that
@@ -126,8 +134,8 @@ func TestInquiryDiscardFails(t *testing.T) {
 	for name, stuck := range map[string]bool{"removal": false, "kill": true} {
 		t.Run(name, func(t *testing.T) {
 			a := restartableAgent(t, t.TempDir())
-			f := runnertest.New()
-			a.o.Runner = f
+			f, broken := runnertest.New(), &atomic.Bool{}
+			a.o.Runner = stuckRunner{f, broken}
 			space, run := ids.New(ids.Space), ids.New(ids.Run)
 			folder, _ := left(t, a, run, 0)
 			journal(t, a, run, space, proto.RunExited)
@@ -142,7 +150,7 @@ func TestInquiryDiscardFails(t *testing.T) {
 				if err := a.j.updateRun(context.Background(), r); err != nil {
 					t.Fatal(err)
 				}
-				a.o.Runner = stuckRunner{f}
+				broken.Store(true)
 			} else {
 				if os.Geteuid() == 0 {
 					t.Skip("root removes anything")
@@ -168,7 +176,7 @@ func TestInquiryDiscardFails(t *testing.T) {
 			}
 			// The re-send finishes once the cause is gone.
 			if stuck {
-				a.o.Runner = f
+				broken.Store(false)
 			} else if err := os.Chmod(locked, 0o700); err != nil {
 				t.Fatal(err)
 			}
