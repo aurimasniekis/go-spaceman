@@ -119,15 +119,15 @@ jobs:
           key: go-race-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum', 'tools/go.sum') }}
           restore-keys: go-race-${{ runner.os }}-
       - name: race tests
-        # The race detector slows SQLite transactions several-fold on shared runners (500 ms was exceeded by up to
-        # 290 ms). The non-race coverage job uses the same 1 s (ADR-0062, update 2026-11-13, coverage at 1 s).
+        # The race detector and shared runners make wall time unreliable: unrelated tests held the write lock 1.01 to
+        # 1.53 s under -race here. The strict limits (500 ms, 250 ms) are in the jobs without the race detector (ADR-0062).
         # scripts/race.sh builds modernc's SQLite without checkptr (ADR-0062, update 2026-11-13, hold analysis).
         # internal/app runs as its own invocation next to the other packages (scripts/race.sh); on a 4-vCPU runner its
         # cap is 2: under -race an internal/app test binary reached 10-12 GB resident at 4, which with the other packages
         # exhausted a 16 GB hosted runner (three runner losses after ~54 min). The run takes about 16 to 23 minutes at
         # the lower cap, measured on a hosted runner. The heavy-gate slot (scripts/gate-slot.sh) is off here: CI=true.
         env:
-          SM_TEST_TX_MAX: 1s
+          SM_TEST_TX_MAX: 3s
           SM_TEST_TX_STRICT: "1"
           RACE_APP_PARALLEL: "2"
           RACE_APP_TIMEOUT: 35m # slower at the lower cap; the job limit below stays above it
@@ -172,7 +172,7 @@ jobs:
           restore-keys: go-race-agent-${{ runner.os }}-
       - name: race tests
         env:
-          SM_TEST_TX_MAX: 1s # as the race job
+          SM_TEST_TX_MAX: 3s # as the race job
           SM_TEST_TX_STRICT: "1"
           RACE_SCOPE: agent
           RACE_AGENT_SHARDS: "4"
