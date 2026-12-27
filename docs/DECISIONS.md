@@ -1248,10 +1248,16 @@
     sentence, and a clean report no longer claims that nothing would be lost. Since the release after v0.1.33 the
     repositories found inside ignored folders are listed one by one as notes (`note`, nothing is blocked), hidden
     `assume-unchanged`/`skip-worktree` edits are counted and exported (found with the marks cleared in a copy of the
-    index), and a deleted worktree's unreferenced detached commit and an unreadable folder block.
+    index), and a deleted worktree's unreferenced detached commit or staged changes and an unreadable folder block. With
+    the source folder to be deleted, repositories in ignored folders that no earlier check of the relocation listed block
+    once; a retry confirms.
+  - A snapshot's temporary index holds the whole work tree: the sparse checkout, sparse index and split index settings are
+    off for it, and only a skip-worktree file that is not there keeps the index's version. Files staged against `HEAD` are
+    tracked in it, also ignored ones. Before this, an export silently left out changes outside a sparse checkout.
   - Tested (simulated): `internal/agent` `TestRelocationRefusesNestedRepositories`, `TestRelocationRefusesAddedClone`,
     `TestRelocationRefusesTakenWorktreeFolder`, `TestNestedWayOutMove`, `TestNestedWayOutRepair`,
-    `TestNestedWayOutWithoutCommand`, `TestReplacedTrackedFolderIsNotNested`;
+    `TestNestedWayOutWithoutCommand`, `TestReplacedTrackedFolderIsNotNested`, `TestRelocationExportsSparseCheckouts`,
+    `TestRelocationNamesDeletedWorktreeStagedChanges`; `internal/app` `TestRelocationDeleteConfirmsIgnoredRepositories`;
     `internal/fleet` `TestCheckIssuesNamesNestedRepositories`.
 
 ### ADR-0038 — Cross-space requests: two-sided grants, destination-owned execution, disclosure on the reply (security-relevant change)

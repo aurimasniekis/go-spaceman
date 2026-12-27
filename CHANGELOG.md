@@ -13,11 +13,13 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   although it is ignored. Upgrade the node agents.
 - **A relocation names what it would leave behind silently.** Changes to files marked `assume-unchanged` or
   `skip-worktree` are counted, named and carried by an export. A commit that only a deleted worktree's detached `HEAD`
-  has, changes that only its index has, and a folder of a repository or worktree that the node agent can't read, block the relocation by name. Git
+  has, changes that only its index has, and a folder of a repository or worktree
+  that the node agent can't read, block the relocation by name. Git
   repositories inside ignored folders are listed one by one, and a node agent too old to look for nested repositories
-  is said to be, both as notes that block nothing (`note` in an issue). A worktree renamed by hand is no longer called
-  a folder of a repository outside the space, and a repository's own worktrees stay its own when its status check
-  fails. Upgrade the central server and the node agents.
+  is said to be, both as notes that block nothing (`note` in an issue). Only when the source folder is to be deleted and
+  holds such repositories does the relocation block once and name them; a retry confirms. A worktree renamed by hand is
+  no longer called a folder of a repository outside the space, and a repository's own worktrees stay its own when its
+  status check fails. Upgrade the central server and the node agents.
 - **A refused worktree says what blocks it.** For a deleted worktree the reason names a leftover lock file, a split
   index, other unknown state, or the folder that keeps SpaceMan from being sure; the settings of a sparse checkout no
   longer block. A worktree folder with files but no `.git` file is said to be that, by the launch and by the removal. What

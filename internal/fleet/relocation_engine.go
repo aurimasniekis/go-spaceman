@@ -308,6 +308,32 @@ func checkIssues(c *proto.SpaceCheck) []Issue {
 	return out
 }
 
+// unreportedIgnored names the repositories in ignored folders that c has and the relocation's last report did not, or
+// is "" when there is none.
+func unreportedIgnored(last string, c *proto.SpaceCheck) string {
+	var was proto.SpaceCheck
+	_ = json.Unmarshal([]byte(last), &was)
+	seen := map[string]bool{}
+	for _, r := range was.Repositories {
+		for _, p := range r.IgnoredRepos {
+			seen[p] = true
+		}
+	}
+	var names []string
+	for _, r := range c.Repositories {
+		for _, p := range r.IgnoredRepos {
+			if !seen[p] {
+				names = append(names, p)
+			}
+		}
+	}
+	more := ""
+	if len(names) > 10 {
+		names, more = names[:10], " and "+strconv.Itoa(len(names)-10)+" more"
+	}
+	return strings.Join(names, ", ") + more
+}
+
 // hiddenDetail names the changed files that git status does not show.
 func hiddenDetail(files []string) string {
 	if len(files) == 0 {
@@ -482,6 +508,14 @@ func (svc *Service) applyCheck(ctx context.Context, r db.Relocation, rep proto.R
 			action, outcome = "relocation.blocked", audit.OutcomeFailure
 			details["blocking"] = blocking
 			moveErr = svc.relocMove(ctx, tx, r, RelocBlocked, "check", "", "resolve before relocating: "+blocking)
+		case r.Recovery == "delete" && unreportedIgnored(r.ReportJson, rep.Check) != "":
+			// Ignored repositories are not carried and block nothing, but here they are deleted: the operator sees their
+			// names first. A retry, with them in the last report, is the confirmation.
+			action, outcome = "relocation.refused", audit.OutcomeDenied
+			details["ignored_repositories"] = true
+			moveErr = svc.relocMove(ctx, tx, r, RelocBlocked, "check", "", "confirm before the source folder is deleted: it holds Git repositories"+
+				" inside ignored folders, which a relocation does not carry: "+unreportedIgnored(r.ReportJson, rep.Check)+
+				". Push or copy what you still need, then retry to confirm")
 		case exportable != "" && r.DirtyPolicy != "export":
 			// SM-SPACE-005: never lose state silently; the operator chooses an explicit export or resolves it.
 			action, outcome = "relocation.refused", audit.OutcomeDenied
