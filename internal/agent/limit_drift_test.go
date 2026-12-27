@@ -215,3 +215,55 @@ func TestStopFailureOtherClassNoDriftWarning(t *testing.T) {
 		t.Fatalf("drift warning for a non-limit class:\n%s", logs.String())
 	}
 }
+
+// The second look at an ended run's transcript can come after the session was resumed, within limitDriftDelay: what the
+// later run wrote, its limit (possibly another account's) included, is not stored on the ended run. What the ended run
+// wrote before the resume still is.
+func TestEndedRunDoesNotTakeALaterRunsLimit(t *testing.T) {
+	old := limitSettle
+	limitSettle = time.Hour // only the test's scans
+	t.Cleanup(func() { limitSettle = old })
+	for _, own := range []bool{false, true} {
+		t.Run(map[bool]string{false: "no limit of its own", true: "a limit of its own"}[own], func(t *testing.T) {
+			ctx := context.Background()
+			a, _ := ccAgent(t, t.TempDir(), nil, nil)
+			ccLaunchEarlier(t, a, "run_old")
+			row := getRun(t, a, "run_old")
+			transcript := filepath.Join(a.o.DataDir, "spaces", "cc", "instances", "ins_cc", "claude", "projects", "-work", row.SessionID+".jsonl")
+			if err := os.MkdirAll(filepath.Dir(transcript), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			at := time.Now().UTC().Add(-time.Minute)
+			if err := rt.AppendTranscript(transcript, rt.TypedRecord(at)); err != nil {
+				t.Fatal(err)
+			}
+			if own {
+				if err := rt.AppendTranscript(transcript, rt.LimitRecord(proto.LimitSevenDay, at.Add(48*time.Hour), at)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			row.State = proto.RunExited
+			if err := a.j.updateRun(ctx, row); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.j.insertRun(ctx, runRow{RunID: "run_new", SpaceID: ccSpace, Generation: 1, Kind: "worker", Harness: row.Harness,
+				InstanceID: "ins_cc", TerminalName: RunName("run_new"), SessionID: row.SessionID}); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC()
+			if err := rt.AppendTranscript(transcript, rt.TypedRecord(now), rt.LimitRecord(proto.LimitFiveHour, now.Add(time.Hour), now)); err != nil {
+				t.Fatal(err)
+			}
+			if !a.limitScan(ctx, "run_old", true) {
+				t.Fatal("the transcript was not read")
+			}
+			want := ""
+			if own {
+				want = proto.LimitSevenDay
+			}
+			if got := getRun(t, a, "run_old").Limit.Kind; got != want {
+				t.Fatalf("the ended run's limit is %q, want %q", got, want)
+			}
+		})
+	}
+}

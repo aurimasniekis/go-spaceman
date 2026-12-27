@@ -1100,9 +1100,18 @@ func (svc *Service) ListRuns(ctx context.Context, spaceID string, limit int) ([]
 	return out, err
 }
 
+// WorktreeOwner is the latest run of a worktree (repository and folder): what the worktree list shows of it. It is not
+// the whole run, whose launch data can be large.
+type WorktreeOwner struct {
+	RunID, Role, Observed          string
+	Repo, Branch                   string // as the run was launched with them
+	CreatedAt                      time.Time
+	StartedAt, ObservedAt, EndedAt *time.Time
+}
+
 // WorktreeOwners returns, newest first, the latest run of each worktree (repository and folder) of the space whose
 // folder is one of folders, however old the run: the owners of the worktrees a node reports.
-func (svc *Service) WorktreeOwners(ctx context.Context, spaceID string, folders []string) ([]*Run, error) {
+func (svc *Service) WorktreeOwners(ctx context.Context, spaceID string, folders []string) ([]WorktreeOwner, error) {
 	if len(folders) == 0 {
 		return nil, nil
 	}
@@ -1114,9 +1123,10 @@ func (svc *Service) WorktreeOwners(ctx context.Context, spaceID string, folders 
 	if err != nil {
 		return nil, err
 	}
-	out := make([]*Run, 0, len(rows))
+	out := make([]WorktreeOwner, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, runFromRow(r))
+		out = append(out, WorktreeOwner{RunID: r.ID, Role: r.Role, Observed: r.Observed, Repo: r.WorktreeRepo, Branch: r.WorktreeBranch,
+			CreatedAt: time.UnixMicro(r.CreatedAt).UTC(), StartedAt: microsPtr(r.StartedAt), ObservedAt: microsPtr(r.ObservedAt), EndedAt: microsPtr(r.EndedAt)})
 	}
 	return out, nil
 }

@@ -111,8 +111,61 @@ func TestFinalAckWithdrawsARefusalForAListedRun(t *testing.T) {
 	if got := runIDs(t, a); !slices.Equal(got, []string{"run_back"}) {
 		t.Fatalf("journal holds %v, want the listed run", got)
 	}
+	// The listing marked the recording to be shipped again; the catch-up pass of a connected agent does that, and this
+	// run has none, so the pass only takes the mark off.
+	a.mu.Lock()
+	marked := a.unshipped["run_back"]
+	delete(a.unshipped, "run_back")
+	a.mu.Unlock()
+	if !marked {
+		t.Fatal("the listed run's recording was not marked to be shipped")
+	}
 	ack(a) // no longer listed: acknowledged as any run, and pruned
 	if got := runIDs(t, a); len(got) != 0 {
 		t.Fatalf("journal holds %v after central stopped listing it", got)
+	}
+}
+
+// A run refused by a wrong backup and listed by the right database has its recording shipped after all, from the start:
+// this database may hold less than was acknowledged before, or nothing. Until it has, the run is not pruned.
+func TestFinalAckShipsARefusedRecordingOfAListedRun(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		// acked is what the run directory says was acknowledged before; holds is what the right database holds.
+		acked, holds uint64
+	}{
+		{"nothing stored", 0, 0},
+		{"part stored", 5, 3},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			shortSeqWait(t, 200*time.Millisecond)
+			ctx := context.Background()
+			e := newShipEnv(t)
+			e.run("run_back")
+			e.add("run_back", 8)
+			endShipRun(t, e.a, "run_back")
+			if c.acked > 0 {
+				e.a.saveAck("run_back", c.acked)
+			}
+			e.gone = map[string]string{"run_back": proto.RecordingRefused}
+			e.connect()
+			e.idle()
+			for deadline := time.Now().Add(10 * time.Second); !e.a.isRecordingGone("run_back"); e.applyFor(5 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("the refusal was not taken")
+				}
+			}
+			// The right database is back.
+			e.gone, e.base = nil, map[string]uint64{"run_back": c.holds}
+			e.a.finalAck(ctx, proto.Reconcile{Runs: []proto.DesiredRun{{RunID: "run_back"}}})
+			if !e.a.recordingPending("run_back") {
+				t.Fatal("the recording is not pending: a prune could delete it unshipped")
+			}
+			e.whole("run_back", c.holds+1, 8)
+			e.idle()
+			if e.a.recordingPending("run_back") {
+				t.Fatal("still pending once central holds all of it")
+			}
+		})
 	}
 }

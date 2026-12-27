@@ -309,6 +309,41 @@ func TestWorktreeOwnerOfAnOldRun(t *testing.T) {
 	}
 }
 
+// Two repositories with a branch of the same name each show their own latest run in that folder, not the newer of the two.
+func TestWorktreeOwnerIsOfTheRepository(t *testing.T) {
+	f := newFx(t, proto.MinorRepositories, false)
+	var ids []string
+	for _, name := range []string{"api", "web"} {
+		r, err := f.svc.Create(f.ctx, admin, "spc_a", Input{Name: name, URL: "https://git.example.com/" + name + ".git"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, r.ID)
+	}
+	for i, repo := range []string{"api", "web"} {
+		f.exec(`INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, desired, observed, launch_json, created_at, created_by, updated_at)
+			VALUES (?, 'spc_a', 'nod_1', 1, 'worker', 'implementor', 'claude-code', 'ins_x', 'running', 'exited', ?, ?, 't', 0)`,
+			"run_"+repo, `{"worktree":{"repo":"`+repo+`","branch":"spaceman/tsk_1"}}`, i+1)
+	}
+	var cmd string
+	_ = f.s.ReadDB().QueryRowContext(f.ctx, `SELECT command_id FROM space_repository_reports WHERE space_id = 'spc_a'`).Scan(&cmd)
+	states := make([]proto.RepoState, 0, len(ids))
+	for i, name := range []string{"api", "web"} {
+		states = append(states, proto.RepoState{ID: ids[i], Path: name, Present: true, Check: &proto.RepoCheck{Path: name, Branch: "main", Head: "aaaa",
+			Worktrees: []proto.WorktreeCheck{{Path: "worktrees/spaceman-tsk_1", Branch: "spaceman/tsk_1", Head: "bbbb"}}}})
+	}
+	f.svc.OnStatus(f.ctx, "nod_1", proto.RepoStatusReport{CommandID: cmd, SpaceID: "spc_a", CheckedAt: f.clk.Now().Add(-time.Minute), Repositories: states})
+	ov, err := f.svc.List(f.ctx, "spc_a")
+	if err != nil || len(ov.Items) != 2 {
+		t.Fatalf("%v %+v", err, ov)
+	}
+	for _, r := range ov.Items {
+		if r.Status == nil || len(r.Status.Worktrees) != 1 || r.Status.Worktrees[0].RunID != "run_"+r.Name {
+			t.Fatalf("%s: %+v", r.Name, r.Status)
+		}
+	}
+}
+
 // Knowledge bases keep naming a folder; every KB folder is a listed repository (role kb, manual), and a repository a KB
 // uses cannot be removed.
 func TestKnowledgeBaseRepositories(t *testing.T) {

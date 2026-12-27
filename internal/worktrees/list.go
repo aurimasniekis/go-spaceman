@@ -85,19 +85,7 @@ func (svc *Service) List(ctx context.Context, spaceID, repo string) (*Listing, e
 	if err != nil {
 		return nil, err
 	}
-	var folders []string
-	for _, rp := range ov.Items {
-		if rp.Status == nil {
-			continue
-		}
-		for _, w := range rp.Status.Worktrees {
-			if name, ok := strings.CutPrefix(w.Path, "worktrees/"); ok {
-				folders = append(folders, name)
-			}
-		}
-	}
-	runs, err := svc.fleet.WorktreeOwners(ctx, spaceID, folders)
-	if err != nil {
+	if err := ov.OwnersErr(); err != nil {
 		return nil, err
 	}
 	tasks, _, err := svc.queue.List(ctx, spaceID)
@@ -113,17 +101,6 @@ func (svc *Service) List(ctx context.Context, spaceID, repo string) (*Listing, e
 				byRun[t.AssigneeRun] = rt
 			}
 			rt.add(t)
-		}
-	}
-	// The runs are newest first: the first run seen for a repository and folder is the owner.
-	type key struct{ repo, name string }
-	owners := map[key]*fleet.Run{}
-	for _, r := range runs {
-		if w := r.Launch.Worktree; w != nil && w.Branch != "" {
-			k := key{strings.Trim(w.Repo, "/"), folderOf(w.Branch)}
-			if _, ok := owners[k]; !ok {
-				owners[k] = r
-			}
 		}
 	}
 	res := &Listing{Worktrees: []Entry{}, ReportedAt: ov.ReportedAt, Stale: ov.Stale,
@@ -153,10 +130,10 @@ func (svc *Service) List(ctx context.Context, spaceID, repo string) (*Listing, e
 				pushed := b.Unpushed == 0
 				e.Pushed, e.PushedAsOf = &pushed, rp.Status.LastFetchAt
 			}
-			if r := owners[key{strings.Trim(rp.Path, "/"), name}]; r != nil {
+			if r, ok := ov.WorktreeOwner(rp.Path, name); ok {
 				e.Owned = true
-				e.Run = &RunRef{ID: r.ID, Role: r.Role, State: r.Observed, Live: isLive(r), EndedAt: r.EndedAt}
-				if rt := byRun[r.ID]; rt != nil {
+				e.Run = &RunRef{ID: r.RunID, Role: r.Role, State: r.Observed, Live: isLive(r), EndedAt: r.EndedAt}
+				if rt := byRun[r.RunID]; rt != nil {
 					e.Task, e.tasksDone, e.finishedAt = rt.ref, rt.done, rt.finishedAt()
 				}
 				e.LastChange = lastActivity(r)
@@ -178,12 +155,12 @@ func (svc *Service) List(ctx context.Context, spaceID, repo string) (*Listing, e
 	return res, nil
 }
 
-func isLive(r *fleet.Run) bool {
+func isLive(r fleet.WorktreeOwner) bool {
 	return slices.Contains([]string{"pending", "starting", "running", "stopping", "unknown"}, r.Observed)
 }
 
 // lastActivity is the newest time central recorded for the run.
-func lastActivity(r *fleet.Run) *time.Time {
+func lastActivity(r fleet.WorktreeOwner) *time.Time {
 	t := r.CreatedAt
 	for _, p := range []*time.Time{r.StartedAt, r.ObservedAt, r.EndedAt} {
 		if p != nil && p.After(t) {

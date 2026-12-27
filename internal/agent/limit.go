@@ -148,6 +148,10 @@ type limitParser struct {
 	// it continues (an account switch starts a new run on the same session), so the limit records written before this
 	// run started belong to the previous run and, for a switch, to the previous account. They are read past, not applied.
 	notBefore time.Time
+	// notAfter is when a later run of the same session was journaled; zero when there is none. An ended run can be
+	// scanned again (limitDrift's second look) after the session was resumed: what was written from then on is the later
+	// run's, possibly on another account, and says nothing about this one, a clear included.
+	notAfter time.Time
 	// records counts the records decoded; skipped those that were not JSON objects or too long.
 	records, skipped int
 	// more is set when the pass stopped at limitScanMax with more of the file left and its offset moved forward: the
@@ -173,6 +177,16 @@ func (p *limitParser) stale(ts string) bool {
 	}
 	t, err := time.Parse(time.RFC3339Nano, ts)
 	return err == nil && t.Before(p.notBefore)
+}
+
+// later reports whether a record's timestamp is at or after the start of a later run of the session. A record without a
+// readable timestamp is not.
+func (p *limitParser) later(ts string) bool {
+	if p.notAfter.IsZero() {
+		return false
+	}
+	t, err := time.Parse(time.RFC3339Nano, ts)
+	return err == nil && !t.Before(p.notAfter)
 }
 
 func (p *limitParser) clear() {
@@ -254,6 +268,9 @@ func (p *limitParser) feed(line []byte) {
 		return
 	}
 	p.records++
+	if p.later(r.Timestamp) {
+		return
+	}
 	switch r.Type {
 	case "assistant":
 		u := r.Message.Usage
@@ -303,7 +320,13 @@ func rateLimitInfo(r *limitRecord) *quotaInfo {
 // returns the limit after the complete lines read, with the offset after the last of them. replaced forces a scan
 // from the start. Limit records before notBefore (the run's start) are read past, not applied. It reads at most limitScanMax bytes and keeps at most one line of limitLineMax in memory.
 func scanLimit(path string, lim runLimit, replaced bool, now, notBefore time.Time) (limitParser, error) {
-	p := limitParser{lim: lim, now: now, notBefore: notBefore}
+	return scanLimitWithin(path, lim, replaced, now, notBefore, time.Time{})
+}
+
+// scanLimitWithin is scanLimit that also reads past every record written at or after notAfter (zero: no bound), the start
+// of a later run of the same session.
+func scanLimitWithin(path string, lim runLimit, replaced bool, now, notBefore, notAfter time.Time) (limitParser, error) {
+	p := limitParser{lim: lim, now: now, notBefore: notBefore, notAfter: notAfter}
 	f, err := os.Open(path) //nolint:gosec // the run's own transcript in its instance folder
 	if err != nil {
 		return p, err
@@ -581,7 +604,15 @@ func (a *Agent) limitScanPass(ctx context.Context, runID string, final, send boo
 	prev, seen := a.limitFiles[runID]
 	replaced := seen && !os.SameFile(prev, fi)
 	now := a.now()
-	p, err := scanLimit(abs, r.Limit, replaced, now, time.UnixMicro(r.CreatedAt))
+	var notAfter time.Time
+	if ended(r.State) {
+		next, err := a.j.laterRunOfSession(ctx, r)
+		if err != nil {
+			return false, false // whose records these are is unknown
+		}
+		notAfter = next
+	}
+	p, err := scanLimitWithin(abs, r.Limit, replaced, now, time.UnixMicro(r.CreatedAt), notAfter)
 	if err != nil {
 		a.log.Debug("usage-limit scan failed", slog.String(obs.FieldRunID, runID))
 		return false, false

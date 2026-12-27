@@ -9529,7 +9529,9 @@
   state was sent. Central can never apply that node's report of such a run, and after an agent restart an older ended run
   is otherwise acknowledged only by a second connection, so a purged space's runs would outlive `journal_retention`.
   Central also sums up, per connection, the refusals of runs it has no row for in one warning (their number and space
-  IDs, checked and bounded) instead of one each.
+  IDs, checked and bounded) instead of one each. A reconcile that does list such a run withdraws the refusal (another
+  database than the one that refused it): the node ships the run's local recording again from its start, central keeping
+  each sequence once, and prunes the run only once a reconcile no longer lists it and the recording is acknowledged.
 - **Rejected:** a node-side timeout that gives up on an unanswered run (the node can't tell a refusal from a slow or
   restarting central, and giving up would lose records central would have stored); a separate `recording.refused`
   message type (the ack already carries the run and every node version decodes it, ignoring the new field).
