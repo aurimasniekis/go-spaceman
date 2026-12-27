@@ -28,9 +28,9 @@ real herdr-core under systemd or in containers.
   write-ahead log), on top of the pre-migration snapshot. With too little, central exits with
   `not enough free disk space for migration 0089` and nothing is changed: free some space and start it again. It is
   forward-only too.
-- **Central's migrations 0090, 0095 and 0096 and the node journal's migration 0013** (columns, tables and indexes for inquiry
+- **Central's migrations 0090, 0095, 0096 and 0098 and the node journal's migration 0013** (columns, tables and indexes for inquiry
   runs and for sharing a full node's worker slots) are
-  forward-only too. An older central refuses a database at 96, and an older agent refuses a journal at 13 and does not
+  forward-only too. An older central refuses a database at 98, and an older agent refuses a journal at 13 and does not
   start, so this also applies when you roll back only a node. To go back, restore the snapshot written before the upgrade:
   central's `<data_dir>/backups/pre-migrate-*.db` ([Rollback](#rollback)), and on a node the journal snapshot in
   `<data_dir>/journal/backups/`. Runs launched after the snapshot are not in it.

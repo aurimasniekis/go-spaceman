@@ -240,7 +240,7 @@ their place, so both go into the same release.
 |---|---|---|---|---|
 | FS-0 | ADR-0131, SM-LIMIT-004…012, TRACEABILITY rows | SM-LIMIT-004…012 (design) | hard | done |
 | FS-1 | The core: the migration; the deal as a pure function (order, holds, moves, reservations) with the ADR's table as its test; `Admit` and `LaunchRun` with the refusal that commits; the `node_slots` job; the messages for a hold, a missed turn and an expired request; parked runs (`node_full`); restart and restore | SM-LIMIT-004…006, SM-LIMIT-007 (the rule), SM-LIMIT-008, SM-LIMIT-010, SM-LIMIT-012 | hard | implemented |
-| FS-2 | *Texts and signals:* the refusal's full text, the launch result while others wait, the tool description, the watchdog's `NodeFree` per space, metrics, the web text for `node_full`, the guides. *Reservations and pages:* the two operations, the space's `node_slots`, CLI, the Nodes and Limits pages, generated references, operator guide | SM-LIMIT-007 (setting), SM-LIMIT-009, SM-LIMIT-011 | standard | todo |
+| FS-2 | *Texts and signals:* the refusal's full text, the launch result while others wait, the tool description, the watchdog's `NodeFree` per space, metrics, the web text for `node_full`, the guides. *Reservations and pages:* the two operations, the space's `node_slots`, CLI, the Nodes and Limits pages, generated references, operator guide | SM-LIMIT-007 (setting), SM-LIMIT-009, SM-LIMIT-011 | standard | implemented |
 
 Follow-ups of the design review, for whoever takes the work package:
 

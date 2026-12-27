@@ -28,6 +28,18 @@ The override applies to the next launch and stays when the agent reconnects or r
 reported value. A capacity below the number of live runs stops none of them: new launches are refused until enough have
 ended. Each change is audited as `node.capacity_set`.
 
+## Sharing a full node
+
+Worker and diagnostic runs take a node's slots; control, KB support, dreamer and inquiry runs don't. While a node has a free slot nothing changes. The one exception is reserved slots.
+
+On a full node, a launch refused to a space's control or to a parked run records the space's place. The next free slot is held for five minutes for the waiting space with the fewest slots in use, then the one that asked first: its parked run resumes, or its control gets a message. A space that doesn't use its hold loses its place and asks again. A launch by a person or token records nothing. Nothing running is stopped. A run SpaceMan itself restarts or moves keeps its slot for up to ten minutes.
+
+An administrator can reserve slots for a space, in the node's details on the Nodes page or with `spaceman node reserve-slots <node> <space> <slots>` (0 removes it); `spaceman node slots <node>` shows the state. Unused reserved slots stay empty, also while the space has no work. A reservation can't be raised above the capacity; if the capacity drops below the reservations, not all can be kept. Reserving the whole capacity means other spaces can't start workers there. Changes are audited as `node.slots_reserved`.
+
+Incidents get no priority on a full node. With `incident_workers: interrupt`, the slot of a stopped worker can go to another space; reserve a slot for a space that must always be able to react.
+
+**For agents:** after a `node_full` refusal, don't ask again or wait in a loop: SpaceMan sends a message when a slot is held. Each further worker needs its own launch. Stopping a worker of your own gives no right to its slot.
+
 ## Draining a node
 
 Drain a node to empty it on purpose, for example before you restart its host or change the environment its runs start in.
