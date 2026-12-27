@@ -134,21 +134,27 @@ not stored (docs EV, 2026-12-26).
 | `merge_request` | `merge_request` | `object_attributes.action`; `update` with `oldrev` is `new_commits` | `iid`, `last_commit.id`, `source_branch`, `state`, `url` |
 | `pipeline` | `pipeline` | `object_attributes.status` | `object_attributes`: `id`, `sha`, `ref`, `status`, `url` |
 | `build` | `job` | `build_status` | `build_id`, `sha`, `ref`, `build_status`; the body has no job link |
-| `deployment` | `deployment` | `status` | `deployment_id`, `short_sha`, `ref`, `status`, `deployable_url` |
+| `deployment` | `deployment` | `status` | `deployment_id`, the full SHA at the end of `commit_url` (else `short_sha`), `ref`, `status`, `deployable_url` |
 | `release` | `release` | `action` | `id`, `commit.id`, `tag`, `url` |
 
 - An action or status that is not a word of lower-case letters and `_` becomes `unknown` or is left out.
 - The actor is `approver` (a deployment approval or rejection), else `user`, else `user_id` and `user_username` (push and
   tag). The documented release body names nobody, so its login is empty.
-- `payload.is_default_branch` is added to a push: its `ref` is `refs/heads/` plus `project.default_branch`.
+- A deployment's commit ID is the end of `commit_url` when that is a full SHA starting with `short_sha`, so that it matches
+  the ID in pipeline and job events.
+- Four values are added for the templates. `payload.deleted_key` of a push that deletes a branch: `deleted:` and a hash
+  of its `ref`, because such a push has no commit to be keyed by. `payload.is_default_branch` of a push: its `ref` is `refs/heads/` plus
+  `project.default_branch`. `payload.target_title` of a comment: the title of its merge request or issue.
+  `payload.failed_jobs` of a pipeline: the names of the jobs and bridges that failed and were not allowed to (at most 20,
+  then "and N more").
 - A body without a valid `project.path_with_namespace` is counted and not delivered. A path segment and a username may
   start with a dot; `.` and `..` are refused.
 - A pipeline keeps at most 500 `builds` and 500 `bridges`; an event with more is marked as shortened.
 - References to other projects are marked in the stored body and removed per reader (`gitlab.Stored.Filter`):
   `source_pipeline` and `root_pipeline_id`, a fork's `source` and `source_project_id`, and every kept link that is not below
   the event's own project. A reference known only by ID is always removed.
-- In a pipeline event, a `merge_request` whose `target_project_id` is not the event's project ID is marked as a whole, as
-  a reference to the project in its `url`; so is one without that ID (or in an event without a project ID) whose link is
+- In a pipeline event, a `merge_request` whose `target_project_id` is not the event's project ID (one that is there and is
+  not a positive integer included) is marked as a whole, as a reference to the project in its `url`; so is one without that ID (or in an event without a project ID) whose link is
   not below the event's own project.
 
 ## Which fields say that an event is confidential
