@@ -487,7 +487,7 @@ func TestInstancePruneReducedFolderResumed(t *testing.T) {
 		t.Helper()
 		e.want(a.pruneInstances(ctx), 0, map[string]int{reason: 1})
 		cutoff := a.now().Add(-day).UnixMicro()
-		aside, got, err := a.setInstanceAside(ctx, root, ccSpace, *ipPrune(id, "drm_1"), cutoff, map[string]map[string]int64{})
+		aside, got, err := a.setInstanceAside(ctx, root, ccSpace, *ipPrune(id, "drm_1"), cutoff, map[string]map[string]int64{}, func() bool { return true })
 		if aside != "" || got != reason || err != nil {
 			t.Fatalf("aside %q, kept for %q, %v, want %q", aside, got, err, reason)
 		}
@@ -509,7 +509,7 @@ func TestInstancePruneReducedFolderResumed(t *testing.T) {
 // Reductions count for the pass's cap, folders that were reduced before don't: they never keep the ones after them waiting.
 func TestInstancePruneReduceCap(t *testing.T) {
 	prev := instancePruneFolders
-	instancePruneFolders = 2
+	instancePruneFolders = 4
 	defer func() { instancePruneFolders = prev }()
 	ctx := context.Background()
 	e, checked := newIREnv(t)
@@ -520,7 +520,7 @@ func TestInstancePruneReduceCap(t *testing.T) {
 	for i, want := range []struct {
 		folders, reduced, kept, checked int
 		more                            bool
-	}{{0, 2, 2, 2, true}, {0, 2, 4, 4, true}, {1, 1, 5, 6, false}, {0, 0, 5, 6, false}} {
+	}{{1, 2, 5, 6, true}, {0, 2, 5, 9, true}, {0, 1, 5, 10, false}, {0, 0, 5, 10, false}} {
 		p := e.a.pruneInstances(ctx)
 		e.want(p, want.folders, map[string]int{keepDream: want.kept})
 		if p.reduced != want.reduced || p.capped != want.more || *checked != want.checked {
@@ -532,13 +532,13 @@ func TestInstancePruneReduceCap(t *testing.T) {
 	e.folder(ipID(6))
 	e.want(e.a.pruneInstances(ctx), 1, map[string]int{keepDream: 5})
 	// What interrupted passes moved aside is finished first, and counts.
-	for i := range 2 {
+	for i := range 4 {
 		write(t, filepath.Join(e.space, "instances", reducedPrefix+ipID(i)), "f", "x")
 	}
 	last := e.folder(ipID(7))
 	p := e.a.pruneInstances(ctx)
 	e.want(p, 0, nil)
-	if p.reduced != 2 || p.reducedBytes != 2 || !p.capped || gone(last) {
+	if p.reduced != 4 || p.reducedBytes != 4 || !p.capped || gone(last) {
 		t.Fatalf("pass %+v", p)
 	}
 }

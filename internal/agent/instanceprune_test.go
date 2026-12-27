@@ -105,7 +105,7 @@ func (e *ipEnv) answer(fc *rnCentral, env proto.Envelope) {
 	if err := req.Validate(); err != nil {
 		e.Errorf("invalid check: %v", err)
 	}
-	if req.RetentionNS != int64(day) || req.SpaceID != ipSpace {
+	if req.RetentionNS != int64(day) || req.SpaceID != ipSpace && req.SpaceID != ipOtherSpace {
 		e.Errorf("check %+v", req)
 	}
 	e.asked.Add(1)

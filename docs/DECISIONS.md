@@ -10129,6 +10129,9 @@
   instance again starts with a new folder. The transcripts of Claude Code's subagents, which SpaceMan never uploads, go
   with the folder. Folders with a very long transcript or a Codex session stay until someone removes them by hand.
 
+- **Amendment (2026-12-27): a fair cap.** Reductions take at most half of a pass's folders, so a backlog of them never
+  holds up the full deletions behind it, and each pass starts one space further than the last. A folder name that is not
+  valid UTF-8 no longer keeps its instance folder, and the pass's warnings name no file.
 - **Amendment (2026-12-27): scratch folders.** Claude Code keeps one scratch folder per session outside the instance's
   folder, in `<tmp>/claude-<uid>/<project key of the working folder>/<session>`, where `<tmp>` is `CLAUDE_CODE_TMPDIR` as
   the run gets it, else `/tmp`. On a shared node these grew to about 20 GB in a day or two. The same timer and setting

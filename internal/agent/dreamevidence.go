@@ -84,7 +84,7 @@ func walkTranscripts(ctx context.Context, instances *os.Root, id string, limit i
 		}
 	}
 	for i := 0; i < len(queue); i++ {
-		entries, err := fs.ReadDir(instances.FS(), queue[i])
+		entries, err := readFolder(instances, queue[i])
 		if err != nil {
 			complete = false
 			continue

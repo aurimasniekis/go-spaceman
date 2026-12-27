@@ -101,7 +101,8 @@ instance's runs (`journal_retention`). A launch that names such an instance gets
 
 Each pass writes one log line, `instance folders pruned`, with the number of folders deleted (`folders`) and reduced to
 their transcripts (`reduced`), the bytes deleted (`bytes`, of which `reduced_bytes` from reduced folders) and how many
-folders were kept for each reason. A reduced folder still counts as kept for `dream`.
+folders were kept for each reason. A reduced folder still counts as kept for `dream`. Reductions take at most half of a
+pass's folders, so full deletions don't wait behind them, and passes take turns at which space they start with.
 
 ## The daily pass
 

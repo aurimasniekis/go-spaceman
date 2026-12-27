@@ -336,6 +336,8 @@ type Agent struct {
 	// pruneAsks are the instance.prune_check messages waiting for central's verdict, by check ID (instanceprune.go),
 	// guarded by mu. beforeStage, when set (tests), runs before an instance's folder is checked and set aside.
 	pruneAsks map[string]chan proto.InstancePruneVerdict
+	// pruneFirst is the space the last pass over the instance folders started with; only a pass uses it.
+	pruneFirst string
 	// pruneKick asks the prune loop to look at the scratch folders before its next pass; one is buffered.
 	pruneKick   chan struct{}
 	beforeStage func(instanceID string)

@@ -171,7 +171,12 @@ func (a *Agent) pruneInstances(ctx context.Context) instancePass {
 	pctx, cancel := context.WithTimeout(ctx, instancePruneBudget)
 	defer cancel()
 	spaces := a.pruneSpaces()
-	for _, id := range slices.Sorted(maps.Keys(spaces)) {
+	// Each pass starts one space further, so that the spaces that come first don't use up the cap pass after pass.
+	order := startAfter(slices.Sorted(maps.Keys(spaces)), a.pruneFirst)
+	if len(order) > 0 {
+		a.pruneFirst = order[0]
+	}
+	for _, id := range order {
 		if pctx.Err() != nil {
 			p.capped = true
 			break
@@ -186,6 +191,18 @@ func (a *Agent) pruneInstances(ctx context.Context) instancePass {
 	}
 	a.log.Info("instance folders pruned", attrs...)
 	return p
+}
+
+// startAfter turns the sorted IDs so that the first one after last comes first.
+func startAfter(sorted []string, last string) []string {
+	i, found := slices.BinarySearch(sorted, last)
+	if found {
+		i++
+	}
+	if i >= len(sorted) {
+		i = 0
+	}
+	return append(slices.Clone(sorted[i:]), sorted[:i]...)
 }
 
 // pruneSpaces is the working folder of each space the node holds a valid lease of.
@@ -340,14 +357,26 @@ func (a *Agent) pruneSpaceInstances(ctx context.Context, spaceID, workdir string
 				p.kept[keepDream]++
 				continue
 			}
-			name, reason, err := a.setInstanceAside(ctx, root, spaceID, v, cutoff, positions)
+			// Reductions get half of the cap, so that they never hold up every full deletion behind them.
+			reducing := p.reduced
+			for _, n := range aside {
+				if strings.HasPrefix(n, reducedPrefix) {
+					reducing++
+				}
+			}
+			mayReduce := func() bool {
+				ok := reducing < (instancePruneFolders+1)/2
+				p.capped = p.capped || !ok
+				return ok
+			}
+			name, reason, err := a.setInstanceAside(ctx, root, spaceID, v, cutoff, positions, mayReduce)
 			if name != "" {
 				aside = append(aside, name)
 			}
 			switch {
 			case err != nil:
 				p.failed++
-				log.Warn("instance prune: folder kept", slog.String("instance.id", id), obs.Err(err))
+				log.Warn("instance prune: folder kept", slog.String("instance.id", id), slog.String("error", removeErrClass(err)))
 			case reason != "":
 				p.kept[reason]++
 			}
@@ -483,7 +512,7 @@ func (a *Agent) instancePruneVerdict(v proto.InstancePruneVerdict) {
 // a launch of the instance journals its run under it, so either the run is seen here or the launch creates a new folder.
 // A folder that only a dream holds is reduced to its transcripts instead (reduceInstance). It returns the name of the
 // folder to delete now, if any, and why the instance's folder is kept ("" when it was set aside).
-func (a *Agent) setInstanceAside(ctx context.Context, root *os.Root, spaceID string, v proto.InstanceVerdict, cutoff int64, positions map[string]map[string]int64) (aside, reason string, err error) {
+func (a *Agent) setInstanceAside(ctx context.Context, root *os.Root, spaceID string, v proto.InstanceVerdict, cutoff int64, positions map[string]map[string]int64, mayReduce func() bool) (aside, reason string, err error) {
 	if a.beforeStage != nil {
 		a.beforeStage(v.InstanceID)
 	}
@@ -534,6 +563,8 @@ func (a *Agent) setInstanceAside(ctx context.Context, root *os.Root, spaceID str
 	switch {
 	case err != nil:
 		return "", "", err
+	case reason == keepDream && !mayReduce():
+		return "", reason, nil // a later pass reduces it
 	case reason == keepDream: // the only reason: everything else was checked first
 		aside, err = a.reduceInstance(ctx, root, v.InstanceID)
 		if err != nil {
@@ -644,6 +675,8 @@ type reducer struct {
 	dev, mnt uint64
 	n        int
 	moved    func(n int) // test hook: after the nth entry was moved
+	// open replaces openOwn where sift looks into a folder (tests); nil is openOwn.
+	open func(parent *os.Root, name string, fi fs.FileInfo, dev, mnt uint64) (*os.Root, error)
 }
 
 func (r *reducer) close() {
@@ -673,7 +706,11 @@ func (r *reducer) sift(dir *os.Root, top bool) (stays bool, err error) {
 		case err != nil:
 		case fi.IsDir():
 			var sub *os.Root
-			if sub, err = openOwn(dir, name, fi, r.dev, r.mnt); err == nil {
+			open := r.open
+			if open == nil {
+				open = openOwn
+			}
+			if sub, err = open(dir, name, fi, r.dev, r.mnt); err == nil {
 				keep, err = r.sift(sub, false)
 				_ = sub.Close()
 			}
@@ -788,13 +825,8 @@ func (a *Agent) transcriptsHeld(ctx context.Context, root *os.Root, v proto.Inst
 		if !there {
 			continue
 		}
-		err = fs.WalkDir(root.FS(), dir, func(name string, e fs.DirEntry, err error) error {
-			if err == nil {
-				err = ctx.Err()
-			}
-			if err != nil {
-				return err
-			}
+		// Through folder handles: a name need not be valid UTF-8, which the file system interface of root refuses.
+		err = walkFolder(ctx, root, dir, func(name string, e fs.DirEntry) error {
 			session, isLog := strings.CutSuffix(e.Name(), ".jsonl")
 			if !e.Type().IsRegular() || !isLog {
 				return nil
@@ -836,6 +868,49 @@ func (a *Agent) transcriptsHeld(ctx context.Context, root *os.Root, v proto.Inst
 		return keepDream, unread, skip, nil
 	}
 	return "", unread, skip, nil
+}
+
+// walkFolder calls f for everything under the folder dir of root that is not a folder, in the order of the names, through
+// open folder handles. No link is followed. f ends the walk without an error with fs.SkipAll.
+func walkFolder(ctx context.Context, root *os.Root, dir string, f func(name string, e fs.DirEntry) error) error {
+	if err := walkTree(ctx, root, dir, f); !errors.Is(err, fs.SkipAll) {
+		return err
+	}
+	return nil
+}
+
+func walkTree(ctx context.Context, root *os.Root, dir string, f func(name string, e fs.DirEntry) error) error {
+	entries, err := readFolder(root, dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		name := path.Join(dir, e.Name())
+		if e.IsDir() { // false for a link
+			err = walkTree(ctx, root, name, f)
+		} else {
+			err = f(name, e)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// readFolder lists a folder of root, sorted by name. Unlike fs.ReadDir it takes any name the file system has.
+func readFolder(root *os.Root, name string) ([]fs.DirEntry, error) {
+	d, err := root.Open(filepath.FromSlash(name))
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+	entries, err := d.ReadDir(-1)
+	slices.SortFunc(entries, func(x, y fs.DirEntry) int { return strings.Compare(x.Name(), y.Name()) })
+	return entries, err
 }
 
 // plainDirs reports whether the folder elem[0]/elem[1]/… exists in root with every level a real folder. A level that is
@@ -985,7 +1060,7 @@ func removeErrClass(err error) string {
 			return known.Error()
 		}
 	}
-	return "could not be deleted"
+	return "could not be read or deleted"
 }
 
 var errOtherMount = errors.New("a folder in it is another file system or mount")

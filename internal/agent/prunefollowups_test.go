@@ -1,0 +1,194 @@
+package agent
+
+import (
+	"context"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/aurimasniekis/go-spaceman/internal/proto"
+)
+
+// Follow-ups of the reduction of instance folders (ADR-0126): a fair cap, any folder name, and what tests did not catch.
+
+// A backlog of folders to reduce leaves half of a pass to full deletions.
+func TestInstancePruneShareForDeletions(t *testing.T) {
+	prev := instancePruneFolders
+	instancePruneFolders = 4
+	defer func() { instancePruneFolders = prev }()
+	e, _ := newIREnv(t)
+	for n := 1; n <= 4; n++ { // held by the dream, first in order
+		e.full(ipID(n))
+	}
+	e.verdict = func(id string) *proto.InstanceVerdict {
+		if id < ipID(5) {
+			return ipPrune(id, "drm_1")
+		}
+		return ipPrune(id)
+	}
+	for n := 5; n <= 6; n++ {
+		e.folder(ipID(n))
+	}
+	p := e.a.pruneInstances(context.Background())
+	if p.reduced != 2 || p.folders != 2 || !p.capped {
+		t.Fatalf("pass %+v\n%s", p, e.log.String())
+	}
+	if p := e.a.pruneInstances(context.Background()); p.reduced != 2 {
+		t.Fatalf("the rest is not reduced: %+v", p)
+	}
+}
+
+// Each pass starts with the next space.
+func TestInstancePruneRotatesSpaces(t *testing.T) {
+	prev := instancePruneFolders
+	instancePruneFolders = 1
+	defer func() { instancePruneFolders = prev }()
+	e := newIPEnv(t, proto.MinorInstancePrune)
+	e.a.mu.Lock()
+	e.a.leases[ipOtherSpace] = leaseRow{SpaceID: ipOtherSpace, Generation: 1, ExpiresAt: e.a.leases[ipSpace].ExpiresAt, Workdir: "beta"}
+	e.a.mu.Unlock()
+	other := filepath.Join(e.a.o.DataDir, "spaces", "beta", "instances")
+	for n := 1; n <= 2; n++ {
+		e.folder(ipID(n))
+		write(t, filepath.Join(other, ipID(n+10)), "claude/settings.json", "{}")
+	}
+	left := func() (int, int) {
+		a, _ := os.ReadDir(filepath.Join(e.space, "instances"))
+		b, _ := os.ReadDir(other)
+		return len(a), len(b)
+	}
+	e.a.pruneInstances(context.Background())
+	e.a.pruneInstances(context.Background())
+	if a, b := left(); a != 1 || b != 1 {
+		t.Fatalf("left %d and %d", a, b)
+	}
+}
+
+func TestStartAfter(t *testing.T) {
+	ids := []string{"a", "b", "c"}
+	for last, want := range map[string]string{"": "abc", "a": "bca", "b": "cab", "c": "abc", "bb": "cab"} {
+		if got := strings.Join(startAfter(ids, last), ""); got != want {
+			t.Errorf("after %q: %s, want %s", last, got, want)
+		}
+	}
+	if len(startAfter(nil, "a")) != 0 || !slices.Equal(ids, []string{"a", "b", "c"}) {
+		t.Error("changed its input")
+	}
+}
+
+// A folder whose name is not valid UTF-8 is looked into like any other, and no warning names a file.
+func TestInstancePruneAnyName(t *testing.T) {
+	t.Parallel()
+	e := newIPEnv(t, proto.MinorInstancePrune)
+	dir := e.folder(ipID(1))
+	odd := filepath.Join(dir, "claude", "projects", "-w\xff")
+	if err := os.Mkdir(odd, 0o700); err != nil {
+		t.Skip("the file system takes only UTF-8 names")
+	}
+	write(t, odd, "notes-secret.txt", "x")
+	e.want(e.a.pruneInstances(context.Background()), 1, nil)
+	if !gone(dir) {
+		t.Fatal("kept")
+	}
+	// And one that cannot be listed keeps the folder, without its name in the log.
+	dir = e.folder(ipID(2))
+	hidden := filepath.Join(dir, "claude", "projects", "name-secret")
+	if err := os.Mkdir(hidden, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(hidden, 0o700) }) //nolint:gosec // a folder
+	p := e.a.pruneInstances(context.Background())
+	if p.failed != 1 || gone(dir) {
+		t.Skipf("the folder can be read all the same (root): %+v", p)
+	}
+	if s := e.log.String(); strings.Contains(s, "secret") || !strings.Contains(s, "permission denied") {
+		t.Fatalf("log %s", s)
+	}
+}
+
+func openRootT(t *testing.T, dir string) (root *os.Root, dev, mnt uint64) {
+	t.Helper()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	if dev, mnt, err = folderMount(root); err != nil {
+		t.Fatal(err)
+	}
+	return root, dev, mnt
+}
+
+// What is below a folder on another mount is not moved out of it (simulated, as in TestInstancePruneOtherMount).
+func TestSiftLeavesOtherMount(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "from/d/t.jsonl", "x")
+	write(t, dir, "from/d/junk", "x")
+	root, dev, mnt := openRootT(t, dir)
+	from, err := openDir(root, "from", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer from.Close()
+	r := reducer{ctx: context.Background(), dev: dev + 1, mnt: mnt, stage: func() (*os.Root, error) { return openDir(root, "to", true) }}
+	defer r.close()
+	if _, err := r.sift(from, true); err == nil || gone(filepath.Join(dir, "from", "d", "junk")) {
+		t.Fatalf("looked into another mount: %v", err)
+	}
+}
+
+// A folder that cannot be looked into stays where it is, with the folders it is in.
+func TestSiftKeepsUnreadable(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "from/outer/inner/f", "x")
+	root, dev, mnt := openRootT(t, dir)
+	from, err := openDir(root, "from", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer from.Close()
+	r := reducer{ctx: context.Background(), dev: dev, mnt: mnt, stage: func() (*os.Root, error) { return openDir(root, "to", true) }}
+	defer r.close()
+	r.open = func(parent *os.Root, name string, fi fs.FileInfo, dev, mnt uint64) (*os.Root, error) {
+		if name == "inner" {
+			return nil, errOtherMount
+		}
+		return openOwn(parent, name, fi, dev, mnt)
+	}
+	if _, err := r.sift(from, true); err == nil || gone(filepath.Join(dir, "from", "outer", "inner", "f")) {
+		t.Fatalf("moved: %v %v", err, folderTree(t, dir))
+	}
+}
+
+// Nothing moves once the pass has ended.
+func TestReducerMoveStopsWithThePass(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "from/f", "x")
+	root, dev, mnt := openRootT(t, dir)
+	from, err := openDir(root, "from", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer from.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r := reducer{ctx: ctx, dev: dev, mnt: mnt, stage: func() (*os.Root, error) { return openDir(root, "to", true) }}
+	defer r.close()
+	if err := r.move(from, "f", 0, "f"); err == nil || gone(filepath.Join(dir, "from", "f")) {
+		t.Fatalf("moved: %v", err)
+	}
+}
+
+// A transcript that grew since the folder was left for a dream gets the full checks again.
+func TestInstancePruneHeldTranscriptGrew(t *testing.T) {
+	t.Parallel()
+	e, _ := newIREnv(t)
+	dir := e.folder(ipID(1))
+	e.run(ipID(1), proto.RunExited, 48*3600*1e9)
+	e.want(e.a.pruneInstances(context.Background()), 0, map[string]int{keepDream: 1})
+	write(t, dir, "claude/projects/-w/"+ipSession+".jsonl", ipLog+ipLog)
+	e.want(e.a.pruneInstances(context.Background()), 0, map[string]int{proto.PruneKeepTranscript: 1})
+}

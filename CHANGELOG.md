@@ -94,6 +94,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **The instance folder prune shares its hourly limit.** Folders to reduce no longer hold up folders to delete, or later
+  spaces; a folder name that is not valid UTF-8 no longer keeps a whole instance folder, and its warnings name no file.
 - **Dreams find the newest transcripts in a busy space.** The node looks by the journal's runs, newest first, instead of
   at 5,000 entries in random order.
 - **Hardening: nothing of a launch that never started stays on the node.** When the node agent stops in the middle of a
