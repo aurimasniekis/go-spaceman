@@ -16534,6 +16534,13 @@
           },
           "runner": {
             "$ref": "#/components/schemas/ProtoRunnerInfo"
+          },
+          "warnings": {
+            "description": "Conditions on the node an operator has to act on",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [

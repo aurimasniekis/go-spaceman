@@ -67,6 +67,9 @@ function NodesPage() {
           { id: 'state', header: 'State', accessorFn: (n) => `${n.state} ${n.connected ? 'connected' : 'offline'}${n.drain ? ' draining' : ''}`, cell: ({ row: { original: n } }) => (
             <Group gap={4}>
               <NodeState node={n} />
+              {(n.capabilities.warnings?.length ?? 0) > 0 && (
+                <Tooltip label={n.capabilities.warnings!.join(' ')} multiline maw={420}><Badge color="owlYellow" variant="light" tabIndex={0}>warning</Badge></Tooltip>
+              )}
               {n.drain && <Tooltip label={`No new run starts here; ${n.live_runs} live left`}><Badge color="owlYellow" variant="light">draining</Badge></Tooltip>}
             </Group>
           ) },

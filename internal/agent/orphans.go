@@ -41,13 +41,48 @@ var (
 // ownsTerminal reports whether this agent started p for runID: the command before "--" names the run's secrets file in
 // this agent's data directory (wrap).
 func (a *Agent) ownsTerminal(p runner.Process, runID string) bool {
+	file, ok := secretsArg(p)
+	return ok && file == filepath.Join(a.runDir(runID), SecretsFile)
+}
+
+// startedRun is the run this agent started p for, read from that command and not from p's labels, which can be changed
+// on a live program. It is false for a program this agent did not start.
+func (a *Agent) startedRun(p runner.Process) (string, bool) {
+	file, ok := secretsArg(p)
+	if !ok {
+		return "", false
+	}
+	id := filepath.Base(filepath.Dir(file))
+	return id, a.ownsTerminal(p, id)
+}
+
+// runOf is the run p is for. A program this agent started is known by the run its command names: labels can be changed
+// while it lives. Another's goes by its label, and is only logged (killOrphan).
+func (a *Agent) runOf(p runner.Process) string {
+	if id, own := a.startedRun(p); own {
+		return id
+	}
+	return p.Labels["spaceman.run"]
+}
+
+// startedRunID is startedRun for a log line.
+func (a *Agent) startedRunID(p runner.Process) string {
+	id, _ := a.startedRun(p)
+	return id
+}
+
+// secretsArg is the secrets file p's launch command names before "--".
+func secretsArg(p runner.Process) (string, bool) {
 	end := slices.Index(p.Argv, "--")
 	if end < 0 {
-		return false
+		return "", false
 	}
 	shim := p.Argv[:end]
 	i := slices.Index(shim, "--secrets-file")
-	return i >= 0 && i+1 < len(shim) && shim[i+1] == filepath.Join(a.runDir(runID), SecretsFile)
+	if i < 0 || i+1 >= len(shim) {
+		return "", false
+	}
+	return shim[i+1], true
 }
 
 // stopOrphans stops, in the background, the live run terminals of procs whose run is not among active, the journal's
@@ -61,11 +96,11 @@ func (a *Agent) stopOrphans(ctx context.Context, procs []runner.Process, active 
 	live := map[string]bool{}
 	for _, p := range procs {
 		if p.State == runner.StateLive {
-			live[p.Labels["spaceman.run"]] = true
+			live[a.runOf(p)] = true
 		}
 	}
 	for _, p := range procs {
-		id := p.Labels["spaceman.run"]
+		id := a.runOf(p)
 		switch {
 		case id == "" || known[id]:
 		case p.State == runner.StateLive:

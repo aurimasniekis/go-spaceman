@@ -29,6 +29,30 @@ When a dream starts, the node prepares a folder for it:
   the budget.
 - `DREAM.md`: what is where.
 
+A dream finds the newest transcripts first, going by when each instance's runs last changed. A transcript that no dream
+has read within `dream_unread_retention` of its last change is **skipped**: 7 days by default, a setting of the node agent
+([configuration](/reference/configuration)). It is not offered any more, and it no longer keeps its instance's folder on
+the node ([retention](./retention#ended-instances-folders-on-the-node)). The next dream says how many were skipped, in
+`DREAM.md` and in its record under Memory → Dreams. `dream_unread_retention: 0` skips none: a transcript then waits until
+the node's journal forgets its run (`journal_retention`).
+
+The limit does not shorten what a schedule needs: for a dream that runs every `interval_hours`, it is never less than
+two intervals plus a day, so one failed dream costs a weekly or monthly schedule nothing. The node learns the interval
+from central; with an older central the limit is the setting alone, so set it to more than twice the longest dream
+interval. A dream that only runs by hand gets the setting alone.
+
+A shorter limit applies at once: after you lower `dream_unread_retention` or shorten a dream's interval, the next dream
+skips the unread transcripts that are older than the new limit.
+
+The node's journal forgets an ended run after `journal_retention` (30 days by default), and a forgotten run's transcripts
+are no longer offered. So a monthly dream that starts late can miss the first hours of its month, and for a dream that
+runs less often than about every two weeks, set `journal_retention` longer than the limit you need.
+
+The age also does not count long stops of the node agent, only shorter ones. After an upgrade, after turning the limit on again, with a new
+or lost journal, or after the agent was stopped for more than a day, nothing is skipped until the limit has passed once,
+so dreams can still read the backlog. A node that is off for more than a day again and again, each time before the limit
+has passed, therefore skips nothing; its transcripts then wait until `journal_retention` ends.
+
 It may also ask knowledge bases ([Knowledge bases](./knowledge)) and read the space's instructions. It needs no
 recordings and no administrative access.
 

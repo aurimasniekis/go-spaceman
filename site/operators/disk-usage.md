@@ -119,7 +119,8 @@ it, so the line does not dip while a node's scan of today is still to come.
 
 The node agent deletes the folders of ended agent instances (the `sessions`, `harness` and `attachments` categories) after
 `instance_retention`, 24 hours by default. See
-[Ended instances' folders on the node](/guide/retention#ended-instances-folders-on-the-node) for what it keeps.
+[Ended instances' folders on the node](/guide/retention#ended-instances-folders-on-the-node) for what it keeps. It also
+removes the [scratch folders](/guide/retention#scratch-folders-of-ended-runs) of runs that ended for good, much sooner.
 
 ## What it does not do
 

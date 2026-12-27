@@ -57,6 +57,7 @@ func (a *Agent) capsLoop(ctx context.Context) {
 			return
 		case <-changes:
 		case <-reconnected:
+		case <-a.capsKick:
 		case <-t.C:
 			a.mu.Lock()
 			// Nothing detected yet: the first session's own detection (before its hello) takes it, not the loop.

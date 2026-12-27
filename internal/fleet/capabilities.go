@@ -55,6 +55,17 @@ func cleanCapabilities(c proto.Capabilities) (out proto.Capabilities, problems [
 		}
 		out.Features = append(out.Features, f)
 	}
+	if len(c.Warnings) > maxCapList {
+		fix("more than %d warnings", maxCapList)
+	}
+	out.Warnings = nil
+	for _, w := range c.Warnings[:min(len(c.Warnings), maxCapList)] {
+		if len(w) > maxCapString {
+			fix("a warning is longer than %d bytes", maxCapString)
+			continue
+		}
+		out.Warnings = append(out.Warnings, w)
+	}
 	if len(c.Harnesses) > maxCapHarnesses {
 		fix("more than %d harnesses", maxCapHarnesses)
 	}
