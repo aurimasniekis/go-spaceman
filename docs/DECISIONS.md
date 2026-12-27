@@ -11124,7 +11124,7 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
 ### ADR-0131 — A full node's next free worker slot goes to the space with the fewest running workers, held for it for five minutes; optional reserved slots
 
 - **Status:** Accepted, 2026-12-27, reworked the same day after its design review; the seven points of the second review are
-  worked in. The core (FS-1) is built; texts, metrics, the reservation API, CLI and pages (FS-2) are not. Requirements
+  worked in. Built: the core (FS-1) and the texts, metrics, reservation API, CLI and pages (FS-2). Requirements
   SM-LIMIT-004…012. Work split and follow-ups in PLAN.md, FS.
 - **Promised by the operator's decision (2026-12-27):** when a node is full and several spaces have work ready, the next free
   slot goes to the space with the fewest running workers, and among equals to the one that has waited longest. An
@@ -11191,7 +11191,8 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
      work. This is the one exception to "a single busy space can use everything", and it exists only where an administrator
      asked for it. The page says so. A reservation is no upper limit: beyond it the space competes like any other. It
      doesn't raise the space's own limit either.
-     - Setting one so that the node's reservations exceed its capacity is refused. The capacity can still drop below the sum
+     - Setting one so that the node's reservations exceed its capacity is refused. The sum includes the reservations of
+       paused spaces, which keep nothing now but count again on resume. The capacity can still drop below the sum
        later (an override, or the agent's own report). Nothing special follows: the rule never keeps more slots than are
        free, and a waiting space gets its reserved slot before one is kept for a space that doesn't wait.
      - Setting one while others use the slots stops nothing. The space is first in the order until it has its slots.
@@ -11290,7 +11291,7 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
     it retries every 15 minutes in case that fails.
   - `NodeFree` takes the space and returns what that space could start now, so the watchdog no longer reminds control of a
     slot held for another space.
-- **Data:** one migration (0096) with two new tables.
+- **Data:** migration 0096 with two new tables (0098 later adds an index on the live worker and diagnostic runs).
   `node_slot_requests`: space (primary key, deleted with the space), ID, since, whether control asked, number of holds, hold
   until, and the wait of the parked run the hold was given to. Which parked runs wait is read from their wait reason, not stored twice. `node_slot_reservations`: node and space
   (primary key), slots, created and updated time and author. The node of a request is the space's, so a relocated space keeps
@@ -11302,11 +11303,17 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   - *Refusal to control:*
 
     > node_full: the space's node has no free worker slot for this space now (capacity 4: 3 used by other spaces, 1 by this
-    > space, 0 held or reserved for others). Your request is recorded since 14:05 UTC; 1 space goes before you. Don't ask
-    > again and don't wait in a loop: go on with other work or end your turn, and SpaceMan messages you when a slot is held
-    > for you.
+    > space, 0 held, reserved or kept for restarting runs). This space's runs: run_… (worker implementor, running). Only
+    > live worker and diagnostic runs count; control, KB support and dreamer runs, and runs that exited, failed or were lost,
+    > do not. Your request is recorded since 14:05 UTC; 1 space goes before you. Don't ask again and don't wait in a loop:
+    > go on with other work or end your turn, and SpaceMan messages you when a slot is held for you.
 
-    To a person or token it says the first sentence and "Nothing was recorded; try again later."
+    To a parked run, the sentences from "Your request" on are "SpaceMan resumes the parked run when a slot is held for
+    it; 1 space goes before it". To a person or token they are "Nothing was recorded; try again later".
+
+    Where other spaces' reservations are in the way, the refusal says so: "the free slots are reserved for other spaces,
+    and no space goes before you", or, when those reservations take the whole capacity, "all of the node's slots are
+    reserved for other spaces, so none is held for you until a reservation changes".
   - *Hold:* "A worker slot is held for this space until 14:35 UTC. Launch the worker you want with spaceman_worker_launch; it
     can be another task than before. If you don't, the slot goes to the next space and your place ends. If you have more ready
     tasks, launch the next one right after it; if it is refused, your new place is recorded."
@@ -11325,6 +11332,8 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   | `GET /nodes/{node_id}/slots` (`get-node-slots`) | `node:read`, global | capacity, used, moving, held, reserved and free slots; per space the slots in use, reservation, waiting since, place, hold until |
   | `PUT /nodes/{node_id}/slots/{space_id}` (`set-node-slot-reservation`) | `node:write`, global, as for the capacity | `reserved_slots` 0–256; 0 removes it; needs `If-Match` of the node; audited as `node.slots_reserved` |
   | the space's limits (existing) | as today | adds `node_slots`: in use here, reserved, waiting since, spaces ahead, hold until; no other space's name |
+
+  Both views carry `reserved_for_others` (`free` or `all`) for a waiting space that reservations of others keep out.
 
   `spaceman node slots <node>` and `spaceman node reserve-slots <node> <space> <n>`.
 - **UI.** *Nodes*, under Capacity: used, held, reserved and free; a table of the spaces with slots in use, reservation, and

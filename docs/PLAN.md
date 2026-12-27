@@ -232,7 +232,7 @@ done theirs, as ADR-0130 records; whatever is missing fails closed:
 | INQ-13 | Terraform provider: inquiry settings (optional) | SM-INQ-001 | todo |
 
 ### FS — Fair sharing of a node's worker slots (operator decision 2026-12-27; ADR-0131, Accepted)
-Two pull requests, one after the other. FS-1 is the risky core and nothing else.
+Built. Two pull requests, one after the other. FS-1 is the risky core and nothing else.
 FS-2 is everything people and agents read or set. Without FS-2 no reservation can be made, and agents aren't told how to use
 their place, so both go into the same release.
 
@@ -629,6 +629,7 @@ Follow-ups of the design review, for whoever takes the work package:
 | 2026-12-27 | Recording follow-ups of PR #260 | A lower acknowledgement than an earlier connection's is a loss; the node asks once per connection about recordings it has nothing to send for; central answers such a question for an ended run without keeping a writer (ADR-0097, amended). No protocol change, no migration. | branch `fix/agent-connections-and-endings` | `internal/agent` `TestReconnectReshipsWhatCentralLost`; `internal/fleet` `TestProbeOfEndedRunKeepsNoWriter` |
 | 2026-12-27 | FS-0 | Fair sharing of a node's worker slots: ADR-0131 (Proposed), SM-LIMIT-004…012 and the split into FS-1 and FS-2. Reworked after the design review: one miss ends a request, free slots are dealt in order, a table of worked examples. Documents only. | branch `docs/fair-node-slots` | `make traceability` |
 | 2026-12-27 | FS-1 | The core of fair slot sharing (ADR-0131, Accepted, with the seven points of its second review): the deal as one pure function that a launch and the `node_slots` job both ask, slot requests with a hold of five minutes, moves that keep their slot, parked runs with the reason `node_full`. Migration 0096. Nothing changes while no node is full. | branch `feat/fair-node-slots` | `internal/limits` `TestDealSlots*`, `TestSlot*`; `internal/fleet` `TestNodeFullWaitKeepsItsPlace`; `internal/app` `TestNodeSlots*` |
+| 2026-12-27 | FS-2 | Texts, metrics and the watchdog's free slots per space; reservations (API, CLI, Nodes and Limits pages); migration 0098 (partial index); guides. After review: the restarting-run refusal, the CLI's table of spaces, reservations that keep a space out are named, paused spaces count in the sum, a view reads who fits once. | branch `feat/fair-node-slots-ui` | `internal/limits` `TestSlot*`; `internal/cli` `TestNodeSlotsTable`; `web` `NodeSlots.test.tsx` |
 
 ## 4. Process deviations
 

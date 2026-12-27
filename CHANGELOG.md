@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
-- Administrators can reserve a node's worker slots for a space (`spaceman node reserve-slots`, the Nodes page); the Nodes and Limits pages show who uses, holds and waits for slots, and new `spaceman_node_slot_*` metrics count it. A `node_full` refusal says how many spaces go before, and the watchdog reminds control only of a slot its space can use. Migration 0098 (an index) is forward-only.
+- Administrators can reserve a node's worker slots for a space (`spaceman node reserve-slots`, the Nodes page); the Nodes and Limits pages show who uses, holds and waits for slots, and new `spaceman_node_slot_*` metrics count it. A `node_full` refusal says how many spaces go before and whether other spaces' reserved slots are in the way, and the watchdog reminds control only of a slot its space can use. Migration 0098 (an index) is forward-only.
 
 - **Spaces share the worker slots of a full node in order (ADR-0131).** The next free slot goes to the waiting space with the
   fewest running workers there, then to the one that has waited longest. A refused launch by control or of a parked run
