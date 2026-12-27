@@ -33,24 +33,28 @@ func TestCheckIssuesLeftBehind(t *testing.T) {
 // Only an agent that neither says it looked nor is a release that does gets the note.
 func TestOldAgentNote(t *testing.T) {
 	repos := []proto.RepoCheck{{Path: "app"}}
+	// "nested" is an agent that does not look for nested repositories, "ignored" one that does but not in ignored folders.
 	for _, tc := range []struct {
 		version  string
 		searched bool
 		repos    []proto.RepoCheck
-		note     bool
+		old      string
 	}{
-		{version: "v0.1.32", repos: repos, note: true},
-		{version: "0.1.9", repos: repos, note: true},
-		{version: "dev", repos: repos, note: true},
-		{version: "v0.1.33", repos: repos},
-		{version: "v0.1.34-3-gabc", repos: repos},
-		{version: "v0.2.0", repos: repos},
-		{version: "dev", searched: true, repos: repos},
+		{version: "v0.1.32", repos: repos, old: "inside repositories"},
+		{version: "0.1.9", repos: repos, old: "inside repositories"},
+		{version: "dev", repos: repos, old: "inside repositories"},
+		{version: "v0.1.33", repos: repos, old: "ignored folders"},
+		{version: "v0.1.34-3-gabc", repos: repos, old: "ignored folders"},
+		{version: "v0.2.0", repos: repos, old: "ignored folders"},
+		{version: "dev", searched: true, repos: repos, old: "ignored folders"},
 		{version: "v0.1.32"},
 	} {
 		got := oldAgentNote(&proto.SpaceCheck{NestedSearched: tc.searched, Repositories: tc.repos}, tc.version)
-		if (len(got) == 1) != tc.note || tc.note && (!got[0].Note || got[0].Code != "old_agent") {
+		if (len(got) == 1) != (tc.old != "") || tc.old != "" && (!got[0].Note || got[0].Code != "old_agent" || !strings.Contains(got[0].Detail, tc.old)) {
 			t.Fatalf("%+v: %+v", tc, got)
+		}
+		if got := oldAgentNote(&proto.SpaceCheck{IgnoredSearched: true, NestedSearched: true, Repositories: tc.repos}, tc.version); got != nil {
+			t.Fatalf("%+v: an agent that looked: %+v", tc, got)
 		}
 	}
 }

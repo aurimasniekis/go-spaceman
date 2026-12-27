@@ -51,8 +51,8 @@ func (g *projectGit) leftBehind(ctx context.Context, space, rel string, rc *prot
 				continue
 			}
 			if len(rc.IgnoredRepos) == maxNamed {
-				all = false
-				break
+				rc.IgnoredMore++
+				continue
 			}
 			rc.IgnoredRepos = append(rc.IgnoredRepos, p)
 		}

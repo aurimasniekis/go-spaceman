@@ -16259,6 +16259,11 @@
             },
             "type": "array"
           },
+          "ignored_more": {
+            "description": "Further repositories in ignored folders that ignored_repositories does not name",
+            "format": "int64",
+            "type": "integer"
+          },
           "ignored_repositories": {
             "description": "Git repositories inside ignored folders, which a relocation does not carry",
             "items": {
@@ -16395,6 +16400,10 @@
             "type": "boolean"
           },
           "folder_exists": {
+            "type": "boolean"
+          },
+          "ignored_searched": {
+            "description": "The node looked for Git repositories inside ignored folders",
             "type": "boolean"
           },
           "instances": {

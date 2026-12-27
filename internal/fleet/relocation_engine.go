@@ -242,6 +242,10 @@ func checkIssues(c *proto.SpaceCheck) []Issue {
 			note("ignored_repository", p, "a Git repository inside an ignored folder of "+r.Path+": a relocation does not carry it. It stays in "+
 				"the source folder and is deleted with it, so push or copy what you still need")
 		}
+		if r.IgnoredMore > 0 {
+			note("ignored_repository", r.Path, strconv.Itoa(r.IgnoredMore)+" further Git repositories inside ignored folders are not named here; "+
+				"a relocation does not carry them")
+		}
 		if r.IgnoredUnsearched {
 			note("ignored_repository", r.Path, "not all ignored folders could be looked through (too many files, or one can't be read): there may "+
 				"be further Git repositories in them, which a relocation does not carry")
@@ -308,32 +312,6 @@ func checkIssues(c *proto.SpaceCheck) []Issue {
 	return out
 }
 
-// unreportedIgnored names the repositories in ignored folders that c has and the relocation's last report did not, or
-// is "" when there is none.
-func unreportedIgnored(last string, c *proto.SpaceCheck) string {
-	var was proto.SpaceCheck
-	_ = json.Unmarshal([]byte(last), &was)
-	seen := map[string]bool{}
-	for _, r := range was.Repositories {
-		for _, p := range r.IgnoredRepos {
-			seen[p] = true
-		}
-	}
-	var names []string
-	for _, r := range c.Repositories {
-		for _, p := range r.IgnoredRepos {
-			if !seen[p] {
-				names = append(names, p)
-			}
-		}
-	}
-	more := ""
-	if len(names) > 10 {
-		names, more = names[:10], " and "+strconv.Itoa(len(names)-10)+" more"
-	}
-	return strings.Join(names, ", ") + more
-}
-
 // hiddenDetail names the changed files that git status does not show.
 func hiddenDetail(files []string) string {
 	if len(files) == 0 {
@@ -354,8 +332,14 @@ var reRelease = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)`)
 // oldAgentNote is added to a report of a node whose agent did not look for nested repositories: one that neither says it
 // looked nor is a release that does. A space without repositories has none to miss.
 func oldAgentNote(c *proto.SpaceCheck, agentVersion string) []Issue {
-	if c.NestedSearched || len(c.Repositories) == 0 {
+	if len(c.Repositories) == 0 || c.IgnoredSearched {
 		return nil
+	}
+	ignored := []Issue{{Code: "old_agent", Note: true, Detail: "the source node's agent is too old to look for Git repositories inside " +
+		"ignored folders, so this report names none there although there may be some, and a relocation would not carry them. Upgrade " +
+		"the node's agent and check again"}}
+	if c.NestedSearched {
+		return ignored
 	}
 	if m := reRelease.FindStringSubmatch(agentVersion); m != nil {
 		var v [3]int
@@ -363,7 +347,7 @@ func oldAgentNote(c *proto.SpaceCheck, agentVersion string) []Issue {
 			v[i], _ = strconv.Atoi(m[i+1])
 		}
 		if slices.Compare(v[:], nestedSince[:]) >= 0 {
-			return nil
+			return ignored
 		}
 	}
 	return []Issue{{Code: "old_agent", Note: true, Detail: "the source node's agent is too old to look for Git repositories inside " +
@@ -508,14 +492,16 @@ func (svc *Service) applyCheck(ctx context.Context, r db.Relocation, rep proto.R
 			action, outcome = "relocation.blocked", audit.OutcomeFailure
 			details["blocking"] = blocking
 			moveErr = svc.relocMove(ctx, tx, r, RelocBlocked, "check", "", "resolve before relocating: "+blocking)
-		case r.Recovery == "delete" && unreportedIgnored(r.ReportJson, rep.Check) != "":
-			// Ignored repositories are not carried and block nothing, but here they are deleted: the operator sees their
-			// names first. A retry, with them in the last report, is the confirmation.
+		case r.Recovery == "delete" && !askedAbout(r.IgnoredAsked, rep.Check):
+			// Ignored repositories are not carried and block nothing, but here they are deleted: the operator is asked
+			// first. What was asked is recorded, and a retry of this block is the confirmation.
 			action, outcome = "relocation.refused", audit.OutcomeDenied
 			details["ignored_repositories"] = true
-			moveErr = svc.relocMove(ctx, tx, r, RelocBlocked, "check", "", "confirm before the source folder is deleted: it holds Git repositories"+
-				" inside ignored folders, which a relocation does not carry: "+unreportedIgnored(r.ReportJson, rep.Check)+
-				". Push or copy what you still need, then retry to confirm")
+			asked, question := ignoredQuestion(rep.Check)
+			if err := tx.Q.SetRelocationIgnoredAsked(ctx, db.SetRelocationIgnoredAskedParams{IgnoredAsked: asked, ID: r.ID}); err != nil {
+				return err
+			}
+			moveErr = svc.relocMove(ctx, tx, r, RelocBlocked, "check", "", question)
 		case exportable != "" && r.DirtyPolicy != "export":
 			// SM-SPACE-005: never lose state silently; the operator chooses an explicit export or resolves it.
 			action, outcome = "relocation.refused", audit.OutcomeDenied

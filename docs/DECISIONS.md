@@ -1249,8 +1249,11 @@
     repositories found inside ignored folders are listed one by one as notes (`note`, nothing is blocked), hidden
     `assume-unchanged`/`skip-worktree` edits are counted and exported (found with the marks cleared in a copy of the
     index), and a deleted worktree's unreferenced detached commit or staged changes and an unreadable folder block. With
-    the source folder to be deleted, repositories in ignored folders that no earlier check of the relocation listed block
-    once; a retry confirms.
+    the source folder to be deleted, the relocation blocks until the operator has been asked about every repository in
+    an ignored folder that the check in hand says will be deleted, and a retry of that block confirms. What was asked is
+    recorded on the relocation (migration 0096), not inferred from the saved report, which also holds reports that
+    blocked for another reason. An unfinished search, repositories beyond the fifty named per repository (by number) and
+    an agent that did not look (`ignored_searched` absent) ask too.
   - A snapshot's temporary index holds the whole work tree: the sparse checkout, sparse index and split index settings are
     off for it, and only a skip-worktree file that is not there keeps the index's version. Files staged against `HEAD` are
     tracked in it, also ignored ones. Before this, an export silently left out changes outside a sparse checkout.

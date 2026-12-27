@@ -77,10 +77,14 @@ stateDiagram-v2
    would not be carried.
    **Ignored files.** Files that Git ignores are not checked or carried. Git repositories inside ignored folders are
    named one by one as notes, which block nothing, and are not carried either. All of it stays in the source folder and
-   is deleted with it. The report and the dialog say so. When the source folder is to be **deleted** and holds such
-   repositories, the relocation blocks once and names them; retry to confirm.
-   **Older agents.** A node agent before v0.1.33 does not look for nested repositories; the report has a note that says
-   so.
+   is deleted with it. The report and the dialog say so.
+   **Confirmation before a delete.** When the source folder is to be **deleted** and holds such repositories, the
+   relocation blocks and says which will be deleted; retrying that block is the confirmation. It names up to ten in the
+   message and up to fifty per repository with the issues, and gives the number of the rest. It also asks when not all
+   ignored folders could be looked through, and when the source's agent is too old to look there. A block for another
+   reason confirms nothing, and a repository that appears after the question is asked about again.
+   **Older agents.** A node agent before v0.1.33 does not look for nested repositories, and one up to v0.1.33 does not
+   look inside ignored folders; the report has a note that says so.
 3. **Decision.** Memory or uploads that did not sync block the relocation until you retry. Local-only Git state and loose
    files are **refused** by default (`dirty_state = refuse`): push or clean up and retry, or retry with **Export and
    continue** (`dirty_state = export`). Nothing is ever lost silently.

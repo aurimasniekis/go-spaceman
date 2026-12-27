@@ -1336,6 +1336,7 @@ type Relocation struct {
 	CreatedBy        string
 	UpdatedAt        int64
 	FinishedAt       sql.NullInt64
+	IgnoredAsked     string
 }
 
 type RetentionPass struct {

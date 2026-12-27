@@ -11916,6 +11916,11 @@ export interface components {
             head?: string;
             /** @description Changed files, counted in dirty, that assume-unchanged or skip-worktree hide from git status */
             hidden_edits?: string[];
+            /**
+             * Format: int64
+             * @description Further repositories in ignored folders that ignored_repositories does not name
+             */
+            ignored_more?: number;
             /** @description Git repositories inside ignored folders, which a relocation does not carry */
             ignored_repositories?: string[];
             /** @description Not all of the ignored folders were looked through */
@@ -11957,6 +11962,8 @@ export interface components {
             /** @description Memory, recordings and transcripts were flushed and acknowledged in time */
             flushed: boolean;
             folder_exists: boolean;
+            /** @description The node looked for Git repositories inside ignored folders */
+            ignored_searched?: boolean;
             instances: components["schemas"]["ProtoInstanceCheck"][];
             loose: components["schemas"]["ProtoLooseCheck"];
             memory: components["schemas"]["ProtoMemoryCollectionStatus"][];

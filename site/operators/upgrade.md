@@ -33,6 +33,7 @@ real herdr-core under systemd or in containers.
   start, so this also applies when you roll back only a node. To go back, restore the snapshot written before the upgrade:
   central's `<data_dir>/backups/pre-migrate-*.db` ([Rollback](#rollback)), and on a node the journal snapshot in
   `<data_dir>/journal/backups/`. Runs launched after the snapshot are not in it.
+- **Central's migration 0096** (a column on relocations) is forward-only too: an older central refuses a database at 96.
 - **Never run an older binary on a newer schema.** It refuses to start with `database schema is newer than this binary`.
   Do not work around this.
 - **The KEK does not change during an upgrade.** Keep it available. Snapshots and backups are useless without it.

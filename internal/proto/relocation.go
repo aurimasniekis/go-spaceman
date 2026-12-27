@@ -128,6 +128,7 @@ type RepoCheck struct {
 	// IgnoredRepos are repositories inside ignored folders, which are never carried. A relocation report only.
 	IgnoredRepos      []string `json:"ignored_repositories,omitempty" doc:"Git repositories inside ignored folders, which a relocation does not carry"`
 	IgnoredUnsearched bool     `json:"ignored_unsearched,omitempty" doc:"Not all of the ignored folders were looked through"`
+	IgnoredMore       int      `json:"ignored_more,omitempty" doc:"Further repositories in ignored folders that ignored_repositories does not name"`
 }
 
 // LooseCheck counts files in the space folder that belong to no repository (outside instances/, which is harness state).
@@ -161,6 +162,8 @@ type SpaceCheck struct {
 	// NestedSearched says that the node looked for repositories inside repositories. Older agents do not say it, and
 	// the releases before v0.1.33 did not look.
 	NestedSearched bool `json:"nested_searched,omitempty" doc:"The node looked for Git repositories inside repositories"`
+	// IgnoredSearched says that the node also looked inside ignored folders; without it, none named means nothing.
+	IgnoredSearched bool `json:"ignored_searched,omitempty" doc:"The node looked for Git repositories inside ignored folders"`
 }
 
 // ExportedWorktree is a worktree's place in a relocation.

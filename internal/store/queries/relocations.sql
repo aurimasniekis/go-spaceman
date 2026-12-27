@@ -32,6 +32,9 @@ WHERE id = sqlc.arg(id) AND version = sqlc.arg(version);
 -- name: SetRelocationReport :exec
 UPDATE relocations SET report_json = ?, issues_json = ? WHERE id = ?;
 
+-- name: SetRelocationIgnoredAsked :exec
+UPDATE relocations SET ignored_asked = ? WHERE id = ?;
+
 -- name: SetRelocationExport :exec
 UPDATE relocations SET export_json = ? WHERE id = ?;
 

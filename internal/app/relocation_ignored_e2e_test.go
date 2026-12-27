@@ -12,7 +12,8 @@ import (
 )
 
 // A move that deletes the source folder asks first when that folder holds repositories in ignored folders, which are not
-// carried. A retry is the confirmation.
+// carried. A block for another reason does not ask, so its retry confirms nothing; the question outlasts a restart of
+// central, and a repository that appears after it is asked about.
 func TestRelocationDeleteConfirmsIgnoredRepositories(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
@@ -27,19 +28,42 @@ func TestRelocationDeleteConfirmsIgnoredRepositories(t *testing.T) {
 		t.Fatal(err)
 	}
 	git(t, rs.repo, "init", "-q", filepath.Join("deps", "vendored"))
+	nested := filepath.Join(rs.repo, "nestedrepo")
+	git(t, rs.repo, "init", "-q", "nestedrepo")
 	e.pause(sp.ID)
 	if _, err := e.c.Fleet.StartRelocation(ctx, admin, sp.ID, fleet.StartRelocationInput{DestinationNodeID: b.id, Recovery: "delete"}); err != nil {
 		t.Fatal(err)
 	}
-	r := e.waitRelocation(sp.ID, fleet.RelocBlocked, fleet.RelocDone, fleet.RelocFailed)
-	if r.State != fleet.RelocBlocked || r.BlockedStep != "check" || !strings.Contains(r.Error, "app/deps/vendored") {
-		t.Fatalf("relocation %s/%s: %s", r.State, r.BlockedStep, r.Error)
+	blocked := func(says string) {
+		t.Helper()
+		r := e.waitRelocation(sp.ID, fleet.RelocBlocked, fleet.RelocDone, fleet.RelocFailed)
+		if r.State != fleet.RelocBlocked || r.BlockedStep != "check" || !strings.Contains(r.Error, says) {
+			t.Fatalf("relocation %s/%s: %s", r.State, r.BlockedStep, r.Error)
+		}
 	}
-	if _, err := e.c.Fleet.RetryRelocation(ctx, admin, sp.ID, fleet.RetryRelocationInput{}); err != nil {
+	retry := func() {
+		t.Helper()
+		if _, err := e.c.Fleet.RetryRelocation(ctx, admin, sp.ID, fleet.RetryRelocationInput{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	blocked("nested_repository (app/nestedrepo)")
+	if err := os.RemoveAll(nested); err != nil {
 		t.Fatal(err)
 	}
-	r = e.waitRelocation(sp.ID, fleet.RelocDone, fleet.RelocBlocked, fleet.RelocFailed)
-	if r.State != fleet.RelocDone {
+	retry()
+	blocked("will be deleted: app/deps/vendored")
+
+	e.restartCentral()
+	eventually(t, "the source is connected again", func() bool {
+		n, err := e.c.Fleet.GetNode(ctx, a.id)
+		return err == nil && n.Connected
+	})
+	git(t, rs.repo, "init", "-q", filepath.Join("deps", "later"))
+	retry()
+	blocked("app/deps/later, app/deps/vendored")
+	retry()
+	if r := e.waitRelocation(sp.ID, fleet.RelocDone, fleet.RelocBlocked, fleet.RelocFailed); r.State != fleet.RelocDone {
 		t.Fatalf("confirmed relocation %s: %s", r.State, r.Error)
 	}
 }
