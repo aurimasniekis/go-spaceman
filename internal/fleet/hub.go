@@ -1093,7 +1093,7 @@ func (h *Hub) handle(ctx context.Context, s *session, env proto.Envelope) error 
 			return nil
 		}
 		// The read that answers a question about an ended run outlives the message: it ends with Recordings.
-		if len(c.Records) == 0 && !r.RecordingDeletedAt.Valid && ended(r.Observed) && svc.rec.askEnded(c.RunID, func(seq uint64) { //nolint:contextcheck
+		if len(c.Records) == 0 && !r.RecordingDeletedAt.Valid && ended(r.Observed) && svc.rec.askEnded(s.nodeID, c.RunID, func(seq uint64) { //nolint:contextcheck
 			_ = s.send(proto.TypeRecordingAck, svc.now(), proto.RecordingAck{RunID: c.RunID, Seq: seq})
 		}) {
 			return nil

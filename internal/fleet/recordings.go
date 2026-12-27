@@ -45,8 +45,10 @@ type Recordings struct {
 	// probing holds the runs whose answer to such a question is being read, outside mu. Opening or deleting the run's
 	// recording removes the entry, which makes what the read found stale.
 	probing map[string]*probeRead
-	// reads bounds the reads askEnded has under way, the ones it has given up waiting for included.
-	reads chan struct{}
+	// reads bounds the reads askEnded has under way, the ones it has given up waiting for included, and nodeReads those
+	// of one node (guarded by mu).
+	reads     chan struct{}
+	nodeReads map[string]chan struct{}
 	// resync holds, per run whose writer failed, the node connection the failure happened on (SM-REC-003, ADR-0010
 	// addendum): on that connection nothing is stored past the gap the failure left (records already on their way
 	// there must not overtake the records central lost); the node's re-ship on its next connection clears it.
@@ -122,7 +124,7 @@ func newRecordings(dir string, store artifacts.Store, log *slog.Logger, now func
 		archive = false
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Recordings{dir: dir, store: store, archive: archive, log: log, w: map[string]*recording.Writer{}, ends: map[string]uint64{}, probing: map[string]*probeRead{}, reads: make(chan struct{}, maxProbeReads), subs: map[string]map[*Viewer]struct{}{},
+	return &Recordings{dir: dir, store: store, archive: archive, log: log, w: map[string]*recording.Writer{}, ends: map[string]uint64{}, probing: map[string]*probeRead{}, reads: make(chan struct{}, maxProbeReads), nodeReads: map[string]chan struct{}{}, subs: map[string]map[*Viewer]struct{}{},
 		resync: map[string]uint64{}, closedOn: map[string]uint64{}, touched: map[string]time.Time{}, failed: map[string]failure{}, reopenBackoff: defaultReopenBackoff, unsynced: map[string]*recording.Writer{}, archiving: map[string]chan struct{}{}, deleted: map[string]time.Time{}, now: now, ctx: ctx, cancel: cancel}
 }
 
@@ -249,8 +251,15 @@ func (e *errReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// maxProbeReads bounds how many recordings askEnded reads at once.
-const maxProbeReads = 8
+// maxProbeReads bounds how many recordings askEnded reads at once, and maxNodeProbeReads how many of them for one node,
+// so that reads that never return for one node's runs leave places for the others'.
+const (
+	maxProbeReads     = 8
+	maxNodeProbeReads = 4
+)
+
+// errNoProbePlace is the failure of a question that got no place to read in.
+var errNoProbePlace = errors.New("every place for reading recordings is taken by reads that have not returned")
 
 // probeReadTimeout bounds one such read; a variable so tests can shorten it.
 var probeReadTimeout = 10 * time.Second
@@ -264,7 +273,7 @@ type probeRead struct{ _ byte }
 // answer is called with what is stored, at once or later; a read that fails or takes too long is not answered, and the
 // node asks again or goes on without. It reports false, without calling answer, when the question is for applyRun: the
 // recording is open, deleted or waiting to be reopened after a failure.
-func (r *Recordings) askEnded(runID string, answer func(seq uint64)) bool {
+func (r *Recordings) askEnded(nodeID, runID string, answer func(seq uint64)) bool {
 	r.mu.Lock()
 	if _, gone := r.deleted[runID]; gone || r.closed || r.w[runID] != nil {
 		r.mu.Unlock()
@@ -294,9 +303,14 @@ func (r *Recordings) askEnded(runID string, answer func(seq uint64)) bool {
 	p := &probeRead{}
 	r.probing[runID] = p
 	archiving := r.archiving[runID]
+	node := r.nodeReads[nodeID]
+	if node == nil {
+		node = make(chan struct{}, maxNodeProbeReads)
+		r.nodeReads[nodeID] = node
+	}
 	r.mu.Unlock()
 	go func() {
-		seq, err := r.readStored(runID, archiving)
+		seq, err := r.readStored(node, runID, archiving)
 		r.mu.Lock()
 		current := r.probing[runID] == p
 		if current {
@@ -324,8 +338,8 @@ func (r *Recordings) askEnded(runID string, answer func(seq uint64)) bool {
 
 // readStored returns the last sequence number stored of a run, from its last segment, once archiving (an upload of the
 // run that was under way) has ended. It gives up after probeReadTimeout: a read of the local disk can't be cancelled,
-// so it is left behind, holding its place in reads until it returns.
-func (r *Recordings) readStored(runID string, archiving <-chan struct{}) (uint64, error) {
+// so it is left behind, holding its places in reads and in node until it returns.
+func (r *Recordings) readStored(node chan struct{}, runID string, archiving <-chan struct{}) (uint64, error) {
 	ctx, cancel := context.WithTimeout(r.ctx, probeReadTimeout)
 	defer cancel()
 	if archiving != nil {
@@ -336,9 +350,15 @@ func (r *Recordings) readStored(runID string, archiving <-chan struct{}) (uint64
 		}
 	}
 	select {
+	case node <- struct{}{}:
+	case <-ctx.Done():
+		return 0, errNoProbePlace
+	}
+	select {
 	case r.reads <- struct{}{}:
 	case <-ctx.Done():
-		return 0, ctx.Err()
+		<-node
+		return 0, errNoProbePlace
 	}
 	type result struct {
 		seq uint64
@@ -346,7 +366,7 @@ func (r *Recordings) readStored(runID string, archiving <-chan struct{}) (uint64
 	}
 	done := make(chan result, 1)
 	go func() {
-		defer func() { <-r.reads }()
+		defer func() { <-r.reads; <-node }()
 		seq, err := r.lastStored(ctx, runID)
 		done <- result{seq, err}
 	}()

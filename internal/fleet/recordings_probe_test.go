@@ -3,6 +3,7 @@ package fleet
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -31,6 +32,8 @@ type hungList struct {
 	hang    map[string]bool
 	started chan string
 	release chan struct{}
+	// after makes a hung listing list first and hang then, so that what it returns is as old as the question.
+	after bool
 }
 
 func newHungList(t *testing.T, hang ...string) *hungList {
@@ -45,11 +48,19 @@ func newHungList(t *testing.T, hang ...string) *hungList {
 
 func (h *hungList) List(ctx context.Context, prefix string) ([]artifacts.Info, error) {
 	h.mu.Lock()
-	hang := h.hang[prefix]
+	hang, after := h.hang[prefix], h.after
 	h.mu.Unlock()
+	var objs []artifacts.Info
+	var err error
+	if hang && after {
+		objs, err = h.Store.List(ctx, prefix)
+	}
 	if hang {
 		h.started <- prefix
 		<-h.release
+		if after {
+			return objs, err
+		}
 	}
 	return h.Store.List(ctx, prefix)
 }
@@ -57,7 +68,7 @@ func (h *hungList) List(ctx context.Context, prefix string) ([]artifacts.Info, e
 func asked(t *testing.T, r *Recordings, runID string) (uint64, bool) {
 	t.Helper()
 	ch := make(chan uint64, 1)
-	if !r.askEnded(runID, func(seq uint64) { ch <- seq }) {
+	if !r.askEnded("nod_a", runID, func(seq uint64) { ch <- seq }) {
 		t.Fatal("the question was not taken")
 	}
 	select {
@@ -98,7 +109,7 @@ func TestProbeOfEndedRunKeepsNoWriter(t *testing.T) {
 			}
 			check(0)
 			apply(probeChunk(run, 1, 2), 2)
-			if r.askEnded(run, func(uint64) {}) {
+			if r.askEnded("nod_a", run, func(uint64) {}) {
 				t.Fatal("an open recording was not left to applyRun")
 			}
 			r.RunEnded(run)
@@ -121,7 +132,7 @@ func TestRecordsArriveWhileAnEndedRunIsRead(t *testing.T) {
 	r := newRecordings(t.TempDir(), store, nil, time.Now)
 	t.Cleanup(r.Close)
 	answered := make(chan uint64, 1)
-	if !r.askEnded(run, func(seq uint64) { answered <- seq }) {
+	if !r.askEnded("nod_a", run, func(seq uint64) { answered <- seq }) {
 		t.Fatal("the question was not taken")
 	}
 	<-store.started
@@ -162,7 +173,7 @@ func TestHungReadOfAnEndedRunIsGivenUp(t *testing.T) {
 	store := newHungList(t, run)
 	r := newRecordings(t.TempDir(), store, nil, time.Now)
 	t.Cleanup(r.Close)
-	r.askEnded(run, func(uint64) { t.Error("answered a hung read") })
+	r.askEnded("nod_a", run, func(uint64) { t.Error("answered a hung read") })
 	<-store.started
 	waitUntil(t, "the read is given up", func() bool {
 		r.mu.Lock()
@@ -216,5 +227,159 @@ func TestHeartbeatPassesRecordingQuestions(t *testing.T) {
 		case proto.TypeRecordingAck:
 			answers++
 		}
+	}
+}
+
+// What was read of a run is dropped when its recording was opened again or deleted meanwhile: it may be out of date.
+func TestStaleReadOfAnEndedRunIsDropped(t *testing.T) {
+	const run = "run_00000000000000000000000001"
+	for name, change := range map[string]func(*testing.T, *Recordings){
+		"opened and closed": func(t *testing.T, r *Recordings) {
+			if _, _, err := r.applyRun(1, probeChunk(run, 1, 2), false); err != nil {
+				t.Fatal(err)
+			}
+			r.RunEnded(run)
+		},
+		"deleted": func(t *testing.T, r *Recordings) {
+			if err := r.Delete(context.Background(), run); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := newHungList(t, run)
+			store.after = true
+			r := newRecordings(t.TempDir(), store, nil, time.Now)
+			t.Cleanup(r.Close)
+			r.askEnded("nod_a", run, func(seq uint64) { t.Errorf("answered %d from before the change", seq) })
+			<-store.started
+			store.mu.Lock()
+			clear(store.hang)
+			store.mu.Unlock()
+			change(t, r)
+			store.release <- struct{}{}
+			waitUntil(t, "the read has ended", func() bool { return len(r.reads) == 0 })
+			time.Sleep(50 * time.Millisecond) // and what follows it
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if len(r.ends) != 0 {
+				t.Errorf("cached %v", r.ends)
+			}
+		})
+	}
+}
+
+// A question about a run that is being archived is answered once the upload has ended.
+func TestQuestionWaitsForTheArchiveUpload(t *testing.T) {
+	const run = "run_00000000000000000000000001"
+	r := newRecordings(t.TempDir(), newHungList(t), nil, time.Now)
+	t.Cleanup(r.Close)
+	uploading := make(chan struct{})
+	r.mu.Lock()
+	r.archiving[run] = uploading
+	r.mu.Unlock()
+	answered := make(chan uint64, 1)
+	r.askEnded("nod_a", run, func(seq uint64) { answered <- seq })
+	select {
+	case seq := <-answered:
+		t.Fatalf("answered %d during the upload", seq)
+	case <-time.After(200 * time.Millisecond):
+	}
+	r.mu.Lock()
+	delete(r.archiving, run)
+	r.mu.Unlock()
+	close(uploading)
+	select {
+	case <-answered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("not answered after the upload")
+	}
+}
+
+// Reads that never return take no more places than one node may have, and all nodes together no more than there are.
+func TestHungReadsAreBounded(t *testing.T) {
+	old := probeReadTimeout
+	probeReadTimeout = 500 * time.Millisecond
+	t.Cleanup(func() { probeReadTimeout = old })
+	var runs []string
+	for i := range 20 {
+		runs = append(runs, fmt.Sprintf("run_%026d", i+1))
+	}
+	store := newHungList(t, runs...)
+	r := newRecordings(t.TempDir(), store, nil, time.Now)
+	t.Cleanup(r.Close)
+	started := func(want int) {
+		t.Helper()
+		waitUntil(t, "the reads have begun", func() bool { return len(store.started) >= want })
+		time.Sleep(100 * time.Millisecond)
+		if n := len(store.started); n != want {
+			t.Fatalf("%d reads begun, want %d", n, want)
+		}
+	}
+	for _, id := range runs[:8] {
+		r.askEnded("nod_a", id, func(uint64) {})
+	}
+	started(maxNodeProbeReads)
+	// Another node's question is still answered.
+	answered := make(chan uint64, 1)
+	r.askEnded("nod_b", "run_00000000000000000000000099", func(seq uint64) { answered <- seq })
+	select {
+	case <-answered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("one node's hung reads left no place for another's")
+	}
+	for i, id := range runs[8:] {
+		r.askEnded(fmt.Sprintf("nod_%d", i), id, func(uint64) {})
+	}
+	started(maxProbeReads)
+}
+
+// cutObjects is an archive store whose objects fail to read after their first bytes.
+type cutObjects struct{ artifacts.Store }
+
+func (c cutObjects) Open(ctx context.Context, key string) (artifacts.Object, error) {
+	o, err := c.Store.Open(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	return &cutObject{Object: o}, nil
+}
+
+type cutObject struct {
+	artifacts.Object
+	read bool
+}
+
+func (c *cutObject) Read(p []byte) (int, error) {
+	if c.read {
+		return 0, errors.New("connection reset")
+	}
+	c.read = true
+	return c.Object.Read(p[:min(len(p), 8)])
+}
+
+// An archived segment that can't be read to its end says nothing about what is stored: the question is not answered.
+func TestFailedArchiveReadIsNotAnswered(t *testing.T) {
+	const run = "run_00000000000000000000000001"
+	dir := t.TempDir()
+	store := newHungList(t)
+	r := newRecordings(dir, store, nil, time.Now)
+	t.Cleanup(r.Close)
+	if _, _, err := r.applyRun(1, probeChunk(run, 1, 2, 3), false); err != nil {
+		t.Fatal(err)
+	}
+	r.RunEnded(run)
+	r.wg.Wait() // archived
+	r.store = cutObjects{store}
+	r.askEnded("nod_a", run, func(seq uint64) { t.Errorf("answered %d from a read that failed", seq) })
+	waitUntil(t, "the read has ended", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return len(r.probing) == 0
+	})
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.ends) != 0 {
+		t.Errorf("cached %v", r.ends)
 	}
 }

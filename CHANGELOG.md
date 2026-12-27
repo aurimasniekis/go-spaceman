@@ -209,6 +209,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - **The 10-second wait for central's answer about a recording no longer adds up across runs.** While one run waited, the
   next run's question was waited for inside that wait, and so on: a first run's output could be held for many times the
   limit, and a run central had answered for as long as another's question took. Upgrade the node agents.
+- **Reads that never return for one node no longer stop recording answers for all nodes (SM-REC-003).** Central reads at
+  most 8 ended runs' recordings at once to answer the nodes' questions; one node now holds at most 4 of those places, and
+  a question that finds none is logged as such. Upgrade central.
 
 ## [0.1.33] - 2026-12-27
 
