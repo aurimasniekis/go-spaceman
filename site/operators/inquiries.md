@@ -64,8 +64,9 @@ The period is 30 days and can't be changed.
 - **The inquiry:** the question, context, answer, evidence, scan result and reads are deleted 30 days after it ended. The
   row without text stays: who asked, when, the levels and how it ended.
 - **Central's copies of the run:** the transcript and terminal recording are deleted by the daily
-  [retention pass](../guide/retention) once the run ended 30 days ago, also in a space that keeps everything else, and
-  also when they arrive later from a node that was away.
+  [retention pass](../guide/retention) once the run or its inquiry ended 30 days ago, also in a space that keeps
+  everything else, and also when they arrive later from a node that was away. The second counts for a run whose node
+  disappeared and which therefore never ended.
 - **The node:** the run's folder (with the program's own logs under its cache folder) and its recording are deleted by
   the node 30 days after they were last written, also when the node can't reach central. The fetched copies of the
   repositories go when the run ends.

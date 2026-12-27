@@ -116,6 +116,20 @@ func (q *Queries) GetAuditPrune(ctx context.Context) (AuditPrune, error) {
 	return i, err
 }
 
+const inquiryRunOver = `-- name: InquiryRunOver :one
+SELECT count(*) FROM inquiry_runs ir JOIN inquiries i ON i.id = ir.inquiry_id
+WHERE ir.run_id = ? AND i.finished_at > 0
+`
+
+// Whether the run's inquiry has ended. What central keeps of such a run may be deleted although the run never ended:
+// no more of it is wanted.
+func (q *Queries) InquiryRunOver(ctx context.Context, runID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, inquiryRunOver, runID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const insertRetentionPass = `-- name: InsertRetentionPass :exec
 
 INSERT INTO retention_passes (id, trigger, requested_by, state, started_at) VALUES (?, ?, ?, 'running', ?)
@@ -447,8 +461,10 @@ func (q *Queries) RetainableHumanActions(ctx context.Context, arg RetainableHuma
 
 const retainableInquiryRecordings = `-- name: RetainableInquiryRecordings :many
 SELECT id, space_id FROM runs
-WHERE kind = 'inquiry' AND ended_at IS NOT NULL AND ended_at < ?1 AND recording_deleted_at IS NULL
-ORDER BY ended_at LIMIT ?2
+WHERE kind = 'inquiry' AND recording_deleted_at IS NULL AND (ended_at < ?1 OR id IN (
+  SELECT ir.run_id FROM inquiry_runs ir JOIN inquiries i ON i.id = ir.inquiry_id
+  WHERE i.finished_at > 0 AND i.finished_at < ?1))
+ORDER BY created_at LIMIT ?2
 `
 
 type RetainableInquiryRecordingsParams struct {
@@ -463,6 +479,7 @@ type RetainableInquiryRecordingsRow struct {
 
 // Inquiry runs hold the text of their inquiry, so what central keeps of them goes after a fixed time, whatever the
 // space's periods are (ADR-0130). A recording is marked deleted also when none arrived, so that none is stored later.
+// A run of a node that disappeared is unknown and has no ended_at, so the end of its inquiry counts too.
 func (q *Queries) RetainableInquiryRecordings(ctx context.Context, arg RetainableInquiryRecordingsParams) ([]RetainableInquiryRecordingsRow, error) {
 	rows, err := q.db.QueryContext(ctx, retainableInquiryRecordings, arg.Cutoff, arg.Lim)
 	if err != nil {
@@ -488,8 +505,10 @@ func (q *Queries) RetainableInquiryRecordings(ctx context.Context, arg Retainabl
 
 const retainableInquiryTranscripts = `-- name: RetainableInquiryTranscripts :many
 SELECT t.run_id, t.space_id FROM runs r JOIN run_transcripts t ON t.run_id = r.id
-WHERE r.kind = 'inquiry' AND r.ended_at IS NOT NULL AND r.ended_at < ?1 AND t.state <> 'deleted'
-ORDER BY r.ended_at LIMIT ?2
+WHERE r.kind = 'inquiry' AND t.state <> 'deleted' AND (r.ended_at < ?1 OR r.id IN (
+  SELECT ir.run_id FROM inquiry_runs ir JOIN inquiries i ON i.id = ir.inquiry_id
+  WHERE i.finished_at > 0 AND i.finished_at < ?1))
+ORDER BY r.created_at LIMIT ?2
 `
 
 type RetainableInquiryTranscriptsParams struct {
