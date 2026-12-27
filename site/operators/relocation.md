@@ -126,7 +126,9 @@ nothing.
 A relocation is resumable. If central restarts, or a node disconnects in the middle, the relocation continues from where
 the database says it is once the nodes reconnect. A step that failed (for example a clone the destination's Git
 credentials cannot read) leaves the relocation **blocked** with the reason; fix it and **Retry**, or **Cancel**. A cancelled
-relocation leaves the space on its source, paused, and the destination discards what it prepared.
+relocation leaves the space on its source, paused, and the destination discards what it prepared. Don't change anything in
+the source folder while a relocation runs: work added after the check may not be carried, and is deleted with the folder
+when you chose to delete it.
 
 ## When the source node is unavailable
 

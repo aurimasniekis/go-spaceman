@@ -599,6 +599,15 @@ func (svc *Service) RetryRelocation(ctx context.Context, actor audit.Actor, spac
 	}
 	var id string
 	var kick []string
+	if r, err := svc.s.R().GetActiveRelocation(ctx, spaceID); err == nil {
+		defer svc.relocLock(r.ID)()
+		// Read again under the lock. A retry of the export uploads every file again; one that goes back to the check
+		// has them removed when the check is reported.
+		if r, err = svc.s.R().GetRelocation(ctx, r.ID); err == nil && r.State == RelocBlocked && r.BlockedStep == "export" &&
+			(in.Version == 0 || in.Version == r.Version) {
+			svc.removeExportedFiles(r.ID)
+		}
+	}
 	err := svc.s.W().TxNamed(ctx, "fleet.relocation_retry", func(tx *store.Tx) error {
 		r, err := tx.Q.GetActiveRelocation(ctx, spaceID)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -735,8 +744,14 @@ func (svc *Service) endRelocationTx(ctx context.Context, tx *store.Tx, r db.Relo
 			return err
 		}
 	}
-	// The destination may hold a prepared copy: discard it there (a copy, never the only one).
-	if r.Mode != RelocPrecheck && (r.State == RelocPreparing || (r.State == RelocBlocked && r.BlockedStep == "prepare")) {
+	// The destination may hold a prepared copy once a prepare was queued, whatever step a retry went back to: discard it
+	// there (a copy, never the only one).
+	var prepares int
+	if err := tx.SQL.QueryRowContext(ctx, `SELECT count(*) FROM node_commands WHERE node_id = ? AND space_id = ? AND kind = ? AND idempotency_key LIKE ?`,
+		r.DestNodeID, r.SpaceID, proto.CmdRelocatePrepare, proto.CmdRelocatePrepare+":"+r.ID+":%").Scan(&prepares); err != nil {
+		return err
+	}
+	if prepares > 0 {
 		if _, err := svc.queueRelocationCommand(ctx, tx, r.DestNodeID, r.SpaceID, r.GenerationBefore+1, r.ID, proto.CmdRelocateRelease,
 			proto.RelocateReleasePayload{RelocationID: r.ID, Workdir: sp.Workdir, Action: proto.ReleaseDiscard}); err != nil {
 			return err

@@ -466,6 +466,8 @@ func (svc *Service) applyCheck(ctx context.Context, r db.Relocation, rep proto.R
 		}
 		return svc.blockRelocation(ctx, r, "check", "the source could not inspect the space: "+rep.Error)
 	}
+	// An export after this check starts empty on central: a finished file is never replaced by an upload.
+	svc.removeExportedFiles(r.ID)
 	issues := checkIssues(rep.Check)
 	if n, err := svc.s.R().GetNode(ctx, r.SourceNodeID); err == nil {
 		issues = append(issues, oldAgentNote(rep.Check, n.AgentVersion)...)
@@ -1023,6 +1025,22 @@ func (svc *Service) expireRetention(ctx context.Context) {
 func (svc *Service) removeRelocationFiles(id string) {
 	if dir := svc.relocDir(id); dir != "" && filepath.Base(dir) == id {
 		_ = os.RemoveAll(dir)
+	}
+}
+
+// removeExportedFiles deletes what an earlier export of a relocation stored on central, before a new one starts: the new
+// files have the same names and other contents. Call it with the relocation's lock held and outside a transaction.
+func (svc *Service) removeExportedFiles(id string) {
+	dir := svc.relocDir(id)
+	if dir == "" {
+		return
+	}
+	defer svc.relocLock("upload:" + id)()
+	ents, _ := os.ReadDir(dir)
+	for _, e := range ents {
+		if !strings.HasPrefix(e.Name(), "memory-") {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
 	}
 }
 
