@@ -39,6 +39,18 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **`dream_unread_retention` on the node agent (ADR-0027), 7 days by default.** A transcript that no dream has read within
+  it is skipped: it is no longer offered and no longer holds its instance's folder, and the next dream says how many were
+  skipped. The age counts from no earlier than the first start with a limit, anew after the agent was stopped for more
+  than a day, and for a dream on a schedule the limit is never less than two of its intervals plus a day. `0` keeps the
+  previous behaviour (until `journal_retention` ends). Journal migration 0015.
+- **The Nodes page warns when a node's clean-up is held back (ADR-0126).** A live program that no journaled run accounts
+  for keeps ended instances' folders from being removed; the node now says so, not only in its log.
+
+- **The node removes the scratch folders of runs that ended for good (ADR-0126, node protocol minor 23).** Claude Code's
+  per-session folders under `<tmp>/claude-<uid>` go within about an hour once the run can't be resumed: its task is done or
+  cancelled, or its worktree is gone. Only sessions SpaceMan recorded from this release on; `instance_retention: 0` turns
+  it off, and it needs both central and node upgraded. Journal migration 0014.
 - **Spaces share the worker slots of a full node in order (ADR-0131).** The next free slot goes to the waiting space with the
   fewest running workers there, then to the one that has waited longest. A refused launch by control or of a parked run
   records the space's place, so asking in a loop gains nothing; SpaceMan holds a free slot for five minutes and resumes the
@@ -137,6 +149,15 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **Hardening: the instance folder prune no longer goes by a live program's labels.** It reads the run from the command
+  the node agent started the program with. While one of the agent's programs belongs to no run the journal knows, the
+  node keeps every space's folders, not only those of one space.
+- **The instance folder prune shares its hourly limit.** Folders to reduce no longer hold up folders to delete, or later
+  spaces; a folder name that is not valid UTF-8 no longer keeps a whole instance folder, and its warnings name no file.
+- **Dreams find the newest transcripts in a busy space.** The node looks by the journal's runs, newest first, instead of
+  at 5,000 entries in random order.
+- **Hardening: nothing of a launch that never started stays on the node.** When the node agent stops in the middle of a
+  launch, ending the run afterwards also removes its secrets file and, for an inquiry, its folders.
 - **A node agent reconnects when its connection to central dies silently.** After a cut network or a vanished proxy the
   agent counted itself as connected until TCP gave up, about 15 minutes, while the lease guard ended its runs after
   about three. It now pings a quiet connection and dials again when nothing has arrived for 60 seconds. Upgrade the node

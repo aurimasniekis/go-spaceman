@@ -12140,6 +12140,8 @@ export interface components {
             harnesses: components["schemas"]["ProtoHarnessInfo"][];
             os: string;
             runner: components["schemas"]["ProtoRunnerInfo"];
+            /** @description Conditions on the node an operator has to act on */
+            warnings?: string[];
         };
         ProtoCostEstimate: {
             assumptions: string;

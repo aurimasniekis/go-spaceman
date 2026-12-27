@@ -35,10 +35,18 @@ type AgentConfig struct {
 	// that hold the only full copy of something: a transcript not stored at central or longer than the 64 MiB central
 	// keeps, Codex sessions (never uploaded), role memory or a recording central has not acknowledged, and transcripts a
 	// scheduled dream has not read yet: when only a dream holds a folder, everything in it but the transcripts is deleted.
-	// After the deletion the instance's old conversation can't be resumed.
-	InstanceRetention Duration          `yaml:"instance_retention"`
-	Memory            AgentMemoryConfig `yaml:"memory"`
-	DiskUsage         DiskUsageConfig   `yaml:"disk_usage"`
+	// After the deletion the instance's old conversation can't be resumed. The same setting turns on the removal of the
+	// scratch folders of runs that ended for good, which waits for no retention once their task is done or cancelled or their
+	// worktree is gone.
+	InstanceRetention Duration `yaml:"instance_retention"`
+	// DreamUnreadRetention is how long after it was last written a transcript that no dream has read stays evidence (1h to
+	// 1 year; default 168h). An older one is skipped: the next dream is not offered it and says how many there were, and it
+	// no longer holds its instance's folder. The age counts from no earlier than the first start with a limit, anew after
+	// the agent was stopped for more than a day, and for a dream that runs on a schedule the limit is never shorter than two
+	// of its intervals plus a day. 0 skips none, so a transcript waits until journal_retention ends.
+	DreamUnreadRetention Duration          `yaml:"dream_unread_retention"`
+	Memory               AgentMemoryConfig `yaml:"memory"`
+	DiskUsage            DiskUsageConfig   `yaml:"disk_usage"`
 }
 
 // DiskUsageConfig configures the node's disk usage measurement (ADR-0121): one walk of the data directory per interval,

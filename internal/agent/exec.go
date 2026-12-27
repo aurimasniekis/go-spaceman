@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sync"
 	"time"
 
@@ -120,7 +121,11 @@ func (a *Agent) command(ctx context.Context, c proto.Command) {
 		return
 	}
 	if !fresh {
-		a.ack(ctx, c, proto.AckDuplicate, "")
+		note := ""
+		if c.Kind == proto.CmdDreamDone {
+			note = a.j.commandNote(ctx, c.CommandID)
+		}
+		a.ack(ctx, c, proto.AckDuplicate, note)
 		if r, err := a.j.getRun(ctx, c.RunID); err == nil {
 			a.report(ctx, r)
 		}
@@ -551,6 +556,7 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 		fail(step, err)
 		return
 	}
+	a.step("prepared")
 	if managed {
 		// The version is held as late as practical (after clone, worktree and memory preparation), so the tamper
 		// check's gap is only the build, the launch files and the start (ADR-0077). It runs the verified cached binary
@@ -640,10 +646,12 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 		fail("journal the run token", err)
 		return
 	}
+	a.step("built")
 	if err := writeSecrets(rd, built.SecretEnv, p.RunToken); err != nil {
 		fail("write secret file", err)
 		return
 	}
+	a.step("secrets")
 	argv := a.wrap(helper, rd, built)
 	if a.beforeLastCheck != nil {
 		a.beforeLastCheck() // test hook: what the launch wrote may change here
@@ -659,7 +667,19 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 	}
 	a.preStart.Delete(c.RunID)
 	row.State, row.SessionID = proto.RunStarting, built.SessionID
-	_ = a.j.updateRun(ctx, row)
+	// An inquiry's folders are removed after a restart when its row says the start was never asked for, so no start
+	// without that record.
+	if err := a.j.updateRun(ctx, row); err != nil && inquiry {
+		a.removeSecrets(c.RunID)
+		fail("journal the start", err)
+		return
+	}
+	a.step("starting")
+	if row.Harness == harness.KindClaude {
+		if err := a.j.setRunScratch(ctx, c.RunID, scratchDir(p, built, dirs.work), dirs.work); err != nil {
+			log.Warn("journal the run's scratch folder; it is left to the node's own clean-up", obs.Err(err))
+		}
+	}
 	a.limitStartOffset(ctx, row)
 	a.report(ctx, row)
 	spec := runner.Spec{Name: row.TerminalName, Argv: argv, Cwd: dirs.work, Env: built.Env, Labels: labels}
@@ -723,6 +743,12 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 	a.launchedRecording(c.RunID)
 	a.observe(ctx, row, *proc, false)
 	a.checkGuarded(ctx, *proc)
+}
+
+func (a *Agent) step(name string) {
+	if a.atStep != nil {
+		a.atStep(name)
+	}
 }
 
 // launchDirs are the folders an ordinary launch prepared.
@@ -1209,6 +1235,9 @@ func (a *Agent) stop(ctx context.Context, runID, mode string, grace time.Duratio
 			unlock()
 			return
 		}
+		if !a.launchRunning(runID) { // a launch of this agent clears up after itself
+			a.clearNeverStarted(row)
+		}
 		row.State, row.Reason = proto.RunExited, "stopped before start"
 		_ = a.j.updateRun(ctx, row)
 		unlockObs()
@@ -1326,7 +1355,7 @@ func (a *Agent) reconcileRunner(ctx context.Context) error {
 	}
 	byRun := map[string]runner.Process{}
 	for _, p := range procs {
-		if id := p.Labels["spaceman.run"]; id != "" {
+		if id := a.runOf(p); id != "" {
 			byRun[id] = p
 		}
 	}
@@ -1350,6 +1379,7 @@ func (a *Agent) reconcileRunner(ctx context.Context) error {
 			if lerr != nil {
 				return lerr
 			}
+			found = slices.DeleteFunc(found, func(p runner.Process) bool { return a.runOf(p) != r.RunID })
 			if len(found) > 0 {
 				p, ok = found[0], true
 			}
@@ -1376,6 +1406,7 @@ func (a *Agent) reconcileRunner(ctx context.Context) error {
 				unlock()
 				continue
 			}
+			a.clearNeverStarted(fresh)
 			fresh.State, fresh.Error = proto.RunFailed, errRestartedBeforeStart
 			_ = a.j.updateRun(ctx, fresh)
 			unlockObs()
@@ -1400,6 +1431,7 @@ func (a *Agent) reconcileRunner(ctx context.Context) error {
 			if fresh.TerminalID != "" {
 				a.checkInquirySettings(ctx, fresh)
 			}
+			a.clearNeverStarted(fresh)
 			fresh.State, fresh.Reason = proto.RunLost, "process not found in the runner"
 			_ = a.j.updateRun(ctx, fresh)
 			unlockObs()

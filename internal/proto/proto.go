@@ -42,7 +42,7 @@ const (
 	// 19: recordings central will never store (recording.ack with gone, ADR-0114); 20: disk usage reports (disk.usage, ADR-0121);
 	// 21: pruning ended instances' folders (instance.prune_check and instance.prune_verdict, ADR-0126); 22: inquiry runs
 	// (their locked launch, the settings check on run reports, and inquiry.call and inquiry.reply, ADR-0130)
-	MaxMinor = 22
+	MaxMinor = 23
 	// ConnectPath is the WebSocket endpoint on central.
 	ConnectPath = "/agent/v1/connect"
 	// MaxMessage bounds one envelope (recording chunks travel in their own bounded messages).
@@ -147,6 +147,8 @@ type Capabilities struct {
 	Git       *ToolInfo       `json:"git,omitempty"`
 	Features  []string        `json:"features"`
 	Extra     json.RawMessage `json:"extra,omitempty"`
+	// Warnings are conditions on the node an operator has to act on, in the agent's words.
+	Warnings []string `json:"warnings,omitempty" doc:"Conditions on the node an operator has to act on"`
 }
 
 // RunnerInfo describes the node's runner.
@@ -743,6 +745,9 @@ type DreamSpec struct {
 	ExcludeRoles    []string `json:"exclude_roles,omitempty"`
 	MaxFiles        int      `json:"max_files"`
 	MaxBytes        int64    `json:"max_bytes"`
+	// IntervalHours is the configuration's schedule (0: only by hand): the node skips no unread transcript sooner than
+	// that plus a day. 0 from a central that does not say.
+	IntervalHours int64 `json:"interval_hours,omitempty"`
 }
 
 // Usage sources.

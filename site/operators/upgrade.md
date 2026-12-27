@@ -62,6 +62,13 @@ Upgrade central first, with a sealed backup taken first ([Before upgrading](#bef
   central writes a snapshot, `<data_dir>/backups/pre-migrate-0085-0087-<UTC>.db`; going back means restoring data from
   before the migration. Once the new version has served nodes, restore the sealed backup instead of the snapshot
   ([Rollback](#rollback) says when each applies, and what is lost).
+- **The node agent's journal applies 0014 and 0015** (scratch folders and dreams), and the node protocol is now minor 23.
+  Both are forward-only: an older agent refuses the migrated journal (restore its snapshot to go back).
+- **`dream_unread_retention` is on by default (7 days).** A transcript no dream has read for that long is skipped and no
+  longer keeps its instance's folder. The count starts with the first start of the upgraded agent, so the existing
+  backlog stays readable for another 7 days. For dreams on a schedule the limit is never less than two intervals plus a
+  day; that needs central upgraded too, so with a dream that runs weekly or less often, upgrade central first or set a
+  longer limit. To keep the previous behaviour, set `dream_unread_retention: 0` in the agent's configuration.
 - **Let the webhook path through your proxy** before GitLab can reach a source: `POST /webhooks/gitlab/<id>` on the main
   host, and only it, without sign-in ([GitLab webhooks](/operators/gitlab)). The endpoint answers 404 until an
   installation administrator adds a source.

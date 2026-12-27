@@ -950,6 +950,9 @@ func (h *Hub) handle(ctx context.Context, s *session, env proto.Envelope) error 
 		if err := req.Validate(); err != nil {
 			return apperr.New(apperr.CodeInvalid, "instance.prune_check: %s", err.Error())
 		}
+		if req.Scratch && s.minor < proto.MinorScratchPrune {
+			return apperr.New(apperr.CodeInvalid, "instance.prune_check for scratch folders needs protocol minor %d", proto.MinorScratchPrune)
+		}
 		// The node waits for each answer before it asks again: a second check in flight is dropped, and that node's pass
 		// deletes nothing for it.
 		if h.InstancePrune != nil && s.pruning.CompareAndSwap(false, true) {

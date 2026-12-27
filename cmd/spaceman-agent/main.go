@@ -235,8 +235,9 @@ func runCmd(g *globals) *cobra.Command {
 				AgentBinary:     self, Helper: helper, BridgeSocket: filepath.Join(filepath.Dir(cfg.Runner.Socket), "bridge.sock"), Capacity: cfg.Capacity, JournalRetention: cfg.JournalRetention.D(),
 				NoMemoryFastForward: noMemoryFastForward(cfg), EnvPassthrough: cfg.Harness.EnvPassthrough,
 				ReconnectMax: cfg.Central.ReconnectMax.D(), Log: log, DefaultCols: defCols, DefaultRows: defRows, Claude: claude,
-				DiskUsage:     diskUsageOptions(cfg),
-				InstancePrune: &agent.InstancePruneOptions{Retention: cfg.InstanceRetention.D()},
+				DiskUsage:            diskUsageOptions(cfg),
+				InstancePrune:        &agent.InstancePruneOptions{Retention: cfg.InstanceRetention.D()},
+				DreamUnreadRetention: cfg.DreamUnreadRetention.D(),
 			})
 			log.Info("spaceman-agent starting", slog.String("central", cfg.Central.URL), slog.String("hc_core", client.Hello().Core.ID),
 				slog.String("hc_version", client.Hello().Version), slog.String("runner_mode", string(cfg.Runner.Mode)))
