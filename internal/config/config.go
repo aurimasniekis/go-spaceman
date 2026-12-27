@@ -407,7 +407,8 @@ const MaxLeaseTTL = 10 * time.Minute
 
 // NodesConfig configures node connectivity and execution leases (ADR-0006).
 type NodesConfig struct {
-	// HeartbeatInterval is how often a connected node reports in and renews its leases (1s to 1m).
+	// HeartbeatInterval is how often a connected node reports in and renews its leases (1s to 1m). Central closes a
+	// node's connection after six intervals, and never less than 90 seconds, with nothing received from it.
 	HeartbeatInterval Duration `yaml:"heartbeat_interval"`
 	// LeaseTTL is how long one renewal of a space's execution lease is valid (at least 3x heartbeat_interval, at most
 	// 10m).

@@ -55,6 +55,11 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **A node that vanished is no longer listed as connected.** When a node's host lost power or its network without closing
+  the connection, central kept the node connected until TCP keepalive or a proxy ended it. Central now closes a
+  connection from which nothing has arrived for six heartbeat intervals, and never less than 90 seconds
+  (`nodes.heartbeat_interval`; see "When a node goes silent" in the nodes guide). Central only; node agents need no
+  upgrade, and there is no migration.
 - **A control that ends in its first turn keeps its conversation (ADR-0056).** The supervisor's restart, the watchdog's restart and
   auto-start began anew unless the last run had finished a turn. They now resume a control that had started working. If
   the resumed run ends without starting to work, or a session was resumed twice without finishing a turn, control starts in a

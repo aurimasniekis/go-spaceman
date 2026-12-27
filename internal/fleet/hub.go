@@ -356,6 +356,10 @@ type session struct {
 	pruning atomic.Bool
 	// memory serializes this node's memory syncs (git runs outside any transaction, one at a time per node).
 	memory chan struct{}
+	// heard counts the parts of messages received from the node and reading is true while central waits for them
+	// (watchSilence).
+	heard   atomic.Uint64
+	reading atomic.Bool
 	// minor is the negotiated protocol minor version (set before the session is registered).
 	minor int
 	// seq numbers the connection among all of the hub's connections (set before fleet.node_connect).
@@ -610,6 +614,7 @@ func (h *Hub) run(ctx context.Context, s *session, ip string) error {
 	s.counted = true
 
 	h.spawn(func() { h.writer(ctx, s) })
+	h.spawn(func() { h.watchSilence(s) })
 	if err := s.send(proto.TypeWelcome, svc.now(), proto.Welcome{NodeID: s.nodeID, Minor: minor, ServerTime: svc.now(),
 		HeartbeatInterval: svc.opts.HeartbeatInterval, LeaseTTL: svc.opts.LeaseTTL, DisconnectGrace: svc.opts.DisconnectGrace}); err != nil {
 		return err
@@ -677,7 +682,7 @@ func (h *Hub) run(ctx context.Context, s *session, ip string) error {
 }
 
 func (h *Hub) read(ctx context.Context, s *session) (proto.Envelope, error) {
-	typ, data, err := s.conn.Read(ctx)
+	typ, data, err := s.readMessage(ctx)
 	if err != nil {
 		return proto.Envelope{}, err
 	}
