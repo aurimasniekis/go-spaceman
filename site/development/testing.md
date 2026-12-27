@@ -36,7 +36,8 @@ runners are slower, so the race steps and the coverage steps in `ci` and `releas
 1 s, the login-timing jobs in `ci` and `release` 500 ms (their store setup holds the lock longer than the timing check
 needs), and the fuzz jobs 250 ms (ADR-0062). `make test-store` runs every package whose tests use `storetest` without
 the race detector, so that each of them meets the 1 s limit in `ci`; it computes the list (`scripts/store-tests.sh`).
-`release` has no such job.
+`release` has no such job. A "held the write lock … (> 1s, …)" failure in the store-tests job is rerun once; if it
+fails again, treat it as a regression.
 On a machine whose one-minute load average is over its CPU count (read from `/proc/loadavg`), a hold that exceeds the
 bound is compared with the bound times 1 plus that ratio, up to 8 times, whether the bound is the default or an
 `SM_TEST_TX_MAX` value. An idle machine, a system without `/proc/loadavg` and `SM_TEST_TX_STRICT=1` keep the bound as it
