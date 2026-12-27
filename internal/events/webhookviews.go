@@ -218,7 +218,7 @@ func (svc *Service) webhookSubscriptionState(ctx context.Context, r db.EventSubs
 		s.Waiting = max(0, s.Waiting-n)
 	}
 	x, err := q.CountExpiredWebhookTargets(ctx, db.CountExpiredWebhookTargetsParams{SubscriptionID: r.ID,
-		ConfidentialToo: int64(r.IncludeConfidential)})
+		ConfidentialToo: r.IncludeConfidential})
 	if err != nil {
 		return nil, err
 	}
