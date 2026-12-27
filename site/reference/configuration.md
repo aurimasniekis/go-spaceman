@@ -245,7 +245,7 @@ Holds the settings of webhook sources (ADR-0129). The sources themselves are not
 
 | Key | Default | Environment | Description |
 |---|---|---|---|
-| `webhooks.public_base_url` | (empty) | `SPACEMAN_WEBHOOKS_PUBLIC_BASE_URL` | The public base URL GitLab posts webhooks to (e.g. https://hooks.example.com), for a deployment whose public_url is not reachable from there. https only, a lower-case host, no credentials, query or fragment. Empty: public_url. Only webhook sources use it. A path prefix is for the reverse proxy: it must strip the prefix before forwarding, because central serves only /webhooks/gitlab/&lt;id&gt;. The host must differ from telegram.miniapp_host, which answers 404 to webhooks. Nothing creates a webhook source yet. |
+| `webhooks.public_base_url` | (empty) | `SPACEMAN_WEBHOOKS_PUBLIC_BASE_URL` | The public base URL GitLab posts webhooks to (e.g. https://hooks.example.com), for a deployment whose public_url is not reachable from there. https only, a lower-case host, no credentials, query or fragment. Empty: public_url. Only webhook sources use it. A path prefix is for the reverse proxy: it must strip the prefix before forwarding, because central serves only /webhooks/gitlab/&lt;id&gt;. The host must differ from telegram.miniapp_host, which answers 404 to webhooks. Webhook sources are created through the API and the CLI. |
 
 ## Node agent (`spaceman-agent`)
 
