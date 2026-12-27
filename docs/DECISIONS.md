@@ -1245,7 +1245,10 @@
     worktree repair` is advised only while every other worktree of the repository is at its folder: git also rewrites
     the `.git` file at the others' folders, even one that another repository's worktree has taken.
   - Ignored files and repositories in ignored folders are not checked; the report and the dialog say so in a fixed
-    sentence, and a clean report no longer claims that nothing would be lost.
+    sentence, and a clean report no longer claims that nothing would be lost. Since the release after v0.1.33 the
+    repositories found inside ignored folders are listed one by one as notes (`note`, nothing is blocked), hidden
+    `assume-unchanged`/`skip-worktree` edits are counted and exported (found with the marks cleared in a copy of the
+    index), and a deleted worktree's unreferenced detached commit and an unreadable folder block.
   - Tested (simulated): `internal/agent` `TestRelocationRefusesNestedRepositories`, `TestRelocationRefusesAddedClone`,
     `TestRelocationRefusesTakenWorktreeFolder`, `TestNestedWayOutMove`, `TestNestedWayOutRepair`,
     `TestNestedWayOutWithoutCommand`, `TestReplacedTrackedFolderIsNotNested`;

@@ -162,6 +162,14 @@ func relocView() view {
 	return view{first: []string{"mode", "state", "blocked_step", "source_node_id", "destination_node_id", "error"}, after: writeIssues}
 }
 
+// exportableCell says whether an export carries an issue; a note blocks nothing.
+func exportableCell(issue map[string]any) string {
+	if note, _ := issue["note"].(bool); note {
+		return "note"
+	}
+	return cell(issue["exportable"])
+}
+
 func writeIssues(w io.Writer, obj map[string]any) {
 	issues, _ := obj["issues"].([]any)
 	if len(issues) == 0 {
@@ -172,7 +180,7 @@ func writeIssues(w io.Writer, obj map[string]any) {
 	fmt.Fprintln(tw, "  CODE\tPATH\tEXPORTABLE\tDETAIL")
 	for _, it := range issues {
 		m, _ := it.(map[string]any)
-		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", cell(m["code"]), cell(m["path"]), cell(m["exportable"]), cell(m["detail"]))
+		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", cell(m["code"]), cell(m["path"]), exportableCell(m), cell(m["detail"]))
 	}
 	_ = tw.Flush()
 	if l, ok := obj["loss"].(map[string]any); ok && cell(l["statement"]) != "" {

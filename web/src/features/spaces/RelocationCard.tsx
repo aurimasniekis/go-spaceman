@@ -23,12 +23,12 @@ const stateColor: Record<Relocation['state'], string> = {
 
 export const relocationLabel = (s: Relocation['state']) => s.replace('_', ' ')
 
-/** What no check sees (ADR-0037), said before anything moves: the inspection reads what Git lists, never ignored files. */
+/** What is not carried (ADR-0037), said before anything moves: the inspection reads what Git lists, never ignored files. */
 export function RelocationNotChecked() {
   return (
     <Text size="sm">
-      Not checked and not carried: files Git ignores, and Git repositories inside ignored folders. They stay in the source folder and are deleted
-      with it.
+      Not checked and not carried: files Git ignores, and Git repositories inside ignored folders (a check names the ones it finds). They stay in
+      the source folder and are deleted with it.
     </Text>
   )
 }
@@ -72,16 +72,15 @@ export function RelocationReport({ r }: { r: Relocation }) {
         </Table>
       )}
       {r.report && repos.length === 0 && <Text size="sm" c="dimmed">No repositories in the space folder.</Text>}
-      {r.issues.length === 0 && r.report ? (
-        <Text size="sm" c="owlGreen">Clean: everything the check covers is pushed and synced.</Text>
-      ) : (
+      {r.report && r.issues.every((i) => i.note) && <Text size="sm" c="owlGreen">Clean: everything the check covers is pushed and synced.</Text>}
+      {r.issues.length > 0 && (
         <List size="sm" spacing={2}>
           {r.issues.map((i, n) => (
             <List.Item key={n}>
-              <Badge size="xs" mr={6} color={i.exportable ? 'owlYellow' : 'owlRed'}>{i.code.replace('_', ' ')}</Badge>
+              <Badge size="xs" mr={6} color={i.note ? 'gray' : i.exportable ? 'owlYellow' : 'owlRed'}>{i.code.replace('_', ' ')}</Badge>
               {i.path && <Text span className="mono" size="sm">{i.path}: </Text>}
               {i.detail}
-              {!i.exportable && <Text span size="xs" c="dimmed"> (blocks until resolved)</Text>}
+              {!i.exportable && !i.note && <Text span size="xs" c="dimmed"> (blocks until resolved)</Text>}
             </List.Item>
           ))}
         </List>
@@ -151,7 +150,7 @@ export function RelocationCard({ spaceId, canMove }: { spaceId: string; canMove:
           </Group>
           {canMove && (
             <Group gap="xs">
-              {r.state === 'blocked' && r.dirty_state === 'refuse' && r.issues.some((i) => i.exportable) && !r.issues.some((i) => !i.exportable) && (
+              {r.state === 'blocked' && r.dirty_state === 'refuse' && r.issues.some((i) => i.exportable) && !r.issues.some((i) => !i.exportable && !i.note) && (
                 <Button size="xs" onClick={() => void act('retry', { dirty_state: 'export' })}>Export and continue</Button>
               )}
               {r.state === 'blocked' && <Button size="xs" variant="default" onClick={() => void act('retry')}>Retry</Button>}

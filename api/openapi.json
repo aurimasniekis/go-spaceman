@@ -6269,7 +6269,10 @@
               "recordings_pending",
               "transcripts_pending",
               "active_runs",
-              "inspect_error"
+              "inspect_error",
+              "nested_repository",
+              "ignored_repository",
+              "old_agent"
             ],
             "type": "string"
           },
@@ -6277,7 +6280,11 @@
             "type": "string"
           },
           "exportable": {
-            "description": "An explicit export carries it; otherwise it blocks until resolved",
+            "description": "An explicit export carries it; otherwise it blocks until resolved, unless it is a note",
+            "type": "boolean"
+          },
+          "note": {
+            "description": "It only informs: nothing is blocked and nothing needs an export",
             "type": "boolean"
           },
           "path": {
@@ -16245,6 +16252,24 @@
           "head": {
             "type": "string"
           },
+          "hidden_edits": {
+            "description": "Changed files, counted in dirty, that assume-unchanged or skip-worktree hide from git status",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "ignored_repositories": {
+            "description": "Git repositories inside ignored folders, which a relocation does not carry",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "ignored_unsearched": {
+            "description": "Not all of the ignored folders were looked through",
+            "type": "boolean"
+          },
           "nested_repositories": {
             "description": "Git repositories inside the work tree or a worktree, which a relocation does not carry",
             "items": {
@@ -16387,6 +16412,10 @@
             },
             "type": "array"
           },
+          "nested_searched": {
+            "description": "The node looked for Git repositories inside repositories",
+            "type": "boolean"
+          },
           "recordings_pending": {
             "description": "Runs whose recording central has not fully stored",
             "items": {
@@ -16472,6 +16501,13 @@
           },
           "head": {
             "type": "string"
+          },
+          "hidden_edits": {
+            "description": "Changed files, counted in dirty, that assume-unchanged or skip-worktree hide from git status",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "path": {
             "description": "Relative to the space folder",

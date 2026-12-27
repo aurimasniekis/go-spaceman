@@ -10,7 +10,10 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -228,10 +231,21 @@ func checkIssues(c *proto.SpaceCheck) []Issue {
 	add := func(code, path, detail string, exportable bool) {
 		out = append(out, Issue{Code: code, Path: path, Detail: detail, Exportable: exportable})
 	}
+	note := func(code, path, detail string) {
+		out = append(out, Issue{Code: code, Path: path, Detail: detail, Note: true})
+	}
 	for _, e := range c.Errors {
 		add("inspect_error", "", e, false)
 	}
 	for _, r := range c.Repositories {
+		for _, p := range r.IgnoredRepos {
+			note("ignored_repository", p, "a Git repository inside an ignored folder of "+r.Path+": a relocation does not carry it. It stays in "+
+				"the source folder and is deleted with it, so push or copy what you still need")
+		}
+		if r.IgnoredUnsearched {
+			note("ignored_repository", r.Path, "not all ignored folders could be looked through (too many files, or one can't be read): there may "+
+				"be further Git repositories in them, which a relocation does not carry")
+		}
 		for _, n := range r.Nested {
 			add("nested_repository", n.Path, fmt.Sprintf("a Git repository inside %s that a relocation does not carry: its files, commits, stashes and "+
 				"uncommitted or unpushed work would stay behind. %s", r.Path, n.WayOut), false)
@@ -244,7 +258,7 @@ func checkIssues(c *proto.SpaceCheck) []Issue {
 			add("no_remote", r.Path, "the repository has no remote: its history exists only on the source", true)
 		}
 		if r.Dirty > 0 {
-			add("dirty", r.Path, fmt.Sprintf("%d changed tracked file(s)", r.Dirty), true)
+			add("dirty", r.Path, fmt.Sprintf("%d changed tracked file(s)", r.Dirty)+hiddenDetail(r.Hidden), true)
 		}
 		if r.Untracked > 0 {
 			add("untracked", r.Path, fmt.Sprintf("%d untracked file(s) or folder(s)", r.Untracked), true)
@@ -269,7 +283,7 @@ func checkIssues(c *proto.SpaceCheck) []Issue {
 			case w.Error != "":
 				add("inspect_error", w.Path, w.Error, false)
 			case w.Dirty > 0 || w.Untracked > 0:
-				add("worktree", w.Path, fmt.Sprintf("worktree of %s: %d changed, %d untracked", r.Path, w.Dirty, w.Untracked), true)
+				add("worktree", w.Path, fmt.Sprintf("worktree of %s: %d changed, %d untracked", r.Path, w.Dirty, w.Untracked)+hiddenDetail(w.Hidden), true)
 			}
 		}
 	}
@@ -294,10 +308,47 @@ func checkIssues(c *proto.SpaceCheck) []Issue {
 	return out
 }
 
+// hiddenDetail names the changed files that git status does not show.
+func hiddenDetail(files []string) string {
+	if len(files) == 0 {
+		return ""
+	}
+	more := ""
+	if len(files) > 10 {
+		files, more = files[:10], " and more"
+	}
+	return "; among them edits that assume-unchanged or skip-worktree hide from git status: " + strings.Join(files, ", ") + more
+}
+
+// nestedSince is the first release whose agent looks for repositories inside repositories.
+var nestedSince = [3]int{0, 1, 33}
+
+var reRelease = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)`)
+
+// oldAgentNote is added to a report of a node whose agent did not look for nested repositories: one that neither says it
+// looked nor is a release that does. A space without repositories has none to miss.
+func oldAgentNote(c *proto.SpaceCheck, agentVersion string) []Issue {
+	if c.NestedSearched || len(c.Repositories) == 0 {
+		return nil
+	}
+	if m := reRelease.FindStringSubmatch(agentVersion); m != nil {
+		var v [3]int
+		for i := range v {
+			v[i], _ = strconv.Atoi(m[i+1])
+		}
+		if slices.Compare(v[:], nestedSince[:]) >= 0 {
+			return nil
+		}
+	}
+	return []Issue{{Code: "old_agent", Note: true, Detail: "the source node's agent is too old to look for Git repositories inside " +
+		"repositories, so this report names none although there may be some, and a relocation would not carry them. Upgrade the " +
+		"node's agent and check again"}}
+}
+
 func summarize(issues []Issue, exportable bool) string {
 	var parts []string
 	for _, i := range issues {
-		if i.Exportable == exportable {
+		if !i.Note && i.Exportable == exportable {
 			s := i.Code
 			if i.Path != "" {
 				s += " (" + i.Path + ")"
@@ -406,6 +457,9 @@ func (svc *Service) applyCheck(ctx context.Context, r db.Relocation, rep proto.R
 		return svc.blockRelocation(ctx, r, "check", "the source could not inspect the space: "+rep.Error)
 	}
 	issues := checkIssues(rep.Check)
+	if n, err := svc.s.R().GetNode(ctx, r.SourceNodeID); err == nil {
+		issues = append(issues, oldAgentNote(rep.Check, n.AgentVersion)...)
+	}
 	report, _ := json.Marshal(rep.Check)
 	issuesJSON, _ := json.Marshal(issues)
 	var sp db.Space

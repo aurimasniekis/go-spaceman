@@ -8052,10 +8052,12 @@ export interface components {
         };
         FleetIssue: {
             /** @enum {string} */
-            code: "dirty" | "untracked" | "unpushed" | "stash" | "detached" | "no_remote" | "worktree" | "loose_files" | "memory_unsynced" | "recordings_pending" | "transcripts_pending" | "active_runs" | "inspect_error";
+            code: "dirty" | "untracked" | "unpushed" | "stash" | "detached" | "no_remote" | "worktree" | "loose_files" | "memory_unsynced" | "recordings_pending" | "transcripts_pending" | "active_runs" | "inspect_error" | "nested_repository" | "ignored_repository" | "old_agent";
             detail: string;
-            /** @description An explicit export carries it; otherwise it blocks until resolved */
+            /** @description An explicit export carries it; otherwise it blocks until resolved, unless it is a note */
             exportable: boolean;
+            /** @description It only informs: nothing is blocked and nothing needs an export */
+            note?: boolean;
             path?: string;
         };
         FleetLaunchInput: {
@@ -11912,6 +11914,12 @@ export interface components {
             dirty: number;
             error?: string;
             head?: string;
+            /** @description Changed files, counted in dirty, that assume-unchanged or skip-worktree hide from git status */
+            hidden_edits?: string[];
+            /** @description Git repositories inside ignored folders, which a relocation does not carry */
+            ignored_repositories?: string[];
+            /** @description Not all of the ignored folders were looked through */
+            ignored_unsearched?: boolean;
             /** @description Git repositories inside the work tree or a worktree, which a relocation does not carry */
             nested_repositories?: components["schemas"]["ProtoNestedRepo"][];
             /** @description Relative to the space folder */
@@ -11952,6 +11960,8 @@ export interface components {
             instances: components["schemas"]["ProtoInstanceCheck"][];
             loose: components["schemas"]["ProtoLooseCheck"];
             memory: components["schemas"]["ProtoMemoryCollectionStatus"][];
+            /** @description The node looked for Git repositories inside repositories */
+            nested_searched?: boolean;
             /** @description Runs whose recording central has not fully stored */
             recordings_pending: string[];
             repositories: components["schemas"]["ProtoRepoCheck"][];
@@ -11973,6 +11983,8 @@ export interface components {
             dirty: number;
             error?: string;
             head: string;
+            /** @description Changed files, counted in dirty, that assume-unchanged or skip-worktree hide from git status */
+            hidden_edits?: string[];
             /** @description Relative to the space folder */
             path: string;
             /** @enum {string} */

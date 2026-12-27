@@ -87,6 +87,17 @@ func (g *projectGit) runEnv(ctx context.Context, dir string, timeout time.Durati
 }
 
 func (g *projectGit) rawEnv(ctx context.Context, dir string, timeout time.Duration, env []string, args ...string) (string, error) {
+	out, _, err := g.rawBoth(ctx, dir, timeout, env, args...)
+	return out, err
+}
+
+// runWarn is run that also returns what git wrote to standard error when it succeeded (its warnings). It is for
+// commands that do not need the configuration guard.
+func (g *projectGit) runWarn(ctx context.Context, dir string, args ...string) (out, warnings string, err error) {
+	return g.rawBoth(ctx, dir, 2*time.Minute, nil, args...)
+}
+
+func (g *projectGit) rawBoth(ctx context.Context, dir string, timeout time.Duration, env []string, args ...string) (string, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, g.bin, append(append([]string{}, safeGitOpts...), memory.NoSubmodules(args)...)...) //nolint:gosec // fixed git subcommands; validated arguments
@@ -97,9 +108,9 @@ func (g *projectGit) rawEnv(ctx context.Context, dir string, timeout time.Durati
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
 		msg := clipMiddle(memory.RedactText(strings.TrimSpace(errb.String())), maxGitErr)
-		return out.String(), fmt.Errorf("git %s: %s", args[0], firstNonEmpty(msg, err.Error()))
+		return out.String(), errb.String(), fmt.Errorf("git %s: %s", args[0], firstNonEmpty(msg, err.Error()))
 	}
-	return out.String(), nil
+	return out.String(), errb.String(), nil
 }
 
 // lsRemote asks a configured URL for its refs (git ls-remote args), from outside any repository: GIT_DIR names a path
@@ -318,8 +329,17 @@ func (g *projectGit) inspectSpace(ctx context.Context, space string) (repos []pr
 // unclaimed says why the folder at p, which has a .git file and which no repository's report lists as a worktree, can't
 // be relocated.
 func unclaimed(space, p string) string {
-	target, err := gitLinkTarget(filepath.Join(space, filepath.FromSlash(p)))
-	if err != nil || !inSpace(space, target) {
+	abs := filepath.Join(space, filepath.FromSlash(p))
+	if cmd := repairRenamed(space, abs); cmd != "" {
+		return " is a worktree that was moved or renamed without git, so no repository lists it here. Tell git where it is (\"" +
+			cmd + "\") and check again"
+	}
+	target, err := gitLinkTarget(abs)
+	if err != nil {
+		return " has a .git file or link that SpaceMan can't follow: the Git folder it names is not there, for example after" +
+			" the folder or its repository was renamed or moved without git; SpaceMan cannot relocate it"
+	}
+	if !inSpace(space, target) {
 		return " is a linked worktree or submodule of a repository outside the space folder; SpaceMan cannot relocate it"
 	}
 	why := " has a .git file that leads to " + shownPath(target) + " in the space folder, but no repository's report lists a" +
@@ -418,18 +438,15 @@ func (g *projectGit) inspectRepoBudget(ctx context.Context, space, rel string, b
 	var err error
 	if rc.Dirty, rc.Untracked, rc.Paths, err = g.status(ctx, dir); err != nil {
 		rc.Error = err.Error()
-		var sub *submoduleError
-		if !errors.As(err, &sub) {
-			return rc
-		}
-		// The rest of the report still holds, the worktrees too.
+		// The rest of the report may still hold, and the worktrees are listed either way: without them the repository's
+		// own worktrees would be taken for folders that no repository has.
 	}
 	if st := g.line(ctx, dir, "stash", "list", "--format=%H"); st != "" {
 		rc.Stashes = len(strings.Split(st, "\n"))
 	}
 	wts, err := g.worktrees(ctx, dir)
 	if err != nil {
-		rc.Error = err.Error()
+		rc.Error = firstNonEmpty(rc.Error, err.Error())
 		return rc
 	}
 	// The report still lists the other worktrees; the error blocks a relocation of the whole repository.
@@ -440,7 +457,7 @@ func (g *projectGit) inspectRepoBudget(ctx context.Context, space, rel string, b
 	var pend []wtPending
 	for _, w := range wts {
 		wc := proto.WorktreeCheck{Branch: w.branch, Head: w.head}
-		relp, err := filepath.Rel(realSpace, realPath(w.path))
+		relp, err := filepath.Rel(realSpace, looseRealPath(w.path))
 		if err != nil || strings.HasPrefix(relp, "..") {
 			wc.Path, wc.Error = w.path, "a worktree outside the space folder; SpaceMan cannot relocate it"
 			rc.Worktrees = append(rc.Worktrees, wc)

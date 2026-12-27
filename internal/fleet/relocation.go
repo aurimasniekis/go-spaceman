@@ -107,10 +107,11 @@ type RepoSpec struct {
 
 // Issue is one thing that would be lost by a clean relocation, or that stops it.
 type Issue struct {
-	Code       string `json:"code" enum:"dirty,untracked,unpushed,stash,detached,no_remote,worktree,loose_files,memory_unsynced,recordings_pending,transcripts_pending,active_runs,inspect_error"`
+	Code       string `json:"code" enum:"dirty,untracked,unpushed,stash,detached,no_remote,worktree,loose_files,memory_unsynced,recordings_pending,transcripts_pending,active_runs,inspect_error,nested_repository,ignored_repository,old_agent"`
 	Path       string `json:"path,omitempty"`
 	Detail     string `json:"detail"`
-	Exportable bool   `json:"exportable" doc:"An explicit export carries it; otherwise it blocks until resolved"`
+	Exportable bool   `json:"exportable" doc:"An explicit export carries it; otherwise it blocks until resolved, unless it is a note"`
+	Note       bool   `json:"note,omitempty" doc:"It only informs: nothing is blocked and nothing needs an export"`
 }
 
 // LossReport is what a source_unavailable relocation may lose, from what central knows.
@@ -525,8 +526,9 @@ func (svc *Service) lossReport(ctx context.Context, tx *store.Tx, sp db.Space, a
 			"Recording output and native transcripts the source had not uploaded",
 			"Native harness sessions (always node-local)",
 		}}
+	var agentVersion string
 	if n, err := tx.Q.GetNode(ctx, sp.NodeID); err == nil {
-		l.SourceLastSeen = microsPtr(n.LastSeenAt)
+		l.SourceLastSeen, agentVersion = microsPtr(n.LastSeenAt), n.AgentVersion
 	}
 	cols, err := tx.Q.ListMemoryCollections(ctx, sp.ID)
 	if err != nil {
@@ -548,7 +550,7 @@ func (svc *Service) lossReport(ctx context.Context, tx *store.Tx, sp db.Space, a
 		if json.Unmarshal([]byte(last.ReportJson), &c) == nil {
 			at := c.CheckedAt
 			l.LastCheckAt = &at
-			l.LastIssues = checkIssues(&c)
+			l.LastIssues = append(checkIssues(&c), oldAgentNote(&c, agentVersion)...)
 		}
 	}
 	return l, nil

@@ -214,7 +214,7 @@ func truncateStr(s string, n int) string {
 // relocCheck flushes what central must hold (memory, recordings, transcripts) and inspects the space folder.
 func (a *Agent) relocCheck(ctx context.Context, g *projectGit, spaceID string, p proto.RelocateCheckPayload) *proto.SpaceCheck {
 	c := &proto.SpaceCheck{Repositories: []proto.RepoCheck{}, Memory: []proto.MemoryCollectionStatus{}, Recordings: []string{}, Transcripts: []string{},
-		ActiveRuns: []string{}, Instances: []proto.InstanceCheck{}, Errors: []string{}}
+		ActiveRuns: []string{}, Instances: []proto.InstanceCheck{}, Errors: []string{}, NestedSearched: true}
 	space := a.spaceDir(p.Workdir)
 	if p.Flush {
 		wait := time.Duration(p.SyncWait) * time.Second

@@ -91,6 +91,7 @@ type WorktreeCheck struct {
 	// report), "cached" (an idle worktree whose earlier counts were reused; StatusAt is when they were taken) or
 	// "unchecked" (no status was run and none is cached; the counts are unknown, never clean, and Error says so).
 	Status   string     `json:"status,omitempty" enum:"fresh,cached,unchecked"`
+	Hidden   []string   `json:"hidden_edits,omitempty" doc:"Changed files, counted in dirty, that assume-unchanged or skip-worktree hide from git status"`
 	StatusAt *time.Time `json:"status_at,omitempty" doc:"When the counts were taken"`
 	Error    string     `json:"error,omitempty"`
 }
@@ -123,6 +124,10 @@ type RepoCheck struct {
 	Worktrees []WorktreeCheck `json:"worktrees"`
 	Nested    []NestedRepo    `json:"nested_repositories,omitempty" doc:"Git repositories inside the work tree or a worktree, which a relocation does not carry"`
 	Error     string          `json:"error,omitempty"`
+	Hidden    []string        `json:"hidden_edits,omitempty" doc:"Changed files, counted in dirty, that assume-unchanged or skip-worktree hide from git status"`
+	// IgnoredRepos are repositories inside ignored folders, which are never carried. A relocation report only.
+	IgnoredRepos      []string `json:"ignored_repositories,omitempty" doc:"Git repositories inside ignored folders, which a relocation does not carry"`
+	IgnoredUnsearched bool     `json:"ignored_unsearched,omitempty" doc:"Not all of the ignored folders were looked through"`
 }
 
 // LooseCheck counts files in the space folder that belong to no repository (outside instances/, which is harness state).
@@ -153,6 +158,9 @@ type SpaceCheck struct {
 	Instances    []InstanceCheck          `json:"instances"`
 	Flushed      bool                     `json:"flushed" doc:"Memory, recordings and transcripts were flushed and acknowledged in time"`
 	Errors       []string                 `json:"errors,omitempty"`
+	// NestedSearched says that the node looked for repositories inside repositories. Older agents do not say it, and
+	// the releases before v0.1.33 did not look.
+	NestedSearched bool `json:"nested_searched,omitempty" doc:"The node looked for Git repositories inside repositories"`
 }
 
 // ExportedWorktree is a worktree's place in a relocation.

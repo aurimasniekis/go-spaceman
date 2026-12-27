@@ -31,6 +31,9 @@ func (g *projectGit) relocationRepo(ctx context.Context, space, rel string) prot
 	if err != nil && rc.Error == "" {
 		rc.Error = "look for nested repositories: " + err.Error()
 	}
+	if err == nil {
+		g.leftBehind(ctx, space, rel, &rc, own, trees)
+	}
 	return rc
 }
 
@@ -149,17 +152,20 @@ type nestedFound struct {
 }
 
 // nestedRepos returns the folders below the work tree at dir that are Git repositories among what a snapshot reads
-// (ignored folders are not), except the repository's own worktrees, which are carried on their own.
-func (g *projectGit) nestedRepos(ctx context.Context, dir string, own []os.FileInfo) ([]nestedFound, error) {
+// (ignored folders are not), except the repository's own worktrees, which are carried on their own. unread are the
+// folders among them that can't be read: git only warns about those and leaves them out.
+func (g *projectGit) nestedRepos(ctx context.Context, dir string, own []os.FileInfo) (found []nestedFound, unread []string, err error) {
 	staged, err := g.run(ctx, dir, "ls-files", "-z", "--stage")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	untracked, err := g.run(ctx, dir, "ls-files", "-z", "--others", "--exclude-standard")
+	untracked, warnings, err := g.runWarn(ctx, dir, "ls-files", "-z", "--others", "--exclude-standard")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var found []nestedFound
+	for _, m := range reUnopened.FindAllStringSubmatch(warnings, -1) {
+		unread = append(unread, m[1])
+	}
 	seen := map[string]bool{".": true} // whether the path is a real folder, for every path looked at
 	// look reports whether p is a real folder, and records the repositories at it and its parents. The index can name
 	// folders that are gone, or are a file or a symbolic link now: nothing below those belongs to the work tree.
@@ -185,6 +191,10 @@ func (g *projectGit) nestedRepos(ctx context.Context, dir string, own []os.FileI
 		if err == nil && !isOwn(own, abs) {
 			found = append(found, nestedFound{p, tracked})
 		}
+		if errors.Is(err, fs.ErrPermission) {
+			unread = append(unread, p)
+			return false, nil
+		}
 		if err != nil && !notThere(err) {
 			return false, err
 		}
@@ -194,7 +204,7 @@ func (g *projectGit) nestedRepos(ctx context.Context, dir string, own []os.FileI
 		// The folders of a gitlink too; what is at the gitlink itself is refused by submodules.
 		if _, p, ok := strings.Cut(e, "\t"); ok {
 			if _, err := look(path.Dir(p), true); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 	}
@@ -205,18 +215,26 @@ func (g *projectGit) nestedRepos(ctx context.Context, dir string, own []os.FileI
 			p = path.Dir(e)
 		}
 		if _, err := look(p, false); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return found, nil
+	return found, unread, nil
 }
 
 // nestedIn lists the nested repositories of the repository at rel and of its own worktrees (trees, indexes in rc's). One
 // that can't be searched gets an error, unless it has one.
 func (g *projectGit) nestedIn(ctx context.Context, space, rel string, rc *proto.RepoCheck, own []os.FileInfo, trees []int) ([]proto.NestedRepo, error) {
 	var all []proto.NestedRepo
-	search := func(tree string) error {
-		found, err := g.nestedRepos(ctx, filepath.Join(space, filepath.FromSlash(tree)), own)
+	search := func(tree string, msg *string) error {
+		dir := filepath.Join(space, filepath.FromSlash(tree))
+		found, unread, err := g.nestedRepos(ctx, dir, own)
+		if len(unread) > 0 {
+			why := unreadable(dir, unread)
+			if *msg != "" {
+				why = *msg + "; " + why
+			}
+			*msg = why
+		}
 		for _, f := range found {
 			p := path.Join(tree, f.path)
 			if slices.ContainsFunc(rc.Worktrees, func(w proto.WorktreeCheck) bool { return w.Path == p }) {
@@ -230,10 +248,10 @@ func (g *projectGit) nestedIn(ctx context.Context, space, rel string, rc *proto.
 		}
 		return err
 	}
-	err := search(rel)
+	err := search(rel, &rc.Error)
 	for _, i := range trees {
 		w := &rc.Worktrees[i]
-		if werr := search(w.Path); werr != nil && w.Error == "" {
+		if werr := search(w.Path, &w.Error); werr != nil && w.Error == "" {
 			w.Error = "look for nested repositories: " + werr.Error()
 		}
 	}

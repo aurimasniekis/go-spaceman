@@ -66,8 +66,17 @@ stateDiagram-v2
    `git add` is reported as a submodule.
    **Folders of old worktrees.** When a worktree's folder was deleted without `git worktree remove` and something else is
    there now, such as a clone, Git still lists the worktree. The check names the folder, says what to do, and blocks.
-   **Ignored files.** Files that Git ignores, and Git repositories inside ignored folders, are not checked, named or
-   carried. They stay in the source folder and are deleted with it. The report and the dialog say so.
+   **Hidden edits.** Changes to files marked `assume-unchanged` or `skip-worktree`, which `git status` does not show, are
+   counted as changed files, named, and carried by an export.
+   **Deleted or moved worktrees.** When a worktree's folder is gone while git's entry still has a detached `HEAD` with
+   commits on no branch, tag or remote, the check names the commit and blocks until a branch has it.
+   **Unreadable folders.** A folder of a repository or worktree that the node agent can't read blocks: what is in it
+   would not be carried.
+   **Ignored files.** Files that Git ignores are not checked or carried. Git repositories inside ignored folders are
+   named one by one as notes, which block nothing, and are not carried either. All of it stays in the source folder and
+   is deleted with it. The report and the dialog say so.
+   **Older agents.** A node agent before v0.1.33 does not look for nested repositories; the report has a note that says
+   so.
 3. **Decision.** Memory or uploads that did not sync block the relocation until you retry. Local-only Git state and loose
    files are **refused** by default (`dirty_state = refuse`): push or clean up and retry, or retry with **Export and
    continue** (`dirty_state = export`). Nothing is ever lost silently.
