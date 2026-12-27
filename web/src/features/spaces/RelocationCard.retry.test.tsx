@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '@/api/client'
-import { EarlierSources, RelocationCard } from './RelocationCard'
+import { EarlierSources, NewerNodeAlert, RelocationCard } from './RelocationCard'
 
 beforeEach(() => {
   window.matchMedia ??= ((q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, onchange: null, dispatchEvent: () => false })) as unknown as typeof window.matchMedia
@@ -103,6 +103,51 @@ describe('kept folders', () => {
     expect(await screen.findByText('spaces/app-1')).toBeInTheDocument()
     expect(screen.queryByText(/ask the node again/i)).toBeNull()
     expect(screen.queryByRole('button', { name: 'Ask the node again' })).toBeNull()
+  })
+})
+
+describe('after a restore of central', () => {
+  const ended = { ...relocation, id: 'rel_0', state: 'cancelled', source_state: 'kept', restored_since: true, error: 'ended by a restore: …' }
+  const show = (latest: unknown, { canMove = true, newer = '' } = {}) => {
+    vi.spyOn(api, 'GET').mockImplementation((async (path: string) => ({
+      data: path.endsWith('/relocation') ? latest : path.endsWith('/relocations') ? { items: [ended, { ...ended, id: 'rel_c', source_state: '' }] }
+        : path === '/spaces/{space_id}' ? { id: 'spc_1', workdir: 'app-1', node_id: 'nod_1', newer_node_id: newer }
+          : { items: [{ id: 'nod_1', name: 'alpha' }, { id: 'nod_2', name: 'beta' }] },
+      response: new Response(),
+    })) as never)
+    const post = vi.spyOn(api, 'POST').mockResolvedValue({ data: ended, response: new Response() } as never)
+    post.mockClear()
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MantineProvider>
+          <NewerNodeAlert spaceId="spc_1" />
+          <RelocationCard spaceId="spc_1" canMove={canMove} />
+          <EarlierSources spaceId="spc_1" canMove={canMove} />
+        </MantineProvider>
+      </QueryClientProvider>,
+    )
+    return post
+  }
+
+  it.each([
+    ['the latest', ended],
+    ['an earlier one', { ...relocation, mode: 'precheck', state: 'checked' }],
+  ])('lists the folders on both nodes once and clears the entry (%s)', async (_, latest) => {
+    const post = show(latest)
+    expect(await screen.findByText(/Look into the folders on both nodes before you delete anything/)).toBeInTheDocument()
+    expect(await screen.findByText(/alpha → beta: ended by a restore/)).toBeInTheDocument()
+    expect(screen.queryByText(/Newer work is probably on/)).toBeNull()
+    expect(screen.queryByRole('button', { name: /Delete/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /clear this entry/ }))
+    await waitFor(() => expect(post).toHaveBeenCalled())
+    expect(post.mock.calls[0]?.[1]).toMatchObject({ params: { query: { relocation_id: 'rel_0' } } })
+  })
+
+  it('names the node that had the space last', async () => {
+    show(ended, { newer: 'nod_2', canMove: false })
+    expect(await screen.findByText('Newer work is probably on beta')).toBeInTheDocument()
+    expect(await screen.findByText(/beta had the space last before the restore/)).toBeInTheDocument()
+    expect(screen.queryByRole('button')).toBeNull()
   })
 })
 

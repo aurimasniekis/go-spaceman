@@ -1,4 +1,4 @@
-import { Badge, Button, Card, Group, List, Stack, Table, Text, Tooltip } from '@mantine/core'
+import { Alert, Badge, Button, Card, Group, List, Stack, Table, Text, Tooltip } from '@mantine/core'
 import { useQueryClient } from '@tanstack/react-query'
 import { api, unwrap, type Relocation } from '@/api/client'
 import { keys, useNodes, useRelocation, useRelocations, useSpace } from '@/api/queries'
@@ -172,6 +172,59 @@ function KeptSource({ spaceId, r, canMove }: { spaceId: string; r: Relocation; c
   )
 }
 
+/** A relocation that a restore of central ended: both nodes keep their folders, and either may hold the newest work. */
+const endedByRestore = (r: Relocation) => r.state === 'cancelled' && r.source_state === 'kept'
+
+function RestoredFolders({ spaceId, r, canMove }: { spaceId: string; r: Relocation; canMove: boolean }) {
+  const space = useSpace(spaceId).data
+  const nodes = useNodes().data
+  const release = useReleaseSource(spaceId)
+  const name = (id: string) => nodes?.find((n) => n.id === id)?.name ?? id
+  const newer = space?.newer_node_id
+  return (
+    <Stack gap={4}>
+      <Text size="sm">
+        {name(r.source_node_id)} → {name(r.destination_node_id)}: ended by a restore, requested {ago(r.created_at)}. Both nodes keep their folders.
+      </Text>
+      {space && (
+        <>
+          <Text size="xs" c="dimmed">
+            Under each node agent's data directory: <span className="mono">spaces/{space.workdir}</span>, <span className="mono">memory/{space.id}</span>,{' '}
+            <span className="mono">automemory/{space.id}</span>, and copies under <span className="mono">retained/</span> whose names start with{' '}
+            <span className="mono">{space.workdir}</span>
+          </Text>
+          <Text size="xs" c="dimmed">
+            Central was restored from a backup taken during this relocation, so it doesn't know how the move ended or what came after it.{' '}
+            {newer ? `${name(newer)} had the space last before the restore. ` : ''}
+            Look into the folders on both nodes before you delete anything: either may hold the newest work.
+          </Text>
+        </>
+      )}
+      {canMove && (
+        <Button size="xs" variant="default" w="fit-content" onClick={() => void release(r.id, 'Entry cleared; no folder was touched', 'Could not clear the entry')}>
+          I looked into them: clear this entry
+        </Button>
+      )}
+    </Stack>
+  )
+}
+
+/** Says that another node than the space's own probably holds the newest work, as the nodes reported after a restore. */
+export function NewerNodeAlert({ spaceId }: { spaceId: string }) {
+  const space = useSpace(spaceId).data
+  const nodes = useNodes().data
+  if (!space?.newer_node_id) return null
+  const name = (id: string) => nodes?.find((n) => n.id === id)?.name ?? id
+  const newer = name(space.newer_node_id)
+  return (
+    <Alert color="owlRed" title={`Newer work is probably on ${newer}`}>
+      Central was restored from a backup, and {newer} had this space after that backup was taken. The space is on {name(space.node_id)} now, as in the
+      backup. Before you resume it, look into <span className="mono">spaces/{space.workdir}</span> under the data directory of {newer}'s node agent, and
+      push or copy what you need. A relocation to {newer} doesn't use that folder: it puts it aside under <span className="mono">retained/</span>.
+    </Alert>
+  )
+}
+
 /** Source folders that earlier relocations left and that are still there: a newer relocation or a precheck doesn't hide them. */
 export function EarlierSources({ spaceId, canMove }: { spaceId: string; canMove: boolean }) {
   const all = useRelocations(spaceId)
@@ -179,13 +232,13 @@ export function EarlierSources({ spaceId, canMove }: { spaceId: string; canMove:
   const nodes = useNodes()
   const release = useReleaseSource(spaceId)
   const shown = latest?.mode === 'precheck' ? undefined : latest?.id // the card shows no precheck
-  const left = (all.data?.items ?? []).filter((r) => r.state === 'done' && [...releasable, 'kept'].includes(r.source_state ?? '') && r.id !== shown)
+  const left = (all.data?.items ?? []).filter((r) => r.id !== shown && (endedByRestore(r) || (r.state === 'done' && [...releasable, 'kept'].includes(r.source_state ?? ''))))
   if (left.length === 0) return null
   return (
     <Card mb="md" withBorder>
       <Stack gap="xs">
         <Text fw={600}>Folders left by earlier relocations</Text>
-        {left.map((r) => r.source_state === 'kept' ? <KeptSource key={r.id} spaceId={spaceId} r={r} canMove={canMove} /> : (
+        {left.map((r) => endedByRestore(r) ? <RestoredFolders key={r.id} spaceId={spaceId} r={r} canMove={canMove} /> : r.source_state === 'kept' ? <KeptSource key={r.id} spaceId={spaceId} r={r} canMove={canMove} /> : (
           <Group key={r.id} justify="space-between">
             <Text size="sm">
               {nodes.data?.find((n) => n.id === r.source_node_id)?.name ?? r.source_node_id}: {r.source_state}
@@ -278,6 +331,7 @@ export function RelocationCard({ spaceId, canMove }: { spaceId: string; canMove:
             {r.retain_until ? ` until ${datetime(r.retain_until)}` : ''}. {r.continuity.label}.
           </Text>
         )}
+        {endedByRestore(r) && <RestoredFolders spaceId={spaceId} r={r} canMove={canMove} />}
         {r.state === 'done' && r.source_state === 'kept' && <KeptSource spaceId={spaceId} r={r} canMove={canMove} />}
       </Stack>
     </Card>
