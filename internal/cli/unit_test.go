@@ -768,6 +768,24 @@ func TestRelocation(t *testing.T) {
 	if r := e.code(t, ExitAPI, "space", "relocate", "retry", spaceID, "--wait", "-o", "json"); !strings.Contains(r.err, "destination refused") {
 		t.Fatalf("failed: %s", r.err)
 	}
+	// A retry names the version read just before; with the source folder to be deleted, only one the caller gives.
+	f.on("GET "+base, func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
+		reply(w, 200, map[string]any{"id": "rel_1", "state": "blocked", "version": 7, "recovery": map[string]any{"mode": "retain"}})
+	})
+	e.ok(t, "space", "relocate", "retry", spaceID)
+	if b := f.last("POST", base+"/retry").body; b["version"] != float64(7) {
+		t.Fatalf("retry body %v", b)
+	}
+	f.on("GET "+base, func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
+		reply(w, 200, map[string]any{"id": "rel_1", "state": "blocked", "version": 7, "error": "confirm first", "recovery": map[string]any{"mode": "delete"}})
+	})
+	if r := e.code(t, ExitUsage, "space", "relocate", "retry", spaceID); !strings.Contains(r.err, "confirm first") || !strings.Contains(r.err, "--version 7") {
+		t.Fatalf("delete retry: %s", r.err)
+	}
+	e.ok(t, "space", "relocate", "retry", spaceID, "--version", "5")
+	if b := f.last("POST", base+"/retry").body; b["version"] != float64(5) {
+		t.Fatalf("retry body %v", b)
+	}
 	f.on("GET "+base, func(w http.ResponseWriter, _ *http.Request, _ map[string]any) {
 		reply(w, 200, map[string]any{"id": "rel_1", "state": "checking"})
 	})

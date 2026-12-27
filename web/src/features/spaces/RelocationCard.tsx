@@ -1,7 +1,7 @@
-import { Badge, Button, Card, Group, List, Stack, Table, Text, Tooltip } from '@mantine/core'
+import { Alert, Badge, Button, Card, Group, List, Stack, Table, Text, Tooltip } from '@mantine/core'
 import { useQueryClient } from '@tanstack/react-query'
 import { api, unwrap, type Relocation } from '@/api/client'
-import { keys, useNodes, useRelocation } from '@/api/queries'
+import { keys, useNodes, useRelocation, useRelocations, useSpace } from '@/api/queries'
 import { ago, datetime } from '@/lib/format'
 import { notifyError, notifyOk } from '@/lib/notify'
 
@@ -23,12 +23,12 @@ const stateColor: Record<Relocation['state'], string> = {
 
 export const relocationLabel = (s: Relocation['state']) => s.replace('_', ' ')
 
-/** What no check sees (ADR-0037), said before anything moves: the inspection reads what Git lists, never ignored files. */
+/** What is not carried (ADR-0037), said before anything moves: the inspection reads what Git lists, never ignored files. */
 export function RelocationNotChecked() {
   return (
     <Text size="sm">
-      Not checked and not carried: files Git ignores, and Git repositories inside ignored folders. They stay in the source folder and are deleted
-      with it.
+      Not checked and not carried: files Git ignores, and Git repositories inside ignored folders (a check names the ones it finds). They stay in
+      the source folder and are deleted with it.
     </Text>
   )
 }
@@ -72,16 +72,15 @@ export function RelocationReport({ r }: { r: Relocation }) {
         </Table>
       )}
       {r.report && repos.length === 0 && <Text size="sm" c="dimmed">No repositories in the space folder.</Text>}
-      {r.issues.length === 0 && r.report ? (
-        <Text size="sm" c="owlGreen">Clean: everything the check covers is pushed and synced.</Text>
-      ) : (
+      {r.report && r.issues.every((i) => i.note) && <Text size="sm" c="owlGreen">Clean: everything the check covers is pushed and synced.</Text>}
+      {r.issues.length > 0 && (
         <List size="sm" spacing={2}>
           {r.issues.map((i, n) => (
             <List.Item key={n}>
-              <Badge size="xs" mr={6} color={i.exportable ? 'owlYellow' : 'owlRed'}>{i.code.replace('_', ' ')}</Badge>
+              <Badge size="xs" mr={6} color={i.note ? 'gray' : i.exportable ? 'owlYellow' : 'owlRed'}>{i.code.replace('_', ' ')}</Badge>
               {i.path && <Text span className="mono" size="sm">{i.path}: </Text>}
               {i.detail}
-              {!i.exportable && <Text span size="xs" c="dimmed"> (blocks until resolved)</Text>}
+              {!i.exportable && !i.note && <Text span size="xs" c="dimmed"> (blocks until resolved)</Text>}
             </List.Item>
           ))}
         </List>
@@ -113,6 +112,146 @@ export function RelocationWarnings({ r }: { r: Relocation }) {
   )
 }
 
+/** Source states with a folder or a retained copy that can still be deleted. */
+const releasable = ['retained', 'pending', 'unreachable']
+
+/** Asks for a source folder to be released and refreshes what shows it. */
+function useReleaseSource(spaceId: string) {
+  const qc = useQueryClient()
+  return async (id: string, done: string, failed = 'Could not delete the source folder') => {
+    try {
+      unwrap(await api.POST('/spaces/{space_id}/relocation/release', { params: { path: { space_id: spaceId }, query: { relocation_id: id } } }))
+      notifyOk(done)
+    } catch (e) {
+      notifyError(e, failed)
+    }
+    void qc.invalidateQueries({ queryKey: keys.relocation(spaceId) })  }
+}
+
+const askAgain = ' Ask the node again to clear this entry; only a retained copy of that move is deleted.'
+
+/** What a release will do: after a restore of central, a folder that was never moved aside is not touched. */
+const releaseNotice = (r: Relocation) =>
+  r.restored_since && r.source_state !== 'retained' ? 'Central was restored since that move, so only a retained copy is deleted' : 'The source folder will be deleted'
+
+/** A source folder the node left in place: where it is and what to do, which depends on whether the space came back. */
+function KeptSource({ spaceId, r, canMove }: { spaceId: string; r: Relocation; canMove: boolean }) {
+  const space = useSpace(spaceId).data
+  const all = useRelocations(spaceId).data
+  const node = useNodes().data?.find((n) => n.id === r.source_node_id)?.name ?? r.source_node_id
+  const release = useReleaseSource(spaceId)
+  // Central's own rule (CountLaterReturns): after a return, asking again touches only the retained copy.
+  const cameBack = all?.items?.some((l) => l.state === 'done' && l.destination_node_id === r.source_node_id && (l.generation_after ?? 0) > (r.generation_after ?? 0))
+  const thereNow = space?.node_id === r.source_node_id || space?.desired_node_id === r.source_node_id
+  return (
+    <Stack gap={4}>
+      <Text size="sm">
+        {node}: kept, moved {ago(r.finished_at ?? r.created_at)}. The node left the source folder in place.
+      </Text>
+      {space && all && (
+        <>
+          <Text size="xs" c="dimmed">
+            Under the node agent's data directory: <span className="mono">spaces/{space.workdir}</span>, <span className="mono">memory/{space.id}</span>,{' '}
+            <span className="mono">automemory/{space.id}</span>
+          </Text>
+          <Text size="xs" c="dimmed">
+            {cameBack
+              ? `The space came back to this node after that move, so don't delete these folders by hand: they may hold newer work.${canMove ? askAgain : ''}`
+              : thereNow
+                ? "The space is on this node, or on its way there: don't delete these folders."
+                : r.restored_since
+                  ? `Central was restored from a backup after that move, so the space may have come back to this node since without central knowing. Look into these folders on the node before you delete anything: they may hold newer work.${canMove ? askAgain : ''}`
+                  : `The node can't tell that they are the copy this move left. If you need nothing from them, delete them on the node by hand${canMove ? ', then ask the node again to clear this entry' : ''}.`}
+          </Text>
+        </>
+      )}
+      {canMove && (
+        <Button size="xs" variant="default" w="fit-content" onClick={() => void release(r.id, 'The node was asked again', 'Could not ask the node again')}>Ask the node again</Button>
+      )}
+    </Stack>
+  )
+}
+
+/** A relocation that a restore of central ended: both nodes keep their folders, and either may hold the newest work. */
+const endedByRestore = (r: Relocation) => r.state === 'cancelled' && r.source_state === 'kept'
+
+function RestoredFolders({ spaceId, r, canMove }: { spaceId: string; r: Relocation; canMove: boolean }) {
+  const space = useSpace(spaceId).data
+  const nodes = useNodes().data
+  const release = useReleaseSource(spaceId)
+  const name = (id: string) => nodes?.find((n) => n.id === id)?.name ?? id
+  const newer = space?.newer_node_id
+  return (
+    <Stack gap={4}>
+      <Text size="sm">
+        {name(r.source_node_id)} → {name(r.destination_node_id)}: ended by a restore, requested {ago(r.created_at)}. Both nodes keep their folders.
+      </Text>
+      {space && (
+        <>
+          <Text size="xs" c="dimmed">
+            Under each node agent's data directory: <span className="mono">spaces/{space.workdir}</span>, <span className="mono">memory/{space.id}</span>,{' '}
+            <span className="mono">automemory/{space.id}</span>, and copies under <span className="mono">retained/</span> whose names start with{' '}
+            <span className="mono">{space.workdir}</span>
+          </Text>
+          <Text size="xs" c="dimmed">
+            Central was restored from a backup taken during this relocation, so it doesn't know how the move ended or what came after it.{' '}
+            {newer ? `${name(newer)} had the space last before the restore. ` : ''}
+            Look into the folders on both nodes before you delete anything: either may hold the newest work.
+          </Text>
+        </>
+      )}
+      {canMove && (
+        <Button size="xs" variant="default" w="fit-content" onClick={() => void release(r.id, 'Entry cleared; no folder was touched', 'Could not clear the entry')}>
+          I looked into them: clear this entry
+        </Button>
+      )}
+    </Stack>
+  )
+}
+
+/** Says that another node than the space's own probably holds the newest work, as the nodes reported after a restore. */
+export function NewerNodeAlert({ spaceId }: { spaceId: string }) {
+  const space = useSpace(spaceId).data
+  const nodes = useNodes().data
+  if (!space?.newer_node_id) return null
+  const name = (id: string) => nodes?.find((n) => n.id === id)?.name ?? id
+  const newer = name(space.newer_node_id)
+  return (
+    <Alert color="owlRed" title={`Newer work is probably on ${newer}`}>
+      Central was restored from a backup, and {newer} had this space after that backup was taken. The space is on {name(space.node_id)} now, as in the
+      backup. Before you resume it, look into <span className="mono">spaces/{space.workdir}</span> under the data directory of {newer}'s node agent, and
+      push or copy what you need. A relocation to {newer} doesn't use that folder: it puts it aside under <span className="mono">retained/</span>.
+    </Alert>
+  )
+}
+
+/** Source folders that earlier relocations left and that are still there: a newer relocation or a precheck doesn't hide them. */
+export function EarlierSources({ spaceId, canMove }: { spaceId: string; canMove: boolean }) {
+  const all = useRelocations(spaceId)
+  const latest = useRelocation(spaceId).data
+  const nodes = useNodes()
+  const release = useReleaseSource(spaceId)
+  const shown = latest?.mode === 'precheck' ? undefined : latest?.id // the card shows no precheck
+  const left = (all.data?.items ?? []).filter((r) => r.id !== shown && (endedByRestore(r) || (r.state === 'done' && [...releasable, 'kept'].includes(r.source_state ?? ''))))
+  if (left.length === 0) return null
+  return (
+    <Card mb="md" withBorder>
+      <Stack gap="xs">
+        <Text fw={600}>Folders left by earlier relocations</Text>
+        {left.map((r) => endedByRestore(r) ? <RestoredFolders key={r.id} spaceId={spaceId} r={r} canMove={canMove} /> : r.source_state === 'kept' ? <KeptSource key={r.id} spaceId={spaceId} r={r} canMove={canMove} /> : (
+          <Group key={r.id} justify="space-between">
+            <Text size="sm">
+              {nodes.data?.find((n) => n.id === r.source_node_id)?.name ?? r.source_node_id}: {r.source_state}
+              {r.retain_until ? ` until ${datetime(r.retain_until)}` : ''}, moved {ago(r.finished_at ?? r.created_at)}
+            </Text>
+            {canMove && <Button size="xs" variant="default" onClick={() => void release(r.id, releaseNotice(r))}>Delete this source folder</Button>}
+          </Group>
+        ))}
+      </Stack>
+    </Card>
+  )
+}
+
 /** The space's relocation in progress or its latest one, with progress, the report and the operator's choices. */
 export function RelocationCard({ spaceId, canMove }: { spaceId: string; canMove: boolean }) {
   const qc = useQueryClient()
@@ -127,14 +266,15 @@ export function RelocationCard({ spaceId, canMove }: { spaceId: string; canMove:
       const params = { path: { space_id: spaceId } }
       const next =
         what === 'retry'
-          ? unwrap(await api.POST('/spaces/{space_id}/relocation/retry', { params, body: body ?? {} }))
+          ? unwrap(await api.POST('/spaces/{space_id}/relocation/retry', { params, body: { ...body, version: r.version } }))
           : what === 'cancel'
             ? unwrap(await api.POST('/spaces/{space_id}/relocation/cancel', { params }))
-            : unwrap(await api.POST('/spaces/{space_id}/relocation/release', { params }))
+            : unwrap(await api.POST('/spaces/{space_id}/relocation/release', { params: { ...params, query: { relocation_id: r.id } } }))
       qc.setQueryData(keys.relocation(spaceId), next)
-      notifyOk(what === 'cancel' ? 'Relocation cancelled' : what === 'release' ? 'The source folder will be deleted' : 'Relocation resumed')
+      notifyOk(what === 'cancel' ? 'Relocation cancelled' : what === 'release' ? releaseNotice(r) : 'Relocation resumed')
     } catch (e) {
       notifyError(e, 'Could not change the relocation')
+      void qc.invalidateQueries({ queryKey: keys.relocation(spaceId) })
     }
   }
   const step = STEPS.indexOf(r.state as (typeof STEPS)[number])
@@ -151,12 +291,12 @@ export function RelocationCard({ spaceId, canMove }: { spaceId: string; canMove:
           </Group>
           {canMove && (
             <Group gap="xs">
-              {r.state === 'blocked' && r.dirty_state === 'refuse' && r.issues.some((i) => i.exportable) && !r.issues.some((i) => !i.exportable) && (
+              {r.state === 'blocked' && r.dirty_state === 'refuse' && r.issues.some((i) => i.exportable) && !r.issues.some((i) => !i.exportable && !i.note) && (
                 <Button size="xs" onClick={() => void act('retry', { dirty_state: 'export' })}>Export and continue</Button>
               )}
               {r.state === 'blocked' && <Button size="xs" variant="default" onClick={() => void act('retry')}>Retry</Button>}
               {active && r.state !== 'finalizing' && <Button size="xs" variant="default" color="owlRed" onClick={() => void act('cancel')}>Cancel</Button>}
-              {r.state === 'done' && (r.source_state === 'retained' || r.source_state === 'pending') && (
+              {r.state === 'done' && releasable.includes(r.source_state ?? '') && (
                 <Button size="xs" variant="default" onClick={() => void act('release')}>Delete the retained source folder</Button>
               )}
             </Group>
@@ -191,6 +331,8 @@ export function RelocationCard({ spaceId, canMove }: { spaceId: string; canMove:
             {r.retain_until ? ` until ${datetime(r.retain_until)}` : ''}. {r.continuity.label}.
           </Text>
         )}
+        {endedByRestore(r) && <RestoredFolders spaceId={spaceId} r={r} canMove={canMove} />}
+        {r.state === 'done' && r.source_state === 'kept' && <KeptSource spaceId={spaceId} r={r} canMove={canMove} />}
       </Stack>
     </Card>
   )

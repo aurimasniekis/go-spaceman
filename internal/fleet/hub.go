@@ -599,6 +599,9 @@ func (h *Hub) run(ctx context.Context, s *session, ip string) error {
 		for _, r := range live {
 			s.liveAtConnect[r.ID] = r.Version
 		}
+		if err := svc.nodeLastLeasesTx(ctx, tx, s.nodeID, hello.LastLeases); err != nil {
+			return err
+		}
 		// A role rename's memory.rename the node refused earlier goes out again on this connection (ADR-0093).
 		return svc.requeueRoleRenames(ctx, tx, s.nodeID)
 	}); err != nil {
@@ -680,6 +683,9 @@ func (h *Hub) run(ctx context.Context, s *session, ip string) error {
 		if err := h.sendTerminalSizes(ctx, s); err != nil {
 			return err
 		}
+	}
+	if err := svc.resendRelocationSteps(ctx, s.nodeID); err != nil {
+		s.log.Warn("resend relocation steps", obs.Err(err))
 	}
 	h.spawn(func() { h.dispatchLoop(ctx, s) })
 	h.spawn(func() { h.credentialLoop(ctx, s) })

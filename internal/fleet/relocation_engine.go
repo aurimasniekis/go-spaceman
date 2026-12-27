@@ -10,7 +10,10 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -228,10 +231,25 @@ func checkIssues(c *proto.SpaceCheck) []Issue {
 	add := func(code, path, detail string, exportable bool) {
 		out = append(out, Issue{Code: code, Path: path, Detail: detail, Exportable: exportable})
 	}
+	note := func(code, path, detail string) {
+		out = append(out, Issue{Code: code, Path: path, Detail: detail, Note: true})
+	}
 	for _, e := range c.Errors {
 		add("inspect_error", "", e, false)
 	}
 	for _, r := range c.Repositories {
+		for _, p := range r.IgnoredRepos {
+			note("ignored_repository", p, "a Git repository inside an ignored folder of "+r.Path+": a relocation does not carry it. It stays in "+
+				"the source folder and is deleted with it, so push or copy what you still need")
+		}
+		if r.IgnoredMore > 0 {
+			note("ignored_repository", r.Path, strconv.Itoa(r.IgnoredMore)+" further Git repositories inside ignored folders are not named here; "+
+				"a relocation does not carry them")
+		}
+		if r.IgnoredUnsearched {
+			note("ignored_repository", r.Path, "not all ignored folders could be looked through (too many files, or one can't be read): there may "+
+				"be further Git repositories in them, which a relocation does not carry")
+		}
 		for _, n := range r.Nested {
 			add("nested_repository", n.Path, fmt.Sprintf("a Git repository inside %s that a relocation does not carry: its files, commits, stashes and "+
 				"uncommitted or unpushed work would stay behind. %s", r.Path, n.WayOut), false)
@@ -244,7 +262,7 @@ func checkIssues(c *proto.SpaceCheck) []Issue {
 			add("no_remote", r.Path, "the repository has no remote: its history exists only on the source", true)
 		}
 		if r.Dirty > 0 {
-			add("dirty", r.Path, fmt.Sprintf("%d changed tracked file(s)", r.Dirty), true)
+			add("dirty", r.Path, fmt.Sprintf("%d changed tracked file(s)", r.Dirty)+hiddenDetail(r.Hidden), true)
 		}
 		if r.Untracked > 0 {
 			add("untracked", r.Path, fmt.Sprintf("%d untracked file(s) or folder(s)", r.Untracked), true)
@@ -269,7 +287,7 @@ func checkIssues(c *proto.SpaceCheck) []Issue {
 			case w.Error != "":
 				add("inspect_error", w.Path, w.Error, false)
 			case w.Dirty > 0 || w.Untracked > 0:
-				add("worktree", w.Path, fmt.Sprintf("worktree of %s: %d changed, %d untracked", r.Path, w.Dirty, w.Untracked), true)
+				add("worktree", w.Path, fmt.Sprintf("worktree of %s: %d changed, %d untracked", r.Path, w.Dirty, w.Untracked)+hiddenDetail(w.Hidden), true)
 			}
 		}
 	}
@@ -294,10 +312,53 @@ func checkIssues(c *proto.SpaceCheck) []Issue {
 	return out
 }
 
+// hiddenDetail names the changed files that git status does not show.
+func hiddenDetail(files []string) string {
+	if len(files) == 0 {
+		return ""
+	}
+	more := ""
+	if len(files) > 10 {
+		files, more = files[:10], " and more"
+	}
+	return "; among them edits that assume-unchanged or skip-worktree hide from git status: " + strings.Join(files, ", ") + more
+}
+
+// nestedSince is the first release whose agent looks for repositories inside repositories.
+var nestedSince = [3]int{0, 1, 33}
+
+var reRelease = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)`)
+
+// oldAgentNote is added to a report of a node whose agent did not look for nested repositories: one that neither says it
+// looked nor is a release that does. A space without repositories has none to miss.
+func oldAgentNote(c *proto.SpaceCheck, agentVersion string) []Issue {
+	if len(c.Repositories) == 0 || c.IgnoredSearched {
+		return nil
+	}
+	ignored := []Issue{{Code: "old_agent", Note: true, Detail: "the source node's agent is too old to look for Git repositories inside " +
+		"ignored folders, so this report names none there although there may be some, and a relocation would not carry them. Upgrade " +
+		"the node's agent and check again"}}
+	if c.NestedSearched {
+		return ignored
+	}
+	if m := reRelease.FindStringSubmatch(agentVersion); m != nil {
+		var v [3]int
+		for i := range v {
+			v[i], _ = strconv.Atoi(m[i+1])
+		}
+		if slices.Compare(v[:], nestedSince[:]) >= 0 {
+			return ignored
+		}
+	}
+	return []Issue{{Code: "old_agent", Note: true, Detail: "the source node's agent is too old to look for Git repositories inside " +
+		"repositories, so this report names none although there may be some, and a relocation would not carry them. Upgrade the " +
+		"node's agent and check again"}}
+}
+
 func summarize(issues []Issue, exportable bool) string {
 	var parts []string
 	for _, i := range issues {
-		if i.Exportable == exportable {
+		if !i.Note && i.Exportable == exportable {
 			s := i.Code
 			if i.Path != "" {
 				s += " (" + i.Path + ")"
@@ -405,7 +466,12 @@ func (svc *Service) applyCheck(ctx context.Context, r db.Relocation, rep proto.R
 		}
 		return svc.blockRelocation(ctx, r, "check", "the source could not inspect the space: "+rep.Error)
 	}
+	// An export after this check starts empty on central: a finished file is never replaced by an upload.
+	svc.removeExportedFiles(r.ID)
 	issues := checkIssues(rep.Check)
+	if n, err := svc.s.R().GetNode(ctx, r.SourceNodeID); err == nil {
+		issues = append(issues, oldAgentNote(rep.Check, n.AgentVersion)...)
+	}
 	report, _ := json.Marshal(rep.Check)
 	issuesJSON, _ := json.Marshal(issues)
 	var sp db.Space
@@ -428,6 +494,16 @@ func (svc *Service) applyCheck(ctx context.Context, r db.Relocation, rep proto.R
 			action, outcome = "relocation.blocked", audit.OutcomeFailure
 			details["blocking"] = blocking
 			moveErr = svc.relocMove(ctx, tx, r, RelocBlocked, "check", "", "resolve before relocating: "+blocking)
+		case r.Recovery == "delete" && !askedAbout(r.IgnoredAsked, rep.Check):
+			// Ignored repositories are not carried and block nothing, but here they are deleted: the operator is asked
+			// first. What was asked is recorded, and a retry of this block is the confirmation.
+			action, outcome = "relocation.refused", audit.OutcomeDenied
+			details["ignored_repositories"] = true
+			asked, question := ignoredQuestion(rep.Check)
+			if err := tx.Q.SetRelocationIgnoredAsked(ctx, db.SetRelocationIgnoredAskedParams{IgnoredAsked: asked, ID: r.ID}); err != nil {
+				return err
+			}
+			moveErr = svc.relocMove(ctx, tx, r, RelocBlocked, "check", "", question)
 		case exportable != "" && r.DirtyPolicy != "export":
 			// SM-SPACE-005: never lose state silently; the operator chooses an explicit export or resolves it.
 			action, outcome = "relocation.refused", audit.OutcomeDenied
@@ -698,6 +774,19 @@ func (svc *Service) finalizeRelocation(ctx context.Context, r db.Relocation) err
 		if !sp.DesiredNodeID.Valid || sp.DesiredNodeID.String != r.DestNodeID || sp.NodeID != r.SourceNodeID {
 			return svc.endRelocationTx(ctx, tx, r, RelocFailed, "the space's assignment changed during the relocation", audit.System)
 		}
+		// A check made before central asked about ignored repositories may have let the move pass: nothing is deleted then.
+		if r.Mode == RelocClean && r.Recovery == "delete" && r.ReportJson != "" {
+			var c proto.SpaceCheck
+			if err := json.Unmarshal([]byte(r.ReportJson), &c); err != nil || !askedAbout(r.IgnoredAsked, &c) {
+				if err := svc.relocMove(ctx, tx, r, RelocBlocked, "check", "", "the source folder is to be deleted, and you were not asked about "+
+					"everything that may go with it: retry to check the source again"); err != nil {
+					return err
+				}
+				_, err := svc.audit.Append(ctx, tx, audit.Event{Actor: audit.System, Action: "relocation.blocked", Outcome: audit.OutcomeFailure,
+					Target: audit.Target{Type: "space", ID: r.SpaceID}, Details: map[string]any{"relocation_id": r.ID, "step": "finalize"}})
+				return err
+			}
+		}
 		gen = r.GenerationBefore
 		if l, err := tx.Q.GetLease(ctx, r.SpaceID); err == nil {
 			gen = max(gen, l.Generation)
@@ -713,6 +802,9 @@ func (svc *Service) finalizeRelocation(ctx context.Context, r db.Relocation) err
 		// Granted to the destination at its next lease sync; expired until then, so nothing can run on it yet.
 		if err := tx.Q.MoveLease(ctx, db.MoveLeaseParams{SpaceID: r.SpaceID, NodeID: r.DestNodeID, Generation: gen, GrantedAt: tx.NowMicros(),
 			RenewedAt: tx.NowMicros(), ExpiresAt: tx.NowMicros()}); err != nil {
+			return err
+		}
+		if err := newerNodeMovedTx(ctx, tx, r); err != nil {
 			return err
 		}
 		if _, err := tx.Q.CancelSpaceNodeCommands(ctx, db.CancelSpaceNodeCommandsParams{Reason: "the space was relocated", SpaceID: r.SpaceID,
@@ -757,12 +849,21 @@ func (svc *Service) finalizeRelocation(ctx context.Context, r db.Relocation) err
 		if err := svc.queueSpaceGatewayRevocations(ctx, tx, r.SpaceID, RevokeRelocated); err != nil {
 			return err
 		}
-		action := proto.ReleaseRetain
+		action := proto.ReleaseRetainSource
 		if r.Recovery == "delete" {
-			action = proto.ReleaseDelete
+			action = proto.ReleaseDeleteSource
+		}
+		// The restore ended the relocations in progress (RestoreTx), unless a central that did not know that applied it. The
+		// folder on the source may then be newer than this relocation: it stays.
+		restored, err := restoredSince(ctx, tx.Q, r)
+		if err != nil {
+			return err
+		}
+		if restored {
+			action = proto.ReleaseDeleteRetained
 		}
 		cmd, err := svc.queueRelocationCommand(ctx, tx, r.SourceNodeID, r.SpaceID, r.GenerationBefore, r.ID, proto.CmdRelocateRelease,
-			proto.RelocateReleasePayload{RelocationID: r.ID, Workdir: sp.Workdir, Action: action})
+			proto.RelocateReleasePayload{RelocationID: r.ID, Workdir: sp.Workdir, Action: action, GenerationAfter: gen})
 		if err != nil {
 			return err
 		}
@@ -809,15 +910,19 @@ const relocatedSourceUnavailable = "relocated_source_unavailable"
 // (destination).
 func (svc *Service) applyRelease(ctx context.Context, nodeID string, r db.Relocation, rep proto.RelocationReport) error {
 	if nodeID == r.DestNodeID && r.State != RelocDone {
-		return nil // a discard on the destination after a cancel: nothing to record beyond the node's own log
+		return svc.applyDiscard(ctx, nodeID, r, rep)
 	}
 	if nodeID != r.SourceNodeID || r.ReleaseCommandID != rep.CommandID {
 		return nil
 	}
 	state := "unreachable"
 	if rep.OK && rep.Release != nil {
-		state = "retained"
-		if rep.Release.Action == proto.ReleaseDelete {
+		switch {
+		case len(rep.Release.Kept) > 0:
+			state = "kept"
+		case proto.RetainsSource(rep.Release.Action):
+			state = "retained"
+		default:
 			state = "deleted"
 		}
 	}
@@ -826,9 +931,22 @@ func (svc *Service) applyRelease(ctx context.Context, nodeID string, r db.Reloca
 		if err != nil {
 			return err
 		}
+		// After a restore only the retained copy was asked for, so a folder that was never moved aside may still be in place.
+		// Asking again for a kept one, after someone has looked, clears the entry.
+		if state == "deleted" && rep.Release.Action == proto.ReleaseDeleteRetained && (cur.SourceState == "pending" || cur.SourceState == "unreachable") {
+			restored, err := restoredSince(ctx, tx.Q, cur)
+			if err != nil {
+				return err
+			}
+			if restored {
+				state = "kept"
+			}
+		}
 		until := cur.RetainUntil
 		if state != "retained" {
 			until = sql.NullInt64{}
+		} else if !until.Valid && r.RetainDays > 0 { // recorded as kept before this report arrived
+			until = sql.NullInt64{Int64: r.FinishedAt.Int64 + (time.Duration(r.RetainDays) * 24 * time.Hour).Microseconds(), Valid: true}
 		}
 		if err := tx.Q.SetRelocationSource(ctx, db.SetRelocationSourceParams{SourceState: state, ReleaseCommandID: "", RetainUntil: until, Now: tx.NowMicros(),
 			ID: r.ID}); err != nil {
@@ -841,6 +959,9 @@ func (svc *Service) applyRelease(ctx context.Context, nodeID string, r db.Reloca
 			Details: map[string]any{"relocation_id": r.ID, "source_state": state}}
 		if rep.Release != nil {
 			ev.Details["retained_as"] = rep.Release.RetainedAs
+			if len(rep.Release.Kept) > 0 {
+				ev.Details["kept"], ev.Details["reason"] = rep.Release.Kept, truncate(rep.Release.Reason, 300)
+			}
 		}
 		if !rep.OK {
 			ev.Outcome = audit.OutcomeFailure
@@ -849,11 +970,146 @@ func (svc *Service) applyRelease(ctx context.Context, nodeID string, r db.Reloca
 		_, err = svc.audit.Append(ctx, tx, ev)
 		return err
 	})
-	if err == nil && state == "deleted" {
+	if err == nil && (state == "deleted" || state == "kept") {
 		svc.removeRelocationFiles(r.ID)
 	}
 	svc.retainKick()
 	return err
+}
+
+// resendRelocationSteps makes the steps a connecting node accepted without reporting an outcome deliverable again. An agent
+// that restarted during one runs it again; one that still works on it, or has its outcome, answers accordingly. It runs
+// before any command is delivered, so it also brings the releases queued before an upgrade up to date (renewRelease).
+func (svc *Service) resendRelocationSteps(ctx context.Context, nodeID string) error {
+	return svc.s.W().TxNamed(ctx, "fleet.relocation_resend", func(tx *store.Tx) error {
+		rels, err := tx.Q.ListOpenReleases(ctx, nodeID)
+		if err != nil {
+			return err
+		}
+		for _, r := range rels {
+			if err := svc.renewReleaseTx(ctx, tx, r); err != nil {
+				return err
+			}
+		}
+		_, err = tx.SQL.ExecContext(ctx, `UPDATE node_commands SET state = 'sent' WHERE id IN (
+			SELECT c.id FROM relocations r JOIN node_commands c ON c.id IN (r.step_command_id, r.release_command_id)
+			WHERE (r.source_node_id = ?1 OR r.dest_node_id = ?1) AND c.node_id = ?1 AND c.state IN ('accepted', 'duplicate')
+			UNION
+			SELECT c.id FROM relocations r JOIN node_commands c ON c.node_id = r.dest_node_id
+				AND c.idempotency_key >= ?2 || ':' || r.id || ':' AND c.idempotency_key < ?2 || ':' || r.id || ';'
+			WHERE r.dest_node_id = ?1 AND r.state IN ('cancelled', 'failed') AND c.state IN ('accepted', 'duplicate') AND c.reason <> ?3
+				AND json_extract(c.payload_json, '$.action') = ?4)`,
+			nodeID, proto.CmdRelocateRelease, discardReported, proto.ReleaseDiscardPrepared)
+		return err
+	})
+}
+
+// renewReleaseTx looks again at a source release that has no outcome yet, before it is sent (again). When a later relocation
+// brought the space back to that node, the folder there is the space's own: a release that works on it is withdrawn and
+// recorded as not done. One queued by central before v0.1.34 gets the action that only an agent which can tell the old copy
+// carries out.
+func (svc *Service) renewReleaseTx(ctx context.Context, tx *store.Tx, r db.Relocation) error {
+	c, err := tx.Q.GetNodeCommand(ctx, r.ReleaseCommandID)
+	if err != nil {
+		return err
+	}
+	var p proto.RelocateReleasePayload
+	if err := json.Unmarshal([]byte(c.PayloadJson), &p); err != nil {
+		return err
+	}
+	was := p.Action
+	switch {
+	case was == proto.ReleaseRetain:
+		p.Action = proto.ReleaseRetainSource
+	case was == proto.ReleaseDelete && r.SourceState == "retained":
+		p.Action = proto.ReleaseDeleteRetained
+	case was == proto.ReleaseDelete:
+		p.Action = proto.ReleaseDeleteSource
+	}
+	if p.Action != proto.ReleaseDeleteRetained {
+		back, err := tx.Q.CountLaterReturns(ctx, r.ID)
+		if err != nil {
+			return err
+		}
+		if back > 0 {
+			return svc.withdrawReleaseTx(ctx, tx, r, "the space came back to this node")
+		}
+		restored, err := restoredSince(ctx, tx.Q, r)
+		if err != nil {
+			return err
+		}
+		if restored {
+			return svc.withdrawReleaseTx(ctx, tx, r, "central was restored from a backup after the relocation")
+		}
+	}
+	if p.Action == was {
+		return nil
+	}
+	p.GenerationAfter = r.GenerationAfter
+	b, _ := json.Marshal(p)
+	_, err = tx.SQL.ExecContext(ctx, `UPDATE node_commands SET payload_json = ? WHERE id = ?`, string(b), c.ID)
+	return err
+}
+
+// withdrawReleaseTx cancels a source release and records that the folder was kept. The relocation keeps the command's ID: the
+// node may have done it long ago, and its report then still counts.
+func (svc *Service) withdrawReleaseTx(ctx context.Context, tx *store.Tx, r db.Relocation, why string) error {
+	if _, err := tx.SQL.ExecContext(ctx, `UPDATE node_commands SET state = 'cancelled', reason = ? WHERE id = ?`, why, r.ReleaseCommandID); err != nil {
+		return err
+	}
+	if err := tx.Q.SetRelocationSource(ctx, db.SetRelocationSourceParams{SourceState: "kept", ReleaseCommandID: r.ReleaseCommandID, Now: tx.NowMicros(),
+		ID: r.ID}); err != nil {
+		return err
+	}
+	if err := svc.record(ctx, tx, r.SpaceID, "relocation", r.ID, "updated", r.Version+1); err != nil {
+		return err
+	}
+	_, err := svc.audit.Append(ctx, tx, audit.Event{Actor: audit.System, Action: "relocation.source_released", Outcome: audit.OutcomeFailure,
+		Target: audit.Target{Type: "space", ID: r.SpaceID}, Details: map[string]any{"relocation_id": r.ID, "source_state": "kept", "reason": why}})
+	return err
+}
+
+// sweepRelocationFiles deletes files of ended relocations that a stop of central left behind. A finished one keeps its
+// export while the source's copy exists and is waited for.
+func (svc *Service) sweepRelocationFiles(ctx context.Context) {
+	if svc.opts.RelocationsDir == "" {
+		return
+	}
+	ents, _ := os.ReadDir(svc.opts.RelocationsDir)
+	for _, e := range ents {
+		if r, err := svc.s.R().GetRelocation(ctx, e.Name()); err == nil && relocEnded(r.State) && (r.State != RelocDone || r.SourceState == "deleted" || r.SourceState == "kept") {
+			svc.removeRelocationFiles(r.ID)
+		}
+	}
+}
+
+// discardReported marks a discard whose outcome central has (node_commands.reason): it is not sent again.
+const discardReported = "reported"
+
+// applyDiscard records what the destination of a cancelled or failed relocation did with its copy. An agent before
+// v0.1.34 can't tell that copy from an older folder: it refuses, and the folder stays.
+func (svc *Service) applyDiscard(ctx context.Context, nodeID string, r db.Relocation, rep proto.RelocationReport) error {
+	return svc.s.W().TxNamed(ctx, "fleet.relocation_discarded", func(tx *store.Tx) error {
+		res, err := tx.SQL.ExecContext(ctx, `UPDATE node_commands SET reason = ? WHERE id = ? AND node_id = ? AND kind = ? AND reason <> ?`,
+			discardReported, rep.CommandID, nodeID, proto.CmdRelocateRelease, discardReported)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return err // the node re-sends a week of reports whenever it connects
+		}
+		ev := audit.Event{Actor: audit.Actor{Type: audit.ActorNode, ID: nodeID}, Action: "relocation.destination_discarded",
+			Target: audit.Target{Type: "space", ID: r.SpaceID}, Details: map[string]any{"relocation_id": r.ID}}
+		if rep.Release != nil && len(rep.Release.Kept) > 0 {
+			ev.Details["kept"] = rep.Release.Kept
+		}
+		if !rep.OK {
+			ev.Outcome = audit.OutcomeFailure
+			ev.Details["error"] = truncate(rep.Error, 300)
+		}
+		_, err = svc.audit.Append(ctx, tx, ev)
+		return err
+	})
 }
 
 // relocationRejected handles a node refusing a relocation command (for example an agent without protocol minor 3).
@@ -887,6 +1143,7 @@ func (svc *Service) retainKick() {
 // RunRelocations resumes relocations in progress after a start and runs the retention timer: one timer for the earliest
 // retained source folder that is due for deletion (SM-ARCH-004).
 func (svc *Service) RunRelocations(ctx context.Context) {
+	svc.sweepRelocationFiles(ctx)
 	if rows, err := svc.s.R().ListActiveRelocations(ctx); err == nil {
 		for _, r := range rows {
 			svc.advanceRelocation(ctx, r.ID)
@@ -936,6 +1193,22 @@ func (svc *Service) expireRetention(ctx context.Context) {
 func (svc *Service) removeRelocationFiles(id string) {
 	if dir := svc.relocDir(id); dir != "" && filepath.Base(dir) == id {
 		_ = os.RemoveAll(dir)
+	}
+}
+
+// removeExportedFiles deletes what an earlier export of a relocation stored on central, before a new one starts: the new
+// files have the same names and other contents. Call it with the relocation's lock held and outside a transaction.
+func (svc *Service) removeExportedFiles(id string) {
+	dir := svc.relocDir(id)
+	if dir == "" {
+		return
+	}
+	defer svc.relocLock("upload:" + id)()
+	ents, _ := os.ReadDir(dir)
+	for _, e := range ents {
+		if !strings.HasPrefix(e.Name(), "memory-") {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
 	}
 }
 

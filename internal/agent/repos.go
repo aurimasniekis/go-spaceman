@@ -263,7 +263,8 @@ func (a *Agent) isCloning(dir string) bool {
 // (still launching, or started by an older agent), or a journal that cannot be read, allows no refresh at all.
 //
 // The runs are read on every call, right before the refresh of that worktree, not once when the sync starts: a sync
-// can take minutes, and a run that launches into a worktree meanwhile must not have its index rewritten under it.
+// can take minutes, and a run that launches into a worktree meanwhile must not have its index rewritten under it. The
+// check narrows that window and does not close it: a launch into a cloned repository takes no lock that the sync holds.
 func (a *Agent) worktreeIdle(ctx context.Context, spaceID string) func(path string) bool {
 	return func(path string) bool {
 		if a.j == nil {
