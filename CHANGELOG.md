@@ -53,6 +53,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **Control is no longer told "run ended" for a run that SpaceMan already carries on.** A run parked and resumed quickly
+  (a usage limit with another account, an agent or planned restart, a node drain) could be announced as ended beside the
+  message naming its new run. Upgrade the central server.
 - **A node that vanished is no longer listed as connected.** When a node's host lost power or its network without closing
   the connection, central kept the node connected until TCP keepalive or a proxy ended it. Central now closes a
   connection from which nothing has arrived for six heartbeat intervals, and never less than 90 seconds
@@ -88,9 +91,6 @@ as in v0.1.32). The steps, and what changes for repositories with submodules, ar
 
 ### Fixed
 
-- **Control is no longer told "run ended" for a run that SpaceMan already carries on.** A run parked and resumed quickly
-  (a usage limit with another account, an agent or planned restart, a node drain) could be announced as ended beside the
-  message naming its new run. Upgrade the central server.
 - **A control that ends in its first turn keeps its conversation (ADR-0056).** The supervisor's restart, the watchdog's restart and
   auto-start began anew unless the last run had finished a turn. They now resume a control that had started working. If
   the resumed run ends without starting to work, or a session was resumed twice without finishing a turn, control starts in a
