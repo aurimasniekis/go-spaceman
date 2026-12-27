@@ -596,6 +596,9 @@ func (h *Hub) run(ctx context.Context, s *session, ip string) error {
 		for _, r := range live {
 			s.liveAtConnect[r.ID] = r.Version
 		}
+		if err := svc.nodeLastLeasesTx(ctx, tx, s.nodeID, hello.LastLeases); err != nil {
+			return err
+		}
 		// A role rename's memory.rename the node refused earlier goes out again on this connection (ADR-0093).
 		return svc.requeueRoleRenames(ctx, tx, s.nodeID)
 	}); err != nil {

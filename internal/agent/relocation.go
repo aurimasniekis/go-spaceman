@@ -1071,6 +1071,33 @@ func (j *Journal) leasedGeneration(ctx context.Context, spaceID string) (int64, 
 	return g, err
 }
 
+// lastLeases lists the highest lease generation of every space whose folder is on this node, for the hello.
+func (a *Agent) lastLeases(ctx context.Context) []proto.LastLease {
+	rows, err := a.j.s.ReadDB().QueryContext(ctx, `SELECT space_id, workdir, generation FROM space_workdirs WHERE generation > 0 ORDER BY space_id`)
+	if err != nil {
+		a.log.Warn("list last leases", obs.Err(err))
+		return nil
+	}
+	defer rows.Close()
+	var out []proto.LastLease
+	for rows.Next() {
+		var l proto.LastLease
+		var workdir string
+		if err := rows.Scan(&l.SpaceID, &workdir, &l.Generation); err != nil {
+			a.log.Warn("list last leases", obs.Err(err))
+			return nil
+		}
+		if validWorkdir(workdir) && exists(a.spaceDir(workdir)) {
+			out = append(out, l)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		a.log.Warn("list last leases", obs.Err(err))
+		return nil
+	}
+	return out
+}
+
 func (j *Journal) workdir(ctx context.Context, spaceID string) string {
 	var w string
 	_ = j.s.ReadDB().QueryRowContext(ctx, `SELECT workdir FROM space_workdirs WHERE space_id = ?`, spaceID).Scan(&w)

@@ -804,6 +804,9 @@ func (svc *Service) finalizeRelocation(ctx context.Context, r db.Relocation) err
 			RenewedAt: tx.NowMicros(), ExpiresAt: tx.NowMicros()}); err != nil {
 			return err
 		}
+		if err := newerNodeMovedTx(ctx, tx, r); err != nil {
+			return err
+		}
 		if _, err := tx.Q.CancelSpaceNodeCommands(ctx, db.CancelSpaceNodeCommandsParams{Reason: "the space was relocated", SpaceID: r.SpaceID,
 			NodeID: r.SourceNodeID}); err != nil {
 			return err
@@ -849,6 +852,15 @@ func (svc *Service) finalizeRelocation(ctx context.Context, r db.Relocation) err
 		action := proto.ReleaseRetainSource
 		if r.Recovery == "delete" {
 			action = proto.ReleaseDeleteSource
+		}
+		// The restore ended the relocations in progress (RestoreTx), unless a central that did not know that applied it. The
+		// folder on the source may then be newer than this relocation: it stays.
+		restored, err := restoredSince(ctx, tx.Q, r)
+		if err != nil {
+			return err
+		}
+		if restored {
+			action = proto.ReleaseDeleteRetained
 		}
 		cmd, err := svc.queueRelocationCommand(ctx, tx, r.SourceNodeID, r.SpaceID, r.GenerationBefore, r.ID, proto.CmdRelocateRelease,
 			proto.RelocateReleasePayload{RelocationID: r.ID, Workdir: sp.Workdir, Action: action, GenerationAfter: gen})

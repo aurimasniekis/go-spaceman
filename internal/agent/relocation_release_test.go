@@ -272,3 +272,18 @@ func TestExportRemovesLeftoverRefs(t *testing.T) {
 		t.Fatalf("left in the source: %s", refs)
 	}
 }
+
+// The hello names the highest lease of each space whose folder is still on the node, also after the space moved away.
+func TestLastLeases(t *testing.T) {
+	e := newDiscardEnv(t)
+	e.leased(t, 4)
+	if got := e.a.lastLeases(context.Background()); len(got) != 0 {
+		t.Fatalf("no folder, but %+v", got)
+	}
+	e.older(t)
+	e.leased(t, 6)
+	e.leased(t, 5)
+	if got := e.a.lastLeases(context.Background()); len(got) != 1 || got[0] != (proto.LastLease{SpaceID: discardSpace, Generation: 6}) {
+		t.Fatalf("%+v", got)
+	}
+}

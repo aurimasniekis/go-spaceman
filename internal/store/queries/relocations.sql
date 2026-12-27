@@ -110,3 +110,21 @@ FROM runs WHERE space_id = sqlc.arg(space_id) AND session_id = sqlc.arg(session_
 SELECT * FROM runs
 WHERE space_id = sqlc.arg(space_id) AND node_id = sqlc.arg(node_id) AND observed IN ('pending', 'starting', 'running', 'stopping', 'unknown')
 ORDER BY id;
+
+-- name: DeleteRestoredSpaces :exec
+DELETE FROM restored_spaces;
+
+-- name: InsertRestoredSpaces :exec
+INSERT INTO restored_spaces (space_id, generation) SELECT space_id, generation - CAST(sqlc.arg(step) AS INTEGER) FROM execution_leases;
+
+-- name: ListRestoredSpaces :many
+SELECT * FROM restored_spaces ORDER BY space_id;
+
+-- name: GetRestoredSpace :one
+SELECT * FROM restored_spaces WHERE space_id = ?;
+
+-- name: ClearRestoredSpaceNode :exec
+UPDATE restored_spaces SET node_id = '' WHERE space_id = ? AND node_id = ?;
+
+-- name: SetRestoredSpaceNode :exec
+UPDATE restored_spaces SET node_id = ?, node_generation = ? WHERE space_id = ?;

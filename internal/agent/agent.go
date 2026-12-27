@@ -675,7 +675,7 @@ func (a *Agent) session(ctx context.Context) error {
 		return err
 	}
 	hello := proto.Hello{AgentVersion: buildinfo.Get().Version, MinMinor: proto.MinMinor, MaxMinor: helloMaxMinor,
-		Capacity: a.o.Capacity, Runs: []proto.RunReport{}, Leases: a.leaseStates()}
+		Capacity: a.o.Capacity, Runs: []proto.RunReport{}, Leases: a.leaseStates(), LastLeases: a.lastLeases(ctx)}
 	a.mu.Lock()
 	hello.Capabilities = a.caps
 	helloCaps := a.capsGen

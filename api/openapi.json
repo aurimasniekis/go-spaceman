@@ -2154,6 +2154,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "relocations_ended": {
+            "format": "int64",
+            "type": "integer"
+          },
           "restored_at": {
             "format": "date-time",
             "type": "string"
@@ -2193,6 +2197,7 @@
           "commands_cancelled",
           "run_credentials_revoked",
           "subscriptions_reset",
+          "relocations_ended",
           "webhook_sources_disabled",
           "approvals_revoked",
           "pending_approvals",
@@ -6987,7 +6992,7 @@
             "type": "array"
           },
           "restored_since": {
-            "description": "Central was restored from a backup after this relocation finished, so it may not know of later moves: a folder on the source may hold newer work, and a release deletes only the retained copy",
+            "description": "Central was restored from a backup after this relocation was started, so it may not know of later moves: a folder on the source may hold newer work, and a release deletes only the retained copy",
             "type": "boolean"
           },
           "retain_until": {
@@ -6998,7 +7003,7 @@
             "type": "string"
           },
           "source_state": {
-            "description": "What happened to the source folder. unreachable: the node could not do it, so the folder or the retained copy is still there. kept: the node left the folder in place because the space came back to it, because it can't tell that the folder is the copy this relocation left, or because central was restored from a backup since and asked only for the retained copy",
+            "description": "What happened to the source folder. unreachable: the node could not do it, so the folder or the retained copy is still there. kept: the node left the folder in place because the space came back to it, because it can't tell that the folder is the copy this relocation left, or because central was restored from a backup since and asked only for the retained copy. On a cancelled relocation: a restore ended it while it was in progress, both nodes keep their folders and either may hold the newest work; a release then only clears this",
             "enum": [
               "",
               "pending",
@@ -7505,6 +7510,10 @@
             "$ref": "#/components/schemas/FleetLease"
           },
           "name": {
+            "type": "string"
+          },
+          "newer_node_id": {
+            "description": "Central was restored from a backup, and this other node had the space after that backup was taken: its folder there probably holds the newest work",
             "type": "string"
           },
           "node_id": {
@@ -37225,7 +37234,7 @@
     },
     "/spaces/{space_id}/relocation/release": {
       "post": {
-        "description": "Without relocation_id it is the latest relocation whose source folder is still there. The node deletes the retained copy; a folder still in place only when it can tell that it is the copy that relocation left (otherwise source_state is kept).",
+        "description": "Without relocation_id it is the latest relocation whose source folder is still there. The node deletes the retained copy; a folder still in place only when it can tell that it is the copy that relocation left (otherwise source_state is kept). For a relocation that a restore of central ended it deletes nothing: it only clears the entry (relocation_id is required).",
         "operationId": "release-relocation",
         "parameters": [
           {

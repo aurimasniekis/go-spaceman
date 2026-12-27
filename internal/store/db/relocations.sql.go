@@ -29,6 +29,20 @@ func (q *Queries) CancelSpaceNodeCommands(ctx context.Context, arg CancelSpaceNo
 	return result.RowsAffected()
 }
 
+const clearRestoredSpaceNode = `-- name: ClearRestoredSpaceNode :exec
+UPDATE restored_spaces SET node_id = '' WHERE space_id = ? AND node_id = ?
+`
+
+type ClearRestoredSpaceNodeParams struct {
+	SpaceID string
+	NodeID  string
+}
+
+func (q *Queries) ClearRestoredSpaceNode(ctx context.Context, arg ClearRestoredSpaceNodeParams) error {
+	_, err := q.db.ExecContext(ctx, clearRestoredSpaceNode, arg.SpaceID, arg.NodeID)
+	return err
+}
+
 const countLaterReturns = `-- name: CountLaterReturns :one
 SELECT count(*) FROM relocations r JOIN relocations l ON l.space_id = r.space_id AND l.dest_node_id = r.source_node_id
   AND l.state = 'done' AND l.generation_after > r.generation_after
@@ -63,6 +77,15 @@ func (q *Queries) CountRunsWithSession(ctx context.Context, arg CountRunsWithSes
 	var i CountRunsWithSessionRow
 	err := row.Scan(&i.Total, &i.OnNode)
 	return i, err
+}
+
+const deleteRestoredSpaces = `-- name: DeleteRestoredSpaces :exec
+DELETE FROM restored_spaces
+`
+
+func (q *Queries) DeleteRestoredSpaces(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, deleteRestoredSpaces)
+	return err
 }
 
 const finalizeSpaceNode = `-- name: FinalizeSpaceNode :execrows
@@ -305,6 +328,22 @@ func (q *Queries) GetRelocationByCommand(ctx context.Context, commandID string) 
 	return i, err
 }
 
+const getRestoredSpace = `-- name: GetRestoredSpace :one
+SELECT space_id, generation, node_id, node_generation FROM restored_spaces WHERE space_id = ?
+`
+
+func (q *Queries) GetRestoredSpace(ctx context.Context, spaceID string) (RestoredSpace, error) {
+	row := q.db.QueryRowContext(ctx, getRestoredSpace, spaceID)
+	var i RestoredSpace
+	err := row.Scan(
+		&i.SpaceID,
+		&i.Generation,
+		&i.NodeID,
+		&i.NodeGeneration,
+	)
+	return i, err
+}
+
 const insertRelocation = `-- name: InsertRelocation :exec
 
 INSERT INTO relocations (id, space_id, source_node_id, dest_node_id, mode, state, dirty_policy, stop_runs, recovery, retain_days,
@@ -355,6 +394,15 @@ func (q *Queries) InsertRelocation(ctx context.Context, arg InsertRelocationPara
 		arg.CreatedBy,
 		arg.UpdatedAt,
 	)
+	return err
+}
+
+const insertRestoredSpaces = `-- name: InsertRestoredSpaces :exec
+INSERT INTO restored_spaces (space_id, generation) SELECT space_id, generation - CAST(?1 AS INTEGER) FROM execution_leases
+`
+
+func (q *Queries) InsertRestoredSpaces(ctx context.Context, step int64) error {
+	_, err := q.db.ExecContext(ctx, insertRestoredSpaces, step)
 	return err
 }
 
@@ -666,6 +714,38 @@ func (q *Queries) ListRelocationsBySpace(ctx context.Context, arg ListRelocation
 	return items, nil
 }
 
+const listRestoredSpaces = `-- name: ListRestoredSpaces :many
+SELECT space_id, generation, node_id, node_generation FROM restored_spaces ORDER BY space_id
+`
+
+func (q *Queries) ListRestoredSpaces(ctx context.Context) ([]RestoredSpace, error) {
+	rows, err := q.db.QueryContext(ctx, listRestoredSpaces)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []RestoredSpace{}
+	for rows.Next() {
+		var i RestoredSpace
+		if err := rows.Scan(
+			&i.SpaceID,
+			&i.Generation,
+			&i.NodeID,
+			&i.NodeGeneration,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRunsLostForRelocation = `-- name: ListRunsLostForRelocation :many
 SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked, inquiry_settings FROM runs
 WHERE space_id = ?1 AND node_id = ?2 AND observed IN ('pending', 'starting', 'running', 'stopping', 'unknown')
@@ -943,6 +1023,21 @@ func (q *Queries) SetRelocationSource(ctx context.Context, arg SetRelocationSour
 		arg.Now,
 		arg.ID,
 	)
+	return err
+}
+
+const setRestoredSpaceNode = `-- name: SetRestoredSpaceNode :exec
+UPDATE restored_spaces SET node_id = ?, node_generation = ? WHERE space_id = ?
+`
+
+type SetRestoredSpaceNodeParams struct {
+	NodeID         string
+	NodeGeneration int64
+	SpaceID        string
+}
+
+func (q *Queries) SetRestoredSpaceNode(ctx context.Context, arg SetRestoredSpaceNodeParams) error {
+	_, err := q.db.ExecContext(ctx, setRestoredSpaceNode, arg.NodeID, arg.NodeGeneration, arg.SpaceID)
 	return err
 }
 

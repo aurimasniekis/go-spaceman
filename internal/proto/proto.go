@@ -200,6 +200,15 @@ type Hello struct {
 	Runs []RunReport `json:"runs"`
 	// Leases are the leases the node believes it holds.
 	Leases []LeaseState `json:"leases"`
+	// LastLeases are the highest lease generations the node ever had of the spaces whose folder it still has, also of those
+	// that moved away. After a restore central learns from them where a space was last. Optional: older agents don't send it.
+	LastLeases []LastLease `json:"last_leases,omitempty"`
+}
+
+// LastLease is the highest generation of a space's lease that a node had.
+type LastLease struct {
+	SpaceID    string `json:"space_id"`
+	Generation int64  `json:"generation"`
 }
 
 // Welcome is central's reply to hello.

@@ -82,8 +82,8 @@ type Relocation struct {
 	GenerationAfter   int64                 `json:"generation_after,omitempty"`
 	PausedSpace       bool                  `json:"paused_space" doc:"The relocation paused the space"`
 	Error             string                `json:"error,omitempty"`
-	SourceState       string                `json:"source_state,omitempty" enum:",pending,retained,deleted,unreachable,kept" doc:"What happened to the source folder. unreachable: the node could not do it, so the folder or the retained copy is still there. kept: the node left the folder in place because the space came back to it, because it can't tell that the folder is the copy this relocation left, or because central was restored from a backup since and asked only for the retained copy"`
-	RestoredSince     bool                  `json:"restored_since,omitempty" doc:"Central was restored from a backup after this relocation finished, so it may not know of later moves: a folder on the source may hold newer work, and a release deletes only the retained copy"`
+	SourceState       string                `json:"source_state,omitempty" enum:",pending,retained,deleted,unreachable,kept" doc:"What happened to the source folder. unreachable: the node could not do it, so the folder or the retained copy is still there. kept: the node left the folder in place because the space came back to it, because it can't tell that the folder is the copy this relocation left, or because central was restored from a backup since and asked only for the retained copy. On a cancelled relocation: a restore ended it while it was in progress, both nodes keep their folders and either may hold the newest work; a release then only clears this"`
+	RestoredSince     bool                  `json:"restored_since,omitempty" doc:"Central was restored from a backup after this relocation was started, so it may not know of later moves: a folder on the source may hold newer work, and a release deletes only the retained copy"`
 	RetainUntil       *time.Time            `json:"retain_until,omitempty"`
 	Version           int64                 `json:"version"`
 	CreatedAt         time.Time             `json:"created_at"`
@@ -202,34 +202,12 @@ func relocationOut(r db.Relocation) *Relocation {
 	return o
 }
 
-// restoredSince reports whether central was restored from a backup after the relocation finished. Moves made after the
-// backup, also one that brought the space back to the source, are then unknown here. A notice that can't be read counts.
-func restoredSince(ctx context.Context, q *db.Queries, r db.Relocation) (bool, error) {
-	if r.State != RelocDone {
-		return false, nil
-	}
-	s, err := q.GetSetting(ctx, settingRestored)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	} else if err != nil {
-		return false, err
-	}
-	var notice struct {
-		AppliedAt time.Time `json:"applied_at"`
-	}
-	if json.Unmarshal([]byte(s.Value), &notice) != nil || notice.AppliedAt.IsZero() {
-		return true, nil //nolint:nilerr // without its time, every finished relocation counts as before the restore
-	}
-	finished := r.CreatedAt
-	if r.FinishedAt.Valid {
-		finished = r.FinishedAt.Int64
-	}
-	return finished <= notice.AppliedAt.UnixMicro(), nil
-}
-
 // relocationView is relocationOut with what depends on more than the relocation's row.
 func (svc *Service) relocationView(ctx context.Context, r db.Relocation) (*Relocation, error) {
 	o := relocationOut(r)
+	if r.State != RelocDone && r.SourceState != "kept" { // no folder of it is left to anyone's care
+		return o, nil
+	}
 	var err error
 	o.RestoredSince, err = restoredSince(ctx, svc.s.R(), r)
 	return o, err
@@ -810,7 +788,8 @@ func (svc *Service) endRelocationTx(ctx context.Context, tx *store.Tx, r db.Relo
 }
 
 // ReleaseRelocationSource deletes the source folder of a finished relocation now (the operator acknowledges it is no longer
-// needed): of the given one, or of the latest whose source folder is still there.
+// needed): of the given one, or of the latest whose source folder is still there. For one that a restore ended it deletes
+// nothing and only clears the entry.
 func (svc *Service) ReleaseRelocationSource(ctx context.Context, actor audit.Actor, spaceID, relocationID string) (*Relocation, error) {
 	var r db.Relocation
 	err := svc.s.W().TxNamed(ctx, "fleet.relocation_release", func(tx *store.Tx) error {
@@ -826,6 +805,9 @@ func (svc *Service) ReleaseRelocationSource(ctx context.Context, actor audit.Act
 			return errNoRelocation
 		} else if err != nil {
 			return err
+		}
+		if r.State == RelocCancelled && r.SourceState == "kept" {
+			return svc.clearRestoredTx(ctx, tx, r, actor)
 		}
 		if r.State != RelocDone || r.SourceState == "deleted" {
 			return apperr.New(apperr.CodePrecondition, "the relocation has no source folder to release (source %q)", r.SourceState)

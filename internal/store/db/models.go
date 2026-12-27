@@ -1361,6 +1361,13 @@ type Relocation struct {
 	IgnoredAsked     string
 }
 
+type RestoredSpace struct {
+	SpaceID        string
+	Generation     int64
+	NodeID         string
+	NodeGeneration int64
+}
+
 type RetentionPass struct {
 	ID          string
 	Trigger     string

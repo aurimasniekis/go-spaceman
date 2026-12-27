@@ -104,7 +104,8 @@ func RegisterRelocations(f *fleet.Service) func(api huma.API, d *Deps) {
 		huma.Register(api, huma.Operation{OperationID: "release-relocation", Method: http.MethodPost, Path: "/spaces/{space_id}/relocation/release",
 			Summary: "Delete the source folder a finished relocation left", Tags: tags,
 			Description: "Without relocation_id it is the latest relocation whose source folder is still there. The node deletes the retained " +
-				"copy; a folder still in place only when it can tell that it is the copy that relocation left (otherwise source_state is kept)."},
+				"copy; a folder still in place only when it can tell that it is the copy that relocation left (otherwise source_state is kept). For a relocation " +
+				"that a restore of central ended it deletes nothing: it only clears the entry (relocation_id is required)."},
 			func(ctx context.Context, in *struct {
 				SpacePath
 				RelocationID string `query:"relocation_id" doc:"The relocation whose source folder is deleted"`

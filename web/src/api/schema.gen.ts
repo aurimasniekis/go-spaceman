@@ -3680,7 +3680,7 @@ export interface paths {
         put?: never;
         /**
          * Delete the source folder a finished relocation left
-         * @description Without relocation_id it is the latest relocation whose source folder is still there. The node deletes the retained copy; a folder still in place only when it can tell that it is the copy that relocation left (otherwise source_state is kept).
+         * @description Without relocation_id it is the latest relocation whose source folder is still there. The node deletes the retained copy; a folder still in place only when it can tell that it is the copy that relocation left (otherwise source_state is kept). For a relocation that a restore of central ended it deletes nothing: it only clears the entry (relocation_id is required).
          */
         post: operations["release-relocation"];
         delete?: never;
@@ -6686,6 +6686,8 @@ export interface components {
             paused_spaces: string[];
             /** Format: int64 */
             pending_approvals: number;
+            /** Format: int64 */
+            relocations_ended: number;
             /** Format: date-time */
             restored_at: string;
             resumed_spaces: string[];
@@ -8505,13 +8507,13 @@ export interface components {
             report?: components["schemas"]["ProtoSpaceCheck"];
             /** @description Repositories cloned on the destination of a source_unavailable relocation: the operator's list and the configured repositories with a URL */
             repositories?: components["schemas"]["FleetRepoSpec"][];
-            /** @description Central was restored from a backup after this relocation finished, so it may not know of later moves: a folder on the source may hold newer work, and a release deletes only the retained copy */
+            /** @description Central was restored from a backup after this relocation was started, so it may not know of later moves: a folder on the source may hold newer work, and a release deletes only the retained copy */
             restored_since?: boolean;
             /** Format: date-time */
             retain_until?: string;
             source_node_id: string;
             /**
-             * @description What happened to the source folder. unreachable: the node could not do it, so the folder or the retained copy is still there. kept: the node left the folder in place because the space came back to it, because it can't tell that the folder is the copy this relocation left, or because central was restored from a backup since and asked only for the retained copy
+             * @description What happened to the source folder. unreachable: the node could not do it, so the folder or the retained copy is still there. kept: the node left the folder in place because the space came back to it, because it can't tell that the folder is the copy this relocation left, or because central was restored from a backup since and asked only for the retained copy. On a cancelled relocation: a restore ended it while it was in progress, both nodes keep their folders and either may hold the newest work; a release then only clears this
              * @enum {string}
              */
             source_state?: "" | "pending" | "retained" | "deleted" | "unreachable" | "kept";
@@ -8704,6 +8706,8 @@ export interface components {
             id: string;
             lease?: components["schemas"]["FleetLease"];
             name: string;
+            /** @description Central was restored from a backup, and this other node had the space after that backup was taken: its folder there probably holds the newest work */
+            newer_node_id?: string;
             /** @description The pinned node (effective assignment) */
             node_id: string;
             /** @enum {string} */

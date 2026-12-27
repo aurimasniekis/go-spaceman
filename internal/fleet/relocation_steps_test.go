@@ -86,6 +86,12 @@ func (d *relocDrive) upload(data string) proto.RelocateBlob {
 func (d *relocDrive) succeed() {
 	d.t.Helper()
 	r := d.get()
+	d.report(d.node(r), r.StepCommandID, d.outcome(r))
+}
+
+// outcome is the report of a step that went well; an export is uploaded.
+func (d *relocDrive) outcome(r db.Relocation) proto.RelocationReport {
+	d.t.Helper()
 	rep := proto.RelocationReport{OK: true}
 	switch r.State {
 	case RelocChecking:
@@ -103,7 +109,7 @@ func (d *relocDrive) succeed() {
 	default:
 		d.t.Fatalf("no step to answer in %s: %s", r.State, r.Error)
 	}
-	d.report(d.node(r), r.StepCommandID, rep)
+	return rep
 }
 
 func (d *relocDrive) until(state string) db.Relocation {
