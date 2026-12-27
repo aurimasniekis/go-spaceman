@@ -18,6 +18,7 @@ import (
 	tgsettings "github.com/aurimasniekis/go-spaceman/internal/telegram/settings"
 	"github.com/aurimasniekis/go-spaceman/internal/telegram/tghost"
 	"github.com/aurimasniekis/go-spaceman/internal/telegram/updates"
+	"github.com/aurimasniekis/go-spaceman/internal/webhooks"
 )
 
 // The Telegram Mini App's host and sessions (ADR-0083 §3.4.1–§3.4.2).
@@ -106,7 +107,7 @@ func (c *Central) miniAppOrigin() string {
 // miniAppHandler serves the Mini App host. It is an allowlist (plan §3.4.1): the API in Telegram mode (only the
 // Telegram scheme authenticates; anonymous requests reach only the session exchange), the signed downloads, tg.html
 // with its assets, and nothing else. Sign-in and everything under /api/v1/auth/, the external MCP endpoint, the node
-// protocol, the Telegram webhook and the main web UI are never served here: they are a plain 404, without a redirect to
+// protocol, the webhooks (Telegram's and those of webhook sources) and the main web UI are never served here: they are a plain 404, without a redirect to
 // the main host.
 //
 // It never hands a request to the main handler. While no bot serves the Mini App (none stored, disabled, failed to
@@ -114,7 +115,7 @@ func (c *Central) miniAppOrigin() string {
 func (c *Central) miniAppHandler(d *api.Deps) http.Handler {
 	mux := c.miniAppMux(d)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !c.miniAppServing(r.Host) {
+		if webhooks.IsPath(r.URL.Path) || !c.miniAppServing(r.Host) {
 			miniAppNotFound(w, r)
 			return
 		}

@@ -12,6 +12,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/events/template"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
+	"github.com/aurimasniekis/go-spaceman/internal/webhooks/gitlab"
 )
 
 // Delivery is one handled event (SM-EVT-017 delivery history).
@@ -86,9 +87,34 @@ func quarantineFromRow(r db.EventQuarantine) *QuarantineEntry {
 	return q
 }
 
+// quarantineShown returns how the subscription's entries are shown. Those of a webhook source hold the event's stored form,
+// which is filtered by what the space may see at the time of the read.
+func (svc *Service) quarantineShown(ctx context.Context, r db.EventSubscription) (func(db.EventQuarantine) *QuarantineEntry, error) {
+	webhook, err := isWebhookConnection(ctx, svc.s.R(), r.ConnectionID)
+	if err != nil || !webhook {
+		return quarantineFromRow, err
+	}
+	view, err := webhookViewOf(ctx, svc.s.R(), r)
+	if err != nil {
+		return nil, err
+	}
+	return func(row db.EventQuarantine) *QuarantineEntry {
+		stored := gitlab.FromStorage(row.Payload)
+		row.Payload = nil
+		q := quarantineFromRow(row)
+		view.showQuarantine(q, stored)
+		return q
+	}, nil
+}
+
 // Quarantine lists a subscription's quarantine (status "" = all).
 func (svc *Service) Quarantine(ctx context.Context, spaceID, subID, status string) ([]*QuarantineEntry, error) {
-	if _, err := svc.ownedSub(ctx, spaceID, subID); err != nil {
+	r, err := svc.ownedSub(ctx, spaceID, subID)
+	if err != nil {
+		return nil, err
+	}
+	show, err := svc.quarantineShown(ctx, r)
+	if err != nil {
 		return nil, err
 	}
 	rows, err := svc.s.R().ListQuarantine(ctx, db.ListQuarantineParams{SubscriptionID: subID, Status: status, Lim: 200})
@@ -96,14 +122,15 @@ func (svc *Service) Quarantine(ctx context.Context, spaceID, subID, status strin
 		return nil, err
 	}
 	out := make([]*QuarantineEntry, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, quarantineFromRow(r))
+	for _, row := range rows {
+		out = append(out, show(row))
 	}
 	return out, nil
 }
 
 // ResolveQuarantine reprocesses an entry with the subscription's current definition (after fixing the template, say) or
-// discards it. Reprocessing that fails again keeps the entry open with the new error.
+// discards it. Reprocessing that fails again keeps the entry open with the new error. Reprocessing a webhook event the space
+// may not see (any more) is refused with the reason, and the entry stays open.
 func (svc *Service) ResolveQuarantine(ctx context.Context, actor audit.Actor, spaceID, subID, entryID string, reprocess bool) (*QuarantineEntry, error) {
 	r, err := svc.ownedSub(ctx, spaceID, subID)
 	if err != nil {
@@ -120,11 +147,13 @@ func (svc *Service) ResolveQuarantine(ctx context.Context, actor audit.Actor, sp
 	}
 	status := "discarded"
 	if reprocess {
-		perr := svc.Process(ctx, r.ID, template.Event{ID: q.EventID, Subject: q.Subject, Type: q.Type, Source: q.Source, ContentType: q.ContentType,
-			Time: fromMicros(q.EventTime), Data: q.Payload, Depth: depthHeader(q.Depth)}, 0, Origin{Kind: OriginReprocess})
+		perr := svc.reprocess(ctx, r, q)
 		var qe *QuarantinedError
+		var refused *webhookRefusal
 		if errors.As(perr, &qe) {
-			return svc.quarantineEntry(ctx, entryID) // failed again: still open, with the new error
+			return svc.quarantineEntry(ctx, r, entryID) // failed again: still open, with the new error
+		} else if errors.As(perr, &refused) {
+			return nil, apperr.New(apperr.CodePrecondition, "the event cannot be reprocessed: %s", refused.reason)
 		} else if perr != nil {
 			return nil, perr
 		}
@@ -145,7 +174,22 @@ func (svc *Service) ResolveQuarantine(ctx context.Context, actor audit.Actor, sp
 	if err != nil {
 		return nil, err
 	}
-	return svc.quarantineEntry(ctx, entryID)
+	return svc.quarantineEntry(ctx, r, entryID)
+}
+
+func (svc *Service) reprocess(ctx context.Context, r db.EventSubscription, q db.EventQuarantine) error {
+	e := template.Event{ID: q.EventID, Subject: q.Subject, Type: q.Type, Source: q.Source, ContentType: q.ContentType, Time: fromMicros(q.EventTime),
+		Depth: depthHeader(q.Depth)}
+	o := Origin{Kind: OriginReprocess}
+	webhook, err := isWebhookConnection(ctx, svc.s.R(), r.ConnectionID)
+	if err != nil {
+		return err
+	}
+	if webhook {
+		return svc.processWebhook(ctx, r.ID, e, gitlab.FromStorage(q.Payload), o)
+	}
+	e.Data = q.Payload
+	return svc.Process(ctx, r.ID, e, 0, o)
 }
 
 // depthHeader is a stored depth as the spaceman-depth header carried it (0: no header).
@@ -156,12 +200,16 @@ func depthHeader(d int64) string {
 	return strconv.FormatInt(d, 10)
 }
 
-func (svc *Service) quarantineEntry(ctx context.Context, id string) (*QuarantineEntry, error) {
+func (svc *Service) quarantineEntry(ctx context.Context, r db.EventSubscription, id string) (*QuarantineEntry, error) {
+	show, err := svc.quarantineShown(ctx, r)
+	if err != nil {
+		return nil, err
+	}
 	q, err := svc.s.R().GetQuarantine(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	return quarantineFromRow(q), nil
+	return show(q), nil
 }
 
 // PurgeDeliveries removes delivery history older than the retention.

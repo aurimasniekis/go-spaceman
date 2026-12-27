@@ -1,0 +1,43 @@
+{
+  "object_kind": "build",
+  "ref": "main",
+  "tag": false,
+  "before_sha": "1111111111111111111111111111111111111111",
+  "sha": "2222222222222222222222222222222222222222",
+  "build_id": 1977,
+  "build_name": "unit",
+  "build_stage": "test",
+  "build_status": "failed",
+  "build_allow_failure": false,
+  "build_failure_reason": "script_failure",
+  "pipeline_id": 31,
+  "project_id": 7,
+  "project_name": "acme/tools/widgets",
+  "user": {
+    "id": 11,
+    "name": "Alice Example",
+    "username": "alice",
+    "avatar_url": "https://gitlab.example.com/uploads/a.png",
+    "email": "alice@example.com"
+  },
+  "commit": {
+    "id": 31,
+    "sha": "2222222222222222222222222222222222222222",
+    "message": "Add a widget\n",
+    "author_name": "Bob Example",
+    "author_email": "bob@example.com",
+    "status": "failed"
+  },
+  "project": {
+    "id": 7,
+    "name": "Widgets",
+    "description": "Invented project",
+    "web_url": "https://gitlab.example.com/acme/tools/widgets",
+    "avatar_url": "https://gitlab.example.com/uploads/p.png",
+    "git_ssh_url": "git@gitlab.example.com:acme/tools/widgets.git",
+    "namespace": "Tools",
+    "path_with_namespace": "acme/tools/widgets",
+    "default_branch": "main"
+  },
+  "environment": null
+}

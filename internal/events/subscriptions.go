@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/events/template"
 	"github.com/aurimasniekis/go-spaceman/internal/eventwaits"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
+	"github.com/aurimasniekis/go-spaceman/internal/obs"
 	"github.com/aurimasniekis/go-spaceman/internal/outbox"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
@@ -293,8 +295,14 @@ func (svc *Service) CreateSubscription(ctx context.Context, actor audit.Actor, s
 		if sp.State == "archived" {
 			return apperr.New(apperr.CodePrecondition, "the space is archived")
 		}
-		if _, err := tx.Q.GetEventConnection(ctx, in.ConnectionID); errors.Is(err, sql.ErrNoRows) {
-			return apperr.New(apperr.CodeInvalid, "connection %q not found", in.ConnectionID)
+		webhook, err := isWebhookConnection(ctx, tx.Q, in.ConnectionID)
+		if err != nil {
+			return err
+		}
+		if webhook {
+			if err := webhookSubscriptionAllowed(ctx, tx.Q, spaceID, in); err != nil {
+				return err
+			}
 		}
 		def, tmplID, verID, custom, err := svc.resolve(ctx, tx.Q, in.TemplateVersionID, in.Custom)
 		if err != nil {
@@ -306,6 +314,11 @@ func (svc *Service) CreateSubscription(ctx context.Context, actor audit.Actor, s
 		b, err := def.Bind(in.Vars)
 		if err != nil {
 			return apperr.New(apperr.CodeInvalid, "%v", err)
+		}
+		if webhook {
+			if err := webhookSubjectAllowed(ctx, tx.Q, in.ConnectionID, b.Subject); err != nil {
+				return err
+			}
 		}
 		if in.IngestOwn && !ownIngestAllowed(b.Subject) {
 			return errIngestOwn(b.Subject)
@@ -370,6 +383,13 @@ func (svc *Service) UpdateSubscription(ctx context.Context, actor audit.Actor, s
 		if core && in.Start != nil {
 			return errCoreCursor("setting a cursor (start now or replay)")
 		}
+		webhook, err := isWebhookConnection(ctx, tx.Q, cur.ConnectionID)
+		if err != nil {
+			return err
+		}
+		if webhook && in.Start != nil {
+			return errWebhookCursor()
+		}
 		versionID := in.TemplateVersionID
 		if versionID == "" && in.Custom == nil {
 			versionID, in.Custom = cur.TemplateVersionID.String, nil
@@ -398,9 +418,14 @@ func (svc *Service) UpdateSubscription(ctx context.Context, actor audit.Actor, s
 		if err != nil {
 			return apperr.New(apperr.CodeInvalid, "%v", err)
 		}
+		if webhook {
+			if err := webhookSubjectAllowed(ctx, tx.Q, cur.ConnectionID, b.Subject); err != nil {
+				return err
+			}
+		}
 		gen, replay := cur.CursorGeneration, cur.Replay
 		policy, st, ss := cur.StartPolicy, cur.StartTime, cur.StartSeq
-		if b.Subject != cur.EffectiveSubject && in.Start == nil && !core {
+		if b.Subject != cur.EffectiveSubject && in.Start == nil && !core && !webhook {
 			return apperr.New(apperr.CodeInvalid, "the subject changes from %s to %s: choose where the new consumer starts (start.policy)", cur.EffectiveSubject, b.Subject)
 		}
 		if in.Start != nil {
@@ -489,11 +514,15 @@ func (svc *Service) UpdateSubscription(ctx context.Context, actor audit.Actor, s
 // DeleteSubscription removes a subscription; the manager stops its consumer (the consumer itself is left for the Pulse
 // operator, who also holds its grant).
 func (svc *Service) DeleteSubscription(ctx context.Context, actor audit.Actor, spaceID, id string) error {
+	var waiting []db.ListWaitingWebhookTargetsRow // empty for a Pulse subscription
 	err := svc.s.W().TxNamed(ctx, "events.subscription_delete", func(tx *store.Tx) error {
 		cur, err := tx.Q.GetEventSubscription(ctx, id)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && cur.SpaceID != spaceID) {
 			return notFound("subscription")
 		} else if err != nil {
+			return err
+		}
+		if waiting, err = tx.Q.ListWaitingWebhookTargets(ctx, id); err != nil {
 			return err
 		}
 		if _, err := tx.Q.DeleteEventSubscription(ctx, id); err != nil {
@@ -510,10 +539,14 @@ func (svc *Service) DeleteSubscription(ctx context.Context, actor audit.Actor, s
 			Details: map[string]any{"space_id": spaceID, "durable": cur.Durable}})
 		return err
 	})
-	if err == nil {
-		svc.notify()
+	if err != nil {
+		return err
 	}
-	return err
+	svc.notify()
+	if err := svc.clearWebhookBodies(context.WithoutCancel(ctx), waiting); err != nil {
+		svc.o.Log.Warn("clear the webhook events of a deleted subscription", slog.String("subscription", id), obs.Err(err))
+	}
+	return nil
 }
 
 // recheckWaits re-checks the coverage of the open event waits a changed subscription covered, inside its write
@@ -555,8 +588,11 @@ func (svc *Service) subFromRow(ctx context.Context, r db.EventSubscription) (*Su
 	if r.Delivery == DeliveryCore {
 		// No consumer: a plain subscription, which Pulse's subscribe grant allows (docs/contracts/pulse.md).
 		s.Durable, s.Grant = "", "subscribe:"+r.EffectiveSubject
+	} else if c, err := svc.s.R().GetEventConnection(ctx, r.ConnectionID); errors.Is(err, sql.ErrNoRows) {
+		// A webhook source: no consumer, grant or cursor.
+		s.Durable, s.Pending = "", false
 	} else {
-		if c, err := svc.s.R().GetEventConnection(ctx, r.ConnectionID); err == nil {
+		if err == nil {
 			s.Consumer = c.ClientID + "_" + r.Durable
 		}
 		s.Grant = "durable:" + r.EffectiveSubject + ":" + r.Durable

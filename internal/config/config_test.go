@@ -423,6 +423,33 @@ func TestTelegramWebhookBaseURLMiniAppHostCollision(t *testing.T) {
 	}
 }
 
+// webhooks.public_base_url (ADR-0129): empty means public_url; otherwise https, and not the Mini App's host.
+func TestWebhooksPublicBaseURL(t *testing.T) {
+	p := writeFile(t, "public_url: https://spaceman.example.com\n")
+	cfg, err := Load(p, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.WebhookBaseURL(); got != "https://spaceman.example.com" {
+		t.Fatalf("default webhook base URL %q", got)
+	}
+	cfg, err = Load(p, []string{"SPACEMAN_WEBHOOKS_PUBLIC_BASE_URL=https://hooks.example.com/in"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.WebhookBaseURL(); got != "https://hooks.example.com/in" {
+		t.Fatalf("webhook base URL %q", got)
+	}
+	cfg.Telegram.MiniAppHost = "tg.example.com"
+	for _, bad := range []string{"http://hooks.example.com", "hooks.example.com", "https://u:p@hooks.example.com", "https://hooks.example.com?x=1",
+		"https://Hooks.example.com", "https://tg.example.com:8443"} {
+		cfg.Webhooks.PublicBaseURL = bad
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "webhooks.public_base_url") {
+			t.Errorf("%q: err = %v", bad, err)
+		}
+	}
+}
+
 // ADR-0094: memory.fast_forward defaults to on, and is turned off by the file key or by its environment variable.
 func TestAgentMemoryFastForward(t *testing.T) {
 	const url = "SPACEMAN_AGENT_CENTRAL_URL=https://c.example.com"

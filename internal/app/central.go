@@ -79,6 +79,7 @@ import (
 	tgtopics "github.com/aurimasniekis/go-spaceman/internal/telegram/topics"
 	"github.com/aurimasniekis/go-spaceman/internal/telegram/updates"
 	"github.com/aurimasniekis/go-spaceman/internal/usage"
+	"github.com/aurimasniekis/go-spaceman/internal/webhooks"
 	"github.com/aurimasniekis/go-spaceman/internal/worktrees"
 	"github.com/aurimasniekis/go-spaceman/internal/xspace"
 )
@@ -176,6 +177,8 @@ type Central struct {
 	Retention *retention.Service
 	// Exports writes space export archives (ADR-0045).
 	Exports *spaceexport.Service
+	// Webhooks is the public endpoint of webhook sources (ADR-0129). Without a source every request is a 404.
+	Webhooks *webhooks.Handler
 	// TelegramUpdates is the Telegram bot's inbound side (ADR-0083): the webhook route, the shared queue and the
 	// dispatcher. Its webhook answers 404 until a bot is configured (TG-3b sets it).
 	TelegramUpdates *updates.Service
@@ -339,6 +342,9 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 			return c.Catalog.AddStarterRoles(ctx, actor, spaceID)
 		},
 		// The notifier is created below; these hooks only run once the server serves.
+		BeforeSpacePurge: func(ctx context.Context, actor audit.Actor, spaceID string) error {
+			return c.Events.DrainSpaceWebhooks(ctx, actor, spaceID)
+		},
 		OnSpacePurged: func(ctx context.Context, runIDs []string) {
 			if c.Usage != nil {
 				c.Usage.PurgeTranscripts(ctx, runIDs)
@@ -708,7 +714,7 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 	c.Fleet.Hub().Tools = c.Watchdog.Tools(c.Limits.ToolCalls(c.Tools.Dispatch))
 	c.Fleet.Hub().Stage = c.Tools.Stage // the bytes of agent uploads (ADR-0109)
 	c.HarborPilotWaits = harborpilot.NewGatewayWaits(c.HarborPilotBudgets, c.Fleet, wakeDeadlines)
-	evOpts := events.Options{Clock: o.Clock, Metrics: m, Waits: c.EventWaits, Log: obs.Component(log, "events"), OnAccepted: c.gatewayQuotaKick, RateFor: func(ctx context.Context, spaceID string) int64 {
+	evOpts := events.Options{Clock: o.Clock, WebhookBaseURL: cfg.WebhookBaseURL(), Metrics: m, Waits: c.EventWaits, Log: obs.Component(log, "events"), OnAccepted: c.gatewayQuotaKick, RateFor: func(ctx context.Context, spaceID string) int64 {
 		return c.Limits.Value(ctx, nil, spaceID, limits.IngestPerMinute)
 	}, DepthFor: func(ctx context.Context, spaceID string) int64 {
 		return c.Limits.Value(ctx, nil, spaceID, limits.EventDepth) // bounded automation across installations (SM-EVT-016)
@@ -717,6 +723,7 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 		evOpts.Origin = ob.Source // never re-ingest our own events (SM-EVT-016)
 	}
 	c.Events = events.New(st, c.Keyring, c.Audit, c.Changes, c.Inbox, c.Attachments, evOpts)
+	c.Webhooks = webhooks.New(c.Events, webhooks.Options{TrustedProxies: c.trustedProxies(), Clock: o.Clock, Metrics: m, Log: obs.Component(log, "webhooks")})
 	if err := c.Catalog.SeedBuiltins(ctx); err != nil {
 		_ = st.Close()
 		return nil, fmt.Errorf("seed skills: %w", err)
@@ -954,7 +961,7 @@ func (c *Central) Handler(d *api.Deps) http.Handler {
 		proto.ConnectPath)
 }
 
-// mainHandler serves the main host: the API, the node protocol, the Telegram webhook and the web UI.
+// mainHandler serves the main host: the API, the node protocol, the webhooks and the web UI.
 func (c *Central) mainHandler(d *api.Deps) http.Handler {
 	mux := http.NewServeMux()
 	apiH := d.Handler()
@@ -972,7 +979,16 @@ func (c *Central) mainHandler(d *api.Deps) http.Handler {
 		})
 	}
 	mux.Handle("/", ui)
-	return mux
+	// The webhook sources' endpoint (ADR-0129, SM-EVT-023) does its own checks, outside the API handler and its middleware.
+	// It is reachable without the sign-in in front of central. It comes before the mux, which would answer an unclean path
+	// with a redirect. Main host only.
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if webhooks.IsPath(r.URL.Path) {
+			c.Webhooks.ServeHTTP(w, r)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 // ManagementHandler serves /healthz, /readyz and /metrics (SM-OBS-002). Bind it to a private address.

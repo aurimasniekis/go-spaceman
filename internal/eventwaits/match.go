@@ -301,7 +301,7 @@ func (svc *Service) matchEvent(ctx context.Context, tx *store.Tx, e event, rows 
 			}
 			continue
 		}
-		if !e.counts(w) || !subjectMatches(w.Matcher.Subject, e.o.Event.Subject) || !template.FiltersMatch(e.o.Event, w.Matcher.Filters) {
+		if !e.counts(w) || !SubjectMatches(w.Matcher.Subject, e.o.Event.Subject) || !template.FiltersMatch(e.o.Event, w.Matcher.Filters) {
 			continue
 		}
 		if name == "" {

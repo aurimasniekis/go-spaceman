@@ -21,6 +21,17 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - Hardening of the Markdown sanitizer, continued: a rendered body keeps IDs, keyboard focus and visually hidden text only
   where the renderer itself writes them. Popover and `name` attributes are not allowed. A heading and a footnote no
   longer share an ID, and a link to a footnote with a non-ASCII label scrolls to its note.
+- Hardening of Mermaid diagrams: labels keep their text formatting and inline colors, without images or media, and styles
+  refer only to the diagram itself. A diagram with image shapes, actor icons from an address or, anywhere in its text or
+  configuration, a CSS function that takes an address (such as `url(` written directly before its bracket) shows its
+  source and the reason instead. Styles are plain CSS: values with colors, calculations, transforms, gradients and simple
+  effects, without escapes or comments. Blocks, groups, subgraphs, loops and composite states nest up to 10 levels. Diagrams
+  can't set the label sanitizer, the C4 element colors or the Sankey link color from their own configuration.
+- Limits for Mermaid diagrams, continued: a block diagram holds up to 200 blocks and spaces, a packet diagram up to 512
+  rows, and a gantt chart with excluded dates makes at most 36,500 days be stepped through (its date format is at most 64
+  characters). Event modeling diagrams with HTML tags in their data (any `<`) aren't drawn. A diagram over a limit shows
+  its source and the reason. A sequence actor's link may again have a
+  title such as "color".
 - **Hardening of the node's Git calls around submodules (security-relevant).** The node no longer runs Git inside a
   submodule: not for a status or a comparison, and not for a checkout, reset or restore. It therefore can't say what a
   checked out submodule holds, and treats that as unknown, never as clean. A worktree that has one (or a submodule
@@ -33,6 +44,17 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Changed
 
+- **Central has an endpoint for GitLab webhooks, which nothing can use yet (ADR-0129, planned, security-relevant).**
+  `POST /webhooks/gitlab/<id>` on the main host answers 404 to every request, because no webhook source can be created. The
+  Mini App host answers 404 as well. New setting `webhooks.public_base_url` (environment
+  `SPACEMAN_WEBHOOKS_PUBLIC_BASE_URL`), for a public address other than `public_url`, and new metric
+  `spaceman_webhook_requests_total`. Leave the path behind the sign-in of your proxy for now.
+- **Central delivers stored GitLab webhook events to subscriptions (ADR-0129, planned, security-relevant).** Nothing uses it
+  yet, because no webhook source can be created. A space gets an event only while a grant covers the event's project, and
+  confidential events only where the subscription includes them. Pulse subscriptions work as before.
+- **Migrations 0086 and 0087 prepare central's database for GitLab webhooks (ADR-0129, planned).** Existing event
+  connections and subscriptions stay as they are, and nothing uses the new tables yet. Central migrates at its
+  first start and writes the usual snapshot before.
 - **An ended instance's folder that only a scheduled dream still holds keeps just its transcripts (ADR-0126).** A dream
   reads a limited amount per run, newest first, so in a busy space thousands of folders were kept whole for up to
   `journal_retention`, each with its own copy of the plugins. When the unread transcripts are the only reason to keep a
