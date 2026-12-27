@@ -167,13 +167,17 @@ SELECT * FROM runs WHERE space_id = ? ORDER BY created_at DESC, id DESC LIMIT ?;
 
 -- The latest run of a space per worktree repository and folder, newest first, for the folders in the JSON array: who
 -- owns a folder, however old the run (the folder is the branch with "-" for "/", as the node names it). The result is
--- bounded by the folders asked for; an existing index on space_id serves the pass over the space's runs.
+-- bounded by the folders asked for. ix_runs_worktree (0102) serves the search, so the launch data of the space's other
+-- runs is not read; its expressions must stay those of the subquery.
 -- name: ListWorktreeOwnerRuns :many
-SELECT * FROM runs WHERE id IN (
+SELECT id, role, observed, created_at, started_at, observed_at, ended_at,
+  CAST(COALESCE(json_extract(launch_json, '$.worktree.repo'), '') AS TEXT) AS worktree_repo,
+  CAST(COALESCE(json_extract(launch_json, '$.worktree.branch'), '') AS TEXT) AS worktree_branch
+FROM runs WHERE id IN (
   SELECT substr(max(printf('%020d', o.created_at) || o.id), 21) FROM runs o
-  WHERE o.space_id = sqlc.arg(space_id) AND json_extract(o.launch_json, '$.worktree.branch') != ''
-    AND replace(json_extract(o.launch_json, '$.worktree.branch'), '/', '-') IN (SELECT value FROM json_each(sqlc.arg(folders)))
-  GROUP BY json_extract(o.launch_json, '$.worktree.repo'), replace(json_extract(o.launch_json, '$.worktree.branch'), '/', '-')
+  WHERE o.space_id = sqlc.arg(space_id) AND CASE WHEN json_valid(o.launch_json) THEN json_extract(o.launch_json, '$.worktree.branch') END != ''
+    AND replace(CASE WHEN json_valid(o.launch_json) THEN json_extract(o.launch_json, '$.worktree.branch') END, '/', '-') IN (SELECT value FROM json_each(sqlc.arg(folders)))
+  GROUP BY CASE WHEN json_valid(o.launch_json) THEN json_extract(o.launch_json, '$.worktree.repo') END, replace(CASE WHEN json_valid(o.launch_json) THEN json_extract(o.launch_json, '$.worktree.branch') END, '/', '-')
 )
 ORDER BY created_at DESC, id DESC;
 

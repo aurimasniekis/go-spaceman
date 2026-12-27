@@ -183,7 +183,24 @@ type Overview struct {
 	Stale       bool          `json:"stale" doc:"The report is from an earlier node of the space"`
 	SyncPending bool          `json:"sync_pending" doc:"A sync was requested after the last report"`
 	RequestedAt *time.Time    `json:"requested_at,omitempty"`
+
+	// owners are the latest runs of the reported worktrees, looked up once per listing; ownersErr is why they could not be.
+	owners    map[worktreeKey]fleet.WorktreeOwner
+	ownersErr error
 }
+
+// worktreeKey names a worktree: its repository's folder and its folder inside worktrees/.
+type worktreeKey struct{ repo, folder string }
+
+// WorktreeOwner is the latest run SpaceMan launched in the folder worktrees/<folder> of the repository at repo (workspace
+// ownership, SM-REPO-003), for the worktrees of the node's report.
+func (o *Overview) WorktreeOwner(repo, folder string) (fleet.WorktreeOwner, bool) {
+	r, ok := o.owners[worktreeKey{strings.Trim(repo, "/"), folder}]
+	return r, ok
+}
+
+// OwnersErr is why the owners of the worktrees could not be looked up; the listing then names none.
+func (o *Overview) OwnersErr() error { return o.ownersErr }
 
 // Options configure the service.
 type Options struct {
@@ -568,7 +585,7 @@ func (svc *Service) List(ctx context.Context, spaceID string) (*Overview, error)
 			}
 		}
 	}
-	owners := svc.worktreeOwners(ctx, spaceID, folders)
+	ov.owners, ov.ownersErr = svc.worktreeOwners(ctx, spaceID, folders)
 	var nodeMinor int64 = -1 // the space's node's protocol minor (-1: unknown)
 	if n, err := q.GetNode(ctx, sp.NodeID); err == nil && n.ProtocolMinor > 0 {
 		nodeMinor = n.ProtocolMinor
@@ -593,33 +610,34 @@ func (svc *Service) List(ctx context.Context, spaceID string) (*Overview, error)
 			x.KBs = kbs
 		}
 		if st, ok := states[r.ID]; ok && ov.ReportedAt != nil && st.Path == r.Path {
-			x.Status = status(st, *ov.ReportedAt, ov.Stale, owners)
+			x.Status = status(st, *ov.ReportedAt, ov.Stale, func(folder string) string {
+				w, _ := ov.WorktreeOwner(r.Path, folder)
+				return w.RunID
+			})
 		}
 		ov.Items = append(ov.Items, x)
 	}
 	return ov, nil
 }
 
-// worktreeOwners maps worktree folders to the latest run SpaceMan launched there (workspace ownership, SM-REPO-003).
-func (svc *Service) worktreeOwners(ctx context.Context, spaceID string, folders []string) map[string]string {
-	owners := map[string]string{}
+// worktreeOwners maps the reported worktrees to the latest run launched in each.
+func (svc *Service) worktreeOwners(ctx context.Context, spaceID string, folders []string) (map[worktreeKey]fleet.WorktreeOwner, error) {
 	runs, err := svc.fleet.WorktreeOwners(ctx, spaceID, folders)
 	if err != nil {
-		return owners
+		return nil, err
 	}
-	// The runs are newest first: the first run seen for a folder is its latest owner.
+	owners := map[worktreeKey]fleet.WorktreeOwner{}
+	// The runs are newest first: the first run seen for a repository and folder is its latest owner.
 	for _, r := range runs {
-		if w := r.Launch.Worktree; w != nil && w.Branch != "" {
-			p := "worktrees/" + strings.ReplaceAll(w.Branch, "/", "-")
-			if _, ok := owners[p]; !ok {
-				owners[p] = r.ID
-			}
+		k := worktreeKey{strings.Trim(r.Repo, "/"), strings.ReplaceAll(r.Branch, "/", "-")}
+		if _, ok := owners[k]; !ok {
+			owners[k] = r
 		}
 	}
-	return owners
+	return owners, nil
 }
 
-func status(st proto.RepoState, at time.Time, stale bool, owners map[string]string) *Status {
+func status(st proto.RepoState, at time.Time, stale bool, owner func(folder string) string) *Status {
 	s := &Status{State: "missing", Stale: stale, ReportedAt: at, Remote: st.Remote, DefaultHead: st.DefaultHead, TrackingHead: st.Tracking,
 		LastFetchAt: st.LastFetchAt, Branches: []proto.BranchCheck{}, Worktrees: []Worktree{}, Cloned: st.Cloned, Fetched: st.Fetched, Error: st.Error}
 	if st.Present {
@@ -640,8 +658,12 @@ func status(st proto.RepoState, at time.Time, stale bool, owners map[string]stri
 		}
 		s.Unpushed += c.Detached
 		for _, w := range c.Worktrees {
+			runID := ""
+			if folder, ok := strings.CutPrefix(w.Path, "worktrees/"); ok {
+				runID = owner(folder)
+			}
 			s.Worktrees = append(s.Worktrees, Worktree{Path: w.Path, Branch: w.Branch, Head: w.Head, Dirty: w.Dirty, Untracked: w.Untracked,
-				Unpushed: unpushed[w.Branch], RunID: owners[w.Path], Status: w.Status, StatusAt: w.StatusAt, Error: w.Error})
+				Unpushed: unpushed[w.Branch], RunID: runID, Status: w.Status, StatusAt: w.StatusAt, Error: w.Error})
 		}
 	}
 	return s

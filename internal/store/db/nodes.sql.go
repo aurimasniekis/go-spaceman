@@ -1878,11 +1878,14 @@ func (q *Queries) ListUndeliveredCommands(ctx context.Context, nodeID string) ([
 }
 
 const listWorktreeOwnerRuns = `-- name: ListWorktreeOwnerRuns :many
-SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked, inquiry_settings FROM runs WHERE id IN (
+SELECT id, role, observed, created_at, started_at, observed_at, ended_at,
+  CAST(COALESCE(json_extract(launch_json, '$.worktree.repo'), '') AS TEXT) AS worktree_repo,
+  CAST(COALESCE(json_extract(launch_json, '$.worktree.branch'), '') AS TEXT) AS worktree_branch
+FROM runs WHERE id IN (
   SELECT substr(max(printf('%020d', o.created_at) || o.id), 21) FROM runs o
-  WHERE o.space_id = ?1 AND json_extract(o.launch_json, '$.worktree.branch') != ''
-    AND replace(json_extract(o.launch_json, '$.worktree.branch'), '/', '-') IN (SELECT value FROM json_each(?2))
-  GROUP BY json_extract(o.launch_json, '$.worktree.repo'), replace(json_extract(o.launch_json, '$.worktree.branch'), '/', '-')
+  WHERE o.space_id = ?1 AND CASE WHEN json_valid(o.launch_json) THEN json_extract(o.launch_json, '$.worktree.branch') END != ''
+    AND replace(CASE WHEN json_valid(o.launch_json) THEN json_extract(o.launch_json, '$.worktree.branch') END, '/', '-') IN (SELECT value FROM json_each(?2))
+  GROUP BY CASE WHEN json_valid(o.launch_json) THEN json_extract(o.launch_json, '$.worktree.repo') END, replace(CASE WHEN json_valid(o.launch_json) THEN json_extract(o.launch_json, '$.worktree.branch') END, '/', '-')
 )
 ORDER BY created_at DESC, id DESC
 `
@@ -1892,67 +1895,41 @@ type ListWorktreeOwnerRunsParams struct {
 	Folders interface{}
 }
 
+type ListWorktreeOwnerRunsRow struct {
+	ID             string
+	Role           string
+	Observed       string
+	CreatedAt      int64
+	StartedAt      sql.NullInt64
+	ObservedAt     sql.NullInt64
+	EndedAt        sql.NullInt64
+	WorktreeRepo   string
+	WorktreeBranch string
+}
+
 // The latest run of a space per worktree repository and folder, newest first, for the folders in the JSON array: who
 // owns a folder, however old the run (the folder is the branch with "-" for "/", as the node names it). The result is
-// bounded by the folders asked for; an existing index on space_id serves the pass over the space's runs.
-func (q *Queries) ListWorktreeOwnerRuns(ctx context.Context, arg ListWorktreeOwnerRunsParams) ([]Run, error) {
+// bounded by the folders asked for. ix_runs_worktree (0102) serves the search, so the launch data of the space's other
+// runs is not read; its expressions must stay those of the subquery.
+func (q *Queries) ListWorktreeOwnerRuns(ctx context.Context, arg ListWorktreeOwnerRunsParams) ([]ListWorktreeOwnerRunsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listWorktreeOwnerRuns, arg.SpaceID, arg.Folders)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Run{}
+	items := []ListWorktreeOwnerRunsRow{}
 	for rows.Next() {
-		var i Run
+		var i ListWorktreeOwnerRunsRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.SpaceID,
-			&i.NodeID,
-			&i.Generation,
-			&i.Kind,
 			&i.Role,
-			&i.Harness,
-			&i.InstanceID,
-			&i.SessionID,
-			&i.Desired,
 			&i.Observed,
-			&i.TerminalID,
-			&i.CoreID,
-			&i.Identity,
-			&i.Pid,
-			&i.ExitCode,
-			&i.EndReason,
-			&i.Error,
-			&i.Status,
-			&i.StatusKind,
-			&i.Turn,
-			&i.Adopted,
-			&i.LaunchJson,
-			&i.ManifestJson,
-			&i.Version,
 			&i.CreatedAt,
-			&i.CreatedBy,
 			&i.StartedAt,
-			&i.EndedAt,
 			&i.ObservedAt,
-			&i.UpdatedAt,
-			&i.RecordingDeletedAt,
-			&i.TerminalCols,
-			&i.TerminalRows,
-			&i.HarnessVersion,
-			&i.HarnessRequested,
-			&i.HarnessFallback,
-			&i.LimitKind,
-			&i.LimitResetsAt,
-			&i.LimitSince,
-			&i.Failure,
-			&i.FailureAt,
-			&i.FailureSince,
-			&i.FailureRetries,
-			&i.TurnEndedAt,
-			&i.AccountRefused,
-			&i.Worked,
-			&i.InquirySettings,
+			&i.EndedAt,
+			&i.WorktreeRepo,
+			&i.WorktreeBranch,
 		); err != nil {
 			return nil, err
 		}
