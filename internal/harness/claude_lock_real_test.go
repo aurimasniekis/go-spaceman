@@ -15,6 +15,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"math/big"
 	"net"
@@ -442,6 +443,9 @@ type lockRun struct {
 	orgFile    bool   // the config dir holds remote-settings.json
 	debug      string // the --debug-file log, written when the organisation's settings are probed
 	mcpLogs    bool   // Claude Code wrote MCP logs under HOME/.cache, outside the config dir
+	// tmpFolder: Claude Code made a folder for the working folder in /tmp; tmpFiles are the files in it.
+	tmpFolder bool
+	tmpFiles  []string
 }
 
 // sent is every request body as one string.
@@ -758,6 +762,17 @@ func startLockRun(t *testing.T, claude string, v lockVariant) *lockRun {
 	r.orgFile = err == nil
 	mcpLogs, _ := filepath.Glob(filepath.Join(home, ".cache", "claude-cli-nodejs", "*"))
 	r.mcpLogs = len(mcpLogs) > 0
+	tmp := filepath.Join("/tmp", "claude-"+strconv.Itoa(os.Getuid()), regexp.MustCompile(`[^A-Za-z0-9]`).ReplaceAllString(work, "-"))
+	_ = filepath.WalkDir(tmp, func(p string, d fs.DirEntry, err error) error {
+		if err == nil {
+			r.tmpFolder = true
+			if !d.IsDir() {
+				r.tmpFiles = append(r.tmpFiles, p)
+			}
+		}
+		return nil
+	})
+	t.Cleanup(func() { _ = os.RemoveAll(tmp) })
 	dbg, _ := os.ReadFile(filepath.Join(cfg, "debug.log"))
 	r.debug = string(dbg)
 	b, _ := os.ReadFile(mcpLog)
@@ -1010,6 +1025,10 @@ func checkLockRun(t *testing.T, r *lockRun, c lockCase) {
 	}
 	if !r.mcpLogs {
 		t.Error("no MCP log under HOME/.cache: the contract's retention note is out of date")
+	}
+	// The temporary folder is outside what is deleted with an inquiry, so no file, and so no text of it, may be there.
+	if v.printMode && !c.attached && (!r.tmpFolder || len(r.tmpFiles) > 0) {
+		t.Errorf("temporary folder made %t, files %v: the contract's retention note is out of date", r.tmpFolder, r.tmpFiles)
 	}
 	if !strings.Contains(context, "# Environment") || strings.Contains(context, "Scratchpad directory") == v.printMode {
 		t.Errorf("injected context differs: %q", seen)
