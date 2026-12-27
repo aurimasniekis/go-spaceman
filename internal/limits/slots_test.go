@@ -411,6 +411,26 @@ func TestSlotViews(t *testing.T) {
 	}
 }
 
+// A launch that uses the hold and leaves the request (control still waits) wakes the job: a second free slot is held at
+// once, not at the minute pass.
+func TestSlotUsedKeepsTheRequestAndWakes(t *testing.T) {
+	f := newSlotFx(t)
+	a := []string{f.run("spc_a", "worker"), f.run("spc_a", "worker"), f.run("spc_a", "worker"), f.run("spc_a", "worker")}
+	f.refusedFor("spc_b")
+	f.endRun(a[0])
+	f.endRun(a[1])
+	f.pass()
+	f.places("-", "held control", "-")
+	f.clk.Advance(time.Second)
+	must(t, f.launch(admin, "spc_b"))
+	f.places("-", "waits control", "-")
+	if next, err := f.svc.NextSlots(f.ctx); err != nil || next.After(f.clk.Now()) {
+		t.Fatalf("next pass at %v, now %v: %v", next, f.clk.Now(), err)
+	}
+	f.pass()
+	f.places("-", "held control", "-")
+}
+
 // A request nothing came of ends after 24 hours, and control is told.
 func TestSlotRequestExpires(t *testing.T) {
 	f := newSlotFx(t)

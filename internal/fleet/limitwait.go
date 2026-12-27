@@ -999,7 +999,11 @@ func (svc *Service) wakeWaits(ctx context.Context, spaceIDs []string, reason str
 	for _, id := range spaceIDs {
 		rows, err := svc.s.R().ListDeferredLimitWaits(ctx, db.ListDeferredLimitWaitsParams{SpaceID: id, LastError: reason, ResumeAt: svc.now().UnixMicro(),
 			Limit: limitWaitBatch})
-		if err != nil || len(rows) == 0 {
+		if err != nil {
+			continue
+		}
+		rows = append(rows, svc.unplacedWaits(ctx, id, reason)...)
+		if len(rows) == 0 {
 			continue
 		}
 		err = svc.s.W().TxNamed(ctx, "fleet.limit_wait_wake", func(tx *store.Tx) error {
@@ -1008,10 +1012,10 @@ func (svc *Service) wakeWaits(ctx context.Context, spaceIDs []string, reason str
 				if err != nil {
 					return err
 				}
-				if cur.State != WaitWaiting || cur.LastError != reason || cur.ResumeAt <= tx.NowMicros() {
+				if cur.State != WaitWaiting || cur.LastError != w.LastError || cur.ResumeAt <= tx.NowMicros() {
 					continue
 				}
-				if err := svc.deferWaitTx(ctx, tx, cur, tx.Now, reason); err != nil {
+				if err := svc.deferWaitTx(ctx, tx, cur, tx.Now, cur.LastError); err != nil {
 					return err
 				}
 			}
@@ -1026,6 +1030,24 @@ func (svc *Service) wakeWaits(ctx context.Context, spaceIDs []string, reason str
 	if woke {
 		svc.wakeDeadlines()
 	}
+}
+
+// unplacedWaits are the parked runs of a space that wait for a worker slot although the space has no place for one any
+// more (it ran out while the space was paused or its node away, ADR-0131): when that cause goes, nothing else would wake
+// them before their next retry.
+func (svc *Service) unplacedWaits(ctx context.Context, spaceID, gone string) []db.LimitWait {
+	if gone != WaitSpacePaused && gone != WaitNodeOffline && gone != WaitNodeDraining {
+		return nil
+	}
+	if _, err := svc.s.R().GetNodeSlotRequest(ctx, spaceID); !errors.Is(err, sql.ErrNoRows) {
+		return nil // the deal wakes them when a slot is held
+	}
+	rows, err := svc.s.R().ListDeferredLimitWaits(ctx, db.ListDeferredLimitWaitsParams{SpaceID: spaceID, LastError: WaitNodeFull,
+		ResumeAt: svc.now().UnixMicro(), Limit: limitWaitBatch})
+	if err != nil {
+		return nil
+	}
+	return rows
 }
 
 // wakeWaitsOnNode is called after a node's hello granted its leases: waits put off because the node was away resume now.
