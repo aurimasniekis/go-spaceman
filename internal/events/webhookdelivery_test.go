@@ -471,6 +471,72 @@ func TestWebhookSubjectChangedWhileWaiting(t *testing.T) {
 	f.noTrace(a)
 }
 
+// leftover puts an open quarantine entry of the subscription on the event of the message, as an earlier attempt that
+// did not finish would have left it. It returns the entry's ID.
+func (f *fx) leftover(s *Subscription, messageID string) string {
+	f.t.Helper()
+	var eventID string
+	must(f.t, f.s.ReadDB().QueryRowContext(f.ctx, "SELECT id FROM webhook_deliveries WHERE message_id = ?", messageID).Scan(&eventID))
+	const id = "qrn_leftover"
+	f.exec(`INSERT INTO event_quarantine (id, subscription_id, event_id, subject, type, source, event_time, content_type, payload, error, created_at, depth)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, s.ID, eventID, "evt.gitlab.shared.webhook.merge_request.open",
+		"gitlab.webhook.merge_request.open.v1", "gitlab", 0, "application/json", []byte("{}"), "left by an earlier attempt", 0, 0)
+	return id
+}
+
+// quarantineStatus is the status of a quarantine entry.
+func (f *fx) quarantineStatus(id string) string {
+	f.t.Helper()
+	var st string
+	must(f.t, f.s.ReadDB().QueryRowContext(f.ctx, "SELECT status FROM event_quarantine WHERE id = ?", id).Scan(&st))
+	return st
+}
+
+// A delivery closes an open entry of the same event, but a discarded one stays discarded: its operator decided against it.
+func TestWebhookDeliveryKeepsADiscardedEntry(t *testing.T) {
+	f := newWebhookFx(t)
+	src := f.source("shared", "")
+	f.grant(src, "spc_a", "team/")
+	s := f.mustSub("spc_a", "a", src)
+	f.accept(src, headerID("m1"), gitlabEvent(t, src, "team/app", 1, "hello"))
+	id := f.leftover(s, "m1")
+	if _, err := f.svc.ResolveQuarantine(f.ctx, admin, "spc_a", s.ID, id, false); err != nil {
+		t.Fatalf("discard: %v", err)
+	}
+	f.deliver()
+	f.settled(s)
+	f.wantTargets("m1", "a:done")
+	if st := f.quarantineStatus(id); st != "discarded" {
+		t.Fatalf("the discarded entry is %s after the delivery", st)
+	}
+	if n := len(f.items("spc_a")); n != 1 {
+		t.Fatalf("%d items", n)
+	}
+}
+
+// A delivery closes an open entry of the same event as reprocessed, and the change feed tells the subscription changed.
+func TestWebhookDeliveryClosesAnOpenEntry(t *testing.T) {
+	f := newWebhookFx(t)
+	src := f.source("shared", "")
+	f.grant(src, "spc_a", "team/")
+	s := f.mustSub("spc_a", "a", src)
+	f.accept(src, headerID("m1"), gitlabEvent(t, src, "team/app", 1, "hello"))
+	id := f.leftover(s, "m1")
+	changed := func() int {
+		return f.count("SELECT count(*) FROM changes WHERE space_id = 'spc_a' AND resource_type = 'event_subscription' AND resource_id = ? AND action = 'updated'", s.ID)
+	}
+	before := changed()
+	f.deliver()
+	f.settled(s)
+	f.wantTargets("m1", "a:done")
+	if st := f.quarantineStatus(id); st != "reprocessed" {
+		t.Fatalf("the open entry is %s after the delivery", st)
+	}
+	if n := changed() - before; n != 1 {
+		t.Fatalf("%d change records for the closed entry, want 1", n)
+	}
+}
+
 // needs is a definition that accepts no GitLab event, and quotes the upstream project when it refuses one.
 func needs(src *WebhookSource) *template.Definition {
 	return &template.Definition{Subject: "evt.gitlab." + src.SourceKey + ".webhook.>", Title: "GitLab", Body: "{{data | json}}",
