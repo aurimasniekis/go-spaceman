@@ -157,6 +157,27 @@ func TestDiscardStopsItsPrepare(t *testing.T) {
 	}
 }
 
+// A step that is delivered again without an outcome here ran when the agent stopped: it runs again. With an outcome it does
+// not.
+func TestInterruptedRelocationStepRunsAgain(t *testing.T) {
+	e := newDiscardEnv(t)
+	ctx := context.Background()
+	body, _ := json.Marshal(proto.RelocatePreparePayload{RelocationID: discardReloc, Workdir: discardDir})
+	c := proto.Command{CommandID: "cmd_1", Kind: proto.CmdRelocatePrepare, SpaceID: discardSpace, Payload: body}
+	left := filepath.Join(e.space, "left.txt")
+	for i := range 2 {
+		e.a.handleRelocation(ctx, c, false)
+		e.a.bg.Wait()
+		if rep, ok := e.a.j.relocationResult(ctx, "cmd_1"); !ok || !rep.OK {
+			t.Fatalf("round %d: %v %+v", i, ok, rep)
+		}
+		if i == 1 && !has(left) {
+			t.Fatal("a finished step ran again")
+		}
+		writeFile(t, left, "x\n")
+	}
+}
+
 // Deleting a retained copy touches nothing else: the space may be back on this node by then. A copy that was never
 // (completely) moved aside is deleted where it is, except what another relocation is preparing there.
 func TestReleaseDeleteOfRetainedCopy(t *testing.T) {

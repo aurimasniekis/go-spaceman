@@ -682,19 +682,16 @@ func (g *projectGit) exportRepo(ctx context.Context, space, rel, out string) (pr
 	var err error
 	ex := proto.ExportedRepo{Path: rel, Blob: filepath.Base(out), Branch: rc.Branch, Head: rc.Head, Remotes: rc.Remotes, Branches: rc.Branches,
 		Worktrees: []proto.ExportedWorktree{}, Stashes: []proto.ExportedStash{}}
-	var refs []string
-	defer func() {
-		for _, r := range refs {
+	unpin := func() {
+		for _, r := range strings.Fields(g.line(context.WithoutCancel(ctx), dir, "for-each-ref", "--format=%(refname)", exportRefs)) {
 			_, _ = g.run(context.WithoutCancel(ctx), dir, "update-ref", "-d", r)
 		}
-	}()
+	}
+	unpin() // an export that a stop of the agent interrupted left its own
+	defer unpin()
 	pin := func(name, commit string) error {
-		ref := exportRefs + name
-		if _, err := g.run(ctx, dir, "update-ref", ref, commit); err != nil {
-			return err
-		}
-		refs = append(refs, ref)
-		return nil
+		_, err := g.run(ctx, dir, "update-ref", exportRefs+name, commit)
+		return err
 	}
 	if ex.Snapshot, err = g.snapshot(ctx, dir, rc.Head); err != nil {
 		return ex, fmt.Errorf("snapshot the work tree: %w", err)

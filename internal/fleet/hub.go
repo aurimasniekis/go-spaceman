@@ -678,6 +678,9 @@ func (h *Hub) run(ctx context.Context, s *session, ip string) error {
 			return err
 		}
 	}
+	if err := svc.resendRelocationSteps(ctx, s.nodeID); err != nil {
+		s.log.Warn("resend relocation steps", obs.Err(err))
+	}
 	h.spawn(func() { h.dispatchLoop(ctx, s) })
 	h.spawn(func() { h.credentialLoop(ctx, s) })
 	// Relocations waiting for this node resume now (for example after a central restart).

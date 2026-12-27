@@ -462,6 +462,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	// Before central is connected: a program that outlived the agent may wait at a dialog (ADR-0102).
 	a.dialogRestore(ctx)
 	a.sweepKBChecks(ctx)
+	// Files of relocation steps that a stop interrupted: no step runs yet, and one that is sent again starts over.
+	if err := os.RemoveAll(filepath.Join(a.o.DataDir, "relocations")); err != nil {
+		a.log.Warn("remove files of interrupted relocation steps", obs.Err(err))
+	}
 	// Role renames the journal holds open (deferred, failed, or interrupted by a stop) are tried again now that the
 	// journal knows which runs are still alive (ADR-0093).
 	a.goTrack(func() { a.retryRoleRenames(context.WithoutCancel(ctx), "") })

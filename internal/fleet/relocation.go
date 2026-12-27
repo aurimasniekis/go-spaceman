@@ -781,7 +781,7 @@ func (svc *Service) ReleaseRelocationSource(ctx context.Context, actor audit.Act
 		} else if err != nil {
 			return err
 		}
-		if r.State != RelocDone || (r.SourceState != "retained" && r.SourceState != "pending") {
+		if r.State != RelocDone || (r.SourceState != "retained" && r.SourceState != "pending" && r.SourceState != "unreachable") {
 			return apperr.New(apperr.CodePrecondition, "the latest relocation has no retained source folder to release (source %q)", r.SourceState)
 		}
 		return svc.queueSourceDeleteTx(ctx, tx, r, actor)

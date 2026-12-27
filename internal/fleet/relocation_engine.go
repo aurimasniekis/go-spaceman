@@ -945,6 +945,57 @@ func (svc *Service) applyRelease(ctx context.Context, nodeID string, r db.Reloca
 	return err
 }
 
+// resendRelocationSteps makes the steps a connecting node accepted without reporting an outcome deliverable again. An agent
+// that restarted during one runs it again; one that still works on it, or has its outcome, answers accordingly.
+func (svc *Service) resendRelocationSteps(ctx context.Context, nodeID string) error {
+	rows, err := svc.s.ReadDB().QueryContext(ctx, `
+		SELECT c.id FROM relocations r JOIN node_commands c ON c.id IN (r.step_command_id, r.release_command_id)
+		WHERE (r.source_node_id = ?1 OR r.dest_node_id = ?1) AND c.node_id = ?1 AND c.state IN ('accepted', 'duplicate')
+		UNION
+		SELECT c.id FROM relocations r JOIN node_commands c ON c.node_id = r.dest_node_id
+			AND c.idempotency_key >= ?2 || ':' || r.id || ':' AND c.idempotency_key < ?2 || ':' || r.id || ';'
+		WHERE r.dest_node_id = ?1 AND r.state IN ('cancelled', 'failed') AND c.state IN ('accepted', 'duplicate') AND c.reason <> ?3
+			AND json_extract(c.payload_json, '$.action') = ?4`,
+		nodeID, proto.CmdRelocateRelease, discardReported, proto.ReleaseDiscardPrepared)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var cmds []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		cmds = append(cmds, id)
+	}
+	if err := rows.Err(); err != nil || len(cmds) == 0 {
+		return err
+	}
+	return svc.s.W().TxNamed(ctx, "fleet.relocation_resend", func(tx *store.Tx) error {
+		for _, id := range cmds {
+			if _, err := tx.SQL.ExecContext(ctx, `UPDATE node_commands SET state = 'sent' WHERE id = ? AND state IN ('accepted', 'duplicate')`, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// sweepRelocationFiles deletes files of ended relocations that a stop of central left behind. A finished one keeps its
+// export while the source's copy exists.
+func (svc *Service) sweepRelocationFiles(ctx context.Context) {
+	if svc.opts.RelocationsDir == "" {
+		return
+	}
+	ents, _ := os.ReadDir(svc.opts.RelocationsDir)
+	for _, e := range ents {
+		if r, err := svc.s.R().GetRelocation(ctx, e.Name()); err == nil && relocEnded(r.State) && (r.State != RelocDone || r.SourceState == "deleted") {
+			svc.removeRelocationFiles(r.ID)
+		}
+	}
+}
+
 // discardReported marks a discard whose outcome central has (node_commands.reason): it is not sent again.
 const discardReported = "reported"
 
@@ -1005,6 +1056,7 @@ func (svc *Service) retainKick() {
 // RunRelocations resumes relocations in progress after a start and runs the retention timer: one timer for the earliest
 // retained source folder that is due for deletion (SM-ARCH-004).
 func (svc *Service) RunRelocations(ctx context.Context) {
+	svc.sweepRelocationFiles(ctx)
 	if rows, err := svc.s.R().ListActiveRelocations(ctx); err == nil {
 		for _, r := range rows {
 			svc.advanceRelocation(ctx, r.ID)

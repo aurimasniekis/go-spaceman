@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
+	"github.com/aurimasniekis/go-spaceman/internal/store"
 )
 
 // A cancel while the destination never got the prepare removes nothing there: an older folder of the space, which the
@@ -53,6 +54,46 @@ func TestRelocationCancelKeepsOlderDestinationFolder(t *testing.T) {
 			t.Fatalf("the cancel deleted an older folder: %v", err)
 		}
 	}
+}
+
+// A destination that accepted the prepare and restarted before it was done gets it again when it connects.
+func TestRelocationResumesAfterNodeRestart(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	e := newFleetEnv(t)
+	ctx := context.Background()
+	a, b := e.addNode("node-a"), e.addNode("node-b")
+	rs := setupRelocSpace(t, e, a, "node-restart")
+	b.stop()
+	e.pause(rs.sp.ID)
+	if _, err := e.c.Fleet.StartRelocation(ctx, admin, rs.sp.ID, fleet.StartRelocationInput{DestinationNodeID: b.id}); err != nil {
+		t.Fatal(err)
+	}
+	r := e.waitRelocation(rs.sp.ID, fleet.RelocPreparing, fleet.RelocBlocked, fleet.RelocFailed)
+	var cmd string
+	eventually(t, "prepare queued", func() bool {
+		x, _ := e.c.Store.R().GetRelocation(ctx, r.ID)
+		cmd = x.StepCommandID
+		return cmd != ""
+	})
+	if err := e.c.Store.W().TxNamed(ctx, "test.accepted", func(tx *store.Tx) error {
+		_, err := tx.SQL.ExecContext(ctx, `UPDATE node_commands SET state = 'accepted' WHERE id = ?`, cmd)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b.start()
+	if r := e.waitRelocation(rs.sp.ID, fleet.RelocDone, fleet.RelocBlocked, fleet.RelocFailed); r.State != fleet.RelocDone {
+		t.Fatalf("relocation %s: %s", r.State, r.Error)
+	}
+	dest := filepath.Join(b.dir, "spaces", rs.sp.Workdir)
+	if got := git(t, filepath.Join(dest, "app"), "rev-parse", "HEAD"); got != rs.head {
+		t.Fatalf("destination head %s, source %s", got, rs.head)
+	}
+	// The marker of the prepared copy goes when the node gets the lease: from then on it is the only copy.
+	eventually(t, "marker removed", func() bool { _, err := os.Stat(filepath.Join(dest, ".spaceman-relocation")); return os.IsNotExist(err) })
 }
 
 // A move that exports work and fails to prepare can be retried until it finishes, and cancelled at any step without

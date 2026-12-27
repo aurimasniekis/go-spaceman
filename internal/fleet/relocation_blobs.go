@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,7 +17,7 @@ import (
 // Relocation files on central (ADR-0037): <data>/relocations/<relocation id>/<name>. The source uploads exported state
 // while the relocation is exporting; central generates memory bundles before preparing; the destination reads both
 // while it prepares. A file is complete only once its size and SHA-256 match (a sidecar <name>.sha256 records the
-// digest); a partial upload is <name>.part and resumes at its current size.
+// digest); a partial upload is <name>.part. A chunk at offset 0 starts the file over.
 
 func fileDigest(path string) (int64, string, error) {
 	f, err := os.Open(path) //nolint:gosec // central's own relocation folder; names are validated
@@ -65,6 +66,15 @@ func (svc *Service) relocationUpload(ctx context.Context, nodeID string, up prot
 	}
 	final := filepath.Join(dir, up.Name)
 	part := final + ".part"
+	if up.Offset == 0 {
+		// A node starts every file at 0 and goes on from central's answer, so this is a new attempt: the node restarted
+		// during the export and made the file again, with other contents. Nothing of the earlier one is kept.
+		for _, old := range []string{final, final + ".sha256", part} {
+			if err := os.Remove(old); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return fail("central could not store the file")
+			}
+		}
+	}
 	if fi, err := os.Stat(final); err == nil {
 		ack.Next, ack.Done = fi.Size(), true
 		return ack

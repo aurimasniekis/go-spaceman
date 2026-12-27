@@ -156,7 +156,7 @@ export function RelocationCard({ spaceId, canMove }: { spaceId: string; canMove:
               )}
               {r.state === 'blocked' && <Button size="xs" variant="default" onClick={() => void act('retry')}>Retry</Button>}
               {active && r.state !== 'finalizing' && <Button size="xs" variant="default" color="owlRed" onClick={() => void act('cancel')}>Cancel</Button>}
-              {r.state === 'done' && (r.source_state === 'retained' || r.source_state === 'pending') && (
+              {r.state === 'done' && ['retained', 'pending', 'unreachable'].includes(r.source_state ?? '') && (
                 <Button size="xs" variant="default" onClick={() => void act('release')}>Delete the retained source folder</Button>
               )}
             </Group>

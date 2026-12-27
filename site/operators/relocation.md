@@ -124,7 +124,8 @@ Use **Run precheck** in the dialog (or `precheck: true`) to see the inspection b
 nothing.
 
 A relocation is resumable. If central restarts, or a node disconnects in the middle, the relocation continues from where
-the database says it is once the nodes reconnect. A step that failed (for example a clone the destination's Git
+the database says it is once the nodes reconnect; a step that a node was in when its agent restarted runs again there, from
+the start. A step that failed (for example a clone the destination's Git
 credentials cannot read) leaves the relocation **blocked** with the reason; fix it and **Retry**, or **Cancel**. A cancelled
 relocation leaves the space on its source, paused, and the destination discards what it prepared for this relocation, and
 nothing else: an older folder of the space stays. A node agent before v0.1.34 can't tell the two apart, so it refuses and
