@@ -24,6 +24,8 @@ const LIMITS: { key: keyof InquiryLimits; label: string; description?: string }[
   { key: 'read_bytes', label: 'Bytes read per inquiry' },
 ]
 
+const rank = (l: Level) => Object.keys(LEVELS).indexOf(l)
+
 const lines = (s: string) => s.split('\n').map((l) => l.trim()).filter(Boolean)
 
 /** A list of entries, one per line. The text is kept as typed; the entries are what is saved. */
@@ -53,8 +55,7 @@ export function InquirySettingsPage({ spaceId }: { spaceId: string }) {
         </Stack>
       </Alert>
       {settings.data && repos.data && (
-        // Keyed by the version: a save, or somebody else's change that was read again, starts the form anew.
-        <Form key={settings.data.version} spaceId={spaceId} saved={settings.data} repos={repos.data.items} spaceName={space.data?.name ?? ''} />
+        <Form key={spaceId} spaceId={spaceId} saved={settings.data} repos={repos.data.items} spaceName={space.data?.name ?? ''} />
       )}
       <InquiryAccount spaceId={spaceId} />
     </Stack>
@@ -63,22 +64,41 @@ export function InquirySettingsPage({ spaceId }: { spaceId: string }) {
 
 function Form({ spaceId, saved, repos, spaceName }: { spaceId: string; saved: InquirySettings; repos: Repository[]; spaceName: string }) {
   const qc = useQueryClient()
-  const [s, setS] = useState(saved)
+  // The form edits a copy of the settings as they were read (base). Newer ones replace an untouched copy at once, and a
+  // changed one only when asked to: somebody else's save doesn't drop what is typed here. revision remounts the fields.
+  const [{ base, s, revision }, setForm] = useState({ base: saved, s: saved, revision: 0 })
+  const load = (next: InquirySettings) => setForm((cur) => ({ base: next, s: next, revision: cur.revision + 1 }))
+  const stale = saved.version !== base.version
+  if (stale && JSON.stringify(s) === JSON.stringify(base)) load(saved)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const set = <K extends keyof InquirySettings>(k: K, v: InquirySettings[K]) => setS((cur) => ({ ...cur, [k]: v }))
+  const set = <K extends keyof InquirySettings>(k: K, v: InquirySettings[K]) => setForm((cur) => ({ ...cur, s: { ...cur.s, [k]: v } }))
 
-  // A further denied path closes every held answer of the space: it may be in any repository (ADR-0130).
+  // What saving closes (ADR-0130). Turning inquiries off and a further denied path close every held answer; a lower
+  // level those above it; a repository that is removed, moved to another branch or read with a listed path less closes
+  // those that could read it, which only central knows.
+  const off = saved.enabled && !s.enabled
   const denies = s.denied_paths.some((p) => !saved.denied_paths.includes(p))
+  const narrows = saved.repositories.some((c) => !s.repositories.some((n) => n.repository_id === c.repository_id && n.branch === c.branch &&
+    (c.summary_paths ?? []).every((p) => (n.summary_paths ?? []).includes(p))))
+  const lowers = rank(s.max_level) < rank(saved.max_level)
+  const closes = off || denies || narrows || lowers
   const held = useQuery({
     queryKey: keys.inquiryList(spaceId, 'awaiting_review'),
-    enabled: denies,
+    enabled: closes,
     staleTime: 0,
     refetchInterval: 10_000,
     queryFn: async ({ signal }) => unwrap(await api.GET('/spaces/{space_id}/inquiries', {
       params: { path: { space_id: spaceId }, query: { state: 'awaiting_review', limit: 100 } }, signal })),
   })
-  const heldCount = held.data ? `${held.data.items.length}${held.data.next_cursor ? ' or more' : ''}` : ''
+  const every = off || denies
+  const affected = held.data?.items.filter((i) => every || narrows || rank(i.effective_level) > rank(s.max_level)).length ?? 0
+  const more = !!held.data?.next_cursor
+  const answers = `${affected}${more ? ' or more' : ''} held ${affected === 1 && !more ? 'answer' : 'answers'}`
+  const why = off ? 'turning inquiries off ends every unfinished one.'
+    : denies ? 'a denied path may be in any repository, so none of them is released after that. Running inquiries end too.'
+    : narrows ? 'only those that could read what you remove. Running inquiries end too.'
+    : 'those above the new level. Running ones above it end too.'
 
   const named = spaceName === '' || s.public_names.some((n) => n.toLowerCase() === spaceName.toLowerCase())
   const gone = s.repositories.filter((r) => !repos.some((x) => x.id === r.repository_id))
@@ -92,6 +112,7 @@ function Form({ spaceId, saved, repos, spaceName }: { spaceId: string; saved: In
       const next = unwrap(await api.PUT('/spaces/{space_id}/inquiry-settings', {
         params: { path: { space_id: spaceId }, header: { 'If-Match': ifMatch(version) } },
         body: { ...body, repositories: body.repositories.filter((r) => repos.some((x) => x.id === r.repository_id)) } }))
+      load(next)
       qc.setQueryData(keys.inquirySettings(spaceId), next)
       void qc.invalidateQueries({ queryKey: keys.inquiries(spaceId) })
       void qc.invalidateQueries({ queryKey: keys.human(spaceId) })
@@ -105,7 +126,13 @@ function Form({ spaceId, saved, repos, spaceName }: { spaceId: string; saved: In
 
   return (
     <form onSubmit={(e) => { e.preventDefault(); void save() }} aria-label="Inquiry settings">
-      <Stack gap="md">
+      <Stack gap="md" key={revision}>
+        {stale && (
+          <Alert color="owlYellow" icon={<IconInfoCircle size={16} />} role="status" title="Somebody else saved these settings">
+            What you typed is kept, but saving it is refused.{' '}
+            <Button size="compact-sm" variant="default" onClick={() => load(saved)}>Load theirs and drop mine</Button>
+          </Alert>
+        )}
         <Card withBorder>
           <Stack gap="sm">
             <Switch label="Inquiries are on" checked={s.enabled} onChange={(e) => set('enabled', e.currentTarget.checked)}
@@ -160,13 +187,6 @@ function Form({ spaceId, saved, repos, spaceName }: { spaceId: string; saved: In
         <Card withBorder>
           <Stack gap="sm">
             <LinesField label="Denied paths" description="Never readable, at any level. One per line" value={s.denied_paths} onChange={(v) => set('denied_paths', v)} />
-            {denies && held.data && held.data.items.length > 0 && (
-              <Alert color="owlYellow" icon={<IconInfoCircle size={16} />} role="status">
-                Saving closes {heldCount} held {held.data.items.length === 1 && !held.data.next_cursor ? 'answer' : 'answers'}: a denied path may be in any repository, so
-                none of them is released after that. Running inquiries end too.
-              </Alert>
-            )}
-            {denies && held.data && held.data.items.length === 0 && <Text size="sm" c="dimmed">No held answer is closed by this. Running inquiries end.</Text>}
             <LinesField label="Public names" description="Real names that don't hold an answer, such as the space's or a repository's. One per line" value={s.public_names} onChange={(v) => set('public_names', v)} />
             {!named && (
               <Alert color="owlYellow" icon={<IconInfoCircle size={16} />}>
@@ -188,6 +208,11 @@ function Form({ spaceId, saved, repos, spaceName }: { spaceId: string; saved: In
             ))}
           </SimpleGrid>
         </Card>
+        {closes && held.data && (affected > 0 ? (
+          <Alert color="owlYellow" icon={<IconInfoCircle size={16} />} role="status">
+            Saving closes {narrows && !every ? 'up to ' : ''}{answers}: {why}
+          </Alert>
+        ) : <Text size="sm" c="dimmed">No held answer is closed by this. {every || narrows ? 'Running inquiries end.' : 'Running ones above the new level end.'}</Text>)}
         {error && <Alert color="owlRed" icon={<IconAlertTriangle size={16} />} role="alert" title="Not saved">{error}</Alert>}
         <Group justify="flex-end"><Button type="submit" loading={busy}>Save settings</Button></Group>
       </Stack>
