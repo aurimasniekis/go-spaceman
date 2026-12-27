@@ -64,6 +64,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   crashed without recording a node's disconnect, its runs kept their last state until the stale-run sweep ended them, and
   for good where it can't. They are now marked unknown when the node has not connected within
   `nodes.offline_event_grace` of central's start, as after a disconnect. Upgrade central.
+- **The input hold after a node agent restart.** Messages now arrive soon after the hold ends: central no longer counts
+  its refusals as failed deliveries. When the hold ends because the screen could not be read, the run's audit trail says
+  so. If the agent can't list its runs at start, each is still held until its screen was read. Upgrade central and the
+  node agents.
 - **Control keeps its conversation through outages during a long turn.** A conversation that was resumed twice without
   finishing a turn started afresh, also when the resumed runs were only cut off with their node. Resumes that ended as
   lost, by an agent restart, by a planned restart or by the lease guard no longer count towards that bound; the restart

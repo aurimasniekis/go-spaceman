@@ -214,6 +214,8 @@ type Agent struct {
 	renameMu sync.Mutex
 	// reloc tracks relocation steps and transfers (ADR-0037).
 	reloc relocState
+	// dialogList stands in for the journal's list of live runs in dialogRestore (tests).
+	dialogList func(context.Context, bool) ([]runRow, error)
 	// guardEnds are the lease guard ends already logged (noteGuardEnd), guarded by mu.
 	guardEnds map[string]bool
 	// guardLocks serialize each space's lease guard between launches and retirement (ADR-0043), by space ID.

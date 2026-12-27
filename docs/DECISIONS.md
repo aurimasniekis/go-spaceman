@@ -8192,6 +8192,9 @@
        and `detected_at`; and, after the commit, a notification to the operators and to control (not to control about
        its own run) with the excerpt, deduplicated per occurrence. The event carries no screen text: a subscriber
        looks the occurrence up by `dialog_id` (the notice and the run's `run_dialogs` row; an API list is a follow-up).
+     - `cleared` with signal `screen_unreadable` (amended 2026-12-27) clears nothing: the node gave up reading the screen
+       of a run it found at its start and holds its safe input no longer. Audit `run.dialog_unread`. Earlier centrals
+       find no dialog to clear.
      - `cleared`: audit `run.dialog_cleared`, `run_dialogs.cleared_at`, and `evt.spaceman.fleet.run.dialog_cleared`.
   9. **The excerpt** is the dialog's last 20 lines, at most 2 KiB, with the run's secret values (its secret env and run
      token, known to the agent process that launched it) and token-shaped strings masked. The secret values are kept in

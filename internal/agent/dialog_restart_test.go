@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/clock"
+	"github.com/aurimasniekis/go-spaceman/internal/harness"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/runner"
@@ -114,7 +116,7 @@ func TestDialogRestartDialogOpenedWhileDown(t *testing.T) {
 			e.stop()
 			e.f.SetScreen(e.term, fixture(t, "claude-unknown.txt"))
 			e.restart(500 * time.Millisecond)
-			if got := e.input(false); !strings.Contains(got, proto.RefusedBusy) {
+			if got := e.input(false); !strings.Contains(got, proto.RefusedUnread) {
 				t.Fatalf("safe input before the first read: %s", got)
 			}
 			waitFor(t, "flagged", func() bool { return e.a.dialogBlocked(e.run) })
@@ -190,12 +192,113 @@ func TestDialogRestartFailingReadEndsTheHold(t *testing.T) {
 	e := newDialogEnv(t, nil)
 	e.report("idle")
 	e.restart(100*time.Millisecond, func(a *Agent) { a.o.Runner = noScreen{e.f} })
-	if got := e.input(false); !strings.Contains(got, proto.RefusedBusy) {
+	if got := e.input(false); !strings.Contains(got, proto.RefusedUnread) {
 		t.Fatalf("safe input before the first read: %s", got)
 	}
 	waitFor(t, "hold ended", func() bool { return !e.a.dialogUnread(e.run) })
 	if got := e.input(false); !strings.HasPrefix(got, proto.AckAccepted) {
 		t.Fatalf("input after the hold: %s", got)
+	}
+	// Central is told that nobody has seen that screen.
+	waitFor(t, "central told", func() bool { return len(e.dialogs()) == 1 })
+	if d := e.dialogs()[0]; d.Outcome != proto.DialogCleared || d.Signal != proto.DialogSignalUnreadable || !d.Valid() {
+		t.Fatalf("told %+v", d)
+	}
+}
+
+// unreachableScreen is a runner whose core is away when a screen is read.
+type unreachableScreen struct {
+	*rt.Fake
+	reads *atomic.Int32
+}
+
+func (u unreachableScreen) ReadScreen(context.Context, string) (string, error) {
+	u.reads.Add(1)
+	return "", runner.ErrUnavailable
+}
+
+// While the core is away nothing can be typed either, so its failed reads do not count against the hold.
+func TestDialogRestartUnreachableCoreKeepsTheHold(t *testing.T) {
+	e := newDialogEnv(t, nil)
+	e.report("idle")
+	reads := &atomic.Int32{}
+	e.restart(20*time.Millisecond, func(a *Agent) { a.o.Runner = unreachableScreen{e.f, reads} })
+	waitFor(t, "more reads than the limit", func() bool { return reads.Load() > 2*dialogFirstReadTries })
+	if got := e.input(false); !strings.Contains(got, proto.RefusedUnread) {
+		t.Fatalf("safe input with the core away: %s", got)
+	}
+}
+
+// A takeover does not end the hold: nothing has read the screen when the operator releases it.
+func TestDialogRestartTakeoverKeepsTheHold(t *testing.T) {
+	e := newDialogEnv(t, nil)
+	e.report("idle")
+	e.restart(200*time.Millisecond, func(a *Agent) { a.takeovers = map[string]*takeover{e.run: {runID: e.run}} })
+	time.Sleep(time.Second) // several reads' time
+	if !e.a.dialogUnread(e.run) {
+		t.Fatal("the hold ended while the terminal was taken over")
+	}
+	e.a.mu.Lock()
+	delete(e.a.takeovers, e.run)
+	e.a.mu.Unlock()
+	waitFor(t, "read after the takeover", func() bool { return !e.a.dialogUnread(e.run) })
+}
+
+// A program that reports it is working shows no dialog: that ends the hold without reading the screen.
+func TestDialogRestartWorkingProgramEndsTheHold(t *testing.T) {
+	e := newDialogEnv(t, nil)
+	e.report("working")
+	e.restart(100*time.Millisecond, func(a *Agent) { a.o.Runner = noScreen{e.f} })
+	waitFor(t, "hold ended", func() bool { return !e.a.dialogUnread(e.run) })
+	if d := e.dialogs(); len(d) != 0 {
+		t.Fatalf("the screen was given up on, not the program trusted: %+v", d)
+	}
+}
+
+// The start's recorder may have armed a run's timer with a context that ends with that recorder: the restore arms its
+// own.
+func TestDialogRestoreReplacesAnEarlierTimer(t *testing.T) {
+	e := newDialogEnv(t, nil)
+	e.report("idle")
+	e.f.SetScreen(e.term, fixture(t, "claude-2.1.328-main-idle.txt"))
+	dialogQuiet = 200 * time.Millisecond
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	e.a.dialogForget(e.run)
+	e.a.dialogOutput(gone, e.run)
+	e.a.dialogRestore(context.Background())
+	waitFor(t, "read", func() bool { return !e.a.dialogUnread(e.run) })
+}
+
+// A run this process launched is not held, whatever its watch said before.
+func TestDialogLaunchIsNotHeld(t *testing.T) {
+	e := newDialogEnv(t, nil)
+	e.a.dlg.mu.Lock()
+	e.a.dlg.watchLocked(e.run).unread = true
+	e.a.dlg.mu.Unlock()
+	if err := e.a.saveDialogLaunch(e.run, "claude-code", "2.1.328", nil, harness.Launch{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if e.a.dialogUnread(e.run) {
+		t.Fatal("a launched run is held")
+	}
+}
+
+// A journal that cannot list the live runs at start still holds safe input to each until its screen was read.
+func TestDialogRestartUnlistedRunsAreHeld(t *testing.T) {
+	e := newDialogEnv(t, nil)
+	e.report("idle")
+	e.stop()
+	e.f.SetScreen(e.term, fixture(t, "claude-unknown.txt"))
+	e.restart(300*time.Millisecond, func(a *Agent) {
+		a.dialogList = func(context.Context, bool) ([]runRow, error) { return nil, errors.New("disk I/O error") }
+	})
+	if got := e.input(false); !strings.Contains(got, proto.RefusedUnread) {
+		t.Fatalf("safe input before the screen was read: %s", got)
+	}
+	waitFor(t, "flagged", func() bool { return e.a.dialogBlocked(e.run) })
+	if in := e.f.Inputs(e.term); len(in) != 0 {
+		t.Fatalf("safe input reached the dialog: %v", in)
 	}
 }
 
@@ -215,7 +318,7 @@ func TestDialogRestartHangingReadEndsTheHold(t *testing.T) {
 	e := newDialogEnv(t, nil)
 	e.report("idle")
 	e.restart(100*time.Millisecond, func(a *Agent) { a.o.Runner = hungScreen{e.f} })
-	if got := e.input(false); !strings.Contains(got, proto.RefusedBusy) {
+	if got := e.input(false); !strings.Contains(got, proto.RefusedUnread) {
 		t.Fatalf("safe input before the first read: %s", got)
 	}
 	waitFor(t, "hold ended", func() bool { return !e.a.dialogUnread(e.run) })
