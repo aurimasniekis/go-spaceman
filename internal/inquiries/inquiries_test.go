@@ -446,7 +446,8 @@ func TestRateAndQueueLimits(t *testing.T) {
 	}
 }
 
-// A refusal by a count over time says when that count makes room, and no other refusal says a time.
+// A refusal by a count over time says when that count makes room, rounded up to a mark that shows no inquiry's moment.
+// No other refusal says a time.
 func TestRetryAfter(t *testing.T) {
 	t.Parallel()
 	refused := func(f *fx, a inquiries.Asker, want time.Duration) {
@@ -457,28 +458,40 @@ func TestRetryAfter(t *testing.T) {
 			f.t.Fatalf("got %v (retry after %v), want rate_limited after %v", err, e.RetryAfter, want)
 		}
 	}
+	at := func(day, hour, minute int) time.Time { return time.Date(2026, 11, day, hour, minute, 0, 0, time.UTC) }
+	hourly := func(l *inquiries.Limits, n int64) { l.HourlyToken = n }
+	daily := func(l *inquiries.Limits, n int64) { l.Daily = n }
 	for _, tc := range []struct {
-		name   string
-		limit  func(*inquiries.Limits, int64)
-		window time.Duration
+		name  string
+		limit func(*inquiries.Limits, int64)
+		// The two inquiries are asked at first and second; each leaves the count a window later.
+		first, second time.Time
+		window        time.Duration
+		// The marks said for the first and for the second.
+		markFirst, markSecond time.Time
 	}{
-		{"hourly per token", func(l *inquiries.Limits, n int64) { l.HourlyToken = n }, time.Hour},
-		{"daily per space", func(l *inquiries.Limits, n int64) { l.Daily = n }, 24 * time.Hour},
+		{"hourly per token", hourly, at(3, 9, 3), at(3, 9, 13), time.Hour, at(3, 10, 10), at(3, 10, 20)},
+		{"daily per space", daily, at(3, 9, 3), at(3, 10, 13), 24 * time.Hour, at(4, 10, 0), at(4, 11, 0)},
+		{"hourly, leaving on a mark", hourly, at(3, 9, 0), at(3, 9, 10), time.Hour, at(3, 10, 10), at(3, 10, 20)},
+		{"daily, leaving on a mark", daily, at(3, 9, 0), at(3, 10, 0), 24 * time.Hour, at(4, 10, 0), at(4, 11, 0)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newFx(t)
 			f.configure(space, func(s *inquiries.Settings) { tc.limit(&s.Limits, 2) })
+			to := func(when time.Time) { f.clk.Advance(when.Sub(f.clk.Now())) }
+			to(tc.first)
 			f.ask(alice, "1")
-			f.clk.Advance(10 * time.Minute)
+			to(tc.second)
 			f.ask(alice, "2")
 			f.clk.Advance(5 * time.Minute)
-			refused(f, alice, tc.window-15*time.Minute) // until the oldest leaves
+			refused(f, alice, tc.markFirst.Sub(f.clk.Now()))
 			// With the limit lowered, both have to leave.
 			f.configure(space, func(s *inquiries.Settings) { tc.limit(&s.Limits, 1) })
-			refused(f, alice, tc.window-5*time.Minute)
-			f.clk.Advance(tc.window - 5*time.Minute - time.Millisecond)
-			refused(f, alice, time.Second) // never less than a second
+			refused(f, alice, tc.markSecond.Sub(f.clk.Now()))
+			to(tc.second.Add(tc.window - time.Millisecond))
+			refused(f, alice, tc.markSecond.Sub(f.clk.Now()))
+			// The count itself is not rounded: room is made when the inquiry leaves, not at the mark.
 			f.clk.Advance(time.Millisecond)
 			f.ask(alice, "3")
 		})

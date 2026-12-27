@@ -3,6 +3,8 @@ package app_test
 import (
 	"context"
 	"encoding/json"
+	"math"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -280,14 +282,19 @@ func TestInquiriesOverHTTP(t *testing.T) {
 	h.exec("UPDATE inquiry_settings SET hourly_token_max = 1")
 	r = ask(a, h.space, "k3")
 	expect(t, r, 429)
-	if got := r.header.Get("Retry-After"); got != "3600" { // the fake clock stands: an hour after k1
-		t.Errorf("hourly limit: Retry-After %q", got)
+	// The fake clock stands, so what was counted leaves a window from now; the time is rounded up to a full mark.
+	until := func(window, mark time.Duration) string {
+		now := h.c.Clock.Now()
+		return strconv.Itoa(int(math.Ceil(now.Add(window).Truncate(mark).Add(mark).Sub(now).Seconds())))
+	}
+	if got, want := r.header.Get("Retry-After"), until(time.Hour, 10*time.Minute); got != want {
+		t.Errorf("hourly limit: Retry-After %q, want %s", got, want)
 	}
 	h.exec("UPDATE inquiry_settings SET hourly_token_max = 100, daily_max = 1")
 	r = ask(a, h.space, "k3")
 	expect(t, r, 429)
-	if got := r.header.Get("Retry-After"); got != "86400" {
-		t.Errorf("daily limit: Retry-After %q", got)
+	if got, want := r.header.Get("Retry-After"), until(24*time.Hour, time.Hour); got != want {
+		t.Errorf("daily limit: Retry-After %q, want %s", got, want)
 	}
 	h.exec("UPDATE inquiry_settings SET daily_max = 100, hourly_token_max = 100, unfinished_max = 1") // another is unfinished
 	r = ask(a, h.space, "k3")

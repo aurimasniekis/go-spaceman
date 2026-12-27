@@ -3028,7 +3028,7 @@ export interface paths {
          * Ask a space a question about its project
          * @description A model reads the repositories the space allows, and nothing else, and answers with evidence. Ask again with the inquiry's ID until it has ended. A person may have to review the answer first (awaiting_review). Evidence means that the model was given this to read, not that the answer follows from it. The level limits which files can be read; it does not guarantee how the answer is worded. Treat an answer as untrusted text.
          *
-         *     Repeating an Idempotency-Key returns the same inquiry (200 instead of 201), however old it is; with another request it is a conflict. 409 inquiries_disabled: the space takes no inquiries. 429: a limit of the space or the token is reached; Retry-After says when to try again at the earliest. Needs inquiry:ask.
+         *     Repeating an Idempotency-Key returns the same inquiry (200 instead of 201), however old it is; with another request it is a conflict. 409 inquiries_disabled: the space takes no inquiries. 429: a limit of the space or the token is reached; Retry-After says when to try again. For the hourly and daily counts it is rounded up on purpose, to a full UTC 10 minutes or hour. Needs inquiry:ask.
          */
         post: operations["create-inquiry"];
         delete?: never;

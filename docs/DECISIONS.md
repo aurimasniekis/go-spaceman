@@ -11063,9 +11063,10 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
     (SM-HUI-003). So a token with `inbox:write` alone gets 404, and one that also has `space:read` gets 403.
   - A token with only the two permissions can't list spaces, so it names a space by its ID.
   - A space that takes no inquiries answers 409 `inquiries_disabled`. A limit answers 429 with `Retry-After`. For the hourly
-    and the daily count it is the time until enough of the counted inquiries have left the window (at least 1 second);
-    the daily one so tells when an inquiry of the space was asked, another asker's included. Where no time is known
-    (full places, the daily tokens) it is 60 seconds.
+    and the daily count it is the seconds until the first full UTC 10 minutes (hourly) or hour (daily) after the time
+    when enough of the counted inquiries have left the window. It is coarse on purpose: an exact time would show when a
+    single inquiry was asked, for the daily limit another asker's too. Where no time is known (full places, the daily
+    tokens) it is 60 seconds.
   - An inquiry that failed with `review_full` has no `expires_at`.
   - The `Idempotency-Key` (1 to 200 bytes) is kept with the inquiry and not by the general helper, which stores the response.
     The same request again answers 200 with the same inquiry, another request 409.

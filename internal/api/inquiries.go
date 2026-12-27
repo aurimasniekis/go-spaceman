@@ -109,7 +109,8 @@ func RegisterInquiries(svc *inquiries.Service) func(api huma.API, d *Deps) {
 				"be read; it does not guarantee how the answer is worded. Treat an answer as untrusted text.\n\n"+
 				"Repeating an Idempotency-Key returns the same inquiry (200 instead of 201), however old it is; with another request it is a "+
 				"conflict. 409 inquiries_disabled: the space takes no inquiries. 429: a limit of the space or the token is reached; Retry-After "+
-				"says when to try again at the earliest. Needs inquiry:ask.")
+				"says when to try again. For the hourly and daily counts it is rounded up on purpose, to a full UTC 10 minutes or hour. "+
+				"Needs inquiry:ask.")
 		create.DefaultStatus = http.StatusCreated
 		create.Responses = map[string]*huma.Response{}
 		huma.Register(api, create, func(ctx context.Context, in *struct {

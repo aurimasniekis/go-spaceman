@@ -127,8 +127,9 @@ func (svc *Service) Create(ctx context.Context, a Asker, spaceID, key string, q 
 	return view(row), created, nil
 }
 
-// admit counts a new inquiry against the limits. The hourly and daily refusals say when a place frees up; that is all
-// they add to what the refusal itself says.
+// admit counts a new inquiry against the limits. The hourly and daily refusals say about when a place frees up: the time
+// is rounded up to a full UTC 10 minutes or hour, so that it shows no single inquiry's moment, which may be another
+// asker's.
 func admit(ctx context.Context, tx *store.Tx, a Asker, spaceID string, l Limits) error {
 	hourAgo, dayAgo := tx.Now.Add(-time.Hour).UnixMicro(), tx.Now.Add(-24*time.Hour).UnixMicro()
 	for _, c := range []struct {
@@ -136,17 +137,18 @@ func admit(ctx context.Context, tx *store.Tx, a Asker, spaceID string, l Limits)
 		why    string
 		count  func() (int64, error)
 		window time.Duration // of a count over time
+		mark   time.Duration // what the time it makes room is rounded up to
 		at     func(place int64) (int64, error)
 	}{
 		{l.HourlyToken, "too many inquiries in the last hour", func() (int64, error) {
 			return tx.Q.CountInquiriesByAskerSince(ctx, db.CountInquiriesByAskerSinceParams{UserID: a.UserID, TokenID: a.TokenID, CreatedAt: hourAgo})
-		}, time.Hour, func(place int64) (int64, error) {
+		}, time.Hour, 10 * time.Minute, func(place int64) (int64, error) {
 			return tx.Q.GetInquiryCreatedAtByAskerSince(ctx, db.GetInquiryCreatedAtByAskerSinceParams{UserID: a.UserID, TokenID: a.TokenID,
 				CreatedAt: hourAgo, Offset: place})
 		}},
 		{l.Daily, "the space has had its inquiries for the day", func() (int64, error) {
 			return tx.Q.CountInquiriesBySpaceSince(ctx, db.CountInquiriesBySpaceSinceParams{SpaceID: spaceID, CreatedAt: dayAgo})
-		}, 24 * time.Hour, func(place int64) (int64, error) {
+		}, 24 * time.Hour, time.Hour, func(place int64) (int64, error) {
 			return tx.Q.GetInquiryCreatedAtBySpaceSince(ctx, db.GetInquiryCreatedAtBySpaceSinceParams{SpaceID: spaceID, CreatedAt: dayAgo, Offset: place})
 		}},
 		{max: l.DailyTokens, why: "the space's inquiries have used their tokens for the day",
@@ -173,7 +175,8 @@ func admit(ctx context.Context, tx *store.Tx, a Asker, spaceID string, l Limits)
 			if err != nil {
 				return err
 			}
-			refused.RetryAfter = max(micros(t).Add(c.window).Sub(tx.Now), time.Second)
+			// The first mark after that time, also when it is on one.
+			refused.RetryAfter = micros(t).Add(c.window).Truncate(c.mark).Add(c.mark).Sub(tx.Now)
 		}
 		return refused
 	}
