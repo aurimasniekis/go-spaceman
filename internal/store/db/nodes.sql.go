@@ -84,6 +84,18 @@ func (q *Queries) ClearNodeOfflineReported(ctx context.Context, id string) (int6
 	return result.RowsAffected()
 }
 
+const countFailedInquiryDiscards = `-- name: CountFailedInquiryDiscards :one
+SELECT count(*) FROM nodes n JOIN node_commands c ON c.node_id = n.id
+WHERE c.state IN ('pending', 'sent') AND c.kind = 'inquiry.discard' AND c.reason = 'discard_failed' AND n.state <> 'revoked'
+`
+
+func (q *Queries) CountFailedInquiryDiscards(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countFailedInquiryDiscards)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countLiveRunsByNode = `-- name: CountLiveRunsByNode :many
 SELECT node_id, count(*) AS n FROM runs WHERE observed IN ('pending', 'starting', 'running', 'stopping', 'unknown') GROUP BY node_id
 `
@@ -1070,7 +1082,7 @@ func (q *Queries) ListDrainingNodes(ctx context.Context) ([]Node, error) {
 
 const listFailedInquiryDiscards = `-- name: ListFailedInquiryDiscards :many
 SELECT c.id, c.node_id, n.name AS node_name, c.payload_json, c.created_at FROM nodes n JOIN node_commands c ON c.node_id = n.id
-WHERE c.state IN ('pending', 'sent') AND c.kind = 'inquiry.discard' AND c.reason = 'discard_failed'
+WHERE c.state IN ('pending', 'sent') AND c.kind = 'inquiry.discard' AND c.reason = 'discard_failed' AND n.state <> 'revoked'
 ORDER BY c.created_at, c.id LIMIT ?1
 `
 
@@ -1082,6 +1094,7 @@ type ListFailedInquiryDiscardsRow struct {
 	CreatedAt   int64
 }
 
+// A revoked node never connects again, so nothing of its is asked again.
 func (q *Queries) ListFailedInquiryDiscards(ctx context.Context, lim int64) ([]ListFailedInquiryDiscardsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listFailedInquiryDiscards, lim)
 	if err != nil {

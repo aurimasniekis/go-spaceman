@@ -784,8 +784,13 @@
             "format": "date-time",
             "type": "string"
           },
+          "failed_discard_count": {
+            "description": "How many discards fail in all, to tell a truncated list",
+            "format": "int64",
+            "type": "integer"
+          },
           "failed_discards": {
-            "description": "Nodes that fail to delete what the inquiries of a deleted space left (node:read)",
+            "description": "Nodes that fail to delete what the inquiries of a deleted space left (node:read), the oldest 20; revoked nodes are left out",
             "items": {
               "$ref": "#/components/schemas/AttentionDiscard"
             },

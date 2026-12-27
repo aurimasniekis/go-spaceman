@@ -212,6 +212,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - **Reads that never return for one node no longer stop recording answers for all nodes (SM-REC-003).** Central reads at
   most 8 ended runs' recordings at once to answer the nodes' questions; one node now holds at most 4 of those places, and
   a question that finds none is logged as such. Upgrade central.
+- **Failed inquiry discards on the Attention page (SM-INQ-020).** A revoked node is no longer listed as "asked again"; an
+  open page now learns of a failure and of its end; more than 20 are counted and said to be there; and after a success the
+  next failure is retried after a minute again, not up to an hour later.
 
 ## [0.1.33] - 2026-12-27
 

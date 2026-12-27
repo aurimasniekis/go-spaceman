@@ -6167,7 +6167,12 @@ export interface components {
             backups?: components["schemas"]["AttentionBackups"];
             /** Format: date-time */
             checked_at: string;
-            /** @description Nodes that fail to delete what the inquiries of a deleted space left (node:read) */
+            /**
+             * Format: int64
+             * @description How many discards fail in all, to tell a truncated list
+             */
+            failed_discard_count?: number;
+            /** @description Nodes that fail to delete what the inquiries of a deleted space left (node:read), the oldest 20; revoked nodes are left out */
             failed_discards?: components["schemas"]["AttentionDiscard"][];
             /** @description Full number of items per kind in readable spaces, to tell a truncated list */
             item_counts: {

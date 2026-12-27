@@ -182,17 +182,19 @@ type AttentionStorage struct {
 // Attention is the summary of everything that needs a person, across the spaces and installation areas the caller may
 // read (SM-UI-003).
 type Attention struct {
-	Spaces     []AttentionSpace   `json:"spaces" doc:"Readable spaces with at least one item, most items first"`
-	Nodes      []AttentionNode    `json:"nodes,omitempty" doc:"Active nodes that are not connected (node:read)"`
-	Discards   []AttentionDiscard `json:"failed_discards,omitempty" doc:"Nodes that fail to delete what the inquiries of a deleted space left (node:read)"`
-	Outbox     *AttentionOutbox   `json:"outbox,omitempty"`
-	Backups    *AttentionBackups  `json:"backups,omitempty"`
-	Storage    *AttentionStorage  `json:"storage,omitempty"`
-	Webhooks   []AttentionWebhook `json:"webhooks,omitempty" doc:"Webhook sources that fail, are silent or lose events, one row per source and cause (installation administrators only)"`
-	Items      []AttentionItem    `json:"items" doc:"The newest items per kind in readable spaces (at most 20 per kind), newest first. Human actions are counted but not listed. Nodes and storage are in their own sections"`
-	ItemCounts map[string]int64   `json:"item_counts" doc:"Full number of items per kind in readable spaces, to tell a truncated list"`
-	Total      int64              `json:"total" doc:"Items that need a person; does not include parked runs, account limits, failed account switches or incoming cross-space requests"`
-	CheckedAt  time.Time          `json:"checked_at"`
+	Spaces   []AttentionSpace   `json:"spaces" doc:"Readable spaces with at least one item, most items first"`
+	Nodes    []AttentionNode    `json:"nodes,omitempty" doc:"Active nodes that are not connected (node:read)"`
+	Discards []AttentionDiscard `json:"failed_discards,omitempty" doc:"Nodes that fail to delete what the inquiries of a deleted space left (node:read), the oldest 20; revoked nodes are left out"`
+	// DiscardCount is the number of all of them.
+	DiscardCount int64              `json:"failed_discard_count,omitempty" doc:"How many discards fail in all, to tell a truncated list"`
+	Outbox       *AttentionOutbox   `json:"outbox,omitempty"`
+	Backups      *AttentionBackups  `json:"backups,omitempty"`
+	Storage      *AttentionStorage  `json:"storage,omitempty"`
+	Webhooks     []AttentionWebhook `json:"webhooks,omitempty" doc:"Webhook sources that fail, are silent or lose events, one row per source and cause (installation administrators only)"`
+	Items        []AttentionItem    `json:"items" doc:"The newest items per kind in readable spaces (at most 20 per kind), newest first. Human actions are counted but not listed. Nodes and storage are in their own sections"`
+	ItemCounts   map[string]int64   `json:"item_counts" doc:"Full number of items per kind in readable spaces, to tell a truncated list"`
+	Total        int64              `json:"total" doc:"Items that need a person; does not include parked runs, account limits, failed account switches or incoming cross-space requests"`
+	CheckedAt    time.Time          `json:"checked_at"`
 }
 
 func i64(v int64) *int64 { return &v }
@@ -549,7 +551,10 @@ func (d *Deps) attention(ctx context.Context, src *AttentionSources, only string
 			out.Discards = append(out.Discards, AttentionDiscard{NodeID: r.NodeID, NodeName: r.NodeName, CommandID: r.ID,
 				RunIDs: p.RunIDs, Since: micros(r.CreatedAt)})
 		}
-		out.Total += int64(len(out.Discards))
+		if out.DiscardCount, err = q.CountFailedInquiryDiscards(ctx); err != nil {
+			return nil, err
+		}
+		out.Total += out.DiscardCount
 	}
 	if can(authz.Global, authz.ConnectionWrite) {
 		if out.Webhooks, err = d.attentionWebhooks(ctx, src, now); err != nil {

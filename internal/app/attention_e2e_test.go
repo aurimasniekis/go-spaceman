@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -426,5 +427,37 @@ func TestAttentionListsFailedInquiryDiscard(t *testing.T) {
 	if len(at.Discards) != 1 || at.Discards[0].CommandID != "cmd_failed" || at.Discards[0].NodeName != "node-a" ||
 		!slices.Equal(at.Discards[0].RunIDs, []string{"run_q"}) || at.Total == 0 {
 		t.Fatalf("discards %+v, total %d", at.Discards, at.Total)
+	}
+
+	// More than are listed are all counted.
+	if err := h.c.Store.W().TxNamed(ctx, "test.attention_discards", func(tx *store.Tx) error {
+		for i := range api.AttentionItemsPerKind + 2 {
+			id := fmt.Sprintf("cmd_more_%02d", i)
+			if _, err := tx.SQL.ExecContext(ctx, `INSERT INTO node_commands (id, node_id, space_id, generation, kind, idempotency_key, payload_json, state, reason, created_at)
+				VALUES (?, ?, 'spc_gone', 1, 'inquiry.discard', ?, '{"run_ids":["run_q"]}', 'sent', 'discard_failed', 2)`, id, en.Node.ID, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	all := int64(api.AttentionItemsPerKind + 3)
+	root.do("GET", "/attention", nil).json(t, &at)
+	if len(at.Discards) != api.AttentionItemsPerKind || at.DiscardCount != all || at.Total < all {
+		t.Fatalf("%d listed, %d counted, total %d", len(at.Discards), at.DiscardCount, at.Total)
+	}
+
+	// A revoked node never connects again: it is not said to be asked again.
+	if err := h.c.Store.W().TxNamed(ctx, "test.attention_revoked", func(tx *store.Tx) error {
+		_, err := tx.SQL.ExecContext(ctx, `UPDATE nodes SET state = 'revoked' WHERE id = ?`, en.Node.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var after api.Attention
+	root.do("GET", "/attention", nil).json(t, &after)
+	if len(after.Discards) != 0 || after.DiscardCount != 0 {
+		t.Fatalf("a revoked node: %+v, %d", after.Discards, after.DiscardCount)
 	}
 }
