@@ -136,6 +136,60 @@ func refuseInquiryResumeTx(ctx context.Context, tx *store.Tx, instanceID, sessio
 	return nil
 }
 
+// InquiryAccountKind is the only kind of account that serves inquiries: a subscription's setup token.
+const InquiryAccountKind = "claude_oauth_token"
+
+// InquiryNode returns the space's node and the version of Claude Code an inquiry would run with there: a node that manages
+// Claude Code takes the newest confirmed one whatever its channel is, any other has what is installed. It refuses with
+// CodePrecondition while the node can't run inquiries.
+func InquiryNode(ctx context.Context, q *db.Queries, spaceID string) (nodeID, version string, err error) {
+	sp, err := q.GetSpace(ctx, spaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", errSpaceNotFound
+	} else if err != nil {
+		return "", "", err
+	}
+	n, err := q.GetNode(ctx, sp.NodeID)
+	if err != nil {
+		return "", "", err
+	}
+	if n.ProtocolMinor < proto.MinorInquiry {
+		return n.ID, "", apperr.New(apperr.CodePrecondition, "the space's node is too old for inquiries: upgrade its agent")
+	}
+	var caps proto.Capabilities
+	if err := json.Unmarshal([]byte(n.CapabilitiesJson), &caps); err != nil {
+		return n.ID, "", err
+	}
+	for _, h := range caps.Harnesses {
+		if h.Kind != harness.KindClaude {
+			continue
+		}
+		if h.Managed {
+			return n.ID, harness.ClaudeInquiryVersion(), nil
+		}
+		if h.Available && harness.ClaudeInquiryVersionOK(h.Version) {
+			return n.ID, h.Version, nil
+		}
+	}
+	return n.ID, "", apperr.New(apperr.CodePrecondition, "the space's node has no version of Claude Code that inquiries may run on")
+}
+
+// InquiryReadyTx says whether an inquiry could be launched in the space on the account now, by the checks of LaunchInquiry
+// and of the node, which the launch would only fail on later.
+func InquiryReadyTx(ctx context.Context, tx *store.Tx, spaceID, accountID string) error {
+	sp, err := launchSpaceTx(ctx, tx, spaceID)
+	if err != nil {
+		return err
+	}
+	if _, err := launchLeaseTx(ctx, tx, sp); err != nil {
+		return err
+	}
+	if _, _, err := InquiryNode(ctx, tx.Q, spaceID); err != nil {
+		return err
+	}
+	return inquiryAccountTx(ctx, tx, accountID)
+}
+
 // inquiryAccountTx checks that the account can take an inquiry now. A hold refuses it, also one whose probe is due.
 func inquiryAccountTx(ctx context.Context, tx *store.Tx, id string) error {
 	a, err := tx.Q.GetAccount(ctx, id)
@@ -145,7 +199,7 @@ func inquiryAccountTx(ctx context.Context, tx *store.Tx, id string) error {
 		return err
 	}
 	// A subscription's setup token is the one credential the locked launch takes (docs/contracts/harnesses.md).
-	if a.Enabled != 1 || a.Kind != "claude_oauth_token" {
+	if a.Enabled != 1 || a.Kind != InquiryAccountKind {
 		return ErrInquiryAccount
 	}
 	held, err := tx.Q.ListOpenUsageLimitsByAccount(ctx, id)

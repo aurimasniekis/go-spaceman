@@ -21,6 +21,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/changefeed"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/keyring"
+	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 )
@@ -500,6 +501,14 @@ func (svc *Service) SetRolePool(ctx context.Context, actor audit.Actor, spaceID,
 		if err := tx.Q.DeleteSpaceRoleAccounts(ctx, db.DeleteSpaceRoleAccountsParams{SpaceID: spaceID, Role: role}); err != nil {
 			return err
 		}
+		if role == proto.RoleInquiry && len(in) > 0 {
+			// The account for inquiries is confirmed with the inquiry settings. A role that had the name before keeps its pool.
+			if _, err := tx.Q.GetSpaceRole(ctx, db.GetSpaceRoleParams{SpaceID: spaceID, Name: role}); errors.Is(err, sql.ErrNoRows) {
+				return apperr.New(apperr.CodeInvalid, "%q is reserved for inquiries: an installation administrator chooses their account with the inquiry settings", role)
+			} else if err != nil {
+				return err
+			}
+		}
 		seen := map[string]bool{}
 		ids := make([]string, 0, len(in))
 		prios := map[string]int{}
@@ -897,6 +906,19 @@ var ErrUnavailable = errors.New("account unavailable")
 // SecretEnv returns the environment a run's harness gets from its account at dispatch: the current (possibly rotated)
 // secret, if the account is still enabled, compatible and bound to the space.
 func (svc *Service) SecretEnv(ctx context.Context, spaceID, harness, accountID string) (map[string]string, error) {
+	bs, err := svc.Bindings(ctx, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(bs, func(b Binding) bool { return b.AccountID == accountID }) {
+		return nil, ErrUnavailable
+	}
+	return svc.InquirySecretEnv(ctx, harness, accountID)
+}
+
+// InquirySecretEnv is SecretEnv without a look at the space's bindings: an inquiry run's account is the one confirmed for the
+// space's inquiries, which is not bound to the space for its other runs (ADR-0130). The caller has checked that it is.
+func (svc *Service) InquirySecretEnv(ctx context.Context, harness, accountID string) (map[string]string, error) {
 	r, err := svc.s.R().GetAccount(ctx, accountID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrUnavailable
@@ -905,13 +927,6 @@ func (svc *Service) SecretEnv(ctx context.Context, spaceID, harness, accountID s
 	}
 	k, _ := KindOf(r.Kind)
 	if r.Enabled != 1 || k.Harness != harness {
-		return nil, ErrUnavailable
-	}
-	bs, err := svc.Bindings(ctx, spaceID)
-	if err != nil {
-		return nil, err
-	}
-	if !slices.ContainsFunc(bs, func(b Binding) bool { return b.AccountID == accountID }) {
 		return nil, ErrUnavailable
 	}
 	secret, err := svc.kr.Open(keyring.PurposeCredential, aad(accountID), r.SecretEnc)

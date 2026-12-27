@@ -477,8 +477,8 @@ that will be used, `jq`, a setup token of the chosen account, and for some check
 and `requests.jsonl` hold account details and model input: keep them private and delete them, and the token file, when
 the results are written down.
 
-**Which checks can be done now.** Before the read tools (INQ-6) and the inquiry service (INQ-8) exist, SpaceMan can't
-start an inquiry, so the script below stands in for it: the flags, files and environment of "What SpaceMan starts", the
+**Which checks can be done now.** SpaceMan starts an inquiry only in a space whose account an administrator has confirmed,
+and the confirmation says that these checks passed, so the script below stands in for it: the flags, files and environment of "What SpaceMan starts", the
 launcher shim itself, and the stand-in MCP server of the opt-in test in place of the bridge. It is **not** SpaceMan's
 launch: the system text, prompt, MCP server (with a seventh tool, `extra_write`, and server instructions), hook command
 and run token differ. A run whose requests are watched differs further, by `HTTPS_PROXY` and `NODE_EXTRA_CA_CERTS`, which

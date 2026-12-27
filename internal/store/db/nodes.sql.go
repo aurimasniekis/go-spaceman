@@ -581,8 +581,9 @@ func (q *Queries) GetSpaceBySlug(ctx context.Context, slug string) (Space, error
 }
 
 const inquiryRunHas = `-- name: InquiryRunHas :one
-SELECT CAST(EXISTS (SELECT 1 FROM runs WHERE kind = 'inquiry' AND (instance_id = CAST(?1 AS TEXT) COLLATE NOCASE
-  OR session_id <> '' AND session_id = CAST(?2 AS TEXT) COLLATE NOCASE)) AS INTEGER) AS found
+SELECT CAST(EXISTS (SELECT 1 FROM runs WHERE kind = 'inquiry' AND instance_id = CAST(?1 AS TEXT) COLLATE NOCASE)
+  OR (CAST(?2 AS TEXT) <> ''
+    AND EXISTS (SELECT 1 FROM runs WHERE kind = 'inquiry' AND session_id = CAST(?2 AS TEXT) COLLATE NOCASE)) AS INTEGER) AS found
 `
 
 type InquiryRunHasParams struct {
@@ -590,8 +591,8 @@ type InquiryRunHasParams struct {
 	SessionID  string
 }
 
-// Whether an inquiry run of any space has this instance or session: nothing else may continue it (ADR-0130). It reads only
-// ix_runs_inquiry.
+// Whether an inquiry run of any space has this instance or session: nothing else may continue it (ADR-0130). Two look-ups,
+// each in its own index, so that it reads no other inquiry run.
 func (q *Queries) InquiryRunHas(ctx context.Context, arg InquiryRunHasParams) (int64, error) {
 	row := q.db.QueryRowContext(ctx, inquiryRunHas, arg.InstanceID, arg.SessionID)
 	var found int64

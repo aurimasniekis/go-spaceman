@@ -765,6 +765,17 @@ type Inquiry struct {
 	Version        int64
 }
 
+type InquiryAccount struct {
+	SpaceID        string
+	AccountID      string
+	SecretVersion  int64
+	NodeID         string
+	HarnessVersion string
+	Shared         int64
+	ConfirmedAt    int64
+	ConfirmedBy    string
+}
+
 type InquiryAccountBlock struct {
 	AccountID string
 	Reason    string
@@ -802,12 +813,15 @@ type InquiryRevision struct {
 }
 
 type InquiryRun struct {
-	RunID     string
-	InquiryID string
-	Attempt   int64
-	AccountID string
-	StartedAt int64
-	FetchedAt int64
+	RunID      string
+	InquiryID  string
+	Attempt    int64
+	AccountID  string
+	StartedAt  int64
+	FetchedAt  int64
+	RecordedAt int64
+	SettledAt  int64
+	Settings   string
 }
 
 type InquirySetting struct {

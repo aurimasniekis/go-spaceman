@@ -12,6 +12,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
+	"github.com/aurimasniekis/go-spaceman/internal/limits"
 	"github.com/aurimasniekis/go-spaceman/internal/obs"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
@@ -56,6 +57,12 @@ const (
 	// RunDied: the run could not start, died or was killed.
 	RunDied
 )
+
+// tokensUsed is what the space's inquiry runs of the last 24 hours reported. It comes late, after a run, so the allowance can
+// be passed by what runs then (SM-INQ-017).
+func tokensUsed(ctx context.Context, tx *store.Tx, spaceID string) (int64, error) {
+	return limits.InquiryTokens(ctx, tx.Q, spaceID, tx.Now.Add(-24*time.Hour))
+}
 
 func stale() error { return apperr.Wrap(apperr.CodeConflict, ErrStale, "inquiry") }
 
@@ -122,6 +129,7 @@ type decidedKey struct{}
 func decided(ctx context.Context) bool { return ctx.Value(decidedKey{}) != nil }
 
 func (svc *Service) stopAfterCommit(ctx context.Context, tx *store.Tx, runID string) {
+	tx.AfterCommit(svc.Kick)
 	if svc.stopRun == nil || runID == "" {
 		return
 	}
@@ -217,6 +225,14 @@ func (svc *Service) Start(ctx context.Context, id, accountID string) error {
 		} else if !ok {
 			return busy("the account can't serve inquiries")
 		}
+		if err := svc.o.Launcher.Ready(ctx, tx, r.SpaceID, accountID); err != nil {
+			return busyUnless(err)
+		}
+		if used, err := tokensUsed(ctx, tx, r.SpaceID); err != nil {
+			return err
+		} else if used >= set.Limits.DailyTokens {
+			return busy("the space's inquiries have used their tokens for the day")
+		}
 		if n, err := tx.Q.CountRunningInquiries(ctx, r.SpaceID); err != nil {
 			return err
 		} else if n >= set.Limits.Running {
@@ -237,7 +253,7 @@ func (svc *Service) Start(ctx context.Context, id, accountID string) error {
 		if err := save(ctx, tx, &r); err != nil {
 			return err
 		}
-		l = Launch{RunID: r.RunID, InquiryID: r.ID, SpaceID: r.SpaceID, AccountID: accountID, Attempt: int(r.Attempts)}
+		l = Launch{RunID: r.RunID, InquiryID: r.ID, SpaceID: r.SpaceID, AccountID: accountID, Model: set.Model, Attempt: int(r.Attempts)}
 		return svc.record(ctx, tx, system, "inquiry.started", r, map[string]any{"attempt": r.Attempts})
 	})
 	if err != nil {
@@ -332,6 +348,9 @@ func recordTx(ctx context.Context, tx *store.Tx, r db.Inquiry, res Result) error
 		return err
 	} else if n == 0 {
 		return apperr.Wrap(apperr.CodePrecondition, ErrNotFetched, "call inquiry_get first")
+	}
+	if err := tx.Q.MarkInquiryRunRecorded(ctx, db.MarkInquiryRunRecordedParams{Now: tx.NowMicros(), RunID: r.RunID}); err != nil {
+		return err
 	}
 	if res.Decline != "" {
 		r.ResultKind, r.ResultDecline = "decline", res.Decline
@@ -505,12 +524,6 @@ func (svc *Service) ReleaseTx(ctx context.Context, tx *store.Tx, actor audit.Act
 		err = svc.end(ctx, tx, actor, &r, Declined, NotReleased, "")
 	}
 	return State(r.State), err
-}
-
-// RunsNotAlive returns every run that was given to an inquiry and is not its current one. None of them may be alive: a
-// Stop that failed, or that central died before making, is made good by stopping those of them that still are.
-func (svc *Service) RunsNotAlive(ctx context.Context) ([]string, error) {
-	return svc.s.R().ListNotCurrentInquiryRuns(ctx)
 }
 
 // BlockAccount keeps an account from serving inquiries until it is unblocked, and ends the running and held ones that

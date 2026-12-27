@@ -11,6 +11,7 @@ import (
 
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
+	"github.com/aurimasniekis/go-spaceman/internal/harness"
 	"github.com/aurimasniekis/go-spaceman/internal/pathpolicy"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
@@ -118,8 +119,8 @@ func (s *Settings) validate() error {
 	if utf8.RuneCountInString(s.ExtraText) > maxExtraText {
 		v.Add("extra_text", "at most %d characters", maxExtraText)
 	}
-	if len(s.Model) > 200 {
-		v.Add("model", "is too long")
+	if s.Model != "" && !harness.ClaudeInquiryModelOK(s.Model) {
+		v.Add("model", "is not a model name")
 	}
 	list := func(field string, l []string) {
 		if len(l) > maxListEntries {
@@ -258,6 +259,9 @@ func (svc *Service) SetSettings(ctx context.Context, actor audit.Actor, in Setti
 			}
 			if in.Limits.DailyTokens <= 0 {
 				return apperr.New(apperr.CodePrecondition, "set the daily token allowance before turning inquiries on")
+			}
+			if in.Model == "" {
+				return apperr.New(apperr.CodePrecondition, "choose the model before turning inquiries on")
 			}
 			if !cur.Enabled || !narrows(cur, in) {
 				if err := svc.gate(ctx, tx, in.SpaceID, ""); err != nil {
