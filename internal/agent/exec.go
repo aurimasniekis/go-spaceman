@@ -471,6 +471,25 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 		}
 		space = a.spaceDir(l.Workdir)
 	}
+	if inquiry {
+		// The same place, for the same reason: a fetch can take minutes. What is checked about the program (a managed
+		// version is held) and written for it comes after.
+		if err := a.pinSources(ctx, c.RunID, p.RunToken); errors.Is(err, errAgentStops) {
+			fail(errRestartedBeforeStart, err)
+			return
+		} else if err != nil {
+			fail(proto.InquiryNoSource, err)
+			return
+		}
+		if !stillWanted() {
+			return
+		}
+		if managed { // the time the fetch took is not part of download_timeout
+			var cancel context.CancelFunc
+			wctx, cancel, _ = a.claudeWait(ctx)
+			defer cancel()
+		}
+	}
 	// The space's guard lock is held until the run is started under the guard, so retiring an idle space's guard
 	// (retireGuard) never ends it under a starting run.
 	if a.beforeEnsureGuard != nil {
@@ -614,29 +633,14 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 		fail("journal the run token", err)
 		return
 	}
-	if inquiry {
-		// Before the secrets are written, and without the guard lock, which every launch of the space needs: a fetch can take
-		// minutes. A guard that is retired meanwhile is started again right before the program.
-		unlockGuard()
-		locked = false
-		if err := a.pinSources(ctx, c.RunID, p.RunToken); errors.Is(err, errAgentStops) {
-			fail(errRestartedBeforeStart, err)
-			return
-		} else if err != nil {
-			fail(proto.InquiryNoSource, err)
-			return
-		}
-		if !stillWanted() {
-			return
-		}
-		lockGuard()
-		locked = true
-	}
 	if err := writeSecrets(rd, built.SecretEnv, p.RunToken); err != nil {
 		fail("write secret file", err)
 		return
 	}
 	argv := a.wrap(helper, rd, built)
+	if a.beforeLastCheck != nil {
+		a.beforeLastCheck() // test hook: what the launch wrote may change here
+	}
 	// The last check before the start, under the run's lock, which stop also takes: a stop either is seen here, or
 	// waits until the program is started and recorded and then stops it.
 	unlock := a.runLock(c.RunID)

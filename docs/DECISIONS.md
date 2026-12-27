@@ -10807,7 +10807,8 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
        inquiry fails with `source_unavailable`.
      - **All of it is fetched and pinned before the run's program starts.** A fetch that fails or takes too long, a stop of
        the run and a stop of the agent end the launch: no program starts, no copy is left, and the run's error is one of the
-       fixed texts. The fetch doesn't hold up other launches of the space.
+       fixed texts. The fetch doesn't hold up other launches of the space, and what is checked about the program and written
+       for it comes after the fetch.
      - The node asks central with `inquiry.call` and `inquiry.reply`, in node protocol 1.22 like the locked launch.
      - Every call asks central for the settings of that moment, and a record made under other settings is refused.
      - **One search stops** after 5,000 files, 64 MiB, 8 seconds or 50 lines, and says that it was cut short and why.

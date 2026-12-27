@@ -204,6 +204,29 @@ func TestManagedInquiryVersion(t *testing.T) {
 		t.Errorf("run %s, version %q: %s", row.State, row.Bin.Version, row.Error)
 	}
 
+	// The version is held and checked after the repositories came, however long they took: one that is gone by then is
+	// waited for again.
+	gone := false
+	a.pinSources = func(context.Context, string, string) error {
+		gone = true
+		time.Sleep(2 * a.o.Claude.DownloadTimeout)
+		cached := filepath.Join(m.Dir(), "2.1.358")
+		if err := os.Chmod(cached, 0o700); err != nil { //nolint:gosec // a cached version is read-only
+			t.Error(err)
+		}
+		if err := os.RemoveAll(cached); err != nil {
+			t.Error(err)
+		}
+		return nil
+	}
+	limit := a.o.Claude.DownloadTimeout
+	a.o.Claude.DownloadTimeout = 3 * time.Second
+	launchInquiry(a, "run_slowfetch", inquiryPayload())
+	if row := getRun(t, a, "run_slowfetch"); !gone || row.State != proto.RunRunning || row.Bin.Version != "2.1.358" {
+		t.Errorf("after a slow fetch: run %s, version %q: %s", row.State, row.Bin.Version, row.Error)
+	}
+	a.o.Claude.DownloadTimeout, a.pinSources = limit, pinned
+
 	// What is planted while the launch goes on is seen before the program starts.
 	for what, plant := range map[string]func(root string) error{
 		"remote-settings.json in the configuration folder": func(r string) error {
@@ -323,7 +346,7 @@ func TestInquiryLockNotEstablished(t *testing.T) {
 	}
 }
 
-// SM-INQ-006: what changes while the launch waits for its repositories is seen right before the start.
+// SM-INQ-006: what changes after the launch wrote it is seen right before the start.
 func TestInquiryChangedBeforeStart(t *testing.T) {
 	// linked replaces the file at path by a link to a file with the same content.
 	linked := func(path string) error {
@@ -354,11 +377,10 @@ func TestInquiryChangedBeforeStart(t *testing.T) {
 		"a repository around the data folder": func(dir, _ string) error { return os.Mkdir(filepath.Join(dir, ".git"), 0o700) },
 	} {
 		a, f, dir := inquiryAgent(t, "2.1.358", nil)
-		a.pinSources = func(context.Context, string, string) error {
+		a.beforeLastCheck = func() {
 			if err := change(dir, a.inquiryRoot(inqRun)); err != nil {
 				t.Errorf("%s: %v", what, err)
 			}
-			return nil
 		}
 		launchInquiry(a, inqRun, inquiryPayload())
 		refusedInquiry(t, what, a, f, dir, inqRun, errInquiryLock)
