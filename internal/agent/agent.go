@@ -35,6 +35,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/recording"
 	"github.com/aurimasniekis/go-spaceman/internal/runner"
+	"github.com/aurimasniekis/go-spaceman/internal/wsalive"
 )
 
 // Options configure the agent.
@@ -59,8 +60,11 @@ type Options struct {
 	BridgeSocket string
 	Capacity     int
 	ReconnectMax time.Duration
-	Clock        clock.Clock
-	Log          *slog.Logger
+	// CentralSilenceLimit is how long a connection that brings nothing from central is kept (watchCentral); 0 is the
+	// default, one minute.
+	CentralSilenceLimit time.Duration
+	Clock               clock.Clock
+	Log                 *slog.Logger
 	// Wrap overrides how a harness launch becomes a runner argv (tests); nil uses the launcher shim.
 	Wrap func(runDir string, l harness.Launch) []string
 	// RecordingCreate creates recording segment files; nil uses the filesystem (fault tests inject a full disk).
@@ -143,6 +147,9 @@ type Agent struct {
 	// capsSendMu makes reportCapabilities' check and send one step.
 	capsSent   uint64
 	capsSendMu sync.Mutex
+	// connSeq counts the connections to central, ackedOn is the one each run's latest recording answer came on (mu).
+	connSeq uint64
+	ackedOn map[string]uint64
 	// acked is central's highest stored recording sequence per run; unshipped marks runs needing catch-up.
 	acked     map[string]uint64
 	unshipped map[string]bool
@@ -215,6 +222,10 @@ type Agent struct {
 	renameMu sync.Mutex
 	// reloc tracks relocation steps and transfers (ADR-0037).
 	reloc relocState
+	// dialogList stands in for the journal's list of live runs in dialogRestore (tests).
+	dialogList func(context.Context, bool) ([]runRow, error)
+	// guardEnds are the lease guard ends already logged (noteGuardEnd), guarded by mu.
+	guardEnds map[string]bool
 	// guardLocks serialize each space's lease guard between launches and retirement (ADR-0043), by space ID.
 	guardLocks map[string]*sync.Mutex
 	// repoLocks serialize each space's repository syncs and clones (ADR-0044), by space ID.
@@ -292,6 +303,8 @@ type Agent struct {
 	preConn bool
 	// helloStage, when set, runs after the hello snapshot and before the connection is set. Tests race a report there.
 	helloStage func()
+	// handling, when set (tests only), runs before each message from central is handled.
+	handling func(envType string)
 	// reportStage, when set, runs after sendReport has decided to send and on which connection, before it sends. Tests
 	// let a connection be set up there.
 	reportStage func()
@@ -401,11 +414,14 @@ func New(j *Journal, o Options) *Agent {
 	if o.ReconnectMax <= 0 {
 		o.ReconnectMax = 30 * time.Second
 	}
+	if o.CentralSilenceLimit <= 0 {
+		o.CentralSilenceLimit = centralSilenceLimit
+	}
 	if o.HTTPClient == nil {
 		o.HTTPClient = http.DefaultClient
 	}
 	a := &Agent{o: o, j: j, log: obs.Component(o.Log, "agent"), leases: map[string]leaseRow{}, heartbeat: 10 * time.Second,
-		recorders: map[string]*recorder{}, wake: make(chan struct{}, 1), guardLocks: map[string]*sync.Mutex{}, runLocks: map[string]*refMutex{}, removing: map[string]bool{}, launching: map[string]int{}, takeovers: map[string]*takeover{},
+		recorders: map[string]*recorder{}, wake: make(chan struct{}, 1), guardLocks: map[string]*sync.Mutex{}, guardEnds: map[string]bool{}, runLocks: map[string]*refMutex{}, removing: map[string]bool{}, launching: map[string]int{}, takeovers: map[string]*takeover{},
 		managedSettings: managedSettingsPaths(),
 		inquiryReads:    make(chan struct{}, maxInquiryReads)}
 	a.mem, a.pinSources = newMemManager(a), a.pinInquirySources
@@ -594,8 +610,10 @@ func (a *Agent) session(ctx context.Context) error {
 		a.takeCapabilities(ctx)
 	}
 	dctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	alive := &wsalive.Activity{}
 	conn, resp, err := websocket.Dial(dctx, u, &websocket.DialOptions{HTTPClient: a.o.HTTPClient, Subprotocols: []string{proto.Subprotocol},
-		HTTPHeader: http.Header{"Authorization": {"Bearer " + a.o.Credential}}})
+		HTTPHeader:     http.Header{"Authorization": {"Bearer " + a.o.Credential}},
+		OnPongReceived: func(context.Context, []byte) { alive.Heard() }})
 	cancel()
 	if resp != nil && resp.Body != nil {
 		_ = resp.Body.Close()
@@ -605,6 +623,10 @@ func (a *Agent) session(ctx context.Context) error {
 	}
 	conn.SetReadLimit(proto.MaxMessage)
 	defer func() { _ = conn.CloseNow() }()
+	// Watched from the start: a welcome that never arrives ends the connection too.
+	watchCtx, watchCancel := context.WithCancel(ctx)
+	defer watchCancel()
+	go a.watchCentral(watchCtx, conn, alive)
 	a.mu.Lock()
 	a.preConn = true
 	a.mu.Unlock()
@@ -634,6 +656,7 @@ func (a *Agent) session(ctx context.Context) error {
 	}
 	a.mu.Lock()
 	a.conn, a.preConn = conn, false
+	a.connSeq++
 	a.mu.Unlock()
 	if err := a.send(ctx, proto.TypeHello, hello); err != nil {
 		return err
@@ -649,7 +672,7 @@ func (a *Agent) session(ctx context.Context) error {
 	hbCtx, hbCancel := context.WithCancel(ctx)
 	defer hbCancel()
 	for {
-		typ, data, err := conn.Read(ctx)
+		typ, data, err := alive.ReadMessage(ctx, conn)
 		if err != nil {
 			return err
 		}
@@ -659,6 +682,9 @@ func (a *Agent) session(ctx context.Context) error {
 		env, err := proto.Decode(data)
 		if err != nil {
 			return err
+		}
+		if a.handling != nil {
+			a.handling(env.Type)
 		}
 		switch env.Type {
 		case proto.TypeWelcome:
@@ -676,6 +702,7 @@ func (a *Agent) session(ctx context.Context) error {
 			}
 			a.connCtx = hbCtx
 			startPass := a.startCatchUpLocked()
+			reprobe := a.connSeq > 1 // a first connection's catch-up compares what a restart left
 			held := a.heldReports
 			a.heldReports = nil
 			a.mu.Unlock()
@@ -684,6 +711,9 @@ func (a *Agent) session(ctx context.Context) error {
 			}
 			if startPass {
 				a.goTrack(a.catchUpRecordings)
+			}
+			if reprobe {
+				a.goTrack(func() { a.reprobeRecordings(hbCtx, conn) })
 			}
 			go a.heartbeatLoop(hbCtx)
 			go a.mem.resume(hbCtx)

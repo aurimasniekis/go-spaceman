@@ -27,6 +27,8 @@ type LeaseFile struct {
 	SpaceID    string    `json:"space_id"`
 	Generation int64     `json:"generation"`
 	ValidUntil time.Time `json:"valid_until"`
+	// Revoked says central ended the lease: the guard's end of the runs is then not for an expiry nobody renewed.
+	Revoked bool `json:"revoked,omitempty"`
 }
 
 // guardSlack is how long after the daemon's own enforcement point the guard ends a space's runs (the daemon stops
@@ -72,7 +74,7 @@ func (a *Agent) revoke(ctx context.Context, r proto.LeaseRevoke) {
 		return
 	}
 	_ = a.j.deleteLease(ctx, r.SpaceID)
-	_ = writeJSONFile(a.leaseFile(r.SpaceID), LeaseFile{SpaceID: r.SpaceID, Generation: r.Generation, ValidUntil: a.now()})
+	_ = writeJSONFile(a.leaseFile(r.SpaceID), LeaseFile{SpaceID: r.SpaceID, Generation: r.Generation, ValidUntil: a.now(), Revoked: true})
 	mode := r.Mode
 	if mode != "kill" {
 		mode = "interrupt"
@@ -206,6 +208,9 @@ func (a *Agent) command(ctx context.Context, c proto.Command) {
 		// A program found running at agent start may show a dialog nobody has seen yet: safe input waits, queued at central,
 		// until its screen was read once. Asked before the flag: the first read sets the flag before it ends the wait, so
 		// this order can't miss both.
+		if !p.Force {
+			a.dialogAdoptUnlisted(r)
+		}
 		unread := !p.Force && a.dialogUnread(c.RunID)
 		// Safe input never goes into a dialog the run is flagged at (ADR-0102): it would answer it.
 		if !p.Force && a.dialogBlocked(c.RunID) {
@@ -213,7 +218,7 @@ func (a *Agent) command(ctx context.Context, c proto.Command) {
 			return
 		}
 		if unread {
-			refuse(proto.RefusedBusy)
+			refuse(proto.RefusedUnread)
 			return
 		}
 		// Under the instance's input gate: a fast-forward of its memory checkout (ADR-0094) finishes first.
@@ -1033,6 +1038,7 @@ func (a *Agent) observe(ctx context.Context, row runRow, p runner.Process, adopt
 	if session == "" && (row.Status != "" || ended(row.State)) {
 		session = a.codexSession(ctx, row) // Codex starts it by itself: known only once the conversation began
 	}
+	a.noteGuardEnd(ctx, &row, p)
 	// Reading the previous row and writing the new one are one step, so of two concurrent observes (the monitor's and a
 	// stop's) exactly one sees the run end and runs its end work. (Not the run's own lock: a launch and adopt call
 	// observe while holding it.)
@@ -1046,6 +1052,9 @@ func (a *Agent) observe(ctx context.Context, row runRow, p runner.Process, adopt
 	}
 	if row.SessionID == "" {
 		row.SessionID = cmp.Or(prev.SessionID, session) // a concurrent observe may have found it first
+	}
+	if ended(prev.State) && prev.Reason == endReasonLeaseExpired {
+		row.Reason, row.Error = prev.Reason, prev.Error // said once: a later look may no longer find what told it
 	}
 	if p.State == runner.StateFinished {
 		a.checkInquirySettings(ctx, prev) // before the end is recorded, so every report of the end has the result

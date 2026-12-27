@@ -87,6 +87,17 @@ Any data counts, not only whole heartbeats, so a node in the middle of a large t
 A node that was only unreachable, such as a suspended laptop, reconnects as after any lost connection. Node agents of
 every release send heartbeats at the interval central gives them, so none needs an upgrade.
 
+A long `nodes.heartbeat_interval` lengthens this limit: at one minute it is six minutes, more than the shortest lease
+(three minutes) with the default grace (two), so a silent node's runs can end before central has closed the connection.
+
+If central stops without recording the end of a node's connection (a crash, say) and the node does not connect again,
+its runs are marked **unknown** `nodes.offline_event_grace` after central has started. A node that is back within that
+time keeps them as they are.
+
+The node agent watches its side the same way. A connection that has brought nothing for 60 seconds is closed and dialled
+again, well before the lease guard would end the runs. A quiet connection is pinged first, which every central answers,
+so this does not depend on the heartbeat interval.
+
 ## When central is unreachable
 
 ```mermaid
@@ -130,6 +141,10 @@ terminal is a child of the guard, and herdr-core ends child terminals when their
 renewed in time, the guard exits and herdr-core ends the space's runs, with no agent involved. The guard lives only while
 the space has runs on the node: it is started before the space's first run and ended with its last one, so an idle
 space keeps no process on the node.
+
+The guard also ends the runs when the agent is alive but was stalled long enough (a machine out of memory, say) for the
+lease file to go stale. The agent then logs `the space's lease guard ended its runs` with the space and why, and each
+run shows the end reason `lease_expired` with the same explanation, which control's message about it carries too.
 
 This was verified on macOS against herdr-core 0.1.16 by killing the agent with `SIGKILL` (`test/real`). It depends on the
 herdr-core core itself staying alive, a node operator can defeat it, and it cannot stop processes an agent started

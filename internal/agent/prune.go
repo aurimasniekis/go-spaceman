@@ -323,6 +323,7 @@ func (a *Agent) pruneRuns(ctx context.Context) int {
 		delete(a.finalAcked, r.RunID)
 		delete(a.finalSent, r.RunID)
 		delete(a.acked, r.RunID)
+		delete(a.ackedOn, r.RunID)
 		delete(a.restored, r.RunID)
 		delete(a.seqKnown, r.RunID)
 		delete(a.seqFloor, r.RunID)

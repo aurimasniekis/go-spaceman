@@ -68,6 +68,14 @@ func fakeCLI(args string) error {
 			return err
 		}
 	case "server stop":
+		// The state file "sigterm" counts the stop commands to end as a unit's stop ends them.
+		if b, err := os.ReadFile(filepath.Join(state, "sigterm")); err == nil {
+			if n, _ := strconv.Atoi(string(b)); n > 0 {
+				_ = os.WriteFile(filepath.Join(state, "sigterm"), []byte(strconv.Itoa(n-1)), 0o600)
+				_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+				time.Sleep(10 * time.Second)
+			}
+		}
 		if !up() {
 			return nil
 		}
@@ -376,6 +384,38 @@ func TestRunHostStopWithoutACore(t *testing.T) {
 	}
 	if got := f.state("calls"); got != "server start --json\nserver stop\n" {
 		t.Fatalf("calls %q", got)
+	}
+}
+
+// systemd signals every process of a stopping unit, also a stop command the host has just started: the host runs it
+// again, so a core outside the unit, which got no signal, still stops.
+func TestRunHostStopsAgainWhenTheStopCommandIsSignalled(t *testing.T) {
+	f := newFakeHC(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done, ready := f.host(ctx, time.Minute)
+	wait(t, ready)
+	f.set("sigterm", "2")
+	cancel()
+	if err := result(t, done); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the core stops with its host", func() bool { return !f.listening() })
+	if got := strings.Count(f.state("calls"), "server stop\n"); got != 3 {
+		t.Fatalf("%d stops, want the two signalled ones and the third: %q", got, f.state("calls"))
+	}
+}
+
+// A stop command that keeps being ended is not run for ever.
+func TestStopCoreGivesUp(t *testing.T) {
+	f := newFakeHC(t)
+	if err := os.MkdirAll(filepath.Join(f.o.Home, "state"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.set("sigterm", "100")
+	err := StopCore(t.Context(), f.o)
+	if err == nil || !terminated(err) || strings.Count(f.state("calls"), "server stop\n") != stopTries {
+		t.Fatalf("err %v after calls %q", err, f.state("calls"))
 	}
 }
 

@@ -1379,6 +1379,26 @@ func TestNotifierNoticesRunStoppedAtError(t *testing.T) {
 	}
 }
 
+// A refusal while a restarted agent had not read the screen yet is no failed delivery: a run stopped at an error is
+// noticed again a minute later, however often that happened.
+func TestNotifierUnreadRefusalIsNotCounted(t *testing.T) {
+	f := newFx(t)
+	f.exec(`UPDATE runs SET status = 'error', turn = 4 WHERE id = '` + ctrlRun + `'`)
+	_, _, err := f.svc.Send(f.ctx, op, "spc_a", From{Kind: "operator", ID: "usr_op"}, SendInput{To: "control", Subject: "Continue"})
+	must(t, err)
+	for want := 1; want <= errorNoticeMax+2; want++ {
+		must(t, f.n.Sweep(f.ctx))
+		if f.q.count(ctrlRun) != want {
+			t.Fatalf("notice %d not given a minute after the refusal: %+v", want, f.q.notices)
+		}
+		cmds := f.q.cmds[ctrlRun]
+		must(t, f.s.W().TxNamed(f.ctx, "ack", func(tx *store.Tx) error {
+			return f.n.OnCommandAck(f.ctx, tx, cmds[len(cmds)-1], proto.AckRejected, proto.RefusedUnread)
+		}))
+		f.clk.Advance(noticeEvery)
+	}
+}
+
 // A notice whose transaction fails to commit was not given: after errorNoticeMax refusals the next one doesn't wait out
 // another slow interval for it.
 func TestNotifierFailedCommitDoesNotDelayErrorNotice(t *testing.T) {

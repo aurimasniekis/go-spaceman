@@ -137,15 +137,16 @@ func (r *Run) ResumedSession() string {
 }
 
 // Interrupted reports whether a run ended for a reason that says nothing about its program or conversation: the program
-// was lost or stopped from outside, or never started. Failed is always the latter: central sets it for a launch it could
-// not send, a node only while no program runs yet. A program that exited or was ended by a signal is not interrupted: the
+// was lost or stopped from outside, or never started. Failed is taken as the latter: a node sets it only while no program
+// runs yet, central for a launch it could not send. (Rarely the program runs all the same: the launch was sent, its
+// acknowledgement was lost and the account became unusable before it was sent again.) A program that exited or was ended by a signal is not interrupted: the
 // reason doesn't tell more.
 func (r *Run) Interrupted() bool {
 	if r.Observed == proto.RunLost || r.Observed == proto.RunFailed {
 		return true
 	}
 	switch r.EndReason {
-	case "holder_lost", "server_stop", "host_shutdown", "killed", "stopped", "lease_expired", EndStoppedByRestart, nodeStoppedBeforeStart,
+	case "holder_lost", "server_stop", "host_shutdown", "killed", "stopped", EndLeaseExpired, EndStoppedByRestart, nodeStoppedBeforeStart,
 		EndUsageLimit, EndPlannedRestart, EndStaleNotOnNode, EndStaleLeaseLost, relocatedSourceUnavailable:
 		return true
 	}
@@ -745,16 +746,27 @@ func (svc *Service) SessionPrompt(ctx context.Context, spaceID, instanceID, sess
 }
 
 // ResumesSinceTurn counts the control runs that resumed an instance's session since it last finished a turn, whoever
-// started them. One whose program never ran isn't counted.
+// started them. One whose program never ran isn't counted, nor one cut off from outside (cutOffOutside).
 func (svc *Service) ResumesSinceTurn(ctx context.Context, spaceID, instanceID, sessionID string) (int, error) {
 	runs, err := svc.s.R().ListResumesSinceTurn(ctx, db.ListResumesSinceTurnParams{SpaceID: spaceID, InstanceID: instanceID, SessionID: sessionID})
 	n := 0
 	for _, r := range runs {
-		if controlRan(r) {
+		if controlRan(r) && !cutOffOutside(r) {
 			n++
 		}
 	}
 	return n, err
+}
+
+// cutOffOutside reports whether the run ended with its node or the node's agent: lost, stopped by an agent restart or a planned
+// restart, or ended by the lease guard. Nothing suggests the conversation caused it, however often it happens, and the
+// restart budgets still bound the restarts. A kill is not one: a session that hangs is ended that way.
+func cutOffOutside(r db.Run) bool {
+	switch r.EndReason {
+	case EndStoppedByRestart, EndPlannedRestart, EndLeaseExpired:
+		return true
+	}
+	return r.Observed == proto.RunLost
 }
 
 // LatestControlRun returns the space's newest control run, in any state (control auto-start resumes it, ADR-0056).
@@ -1602,6 +1614,10 @@ func (svc *Service) runEvent(ctx context.Context, tx *store.Tx, r db.Run, p outb
 
 func ended(s string) bool { return s == proto.RunExited || s == proto.RunFailed || s == proto.RunLost }
 
+// EndLeaseExpired is the node's end reason for a run its space's lease guard ended (SM-NODE-007): the node had not
+// renewed the lease. Its error says why the guard did.
+const EndLeaseExpired = "lease_expired"
+
 // nodeStoppedBeforeStart is the node's end reason for a run stopped before its program started: it exits without ever
 // having run.
 const nodeStoppedBeforeStart = "stopped before start"
@@ -1634,7 +1650,7 @@ func startResult(rep proto.RunReport) metrics.RunStartResult {
 
 func endReason(rep proto.RunReport) string {
 	switch rep.Reason {
-	case "exited", "killed", "lease_expired", "stopped", EndUsageLimit:
+	case "exited", "killed", EndLeaseExpired, "stopped", EndUsageLimit:
 		return rep.Reason
 	case "holder_lost", "server_stop", "host_shutdown":
 		return "lost"

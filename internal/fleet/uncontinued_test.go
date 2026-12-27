@@ -95,6 +95,21 @@ func TestRefusedRetryIsRepeatedThenTold(t *testing.T) {
 	if *woken == 0 {
 		t.Fatal("a run that stopped at an error didn't wake the deadline loop")
 	}
+	// Refusals while a restarted agent had not read the screen yet are no failed deliveries: however many there are, the
+	// prompt stays due and nobody is told.
+	for i := 0; i <= failureRefusedMax; i++ {
+		e.clk.Advance(5 * time.Minute)
+		if e.retryDue() != 1 {
+			t.Fatalf("prompt %d not sent after refusals for an unread screen", i)
+		}
+		e.answer("run_w", proto.AckRejected, proto.RefusedUnread)
+		if r := e.rawRun("run_w"); r.FailureRetries != 0 || !r.FailureAt.Valid {
+			t.Fatalf("after unread refusal %d: %d retries, due again %v", i, r.FailureRetries, r.FailureAt.Valid)
+		}
+		if n := e.tellDue(); n != 0 {
+			t.Fatal("told after a refusal for an unread screen")
+		}
+	}
 	for i := 1; i <= failureRefusedMax; i++ {
 		if n := e.tellDue(); n != 0 {
 			t.Fatalf("told while retry %d was due", i)
@@ -123,7 +138,7 @@ func TestRefusedRetryIsRepeatedThenTold(t *testing.T) {
 		t.Fatalf("event %+v", ev)
 	}
 	e.clk.Advance(24 * time.Hour)
-	if e.retryDue() != 0 || e.tellDue() != 0 || len(e.runFails) != 1 || e.retryPrompts("run_w") != failureRefusedMax {
+	if e.retryDue() != 0 || e.tellDue() != 0 || len(e.runFails) != 1 || e.retryPrompts("run_w") != 2*failureRefusedMax+1 {
 		t.Fatalf("told or retried again: %d events, %d prompts", len(e.runFails), e.retryPrompts("run_w"))
 	}
 	// Somebody continues the run and it stops again: a new turn gets its retries, and its own message.
