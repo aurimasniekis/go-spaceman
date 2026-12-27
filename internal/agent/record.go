@@ -1257,6 +1257,12 @@ func (a *Agent) recordingAck(ack proto.RecordingAck) {
 	if ack.Gone != "" {
 		a.mu.Lock()
 		first := a.recordingGoneLocked(ack.RunID)
+		if ack.Gone == proto.RecordingRefused {
+			if a.recordingRefused == nil {
+				a.recordingRefused = map[string]bool{}
+			}
+			a.recordingRefused[ack.RunID] = true
+		}
 		a.mu.Unlock()
 		if first {
 			a.log.Debug("central will not store this run's recording: it is no longer shipped", slog.String(obs.FieldRunID, ack.RunID),

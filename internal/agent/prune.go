@@ -25,7 +25,8 @@ import (
 // considers active. An ended run whose final state this process sent and that is not in that list is acknowledged:
 // central holds an ended state for it. A run central still lists (its report did not apply) stays unacknowledged, and is
 // sent again by the next hello. Acknowledgements are kept in memory only: after a restart every ended run is unacknowledged
-// until the next connection has been through that exchange, so nothing is deleted on trust.
+// until the next connection has been through that exchange, so nothing is deleted on trust. The one exception is a run
+// central refused the recording of (no row for it, ADR-0114): no later exchange could say more about it.
 const (
 	// helloRecentWindow is how far back the hello still sends an unacknowledged ended run itself; an older one goes in
 	// the follow-up after the welcome.
@@ -306,7 +307,10 @@ func (a *Agent) pruneRuns(ctx context.Context) int {
 			continue
 		}
 		a.mu.Lock()
-		acked := a.finalAcked[r.RunID] >= r.UpdatedAt
+		// A run central refused (no row for it, or not this node's) will never have its report applied, so there is
+		// nothing for a reconcile to confirm: sent is enough. Without this an agent started after a space was purged
+		// would keep the space's old runs until it connected a second time.
+		acked := a.finalAcked[r.RunID] >= r.UpdatedAt || a.recordingRefused[r.RunID] && a.finalSent[r.RunID] >= r.UpdatedAt
 		a.mu.Unlock()
 		if !acked || a.recordingPending(r.RunID) {
 			continue
@@ -336,6 +340,7 @@ func (a *Agent) pruneRuns(ctx context.Context) int {
 		delete(a.closeNumbered, r.RunID)
 		delete(a.caughtUp, r.RunID)
 		delete(a.recordingGone, r.RunID)
+		delete(a.recordingRefused, r.RunID)
 		a.mu.Unlock()
 	}
 	if n > 0 {

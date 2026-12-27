@@ -178,6 +178,9 @@ type Agent struct {
 	// nothing of them is shipped or probed any more, and their local recording is not pending for the prune. Memory
 	// only: after a restart the run's first probe gets the same answer.
 	recordingGone map[string]bool
+	// recordingRefused are those of them central refused (no row for the run here): their final state needs no
+	// reconcile to be acknowledged (pruneRuns). Memory only, like recordingGone.
+	recordingRefused map[string]bool
 	// goneUnlogged counts the runs marked in recordingGone that no summary line has told of yet; goneSummary is the
 	// timer of that line (countGoneRecording).
 	goneUnlogged int
