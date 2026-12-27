@@ -26,13 +26,15 @@ curl -sS https://spaceman.example.com/api/v1/spaces/<space>/inquiries \
 
 The question has at most 4,000 characters, `context` at most 16 KB. `level` is the most you ask for:
 `project_summary`, `documentation` or `technical_read_only`. The space's highest applies when it is lower
-(`effective_level`). The `Idempotency-Key` is required. Repeating it returns the same inquiry (200 instead of 201);
-with another request it is a conflict.
+(`effective_level`). The `Idempotency-Key` is required. Repeating it with the same token returns the same inquiry
+(200 instead of 201); with another request it is a conflict.
 
-The command line does the same:
+The command line asks too. It makes a new key each time unless you give one, so pass `--idempotency-key` when you may
+have to repeat the request: without it a retry asks a second time.
 
 ```sh
-spaceman inquiry ask --space <space> --level documentation --question "How are refunds retried?"
+spaceman inquiry ask --space <space> --level documentation --question "How are refunds retried?" \
+  --idempotency-key ticket-4711
 spaceman inquiry get <inquiry> --space <space>
 ```
 
@@ -56,9 +58,10 @@ keep what you need.
 ## Errors
 
 - `409 inquiries_disabled`: the space takes no inquiries.
-- `429`: a limit of the space or your token is reached. `Retry-After` says when to try again; for the hourly and daily
-  counts it is rounded up on purpose.
-- `404`: the inquiry isn't yours, or doesn't exist.
+- `429`: a limit of the space or your token is reached. For the hourly and daily counts `Retry-After` says when a
+  place frees up, rounded up on purpose. For the other limits it is always 60 seconds, which only means "later".
+- `404`: the inquiry isn't yours, or doesn't exist. An inquiry belongs to the token that asked it: another token of the
+  same user gets 404 too.
 
 ## Treat the answer as untrusted
 

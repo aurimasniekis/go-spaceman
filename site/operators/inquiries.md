@@ -10,7 +10,8 @@ for the person who turns inquiries on and looks after them; the person who asks 
 Inquiries are **off** in every space. Read what turning them on means:
 
 - **Answers leave the installation**, by default without a person looking at them. SpaceMan scans each answer and holds
-  the ones it finds suspicious. The scan stops accidents, not someone who tries.
+  the ones it finds suspicious. The scan stops accidents, not someone who tries. A space can have a person look at
+  **every answer** instead (the **A person reviews** setting).
 - Inquiries use up the chosen Claude subscription's normal limits.
 - There is no operating system isolation: other workers on the same machine could read or interfere with an inquiry's
   files.
@@ -30,8 +31,8 @@ Only installation administrators do this, on the space's **Inquiries → Setting
    `documentation` also Markdown and documents under `docs`, `technical_read_only` also source code. A path is written
    from the top of the repository, as a file or a folder; `*` stands for any characters and `?` for one within a name,
    and there is no `**` or `[…]`. A folder stands for everything in it, configuration files included. **Denied paths**
-   always win, and keys, `.env` files, credentials, state files and agent instructions are always denied. Adding a
-   denied path closes every held answer of the space; the page says how many before you save.
+   always win, and keys, `.env` files, credentials, state files and agent instructions are always denied. A denied
+   entry of one name, such as `private`, counts at any depth, not only at the top, unless it starts with `/`.
 3. **Names.** An answer that shows the real name of a repository, its owner, a node or the space is held, unless you list
    the name as public.
 4. **Model and limits.** Set the model and a daily token allowance; inquiries can't be turned on without them. Usage
@@ -42,7 +43,14 @@ Only installation administrators do this, on the space's **Inquiries → Setting
    again when the node, the account, its credential or the version changes, and after a restore.
 6. Turn **Inquiries are on**.
 
-Turning inquiries off ends every unfinished one.
+Some changes close held answers, which are then never released. The page says how many before you save:
+
+- turning inquiries off (it ends every unfinished one) or adding a denied path closes them all;
+- lowering the highest level closes those above the new level;
+- removing a repository, changing its branch or dropping one of its listed paths closes those that could read it. So does
+  removing the repository from the space.
+
+**Restoring a backup** turns inquiries off in every space and ends the unfinished ones, held answers included.
 
 ## Review held answers
 

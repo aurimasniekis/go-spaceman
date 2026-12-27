@@ -186,7 +186,7 @@ function Form({ spaceId, saved, repos, spaceName }: { spaceId: string; saved: In
 
         <Card withBorder>
           <Stack gap="sm">
-            <LinesField label="Denied paths" description="Never readable, at any level. One per line" value={s.denied_paths} onChange={(v) => set('denied_paths', v)} />
+            <LinesField label="Denied paths" description="Never readable, at any level. One per line; a single name counts at any depth unless it starts with /" value={s.denied_paths} onChange={(v) => set('denied_paths', v)} />
             <LinesField label="Public names" description="Real names that don't hold an answer, such as the space's or a repository's. One per line" value={s.public_names} onChange={(v) => set('public_names', v)} />
             {!named && (
               <Alert color="owlYellow" icon={<IconInfoCircle size={16} />}>
