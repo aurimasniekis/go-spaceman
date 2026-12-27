@@ -2351,8 +2351,11 @@
     clone). The session is resumed again, counted like any restart. The watchdog's own stop is no such reason: a resume that
     never worked and didn't answer it has failed.
   - **Bound:** a session is resumed at most twice without finishing a turn (`maxResumes`), whoever resumed it (the supervisor,
-    the watchdog, auto-start, a person) and however those runs ended, a stop by a person included. The count starts again
-    when the session finishes a turn. A resume whose program never ran counts only for the restart budget. So one polite stop
+    the watchdog, auto-start, a person), a stop by a person or a kill included. The count starts again
+    when the session finishes a turn. A resume whose program never ran counts only for the restart budget, and so does one
+    cut off from outside (amended 2026-12-27): the run was lost, or ended by an agent restart, a planned restart or the
+    lease guard. Such cuts say nothing about the conversation however often they come during one long turn. A resume after
+    a usage limit counts towards the bound, but is not itself held back by it. So one polite stop
     of a control working in its first turn, resumed or not, keeps the conversation; without the bound auto-start could
     resume a session that keeps ending its program, or hangs, at every sweep.
   - After a failed resume, or at the bound, control starts in a new conversation. The supervisor and the watchdog give it the

@@ -250,8 +250,8 @@ SELECT launch_json FROM runs WHERE space_id = ? AND instance_id = ? AND session_
 -- name: ListResumesSinceTurn :many
 SELECT r.* FROM runs r WHERE r.space_id = sqlc.arg(space_id) AND r.instance_id = sqlc.arg(instance_id) AND r.session_id = sqlc.arg(session_id)
   AND r.turn = 0 AND coalesce(json_extract(r.manifest_json, '$.session.resumed'), 0) = 1
-  AND NOT EXISTS (SELECT 1 FROM runs t WHERE t.space_id = r.space_id AND t.instance_id = r.instance_id AND t.session_id = r.session_id
-    AND t.turn > 0 AND (t.created_at > r.created_at OR t.created_at = r.created_at AND t.id > r.id));
+  AND ((r.created_at, r.id) > (SELECT t.created_at, t.id FROM runs t WHERE t.space_id = sqlc.arg(space_id) AND t.instance_id = sqlc.arg(instance_id)
+    AND t.session_id = sqlc.arg(session_id) AND t.turn > 0 ORDER BY t.created_at DESC, t.id DESC LIMIT 1)) IS NOT 0;
 
 -- name: GetLatestControlRun :one
 SELECT * FROM runs WHERE space_id = ? AND kind = 'control' ORDER BY created_at DESC, id DESC LIMIT 1;

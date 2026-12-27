@@ -64,6 +64,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   crashed without recording a node's disconnect, its runs kept their last state until the stale-run sweep ended them, and
   for good where it can't. They are now marked unknown when the node has not connected within
   `nodes.offline_event_grace` of central's start, as after a disconnect. Upgrade central.
+- **Control keeps its conversation through outages during a long turn.** A conversation that was resumed twice without
+  finishing a turn started afresh, also when the resumed runs were only cut off with their node. Resumes that ended as
+  lost, by an agent restart, by a planned restart or by the lease guard no longer count towards that bound; the restart
+  budgets still bound them, and kills still count.
 - **Runs ended by a space's lease guard say so.** When a node stalls and the space's lease runs out, its lease guard ends
   the runs while the node agent lives on; they showed as "exited" with no explanation and the node logged nothing. The
   agent now logs a warning with the space and the guard's reason, and each run has the end reason `lease_expired` and an
