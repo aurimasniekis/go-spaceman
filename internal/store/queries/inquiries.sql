@@ -52,6 +52,24 @@ WHERE id = sqlc.arg(id) AND version = sqlc.arg(version);
 -- name: InsertInquiryRun :exec
 INSERT INTO inquiry_runs (run_id, inquiry_id, attempt, account_id, started_at) VALUES (?, ?, ?, ?, ?);
 
+-- name: MarkInquiryRunFetched :exec
+UPDATE inquiry_runs SET fetched_at = sqlc.arg(now) WHERE run_id = sqlc.arg(run_id) AND inquiry_id = sqlc.arg(inquiry_id) AND fetched_at = 0;
+
+-- name: CountFetchedInquiryRun :one
+SELECT count(*) FROM inquiry_runs WHERE run_id = ? AND inquiry_id = ? AND fetched_at > 0;
+
+-- name: ListNotCurrentInquiryRuns :many
+SELECT r.run_id FROM inquiry_runs r JOIN inquiries i ON i.id = r.inquiry_id
+WHERE i.state <> 'running' OR i.run_id <> r.run_id ORDER BY r.run_id;
+
+-- name: CountInquiryRepositoryUse :one
+-- Whether a held answer's inquiry was pinned to, or read, any of the repositories in the JSON array, and whether
+-- anything says what it could read.
+SELECT CAST(count(*) AS INTEGER) AS known,
+  CAST(coalesce(sum(u.repository_id IN (SELECT value FROM json_each(sqlc.arg(repositories_json)))), 0) AS INTEGER) AS touched
+FROM (SELECT v.repository_id FROM inquiry_revisions v WHERE v.inquiry_id = sqlc.arg(inquiry_id)
+  UNION ALL SELECT d.repository_id FROM inquiry_reads d WHERE d.inquiry_id = sqlc.arg(inquiry_id)) u;
+
 -- name: CountInquiriesByAskerSince :one
 SELECT count(*) FROM inquiries WHERE user_id = ? AND token_id = ? AND created_at > ?;
 
@@ -99,6 +117,7 @@ SELECT id FROM inquiries WHERE finished_at > 0 AND text_purged_at = 0 AND finish
 
 -- name: PurgeInquiryText :exec
 UPDATE inquiries SET question = '', context = '', correlation_id = '', answer = '', evidence_json = '[]', scan_result = '',
+  request_hash = zeroblob(32),
   text_purged_at = sqlc.arg(now), updated_at = sqlc.arg(now), version = version + 1
 WHERE id = sqlc.arg(id) AND finished_at > 0;
 

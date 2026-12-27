@@ -57,7 +57,8 @@ func digest(b []byte) []byte {
 }
 
 // Create asks a space a question. The same asker and key return the same inquiry (created false), whatever has
-// happened since; the same key with another request is a conflict. The limits are counted in the transaction that
+// happened since; the same key with another request is a conflict, until the text is removed: from then the key alone
+// names the inquiry. The limits are counted in the transaction that
 // inserts, so requests that race can't pass them.
 func (svc *Service) Create(ctx context.Context, a Asker, spaceID, key string, q Request) (*Inquiry, bool, error) {
 	if err := q.validate(key); err != nil {
@@ -74,7 +75,7 @@ func (svc *Service) Create(ctx context.Context, a Asker, spaceID, key string, q 
 		created = false
 		ex, err := tx.Q.GetInquiryByKey(ctx, db.GetInquiryByKeyParams{SpaceID: spaceID, UserID: a.UserID, TokenID: a.TokenID, KeyHash: keyHash})
 		if err == nil {
-			if string(ex.RequestHash) != string(reqHash) {
+			if ex.TextPurgedAt == 0 && string(ex.RequestHash) != string(reqHash) {
 				return apperr.New(apperr.CodeConflict, "this Idempotency-Key was used for another request")
 			}
 			row = ex

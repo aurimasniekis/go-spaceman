@@ -83,6 +83,9 @@ type fx struct {
 	hold   bool
 	scan   func(context.Context) (bool, string, error)
 	closed []string
+	gate   error
+	// scanTimeout is the scan's, from the next open on.
+	scanTimeout time.Duration
 }
 
 func newFx(t *testing.T) *fx {
@@ -92,7 +95,8 @@ func newFx(t *testing.T) *fx {
 	kek, err := keyring.NewLocalKEK(raw)
 	must(t, err)
 	f := &fx{t: t, ctx: context.Background(), dir: filepath.Join(t.TempDir(), "data"), kek: kek,
-		clk: clock.NewFake(time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC))}
+		clk:         clock.NewFake(time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC)),
+		scanTimeout: 50 * time.Millisecond}
 	f.open()
 	f.exec(`INSERT INTO nodes (id, name, state, created_at, created_by, updated_at) VALUES ('nod_1', 'n1', 'active', 0, 't', 0)`)
 	f.addSpace(space)
@@ -110,7 +114,7 @@ func (f *fx) open() {
 	f.aw = audit.NewWriter(kr)
 	f.svc = inquiries.New(f.s, f.aw, f.clk, inquiries.Options{
 		Launcher: &f.run,
-		Gate:     func(context.Context, *store.Tx, string) error { return nil },
+		Gate:     func(context.Context, *store.Tx, string) error { return f.gate },
 		Scan: func(ctx context.Context, _, _ string, _ []inquiries.Evidence) (bool, string, error) {
 			if f.scan != nil {
 				return f.scan(ctx)
@@ -122,7 +126,7 @@ func (f *fx) open() {
 			f.closed = append(f.closed, action)
 			return nil
 		},
-		ScanTimeout: 50 * time.Millisecond,
+		ScanTimeout: f.scanTimeout,
 	})
 }
 
@@ -171,11 +175,37 @@ func (f *fx) get(id string) *inquiries.Inquiry {
 	return in
 }
 
-// start runs a queued inquiry and returns its run.
+// start runs a queued inquiry and returns its run, which has fetched its question.
 func (f *fx) start(id string) inquiries.Ref {
+	f.t.Helper()
+	ref := f.startUnfetched(id)
+	must(f.t, f.svc.RecordFetch(f.ctx, ref))
+	return ref
+}
+
+func (f *fx) startUnfetched(id string) inquiries.Ref {
 	f.t.Helper()
 	must(f.t, f.svc.Start(f.ctx, id, acc))
 	return inquiries.Ref{InquiryID: id, RunID: f.run.last().RunID}
+}
+
+// repository adds one to the space's repositories.
+func (f *fx) repository(id string) {
+	f.t.Helper()
+	f.exec(`INSERT INTO space_repositories (id, space_id, name, path, url, created_at, created_by, updated_at, updated_by, clone_policy)
+		VALUES (?, ?, ?, ?, '', 0, 't', 0, 't', 'manual')`, id, space, id, id)
+}
+
+// pin records the commit of a repository an inquiry is pinned to, as the read tools will.
+func (f *fx) pin(inquiryID, repositoryID string) {
+	f.t.Helper()
+	f.exec(`INSERT INTO inquiry_revisions (inquiry_id, repository_id, commit_id) VALUES (?, ?, 'abc')`, inquiryID, repositoryID)
+}
+
+func (f *fx) count(table string) (n int) {
+	f.t.Helper()
+	must(f.t, f.s.ReadDB().QueryRowContext(f.ctx, `SELECT count(*) FROM `+table).Scan(&n))
+	return n
 }
 
 var answer = inquiries.Result{Answer: "the answer", Evidence: []inquiries.Evidence{{Kind: "file", Reference: "app:README.md#L1-L2", Revision: "abc"}}}
@@ -543,6 +573,22 @@ func TestLaunchFailureAndEndDuringLaunch(t *testing.T) {
 	if !f.run.wasStopped(f.run.last().RunID) {
 		t.Fatal("the run launched after the cancel was left running")
 	}
+
+	// An error from the launch doesn't say that the node did not start the run.
+	in = f.ask(alice, "e")
+	f.run.err = errors.New("timed out")
+	must(t, ignoreLaunchError(f.svc.Start(f.ctx, in.ID, acc), f.run.err))
+	if !f.run.wasStopped(f.run.last().RunID) {
+		t.Fatal("the run that may have started was left running")
+	}
+	wantState(t, f.get(in.ID), inquiries.Cancelled, "")
+}
+
+func ignoreLaunchError(err, launch error) error {
+	if errors.Is(err, launch) {
+		return nil
+	}
+	return fmt.Errorf("start: %w", err)
 }
 
 func TestLateResultsChangeNothing(t *testing.T) {
@@ -841,6 +887,9 @@ func TestTextIsRemovedAfter30Days(t *testing.T) {
 	f.configure(space, func(s *inquiries.Settings) { s.Limits.Daily = 1 })
 	in := f.ask(alice, "k")
 	f.answerIt(in.ID)
+	f.pin(in.ID, "rep_1")
+	f.exec(`INSERT INTO inquiry_reads (inquiry_id, seq, run_id, kind, repository_id, path, commit_id, blob_id, line_from, line_to, bytes, created_at)
+		VALUES (?, 1, 'run_x', 'file', 'rep_1', 'docs/a.md', 'abc', 'def', 1, 2, 3, 0)`, in.ID)
 	finished := *f.get(in.ID).FinishedAt
 	next, err := f.svc.NextDeadline(f.ctx)
 	must(t, err)
@@ -863,14 +912,20 @@ func TestTextIsRemovedAfter30Days(t *testing.T) {
 	if row != "[]" {
 		t.Fatalf("text left: %q", row)
 	}
-	// The key still names the inquiry, and compares the request.
-	again, created, err := f.svc.Create(f.ctx, alice, space, "k", request("what does it do?"))
-	must(t, err)
-	if created || again.ID != in.ID {
-		t.Fatal("the key was used twice")
+	if r, v := f.count("inquiry_reads"), f.count("inquiry_revisions"); r != 0 || v != 0 {
+		t.Fatalf("%d reads and %d revisions left", r, v)
 	}
-	_, _, err = f.svc.Create(f.ctx, alice, space, "k", request("another"))
-	wantCode(t, err, apperr.CodeConflict)
+	// The key still names the inquiry. The request's digest is gone, so no request conflicts with it any more.
+	if n := f.count("inquiries WHERE request_hash <> zeroblob(32)"); n != 0 {
+		t.Fatal("the request's digest is left")
+	}
+	for _, q := range []string{"what does it do?", "another"} {
+		again, created, err := f.svc.Create(f.ctx, alice, space, "k", request(q))
+		must(t, err)
+		if created || again.ID != in.ID {
+			t.Fatal("the key was used twice")
+		}
+	}
 	if next, err = f.svc.NextDeadline(f.ctx); err != nil || !next.IsZero() {
 		t.Fatalf("next deadline %v %v", next, err)
 	}
@@ -900,4 +955,261 @@ func TestSettingsRepositories(t *testing.T) {
 	if len(got.Repositories) != 1 || got.Repositories[0].PublicLabel != "app" || !slices.Equal(got.PublicNames, set.PublicNames) || got.Version != 1 {
 		t.Fatalf("settings %+v", got)
 	}
+}
+
+func TestResultNeedsTheQuestionFetched(t *testing.T) {
+	t.Parallel()
+	f := newFx(t)
+	f.configure(space, nil)
+	in := f.ask(alice, "k")
+	first := f.startUnfetched(in.ID)
+	if err := f.svc.Record(f.ctx, first, answer); !errors.Is(err, inquiries.ErrNotFetched) {
+		t.Fatalf("record without a fetch: %v", err)
+	}
+	must(t, f.svc.RecordFetch(f.ctx, first))
+	must(t, f.svc.RecordFetch(f.ctx, first))
+	must(t, f.svc.Finish(f.ctx, first, inquiries.RunDied))
+
+	// The first run's fetch is not the second's, and the first can fetch no more.
+	second := f.startUnfetched(in.ID)
+	if err := f.svc.RecordFetch(f.ctx, first); !errors.Is(err, inquiries.ErrStale) {
+		t.Fatalf("an earlier run's fetch: %v", err)
+	}
+	if err := f.svc.Record(f.ctx, second, inquiries.Result{Decline: inquiries.Unclear}); !errors.Is(err, inquiries.ErrNotFetched) {
+		t.Fatalf("record on the first run's fetch: %v", err)
+	}
+	f.clk.Advance(10 * time.Minute)
+	if err := f.svc.RecordFetch(f.ctx, second); !errors.Is(err, inquiries.ErrStale) {
+		t.Fatalf("a fetch after the run's deadline: %v", err)
+	}
+}
+
+func TestUncountedAnswerIsNotKept(t *testing.T) {
+	t.Parallel()
+	f := newFx(t)
+	f.configure(space, nil)
+	in := f.ask(alice, "k")
+	ref := f.start(in.ID)
+	must(t, f.svc.Record(f.ctx, ref, inquiries.Result{Answer: "A"}))
+	must(t, f.svc.Finish(f.ctx, ref, inquiries.RunNotCounted))
+	ref = f.start(in.ID)
+	must(t, f.svc.Record(f.ctx, ref, inquiries.Result{Answer: "B"}))
+	must(t, f.svc.Finish(f.ctx, ref, inquiries.RunCompleted))
+	if got := f.get(in.ID); got.State != inquiries.Answered || got.Answer != "B" || len(got.Evidence) != 0 {
+		t.Fatalf("after the second run: %+v", got)
+	}
+}
+
+func TestLapsedGate(t *testing.T) {
+	t.Parallel()
+	f := newFx(t)
+	f.configure(space, nil)
+	waiting, late := f.ask(alice, "w"), f.ask(alice, "l")
+	f.gate = apperr.New(apperr.CodePrecondition, "confirm the account again")
+	if err := f.svc.Start(f.ctx, waiting.ID, acc); !errors.Is(err, inquiries.ErrBusy) {
+		t.Fatalf("start with a lapsed gate: %v", err)
+	}
+	wantState(t, f.get(waiting.ID), inquiries.Queued, "")
+
+	set, err := f.svc.GetSettings(f.ctx, space)
+	must(t, err)
+	set.MaxLevel = inquiries.Documentation
+	set, err = f.svc.SetSettings(f.ctx, admin, set)
+	must(t, err) // lowering never needs the gate
+	wider := set
+	wider.Limits.Daily++
+	_, err = f.svc.SetSettings(f.ctx, admin, wider)
+	wantCode(t, err, apperr.CodePrecondition)
+
+	// At the deadline it fails, whether Start or Expire finds it.
+	f.clk.Advance(time.Hour)
+	if err := f.svc.Start(f.ctx, late.ID, acc); !errors.Is(err, inquiries.ErrStale) {
+		t.Fatalf("start of a late one: %v", err)
+	}
+	wantState(t, f.get(late.ID), inquiries.Failed, inquiries.Withdrawn)
+	f.expire()
+	wantState(t, f.get(waiting.ID), inquiries.Failed, inquiries.Withdrawn)
+
+	set.Enabled = false
+	_, err = f.svc.SetSettings(f.ctx, admin, set)
+	must(t, err) // neither does turning off
+}
+
+func TestGateIsAskedForWhatWidens(t *testing.T) {
+	t.Parallel()
+	f := newFx(t)
+	f.repository("rep_1")
+	f.repository("rep_2")
+	f.configure(space, func(s *inquiries.Settings) {
+		s.Repositories = []inquiries.Repository{{RepositoryID: "rep_1", Branch: "main", PublicLabel: "one", SummaryPaths: []string{"a", "b"}}}
+		s.MaxLevel, s.ReviewMode, s.ExtraText = inquiries.Documentation, inquiries.ReviewEvery, "text"
+		s.DeniedPaths, s.PublicNames, s.LinkHosts = []string{"x"}, []string{"one"}, []string{"example.com"}
+	})
+	f.gate = apperr.New(apperr.CodePrecondition, "lapsed")
+	cur, err := f.svc.GetSettings(f.ctx, space)
+	must(t, err)
+	for name, widen := range map[string]func(*inquiries.Settings){
+		"level":  func(s *inquiries.Settings) { s.MaxLevel = inquiries.TechnicalReadOnly },
+		"review": func(s *inquiries.Settings) { s.ReviewMode = inquiries.ReviewHeld },
+		"limit":  func(s *inquiries.Settings) { s.Limits.DailyTokens++ },
+		"repository": func(s *inquiries.Settings) {
+			s.Repositories = append(s.Repositories, inquiries.Repository{RepositoryID: "rep_2", Branch: "main", PublicLabel: "two"})
+		},
+		"branch":       func(s *inquiries.Settings) { s.Repositories[0].Branch = "other" },
+		"summary path": func(s *inquiries.Settings) { s.Repositories[0].SummaryPaths = []string{"a", "b", "c"} },
+		"denied path":  func(s *inquiries.Settings) { s.DeniedPaths = nil },
+		"public name":  func(s *inquiries.Settings) { s.PublicNames = []string{"one", "owner"} },
+		"link host":    func(s *inquiries.Settings) { s.LinkHosts = []string{"example.org"} },
+		"text":         func(s *inquiries.Settings) { s.ExtraText = "other" },
+		"model":        func(s *inquiries.Settings) { s.Model = "other" },
+	} {
+		set := cur
+		set.Repositories = slices.Clone(cur.Repositories)
+		widen(&set)
+		if _, err := f.svc.SetSettings(f.ctx, admin, set); apperr.CodeOf(err) != apperr.CodePrecondition {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	set := cur
+	set.Repositories, set.LinkHosts, set.ExtraText, set.Limits.Daily = nil, nil, "", 1
+	set.DeniedPaths = []string{"x", "y"}
+	_, err = f.svc.SetSettings(f.ctx, admin, set)
+	must(t, err)
+}
+
+func TestNarrowedReading(t *testing.T) {
+	t.Parallel()
+	repos := func(s *inquiries.Settings) {
+		s.Repositories = []inquiries.Repository{
+			{RepositoryID: "rep_1", Branch: "main", PublicLabel: "one", SummaryPaths: []string{"a"}},
+			{RepositoryID: "rep_2", Branch: "main", PublicLabel: "two"},
+		}
+		s.Limits.Running, s.Limits.HourlyToken, s.Limits.HeldToken = 2, 100, 5
+	}
+	change := func(c func(*inquiries.Settings)) func(*fx) {
+		return func(f *fx) { f.configure(space, c) }
+	}
+	for name, tc := range map[string]struct {
+		do func(*fx)
+		// all: every held answer is closed, not only those that may draw on rep_1.
+		all bool
+	}{
+		"repository unlisted": {change(func(s *inquiries.Settings) { s.Repositories = s.Repositories[1:] }), false},
+		"another branch":      {change(func(s *inquiries.Settings) { s.Repositories[0].Branch = "public" }), false},
+		"listed path removed": {change(func(s *inquiries.Settings) { s.Repositories[0].SummaryPaths = nil }), false},
+		"path denied":         {change(func(s *inquiries.Settings) { s.DeniedPaths = []string{"internal"} }), true},
+		"repository removed from the space": {func(f *fx) {
+			must(f.t, f.s.W().TxNamed(f.ctx, "test.remove", func(tx *store.Tx) error {
+				return inquiries.RepositoryRemovedTx(f.ctx, tx, f.aw, admin, space, "rep_1", nil)
+			}))
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFx(t)
+			f.repository("rep_1")
+			f.repository("rep_2")
+			f.configure(space, repos)
+			f.hold = true
+			held := func(key string, pinned ...string) string {
+				in := f.ask(alice, key)
+				f.answerIt(in.ID)
+				for _, r := range pinned {
+					f.pin(in.ID, r)
+				}
+				return in.ID
+			}
+			on1, on2, unknown := held("1", "rep_1", "rep_2"), held("2", "rep_2"), held("u")
+			running := f.ask(alice, "r")
+			ref := f.start(running.ID)
+			must(t, f.svc.Record(f.ctx, ref, answer))
+			queued := f.ask(alice, "q")
+
+			tc.do(f)
+
+			wantState(t, f.get(running.ID), inquiries.Failed, inquiries.Withdrawn)
+			wantState(t, f.get(queued.ID), inquiries.Queued, "")
+			wantState(t, f.get(on1), inquiries.Failed, inquiries.Withdrawn)
+			wantState(t, f.get(unknown), inquiries.Failed, inquiries.Withdrawn)
+			if _, err := f.release(on1, true); !errors.Is(err, inquiries.ErrStale) {
+				t.Fatalf("approval afterwards: %v", err)
+			}
+			if tc.all {
+				wantState(t, f.get(on2), inquiries.Failed, inquiries.Withdrawn)
+			} else {
+				wantState(t, f.get(on2), inquiries.AwaitingReview, "")
+			}
+		})
+	}
+}
+
+func TestRunsNotAlive(t *testing.T) {
+	t.Parallel()
+	f := newFx(t)
+	f.configure(space, nil)
+	in := f.ask(alice, "k")
+	first := f.start(in.ID)
+	must(t, f.svc.Finish(f.ctx, first, inquiries.RunDied))
+	second := f.start(in.ID)
+	want := func(runs ...string) {
+		t.Helper()
+		got, err := f.svc.RunsNotAlive(f.ctx)
+		must(t, err)
+		slices.Sort(runs)
+		if !slices.Equal(got, runs) {
+			t.Fatalf("runs %v, want %v", got, runs)
+		}
+	}
+	want(first.RunID)
+	_, err := f.svc.Cancel(f.ctx, alice, space, in.ID)
+	must(t, err)
+	want(first.RunID, second.RunID)
+}
+
+func TestGuards(t *testing.T) {
+	t.Parallel()
+	f := newFx(t)
+	f.configure(space, nil)
+
+	late := f.ask(alice, "late")
+	f.clk.Advance(time.Hour)
+	if err := f.svc.Start(f.ctx, late.ID, acc); !errors.Is(err, inquiries.ErrStale) || len(f.run.launched) != 0 {
+		t.Fatalf("start of an expired one: %v", err)
+	}
+	wantState(t, f.get(late.ID), inquiries.Expired, "")
+
+	f.hold = true
+	held := f.ask(alice, "h")
+	f.answerIt(held.ID)
+	err := f.s.W().TxNamed(f.ctx, "test.release", func(tx *store.Tx) error {
+		_, err := f.svc.ReleaseTx(f.ctx, tx, admin, "spc_other", held.ID, true)
+		return err
+	})
+	wantCode(t, err, apperr.CodeNotFound)
+	wantState(t, f.get(held.ID), inquiries.AwaitingReview, "")
+
+	f.exec(`UPDATE spaces SET state = 'archived'`)
+	_, _, err = f.svc.Create(f.ctx, alice, space, "a", request("q"))
+	if !errors.Is(err, inquiries.ErrDisabled) {
+		t.Fatalf("create in an archived space: %v", err)
+	}
+}
+
+func TestOnlyTheScannedAnswerIsReleased(t *testing.T) {
+	t.Parallel()
+	f := newFx(t)
+	must(t, f.s.Close())
+	f.scanTimeout = time.Minute
+	f.open()
+	f.configure(space, nil)
+	in := f.ask(alice, "k")
+	f.scan = func(ctx context.Context) (bool, string, error) {
+		err := f.s.W().TxNamed(ctx, "test.change", func(tx *store.Tx) error {
+			_, err := tx.SQL.ExecContext(ctx, `UPDATE inquiries SET answer = 'not the scanned one'`)
+			return err
+		})
+		return false, "", err
+	}
+	f.answerIt(in.ID)
+	wantState(t, f.get(in.ID), inquiries.AwaitingReview, "")
 }

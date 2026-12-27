@@ -328,3 +328,28 @@ func TestValidPath(t *testing.T) {
 		}
 	}
 }
+
+// ADR-0130: removing a repository from a space ends what an inquiry could still read or say about it.
+func TestDeleteEndsInquiriesThatCouldReadIt(t *testing.T) {
+	f := newFx(t, proto.MinorRepositories, false)
+	r, err := f.svc.Create(f.ctx, admin, "spc_a", Input{Name: "notes"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.exec(`INSERT INTO inquiry_settings (space_id, enabled, max_level, review_mode, running_max, unfinished_max, held_max, held_token_max,
+		hourly_token_max, daily_max, run_minutes, open_minutes, review_hours, reads_max, read_bytes_max, updated_at, updated_by)
+		VALUES ('spc_a', 1, 'documentation', 'held', 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 't')`)
+	f.exec(`INSERT INTO inquiry_repositories (space_id, repository_id, branch, public_label) VALUES ('spc_a', ?, 'main', 'notes')`, r.ID)
+	f.exec(`INSERT INTO inquiries (id, space_id, user_id, key_hash, request_hash, question, asked_level, level, state, expires_at, created_at, updated_at)
+		VALUES ('inq_1', 'spc_a', 'usr_a', zeroblob(32), zeroblob(32), 'q', 'documentation', 'documentation', 'awaiting_review', 1, 0, 0)`)
+	if err := f.svc.Delete(f.ctx, admin, "spc_a", r.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	var state, failure string
+	if err := f.s.ReadDB().QueryRowContext(f.ctx, `SELECT state, failure_code FROM inquiries`).Scan(&state, &failure); err != nil {
+		t.Fatal(err)
+	}
+	if state != "failed" || failure != "withdrawn" {
+		t.Fatalf("inquiry %s/%s", state, failure)
+	}
+}

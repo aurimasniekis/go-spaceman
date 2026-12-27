@@ -88,6 +88,8 @@ var (
 	ErrStale = errors.New("the inquiry has moved on")
 	// ErrBusy: no place to run the inquiry now; it stays queued.
 	ErrBusy = errors.New("no free place to run the inquiry")
+	// ErrNotFetched: the run was not given the question, so what it says does not count.
+	ErrNotFetched = errors.New("the run has not fetched its question")
 )
 
 var errNotFound = apperr.New(apperr.CodeNotFound, "inquiry not found")
@@ -172,7 +174,8 @@ type Launcher interface {
 // Options connect the service to the parts that are built around it. Each missing one fails closed.
 type Options struct {
 	Launcher Launcher
-	// Gate reports whether a space may be turned on (the account and the check with it). Nil: it may not.
+	// Gate reports whether a space's inquiries may run (the account and the check with it); it refuses with
+	// CodePrecondition. It is asked to turn a space on or widen it and before every run. Nil: it may not.
 	Gate func(ctx context.Context, tx *store.Tx, spaceID string) error
 	// Scan reports whether an answer is held for a person. Nil, an error, a timeout or a panic hold it.
 	Scan func(ctx context.Context, spaceID, answer string, evidence []Evidence) (hold bool, findings string, err error)

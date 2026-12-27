@@ -25,6 +25,22 @@ func (q *Queries) BlockInquiryAccount(ctx context.Context, arg BlockInquiryAccou
 	return err
 }
 
+const countFetchedInquiryRun = `-- name: CountFetchedInquiryRun :one
+SELECT count(*) FROM inquiry_runs WHERE run_id = ? AND inquiry_id = ? AND fetched_at > 0
+`
+
+type CountFetchedInquiryRunParams struct {
+	RunID     string
+	InquiryID string
+}
+
+func (q *Queries) CountFetchedInquiryRun(ctx context.Context, arg CountFetchedInquiryRunParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countFetchedInquiryRun, arg.RunID, arg.InquiryID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countHeldInquiries = `-- name: CountHeldInquiries :one
 SELECT count(*) FROM inquiries WHERE state = 'awaiting_review' AND space_id = ?
 `
@@ -83,6 +99,32 @@ func (q *Queries) CountInquiriesBySpaceSince(ctx context.Context, arg CountInqui
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const countInquiryRepositoryUse = `-- name: CountInquiryRepositoryUse :one
+SELECT CAST(count(*) AS INTEGER) AS known,
+  CAST(coalesce(sum(u.repository_id IN (SELECT value FROM json_each(?1))), 0) AS INTEGER) AS touched
+FROM (SELECT v.repository_id FROM inquiry_revisions v WHERE v.inquiry_id = ?2
+  UNION ALL SELECT d.repository_id FROM inquiry_reads d WHERE d.inquiry_id = ?2) u
+`
+
+type CountInquiryRepositoryUseParams struct {
+	RepositoriesJson interface{}
+	InquiryID        string
+}
+
+type CountInquiryRepositoryUseRow struct {
+	Known   int64
+	Touched int64
+}
+
+// Whether a held answer's inquiry was pinned to, or read, any of the repositories in the JSON array, and whether
+// anything says what it could read.
+func (q *Queries) CountInquiryRepositoryUse(ctx context.Context, arg CountInquiryRepositoryUseParams) (CountInquiryRepositoryUseRow, error) {
+	row := q.db.QueryRowContext(ctx, countInquiryRepositoryUse, arg.RepositoriesJson, arg.InquiryID)
+	var i CountInquiryRepositoryUseRow
+	err := row.Scan(&i.Known, &i.Touched)
+	return i, err
 }
 
 const countRunningInquiries = `-- name: CountRunningInquiries :one
@@ -513,6 +555,34 @@ func (q *Queries) ListInquiryRepositories(ctx context.Context, spaceID string) (
 	return items, nil
 }
 
+const listNotCurrentInquiryRuns = `-- name: ListNotCurrentInquiryRuns :many
+SELECT r.run_id FROM inquiry_runs r JOIN inquiries i ON i.id = r.inquiry_id
+WHERE i.state <> 'running' OR i.run_id <> r.run_id ORDER BY r.run_id
+`
+
+func (q *Queries) ListNotCurrentInquiryRuns(ctx context.Context) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listNotCurrentInquiryRuns)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var run_id string
+		if err := rows.Scan(&run_id); err != nil {
+			return nil, err
+		}
+		items = append(items, run_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOpenInquiries = `-- name: ListOpenInquiries :many
 SELECT id, space_id, user_id, token_id, key_hash, request_hash, question, context, correlation_id, answer, evidence_json, scan_result, asked_level, level, state, decline_reason, failure_code, run_id, attempts, account_id, result_kind, result_decline, review_action_id, expires_at, run_deadline_at, created_at, updated_at, finished_at, text_purged_at, version FROM inquiries WHERE state IN ('queued', 'running', 'awaiting_review') ORDER BY id
 `
@@ -719,6 +789,21 @@ func (q *Queries) ListPurgeableInquiries(ctx context.Context, arg ListPurgeableI
 	return items, nil
 }
 
+const markInquiryRunFetched = `-- name: MarkInquiryRunFetched :exec
+UPDATE inquiry_runs SET fetched_at = ?1 WHERE run_id = ?2 AND inquiry_id = ?3 AND fetched_at = 0
+`
+
+type MarkInquiryRunFetchedParams struct {
+	Now       int64
+	RunID     string
+	InquiryID string
+}
+
+func (q *Queries) MarkInquiryRunFetched(ctx context.Context, arg MarkInquiryRunFetchedParams) error {
+	_, err := q.db.ExecContext(ctx, markInquiryRunFetched, arg.Now, arg.RunID, arg.InquiryID)
+	return err
+}
+
 const nextInquiryDeadline = `-- name: NextInquiryDeadline :one
 SELECT CAST(coalesce(min(CASE WHEN state = 'running' THEN min(expires_at, run_deadline_at) ELSE expires_at END), 0) AS INTEGER) AS t
 FROM inquiries WHERE state IN ('queued', 'running', 'awaiting_review')
@@ -744,6 +829,7 @@ func (q *Queries) OldestUnpurgedInquiry(ctx context.Context) (int64, error) {
 
 const purgeInquiryText = `-- name: PurgeInquiryText :exec
 UPDATE inquiries SET question = '', context = '', correlation_id = '', answer = '', evidence_json = '[]', scan_result = '',
+  request_hash = zeroblob(32),
   text_purged_at = ?1, updated_at = ?1, version = version + 1
 WHERE id = ?2 AND finished_at > 0
 `

@@ -193,20 +193,27 @@ terraform-provider-spaceman.
 
 From the design review of ADR-0130, for the work packages that take them:
 - INQ-3, INQ-12: decide and state whether `correlation_id` and the idempotency key, both outside text, are removed after 30
-  days. Decided by INQ-3 (ADR-0130 point 17): `correlation_id` is removed; of the key and the request only digests are kept.
+  days. Decided by INQ-3 (ADR-0130 point 17): `correlation_id` is removed, of the key only a digest is kept, and the
+  request's digest is removed with the text.
 
 What INQ-3 (`internal/inquiries`) leaves to later work packages. The service is not built in central yet, and whatever is
 missing fails closed:
 - INQ-5, INQ-8: implement `Launcher`, with the run ID that `Start` gives it; map a run's end to an `Outcome`; schedule
   queued inquiries with `Start`; put `NextDeadline` and `Expire` on the deadline timer (run time, expiry, text removal).
-- INQ-6: write `inquiry_revisions` and `inquiry_reads`, within the settings' read limits.
+- INQ-6: write `inquiry_revisions` and `inquiry_reads`, within the settings' read limits, and check each read against
+  the settings as they are then: a retried run keeps the commits pinned by the first.
+- INQ-7: `inquiry_get` calls `RecordFetch` before it gives the question; `Record` refuses a run without it.
 - INQ-7: `Options.Scan` (without it every answer is held), the formal checks on an answer, and evidence built from the
   recorded reads before `Record`.
-- INQ-8: `Options.Gate` (without it nothing can be turned on), with the account confirmation that a restore also has to
-  ask for again; the daily token allowance, which is stored and required but not yet enforced.
+- INQ-8: stop, at start-up and on reconnect, every live run that `RunsNotAlive` lists. A lost `Stop`, a central that
+  died before making one and a repository removed from its space all rest on this.
+- INQ-8: `Options.Gate` (without it nothing can be turned on or run; it refuses with `CodePrecondition`), with the
+  account confirmation that a restore also has to ask for again; the daily token allowance, which is stored and required but not yet enforced.
 - INQ-9, INQ-11: only installation administrators call `SetSettings` and `UnblockAccount`.
 - INQ-10: `Options.OpenReview` and `CloseReview`, `ReleaseTx` in the decision's transaction, and pass the closer to
-  `RestoreTx` in `internal/backup`.
+  `RestoreTx` in `internal/backup` and to `RepositoryRemovedTx` in `internal/repos`.
+- INQ-9: don't use the general idempotency helper: it stores the response body in `idempotency_keys`, which the text
+  removal doesn't reach. The key belongs to the inquiry's own row (`Create`).
 - INQ-12: the retention period as a setting (the default is 30 days), and whether text removal waits, like other
   retention, until a restore is acknowledged.
 - INQ-4: the transcript, recording (download included) and terminal (live stream included) of an inquiry run open only

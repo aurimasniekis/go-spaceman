@@ -55,7 +55,7 @@ func (svc *Service) Expire(ctx context.Context) (int, error) {
 			switch {
 			case tx.NowMicros() >= r.ExpiresAt:
 				touched = true
-				return svc.end(ctx, tx, system, &r, Expired, "", "")
+				return svc.timeUp(ctx, tx, &r)
 			case State(r.State) == Running && tx.NowMicros() >= r.RunDeadlineAt:
 				touched = true
 				return svc.retry(ctx, tx, &r, RunFailed)
@@ -72,8 +72,8 @@ func (svc *Service) Expire(ctx context.Context) (int, error) {
 	return n + purged, errors.Join(append(errs, err)...)
 }
 
-// purge empties the text of inquiries that ended before the time. The row, its runs and its digests stay, for the
-// limits and so that a key is never used twice.
+// purge empties the text of inquiries that ended before the time. The row, its runs and the key's digest stay, for the
+// limits and so that a key is never used twice. The request's digest goes with the text.
 func (svc *Service) purge(ctx context.Context, before time.Time) (int, error) {
 	due, err := svc.s.R().ListPurgeableInquiries(ctx, db.ListPurgeableInquiriesParams{Before: before.UnixMicro(), MaxRows: maxDueBatch})
 	if err != nil {

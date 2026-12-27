@@ -641,7 +641,8 @@ SM-EVT-021…028 are **planned, not built** (operator addition, §9; design in A
 - SM-INQ-003 An inquiry is queued, running, awaiting review, answered, declined, failed, expired or cancelled. A decline
   reason and a failure code come from the fixed lists in ADR-0130, never free text or an internal message, and a late
   result changes nothing once the inquiry has ended. Cancelling, turning inquiries off, lowering the level or blocking
-  the account ends the inquiries concerned and closes their reviews.
+  the account ends the inquiries concerned and closes their reviews; so does removing a repository or denying a further
+  path, for those that could read it or may draw on it (ADR-0130 point 15).
 - SM-INQ-004 An inquiry runs as its own run kind with exactly six tools (`inquiry_get`, `repo_list`, `repo_read`,
   `repo_search`, `inquiry_answer`, `inquiry_decline`). Central refuses every other SpaceMan and upstream MCP tool by
   the run's kind and whatever the client says. A built-in tool of the harness never reaches central: only the launch's

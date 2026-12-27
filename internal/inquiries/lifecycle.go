@@ -135,6 +135,23 @@ func (svc *Service) stop(ctx context.Context, runID string) {
 	}
 }
 
+// gate asks whether the space's inquiries may run now.
+func (svc *Service) gate(ctx context.Context, tx *store.Tx, spaceID string) error {
+	if svc.o.Gate == nil {
+		return apperr.New(apperr.CodePrecondition, "inquiries can't be turned on: nothing confirms the account yet")
+	}
+	return svc.o.Gate(ctx, tx, spaceID)
+}
+
+// timeUp ends an inquiry whose time has passed. One that was still waiting while the gate refuses could not have run:
+// it fails rather than expires.
+func (svc *Service) timeUp(ctx context.Context, tx *store.Tx, r *db.Inquiry) error {
+	if State(r.State) == Queued && svc.gate(ctx, tx, r.SpaceID) != nil {
+		return svc.fail(ctx, tx, system, r, Withdrawn)
+	}
+	return svc.end(ctx, tx, system, r, Expired, "", "")
+}
+
 // retry gives a running inquiry its second run, or fails it with code.
 func (svc *Service) retry(ctx context.Context, tx *store.Tx, r *db.Inquiry, code string) error {
 	if r.Attempts >= maxAttempts {
@@ -149,8 +166,8 @@ func (svc *Service) retry(ctx context.Context, tx *store.Tx, r *db.Inquiry, code
 	return svc.record(ctx, tx, system, "inquiry.requeued", *r, map[string]any{"after": code})
 }
 
-// Start gives a queued inquiry a run on account and launches it. ErrBusy leaves it queued: the space is paused, a
-// running limit is reached or the account can't serve it. ErrStale says it is not queued any more.
+// Start gives a queued inquiry a run on account and launches it. ErrBusy leaves it queued: the space is paused, the
+// gate refuses, a running limit is reached or the account can't serve it. ErrStale says it is not queued any more.
 func (svc *Service) Start(ctx context.Context, id, accountID string) error {
 	if svc.o.Launcher == nil {
 		return apperr.New(apperr.CodeUnavailable, "inquiries can't be run yet")
@@ -169,7 +186,7 @@ func (svc *Service) Start(ctx context.Context, id, accountID string) error {
 		}
 		if tx.NowMicros() >= r.ExpiresAt {
 			ended = true
-			return svc.end(ctx, tx, system, &r, Expired, "", "")
+			return svc.timeUp(ctx, tx, &r)
 		}
 		set, ok, err := allowed(ctx, tx, r)
 		if err != nil {
@@ -185,6 +202,11 @@ func (svc *Service) Start(ctx context.Context, id, accountID string) error {
 		}
 		if sp.State != "active" {
 			return busy("the space is paused")
+		}
+		if err := svc.gate(ctx, tx, r.SpaceID); apperr.CodeOf(err) == apperr.CodePrecondition {
+			return busy("the account is not confirmed for inquiries")
+		} else if err != nil {
+			return err
 		}
 		if ok, err := usableAccount(ctx, tx, accountID); err != nil {
 			return err
@@ -223,6 +245,9 @@ func (svc *Service) Start(ctx context.Context, id, accountID string) error {
 	if err := svc.o.Launcher.Launch(ctx, l); err != nil {
 		ferr := svc.Finish(context.WithoutCancel(ctx), Ref{InquiryID: l.InquiryID, RunID: l.RunID}, RunDied)
 		if errors.Is(ferr, ErrStale) {
+			// It ended during the launch, when there may have been nothing yet to stop: an error doesn't say that the
+			// node did not start the run.
+			svc.stop(context.WithoutCancel(ctx), l.RunID)
 			ferr = nil
 		}
 		return errors.Join(err, ferr)
@@ -254,8 +279,33 @@ func (r Result) validate() error {
 	return v.Err()
 }
 
+// current loads the inquiry of a run that still has a say: the current one, in time.
+func current(ctx context.Context, tx *store.Tx, ref Ref) (db.Inquiry, error) {
+	r, err := load(ctx, tx, ref.InquiryID)
+	if err != nil {
+		return r, err
+	}
+	now := tx.NowMicros()
+	if State(r.State) != Running || r.RunID != ref.RunID || now >= r.ExpiresAt || now >= r.RunDeadlineAt {
+		return r, stale()
+	}
+	return r, nil
+}
+
+// RecordFetch keeps that the running run was given its question (inquiry_get). Without it the run's result is refused.
+// ErrStale says the run has no say any more, and then it must not be given the question.
+func (svc *Service) RecordFetch(ctx context.Context, ref Ref) error {
+	return svc.s.W().TxNamed(ctx, "inquiries.fetch", func(tx *store.Tx) error {
+		if _, err := current(ctx, tx, ref); err != nil {
+			return err
+		}
+		return tx.Q.MarkInquiryRunFetched(ctx, db.MarkInquiryRunFetchedParams{Now: tx.NowMicros(), RunID: ref.RunID, InquiryID: ref.InquiryID})
+	})
+}
+
 // Record keeps what the running run said, to be released once the run is over. The first record of a run is final; a
-// later one changes nothing and is told the same. ErrStale says the run has no say any more.
+// later one changes nothing and is told the same. ErrNotFetched refuses a run that was not given the question, and
+// ErrStale says the run has no say any more.
 func (svc *Service) Record(ctx context.Context, ref Ref, res Result) error {
 	if err := res.validate(); err != nil {
 		return err
@@ -268,16 +318,17 @@ func (svc *Service) Record(ctx context.Context, ref Ref, res Result) error {
 		return err
 	}
 	return svc.s.W().TxNamed(ctx, "inquiries.record", func(tx *store.Tx) error {
-		r, err := load(ctx, tx, ref.InquiryID)
+		r, err := current(ctx, tx, ref)
 		if err != nil {
 			return err
 		}
-		now := tx.NowMicros()
-		if State(r.State) != Running || r.RunID != ref.RunID || now >= r.ExpiresAt || now >= r.RunDeadlineAt {
-			return stale()
-		}
 		if r.ResultKind != "" {
 			return nil
+		}
+		if n, err := tx.Q.CountFetchedInquiryRun(ctx, db.CountFetchedInquiryRunParams{RunID: ref.RunID, InquiryID: ref.InquiryID}); err != nil {
+			return err
+		} else if n == 0 {
+			return apperr.Wrap(apperr.CodePrecondition, ErrNotFetched, "call inquiry_get first")
 		}
 		if res.Decline != "" {
 			r.ResultKind, r.ResultDecline = "decline", res.Decline
@@ -445,6 +496,12 @@ func (svc *Service) ReleaseTx(ctx context.Context, tx *store.Tx, actor audit.Act
 		err = svc.end(ctx, tx, actor, &r, Declined, NotReleased, "")
 	}
 	return State(r.State), err
+}
+
+// RunsNotAlive returns every run that was given to an inquiry and is not its current one. None of them may be alive: a
+// Stop that failed, or that central died before making, is made good by stopping those of them that still are.
+func (svc *Service) RunsNotAlive(ctx context.Context) ([]string, error) {
+	return svc.s.R().ListNotCurrentInquiryRuns(ctx)
 }
 
 // BlockAccount keeps an account from serving inquiries until it is unblocked, and ends the running and held ones that

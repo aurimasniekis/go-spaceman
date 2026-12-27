@@ -10557,7 +10557,8 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
      outside every repository and space, and an allowlisted environment. Lowest Claude Code version: **2.1.317**, and a
      version whose lock and log lines aren't confirmed is refused. Interactive mode is not used.
   3. **What counts.** Only a recorded `inquiry_answer` or `inquiry_decline` with a recorded `inquiry_get` in the same
-     run. Text output is never an answer. **The first recorded result of a run is final**, and the model is told only
+     run: central records that the run was given the question, and refuses a result from a run without that record. Text
+     output is never an answer. **The first recorded result of a run is final**, and the model is told only
      "recorded". After a failed settings fetch the second run records its own.
   4. **Held until the run is over.** Central holds what was recorded until the process has exited and the node has
      checked the run's debug log. It counts only if the log positively says there are no organisation settings. Without
@@ -10662,7 +10663,9 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   12. **Gate.** The feature is not turned on anywhere before the check with the real account in the contract has passed
       (K-20). The administrator confirms it, and SpaceMan records who, when, node, account and Claude Code version. It
       asks again when the node, the account, its credential or the version changes. The release must not offer the switch
-      before review of held answers exists.
+      before review of held answers exists. **The gate is asked to turn inquiries on, to widen a space's settings and
+      before every run**, never to narrow them or to turn them off. While it refuses, queued inquiries wait until their
+      deadline and then fail with `withdrawn`.
   13. **API and permissions.** `inquiry:ask`, `inquiry:read_own`, `inquiry:read` and `inquiry:review` (the latter two
       for the space's operators and administrators, not for agents) and `inquiry:configure` (installation
       administrators). `Idempotency-Key` is required and kept unique with the inquiry's own row. The API is left out of
@@ -10694,7 +10697,14 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   15. **Ending a held or recorded answer.** Cancelling closes the review, and a later approval releases nothing. Turning
       inquiries off ends every open and held inquiry of the space; lowering the level ends the running and held ones
       above it; blocking the account ends its running and held ones. They fail with `withdrawn` and their reviews are
-      closed. A release checks state, switch, level and account again in its own transaction.
+      closed. A release checks state, switch, level and account again in its own transaction. **Narrowing what may be
+      read ends them too:** removing a repository (from the space's inquiry settings or from the space), changing its
+      branch, taking away a listed path or denying a further path ends the running inquiries of the space, which could
+      read it, and closes the held answers whose pinned repositories or reads include it. A denied path may be in any
+      repository, so it closes every held answer; so does a removal for an answer with nothing recorded about what it
+      could read. A later approval releases nothing.
+      **A run that is not its inquiry's current one must not be alive.** The service lists those runs, so that a stop
+      that failed, or that central died before making, is made good (at start-up and on reconnect).
   16. **Restore.** A restore from a backup (ADR-0031) keeps pending human actions and loses later revocations, so it also
       turns inquiries off everywhere, ends every open and held inquiry, closes their reviews and asks for the account
       confirmation again. A token revoked after the backup works again: check tokens before turning inquiries back on.
@@ -10702,7 +10712,9 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
       are deleted; a row without text stays. Audit and logs hold no text. Backups keep the text as long as they are
       kept, which can be longer than 30 days. **The `correlation_id` and the idempotency key are outside text too:** the
       `correlation_id` is removed with the rest, and the key is never stored, only its SHA-256, as is that of the request.
-      Both digests stay on the row, so a key never creates a second inquiry and another body is still a conflict.
+      The key's digest stays on the row, so a key never creates a second inquiry. **The request's digest is removed with
+      the text**, because it would confirm a guess of a short question: until then another body under the same key is a
+      conflict, and afterwards the same key returns the old inquiry, without its text, whatever the body says.
 - **Numbers and order:** central migration 0088 is INQ-3's and 0089 is INQ-4's (0086 and 0087 belong to the GitLab
   webhook work). The inquiry-related node protocol version is raised once, by INQ-5, and INQ-6 builds on it. The
   `runs` table is rebuilt to accept the new kind, which is forward-only; storing inquiries as `diagnostic` runs with a

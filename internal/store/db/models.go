@@ -807,6 +807,7 @@ type InquiryRun struct {
 	Attempt   int64
 	AccountID string
 	StartedAt int64
+	FetchedAt int64
 }
 
 type InquirySetting struct {

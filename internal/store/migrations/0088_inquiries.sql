@@ -56,7 +56,8 @@ CREATE TABLE inquiries (
   -- Who asked: a user, and the API token used ('' for a session). No foreign keys: the row stays when they go.
   user_id          TEXT NOT NULL,
   token_id         TEXT NOT NULL DEFAULT '',
-  -- SHA-256 of the Idempotency-Key and of the request. Both are outside text, so only digests are kept.
+  -- SHA-256 of the Idempotency-Key and of the request. Both are outside text, so only digests are kept. The request's
+  -- is zeroed with the text: it would confirm a guess of a short question.
   key_hash         BLOB NOT NULL CHECK (length(key_hash) = 32),
   request_hash     BLOB NOT NULL CHECK (length(request_hash) = 32),
   -- The text, emptied 30 days after the inquiry ended (text_purged_at).
@@ -104,6 +105,8 @@ CREATE TABLE inquiry_runs (
   attempt    INTEGER NOT NULL,
   account_id TEXT NOT NULL,
   started_at INTEGER NOT NULL,
+  -- When the run was given the question (inquiry_get); 0 if never. Without it the run's result is refused.
+  fetched_at INTEGER NOT NULL DEFAULT 0,
   UNIQUE (inquiry_id, attempt)
 ) STRICT, WITHOUT ROWID;
 

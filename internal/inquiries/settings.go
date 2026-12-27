@@ -203,7 +203,9 @@ func (svc *Service) GetSettings(ctx context.Context, spaceID string) (Settings, 
 
 // SetSettings replaces a space's settings; in.Version is the version being replaced. Only an installation
 // administrator may call it (SM-INQ-001). Turning inquiries off ends every unfinished one; lowering the level ends the
-// running and held ones above it and lowers the queued ones. All of it happens in the one transaction.
+// running and held ones above it and lowers the queued ones; removing a repository, its branch or a listed path, or
+// denying a further path, ends the running ones and the held ones that may draw on it. All of it happens in the one
+// transaction. The gate is asked to turn inquiries on or to widen them, never to narrow them or turn them off.
 func (svc *Service) SetSettings(ctx context.Context, actor audit.Actor, in Settings) (Settings, error) {
 	if err := in.validate(); err != nil {
 		return Settings{}, err
@@ -238,11 +240,10 @@ func (svc *Service) SetSettings(ctx context.Context, actor audit.Actor, in Setti
 			if in.Limits.DailyTokens <= 0 {
 				return apperr.New(apperr.CodePrecondition, "set the daily token allowance before turning inquiries on")
 			}
-			if svc.o.Gate == nil {
-				return apperr.New(apperr.CodePrecondition, "inquiries can't be turned on: nothing confirms the account yet")
-			}
-			if err := svc.o.Gate(ctx, tx, in.SpaceID); err != nil {
-				return err
+			if !cur.Enabled || !narrows(cur, in) {
+				if err := svc.gate(ctx, tx, in.SpaceID); err != nil {
+					return err
+				}
 			}
 		}
 		l := in.Limits
@@ -272,6 +273,7 @@ func (svc *Service) SetSettings(ctx context.Context, actor audit.Actor, in Setti
 		if err != nil {
 			return err
 		}
+		kept := open[:0]
 		for _, r := range open {
 			above := Level(r.Level).rank() > in.MaxLevel.rank()
 			switch {
@@ -284,7 +286,13 @@ func (svc *Service) SetSettings(ctx context.Context, actor audit.Actor, in Setti
 				if err := save(ctx, tx, &r); err != nil {
 					return err
 				}
+			default:
+				kept = append(kept, r)
 			}
+		}
+		if err := svc.endReaders(ctx, tx, actor, kept, removedRepositories(cur.Repositories, in.Repositories),
+			!subset(in.DeniedPaths, cur.DeniedPaths)); err != nil {
+			return err
 		}
 		_, err = svc.audit.Append(ctx, tx, audit.Event{Actor: actor, Action: "inquiry.settings_updated", Target: audit.Target{Type: "space", ID: in.SpaceID},
 			Details: map[string]any{"enabled": in.Enabled, "max_level": string(in.MaxLevel), "review_mode": in.ReviewMode,
