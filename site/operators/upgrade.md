@@ -35,7 +35,11 @@ real herdr-core under systemd or in containers.
   central's `<data_dir>/backups/pre-migrate-*.db` ([Rollback](#rollback)), and on a node the journal snapshot in
   `<data_dir>/journal/backups/`. Runs launched after the snapshot are not in it.
 - **Central's migration 0097** (rebuilds the small table of relocations) is forward-only too: an older central refuses a database
-  at 97. The node journal's migration 0016 records at which lease generation the node last had each space.
+  at 97.
+- **The node journal's migration 0016** (at which lease generation the node last had each space) is forward-only: an agent
+  from before it refuses a journal at 16 and does not start, so this also applies when you roll back only a node. To go back,
+  stop the agent and restore the journal snapshot it wrote before the upgrade, in `<data_dir>/journal/backups/`. What the
+  journal recorded after the snapshot is lost, runs launched since then among it.
 - **Upgrade the node agents before you relocate a space.** An older agent refuses to move or delete the source folder after a
   relocation, because it can't tell it from a folder of a space that came back. The folder then stays under `spaces/` with the
   source state `unreachable`. The upgraded agent has no record of a space that left before the upgrade, so it keeps that folder too
@@ -67,8 +71,9 @@ Upgrade central first, with a sealed backup taken first ([Before upgrading](#bef
   central writes a snapshot, `<data_dir>/backups/pre-migrate-0085-0087-<UTC>.db`; going back means restoring data from
   before the migration. Once the new version has served nodes, restore the sealed backup instead of the snapshot
   ([Rollback](#rollback) says when each applies, and what is lost).
-- **The node agent's journal applies 0014 and 0015** (scratch folders and dreams), and the node protocol is now minor 23.
-  Both are forward-only: an older agent refuses the migrated journal (restore its snapshot to go back).
+- **The node agent's journal applies 0014 to 0016** (scratch folders, dreams, and the lease generation of each space), and
+  the node protocol is now minor 23. All three are forward-only: an older agent refuses the migrated journal and does not
+  start (restore its snapshot to go back).
 - **`dream_unread_retention` is on by default (7 days).** A transcript no dream has read for that long is skipped and no
   longer keeps its instance's folder. The count starts with the first start of the upgraded agent, so the existing
   backlog stays readable for another 7 days. For dreams on a schedule the limit is never less than two intervals plus a

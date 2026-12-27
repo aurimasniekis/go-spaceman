@@ -36,7 +36,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   whose node agent restarted during a step no longer hangs: central sends the step again, and an export made again
   replaces the files of the first. Migration 0097
   rebuilds the table of relocations and is forward-only: an older central refuses a database at 97. Node journal
-  migration 0016. A worktree renamed by hand is
+  migration 0016 is forward-only too: going back to an older agent means restoring its journal snapshot. A worktree renamed by hand is
   no longer called a folder of a repository outside the space, and a repository's own worktrees stay its own when its
   status check fails. Upgrade the central server and the node agents.
 - **A refused worktree says what blocks it.** For a deleted worktree the reason names a leftover lock file, a split
