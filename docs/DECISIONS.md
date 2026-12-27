@@ -11491,7 +11491,7 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
     it retries every 15 minutes in case that fails.
   - `NodeFree` takes the space and returns what that space could start now, so the watchdog no longer reminds control of a
     slot held for another space.
-- **Data:** migration 0096 with two new tables (0098 later adds an index on the live worker and diagnostic runs).
+- **Data:** migration 0096 with two new tables (0099 later adds an index on the live worker and diagnostic runs).
   `node_slot_requests`: space (primary key, deleted with the space), ID, since, whether control asked, number of holds, hold
   until, and the wait of the parked run the hold was given to. Which parked runs wait is read from their wait reason, not stored twice. `node_slot_reservations`: node and space
   (primary key), slots, created and updated time and author. The node of a request is the space's, so a relocated space keeps

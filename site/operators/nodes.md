@@ -44,7 +44,8 @@ pass the capacity. Remove it to reserve those slots for someone else.
 A space that comes back to the node, moved back from another node or restored from the archive, counts again with its
 reservation, and the reservations can then add up to more than the capacity. Nothing is refused for that and nothing
 stops: the Nodes page warns that not all reservations can be kept. Free slots are kept only while they are free, so a
-reservation can get fewer slots than it asks for until a reservation or the capacity changes.
+reservation can get fewer slots than it asks for until a reservation or the capacity changes. If you
+gave those slots to another space while it was gone, lower or remove the returning space's reservation.
 
 A space that waits behind other spaces' reservations is told so, in the refusal and on the Nodes and Limits pages:
 either the slots free now are reserved for others, or all the node's slots are, and then it gets none until a

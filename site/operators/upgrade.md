@@ -28,14 +28,14 @@ real herdr-core under systemd or in containers.
   write-ahead log), on top of the pre-migration snapshot. With too little, central exits with
   `not enough free disk space for migration 0089` and nothing is changed: free some space and start it again. It is
   forward-only too.
-- **Central's migrations 0090, 0095, 0096 and 0098 and the node journal's migration 0013** (columns, tables and indexes for inquiry
+- **Central's migrations 0090, 0095, 0096 and 0099 and the node journal's migration 0013** (columns, tables and indexes for inquiry
   runs and for sharing a full node's worker slots) are
-  forward-only too. An older central refuses a database at 98, and an older agent refuses a journal at 13 and does not
+  forward-only too. An older central refuses a database at 99, and an older agent refuses a journal at 13 and does not
   start, so this also applies when you roll back only a node. To go back, restore the snapshot written before the upgrade:
   central's `<data_dir>/backups/pre-migrate-*.db` ([Rollback](#rollback)), and on a node the journal snapshot in
   `<data_dir>/journal/backups/`. Runs launched after the snapshot are not in it.
 - **Central's migrations 0097 and 0098** (rebuild the small table of relocations; a small table of what nodes report after a
-  restore) are forward-only too: an older central refuses a database at 98.
+  restore) are forward-only too: an older central refuses the migrated database.
 - **The node journal's migration 0016** (at which lease generation the node last had each space) is forward-only: an agent
   from before it refuses a journal at 16 and does not start, so this also applies when you roll back only a node. To go back,
   stop the agent and restore the journal snapshot it wrote before the upgrade, in `<data_dir>/journal/backups/`. What the
@@ -64,12 +64,12 @@ real herdr-core under systemd or in containers.
 
 Upgrade central first, with a sealed backup taken first ([Before upgrading](#before-upgrading)).
 
-- **Forward-only migrations in central.** It applies 0086 to 0098. 0086 rebuilds `event_connections` (the existing
+- **Forward-only migrations in central.** It applies 0086 to 0099. 0086 rebuilds `event_connections` (the existing
   connections and their subscriptions stay as they are) and 0087 adds the webhook tables, both for GitLab events by
   webhook. 0088 to 0096 add inquiries, GitLab waits, worker slot sharing and their indexes, 0097 rebuilds the small
-  table of relocations, and 0098 adds a small table for what nodes report after a restore.
+  table of relocations, 0098 adds a small table for what nodes report after a restore, and 0099 adds an index on live runs.
 - **Going back to v0.1.33 is not only swapping the program.** v0.1.33 refuses the migrated database. Before it migrates,
-  central writes a snapshot, `<data_dir>/backups/pre-migrate-0085-0098-<UTC>.db`; going back means restoring data from
+  central writes a snapshot, `<data_dir>/backups/pre-migrate-0085-0099-<UTC>.db`; going back means restoring data from
   before the migration. Once the new version has served nodes, restore the sealed backup instead of the snapshot
   ([Rollback](#rollback) says when each applies, and what is lost).
 - **The node agent's journal applies 0013 to 0016** (inquiry settings, scratch folders, dreams, and the lease generation of
