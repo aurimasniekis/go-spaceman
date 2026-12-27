@@ -823,6 +823,13 @@
             "description": "Items that need a person; does not include parked runs, account limits, failed account switches or incoming cross-space requests",
             "format": "int64",
             "type": "integer"
+          },
+          "webhooks": {
+            "description": "Webhook sources that fail, are silent or lose events, one row per source and cause (installation administrators only)",
+            "items": {
+              "$ref": "#/components/schemas/AttentionWebhook"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -1193,6 +1200,38 @@
         "required": [
           "type",
           "space_id"
+        ],
+        "type": "object"
+      },
+      "AttentionWebhook": {
+        "additionalProperties": false,
+        "properties": {
+          "cause": {
+            "description": "failing: its latest requests were all refused or failed (counted since central started); silent: it used to send and has not for 7 days; losing: events were given up over a budget in the last 24 hours",
+            "enum": [
+              "failing",
+              "silent",
+              "losing"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "since": {
+            "description": "failing: the first failure of the run; silent: the last event; losing: the first loss of the last 24 hours",
+            "format": "date-time",
+            "type": "string"
+          },
+          "source_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "name",
+          "cause",
+          "since"
         ],
         "type": "object"
       },
@@ -5616,7 +5655,15 @@
           "kind": {
             "type": "string"
           },
+          "merge_request": {
+            "format": "int64",
+            "type": "integer"
+          },
           "min_attempt": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "pipeline_id": {
             "format": "int64",
             "type": "integer"
           },
@@ -5630,6 +5677,9 @@
           "run_id": {
             "format": "int64",
             "type": "integer"
+          },
+          "source": {
+            "type": "string"
           },
           "subject": {
             "type": "string"
@@ -5669,6 +5719,9 @@
           "lookback": {
             "type": "boolean"
           },
+          "merge_request": {
+            "$ref": "#/components/schemas/EventwaitsSeen"
+          },
           "paused": {
             "items": {
               "type": "string"
@@ -5695,6 +5748,12 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "unlisted": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -5708,6 +5767,13 @@
             },
             "type": "object"
           },
+          "finished": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "object"
+          },
           "paths": {
             "additionalProperties": {
               "items": {
@@ -5716,6 +5782,12 @@
               "type": "array"
             },
             "type": "object"
+          },
+          "unlisted": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -5767,6 +5839,9 @@
           "received_at": {
             "format": "int64",
             "type": "integer"
+          },
+          "source": {
+            "type": "string"
           },
           "status": {
             "type": "string"
@@ -24456,7 +24531,7 @@
     },
     "/attention": {
       "get": {
-        "description": "One summary of pending human actions, blocked and failed tasks, quarantined events, runs in unknown or failed states, parked runs, open account limits, failed account switches, incoming cross-space requests, budgets near their limit, attachment storage near its quota, disconnected nodes, outbound dead letters, failing backups and storage problems. Each category is included only where you may read it. `items` names the newest of each kind (at most 20 per kind, counts in `item_counts`). Parked runs, account limits, failed switches and incoming requests are not part of `total`. Harbor Pilot budget state is not included yet. Computed on request (no network I/O, one query per category, twelve at most); clients refresh it when the change feed reports a change.",
+        "description": "One summary of pending human actions, blocked and failed tasks, quarantined events, runs in unknown or failed states, parked runs, open account limits, failed account switches, incoming cross-space requests, budgets near their limit, attachment storage near its quota, disconnected nodes, outbound dead letters, failing backups, storage problems and, for installation administrators, webhook sources that fail, are silent or lose events. Each category is included only where you may read it. `items` names the newest of each kind (at most 20 per kind, counts in `item_counts`). Parked runs, account limits, failed switches and incoming requests are not part of `total`. Harbor Pilot budget state is not included yet. Computed on request (no network I/O, one query per category, fourteen at most); clients refresh it when the change feed reports a change.",
         "operationId": "get-attention",
         "parameters": [
           {

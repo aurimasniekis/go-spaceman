@@ -133,7 +133,7 @@ sends no webhook at all.
 | Stored event bodies in total | 1 GiB, then the endpoint answers 503 |
 | Event body | deleted once no subscription waits for it |
 | Message record (ID, project, event type) | 30 days, at most 100,000 per source without a body |
-| When a project of a space's own source last sent an event | 30 days, at most 5,000 projects per source; a new one over that drops the oldest |
+| When a project of a space's own source last sent an event | 30 days, at most 5,000 projects per source, those outside its allowed list included; a new one over that drops the oldest |
 | Quarantine of webhook subscriptions | 30 days; 100 entries and 16 MiB per subscription, 1,000 and 64 MiB per space; resolved and older entries go first |
 
 Cleanup runs at central's start and hourly. The limits are fixed.
@@ -179,6 +179,17 @@ events still expire 7 days after they arrived, also while their source is disabl
 See [Observability](/operators/observability#webhook-sources). Alert on `spaceman_webhook_events_expired_total` (events
 lost to a budget or the quarantine's limits), `spaceman_webhook_silent_sources` (a source that used to send has been quiet for a week) and on
 refusals without accepted requests in `spaceman_webhook_requests_total` (a source that fails).
+
+The [Attention page](/guide/attention) tells installation administrators about a source, one row per source and cause,
+with a link to its page. A row goes away when its cause does.
+
+| Cause | When | Goes away |
+|---|---|---|
+| Keeps failing | the last 5 or more requests were all refused or failed; counted since central started, and requests other than POST not at all | after a request that succeeds, 24 hours after the last one that failed, a restart of central, or disabling the source |
+| Silent | it has sent events before and none for 7 days; a source that never sent one is not listed | after its next event |
+| Losing events | an event was given up over a subscription, space, source or quarantine budget | 24 hours after the last such loss |
+
+Anyone who knows a source's address can send requests that fail, so read the refusal reasons on the source's page.
 
 ## Troubleshooting
 

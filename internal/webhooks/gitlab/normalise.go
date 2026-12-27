@@ -440,6 +440,9 @@ func derive(name string, in, payload map[string]any) {
 		if s := failedJobs(payload); s != "" {
 			payload["failed_jobs"] = s
 		}
+		if id := latestJobID(in); id != 0 {
+			payload["latest_job_id"] = id
+		}
 	}
 }
 
@@ -469,6 +472,21 @@ func failedJobs(payload map[string]any) string {
 		s += " and " + strconv.Itoa(more) + " more"
 	}
 	return s
+}
+
+// latestJobID is the highest ID among a pipeline's jobs and bridges, all of them and not only those that are kept: a
+// pipeline keeps its ID and has no attempt number when it is retried, and only the retried jobs' new IDs say which of two
+// events is the later one (event waits).
+func latestJobID(in map[string]any) int64 {
+	var latest int64
+	for _, key := range []string{"builds", "bridges"} {
+		list, _ := in[key].([]any)
+		for _, e := range list {
+			job, _ := e.(map[string]any)
+			latest = max(latest, integer(job["id"]))
+		}
+	}
+	return latest
 }
 
 // bulky are the payload lists dropped first from an event that is too large.

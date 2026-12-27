@@ -28,7 +28,7 @@ func TestParseIgnoresWhatHasNoFact(t *testing.T) {
 		"not json":              {"evt.github.acct.webhook.workflow_run.completed", "nope", false},
 		"pull request no state": {"evt.github.acct.webhook.pull_request.opened", `{"repository":{"full_name":"o/r"},"payload":{}}`, false},
 	} {
-		f, repo, ok := parse(template.Event{Subject: tc.subject, Data: []byte(tc.data)})
+		f, repo, ok := parse(template.Event{Subject: tc.subject, Data: []byte(tc.data)}, "")
 		if ok != tc.ok || (ok && (repo != "o/r" || f.key != "5" || f.attempt != 2 || f.status != "completed" || f.conclusion != "success")) {
 			t.Errorf("%s: ok=%v repo=%q fact=%+v", name, ok, repo, f)
 		}

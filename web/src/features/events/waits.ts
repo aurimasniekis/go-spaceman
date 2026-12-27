@@ -41,10 +41,13 @@ export function timeLeft(deadline: string | undefined, now = Date.now()): string
 /** How far a workflows wait has come: "1 of 2 workflows completed"; empty for the other kinds. */
 export function waitProgress(w: EventWait): string {
   const expected = w.matcher.workflows?.length ?? w.outcome.expected ?? 0
-  if (expected < 2) return ''
+  // A finished run that no entry names points at a mistyped entry, so it shows even for a single one.
+  const unlisted = w.state === 'open' || w.state === 'timed_out' ? (w.progress.unlisted ?? []) : []
+  if (expected < 2 && unlisted.length === 0) return ''
   // A cancelled wait records no outcome.completed (Cancel fills none), so its progress entries are the truth.
   const done = !isOpenWait(w) && w.outcome.expected ? (w.outcome.completed ?? 0) : Object.keys(w.progress.entries ?? {}).length
-  return `${done} of ${expected} workflows completed`
+  const seen = done < expected && unlisted.length > 0 ? `; seen, but not in your list: ${unlisted.join(', ')}` : ''
+  return `${done} of ${expected} workflows completed${seen}`
 }
 
 /** What became of a resolved wait, in words, from SpaceMan's own constrained fields. */

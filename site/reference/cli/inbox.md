@@ -58,6 +58,8 @@ API: `get-inbox-item` ([HTTP API](../api)).
 
 Inbox items, newest first.
 
+Inbox items, newest first, one page at a time, with the number of items per status. With --all every page is printed, and no counts.
+
 ```sh
 spaceman inbox list [flags]
 ```

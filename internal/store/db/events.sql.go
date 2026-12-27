@@ -1262,16 +1262,18 @@ func (q *Queries) UpdateEventConnection(ctx context.Context, arg UpdateEventConn
 }
 
 const updateEventSubscription = `-- name: UpdateEventSubscription :execrows
-UPDATE event_subscriptions SET name = ?1, template_version_id = ?2, follow = ?3,
-  custom_json = ?4, vars_json = ?5, effective_subject = ?6, enabled = ?7,
-  cursor_generation = ?8, start_policy = ?9, start_time = ?10,
-  start_seq = ?11, replay = ?12, while_paused = ?13,
-  ingest_own = ?14, ingest_own_scope = ?15, version = version + 1, updated_at = ?16
-WHERE id = ?17 AND version = ?18
+UPDATE event_subscriptions SET name = ?1, template_id = ?2, template_version_id = ?3,
+  follow = ?4,
+  custom_json = ?5, vars_json = ?6, effective_subject = ?7, enabled = ?8,
+  cursor_generation = ?9, start_policy = ?10, start_time = ?11,
+  start_seq = ?12, replay = ?13, while_paused = ?14,
+  ingest_own = ?15, ingest_own_scope = ?16, version = version + 1, updated_at = ?17
+WHERE id = ?18 AND version = ?19
 `
 
 type UpdateEventSubscriptionParams struct {
 	Name              string
+	TemplateID        sql.NullString
 	TemplateVersionID sql.NullString
 	Follow            string
 	CustomJson        sql.NullString
@@ -1294,6 +1296,7 @@ type UpdateEventSubscriptionParams struct {
 func (q *Queries) UpdateEventSubscription(ctx context.Context, arg UpdateEventSubscriptionParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, updateEventSubscription,
 		arg.Name,
+		arg.TemplateID,
 		arg.TemplateVersionID,
 		arg.Follow,
 		arg.CustomJson,

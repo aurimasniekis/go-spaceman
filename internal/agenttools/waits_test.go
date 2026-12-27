@@ -94,6 +94,41 @@ func TestWaitToolsCatalogAndHidden(t *testing.T) {
 	code(t, f.call(f.wrk, "spaceman_wait_for", args, nil), apperr.CodePrecondition)
 }
 
+// The GitLab arguments reach the service: without a GitLab subscription the refusal names what is missing.
+func TestWaitForGitLabKinds(t *testing.T) {
+	f := newFx(t)
+	for name, args := range map[string]map[string]any{
+		"gitlab_pipeline by commit":        {"kind": "gitlab_pipeline", "head_sha": sha40('a')},
+		"gitlab_pipeline by id":            {"kind": "gitlab_pipeline", "pipeline_id": 31, "fresh": true},
+		"gitlab_pipeline by merge request": {"kind": "gitlab_pipeline", "merge_request": 7},
+		"gitlab_merge_request":             {"kind": "gitlab_merge_request", "merge_request": 7, "actions": []string{"merged", "approved"}},
+	} {
+		args["repository"], args["timeout"] = "group/sub/app", "5m"
+		err := f.call(f.wrk, "spaceman_wait_for", args, nil)
+		code(t, err, apperr.CodePrecondition)
+		if !strings.Contains(err.Error(), "for group/sub/app") || !strings.Contains(err.Error(), "gitlab-") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, args := range map[string]map[string]any{
+		"no key":              {"kind": "gitlab_pipeline"},
+		"two keys":            {"kind": "gitlab_pipeline", "head_sha": sha40('a'), "pipeline_id": 1},
+		"no actions":          {"kind": "gitlab_merge_request", "merge_request": 7},
+		"unknown action":      {"kind": "gitlab_merge_request", "merge_request": 7, "actions": []string{"synchronize"}},
+		"no merge request":    {"kind": "gitlab_merge_request", "actions": []string{"merged"}},
+		"pull_request":        {"kind": "gitlab_pipeline", "head_sha": sha40('a'), "pull_request": 1},
+		"a bare project name": {"kind": "gitlab_pipeline", "head_sha": sha40('a'), "repository": "app"},
+	} {
+		if args["repository"] == nil {
+			args["repository"] = "group/app"
+		}
+		args["timeout"] = "5m"
+		if err := f.call(f.wrk, "spaceman_wait_for", args, nil); apperr.CodeOf(err) != apperr.CodeInvalid {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+}
+
 // Every run kind may wait; arguments are decoded strictly and validated by the service.
 func TestWaitForKindsAndValidation(t *testing.T) {
 	f := newFx(t)
@@ -107,12 +142,14 @@ func TestWaitForKindsAndValidation(t *testing.T) {
 	bad["bogus"] = 1
 	code(t, f.call(f.wrk, "spaceman_wait_for", bad, nil), apperr.CodeInvalid)
 	for name, mut := range map[string]func(m map[string]any){
-		"no timeout":   func(m map[string]any) { delete(m, "timeout") },
-		"bad timeout":  func(m map[string]any) { m["timeout"] = "soon" },
-		"unknown kind": func(m map[string]any) { m["kind"] = "deploy" },
-		"short sha":    func(m map[string]any) { m["head_sha"] = "abc" },
-		"two keys":     func(m map[string]any) { m["pull_request"] = 3 },
-		"bad view":     func(m map[string]any) { m["view"] = "wide" },
+		"no timeout":                     func(m map[string]any) { delete(m, "timeout") },
+		"bad timeout":                    func(m map[string]any) { m["timeout"] = "soon" },
+		"unknown kind":                   func(m map[string]any) { m["kind"] = "deploy" },
+		"short sha":                      func(m map[string]any) { m["head_sha"] = "abc" },
+		"two keys":                       func(m map[string]any) { m["pull_request"] = 3 },
+		"bad view":                       func(m map[string]any) { m["view"] = "wide" },
+		"merge_request on a GitHub kind": func(m map[string]any) { delete(m, "head_sha"); m["merge_request"] = 3 },
+		"pipeline_id on a GitHub kind":   func(m map[string]any) { delete(m, "head_sha"); m["pipeline_id"] = 3 },
 	} {
 		m := waitArgs('b')
 		mut(m)
@@ -191,6 +228,20 @@ func TestWaitsListAndCancelScope(t *testing.T) {
 	code(t, f.call(f.wrk, "spaceman_waits_list", map[string]any{"state": "done"}, nil), apperr.CodeInvalid)
 	var noInstance = &fleet.RunPrincipal{RunID: "run_n", SpaceID: "spc_a", Kind: KindWorker}
 	code(t, f.call(noInstance, "spaceman_waits_list", map[string]any{}, nil), apperr.CodeForbidden)
+}
+
+// A row names the finished runs that no workflows entry matches.
+func TestWaitRowNamesUnlistedRuns(t *testing.T) {
+	f := newFx(t)
+	a := waitArgs('a')
+	a["workflows"] = []string{".github/workflows/ci.yaml"}
+	f.wait(f.wrk, a)
+	f.exec(`UPDATE event_waits SET progress_json = '{"unlisted":["CI (.github/workflows/ci.yml)"]}'`)
+	var l waitListOut
+	must(t, f.call(f.wrk, "spaceman_waits_list", map[string]any{}, &l))
+	if got := l.Waits[0]["progress"]; got != "0 of 1 workflows completed; seen, but not in your list: `CI (.github/workflows/ci.yml)`" {
+		t.Fatalf("progress %v", got)
+	}
 }
 
 // A list pages by keyset, shows summary rows by default and the matcher with view full or fields.
