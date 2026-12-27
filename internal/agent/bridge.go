@@ -304,7 +304,7 @@ func mcpBridge(ctx context.Context, in io.Reader, out io.Writer, run, socket str
 		addAttachmentSave(s, call)
 	}
 	for _, t := range catalog {
-		name, upstream, inquiry := t.Name, t.Upstream, t.Inquiry
+		name, upstream := t.Name, t.Upstream
 		s.AddTool(&mcp.Tool{Name: name, Description: t.Description, InputSchema: t.InputSchema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: t.ReadOnly}},
 			func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 				var args json.RawMessage

@@ -631,8 +631,6 @@ type AgentTool struct {
 	// Upstream marks a tool served by an external MCP server through the gateway (ADR-0023): its result is an MCP
 	// CallToolResult that the bridge passes through.
 	Upstream bool `json:"upstream,omitempty"`
-	// Inquiry marks the catalog of a run that is an inquiry: only there does the bridge serve the names of ADR-0130.
-	Inquiry bool `json:"inquiry,omitempty"`
 }
 
 // Negotiate picks the minor version both sides support, or fails.

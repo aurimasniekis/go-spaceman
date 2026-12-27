@@ -36,6 +36,13 @@ func TestInquiryCallChecksTheRun(t *testing.T) {
 	if r := h.inquiryCall(e.ctx, s, call("run_1", token("run_1"))); r.Code != string(apperr.CodeUnavailable) || r.CallID != "c1" {
 		t.Fatalf("without a hook: %+v", r)
 	}
+	for minor, refused := range map[int]bool{proto.MinorInquiry - 1: true, proto.MinorInquiry: false} {
+		// An empty message: a session of minor 22 gets as far as reading it.
+		err := h.inquiryCallMessage(e.ctx, &session{nodeID: "nod_1", minor: minor, log: s.log}, proto.Envelope{Type: proto.TypeInquiryCall})
+		if err == nil || strings.Contains(err.Error(), "protocol minor") != refused {
+			t.Errorf("a node of minor %d: %v", minor, err)
+		}
+	}
 	calls := 0
 	var fail error
 	h.InquiryCall = func(_ context.Context, run string, _ proto.InquiryCall) (proto.InquiryReply, error) {

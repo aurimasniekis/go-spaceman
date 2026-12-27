@@ -308,7 +308,7 @@ type Agent struct {
 	// managedSettings are the paths that must not exist when an inquiry run starts (inquiry.go); tests replace them.
 	managedSettings []string
 	// pinSources fetches the repositories an inquiry run may read and pins their commits, before its program starts. An error
-	// ends the run with proto.InquiryNoSource. Until INQ-6 provides it, it refuses every inquiry.
+	// ends the run with proto.InquiryNoSource. It is pinInquirySources; tests replace it.
 	pinSources func(ctx context.Context, runID, token string) error
 	// disk is the disk usage measurement (diskusage.go).
 	disk diskState
@@ -348,6 +348,13 @@ func (a *Agent) track(f func()) {
 	a.bgMu.Unlock()
 	defer a.bg.Done()
 	f()
+}
+
+// draining reports that the agent stops: it takes no new background work and waits for what is running.
+func (a *Agent) draining() bool {
+	a.bgMu.Lock()
+	defer a.bgMu.Unlock()
+	return a.stopping
 }
 
 // goTrack is track on its own goroutine. It reports whether f was started: false once the agent is draining.
@@ -396,9 +403,9 @@ func New(j *Journal, o Options) *Agent {
 	}
 	a := &Agent{o: o, j: j, log: obs.Component(o.Log, "agent"), leases: map[string]leaseRow{}, heartbeat: 10 * time.Second,
 		recorders: map[string]*recorder{}, wake: make(chan struct{}, 1), guardLocks: map[string]*sync.Mutex{}, runLocks: map[string]*refMutex{}, removing: map[string]bool{}, launching: map[string]int{}, takeovers: map[string]*takeover{},
-		managedSettings: managedSettingsPaths(), pinSources: noInquirySources,
-		inquiryReads: make(chan struct{}, maxInquiryReads)}
-	a.mem = newMemManager(a)
+		managedSettings: managedSettingsPaths(),
+		inquiryReads:    make(chan struct{}, maxInquiryReads)}
+	a.mem, a.pinSources = newMemManager(a), a.pinInquirySources
 	return a
 }
 

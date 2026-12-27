@@ -454,13 +454,13 @@ func TestInquirySources(t *testing.T) {
 	fails("ended meanwhile")
 }
 
-// The bridge serves an inquiry's names only from the catalog of an inquiry run.
+// The bridge serves an inquiry's names only to an inquiry run, and that run nothing else.
 func TestInquiryNamesNeedAnInquiryCatalog(t *testing.T) {
 	names := func(inquiry bool) (out []string) {
 		t.Helper()
 		for _, x := range fetchCatalog(context.Background(), func(context.Context, string, json.RawMessage) (json.RawMessage, error) {
 			obj := json.RawMessage(`{"type":"object"}`)
-			return json.Marshal([]proto.AgentTool{{Name: "repo_read", InputSchema: obj, Inquiry: inquiry}, {Name: "bash", InputSchema: obj, Inquiry: inquiry}, {Name: "spaceman_x", InputSchema: obj}})
+			return json.Marshal([]proto.AgentTool{{Name: "repo_read", InputSchema: obj}, {Name: "bash", InputSchema: obj}, {Name: "spaceman_x", InputSchema: obj}})
 		}, inquiry) {
 			out = append(out, x.Name)
 		}

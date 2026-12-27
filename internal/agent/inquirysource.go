@@ -45,10 +45,14 @@ const (
 var (
 	inquiryFetchLimit       = 4 * time.Minute
 	maxInquirySources int64 = 1 << 30
-	inquirySizeCheck        = time.Second
+	inquiryFetchCheck       = time.Second
 )
 
-var errSourceTooBig = errors.New("the repositories are larger than an inquiry may fetch")
+var (
+	errSourceTooBig  = errors.New("the repositories are larger than an inquiry may fetch")
+	errFetchUnwanted = errors.New("the run ended while its repositories were fetched")
+	errAgentStops    = errors.New("the agent stops")
+)
 
 func (a *Agent) inquirySources(runID string) string {
 	return filepath.Join(a.runDir(runID), inquirySourcesDir)
@@ -56,8 +60,9 @@ func (a *Agent) inquirySources(runID string) string {
 
 // pinInquirySources fetches what a journaled inquiry run may read and has central pin it, before the run's program is
 // started. The newest commit of a branch is looked up here, once; an inquiry that is pinned already keeps its commits.
-// After an error nothing is left, and the run must not start: a repository could not be fetched. The error is for the
-// log. It must not reach whoever asked, because it may say where a repository is.
+// After an error nothing is left, and the run must not start: a repository could not be fetched, or it was not worth
+// waiting for (the run was stopped, or the agent stops: errAgentStops). The error is for the log. It must not reach whoever
+// asked, because it may say where a repository is.
 func (a *Agent) pinInquirySources(ctx context.Context, runID, token string) (err error) {
 	if !ids.Valid(ids.Run, runID) {
 		return errors.New("malformed run ID")
@@ -65,7 +70,7 @@ func (a *Agent) pinInquirySources(ctx context.Context, runID, token string) (err
 	a.sweepInquirySources(ctx)
 	defer func() {
 		if err == nil && a.runEnded(context.WithoutCancel(ctx), runID) {
-			err = errors.New("the run ended while its repositories were fetched")
+			err = errFetchUnwanted
 		}
 		if err != nil {
 			a.removeInquirySources(runID)
@@ -90,7 +95,7 @@ func (a *Agent) pinInquirySources(ctx context.Context, runID, token string) (err
 	}
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
-	go limitSize(ctx, root, stop)
+	go a.watchFetch(ctx, runID, root, stop)
 	pins := make([]proto.InquiryRev, 0, len(res.Sources))
 	for _, s := range res.Sources {
 		commit, err := g.fetchInquirySource(ctx, root, s)
@@ -104,21 +109,31 @@ func (a *Agent) pinInquirySources(ctx context.Context, runID, token string) (err
 	if size, _, _ := recordingTreeStat(root); size > maxInquirySources {
 		return errSourceTooBig
 	}
-	if res := a.callInquiry(ctx, proto.InquiryCall{RunID: runID, RunToken: token, Op: proto.InquiryPin, Pins: pins}); res.Error != "" {
+	if res := a.callInquiry(ctx, proto.InquiryCall{RunID: runID, RunToken: token, Op: proto.InquiryPin, Pins: pins}); ctx.Err() != nil {
+		return context.Cause(ctx)
+	} else if res.Error != "" {
 		return errors.New(res.Error)
 	}
 	return nil
 }
 
-// limitSize stops the fetches once their folder is too big.
-func limitSize(ctx context.Context, root string, stop context.CancelCauseFunc) {
-	t := time.NewTicker(inquirySizeCheck)
+// watchFetch stops the fetches once their folder is too big, the run has ended or the agent stops.
+func (a *Agent) watchFetch(ctx context.Context, runID, root string, stop context.CancelCauseFunc) {
+	t := time.NewTicker(inquiryFetchCheck)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			if a.draining() {
+				stop(errAgentStops)
+				return
+			}
+			if a.runEnded(ctx, runID) {
+				stop(errFetchUnwanted)
+				return
+			}
 			if size, _, _ := recordingTreeStat(root); size > maxInquirySources {
 				stop(errSourceTooBig)
 				return
@@ -187,9 +202,14 @@ func (a *Agent) removeInquirySources(runID string) {
 	if !ids.Valid(ids.Run, runID) {
 		return
 	}
-	if err := os.RemoveAll(a.inquirySources(runID)); err != nil {
-		a.log.Warn("inquiry sources removal", slog.String(obs.FieldRunID, runID), obs.Err(err))
+	var err error
+	for range 10 {
+		if err = os.RemoveAll(a.inquirySources(runID)); err == nil {
+			return
+		}
+		time.Sleep(200 * time.Millisecond) // a helper of a stopped git may still be writing
 	}
+	a.log.Warn("inquiry sources removal", slog.String(obs.FieldRunID, runID), obs.Err(err))
 }
 
 // sweepInquirySources removes the copies of runs that ended or that the journal doesn't know: an agent that stopped

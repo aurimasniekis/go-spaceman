@@ -5,11 +5,10 @@ package proto
 // anything it has central record the read. Without that record there is no content.
 //
 // These are messages of the node and no tools: the model has no way to send one. Central authenticates the run on every
-// call and answers only for a live run of kind inquiry. A node too old for the locked launch never gets such a run, so the
-// messages need no minor of their own.
+// call and answers only for a live run of kind inquiry. They come with the locked launch, in the same minor (MinorInquiry).
 const (
-	TypeInquiryCall  = "inquiry.call"  // node → central
-	TypeInquiryReply = "inquiry.reply" // central → node
+	TypeInquiryCall  = "inquiry.call"  // node → central, minor ≥ 22
+	TypeInquiryReply = "inquiry.reply" // central → node, minor ≥ 22
 )
 
 // InquiryCall operations.

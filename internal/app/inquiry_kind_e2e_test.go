@@ -26,7 +26,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 )
 
-// ADR-0130: an inquiry run on a real central. Its kind is set on a run the node already has, because no agent starts one.
+// ADR-0130: an inquiry run on a real central. Its kind is set on a run the node already has, because nothing in central starts one.
 //
 // SM-INQ-004: the run's credential opens none of the tools central has, whatever is registered.
 // SM-INQ-005: the API starts no such run, sends it nothing and takes over no terminal.

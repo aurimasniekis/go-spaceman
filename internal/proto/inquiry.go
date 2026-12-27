@@ -25,8 +25,8 @@ func InquiryTools() []string { return slices.Clone(inquiryTools) }
 // InquiryToolAllowed reports whether an inquiry run may use the tool. Central and the node both ask it.
 func InquiryToolAllowed(name string) bool { return slices.Contains(inquiryTools, name) }
 
-// MinorInquiry is the first minor version whose agent has the locked launch of an inquiry run and reports its settings
-// check. Central sends an inquiry to no older one: it would start the run as an ordinary one (SM-INQ-006).
+// MinorInquiry is the first minor version whose agent has the locked launch of an inquiry run, reads for it (inquiry.call
+// and inquiry.reply) and reports its settings check. Central sends an inquiry to no older one: it would start the run as an ordinary one (SM-INQ-006).
 const MinorInquiry = 22
 
 // InquiryNoSource is the error of an inquiry run that failed because its node could not get a repository it may read.

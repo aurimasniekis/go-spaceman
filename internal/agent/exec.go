@@ -614,11 +614,23 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 		fail("journal the run token", err)
 		return
 	}
-	if inquiry { // before the secrets are written: it can take long
-		if err := a.pinSources(ctx, c.RunID, p.RunToken); err != nil {
+	if inquiry {
+		// Before the secrets are written, and without the guard lock, which every launch of the space needs: a fetch can take
+		// minutes. A guard that is retired meanwhile is started again right before the program.
+		unlockGuard()
+		locked = false
+		if err := a.pinSources(ctx, c.RunID, p.RunToken); errors.Is(err, errAgentStops) {
+			fail(errRestartedBeforeStart, err)
+			return
+		} else if err != nil {
 			fail(proto.InquiryNoSource, err)
 			return
 		}
+		if !stillWanted() {
+			return
+		}
+		lockGuard()
+		locked = true
 	}
 	if err := writeSecrets(rd, built.SecretEnv, p.RunToken); err != nil {
 		fail("write secret file", err)

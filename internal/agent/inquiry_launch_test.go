@@ -390,7 +390,7 @@ func TestInquiryDataFolderIsNeutral(t *testing.T) {
 	}
 }
 
-// An inquiry whose repositories can't be fetched does not start. An agent that has no way to fetch them starts none.
+// An inquiry whose repositories can't be fetched does not start, nor one whose agent can't ask central which they are.
 func TestInquiryNeedsItsSources(t *testing.T) {
 	a, f, dir := inquiryAgent(t, "2.1.358", nil)
 	a.pinSources = func(_ context.Context, runID, token string) error {

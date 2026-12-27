@@ -47,11 +47,6 @@ var inquiryErrors = []string{errInquiryPayload, errInquiryVersion, errInquiryFol
 	"resolve the Claude Code version", "pinned Claude Code version", "find the helper binary", "lease guard unavailable", "build launch",
 	errRestartedBeforeStart, errUnguarded, orphanError, proto.InquiryNoSource}
 
-// noInquirySources is Agent.pinSources until INQ-6 provides the real one.
-func noInquirySources(context.Context, string, string) error {
-	return errors.New("this node can't fetch an inquiry's repositories yet")
-}
-
 // inquiryError returns msg when it is one of the fixed texts, and errInquiryOther for anything else.
 func inquiryError(msg string) string {
 	if msg == "" || slices.Contains(inquiryErrors, msg) {

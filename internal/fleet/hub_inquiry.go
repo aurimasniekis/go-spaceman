@@ -14,6 +14,9 @@ const inquiryCallTimeout = 10 * time.Second
 
 // inquiryCallMessage answers a node that reads for an inquiry run (ADR-0130). The calls share the node's tool-call slots.
 func (h *Hub) inquiryCallMessage(ctx context.Context, s *session, env proto.Envelope) error {
+	if s.minor < proto.MinorInquiry {
+		return apperr.New(apperr.CodeInvalid, "inquiry.call needs protocol minor %d", proto.MinorInquiry)
+	}
 	var call proto.InquiryCall
 	if err := env.Decode(&call); err != nil {
 		return err

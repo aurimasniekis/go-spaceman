@@ -469,6 +469,9 @@ func (a *Agent) callInquiry(ctx context.Context, call proto.InquiryCall) proto.I
 // sendInquiryCall asks central and waits for its answer.
 func (a *Agent) sendInquiryCall(ctx context.Context, call proto.InquiryCall) proto.InquiryReply {
 	unavailable := proto.InquiryReply{Error: "SpaceMan central did not answer; try again", Code: string(apperr.CodeUnavailable)}
+	if !a.protocolAtLeast(proto.MinorInquiry) { // not connected, or to a central that doesn't know the message
+		return unavailable
+	}
 	call.CallID = ids.New(ids.Message)
 	ch := make(chan proto.InquiryReply, 1)
 	a.mu.Lock()
