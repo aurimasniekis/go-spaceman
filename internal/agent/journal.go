@@ -172,6 +172,20 @@ func (j *Journal) runByTerminal(ctx context.Context, terminalID string) (runRow,
 	return scanRun(j.s.ReadDB().QueryRowContext(ctx, `SELECT `+runCols+` FROM runs WHERE terminal_id = ? AND terminal_id != ''`, terminalID))
 }
 
+// laterRunOfSession returns when the earliest run of r's session journaled after r was journaled; zero when there is
+// none, or r has no session.
+func (j *Journal) laterRunOfSession(ctx context.Context, r runRow) (time.Time, error) {
+	if r.SessionID == "" {
+		return time.Time{}, nil
+	}
+	var at sql.NullInt64
+	if err := j.s.ReadDB().QueryRowContext(ctx, `SELECT MIN(created_at) FROM runs WHERE session_id = ? AND harness = ? AND run_id != ? AND created_at > ?`,
+		r.SessionID, r.Harness, r.RunID, r.CreatedAt).Scan(&at); err != nil || !at.Valid {
+		return time.Time{}, err
+	}
+	return time.UnixMicro(at.Int64), nil
+}
+
 // runs lists journaled runs; active only returns runs that are not ended.
 func (j *Journal) runs(ctx context.Context, active bool) ([]runRow, error) {
 	q := `SELECT ` + runCols + ` FROM runs`

@@ -262,15 +262,18 @@ func (a *Agent) finalAck(ctx context.Context, rec proto.Reconcile) {
 		return
 	}
 	var resend []runRow
+	startCatchUp := false
 	a.mu.Lock()
 	if a.finalAcked == nil {
 		a.finalAcked = map[string]int64{}
 	}
 	for _, r := range runs {
+		// Central has a row for a run it lists, so a refusal of its recording no longer holds.
+		if active[r.RunID] && a.recordingRefused[r.RunID] {
+			startCatchUp = a.shipAfterRefusalLocked(r.RunID) || startCatchUp
+		}
 		if ended(r.State) && active[r.RunID] {
-			// Central has a row for it after all (another database than the one that refused it): the refusal is
-			// withdrawn, and the run is pruned only once a reconcile no longer lists it.
-			delete(a.recordingRefused, r.RunID)
+			// The run is pruned only once a reconcile no longer lists it.
 			if a.finalSent[r.RunID] < r.UpdatedAt || r.UpdatedAt <= a.followSnap[r.RunID] {
 				// Not sent yet by this process, or carried by this connection's follow-up: no inline report.
 				continue
@@ -285,6 +288,9 @@ func (a *Agent) finalAck(ctx context.Context, rec proto.Reconcile) {
 		}
 	}
 	a.mu.Unlock()
+	if startCatchUp {
+		a.goTrack(a.catchUpRecordings)
+	}
 	for _, r := range resend {
 		a.report(ctx, r)
 	}
@@ -311,8 +317,9 @@ func (a *Agent) pruneRuns(ctx context.Context) int {
 		}
 		a.mu.Lock()
 		// A run central refused (no row for it, or not this node's) will never have its report applied, so there is
-		// nothing (finalAck withdraws the refusal of a run a reconcile lists) for a reconcile to confirm: sent is enough. Without this an agent started after a space was purged
-		// would keep the space's old runs until it connected a second time.
+		// nothing for a reconcile to confirm: sent is enough. Without this an agent started after a space was purged
+		// would keep the space's old runs until it connected a second time. (A reconcile that does list such a run
+		// withdraws the refusal, in finalAck.)
 		acked := a.finalAcked[r.RunID] >= r.UpdatedAt || a.recordingRefused[r.RunID] && a.finalSent[r.RunID] >= r.UpdatedAt
 		a.mu.Unlock()
 		if !acked || a.recordingPending(r.RunID) {
@@ -350,6 +357,27 @@ func (a *Agent) pruneRuns(ctx context.Context) int {
 		a.log.Info("journal pruned", slog.Int("ended_runs", n))
 	}
 	return n
+}
+
+// shipAfterRefusalLocked withdraws central's refusal of a run's recording: a reconcile lists the run, so this central
+// (another database than the one that refused it, such as the right one after a wrong backup) has a row for it. The
+// recording is shipped again from its start, since nothing says what this database holds of it, and central keeps each
+// sequence once; new records are still numbered above what was acknowledged before. It returns true when the caller
+// must start a catch-up pass.
+func (a *Agent) shipAfterRefusalLocked(runID string) bool {
+	delete(a.recordingRefused, runID)
+	delete(a.recordingGone, runID)
+	if a.seqFloor == nil {
+		a.seqFloor = map[string]uint64{}
+	}
+	a.seqFloor[runID] = max(a.seqFloor[runID], a.acked[runID])
+	if a.acked == nil {
+		a.acked = map[string]uint64{}
+	}
+	a.acked[runID] = 0 // known to be nothing: restoreAck must not bring the saved one back
+	delete(a.ackedOn, runID)
+	a.markUnshippedLocked(runID)
+	return a.connected && a.catchUpRunAgainLocked(runID)
 }
 
 // recordingPending reports whether a run's recording may still have something to ship: a live recorder, records central
