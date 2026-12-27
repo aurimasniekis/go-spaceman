@@ -22,7 +22,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   get each source's full URL where `webhooks.public_base_url` is set. Secrets are shown once. Refused
   requests are summed up in the audit log. No part has been tried against a live GitLab.
 - **Central cleans up after GitLab webhooks and reports on them (ADR-0129).** Hourly it deletes event bodies nobody waits
-  for, message records older than 30 days or over 100,000 per source, expired secrets, and old or excess quarantine
+  for, message records older than 30 days or over 100,000 per source, expired secrets,
+  the per-project last event times of a space's own source older than 30 days (at most 5,000 projects per source are kept), and old or excess quarantine
   entries of webhook subscriptions (30 days; 100 and 16 MiB per subscription, 1,000 and 64 MiB per space), and once a day
   repairs wrong running totals. New `spaceman_webhook_*` metrics, among them events lost to a budget and silent sources,
   and an operator guide. A restore no longer resets webhook subscriptions, and disables every webhook source until an
@@ -48,8 +49,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   while a grant covers the event's project (or the source is its own), and confidential events only where the subscription
   includes them. Pulse subscriptions work as before.
 - **Migrations 0086 and 0087 prepare central's database for GitLab webhooks (ADR-0129).** Existing event
-  connections and subscriptions stay as they are. Central migrates at its
-  first start and writes the usual snapshot before.
+  connections and subscriptions stay as they are; 0086 rebuilds the table of event connections. Central migrates at its
+  first start and writes the usual snapshot before. **Both are forward-only:** v0.1.33 refuses the migrated database, so
+  going back to it means restoring data from before the upgrade, not only swapping the program ([Upgrade and
+  rollback](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/upgrade.md#version-notes-next-version)).
 
 ### Fixed
 

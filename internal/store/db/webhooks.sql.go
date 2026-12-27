@@ -493,8 +493,9 @@ func (q *Queries) GetWebhookEndpoint(ctx context.Context, hookID string) (GetWeb
 }
 
 const getWebhookGroupLastEvent = `-- name: GetWebhookGroupLastEvent :one
-SELECT CAST(coalesce(max(last_event_at), 0) AS INTEGER) FROM webhook_project_events
-WHERE connection_id = ?1 AND project_path >= ?2 AND project_path < ?3
+SELECT CAST(coalesce((SELECT p.last_event_at FROM webhook_project_events p
+  WHERE p.connection_id = ?1 AND +p.project_path >= ?2 AND +p.project_path < ?3
+  ORDER BY p.last_event_at DESC LIMIT 1), 0) AS INTEGER)
 `
 
 type GetWebhookGroupLastEventParams struct {
@@ -503,6 +504,8 @@ type GetWebhookGroupLastEventParams struct {
 	ToPath       string
 }
 
+// The group's is found by walking the source's projects from the newest, to the first one of the group: the unary plus
+// keeps SQLite from reading the group's whole range of the primary key and sorting it.
 func (q *Queries) GetWebhookGroupLastEvent(ctx context.Context, arg GetWebhookGroupLastEventParams) (int64, error) {
 	row := q.db.QueryRowContext(ctx, getWebhookGroupLastEvent, arg.ConnectionID, arg.FromPath, arg.ToPath)
 	var column_1 int64
@@ -1961,6 +1964,26 @@ type TouchWebhookSourceParams struct {
 
 func (q *Queries) TouchWebhookSource(ctx context.Context, arg TouchWebhookSourceParams) error {
 	_, err := q.db.ExecContext(ctx, touchWebhookSource, arg.Now, arg.ConnectionID)
+	return err
+}
+
+const trimWebhookProjects = `-- name: TrimWebhookProjects :exec
+DELETE FROM webhook_project_events
+WHERE webhook_project_events.connection_id = ?1 AND webhook_project_events.project_path IN (
+  SELECT p.project_path FROM webhook_project_events p WHERE p.connection_id = ?1
+  ORDER BY p.last_event_at DESC LIMIT ?3 OFFSET ?2)
+`
+
+type TrimWebhookProjectsParams struct {
+	ConnectionID string
+	Keep         int64
+	Batch        int64
+}
+
+// A source keeps only its newest projects: whoever holds its secret can name any path. Deletes those past the first
+// keep, at most batch of them.
+func (q *Queries) TrimWebhookProjects(ctx context.Context, arg TrimWebhookProjectsParams) error {
+	_, err := q.db.ExecContext(ctx, trimWebhookProjects, arg.ConnectionID, arg.Keep, arg.Batch)
 	return err
 }
 

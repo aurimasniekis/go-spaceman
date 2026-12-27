@@ -202,7 +202,7 @@ func (svc *Service) acceptWebhookTx(ctx context.Context, tx *store.Tx, sourceID,
 			return out, err
 		}
 		if src.SpaceID.Valid && !ev.Confidential && gitlab.ValidProjectPath(ev.Project) {
-			if err := tx.Q.TouchWebhookProject(ctx, db.TouchWebhookProjectParams{ConnectionID: sourceID, ProjectPath: ev.Project, LastEventAt: now}); err != nil {
+			if err := svc.touchWebhookProject(ctx, tx, sourceID, ev.Project, now); err != nil {
 				return out, err
 			}
 		}
@@ -248,6 +248,25 @@ func (svc *Service) acceptWebhookTx(ctx context.Context, tx *store.Tx, sourceID,
 		}
 	}
 	return out, nil
+}
+
+// webhookProjectTrim is how many projects over the limit one new project removes at most.
+const webhookProjectTrim = 10
+
+// touchWebhookProject records when the project last sent an event. A new project can put the source over its limit;
+// only then are its projects counted through.
+func (svc *Service) touchWebhookProject(ctx context.Context, tx *store.Tx, sourceID, project string, now int64) error {
+	last, err := tx.Q.GetWebhookProjectLastEvent(ctx, db.GetWebhookProjectLastEventParams{ConnectionID: sourceID, ProjectPath: project})
+	if err != nil {
+		return err
+	}
+	if err := tx.Q.TouchWebhookProject(ctx, db.TouchWebhookProjectParams{ConnectionID: sourceID, ProjectPath: project, LastEventAt: now}); err != nil {
+		return err
+	}
+	if last != 0 {
+		return nil
+	}
+	return tx.Q.TrimWebhookProjects(ctx, db.TrimWebhookProjectsParams{ConnectionID: sourceID, Batch: webhookProjectTrim, Keep: svc.webhookLimits.projects})
 }
 
 // activeWebhookSource returns the source as it is in the transaction: it may have been disabled, or its space archived,

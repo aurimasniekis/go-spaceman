@@ -332,6 +332,14 @@ ORDER BY d.received_at DESC LIMIT sqlc.arg(batch);
 INSERT INTO webhook_project_events (connection_id, project_path, last_event_at) VALUES (?1, ?2, ?3)
 ON CONFLICT (connection_id, project_path) DO UPDATE SET last_event_at = excluded.last_event_at;
 
+-- A source keeps only its newest projects: whoever holds its secret can name any path. Deletes those past the first
+-- keep, at most batch of them.
+-- name: TrimWebhookProjects :exec
+DELETE FROM webhook_project_events
+WHERE webhook_project_events.connection_id = sqlc.arg(connection_id) AND webhook_project_events.project_path IN (
+  SELECT p.project_path FROM webhook_project_events p WHERE p.connection_id = sqlc.arg(connection_id)
+  ORDER BY p.last_event_at DESC LIMIT sqlc.arg(batch) OFFSET sqlc.arg(keep));
+
 -- The newest event of any project of the source, of one project, or of those below a group (from "group/" to "group0",
 -- the next character after the slash). 0: none.
 -- name: GetWebhookLastEvent :one
@@ -341,9 +349,12 @@ SELECT CAST(coalesce(max(last_event_at), 0) AS INTEGER) FROM webhook_project_eve
 SELECT CAST(coalesce(max(last_event_at), 0) AS INTEGER) FROM webhook_project_events
 WHERE connection_id = sqlc.arg(connection_id) AND project_path = sqlc.arg(project_path);
 
+-- The group's is found by walking the source's projects from the newest, to the first one of the group: the unary plus
+-- keeps SQLite from reading the group's whole range of the primary key and sorting it.
 -- name: GetWebhookGroupLastEvent :one
-SELECT CAST(coalesce(max(last_event_at), 0) AS INTEGER) FROM webhook_project_events
-WHERE connection_id = sqlc.arg(connection_id) AND project_path >= sqlc.arg(from_path) AND project_path < sqlc.arg(to_path);
+SELECT CAST(coalesce((SELECT p.last_event_at FROM webhook_project_events p
+  WHERE p.connection_id = sqlc.arg(connection_id) AND +p.project_path >= sqlc.arg(from_path) AND +p.project_path < sqlc.arg(to_path)
+  ORDER BY p.last_event_at DESC LIMIT 1), 0) AS INTEGER);
 
 -- Those no grant covered. unmatched = 1 is written out, or SQLite cannot use the partial index.
 -- name: ListUnmatchedWebhookDeliveries :many

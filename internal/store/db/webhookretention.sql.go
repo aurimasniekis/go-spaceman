@@ -25,13 +25,26 @@ func (q *Queries) CountSilentWebhookSources(ctx context.Context, cutoff int64) (
 	return count, err
 }
 
-const deleteOldWebhookProjectEvents = `-- name: DeleteOldWebhookProjectEvents :exec
-DELETE FROM webhook_project_events WHERE last_event_at < ?1
+const deleteOldWebhookProjectEvents = `-- name: DeleteOldWebhookProjectEvents :execrows
+DELETE FROM webhook_project_events
+WHERE webhook_project_events.connection_id = ?1 AND webhook_project_events.project_path IN (
+  SELECT p.project_path FROM webhook_project_events p
+  WHERE p.connection_id = ?1 AND p.last_event_at < ?2
+  ORDER BY p.last_event_at LIMIT ?3)
 `
 
-func (q *Queries) DeleteOldWebhookProjectEvents(ctx context.Context, cutoff int64) error {
-	_, err := q.db.ExecContext(ctx, deleteOldWebhookProjectEvents, cutoff)
-	return err
+type DeleteOldWebhookProjectEventsParams struct {
+	ConnectionID string
+	Cutoff       int64
+	Batch        int64
+}
+
+func (q *Queries) DeleteOldWebhookProjectEvents(ctx context.Context, arg DeleteOldWebhookProjectEventsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteOldWebhookProjectEvents, arg.ConnectionID, arg.Cutoff, arg.Batch)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const deleteQuarantineEntries = `-- name: DeleteQuarantineEntries :many
@@ -448,6 +461,34 @@ func (q *Queries) ListWebhookSourcesOverRowLimit(ctx context.Context, maxRows in
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWebhookSourcesWithOldProjects = `-- name: ListWebhookSourcesWithOldProjects :many
+SELECT s.connection_id FROM webhook_sources s WHERE EXISTS (
+  SELECT 1 FROM webhook_project_events p WHERE p.connection_id = s.connection_id AND p.last_event_at < ?1)
+`
+
+func (q *Queries) ListWebhookSourcesWithOldProjects(ctx context.Context, cutoff int64) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listWebhookSourcesWithOldProjects, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var connection_id string
+		if err := rows.Scan(&connection_id); err != nil {
+			return nil, err
+		}
+		items = append(items, connection_id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

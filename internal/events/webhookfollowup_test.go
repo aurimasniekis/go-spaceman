@@ -4,6 +4,9 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/aurimasniekis/go-spaceman/internal/clock"
+	"github.com/aurimasniekis/go-spaceman/internal/store/storetest"
 )
 
 // SM-EVT-025: turning confidential events off releases a following subscription that publishing held for them, to the
@@ -32,6 +35,11 @@ func TestTurningConfidentialOffReleasesTheHeldFollower(t *testing.T) {
 	if got := off(with, v1); got.Template.VersionID != v2.ID || got.Follow != "latest" || got.VersionWaiting != 0 || got.IncludeConfidential {
 		t.Fatalf("released: %+v waiting %d", got.Template, got.VersionWaiting)
 	}
+	// The audit log says which version the release moved to.
+	if n := f.count(`SELECT count(*) FROM audit_events WHERE action = 'event_subscription.updated' AND target_id = ?
+		AND json_extract(details_json, '$.template_version_id') = ?`, with.ID, v2.ID); n != 1 {
+		t.Fatalf("audit entries naming the version: %d", n)
+	}
 	if got := off(pinned, ""); got.Template.VersionID != v1 {
 		t.Fatalf("pinned moved: %+v", got.Template)
 	}
@@ -43,6 +51,35 @@ func TestTurningConfidentialOffReleasesTheHeldFollower(t *testing.T) {
 	// Another version named by the request is the caller's choice.
 	if got := off(explicit, v2.ID); got.Template.VersionID != v2.ID {
 		t.Fatalf("named version: %+v, latest %s", got.Template, v3.ID)
+	}
+}
+
+// SM-EVT-025: an edit releases nothing while confidential events stay on, nor on a subscription that did not include
+// them: the version stays where it was.
+func TestEditReleasesNothingButTurningConfidentialOff(t *testing.T) {
+	t.Parallel()
+	f, src, tm, def := confidentialFollower(t)
+	v1 := tm.Versions[0].ID
+	held := f.follower(src, "held", v1, "latest", true)
+	def.Body = "second"
+	d2, err := f.svc.SaveDraft(f.ctx, admin, tm.ID, def, "")
+	must(t, err)
+	_, _, err = f.svc.Publish(f.ctx, admin, d2.ID)
+	must(t, err)
+	// Created on the older version, so it is behind without having been held for confidential events.
+	without := f.follower(src, "without", v1, "latest", false)
+	no := false
+	for name, c := range map[string]struct {
+		s            *Subscription
+		confidential *bool
+	}{"held": {held, nil}, "without": {without, nil}, "without, off again": {without, &no}} {
+		s := f.sub(c.s.ID)
+		got, err := f.svc.UpdateSubscription(f.ctx, admin, "spc_a", s.ID, s.Version, SubscriptionUpdate{Name: s.Name + "-renamed", Enabled: true,
+			IncludeConfidential: c.confidential, ConfidentialAuthority: allow})
+		must(t, err)
+		if got.Template.VersionID != v1 {
+			t.Fatalf("%s: moved to %+v", name, got.Template)
+		}
 	}
 }
 
@@ -73,7 +110,9 @@ func TestTurningConfidentialOffKeepsTheSubject(t *testing.T) {
 // and never of one outside them or of a confidential one.
 func TestSpaceLastEventAt(t *testing.T) {
 	t.Parallel()
-	f := newWebhookFx(t)
+	// The test's own clock: what is newest must not depend on the machine's clock never being set back.
+	clk := clock.NewFake(time.Now())
+	f := newWebhookFx(t, storetest.WithClock(clk))
 	in := sourceInput("own-a", "spc_a")
 	in.AllowedProjects = []string{"Team/App", "group/"}
 	src, _, err := f.svc.CreateWebhookSource(f.ctx, admin, in)
@@ -88,7 +127,7 @@ func TestSpaceLastEventAt(t *testing.T) {
 	push := func(project string) time.Time {
 		t.Helper()
 		n++
-		time.Sleep(time.Millisecond) // a later received_at
+		clk.Advance(time.Millisecond) // a later received_at
 		f.accept(src, headerID("m"+strconv.Itoa(n)), normalised(t, src, map[string]any{"object_kind": "push", "ref": "refs/heads/main",
 			"project": map[string]any{"id": n, "path_with_namespace": project}}))
 		all, err := f.svc.ListWebhookDeliveries(f.ctx, src.ID, false, 1)
