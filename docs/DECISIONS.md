@@ -10509,7 +10509,10 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
       has to do it.
     - `Handler.Results` returns a source's requests by result since central started, for installation administrators only
       (GL-T6). The audit summary of refusals (decision 9) is GL-T6's too.
-- **GL-T5 (delivery, boundary).** The ingestion rate limit is applied by the Pulse handler (`throttle` in
+- **GL-T5 (delivery, boundary).** The writer time of one accepted event grows with the granted spaces: about 11 ms with
+  20 and 33 ms with 100, each with 2 subscriptions (measured on a loaded machine; 3,000 a minute allow 20 ms). Reading
+  the grants is under 0.5 ms of it, so the rest is in the work per subscription: its target and its budget checks. The
+  ingestion rate limit is applied by the Pulse handler (`throttle` in
   `internal/events/ingest.go`), **not** by `Process`, so the new source applies it itself. `reconcile` and `refreshMetrics`
   treat a connection without a Pulse client as an error: both must branch on the connection kind. The grant, confidential and
   cross-project checks go into `Process`, ahead of the template, the waits and quarantine. Change the "no direct webhooks"
