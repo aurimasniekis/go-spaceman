@@ -53,7 +53,7 @@ func checkForm(answer string, hosts []string) error {
 		if len(hosts) == 0 {
 			return badAnswer("must not have links or web addresses; name a file by its path")
 		}
-		return badAnswer("may link only to https addresses of %s; name a file by its path", strings.Join(hosts, ", "))
+		return badAnswer("may link only to https addresses of the hosts inquiry_get names; name a file by its path")
 	}
 	image, html := badAnswer("must not have images"), badAnswer("must not have HTML; put code between backticks")
 

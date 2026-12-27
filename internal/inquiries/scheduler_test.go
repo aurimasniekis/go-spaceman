@@ -116,6 +116,61 @@ func TestSchedule(t *testing.T) {
 	f.wantStates("running", c)
 }
 
+// SM-INQ-017: an answer recorded shortly before the run's deadline is released, whether the run has ended by then or is still
+// ending, and no second run is started. One that doesn't end is stopped, and its time is up in the end.
+func TestAnswerBeforeTheDeadlineIsKept(t *testing.T) {
+	t.Parallel()
+	for _, ended := range []bool{true, false} {
+		f := newScheduled(t, nil)
+		in := f.ask(alice, "1")
+		f.svc.Step(f.ctx)
+		f.clk.Advance(9*time.Minute + 30*time.Second)
+		run := f.answered(in.ID)
+		if ended {
+			f.ends(run, "exited", "none", "")
+		}
+		f.clk.Advance(31 * time.Second)
+		f.svc.Step(f.ctx)
+		if !ended {
+			f.wantStates("running", in.ID)
+			if f.run.wasStopped(run) {
+				t.Error("stopped before its grace was over")
+			}
+			f.clk.Advance(30 * time.Second)
+			f.svc.Step(f.ctx)
+			if !f.run.wasStopped(run) {
+				t.Error("not stopped after its grace")
+			}
+			f.ends(run, "exited", "none", "")
+			f.svc.Step(f.ctx)
+		}
+		f.wantStates("answered", in.ID)
+		if n := f.column("SELECT count(*) FROM inquiry_runs"); n != "1" {
+			t.Errorf("ended %v: %s runs", ended, n)
+		}
+	}
+	// Late after a long pause of central, too.
+	f := newScheduled(t, nil)
+	in := f.ask(alice, "1")
+	f.svc.Step(f.ctx)
+	f.clk.Advance(9 * time.Minute)
+	f.ends(f.answered(in.ID), "exited", "none", "")
+	f.clk.Advance(15 * time.Minute)
+	f.svc.Step(f.ctx)
+	f.wantStates("answered", in.ID)
+	// A run that never ends holds its place no longer than that.
+	f = newScheduled(t, nil)
+	in = f.ask(alice, "1")
+	f.svc.Step(f.ctx)
+	f.clk.Advance(9*time.Minute + 30*time.Second)
+	run := f.answered(in.ID)
+	f.clk.Advance(2*time.Minute + time.Second)
+	f.svc.Step(f.ctx)
+	if f.runOf(in.ID) == run || !f.run.wasStopped(run) {
+		t.Error("a run that doesn't end keeps its inquiry")
+	}
+}
+
 // SM-INQ-017: everything is in the database. A central that starts again goes on with what was queued and running, takes an
 // end it missed into account, and gives an inquiry whose run died, or was never launched, one more run.
 func TestSchedulerAfterARestart(t *testing.T) {

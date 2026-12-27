@@ -169,7 +169,6 @@ func name(ids map[string]string, id string) string {
 	return id
 }
 
-// A role pool only holds accounts bound to the space, unbinding drops them, and writes honour If-Match.
 // SM-INQ-018: the account for inquiries isn't chosen as a role's pool. A role that had the name before keeps its own.
 func TestInquiryPoolIsReserved(t *testing.T) {
 	f := newFx(t)
@@ -190,6 +189,7 @@ func TestInquiryPoolIsReserved(t *testing.T) {
 	must(t, err)
 }
 
+// A role pool only holds accounts bound to the space, unbinding drops them, and writes honour If-Match.
 func TestRolePoolWrites(t *testing.T) {
 	f := newFx(t)
 	a, b, c := f.add("a", "claude_oauth_token", "ta"), f.add("b", "claude_oauth_token", "tb"), f.add("c", "claude_oauth_token", "tc")

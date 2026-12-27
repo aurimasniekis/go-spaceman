@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -253,6 +254,32 @@ func TestManagedInquiryVersion(t *testing.T) {
 		_ = os.RemoveAll(filepath.Join(dir, "inquiries"))
 		launchInquiry(a, id, inquiryPayload())
 		refusedInquiry(t, what, a, f, dir, id, errInquiryLock)
+	}
+}
+
+// SM-INQ-007: on a node that doesn't manage Claude Code too, the program is looked at after the repositories came: one that was
+// replaced during the fetch is not started.
+func TestInquiryProgramReplacedDuringTheFetch(t *testing.T) {
+	for _, pin := range []string{"", "2.1.358"} {
+		a, f, dir := inquiryAgent(t, "2.1.358", nil)
+		a.pinSources = func(context.Context, string, string) error {
+			return os.WriteFile(filepath.Join(dir, "claude-bin"), []byte("#!/bin/sh\necho '2.1.900 (Claude Code)'\n"), 0o700) //nolint:gosec // a program
+		}
+		p := inquiryPayload()
+		p.HarnessVersion = pin
+		launchInquiry(a, inqRun, p)
+		refusedInquiry(t, "replaced, pin "+pin, a, f, dir, inqRun, errInquiryVersion)
+
+		// Another confirmed version is recorded as what it is.
+		a, f, dir = inquiryAgent(t, "2.1.358", nil)
+		a.pinSources = func(context.Context, string, string) error {
+			return os.WriteFile(filepath.Join(dir, "claude-bin"), []byte("#!/bin/sh\necho '2.1.317 (Claude Code)'\n"), 0o700) //nolint:gosec // a program
+		}
+		launchInquiry(a, inqRun, p)
+		row := getRun(t, a, inqRun)
+		if pin == "" && (row.State != proto.RunRunning || row.Bin.Version != "2.1.317") || pin != "" && row.State != proto.RunFailed {
+			t.Errorf("pin %q: run %s with version %q", pin, row.State, row.Bin.Version)
+		}
 	}
 }
 
@@ -693,7 +720,17 @@ func TestInquiryBridgeTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	socket := shortSocket(t)
-	scriptedAgent(t, socket, func(int) *bridgeResponse { return &bridgeResponse{OK: true, Result: catalog} })
+	var refusal atomic.Pointer[string]
+	got := scriptedAgent(t, socket, func(int) *bridgeResponse {
+		if said := refusal.Load(); said != nil {
+			return &bridgeResponse{Error: *said}
+		}
+		return &bridgeResponse{OK: true, Result: catalog}
+	})
+	go func() {
+		for range got { //nolint:revive // only drained
+		}
+	}()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cr, sw := io.Pipe()
@@ -715,5 +752,39 @@ func TestInquiryBridgeTools(t *testing.T) {
 	slices.Sort(tools)
 	if !slices.Equal(tools, proto.InquiryTools()) {
 		t.Errorf("tools %v, want %v", tools, proto.InquiryTools())
+	}
+
+	// SM-INQ-013: a refusal is one of the fixed texts, whoever refuses.
+	call := func(tool string) string {
+		t.Helper()
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: map[string]any{"x": 1}})
+		if err != nil {
+			return err.Error()
+		}
+		if !res.IsError {
+			t.Errorf("%s is not refused", tool)
+		}
+		return res.Content[0].(*mcp.TextContent).Text
+	}
+	for _, tool := range proto.InquiryTools() {
+		for _, said := range append(proto.InquiryRefusals(), "said: x", "invalid arguments for "+tool+": json: unknown field \"said\"", "") {
+			refusal.Store(&said)
+			want := said
+			if !slices.Contains(proto.InquiryRefusals(), said) {
+				want = proto.InquiryRefused
+			}
+			if got := call(tool); got != want {
+				t.Errorf("%s refused with %q is told %q", tool, said, got)
+			}
+		}
+	}
+	if got := call("said"); got == "" || strings.Contains(got, "said") {
+		t.Errorf("an unknown tool: %s", got)
+	}
+	_ = os.Remove(socket) // the node's agent is away
+	hung, stop := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer stop()
+	if res, err := cs.CallTool(hung, &mcp.CallToolParams{Name: "repo_list"}); err == nil && res.Content[0].(*mcp.TextContent).Text != proto.InquiryRefused {
+		t.Errorf("without the agent: %+v", res)
 	}
 }

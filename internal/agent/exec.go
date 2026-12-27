@@ -433,8 +433,42 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 		fail("harness not installed on this node", nil)
 		return
 	}
+	space := a.spaceDir(l.Workdir)
+	if p.Worktree != nil && p.Repository != nil && p.Repository.Path == p.Worktree.Repo {
+		// A configured repository is cloned at its first use when its policy allows it (ADR-0044). This happens before
+		// the guard lock is taken: the lock order is guard, then repository, and a launch never waits for the space's
+		// repository lock (a sync, a clone) while it holds the guard lock, which every launch of the space needs.
+		if err := a.ensureRepo(ctx, log, c.RunID, c.SpaceID, space, *p.Repository); err != nil {
+			fail("clone the repository", err)
+			return
+		}
+		if !stillWanted() {
+			return
+		}
+		space = a.spaceDir(l.Workdir)
+	}
+	if inquiry {
+		// The same place, for the same reason: a fetch can take minutes. What is checked about the program and written
+		// for it comes after.
+		if err := a.pinSources(ctx, c.RunID, p.RunToken); errors.Is(err, errAgentStops) {
+			fail(errRestartedBeforeStart, err)
+			return
+		} else if err != nil {
+			fail(proto.InquiryNoSource, err)
+			return
+		}
+		if !stillWanted() {
+			return
+		}
+		if managed { // the time the fetch took is not part of download_timeout
+			var cancel context.CancelFunc
+			wctx, cancel, _ = a.claudeWait(ctx)
+			defer cancel()
+		}
+	}
 	if inquiry && !managed {
-		// The program behind the name, by its real path: what is checked here is what runs.
+		// The program behind the name, by its real path: what is checked here is what runs. It is
+		// looked at after the fetch, which leaves time to replace it.
 		var version string
 		if bin, version, err = inquiryBinary(ctx, h, bin); err != nil {
 			fail(errInquiryVersion, err)
@@ -455,39 +489,6 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 		if err := a.j.setRunHarness(ctx, c.RunID, row.Bin); err != nil {
 			fail("journal the Claude Code version", err)
 			return
-		}
-	}
-	space := a.spaceDir(l.Workdir)
-	if p.Worktree != nil && p.Repository != nil && p.Repository.Path == p.Worktree.Repo {
-		// A configured repository is cloned at its first use when its policy allows it (ADR-0044). This happens before
-		// the guard lock is taken: the lock order is guard, then repository, and a launch never waits for the space's
-		// repository lock (a sync, a clone) while it holds the guard lock, which every launch of the space needs.
-		if err := a.ensureRepo(ctx, log, c.RunID, c.SpaceID, space, *p.Repository); err != nil {
-			fail("clone the repository", err)
-			return
-		}
-		if !stillWanted() {
-			return
-		}
-		space = a.spaceDir(l.Workdir)
-	}
-	if inquiry {
-		// The same place, for the same reason: a fetch can take minutes. What is checked about the program (a managed
-		// version is held) and written for it comes after.
-		if err := a.pinSources(ctx, c.RunID, p.RunToken); errors.Is(err, errAgentStops) {
-			fail(errRestartedBeforeStart, err)
-			return
-		} else if err != nil {
-			fail(proto.InquiryNoSource, err)
-			return
-		}
-		if !stillWanted() {
-			return
-		}
-		if managed { // the time the fetch took is not part of download_timeout
-			var cancel context.CancelFunc
-			wctx, cancel, _ = a.claudeWait(ctx)
-			defer cancel()
 		}
 	}
 	// The space's guard lock is held until the run is started under the guard, so retiring an idle space's guard

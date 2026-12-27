@@ -10823,7 +10823,7 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
      - **All of it is fetched and pinned before the run's program starts.** A fetch that fails or takes too long, a stop of
        the run and a stop of the agent end the launch: no program starts, no copy is left, and the run's error is one of the
        fixed texts. The fetch doesn't hold up other launches of the space, and what is checked about the program and written
-       for it comes after the fetch.
+       for it comes after the fetch, whether the node manages Claude Code or not.
      - The node asks central with `inquiry.call` and `inquiry.reply`, in node protocol 1.22 like the locked launch.
      - Every call asks central for the settings of that moment, and a record made under other settings is refused.
      - **One search stops** after 5,000 files, 64 MiB, 8 seconds or 50 lines, and says that it was cut short and why.
@@ -10989,11 +10989,13 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
     or has an image, HTML, a control character or a link that is not `https` to a listed host; a number that is no read of
     this run with a path; a decline reason that is not on the list. All of these are about form. After it is recorded the
     model hears "recorded" only, and a later result changes nothing.
+  - **Every refusal of a tool call is a fixed text** (hardening), whoever refuses: central, the node or its bridge. None
+    repeats an argument, a field name or a setting. The bridge replaces any other text by a general one.
   - The form is checked as the Markdown parser reads the answer and again as plain text outside the code it finds, since
     whoever shows the answer may read Markdown differently. Code is no HTML and no link; the scan looks at it all the same.
   - An answer without a cited read is taken. **Evidence cites the current run's reads only**, at most 50.
-  - The scan looks at the text as it is, normalised, and as it reads once Markdown marks and HTML entities are gone. It
-    knows the names of every node, space and repository of the installation, with the owners and the private host in a
+  - The scan looks at the text as it is, normalised, and as it reads once Markdown marks and HTML entities are gone,
+    normalised again after the entities. It knows the names of every node, space and repository of the installation, with the owners and the private host in a
     repository's URL. A name counts however its words are joined (`my-app`, `my_app`, `MyApp`), and one inside a longer
     public name does not. **A name that is an ordinary word holds every answer with that word** until an administrator
     lists it as public. The commit IDs of the evidence don't hold an answer in its text either: the asker gets them.
@@ -11007,7 +11009,9 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   - **The end of a run counts for its account even when its inquiry had moved on:** a cancelled one whose log shows settings of
     an organisation blocks the account too. A usage limit or a refused account fails the inquiry with
     `account_unavailable`, unless the run had recorded its result before.
-  - A run that goes on for a minute after its result is killed; what it recorded still counts if its log passes. A run that
+  - A run that goes on for a minute after its result is killed; what it recorded still counts if its log passes. **A result
+    recorded shortly before the run's time is up isn't lost:** the run then has two minutes from the result, never past the
+    inquiry's own deadline, and an end is taken into account before anything is called overdue. A run that
     ran another version than the confirmed one doesn't count and is tried once more.
   - A lost run counts as died. If its node comes back within a day, its settings check is still looked at.
   - The notice of three failed fetches in a row, and one when an account is blocked, goes to the people of the run's space,
