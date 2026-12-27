@@ -7884,6 +7884,7 @@ export interface components {
             result?: string;
             runs?: components["schemas"]["EventwaitsSeen"][];
             subscriptions?: string[];
+            unlisted?: string[];
         };
         EventwaitsProgress: {
             entries?: {
@@ -7892,6 +7893,7 @@ export interface components {
             paths?: {
                 [key: string]: string[];
             };
+            unlisted?: string[];
         };
         EventwaitsSeen: {
             /** Format: int64 */

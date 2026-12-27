@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -103,6 +104,8 @@ type Outcome struct {
 	// Completed and Expected count workflows entries.
 	Completed int `json:"completed,omitempty"`
 	Expected  int `json:"expected,omitempty"`
+	// Unlisted names finished runs of the commit that no workflows entry matched, when the wait timed out.
+	Unlisted []string `json:"unlisted,omitempty"`
 	// PullRequest is the pull request event or review that matched.
 	PullRequest *Seen `json:"pull_request,omitempty"`
 	// MergeRequest is the GitLab merge request event that matched.
@@ -127,6 +130,8 @@ type Outcome struct {
 type Progress struct {
 	Entries map[string]*Seen    `json:"entries,omitempty"`
 	Paths   map[string][]string `json:"paths,omitempty"`
+	// Unlisted names finished runs of the commit that no entry matched: "name (path)", at most MaxWorkflows.
+	Unlisted []string `json:"unlisted,omitempty"`
 }
 
 // Wait is a durable event wait (ADR-0123 §7).
@@ -320,6 +325,12 @@ func (svc *Service) Create(ctx context.Context, in CreateInput) (*Created, error
 	m := in.Matcher
 	if err := m.normalize(); err != nil {
 		return nil, err
+	}
+	// Here and not in normalize, which also reads stored waits.
+	for _, w := range m.Workflows {
+		if ext := strings.ToLower(path.Ext(w)); !strings.Contains(w, "/") && (ext == ".yml" || ext == ".yaml") {
+			return nil, apperr.New(apperr.CodeInvalid, "workflows: %q looks like a file name, which matches nothing: give the path, such as .github/workflows/%s, or the workflow's name", w, w)
+		}
 	}
 	if err := validNote(in.Note); err != nil {
 		return nil, err
@@ -673,6 +684,9 @@ func (svc *Service) timedOut(ctx context.Context, tx *store.Tx, w *Wait) error {
 			out.Completed++
 			out.Runs = append(out.Runs, *s)
 		}
+	}
+	if out.Completed < out.Expected {
+		out.Unlisted = w.Progress.Unlisted
 	}
 	sp, err := tx.Q.GetSpace(ctx, w.SpaceID)
 	if err != nil {

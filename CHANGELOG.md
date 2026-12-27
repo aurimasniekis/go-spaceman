@@ -65,6 +65,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **A mistyped `workflows` entry of a wait shows.** The wait's row and timeout message name the finished runs of the
+  commit that match no entry, and a bare file name such as `ci.yml` is refused.
 - **Inbox reads stay fast at many items.** A list or count filtered by correlation ID, and a token's own-item counts, no
   longer read the whole space (at 50,000 items: from about 350 ms to under 1 ms, and from about 390 ms to 50 ms).
   Migration 0094. `spaceman_inbox_list` also takes `correlation_id`.

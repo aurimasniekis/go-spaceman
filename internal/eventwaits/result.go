@@ -122,6 +122,9 @@ func outcomeText(w *Wait) string {
 		if o.Reason != "" {
 			s += ". " + o.Reason
 		}
+		if len(o.Unlisted) > 0 {
+			s += " Seen, but not in your list: " + codes(o.Unlisted) + "."
+		}
 		return s
 	case StateUncovered:
 		return "uncovered — no subscription of the space delivers these events any more"

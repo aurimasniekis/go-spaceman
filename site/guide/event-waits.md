@@ -48,6 +48,9 @@ of `head_sha`, `pull_request` or `run_id`.
   and it ends at once when one of them fails. An entry with a slash is a workflow file such as `.github/workflows/ci.yml`;
   prefer those, because a workflow name is not unique in a repository. Without entries, the first completion counts.
   SpaceMan does not know which checks a branch requires, so name the workflows that must pass.
+  An entry matches exactly, case and `.yml` or `.yaml` included, and a bare file name such as `ci.yml` is refused. While
+  an entry is not satisfied, the wait's row and its timeout message name the finished runs of the commit that match none
+  (**seen, but not in your list**), so a mistyped entry shows.
 - **Re-runs.** A re-run of a workflow that already finished is a new attempt. Right after you ask for the re-run, use
   `min_attempt` with `run_id` (the attempt after the one you saw), or `fresh: true` on a CI wait, which counts only a run
   that is new or has a higher attempt. A re-run that completed before the call is not counted with `fresh`; the wait

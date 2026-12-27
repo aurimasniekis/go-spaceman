@@ -3,6 +3,7 @@ package agenttools
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
@@ -31,7 +32,7 @@ type waitForIn struct {
 	PipelineID  int64             `json:"pipeline_id,omitempty" jsonschema:"one GitLab pipeline's ID (gitlab_pipeline only), including a retry of it"`
 	Source      string            `json:"source,omitempty" jsonschema:"GitLab kinds: the webhook source's key (as in evt.gitlab.<source>.…); needed only when several sources deliver the project to the space"`
 	RunID       int64             `json:"run_id,omitempty" jsonschema:"one workflow run's ID (workflow_run only), including a re-run of it"`
-	Workflows   []string          `json:"workflows,omitempty" jsonschema:"workflow_run only, up to 10: wait until each listed workflow has completed for the commit. An entry with a slash is a workflow file path such as .github/workflows/ci.yml (unique in a repository, so prefer paths); otherwise a workflow name (not unique). Empty: the first completion"`
+	Workflows   []string          `json:"workflows,omitempty" jsonschema:"workflow_run only, up to 10: wait until each listed workflow has completed for the commit. An entry with a slash is a workflow file path such as .github/workflows/ci.yml (unique in a repository, so prefer paths); otherwise a workflow name (not unique); a bare file name such as ci.yml is refused. Matching is exact and case-sensitive. Empty: the first completion"`
 	App         string            `json:"app,omitempty" jsonschema:"check_suite only: the app slug, e.g. github-actions"`
 	Actions     []string          `json:"actions,omitempty" jsonschema:"pull_request: closed, merged, reopened, synchronize, ready_for_review; pull_request_review: approved, changes_requested, commented; gitlab_merge_request: merged, closed (also matches a merge), approved, new_commits"`
 	Subject     string            `json:"subject,omitempty" jsonschema:"kind event only: a Pulse subject filter (not under evt.spaceman.)"`
@@ -88,6 +89,9 @@ func toWaitRow(w *eventwaits.Wait) waitRow {
 			done = w.Outcome.Completed
 		}
 		r.Progress = fmt.Sprintf("%d of %d workflows completed", done, n)
+		if len(w.Progress.Unlisted) > 0 && done < n && w.State != eventwaits.StateMatched {
+			r.Progress += "; seen, but not in your list: " + strings.Join(w.Progress.Unlisted, ", ")
+		}
 	}
 	if w.State != eventwaits.StateOpen {
 		r.Result, r.Outcome = w.Outcome.Result, &w.Outcome

@@ -148,6 +148,17 @@ func (w *Wait) consider(f fact, action string, s Seen) (done, changed bool) {
 	return false, false
 }
 
+// unlistedName is how a run that no workflows entry names is shown: its name and file path.
+func unlistedName(f fact) string {
+	switch {
+	case f.name == "" || f.name == f.path:
+		return f.path
+	case f.path == "":
+		return f.name
+	}
+	return f.name + " (" + f.path + ")"
+}
+
 // progress records a completion against the workflows entries it satisfies (§5.4): a path entry names one workflow file;
 // a name entry is satisfied by the first run with that name (later runs of the same name only add their path to the
 // paths seen). A re-run of the run that satisfied an entry replaces it when its attempt is not older. The wait resolves
@@ -159,11 +170,13 @@ func (w *Wait) progress(f fact, s Seen) (done, changed bool) {
 	}
 	failed := false
 	var later []Seen // later failing runs of a path entry, which the outcome names beside the entry's first run
+	listed := false
 	for _, e := range w.Matcher.Workflows {
 		isPath := strings.Contains(e, "/")
 		if (isPath && f.path != e) || (!isPath && f.name != e) {
 			continue
 		}
+		listed = true
 		if !isPath && f.path != "" && !slices.Contains(p.Paths[e], f.path) {
 			if p.Paths == nil {
 				p.Paths = map[string][]string{}
@@ -192,6 +205,11 @@ func (w *Wait) progress(f fact, s Seen) (done, changed bool) {
 			changed = true
 		}
 		failed = failed || class(f.conclusion) == "failure"
+	}
+	// A finished run that no entry names: a mistyped entry would otherwise show only as a timeout.
+	if name := unlistedName(f); !listed && name != "" && len(p.Unlisted) < MaxWorkflows && !slices.Contains(p.Unlisted, name) {
+		p.Unlisted = append(p.Unlisted, name)
+		changed = true
 	}
 	out := Outcome{Expected: len(w.Matcher.Workflows)}
 	for _, e := range w.Matcher.Workflows {
