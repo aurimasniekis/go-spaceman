@@ -694,7 +694,7 @@ func (a *Agent) relocPrepare(ctx context.Context, g *projectGit, spaceID string,
 
 // preparedBy is the relocation that put a folder on this node as its destination, or "" when none did or it can't be told.
 func preparedBy(dir string) string {
-	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
+	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() { //nolint:gosec // the agent's own folder
 		return ""
 	}
 	f, err := os.OpenFile(filepath.Join(dir, markerFile), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // the agent's own folder
