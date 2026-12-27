@@ -110,10 +110,10 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
       - name: coverage floor (non-race, so the write-transaction guard applies)
-        # 1 s on GitHub's hosted runners, as in ci.yaml; 100 ms locally
-        # (ADR-0062, update 2026-11-13, coverage at 1 s).
+        # 3 s on GitHub's hosted runners, as in ci.yaml; 100 ms locally
+        # (ADR-0062, update 2026-12-27). The strict 1 s limit is checked by ci's store-tests job.
         env:
-          SM_TEST_TX_MAX: 1s
+          SM_TEST_TX_MAX: 3s
           SM_TEST_TX_STRICT: "1"
           # One package at a time, as before ADR-0069: more at once on a 4-core runner adds lock-hold noise.
           COVERAGE_PARALLEL: "1"

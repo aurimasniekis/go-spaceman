@@ -2,7 +2,7 @@
 
 # spaceman event
 
-Events: Pulse connections, templates and subscriptions.
+Events: Pulse connections, webhook sources, templates and subscriptions.
 
 Aliases: `events`.
 
@@ -12,6 +12,7 @@ Aliases: `events`.
 | [`spaceman event fleet-scope`](#spaceman-event-fleet-scope) | Spaces allowed to ingest every space's run dialog events and every node's connection events (ingest_own_scope fleet; installation administrators) |
 | [`spaceman event subscription`](#spaceman-event-subscription) | A space's event subscriptions: list, show, add, update, delete, replay and quarantine (--space) |
 | [`spaceman event template`](#spaceman-event-template) | Event templates: list, show, create, save a draft, preview and publish |
+| [`spaceman event webhook`](#spaceman-event-webhook) | GitLab webhook sources (managed by installation administrators) |
 
 ## spaceman event connection
 
@@ -207,6 +208,7 @@ API: `create-subscription` ([HTTP API](../api)).
 | `--delivery` | string |  | durable (default, a JetStream durable) or core (plain NATS Core: non-durable, no replay or redelivery) |
 | `-f`, `--file` | string |  | request body as a JSON or YAML file (- reads standard input); flags override its fields |
 | `--follow` | string |  | pinned or latest |
+| `--include-confidential` | bool |  | accept a webhook source's confidential issues and comments (turning it on needs an installation administrator) |
 | `--ingest-own` | bool |  | ingest this SpaceMan's own events (only for the subjects evt.spaceman.fleet.run.dialog_detected, evt.spaceman.fleet.run.dialog_cleared, evt.spaceman.fleet.node.disconnected and evt.spaceman.fleet.node.connected) |
 | `--ingest-own-scope` | string |  | whose events --ingest-own admits: space (default: this space's dialogs, and its node's events) or fleet (every space's and node's; needs the space's fleet-scope grant, see spaceman event fleet-scope) |
 | `--name` | string |  | name (required) |
@@ -389,6 +391,7 @@ API: `get-subscription`, `update-subscription` ([HTTP API](../api)).
 | `-f`, `--file` | string |  | request body as a JSON or YAML file (- reads standard input); flags override its fields |
 | `--follow` | string |  | pinned or latest |
 | `--if-match` | string |  | expected object version (from an earlier read); default: the version read just before the change |
+| `--include-confidential` | bool |  | accept a webhook source's confidential issues and comments (turning it on needs an installation administrator) |
 | `--ingest-own` | bool |  | ingest this SpaceMan's own events (only for the subjects evt.spaceman.fleet.run.dialog_detected, evt.spaceman.fleet.run.dialog_cleared, evt.spaceman.fleet.node.disconnected and evt.spaceman.fleet.node.connected) |
 | `--ingest-own-scope` | string |  | whose events --ingest-own admits: space (default: this space's dialogs, and its node's events) or fleet (every space's and node's; needs the space's fleet-scope grant, see spaceman event fleet-scope) |
 | `--name` | string |  | name |
@@ -499,4 +502,332 @@ spaceman event template publish <version-id> [flags]
 ```
 
 API: `publish-template` ([HTTP API](../api)).
+
+## spaceman event webhook
+
+GitLab webhook sources (managed by installation administrators).
+
+Aliases: `webhooks`.
+
+| Subcommand | Description |
+|---|---|
+| [`spaceman event webhook auth-mode`](#spaceman-event-webhook-auth-mode) | Move a source to the other authentication mode; the old secret ends at once |
+| [`spaceman event webhook create`](#spaceman-event-webhook-create) | Add a source; a generated secret is shown once |
+| [`spaceman event webhook delete`](#spaceman-event-webhook-delete) | Delete a source no subscription uses, with its grants and stored events |
+| [`spaceman event webhook deliveries`](#spaceman-event-webhook-deliveries) | A source's recent events, without content |
+| [`spaceman event webhook disable`](#spaceman-event-webhook-disable) | Stop accepting the source's events |
+| [`spaceman event webhook drop-previous-secret`](#spaceman-event-webhook-drop-previous-secret) | End a rotation's overlap at once |
+| [`spaceman event webhook enable`](#spaceman-event-webhook-enable) | Accept the source's events |
+| [`spaceman event webhook get`](#spaceman-event-webhook-get) | Show a source, with its hook ID (never its secret) |
+| [`spaceman event webhook grant`](#spaceman-event-webhook-grant) | Which spaces receive which projects of an installation source (installation administrators) |
+| [`spaceman event webhook list`](#spaceman-event-webhook-list) | Every webhook source |
+| [`spaceman event webhook requests`](#spaceman-event-webhook-requests) | What became of the requests to a source since central started |
+| [`spaceman event webhook rotate`](#spaceman-event-webhook-rotate) | Replace a source's secret; the old one stays valid for the overlap |
+| [`spaceman event webhook space`](#spaceman-event-webhook-space) | What a space (--space) may see of webhook sources |
+| [`spaceman event webhook update`](#spaceman-event-webhook-update) | Edit a source (only the flags given change) |
+
+## spaceman event webhook auth-mode
+
+Move a source to the other authentication mode; the old secret ends at once.
+
+```sh
+spaceman event webhook auth-mode <source> [flags]
+```
+
+API: `get-webhook-source`, `change-webhook-auth-mode` ([HTTP API](../api)).
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--auth-mode` | string |  | signing or secret_token (required) |
+| `-f`, `--file` | string |  | request body as a JSON or YAML file (- reads standard input); flags override its fields |
+| `--if-match` | string |  | expected object version (from an earlier read); default: the version read just before the change |
+| `--secret-file` | string |  | write the one-time secret to this new file (mode 0600) instead of printing it |
+| `--signing-token-file` | string |  | a signing token GitLab generated (signing mode only; without it SpaceMan generates the secret) (read from this file; never pass secrets as flag values) |
+| `--signing-token-stdin` | bool |  | read --signing-token-file's value from standard input instead |
+
+## spaceman event webhook create
+
+Add a source; a generated secret is shown once.
+
+```sh
+spaceman event webhook create [flags]
+```
+
+API: `create-webhook-source` ([HTTP API](../api)).
+
+Example:
+
+```sh
+spaceman event webhook create --name acme --gitlab-url https://gitlab.example.com \
+  --allowed-address 203.0.113.0/24 --secret-file acme.token
+```
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--allowed-address` | string, repeatable |  | IP address or CIDR range requests may come from (advised, above all for a GitLab with several outgoing addresses); "" clears the list (repeatable or comma-separated) |
+| `--allowed-project` | string, repeatable |  | project (group/project) or group (group/) the source accepts; "" clears the list (repeatable or comma-separated) |
+| `--auth-mode` | string |  | signing (default) or secret_token (GitLab before 19.0; no replay protection) |
+| `--enabled` | bool |  | enabled (default true) |
+| `-f`, `--file` | string |  | request body as a JSON or YAML file (- reads standard input); flags override its fields |
+| `--gitlab-url` | string |  | the GitLab's address |
+| `--name` | string |  | name (lowercase letters, digits and dashes) |
+| `--owner-space` | string |  | the space that owns the source (default: the installation, which reaches spaces through grants) |
+| `--secret-file` | string |  | write the one-time secret to this new file (mode 0600) instead of printing it |
+| `--signing-token-file` | string |  | a signing token GitLab generated (signing mode only; without it SpaceMan generates the secret) (read from this file; never pass secrets as flag values) |
+| `--signing-token-stdin` | bool |  | read --signing-token-file's value from standard input instead |
+
+## spaceman event webhook delete
+
+Delete a source no subscription uses, with its grants and stored events.
+
+```sh
+spaceman event webhook delete <source> [flags]
+```
+
+API: `get-webhook-source`, `delete-webhook-source` ([HTTP API](../api)).
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--if-match` | string |  | expected object version (from an earlier read); default: the version read just before the change |
+| `--yes` | bool |  | confirm: delete the webhook source |
+
+## spaceman event webhook deliveries
+
+A source's recent events, without content.
+
+```sh
+spaceman event webhook deliveries <source> [flags]
+```
+
+API: `list-webhook-deliveries` ([HTTP API](../api)).
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--limit` | integer |  | maximum number of items |
+| `--unmatched` | bool |  | only events no grant covered |
+
+## spaceman event webhook disable
+
+Stop accepting the source's events.
+
+```sh
+spaceman event webhook disable <source> [flags]
+```
+
+API: `get-webhook-source`, `update-webhook-source` ([HTTP API](../api)).
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--if-match` | string |  | expected object version (from an earlier read); default: the version read just before the change |
+
+## spaceman event webhook drop-previous-secret
+
+End a rotation's overlap at once.
+
+```sh
+spaceman event webhook drop-previous-secret <source> [flags]
+```
+
+API: `get-webhook-source`, `drop-previous-webhook-secret` ([HTTP API](../api)).
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--if-match` | string |  | expected object version (from an earlier read); default: the version read just before the change |
+
+## spaceman event webhook enable
+
+Accept the source's events.
+
+```sh
+spaceman event webhook enable <source> [flags]
+```
+
+API: `get-webhook-source`, `update-webhook-source` ([HTTP API](../api)).
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--if-match` | string |  | expected object version (from an earlier read); default: the version read just before the change |
+
+## spaceman event webhook get
+
+Show a source, with its hook ID (never its secret).
+
+```sh
+spaceman event webhook get <source> [flags]
+```
+
+API: `get-webhook-source` ([HTTP API](../api)).
+
+## spaceman event webhook grant
+
+Which spaces receive which projects of an installation source (installation administrators).
+
+Aliases: `grants`.
+
+| Subcommand | Description |
+|---|---|
+| [`spaceman event webhook grant add`](#spaceman-event-webhook-grant-add) | Grant the space (--space) a project or group of a source |
+| [`spaceman event webhook grant list`](#spaceman-event-webhook-grant-list) | A source's grants |
+| [`spaceman event webhook grant remove`](#spaceman-event-webhook-grant-remove) | Revoke a grant (it applies to events already waiting) |
+
+## spaceman event webhook grant add
+
+Grant the space (--space) a project or group of a source.
+
+```sh
+spaceman event webhook grant add <source> [flags]
+```
+
+API: `add-webhook-grant` ([HTTP API](../api)).
+
+Example:
+
+```sh
+spaceman event webhook grant add ecn_01... --space payments --path acme/payments/
+```
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `-f`, `--file` | string |  | request body as a JSON or YAML file (- reads standard input); flags override its fields |
+| `--path` | string |  | a project (group/project) or a group with its subgroups (group/) (required) |
+| `--project-id` | integer |  | pin a project's grant to GitLab's project ID |
+| `--space` | string |  | space ID or slug (env SPACEMAN_SPACE) |
+
+## spaceman event webhook grant list
+
+A source's grants.
+
+```sh
+spaceman event webhook grant list <source> [flags]
+```
+
+Aliases: `ls`.
+
+API: `list-webhook-grants` ([HTTP API](../api)).
+
+## spaceman event webhook grant remove
+
+Revoke a grant (it applies to events already waiting).
+
+```sh
+spaceman event webhook grant remove <source> <grant> [flags]
+```
+
+API: `delete-webhook-grant` ([HTTP API](../api)).
+
+## spaceman event webhook list
+
+Every webhook source.
+
+```sh
+spaceman event webhook list [flags]
+```
+
+Aliases: `ls`.
+
+API: `list-webhook-sources` ([HTTP API](../api)).
+
+## spaceman event webhook requests
+
+What became of the requests to a source since central started.
+
+```sh
+spaceman event webhook requests <source> [flags]
+```
+
+API: `get-webhook-source-requests` ([HTTP API](../api)).
+
+## spaceman event webhook rotate
+
+Replace a source's secret; the old one stays valid for the overlap.
+
+```sh
+spaceman event webhook rotate <source> [flags]
+```
+
+API: `get-webhook-source`, `rotate-webhook-secret` ([HTTP API](../api)).
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `-f`, `--file` | string |  | request body as a JSON or YAML file (- reads standard input); flags override its fields |
+| `--if-match` | string |  | expected object version (from an earlier read); default: the version read just before the change |
+| `--overlap-seconds` | integer |  | how long the old secret stays valid (default 86400; 0 drops it at once) |
+| `--secret-file` | string |  | write the one-time secret to this new file (mode 0600) instead of printing it |
+| `--signing-token-file` | string |  | a signing token GitLab generated (signing mode only; without it SpaceMan generates the secret) (read from this file; never pass secrets as flag values) |
+| `--signing-token-stdin` | bool |  | read --signing-token-file's value from standard input instead |
+
+## spaceman event webhook space
+
+What a space (--space) may see of webhook sources.
+
+| Subcommand | Description |
+|---|---|
+| [`spaceman event webhook space deliveries`](#spaceman-event-webhook-space-deliveries) | Recent events of the space's own source |
+| [`spaceman event webhook space get`](#spaceman-event-webhook-space-get) | Show a source the space may use |
+| [`spaceman event webhook space list`](#spaceman-event-webhook-space-list) | The space's own sources and those it has a grant on |
+
+## spaceman event webhook space deliveries
+
+Recent events of the space's own source.
+
+```sh
+spaceman event webhook space deliveries <source> [flags]
+```
+
+API: `list-space-webhook-deliveries` ([HTTP API](../api)).
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--limit` | integer |  | maximum number of items |
+| `--space` | string |  | space ID or slug (env SPACEMAN_SPACE) |
+
+## spaceman event webhook space get
+
+Show a source the space may use.
+
+```sh
+spaceman event webhook space get <source> [flags]
+```
+
+API: `get-space-webhook-source` ([HTTP API](../api)).
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--space` | string |  | space ID or slug (env SPACEMAN_SPACE) |
+
+## spaceman event webhook space list
+
+The space's own sources and those it has a grant on.
+
+```sh
+spaceman event webhook space list [flags]
+```
+
+Aliases: `ls`.
+
+API: `list-space-webhook-sources` ([HTTP API](../api)).
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--space` | string |  | space ID or slug (env SPACEMAN_SPACE) |
+
+## spaceman event webhook update
+
+Edit a source (only the flags given change).
+
+```sh
+spaceman event webhook update <source> [flags]
+```
+
+API: `get-webhook-source`, `update-webhook-source` ([HTTP API](../api)).
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--allowed-address` | string, repeatable |  | IP address or CIDR range requests may come from (advised, above all for a GitLab with several outgoing addresses); "" clears the list (repeatable or comma-separated) |
+| `--allowed-project` | string, repeatable |  | project (group/project) or group (group/) the source accepts; "" clears the list (repeatable or comma-separated) |
+| `--enabled` | bool |  | enabled |
+| `-f`, `--file` | string |  | request body as a JSON or YAML file (- reads standard input); flags override its fields |
+| `--gitlab-url` | string |  | the GitLab's address |
+| `--if-match` | string |  | expected object version (from an earlier read); default: the version read just before the change |
+| `--name` | string |  | name (lowercase letters, digits and dashes) |
 

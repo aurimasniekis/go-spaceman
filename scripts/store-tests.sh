@@ -1,24 +1,21 @@
 #!/usr/bin/env bash
 # Usage: scripts/store-tests.sh
-# Runs, without the race detector, the tests of the packages that open a store (their tests import
-# internal/store/storetest) and are not in the coverage floor's list, so that their write transactions meet the
-# non-race guard (Hallpass HP-DB-004, SM_TEST_TX_MAX) too: the race run's guard is relaxed (ADR-0062). The list is
-# computed, so a new package is included without editing anything.
+# Runs, without the race detector, the tests of every package that opens a store (their tests import
+# internal/store/storetest), so that their write transactions meet the non-race guard (Hallpass HP-DB-004,
+# SM_TEST_TX_MAX): on hosted CI the race run and the coverage floor allow 3 s, and ci's store-tests job sets the strict
+# 1 s limit (ADR-0062). The list is computed, so a new package is included without editing anything.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 GO="${GO:-go}"
-
 module=$("$GO" list -m)
-floor=$(./scripts/coverage-floor.sh --list)
 users=$("$GO" list -f '{{.ImportPath}}: {{join .TestImports " "}} {{join .XTestImports " "}} ' ./... |
   awk -v s="$module/internal/store/storetest " 'index($0, s) { sub(/:.*/, ""); print }')
 
 packages=()
 while IFS= read -r pkg; do
   [[ -n "$pkg" ]] || continue
-  rel="${pkg#"$module"/}"
-  grep -qxF -- "$rel" <<<"$floor" || packages+=("./$rel")
+  packages+=("./${pkg#"$module"/}")
 done <<<"$users"
 [[ ${#packages[@]} -gt 0 ]] || { echo "FAIL  no store-backed package found"; exit 1; }
 

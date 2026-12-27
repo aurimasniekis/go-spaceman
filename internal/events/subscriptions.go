@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/events/template"
 	"github.com/aurimasniekis/go-spaceman/internal/eventwaits"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
+	"github.com/aurimasniekis/go-spaceman/internal/obs"
 	"github.com/aurimasniekis/go-spaceman/internal/outbox"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
@@ -121,6 +123,11 @@ type Subscription struct {
 	LastError      string               `json:"last_error,omitempty"`
 	Version        int64                `json:"version"`
 	CreatedAt      time.Time            `json:"created_at"`
+	// IncludeConfidential and Webhook concern subscriptions on a webhook source (ADR-0129).
+	IncludeConfidential bool                      `json:"include_confidential" doc:"Accept confidential issues and confidential or internal comments of a webhook source; off by default, and only an installation administrator turns it on"`
+	Webhook             *WebhookSubscriptionState `json:"webhook,omitempty" doc:"Of a subscription on a webhook source"`
+	// VersionWaiting is set where publishing held a following subscription back for its confidential events (ADR-0129).
+	VersionWaiting int64 `json:"version_waiting_for_admin,omitempty" doc:"A newer published template version (its number) that waits for an installation administrator: the subscription follows the latest, but includes confidential events, so only an administrator moves it (by updating it to that version)"`
 }
 
 // Cursor is where a (re)created consumer starts.
@@ -149,6 +156,11 @@ type SubscriptionInput struct {
 	IngestOwn bool
 	// IngestOwnScope is ScopeSpace (default) or ScopeFleet (ADR-0106): fleet needs IngestOwn and the space's grant.
 	IngestOwnScope string
+	// IncludeConfidential accepts a webhook source's confidential events (ADR-0129 decision 8).
+	IncludeConfidential bool
+	// ConfidentialAuthority says whether the actor may let a subscription receive confidential events, which only an
+	// installation administrator may (ADR-0129): nil refuses.
+	ConfidentialAuthority func() error
 }
 
 // SubscriptionUpdate edits a subscription. Changing the effective subject needs an explicit cursor (Start): the
@@ -169,6 +181,23 @@ type SubscriptionUpdate struct {
 	// IngestOwnScope changes the scope of ingest_own (ADR-0106); empty keeps it, except that turning ingest_own off
 	// also returns it to ScopeSpace.
 	IngestOwnScope string
+	// IncludeConfidential changes whether confidential events are accepted; nil keeps it.
+	IncludeConfidential *bool
+	// ConfidentialAuthority is asked when the update leaves confidential events on and either turns them on or changes
+	// which events arrive (subject, variables, definition or following): nil refuses.
+	ConfidentialAuthority func() error
+}
+
+// checkConfidential refuses what only an installation administrator may do (ADR-0129).
+func checkConfidential(authority func() error) error {
+	if authority == nil {
+		return apperr.New(apperr.CodeForbidden, "only an installation administrator may let a subscription receive confidential events")
+	}
+	return authority()
+}
+
+func errConfidentialNotWebhook() error {
+	return apperr.New(apperr.CodeInvalid, "include_confidential is for subscriptions on a webhook source")
 }
 
 func durableFor(id string) string { return "sm-" + strings.ToLower(strings.TrimPrefix(id, "sub_")) }
@@ -293,8 +322,22 @@ func (svc *Service) CreateSubscription(ctx context.Context, actor audit.Actor, s
 		if sp.State == "archived" {
 			return apperr.New(apperr.CodePrecondition, "the space is archived")
 		}
-		if _, err := tx.Q.GetEventConnection(ctx, in.ConnectionID); errors.Is(err, sql.ErrNoRows) {
-			return apperr.New(apperr.CodeInvalid, "connection %q not found", in.ConnectionID)
+		webhook, err := isWebhookConnection(ctx, tx.Q, in.ConnectionID)
+		if err != nil {
+			return err
+		}
+		if webhook {
+			if err := webhookSubscriptionAllowed(ctx, tx.Q, spaceID, in); err != nil {
+				return err
+			}
+		}
+		if in.IncludeConfidential {
+			if !webhook {
+				return errConfidentialNotWebhook()
+			}
+			if err := checkConfidential(in.ConfidentialAuthority); err != nil {
+				return err
+			}
 		}
 		def, tmplID, verID, custom, err := svc.resolve(ctx, tx.Q, in.TemplateVersionID, in.Custom)
 		if err != nil {
@@ -306,6 +349,11 @@ func (svc *Service) CreateSubscription(ctx context.Context, actor audit.Actor, s
 		b, err := def.Bind(in.Vars)
 		if err != nil {
 			return apperr.New(apperr.CodeInvalid, "%v", err)
+		}
+		if webhook {
+			if err := webhookSubjectAllowed(ctx, tx.Q, in.ConnectionID, b.Subject); err != nil {
+				return err
+			}
 		}
 		if in.IngestOwn && !ownIngestAllowed(b.Subject) {
 			return errIngestOwn(b.Subject)
@@ -327,12 +375,18 @@ func (svc *Service) CreateSubscription(ctx context.Context, actor audit.Actor, s
 			}
 			return err
 		}
+		if in.IncludeConfidential {
+			if err := tx.Q.SetSubscriptionIncludeConfidential(ctx, db.SetSubscriptionIncludeConfidentialParams{IncludeConfidential: 1, ID: id}); err != nil {
+				return err
+			}
+		}
 		if err := svc.changes.Record(ctx, tx, spaceID, "event_subscription", id, "created", 1); err != nil {
 			return err
 		}
 		_, err = svc.audit.Append(ctx, tx, audit.Event{Actor: actor, Action: "event_subscription.created", Target: audit.Target{Type: "event_subscription", ID: id},
 			Details: map[string]any{"space_id": spaceID, "subject": b.Subject, "durable": durableFor(id), "start": policy, "custom": custom.Valid, "delivery": in.Delivery,
-				"while_paused": in.WhilePaused, "ingest_own": in.IngestOwn, "ingest_own_scope": in.IngestOwnScope}})
+				"while_paused": in.WhilePaused, "ingest_own": in.IngestOwn, "ingest_own_scope": in.IngestOwnScope,
+				"include_confidential": in.IncludeConfidential}})
 		return err
 	})
 	if err != nil {
@@ -370,6 +424,13 @@ func (svc *Service) UpdateSubscription(ctx context.Context, actor audit.Actor, s
 		if core && in.Start != nil {
 			return errCoreCursor("setting a cursor (start now or replay)")
 		}
+		webhook, err := isWebhookConnection(ctx, tx.Q, cur.ConnectionID)
+		if err != nil {
+			return err
+		}
+		if webhook && in.Start != nil {
+			return errWebhookCursor()
+		}
 		versionID := in.TemplateVersionID
 		if versionID == "" && in.Custom == nil {
 			versionID, in.Custom = cur.TemplateVersionID.String, nil
@@ -379,7 +440,7 @@ func (svc *Service) UpdateSubscription(ctx context.Context, actor audit.Actor, s
 				in.Custom, versionID = &d, ""
 			}
 		}
-		def, _, verID, custom, err := svc.resolve(ctx, tx.Q, versionID, in.Custom)
+		def, templateID, verID, custom, err := svc.resolve(ctx, tx.Q, versionID, in.Custom)
 		if err != nil {
 			return err
 		}
@@ -398,9 +459,43 @@ func (svc *Service) UpdateSubscription(ctx context.Context, actor audit.Actor, s
 		if err != nil {
 			return apperr.New(apperr.CodeInvalid, "%v", err)
 		}
+		if webhook {
+			if err := webhookSubjectAllowed(ctx, tx.Q, cur.ConnectionID, b.Subject); err != nil {
+				return err
+			}
+		}
+		wasConfidential := cur.IncludeConfidential == 1
+		confidential := wasConfidential
+		if in.IncludeConfidential != nil {
+			confidential = *in.IncludeConfidential
+		}
+		// Nothing confidential arrives any more, so what publishing held back for that is released at once (ADR-0129). A
+		// version the request names, other than the current one, stays the caller's choice.
+		released := false
+		if wasConfidential && !confidential && follow == "latest" && templateID.Valid && verID == cur.TemplateVersionID {
+			latest, lb, err := latestKeepingSubject(ctx, tx.Q, templateID.String, vars, b.Subject)
+			if err != nil {
+				return err
+			}
+			if latest != "" && latest != verID.String {
+				b, verID, released = lb, sql.NullString{String: latest, Valid: true}, true
+			}
+		}
+		if confidential {
+			if !webhook {
+				return errConfidentialNotWebhook()
+			}
+			// A change of what arrives widens confidential access as turning it on does.
+			if !wasConfidential || b.Subject != cur.EffectiveSubject || mustJSON(b.Vars) != cur.VarsJson || verID != cur.TemplateVersionID ||
+				custom != cur.CustomJson || follow != cur.Follow {
+				if err := checkConfidential(in.ConfidentialAuthority); err != nil {
+					return err
+				}
+			}
+		}
 		gen, replay := cur.CursorGeneration, cur.Replay
 		policy, st, ss := cur.StartPolicy, cur.StartTime, cur.StartSeq
-		if b.Subject != cur.EffectiveSubject && in.Start == nil && !core {
+		if b.Subject != cur.EffectiveSubject && in.Start == nil && !core && !webhook {
 			return apperr.New(apperr.CodeInvalid, "the subject changes from %s to %s: choose where the new consumer starts (start.policy)", cur.EffectiveSubject, b.Subject)
 		}
 		if in.Start != nil {
@@ -445,6 +540,11 @@ func (svc *Service) UpdateSubscription(ctx context.Context, actor audit.Actor, s
 			}
 			return err
 		}
+		if confidential != wasConfidential {
+			if err := tx.Q.SetSubscriptionIncludeConfidential(ctx, db.SetSubscriptionIncludeConfidentialParams{IncludeConfidential: b2i(confidential), ID: id}); err != nil {
+				return err
+			}
+		}
 		if err := svc.changes.Record(ctx, tx, spaceID, "event_subscription", id, "updated", version+1); err != nil {
 			return err
 		}
@@ -458,7 +558,14 @@ func (svc *Service) UpdateSubscription(ctx context.Context, actor audit.Actor, s
 			Rescoped: b.Subject != cur.EffectiveSubject}); err != nil {
 			return err
 		}
-		details := map[string]any{"subject": b.Subject, "enabled": in.Enabled, "while_paused": whilePaused, "ingest_own": ingestOwn, "ingest_own_scope": scope}
+		details := map[string]any{"subject": b.Subject, "enabled": in.Enabled, "while_paused": whilePaused, "ingest_own": ingestOwn, "ingest_own_scope": scope,
+			"include_confidential": confidential}
+		if confidential != wasConfidential {
+			details["include_confidential_changed"] = true
+		}
+		if released {
+			details["template_version_id"] = verID.String
+		}
 		if in.Start != nil {
 			details["cursor"] = policy
 			details["replay"] = replay == 1
@@ -486,14 +593,37 @@ func (svc *Service) UpdateSubscription(ctx context.Context, actor audit.Actor, s
 	return svc.GetSubscription(ctx, spaceID, id)
 }
 
+// latestKeepingSubject returns the latest published version of a template and its binding with vars, or "" where that
+// does not bind with them or would change the subject: such a move is never made silently.
+func latestKeepingSubject(ctx context.Context, q *db.Queries, templateID string, vars map[string]string, subject string) (string, *template.Bound, error) {
+	row, err := q.LatestPublishedTemplateVersion(ctx, templateID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil, nil
+	} else if err != nil {
+		return "", nil, err
+	}
+	v, err := versionFromRow(row)
+	if err != nil {
+		return "", nil, err
+	}
+	if b, err := v.Definition.Bind(vars); err == nil && b.Subject == subject {
+		return v.ID, b, nil
+	}
+	return "", nil, nil
+}
+
 // DeleteSubscription removes a subscription; the manager stops its consumer (the consumer itself is left for the Pulse
 // operator, who also holds its grant).
 func (svc *Service) DeleteSubscription(ctx context.Context, actor audit.Actor, spaceID, id string) error {
+	var waiting []db.ListWaitingWebhookTargetsRow // empty for a Pulse subscription
 	err := svc.s.W().TxNamed(ctx, "events.subscription_delete", func(tx *store.Tx) error {
 		cur, err := tx.Q.GetEventSubscription(ctx, id)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && cur.SpaceID != spaceID) {
 			return notFound("subscription")
 		} else if err != nil {
+			return err
+		}
+		if waiting, err = tx.Q.ListWaitingWebhookTargets(ctx, id); err != nil {
 			return err
 		}
 		if _, err := tx.Q.DeleteEventSubscription(ctx, id); err != nil {
@@ -510,10 +640,14 @@ func (svc *Service) DeleteSubscription(ctx context.Context, actor audit.Actor, s
 			Details: map[string]any{"space_id": spaceID, "durable": cur.Durable}})
 		return err
 	})
-	if err == nil {
-		svc.notify()
+	if err != nil {
+		return err
 	}
-	return err
+	svc.notify()
+	if err := svc.clearWebhookBodies(context.WithoutCancel(ctx), waiting); err != nil {
+		svc.o.Log.Warn("clear the webhook events of a deleted subscription", slog.String("subscription", id), obs.Err(err))
+	}
+	return nil
 }
 
 // recheckWaits re-checks the coverage of the open event waits a changed subscription covered, inside its write
@@ -527,7 +661,7 @@ func (svc *Service) recheckWaits(ctx context.Context, tx *store.Tx, ch eventwait
 
 func (svc *Service) subFromRow(ctx context.Context, r db.EventSubscription) (*Subscription, error) {
 	s := &Subscription{ID: r.ID, SpaceID: r.SpaceID, Name: r.Name, ConnectionID: r.ConnectionID, Follow: r.Follow, Delivery: r.Delivery, Subject: r.EffectiveSubject,
-		Durable: r.Durable, Enabled: r.Enabled == 1, WhilePaused: r.WhilePaused, IngestOwn: r.IngestOwn == 1, IngestOwnScope: r.IngestOwnScope, Version: r.Version, CreatedAt: fromMicros(r.CreatedAt), Vars: map[string]string{},
+		Durable: r.Durable, Enabled: r.Enabled == 1, WhilePaused: r.WhilePaused, IngestOwn: r.IngestOwn == 1, IngestOwnScope: r.IngestOwnScope, IncludeConfidential: r.IncludeConfidential == 1, Version: r.Version, CreatedAt: fromMicros(r.CreatedAt), Vars: map[string]string{},
 		// Core subscriptions have no cursor to apply.
 		Pending: r.Delivery != DeliveryCore && r.AppliedGeneration < r.CursorGeneration,
 		Cursor:  Cursor{Policy: r.StartPolicy, Replay: r.Replay == 1, Generation: r.CursorGeneration}}
@@ -552,11 +686,26 @@ func (svc *Service) subFromRow(ctx context.Context, r db.EventSubscription) (*Su
 	} else {
 		s.Custom = def
 	}
+	if ref != nil && s.Follow == "latest" && s.IncludeConfidential {
+		latest, err := svc.s.R().LatestPublishedTemplateVersion(ctx, ref.TemplateID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if err == nil && latest.Version > ref.Version {
+			s.VersionWaiting = latest.Version
+		}
+	}
 	if r.Delivery == DeliveryCore {
 		// No consumer: a plain subscription, which Pulse's subscribe grant allows (docs/contracts/pulse.md).
 		s.Durable, s.Grant = "", "subscribe:"+r.EffectiveSubject
+	} else if c, err := svc.s.R().GetEventConnection(ctx, r.ConnectionID); errors.Is(err, sql.ErrNoRows) {
+		// A webhook source: no consumer, grant or cursor.
+		s.Durable, s.Pending = "", false
+		if s.Webhook, err = svc.webhookSubscriptionState(ctx, r); err != nil {
+			return nil, err
+		}
 	} else {
-		if c, err := svc.s.R().GetEventConnection(ctx, r.ConnectionID); err == nil {
+		if err == nil {
 			s.Consumer = c.ClientID + "_" + r.Durable
 		}
 		s.Grant = "durable:" + r.EffectiveSubject + ":" + r.Durable

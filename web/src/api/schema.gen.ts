@@ -840,7 +840,7 @@ export interface paths {
         put?: never;
         /**
          * Publish a draft (it becomes immutable)
-         * @description Subscriptions following the template move to it only when it keeps their subject; the others are listed as held.
+         * @description Subscriptions following the template move to it only when it keeps their subject and they do not include confidential events; the others are listed as held. An installation administrator moves a subscription with confidential events by updating it to the new version.
          */
         post: operations["publish-template"];
         delete?: never;
@@ -2936,7 +2936,7 @@ export interface paths {
         };
         /**
          * List a space's inbox
-         * @description Newest first. Bodies are untrusted content. An API token with inbox:read_own instead of inbox:read gets only the items it filed, and counts of those.
+         * @description Newest first. Bodies are untrusted content. correlation_id narrows the items and the counts; status narrows only the items. An API token with inbox:read_own instead of inbox:read gets only the items it filed, and counts of those.
          */
         get: operations["list-inbox"];
         put?: never;
@@ -4660,6 +4660,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/spaces/{space_id}/webhook-sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The webhook sources a space may use
+         * @description The space's own sources and the installation sources it has a grant on, without hook IDs. A subscription's subject starts with evt.gitlab.<source_key>.webhook.
+         */
+        get: operations["list-space-webhook-sources"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/spaces/{space_id}/webhook-sources/{source_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A webhook source a space may use
+         * @description Another space's source, one without a grant and a missing one are all not found.
+         */
+        get: operations["get-space-webhook-source"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/spaces/{space_id}/webhook-sources/{source_id}/deliveries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Recent events of a space's own webhook source
+         * @description Newest first, without content, only those within the source's allowed projects, and never confidential events (the installation administrators' list shows them). An installation source is not found: see the deliveries of the subscription.
+         */
+        get: operations["list-space-webhook-deliveries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/spaces/{space_id}/xspace/peers": {
         parameters: {
             query?: never;
@@ -4930,7 +4990,7 @@ export interface paths {
         };
         /**
          * Restore notice
-         * @description Whether this installation was restored from a backup, what the restore paused, stopped, reset and revoked, and how many of the spaces it paused are still paused.
+         * @description Whether this installation was restored from a backup, what the restore paused, stopped, reset and revoked, and how many of the spaces it paused are still paused. It also counts the webhook sources it disabled, which stay off until enabled.
          */
         get: operations["get-restore-state"];
         put?: never;
@@ -5404,6 +5464,202 @@ export interface paths {
         put?: never;
         /** Issue a one-time password reset token */
         post: operations["issue-reset"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/webhook-sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GitLab webhook sources
+         * @description Every source, with its hook ID: the endpoint is POST /webhooks/gitlab/<hook_id>. Installation administrators only.
+         */
+        get: operations["list-webhook-sources"];
+        put?: never;
+        /**
+         * Add a GitLab webhook source
+         * @description Signing mode (the default, GitLab 19.0 and later) verifies GitLab's signature. Set an allowed-addresses list as well, above all for a GitLab that sends from several addresses: without one, someone who knows the hook ID can hold the source's body slots and stop a sender on an address the source has not seen verify yet. Secret-token mode (before GitLab 19.0) has no replay protection: whoever sees one request can resend it or forge others until the secret is rotated. It needs an https public address; an allowed-addresses list is advised. A secret SpaceMan generated is in this response only: it is never shown again. One source is one trust boundary: whoever holds its secret can forge events for every project it covers. Needs event_connection:write with step-up.
+         */
+        post: operations["create-webhook-source"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/webhook-sources/{source_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A webhook source (never its secret)
+         * @description No last_event_at: the source still waits for its first verified event. Installation administrators only.
+         */
+        get: operations["get-webhook-source"];
+        /**
+         * Change, enable or disable a webhook source
+         * @description The owner, mode and secret stay. Needs event_connection:write with step-up.
+         */
+        put: operations["update-webhook-source"];
+        post?: never;
+        /**
+         * Delete an unused webhook source
+         * @description Refused while a subscription uses it. Its grants and stored events go with it. Needs event_connection:write with step-up.
+         */
+        delete: operations["delete-webhook-source"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/webhook-sources/{source_id}/auth-mode": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Move a webhook source to the other authentication mode
+         * @description The old secret ends at once. Signing mode (the default, GitLab 19.0 and later) verifies GitLab's signature. Set an allowed-addresses list as well, above all for a GitLab that sends from several addresses: without one, someone who knows the hook ID can hold the source's body slots and stop a sender on an address the source has not seen verify yet. Secret-token mode (before GitLab 19.0) has no replay protection: whoever sees one request can resend it or forge others until the secret is rotated. It needs an https public address; an allowed-addresses list is advised. A secret SpaceMan generated is in this response only: it is never shown again. Needs event_connection:write with step-up.
+         */
+        post: operations["change-webhook-auth-mode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/webhook-sources/{source_id}/deliveries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A webhook source's recent events
+         * @description Newest first, without content. unmatched lists only those no grant covered (a missing grant, or a renamed project). Installation administrators only.
+         */
+        get: operations["list-webhook-deliveries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/webhook-sources/{source_id}/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Which spaces receive which projects of a source
+         * @description Installation administrators only.
+         */
+        get: operations["list-webhook-grants"];
+        put?: never;
+        /**
+         * Grant a space a project or group of a source
+         * @description Installation sources only. Needs event_connection:write with step-up.
+         */
+        post: operations["add-webhook-grant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/webhook-sources/{source_id}/grants/{grant_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke a grant
+         * @description Applies to events already waiting. Items made while the grant held stay. Needs event_connection:write with step-up.
+         */
+        delete: operations["delete-webhook-grant"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/webhook-sources/{source_id}/previous-secret": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * End a rotation's overlap at once
+         * @description Needs event_connection:write with step-up.
+         */
+        delete: operations["drop-previous-webhook-secret"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/webhook-sources/{source_id}/requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What became of the requests to a webhook source
+         * @description Counts by result since central started, refusals and their reasons included. Refusals are also summed up in the audit log. Installation administrators only.
+         */
+        get: operations["get-webhook-source-requests"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/webhook-sources/{source_id}/rotate-secret": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Replace a webhook source's secret
+         * @description Within the source's mode; the old secret stays valid for the overlap. A secret SpaceMan generated is in this response only: it is never shown again. Needs event_connection:write with step-up.
+         */
+        post: operations["rotate-webhook-secret"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6262,6 +6518,8 @@ export interface components {
             runs_unknown: number;
             /** Format: int64 */
             subscriptions_reset: number;
+            /** Format: int64 */
+            webhook_sources_disabled: number;
         };
         BackupStaleMemory: {
             detail?: string;
@@ -7314,6 +7572,38 @@ export interface components {
             /** Format: date-time */
             time?: string;
         };
+        EventsSpaceWebhookGrant: {
+            path: string;
+            /** Format: int64 */
+            project_id?: number;
+        };
+        EventsSpaceWebhookSource: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/EventsSpaceWebhookSource.json
+             */
+            readonly $schema?: string;
+            allowed_addresses?: string[];
+            allowed_projects?: string[];
+            /** @enum {string} */
+            auth_mode?: "signing" | "secret_token";
+            disabled_reason?: string;
+            enabled: boolean;
+            gitlab_url: string;
+            grants?: components["schemas"]["EventsSpaceWebhookGrant"][];
+            id: string;
+            /** Format: date-time */
+            last_event_at?: string;
+            name: string;
+            /** @description The space's own source; false: an installation source the space has a grant on */
+            owned: boolean;
+            /** Format: date-time */
+            previous_secret_until?: string;
+            /** Format: date-time */
+            secret_set_at?: string;
+            source_key: string;
+        };
         EventsSubscription: {
             /**
              * Format: uri
@@ -7346,6 +7636,8 @@ export interface components {
             /** @description The Pulse grant this subscription needs: durable:<subject>:<durable>, or subscribe:<subject> for core */
             grant: string;
             id: string;
+            /** @description Accept confidential issues and confidential or internal comments of a webhook source; off by default, and only an installation administrator turns it on */
+            include_confidential: boolean;
             /** @description Ingest events this SpaceMan published itself (its spaceman-origin) on this subscription. Off by default: own events are filtered as a loop guard. Allowed only when the subject is exactly evt.spaceman.fleet.run.dialog_detected, evt.spaceman.fleet.run.dialog_cleared, evt.spaceman.fleet.node.disconnected or evt.spaceman.fleet.node.connected; refused for anything else, such as inbox or task events. Only own events at automation depth 0 are ingested, so SpaceMan's events about what an ingestion caused (its items and their tasks) are never ingested again; event_depth still applies. */
             ingest_own: boolean;
             /**
@@ -7378,6 +7670,13 @@ export interface components {
             };
             /** Format: int64 */
             version: number;
+            /**
+             * Format: int64
+             * @description A newer published template version (its number) that waits for an installation administrator: the subscription follows the latest, but includes confidential events, so only an administrator moves it (by updating it to that version)
+             */
+            version_waiting_for_admin?: number;
+            /** @description Of a subscription on a webhook source */
+            webhook?: components["schemas"]["EventsWebhookSubscriptionState"];
             /**
              * @description While the space is paused: defer (default) keeps ingesting and tells control about new items when the space resumes; wake keeps ingesting and tells control at once; stop stops the subscription until the space resumes (durable events wait in the stream; core NATS messages published meanwhile are lost)
              * @enum {string}
@@ -7427,6 +7726,101 @@ export interface components {
             template_id: string;
             /** Format: int64 */
             version: number;
+        };
+        EventsWebhookDelivery: {
+            action?: string;
+            confidential: boolean;
+            /**
+             * Format: int64
+             * @description Subscriptions that handled it
+             */
+            done: number;
+            event: string;
+            /**
+             * Format: int64
+             * @description Subscriptions for which it expired unhandled: over a budget, older than 7 days or dropped from quarantine over a limit
+             */
+            expired: number;
+            id: string;
+            project?: string;
+            /** Format: int64 */
+            project_id?: number;
+            /** Format: date-time */
+            received_at: string;
+            /** @description No grant covered the project when it was received */
+            unmatched: boolean;
+            /**
+             * Format: int64
+             * @description Subscriptions it waits for (0 in the list of unmatched events)
+             */
+            waiting: number;
+        };
+        EventsWebhookGrant: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/EventsWebhookGrant.json
+             */
+            readonly $schema?: string;
+            /** Format: date-time */
+            created_at: string;
+            created_by: string;
+            id: string;
+            path: string;
+            /** Format: int64 */
+            project_id?: number;
+            source_id: string;
+            space_id: string;
+        };
+        EventsWebhookSource: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/EventsWebhookSource.json
+             */
+            readonly $schema?: string;
+            allowed_addresses: string[];
+            allowed_projects: string[];
+            /** @enum {string} */
+            auth_mode: "signing" | "secret_token";
+            /** Format: date-time */
+            created_at: string;
+            disabled_reason?: string;
+            enabled: boolean;
+            gitlab_url: string;
+            hook_id?: string;
+            id: string;
+            /** Format: date-time */
+            last_event_at?: string;
+            name: string;
+            /** Format: date-time */
+            previous_secret_until?: string;
+            /** Format: date-time */
+            secret_set_at: string;
+            source_key: string;
+            space_id?: string;
+            /** Format: date-time */
+            updated_at: string;
+            /** @description The full URL GitLab posts to; null while webhooks.public_base_url is unset (the URL is then public_url followed by /webhooks/gitlab/<hook_id>) */
+            url: string | null;
+            /** Format: int64 */
+            version: number;
+        };
+        EventsWebhookSubscriptionState: {
+            /** @description false: the space may not use the source any more (no grant), so the subscription receives nothing */
+            access: boolean;
+            /**
+             * Format: int64
+             * @description Events that expired unprocessed (over a budget, older than 7 days or dropped from quarantine over a limit), as far as their records are kept
+             */
+            expired: number;
+            /** Format: date-time */
+            last_expired_at?: string;
+            /**
+             * Format: int64
+             * @description Events waiting to be processed
+             */
+            waiting: number;
         };
         EventwaitsEventSeen: {
             event_id: string;
@@ -9503,6 +9897,51 @@ export interface components {
             expires_at: string;
             /** @description Shown once; hand it to the user out of band */
             token: string;
+        };
+        ItemsOutSpaceWebhookSourceBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/ItemsOutSpaceWebhookSourceBody.json
+             */
+            readonly $schema?: string;
+            items: components["schemas"]["EventsSpaceWebhookSource"][];
+        };
+        ItemsOutWebhookDeliveryBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/ItemsOutWebhookDeliveryBody.json
+             */
+            readonly $schema?: string;
+            items: components["schemas"]["EventsWebhookDelivery"][];
+        };
+        ItemsOutWebhookGrantBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/ItemsOutWebhookGrantBody.json
+             */
+            readonly $schema?: string;
+            items: components["schemas"]["EventsWebhookGrant"][];
+        };
+        ItemsOutWebhookRequestCountBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/ItemsOutWebhookRequestCountBody.json
+             */
+            readonly $schema?: string;
+            items: components["schemas"]["WebhookRequestCount"][];
+        };
+        ItemsOutWebhookSourceBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/ItemsOutWebhookSourceBody.json
+             */
+            readonly $schema?: string;
+            items: components["schemas"]["EventsWebhookSource"][];
         };
         KbDetail: {
             /**
@@ -13427,6 +13866,8 @@ export interface components {
             delivery?: "durable" | "core";
             /** @enum {string} */
             follow?: "pinned" | "latest";
+            /** @description Accept confidential issues and confidential or internal comments of a webhook source. Off by default. Turning it on needs an installation administrator (event_connection:write with step-up). */
+            include_confidential?: boolean;
             /** @description Ingest events this SpaceMan published itself (its spaceman-origin) on this subscription; off by default, when they are filtered as a loop guard. Allowed only when the subscription's subject is exactly evt.spaceman.fleet.run.dialog_detected, evt.spaceman.fleet.run.dialog_cleared, evt.spaceman.fleet.node.disconnected or evt.spaceman.fleet.node.connected; any other subject (inbox, task and every event ingestion can cause) is refused with 422. Only own events at automation depth 0 are ingested, so SpaceMan's events about what an ingestion caused (its items and their tasks) are never ingested again; event_depth still applies. */
             ingest_own?: boolean;
             /**
@@ -13458,6 +13899,8 @@ export interface components {
             enabled: boolean;
             /** @enum {string} */
             follow?: "pinned" | "latest";
+            /** @description Accept a webhook source's confidential events. Turning it on, or changing the subject, variables, definition or following while it is on, needs an installation administrator (event_connection:write with step-up). Turning it off needs subscription:write only. Omitted: unchanged. */
+            include_confidential?: boolean;
             /** @description Ingest events this SpaceMan published itself (its spaceman-origin) on this subscription; off by default, when they are filtered as a loop guard. Allowed only when the subscription's subject is exactly evt.spaceman.fleet.run.dialog_detected, evt.spaceman.fleet.run.dialog_cleared, evt.spaceman.fleet.node.disconnected or evt.spaceman.fleet.node.connected; any other subject (inbox, task and every event ingestion can cause) is refused with 422. Only own events at automation depth 0 are ingested, so SpaceMan's events about what an ingestion caused (its items and their tasks) are never ingested again; event_depth still applies. Omitted: unchanged; a subject change keeps it only on an allowed subject. */
             ingest_own?: boolean;
             /**
@@ -14154,6 +14597,111 @@ export interface components {
              * @description Percent of the window used when it was observed
              */
             used_pct: number;
+        };
+        WebhookGrantBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/WebhookGrantBody.json
+             */
+            readonly $schema?: string;
+            /** @description A project (group/project) or a group with its subgroups (group/) */
+            path: string;
+            /**
+             * Format: int64
+             * @description Pins a project's grant to GitLab's project ID
+             */
+            project_id?: number;
+            space_id: string;
+        };
+        WebhookModeBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/WebhookModeBody.json
+             */
+            readonly $schema?: string;
+            /** @enum {string} */
+            auth_mode: "signing" | "secret_token";
+            /** @description A token GitLab generated, signing mode only, write-only; empty: SpaceMan generates the secret */
+            signing_token?: string;
+        };
+        WebhookRequestCount: {
+            /** Format: int64 */
+            count: number;
+            /** Format: date-time */
+            last: string;
+            result: string;
+        };
+        WebhookRotationBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/WebhookRotationBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description How long the old secret stays valid: default 86400, 0 drops it at once (a leak), at most 7 days
+             */
+            overlap_seconds?: number;
+            /** @description A token GitLab generated, signing mode only, write-only; empty: SpaceMan generates the secret */
+            signing_token?: string;
+        };
+        WebhookSecretOut: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/WebhookSecretOut.json
+             */
+            readonly $schema?: string;
+            /** @description The generated secret, shown this once */
+            secret?: string;
+            source: components["schemas"]["EventsWebhookSource"];
+            /** @description Why GitLab cannot post to this source safely: there is no https public address */
+            warning?: string;
+        };
+        WebhookSourceBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/WebhookSourceBody.json
+             */
+            readonly $schema?: string;
+            /** @description IP addresses and CIDR ranges requests may come from; empty: no restriction */
+            allowed_addresses?: string[];
+            /** @description Projects (group/project) and groups (group/) the source accepts; empty: no restriction */
+            allowed_projects?: string[];
+            /**
+             * @description Default signing
+             * @enum {string}
+             */
+            auth_mode?: "signing" | "secret_token";
+            /** @description Default true */
+            enabled?: boolean;
+            /** @description The GitLab's address; links to other hosts are dropped from events */
+            gitlab_url: string;
+            /** @description Lowercase letters, digits and dashes */
+            name: string;
+            /** @description A token GitLab generated (whsec_…), signing mode only, write-only; empty: SpaceMan generates the secret */
+            signing_token?: string;
+            /** @description The owning space; empty: the installation's source, which spaces reach through grants. Fixed at creation */
+            space_id?: string;
+        };
+        WebhookSourcePatch: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/WebhookSourcePatch.json
+             */
+            readonly $schema?: string;
+            /** @description Empty: no restriction */
+            allowed_addresses: string[];
+            /** @description Empty: no restriction */
+            allowed_projects: string[];
+            enabled: boolean;
+            gitlab_url: string;
+            name: string;
         };
         XspaceInbound: {
             /** @description The peer may ask this space's control to do work (this space decides and runs it) */
@@ -21117,6 +21665,8 @@ export interface operations {
         parameters: {
             query?: {
                 status?: "new" | "in_progress" | "deferred" | "rejected" | "done";
+                /** @description Only items with exactly this correlation ID, at most 256 bytes. Empty: no filter. Also narrows counts. */
+                correlation_id?: string;
                 cursor?: string;
                 limit?: number;
             };
@@ -25021,6 +25571,103 @@ export interface operations {
             };
         };
     };
+    "list-space-webhook-sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ItemsOutSpaceWebhookSourceBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-space-webhook-source": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space_id: string;
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventsSpaceWebhookSource"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-space-webhook-deliveries": {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                space_id: string;
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ItemsOutWebhookDeliveryBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "list-xspace-peers": {
         parameters: {
             query?: never;
@@ -26651,6 +27298,449 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Issue-resetResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-webhook-sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ItemsOutWebhookSourceBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "create-webhook-source": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebhookSourceBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookSecretOut"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-webhook-source": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventsWebhookSource"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-webhook-source": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The resource version this update was based on, as "<version>" (required) */
+                "If-Match"?: string;
+            };
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebhookSourcePatch"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventsWebhookSource"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "delete-webhook-source": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The resource version this update was based on, as "<version>" (required) */
+                "If-Match"?: string;
+            };
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "change-webhook-auth-mode": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The resource version this update was based on, as "<version>" (required) */
+                "If-Match"?: string;
+            };
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebhookModeBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookSecretOut"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-webhook-deliveries": {
+        parameters: {
+            query?: {
+                unmatched?: boolean;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ItemsOutWebhookDeliveryBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-webhook-grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ItemsOutWebhookGrantBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "add-webhook-grant": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebhookGrantBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventsWebhookGrant"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "delete-webhook-grant": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+                grant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "drop-previous-webhook-secret": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The resource version this update was based on, as "<version>" (required) */
+                "If-Match"?: string;
+            };
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventsWebhookSource"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-webhook-source-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ItemsOutWebhookRequestCountBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "rotate-webhook-secret": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The resource version this update was based on, as "<version>" (required) */
+                "If-Match"?: string;
+            };
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebhookRotationBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookSecretOut"];
                 };
             };
             /** @description Error */

@@ -102,6 +102,7 @@ The Pulse client needs a `publish:evt.spaceman.>` grant and nothing else.
 | `evt.spaceman.queue.task.created` | `spaceman.queue.task_created.v1` |
 | `evt.spaceman.queue.task.status_changed` | `spaceman.queue.task_status_changed.v1` |
 | `evt.spaceman.inbox.item.created` | `spaceman.inbox.item_created.v1` |
+| `evt.spaceman.inbox.item.status_changed` | `spaceman.inbox.item_status_changed.v1` |
 | `evt.spaceman.human.action.created` / `.resolved` / `.cancelled` / `.expired` | `spaceman.human.action_created.v1` / `_resolved` / `_cancelled` / `_expired` |
 | `evt.spaceman.approvals.approval.decided` | `spaceman.approvals.approval_decided.v1` |
 | `evt.spaceman.approvals.approval.executed` | `spaceman.approvals.approval_executed.v1` |

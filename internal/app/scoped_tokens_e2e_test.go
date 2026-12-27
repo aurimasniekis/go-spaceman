@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -279,6 +280,30 @@ func TestScopedTokenOwnReadsOverHTTP(t *testing.T) {
 	if st, body := call("get_task", map[string]any{"space_id": sp.ID, "task_id": tX.ID}); st != 404 {
 		t.Fatalf("MCP get_task of an unrelated task: %d %s", st, body)
 	}
+
+	// correlation_id: another token's item with the same value is in neither the list nor the counts, and asking for a
+	// value only another token used answers exactly like one nobody used.
+	for _, c := range []*client{a, b} {
+		expect(t, c.do("POST", base+"/inbox", map[string]any{"body": "shared", "correlation_id": "req-shared"}), 201)
+	}
+	expect(t, b.do("POST", base+"/inbox", map[string]any{"body": "b only", "correlation_id": "req-b"}), 201)
+	if p := list(a, base+"/inbox?correlation_id=req-shared"); len(p.Items) != 1 || p.Items[0].SourceTokenID != aID || p.Counts["new"] != 1 {
+		t.Fatalf("token a by correlation %v, counts %v", ids(p), p.Counts)
+	}
+	if p := list(full, base+"/inbox?correlation_id=req-shared&status=new"); len(p.Items) != 2 || p.Counts["new"] != 2 {
+		t.Fatalf("whole token by correlation %v, counts %v", ids(p), p.Counts)
+	}
+	foreignCorr, unusedCorr := a.do("GET", base+"/inbox?correlation_id=req-b", nil), a.do("GET", base+"/inbox?correlation_id=req-nobody", nil)
+	expect(t, foreignCorr, 200)
+	if string(foreignCorr.body) != string(unusedCorr.body) {
+		t.Fatalf("another token's correlation answers %s, an unused one %s", foreignCorr.body, unusedCorr.body)
+	}
+	// An empty value is no filter; the length limit is that of create.
+	if p := list(a, base+"/inbox?correlation_id="); len(p.Items) != 3 || p.Counts["new"] != 2 || p.Counts["done"] != 1 {
+		t.Fatalf("empty correlation_id %v, counts %v", ids(p), p.Counts)
+	}
+	expect(t, a.do("GET", base+"/inbox?correlation_id="+strings.Repeat("x", 256), nil), 200)
+	expect(t, a.do("GET", base+"/inbox?correlation_id="+strings.Repeat("x", 257), nil), 422)
 }
 
 // Only the operations whose handlers filter by the read scope carry an own-items permission (ADR-0117): a rule with

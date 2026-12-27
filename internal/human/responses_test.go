@@ -22,7 +22,7 @@ func (f *fx) withInbox() *inbox.Service {
 
 func (f *fx) responseItems(ib *inbox.Service) []*inbox.Item {
 	f.t.Helper()
-	p, err := ib.List(f.ctx, "spc_a", "", "", 100)
+	p, err := ib.List(f.ctx, "spc_a", inbox.Filter{}, "", 100)
 	must(f.t, err)
 	var out []*inbox.Item
 	for _, it := range p.Items {

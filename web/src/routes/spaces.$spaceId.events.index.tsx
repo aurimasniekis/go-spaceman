@@ -7,25 +7,33 @@ import { AnchorLink } from '@/components/AnchorLink'
 import { ErrorAlert } from '@/components/ErrorAlert'
 import { SectionHeader } from '@/features/spaces/SpaceHeader'
 import { WaitsTab } from '@/features/events/WaitsTab'
+import { SpaceSourcesTab } from '@/features/events/webhooks/SpaceSources'
 import { DeliveryBadge, SubscriptionState } from '@/features/events/badges'
 import { SubscriptionModal } from '@/features/events/SubscriptionModal'
 import { atLeast, roleIn } from '@/lib/access'
 import { ago, datetime } from '@/lib/format'
 
-export const Route = createFileRoute('/spaces/$spaceId/events/')({ component: SpaceEventsPage })
+export const Route = createFileRoute('/spaces/$spaceId/events/')({
+  component: SpaceEventsPage,
+  validateSearch: (s: Record<string, unknown>): { tab?: string } => (typeof s.tab === 'string' ? { tab: s.tab } : {}),
+})
 
 function SpaceEventsPage() {
   const { spaceId } = Route.useParams()
   const subs = useSubscriptions(spaceId)
   const me = useMe().data
   const [creating, setCreating] = useState(false)
+  const { tab } = Route.useSearch()
+  const navigate = Route.useNavigate()
   return (
     <>
       <SectionHeader title="Events" description="Subscriptions that deliver matching events into this space's inbox"
         actions={atLeast(roleIn(me, spaceId), 'operator') && <Button leftSection={<IconPlus size={14} />} onClick={() => setCreating(true)}>Subscribe</Button>} />
-      <Tabs defaultValue="subscriptions" keepMounted={false}>
+      <Tabs value={tab === 'webhooks' || tab === 'waits' ? tab : 'subscriptions'} keepMounted={false}
+        onChange={(v) => void navigate({ search: v && v !== 'subscriptions' ? { tab: v } : {}, replace: true })}>
         <Tabs.List>
           <Tabs.Tab value="subscriptions">Subscriptions</Tabs.Tab>
+          <Tabs.Tab value="webhooks">GitLab webhooks</Tabs.Tab>
           <Tabs.Tab value="waits">Waits</Tabs.Tab>
         </Tabs.List>
         <Tabs.Panel value="subscriptions" pt="sm">
@@ -51,6 +59,7 @@ function SpaceEventsPage() {
             </Table>
           </Card>
         </Tabs.Panel>
+        <Tabs.Panel value="webhooks" pt="sm"><SpaceSourcesTab spaceId={spaceId} /></Tabs.Panel>
         <Tabs.Panel value="waits" pt="sm"><WaitsTab spaceId={spaceId} /></Tabs.Panel>
       </Tabs>
       <SubscriptionModal spaceId={spaceId} opened={creating} onClose={() => setCreating(false)} />

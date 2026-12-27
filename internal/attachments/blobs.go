@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/artifacts"
@@ -31,6 +32,9 @@ type Blobs interface {
 
 // ErrTooLarge is returned when an upload exceeds the size limit.
 var ErrTooLarge = errors.New("attachment exceeds the size limit")
+
+// spoolPrefix starts the name of every spool file.
+const spoolPrefix = "upload-"
 
 var reSum = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
@@ -72,7 +76,7 @@ func (b *StoreBlobs) Write(ctx context.Context, r io.Reader, max int64) (string,
 	if err := os.MkdirAll(b.spool, 0o700); err != nil {
 		return "", 0, nil, err
 	}
-	f, err := os.CreateTemp(b.spool, "upload-*")
+	f, err := os.CreateTemp(b.spool, spoolPrefix+"*")
 	if err != nil {
 		return "", 0, nil, err
 	}
@@ -132,6 +136,36 @@ func (b *StoreBlobs) Remove(ctx context.Context, sum string, before time.Time) e
 		return nil
 	}
 	return b.store.Delete(ctx, k)
+}
+
+// staleSpoolAge is how long a spool file can lie unwritten before it is taken for one that a stop of central left behind.
+const staleSpoolAge = 24 * time.Hour
+
+// RemoveStaleSpool removes the spool files of uploads that never finished: a running upload removes its own, and writes it
+// until then.
+func (b *StoreBlobs) RemoveStaleSpool(before time.Time) (removed int, err error) {
+	entries, err := os.ReadDir(b.spool)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	} else if err != nil {
+		return 0, err
+	}
+	var errs []error
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), spoolPrefix) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || !info.Mode().IsRegular() || !info.ModTime().Before(before) {
+			continue // gone meanwhile, or in use
+		}
+		if err := os.Remove(filepath.Join(b.spool, e.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+			continue
+		}
+		removed++
+	}
+	return removed, errors.Join(errs...)
 }
 
 // List implements Blobs.

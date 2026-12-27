@@ -62,6 +62,7 @@ var (
 	TaskCreatedName        = Name{"queue", "task", "created", 1}
 	TaskStatusChangedName  = Name{"queue", "task", "status_changed", 1}
 	InboxItemCreatedName   = Name{"inbox", "item", "created", 1}
+	InboxItemStatusName    = Name{"inbox", "item", "status_changed", 1}
 	HumanCreatedName       = Name{"human", "action", "created", 1}
 	HumanResolvedName      = Name{"human", "action", "resolved", 1}
 	HumanCancelledName     = Name{"human", "action", "cancelled", 1}
@@ -255,6 +256,20 @@ type InboxItemCreated struct {
 	Urgency        string `json:"urgency,omitempty"`
 }
 
+// InboxItemStatusChanged: an inbox item moved between statuses (never its title, body or status reason). LinkedKind
+// and LinkedID are the item's link after the change, both or neither. Version is the item's version after the change.
+// CorrelationID is the item's own correlation ID, absent when it has none that is a plain identifier.
+type InboxItemStatusChanged struct {
+	SpaceID       string `json:"space_id"`
+	ItemID        string `json:"item_id"`
+	From          string `json:"from"`
+	To            string `json:"to"`
+	LinkedKind    string `json:"linked_kind,omitempty"`
+	LinkedID      string `json:"linked_id,omitempty"`
+	Version       int64  `json:"version"`
+	CorrelationID string `json:"correlation_id,omitempty"`
+}
+
 // HumanAction is the safe metadata of a human action (SM-OBS-004, SM-HUI-007): identifiers, type, status, outcome
 // and priority. Titles, bodies, requests, responses, comments and reasons are never published.
 type HumanAction struct {
@@ -384,6 +399,7 @@ func (AccountSwitchCompleted) eventName() Name { return SwitchCompletedName }
 func (TaskCreated) eventName() Name            { return TaskCreatedName }
 func (TaskStatusChanged) eventName() Name      { return TaskStatusChangedName }
 func (InboxItemCreated) eventName() Name       { return InboxItemCreatedName }
+func (InboxItemStatusChanged) eventName() Name { return InboxItemStatusName }
 func (HumanActionCreated) eventName() Name     { return HumanCreatedName }
 func (HumanActionResolved) eventName() Name    { return HumanResolvedName }
 func (HumanActionCancelled) eventName() Name   { return HumanCancelledName }
@@ -400,17 +416,18 @@ func (XSpaceRequestStateChanged) eventName() Name {
 	return XSpaceStateName
 }
 
-func (r Run) spaceID() string                { return r.SpaceID }
-func (t Task) spaceID() string               { return t.SpaceID }
-func (u UsageLimit) spaceID() string         { return u.SpaceID }
-func (a AccountSwitch) spaceID() string      { return a.SpaceID }
-func (p InboxItemCreated) spaceID() string   { return p.SpaceID }
-func (h HumanAction) spaceID() string        { return h.SpaceID }
-func (p ApprovalDecided) spaceID() string    { return p.SpaceID }
-func (p ApprovalExecuted) spaceID() string   { return p.SpaceID }
-func (p MemorySynced) spaceID() string       { return p.SpaceID }
-func (p KBProposalAccepted) spaceID() string { return p.SpaceID }
-func (p XSpaceRequest) spaceID() string      { return p.SpaceID }
+func (r Run) spaceID() string                    { return r.SpaceID }
+func (t Task) spaceID() string                   { return t.SpaceID }
+func (u UsageLimit) spaceID() string             { return u.SpaceID }
+func (a AccountSwitch) spaceID() string          { return a.SpaceID }
+func (p InboxItemCreated) spaceID() string       { return p.SpaceID }
+func (p InboxItemStatusChanged) spaceID() string { return p.SpaceID }
+func (h HumanAction) spaceID() string            { return h.SpaceID }
+func (p ApprovalDecided) spaceID() string        { return p.SpaceID }
+func (p ApprovalExecuted) spaceID() string       { return p.SpaceID }
+func (p MemorySynced) spaceID() string           { return p.SpaceID }
+func (p KBProposalAccepted) spaceID() string     { return p.SpaceID }
+func (p XSpaceRequest) spaceID() string          { return p.SpaceID }
 
 // A node event is installation-wide (ADR-0108): it is about a node, which several spaces (or none) may be pinned to.
 func (Node) spaceID() string { return "" }
@@ -479,6 +496,8 @@ func Catalog() []CatalogEntry {
 		{TaskStatusChangedName, TaskStatusChanged{Task: task, From: "ready", To: "running"}, "A task changed state."},
 		{InboxItemCreatedName, InboxItemCreated{SpaceID: "spc_…", ItemID: "inb_…", SourceKind: "event", SourceID: "sub_…", SubscriptionID: "sub_…", Urgency: "normal"},
 			"An item arrived in an inbox."},
+		{InboxItemStatusName, InboxItemStatusChanged{SpaceID: "spc_…", ItemID: "inb_…", From: "new", To: "done", LinkedKind: "task", LinkedID: "tsk_…",
+			Version: 2, CorrelationID: "corr_…"}, "An inbox item changed status."},
 		{HumanCreatedName, HumanActionCreated{hum}, "A request for a person was created."},
 		{HumanResolvedName, HumanActionResolved{res}, "A person responded."},
 		{HumanCancelledName, HumanActionCancelled{can}, "The request was withdrawn."},

@@ -47,6 +47,7 @@ import { Route as PromptsPromptIdRouteImport } from './routes/prompts.$promptId'
 import { Route as SpacesIndexRouteImport } from './routes/spaces.index'
 import { Route as SpacesSpaceIdRouteImport } from './routes/spaces.$spaceId'
 import { Route as EventsTemplatesTemplateIdRouteImport } from './routes/events.templates.$templateId'
+import { Route as EventsWebhooksSourceIdRouteImport } from './routes/events.webhooks.$sourceId'
 import { Route as SpacesSpaceIdIndexRouteImport } from './routes/spaces.$spaceId.index'
 import { Route as SpacesSpaceIdAccountsRouteImport } from './routes/spaces.$spaceId.accounts'
 import { Route as SpacesSpaceIdCrossSpaceRouteImport } from './routes/spaces.$spaceId.cross-space'
@@ -68,6 +69,7 @@ import { Route as SpacesSpaceIdInboxIndexRouteImport } from './routes/spaces.$sp
 import { Route as SpacesSpaceIdInboxItemIdRouteImport } from './routes/spaces.$spaceId.inbox.$itemId'
 import { Route as SpacesSpaceIdRunsIndexRouteImport } from './routes/spaces.$spaceId.runs.index'
 import { Route as SpacesSpaceIdRunsRunIdRouteImport } from './routes/spaces.$spaceId.runs.$runId'
+import { Route as SpacesSpaceIdEventsWebhooksSourceIdRouteImport } from './routes/spaces.$spaceId.events.webhooks.$sourceId'
 import { Route as SpacesSpaceIdInboxItemIdDiagramRouteImport } from './routes/spaces.$spaceId.inbox_.$itemId.diagram'
 
 const IndexRoute = IndexRouteImport.update({
@@ -261,6 +263,11 @@ const EventsTemplatesTemplateIdRoute =
     path: '/templates/$templateId',
     getParentRoute: () => EventsRoute,
   } as any)
+const EventsWebhooksSourceIdRoute = EventsWebhooksSourceIdRouteImport.update({
+  id: '/webhooks/$sourceId',
+  path: '/webhooks/$sourceId',
+  getParentRoute: () => EventsRoute,
+} as any)
 const SpacesSpaceIdIndexRoute = SpacesSpaceIdIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -370,6 +377,12 @@ const SpacesSpaceIdRunsRunIdRoute = SpacesSpaceIdRunsRunIdRouteImport.update({
   path: '/runs/$runId',
   getParentRoute: () => SpacesSpaceIdRoute,
 } as any)
+const SpacesSpaceIdEventsWebhooksSourceIdRoute =
+  SpacesSpaceIdEventsWebhooksSourceIdRouteImport.update({
+    id: '/webhooks/$sourceId',
+    path: '/webhooks/$sourceId',
+    getParentRoute: () => SpacesSpaceIdEventsRoute,
+  } as any)
 const SpacesSpaceIdInboxItemIdDiagramRoute =
   SpacesSpaceIdInboxItemIdDiagramRouteImport.update({
     id: '/inbox_/$itemId/diagram',
@@ -416,6 +429,7 @@ export interface FileRoutesByFullPath {
   '/prompts/': typeof PromptsIndexRoute
   '/spaces/': typeof SpacesIndexRoute
   '/events/templates/$templateId': typeof EventsTemplatesTemplateIdRoute
+  '/events/webhooks/$sourceId': typeof EventsWebhooksSourceIdRoute
   '/spaces/$spaceId/accounts': typeof SpacesSpaceIdAccountsRoute
   '/spaces/$spaceId/cross-space': typeof SpacesSpaceIdCrossSpaceRoute
   '/spaces/$spaceId/events': typeof SpacesSpaceIdEventsRouteWithChildren
@@ -437,6 +451,7 @@ export interface FileRoutesByFullPath {
   '/spaces/$spaceId/events/': typeof SpacesSpaceIdEventsIndexRoute
   '/spaces/$spaceId/inbox/': typeof SpacesSpaceIdInboxIndexRoute
   '/spaces/$spaceId/runs/': typeof SpacesSpaceIdRunsIndexRoute
+  '/spaces/$spaceId/events/webhooks/$sourceId': typeof SpacesSpaceIdEventsWebhooksSourceIdRoute
   '/spaces/$spaceId/inbox/$itemId/diagram': typeof SpacesSpaceIdInboxItemIdDiagramRoute
 }
 export interface FileRoutesByTo {
@@ -475,6 +490,7 @@ export interface FileRoutesByTo {
   '/prompts': typeof PromptsIndexRoute
   '/spaces': typeof SpacesIndexRoute
   '/events/templates/$templateId': typeof EventsTemplatesTemplateIdRoute
+  '/events/webhooks/$sourceId': typeof EventsWebhooksSourceIdRoute
   '/spaces/$spaceId/accounts': typeof SpacesSpaceIdAccountsRoute
   '/spaces/$spaceId/cross-space': typeof SpacesSpaceIdCrossSpaceRoute
   '/spaces/$spaceId/human': typeof SpacesSpaceIdHumanRoute
@@ -494,6 +510,7 @@ export interface FileRoutesByTo {
   '/spaces/$spaceId/events': typeof SpacesSpaceIdEventsIndexRoute
   '/spaces/$spaceId/inbox': typeof SpacesSpaceIdInboxIndexRoute
   '/spaces/$spaceId/runs': typeof SpacesSpaceIdRunsIndexRoute
+  '/spaces/$spaceId/events/webhooks/$sourceId': typeof SpacesSpaceIdEventsWebhooksSourceIdRoute
   '/spaces/$spaceId/inbox/$itemId/diagram': typeof SpacesSpaceIdInboxItemIdDiagramRoute
 }
 export interface FileRoutesById {
@@ -536,6 +553,7 @@ export interface FileRoutesById {
   '/prompts/': typeof PromptsIndexRoute
   '/spaces/': typeof SpacesIndexRoute
   '/events/templates/$templateId': typeof EventsTemplatesTemplateIdRoute
+  '/events/webhooks/$sourceId': typeof EventsWebhooksSourceIdRoute
   '/spaces/$spaceId/accounts': typeof SpacesSpaceIdAccountsRoute
   '/spaces/$spaceId/cross-space': typeof SpacesSpaceIdCrossSpaceRoute
   '/spaces/$spaceId/events': typeof SpacesSpaceIdEventsRouteWithChildren
@@ -557,6 +575,7 @@ export interface FileRoutesById {
   '/spaces/$spaceId/events/': typeof SpacesSpaceIdEventsIndexRoute
   '/spaces/$spaceId/inbox/': typeof SpacesSpaceIdInboxIndexRoute
   '/spaces/$spaceId/runs/': typeof SpacesSpaceIdRunsIndexRoute
+  '/spaces/$spaceId/events/webhooks/$sourceId': typeof SpacesSpaceIdEventsWebhooksSourceIdRoute
   '/spaces/$spaceId/inbox_/$itemId/diagram': typeof SpacesSpaceIdInboxItemIdDiagramRoute
 }
 export interface FileRouteTypes {
@@ -600,6 +619,7 @@ export interface FileRouteTypes {
     | '/prompts/'
     | '/spaces/'
     | '/events/templates/$templateId'
+    | '/events/webhooks/$sourceId'
     | '/spaces/$spaceId/accounts'
     | '/spaces/$spaceId/cross-space'
     | '/spaces/$spaceId/events'
@@ -621,6 +641,7 @@ export interface FileRouteTypes {
     | '/spaces/$spaceId/events/'
     | '/spaces/$spaceId/inbox/'
     | '/spaces/$spaceId/runs/'
+    | '/spaces/$spaceId/events/webhooks/$sourceId'
     | '/spaces/$spaceId/inbox/$itemId/diagram'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -659,6 +680,7 @@ export interface FileRouteTypes {
     | '/prompts'
     | '/spaces'
     | '/events/templates/$templateId'
+    | '/events/webhooks/$sourceId'
     | '/spaces/$spaceId/accounts'
     | '/spaces/$spaceId/cross-space'
     | '/spaces/$spaceId/human'
@@ -678,6 +700,7 @@ export interface FileRouteTypes {
     | '/spaces/$spaceId/events'
     | '/spaces/$spaceId/inbox'
     | '/spaces/$spaceId/runs'
+    | '/spaces/$spaceId/events/webhooks/$sourceId'
     | '/spaces/$spaceId/inbox/$itemId/diagram'
   id:
     | '__root__'
@@ -719,6 +742,7 @@ export interface FileRouteTypes {
     | '/prompts/'
     | '/spaces/'
     | '/events/templates/$templateId'
+    | '/events/webhooks/$sourceId'
     | '/spaces/$spaceId/accounts'
     | '/spaces/$spaceId/cross-space'
     | '/spaces/$spaceId/events'
@@ -740,6 +764,7 @@ export interface FileRouteTypes {
     | '/spaces/$spaceId/events/'
     | '/spaces/$spaceId/inbox/'
     | '/spaces/$spaceId/runs/'
+    | '/spaces/$spaceId/events/webhooks/$sourceId'
     | '/spaces/$spaceId/inbox_/$itemId/diagram'
   fileRoutesById: FileRoutesById
 }
@@ -1048,6 +1073,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof EventsTemplatesTemplateIdRouteImport
       parentRoute: typeof EventsRoute
     }
+    '/events/webhooks/$sourceId': {
+      id: '/events/webhooks/$sourceId'
+      path: '/webhooks/$sourceId'
+      fullPath: '/events/webhooks/$sourceId'
+      preLoaderRoute: typeof EventsWebhooksSourceIdRouteImport
+      parentRoute: typeof EventsRoute
+    }
     '/spaces/$spaceId/': {
       id: '/spaces/$spaceId/'
       path: '/'
@@ -1195,6 +1227,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SpacesSpaceIdRunsRunIdRouteImport
       parentRoute: typeof SpacesSpaceIdRoute
     }
+    '/spaces/$spaceId/events/webhooks/$sourceId': {
+      id: '/spaces/$spaceId/events/webhooks/$sourceId'
+      path: '/webhooks/$sourceId'
+      fullPath: '/spaces/$spaceId/events/webhooks/$sourceId'
+      preLoaderRoute: typeof SpacesSpaceIdEventsWebhooksSourceIdRouteImport
+      parentRoute: typeof SpacesSpaceIdEventsRoute
+    }
     '/spaces/$spaceId/inbox_/$itemId/diagram': {
       id: '/spaces/$spaceId/inbox_/$itemId/diagram'
       path: '/inbox/$itemId/diagram'
@@ -1208,11 +1247,13 @@ declare module '@tanstack/react-router' {
 interface EventsRouteChildren {
   EventsIndexRoute: typeof EventsIndexRoute
   EventsTemplatesTemplateIdRoute: typeof EventsTemplatesTemplateIdRoute
+  EventsWebhooksSourceIdRoute: typeof EventsWebhooksSourceIdRoute
 }
 
 const EventsRouteChildren: EventsRouteChildren = {
   EventsIndexRoute: EventsIndexRoute,
   EventsTemplatesTemplateIdRoute: EventsTemplatesTemplateIdRoute,
+  EventsWebhooksSourceIdRoute: EventsWebhooksSourceIdRoute,
 }
 
 const EventsRouteWithChildren =
@@ -1221,12 +1262,15 @@ const EventsRouteWithChildren =
 interface SpacesSpaceIdEventsRouteChildren {
   SpacesSpaceIdEventsSubscriptionIdRoute: typeof SpacesSpaceIdEventsSubscriptionIdRoute
   SpacesSpaceIdEventsIndexRoute: typeof SpacesSpaceIdEventsIndexRoute
+  SpacesSpaceIdEventsWebhooksSourceIdRoute: typeof SpacesSpaceIdEventsWebhooksSourceIdRoute
 }
 
 const SpacesSpaceIdEventsRouteChildren: SpacesSpaceIdEventsRouteChildren = {
   SpacesSpaceIdEventsSubscriptionIdRoute:
     SpacesSpaceIdEventsSubscriptionIdRoute,
   SpacesSpaceIdEventsIndexRoute: SpacesSpaceIdEventsIndexRoute,
+  SpacesSpaceIdEventsWebhooksSourceIdRoute:
+    SpacesSpaceIdEventsWebhooksSourceIdRoute,
 }
 
 const SpacesSpaceIdEventsRouteWithChildren =

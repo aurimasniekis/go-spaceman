@@ -73,6 +73,10 @@ type Options struct {
 	// AddStarterRoles gives a new space the starter roles when its creation asks for them (ADR-0051). Nil: the option
 	// is refused.
 	AddStarterRoles func(ctx context.Context, actor audit.Actor, spaceID string) ([]string, error)
+	// BeforeSpacePurge is called before a space is purged, outside any transaction, to delete in batches what would make
+	// the purge hold the writer for long. It runs before the purge checks that the space is archived, so it must check that
+	// itself. An error stops the purge.
+	BeforeSpacePurge func(ctx context.Context, actor audit.Actor, spaceID string) error
 	// OnSpacePurged is called after a space was purged, with its runs' IDs, to delete artifacts kept elsewhere
 	// (transcripts). Nil: nothing more is deleted.
 	OnSpacePurged func(ctx context.Context, runIDs []string)
@@ -162,6 +166,9 @@ type Options struct {
 	// NodeOfflineGrace is how long a node must stay disconnected before fleet.node.disconnected is published
 	// (config nodes.offline_event_grace, ADR-0108; default 2 minutes).
 	NodeOfflineGrace time.Duration
+	// NodeSilenceLimit overrides how long a node's connection may stay silent before central closes it (tests; 0
+	// derives it from HeartbeatInterval, see nodeSilenceLimit).
+	NodeSilenceLimit time.Duration
 	// StaleRunGrace overrides staleRunGrace (tests; 0 keeps the default).
 	StaleRunGrace time.Duration
 	// StaleLeaseMargin overrides staleLeaseMargin (tests; 0 keeps the default).
@@ -221,6 +228,9 @@ func New(s *store.Store, kr *keyring.Keyring, aw *audit.Writer, bus *eventbus.Bu
 	}
 	if o.CredentialRecheck <= 0 {
 		o.CredentialRecheck = 30 * time.Second
+	}
+	if o.NodeSilenceLimit <= 0 {
+		o.NodeSilenceLimit = nodeSilenceLimit(o.HeartbeatInterval)
 	}
 	if o.NodeOfflineGrace <= 0 {
 		o.NodeOfflineGrace = nodeOfflineGrace

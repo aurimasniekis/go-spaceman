@@ -36,6 +36,8 @@ type Origin struct {
 	Fresh bool
 	// attempt is set by Process from the delivery history.
 	attempt int64
+	// target is set by a webhook worker: the target that the delivery ends.
+	target *webhookTarget
 }
 
 // Replay is one explicit replay of a subscription: who asked, why, from where, and when it took effect.
@@ -125,6 +127,11 @@ func (svc *Service) Replay(ctx context.Context, actor audit.Actor, spaceID, subI
 		}
 		if cur.Delivery == DeliveryCore {
 			return errCoreCursor("a replay")
+		}
+		if webhook, err := isWebhookConnection(ctx, tx.Q, cur.ConnectionID); err != nil {
+			return err
+		} else if webhook {
+			return errWebhookCursor()
 		}
 		gen := cur.CursorGeneration + 1
 		policy, st, ss := cursorCols(c)

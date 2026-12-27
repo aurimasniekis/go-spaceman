@@ -55,31 +55,35 @@ func RegisterInbox(svc *inbox.Service) func(api huma.API, d *Deps) {
 	return func(api huma.API, d *Deps) {
 		tags := []string{"inbox"}
 		huma.Register(api, huma.Operation{OperationID: "list-inbox", Method: http.MethodGet, Path: "/spaces/{space_id}/inbox", Summary: "List a space's inbox",
-			Description: "Newest first. Bodies are untrusted content. An API token with inbox:read_own instead of inbox:read gets only the items it filed, and counts of those.", Tags: tags},
+			Description: "Newest first. Bodies are untrusted content. correlation_id narrows the items and the counts; status narrows only the items. " +
+				"An API token with inbox:read_own instead of inbox:read gets only the items it filed, and counts of those.", Tags: tags},
 			func(ctx context.Context, in *struct {
 				SpacePath
 				Status string `query:"status" enum:"new,in_progress,deferred,rejected,done" required:"false"`
-				Cursor string `query:"cursor" maxLength:"200"`
-				Limit  int    `query:"limit" minimum:"1" maximum:"200" default:"50"`
+				// No minimum length: an empty value is the same as none, as for status.
+				CorrelationID string `query:"correlation_id" maxLength:"256" required:"false" doc:"Only items with exactly this correlation ID, at most 256 bytes. Empty: no filter. Also narrows counts."`
+				Cursor        string `query:"cursor" maxLength:"200"`
+				Limit         int    `query:"limit" minimum:"1" maximum:"200" default:"50"`
 			}) (*struct{ Body InboxPage }, error) {
 				sc, err := ReadScopeFrom(ctx)
 				if err != nil {
 					return nil, d.fail(ctx, "inbox.list", err)
 				}
+				flt := inbox.Filter{Status: in.Status, CorrelationID: in.CorrelationID}
 				var p *inbox.Page
 				var counts map[string]int64
 				if sc.Full {
-					p, err = svc.List(ctx, in.SpaceID, in.Status, in.Cursor, in.Limit)
+					p, err = svc.List(ctx, in.SpaceID, flt, in.Cursor, in.Limit)
 				} else {
-					p, err = svc.ListFiled(ctx, in.SpaceID, inbox.Filer{UserID: sc.UserID, TokenID: sc.TokenID}, in.Status, in.Cursor, in.Limit)
+					p, err = svc.ListFiled(ctx, in.SpaceID, inbox.Filer{UserID: sc.UserID, TokenID: sc.TokenID}, flt, in.Cursor, in.Limit)
 				}
 				if err != nil {
 					return nil, d.fail(ctx, "inbox.list", err)
 				}
 				if sc.Full {
-					counts, err = svc.Counts(ctx, in.SpaceID)
+					counts, err = svc.Counts(ctx, in.SpaceID, in.CorrelationID)
 				} else {
-					counts, err = svc.CountsFiled(ctx, in.SpaceID, inbox.Filer{UserID: sc.UserID, TokenID: sc.TokenID})
+					counts, err = svc.CountsFiled(ctx, in.SpaceID, inbox.Filer{UserID: sc.UserID, TokenID: sc.TokenID}, in.CorrelationID)
 				}
 				if err != nil {
 					return nil, d.fail(ctx, "inbox.counts", err)

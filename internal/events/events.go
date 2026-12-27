@@ -52,6 +52,12 @@ type Options struct {
 	// built-in template its subscription uses ("" for a custom one). The event is untrusted: a hook may only use it as
 	// a hint (the gateway re-check reads Harbor Pilot again on quota.window.recovered, ADR-0079 decision 9).
 	OnAccepted func(templateSlug string, e template.Event)
+	// WebhookBaseURL is the public address GitLab posts webhooks to (ADR-0129). A source in secret-token mode needs it to
+	// be https. Empty: no such source can be made.
+	WebhookBaseURL string
+	// WebhookPublicBaseURL is webhooks.public_base_url as set. Administrators get each source's full URL under it; empty:
+	// none, because the address is then the one they reach SpaceMan on.
+	WebhookPublicBaseURL string
 	// Waits, when set, observes every delivered event after its delivery is recorded (ADR-0123): it records the facts
 	// agents' event waits are matched against. Nil: none.
 	Waits WaitObserver
@@ -77,8 +83,17 @@ type Service struct {
 	changed chan struct{}
 	// hookAfterDeliver, set by tests only, makes the wait observation fail as if the process crashed after the delivery.
 	hookAfterDeliver error
-	stateMu          sync.Mutex
-	states           map[string]runState
+	// webhookBatch and webhookBatchBytes, set by tests only, bound one batch of a webhook delete.
+	webhookBatch      int64
+	webhookBatchBytes int64
+	webhookBudgets    webhookBudgets // changed by tests only
+	webhookWakers     webhookWakers
+	webhookLimits     webhookLimits // changed by tests only
+	totalsMu          sync.Mutex
+	// totalsCheckedAt is when housekeeping last found the webhook running totals in order or repaired them.
+	totalsCheckedAt time.Time
+	stateMu         sync.Mutex
+	states          map[string]runState
 }
 
 // New returns the service.
@@ -92,7 +107,8 @@ func New(s *store.Store, kr *keyring.Keyring, aw *audit.Writer, ch *changefeed.R
 	if o.DeliveryRetention <= 0 {
 		o.DeliveryRetention = 30 * 24 * time.Hour
 	}
-	return &Service{s: s, kr: kr, audit: aw, changes: ch, inbox: ib, att: att, o: o, changed: make(chan struct{}, 1), states: map[string]runState{}}
+	return &Service{s: s, kr: kr, audit: aw, changes: ch, inbox: ib, att: att, o: o, changed: make(chan struct{}, 1), states: map[string]runState{},
+		webhookBudgets: defaultWebhookBudgets(), webhookLimits: defaultWebhookLimits()}
 }
 
 // Changed is signalled (coalesced) whenever connections or subscriptions change.

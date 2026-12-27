@@ -151,6 +151,9 @@ func (m *Manager) refreshMetrics(ctx context.Context, subs []db.EventSubscriptio
 	}
 	conns := map[metrics.ConnectionKind]map[metrics.IngestConnState]int{}
 	for _, c := range m.conns {
+		if c.webhook {
+			continue // nothing to be connected to
+		}
 		st := metrics.IngestConnConnected
 		switch {
 		case c.row.Enabled == 0:

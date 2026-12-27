@@ -128,7 +128,7 @@ func TestManagerUsesSourceInterface(t *testing.T) {
 		Time: time.Now().UTC(), Data: issuePayload(t, "")}
 	must(t, durable.deliver(ctx, sub.ID, e, 7))
 	must(t, durable.deliver(ctx, sub.ID, e, 7)) // a redelivery is a duplicate
-	p, err := ib.List(ctx, "spc_a", "", "", 10)
+	p, err := ib.List(ctx, "spc_a", inbox.Filter{}, "", 10)
 	must(t, err)
 	if len(p.Items) != 1 || p.Items[0].SourceID != sub.ID {
 		t.Fatalf("inbox %+v", p.Items)

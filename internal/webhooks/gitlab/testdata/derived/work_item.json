@@ -1,0 +1,33 @@
+{
+  "object_kind": "work_item",
+  "event_type": "work_item",
+  "user": {
+    "id": 11,
+    "name": "Alice Example",
+    "username": "alice",
+    "avatar_url": "https://gitlab.example.com/uploads/a.png",
+    "email": "alice@example.com"
+  },
+  "project": {
+    "id": 7,
+    "name": "Widgets",
+    "description": "Invented project",
+    "web_url": "https://gitlab.example.com/acme/tools/widgets",
+    "avatar_url": "https://gitlab.example.com/uploads/p.png",
+    "git_ssh_url": "git@gitlab.example.com:acme/tools/widgets.git",
+    "namespace": "Tools",
+    "path_with_namespace": "acme/tools/widgets",
+    "default_branch": "main"
+  },
+  "object_attributes": {
+    "id": 301,
+    "iid": 24,
+    "title": "The widget squeaks",
+    "description": "It squeaks when turned.",
+    "state": "closed",
+    "action": "close",
+    "confidential": false,
+    "type": "Task",
+    "url": "https://gitlab.example.com/acme/tools/widgets/-/work_items/24"
+  }
+}
