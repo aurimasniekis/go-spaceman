@@ -354,6 +354,22 @@ Administrative API for SpaceMan. Browser sessions use a session cookie and send 
 | `GET` | `/spaces/{space_id}/inbox/{item_id}` | `get-inbox-item` | Get an inbox item with its attachments |
 | `POST` | `/spaces/{space_id}/inbox/{item_id}/status` | `set-inbox-status` | Change an inbox item's processing status |
 
+### inquiries
+
+| Method | Path | Operation | Summary |
+|---|---|---|---|
+| `DELETE` | `/accounts/{account_id}/inquiry-block` | `unblock-inquiry-account` | Let a blocked account serve inquiries again |
+| `GET` | `/spaces/{space_id}/inquiries` | `list-inquiries` | List a space's inquiries |
+| `POST` | `/spaces/{space_id}/inquiries` | `create-inquiry` | Ask a space a question about its project |
+| `GET` | `/spaces/{space_id}/inquiries/{inquiry_id}` | `get-inquiry` | Get an inquiry |
+| `POST` | `/spaces/{space_id}/inquiries/{inquiry_id}/cancel` | `cancel-inquiry` | Cancel an inquiry you asked |
+| `GET` | `/spaces/{space_id}/inquiries/{inquiry_id}/review` | `get-inquiry-review` | Get an inquiry with its question and unreleased answer |
+| `POST` | `/spaces/{space_id}/inquiries/{inquiry_id}/review` | `decide-inquiry-review` | Release or deny a held answer |
+| `GET` | `/spaces/{space_id}/inquiry-account` | `get-inquiry-account` | Get the account of a space's inquiries |
+| `PUT` | `/spaces/{space_id}/inquiry-account` | `confirm-inquiry-account` | Choose and confirm the account of a space's inquiries |
+| `GET` | `/spaces/{space_id}/inquiry-settings` | `get-inquiry-settings` | Get a space's inquiry settings |
+| `PUT` | `/spaces/{space_id}/inquiry-settings` | `update-inquiry-settings` | Replace a space's inquiry settings, or turn inquiries on or off |
+
 ### kb
 
 | Method | Path | Operation | Summary |

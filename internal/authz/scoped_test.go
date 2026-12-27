@@ -64,8 +64,8 @@ func TestCatalogListsEveryPermission(t *testing.T) {
 func TestOwnReadPermissionsAreViewerPermissions(t *testing.T) {
 	t.Parallel()
 	for _, r := range Roles {
-		if !RoleHas(r, InboxReadOwn) || !RoleHas(r, QueueReadOwn) {
-			t.Errorf("%s lacks inbox:read_own or queue:read_own", r)
+		if !RoleHas(r, InboxReadOwn) || !RoleHas(r, QueueReadOwn) || !RoleHas(r, InquiryReadOwn) {
+			t.Errorf("%s lacks inbox:read_own, queue:read_own or inquiry:read_own", r)
 		}
 	}
 	if InboxReadOwn.String() != "inbox:read_own" || QueueReadOwn.String() != "queue:read_own" {

@@ -196,14 +196,9 @@ From the design review of ADR-0130, for the work packages that take them:
   days. Decided by INQ-3 (ADR-0130 point 17): `correlation_id` is removed, of the key only a digest is kept, and the
   request's digest is removed with the text.
 
-What INQ-3 (`internal/inquiries`) leaves to later work packages. INQ-5 to INQ-8 have
+What INQ-3 (`internal/inquiries`) leaves to later work packages. INQ-5 to INQ-10 have
 done theirs, as ADR-0130 records; whatever is missing fails closed:
 - INQ-11: before saving a further denied path, tell the administrator how many held answers it closes.
-- INQ-9, INQ-11: only installation administrators call `SetSettings` and `UnblockAccount`.
-- INQ-10: `Options.OpenReview` and `CloseReview`, `ReleaseTx` in the decision's transaction, and pass the closer to
-  `RestoreTx` in `internal/backup` and to `RepositoryRemovedTx` in `internal/repos`.
-- INQ-9: don't use the general idempotency helper: it stores the response body in `idempotency_keys`, which the text
-  removal doesn't reach. The key belongs to the inquiry's own row (`Create`).
 - INQ-12: the retention period as a setting (the default is 30 days), and whether text removal waits, like other
   retention, until a restore is acknowledged.
 - INQ-4: the transcript, recording (download included) and terminal (live stream included) of an inquiry run open only
@@ -215,9 +210,6 @@ done theirs, as ADR-0130 records; whatever is missing fails closed:
   its `home` folder included. Nothing removes these folders yet, except when a launch fails before its program starts.
 - INQ-11: say, before saving, that a repository without a URL (clone policy manual) can't be read by inquiries, and show
   how paths are written (ADR-0130 point 7).
-- INQ-10: end-to-end attack test of forced holds. The others are `TestInquiryAttack` (INQ-8) and `TestScan` (INQ-7).
-- INQ-9: say whether an asker can list its inquiries; if so, its own only, without text after 30 days.
-- INQ-9: say which roles hold `inquiry:ask` and `inquiry:read_own`; a scoped token carries only what its role holds.
 - INQ-12: the operator page says that backups keep inquiry text beyond 30 days, and that the scan stops accidents, not
   someone who tries.
 - Open from INQ-8: whether one retry (`CLAUDE_CODE_MAX_RETRIES=1`) is enough for real runs is known only after the checks of
@@ -232,12 +224,37 @@ done theirs, as ADR-0130 records; whatever is missing fails closed:
 | INQ-5 | Locked launch on the node and the log check (hard) | SM-INQ-006, SM-INQ-007, SM-INQ-009, SM-INQ-019 | implemented and tested (simulated: fake runner, stub programs); nothing checked with a real account (K-20) |
 | INQ-6 | Repository read tools, path policy, masking on the node and read records (hard) | SM-INQ-010…014 | implemented and tested (simulated): the tools on the node, fetched and pinned by the locked launch, and the records in central |
 | INQ-7 | Question, answer and decline tools, scanner | SM-INQ-008, SM-INQ-012…014, SM-INQ-016 | implemented and tested (simulated) |
-| INQ-8 | Scheduler, limits, account, recovery, the gate | SM-INQ-008, SM-INQ-009, SM-INQ-017, SM-INQ-018, SM-INQ-021, SM-INQ-024 | implemented and tested (simulated): central runs inquiries, but nobody can ask one, turn them on or confirm an account until INQ-9; nothing checked with a real account (K-20) |
-| INQ-9 | Public API and permissions | SM-INQ-001, SM-INQ-002, SM-INQ-016, SM-INQ-023 | todo |
-| INQ-10 | Review by a person: the operation, the human action and the review view of the inquiry page | SM-INQ-015, SM-INQ-023 | todo |
+| INQ-8 | Scheduler, limits, account, recovery, the gate | SM-INQ-008, SM-INQ-009, SM-INQ-017, SM-INQ-018, SM-INQ-021, SM-INQ-024 | implemented and tested (simulated): central runs inquiries; nothing checked with a real account (K-20) |
+| INQ-9 | Public API and permissions | SM-INQ-001, SM-INQ-002, SM-INQ-016, SM-INQ-023 | implemented and tested (simulated): API, permissions and CLI |
+| INQ-10 | Review by a person: the operations and the human action (the page is INQ-11's) | SM-INQ-015, SM-INQ-023 | implemented and tested (simulated) |
 | INQ-11 | Web UI | SM-INQ-022 | todo |
 | INQ-12 | Retention, export, user documentation | SM-INQ-020 | todo |
 | INQ-13 | Terraform provider: inquiry settings (optional) | SM-INQ-001 | todo |
+
+### FS — Fair sharing of a node's worker slots (operator decision 2026-12-27; ADR-0131, Proposed)
+Two pull requests, one after the other, and no code before ADR-0131 is approved. FS-1 is the risky core and nothing else.
+FS-2 is everything people and agents read or set. Without FS-2 no reservation can be made, and agents aren't told how to use
+their place, so both go into the same release.
+
+| WP | Scope | Requirements | Tier | Status |
+|---|---|---|---|---|
+| FS-0 | ADR-0131, SM-LIMIT-004…012, TRACEABILITY rows | SM-LIMIT-004…012 (design) | hard | in review |
+| FS-1 | The core: the migration; the deal as a pure function (order, holds, moves, reservations) with the ADR's table as its test; `Admit` and `LaunchRun` with the refusal that commits; the `node_slots` job; the messages for a hold, a missed turn and an expired request; parked runs (`node_full`); restart and restore | SM-LIMIT-004…006, SM-LIMIT-007 (the rule), SM-LIMIT-008, SM-LIMIT-010, SM-LIMIT-012 | hard | todo |
+| FS-2 | *Texts and signals:* the refusal's full text, the launch result while others wait, the tool description, the watchdog's `NodeFree` per space, metrics, the web text for `node_full`, the guides. *Reservations and pages:* the two operations, the space's `node_slots`, CLI, the Nodes and Limits pages, generated references, operator guide | SM-LIMIT-007 (setting), SM-LIMIT-009, SM-LIMIT-011 | standard | todo |
+
+Follow-ups of the design review, for whoever takes the work package:
+
+- **FS-1, refusal:** keep today's text with the reason `node_full` in front; FS-2 writes the final one.
+- **FS-1, moves:** a move is defined by the wait's cause (ADR-0131 decision 7). Cover the fresh retry that `resumeFailedTx`
+  writes. For a usage-limit wait nothing marks it as a move today, so it could lose the slot it just got.
+- **FS-1, budgets:** read the 24-hour budget only for the space about to get a hold, not for every waiting space inside the write
+  transaction.
+- **FS-1, control at its limit:** test both cases that are passed over, parked (`ControlWait`) and live with `limit_kind` set.
+- **FS-2, held accounts:** a launch of control's refused for a held account keeps its hold for the full five minutes. Accepted at
+  first; `spaceman_node_slot_unused_hold_seconds_total` must include it, and the operator guide says what a high value means.
+- **FS-2, incidents:** the guide says beside `incident_workers: interrupt` that the freed slot can go to another space, and
+  recommends a reserved slot (ADR-0131 decision 9).
+- **FS-2, end to end:** the case with four ready tasks (ADR-0131, test plan) goes here, because it follows the final texts.
 
 ## 2. Phase checklist (run at the start and end of each WP)
 
@@ -610,6 +627,7 @@ done theirs, as ADR-0130 records; whatever is missing fails closed:
 | 2026-12-27 | Revoke during a node handshake | Confirmed: the connection registered after the revoke and was served until the credential re-check. The registration now checks the credential and refuses the connection. | branch `fix/agent-connections-and-endings` | `internal/fleet` `TestNodeRevokedDuringHandshake` |
 | 2026-12-27 | Run-end tests through real reports | From the review of PR #454: a blocked task through an agent restart, a failed resume and a usage-limit park, driven by node reports with central fully wired (all behaved). The run-ended message now names every task of the run. | branch `fix/agent-connections-and-endings` | `internal/app` `TestBlockedTask*`; `internal/control` `TestRunEndedNamesEveryTask` |
 | 2026-12-27 | Recording follow-ups of PR #260 | A lower acknowledgement than an earlier connection's is a loss; the node asks once per connection about recordings it has nothing to send for; central answers such a question for an ended run without keeping a writer (ADR-0097, amended). No protocol change, no migration. | branch `fix/agent-connections-and-endings` | `internal/agent` `TestReconnectReshipsWhatCentralLost`; `internal/fleet` `TestProbeOfEndedRunKeepsNoWriter` |
+| 2026-12-27 | FS-0 | Fair sharing of a node's worker slots: ADR-0131 (Proposed), SM-LIMIT-004…012 and the split into FS-1 and FS-2. Reworked after the design review: one miss ends a request, free slots are dealt in order, a table of worked examples. Documents only. | branch `docs/fair-node-slots` | `make traceability` |
 
 ## 4. Process deviations
 

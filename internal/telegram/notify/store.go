@@ -242,7 +242,7 @@ func (r StoreReader) action(ctx context.Context, scope map[string]any, k Key) (*
 		// An enforced approval's body carries its (redacted) arguments: never sent to Telegram (SM-APPR-005, ADR-0083
 		// decision 14). Enforced: an approvals row points at it, or the approvals package's dedup key (set before the
 		// row is linked); a lookup error counts as enforced.
-		if strings.HasPrefix(a.DedupKey, "approval:") {
+		if human.DecidedElsewhere(a.DedupKey) {
 			detail, enforced = "", true
 		} else if _, err := r.S.R().GetApprovalByAction(ctx, a.ID); !errors.Is(err, sql.ErrNoRows) {
 			detail, enforced = "", true

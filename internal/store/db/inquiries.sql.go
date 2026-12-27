@@ -442,6 +442,47 @@ func (q *Queries) GetInquiryByRun(ctx context.Context, runID string) (Inquiry, e
 	return i, err
 }
 
+const getInquiryCreatedAtByAskerSince = `-- name: GetInquiryCreatedAtByAskerSince :one
+SELECT created_at FROM inquiries WHERE user_id = ? AND token_id = ? AND created_at > ? ORDER BY created_at LIMIT 1 OFFSET ?
+`
+
+type GetInquiryCreatedAtByAskerSinceParams struct {
+	UserID    string
+	TokenID   string
+	CreatedAt int64
+	Offset    int64
+}
+
+// When the inquiry at a place among those CountInquiriesByAskerSince counts was asked, the oldest at place 0.
+func (q *Queries) GetInquiryCreatedAtByAskerSince(ctx context.Context, arg GetInquiryCreatedAtByAskerSinceParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getInquiryCreatedAtByAskerSince,
+		arg.UserID,
+		arg.TokenID,
+		arg.CreatedAt,
+		arg.Offset,
+	)
+	var created_at int64
+	err := row.Scan(&created_at)
+	return created_at, err
+}
+
+const getInquiryCreatedAtBySpaceSince = `-- name: GetInquiryCreatedAtBySpaceSince :one
+SELECT created_at FROM inquiries WHERE space_id = ? AND created_at > ? ORDER BY created_at LIMIT 1 OFFSET ?
+`
+
+type GetInquiryCreatedAtBySpaceSinceParams struct {
+	SpaceID   string
+	CreatedAt int64
+	Offset    int64
+}
+
+func (q *Queries) GetInquiryCreatedAtBySpaceSince(ctx context.Context, arg GetInquiryCreatedAtBySpaceSinceParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getInquiryCreatedAtBySpaceSince, arg.SpaceID, arg.CreatedAt, arg.Offset)
+	var created_at int64
+	err := row.Scan(&created_at)
+	return created_at, err
+}
+
 const getInquiryRunAccount = `-- name: GetInquiryRunAccount :one
 SELECT r.account_id FROM inquiry_runs r JOIN inquiries i ON i.id = r.inquiry_id
 WHERE r.run_id = ? AND i.state = 'running' AND i.run_id = r.run_id
@@ -683,6 +724,78 @@ type ListDueInquiriesParams struct {
 
 func (q *Queries) ListDueInquiries(ctx context.Context, arg ListDueInquiriesParams) ([]Inquiry, error) {
 	rows, err := q.db.QueryContext(ctx, listDueInquiries, arg.Now, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Inquiry{}
+	for rows.Next() {
+		var i Inquiry
+		if err := rows.Scan(
+			&i.ID,
+			&i.SpaceID,
+			&i.UserID,
+			&i.TokenID,
+			&i.KeyHash,
+			&i.RequestHash,
+			&i.Question,
+			&i.Context,
+			&i.CorrelationID,
+			&i.Answer,
+			&i.EvidenceJson,
+			&i.ScanResult,
+			&i.AskedLevel,
+			&i.Level,
+			&i.State,
+			&i.DeclineReason,
+			&i.FailureCode,
+			&i.RunID,
+			&i.Attempts,
+			&i.AccountID,
+			&i.ResultKind,
+			&i.ResultDecline,
+			&i.ReviewActionID,
+			&i.ExpiresAt,
+			&i.RunDeadlineAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.FinishedAt,
+			&i.TextPurgedAt,
+			&i.Version,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listInquiryPage = `-- name: ListInquiryPage :many
+SELECT id, space_id, user_id, token_id, key_hash, request_hash, question, context, correlation_id, answer, evidence_json, scan_result, asked_level, level, state, decline_reason, failure_code, run_id, attempts, account_id, result_kind, result_decline, review_action_id, expires_at, run_deadline_at, created_at, updated_at, finished_at, text_purged_at, version FROM inquiries WHERE space_id = ?1 AND (?2 = '' OR state = ?2)
+  AND (?3 = '' OR id < ?3) ORDER BY id DESC LIMIT ?4
+`
+
+type ListInquiryPageParams struct {
+	SpaceID string
+	State   interface{}
+	Before  interface{}
+	MaxRows int64
+}
+
+// Newest first: an ID starts with its time.
+func (q *Queries) ListInquiryPage(ctx context.Context, arg ListInquiryPageParams) ([]Inquiry, error) {
+	rows, err := q.db.QueryContext(ctx, listInquiryPage,
+		arg.SpaceID,
+		arg.State,
+		arg.Before,
+		arg.MaxRows,
+	)
 	if err != nil {
 		return nil, err
 	}

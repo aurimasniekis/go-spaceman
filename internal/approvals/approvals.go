@@ -136,7 +136,7 @@ func New(s *store.Store, aw *audit.Writer, ch *changefeed.Recorder, h *human.Ser
 		log = slog.New(slog.DiscardHandler)
 	}
 	svc := &Service{s: s, audit: aw, changes: ch, human: h, log: log}
-	h.OnFinalized = svc.onFinalized
+	h.OnFinalized(svc.onFinalized)
 	return svc
 }
 
