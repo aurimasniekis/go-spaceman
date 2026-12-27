@@ -210,6 +210,23 @@ describe('image viewer when the text renders again', () => {
     await gone()
     await waitFor(() => expect(target()).toHaveFocus())
   })
+
+  it('leaves the focus on a field the new view focused itself', async () => {
+    const r = render(view(chart))
+    fireEvent.click(await screen.findByRole('button', { name: 'Open chart' }))
+    await dialog('chart')
+    await waitFor(() => expect(document.querySelector('.sm-viewer')).toContainElement(document.activeElement as HTMLElement))
+    r.rerender(
+      <MantineProvider>
+        <Drawer opened onClose={() => {}} title="Task">
+          <input aria-label="Reason" ref={(el) => el?.focus()} />
+        </Drawer>
+      </MantineProvider>,
+    )
+    await gone()
+    await act(() => new Promise((done) => setTimeout(done, 100))) // past the 20 ms the fallback waits
+    expect(screen.getByRole('textbox', { name: 'Reason' })).toHaveFocus()
+  })
 })
 
 describe('image viewer with an attachments host (Mini App)', () => {

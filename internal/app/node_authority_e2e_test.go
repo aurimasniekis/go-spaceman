@@ -139,6 +139,7 @@ func TestNodeDaemonIsNotAController(t *testing.T) {
 	// Central returns: nothing refused above is replayed by the node.
 	e.handler.Store(&h)
 	eventually(t, "reconnected", func() bool { n, _ := e.c.Fleet.GetNode(ctx, nodes[0].ID); return n.Connected })
+	e.waitNodeWelcomed()
 	time.Sleep(600 * time.Millisecond) // heartbeats, reconcile and any re-delivery
 	if n := items(); n != 1 {
 		t.Fatalf("inbox items after reconnect = %d, want 1", n)

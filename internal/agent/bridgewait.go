@@ -43,6 +43,14 @@ func callsCentral(tool string) bool {
 	return true
 }
 
+// CentralConnected reports whether central has welcomed the agent on its current connection, which is what forwarded
+// tool calls need ("ping" answers with it). Central lists the node as connected earlier, when it registers the session.
+func (a *Agent) CentralConnected() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.connected
+}
+
 // starting reports that this agent only just started and central has not welcomed it yet. Later, an agent without
 // central says at once that central is not reachable.
 func (a *Agent) starting() bool {

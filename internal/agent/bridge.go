@@ -178,10 +178,7 @@ func (a *Agent) bridgeCall(ctx context.Context, req bridgeRequest) bridgeRespons
 			State: r.State, Generation: r.Generation})
 		return bridgeResponse{OK: true, Result: b}
 	case "ping":
-		a.mu.Lock()
-		connected := a.connected
-		a.mu.Unlock()
-		b, _ := json.Marshal(map[string]any{"pong": true, "central_connected": connected, "agent_version": buildinfo.Get().Version})
+		b, _ := json.Marshal(map[string]any{"pong": true, "central_connected": a.CentralConnected(), "agent_version": buildinfo.Get().Version})
 		return bridgeResponse{OK: true, Result: b}
 	}
 }

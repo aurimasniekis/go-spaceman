@@ -1,8 +1,8 @@
 name: release
 
 # Release pipeline (site/operators/install.md, ADR-0034). Runs only for pushed v* tags and manual dispatch; never on PRs.
-# Nothing is built until the gates pass: vet, race tests, the coverage floor, the fuzz smoke and the full site check with
-# its accessibility audit (ADR-0062; what to do when one fails: site/development/testing.md). It builds the linux/amd64 and linux/arm64 archives, SPDX SBOMs and SHA256SUMS, builds and smoke-tests both container
+# Nothing is built until the gates pass: vet, race tests, the coverage floor, the secret scan, the login timing test, the
+# fuzz smoke and the full site check with its accessibility audit (ADR-0062; what to do when one fails: site/development/testing.md). It builds the linux/amd64 and linux/arm64 archives, SPDX SBOMs and SHA256SUMS, builds and smoke-tests both container
 # images, and, for a v* tag only, pushes both images to Docker Hub (when the repository secret DOCKERHUB_TOKEN is set)
 # and attaches the archives, SBOMs and checksums to a DRAFT GitHub release. A maintainer reviews and publishes the draft
 # by hand.
@@ -119,6 +119,24 @@ jobs:
           COVERAGE_PARALLEL: "1"
         run: make coverage
 
+  secrets:
+    name: secret scan (release gate)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: gitleaks
+        # The history of the released commit, as in ci.yaml: a tag need not be on main, where ci.yaml would have
+        # scanned it.
+        run: |
+          go install github.com/zricethezav/gitleaks/v8@v8.30.1
+          "$(go env GOPATH)/bin/gitleaks" git --redact --verbose --config .gitleaks.toml --log-opts="--full-history --diff-merges=first-parent HEAD" .
+
   login-timing:
     name: login timing, known vs unknown account (release gate)
     runs-on: ubuntu-24.04
@@ -214,7 +232,7 @@ jobs:
 
   binaries:
     name: static binaries, SBOMs, checksums
-    needs: [meta, test, login-timing, fuzz, site, web]
+    needs: [meta, test, secrets, login-timing, fuzz, site, web]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -269,7 +287,7 @@ jobs:
 
   images:
     name: container images (linux/amd64, build and smoke test, no push)
-    needs: [meta, test, login-timing, fuzz, site]
+    needs: [meta, test, secrets, login-timing, fuzz, site]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

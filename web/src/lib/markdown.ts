@@ -244,9 +244,11 @@ const escapeHTML = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', 
 /** GitHub-style heading slugs, unique within one body. */
 function slug(text: string): string {
   const base = text.toLowerCase().replace(/<[^>]*>/g, '').replace(/[^\p{L}\p{N}\s_-]/gu, '').trim().replace(/\s+/g, '-').slice(0, 80) || 'section'
-  const n = current.slugs.get(base) ?? 0
+  let n = current.slugs.get(base) ?? 0
+  let id = n ? `${base}-${n}` : base
+  // "a-1" may also be another heading's own text: count up until the ID is unused.
+  while (current.headings.has(id)) id = `${base}-${++n}`
   current.slugs.set(base, n + 1)
-  const id = n ? `${base}-${n}` : base
   current.headings.add(id)
   return id
 }
@@ -258,7 +260,49 @@ function fenceLang(lang?: string): string {
 
 const marked = new Marked({ gfm: true, breaks: true, async: false })
 // The ":" tells footnote IDs apart from heading IDs; sanitizing removes it.
-marked.use(markedFootnote({ prefixId: `${MARK}:fn-`, description: 'Footnotes', headingClass: HIDDEN }))
+const FN = `${MARK}:fn-`
+
+/**
+ * marked-footnote writes a note's ID as "fn-<label>", a reference's as "fn-ref-<label>[-2]" and its heading's as
+ * "fn-label", so labels such as "label", "ref-1" or "1-2" repeat another's ID. References and the heading get forms with
+ * a ":", which the percent-encoded label of a note never has.
+ */
+function separateFootnoteIDs(extension: ReturnType<typeof markedFootnote>): ReturnType<typeof markedFootnote> {
+  for (const e of extension.extensions ?? []) {
+    if (!('renderer' in e) || !e.renderer) continue
+    const render = e.renderer
+    e.renderer = function (token) {
+      const html = render.call(this, token)
+      if (typeof html !== 'string') return html
+      if (e.name === 'footnoteRef') {
+        const label = encodeURIComponent(token.label)
+        const nth = token.index > 0 ? [`-${token.index + 1}`, `:${token.index + 1}`] : ['', '']
+        return html
+          .replace(`id="${FN}ref-${label}${nth[0]}"`, () => `id="${FN}ref:${label}${nth[1]}"`)
+          .replace(`aria-describedby="${FN}label"`, `aria-describedby="${FN}:label"`)
+      }
+      if (e.name !== 'footnotes') return html
+      let out = html.replace(`<h2 id="${FN}label"`, `<h2 id="${FN}:label"`)
+      // The back links are replaced in the order they were written: two of them can read the same before.
+      let from = 0
+      for (const item of token.items as { label: string; refs: unknown[] }[]) {
+        const label = encodeURIComponent(item.label)
+        item.refs.forEach((_, i) => {
+          const before = `href="#${FN}ref-${label}${i ? `-${i + 1}` : ''}" data-${FN}backref`
+          const after = `href="#${FN}ref:${label}${i ? `:${i + 1}` : ''}" data-${FN}backref`
+          const at = out.indexOf(before, from)
+          if (at < 0) return
+          out = out.slice(0, at) + after + out.slice(at + before.length)
+          from = at + after.length
+        })
+      }
+      return out
+    }
+  }
+  return extension
+}
+
+marked.use(separateFootnoteIDs(markedFootnote({ prefixId: FN, description: 'Footnotes', headingClass: HIDDEN })))
 marked.use({
   renderer: {
     code({ text, lang }: Tokens.Code) {

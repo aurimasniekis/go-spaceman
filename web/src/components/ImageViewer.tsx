@@ -46,6 +46,9 @@ function useFocusFallback(open: boolean) {
       // After the dialog's own return of the focus (10 ms), which cannot reach an element that is gone.
       window.setTimeout(() => {
         if (!opener || opener.isConnected) return
+        // Something else took the focus meanwhile (a field of the view that replaced this one): leave it there.
+        const focused = document.activeElement
+        if (focused && focused !== document.body && !focused.closest('.sm-viewer')) return
         const el = around.find((e) => e.isConnected)
         if (!el) return
         if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1')
