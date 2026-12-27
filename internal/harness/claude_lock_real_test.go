@@ -1027,7 +1027,8 @@ func checkLockRun(t *testing.T, r *lockRun, c lockCase) {
 		t.Error("no MCP log under HOME/.cache: the contract's retention note is out of date")
 	}
 	// The temporary folder is outside what is deleted with an inquiry, so no file, and so no text of it, may be there.
-	if v.printMode && !c.attached && (!r.tmpFolder || len(r.tmpFiles) > 0) {
+	// 2.1.317 may make no folder at all; only a file matters.
+	if v.printMode && !c.attached && len(r.tmpFiles) > 0 {
 		t.Errorf("temporary folder made %t, files %v: the contract's retention note is out of date", r.tmpFolder, r.tmpFiles)
 	}
 	if !strings.Contains(context, "# Environment") || strings.Contains(context, "Scratchpad directory") == v.printMode {

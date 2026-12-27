@@ -303,9 +303,10 @@ refused ran**, despite `--restricted`, `--tools ""` and `dontAsk`.
   limit. Claude Code also writes MCP logs under `~/.cache/claude-cli-nodejs`, outside the config dir; their content was
   not inspected.
 - **It also makes folders in `/tmp`** (`claude-<uid>/<cwd>/<session>/started`; the launch sets no
-  `CLAUDE_CODE_TMPDIR`), which deleting an inquiry does not remove. In the print-mode cases on 2.1.358 (2026-12-27;
-  2.1.317 was not rechecked), a 400 KB tool result and compaction among them, they held **no file**, so none of the
-  inquiry's text. The test fails when a file appears there.
+  `CLAUDE_CODE_TMPDIR`), which deleting an inquiry does not remove. In the print-mode cases on 2.1.358 (2026-12-27),
+  a 400 KB tool result and compaction among them, they held **no file**, so none of the inquiry's text. 2.1.317 made
+  no folder at all in the cases the review ran (those two, a 51 KB result, compaction and a failed call). The test
+  fails when a file appears there.
 - **No OSC 7501 program status** (interactive runs write it) **and no status line** (see "Status line and StopFailure
   hook"). The node has to take such a run's state from the process exit, and the subscription windows are not sampled.
 - The request names the entry point `sdk-cli`. Whether an account's plan counts that differently was not tested.
