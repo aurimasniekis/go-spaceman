@@ -275,6 +275,40 @@ func TestStatusReports(t *testing.T) {
 	}
 }
 
+// A worktree folder's owner is the latest run launched there, however many runs came after it: it is looked up, not
+// read from a window of the newest runs.
+func TestWorktreeOwnerOfAnOldRun(t *testing.T) {
+	f := newFx(t, proto.MinorRepositories, false)
+	r, err := f.svc.Create(f.ctx, admin, "spc_a", Input{Name: "api", URL: "https://git.example.com/api.git"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const insert = `INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, desired, observed, launch_json, created_at, created_by, updated_at)`
+	owned := `{"worktree":{"repo":"api","branch":"spaceman/tsk_1"}}`
+	for _, run := range []struct {
+		id      string
+		created int
+	}{{"run_first", 1}, {"run_owner", 2}} {
+		f.exec(insert+` VALUES (?, 'spc_a', 'nod_1', 1, 'worker', 'implementor', 'claude-code', 'ins_x', 'running', 'exited', ?, ?, 't', 0)`,
+			run.id, owned, run.created)
+	}
+	for part := range 3 { // in parts: one big transaction would hold the write lock too long
+		f.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 200) `+insert+
+			` SELECT 'run_bulk' || (? + i), 'spc_a', 'nod_1', 1, 'worker', 'implementor', 'claude-code', 'ins_x', 'running', 'exited', '{}', 100, 't', 0 FROM n`, part*200)
+	}
+	var cmd string
+	_ = f.s.ReadDB().QueryRowContext(f.ctx, `SELECT command_id FROM space_repository_reports WHERE space_id = 'spc_a'`).Scan(&cmd)
+	at := f.clk.Now().Add(-time.Minute)
+	f.svc.OnStatus(f.ctx, "nod_1", proto.RepoStatusReport{CommandID: cmd, SpaceID: "spc_a", CheckedAt: at, Repositories: []proto.RepoState{
+		{ID: r.ID, Path: "api", Present: true, Check: &proto.RepoCheck{Path: "api", Branch: "main", Head: "aaaa",
+			Worktrees: []proto.WorktreeCheck{{Path: "worktrees/spaceman-tsk_1", Branch: "spaceman/tsk_1", Head: "bbbb"}}}},
+	}})
+	got, err := f.svc.Get(f.ctx, "spc_a", r.ID)
+	if err != nil || got.Status == nil || len(got.Status.Worktrees) != 1 || got.Status.Worktrees[0].RunID != "run_owner" {
+		t.Fatalf("%v %+v", err, got.Status)
+	}
+}
+
 // Knowledge bases keep naming a folder; every KB folder is a listed repository (role kb, manual), and a repository a KB
 // uses cannot be removed.
 func TestKnowledgeBaseRepositories(t *testing.T) {

@@ -132,6 +132,21 @@ func TestStopFailureRateLimitWithoutRecordWarns(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, true, false},
+		{"transcript gone meanwhile", renamed, func(t *testing.T, _ *Agent, transcript string, _ time.Time) {
+			if err := os.Remove(transcript); err != nil {
+				t.Fatal(err)
+			}
+		}, false, false},
+		{"run ended and transcript gone", renamed, func(t *testing.T, a *Agent, transcript string, _ time.Time) {
+			row := getRun(t, a, "run_drift")
+			row.State = proto.RunExited
+			if err := a.j.updateRun(context.Background(), row); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(transcript); err != nil {
+				t.Fatal(err)
+			}
+		}, false, false},
 		{"recognised record", func(t *testing.T, transcript string, at time.Time) {
 			rec := rt.LimitRecord(proto.LimitFiveHour, at.Add(time.Hour), at)
 			if err := rt.AppendTranscript(transcript, rt.TypedRecord(at), rec); err != nil {

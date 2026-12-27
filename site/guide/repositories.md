@@ -220,8 +220,8 @@ Worktrees are removed only when control (or a person's tool call) asks. Control 
   worktree with `spaceman_worktree_remove`, then launch again. If it has files but no `.git` file, move them out and delete
   the folder first.
 
-With more than 1000 runs in a space, a worktree whose owning run ended outside the newest 1000 is listed as unowned. That fails
-safe: an unowned worktree is never picked by the prune tool.
+A worktree belongs to the latest run SpaceMan launched with its repository and branch, however old that run is. A
+worktree no run was launched with is listed as unowned, and the prune tool never picks it.
 
 Every request and every answer is an audit event of the target `worktree_removal` (the command ID).
 

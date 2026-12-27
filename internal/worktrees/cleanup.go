@@ -33,8 +33,8 @@ type CleanupSummary struct {
 	OldestDays int
 }
 
-// CleanupSummary counts a space's worktrees from the last repository report (one listing: bounded by the listing's
-// 1000-run window).
+// CleanupSummary counts a space's worktrees from the last repository report (one listing: bounded by the report's
+// worktrees).
 func (svc *Service) CleanupSummary(ctx context.Context, spaceID string) (CleanupSummary, error) {
 	var sum CleanupSummary
 	l, err := svc.List(ctx, spaceID, "")

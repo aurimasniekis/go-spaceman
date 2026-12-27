@@ -75,3 +75,44 @@ func TestPruneRunsCentralHasNoRowFor(t *testing.T) {
 		t.Fatalf("a recording inside the retention: %v", err)
 	}
 }
+
+// A refused run whose final state this process has not sent is kept: central has not been shown how it ended.
+func TestPruneRunsKeepsARefusedRunNotSent(t *testing.T) {
+	a := pruneAgent(t, t.TempDir())
+	ctx := context.Background()
+	seedRuns(t, a, seededRun{"run_unsent", proto.RunExited, 45 * day})
+	a.recordingRefused = map[string]bool{"run_unsent": true}
+	if n := a.pruneRuns(ctx); n != 0 {
+		t.Fatalf("%d runs pruned before their final state was sent", n)
+	}
+	rows, err := a.j.runs(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.noteSent(rows)
+	if n := a.pruneRuns(ctx); n != 1 {
+		t.Fatalf("%d runs pruned once sent, want 1", n)
+	}
+}
+
+// A central that lists a run it refused earlier (another database: an old backup, then the right one) holds it after
+// all: the old ended run, refused and sent by this connection's follow-up, is kept until a reconcile stops listing it.
+func TestFinalAckWithdrawsARefusalForAListedRun(t *testing.T) {
+	a := pruneAgent(t, t.TempDir())
+	ctx := context.Background()
+	seedRuns(t, a, seededRun{"run_back", proto.RunExited, 45 * day})
+	_, follow, err := a.helloRuns(ctx)
+	if err != nil || len(follow) != 1 {
+		t.Fatalf("follow-up %v, %v", follow, err)
+	}
+	a.noteSent(follow)
+	a.recordingRefused = map[string]bool{"run_back": true}
+	ack(a, "run_back")
+	if got := runIDs(t, a); !slices.Equal(got, []string{"run_back"}) {
+		t.Fatalf("journal holds %v, want the listed run", got)
+	}
+	ack(a) // no longer listed: acknowledged as any run, and pruned
+	if got := runIDs(t, a); len(got) != 0 {
+		t.Fatalf("journal holds %v after central stopped listing it", got)
+	}
+}

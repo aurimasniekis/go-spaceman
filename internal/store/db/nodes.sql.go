@@ -1877,6 +1877,96 @@ func (q *Queries) ListUndeliveredCommands(ctx context.Context, nodeID string) ([
 	return items, nil
 }
 
+const listWorktreeOwnerRuns = `-- name: ListWorktreeOwnerRuns :many
+SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked, inquiry_settings FROM runs WHERE id IN (
+  SELECT substr(max(printf('%020d', o.created_at) || o.id), 21) FROM runs o
+  WHERE o.space_id = ?1 AND json_extract(o.launch_json, '$.worktree.branch') != ''
+    AND replace(json_extract(o.launch_json, '$.worktree.branch'), '/', '-') IN (SELECT value FROM json_each(?2))
+  GROUP BY json_extract(o.launch_json, '$.worktree.repo'), replace(json_extract(o.launch_json, '$.worktree.branch'), '/', '-')
+)
+ORDER BY created_at DESC, id DESC
+`
+
+type ListWorktreeOwnerRunsParams struct {
+	SpaceID string
+	Folders interface{}
+}
+
+// The latest run of a space per worktree repository and folder, newest first, for the folders in the JSON array: who
+// owns a folder, however old the run (the folder is the branch with "-" for "/", as the node names it). The result is
+// bounded by the folders asked for; an existing index on space_id serves the pass over the space's runs.
+func (q *Queries) ListWorktreeOwnerRuns(ctx context.Context, arg ListWorktreeOwnerRunsParams) ([]Run, error) {
+	rows, err := q.db.QueryContext(ctx, listWorktreeOwnerRuns, arg.SpaceID, arg.Folders)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Run{}
+	for rows.Next() {
+		var i Run
+		if err := rows.Scan(
+			&i.ID,
+			&i.SpaceID,
+			&i.NodeID,
+			&i.Generation,
+			&i.Kind,
+			&i.Role,
+			&i.Harness,
+			&i.InstanceID,
+			&i.SessionID,
+			&i.Desired,
+			&i.Observed,
+			&i.TerminalID,
+			&i.CoreID,
+			&i.Identity,
+			&i.Pid,
+			&i.ExitCode,
+			&i.EndReason,
+			&i.Error,
+			&i.Status,
+			&i.StatusKind,
+			&i.Turn,
+			&i.Adopted,
+			&i.LaunchJson,
+			&i.ManifestJson,
+			&i.Version,
+			&i.CreatedAt,
+			&i.CreatedBy,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.ObservedAt,
+			&i.UpdatedAt,
+			&i.RecordingDeletedAt,
+			&i.TerminalCols,
+			&i.TerminalRows,
+			&i.HarnessVersion,
+			&i.HarnessRequested,
+			&i.HarnessFallback,
+			&i.LimitKind,
+			&i.LimitResetsAt,
+			&i.LimitSince,
+			&i.Failure,
+			&i.FailureAt,
+			&i.FailureSince,
+			&i.FailureRetries,
+			&i.TurnEndedAt,
+			&i.AccountRefused,
+			&i.Worked,
+			&i.InquirySettings,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markAbsentNodeRunsUnknown = `-- name: MarkAbsentNodeRunsUnknown :execrows
 UPDATE runs SET observed = 'unknown', version = version + 1, updated_at = ?1
 WHERE node_id = ?2 AND observed IN ('pending', 'starting', 'running', 'stopping') AND created_at <= ?3

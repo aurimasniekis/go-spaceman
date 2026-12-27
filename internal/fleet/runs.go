@@ -1100,6 +1100,27 @@ func (svc *Service) ListRuns(ctx context.Context, spaceID string, limit int) ([]
 	return out, err
 }
 
+// WorktreeOwners returns, newest first, the latest run of each worktree (repository and folder) of the space whose
+// folder is one of folders, however old the run: the owners of the worktrees a node reports.
+func (svc *Service) WorktreeOwners(ctx context.Context, spaceID string, folders []string) ([]*Run, error) {
+	if len(folders) == 0 {
+		return nil, nil
+	}
+	list, err := json.Marshal(folders)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := svc.s.R().ListWorktreeOwnerRuns(ctx, db.ListWorktreeOwnerRunsParams{SpaceID: spaceID, Folders: string(list)})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*Run, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, runFromRow(r))
+	}
+	return out, nil
+}
+
 // ListRunsPage returns one page of a space's runs, newest first, and the cursor of the older ones (nil on the last
 // page). The first page (no cursor) holds the newest limit runs and every older live run on top; a later page holds at
 // most limit of the runs after the cursor that the first page did not return. A walk so returns every run once, also

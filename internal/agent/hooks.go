@@ -88,7 +88,8 @@ var limitDriftDelay = 30 * time.Second
 
 // limitDrift warns when Claude Code said a turn stopped at a rate limit (StopFailure error rate_limit) and the scan that
 // hook started read the transcript and found no open usage limit, and limitDriftDelay later there is still none. It
-// stays silent when the scan did not run (no transcript yet, a stat or a scan error): that is not a format drift.
+// stays silent when a scan did not run, the first or the second (no transcript, a stat or a scan error): that is not a
+// format drift.
 // Detection reads typed transcript fields recorded for the versions in docs/contracts/harnesses.md: a field a newer
 // Claude Code renames would otherwise stop it silently, and the run would sit idle at its limit without being parked,
 // switched or shown as limited. A rate limit that is not a usage limit (a transient 429 that outlived Claude Code's
@@ -100,9 +101,14 @@ func (a *Agent) limitDrift(ctx context.Context, runID string) {
 	}
 	time.AfterFunc(limitDriftDelay, func() {
 		a.goTrack(func() {
-			// Scan again first: a record written since the first scan opens the limit here. A run that ended meanwhile
-			// had its final scan at its end.
-			a.limitScan(ctx, runID, false)
+			// Scan again first: a record written since the first scan opens the limit here. The scan leaves a run that
+			// ended meanwhile alone, so that one is read as its end read it (final). A transcript that cannot be read
+			// now says nothing about its format: no warning.
+			if !a.limitScan(ctx, runID, false) {
+				if r, err := a.j.getRun(ctx, runID); err != nil || !ended(r.State) || !a.limitScan(ctx, runID, true) {
+					return
+				}
+			}
 			r, err := a.j.getRun(ctx, runID)
 			if err != nil || r.Limit.Kind != "" {
 				return

@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- A worktree or repository folder keeps its owning run however old it is. In a space with many runs (more than 1000 for the worktree list, 500 for the Repositories page), older ones showed as made by hand. Finished worktrees of those runs now count as SpaceMan's own: where `worktree_retention_days` is set, the next daily passes can remove them, and the clean-up message counts them as finished. The node's checks before a removal are unchanged.
 - The web UI's run history no longer stops at the newest 200 runs without saying so.
 - The node agent no longer warns that a transcript holds no usage-limit record when Claude Code writes the record shortly after its hook: it looks again after 30 seconds.
 - A node agent started after a space was purged now deletes that space's old runs after `journal_retention`. Before, their journal rows and recordings stayed until the agent had connected a second time.
