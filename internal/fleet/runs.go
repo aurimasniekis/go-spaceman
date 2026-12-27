@@ -35,7 +35,7 @@ type Run struct {
 	SpaceID    string `json:"space_id"`
 	NodeID     string `json:"node_id"`
 	Generation int64  `json:"generation" doc:"Lease generation the run belongs to"`
-	Kind       string `json:"kind" enum:"control,worker,kb,dreamer,diagnostic"`
+	Kind       string `json:"kind" enum:"control,worker,kb,dreamer,diagnostic,inquiry"`
 	Role       string `json:"role"`
 	Harness    string `json:"harness" enum:"claude-code,codex"`
 	InstanceID string `json:"instance_id"`
@@ -210,7 +210,12 @@ type LaunchInput struct {
 // LaunchRun creates a run pinned to the space's node and current lease generation and queues the launch command.
 // New work is refused while the space is paused, archived or relocating, while its node is drained (ADR-0127), or when
 // the node holds no valid lease (it is disconnected): disconnected nodes start no new work (SM-NODE-007), and placement never changes (SM-INV-003).
+// It never starts an inquiry run, whoever asks: only LaunchInquiry does (SM-INQ-005). Nor does it continue one's instance or
+// conversation as a run of another kind.
 func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID string, in LaunchInput) (*Run, error) {
+	if in.Kind == proto.KindInquiry { // before anything is looked up; the kind is checked again once it is resolved
+		return nil, errInquiryLaunch
+	}
 	// Resolution replaces Model and Settings with the effective values: keep what the caller chose.
 	modelOverride, settingsOverride := in.Model, in.Settings
 	var resolved map[string]any
@@ -219,6 +224,9 @@ func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID st
 		if resolved, err = svc.opts.ResolveLaunch(ctx, spaceID, &in); err != nil {
 			return nil, err
 		}
+	}
+	if in.Kind == proto.KindInquiry { // resolution decides the kind of a configured role
+		return nil, errInquiryLaunch
 	}
 	v := &apperr.Validation{}
 	switch in.Kind {
@@ -273,32 +281,26 @@ func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID st
 	runID := ids.New(ids.Run)
 	var nodeID string
 	err := svc.s.W().TxNamed(ctx, "fleet.launch_run", func(tx *store.Tx) error {
-		sp, err := tx.Q.GetSpace(ctx, spaceID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return errSpaceNotFound
-		} else if err != nil {
+		sp, err := launchSpaceTx(ctx, tx, spaceID)
+		if err != nil {
 			return err
 		}
-		switch {
-		case sp.State == "archived":
-			return apperr.New(apperr.CodePrecondition, "the space is archived")
-		case sp.State == "paused":
-			return apperr.New(apperr.CodePrecondition, "the space is paused (%s); resume it to start work", sp.PauseMode)
-		case sp.DesiredNodeID.Valid:
-			return apperr.New(apperr.CodePrecondition, "the space is relocating; launches are blocked until it finishes")
+		if in.Role == proto.RoleInquiry {
+			// The name is reserved (ADR-0130). A space that had a role of this name before keeps using it.
+			if _, err := tx.Q.GetSpaceRole(ctx, db.GetSpaceRoleParams{SpaceID: spaceID, Name: in.Role}); errors.Is(err, sql.ErrNoRows) {
+				return errInquiryLaunch
+			} else if err != nil {
+				return err
+			}
 		}
-		if refused, err := nodeDraining(ctx, tx.Q, sp.NodeID); err != nil {
+		if err := refuseInquiryResumeTx(ctx, tx, in.InstanceID, in.SessionID); err != nil {
 			return err
-		} else if refused != nil {
-			return refused
 		}
 		if err := renameHold(ctx, tx.Q, spaceID, in); err != nil {
 			return err
 		}
-		lease, err := tx.Q.GetLease(ctx, spaceID)
-		if errors.Is(err, sql.ErrNoRows) || (err == nil && (lease.State != "active" || !tx.Now.Before(time.UnixMicro(lease.ExpiresAt)) || lease.NodeID != sp.NodeID)) {
-			return nodeNotConnectedError{apperr.New(apperr.CodeUnavailable, "the space's node is not connected (no valid execution lease); no new work starts until it reconnects")}
-		} else if err != nil {
+		lease, err := launchLeaseTx(ctx, tx, sp)
+		if err != nil {
 			return err
 		}
 		nodeID = sp.NodeID
@@ -511,16 +513,8 @@ func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID st
 				return err
 			}
 		}
-		if err := svc.record(ctx, tx, spaceID, "run", runID, "created", 1); err != nil {
-			return err
-		}
-		if _, err := svc.audit.Append(ctx, tx, audit.Event{Actor: actor, Action: "run.launched", Target: audit.Target{Type: "run", ID: runID},
-			Details: map[string]any{"space_id": spaceID, "kind": in.Kind, "role": in.Role, "harness": in.Harness, "generation": lease.Generation}}); err != nil {
-			return err
-		}
-		_, err = svc.opts.Outbox.Enqueue(ctx, tx, outbox.Event{Payload: outbox.RunLaunched{Run: outbox.Run{SpaceID: spaceID, RunID: runID, NodeID: sp.NodeID,
-			Kind: in.Kind, Role: in.Role, Harness: in.Harness, InstanceID: in.InstanceID, Generation: lease.Generation}}, Correlation: runID})
-		return err
+		return svc.launchedTx(ctx, tx, actor, outbox.Run{SpaceID: spaceID, RunID: runID, NodeID: sp.NodeID, Kind: in.Kind, Role: in.Role,
+			Harness: in.Harness, InstanceID: in.InstanceID, Generation: lease.Generation})
 	})
 	if err != nil {
 		return nil, err
@@ -531,6 +525,51 @@ func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID st
 		svc.opts.OnRunLaunched(runID)
 	}
 	return svc.GetRun(ctx, runID)
+}
+
+// launchSpaceTx returns the space of a launch, or why it takes no new work now.
+func launchSpaceTx(ctx context.Context, tx *store.Tx, spaceID string) (db.Space, error) {
+	sp, err := tx.Q.GetSpace(ctx, spaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return sp, errSpaceNotFound
+	} else if err != nil {
+		return sp, err
+	}
+	switch {
+	case sp.State == "archived":
+		return sp, apperr.New(apperr.CodePrecondition, "the space is archived")
+	case sp.State == "paused":
+		return sp, apperr.New(apperr.CodePrecondition, "the space is paused (%s); resume it to start work", sp.PauseMode)
+	case sp.DesiredNodeID.Valid:
+		return sp, apperr.New(apperr.CodePrecondition, "the space is relocating; launches are blocked until it finishes")
+	}
+	refused, err := nodeDraining(ctx, tx.Q, sp.NodeID)
+	if err != nil {
+		return sp, err
+	}
+	return sp, refused
+}
+
+// launchLeaseTx returns the valid lease a launch in the space runs under.
+func launchLeaseTx(ctx context.Context, tx *store.Tx, sp db.Space) (db.ExecutionLease, error) {
+	lease, err := tx.Q.GetLease(ctx, sp.ID)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (lease.State != "active" || !tx.Now.Before(time.UnixMicro(lease.ExpiresAt)) || lease.NodeID != sp.NodeID)) {
+		return lease, nodeNotConnectedError{apperr.New(apperr.CodeUnavailable, "the space's node is not connected (no valid execution lease); no new work starts until it reconnects")}
+	}
+	return lease, err
+}
+
+// launchedTx records an inserted run: change feed, audit and the outbound event.
+func (svc *Service) launchedTx(ctx context.Context, tx *store.Tx, actor audit.Actor, r outbox.Run) error {
+	if err := svc.record(ctx, tx, r.SpaceID, "run", r.RunID, "created", 1); err != nil {
+		return err
+	}
+	if _, err := svc.audit.Append(ctx, tx, audit.Event{Actor: actor, Action: "run.launched", Target: audit.Target{Type: "run", ID: r.RunID},
+		Details: map[string]any{"space_id": r.SpaceID, "kind": r.Kind, "role": r.Role, "harness": r.Harness, "generation": r.Generation}}); err != nil {
+		return err
+	}
+	_, err := svc.opts.Outbox.Enqueue(ctx, tx, outbox.Event{Payload: outbox.RunLaunched{Run: r}, Correlation: r.RunID})
+	return err
 }
 
 // logLaunchAccount logs the account a launch resolved to, what it named, and why they differ (going home, failover), so
@@ -625,6 +664,9 @@ func (svc *Service) queueNotice(ctx context.Context, tx *store.Tx, runID, text, 
 	}
 	if r.Desired != "running" || ended(r.Observed) {
 		return "", apperr.New(apperr.CodePrecondition, "the run is not running")
+	}
+	if r.Kind == proto.KindInquiry {
+		return "", errInquiryInput
 	}
 	if r.LimitKind != "" {
 		return "", ErrLimitWaiting
@@ -963,6 +1005,9 @@ func (svc *Service) SendInput(ctx context.Context, actor audit.Actor, runID, tex
 		if r.Desired != "running" {
 			return apperr.New(apperr.CodePrecondition, "the run is stopping or stopped")
 		}
+		if r.Kind == proto.KindInquiry {
+			return errInquiryInput
+		}
 		// While the terminal is taken over, only its holder types, through the takeover (SM-UI-004).
 		if err := refuseIfTakenOver(ctx, tx, r.ID); err != nil {
 			return err
@@ -1176,6 +1221,9 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 			return err
 		}
 		version := r.Version + 1
+		// An inquiry run's usage limit and failure are stored on the run and nothing else follows from them: no hold on its
+		// account (nor the end of one), no wait, switch, retry or resume, no notice to control (SM-INQ-019).
+		inquiry := r.Kind == proto.KindInquiry
 		// The harness version the run launched (minor ≥ 11, ADR-0077): a report without one keeps what was recorded.
 		// What was requested and why another version ran are stored only when they are a valid request and a known
 		// fallback reason; anything else is dropped (review S2).
@@ -1195,7 +1243,14 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 			}
 			version += n
 		}
-		if limitChanged {
+		if limitChanged && inquiry {
+			n, err := tx.Q.SetRunLimit(ctx, db.SetRunLimitParams{LimitKind: nextLimit.kind, LimitResetsAt: nextLimit.resets, LimitSince: nextLimit.since,
+				Now: tx.NowMicros(), ID: r.ID, Generation: r.Generation})
+			if err != nil {
+				return err
+			}
+			version += n
+		} else if limitChanged {
 			n, err := svc.applyLimitTx(ctx, tx, r, curLimit, nextLimit)
 			if err != nil {
 				return err
@@ -1218,7 +1273,7 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 			tx.AfterCommit(svc.wakeDeadlines)
 		}
 		var refused *AccountFailureEvent // told once the run is parked, if this report parks it
-		if failureChanged {
+		if failureChanged && !inquiry {
 			// An account-level class holds the account and moves the run; one that ended cancels its move (ADR-0111).
 			fr := r
 			if rep.SessionID != "" {
@@ -1290,7 +1345,7 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 		}
 		// The previous turn finished without a failure (ADR-0111): never decided at that turn's own idle report, whose
 		// StopFailure class may still be on its way, only when the next turn starts a settle time later with no class.
-		if sweep == nil && cleanTurnEvidence(r, rep, failure, tx.Now) {
+		if sweep == nil && !inquiry && cleanTurnEvidence(r, rep, failure, tx.Now) {
 			// It ends an episode of transient failures: its retries start again.
 			if r.FailureRetries != 0 || r.FailureSince.Valid {
 				n, err := tx.Q.ResetRunFailureEpisode(ctx, db.ResetRunFailureEpisodeParams{Now: tx.NowMicros(), ID: r.ID})
@@ -1360,7 +1415,9 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 			}
 			// A run that ends, or is lost or swept, while at its limit is parked: it comes back at the reset (ADR-0079
 			// decision 4). One somebody asked to stop is not.
-			if !restarting && nextLimit.kind != "" && r.Desired != "stopped" {
+			switch {
+			case restarting || inquiry: // an inquiry run's kind never parks and it has no wait, so the cases below would do nothing either
+			case nextLimit.kind != "" && r.Desired != "stopped":
 				pr := r
 				if rep.SessionID != "" {
 					pr.SessionID = rep.SessionID
@@ -1373,7 +1430,7 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 				if err := svc.parkEndedTx(ctx, tx, pr, nextLimit, why); err != nil {
 					return err
 				}
-			} else if !restarting && sweep == nil && r.Desired == "running" && nodeReason == EndStoppedByRestart && rep.State == proto.RunExited {
+			case sweep == nil && r.Desired == "running" && nodeReason == EndStoppedByRestart && rep.State == proto.RunExited:
 				// An agent restart stopped a run that was still wanted: resume it, or give it up after the cap (ADR-0098).
 				sid := r.SessionID
 				if rep.SessionID != "" {
@@ -1382,8 +1439,8 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 				if err := svc.restartEndedTx(ctx, tx, r, sid, max(r.Turn, int64(min(rep.Turn, math.MaxInt64)))); err != nil { //nolint:gosec // saturated
 					return err
 				}
-			} else if !restarting && sweep == nil && r.Desired != "stopped" && r.Turn == 0 && rep.Turn == 0 && r.Worked == 0 &&
-				(rep.State == proto.RunFailed || rep.State == proto.RunExited) {
+			case sweep == nil && r.Desired != "stopped" && r.Turn == 0 && rep.Turn == 0 && r.Worked == 0 &&
+				(rep.State == proto.RunFailed || rep.State == proto.RunExited):
 				// A resumed run that ended before it started working: its --resume may have failed (review S4). One that
 				// worked and ends later, also in its first turn, is an ordinary end.
 				if err := svc.resumeFailedTx(ctx, tx, r); err != nil {

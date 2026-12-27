@@ -22,6 +22,12 @@ real herdr-core under systemd or in containers.
   such gap and migrates forward.
 - **Central's migrations 0082 and 0083** (v0.1.30: the node capacity override, and node drain) add columns to `nodes`. They
   are forward-only like the others: an older central refuses the migrated database, so going back means a restore ([Rollback](#rollback)).
+- **Central's migration 0089** copies the table of runs, before central serves. That takes about a second at the size most
+  installations have; in tests with 100,000 runs it took 12 seconds on a normally loaded machine and 127 seconds on a
+  heavily loaded one. It needs free disk space in the data directory for a copy of the table, written twice (first to the
+  write-ahead log), on top of the pre-migration snapshot. With too little, central exits with
+  `not enough free disk space for migration 0089` and nothing is changed: free some space and start it again. It is
+  forward-only too.
 - **Never run an older binary on a newer schema.** It refuses to start with `database schema is newer than this binary`.
   Do not work around this.
 - **The KEK does not change during an upgrade.** Keep it available. Snapshots and backups are useless without it.

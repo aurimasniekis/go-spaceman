@@ -782,6 +782,7 @@ func (q *Queries) ListDueUsageLimits(ctx context.Context, resetsAt sql.NullInt64
 const listFailureRetryCandidates = `-- name: ListFailureRetryCandidates :many
 SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked FROM runs WHERE failure IN ('overloaded', 'server_error') AND failure_at IS NOT NULL
   AND failure_retries < CAST(?1 AS INTEGER) AND limit_kind = '' AND desired = 'running' AND observed = 'running'
+  AND kind <> 'inquiry'
 ORDER BY failure_at, id LIMIT ?2
 `
 
@@ -1595,7 +1596,7 @@ func (q *Queries) ListTaskLimitWaits(ctx context.Context, taskID string) ([]Limi
 const listUncontinuedRuns = `-- name: ListUncontinuedRuns :many
 SELECT r.id, r.space_id, r.node_id, r.generation, r.kind, r.role, r.harness, r.instance_id, r.session_id, r.desired, r.observed, r.terminal_id, r.core_id, r.identity, r.pid, r.exit_code, r.end_reason, r.error, r.status, r.status_kind, r.turn, r.adopted, r.launch_json, r.manifest_json, r.version, r.created_at, r.created_by, r.started_at, r.ended_at, r.observed_at, r.updated_at, r.recording_deleted_at, r.terminal_cols, r.terminal_rows, r.harness_version, r.harness_requested, r.harness_fallback, r.limit_kind, r.limit_resets_at, r.limit_since, r.failure, r.failure_at, r.failure_since, r.failure_retries, r.turn_ended_at, r.account_refused, r.worked FROM runs r
 WHERE r.observed IN ('starting', 'running', 'stopping') AND r.observed = 'running' AND r.desired = 'running'
-  AND r.limit_kind = ''
+  AND r.limit_kind = '' AND r.kind <> 'inquiry'
   AND (r.status = 'error' OR (r.status = 'blocked' AND r.status_kind = 'auth')
     OR (r.kind <> 'control' AND r.status IN ('idle', 'done') AND r.failure IN ('overloaded', 'server_error') AND r.failure_at IS NULL))
   AND (CAST(?1 AS TEXT) = '' OR r.id = CAST(?1 AS TEXT))

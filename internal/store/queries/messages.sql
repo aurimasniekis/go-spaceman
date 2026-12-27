@@ -77,9 +77,10 @@ WHERE id = sqlc.arg(id) AND space_id = sqlc.arg(space_id) AND state IN ('pending
 -- with an API error (error: it is at its prompt, ADR-0128). A run waiting for
 -- its usage limit to reset (limit_kind set) is no candidate: a notice would start a turn that fails at once. Its items
 -- wait for the clear (ADR-0079 decision 3).
+-- An inquiry run is never noticed (ADR-0130).
 -- name: ListNoticeCandidates :many
 SELECT id, space_id, kind, role, instance_id, harness, status, status_kind, turn, coalesce(started_at, created_at) AS since FROM runs
-WHERE desired = 'running' AND observed = 'running' AND limit_kind = ''
+WHERE desired = 'running' AND observed = 'running' AND limit_kind = '' AND kind <> 'inquiry'
   AND (status IN ('idle', 'done') OR (status = 'working' AND status_kind = 'background')
     OR (status IN ('working', 'error') AND status_kind = '' AND harness = 'claude-code'));
 

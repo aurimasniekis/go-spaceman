@@ -20,6 +20,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/changefeed"
 	"github.com/aurimasniekis/go-spaceman/internal/clock"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
+	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 )
@@ -245,6 +246,17 @@ func (svc *Service) Send(ctx context.Context, actor audit.Actor, spaceID string,
 			r, err := tx.Q.GetRun(ctx, toID)
 			if err != nil || r.SpaceID != spaceID {
 				return apperr.New(apperr.CodeInvalid, "run %q is not a run of this space", toID)
+			}
+			if r.Kind == proto.KindInquiry {
+				return apperr.New(apperr.CodeForbidden, "run %q is an inquiry run, which takes no messages", toID)
+			}
+		}
+		if toKind == "role" && toID == proto.RoleInquiry {
+			// The name is reserved for inquiry runs (ADR-0130); a space that had a role of this name keeps using it.
+			if _, err := tx.Q.GetSpaceRole(ctx, db.GetSpaceRoleParams{SpaceID: spaceID, Name: toID}); errors.Is(err, sql.ErrNoRows) {
+				return apperr.New(apperr.CodeForbidden, "inquiry runs take no messages")
+			} else if err != nil {
+				return err
 			}
 		}
 		var orig db.Message

@@ -131,6 +131,9 @@ func Tools(fl *fleet.Service, q *queue.Service, roles RoleLister) func(r *agentt
 				if run.Kind == agenttools.KindControl {
 					return nil, apperr.New(apperr.CodeForbidden, "control runs are stopped by operators")
 				}
+				if run.Kind == agenttools.KindInquiry {
+					return nil, apperr.New(apperr.CodeForbidden, "inquiry runs are stopped by operators")
+				}
 				stopped, err := fl.StopRun(ctx, actor(p), in.RunID, in.Mode, in.Reason)
 				if err != nil {
 					return nil, err

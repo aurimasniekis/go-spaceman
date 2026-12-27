@@ -67,7 +67,7 @@ func TestUsageAndTranscript(t *testing.T) {
 	if len(u.Models) != 1 || *u.Models[0].Output != 7 || u.Source != proto.UsageClaudeTranscript || u.Estimate == nil || u.Estimate.USD != 0.002 {
 		t.Fatalf("claude usage: %+v", u)
 	}
-	f, _, err := e.c.Usage.OpenTranscript(ctx, sp.ID, cl.ID)
+	f, _, err := e.c.Usage.OpenTranscript(ctx, sp.ID, cl.ID, anyKind)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,3 +121,6 @@ func TestUsageAndTranscript(t *testing.T) {
 		t.Fatalf("usage after the recording was deleted: %+v %v", u, err)
 	}
 }
+
+// anyKind lets OpenTranscript open a run of every kind.
+func anyKind(string) bool { return true }

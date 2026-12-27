@@ -54,6 +54,22 @@ func RenameCommandKey(renameID string) string { return "role-rename:" + renameID
 // names no role, so a role is never renamed to it.
 const crossSpaceRequester = "cross-space"
 
+// errInquiryRole refuses proto.RoleInquiry as the name of a space role.
+const errInquiryRole = "is reserved for inquiry runs"
+
+// InquiryRoleFree returns an error while the space has a role named proto.RoleInquiry, made before the name was reserved
+// (ADR-0130). Such a role keeps working, but inquiries can't be turned on in the space until it is renamed or deleted:
+// its grants, pool and memory go by that name.
+func InquiryRoleFree(ctx context.Context, q *db.Queries, spaceID string) error {
+	_, err := q.GetSpaceRole(ctx, db.GetSpaceRoleParams{SpaceID: spaceID, Name: proto.RoleInquiry})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return apperr.New(apperr.CodePrecondition, "the space has a role named %q, a name reserved for inquiry runs; rename or delete that role first", proto.RoleInquiry)
+}
+
 // maxRenameHops bounds following a chain of renames (a→b→c…); a longer chain resolves to the name unchanged.
 const maxRenameHops = 16
 
@@ -170,6 +186,8 @@ func (svc *Service) RenameSpaceRole(ctx context.Context, actor audit.Actor, spac
 		v.Add("new_name", "must be a lowercase role name, e.g. implementor-backend")
 	} else if to == crossSpaceRequester {
 		v.Add("new_name", "is reserved: knowledge-base requests from other spaces carry it")
+	} else if to == proto.RoleInquiry {
+		v.Add("new_name", errInquiryRole)
 	} else if from == to {
 		v.Add("new_name", "is the role's current name")
 	}

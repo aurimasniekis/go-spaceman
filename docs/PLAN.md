@@ -227,6 +227,8 @@ missing fails closed:
   API token, an agent, MCP or Telegram (SM-INQ-015). With a test.
 - INQ-4: no dream takes an inquiry run as evidence, decided by run kind on the node, also with transcript roles `*`; the
   run's configuration folder is not where other instances have theirs (SM-INQ-019). With a test.
+- INQ-5: the node sends fixed texts as the `error` of an inquiry run, never program output: the text is shown in run
+  reads, which need no `inquiry:review` (from the review of INQ-4).
 - INQ-6: limit the work of one search (files, bytes, time) and report a search that was cut short; each search masks
   every readable file, up to 80 times per inquiry.
 - INQ-6: say what a line longer than the 40,000-character result limit gives.
@@ -234,6 +236,10 @@ missing fails closed:
 - INQ-7: links in an answer are `https` only; no `spaceman://` references.
 - INQ-7: say which formal errors the model hears before a result is recorded (too long, image, HTML, link host).
 - INQ-7: the scanner reuses INQ-6's secret patterns and writes no second set.
+- INQ-8: the space's `max_tool_calls_per_run` doesn't count for inquiry runs; only their own limit applies (decided
+  2026-12-27). Until then a low value would end an inquiry below its 80 reads.
+- INQ-8: the look-up for an inquiry run at every launch reads all of `ix_runs_inquiry` (about 9 ms with 50,000 inquiry
+  runs); revisit it if inquiry runs are kept without limit.
 - INQ-8, INQ-10: end-to-end attack tests: a search oracle, a key read from its second line, an encoded answer, forced
   holds.
 - INQ-9: say whether an asker can list its inquiries; if so, its own only, without text after 30 days.
@@ -246,7 +252,7 @@ missing fails closed:
 | INQ-1 | Prove the tool lock of the launch | SM-INQ-006, SM-INQ-007, SM-INQ-009 | done: probe and contract (real CLI, fake API); nothing checked with a real account |
 | INQ-2 | ADR-0130, SM-INQ-001…024, threats T-78…T-89, TRACEABILITY rows | SM-INQ-001…024 (design) | implemented (docs) |
 | INQ-3 | Data model and inquiry service | SM-INQ-001, SM-INQ-003, SM-INQ-017 | implemented and tested (simulated): storage and service with a fake launcher; nothing runs or exposes it yet |
-| INQ-4 | Run kind `inquiry`, closed by default, its transcript, recording, terminal and dreams included (hard) | SM-INQ-004, SM-INQ-005, SM-INQ-015, SM-INQ-019 | todo |
+| INQ-4 | Run kind `inquiry`, closed by default, its transcript, recording, terminal and dreams included (hard) | SM-INQ-004, SM-INQ-005, SM-INQ-015, SM-INQ-019 | implemented; central sends no agent such a launch and an agent refuses one until INQ-5, which also places the configuration folder |
 | INQ-5 | Locked launch on the node and the log check (hard) | SM-INQ-006, SM-INQ-007, SM-INQ-009, SM-INQ-019 | todo |
 | INQ-6 | Repository read tools, path policy, masking on the node and read records (hard) | SM-INQ-010…014 | todo |
 | INQ-7 | Question, answer and decline tools, scanner | SM-INQ-008, SM-INQ-012…014, SM-INQ-016 | todo |
@@ -610,6 +616,7 @@ missing fails closed:
 | 2026-12-27 | ADR-0129 joint branch | Management API and delivery throughput branches merged with operations. Why a source is off is a column of its own (`webhook_sources.disabled_reason`, in 0087: a development database that ran the earlier 0087 has to be recreated), which a space reads too; the restore notice counts the sources; an event that fails after its commit counts as delivered, one given up meanwhile keeps the subscription's error; a delivered event closes its open quarantine entry. | `feat/gitlab-operations` (into `main`) | `internal/events` `TestWebhookFailureAfterTheTargetEnded`, `TestWebhookFailureAfterTheTargetExpired`, `TestWebhookDeliveryClosesTheOpenEntry`, `TestWebhookAfterRestore`; CI on the PR |
 | 2026-12-27 | INQ-1, INQ-2 | Inquiries: the tool lock probed, then ADR-0130 (security-relevant), SM-INQ-001…024, threats T-78…T-89, K-20, and the contract corrected on when an answer counts and what a failed settings fetch does. Documents only after the probe. | `e1ac7faa`, `e2078042`, `6071a24c` (probe) | `make traceability`; probe: `TestRealClaudeInquiryToolLock` |
 | 2026-12-27 | INQ-3 | Inquiry data model and service: migration 0088, `internal/inquiries` against a fake launcher, and a restore turning inquiries off. Nothing exposes or runs it yet. | `fbd64191` | `go test` of `internal/inquiries`, `internal/backup`, `internal/store`; `make traceability` |
+| 2026-12-27 | INQ-4 | The run kind `inquiry`, closed by default: central refuses every tool but the six by the run's kind, launches by anything but the inquiry service, messages, input, takeover, restarts and tasks, and every launch into the instance or conversation of such a run; its limits and failures change no hold, wait, switch or budget; its output opens for a web session with the new `inquiry:review` only; no dream reads it. Migration 0089 rebuilds `runs` (forward-only; 100,000 runs with 6 KiB of JSON each took 12 s on a normally loaded machine and 127 s on a heavily loaded one, one measurement each, before central serves; refused when the disk has no room for the copy). Nothing starts such a run yet; no protocol change. | `feat/inquiries-run-kind` (into `main`) | `internal/store` `TestInquiryRunsMigration*`; `internal/agenttools` `TestInquiryRunsUseOnlyTheirTools`; `internal/app` `TestInquiryRunIsClosed`; `internal/fleet` `TestLaunchInquiry*`, `TestLaunchRunRefusesInquiries`, `TestLaunchRunNeverContinuesAnInquiry`, `TestInquiryRun*`; `internal/api` `TestInquiryRunOutputIsForReviewersOnTheWeb`; `internal/agent` `TestDreamReadsNoInquiryTranscript` |
 
 ## 4. Process deviations
 

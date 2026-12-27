@@ -18,6 +18,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 	"github.com/aurimasniekis/go-spaceman/internal/buildinfo"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/obs"
@@ -143,6 +144,12 @@ func (a *Agent) serveBridgeConn(ctx context.Context, c net.Conn) {
 	}
 }
 
+// inquiryMayCall reports whether the node passes on a call of an inquiry run: its six tools and its catalog, which central
+// checks again, and SpaceMan's own hooks, which are not the model's. Not the tools the node serves itself (ADR-0130).
+func inquiryMayCall(tool string) bool {
+	return proto.InquiryToolAllowed(tool) || tool == proto.ToolCatalog || tool == ToolHookStopFailure || tool == ToolStatusLine
+}
+
 func (a *Agent) bridgeCall(ctx context.Context, req bridgeRequest) bridgeResponse {
 	r, err := a.j.getRun(ctx, req.Run)
 	// A stopping agent's journal reads fail with its context: say so, not that the run is unauthenticated.
@@ -158,6 +165,9 @@ func (a *Agent) bridgeCall(ctx context.Context, req bridgeRequest) bridgeRespons
 	}
 	if ended(r.State) {
 		return bridgeResponse{Error: "run is not active"}
+	}
+	if r.Kind == proto.KindInquiry && !inquiryMayCall(req.Tool) {
+		return bridgeResponse{Error: "inquiry runs may not use this tool", Code: string(apperr.CodeForbidden)}
 	}
 	if callsCentral(req.Tool) && a.starting() {
 		return restartingResponse

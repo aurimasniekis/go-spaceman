@@ -34,6 +34,8 @@ const (
 	KindKB         = "kb"
 	KindDreamer    = "dreamer"
 	KindDiagnostic = "diagnostic"
+	// KindInquiry may use only proto.InquiryTools (ADR-0130). It is not in allKinds, and mayUse checks the names again.
+	KindInquiry = proto.KindInquiry
 )
 
 var (
@@ -105,8 +107,28 @@ func New(d Deps) *Registry {
 	return r
 }
 
-// Add registers a tool whose input is T (decoded strictly) for the given run kinds.
+// mayUse is the one check of a run kind against a tool. An inquiry run is held to the fixed list whatever the tool was
+// registered with (SM-INQ-004).
+func (t tool) mayUse(kind string) bool {
+	return slices.Contains(t.kinds, kind) && (kind != KindInquiry || proto.InquiryToolAllowed(t.info.Name))
+}
+
+// Names lists every registered tool, whichever kinds may use it.
+func (r *Registry) Names() []string {
+	out := make([]string, 0, len(r.tools))
+	for name := range r.tools {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Add registers a tool whose input is T (decoded strictly) for the given run kinds. Giving an inquiry run a tool outside
+// its fixed list is a programming error.
 func Add[T any](r *Registry, name, description string, kinds []string, readOnly bool, fn func(ctx context.Context, p *fleet.RunPrincipal, in T) (any, error)) {
+	if slices.Contains(kinds, KindInquiry) && !proto.InquiryToolAllowed(name) {
+		panic(fmt.Sprintf("agent tool %s: not a tool of inquiry runs (ADR-0130)", name))
+	}
 	sch, err := jsonschema.For[T](nil)
 	if err != nil {
 		panic(fmt.Sprintf("agent tool %s: schema: %v", name, err))
@@ -133,7 +155,7 @@ func Add[T any](r *Registry, name, description string, kinds []string, readOnly 
 func (r *Registry) Catalog(kind string) []proto.AgentTool {
 	out := []proto.AgentTool{}
 	for _, t := range r.tools {
-		if slices.Contains(t.kinds, kind) {
+		if t.mayUse(kind) {
 			out = append(out, t.info)
 		}
 	}
@@ -146,7 +168,7 @@ func (r *Registry) catalogFor(ctx context.Context, p *fleet.RunPrincipal) []prot
 	out := []proto.AgentTool{}
 	answers := map[string]bool{}
 	for _, t := range r.tools {
-		if !slices.Contains(t.kinds, p.Kind) {
+		if !t.mayUse(p.Kind) {
 			continue
 		}
 		if t.visible != nil {
@@ -171,25 +193,34 @@ func (r *Registry) catalogFor(ctx context.Context, p *fleet.RunPrincipal) []prot
 
 // Dispatch runs one call for an authenticated run (fleet.ToolDispatcher).
 func (r *Registry) Dispatch(ctx context.Context, p *fleet.RunPrincipal, name string, args json.RawMessage) (json.RawMessage, error) {
+	// An inquiry run is refused everything outside its list before anything else looks at the call: no upstream server
+	// is asked, nor told, that it exists (SM-INQ-004).
+	inquiry := p.Kind == KindInquiry
+	if inquiry && name != proto.ToolCatalog && !proto.InquiryToolAllowed(name) {
+		return nil, apperr.New(apperr.CodeForbidden, "%s runs may not use this tool", p.Kind)
+	}
 	if name == proto.ToolCatalog {
 		list := r.catalogFor(ctx, p)
-		if r.d.Upstream != nil {
+		if r.d.Upstream != nil && !inquiry {
 			list = append(list, r.d.Upstream.Catalog(ctx, p)...)
 		}
 		return json.Marshal(list)
 	}
-	if _, builtin := r.tools[name]; !builtin && r.d.Upstream != nil && r.d.Upstream.Owns(name) {
+	// Of an inquiry run only one of its six names, not registered, gets here: even then it is not looked for upstream.
+	if _, builtin := r.tools[name]; !builtin && !inquiry && r.d.Upstream != nil && r.d.Upstream.Owns(name) {
 		return r.d.Upstream.Call(ctx, p, name, args)
 	}
 	t, ok := r.tools[name]
 	if !ok {
 		return nil, apperr.New(apperr.CodeNotFound, "unknown tool %q", name)
 	}
-	if !slices.Contains(t.kinds, p.Kind) {
+	if !t.mayUse(p.Kind) {
 		return nil, apperr.New(apperr.CodeForbidden, "%s runs may not use %s", p.Kind, name)
 	}
 	var finish func(error)
-	if r.d.Gate != nil {
+	// No approval policy for an inquiry run: an approval would put the arguments, the answer included, into a human
+	// action. Its answers have their own scan and review.
+	if r.d.Gate != nil && !inquiry {
 		gated := args
 		if t.gateArgs != nil {
 			gated = t.gateArgs(args)

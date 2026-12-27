@@ -41,11 +41,12 @@ INSERT INTO run_tool_calls (run_id, space_id, calls, refused, updated_at) VALUES
 ON CONFLICT (run_id) DO UPDATE SET calls = run_tool_calls.calls + excluded.calls, refused = run_tool_calls.refused + excluded.refused,
   updated_at = excluded.updated_at;
 
+-- Usage that counts for the space's 24-hour budget: inquiry runs have their own allowance (ADR-0130).
 -- name: ListSpaceUsageSince :many
 SELECT r.id AS run_id, r.created_at, COALESCE(u.source, '') AS source, COALESCE(u.models_json, '[]') AS models_json,
   COALESCE(u.estimate_json, '') AS estimate_json
 FROM runs r LEFT JOIN run_usage u ON u.run_id = r.id
-WHERE r.space_id = ? AND r.created_at >= ?;
+WHERE r.space_id = ? AND r.created_at >= ? AND r.kind <> 'inquiry';
 
 -- name: InsertBudgetNotice :exec
 INSERT INTO budget_notices (id, space_id, scope, run_id, budget, level, used, limit_value, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
