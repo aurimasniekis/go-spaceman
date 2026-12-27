@@ -3104,6 +3104,12 @@
   above for `ci`. `internal/approvals` is on the floor's list, so `scripts/store-tests.sh` now runs it explicitly at
   1 s and strict, and the store-tests job keeps that check. The release gate's coverage step stays at 1 s. Local limits
   don't change.
+- **Update, 2026-12-27, every store package at 1 s without the race detector (not security-relevant):** review of the
+  update above found that the other store-backed packages on the floor's list had lost their 1 s check in `ci`.
+  `scripts/store-tests.sh` now runs every package whose tests use `storetest`, so `ci`'s store-tests job holds all of
+  them to 1 s and strict; this supersedes "is not on that list" and the explicit `internal/approvals` entry above. The
+  release gate's coverage step now sets `SM_TEST_TX_MAX=3s`, as `ci`'s does; the release gate has no store-tests job,
+  so the 1 s check is `ci`'s on `main`. Local limits don't change.
 
 ### ADR-0063 — SpaceMan admin MCP: SpaceMan's own API as an MCP server for a space's runs, through a secretless internal token (security-relevant change)
 - **Status:** **Accepted**, 2026-11-08 (proposed 2026-11-07). The operator's decisions are recorded with the design;

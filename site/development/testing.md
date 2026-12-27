@@ -21,7 +21,7 @@ Go (the version in `go.mod`), Node.js 24, pnpm, and for the end-to-end and real 
 
 | Workflow | When | What |
 |---|---|---|
-| `ci` | every pull request and push to `main` | lint, vet, sqlc drift, analyzer tests and traceability; race tests; the coverage floor; the store-backed packages outside it, without the race detector (`make test-store`); the login timing comparison (`make test-login-timing`, on its own runner); the web checks and API drift; `make site-verify`; govulncheck and gitleaks |
+| `ci` | every pull request and push to `main` | lint, vet, sqlc drift, analyzer tests and traceability; race tests; the coverage floor; every store-backed package without the race detector (`make test-store`); the login timing comparison (`make test-login-timing`, on its own runner); the web checks and API drift; `make site-verify`; govulncheck and gitleaks |
 | `ci` | pull requests that change `site/`, `docs/`, `web/`, `api/`, `CHANGELOG.md`, the `Makefile`, `ci.yaml` or `scripts/site-affected.sh` (the rule lives in that script), and every push to `main` | the site's axe audit (`make site-a11y`, two shards) |
 | `ci` | nightly | all of the above with the full audit, every fuzz target for 10 minutes, the browser journey (`make e2e`), and the deploy smoke scripts with a real herdr-core |
 | `ci` | manual runs | the pull request jobs with the full audit, the browser journey and the deploy smoke scripts with a real herdr-core (no fuzzing) |
@@ -32,11 +32,11 @@ the value of `SM_TEST_TX_MAX`. Time spent waiting for the writer and retrying a 
 (ADR-0070). A test binary built with the race detector defaults to 500 ms instead, as `make race` already
 sets, because the detector slows SQLite several-fold. Without the race detector, the 100 ms limit applies to
 `make test`, `make coverage` and a bare `go test`; `make check-fast` sets `SM_TEST_TX_MAX=500ms`. GitHub's hosted
-runners are slower, so the race steps and the coverage step in `ci` use 3 s, `ci`'s store-tests job and the
-coverage step in `release` use 1 s, the login-timing jobs in `ci` and `release` 500 ms (their store setup holds the lock longer than the timing check needs),
-and the fuzz jobs 250 ms (ADR-0062). The coverage floor runs only its own packages, so `make test-store` runs every
-other package whose tests use `storetest` without the race detector, and `internal/approvals` too (the floor runs it at
-3 s on `ci`, this job at 1 s); it computes the list (`scripts/store-tests.sh`).
+runners are slower, so the race steps and the coverage steps in `ci` and `release` use 3 s, `ci`'s store-tests job
+1 s, the login-timing jobs in `ci` and `release` 500 ms (their store setup holds the lock longer than the timing check
+needs), and the fuzz jobs 250 ms (ADR-0062). `make test-store` runs every package whose tests use `storetest` without
+the race detector, so that each of them meets the 1 s limit in `ci`; it computes the list (`scripts/store-tests.sh`).
+`release` has no such job.
 On a machine whose one-minute load average is over its CPU count (read from `/proc/loadavg`), a hold that exceeds the
 bound is compared with the bound times 1 plus that ratio, up to 8 times, whether the bound is the default or an
 `SM_TEST_TX_MAX` value. An idle machine, a system without `/proc/loadavg` and `SM_TEST_TX_STRICT=1` keep the bound as it
@@ -105,7 +105,7 @@ goes down skips the artifact upload.
 
 ### When a release gate fails
 
-- **`write transaction "…" held the write lock for … (> 1s or > 3s, Hallpass HP-DB-004)` in a coverage or store-tests step:** rerun the failed job once
+- **`write transaction "…" held the write lock for … (> 3s, Hallpass HP-DB-004)` in a race or coverage step:** rerun the failed job once
   (`gh run rerun <run-id> --failed`). Hosted runners have noisy neighbours. If it fails again, or the same transaction
   shows up in several runs, treat it as a regression: run `make coverage` locally, where the limit is 100 ms, and move
   the slow work out of the transaction. Don't raise `SM_TEST_TX_MAX` to get a release through.
