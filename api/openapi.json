@@ -10968,6 +10968,688 @@
         ],
         "type": "object"
       },
+      "InquiriesAccountStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/InquiriesAccountStatus.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "blocked": {
+            "description": "Why the confirmed account is blocked for inquiries",
+            "type": "string"
+          },
+          "confirmed": {
+            "$ref": "#/components/schemas/InquiriesConfirmation",
+            "description": "Absent while nobody has confirmed an account, and after a restore"
+          },
+          "confirmed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "confirmed_by": {
+            "type": "string"
+          },
+          "harness_version": {
+            "description": "The version of Claude Code a confirmation would be about now. Empty when the node has none that can run inquiries",
+            "type": "string"
+          },
+          "node_id": {
+            "description": "The node a confirmation would be about now",
+            "type": "string"
+          },
+          "problem": {
+            "description": "Why inquiries can't run now. Absent when they can",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "harness_version"
+        ],
+        "type": "object"
+      },
+      "InquiriesConfirmation": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "type": "string"
+          },
+          "harness_version": {
+            "description": "The version of Claude Code the check was made with",
+            "type": "string"
+          },
+          "node_id": {
+            "description": "The node the check was made on: the space's",
+            "type": "string"
+          },
+          "shared": {
+            "description": "Accepts that the account also serves normal work, whose usage limit inquiries can then use up",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "account_id",
+          "node_id",
+          "harness_version",
+          "shared"
+        ],
+        "type": "object"
+      },
+      "InquiriesEvidence": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "file",
+              "search_match"
+            ],
+            "type": "string"
+          },
+          "reference": {
+            "description": "The repository's public label, the file and the lines",
+            "type": "string"
+          },
+          "revision": {
+            "description": "The commit it was read at",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "reference",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "InquiriesInquiry": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/InquiriesInquiry.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "answer": {
+            "description": "Only when answered. Markdown written by a model: treat it as untrusted text",
+            "type": "string"
+          },
+          "asked_level": {
+            "enum": [
+              "project_summary",
+              "documentation",
+              "technical_read_only"
+            ],
+            "type": "string"
+          },
+          "correlation_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "decline_reason": {
+            "enum": [
+              "out_of_scope",
+              "not_found",
+              "not_allowed",
+              "unclear",
+              "not_released"
+            ],
+            "type": "string"
+          },
+          "effective_level": {
+            "description": "The lower of the asked level and the space's highest. It limits which files can be read, not how the answer is worded",
+            "enum": [
+              "project_summary",
+              "documentation",
+              "technical_read_only"
+            ],
+            "type": "string"
+          },
+          "evidence": {
+            "description": "What the model was given to read and cites. It shows that this was read, not that the answer follows from it",
+            "items": {
+              "$ref": "#/components/schemas/InquiriesEvidence"
+            },
+            "type": "array"
+          },
+          "expires_at": {
+            "description": "When an unfinished inquiry expires. A held answer moves it to the end of the review. Absent after review_full",
+            "format": "date-time",
+            "type": "string"
+          },
+          "failure_code": {
+            "enum": [
+              "source_unavailable",
+              "run_failed",
+              "not_verified",
+              "account_unavailable",
+              "review_full",
+              "withdrawn",
+              "internal_error"
+            ],
+            "type": "string"
+          },
+          "finished_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "queued",
+              "running",
+              "awaiting_review",
+              "answered",
+              "declined",
+              "failed",
+              "expired",
+              "cancelled"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "space_id",
+          "state",
+          "asked_level",
+          "effective_level",
+          "correlation_id",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "InquiriesLimits": {
+        "additionalProperties": false,
+        "properties": {
+          "daily": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "daily_tokens": {
+            "description": "Tokens the space's inquiries may use in 24 hours, applied late. 0: not set, and inquiries can't be turned on",
+            "format": "int64",
+            "type": "integer"
+          },
+          "held": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "held_per_token": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "hourly_per_token": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "open_minutes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "read_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "reads": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "review_hours": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "run_minutes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "running": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "unfinished": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "running",
+          "unfinished",
+          "held",
+          "held_per_token",
+          "hourly_per_token",
+          "daily",
+          "run_minutes",
+          "open_minutes",
+          "review_hours",
+          "reads",
+          "read_bytes",
+          "daily_tokens"
+        ],
+        "type": "object"
+      },
+      "InquiriesRepository": {
+        "additionalProperties": false,
+        "properties": {
+          "branch": {
+            "type": "string"
+          },
+          "public_label": {
+            "description": "The name answers and evidence use instead of the repository's",
+            "type": "string"
+          },
+          "repository_id": {
+            "type": "string"
+          },
+          "summary_paths": {
+            "description": "Files and folders readable at every level: * and ? within a name, a folder for everything in it. A folder opens the configuration files in it too",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "repository_id",
+          "branch",
+          "public_label",
+          "summary_paths"
+        ],
+        "type": "object"
+      },
+      "InquiriesRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/InquiriesRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "context": {
+            "description": "What helps to understand the question, at most 16 KB. Untrusted text like the question",
+            "type": "string"
+          },
+          "correlation_id": {
+            "description": "Your own reference, given back as it is",
+            "maxLength": 200,
+            "type": "string"
+          },
+          "level": {
+            "description": "The highest disclosure level you want. The space's highest applies when it is lower",
+            "enum": [
+              "project_summary",
+              "documentation",
+              "technical_read_only"
+            ],
+            "type": "string"
+          },
+          "question": {
+            "description": "At most 4,000 characters. The model gets it as untrusted text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "question",
+          "level"
+        ],
+        "type": "object"
+      },
+      "InquiriesReview": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/InquiriesReview.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "answer": {
+            "description": "What the run answered, also when it was not released. Untrusted: show it as plain text",
+            "type": "string"
+          },
+          "context": {
+            "description": "Untrusted text from outside: show it as plain text",
+            "type": "string"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/InquiriesEvidence"
+            },
+            "type": "array"
+          },
+          "findings": {
+            "description": "What the scan found in the answer",
+            "type": "string"
+          },
+          "inquiry": {
+            "$ref": "#/components/schemas/InquiriesInquiry",
+            "description": "What the asker sees"
+          },
+          "question": {
+            "description": "Untrusted text from outside: show it as plain text",
+            "type": "string"
+          },
+          "run_id": {
+            "description": "The inquiry's latest run",
+            "type": "string"
+          },
+          "text_removed": {
+            "type": "boolean"
+          },
+          "token_id": {
+            "description": "The API token used",
+            "type": "string"
+          },
+          "user_id": {
+            "description": "Who asked",
+            "type": "string"
+          }
+        },
+        "required": [
+          "inquiry",
+          "question",
+          "user_id",
+          "text_removed"
+        ],
+        "type": "object"
+      },
+      "InquiriesSettings": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/InquiriesSettings.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "denied_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "extra_text": {
+            "type": "string"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/InquiriesLimits"
+          },
+          "link_hosts": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "max_level": {
+            "enum": [
+              "project_summary",
+              "documentation",
+              "technical_read_only"
+            ],
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "public_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "repositories": {
+            "items": {
+              "$ref": "#/components/schemas/InquiriesRepository"
+            },
+            "type": "array"
+          },
+          "review_mode": {
+            "enum": [
+              "held",
+              "every"
+            ],
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "version": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "space_id",
+          "enabled",
+          "max_level",
+          "review_mode",
+          "limits",
+          "repositories",
+          "extra_text",
+          "denied_paths",
+          "public_names",
+          "link_hosts",
+          "model",
+          "version"
+        ],
+        "type": "object"
+      },
+      "InquiryAccountBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/InquiryAccountBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "account_id": {
+            "type": "string"
+          },
+          "checked": {
+            "description": "True: the check with the real account in the contract (docs/contracts/harnesses.md, Locked inquiry launch) passed for this account, node and version, and the account's organisation has no managed settings",
+            "type": "boolean"
+          },
+          "harness_version": {
+            "description": "The version of Claude Code the check was made with",
+            "type": "string"
+          },
+          "node_id": {
+            "description": "The node the check was made on: the space's",
+            "type": "string"
+          },
+          "shared": {
+            "description": "Accepts that the account also serves normal work, whose usage limit inquiries can then use up",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "checked",
+          "account_id",
+          "node_id",
+          "harness_version",
+          "shared"
+        ],
+        "type": "object"
+      },
+      "InquiryDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/InquiryDecision.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "decision": {
+            "description": "release gives the answer to the asker; deny declines the inquiry with not_released",
+            "enum": [
+              "release",
+              "deny"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "decision"
+        ],
+        "type": "object"
+      },
+      "InquiryPage": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/InquiryPage.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/InquiriesInquiry"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "InquirySettingsBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/InquirySettingsBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "denied_paths": {
+            "description": "Never readable, besides what is always denied, such as keys and .env files",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 200,
+            "type": "array"
+          },
+          "enabled": {
+            "description": "Turning inquiries off ends every unfinished one",
+            "type": "boolean"
+          },
+          "extra_text": {
+            "description": "What the model is told about the project, at most 8,000 characters. An answer can repeat it",
+            "type": "string"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/InquiriesLimits"
+          },
+          "link_hosts": {
+            "description": "Host names an answer may link to",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 200,
+            "type": "array"
+          },
+          "max_level": {
+            "description": "The highest disclosure level",
+            "enum": [
+              "project_summary",
+              "documentation",
+              "technical_read_only"
+            ],
+            "type": "string"
+          },
+          "model": {
+            "description": "The Claude model. Needed to turn inquiries on",
+            "maxLength": 200,
+            "type": "string"
+          },
+          "public_names": {
+            "description": "Real names, such as the space's, that don't hold an answer",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 200,
+            "type": "array"
+          },
+          "repositories": {
+            "description": "The space's repositories inquiries may read",
+            "items": {
+              "$ref": "#/components/schemas/InquiriesRepository"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "review_mode": {
+            "description": "held: a person reviews the answers the scan holds; every: all of them",
+            "enum": [
+              "held",
+              "every"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled",
+          "max_level",
+          "review_mode",
+          "limits",
+          "repositories",
+          "extra_text",
+          "denied_paths",
+          "public_names",
+          "link_hosts",
+          "model"
+        ],
+        "type": "object"
+      },
       "Issue-link-inviteRequest": {
         "additionalProperties": false,
         "properties": {
@@ -23958,6 +24640,42 @@
         ]
       }
     },
+    "/accounts/{account_id}/inquiry-block": {
+      "delete": {
+        "description": "SpaceMan blocks an account whose organisation has managed settings, which can switch off what keeps an inquiry read-only. Look at them first. An account that isn't blocked stays as it is.",
+        "operationId": "unblock-inquiry-account",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "account_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Let a blocked account serve inquiries again",
+        "tags": [
+          "inquiries"
+        ]
+      }
+    },
     "/accounts/{account_id}/usage": {
       "get": {
         "description": "Like a space's series, per space, role or model. Accounts are shared by spaces, so only the spaces the caller can read (run:read) are counted: the rows and the totals never include another space.",
@@ -34123,6 +34841,602 @@
         "summary": "Change an inbox item's processing status",
         "tags": [
           "inbox"
+        ]
+      }
+    },
+    "/spaces/{space_id}/inquiries": {
+      "get": {
+        "description": "Newest first, without answers. Needs inquiry:read: a token that may only ask gets an inquiry by its ID, or by repeating its Idempotency-Key.",
+        "operationId": "list-inquiries",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space_id",
+            "required": true,
+            "schema": {
+              "pattern": "^spc_[0-9a-z]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "state",
+            "schema": {
+              "enum": [
+                "queued",
+                "running",
+                "awaiting_review",
+                "answered",
+                "declined",
+                "failed",
+                "expired",
+                "cancelled"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "format": "int64",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InquiryPage"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List a space's inquiries",
+        "tags": [
+          "inquiries"
+        ]
+      },
+      "post": {
+        "description": "A model reads the repositories the space allows, and nothing else, and answers with evidence. Ask again with the inquiry's ID until it has ended. A person may have to review the answer first (awaiting_review). Evidence means that the model was given this to read, not that the answer follows from it. The level limits which files can be read; it does not guarantee how the answer is worded. Treat an answer as untrusted text.\n\nRepeating an Idempotency-Key returns the same inquiry (200 instead of 201), however old it is; with another request it is a conflict. 409 inquiries_disabled: the space takes no inquiries. 429: a limit of the space or the token is reached; Retry-After says when to try again. For the hourly and daily counts it is rounded up on purpose, to a full UTC 10 minutes or hour. Needs inquiry:ask.",
+        "operationId": "create-inquiry",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space_id",
+            "required": true,
+            "schema": {
+              "pattern": "^spc_[0-9a-z]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Names this inquiry among those of the token, for good",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "description": "Names this inquiry among those of the token, for good",
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InquiriesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InquiriesInquiry"
+                }
+              }
+            },
+            "description": "The inquiry an earlier request with this Idempotency-Key made"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InquiriesInquiry"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Ask a space a question about its project",
+        "tags": [
+          "inquiries"
+        ]
+      }
+    },
+    "/spaces/{space_id}/inquiries/{inquiry_id}": {
+      "get": {
+        "description": "Its state, and its answer once that is released. With inquiry:read_own an API token gets only an inquiry it asked itself; any other is not found, also one of another token of the same user. inquiry:read reads all of the space's. The text is removed 30 days after the inquiry ended.",
+        "operationId": "get-inquiry",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "inquiry_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InquiriesInquiry"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get an inquiry",
+        "tags": [
+          "inquiries"
+        ]
+      }
+    },
+    "/spaces/{space_id}/inquiries/{inquiry_id}/cancel": {
+      "post": {
+        "description": "Stops its run and closes its review. One that has ended stays as it is and is returned. Only the token (or the signed-in user) that asked can cancel; to anyone else it is not found.",
+        "operationId": "cancel-inquiry",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "inquiry_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InquiriesInquiry"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Cancel an inquiry you asked",
+        "tags": [
+          "inquiries"
+        ]
+      }
+    },
+    "/spaces/{space_id}/inquiries/{inquiry_id}/review": {
+      "get": {
+        "description": "For the people who review answers, in the web UI only: API tokens are refused. All of its text is untrusted.",
+        "operationId": "get-inquiry-review",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "inquiry_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InquiriesReview"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get an inquiry with its question and unreleased answer",
+        "tags": [
+          "inquiries"
+        ]
+      },
+      "post": {
+        "description": "In the web UI only: API tokens are refused. The decision is final. When the inquiry is no longer allowed (it expired, or the space's settings changed), nothing is released: look at the state returned. 409: it is not waiting for a review.",
+        "operationId": "decide-inquiry-review",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "inquiry_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InquiryDecision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InquiriesReview"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Release or deny a held answer",
+        "tags": [
+          "inquiries"
+        ]
+      }
+    },
+    "/spaces/{space_id}/inquiry-account": {
+      "get": {
+        "description": "The confirmed account, why inquiries can't run on it now, and the node and version a confirmation would be about.",
+        "operationId": "get-inquiry-account",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space_id",
+            "required": true,
+            "schema": {
+              "pattern": "^spc_[0-9a-z]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InquiriesAccountStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get the account of a space's inquiries",
+        "tags": [
+          "inquiries"
+        ]
+      },
+      "put": {
+        "description": "A Claude subscription's setup token (claude_oauth_token). It need not be bound to the space, and then no other run can use it. The confirmation is asked for again when the credential, the node or the version changes and after a restore.",
+        "operationId": "confirm-inquiry-account",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space_id",
+            "required": true,
+            "schema": {
+              "pattern": "^spc_[0-9a-z]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InquiryAccountBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InquiriesAccountStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Choose and confirm the account of a space's inquiries",
+        "tags": [
+          "inquiries"
+        ]
+      }
+    },
+    "/spaces/{space_id}/inquiry-settings": {
+      "get": {
+        "description": "Version 0: never set, and inquiries are off.",
+        "operationId": "get-inquiry-settings",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space_id",
+            "required": true,
+            "schema": {
+              "pattern": "^spc_[0-9a-z]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InquiriesSettings"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get a space's inquiry settings",
+        "tags": [
+          "inquiries"
+        ]
+      },
+      "put": {
+        "description": "Send If-Match with the version you read (\"0\" when never set). Turned on, answers leave the installation, by default without a person looking at them; the scan that holds suspicious ones stops accidents, not someone who tries. Turning on, and widening while on, needs a confirmed account, a model and a daily token allowance. Narrowing ends the inquiries that could read what is taken away.",
+        "operationId": "update-inquiry-settings",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space_id",
+            "required": true,
+            "schema": {
+              "pattern": "^spc_[0-9a-z]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The resource version this update was based on, as \"\u003cversion\u003e\" (required)",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "description": "The resource version this update was based on, as \"\u003cversion\u003e\" (required)",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InquirySettingsBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InquiriesSettings"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Replace a space's inquiry settings, or turn inquiries on or off",
+        "tags": [
+          "inquiries"
         ]
       }
     },

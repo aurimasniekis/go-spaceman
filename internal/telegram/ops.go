@@ -334,6 +334,19 @@ var Ops = map[string]api.TelegramClass{
 	"get-space-webhook-source":      api.TelegramExcluded,
 	"list-space-webhook-deliveries": api.TelegramExcluded,
 
+	// Read-only inquiries (ADR-0130): asked over the API, set up and reviewed in the web UI, never from a chat.
+	"create-inquiry":          api.TelegramExcluded,
+	"cancel-inquiry":          api.TelegramExcluded,
+	"get-inquiry":             api.TelegramExcluded,
+	"list-inquiries":          api.TelegramExcluded,
+	"get-inquiry-review":      api.TelegramExcluded,
+	"decide-inquiry-review":   api.TelegramExcluded,
+	"get-inquiry-settings":    api.TelegramExcluded,
+	"update-inquiry-settings": api.TelegramExcluded,
+	"get-inquiry-account":     api.TelegramExcluded,
+	"confirm-inquiry-account": api.TelegramExcluded,
+	"unblock-inquiry-account": api.TelegramExcluded,
+
 	// Fleet-scope grants (ADR-0106): installation administration with step-up, never from a chat.
 	"list-event-fleet-scope-grants":  api.TelegramExcluded,
 	"get-event-fleet-scope-grant":    api.TelegramExcluded,

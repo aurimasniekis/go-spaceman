@@ -312,7 +312,7 @@ func TestOwnRulesFilter(t *testing.T) {
 	t.Parallel()
 	d := app.SpecDeps()
 	want := map[string]authz.Permission{"list-inbox": authz.InboxReadOwn, "get-inbox-item": authz.InboxReadOwn,
-		"list-tasks": authz.QueueReadOwn, "get-task": authz.QueueReadOwn, "set-inbox-status": authz.InboxReadOwn}
+		"list-tasks": authz.QueueReadOwn, "get-task": authz.QueueReadOwn, "set-inbox-status": authz.InboxReadOwn, "get-inquiry": authz.InquiryReadOwn}
 	seen := map[string]bool{}
 	for _, op := range specOps(t, d) {
 		r, _ := d.RuleFor(op.OperationID)

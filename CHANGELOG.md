@@ -83,10 +83,20 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   folders and an exact environment. They also have the tools with which such a run lists, reads and searches a space's
   allowed repositories: at one commit, fetched before its program starts, within the level and the denied paths, with
   likely secrets masked and every read recorded by central first. None of it was tried with a real account.
-- **Central can run read-only inquiries, which nobody can ask yet (security-relevant, ADR-0130).** It starts them, limits
-  them, takes only answers without images, HTML and unlisted links, holds an answer that shows a likely secret, address,
-  internal name or path, and blocks an account whose organisation has settings of its own. There is no API or page for
-  it: nobody can ask, turn inquiries on or confirm the account they need. The role name `inquiry` can't be given an
+- **A space can be asked read-only questions from outside (security-relevant, ADR-0130).** A token narrowed to
+  `inquiry:ask` and `inquiry:read_own` asks with `POST /spaces/{space_id}/inquiries` (`Idempotency-Key` required) or
+  `spaceman inquiry ask`, and gets back only what it asked. A run without a shell, file or network tool reads the
+  repositories the space allows and answers with evidence, which means "this was read". Central limits questions, takes only answers
+  without images, HTML and unlisted links, and blocks an account whose organisation has settings of its own.
+  **Off by default:** only an installation administrator turns it on, per space, after confirming the account that pays for it;
+  the check with a real account that this confirms has not been done by the project. **Answers leave the installation without
+  a person looking at them,** unless they show a likely secret, address, internal name or path, or the space reviews every answer. That scan
+  stops accidents, not someone who tries.
+- **People review held answers (ADR-0130).** A held answer opens a human action without its text. It is read, and released or
+  denied, only in a web session with `inquiry:review`, for now over the API: there is no page yet. API tokens, agents, the
+  SpaceMan MCP and Telegram can't. New permissions: `inquiry:ask`, `inquiry:read` and `inquiry:review` (operators and admins),
+  `inquiry:read_own` (viewers too) and `inquiry:configure` (installation administrators). An operator token that isn't
+  narrowed can therefore ask as soon as a space has inquiries turned on. The role name `inquiry` can't be given an
   account pool any more, unless the space has such a role. Migration 0095 adds a table, three columns and indexes.
 
 ### Changed

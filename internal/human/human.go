@@ -249,6 +249,23 @@ const (
 	MaxAttachments = 20
 )
 
+// Finalizer runs inside the transaction that finalizes an action. An error undoes the finalization. It is told of every
+// action and leaves alone what isn't its own.
+type Finalizer func(ctx context.Context, tx *store.Tx, r db.HumanAction, status, outcome string, actor audit.Actor) error
+
+// OnFinalized adds a finalizer (enforced approvals and inquiry reviews record the decision). They run in the order
+// added; call it only while central is being built.
+func (svc *Service) OnFinalized(f Finalizer) { svc.finalizers = append(svc.finalizers, f) }
+
+// InquiryReviewPrefix starts the dedup key of the action that asks for the review of an inquiry's answer.
+const InquiryReviewPrefix = "inquiry-review:"
+
+// DecidedElsewhere reports whether an approval with this dedup key belongs to a service that enforces the decision, so
+// that it is never taken for an advisory one.
+func DecidedElsewhere(dedupKey string) bool {
+	return strings.HasPrefix(dedupKey, "approval:") || strings.HasPrefix(dedupKey, InquiryReviewPrefix)
+}
+
 // Service manages human actions.
 type Service struct {
 	s       *store.Store
@@ -260,9 +277,8 @@ type Service struct {
 	// Log receives the deadline loop's warnings and counts (never action content).
 	Log *slog.Logger
 	// wake kicks the deadline loop (Run).
-	wake chan struct{}
-	// OnFinalized is called inside the transaction that finalizes an action (enforced approvals record the decision).
-	OnFinalized func(ctx context.Context, tx *store.Tx, r db.HumanAction, status, outcome string, actor audit.Actor) error
+	wake       chan struct{}
+	finalizers []Finalizer
 	// Outbox records lifecycle events (safe metadata only) for publication to Pulse (SM-OBS-004, SM-HUI-007). Nil:
 	// nothing is published.
 	Outbox *outbox.Outbox
@@ -459,6 +475,7 @@ var reservedDedupPrefixes = []string{
 	"account-failure:",  // control: the people notice of an account the provider refused (ADR-0111)
 	"control-limited:",  // control watchdog: control stays at a usage limit past its known reset
 	"inquiry-account:",  // inquiries: the people notice of a blocked account or one whose settings can't be fetched (ADR-0130)
+	InquiryReviewPrefix, // inquiries: the review of a held answer (ADR-0130)
 }
 
 // ReservedDedup reports whether key is in a namespace only SpaceMan's own services may use.
@@ -475,6 +492,35 @@ func ReservedDedup(key string) bool {
 // (created=false). A blocking action on a task records a task blocker in the same transaction; informational messages
 // never block (SM-HUM-008/010).
 func (svc *Service) Create(ctx context.Context, actor audit.Actor, spaceID string, in CreateInput) (*Action, bool, error) {
+	req, err := svc.validateCreate(&in)
+	if err != nil {
+		return nil, false, err
+	}
+	var id string
+	created := false
+	err = svc.s.W().TxNamed(ctx, "human.create", func(tx *store.Tx) error {
+		var err error
+		id, created, err = svc.createTx(ctx, tx, actor, spaceID, in, req)
+		return err
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	a, err := svc.Get(ctx, spaceID, id)
+	return a, created, err
+}
+
+// CreateTx is Create inside the caller's transaction. It returns the action's ID.
+func (svc *Service) CreateTx(ctx context.Context, tx *store.Tx, actor audit.Actor, spaceID string, in CreateInput) (string, bool, error) {
+	req, err := svc.validateCreate(&in)
+	if err != nil {
+		return "", false, err
+	}
+	return svc.createTx(ctx, tx, actor, spaceID, in, req)
+}
+
+// validateCreate checks what needs no database and returns the normalized request.
+func (svc *Service) validateCreate(in *CreateInput) (json.RawMessage, error) {
 	v := &apperr.Validation{}
 	in.Title = strings.TrimSpace(in.Title)
 	if in.Title == "" || utf8.RuneCountInString(in.Title) > 200 {
@@ -490,7 +536,7 @@ func (svc *Service) Create(ctx context.Context, actor audit.Actor, spaceID strin
 		v.Add("dedup_key", "this prefix is reserved for SpaceMan")
 	}
 	if in.Internal && !ReservedDedup(in.DedupKey) {
-		return nil, false, fmt.Errorf("human: internal action with an unreserved dedup key %q", in.DedupKey)
+		return nil, fmt.Errorf("human: internal action with an unreserved dedup key %q", in.DedupKey)
 	}
 	var req json.RawMessage
 	canBlock := true
@@ -523,138 +569,129 @@ func (svc *Service) Create(ctx context.Context, actor audit.Actor, spaceID strin
 	if in.ExpiresAt != nil && !in.ExpiresAt.After(svc.clock.Now()) {
 		v.Add("expires_at", "must be in the future")
 	}
-	if err := v.Err(); err != nil {
-		return nil, false, err
-	}
+	return req, v.Err()
+}
+
+func (svc *Service) createTx(ctx context.Context, tx *store.Tx, actor audit.Actor, spaceID string, in CreateInput, req json.RawMessage) (string, bool, error) {
 	id := ids.New(ids.HumanAction)
-	created := false
 	typeVersion, typeVersionID := int64(1), ""
-	err := svc.s.W().TxNamed(ctx, "human.create", func(tx *store.Tx) error {
-		created = false
-		sp, err := tx.Q.GetSpace(ctx, spaceID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return apperr.New(apperr.CodeNotFound, "space not found")
-		} else if err != nil {
-			return err
-		}
-		if sp.State == "archived" {
-			return apperr.New(apperr.CodePrecondition, "the space is archived")
-		}
-		if in.DedupKey != "" {
-			if ex, err := tx.Q.GetHumanActionByDedup(ctx, db.GetHumanActionByDedupParams{SpaceID: spaceID, DedupKey: in.DedupKey}); err == nil {
-				id = ex.ID
-				return nil
-			} else if !errors.Is(err, sql.ErrNoRows) {
-				return err
-			}
-		}
-		// The space's type permission decides which agents may ask with this type (SM-HUI-008).
-		if err := checkAgentRequester(ctx, tx.Q, spaceID, &in); err != nil {
-			return err
-		}
-		if in.Type == TypeCustom {
-			st, err := spaceTypeBySlug(ctx, tx.Q, spaceID, in.TypeSlug)
-			if err != nil {
-				return err
-			}
-			sch, err := schemautil.CompileObject(st.RequestSchema)
-			if err != nil {
-				return err
-			}
-			if err := schemautil.Validate(sch, in.Request); err != nil {
-				return apperr.New(apperr.CodeInvalid, "the request does not match %s v%d: %v", st.Slug, st.Number, err)
-			}
-			typeVersion, typeVersionID = st.Number, st.VersionID
-			if in.Priority == "" {
-				in.Priority = st.DefaultPriority
-			}
-			if in.ExpiresAt == nil && st.DefaultExpiryMinutes > 0 {
-				e := svc.clock.Now().Add(time.Duration(st.DefaultExpiryMinutes) * time.Minute)
-				in.ExpiresAt = &e
-			}
-		}
-		if in.Priority == "" {
-			in.Priority = "normal"
-		}
-		if in.TaskID != "" {
-			t, err := tx.Q.GetTask(ctx, in.TaskID)
-			if err != nil || t.SpaceID != spaceID {
-				return apperr.New(apperr.CodeInvalid, "task %q is not a task of this space", in.TaskID)
-			}
-		}
-		if in.FollowUpOf != "" {
-			o, err := tx.Q.GetHumanAction(ctx, in.FollowUpOf)
-			if err != nil || o.SpaceID != spaceID {
-				return apperr.New(apperr.CodeInvalid, "follow_up_of %q is not an action of this space", in.FollowUpOf)
-			}
-		}
-		pend, err := tx.Q.CountPendingHuman(ctx)
-		if err != nil {
-			return err
-		}
-		perSpace, _ := svc.pendingLimits(ctx, tx.Q, spaceID)
-		for _, p := range pend {
-			if p.SpaceID == spaceID && p.N >= perSpace {
-				return apperr.New(apperr.CodeRateLimited, "this space has %d pending human actions (limit %d); resolve some first", p.N, perSpace)
-			}
-		}
-		pol, err := policyFor(ctx, tx.Q, spaceID, in.Type)
-		if err != nil {
-			return err
-		}
-		if in.Requester.Kind == "agent" {
-			if err := svc.limit(ctx, tx, spaceID, in, pol); err != nil {
-				return err
-			}
-		}
-		max, err := tx.Q.MaxHumanRank(ctx, spaceID)
-		if err != nil {
-			return err
-		}
-		remind, escalate := schedule(db.HumanAction{CreatedAt: tx.NowMicros()}, pol.PolicyFields)
-		if err := tx.Q.InsertHumanAction(ctx, db.InsertHumanActionParams{NextReminderAt: remind, EscalateAt: escalate, ID: id, SpaceID: spaceID, Type: in.Type, TypeVersion: typeVersion, TypeVersionID: typeVersionID,
-			TypeSlug: in.TypeSlug, Title: in.Title, Body: in.Body, RequestJson: string(req),
-			RequesterKind: in.Requester.Kind, RequesterID: in.Requester.ID, RequesterRole: in.Requester.Role, RequesterRun: in.Requester.Run,
-			RequesterSession: in.Requester.Session, RequesterLabel: in.Requester.Label, TaskID: in.TaskID, InboxItemID: in.InboxItemID, CorrelationID: in.CorrelationID,
-			DedupKey: in.DedupKey, BlocksTask: b2i(in.BlocksTask), Priority: in.Priority, Rank: max + gap, DueAt: nt(in.DueAt), ExpiresAt: nt(in.ExpiresAt),
-			FollowUpOf: in.FollowUpOf, CreatedAt: tx.NowMicros(), CreatedBy: actor.ID, UpdatedAt: tx.NowMicros()}); err != nil {
-			return err
-		}
-		if err := attachments.Reference(ctx, tx, spaceID, OwnerAction, id, in.AttachmentIDs); err != nil {
-			return err
-		}
-		if in.BlocksTask {
-			if err := tx.Q.InsertTaskBlocker(ctx, db.InsertTaskBlockerParams{ID: ids.New("blk"), TaskID: in.TaskID, Kind: "human_action", RefID: id,
-				Note: in.Title, CreatedAt: tx.NowMicros(), CreatedBy: actor.ID}); err != nil {
-				return err
-			}
-			if err := svc.changes.Record(ctx, tx, spaceID, "task", in.TaskID, "updated", 0); err != nil {
-				return err
-			}
-		}
-		created = true
-		tx.AfterCommit(svc.Kick)
-		if err := svc.changes.Record(ctx, tx, spaceID, "human_action", id, "created", 1); err != nil {
-			return err
-		}
-		cause := in.InboxItemID
-		if cause == "" {
-			cause = in.Requester.Run
-		}
-		if err := svc.event(ctx, tx, db.HumanAction{ID: id, SpaceID: spaceID, Type: in.Type, TypeVersion: typeVersion, TypeSlug: in.TypeSlug,
-			RequesterKind: in.Requester.Kind, TaskID: in.TaskID, CorrelationID: in.CorrelationID, BlocksTask: b2i(in.BlocksTask), Priority: in.Priority,
-			FollowUpOf: in.FollowUpOf}, Open, "", cause); err != nil {
-			return err
-		}
-		_, err = svc.audit.Append(ctx, tx, audit.Event{Actor: actor, Action: "human_action.created", Target: audit.Target{Type: "human_action", ID: id},
-			Details: map[string]any{"space_id": spaceID, "type": in.Type, "requester": in.Requester.Kind + ":" + in.Requester.Role, "task_id": in.TaskID, "blocks": in.BlocksTask}})
-		return err
-	})
-	if err != nil {
-		return nil, false, err
+	sp, err := tx.Q.GetSpace(ctx, spaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, apperr.New(apperr.CodeNotFound, "space not found")
+	} else if err != nil {
+		return "", false, err
 	}
-	a, err := svc.Get(ctx, spaceID, id)
-	return a, created, err
+	if sp.State == "archived" {
+		return "", false, apperr.New(apperr.CodePrecondition, "the space is archived")
+	}
+	if in.DedupKey != "" {
+		if ex, err := tx.Q.GetHumanActionByDedup(ctx, db.GetHumanActionByDedupParams{SpaceID: spaceID, DedupKey: in.DedupKey}); err == nil {
+			id = ex.ID
+			return id, false, nil
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return "", false, err
+		}
+	}
+	// The space's type permission decides which agents may ask with this type (SM-HUI-008).
+	if err := checkAgentRequester(ctx, tx.Q, spaceID, &in); err != nil {
+		return "", false, err
+	}
+	if in.Type == TypeCustom {
+		st, err := spaceTypeBySlug(ctx, tx.Q, spaceID, in.TypeSlug)
+		if err != nil {
+			return "", false, err
+		}
+		sch, err := schemautil.CompileObject(st.RequestSchema)
+		if err != nil {
+			return "", false, err
+		}
+		if err := schemautil.Validate(sch, in.Request); err != nil {
+			return "", false, apperr.New(apperr.CodeInvalid, "the request does not match %s v%d: %v", st.Slug, st.Number, err)
+		}
+		typeVersion, typeVersionID = st.Number, st.VersionID
+		if in.Priority == "" {
+			in.Priority = st.DefaultPriority
+		}
+		if in.ExpiresAt == nil && st.DefaultExpiryMinutes > 0 {
+			e := svc.clock.Now().Add(time.Duration(st.DefaultExpiryMinutes) * time.Minute)
+			in.ExpiresAt = &e
+		}
+	}
+	if in.Priority == "" {
+		in.Priority = "normal"
+	}
+	if in.TaskID != "" {
+		t, err := tx.Q.GetTask(ctx, in.TaskID)
+		if err != nil || t.SpaceID != spaceID {
+			return "", false, apperr.New(apperr.CodeInvalid, "task %q is not a task of this space", in.TaskID)
+		}
+	}
+	if in.FollowUpOf != "" {
+		o, err := tx.Q.GetHumanAction(ctx, in.FollowUpOf)
+		if err != nil || o.SpaceID != spaceID {
+			return "", false, apperr.New(apperr.CodeInvalid, "follow_up_of %q is not an action of this space", in.FollowUpOf)
+		}
+	}
+	pend, err := tx.Q.CountPendingHuman(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	perSpace, _ := svc.pendingLimits(ctx, tx.Q, spaceID)
+	for _, p := range pend {
+		if p.SpaceID == spaceID && p.N >= perSpace {
+			return "", false, apperr.New(apperr.CodeRateLimited, "this space has %d pending human actions (limit %d); resolve some first", p.N, perSpace)
+		}
+	}
+	pol, err := policyFor(ctx, tx.Q, spaceID, in.Type)
+	if err != nil {
+		return "", false, err
+	}
+	if in.Requester.Kind == "agent" {
+		if err := svc.limit(ctx, tx, spaceID, in, pol); err != nil {
+			return "", false, err
+		}
+	}
+	max, err := tx.Q.MaxHumanRank(ctx, spaceID)
+	if err != nil {
+		return "", false, err
+	}
+	remind, escalate := schedule(db.HumanAction{CreatedAt: tx.NowMicros()}, pol.PolicyFields)
+	if err := tx.Q.InsertHumanAction(ctx, db.InsertHumanActionParams{NextReminderAt: remind, EscalateAt: escalate, ID: id, SpaceID: spaceID, Type: in.Type, TypeVersion: typeVersion, TypeVersionID: typeVersionID,
+		TypeSlug: in.TypeSlug, Title: in.Title, Body: in.Body, RequestJson: string(req),
+		RequesterKind: in.Requester.Kind, RequesterID: in.Requester.ID, RequesterRole: in.Requester.Role, RequesterRun: in.Requester.Run,
+		RequesterSession: in.Requester.Session, RequesterLabel: in.Requester.Label, TaskID: in.TaskID, InboxItemID: in.InboxItemID, CorrelationID: in.CorrelationID,
+		DedupKey: in.DedupKey, BlocksTask: b2i(in.BlocksTask), Priority: in.Priority, Rank: max + gap, DueAt: nt(in.DueAt), ExpiresAt: nt(in.ExpiresAt),
+		FollowUpOf: in.FollowUpOf, CreatedAt: tx.NowMicros(), CreatedBy: actor.ID, UpdatedAt: tx.NowMicros()}); err != nil {
+		return "", false, err
+	}
+	if err := attachments.Reference(ctx, tx, spaceID, OwnerAction, id, in.AttachmentIDs); err != nil {
+		return "", false, err
+	}
+	if in.BlocksTask {
+		if err := tx.Q.InsertTaskBlocker(ctx, db.InsertTaskBlockerParams{ID: ids.New("blk"), TaskID: in.TaskID, Kind: "human_action", RefID: id,
+			Note: in.Title, CreatedAt: tx.NowMicros(), CreatedBy: actor.ID}); err != nil {
+			return "", false, err
+		}
+		if err := svc.changes.Record(ctx, tx, spaceID, "task", in.TaskID, "updated", 0); err != nil {
+			return "", false, err
+		}
+	}
+	tx.AfterCommit(svc.Kick)
+	if err := svc.changes.Record(ctx, tx, spaceID, "human_action", id, "created", 1); err != nil {
+		return "", false, err
+	}
+	cause := in.InboxItemID
+	if cause == "" {
+		cause = in.Requester.Run
+	}
+	if err := svc.event(ctx, tx, db.HumanAction{ID: id, SpaceID: spaceID, Type: in.Type, TypeVersion: typeVersion, TypeSlug: in.TypeSlug,
+		RequesterKind: in.Requester.Kind, TaskID: in.TaskID, CorrelationID: in.CorrelationID, BlocksTask: b2i(in.BlocksTask), Priority: in.Priority,
+		FollowUpOf: in.FollowUpOf}, Open, "", cause); err != nil {
+		return "", false, err
+	}
+	_, err = svc.audit.Append(ctx, tx, audit.Event{Actor: actor, Action: "human_action.created", Target: audit.Target{Type: "human_action", ID: id},
+		Details: map[string]any{"space_id": spaceID, "type": in.Type, "requester": in.Requester.Kind + ":" + in.Requester.Role, "task_id": in.TaskID, "blocks": in.BlocksTask}})
+	return id, true, err
 }
 
 func b2i(b bool) int64 {

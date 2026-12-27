@@ -68,6 +68,7 @@ const (
 	rPolicy          = "changes who is asked and how for human actions"
 	rRecording       = "reads terminal recordings, which may contain anything a run printed"
 	rRenameAdmin     = "retries or gives up a role rename's memory move on the node (admins only): a close lifts the launch holds and leaves the node's old folder orphaned"
+	rInquiry         = "read-only inquiries are asked with a scoped API token, set up by installation administrators and reviewed by a person in the web UI (ADR-0130); an agent does none of it"
 	rWebhook         = "webhook sources are managed and watched by people: an agent never opens an endpoint, handles its secret or grants a space access"
 	rSelf            = "SpaceMan MCP servers hand an administrator's authority to agents: managed by people only"
 	// rSpaceRole: a space role decides what a launch by role runs (its template's kind, profile, permission mode and
@@ -479,6 +480,17 @@ var Table = map[string]Entry{
 	// fall back to.
 	"list-event-fleet-scope-grants":  {Read, rRead},
 	"get-event-fleet-scope-grant":    {Read, rRead},
+	"create-inquiry":                 {Excluded, rInquiry},
+	"cancel-inquiry":                 {Excluded, rInquiry},
+	"get-inquiry":                    {Excluded, rInquiry},
+	"list-inquiries":                 {Excluded, rInquiry},
+	"get-inquiry-review":             {Excluded, rInquiry},
+	"decide-inquiry-review":          {Excluded, rInquiry},
+	"get-inquiry-settings":           {Excluded, rInquiry},
+	"update-inquiry-settings":        {Excluded, rInquiry},
+	"get-inquiry-account":            {Excluded, rInquiry},
+	"confirm-inquiry-account":        {Excluded, rInquiry},
+	"unblock-inquiry-account":        {Excluded, rInquiry},
 	"list-webhook-sources":           {Excluded, rWebhook},
 	"get-webhook-source":             {Excluded, rWebhook},
 	"create-webhook-source":          {Excluded, rWebhook},
