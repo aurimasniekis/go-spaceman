@@ -1550,6 +1550,9 @@ func TestPreviousSecretIsForgottenFirst(t *testing.T) {
 	prove(5001, current)
 	proven(5001, true)
 	proven(maxProvenClients+1, false) // now the longest without a request
+	// A secret that was not read yet is newer than the current one, so it does take a place.
+	prove(5002, fingerprint("signing", []byte("three")))
+	proven(5002, true)
 }
 
 // A read of the secrets that something newer has overtaken is not applied.
@@ -1573,6 +1576,69 @@ func TestOldReadOfSecrets(t *testing.T) {
 	if proven, _ := s.standing("y", a); !proven {
 		t.Fatal("an older read forgot a newer proof")
 	}
+	// A proof by the previous secret says nothing newer than the read under way, which is applied.
+	s.use("z", s.reading("z"), next, old)
+	current := s.reading("z")
+	s.prove("z", a, old, "m1", now)
+	s.use("z", current, next, secretID{})
+	if proven, _ := s.standing("z", a); proven {
+		t.Fatal("a proof by the previous secret held off a newer read")
+	}
+}
+
+// An address proven by the current secret that then uses one not read yet is labelled with the newer one, so that the next
+// read does not forget it.
+func TestProofByAnUnreadSecret(t *testing.T) {
+	s, now := newSources(), time.Unix(1000, 0)
+	a := client(netip.MustParseAddr("192.0.2.1"))
+	old, next := fingerprint("signing", []byte("one")), fingerprint("signing", []byte("two"))
+	s.use("x", s.reading("x"), old, secretID{})
+	s.prove("x", a, old, "m1", now)
+	s.prove("x", a, next, "m2", now)
+	s.use("x", s.reading("x"), next, secretID{})
+	if proven, _ := s.standing("x", a); !proven {
+		t.Fatal("the sender is a stranger after using the new secret")
+	}
+}
+
+// Message IDs are swept by the new time after the clock is set back, not only once it has caught up.
+func TestProversSweptAfterTheClockIsSetBack(t *testing.T) {
+	s, now := newSources(), time.Unix(100000, 0)
+	a := client(netip.MustParseAddr("192.0.2.1"))
+	secret := fingerprint("signing", []byte("one"))
+	s.prove("x", a, secret, "before", now)
+	back := now.Add(-3 * time.Hour)
+	s.prove("x", a, secret, "m1", back)
+	s.prove("x", a, secret, "m2", back.Add(2*maxClockSkew+limitWindow))
+	if _, held := s.m["x"].provers["m1"]; held {
+		t.Fatal("an expired message ID is still held")
+	}
+}
+
+// unreadable fails the reads of the secrets while failing is set, after offering none.
+type unreadable struct {
+	*events.Service
+	failing *atomic.Bool
+}
+
+func (u unreadable) MatchWebhookSecret(ctx context.Context, id string, match func(string, []byte) bool) (bool, error) {
+	if u.failing.Load() {
+		return false, errors.New("broken")
+	}
+	return u.Service.MatchWebhookSecret(ctx, id, match)
+}
+
+// A failure to read the secrets says nothing about which are accepted, so it forgets no address.
+func TestUnreadableSecretsForgetNobody(t *testing.T) {
+	const sender = "198.51.100.7"
+	e := newEnv(t)
+	src, secret := e.source("main", events.WebhookSigning)
+	e.want("the sender proves itself", e.signed(src, secret, "m1", body("push")), 200)
+	failing := new(atomic.Bool)
+	e.h.intake = unreadable{e.svc, failing}
+	failing.Store(true)
+	e.want("while the secrets cannot be read", e.signed(src, secret, "m2", body("push")), 503)
+	e.standing("after the failure", src, sender, true)
 }
 
 // pausing holds one read of the secrets after it was made and before it is used.
