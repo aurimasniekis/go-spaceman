@@ -331,10 +331,15 @@ type Service struct {
 	// headroom gate, the daily switch budget, the near-reset window): limited runs and waits of the space are
 	// re-evaluated (ADR-0090 amendment). Nil: nothing is.
 	OnSwitchLoosened func(ctx context.Context, spaceID string)
-	// OnChange is called after a commit that changed limits (wakes the deadline timer).
+	// NotifyControlTx tells a space's control something inside the caller's transaction, once per dedup key (a slot held
+	// for it, its place ended; ADR-0131). Nil: nobody is told.
+	NotifyControlTx func(ctx context.Context, tx *store.Tx, spaceID, dedup, subject, body string) (bool, error)
+	// OnChange is called after a commit that changed limits or slot requests (wakes the deadline timer).
 	OnChange func()
 	// AuditDays is the installation's audit retention (config retention.audit_days; 0 keeps), shown with the limits.
 	AuditDays int64
+
+	slots slotJob
 }
 
 // New returns the service with the installation defaults (already validated by the configuration).
@@ -632,9 +637,7 @@ func (svc *Service) Set(ctx context.Context, actor audit.Actor, spaceID string, 
 	if err != nil {
 		return nil, err
 	}
-	if svc.OnChange != nil {
-		svc.OnChange()
-	}
+	svc.WakeSlots()
 	if lowered && in.OnLower == Stop {
 		svc.stopBeyond(ctx, actor, spaceID)
 	}

@@ -203,6 +203,8 @@ type LaunchInput struct {
 	// there); an error rolls the launch back. manifest adds to the run's manifest. Neither is part of the API.
 	inTx     func(ctx context.Context, tx *store.Tx, runID string) error
 	manifest map[string]any
+	// waitID is the limit wait a resume launches for (Admission.LimitWaitID).
+	waitID string
 	// AuthorizeKind checks the caller may launch the resolved kind (the API: diagnostics need run:diagnose,
 	// SM-CTRL-004). It runs after the space role decided the kind and before anything is written.
 	AuthorizeKind func(kind string) error `json:"-"`
@@ -281,7 +283,9 @@ func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID st
 	requestedAccount := in.AccountRef
 	runID := ids.New(ids.Run)
 	var nodeID string
+	var refused *keptRefusal
 	err := svc.s.W().TxNamed(ctx, "fleet.launch_run", func(tx *store.Tx) error {
+		refused = nil
 		sp, err := launchSpaceTx(ctx, tx, spaceID)
 		if err != nil {
 			return err
@@ -306,7 +310,11 @@ func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID st
 		}
 		nodeID = sp.NodeID
 		if svc.opts.Admit != nil {
-			if err := svc.opts.Admit(ctx, tx, Admission{SpaceID: spaceID, NodeID: sp.NodeID, Kind: in.Kind, Role: in.Role, Actor: actor}); err != nil {
+			// Nothing is written before this: a refusal that commits keeps only what Admit recorded.
+			err := svc.opts.Admit(ctx, tx, Admission{SpaceID: spaceID, NodeID: sp.NodeID, Kind: in.Kind, Role: in.Role, Actor: actor, LimitWaitID: in.waitID})
+			if errors.As(err, &refused) {
+				return nil
+			} else if err != nil {
 				return err
 			}
 		}
@@ -519,6 +527,9 @@ func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID st
 	})
 	if err != nil {
 		return nil, err
+	}
+	if refused != nil {
+		return nil, refused.err
 	}
 	svc.hub.Kick(nodeID)
 	svc.logLaunchAccount(spaceID, runID, actor, requestedAccount, in.AccountRef, resolved)

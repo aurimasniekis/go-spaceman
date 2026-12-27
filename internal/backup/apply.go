@@ -139,6 +139,8 @@ func ApplyPendingRestore(ctx context.Context, st *store.Store, aw *audit.Writer,
 			{&ignored, `UPDATE webhook_sources SET disabled_reason = ?`, []any{RestoredSourceReason}},
 			{&rs.ApprovalsRevoked, `UPDATE approvals SET state = 'revoked', state_reason = ?, updated_at = ? WHERE state = 'approved' AND uses_left > 0`,
 				[]any{"restored from a backup: uses after the backup are unknown; request the approval again", now}},
+			// Who waited for a worker slot at the time of the backup says nothing about now (ADR-0131). Reservations stay.
+			{&ignored, `DELETE FROM node_slot_requests`, nil},
 			{&ignored, `UPDATE backups SET state = CASE WHEN id = ? THEN 'succeeded' ELSE 'interrupted' END, finished_at = coalesce(finished_at, ?),
 				error = CASE WHEN id = ? THEN error ELSE 'interrupted by a restore' END WHERE state = 'running'`, []any{p.BackupID, now, p.BackupID}},
 		} {

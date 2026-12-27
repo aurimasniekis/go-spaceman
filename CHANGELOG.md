@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **Spaces share the worker slots of a full node in order (ADR-0131).** The next free slot goes to the waiting space with the
+  fewest running workers there, then to the one that has waited longest. A refused launch by control or of a parked run
+  records the space's place, so asking in a loop gains nothing; SpaceMan holds a free slot for five minutes and resumes the
+  parked run or messages control. A run that SpaceMan restarts or moves to another account keeps its slot. Nothing running is
+  stopped, and nothing changes while no node is full. Refusals for want of a slot start with `node_full`. Migration 0096
+  (forward-only).
+
 - **Attention notice for webhook sources (ADR-0129).** Installation administrators see a GitLab webhook source that keeps
   failing, is silent although it used to send, or loses events to a budget, once per source and cause, until the cause is
   gone. `GET /attention` has a new section `webhooks`. Migration 0092.

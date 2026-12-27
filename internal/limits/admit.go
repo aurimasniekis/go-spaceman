@@ -52,9 +52,11 @@ func describeRuns(runs []countedRun) string {
 	return strings.Join(parts, ", ")
 }
 
-// Admit refuses a launch beyond the space's concurrency limit, the node's capacity, or an exceeded budget. It runs
-// inside the launch transaction, so concurrent launches cannot both take the last slot. An inquiry run takes no worker
-// slot and is not under the space's budget: the inquiry service has its own limits (ADR-0130).
+// Admit refuses a launch beyond the space's concurrency limit, an exceeded budget, or the node's worker slots, which the
+// spaces of a full node share in order (slots.go, ADR-0131). It runs inside the launch transaction, so concurrent
+// launches cannot both take the last slot. The space's own limit and budget come first: a slot wouldn't help a launch
+// they refuse. An inquiry run takes no worker slot and is not under the space's budget: the inquiry service has its own
+// limits (ADR-0130).
 func (svc *Service) Admit(ctx context.Context, tx *store.Tx, a fleet.Admission) error {
 	if a.Kind == proto.KindInquiry {
 		return nil
@@ -63,7 +65,12 @@ func (svc *Service) Admit(ctx context.Context, tx *store.Tx, a fleet.Admission) 
 	if err != nil {
 		return err
 	}
+	var slots *nodeSlots
+	caller := callerOf(a)
 	if workKind(a.Kind) {
+		if slots, err = svc.loadSlots(ctx, tx, a.NodeID); err != nil {
+			return err
+		}
 		// Only live runs count (fleet.Live, the runs spaceman_runs_list shows): a run that exited, failed or was lost
 		// frees its slot even while its desired state is still "running". A run waiting for its usage limit to reset
 		// frees its space slot too, but not the node's (below).
@@ -71,37 +78,20 @@ func (svc *Service) Admit(ctx context.Context, tx *store.Tx, a fleet.Admission) 
 		if err != nil {
 			return err
 		}
-		if limit := v.Get(ConcurrentRuns); int64(len(runs)) >= limit {
+		// A run SpaceMan is restarting is about to be live again: a launch must not take its place within the limit.
+		moving, movingNote := 0, ""
+		if slots.capacity > 0 && !slots.isMove(a.LimitWaitID) {
+			if moving = slots.moving(a.SpaceID); moving > 0 {
+				movingNote = fmt.Sprintf(" and %d that SpaceMan is restarting", moving)
+			}
+		}
+		if limit := v.Get(ConcurrentRuns); int64(len(runs)+moving) >= limit {
 			counted := make([]countedRun, 0, len(runs))
 			for _, r := range runs {
 				counted = append(counted, countedRun{r.ID, r.Kind, r.Role, r.Observed})
 			}
-			return apperr.New(apperr.CodeRateLimited, "the space has %d worker and diagnostic runs active (limit %d): %s. %s; start more when one ends",
-				len(runs), limit, describeRuns(counted), notCountedInSpace)
-		}
-		capacity, err := tx.Q.GetNodeCapacity(ctx, a.NodeID)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if capacity > 0 {
-			onNode, err := tx.Q.ListLiveWorkRunsOnNode(ctx, a.NodeID)
-			if err != nil {
-				return err
-			}
-			if int64(len(onNode)) >= capacity {
-				// Other spaces' runs are only counted, never named: this space's caller may not see them.
-				var own []countedRun
-				others := 0
-				for _, r := range onNode {
-					if r.SpaceID != a.SpaceID {
-						others++
-						continue
-					}
-					own = append(own, countedRun{r.ID, r.Kind, r.Role, r.Observed})
-				}
-				return apperr.New(apperr.CodeRateLimited, "the space's node runs %d worker and diagnostic runs (its capacity is %d, shared by every space on the node): "+
-					"%d of other spaces and %d of this space (%s). %s; start more when one ends", len(onNode), capacity, others, len(own), describeRuns(own), notCounted)
-			}
+			return apperr.New(apperr.CodeRateLimited, "the space has %d worker and diagnostic runs active%s (limit %d): %s. %s; start more when one ends",
+				len(runs), movingNote, limit, describeRuns(counted), notCountedInSpace)
 		}
 	}
 	b, err := svc.budget(ctx, tx.Q, a.SpaceID, v)
@@ -109,8 +99,15 @@ func (svc *Service) Admit(ctx context.Context, tx *store.Tx, a fleet.Admission) 
 		return err
 	}
 	if b.State == BudgetExceeded {
-		return apperr.New(apperr.CodeRateLimited, "the space's reported usage of the last 24 hours is over its budget (%s); no new runs start until it is "+
+		refusal := apperr.New(apperr.CodeRateLimited, "the space's reported usage of the last 24 hours is over its budget (%s); no new runs start until it is "+
 			"below or the budget is raised. Usage is reported late, so this is not a hard limit", b.summary())
+		if slots != nil {
+			return slots.overBudget(ctx, caller, refusal)
+		}
+		return refusal
+	}
+	if slots != nil {
+		return slots.takeSlot(ctx, caller)
 	}
 	return nil
 }
