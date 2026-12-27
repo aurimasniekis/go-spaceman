@@ -666,7 +666,8 @@ interrupts a keep-alive run, and T7's park ends the process, so neither depends 
 - **Not verified:** two real claude.ai accounts (no second account on this node; `CLAUDE_CODE_OAUTH_TOKEN` was not
   used). With OAuth, Claude Code may record the account (`oauthAccount` in `.claude.json`) and the binary has an
   `account_switch` cancel reason for auto-continue. ADR-0079 failover (off by default) is verified with real
-  accounts before it is relied on (T6/T7).
+  accounts before it is relied on (T6/T7). One exception (LIMITATIONS, K-17): resuming a session under another real
+  subscription account has been seen to work in production.
 
 ### `--resume` that fails (live, 2.1.317 and 2.1.358, no model, no credentials)
 
