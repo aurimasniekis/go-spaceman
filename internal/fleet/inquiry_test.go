@@ -93,9 +93,23 @@ func TestLaunchInquiry(t *testing.T) {
 		t.Errorf("launch payload %s, want %s", gj, wj)
 	}
 
-	// No agent has the locked launch yet: central sends it to none.
-	if _, err := e.svc.hub.materialize(e.ctx, cmds[0], "nod_1", proto.MaxMinor); !errors.Is(err, ErrNodeTooOld) {
-		t.Errorf("sending the launch: %v, want ErrNodeTooOld", err)
+	// Only an agent with the locked launch gets it (SM-INQ-006).
+	if _, err := e.svc.hub.materialize(e.ctx, cmds[0], "nod_1", proto.MinorInquiry-1); !errors.Is(err, ErrNodeTooOld) {
+		t.Errorf("sending the launch to an older node: %v, want ErrNodeTooOld", err)
+	}
+	e.svc.hub.Secrets = func(context.Context, *Run) (map[string]string, error) {
+		return map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "tok"}, nil
+	}
+	msg, err := e.svc.hub.materialize(e.ctx, cmds[0], "nod_1", proto.MinorInquiry)
+	if err != nil {
+		t.Fatalf("sending the launch: %v", err)
+	}
+	var sent proto.LaunchPayload
+	if err := json.Unmarshal(msg.Payload, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if sent.RunToken == "" || sent.Secrets["CLAUDE_CODE_OAUTH_TOKEN"] != "tok" || sent.Gateway != nil || sent.HarnessVersion != "" {
+		t.Errorf("sent launch: token %v, %d secrets, gateway %v", sent.RunToken != "", len(sent.Secrets), sent.Gateway)
 	}
 
 	for what, change := range map[string]func(*InquiryLaunch){
@@ -125,7 +139,7 @@ func TestLaunchInquiryAccount(t *testing.T) {
 	e := newHomeEnv(t)
 	e.hold("ulm_1", "spc_a", "acc_1", "", proto.LimitFiveHour, nil, dur(-time.Minute)) // its probe is due
 	e.exec(`UPDATE accounts SET enabled = 0 WHERE id = 'acc_2'`)
-	e.exec(`UPDATE accounts SET kind = 'openai_api_key' WHERE id = 'acc_3'`)
+	e.exec(`UPDATE accounts SET kind = 'anthropic_api_key' WHERE id = 'acc_3'`) // the locked launch takes a setup token only
 	before := e.dump("usage_limits")
 	for _, id := range []string{"acc_1", "acc_2", "acc_3", "acc_missing"} {
 		l := inquiryLaunch()
@@ -454,5 +468,49 @@ func TestInquiryRunDialogKeepsNoScreen(t *testing.T) {
 	}
 	if n := e.count(`SELECT count(*) FROM run_dialogs WHERE run_id = ? AND excerpt = ''`, id); n != 1 {
 		t.Errorf("%d dialogs without a screen, want 1", n)
+	}
+}
+
+// SM-INQ-009: central keeps the settings check of an ended inquiry run, the first one, and no other run's.
+func TestInquirySettingsCheckIsKept(t *testing.T) {
+	e := newHomeEnv(t)
+	report := func(run, state, settings string) {
+		t.Helper()
+		if _, err := e.svc.applyReport(e.ctx, "nod_1", proto.RunReport{RunID: run, SpaceID: "spc_a", Generation: 1, State: state, TerminalID: "trm_1", InquirySettings: settings}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept := func(run string) string {
+		t.Helper()
+		r, err := e.s.R().GetRun(e.ctx, run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.InquirySettings
+	}
+	run := e.inquiry()
+	report(run, proto.RunRunning, proto.InquirySettingsNone)
+	if got := kept(run); got != "" {
+		t.Errorf("a live run has the check %q", got)
+	}
+	report(run, proto.RunExited, "") // the end alone, then the check, as after a lost connection
+	report(run, proto.RunExited, proto.InquirySettingsFetchFailed)
+	report(run, proto.RunExited, proto.InquirySettingsNone)
+	if got := kept(run); got != proto.InquirySettingsFetchFailed {
+		t.Errorf("kept %q, want the first check", got)
+	}
+	run = e.inquiry()
+	report(run, proto.RunExited, "something new")
+	if got := kept(run); got != proto.InquirySettingsUnexpected {
+		t.Errorf("a check this version does not know is kept as %q", got)
+	}
+	e.running("run_w", "worker", 1)
+	report("run_w", proto.RunExited, proto.InquirySettingsNone)
+	if got := kept("run_w"); got != "" {
+		t.Errorf("a worker has the check %q", got)
+	}
+	s := &session{minor: proto.MinorInquiry - 1}
+	if got := s.report(proto.RunReport{InquirySettings: proto.InquirySettingsNone}).InquirySettings; got != "" {
+		t.Errorf("an older session's check is taken: %q", got)
 	}
 }

@@ -262,6 +262,16 @@ func (a *Agent) toolResult(res proto.ToolResult) {
 // catalog from central: exactly the tools the run's kind may use (ADR-0012). If central cannot be reached at start,
 // only the local tools are served and spaceman_ping says why.
 func MCPBridge(ctx context.Context, in io.Reader, out io.Writer, run, socket string) error {
+	return mcpBridge(ctx, in, out, run, socket, false)
+}
+
+// MCPInquiryBridge is MCPBridge for an inquiry run (ADR-0130): it serves the tools of proto.InquiryTools that central has in
+// the run's catalog, and none of the node's own.
+func MCPInquiryBridge(ctx context.Context, in io.Reader, out io.Writer, run, socket string) error {
+	return mcpBridge(ctx, in, out, run, socket, true)
+}
+
+func mcpBridge(ctx context.Context, in io.Reader, out io.Writer, run, socket string, inquiry bool) error {
 	token := os.Getenv("SPACEMAN_RUN_TOKEN")
 	callWithin := func(ctx context.Context, wait time.Duration, tool string, args json.RawMessage) (json.RawMessage, error) {
 		res, err := callAgent(ctx, socket, bridgeRequest{Run: run, Token: token, Tool: tool, Args: args}, wait)
@@ -277,32 +287,15 @@ func MCPBridge(ctx context.Context, in io.Reader, out io.Writer, run, socket str
 		return callWithin(ctx, bridgeRestartWait, tool, args)
 	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "spaceman", Version: buildinfo.Get().Version}, nil)
-	mcp.AddTool(s, &mcp.Tool{Name: "spaceman_whoami", Description: "Your SpaceMan identity: run, space, role, agent kind and harness."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, WhoAmI, error) {
-			raw, err := call(ctx, "whoami", nil)
-			if err != nil {
-				return nil, WhoAmI{}, err
-			}
-			var w WhoAmI
-			err = json.Unmarshal(raw, &w)
-			return nil, w, err
-		})
-	mcp.AddTool(s, &mcp.Tool{Name: "spaceman_ping", Description: "Check that SpaceMan is reachable from this session."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, map[string]any, error) {
-			raw, err := call(ctx, "ping", nil)
-			if err != nil {
-				return nil, nil, err
-			}
-			var m map[string]any
-			err = json.Unmarshal(raw, &m)
-			return nil, m, err
-		})
+	if !inquiry {
+		addNodeTools(s, call)
+	}
 	// The catalog is read before the harness's MCP handshake is answered, which it does not wait long for, so this call
 	// does not wait for a restarting agent beyond fetchCatalog's own brief retries.
 	catalog := fetchCatalog(ctx, func(ctx context.Context, tool string, args json.RawMessage) (json.RawMessage, error) {
 		return callWithin(ctx, 0, tool, args)
-	})
-	if slices.ContainsFunc(catalog, func(t proto.AgentTool) bool { return t.Name == proto.ToolAttachmentGet }) {
+	}, inquiry)
+	if !inquiry && slices.ContainsFunc(catalog, func(t proto.AgentTool) bool { return t.Name == proto.ToolAttachmentGet }) {
 		addAttachmentSave(s, call)
 	}
 	for _, t := range catalog {
@@ -332,6 +325,30 @@ func MCPBridge(ctx context.Context, in io.Reader, out io.Writer, run, socket str
 	return s.Run(ctx, &mcp.IOTransport{Reader: io.NopCloser(in), Writer: nopWriteCloser{out}})
 }
 
+// addNodeTools serves the local identity tools.
+func addNodeTools(s *mcp.Server, call func(context.Context, string, json.RawMessage) (json.RawMessage, error)) {
+	mcp.AddTool(s, &mcp.Tool{Name: "spaceman_whoami", Description: "Your SpaceMan identity: run, space, role, agent kind and harness."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, WhoAmI, error) {
+			raw, err := call(ctx, "whoami", nil)
+			if err != nil {
+				return nil, WhoAmI{}, err
+			}
+			var w WhoAmI
+			err = json.Unmarshal(raw, &w)
+			return nil, w, err
+		})
+	mcp.AddTool(s, &mcp.Tool{Name: "spaceman_ping", Description: "Check that SpaceMan is reachable from this session."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, map[string]any, error) {
+			raw, err := call(ctx, "ping", nil)
+			if err != nil {
+				return nil, nil, err
+			}
+			var m map[string]any
+			err = json.Unmarshal(raw, &m)
+			return nil, m, err
+		})
+}
+
 // addAttachmentSave serves ToolAttachmentSave: the node agent copies the attachment into the run's folder (ADR-0073).
 func addAttachmentSave(s *mcp.Server, call func(context.Context, string, json.RawMessage) (json.RawMessage, error)) {
 	type in struct {
@@ -356,7 +373,14 @@ func addAttachmentSave(s *mcp.Server, call func(context.Context, string, json.Ra
 
 // fetchCatalog asks central for the run's tools, retrying briefly while the node connects. Entries without an object
 // input schema are skipped (the SDK refuses them), as are names that are neither SpaceMan's nor namespaced gateway tools.
-func fetchCatalog(ctx context.Context, call func(context.Context, string, json.RawMessage) (json.RawMessage, error)) []proto.AgentTool {
+// For an inquiry run every name but its own tools is skipped.
+func fetchCatalog(ctx context.Context, call func(context.Context, string, json.RawMessage) (json.RawMessage, error), inquiry bool) []proto.AgentTool {
+	served := func(t proto.AgentTool) bool {
+		if inquiry {
+			return !t.Upstream && proto.InquiryToolAllowed(t.Name)
+		}
+		return strings.HasPrefix(t.Name, "spaceman_") || (t.Upstream && strings.Contains(t.Name, "__"))
+	}
 	for attempt := 0; attempt < 5; attempt++ {
 		raw, err := call(ctx, proto.ToolCatalog, nil)
 		if err == nil {
@@ -369,7 +393,7 @@ func fetchCatalog(ctx context.Context, call func(context.Context, string, json.R
 				var sch struct {
 					Type string `json:"type"`
 				}
-				if json.Unmarshal(t.InputSchema, &sch) == nil && sch.Type == "object" && (strings.HasPrefix(t.Name, "spaceman_") || (t.Upstream && strings.Contains(t.Name, "__"))) {
+				if json.Unmarshal(t.InputSchema, &sch) == nil && sch.Type == "object" && served(t) {
 					out = append(out, t)
 				}
 			}

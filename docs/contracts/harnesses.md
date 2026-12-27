@@ -208,7 +208,8 @@ for this inspection. Real-run evidence is recorded in `docs/TRACEABILITY.md` onc
 
 Question (inquiries, T1): can Claude Code run with no built-in tool, only allowed MCP tools, when the question it
 handles is hostile? **The lock on the model holds in both modes. An inquiry is launched in print mode** (`claude -p`)
-under the run's terminal; interactive mode, how other runs start, is the fallback only. No launch code exists yet. **The
+under the run's terminal; interactive mode, how other runs start, is the fallback only. SpaceMan's launch is described below ("What SpaceMan
+starts"). **The
 client's lock is not enough on its own:** settings of the account's organisation get through it (below), so central
 refuses every other SpaceMan and upstream MCP tool too.
 
@@ -418,6 +419,31 @@ It passes the lock above, and differs in three ways:
 Fallback, if print mode can't be used: hand the prompt over only once the run's MCP connection is up (the probe types it
 after `tools/list`), count runs as in requirement 3, and type nothing else into the terminal, ever.
 
+### What SpaceMan starts
+
+`BuildClaudeInquiry` (`internal/harness/claude_inquiry.go`) and the node agent (`internal/agent/inquiry.go`) keep the
+requirements above. Tested with a fake runner and stub programs only; the flags are those of the probe.
+
+- **Flags** as probed, and `--debug-file <config dir>/debug.log`. The settings file holds the allow rule of the six tools
+  and the `StopFailure` hook, nothing else. The model has to be named. A prompt with `@`, or one that starts with
+  `/`, `!`, `#` or `-`, is refused.
+- **Environment:** the ten variables of requirement 6 and `SPACEMAN_RUN_TOKEN`, which the bridge needs, and no other. The
+  proxy variables of the node are not passed on. `PATH` is `/usr/bin:/bin`, `HOME` is the run's own folder and
+  `CLAUDE_CODE_MAX_RETRIES` is 1, as in the probe. The launcher takes them from the run's secrets file
+  (`launch --exact-env`) and passes on nothing it inherited.
+- **Folders:** `<data dir>/inquiries/<hash of the run ID>/{config,work,home}`, new for every launch, only for the agent's
+  user, never used twice. The launch is refused when the path has a repository above it, or a part named like the host or
+  the user, or lies in a user's home folder.
+- **The bridge** (`mcp-bridge --inquiry`) offers the six tools only, and none of the node's own.
+- **Version:** a node that manages Claude Code takes 2.1.358 whatever its channel says; elsewhere the installed one has to
+  be a confirmed one. An account without a setup token (an API key), a gateway, a conversation to resume and Codex are
+  refused.
+- **Right before every start** the node looks once more: no `/etc/claude-code`, no `remote-settings.json`, empty
+  working and home folders, and every file as it was written. Otherwise nothing is started.
+- **The settings check** is made when the process has ended and goes to central with the end of the run, as `none`,
+  `fetch_failed`, `unexpected` or `missing`. A log that is a link or no regular file, or is over 64 MiB, is
+  `unexpected`.
+
 ### Gate before the feature is enabled: check with a real account
 
 Nothing here was checked against the real API. Before inquiries are turned on, on the node and account that will run them:
@@ -431,6 +457,12 @@ Nothing here was checked against the real API. Before inquiries are turned on, o
 4. A real refusal, usage limit and revoked credential: exit status, and the time to end with default retries.
 5. A long inquiry that reaches compaction.
 6. The whole launch under herdr-core rather than `script`.
+7. SpaceMan's own launch, which differs from the probe's: `SPACEMAN_RUN_TOKEN` reaches the MCP server and the
+   `StopFailure` hook, no proxy variable or `NODE_EXTRA_CA_CERTS` is set, and the model gets the tools from the real
+   bridge. The log's lines are read as `<time> [DEBUG] Remote settings: …`; another form makes every run count as
+   `unexpected`, which blocks the account and releases nothing.
+8. Whether one retry (`CLAUDE_CODE_MAX_RETRIES=1`) is enough for ordinary API errors.
+9. That no text of the asker or a repository gets into the log's settings lines.
 
 ### Not verified
 

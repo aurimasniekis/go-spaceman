@@ -1205,7 +1205,9 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 		// The failure class (minor ≥ 13): a report without one keeps what is stored; an unlisted value counts as none.
 		failure := proto.FailureClass(rep.Failure)
 		failureChanged := failure != "" && failure != r.Failure || failure == "" && rep.FailureCleared && r.Failure != ""
-		if sweep == nil && !limitChanged && !failureChanged && reportUnchanged(r, rep) {
+		// The settings check of an ended inquiry run (minor ≥ 22, ADR-0130). The first one stays.
+		checked := r.Kind == proto.KindInquiry && r.InquirySettings == "" && ended(rep.State) && rep.InquirySettings != ""
+		if sweep == nil && !limitChanged && !failureChanged && !checked && reportUnchanged(r, rep) {
 			return nil
 		}
 		var exit sql.NullInt64
@@ -1238,6 +1240,14 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 		}
 		if failureChanged {
 			n, err := tx.Q.SetRunFailure(ctx, db.SetRunFailureParams{Failure: failure, Now: tx.NowMicros(), ID: r.ID, Generation: r.Generation})
+			if err != nil {
+				return err
+			}
+			version += n
+		}
+		if checked {
+			n, err := tx.Q.SetRunInquirySettings(ctx, db.SetRunInquirySettingsParams{InquirySettings: proto.InquirySettings(rep.InquirySettings),
+				Now: tx.NowMicros(), ID: r.ID, Generation: r.Generation})
 			if err != nil {
 				return err
 			}

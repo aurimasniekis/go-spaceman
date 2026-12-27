@@ -10721,7 +10721,8 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
 ### ADR-0130 — Read-only inquiries from outside run as their own run kind with no shell, file or network tool (security-relevant change)
 
 - **Status:** Accepted, 2026-12-27 (operator answers and control's decisions). Partly implemented: the data model and
-  the inquiry service (INQ-3), which nothing starts or exposes yet. Requirements SM-INQ-001…024, threats T-78…T-89.
+  the inquiry service (INQ-3), the run kind (INQ-4) and the locked launch on the node (INQ-5). Nothing starts or exposes
+  an inquiry yet. Requirements SM-INQ-001…024, threats T-78…T-89.
 - **Security-relevant because:** someone outside the team gets to put text in front of a model, and what it answers leaves
   the installation, by default without a person looking at it.
 - **Context:** integrators want to ask a space about a project and get an answer with evidence. A space folder is no
@@ -10916,8 +10917,13 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
       The key's digest stays on the row, so a key never creates a second inquiry. **The request's digest is removed with
       the text**, because it would confirm a guess of a short question: until then another body under the same key is a
       conflict, and afterwards the same key returns the old inquiry, without its text, whatever the body says.
-- **Numbers and order:** central migration 0088 is INQ-3's and 0089 is INQ-4's (0086 and 0087 belong to the GitLab
-  webhook work). The inquiry-related node protocol version is raised once, by INQ-5, and INQ-6 builds on it. The
+- **Launch as built (INQ-5):** the accepted accounts are those with a setup token (`claude_oauth_token`), as the
+  contract asks and as a subscription is stored; an API key account is refused. What the lock can't take
+  refuses the launch, and what a profile, role or space adds (settings, hooks, skills, folders, a worktree) is dropped.
+  The run's folders are `<data dir>/inquiries/<hash of the run ID>`. Central keeps the node's settings check with the run
+  (`runs.inquiry_settings`); acting on it is INQ-8's. The details are in the contract, "What SpaceMan starts".
+- **Numbers and order:** central migration 0088 is INQ-3's, 0089 is INQ-4's and 0090 is INQ-5's (0086 and 0087 belong to
+  the GitLab webhook work). The inquiry-related node protocol version is raised once, by INQ-5 (1.22), and INQ-6 builds on it. The
   `runs` table is rebuilt to accept the new kind, which is forward-only; storing inquiries as `diagnostic` runs with a
   marker was rejected, since every place that forgets the marker would hand them diagnostic tools. A node with an older
   protocol is refused before launch. The work is split as in PLAN.md, INQ.

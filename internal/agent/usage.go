@@ -30,17 +30,33 @@ const usageDebounce = 30 * time.Second
 
 var usageTimers sync.Map // run ID → *time.Timer
 
-// transcriptOf finds a run's native transcript (absolute path and its path under the space's instances folder).
+// transcriptBase is the folder a run's transcript path is kept relative to: the space's instances folder, or an inquiry
+// run's own folder. "" when the node does not know the space.
+func (a *Agent) transcriptBase(ctx context.Context, r runRow) string {
+	if r.Kind == proto.KindInquiry {
+		return a.inquiryRoot(r.RunID)
+	}
+	workdir := a.workdirOf(ctx, r.SpaceID)
+	if workdir == "" {
+		return ""
+	}
+	return filepath.Join(a.spaceDir(workdir), "instances")
+}
+
+// transcriptOf finds a run's native transcript (absolute path and its path under transcriptBase).
 func (a *Agent) transcriptOf(ctx context.Context, r runRow) (string, string) {
 	if r.Harness != harness.KindClaude || r.SessionID == "" || r.InstanceID == "" {
 		return "", ""
 	}
-	workdir := a.workdirOf(ctx, r.SpaceID)
-	if workdir == "" {
+	base := a.transcriptBase(ctx, r)
+	if base == "" {
 		return "", ""
 	}
-	base := filepath.Join(a.spaceDir(workdir), "instances")
-	matches, _ := filepath.Glob(filepath.Join(base, r.InstanceID, "claude", "projects", "*", r.SessionID+".jsonl"))
+	config := filepath.Join(base, r.InstanceID, "claude")
+	if r.Kind == proto.KindInquiry {
+		config = filepath.Join(base, "config")
+	}
+	matches, _ := filepath.Glob(filepath.Join(config, "projects", "*", r.SessionID+".jsonl"))
 	if len(matches) == 0 {
 		return "", ""
 	}
@@ -277,11 +293,11 @@ func (a *Agent) sendTranscriptChunk(ctx context.Context, runID string) {
 	if err != nil {
 		return
 	}
-	workdir := a.workdirOf(ctx, r.SpaceID)
-	if workdir == "" {
+	base := a.transcriptBase(ctx, r)
+	if base == "" {
 		return
 	}
-	f, err := os.Open(filepath.Join(a.spaceDir(workdir), "instances", u.path)) //nolint:gosec // the run's own transcript
+	f, err := os.Open(filepath.Join(base, u.path)) //nolint:gosec // the run's own transcript
 	if err != nil {
 		return
 	}

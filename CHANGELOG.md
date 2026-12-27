@@ -30,7 +30,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   keeps working. Central's migration 0089 rebuilds the table of runs and is forward-only. It runs before central serves
   and copies every run: about a second at the size most installations have, and in tests with 100,000 runs 12 seconds on a
   normally loaded machine and 127 seconds on a heavily loaded one. It needs free disk space for a copy of the table, and
-  central refuses to start the migration, with nothing changed, when there is too little.
+  central refuses to start the migration, with nothing changed, when there is too little. Nodes have the locked launch such
+  runs need (node protocol 1.22): Claude Code 2.1.317 or 2.1.358 without built-in tools, with fixed settings, its own
+  folders and an exact environment. No node starts one yet, and none of it was tried with a real account.
 - **Attached images open large.** Clicking an image, in an attachment list or in a text, opens it in a viewer: fitted to
   the window or at actual size with scrolling, with previous and next, **Open in new tab** and **Download**. Until now
   only downloading it showed it at full size. In the Telegram Mini App the viewer has no **Open in new tab**.

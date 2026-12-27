@@ -85,25 +85,3 @@ func TestBridgeRefusesInquiryRuns(t *testing.T) {
 		t.Errorf("a worker's whoami: %+v", res)
 	}
 }
-
-// Until the locked launch exists (ADR-0130), a node starts no inquiry run at all, and makes no folder or memory for it.
-func TestNodeStartsNoInquiryRun(t *testing.T) {
-	dir := t.TempDir()
-	a, f := ccAgent(t, dir, nil, nil)
-	a.launch(context.Background(), proto.Command{CommandID: "cmd_i", Kind: proto.CmdLaunch, SpaceID: ccSpace, RunID: "run_i", Generation: 1},
-		proto.LaunchPayload{Harness: "claude-code", Kind: proto.KindInquiry, Role: proto.RoleInquiry, InstanceID: "ins_inquiry", Prompt: "x", RunToken: "t"})
-	if row := getRun(t, a, "run_i"); row.State != proto.RunFailed || !strings.Contains(row.Error, "inquiry") {
-		t.Errorf("run %s: %q", row.State, row.Error)
-	}
-	if n := len(f.LiveByLabel("spaceman.run", "run_i")); n != 0 {
-		t.Errorf("%d terminals", n)
-	}
-	if err := filepath.WalkDir(dir, func(p string, _ os.DirEntry, err error) error {
-		if strings.Contains(p, "ins_inquiry") {
-			t.Errorf("%s was made", p)
-		}
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-}

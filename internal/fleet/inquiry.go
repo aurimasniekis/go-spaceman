@@ -24,8 +24,8 @@ var (
 	errInquiryLaunch = apperr.New(apperr.CodeForbidden, "inquiry runs are started by the inquiry service only, and the role name %q is reserved for them", proto.RoleInquiry)
 	errInquiryInput  = apperr.New(apperr.CodeForbidden, "an inquiry run takes no messages, input or takeover")
 	errInquiryResume = apperr.New(apperr.CodeForbidden, "this instance or conversation belongs to an inquiry run, which nothing resumes or takes over")
-	// ErrInquiryAccount refuses an inquiry whose account can't be used now: it is gone, disabled, not a Claude account or
-	// on hold. No other account is tried.
+	// ErrInquiryAccount refuses an inquiry whose account can't be used now: it is gone, disabled, not a Claude
+	// subscription's setup token or on hold. No other account is tried.
 	ErrInquiryAccount = apperr.New(apperr.CodeUnavailable, "the account chosen for inquiries can't be used now")
 )
 
@@ -144,7 +144,8 @@ func inquiryAccountTx(ctx context.Context, tx *store.Tx, id string) error {
 	} else if err != nil {
 		return err
 	}
-	if a.Enabled != 1 || a.Kind != "claude_oauth_token" && a.Kind != "anthropic_api_key" {
+	// A subscription's setup token is the one credential the locked launch takes (docs/contracts/harnesses.md).
+	if a.Enabled != 1 || a.Kind != "claude_oauth_token" {
 		return ErrInquiryAccount
 	}
 	held, err := tx.Q.ListOpenUsageLimitsByAccount(ctx, id)

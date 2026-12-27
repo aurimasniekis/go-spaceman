@@ -1422,6 +1422,7 @@ type Run struct {
 	TurnEndedAt        sql.NullInt64
 	AccountRefused     int64
 	Worked             int64
+	InquirySettings    string
 }
 
 type RunCredential struct {

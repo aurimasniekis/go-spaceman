@@ -185,8 +185,8 @@ number) in TG-3a; no agent migration and no protocol change. TG-12a/b/c are in t
 | TG-14 | Docs, site, screenshots, LIMITATIONS/SECURITY, threat model; real verification (gated on deployment items and a test bot) | SM-TG-001…014 | todo |
 
 ### INQ — Read-only inquiries from outside (operator answers 2026-12-27; ADR-0130)
-One pull request per WP; central migration 0088 is INQ-3's and 0089 is INQ-4's. The inquiry-related node protocol version
-is raised once, by INQ-5; INQ-6 builds on it. INQ-3 and INQ-4 can run side by side, then INQ-5, INQ-6 and INQ-9,
+One pull request per WP; central migration 0088 is INQ-3's, 0089 is INQ-4's and 0090 is INQ-5's. The inquiry-related node
+protocol version is raised once, by INQ-5 (1.22); INQ-6 builds on it. INQ-3 and INQ-4 can run side by side, then INQ-5, INQ-6 and INQ-9,
 then INQ-7, then INQ-8 and INQ-10, then INQ-11 and INQ-12. INQ-4 and INQ-8 both change `internal/fleet` and don't overlap.
 The switch is not offered in a release before INQ-10 has merged, and not turned on before the gate (K-20). INQ-13 is in
 terraform-provider-spaceman.
@@ -230,6 +230,15 @@ missing fails closed:
   run's configuration folder is not where other instances have theirs (SM-INQ-019). With a test.
 - INQ-5: the node sends fixed texts as the `error` of an inquiry run, never program output: the text is shown in run
   reads, which need no `inquiry:review` (from the review of INQ-4).
+- INQ-6: set `Agent.pinSources`, which the launch calls before it starts the program. Until then it refuses, so a node
+  starts no inquiry (from INQ-5, as are the next points).
+- INQ-8: `RunEnd.Outcome` (`internal/inquiries`) maps a run's end and the stored settings check to an outcome and says when to
+  block the account: take the end only once the node has reported the check, count failed fetches in a row (three: tell
+  the installation administrator), and look at usage limits and refused accounts first, which it leaves out. The node
+  reports the check of an ended run again on every reconnect.
+- INQ-8: only accounts with a setup token can serve inquiries; say so where the account is chosen.
+- INQ-12: retention and the deletion of a space also remove `<data dir>/inquiries/<hash>` on the node, the MCP logs under
+  its `home` folder included. Nothing removes these folders yet, except when a launch fails before its program starts.
 - INQ-6: limit the work of one search (files, bytes, time) and report a search that was cut short; each search masks
   every readable file, up to 80 times per inquiry.
 - INQ-6: say what a line longer than the 40,000-character result limit gives.
@@ -253,8 +262,8 @@ missing fails closed:
 | INQ-1 | Prove the tool lock of the launch | SM-INQ-006, SM-INQ-007, SM-INQ-009 | done: probe and contract (real CLI, fake API); nothing checked with a real account |
 | INQ-2 | ADR-0130, SM-INQ-001…024, threats T-78…T-89, TRACEABILITY rows | SM-INQ-001…024 (design) | implemented (docs) |
 | INQ-3 | Data model and inquiry service | SM-INQ-001, SM-INQ-003, SM-INQ-017 | implemented and tested (simulated): storage and service with a fake launcher; nothing runs or exposes it yet |
-| INQ-4 | Run kind `inquiry`, closed by default, its transcript, recording, terminal and dreams included (hard) | SM-INQ-004, SM-INQ-005, SM-INQ-015, SM-INQ-019 | implemented; central sends no agent such a launch and an agent refuses one until INQ-5, which also places the configuration folder |
-| INQ-5 | Locked launch on the node and the log check (hard) | SM-INQ-006, SM-INQ-007, SM-INQ-009, SM-INQ-019 | todo |
+| INQ-4 | Run kind `inquiry`, closed by default, its transcript, recording, terminal and dreams included (hard) | SM-INQ-004, SM-INQ-005, SM-INQ-015, SM-INQ-019 | implemented |
+| INQ-5 | Locked launch on the node and the log check (hard) | SM-INQ-006, SM-INQ-007, SM-INQ-009, SM-INQ-019 | implemented and tested (simulated: fake runner, stub programs); a node still refuses to start one until INQ-6 fetches the repositories; nothing checked with a real account (K-20) |
 | INQ-6 | Repository read tools, path policy, masking on the node and read records (hard) | SM-INQ-010…014 | todo |
 | INQ-7 | Question, answer and decline tools, scanner | SM-INQ-008, SM-INQ-012…014, SM-INQ-016 | todo |
 | INQ-8 | Scheduler, limits, account, recovery, the gate | SM-INQ-008, SM-INQ-009, SM-INQ-017, SM-INQ-018, SM-INQ-021, SM-INQ-024 | todo |
@@ -618,6 +627,7 @@ missing fails closed:
 | 2026-12-27 | INQ-1, INQ-2 | Inquiries: the tool lock probed, then ADR-0130 (security-relevant), SM-INQ-001…024, threats T-78…T-89, K-20, and the contract corrected on when an answer counts and what a failed settings fetch does. Documents only after the probe. | `e1ac7faa`, `e2078042`, `6071a24c` (probe) | `make traceability`; probe: `TestRealClaudeInquiryToolLock` |
 | 2026-12-27 | INQ-3 | Inquiry data model and service: migration 0088, `internal/inquiries` against a fake launcher, and a restore turning inquiries off. Nothing exposes or runs it yet. | `fbd64191` | `go test` of `internal/inquiries`, `internal/backup`, `internal/store`; `make traceability` |
 | 2026-12-27 | INQ-4 | The run kind `inquiry`, closed by default: central refuses every tool but the six by the run's kind, launches by anything but the inquiry service, messages, input, takeover, restarts and tasks, and every launch into the instance or conversation of such a run; its limits and failures change no hold, wait, switch or budget; its output opens for a web session with the new `inquiry:review` only; no dream reads it. Migration 0089 rebuilds `runs` (forward-only; 100,000 runs with 6 KiB of JSON each took 12 s on a normally loaded machine and 127 s on a heavily loaded one, one measurement each, before central serves; refused when the disk has no room for the copy). Nothing starts such a run yet; no protocol change. | `feat/inquiries-run-kind` (into `main`) | `internal/store` `TestInquiryRunsMigration*`; `internal/agenttools` `TestInquiryRunsUseOnlyTheirTools`; `internal/app` `TestInquiryRunIsClosed`; `internal/fleet` `TestLaunchInquiry*`, `TestLaunchRunRefusesInquiries`, `TestLaunchRunNeverContinuesAnInquiry`, `TestInquiryRun*`; `internal/api` `TestInquiryRunOutputIsForReviewersOnTheWeb`; `internal/agent` `TestDreamReadsNoInquiryTranscript` |
+| 2026-12-27 | INQ-5 | The locked launch of inquiry runs on the node: fixed arguments, settings, environment and folders whatever the launch asks for, confirmed Claude Code versions only, a last look before the start, the settings check of the log when the run has ended, fixed error texts, nothing typed into the terminal. Node protocol 1.22, central migration 0090, node journal migration 0013. Central sends an inquiry to no older node. Nothing can start one, and a node refuses it until INQ-6. The opt-in test against the real CLI was compiled, not run. | `feat/inquiries-locked-launch` (into `main`) | `internal/harness` `TestBuildClaudeInquiry`, `TestClaudeInquirySettings`; `internal/agent` `TestInquiry*`, `TestManagedInquiryVersion`, `TestLaunchExactEnvironment`; `internal/fleet` `TestLaunchInquiry`, `TestInquirySettingsCheckIsKept`; `internal/inquiries` `TestRunEndOutcome` |
 
 ## 4. Process deviations
 
