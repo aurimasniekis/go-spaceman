@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **The node removes the scratch folders of runs that ended for good (ADR-0126, node protocol minor 23).** Claude Code's
+  per-session folders under `<tmp>/claude-<uid>` go within about an hour once the run can't be resumed: its task is done or
+  cancelled, or its worktree is gone. Only sessions SpaceMan recorded from this release on; `instance_retention: 0` turns
+  it off, and it needs both central and node upgraded. Journal migration 0014.
+
 - **Attention notice for webhook sources (ADR-0129).** Installation administrators see a GitLab webhook source that keeps
   failing, is silent although it used to send, or loses events to a budget, once per source and cause, until the cause is
   gone. `GET /attention` has a new section `webhooks`. Migration 0092.

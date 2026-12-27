@@ -35,7 +35,9 @@ type AgentConfig struct {
 	// that hold the only full copy of something: a transcript not stored at central or longer than the 64 MiB central
 	// keeps, Codex sessions (never uploaded), role memory or a recording central has not acknowledged, and transcripts a
 	// scheduled dream has not read yet: when only a dream holds a folder, everything in it but the transcripts is deleted.
-	// After the deletion the instance's old conversation can't be resumed.
+	// After the deletion the instance's old conversation can't be resumed. The same setting turns on the removal of the
+	// scratch folders of runs that ended for good, which waits for no retention once their task is done or cancelled or their
+	// worktree is gone.
 	InstanceRetention Duration          `yaml:"instance_retention"`
 	Memory            AgentMemoryConfig `yaml:"memory"`
 	DiskUsage         DiskUsageConfig   `yaml:"disk_usage"`

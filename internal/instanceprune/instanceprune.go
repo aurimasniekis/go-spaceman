@@ -52,7 +52,7 @@ func (svc *Service) Check(ctx context.Context, nodeID string, req proto.Instance
 	}
 	cutoff := svc.s.Now().Add(-time.Duration(req.RetentionNS)).UnixMicro()
 	for _, id := range req.Instances {
-		v, err := svc.instance(ctx, req.SpaceID, id, cutoff, dreams, readers)
+		v, err := svc.instance(ctx, req.SpaceID, id, cutoff, req.Scratch, dreams, readers)
 		if err != nil {
 			svc.log.Warn("instance prune check", slog.String("space.id", req.SpaceID), slog.String("instance.id", id), slog.Any("error", err))
 			v = proto.InstanceVerdict{Reason: proto.PruneKeepError}
@@ -79,7 +79,7 @@ func keep(reason string) (proto.InstanceVerdict, error) {
 	return proto.InstanceVerdict{Reason: reason}, nil
 }
 
-func (svc *Service) instance(ctx context.Context, spaceID, id string, cutoff int64, dreams []db.DreamConfig, readers []dream.Reader) (proto.InstanceVerdict, error) {
+func (svc *Service) instance(ctx context.Context, spaceID, id string, cutoff int64, scratch bool, dreams []db.DreamConfig, readers []dream.Reader) (proto.InstanceVerdict, error) {
 	// The end check of event waits (ADR-0123 §9.3) says whether the instance has ended for good.
 	c, err := svc.s.R().InstanceEndCheck(ctx, db.InstanceEndCheckParams{SpaceID: spaceID, InstanceID: id})
 	switch {
@@ -102,7 +102,27 @@ func (svc *Service) instance(ctx context.Context, spaceID, id string, cutoff int
 	if tasks > 0 {
 		return keep(proto.PruneKeepTask)
 	}
+	if scratch {
+		return svc.ended(ctx, spaceID, id, cutoff)
+	}
 	return svc.runs(ctx, spaceID, id, cutoff, readers)
+}
+
+// ended answers a scratch check of an instance nothing of SpaceMan's will resume and no unfinished task holds: whether
+// its work is over for good. Unlike a folder's deletion it waits for no retention once the task is done or cancelled.
+func (svc *Service) ended(ctx context.Context, spaceID, id string, cutoff int64) (proto.InstanceVerdict, error) {
+	var runs, finished int
+	var last int64
+	if err := svc.s.ReadDB().QueryRowContext(ctx, `SELECT count(*), coalesce(max(coalesce(ended_at, updated_at)), 0),
+		(SELECT count(*) FROM tasks WHERE space_id = ? AND status IN ('done', 'cancelled')
+			AND assignee_run IN (SELECT id FROM runs WHERE space_id = ? AND instance_id = ?))
+		FROM runs WHERE space_id = ? AND instance_id = ?`, spaceID, spaceID, id, spaceID, id).Scan(&runs, &last, &finished); err != nil {
+		return proto.InstanceVerdict{}, err
+	}
+	if runs == 0 {
+		return keep(proto.PruneKeepUnknown)
+	}
+	return proto.InstanceVerdict{Prune: true, Final: finished > 0 || last < cutoff}, nil
 }
 
 // runs checks when the instance's last run ended and that central holds the transcripts of its runs. A run without a

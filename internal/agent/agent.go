@@ -317,7 +317,9 @@ type Agent struct {
 	disk diskState
 	// pruneAsks are the instance.prune_check messages waiting for central's verdict, by check ID (instanceprune.go),
 	// guarded by mu. beforeStage, when set (tests), runs before an instance's folder is checked and set aside.
-	pruneAsks   map[string]chan proto.InstancePruneVerdict
+	pruneAsks map[string]chan proto.InstancePruneVerdict
+	// pruneKick asks the prune loop to look at the scratch folders before its next pass; one is buffered.
+	pruneKick   chan struct{}
 	beforeStage func(instanceID string)
 	// dreamHeld are the instance folders that hold only transcripts a dream has not read, as the prune last left them; only
 	// its pass uses it. reduceMoved, when set (tests), runs after a reduction moved its nth entry.
@@ -334,8 +336,9 @@ type Agent struct {
 // ends the run's shipping, recordingGoneLocked in record.go). 20 is proto.MinorDiskUsage (disk.usage reports of the
 // node's disk usage scan, diskusage.go). 21 is proto.MinorInstancePrune (the node asks central before it deletes an ended
 // instance's folder, instanceprune.go). 22 is proto.MinorInquiry (the locked launch of inquiry runs and their settings
-// check, inquiry.go).
-const agentMaxMinor = 22
+// check, inquiry.go). 23 is proto.MinorScratchPrune (the node asks central before it removes the scratch folders of ended
+// runs, scratchprune.go).
+const agentMaxMinor = 23
 
 // helloMaxMinor is the minor the hello advertises; a variable only so a test can tell it apart from proto.MaxMinor.
 var helloMaxMinor = agentMaxMinor
@@ -407,7 +410,7 @@ func New(j *Journal, o Options) *Agent {
 	a := &Agent{o: o, j: j, log: obs.Component(o.Log, "agent"), leases: map[string]leaseRow{}, heartbeat: 10 * time.Second,
 		recorders: map[string]*recorder{}, wake: make(chan struct{}, 1), guardLocks: map[string]*sync.Mutex{}, runLocks: map[string]*refMutex{}, removing: map[string]bool{}, launching: map[string]int{}, takeovers: map[string]*takeover{},
 		managedSettings: managedSettingsPaths(),
-		inquiryReads:    make(chan struct{}, maxInquiryReads)}
+		inquiryReads:    make(chan struct{}, maxInquiryReads), pruneKick: make(chan struct{}, 1)}
 	a.mem, a.pinSources = newMemManager(a), a.pinInquirySources
 	return a
 }

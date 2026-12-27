@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -134,14 +135,29 @@ func (a *Agent) instancePruneLoop(ctx context.Context) {
 	}
 	t := time.NewTimer(delay)
 	defer t.Stop()
+	// Scratch folders removed since the last timed pass: the passes a removed worktree starts in between share its cap.
+	scratch := 0
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-a.pruneKick:
+			a.pruneScratch(ctx, &scratch)
+			continue
 		case <-t.C:
 		}
+		scratch = 0
+		a.pruneScratch(ctx, &scratch)
 		a.pruneInstances(ctx)
 		t.Reset(every)
+	}
+}
+
+// kickPrune looks at the scratch folders again soon: a run's worktree was removed, so it may have ended for good.
+func (a *Agent) kickPrune() {
+	select {
+	case a.pruneKick <- struct{}{}:
+	default: // one is waiting already, or the prune is off
 	}
 }
 
@@ -154,20 +170,8 @@ func (a *Agent) pruneInstances(ctx context.Context) instancePass {
 	start := time.Now()
 	pctx, cancel := context.WithTimeout(ctx, instancePruneBudget)
 	defer cancel()
-	a.mu.Lock()
-	spaces := map[string]string{}
-	for id, l := range a.leases {
-		if _, ok := a.leaseLocked(id, l.Generation); ok && validWorkdir(l.Workdir) {
-			spaces[id] = l.Workdir
-		}
-	}
-	a.mu.Unlock()
-	order := make([]string, 0, len(spaces))
-	for id := range spaces {
-		order = append(order, id)
-	}
-	slices.Sort(order)
-	for _, id := range order {
+	spaces := a.pruneSpaces()
+	for _, id := range slices.Sorted(maps.Keys(spaces)) {
 		if pctx.Err() != nil {
 			p.capped = true
 			break
@@ -182,6 +186,19 @@ func (a *Agent) pruneInstances(ctx context.Context) instancePass {
 	}
 	a.log.Info("instance folders pruned", attrs...)
 	return p
+}
+
+// pruneSpaces is the working folder of each space the node holds a valid lease of.
+func (a *Agent) pruneSpaces() map[string]string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	spaces := map[string]string{}
+	for id, l := range a.leases {
+		if _, ok := a.leaseLocked(id, l.Generation); ok && validWorkdir(l.Workdir) {
+			spaces[id] = l.Workdir
+		}
+	}
+	return spaces
 }
 
 // pruneSpaceInstances prunes one space's instance folders.
@@ -296,7 +313,7 @@ func (a *Agent) pruneSpaceInstances(ctx context.Context, spaceID, workdir string
 			p.capped = true
 			return
 		}
-		verdicts, why := a.askInstancePrune(ctx, spaceID, batch)
+		verdicts, why := a.askInstancePrune(ctx, spaceID, batch, false)
 		if why != "" {
 			p.skipped = why
 			p.kept[keepNoAnswer] += len(batch)
@@ -402,12 +419,16 @@ func (a *Agent) openInstances(workdir string) (*os.Root, error) {
 }
 
 // askInstancePrune asks central about instances of a space. why says why there is no verdict at all.
-func (a *Agent) askInstancePrune(ctx context.Context, spaceID string, instances []string) (verdicts map[string]proto.InstanceVerdict, why string) {
-	req := proto.InstancePruneCheck{CheckID: ids.New("ipc"), SpaceID: spaceID, Instances: instances, RetentionNS: int64(a.o.InstancePrune.Retention)}
+func (a *Agent) askInstancePrune(ctx context.Context, spaceID string, instances []string, scratch bool) (verdicts map[string]proto.InstanceVerdict, why string) {
+	req := proto.InstancePruneCheck{CheckID: ids.New("ipc"), SpaceID: spaceID, Instances: instances, RetentionNS: int64(a.o.InstancePrune.Retention), Scratch: scratch}
 	ch := make(chan proto.InstancePruneVerdict, 1)
+	need := proto.MinorInstancePrune
+	if scratch {
+		need = proto.MinorScratchPrune
+	}
 	a.mu.Lock()
 	conn, connected, minor := a.conn, a.connected, a.minor
-	if connected && minor >= proto.MinorInstancePrune {
+	if connected && minor >= need {
 		if a.pruneAsks == nil {
 			a.pruneAsks = map[string]chan proto.InstancePruneVerdict{}
 		}
@@ -417,8 +438,8 @@ func (a *Agent) askInstancePrune(ctx context.Context, spaceID string, instances 
 	switch {
 	case !connected:
 		return nil, "central is not connected"
-	case minor < proto.MinorInstancePrune:
-		return nil, "central is older than protocol minor 21"
+	case minor < need:
+		return nil, "central is older than protocol minor " + strconv.Itoa(need)
 	}
 	defer func() {
 		a.mu.Lock()
@@ -893,11 +914,7 @@ func (a *Agent) deleteAside(ctx context.Context, log *slog.Logger, root *os.Root
 	if len(names) == 0 {
 		return
 	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		runtime.LockOSThread() // never unlocked: the thread ends with the goroutine
-		_ = lowerThreadPriority()
+	onIdleThread(func() {
 		r := treeRemover{ctx: ctx, start: time.Now()}
 		var err error
 		if r.dev, r.mnt, err = folderMount(root); err != nil {
@@ -927,6 +944,17 @@ func (a *Agent) deleteAside(ctx context.Context, log *slog.Logger, root *os.Root
 			}
 		}
 		p.bytes += r.bytes
+	})
+}
+
+// onIdleThread runs f on a goroutine of its own, locked to a low-priority thread, and waits for it.
+func onIdleThread(f func()) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runtime.LockOSThread() // never unlocked: the thread ends with the goroutine
+		_ = lowerThreadPriority()
+		f()
 	}()
 	<-done
 }

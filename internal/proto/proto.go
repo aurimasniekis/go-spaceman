@@ -42,7 +42,7 @@ const (
 	// 19: recordings central will never store (recording.ack with gone, ADR-0114); 20: disk usage reports (disk.usage, ADR-0121);
 	// 21: pruning ended instances' folders (instance.prune_check and instance.prune_verdict, ADR-0126); 22: inquiry runs
 	// (their locked launch, the settings check on run reports, and inquiry.call and inquiry.reply, ADR-0130)
-	MaxMinor = 22
+	MaxMinor = 23
 	// ConnectPath is the WebSocket endpoint on central.
 	ConnectPath = "/agent/v1/connect"
 	// MaxMessage bounds one envelope (recording chunks travel in their own bounded messages).

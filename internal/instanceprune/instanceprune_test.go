@@ -217,6 +217,48 @@ func TestCheckTooManyRuns(t *testing.T) {
 	}
 }
 
+// A scratch check waits for no retention once the task is done or cancelled, and keeps everything a folder check keeps as
+// in use. It asks for no transcripts.
+func TestCheckScratch(t *testing.T) {
+	t.Parallel()
+	recent := run("run_w", "worker", "claude-code", "exited", time.Hour)
+	old := worker("run_w", "exited")
+	for _, c := range []struct {
+		name  string
+		rows  []string
+		keep  string // "": prune
+		final bool
+	}{
+		{"recent, task done", []string{recent, task("done")}, "", true},
+		{"recent, task cancelled", []string{recent, task("cancelled")}, "", true},
+		{"recent, task failed", []string{recent, task("failed")}, "", false},
+		{"recent, no task", []string{recent}, "", false},
+		{"older than the retention, no task", []string{old}, "", true},
+		{"a Codex run and no transcript", []string{run("run_w", "worker", "codex", "exited", 48*time.Hour)}, "", true},
+		{"task in review", []string{recent, task("review")}, proto.PruneKeepTask, false},
+		{"running", []string{worker("run_w", "running"), task("done")}, proto.PruneKeepActive, false},
+		{"parked at a usage limit", []string{old, limitWait("waiting")}, proto.PruneKeepActive, false},
+		{"account switch", []string{old, accountSwitch("parked")}, proto.PruneKeepActive, false},
+		{"control", []string{run("run_w", "control", "claude-code", "exited", 48*time.Hour)}, proto.PruneKeepControl, false},
+		{"knowledge-base session", append([]string{old}, kbSession("sleeping")...), proto.PruneKeepKB, false},
+		{"no run known", nil, proto.PruneKeepUnknown, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFX(t)
+			if len(c.rows) > 0 {
+				f.exec(c.rows...)
+			}
+			v := f.svc.Check(context.Background(), "nod_1", proto.InstancePruneCheck{CheckID: "c", SpaceID: space, Instances: []string{inst},
+				RetentionNS: int64(24 * time.Hour), Scratch: true})
+			got := v.Instances[0]
+			if got.Prune != (c.keep == "") || got.Reason != c.keep || got.Final != c.final || got.Transcripts != nil || got.Dreams != nil {
+				t.Fatalf("verdict %+v", got)
+			}
+		})
+	}
+}
+
 // A store that cannot be read keeps everything.
 func TestCheckErrorKeeps(t *testing.T) {
 	t.Parallel()

@@ -204,6 +204,14 @@ func (j *Journal) updateRun(ctx context.Context, r runRow) error {
 	})
 }
 
+// setRunScratch records where a run's scratch files are and its working folder, before its program is started.
+func (j *Journal) setRunScratch(ctx context.Context, runID, scratch, work string) error {
+	return j.s.W().TxNamed(ctx, "journal.run_scratch", func(tx *store.Tx) error {
+		_, err := tx.SQL.ExecContext(ctx, `UPDATE runs SET scratch_dir = ?, work_dir = ? WHERE run_id = ?`, scratch, work, runID)
+		return err
+	})
+}
+
 // setRunToken records the hash of a run's bridge token, before its program is started. A run that already ended gets none.
 func (j *Journal) setRunToken(ctx context.Context, runID string, hash []byte) error {
 	return j.s.W().TxNamed(ctx, "journal.run_token", func(tx *store.Tx) error {

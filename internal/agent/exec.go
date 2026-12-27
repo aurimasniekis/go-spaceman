@@ -649,6 +649,11 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 	a.preStart.Delete(c.RunID)
 	row.State, row.SessionID = proto.RunStarting, built.SessionID
 	_ = a.j.updateRun(ctx, row)
+	if row.Harness == harness.KindClaude {
+		if err := a.j.setRunScratch(ctx, c.RunID, scratchDir(p, built, dirs.work), dirs.work); err != nil {
+			log.Warn("journal the run's scratch folder; it is left to the node's own clean-up", obs.Err(err))
+		}
+	}
 	a.limitStartOffset(ctx, row)
 	a.report(ctx, row)
 	spec := runner.Spec{Name: row.TerminalName, Argv: argv, Cwd: dirs.work, Env: built.Env, Labels: labels}

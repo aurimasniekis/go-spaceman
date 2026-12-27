@@ -10098,6 +10098,26 @@
   instance again starts with a new folder. The transcripts of Claude Code's subagents, which SpaceMan never uploads, go
   with the folder. Folders with a very long transcript or a Codex session stay until someone removes them by hand.
 
+- **Amendment (2026-12-27): scratch folders.** Claude Code keeps one scratch folder per session outside the instance's
+  folder, in `<tmp>/claude-<uid>/<project key of the working folder>/<session>`, where `<tmp>` is `CLAUDE_CODE_TMPDIR` as
+  the run gets it, else `/tmp`. On a shared node these grew to about 20 GB in a day or two. The same timer and setting
+  remove them, sooner than the instance folders:
+  1. **Recorded.** At a Claude Code launch the node journals the project folder and the working folder (journal migration
+     0014); the session is the run's journaled one. Only such a folder is ever removed, so a person's own sessions, a
+     session a run began by itself (`/clear`) and anything SpaceMan can't tie to one instance stay.
+  2. **Ended for good.** Every journaled run of the session is of one instance and has ended (a resumed session has several
+     runs), no program of the instance is live, and central says (`instance.prune_check` with `scratch`, protocol minor 23)
+     that nothing of SpaceMan's resumes the instance: the in-use rules of decision 3, without its retention and transcript
+     rules. Then either central says the work is over (a task of the instance is done or cancelled and none is unfinished, or
+     its last run is older than the retention), or every working folder of the session was in a worktree of the space that is
+     gone. An older central is never asked, so nothing is removed.
+  3. **Deletion.** The node checks again under the instance's lock, renames the folder to `.pruned-<session>` and deletes it
+     as in decision 7: through folder handles, following no link, never above the journaled project folder. A linked
+     `claude-<uid>` or project folder keeps everything in it. An interrupted deletion is finished by the next pass.
+  4. **Pace.** Hourly, and after a worktree removal; at most 50 folders between two hourly passes, at the pace of decision 8.
+  Control's and dreams' own instances keep their scratch folders, as they keep their instance folders. The agent can't
+  see a `/tmp` private to the runner host's unit; those folders are left to the system.
+
 ### ADR-0127 — A runner host owns herdr-core, so the node agent restarts without ending runs (security-relevant change)
 
 - **Status:** **Accepted**, 2026-12-22 (operator request; the operator's answers to §11 of the design note are below). Implemented (plan tasks T1–T11),
