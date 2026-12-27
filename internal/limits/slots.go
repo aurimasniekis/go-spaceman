@@ -642,7 +642,7 @@ func (n *nodeSlots) takeSlot(ctx context.Context, c slotCaller) error {
 	if err != nil {
 		return err
 	}
-	kept := n.keptFrom(c.space, d.Kept)
+	kept := n.keptFrom(c.space, d)
 	if c.waitID != "" {
 		return fleet.KeepOnRefusal(refusal("SpaceMan resumes the parked run when a slot is held for it; " + turn(ahead, kept, "it")))
 	}

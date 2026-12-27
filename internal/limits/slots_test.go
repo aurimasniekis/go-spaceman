@@ -606,6 +606,32 @@ func TestSlotReservedForOthers(t *testing.T) {
 			}
 		}
 	})
+	// A slot left open is not reserved for others: a space passed over for a reason of its own (here, paused) waits for
+	// nothing but its own state, even while another space's reservation keeps the other free slots.
+	t.Run("paused", func(t *testing.T) {
+		f := newSlotFx(t)
+		runs := []string{f.run("spc_c", "worker"), f.run("spc_c", "worker"), f.run("spc_c", "worker"), f.run("spc_c", "worker")}
+		f.refusedFor("spc_b")
+		f.exec(`UPDATE spaces SET state = 'paused' WHERE id = 'spc_b'`)
+		f.endRun(runs[0])
+		f.endRun(runs[1])
+		f.endRun(runs[2])
+		must(t, f.reserve("spc_a", 2))
+		if got := f.place("spc_b"); !strings.HasPrefix(got, "waits") {
+			t.Fatalf("the paused space's place: %q, want it still waiting", got)
+		}
+		if got := f.keptFrom("spc_b"); got != "" {
+			t.Fatalf("with a slot open, paused: %q, want none", got)
+		}
+		// Once the open slot is gone, the reserved ones are all there is: the free slots are reserved for others.
+		f.endRun(runs[3])
+		f.run("spc_c", "worker")
+		f.run("spc_c", "worker")
+		f.run("spc_c", "worker")
+		if got := f.keptFrom("spc_b"); got != "free" {
+			t.Fatalf("with nothing open: %q, want free", got)
+		}
+	})
 }
 
 // SM-LIMIT-007: a paused space's reservation keeps nothing but stays part of the sum, so that resuming it can't take the

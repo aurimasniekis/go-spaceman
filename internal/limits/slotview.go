@@ -68,8 +68,9 @@ const (
 )
 
 // keptFrom says what the reservations of other spaces keep from space, which has no slot held: all of the node's slots,
-// the ones free now (kept is the deal's Kept), or nothing ("").
-func (n *nodeSlots) keptFrom(space string, kept map[string]int) string {
+// the ones free now (when the deal leaves none open: a slot the deal leaves open is one nobody keeps, so the space is
+// passed over for a reason of its own), or nothing ("").
+func (n *nodeSlots) keptFrom(space string, d slotDeal) string {
 	used, others := n.moving(space), 0
 	for _, r := range n.runs {
 		if r.SpaceID == space {
@@ -85,9 +86,11 @@ func (n *nodeSlots) keptFrom(space string, kept map[string]int) string {
 	if used >= n.reserved[space] && int64(others) >= n.capacity {
 		return keptAll
 	}
-	for s, k := range kept {
-		if s != space && k > 0 {
-			return keptFree
+	if d.Open == 0 {
+		for s, k := range d.Kept {
+			if s != space && k > 0 {
+				return keptFree
+			}
 		}
 	}
 	return ""
@@ -111,8 +114,8 @@ type slotPlace struct {
 }
 
 // spaceView fills in the space's place: since when it waits, how many go before it, until when a slot is held and what
-// reservations keep from it (kept is the deal's Kept).
-func (n *nodeSlots) spaceView(ctx context.Context, space string, kept map[string]int) (p slotPlace, err error) {
+// reservations keep from it (d is the deal).
+func (n *nodeSlots) spaceView(ctx context.Context, space string, d slotDeal) (p slotPlace, err error) {
 	r := n.request(space)
 	if r == nil || n.capacity <= 0 {
 		return p, nil
@@ -126,7 +129,7 @@ func (n *nodeSlots) spaceView(ctx context.Context, space string, kept map[string
 	if r.HoldUntil.Valid {
 		until := fromMicros(r.HoldUntil.Int64).UTC()
 		p.hold = &until
-	} else if from := n.keptFrom(space, kept); from == keptAll || k == 0 {
+	} else if from := n.keptFrom(space, d); from == keptAll || k == 0 {
 		p.reserved = from
 	}
 	return p, nil
@@ -226,7 +229,7 @@ func (svc *Service) NodeSlots(ctx context.Context, nodeID string) (*NodeSlots, e
 			}
 			x.Name, x.Slug = sp.Name, sp.Slug
 		}
-		p, err := n.spaceView(ctx, id, d.Kept)
+		p, err := n.spaceView(ctx, id, d)
 		if err != nil {
 			return nil, err
 		}
@@ -253,7 +256,7 @@ func (svc *Service) spaceSlots(ctx context.Context, spaceID, nodeID string) (*Sp
 	if err != nil {
 		return nil, err
 	}
-	p, err := n.spaceView(ctx, spaceID, d.Kept)
+	p, err := n.spaceView(ctx, spaceID, d)
 	if err != nil {
 		return nil, err
 	}
