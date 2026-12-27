@@ -118,6 +118,9 @@ type source struct {
 	swept    time.Time
 	accepted window
 	results  map[metrics.WebhookResult]ResultCount
+	// streak counts the failed requests since the last one that succeeded, streakSince is the first of them.
+	streak      int
+	streakSince time.Time
 }
 
 // sources holds the counters of every known source. A request for an unknown hook ID never gets here.
@@ -286,8 +289,35 @@ func (s *sources) accept(id string, now time.Time) bool {
 func (s *sources) count(id string, r metrics.WebhookResult, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	results := s.get(id).results
-	results[r] = ResultCount{Count: results[r].Count + 1, Last: now}
+	src := s.get(id)
+	src.results[r] = ResultCount{Count: src.results[r].Count + 1, Last: now}
+	switch r {
+	case metrics.WebhookStored, metrics.WebhookRepeat, metrics.WebhookUnsupported, metrics.WebhookNoProject:
+		src.streak = 0
+	case metrics.WebhookInactive: // a disabled source is not failing
+	default:
+		if src.streak == 0 {
+			src.streakSince = now
+		}
+		src.streak++
+	}
+}
+
+// failingAfter is how many requests in a row must fail before a source counts as failing; GitLab disables a webhook
+// that keeps failing.
+const failingAfter = 5
+
+// allFailing returns the sources whose latest requests all failed, with the first failure of the run.
+func (s *sources) allFailing() map[string]time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]time.Time{}
+	for id, src := range s.m {
+		if src.streak >= failingAfter {
+			out[id] = src.streakSince
+		}
+	}
+	return out
 }
 
 func (s *sources) results(id string) map[metrics.WebhookResult]ResultCount {

@@ -12,6 +12,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/aurimasniekis/go-spaceman/internal/authz"
+	"github.com/aurimasniekis/go-spaceman/internal/events"
 	"github.com/aurimasniekis/go-spaceman/internal/obs/fsstat"
 	"github.com/aurimasniekis/go-spaceman/internal/obs/health"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
@@ -30,6 +31,8 @@ const (
 	AttentionBudgetWindow = 24 * time.Hour
 	// AttentionSwitchWindow is how far back failed account switches count.
 	AttentionSwitchWindow = 24 * time.Hour
+	// AttentionWebhookLossWindow is how long a webhook source that lost events to a budget stays listed after the loss.
+	AttentionWebhookLossWindow = 24 * time.Hour
 	// AttentionItemsPerKind caps the items listed per kind (the counts stay complete).
 	AttentionItemsPerKind = 20
 	// AttentionQuotaPercent is the attachment-storage share of a space's quota that counts as near the limit.
@@ -51,6 +54,14 @@ type AttentionNode struct {
 	Spaces           []string   `json:"spaces" doc:"IDs of readable spaces pinned to the node"`
 }
 
+// AttentionWebhook is one thing wrong with a webhook source (ADR-0129). It names the source and nothing of its events.
+type AttentionWebhook struct {
+	SourceID string    `json:"source_id"`
+	Name     string    `json:"name"`
+	Cause    string    `json:"cause" enum:"failing,silent,losing" doc:"failing: its latest requests were all refused or failed (counted since central started); silent: it used to send and has not for 7 days; losing: events were given up over a budget in the last 24 hours"`
+	Since    time.Time `json:"since" doc:"failing: the first failure of the run; silent: the last event; losing: the first loss of the last 24 hours"`
+}
+
 // AttentionSources are the live parts of the summary central supplies (in-memory connection state and readiness).
 type AttentionSources struct {
 	Spaces       func(ctx context.Context) ([]AttentionSpaceRef, error)
@@ -61,6 +72,8 @@ type AttentionSources struct {
 	MinFreeBytes int64
 	MinFreePct   int
 	StorageQuota func(ctx context.Context, spaceID string) int64
+	// WebhookFailing returns the webhook sources whose latest requests all failed, with when that began.
+	WebhookFailing func() map[string]time.Time
 }
 
 // AttentionSpace is what needs a person in one space. Counts of a category the caller may not read are omitted (nil).
@@ -157,15 +170,16 @@ type AttentionStorage struct {
 // Attention is the summary of everything that needs a person, across the spaces and installation areas the caller may
 // read (SM-UI-003).
 type Attention struct {
-	Spaces     []AttentionSpace  `json:"spaces" doc:"Readable spaces with at least one item, most items first"`
-	Nodes      []AttentionNode   `json:"nodes,omitempty" doc:"Active nodes that are not connected (node:read)"`
-	Outbox     *AttentionOutbox  `json:"outbox,omitempty"`
-	Backups    *AttentionBackups `json:"backups,omitempty"`
-	Storage    *AttentionStorage `json:"storage,omitempty"`
-	Items      []AttentionItem   `json:"items" doc:"The newest items per kind in readable spaces (at most 20 per kind), newest first. Human actions are counted but not listed. Nodes and storage are in their own sections"`
-	ItemCounts map[string]int64  `json:"item_counts" doc:"Full number of items per kind in readable spaces, to tell a truncated list"`
-	Total      int64             `json:"total" doc:"Items that need a person; does not include parked runs, account limits, failed account switches or incoming cross-space requests"`
-	CheckedAt  time.Time         `json:"checked_at"`
+	Spaces     []AttentionSpace   `json:"spaces" doc:"Readable spaces with at least one item, most items first"`
+	Nodes      []AttentionNode    `json:"nodes,omitempty" doc:"Active nodes that are not connected (node:read)"`
+	Outbox     *AttentionOutbox   `json:"outbox,omitempty"`
+	Backups    *AttentionBackups  `json:"backups,omitempty"`
+	Storage    *AttentionStorage  `json:"storage,omitempty"`
+	Webhooks   []AttentionWebhook `json:"webhooks,omitempty" doc:"Webhook sources that fail, are silent or lose events, one row per source and cause (installation administrators only)"`
+	Items      []AttentionItem    `json:"items" doc:"The newest items per kind in readable spaces (at most 20 per kind), newest first. Human actions are counted but not listed. Nodes and storage are in their own sections"`
+	ItemCounts map[string]int64   `json:"item_counts" doc:"Full number of items per kind in readable spaces, to tell a truncated list"`
+	Total      int64              `json:"total" doc:"Items that need a person; does not include parked runs, account limits, failed account switches or incoming cross-space requests"`
+	CheckedAt  time.Time          `json:"checked_at"`
 }
 
 func i64(v int64) *int64 { return &v }
@@ -215,9 +229,10 @@ func RegisterAttention(src *AttentionSources) func(api huma.API, d *Deps) {
 		huma.Register(api, huma.Operation{OperationID: "get-attention", Method: http.MethodGet, Path: "/attention",
 			Summary: "What needs a person", Tags: []string{"system"},
 			Description: "One summary of pending human actions, blocked and failed tasks, quarantined events, runs in unknown or failed states, " +
-				"parked runs, open account limits, failed account switches, incoming cross-space requests, budgets near their limit, attachment storage near its quota, disconnected nodes, outbound dead letters, failing backups and storage " +
-				"problems. Each category is included only where you may read it. `items` names the newest of each kind (at most 20 per kind, counts in `item_counts`). Parked runs, account limits, failed switches and incoming requests are not part of `total`. " +
-				"Harbor Pilot budget state is not included yet. Computed on request (no network I/O, one query per category, twelve at most); clients refresh it " +
+				"parked runs, open account limits, failed account switches, incoming cross-space requests, budgets near their limit, attachment storage near its quota, disconnected nodes, outbound dead letters, failing backups, storage " +
+				"problems and, for installation administrators, webhook sources that fail, are silent or lose events. " +
+				"Each category is included only where you may read it. `items` names the newest of each kind (at most 20 per kind, counts in `item_counts`). Parked runs, account limits, failed switches and incoming requests are not part of `total`. " +
+				"Harbor Pilot budget state is not included yet. Computed on request (no network I/O, one query per category, fourteen at most); clients refresh it " +
 				"when the change feed reports a change."},
 			func(ctx context.Context, in *struct {
 				Space string `query:"space" maxLength:"64" doc:"Only this space (and no installation-wide sections)"`
@@ -510,6 +525,12 @@ func (d *Deps) attention(ctx context.Context, src *AttentionSources, only string
 			}
 		}
 	}
+	if can(authz.Global, authz.ConnectionWrite) {
+		if out.Webhooks, err = d.attentionWebhooks(ctx, src, now); err != nil {
+			return nil, err
+		}
+		out.Total += int64(len(out.Webhooks))
+	}
 	if can(authz.Global, authz.SystemRead) {
 		ob, err := q.AttentionOutbox(ctx)
 		if err != nil {
@@ -528,6 +549,44 @@ func (d *Deps) attention(ctx context.Context, src *AttentionSources, only string
 		out.Storage = src.storage(ctx)
 		if out.Storage.Problem {
 			out.Total++
+		}
+	}
+	return out, nil
+}
+
+// attentionWebhooks works the notices out from the current state, so each clears itself when its cause is gone.
+func (d *Deps) attentionWebhooks(ctx context.Context, src *AttentionSources, now time.Time) ([]AttentionWebhook, error) {
+	q := d.Store.R()
+	sources, err := q.AttentionWebhookSources(ctx)
+	if err != nil || len(sources) == 0 {
+		return nil, err
+	}
+	lost, err := q.AttentionWebhookLosses(ctx, now.Add(-AttentionWebhookLossWindow).UnixMicro())
+	if err != nil {
+		return nil, err
+	}
+	losing := map[string]int64{}
+	for _, r := range lost {
+		losing[r.ConnectionID] = r.Since
+	}
+	var failing map[string]time.Time
+	if src.WebhookFailing != nil {
+		failing = src.WebhookFailing()
+	}
+	var out []AttentionWebhook
+	for _, s := range sources {
+		add := func(cause string, since time.Time) {
+			out = append(out, AttentionWebhook{SourceID: s.ConnectionID, Name: s.Name, Cause: cause, Since: since.UTC()})
+		}
+		if since, ok := failing[s.ConnectionID]; ok {
+			add("failing", since)
+		}
+		// A source that never sent anything waits for its first event and is not silent.
+		if s.LastEventAt.Valid && s.LastEventAt.Int64 < now.Add(-events.WebhookSilentAfter).UnixMicro() {
+			add("silent", micros(s.LastEventAt.Int64))
+		}
+		if since, ok := losing[s.ConnectionID]; ok {
+			add("losing", micros(since))
 		}
 	}
 	return out, nil

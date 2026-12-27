@@ -874,6 +874,7 @@ func (c *Central) APIDeps() *api.Deps {
 // fleet, readiness and storage health, the data directory's free space and each space's attachment quota.
 func (c *Central) attentionSources() *api.AttentionSources {
 	return &api.AttentionSources{
+		WebhookFailing: func() map[string]time.Time { return c.Webhooks.Failing() },
 		Spaces: func(ctx context.Context) ([]api.AttentionSpaceRef, error) {
 			l, err := c.Fleet.ListSpaces(ctx, nil)
 			if err != nil {

@@ -487,6 +487,80 @@ func (q *Queries) AttentionTaskItems(ctx context.Context) ([]AttentionTaskItemsR
 	return items, nil
 }
 
+const attentionWebhookLosses = `-- name: AttentionWebhookLosses :many
+SELECT connection_id, CAST(min(finished_at) AS INTEGER) AS since FROM webhook_delivery_targets
+WHERE state = 'expired' AND finished_at >= CAST(?1 AS INTEGER)
+  AND detail IN ('subscription_budget', 'space_budget', 'source_budget', 'quarantine_limit')
+GROUP BY connection_id
+`
+
+type AttentionWebhookLossesRow struct {
+	ConnectionID string
+	Since        int64
+}
+
+// Sources that gave up events to a budget since the cutoff, with the first such loss of that time.
+func (q *Queries) AttentionWebhookLosses(ctx context.Context, cutoff int64) ([]AttentionWebhookLossesRow, error) {
+	rows, err := q.db.QueryContext(ctx, attentionWebhookLosses, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AttentionWebhookLossesRow{}
+	for rows.Next() {
+		var i AttentionWebhookLossesRow
+		if err := rows.Scan(&i.ConnectionID, &i.Since); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const attentionWebhookSources = `-- name: AttentionWebhookSources :many
+SELECT w.connection_id, c.name, w.last_event_at FROM webhook_sources w
+  JOIN event_connections c ON c.id = w.connection_id
+  LEFT JOIN spaces s ON s.id = c.space_id
+WHERE c.enabled = 1 AND coalesce(s.state, '') <> 'archived'
+ORDER BY c.name
+`
+
+type AttentionWebhookSourcesRow struct {
+	ConnectionID string
+	Name         string
+	LastEventAt  sql.NullInt64
+}
+
+// Enabled webhook sources of spaces that are not archived, for the administrators' notices.
+func (q *Queries) AttentionWebhookSources(ctx context.Context) ([]AttentionWebhookSourcesRow, error) {
+	rows, err := q.db.QueryContext(ctx, attentionWebhookSources)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AttentionWebhookSourcesRow{}
+	for rows.Next() {
+		var i AttentionWebhookSourcesRow
+		if err := rows.Scan(&i.ConnectionID, &i.Name, &i.LastEventAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const attentionXSpaceIncoming = `-- name: AttentionXSpaceIncoming :many
 SELECT id, space_id, kind, title, since, total FROM (
   SELECT id, dest_space_id AS space_id, kind, title, created_at AS since,

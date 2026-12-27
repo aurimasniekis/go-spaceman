@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **Attention notice for webhook sources (ADR-0129).** Installation administrators see a GitLab webhook source that keeps
+  failing, is silent although it used to send, or loses events to a budget, once per source and cause, until the cause is
+  gone. `GET /attention` has a new section `webhooks`. Migration 0092.
+
 - **Agents can wait for GitLab pipelines and merge requests (ADR-0129).** `spaceman_wait_for` has the kinds
   `gitlab_pipeline` (by commit, merge request or pipeline ID) and `gitlab_merge_request` (merged, closed, approved, new
   commits). A success counts although the subscription drops it, a retried pipeline does not answer with its old result,

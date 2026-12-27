@@ -180,6 +180,17 @@ See [Observability](/operators/observability#webhook-sources). Alert on `spacema
 lost to a budget or the quarantine's limits), `spaceman_webhook_silent_sources` (a source that used to send has been quiet for a week) and on
 refusals without accepted requests in `spaceman_webhook_requests_total` (a source that fails).
 
+The [Attention page](/guide/attention) tells installation administrators about a source, one row per source and cause,
+with a link to its page. A row goes away when its cause does.
+
+| Cause | When | Goes away |
+|---|---|---|
+| Keeps failing | the last 5 or more requests were all refused or failed; counted since central started | after a request that succeeds, a restart of central, or disabling the source |
+| Silent | it has sent events before and none for 7 days; a source that never sent one is not listed | after its next event |
+| Losing events | an event was given up over a subscription, space, source or quarantine budget | 24 hours after the last such loss |
+
+Anyone who knows a source's address can send requests that fail, so read the refusal reasons on the source's page.
+
 ## Troubleshooting
 
 `spaceman event webhook requests <source>` shows what was refused since central started, and why.

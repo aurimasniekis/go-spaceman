@@ -101,3 +101,18 @@ SELECT id, space_id, kind, title, since, total FROM (
     count(*) OVER (PARTITION BY dest_space_id) AS total
   FROM xspace_requests WHERE state = 'pending'
 ) WHERE rn <= 20;
+
+-- Enabled webhook sources of spaces that are not archived, for the administrators' notices.
+-- name: AttentionWebhookSources :many
+SELECT w.connection_id, c.name, w.last_event_at FROM webhook_sources w
+  JOIN event_connections c ON c.id = w.connection_id
+  LEFT JOIN spaces s ON s.id = c.space_id
+WHERE c.enabled = 1 AND coalesce(s.state, '') <> 'archived'
+ORDER BY c.name;
+
+-- Sources that gave up events to a budget since the cutoff, with the first such loss of that time.
+-- name: AttentionWebhookLosses :many
+SELECT connection_id, CAST(min(finished_at) AS INTEGER) AS since FROM webhook_delivery_targets
+WHERE state = 'expired' AND finished_at >= CAST(sqlc.arg(cutoff) AS INTEGER)
+  AND detail IN ('subscription_budget', 'space_budget', 'source_budget', 'quarantine_limit')
+GROUP BY connection_id;

@@ -25,7 +25,8 @@ a person in one view: pending, overdue and escalated human actions, blocked and 
 whose state is unknown and runs that failed or were lost in the last 24 hours, budget warnings of the last 24 hours,
 attachment storage at 90 % or more of a space's quota, and spaces whose node is not connected, each linked to the page
 that handles it. With `system:read` it also shows enrolled nodes that are not connected, outbound dead letters,
-failing backups or verifications, and central's storage: readiness and its checks, the database's health and the data
+failing backups or verifications (installation administrators also see [webhook sources](/operators/gitlab#monitor) that
+fail, are silent or lose events), and central's storage: readiness and its checks, the database's health and the data
 directory's free space against its reserve. Every section appears only where you may read it. Each space's overview
 shows the same counters for that space. The [Attention guide](/guide/attention) describes the list and its filters.
 

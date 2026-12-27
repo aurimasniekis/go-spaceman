@@ -613,6 +613,28 @@ func TestFailedAttemptLimit(t *testing.T) {
 	e.want("a minute later", wrong(src), 404)
 }
 
+// A source counts as failing from the fifth failed request in a row, until one succeeds.
+func TestFailingSources(t *testing.T) {
+	e := newEnv(t)
+	src, secret := e.source("bad", events.WebhookSigning)
+	guessed := "whsec_" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	first := e.clk.Now()
+	for i := range failingAfter {
+		if got := e.h.Failing(); len(got) != 0 {
+			t.Fatalf("failing after %d failures: %v", i, got)
+		}
+		e.want("a failure", e.signed(src, guessed, "m", body("push")), 404)
+		e.clk.Advance(time.Second)
+	}
+	if got := e.h.Failing(); !got[src.ID].Equal(first) {
+		t.Fatalf("failing %v, want %s since %s", got, src.ID, first)
+	}
+	e.want("a request that verifies", e.signed(src, secret, "m1", body("push")), 200)
+	if got := e.h.Failing(); len(got) != 0 {
+		t.Fatalf("failing after a success: %v", got)
+	}
+}
+
 // One client can use a whole IPv6 /64, and the addresses a source remembers are bounded.
 func TestFailureKeys(t *testing.T) {
 	a, b, c := client(netip.MustParseAddr("2001:db8::1")), client(netip.MustParseAddr("2001:db8::ffff:2")), client(netip.MustParseAddr("2001:db8:0:1::1"))
