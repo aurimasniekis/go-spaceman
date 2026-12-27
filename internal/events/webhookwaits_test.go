@@ -9,6 +9,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/events/pulsetest"
 	"github.com/aurimasniekis/go-spaceman/internal/events/template"
 	"github.com/aurimasniekis/go-spaceman/internal/eventwaits"
+	"github.com/aurimasniekis/go-spaceman/internal/store"
 )
 
 const (
@@ -266,6 +267,22 @@ func TestGitLabMergeRequestWaitOnAnUndoneClose(t *testing.T) {
 	g.wantState(w, eventwaits.StateOpen, "")
 	g.mergeRequest("close", "closed", "10:02:00")
 	g.wantState(w, eventwaits.StateMatched, "closed")
+}
+
+// A new wait looks only its own merge request up in the queue: a lookup per closed one of the project held the write
+// lock for seconds. A fact of another one with an unreadable number would fail the lookup, and so the creation.
+func TestGitLabMergeRequestWaitSkipsOtherMergeRequests(t *testing.T) {
+	g := newGLWaitFx(t)
+	g.grant(g.src, "spc_a", "team/")
+	s := g.sub("gitlab-merge-request", map[string]string{"repository": waitProject})
+	g.deliver()
+	g.running(s)
+	g.mergeRequest("close", "closed", "10:00:00")
+	must(t, g.s.W().TxNamed(g.ctx, "test.fact", func(tx *store.Tx) error {
+		_, err := tx.SQL.ExecContext(g.ctx, "UPDATE event_facts SET object_key = 'other'")
+		return err
+	}))
+	g.wantState(g.wait(mrWait("closed")), eventwaits.StateOpen, "")
 }
 
 // An update that names the state answers, when it comes before the merge or close event or instead of it.

@@ -269,6 +269,10 @@ func (svc *Service) lookback(ctx context.Context, tx *store.Tx, w *Wait) (bool, 
 		return false, nil
 	}
 	for _, r := range facts {
+		// Only the waited merge request is looked up in the queue: a lookup per closed one holds the write lock too long.
+		if m.Kind == KindGitLabMergeRequest && r.ObjectKey != itoa(m.MergeRequest) {
+			continue
+		}
 		if undone, err := closeUndone(ctx, tx, w.SpaceID, factOf(r), m.Repository, r.ReceivedAt); err != nil {
 			return false, err
 		} else if undone {
