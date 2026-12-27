@@ -39,6 +39,9 @@ type Recordings struct {
 	log     *slog.Logger
 	mu      sync.Mutex
 	w       map[string]*recording.Writer
+	// ends holds, per ended run a node only asked about, what is stored of it, so that asking again opens nothing
+	// (storedOfEndedLocked). An entry ends when the run's recording is opened or deleted.
+	ends map[string]uint64
 	// resync holds, per run whose writer failed, the node connection the failure happened on (SM-REC-003, ADR-0010
 	// addendum): on that connection nothing is stored past the gap the failure left (records already on their way
 	// there must not overtake the records central lost); the node's re-ship on its next connection clears it.
@@ -114,7 +117,7 @@ func newRecordings(dir string, store artifacts.Store, log *slog.Logger, now func
 		archive = false
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Recordings{dir: dir, store: store, archive: archive, log: log, w: map[string]*recording.Writer{}, subs: map[string]map[*Viewer]struct{}{},
+	return &Recordings{dir: dir, store: store, archive: archive, log: log, w: map[string]*recording.Writer{}, ends: map[string]uint64{}, subs: map[string]map[*Viewer]struct{}{},
 		resync: map[string]uint64{}, closedOn: map[string]uint64{}, touched: map[string]time.Time{}, failed: map[string]failure{}, reopenBackoff: defaultReopenBackoff, unsynced: map[string]*recording.Writer{}, archiving: map[string]chan struct{}{}, deleted: map[string]time.Time{}, now: now, ctx: ctx, cancel: cancel}
 }
 
@@ -181,6 +184,7 @@ func (r *Recordings) writer(runID string) (*recording.Writer, error) {
 		}
 		delete(r.unsynced, runID)
 	}
+	delete(r.ends, runID)
 	dir, err := r.Dir(runID)
 	if err != nil {
 		return nil, err
@@ -229,14 +233,15 @@ func (r *Recordings) archivedTail(ctx context.Context, runID string) (int, uint6
 // the next chunk reopens the recording from what is durably on disk, and until the node re-ships, a chunk on the same
 // connection that starts past Stored()+1 (records sent behind the failed ones) is not stored: it is acked Stored().
 func (r *Recordings) apply(conn uint64, c proto.RecordingChunk) (uint64, error) {
-	seq, _, err := r.applyRun(conn, c, false)
+	seq, _, err := r.applyRun(conn, c, false, false)
 	return seq, err
 }
 
 // applyRun is apply for a run whose database row says its recording was deleted (durable): such a chunk is dropped and
 // acked like one for a run in the in-memory deleted mark, so a node's catch-up after the mark expired or central
-// restarted does not bring the recording back. gone reports that the run's recording was deleted (nothing stored).
-func (r *Recordings) applyRun(conn uint64, c proto.RecordingChunk, durablyDeleted bool) (uint64, bool, error) {
+// restarted does not bring the recording back. gone reports that the run's recording was deleted (nothing stored). ended
+// says the run has ended: asking about it then keeps no writer.
+func (r *Recordings) applyRun(conn uint64, c proto.RecordingChunk, durablyDeleted, ended bool) (uint64, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
@@ -258,6 +263,12 @@ func (r *Recordings) applyRun(conn uint64, c proto.RecordingChunk, durablyDelete
 			}
 		}
 		return high, true, nil
+	}
+	// A node asks what is stored with an empty chunk, for every run it keeps. Nothing more may ever arrive for an ended
+	// one, so no writer is kept open for it (until shutdown, with what reading an archived recording costs).
+	probe := ended && len(c.Records) == 0 && r.w[c.RunID] == nil
+	if seq, ok := r.ends[c.RunID]; ok && probe {
+		return seq, false, nil
 	}
 	if f, ok := r.failed[c.RunID]; ok && r.w[c.RunID] == nil {
 		if now.Before(f.retry) {
@@ -332,6 +343,13 @@ func (r *Recordings) applyRun(conn uint64, c proto.RecordingChunk, durablyDelete
 	}
 	seq := w.Stored()
 	delete(r.failed, c.RunID)
+	if probe {
+		if err := w.Close(); err == nil {
+			r.ends[c.RunID] = seq
+		}
+		delete(r.w, c.RunID)
+		return seq, false, nil
+	}
 	if closed {
 		_ = w.Close()
 		delete(r.w, c.RunID)
@@ -657,6 +675,7 @@ func (r *Recordings) Delete(ctx context.Context, runID string) error {
 	r.waitArchiveLocked(runID)
 	// Marked before the lock is released: a chunk that arrives while the folder is removed must not reopen a writer.
 	r.deleted[runID] = r.now()
+	delete(r.ends, runID)
 	if w := r.w[runID]; w != nil {
 		_ = w.Close()
 		delete(r.w, runID)

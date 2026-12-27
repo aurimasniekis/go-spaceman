@@ -64,6 +64,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   crashed without recording a node's disconnect, its runs kept their last state until the stale-run sweep ended them, and
   for good where it can't. They are now marked unknown when the node has not connected within
   `nodes.offline_event_grace` of central's start, as after a disconnect. Upgrade central.
+- **A central that lost recording data while nodes stayed connected** (restored from a backup) was not sent it again.
+  After a reconnect the node agent now asks central what it holds of each recording and re-ships what is missing from
+  its local copy. Asking about an ended run no longer leaves its recording open on central. Upgrade central and the node
+  agents.
 - **The run-ended message of a run with more than one task** named only one of them. It now names each with its status.
 - **A node revoked or disabled while it was connecting.** The connection was accepted and served until the periodic
   credential check, showing as connected in `spaceman_node_connected`. It is now refused as it registers.

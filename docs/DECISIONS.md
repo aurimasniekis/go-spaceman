@@ -7651,6 +7651,11 @@
   count changed, it starts again from the lowered value, before anything above that value goes out (kept-back live
   records included). `TestLoweredAckDuringTheRunsCatchUp` (agent) holds the catch-up until the lowered answer is
   applied.
+- **A central that loses records while the agent stays up (2026-12-27).** An acknowledgement below one that came on an
+  earlier connection lowers too (within a connection central's answers only rise). A run the node believes central has
+  whole sends nothing, so after each reconnect the node sends it one empty `recording` message, paced at 20 a second.
+  Central answers that for an ended run without keeping a writer open, and caches the stored sequence until the
+  recording is opened or deleted.
 - **Open: records shipped above a restored value before the lowered answer arrives.** A catch-up that starts from a
   restored value can still ship local records above that value before the first answer arrives. This happens when the
   previous process stored records it never had acknowledged. If central then turns out to hold less, it has already

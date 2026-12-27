@@ -1163,7 +1163,13 @@ func (a *Agent) recordingAck(ack proto.RecordingAck) {
 		a.wakeCatchUpLocked()
 	}
 	prev, had := a.acked[ack.RunID]
-	lowered := first && had && ack.Seq < prev
+	// Within a connection central's answers only rise. A lower one than an earlier connection's, or than the saved one,
+	// says central lost records meanwhile (restored from a backup, say).
+	lowered := had && ack.Seq < prev && (first || a.ackedOn[ack.RunID] != a.connSeq)
+	if a.ackedOn == nil {
+		a.ackedOn = map[string]uint64{}
+	}
+	a.ackedOn[ack.RunID] = a.connSeq
 	advanced := ack.Seq > prev
 	start := false
 	switch {
@@ -1313,6 +1319,41 @@ func (a *Agent) probeSeq(ctx context.Context, row runRow, g *seqGate) {
 	}
 	g.probed = now
 	_ = a.sendOn(ctx, conn, proto.TypeRecording, proto.RecordingChunk{RunID: row.RunID, SpaceID: row.SpaceID, Records: []json.RawMessage{}})
+}
+
+// reprobeEvery paces reprobeRecordings. A variable so tests can shorten it.
+var reprobeEvery = 50 * time.Millisecond
+
+// reprobeRecordings asks central, once per connection, what it stores of each run whose recording this process believes
+// it has all of. Such a run sends nothing more, so a central that lost records while the agent stayed up (restored from
+// a backup) would otherwise never be noticed. A lower answer re-ships from the local recording (recordingAck). The
+// other runs are compared by the catch-up, or answered through their own shipping.
+func (a *Agent) reprobeRecordings(ctx context.Context, conn *websocket.Conn) {
+	runs, err := a.j.runs(ctx, false)
+	if err != nil {
+		a.log.Debug("list runs to ask central about their recordings", obs.Err(err))
+		return
+	}
+	for _, r := range runs {
+		a.mu.Lock()
+		ask := a.conn == conn && a.acked[r.RunID] > 0 && !a.restored[r.RunID] && !a.unshipped[r.RunID] && !a.recordingGone[r.RunID] &&
+			a.ackedOn[r.RunID] != a.connSeq
+		a.mu.Unlock()
+		if !ask {
+			continue
+		}
+		if _, err := os.Stat(a.RecordingDir(r.RunID)); err != nil {
+			continue // nothing left to re-ship from
+		}
+		if a.sendOn(ctx, conn, proto.TypeRecording, proto.RecordingChunk{RunID: r.RunID, SpaceID: r.SpaceID, Records: []json.RawMessage{}}) != nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(reprobeEvery):
+		}
+	}
 }
 
 // recordingAckedFile keeps central's last acknowledged recording sequence of a run, so a restarted agent's catch-up

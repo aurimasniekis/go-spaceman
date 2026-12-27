@@ -142,6 +142,9 @@ type Agent struct {
 	// capsSendMu makes reportCapabilities' check and send one step.
 	capsSent   uint64
 	capsSendMu sync.Mutex
+	// connSeq counts the connections to central, ackedOn is the one each run's latest recording answer came on (mu).
+	connSeq uint64
+	ackedOn map[string]uint64
 	// acked is central's highest stored recording sequence per run; unshipped marks runs needing catch-up.
 	acked     map[string]uint64
 	unshipped map[string]bool
@@ -632,6 +635,7 @@ func (a *Agent) session(ctx context.Context) error {
 	}
 	a.mu.Lock()
 	a.conn, a.preConn = conn, false
+	a.connSeq++
 	a.mu.Unlock()
 	if err := a.send(ctx, proto.TypeHello, hello); err != nil {
 		return err
@@ -677,6 +681,7 @@ func (a *Agent) session(ctx context.Context) error {
 			}
 			a.connCtx = hbCtx
 			startPass := a.startCatchUpLocked()
+			reprobe := a.connSeq > 1 // a first connection's catch-up compares what a restart left
 			held := a.heldReports
 			a.heldReports = nil
 			a.mu.Unlock()
@@ -685,6 +690,9 @@ func (a *Agent) session(ctx context.Context) error {
 			}
 			if startPass {
 				a.goTrack(a.catchUpRecordings)
+			}
+			if reprobe {
+				a.goTrack(func() { a.reprobeRecordings(hbCtx, conn) })
 			}
 			go a.heartbeatLoop(hbCtx)
 			go a.mem.resume(hbCtx)
