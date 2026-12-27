@@ -223,7 +223,7 @@ func (sv *Supervisor) OnRunEnded(runID string) {
 			if l, _, err := sv.q.List(ctx, r.SpaceID); err == nil {
 				for _, t := range l {
 					if t.AssigneeRun == r.ID {
-						task = fmt.Sprintf(" Its task %s (%s) is %s.", t.ID, t.Title, t.Status)
+						task += fmt.Sprintf(" Its task %s (%s) is %s.", t.ID, t.Title, t.Status)
 					}
 				}
 			}
