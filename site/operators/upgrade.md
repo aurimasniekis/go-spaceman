@@ -64,15 +64,16 @@ real herdr-core under systemd or in containers.
 
 Upgrade central first, with a sealed backup taken first ([Before upgrading](#before-upgrading)).
 
-- **Forward-only migrations in central.** It applies 0086 and 0087, for GitLab events by webhook. 0086 rebuilds
-  `event_connections` (the existing connections and their subscriptions stay as they are); 0087 adds the webhook tables
-  and a column to `event_subscriptions`. There is no journal migration and no new node protocol minor (still 21).
+- **Forward-only migrations in central.** It applies 0086 to 0097. 0086 rebuilds `event_connections` (the existing
+  connections and their subscriptions stay as they are) and 0087 adds the webhook tables, both for GitLab events by
+  webhook. 0088 to 0096 add inquiries, GitLab waits, worker slot sharing and their indexes, and 0097 rebuilds the small
+  table of relocations.
 - **Going back to v0.1.33 is not only swapping the program.** v0.1.33 refuses the migrated database. Before it migrates,
-  central writes a snapshot, `<data_dir>/backups/pre-migrate-0085-0087-<UTC>.db`; going back means restoring data from
+  central writes a snapshot, `<data_dir>/backups/pre-migrate-0085-0097-<UTC>.db`; going back means restoring data from
   before the migration. Once the new version has served nodes, restore the sealed backup instead of the snapshot
   ([Rollback](#rollback) says when each applies, and what is lost).
-- **The node agent's journal applies 0014 to 0016** (scratch folders, dreams, and the lease generation of each space), and
-  the node protocol is now minor 23. All three are forward-only: an older agent refuses the migrated journal and does not
+- **The node agent's journal applies 0013 to 0016** (inquiry settings, scratch folders, dreams, and the lease generation of
+  each space), and the node protocol is now minor 23. All four are forward-only: an older agent refuses the migrated journal and does not
   start (restore its snapshot to go back).
 - **`dream_unread_retention` is on by default (7 days).** A transcript no dream has read for that long is skipped and no
   longer keeps its instance's folder. The count starts with the first start of the upgraded agent, so the existing
