@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Usage: scripts/gate-scripts-test.sh
 #
-# Quick checks of scripts/gate-slot.sh and scripts/race.sh (a few seconds, no Go build): run it after changing either.
+# Quick checks of scripts/gate-slot.sh, scripts/race.sh and scripts/store-tests.sh (a few seconds, no Go build): run it
+# after changing any of them.
 #   - without flock in PATH, gate-slot warns and runs the command;
 #   - CI=true disables the slots even when SM_GATE_SLOTS is set;
 #   - with SM_GATE_SLOTS=1 a second run prints a waiting line and runs after the first;
@@ -12,7 +13,8 @@
 #     (a fake GO);
 #   - internal/agent's shards deal out every top-level test once (a fake GO);
 #   - internal/app's two processes, when split, run and skip the same pattern (a fake GO);
-#   - race.sh fails whichever of its go test invocations fails (a fake GO).
+#   - race.sh fails whichever of its go test invocations fails (a fake GO);
+#   - store-tests.sh and the coverage floor's list together hold every package whose tests use storetest (a fake GO).
 # The machine may be busy, so no check depends on how fast it is: waits poll for what they expect, and the time limits
 # only end a run that hangs.
 set -euo pipefail
@@ -250,6 +252,30 @@ check_failures() {
 check_failures "default scope" 6 RACE_APP_SPLIT=1 RACE_AGENT_SHARDS=3
 check_failures "RACE_SCOPE=agent" 4 RACE_SCOPE=agent RACE_AGENT_SHARDS=3
 check_failures "RACE_SCOPE=rest" 3 RACE_SCOPE=rest RACE_APP_SPLIT=1
+
+# store-tests.sh: every package whose tests import storetest is in the coverage floor's list or in its run, which is
+# without -race. The fake go lists and records; the packages come from the sources, not from the script's own query.
+cat >"$tmp/go-store" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+  test) printf '%s\n' "$*" >"$FAKE_GO_ARGS/store" ;;
+  *) exec go "$@" ;;
+esac
+EOF
+chmod +x "$tmp/go-store"
+rm -rf "$FAKE_GO_ARGS"
+mkdir "$FAKE_GO_ARGS"
+rc=0
+out=$(cd "$root" && GO="$tmp/go-store" timeout 300 ./scripts/store-tests.sh 2>&1) || rc=$?
+users=$(cd "$root" && grep -rl --include='*_test.go' '"github.com/aurimasniekis/go-spaceman/internal/store/storetest"' cmd internal test |
+  { xargs grep -L '^//go:build' || true; } | xargs -n1 dirname | sort -u) # grep -L's status says nothing here
+covered=$( (cd "$root" && ./scripts/coverage-floor.sh --list; tr ' ' '\n' <"$FAKE_GO_ARGS/store" | sed -n 's|^\./||p') | sort -u) || true
+missing=$(comm -23 <(printf '%s\n' "$users") <(printf '%s\n' "$covered")) || true
+if (( rc == 0 )) && [[ -n "$users" && -z "$missing" ]] && ! grep -q -- ' -race' "$FAKE_GO_ARGS/store"; then
+  ok "store-tests.sh: every store-backed package outside the coverage floor, without -race"
+else
+  bad "store-tests.sh: exit $rc, not tested: ${missing//$'\n'/ }: $out"
+fi
 
 (( fails == 0 )) || { echo "$fails check(s) failed" >&2; exit 1; }
 echo "all gate script checks passed"
