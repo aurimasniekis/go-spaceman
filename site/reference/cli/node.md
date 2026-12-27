@@ -17,8 +17,10 @@ Aliases: `nodes`.
 | [`spaceman node enrollment`](#spaceman-node-enrollment) | Issue a new one-time enrollment token for a pending node |
 | [`spaceman node get`](#spaceman-node-get) | Show a node (ID or name) |
 | [`spaceman node list`](#spaceman-node-list) | List nodes |
+| [`spaceman node reserve-slots`](#spaceman-node-reserve-slots) | Keep worker slots of a node for a space (0 removes the reservation) |
 | [`spaceman node revoke`](#spaceman-node-revoke) | Revoke a node permanently (its credentials stop working) |
 | [`spaceman node set-capacity`](#spaceman-node-set-capacity) | Override how many worker and diagnostic runs a node takes (1-256) |
+| [`spaceman node slots`](#spaceman-node-slots) | A node's worker slots: in use, held, reserved and free, and the spaces that have or wait for them |
 | [`spaceman node undrain`](#spaceman-node-undrain) | Lift a node's drain: new runs start again and parked runs resume |
 | [`spaceman node update`](#spaceman-node-update) | Edit a node's name, description and labels (only the flags given change) |
 
@@ -152,6 +154,22 @@ Aliases: `ls`.
 
 API: `list-nodes` ([HTTP API](../api)).
 
+## spaceman node reserve-slots
+
+Keep worker slots of a node for a space (0 removes the reservation).
+
+Unused reserved slots stay empty for the space, also while it has no work. Running runs are not stopped. The node's reservations can't be raised above its capacity.
+
+```sh
+spaceman node reserve-slots <node> <space> <slots> [flags]
+```
+
+API: `get-node-slots`, `set-node-slot-reservation` ([HTTP API](../api)).
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--if-match` | string |  | expected object version (from an earlier read); default: the version read just before the change |
+
 ## spaceman node revoke
 
 Revoke a node permanently (its credentials stop working).
@@ -181,6 +199,16 @@ API: `get-node`, `set-node-capacity` ([HTTP API](../api)).
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--if-match` | string |  | expected object version (from an earlier read); default: the version read just before the change |
+
+## spaceman node slots
+
+A node's worker slots: in use, held, reserved and free, and the spaces that have or wait for them.
+
+```sh
+spaceman node slots <node> [flags]
+```
+
+API: `get-node-slots` ([HTTP API](../api)).
 
 ## spaceman node undrain
 

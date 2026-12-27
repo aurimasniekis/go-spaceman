@@ -79,6 +79,7 @@ const WAIT_REASON: Record<string, string> = {
   space_relocating: 'the space is moving to another node',
   node_draining: 'the node is being drained',
   space_full: 'the space is at its concurrent-runs limit',
+  node_full: "the node has no free worker slot for this space; it resumes when one is held for it",
   account_held: 'the account is still at its limit',
   run_not_ended: 'the parked run has not ended yet',
   control_starting: 'another control run is starting',

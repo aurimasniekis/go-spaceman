@@ -27,6 +27,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/changefeed"
 	"github.com/aurimasniekis/go-spaceman/internal/clock"
 	"github.com/aurimasniekis/go-spaceman/internal/config"
+	"github.com/aurimasniekis/go-spaceman/internal/obs/metrics"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 )
@@ -336,6 +337,8 @@ type Service struct {
 	NotifyControlTx func(ctx context.Context, tx *store.Tx, spaceID, dedup, subject, body string) (bool, error)
 	// OnChange is called after a commit that changed limits or slot requests (wakes the deadline timer).
 	OnChange func()
+	// Metrics counts the sharing of worker slots; nil: not counted.
+	Metrics *metrics.Metrics
 	// AuditDays is the installation's audit retention (config retention.audit_days; 0 keeps), shown with the limits.
 	AuditDays int64
 
@@ -444,14 +447,16 @@ type Limit struct {
 
 // Effective is the effective limits of a space with their sources.
 type Effective struct {
-	SpaceID   string     `json:"space_id"`
-	Limits    []Limit    `json:"limits"`
-	OnLower   string     `json:"on_lower" enum:"drain,stop" doc:"What lowering the concurrent-runs limit does to running runs"`
-	Related   []Related  `json:"related" doc:"Limits set elsewhere (per knowledge base, per action type, per MCP server, per node)"`
-	Budget    *Budget    `json:"budget"`
-	Version   int64      `json:"version" doc:"Version of the space's overrides (0: none stored)"`
-	UpdatedAt *time.Time `json:"updated_at,omitempty"`
-	UpdatedBy string     `json:"updated_by,omitempty"`
+	SpaceID string    `json:"space_id"`
+	Limits  []Limit   `json:"limits"`
+	OnLower string    `json:"on_lower" enum:"drain,stop" doc:"What lowering the concurrent-runs limit does to running runs"`
+	Related []Related `json:"related" doc:"Limits set elsewhere (per knowledge base, per action type, per MCP server, per node)"`
+	Budget  *Budget   `json:"budget"`
+	// NodeSlots is the space's part of its node's worker slots (ADR-0131); absent when the node has no known capacity.
+	NodeSlots *SpaceSlots `json:"node_slots,omitempty"`
+	Version   int64       `json:"version" doc:"Version of the space's overrides (0: none stored)"`
+	UpdatedAt *time.Time  `json:"updated_at,omitempty"`
+	UpdatedBy string      `json:"updated_by,omitempty"`
 }
 
 // Related is a limit owned by another configuration, shown with the effective limits.
@@ -466,7 +471,8 @@ type Related struct {
 // Effective returns the effective limits of a space, each with its source.
 func (svc *Service) Effective(ctx context.Context, spaceID string) (*Effective, error) {
 	q := svc.s.R()
-	if _, err := q.GetSpace(ctx, spaceID); err != nil {
+	sp, err := q.GetSpace(ctx, spaceID)
+	if err != nil {
 		return nil, apperr.New(apperr.CodeNotFound, "space not found")
 	}
 	out := &Effective{SpaceID: spaceID, OnLower: Drain, Limits: []Limit{}, Related: []Related{}}
@@ -492,6 +498,9 @@ func (svc *Service) Effective(ctx context.Context, spaceID string) (*Effective, 
 		out.Limits = append(out.Limits, l)
 	}
 	out.Related = svc.related(ctx, q, spaceID)
+	if out.NodeSlots, err = svc.spaceSlots(ctx, spaceID, sp.NodeID); err != nil {
+		return nil, err
+	}
 	b, err := svc.budget(ctx, q, spaceID, out.values())
 	if err != nil {
 		return nil, err

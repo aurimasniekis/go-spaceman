@@ -82,6 +82,7 @@ type Metrics struct {
 	webhookRequests *prometheus.CounterVec
 	webhookEvents   webhookEventMetrics
 	telegram        telegramMetrics
+	nodeSlots       nodeSlotMetrics
 	fs              *fsCollector
 	handlerTimeout  time.Duration
 	handlerInFlight int
@@ -149,6 +150,7 @@ func New() *Metrics {
 	m.webhookRequests = newWebhookRequests(f)
 	m.webhookEvents = newWebhookEventMetrics(f)
 	m.telegram = newTelegramMetrics(f)
+	m.nodeSlots = newNodeSlotMetrics(f)
 
 	reg.MustRegister(
 		collectors.NewGoCollector(),

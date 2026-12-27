@@ -81,8 +81,12 @@ interrupts.
   its subtasks) **finish** (default: they keep going and are told to wrap up; their review report is still accepted),
   are **paused** (their current turn is interrupted; the run stays, idle, with its session) or are **interrupted**
   (stopped, with a resumable session). Every preempted task keeps a preemption log in its drawer, and control is told.
+  On a full node, an interrupted worker frees a node slot, and [that slot can go to another space](/operators/nodes#sharing-a-full-node):
+  incidents get no priority there. This space then has neither the stopped worker nor, until its turn comes, one for the
+  incident. **Finish** and **pause** keep the worker and its slot. A space that must always be able to react can get a
+  reserved slot from an administrator.
 - **Incident capacity** gives incidents extra top-level slots, so an incident can run beside ordinary work without
-  preempting it.
+  preempting it. It raises the queue's limit only: the run still needs room in the space's limit and a slot on the node.
 <Shot name="queue-policy" alt="Queue policy dialog with incident triggers, untrusted-source handling, worker handling, incident capacity and resumption" caption="The incident fields of the queue policy" />
 
 - **Resumption.** When the incident is done, failed or cancelled, **manual** resumption (default) tells control which

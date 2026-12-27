@@ -315,6 +315,9 @@ var Table = map[string]Entry{
 	"update-node":       {Dangerous, "changes a node's labels, which decide where runs are placed"},
 	"set-node-state":    {Dangerous, "drains or disables a node, stopping its runs"},
 	"set-node-capacity": {Dangerous, "changes how many runs a node takes, across every space on it"},
+	// ADR-0131: the view names every space of the node; a reservation keeps capacity from the others.
+	"get-node-slots":            {Read, rRead},
+	"set-node-slot-reservation": {Dangerous, "keeps a node's worker slots for one space, from every other space on it"},
 	// Step-up too; whatever their rule, never an agent's.
 	"drain-node":      {Excluded, rDrain},
 	"lift-node-drain": {Excluded, rDrain},

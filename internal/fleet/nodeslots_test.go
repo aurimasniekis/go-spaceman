@@ -90,6 +90,36 @@ func TestNodeFullWaitKeepsItsPlace(t *testing.T) {
 	}
 }
 
+// A parked run whose space lost its place for a slot while it was paused or its node away is looked at again as soon as
+// that ends; with a place, the hold wakes it.
+func TestNodeFullWaitWithoutAPlaceWakes(t *testing.T) {
+	e := newParkEnv(t)
+	e.svc.opts.Admit = func(context.Context, *store.Tx, Admission) error {
+		return NodeFull(apperr.New(apperr.CodeRateLimited, "node_full: full"))
+	}
+	e.limited("run_w", "worker", proto.LimitFiveHour, dur(time.Hour), 0, 1)
+	e.end("run_w", proto.RunExited, "exited")
+	e.clk.Advance(time.Hour + 2*time.Minute)
+	e.due()
+	w := e.waitOf("run_w")
+	due := func(want bool) {
+		t.Helper()
+		got := e.wait(w.ID)
+		if got.LastError != WaitNodeFull || (got.ResumeAt <= e.clk.Now().UnixMicro()) != want {
+			t.Fatalf("wait %+v, due %v", got, want)
+		}
+	}
+	due(false)
+	e.exec(`INSERT INTO node_slot_requests (space_id, id, since, control_asked) VALUES ('spc_a', 'nsr_1', 0, 0)`)
+	e.svc.wakeWaits(e.ctx, []string{"spc_a"}, WaitSpacePaused)
+	due(false)
+	e.exec(`DELETE FROM node_slot_requests`)
+	e.svc.wakeWaits(e.ctx, []string{"spc_a"}, WaitSpaceRelocating)
+	due(false)
+	e.svc.wakeWaits(e.ctx, []string{"spc_a"}, WaitSpacePaused)
+	due(true)
+}
+
 // Lifting a drain starts the claims of the runs it held back, and only theirs (ADR-0131 decision 7).
 func TestLiftedDrainStartsSlotClaims(t *testing.T) {
 	e := newParkEnv(t)

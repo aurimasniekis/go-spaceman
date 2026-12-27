@@ -57,6 +57,12 @@ func (svc *Service) slotsChanged() {
 	}
 }
 
+// OthersWaitForSlot reports whether another space on the space's node waits for a worker slot.
+func (svc *Service) OthersWaitForSlot(ctx context.Context, spaceID string) (bool, error) {
+	n, err := svc.s.R().CountOtherNodeSlotRequests(ctx, spaceID)
+	return n > 0, err
+}
+
 // ControlAtLimit reports whether a space's control is parked or live at a usage limit, so it wouldn't react to a
 // message now. A control that waits for its planned restart while it is still alive isn't parked.
 func ControlAtLimit(ctx context.Context, q *db.Queries, spaceID string) (bool, error) {

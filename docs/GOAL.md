@@ -502,12 +502,13 @@ SM-EVT-021…028 are **planned and partly built**
 - SM-LIMIT-006 A free slot is held for five minutes for the space whose turn it is: a parked run of it is resumed, otherwise its
   control is told once. An unused hold ends the request and passes to the next space, and control is told so. The messages
   tell a space with more ready tasks to launch the next one, which records a new place if it is refused.
-- SM-LIMIT-007 An administrator can reserve a node's slots for a space. Reservations above the capacity are refused; when the
+- SM-LIMIT-007 An administrator can reserve a node's slots for a space. Reservations above the capacity, those of paused spaces counted in, are refused; when the
   capacity falls below them later, no slot stays empty for a reservation while a space that waits for its own reserved slot
   could use it.
 - SM-LIMIT-008 Sharing, reserving and lowering a capacity stop no run. A run that SpaceMan itself moves or restarts keeps its
   slot for ten minutes, also against launches of its own space.
-- SM-LIMIT-009 A refusal for want of a node slot names the reason, the space's place and what to do instead of retrying. It
+- SM-LIMIT-009 A refusal for want of a node slot names the reason, the space's place (and whether other spaces' reservations keep
+  it out) and what to do instead of retrying. It
   counts other spaces and never names them.
 - SM-LIMIT-010 Concurrent launches never exceed a node's capacity or take a slot held or reserved for another space. Places,
   holds and reservations survive a restart of central.
@@ -772,4 +773,4 @@ procedure, requirement traceability. No unsupported production-readiness claims.
 | 2026-11-20 | Operator UI batch for v0.1.16: a cross-space Usage page with account windows, an itemised Attention list, Overview with usage, and the Configuration, Integrations and Access settings as tabbed hubs (existing URLs kept). Design in ADR-0103 (Accepted). | SM-UI-008, SM-UI-009, SM-UI-010 (new); SM-UI-003 (evidence changes, ADR-0103) |
 | 2026-12-26 | GitLab events by webhook, without NATS, for the whole installation or one space. **Planned, partly built.** Design in ADR-0129 (Proposed, security-relevant change; operator answers 2026-12-26). | SM-EVT-021…028 (new) |
 | 2026-12-27 | Read-only inquiries: a holder of a scoped token asks a space a question and gets an answer with evidence; a locked run kind with no shell, file or network tool; only answers the scan holds are reviewed by default. Design in ADR-0130 (Accepted, security-relevant change; operator answers 2026-12-27). | SM-INQ-001…024 |
-| 2026-12-27 | Fair sharing of a node's worker slots between spaces (fewest running workers first, then the longest wait), plus optional reserved slots. **Partly built** (the sharing; setting reservations, pages and metrics follow). Design in ADR-0131 (Accepted). | SM-LIMIT-004…012 (new) |
+| 2026-12-27 | Fair sharing of a node's worker slots between spaces (fewest running workers first, then the longest wait), plus optional reserved slots. Built. Design in ADR-0131 (Accepted). | SM-LIMIT-004…012 (new) |

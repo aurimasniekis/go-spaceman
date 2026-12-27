@@ -47,6 +47,7 @@ describe('usage-limit wording', () => {
 
   it('says why a wait waits and who cleared a hold, never naming another space', () => {
     expect(waitReason('node_offline')).toBe('the node is not connected')
+    expect(waitReason('node_full')).toBe('the node has no free worker slot for this space; it resumes when one is held for it')
     expect(waitReason('brand_new_reason')).toBe('brand new reason')
     expect(waitReason(undefined)).toBe('')
     expect(clearedBy('run:run_1')).toBe('a run reported it over')

@@ -15,7 +15,10 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/eventbus"
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
+	"github.com/aurimasniekis/go-spaceman/internal/obs/metrics"
+	"github.com/aurimasniekis/go-spaceman/internal/obs/metrics/metricstest"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
+	"github.com/aurimasniekis/go-spaceman/internal/store/storetest"
 )
 
 // slotFx is fx with three spaces under a lease and a real fleet service, so that launches go through LaunchRun.
@@ -27,9 +30,9 @@ type slotFx struct {
 	keys map[string]bool
 }
 
-func newSlotFx(t *testing.T) *slotFx {
+func newSlotFx(t *testing.T, opts ...storetest.Option) *slotFx {
 	t.Helper()
-	f := &slotFx{fx: newFx(t), keys: map[string]bool{}}
+	f := &slotFx{fx: newFx(t, opts...), keys: map[string]bool{}}
 	f.exec(`INSERT INTO spaces (id, slug, name, node_id, state, workdir, created_at, created_by, updated_at) VALUES ('spc_c', 'ccc', 'C', 'nod_1', 'active', 'c', 0, 't', 0)`)
 	for _, s := range []string{"spc_a", "spc_b", "spc_c"} {
 		f.exec(fmt.Sprintf(`INSERT INTO execution_leases (space_id, node_id, generation, state, granted_at, renewed_at, expires_at)
@@ -176,14 +179,14 @@ func TestSlotTurns(t *testing.T) {
 		a = append(a, f.run("spc_a", "worker"))
 	}
 	err := f.refusal("spc_a")
-	for _, want := range []string{"node_full: the space's node has no free worker slot for this space now", "capacity is 4", "4 of this space",
-		"Your request is recorded since 09:00 UTC", "Don't ask again", "SpaceMan messages you when a slot is held for you"} {
+	for _, want := range []string{"node_full: the space's node has no free worker slot for this space now", "(capacity 4: 0 used by other spaces, 4 by this space, 0 held, reserved or kept for restarting runs)",
+		"Your request is recorded since 09:00 UTC; no space goes before you.", "Don't ask again", "SpaceMan messages you when a slot is held for you"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("refusal lacks %q: %v", want, err)
 		}
 	}
 	f.clk.Advance(time.Second)
-	if err := f.refusal("spc_b"); strings.Contains(err.Error(), "spc_a") || strings.Contains(err.Error(), a[0]) || !strings.Contains(err.Error(), "4 of other spaces") {
+	if err := f.refusal("spc_b"); strings.Contains(err.Error(), "spc_a") || strings.Contains(err.Error(), a[0]) || !strings.Contains(err.Error(), "4 used by other spaces") {
 		t.Fatalf("a refusal names another space or its runs: %v", err)
 	}
 	f.places("waits control", "waits control", "-")
@@ -211,7 +214,7 @@ func TestSlotTurns(t *testing.T) {
 		t.Fatal("a second pass changed something")
 	}
 	// The held slot is nobody else's: not A's, not a third space's, not a person's.
-	if err := f.refusal("spc_a"); !strings.Contains(err.Error(), "its free slots (1) are held, reserved or kept for restarting runs") {
+	if err := f.refusal("spc_a"); !strings.Contains(err.Error(), "1 held, reserved or kept for restarting runs") {
 		t.Fatalf("refusal: %v", err)
 	}
 	f.refusedFor("spc_c")
@@ -302,6 +305,131 @@ func TestSlotMissedHold(t *testing.T) {
 	f.refusedFor("spc_b")
 	f.places("-", "waits control", "-")
 	f.tolds("spc_a: The worker slot held for this space until 09:10 UTC was not used")
+}
+
+// SM-LIMIT-011: what a space could start on a full node leaves out the slots of others, and the metrics count requests,
+// waiting time and unused holds.
+func TestSlotNodeFreeAndMetrics(t *testing.T) {
+	f := newSlotFx(t)
+	m := metrics.New()
+	f.svc.Metrics = m
+	a := []string{f.run("spc_a", "worker"), f.run("spc_a", "worker"), f.run("spc_a", "worker"), f.run("spc_a", "worker")}
+	free := func(space string, want int64) {
+		t.Helper()
+		if got, capped, err := f.svc.NodeFree(f.ctx, space, "nod_1"); err != nil || !capped || got != want {
+			t.Fatalf("free for %s: %d capped %v err %v, want %d", space, got, capped, err, want)
+		}
+	}
+	value := func(name string, want float64, labels ...string) {
+		t.Helper()
+		if got := metricstest.Value(t, m, "spaceman_"+name, labels...); got != want {
+			t.Fatalf("%s %v = %v, want %v", name, labels, got, want)
+		}
+	}
+	f.refusedFor("spc_b")
+	f.endRun(a[0])
+	free("spc_b", 1)
+	free("spc_a", 0) // the slot is B's turn, before a hold says so
+	free("spc_c", 0)
+	f.pass()
+	free("spc_b", 1)
+	free("spc_c", 0)
+	value("node_slot_requests", 1)
+	// The hold runs out: a miss, five unused minutes, and the slot is anybody's.
+	f.clk.Advance(5 * time.Minute)
+	free("spc_c", 1)
+	f.pass()
+	value("node_slot_requests_ended_total", 1, "outcome", "missed")
+	value("node_slot_unused_hold_seconds_total", 300)
+	free("spc_c", 1)
+	f.starts("spc_c")
+	f.refusedFor("spc_b")
+	f.clk.Advance(10 * time.Minute)
+	f.endRun(a[1])
+	f.pass()
+	f.starts("spc_b")
+	value("node_slot_requests_ended_total", 1, "outcome", "used")
+	value("node_slot_wait_seconds", 1)
+	value("node_slot_unused_hold_seconds_total", 300)
+}
+
+// SM-LIMIT-007, SM-LIMIT-011: the node's view adds up, says who waits, how many go before and until when a slot is
+// held; a space's view counts the others only.
+func TestSlotViews(t *testing.T) {
+	f := newSlotFx(t)
+	a := []string{f.run("spc_a", "worker"), f.run("spc_a", "worker"), f.run("spc_a", "worker"), f.run("spc_a", "worker")}
+	f.refusedFor("spc_a")
+	f.clk.Advance(time.Second)
+	f.refusedFor("spc_b")
+	view := func() (*NodeSlots, map[string]NodeSlotSpace) {
+		t.Helper()
+		s, err := f.svc.NodeSlots(f.ctx, "nod_1")
+		must(t, err)
+		rows := map[string]NodeSlotSpace{}
+		for _, r := range s.Spaces {
+			rows[r.SpaceID] = r
+		}
+		return s, rows
+	}
+	// B has no slot in use, so it goes before A although A asked first.
+	s, rows := view()
+	if s.Used != 4 || s.Free != 0 || s.Held != 0 || *rows["spc_a"].SpacesAhead != 1 || *rows["spc_b"].SpacesAhead != 0 || rows["spc_a"].InUse != 4 {
+		t.Fatalf("waiting: %+v %+v", s, rows)
+	}
+	f.endRun(a[0])
+	f.pass()
+	s, rows = view()
+	if s.Used != 3 || s.Held != 1 || s.Free != 0 || rows["spc_b"].HoldUntil == nil || *rows["spc_b"].SpacesAhead != 0 || *rows["spc_a"].SpacesAhead != 1 {
+		t.Fatalf("held: %+v %+v", s, rows)
+	}
+	eff, err := f.svc.Effective(f.ctx, "spc_a")
+	must(t, err)
+	if x := eff.NodeSlots; x == nil || x.InUse != 3 || x.WaitingSince == nil || *x.SpacesAhead != 1 || x.HoldUntil != nil {
+		t.Fatalf("space: %+v", x)
+	}
+	// A space with an unused reserved slot goes first, and its reservation beyond the free slots stays empty.
+	n, err := f.s.R().GetNode(f.ctx, "nod_1")
+	must(t, err)
+	if _, err := f.svc.SetReservation(f.ctx, admin, "nod_1", "spc_c", n.Version, 2); err != nil {
+		t.Fatal(err)
+	}
+	f.endRun(a[1])
+	f.pass()
+	s, rows = view()
+	if s.Held != 1 || s.Reserved != 1 || s.Free != 0 || s.ReservedTotal != 2 || rows["spc_c"].ReservedSlots != 2 {
+		t.Fatalf("reserved: %+v %+v", s, rows)
+	}
+	// A node without a capacity shares nothing.
+	f.exec(`UPDATE nodes SET capacity = 0`)
+	s, rows = view()
+	if s.Capacity != 0 || s.Free != 0 || rows["spc_a"].WaitingSince != nil {
+		t.Fatalf("uncapped: %+v %+v", s, rows)
+	}
+	eff, err = f.svc.Effective(f.ctx, "spc_a")
+	must(t, err)
+	if eff.NodeSlots != nil {
+		t.Fatalf("uncapped space view: %+v", eff.NodeSlots)
+	}
+}
+
+// A launch that uses the hold and leaves the request (control still waits) wakes the job: a second free slot is held at
+// once, not at the minute pass.
+func TestSlotUsedKeepsTheRequestAndWakes(t *testing.T) {
+	f := newSlotFx(t)
+	a := []string{f.run("spc_a", "worker"), f.run("spc_a", "worker"), f.run("spc_a", "worker"), f.run("spc_a", "worker")}
+	f.refusedFor("spc_b")
+	f.endRun(a[0])
+	f.endRun(a[1])
+	f.pass()
+	f.places("-", "held control", "-")
+	f.clk.Advance(time.Second)
+	must(t, f.launch(admin, "spc_b"))
+	f.places("-", "waits control", "-")
+	if next, err := f.svc.NextSlots(f.ctx); err != nil || next.After(f.clk.Now()) {
+		t.Fatalf("next pass at %v, now %v: %v", next, f.clk.Now(), err)
+	}
+	f.pass()
+	f.places("-", "held control", "-")
 }
 
 // A request nothing came of ends after 24 hours, and control is told.
@@ -424,6 +552,139 @@ func TestSlotReserved(t *testing.T) {
 	// A paused space's reservation doesn't count.
 	f.exec(`UPDATE spaces SET state = 'paused' WHERE id = 'spc_b'`, `UPDATE runs SET observed = 'exited' WHERE space_id = 'spc_b'`)
 	f.starts("spc_a")
+}
+
+func (f *slotFx) reserve(space string, slots int64) error {
+	f.t.Helper()
+	n, err := f.s.R().GetNode(f.ctx, "nod_1")
+	must(f.t, err)
+	_, err = f.svc.SetReservation(f.ctx, admin, "nod_1", space, n.Version, slots)
+	return err
+}
+
+// keptFrom is what a space's own view says other spaces' reservations keep from it.
+func (f *slotFx) keptFrom(space string) string {
+	f.t.Helper()
+	eff, err := f.svc.Effective(f.ctx, space)
+	must(f.t, err)
+	return eff.NodeSlots.ReservedForOthers
+}
+
+// SM-LIMIT-007, SM-LIMIT-009: a space that waits behind reservations is told so, and a changed reservation wakes the job.
+func TestSlotReservedForOthers(t *testing.T) {
+	t.Run("all", func(t *testing.T) {
+		f := newSlotFx(t)
+		must(t, f.reserve("spc_a", 4))
+		const want = "all of the node's slots are reserved for other spaces, so none is held for you until a reservation changes"
+		if err := f.refusal("spc_b"); !strings.Contains(err.Error(), want) || f.keptFrom("spc_b") != "all" {
+			t.Fatalf("refusal %v, view %q", err, f.keptFrom("spc_b"))
+		}
+		f.pass()
+		f.places("-", "waits control", "-")
+		// No time passes: without the wake the job would not look before its minute pass.
+		must(t, f.reserve("spc_a", 0))
+		f.pass()
+		f.places("-", "held control", "-")
+		if got := f.keptFrom("spc_b"); got != "" {
+			t.Fatalf("with a hold: %q", got)
+		}
+	})
+	t.Run("free", func(t *testing.T) {
+		f := newSlotFx(t)
+		f.run("spc_c", "worker")
+		f.run("spc_c", "worker")
+		must(t, f.reserve("spc_a", 2))
+		const want = "the free slots are reserved for other spaces, and no space goes before you"
+		if err := f.refusal("spc_b"); !strings.Contains(err.Error(), want) || f.keptFrom("spc_b") != "free" {
+			t.Fatalf("refusal %v, view %q", err, f.keptFrom("spc_b"))
+		}
+		s, err := f.svc.NodeSlots(f.ctx, "nod_1")
+		must(t, err)
+		for _, r := range s.Spaces {
+			if want := map[string]string{"spc_b": "free"}[r.SpaceID]; r.ReservedForOthers != want {
+				t.Fatalf("%s: %q, want %q", r.SpaceID, r.ReservedForOthers, want)
+			}
+		}
+	})
+	// A slot left open is not reserved for others: a space passed over for a reason of its own (here, paused) waits for
+	// nothing but its own state, even while another space's reservation keeps the other free slots.
+	t.Run("paused", func(t *testing.T) {
+		f := newSlotFx(t)
+		runs := []string{f.run("spc_c", "worker"), f.run("spc_c", "worker"), f.run("spc_c", "worker"), f.run("spc_c", "worker")}
+		f.refusedFor("spc_b")
+		f.exec(`UPDATE spaces SET state = 'paused' WHERE id = 'spc_b'`)
+		f.endRun(runs[0])
+		f.endRun(runs[1])
+		f.endRun(runs[2])
+		must(t, f.reserve("spc_a", 2))
+		if got := f.place("spc_b"); !strings.HasPrefix(got, "waits") {
+			t.Fatalf("the paused space's place: %q, want it still waiting", got)
+		}
+		if got := f.keptFrom("spc_b"); got != "" {
+			t.Fatalf("with a slot open, paused: %q, want none", got)
+		}
+		// Once the open slot is gone, the reserved ones are all there is: the free slots are reserved for others.
+		f.endRun(runs[3])
+		f.run("spc_c", "worker")
+		f.run("spc_c", "worker")
+		f.run("spc_c", "worker")
+		if got := f.keptFrom("spc_b"); got != "free" {
+			t.Fatalf("with nothing open: %q, want free", got)
+		}
+	})
+}
+
+// SM-LIMIT-007: a paused space's reservation keeps nothing but stays part of the sum, so that resuming it can't take the
+// node's reservations above its capacity.
+func TestSlotReservationSumCountsPaused(t *testing.T) {
+	f := newSlotFx(t)
+	must(t, f.reserve("spc_a", 4))
+	f.exec(`UPDATE spaces SET state = 'paused' WHERE id = 'spc_a'`)
+	if err := f.reserve("spc_c", 1); apperr.CodeOf(err) != apperr.CodeInvalid || !strings.Contains(err.Error(), "4 are reserved for other spaces") {
+		t.Fatalf("beside a paused reservation: %v", err)
+	}
+	must(t, f.reserve("spc_a", 3))
+	must(t, f.reserve("spc_c", 1))
+}
+
+// SM-LIMIT-011: a view asks once per space who fits, so its reads grow with the waiting spaces, not with their square.
+func TestSlotViewReads(t *testing.T) {
+	var mu sync.Mutex
+	reads := 0
+	f := newSlotFx(t, storetest.WithReadObserver(func(string) {
+		mu.Lock()
+		defer mu.Unlock()
+		reads++
+	}))
+	waiting := 0
+	view := func(more int) int {
+		t.Helper()
+		for range more {
+			waiting++
+			id := fmt.Sprintf("spc_w%02d", waiting)
+			f.exec(fmt.Sprintf(`INSERT INTO spaces (id, slug, name, node_id, state, workdir, created_at, created_by, updated_at)
+				VALUES ('%[1]s', '%[1]s', 'W', 'nod_1', 'active', '%[1]s', 0, 't', 0)`, id),
+				fmt.Sprintf(`INSERT INTO execution_leases (space_id, node_id, generation, state, granted_at, renewed_at, expires_at)
+					VALUES ('%s', 'nod_1', 1, 'active', 0, 0, %d)`, id, f.clk.Now().Add(time.Hour).UnixMicro()),
+				fmt.Sprintf(`INSERT INTO node_slot_requests (space_id, id, since, control_asked) VALUES ('%s', 'nsr_%d', %d, 1)`,
+					id, waiting, f.clk.Now().UnixMicro()+int64(waiting)))
+		}
+		mu.Lock()
+		reads = 0
+		mu.Unlock()
+		s, err := f.svc.NodeSlots(f.ctx, "nod_1")
+		must(t, err)
+		if len(s.Spaces) != waiting || *s.Spaces[waiting-1].SpacesAhead != int64(waiting-1) {
+			t.Fatalf("view of %d waiting spaces: %+v", waiting, s.Spaces)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return reads
+	}
+	five, ten, fifteen := view(5), view(5), view(5)
+	if fifteen-ten != ten-five {
+		t.Fatalf("reads of a view with 5, 10 and 15 waiting spaces: %d, %d, %d", five, ten, fifteen)
+	}
 }
 
 // The 24-hour budget is read only for the space about to get the slot; one over it is passed over. A launch the budget
@@ -578,7 +839,8 @@ func TestSlotMoves(t *testing.T) {
 		f.resumeDue()
 		f.run("spc_b", "worker")
 		f.parked("lwt_m", "spc_b", "agent_restart", "", time.Minute)
-		if err := f.ask("spc_b"); fleet.IsNodeFull(err) || apperr.CodeOf(err) != apperr.CodeRateLimited || !strings.Contains(err.Error(), "1 that SpaceMan is restarting") {
+		if err := f.ask("spc_b"); fleet.IsNodeFull(err) || apperr.CodeOf(err) != apperr.CodeRateLimited || !strings.Contains(err.Error(), "1 that SpaceMan is restarting") ||
+			!strings.Contains(err.Error(), "SpaceMan is restarting a run, which keeps its place in the limit; start more when a run ends") {
 			t.Fatalf("launch beside a move at the limit: %v", err)
 		}
 		f.clk.Advance(time.Minute)

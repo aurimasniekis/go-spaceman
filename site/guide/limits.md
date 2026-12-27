@@ -65,6 +65,13 @@ retention period (`worktree_retention_days`) needs the same permission, because 
 A launch beyond a limit is refused with `rate_limited` and a message that names the limit; control gets the same answer
 from its tools.
 
+A run that SpaceMan is restarting, or moving to another account, keeps its place in the space's concurrent-runs limit
+while it is between its end and its new start, for up to ten minutes, on a node with a known capacity. A launch can
+then be refused although fewer runs are live than the limit allows. Once the run is live again it fills that same place,
+so more runs can start only when one ends.
+
+How the spaces of a full node share its slots is under [Sharing a full node](/operators/nodes#sharing-a-full-node).
+
 ## Separate pools: no starvation, no recursion
 
 Workers and diagnostic runs share the space's concurrency limit and the node's capacity. Control (one per space), KB

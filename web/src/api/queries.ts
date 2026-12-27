@@ -29,6 +29,7 @@ export const keys = {
   run: (space: string, run: string) => ['run', space, run] as const,
   nodes: ['nodes'] as const,
   node: (id: string) => ['node', id] as const,
+  nodeSlots: (id: string) => ['node-slots', id] as const,
   users: ['users'] as const,
   tokens: ['tokens'] as const,
   allTokens: ['tokens', 'all'] as const,
@@ -238,6 +239,14 @@ export const useTelegramTerminalWatch = (space: string) =>
 export const useNodes = (enabled = true) =>
   useQuery({ queryKey: keys.nodes, enabled, queryFn: async ({ signal }) => unwrap(await api.GET('/nodes', { signal })).items, refetchInterval: 15_000 })
 
+// Slots change as runs start and end and as places are taken, not all of which has a change-feed entry.
+export const useNodeSlots = (node: string) =>
+  useQuery({
+    queryKey: keys.nodeSlots(node),
+    queryFn: async ({ signal }) => unwrap(await api.GET('/nodes/{node_id}/slots', { params: { path: { node_id: node } }, signal })),
+    refetchInterval: 10_000,
+  })
+
 export const useUsers = () => useQuery({ queryKey: keys.users, queryFn: async ({ signal }) => unwrap(await api.GET('/users', { signal })).items })
 
 export const useMyTokens = () => useQuery({ queryKey: keys.tokens, queryFn: async ({ signal }) => unwrap(await api.GET('/tokens', { signal })).items })
@@ -374,6 +383,8 @@ export const useLimits = (space: string) =>
   useQuery({
     queryKey: keys.limits(space),
     queryFn: async ({ signal }) => unwrap(await api.GET('/spaces/{space_id}/limits', { params: { path: { space_id: space } }, signal })),
+    // A place for a worker slot moves as other spaces' runs end, which this space hears nothing of.
+    refetchInterval: (q) => (q.state.data?.node_slots?.waiting_since ? 15_000 : false),
   })
 
 /** A space's usage-limit holds, its own (cleared ones too) then other spaces' open ones on its accounts (ADR-0079). */

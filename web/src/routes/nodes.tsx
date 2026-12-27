@@ -13,6 +13,7 @@ import { SecretModal } from '@/components/SecretModal'
 import { NodeState } from '@/components/StatusBadge'
 import { NodeCapacity } from '@/features/nodes/NodeCapacity'
 import { NodeDrain } from '@/features/nodes/NodeDrain'
+import { NodeSlots } from '@/features/nodes/NodeSlots'
 import { capabilitiesStale, NodeHarnesses } from '@/features/nodes/NodeHarnesses'
 import { hasGlobal } from '@/lib/access'
 import { ago, datetime, isSet } from '@/lib/format'
@@ -127,6 +128,7 @@ function NodesPage() {
         {detail && (
           <Stack gap="lg">
             <NodeCapacity key={detail.id} node={detail} admin={admin} />
+            <NodeSlots key={`slots-${detail.id}`} node={detail} admin={admin} />
             <NodeDrain key={`drain-${detail.id}`} node={detail} admin={admin} />
             <NodeHarnesses node={detail} />
           </Stack>
