@@ -82,7 +82,7 @@ func (sv *Supervisor) OnAccountFailureTx(ctx context.Context, tx *store.Tx, ev f
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if err == nil && (w.State == fleet.WaitWaiting || w.State == fleet.WaitResuming) {
+	if ev.DrainParks || err == nil && (w.State == fleet.WaitWaiting || w.State == fleet.WaitResuming) {
 		next = "SpaceMan restarts this run by itself, as a new run on the same instance, once nothing holds it back."
 		todo = "Fix the account (or ask an operator to); don't relaunch or reassign the run."
 	}

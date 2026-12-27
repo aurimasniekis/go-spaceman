@@ -93,9 +93,16 @@ func TestAccountFailureNotices(t *testing.T) {
 		t.Fatal("failover off told the people")
 	}
 
+	// A run its draining node will park comes back by itself, although it has no wait yet.
+	e.accountFailure(fleet.AccountFailureEvent{Run: run("run_4", "worker"), Class: "billing_error", AccountID: "acc_2", Reason: fleet.SwitchFailoverOff,
+		DrainParks: true})
+	if got = e.controlBodies("spc_a"); len(got) != 3 || !containsAll(got[2], "run_4", "restarts this run by itself", "don't relaunch or reassign") {
+		t.Fatalf("control messages %q", got)
+	}
+
 	e.accountFailure(fleet.AccountFailureEvent{Run: run("run_c", "control"), Class: "account_on_hold", AccountID: "acc_2", Held: true, HoldEndsAt: ends,
 		Reason: fleet.SwitchNoEligibleAccount})
-	if len(e.controlBodies("spc_a")) != 2 || len(e.failureNotices("spc_a")) != 2 {
+	if len(e.controlBodies("spc_a")) != 3 || len(e.failureNotices("spc_a")) != 2 {
 		t.Fatalf("control's own refusal: %d messages, %d notices", len(e.controlBodies("spc_a")), len(e.failureNotices("spc_a")))
 	}
 }
