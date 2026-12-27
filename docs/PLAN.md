@@ -159,6 +159,16 @@ runs, spaces and notifications without fan-out, plus a Mini App on its own cooki
 setting through the API and terraform-provider-spaceman. One PR per WP; central migration 0051 (or the next free
 number) in TG-3a; no agent migration and no protocol change. TG-12a/b/c are in terraform-provider-spaceman.
 
+From the design review of ADR-0130, for the work packages that take them:
+- INQ-3, INQ-12: decide and state whether `correlation_id` and the idempotency key, both outside text, are removed after 30
+  days.
+- INQ-7: links in an answer are `https` only; no `spaceman://` references.
+- INQ-8, INQ-10: end-to-end attack tests: a search oracle, a key read from its second line, an encoded answer, forced
+  holds.
+- INQ-9: say whether an asker can list its inquiries; if so, its own only, without text after 30 days.
+- INQ-12: the operator page says that backups keep inquiry text beyond 30 days, and that the scan stops accidents, not
+  someone who tries.
+
 | WP | Scope | Requirements | Status |
 |---|---|---|---|
 | TG-0 | ADR-0083, SM-TG-001…014, `docs/contracts/telegram.md` (Bot API 10.4), TRACEABILITY rows, the "no chat notifications" statements | SM-TG-001…014 (design) | implemented (docs) |
@@ -193,15 +203,15 @@ terraform-provider-spaceman.
 | WP | Scope | Requirements | Status |
 |---|---|---|---|
 | INQ-1 | Prove the tool lock of the launch | SM-INQ-006, SM-INQ-007, SM-INQ-009 | done: probe and contract (real CLI, fake API); nothing checked with a real account |
-| INQ-2 | ADR-0130, SM-INQ-001…022, threats T-78…T-88, TRACEABILITY rows | SM-INQ-001…022 (design) | implemented (docs) |
+| INQ-2 | ADR-0130, SM-INQ-001…024, threats T-78…T-89, TRACEABILITY rows | SM-INQ-001…024 (design) | implemented (docs) |
 | INQ-3 | Data model and inquiry service | SM-INQ-001, SM-INQ-003, SM-INQ-017 | todo |
 | INQ-4 | Run kind `inquiry`, closed by default (hard) | SM-INQ-004, SM-INQ-005 | todo |
 | INQ-5 | Locked launch on the node and the log check (hard) | SM-INQ-006, SM-INQ-007, SM-INQ-009, SM-INQ-019 | todo |
-| INQ-6 | Repository read tools, path policy and read records (hard) | SM-INQ-010…013 | todo |
+| INQ-6 | Repository read tools, path policy, masking on the node and read records (hard) | SM-INQ-010…014 | todo |
 | INQ-7 | Question, answer and decline tools, scanner | SM-INQ-008, SM-INQ-012…014, SM-INQ-016 | todo |
-| INQ-8 | Scheduler, limits, account, recovery, the gate | SM-INQ-008, SM-INQ-009, SM-INQ-017, SM-INQ-018, SM-INQ-021 | todo |
-| INQ-9 | Public API and permissions | SM-INQ-001, SM-INQ-002, SM-INQ-016 | todo |
-| INQ-10 | Review by a person | SM-INQ-015 | todo |
+| INQ-8 | Scheduler, limits, account, recovery, the gate | SM-INQ-008, SM-INQ-009, SM-INQ-017, SM-INQ-018, SM-INQ-021, SM-INQ-024 | todo |
+| INQ-9 | Public API and permissions | SM-INQ-001, SM-INQ-002, SM-INQ-016, SM-INQ-023 | todo |
+| INQ-10 | Review by a person: the operation, the human action and the review view of the inquiry page | SM-INQ-015, SM-INQ-023 | todo |
 | INQ-11 | Web UI | SM-INQ-022 | todo |
 | INQ-12 | Retention, export, user documentation | SM-INQ-020 | todo |
 | INQ-13 | Terraform provider: inquiry settings (optional) | SM-INQ-001 | todo |
@@ -544,7 +554,7 @@ terraform-provider-spaceman.
 | 2026-12-25 | ADR-0037 amendment | A relocation names a Git repository nested inside a repository or worktree and blocks on it; an export refuses it instead of recording a commit pointer. So does anything else at the folder of a worktree Git still lists. The report and dialog name what is not checked. No migration; one new report field. | branch `fix/relocation-nested-repo` | `internal/agent` `TestRelocationRefusesNestedRepositories`, `TestRelocationRefusesTakenWorktreeFolder`, `TestNestedWayOutMove`, `TestNestedWayOutWithoutCommand`, `internal/fleet` `TestCheckIssuesNamesNestedRepositories`; CI on the PR |
 | 2026-12-26 | ADR-0056 amendment | A control that ended in its first turn is resumed by the supervisor's restart, the watchdog's and auto-start; a failed resume, or a second one without a finished turn, is followed by one fresh start outside the restart budget; an end that says nothing about the conversation is resumed again. The prompt says which. Central only; no migration, no protocol change. | branch `fix/supervisor-resume` | `internal/control` `TestControlContinuesConversation`, `TestControlFreshRetryOutsideBudget`, `TestControlRestartOnAnotherNode`, `TestControlSweepBoundsResumes`, `TestControlFreshPromptHasOneNote`; `internal/app` `TestControlFirstTurnCrashResumesThenStartsFresh`; CI on the PR |
 | 2026-12-26 | ADR-0126 amendment | An ended instance's folder that only a scheduled dream still holds is reduced to its transcripts (`.jsonl` under `claude/projects`, in place); the rest is deleted, and the whole folder once the dream has read them. Same checks, lock, pace and cap as a full deletion; folders reduced before are skipped cheaply. Node agent only; no migration, no protocol or configuration change. Simulated evidence only | `feat/prune-reduce-dream-held` (into `main`) | `internal/agent` `TestInstancePruneReduce*`, `TestInstancePruneNodeKeeps`, `TestLaunchIntoReducedFolder` |
-| 2026-12-27 | INQ-1, INQ-2 | Inquiries: the tool lock probed, then ADR-0130 (security-relevant), SM-INQ-001…022, threats T-78…T-88, K-20, and the contract corrected on when an answer counts and what a failed settings fetch does. Documents only after the probe. | `e1ac7faa`, `e2078042`, `6071a24c` (probe) | `make traceability`; probe: `TestRealClaudeInquiryToolLock` |
+| 2026-12-27 | INQ-1, INQ-2 | Inquiries: the tool lock probed, then ADR-0130 (security-relevant), SM-INQ-001…024, threats T-78…T-89, K-20, and the contract corrected on when an answer counts and what a failed settings fetch does. Documents only after the probe. | `e1ac7faa`, `e2078042`, `6071a24c` (probe) | `make traceability`; probe: `TestRealClaudeInquiryToolLock` |
 
 ## 4. Process deviations
 

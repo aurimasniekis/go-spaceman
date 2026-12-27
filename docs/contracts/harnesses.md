@@ -210,7 +210,7 @@ Question (inquiries, T1): can Claude Code run with no built-in tool, only allowe
 handles is hostile? **The lock on the model holds in both modes. An inquiry is launched in print mode** (`claude -p`)
 under the run's terminal; interactive mode, how other runs start, is the fallback only. No launch code exists yet. **The
 client's lock is not enough on its own:** settings of the account's organisation get through it (below), so central
-refuses every other tool too.
+refuses every other SpaceMan and upstream MCP tool too.
 
 Evidence: `TestRealClaudeInquiryToolLock` (`internal/harness`, tag `real`, `SPACEMAN_REAL_CLAUDE_CLI=1`;
 `SPACEMAN_REAL_CLAUDE_BIN` picks a binary), passed on 2.1.317 and 2.1.358. It uses no model, account or login: a fake
@@ -383,7 +383,8 @@ It passes the lock above, and differs in three ways:
    - The run keeps a `--debug-file` log in its config dir, and **counts only if that log positively says there are no
      settings**: it has `Saved empty sentinel (404 response)`, and every line that mentions `Remote settings` is that one,
      `No settings found (404)` or `Saved to …/remote-settings.json`, each as the whole message of a `[DEBUG]` line.
-     Everything else means not counted. The node reads the log after the process has exited.
+     Everything else means not counted. The node reads the log after the process has exited. That the settings line
+     always comes before the first tool call follows from the probe's barrier line; it was not tested separately.
    - **A failed or timed-out fetch** (a single failed attempt too): the run doesn't count and the inquiry is tried once
      more, in a new run. The account is **not** blocked. This is a log that doesn't count, that has at least one of the
      failure lines below, and whose every `Remote settings` line is a failure line or one of the three above. The failure
@@ -392,14 +393,19 @@ It passes the lock above, and differs in three ways:
      `Fetch attempt failed (<reason>)`, `Retry <n>/<max> after <n>ms (<reason>)`,
      `Fetch failed (<reason>) and no cached settings` and
      `Loading promise timed out, resolving anyway (load and fetch barriers)`.
-   - **Applied or changed settings, any line not listed here, and a log that is missing or says nothing about them:** the
-     run doesn't count, and the account is not used for inquiries until an installation administrator has looked.
+   - **Applied or changed settings, or a `Remote settings` line not listed here:** the run doesn't count, and the account
+     is not used for inquiries until an installation administrator has looked, however the run ended.
+   - **A log that is missing or says nothing about the settings:** the run doesn't count. It blocks the account in the
+     same way when the run ended normally or had already recorded `inquiry_get`: it got past startup, and a hook may
+     have removed the log and killed the process. A run that ended before that is tried once more.
+   - After three failed fetches in a row, central notifies the installation administrator.
    - All of this detects and does not prevent: an organisation's hook runs as the same user, may have run by then and
-     could rewrite the log. The barrier is central's refusal below, and an account whose organisation has no managed
+     could rewrite the log. The barriers are the client's lock and an account whose organisation has no managed
      settings.
-   - **Central refuses every tool outside these six for an inquiry run, by the run's kind and whatever the client
-     allows or says:** `inquiry_get`,
-     `repo_list`, `repo_read`, `repo_search`, `inquiry_answer`, `inquiry_decline`.
+   - **Central refuses every SpaceMan and upstream MCP tool outside these six for an inquiry run, by the run's kind and
+     whatever the client allows or says:** `inquiry_get`, `repo_list`, `repo_read`, `repo_search`, `inquiry_answer`,
+     `inquiry_decline`. **It can refuse only calls that reach it.** A built-in tool such as `Bash`, if organisation
+     settings or a fault of the client enable it, runs on the node without asking central.
 8. **Every tool result, wrapping included, stays well under 50,000 characters: at most 40,000 (T6, T7).**
 9. The answer scanner holds an answer with a local path (config dir and transcript paths included), operating system
    details (platform, shell, OS or kernel version) or an e-mail address.
