@@ -3,6 +3,7 @@ package fleet
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -35,7 +36,7 @@ func TestHubRecordingGoneAtMinor19(t *testing.T) {
 	ctx := e.ctx
 	send := func(minor int, runID, spaceID string, seqs ...uint64) []proto.RecordingAck {
 		t.Helper()
-		s := &session{nodeID: "nod_1", minor: minor, out: make(chan []byte, 8), done: make(chan struct{})}
+		s := &session{nodeID: "nod_1", minor: minor, out: make(chan []byte, 8), done: make(chan struct{}), log: slog.New(slog.DiscardHandler)}
 		c := proto.RecordingChunk{RunID: runID, SpaceID: spaceID, Records: []json.RawMessage{}}
 		for _, n := range seqs {
 			b, _ := json.Marshal(recording.Record{Seq: n, T: int64(n), Kind: recording.KindOut, Data: []byte("x")})
@@ -49,7 +50,7 @@ func TestHubRecordingGoneAtMinor19(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_ = e.svc.hub.handle(ctx, s, env) // a refusal is returned (logged by the hub) and leaves the connection open
+		_ = e.svc.hub.handle(ctx, s, env) // a refusal is logged by the hub and leaves the connection open
 		select {
 		case <-s.done:
 			t.Fatal("a refusal closed the connection")
