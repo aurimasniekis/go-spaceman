@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **A relocation carries the changes of a sparse checkout.** An export left out changed and new files outside the
+  checkout's patterns without a word, although the work was counted as carried. It also keeps a file that is staged
+  although it is ignored. Upgrade the node agents.
 - **A relocation names what it would leave behind silently.** Changes to files marked `assume-unchanged` or
   `skip-worktree` are counted, named and carried by an export. A commit that only a deleted worktree's detached `HEAD`
   has, and a folder of a repository or worktree that the node agent can't read, block the relocation by name. Git

@@ -99,7 +99,8 @@ func (g *projectGit) hiddenEdits(ctx context.Context, dir string) ([]string, err
 	if err != nil {
 		return nil, err
 	}
-	b, err := os.ReadFile(strings.TrimRight(index, "\n")) //nolint:gosec // the index git names for a work tree of the space
+	index = strings.TrimRight(index, "\n")
+	b, err := os.ReadFile(index) //nolint:gosec // the index git names for a work tree of the space
 	if err != nil {
 		return nil, err
 	}
@@ -110,6 +111,14 @@ func (g *projectGit) hiddenEdits(ctx context.Context, dir string) ([]string, err
 	defer func() { _ = os.RemoveAll(tmp) }()
 	copied := filepath.Join(tmp, "index")
 	if err := os.WriteFile(copied, b, 0o600); err != nil { //nolint:gosec // a file in a temporary folder of this call
+		return nil, err
+	}
+	// The copy keeps the index's time: git takes it to find files changed within the same moment as the index was written.
+	fi, err := os.Stat(index)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chtimes(copied, fi.ModTime(), fi.ModTime()); err != nil {
 		return nil, err
 	}
 	env := []string{"GIT_INDEX_FILE=" + copied}

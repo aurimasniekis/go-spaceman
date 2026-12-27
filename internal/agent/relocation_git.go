@@ -68,7 +68,7 @@ func gitEnv(extra ...string) []string {
 		}
 		env = append(env, kv)
 	}
-	return append(env, append([]string{"GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_NO_LAZY_FETCH=1"}, extra...)...)
+	return append(env, append([]string{"GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0"}, extra...)...)
 }
 
 // runEnv runs git in dir; inside an existing repository it first refuses repository configuration that would run a
@@ -521,6 +521,15 @@ func (g *projectGit) worktrees(ctx context.Context, dir string) ([]worktree, err
 var exportIdent = []string{"GIT_AUTHOR_NAME=SpaceMan relocation", "GIT_AUTHOR_EMAIL=relocation@spaceman.invalid",
 	"GIT_COMMITTER_NAME=SpaceMan relocation", "GIT_COMMITTER_EMAIL=relocation@spaceman.invalid"}
 
+// wholeIndexEnv is for a temporary index that holds a whole work tree: the repository's sparse checkout, sparse index or
+// split index do not apply to it. The patterns of a sparse checkout would leave changed and new files outside them out,
+// without a word.
+var wholeIndexEnv = []string{"GIT_CONFIG_COUNT=4",
+	"GIT_CONFIG_KEY_0=core.sparseCheckout", "GIT_CONFIG_VALUE_0=false",
+	"GIT_CONFIG_KEY_1=core.sparseCheckoutCone", "GIT_CONFIG_VALUE_1=false",
+	"GIT_CONFIG_KEY_2=index.sparse", "GIT_CONFIG_VALUE_2=false",
+	"GIT_CONFIG_KEY_3=core.splitIndex", "GIT_CONFIG_VALUE_3=false"}
+
 // snapshot returns a commit holding the work tree's changed and untracked (not ignored) files on top of HEAD, built in a
 // temporary index so the repository's own index, work tree and refs are untouched; "" when nothing changed.
 func (g *projectGit) snapshot(ctx context.Context, dir, head string) (string, error) {
@@ -536,11 +545,14 @@ func (g *projectGit) snapshot(ctx context.Context, dir, head string) (string, er
 	_ = f.Close()
 	_ = os.Remove(idx)
 	defer os.Remove(idx)
-	env := append([]string{"GIT_INDEX_FILE=" + idx}, exportIdent...)
+	env := append(append([]string{"GIT_INDEX_FILE=" + idx}, exportIdent...), wholeIndexEnv...)
 	if head != "" {
 		if _, err := g.runEnv(ctx, dir, 2*time.Minute, env, "read-tree", head); err != nil {
 			return "", err
 		}
+	}
+	if err := g.takeIndex(ctx, dir, head, env); err != nil {
+		return "", err
 	}
 	if _, err := g.runEnv(ctx, dir, 5*time.Minute, env, "add", "-A", "--", "."); err != nil {
 		return "", err
@@ -564,6 +576,58 @@ func (g *projectGit) snapshot(ctx context.Context, dir, head string) (string, er
 	}
 	c, err := g.runEnv(ctx, dir, time.Minute, env, args...)
 	return strings.TrimSpace(c), err
+}
+
+// takeIndex puts into the temporary index of env, which holds head, what only the work tree's own index knows. Files
+// staged against head are tracked, also ignored ones, so "git add" reads them. A skip-worktree file that is not there (a
+// sparse checkout leaves them out) keeps its mark, so that it is not taken for deleted.
+func (g *projectGit) takeIndex(ctx context.Context, dir, head string, env []string) error {
+	base := head
+	if base == "" {
+		out, err := g.run(ctx, dir, "hash-object", "-t", "tree", "/dev/null")
+		if err != nil {
+			return err
+		}
+		base = strings.TrimSpace(out)
+	}
+	staged, err := g.run(ctx, dir, "diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", base, "--")
+	if err != nil {
+		return err
+	}
+	var add []string
+	f := strings.Split(staged, "\x00")
+	for i := 0; i+1 < len(f); i += 2 {
+		m := strings.Fields(f[i]) // :<old mode> <new mode> <old object> <new object> <status>
+		if len(m) != 5 || strings.Trim(m[3], "0") == "" {
+			continue // deleted or unmerged: the work tree says what is there
+		}
+		add = append(add, "--cacheinfo", m[1]+","+m[3]+","+f[i+1])
+	}
+	for chunk := range slices.Chunk(add, 400) {
+		if _, err := g.runEnv(ctx, dir, 2*time.Minute, env, append([]string{"update-index", "--add", "--replace"}, chunk...)...); err != nil {
+			return err
+		}
+	}
+	list, err := g.run(ctx, dir, "ls-files", "-v", "-z")
+	if err != nil {
+		return err
+	}
+	var left []string
+	for e := range strings.SplitSeq(list, "\x00") {
+		tag, p, ok := strings.Cut(e, " ")
+		if !ok || !strings.EqualFold(tag, "S") {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(p))); notThere(err) {
+			left = append(left, p)
+		}
+	}
+	for chunk := range slices.Chunk(left, 400) {
+		if _, err := g.runEnv(ctx, dir, 2*time.Minute, env, append([]string{"update-index", "--skip-worktree", "--"}, chunk...)...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // exportRepo writes a bundle of every ref of the repository plus snapshot commits of its main work tree and worktrees
