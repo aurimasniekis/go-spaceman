@@ -65,6 +65,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **Inbox reads stay fast at many items.** A list or count filtered by correlation ID, and a token's own-item counts, no
+  longer read the whole space (at 50,000 items: from about 350 ms to under 1 ms, and from about 390 ms to 50 ms).
+  Migration 0094. `spaceman_inbox_list` also takes `correlation_id`.
 - **An event the inbox refuses is quarantined at once.** A Pulse event that could never become an item, such as one
   whose rendered body is over the inbox's limit, was redelivered again and again and stored another copy of its payload
   each time.

@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -352,6 +353,22 @@ func TestListByCorrelationID(t *testing.T) {
 	} {
 		if got := counts(tc.filer, tc.corr); got != tc.want {
 			t.Errorf("counts %s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	// Pages of items that arrived at the same time neither repeat nor skip one.
+	for _, title := range []string{"t1", "t2", "t3", "t4", "t5"} {
+		in := operator(title)
+		in.CorrelationID, in.SourceTokenID = "same-time", mine.TokenID
+		if _, _, err := f.svc.Create(f.ctx, op, "spc_a", in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, filer := range []*Filer{nil, &mine} {
+		got := strings.Split(titles(filer, Filter{CorrelationID: "same-time"}), ",")
+		slices.Sort(got)
+		if strings.Join(got, ",") != "t1,t2,t3,t4,t5" {
+			t.Errorf("same time, filer %v: %v", filer != nil, got)
 		}
 	}
 
