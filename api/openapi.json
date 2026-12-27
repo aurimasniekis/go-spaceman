@@ -784,6 +784,13 @@
             "format": "date-time",
             "type": "string"
           },
+          "failed_discards": {
+            "description": "Nodes that fail to delete what the inquiries of a deleted space left (node:read)",
+            "items": {
+              "$ref": "#/components/schemas/AttentionDiscard"
+            },
+            "type": "array"
+          },
           "item_counts": {
             "additionalProperties": {
               "format": "int64",
@@ -888,6 +895,40 @@
         "required": [
           "name",
           "status"
+        ],
+        "type": "object"
+      },
+      "AttentionDiscard": {
+        "additionalProperties": false,
+        "properties": {
+          "command_id": {
+            "type": "string"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "node_name": {
+            "type": "string"
+          },
+          "run_ids": {
+            "description": "The inquiry runs the command names; the node did not say which of them it could not delete",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "since": {
+            "description": "When the command was queued",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "node_name",
+          "command_id",
+          "run_ids",
+          "since"
         ],
         "type": "object"
       },
@@ -25357,7 +25398,7 @@
     },
     "/attention": {
       "get": {
-        "description": "One summary of pending human actions, blocked and failed tasks, quarantined events, runs in unknown or failed states, parked runs, open account limits, failed account switches, incoming cross-space requests, budgets near their limit, attachment storage near its quota, disconnected nodes, outbound dead letters, failing backups, storage problems and, for installation administrators, webhook sources that fail, are silent or lose events. Each category is included only where you may read it. `items` names the newest of each kind (at most 20 per kind, counts in `item_counts`). Parked runs, account limits, failed switches and incoming requests are not part of `total`. Harbor Pilot budget state is not included yet. Computed on request (no network I/O, one query per category, fourteen at most); clients refresh it when the change feed reports a change.",
+        "description": "One summary of pending human actions, blocked and failed tasks, quarantined events, runs in unknown or failed states, parked runs, open account limits, failed account switches, incoming cross-space requests, budgets near their limit, attachment storage near its quota, disconnected nodes, nodes that fail to delete what inquiries left, outbound dead letters, failing backups, storage problems and, for installation administrators, webhook sources that fail, are silent or lose events. Each category is included only where you may read it. `items` names the newest of each kind (at most 20 per kind, counts in `item_counts`). Parked runs, account limits, failed switches and incoming requests are not part of `total`. Harbor Pilot budget state is not included yet. Computed on request (no network I/O, one query per category, fourteen at most); clients refresh it when the change feed reports a change.",
         "operationId": "get-attention",
         "parameters": [
           {

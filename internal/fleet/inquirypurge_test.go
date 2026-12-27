@@ -59,7 +59,7 @@ func TestFailedInquiryDiscardIsSentAgain(t *testing.T) {
 		}
 	}
 	ack(proto.AckRejected, proto.RefusedDiscardFailed)
-	if cmds, err := e.s.R().ListUndeliveredCommands(context.Background(), "nod_1"); err != nil || len(cmds) != 1 {
+	if cmds, err := e.s.R().ListUndeliveredCommands(context.Background(), "nod_1"); err != nil || len(cmds) != 1 || cmds[0].Reason != proto.RefusedDiscardFailed {
 		t.Fatalf("after a failure: %+v, %v", cmds, err)
 	}
 	select {

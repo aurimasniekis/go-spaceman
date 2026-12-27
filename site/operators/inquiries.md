@@ -72,7 +72,8 @@ The period is 30 days and can't be changed.
   repositories go when the run ends.
 - **Deleting a space** removes its inquiries from central at once and tells the nodes that ran them to delete theirs. A
   node that is offline does so when it connects again. A node that can't delete something says so, and central asks it
-  again.
+  again after a pause that grows to an hour. The **Attention** page names such a node, the command and its runs to whoever
+  may read nodes.
 
 **Backups keep inquiry text for longer than 30 days**, until the backup itself is deleted
 ([Backups and restore](./backup)). A space [export](../guide/retention) lists inquiries without their text.

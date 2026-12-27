@@ -358,8 +358,9 @@ type session struct {
 	tools chan struct{}
 	// disk bounds this node's disk.usage handling (ADR-0121): one report in flight, one pending, a minimum gap between accepted reports.
 	disk diskGate
-	// discardRetry is true while a re-send after a failed inquiry.discard pends.
+	// discardRetry is true while a re-send after a failed inquiry.discard pends; discardFails counts those re-sends.
 	discardRetry atomic.Bool
+	discardFails atomic.Int32
 	// pruning is true while an instance.prune_check of this node is answered: one at a time (ADR-0126).
 	pruning atomic.Bool
 	// memory serializes this node's memory syncs (git runs outside any transaction, one at a time per node).
@@ -815,8 +816,7 @@ func (h *Hub) handle(ctx context.Context, s *session, env proto.Envelope) error 
 		svc.opts.Metrics.NodeCommand(metrics.CommandType(cmd.Kind), metrics.CommandResult(a.Result))
 		if cmd.Kind == proto.CmdInquiryDiscard && a.Result == proto.AckRejected && a.Reason == proto.RefusedDiscardFailed && cmd.NodeID == s.nodeID {
 			// Text of a deleted space is still on the node: the command stays undelivered and goes again.
-			h.retryDiscard(s)
-			return nil
+			return h.discardFailed(ctx, s, cmd)
 		}
 		if proto.IsRelocation(cmd.Kind) && a.Result == proto.AckRejected && cmd.NodeID == s.nodeID {
 			h.spawn(func() { svc.relocationRejected(context.WithoutCancel(ctx), a.CommandID, truncate(a.Reason, 300)) })
@@ -1225,18 +1225,34 @@ func (h *Hub) credentialLoop(ctx context.Context, s *session) {
 // waiting for the next kick, which may never come.
 var dispatchRetryFirst, dispatchRetryMax = 250 * time.Millisecond, 30 * time.Second
 
-// discardRetryAfter is how long after a failed inquiry.discard the node's commands are sent again.
+// discardRetryAfter is the first pause after a failed inquiry.discard. It doubles with each further failure on the
+// connection, up to discardRetryMax: what keeps a node from deleting is rarely gone a minute later.
 var discardRetryAfter = time.Minute
 
-// retryDiscard wakes the session's dispatch loop later. One retry pends at a time, however many commands failed.
-func (h *Hub) retryDiscard(s *session) {
-	s.log.Warn("the node could not delete what inquiries left; asking again")
+const discardRetryMax = time.Hour
+
+// discardPause is the pause after the given number of earlier ones.
+func discardPause(earlier int) time.Duration {
+	return min(discardRetryAfter<<min(earlier, 16), discardRetryMax)
+}
+
+// discardFailed keeps a command its node could not complete undelivered, records on it that it failed (the
+// administrator's attention summary lists such commands) and sends it again after a pause. Until then the dispatch loop
+// leaves it out, whatever else wakes it. One retry pends at a time, however many commands failed.
+func (h *Hub) discardFailed(ctx context.Context, s *session, c db.NodeCommand) error {
+	var p proto.InquiryDiscardPayload
+	_ = json.Unmarshal([]byte(c.PayloadJson), &p) // central's own payload; only the log misses the runs
+	s.log.Warn("the node could not delete what inquiries left; asking again",
+		slog.String(obs.FieldCommandID, c.ID), slog.Any("run.ids", p.RunIDs))
 	if s.discardRetry.CompareAndSwap(false, true) {
-		time.AfterFunc(discardRetryAfter, func() {
+		time.AfterFunc(discardPause(int(s.discardFails.Add(1))-1), func() {
 			s.discardRetry.Store(false)
 			s.wake()
 		})
 	}
+	return h.svc.s.W().TxNamed(ctx, "fleet.discard_failed", func(tx *store.Tx) error {
+		return tx.Q.MarkCommandFailed(ctx, db.MarkCommandFailedParams{Reason: proto.RefusedDiscardFailed, ID: c.ID, NodeID: s.nodeID})
+	})
 }
 
 // dispatchLoop delivers undelivered commands whenever kicked. Delivery is at-least-once: a command stays "sent"
@@ -1277,6 +1293,9 @@ func (h *Hub) dispatch(ctx context.Context, s *session) (retry, ok bool) {
 		return true, true
 	}
 	for _, c := range cmds {
+		if c.Kind == proto.CmdInquiryDiscard && c.Attempts > 0 && s.discardRetry.Load() {
+			continue // failed: it goes again when the pause is over
+		}
 		msg, err := h.materialize(ctx, c, s.nodeID, s.minor)
 		if endReason := undispatchable(err); endReason != "" && c.RunID.Valid {
 			if ferr := h.svc.failUndispatched(ctx, c.RunID.String, endReason, err.Error()); ferr != nil {

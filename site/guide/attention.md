@@ -24,7 +24,7 @@ includes them.
 - A page lists at most 20 items of each kind, the newest first. When a kind is cut, the page says how many there are in
   all: the full numbers are always counted. The counts are the same ones the space overviews show.
 - A category appears only where you may read it. A viewer never sees another space's items.
-- With `system:read`, the page also shows the installation: nodes that are not connected, outbound events that failed, backups,
+- With `system:read`, the page also shows the installation: nodes that are not connected, outbound events that failed, nodes that fail to delete what a deleted space's [inquiries](../operators/inquiries) left (`node:read`), backups,
   and central's storage. They are described on the [Observability](/operators/observability#attention-page) page.
 - Installation administrators also see **Webhook sources**: [GitLab webhook sources](/operators/gitlab#monitor) that
   keep failing, are silent or lose events.

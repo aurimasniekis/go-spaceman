@@ -338,7 +338,7 @@ export interface paths {
         };
         /**
          * What needs a person
-         * @description One summary of pending human actions, blocked and failed tasks, quarantined events, runs in unknown or failed states, parked runs, open account limits, failed account switches, incoming cross-space requests, budgets near their limit, attachment storage near its quota, disconnected nodes, outbound dead letters, failing backups, storage problems and, for installation administrators, webhook sources that fail, are silent or lose events. Each category is included only where you may read it. `items` names the newest of each kind (at most 20 per kind, counts in `item_counts`). Parked runs, account limits, failed switches and incoming requests are not part of `total`. Harbor Pilot budget state is not included yet. Computed on request (no network I/O, one query per category, fourteen at most); clients refresh it when the change feed reports a change.
+         * @description One summary of pending human actions, blocked and failed tasks, quarantined events, runs in unknown or failed states, parked runs, open account limits, failed account switches, incoming cross-space requests, budgets near their limit, attachment storage near its quota, disconnected nodes, nodes that fail to delete what inquiries left, outbound dead letters, failing backups, storage problems and, for installation administrators, webhook sources that fail, are silent or lose events. Each category is included only where you may read it. `items` names the newest of each kind (at most 20 per kind, counts in `item_counts`). Parked runs, account limits, failed switches and incoming requests are not part of `total`. Harbor Pilot budget state is not included yet. Computed on request (no network I/O, one query per category, fourteen at most); clients refresh it when the change feed reports a change.
          */
         get: operations["get-attention"];
         put?: never;
@@ -6167,6 +6167,8 @@ export interface components {
             backups?: components["schemas"]["AttentionBackups"];
             /** Format: date-time */
             checked_at: string;
+            /** @description Nodes that fail to delete what the inquiries of a deleted space left (node:read) */
+            failed_discards?: components["schemas"]["AttentionDiscard"][];
             /** @description Full number of items per kind in readable spaces, to tell a truncated list */
             item_counts: {
                 [key: string]: number;
@@ -6205,6 +6207,18 @@ export interface components {
             error?: string;
             name: string;
             status: string;
+        };
+        AttentionDiscard: {
+            command_id: string;
+            node_id: string;
+            node_name: string;
+            /** @description The inquiry runs the command names; the node did not say which of them it could not delete */
+            run_ids: string[];
+            /**
+             * Format: date-time
+             * @description When the command was queued
+             */
+            since: string;
         };
         AttentionItem: {
             id: string;

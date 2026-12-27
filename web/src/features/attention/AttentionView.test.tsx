@@ -24,4 +24,17 @@ describe('Attention page', () => {
     expect(screen.getByText(/is silent/)).toBeInTheDocument()
     for (const link of screen.getAllByRole('link', { name: 'team-gitlab' })) expect(link).toHaveAttribute('href', '/events/webhooks/con_1')
   })
+
+  it('names the node, command and runs of an inquiry discard that keeps failing', async () => {
+    const data = { spaces: [], items: [], item_counts: {}, total: 1, checked_at: '2026-12-27T12:00:00Z', failed_discards: [
+      { node_id: 'nod_1', node_name: 'builder', command_id: 'cmd_1', run_ids: ['run_1', 'run_2'], since: '2026-12-27T10:00:00Z' },
+    ] } as unknown as Attention
+    const root = createRootRoute({ component: () => <AttentionView data={data} /> })
+    const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/'] }) })
+    render(<MantineProvider><RouterProvider router={router} /></MantineProvider>)
+
+    expect(await screen.findByText('cmd_1')).toBeInTheDocument()
+    expect(screen.getByText('run_1, run_2')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'builder' })).toHaveAttribute('href', '/nodes')
+  })
 })
