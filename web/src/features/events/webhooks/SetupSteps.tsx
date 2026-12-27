@@ -29,8 +29,9 @@ export function useSetupProgress(source: WebhookSource, requests: WebhookRequest
   const subscriptions = lists.flatMap((l) => l.data ?? []).filter((s) => s.connection_id === source.id)
   const deliveries = useSpaceDeliveriesList(subscriptions)
   const outcomes = deliveries.flatMap((d) => d.data ?? []).map((d) => d.outcome)
-  // Delivery rows are limited and removed after a while, so "reached" rests on the subscription's own time.
-  const reached = subscriptions.find((s) => !!s.last_event_at)
+  // Delivery rows are limited and removed after a while, so "reached" rests on the subscription's own time. An event in
+  // quarantine does not set that time, but it has a row.
+  const reached = subscriptions.find((s, i) => !!s.last_event_at || !!deliveries[i]?.data?.length)
   const inboxed = subscriptions.find((_, i) => deliveries[i]?.data?.some((d) => ARRIVED.has(d.outcome)))
   return {
     known: (!!source.space_id || grants !== undefined) && [...lists, ...deliveries].every((q) => !q.isPending),

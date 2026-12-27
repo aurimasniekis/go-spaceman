@@ -300,9 +300,13 @@ describe('setup steps', () => {
     expect(screen.queryByText(/its filters left it out/)).not.toBeInTheDocument()
   })
 
-  it('says an event is in quarantine', async () => {
-    detail({ last_event_at: at }, [reached], [{ id: 1, outcome: 'quarantined' }])
+  it('says an event is in quarantine, and counts it as having reached the subscription', async () => {
+    // Central sets no last_event_at for an event it quarantines.
+    detail({ last_event_at: at }, [mine], [{ id: 1, outcome: 'quarantined' }])
+    // Folded now that every step is done, with the reason still on the page.
     expect(await screen.findByText(/is in its quarantine/)).toBeInTheDocument()
+    click('Show the steps')
+    expect(states()).toEqual(['done', 'done', 'done', 'done', 'done'])
   })
 
   it('stays done when the delivery rows are gone', async () => {

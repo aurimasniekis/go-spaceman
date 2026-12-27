@@ -36,7 +36,7 @@ describe('sourceStatus', () => {
     expect(got.detail).not.toContain('refusing GitLab')
   })
   it('asks to add a refused address only if it is GitLab’s', () => {
-    expect(sourceStatus(src(), [req('bad_address')]).detail).toContain('Only if the refused sender is your GitLab')
+    expect(sourceStatus(src(), [req('bad_address')]).detail).toContain('but only if it is your GitLab’s')
   })
   it('does not blame an archived space for a request that came while the source was disabled', () => {
     for (const s of [src(), src({ last_event_at: '2026-12-27T09:00:00Z' })]) {
@@ -49,7 +49,8 @@ describe('sourceStatus', () => {
   })
   it('does not say receiving when nothing accepted was stored', () => {
     const s = src({ last_event_at: '2026-12-27T10:00:00Z' })
-    expect(sourceStatus(s, [req('unsupported'), req('no_project')]).label).toBe('nothing stored since start')
+    // Healthy, as after a restart of central: not a warning.
+    expect(sourceStatus(s, [req('unsupported'), req('no_project')])).toMatchObject({ label: 'nothing stored since start', color: 'owlBlue' })
     expect(sourceStatus(s, [req('unsupported'), req('stored')]).label).toBe('receiving')
   })
   it('says why a source is disabled, an unknown reason as text', () => {

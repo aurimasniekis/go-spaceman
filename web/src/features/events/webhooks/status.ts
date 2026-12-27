@@ -43,7 +43,7 @@ function advice(result: string, authMode: string): string {
     case 'bad_timestamp':
       return 'Set the clocks of GitLab and central right.'
     case 'bad_address':
-      return 'Only if the refused sender is your GitLab, add its address to the allowed addresses (Edit).'
+      return 'Add the refused address to the allowed addresses (Edit), but only if it is your GitLab’s.'
     case 'bad_method':
     case 'bad_type':
     case 'bad_body':
@@ -86,7 +86,7 @@ export function sourceStatus(s: WebhookSource, requests: WebhookRequestCount[] =
   if (refused && time(refused.last) > time(lastOK)) return refusedStatus(s.auth_mode, refused, lastOK)
   // Central also sets last_event_at for a request that stores nothing.
   if (ok.length > 0 && ok.every((r) => r.result === 'unsupported' || r.result === 'no_project')) {
-    return { label: 'nothing stored since start', color: 'owlYellow', detail: 'Verified requests arrived since central started, but none held an event SpaceMan stores. See what became of the requests below.' }
+    return { label: 'nothing stored since start', color: 'owlBlue', detail: 'Verified requests arrived since central started, but none held an event SpaceMan stores. See what became of the requests below.' }
   }
   if (s.last_event_at) return { label: 'receiving', color: 'owlGreen' }
   return { label: 'waiting for the first event', color: 'owlBlue', detail: 'No verified event has arrived yet.' }
