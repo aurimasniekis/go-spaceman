@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -322,6 +323,73 @@ func TestInquiryLockNotEstablished(t *testing.T) {
 	}
 }
 
+// SM-INQ-006: what changes while the launch waits for its repositories is seen right before the start.
+func TestInquiryChangedBeforeStart(t *testing.T) {
+	// linked replaces the file at path by a link to a file with the same content.
+	linked := func(path string) error {
+		b, err := os.ReadFile(path) //nolint:gosec // the test's own file
+		if err != nil {
+			return err
+		}
+		other := filepath.Join(t.TempDir(), "other")
+		if err := os.WriteFile(other, b, 0o600); err != nil {
+			return err
+		}
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+		return os.Symlink(other, path)
+	}
+	for what, change := range map[string]func(dir, root string) error{
+		"other settings": func(dir, _ string) error {
+			return os.WriteFile(filepath.Join(dir, "runs", inqRun, "settings.json"), []byte("{}"), 0o600)
+		},
+		"another seeded state": func(_, root string) error {
+			return os.WriteFile(filepath.Join(root, "config", ".claude.json"), []byte("{}"), 0o600)
+		},
+		"a link as MCP file": func(dir, _ string) error { return linked(filepath.Join(dir, "runs", inqRun, "mcp.json")) },
+		"a link as seeded state": func(_, root string) error {
+			return linked(filepath.Join(root, "config", ".claude.json"))
+		},
+		"a repository around the data folder": func(dir, _ string) error { return os.Mkdir(filepath.Join(dir, ".git"), 0o700) },
+	} {
+		a, f, dir := inquiryAgent(t, "2.1.358", nil)
+		a.pinSources = func(context.Context, string, string) error {
+			if err := change(dir, a.inquiryRoot(inqRun)); err != nil {
+				t.Errorf("%s: %v", what, err)
+			}
+			return nil
+		}
+		launchInquiry(a, inqRun, inquiryPayload())
+		refusedInquiry(t, what, a, f, dir, inqRun, errInquiryLock)
+	}
+}
+
+// SM-INQ-006: a launch from a data folder that names the user or the host starts nothing.
+func TestInquiryDataFolderIsNeutral(t *testing.T) {
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{host, u.Username} {
+		if name == "" || name == "spaceman-agent" { // the agent's own name is no secret
+			continue
+		}
+		a, f, dir := inquiryAgent(t, "2.1.358", nil)
+		data := filepath.Join(dir, name)
+		if err := os.Mkdir(data, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		a.o.DataDir = data
+		launchInquiry(a, inqRun, inquiryPayload())
+		refusedInquiry(t, "a data folder named "+name, a, f, data, inqRun, errInquiryFolders)
+	}
+}
+
 // An inquiry whose repositories can't be fetched does not start. An agent that has no way to fetch them starts none.
 func TestInquiryNeedsItsSources(t *testing.T) {
 	a, f, dir := inquiryAgent(t, "2.1.358", nil)
@@ -363,19 +431,30 @@ func TestManagedSettingsPaths(t *testing.T) {
 }
 
 // SM-INQ-006: the shim gives an inquiry run the file's variables and nothing it inherited, and starts nothing without them.
+// It replaces its process, so every call is made in a child: a missing refusal would end the test run as a success.
 func TestLaunchExactEnvironment(t *testing.T) {
 	dir := t.TempDir()
-	run := func() (string, error) {
+	// Something a relative command would find.
+	if err := os.WriteFile(filepath.Join(dir, "env"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil { //nolint:gosec // a program
+		t.Fatal(err)
+	}
+	run := func(command string) (string, error) {
 		cmd := exec.Command(os.Args[0], "-test.run=TestLaunchExactHelper") //nolint:gosec // this test binary
 		cmd.Dir = dir
-		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "SM_EXACT_HELPER=1", "HOME=/node/home", "HALLPASS_SESSION=s", "LD_LIBRARY_PATH=/x", "HTTPS_PROXY=http://proxy.example"}
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "SM_EXACT_HELPER=" + command, "HOME=/node/home", "HALLPASS_SESSION=s", "LD_LIBRARY_PATH=/x", "HTTPS_PROXY=http://proxy.example"}
 		out, err := cmd.CombinedOutput()
 		return string(out), err
+	}
+	refused := func(what, command, want string) {
+		t.Helper()
+		if out, err := run(command); err == nil || !strings.Contains(out, want) {
+			t.Errorf("%s: %v, want a refusal with %q: %s", what, err, want, out)
+		}
 	}
 	if err := writeSecrets(dir, map[string]string{"PATH": "/usr/bin:/bin", "HOME": "/i/home"}, "tok"); err != nil {
 		t.Fatal(err)
 	}
-	out, err := run()
+	out, err := run("/usr/bin/env")
 	if err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
@@ -384,27 +463,27 @@ func TestLaunchExactEnvironment(t *testing.T) {
 	if want := []string{"HOME=/i/home", "PATH=/usr/bin:/bin", "SPACEMAN_RUN_TOKEN=tok"}; !slices.Equal(got, want) {
 		t.Errorf("environment %q, want exactly %q", got, want)
 	}
-	if out, err := run(); err == nil || strings.Contains(out, "HOME=") { // the first run removed the file
-		t.Errorf("started without its secrets file: %s", out)
-	}
-	for _, content := range []string{"{}", "[]", `{"A=B":"c"}`} {
+	refused("the secrets file of the first run, which removed it", "/usr/bin/env", "launch: secrets file")
+	for content, want := range map[string]string{
+		"{}": "no environment", "[]": "not a JSON object", `{"A=B":"c"}`: "an invalid variable", `{"":"c"}`: "an invalid variable",
+	} {
 		if err := os.WriteFile(filepath.Join(dir, SecretsFile), []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := LaunchExact(filepath.Join(dir, SecretsFile), []string{"/usr/bin/env"}); err == nil {
-			t.Errorf("started with %s", content)
-		}
+		refused(content, "/usr/bin/env", want)
 	}
-	if err := LaunchExact(filepath.Join(dir, SecretsFile), []string{"env"}); err == nil {
-		t.Error("started a program looked up on PATH")
+	if err := writeSecrets(dir, map[string]string{"PATH": "/usr/bin:/bin"}, "tok"); err != nil {
+		t.Fatal(err)
 	}
+	refused("a program looked up on PATH", "env", "a command by absolute path")
 }
 
 func TestLaunchExactHelper(t *testing.T) {
-	if os.Getenv("SM_EXACT_HELPER") == "" {
+	command := os.Getenv("SM_EXACT_HELPER")
+	if command == "" {
 		t.Skip("helper")
 	}
-	t.Fatal(LaunchExact(SecretsFile, []string{"/usr/bin/env"}))
+	t.Fatal(LaunchExact(SecretsFile, []string{command}))
 }
 
 const (

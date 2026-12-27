@@ -141,13 +141,8 @@ func (a *Agent) makeInquiryDirs(runID string) (inquiryDirs, error) {
 	if err := neutralPath(root); err != nil {
 		return inquiryDirs{}, err
 	}
-	for p := root; ; p = filepath.Dir(p) { // no part of a repository, whose files and history Claude Code would name
-		if _, err := os.Lstat(filepath.Join(p, ".git")); !errors.Is(err, fs.ErrNotExist) {
-			return inquiryDirs{}, errors.New("the folder is inside a repository")
-		}
-		if p == filepath.Dir(p) {
-			break
-		}
+	if err := noRepository(root); err != nil {
+		return inquiryDirs{}, err
 	}
 	d := inquiryDirs{root: root, config: filepath.Join(root, "config"), work: filepath.Join(root, "work"), home: filepath.Join(root, "home")}
 	if err := os.Mkdir(root, 0o700); err != nil {
@@ -160,6 +155,19 @@ func (a *Agent) makeInquiryDirs(runID string) (inquiryDirs, error) {
 		}
 	}
 	return d, nil
+}
+
+// noRepository refuses a path that is part of a repository, whose files and history Claude Code would name. What can't be
+// looked at counts as one.
+func noRepository(path string) error {
+	for p := path; ; p = filepath.Dir(p) {
+		if _, err := os.Lstat(filepath.Join(p, ".git")); !errors.Is(err, fs.ErrNotExist) {
+			return errors.New("the folder is inside a repository")
+		}
+		if p == filepath.Dir(p) {
+			return nil
+		}
+	}
 }
 
 // discard removes the folders of a launch that started no program.
@@ -239,13 +247,16 @@ func (d *inquiryDirs) write(l harness.Launch) error {
 }
 
 // verify checks, right before the program starts, that all the lock rests on is as the launch made it: no managed settings
-// on the machine, the files as they were written, and nothing else in the run's folders. What can't be read refuses the
-// launch like what is wrong.
+// on the machine, no repository around the folders, the files as they were written, and nothing else in the run's folders.
+// What can't be read refuses the launch like what is wrong.
 func (d *inquiryDirs) verify(l harness.Launch, managed []string) error {
 	for _, p := range managed {
 		if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
 			return errors.New("the node has managed Claude Code settings, or it can't be told")
 		}
+	}
+	if err := noRepository(d.root); err != nil { // one may have appeared while the launch waited
+		return err
 	}
 	want := map[string][]string{d.root: {"config", "home", "work"}, d.config: nil, d.work: nil, d.home: nil}
 	for path, content := range l.Files {

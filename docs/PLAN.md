@@ -186,7 +186,7 @@ number) in TG-3a; no agent migration and no protocol change. TG-12a/b/c are in t
 
 ### INQ — Read-only inquiries from outside (operator answers 2026-12-27; ADR-0130)
 One pull request per WP; central migration 0088 is INQ-3's, 0089 is INQ-4's and 0090 is INQ-5's. The inquiry-related node
-protocol version is raised once, by INQ-5 (1.22); INQ-6 builds on it. INQ-3 and INQ-4 can run side by side, then INQ-5, INQ-6 and INQ-9,
+protocol version is raised once, by INQ-5 (1.22); INQ-6 builds on it. INQ-5 and INQ-6 come out in the same release, so minor 22 covers both. INQ-3 and INQ-4 can run side by side, then INQ-5, INQ-6 and INQ-9,
 then INQ-7, then INQ-8 and INQ-10, then INQ-11 and INQ-12. INQ-4 and INQ-8 both change `internal/fleet` and don't overlap.
 The switch is not offered in a release before INQ-10 has merged, and not turned on before the gate (K-20). INQ-13 is in
 terraform-provider-spaceman.
@@ -235,7 +235,8 @@ missing fails closed:
 - INQ-8: `RunEnd.Outcome` (`internal/inquiries`) maps a run's end and the stored settings check to an outcome and says when to
   block the account: take the end only once the node has reported the check, count failed fetches in a row (three: tell
   the installation administrator), and look at usage limits and refused accounts first, which it leaves out. The node
-  reports the check of an ended run again on every reconnect.
+  sends the check with the reports of an ended run, and again after a reconnect only until central has acknowledged that
+  end: central keeps what it got.
 - INQ-8: only accounts with a setup token can serve inquiries; say so where the account is chosen.
 - INQ-12: retention and the deletion of a space also remove `<data dir>/inquiries/<hash>` on the node, the MCP logs under
   its `home` folder included. Nothing removes these folders yet, except when a launch fails before its program starts.

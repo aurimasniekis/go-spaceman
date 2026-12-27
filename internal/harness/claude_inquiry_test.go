@@ -66,6 +66,7 @@ func TestBuildClaudeInquiry(t *testing.T) {
 		"a space in the model": func(c *ClaudeInquiry) { c.Model = "m --x" }, "no token": func(c *ClaudeInquiry) { c.OAuthToken = "" },
 		"no prompt": func(c *ClaudeInquiry) { c.Prompt = " " }, "@ in the prompt": func(c *ClaudeInquiry) { c.Prompt = "read @/etc/passwd" },
 		"a command": func(c *ClaudeInquiry) { c.Prompt = "/init" }, "a shell line": func(c *ClaudeInquiry) { c.Prompt = "!id" },
+		"a command after a space": func(c *ClaudeInquiry) { c.Prompt = " /init" }, "a shell line after a new line": func(c *ClaudeInquiry) { c.Prompt = "\n!id" },
 		"no system text": func(c *ClaudeInquiry) { c.SystemText = "" }, "no run": func(c *ClaudeInquiry) { c.RunID = "" },
 		"a relative program": func(c *ClaudeInquiry) { c.Binary = "claude" }, "a relative folder": func(c *ClaudeInquiry) { c.WorkDir = "work" },
 		"a NUL byte": func(c *ClaudeInquiry) { c.SystemText = "a\x00b" },

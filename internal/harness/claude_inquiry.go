@@ -56,12 +56,13 @@ func (c ClaudeInquiry) check() error {
 			return errors.New("claude: an inquiry launch needs absolute paths")
 		}
 	}
+	prompt := strings.TrimSpace(c.Prompt)
 	switch {
 	case c.RunID == "" || c.SystemText == "" || c.OAuthToken == "":
 		return errors.New("claude: incomplete inquiry launch")
 	case !reInquiryModel.MatchString(c.Model):
 		return errors.New("claude: invalid model name")
-	case strings.TrimSpace(c.Prompt) == "" || strings.Contains(c.Prompt, "@") || strings.ContainsAny(c.Prompt[:1], "/!#-"):
+	case prompt == "" || strings.Contains(prompt, "@") || strings.ContainsAny(prompt[:1], "/!#-"):
 		// Claude Code attaches the file an @path names, and a leading sign may be a command.
 		return errors.New("claude: an inquiry's prompt is fixed text without @ or a leading sign")
 	case strings.ContainsRune(c.Prompt+c.SystemText+c.OAuthToken, 0):
