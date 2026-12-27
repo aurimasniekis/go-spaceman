@@ -28,6 +28,11 @@ real herdr-core under systemd or in containers.
   write-ahead log), on top of the pre-migration snapshot. With too little, central exits with
   `not enough free disk space for migration 0089` and nothing is changed: free some space and start it again. It is
   forward-only too.
+- **Central's migration 0090 and the node journal's migration 0013** (one column each, for inquiry runs) are
+  forward-only too. An older central refuses a database at 90, and an older agent refuses a journal at 13 and does not
+  start, so this also applies when you roll back only a node. To go back, restore the snapshot written before the upgrade:
+  central's `<data_dir>/backups/pre-migrate-*.db` ([Rollback](#rollback)), and on a node the journal snapshot in
+  `<data_dir>/journal/backups/`. Runs launched after the snapshot are not in it.
 - **Never run an older binary on a newer schema.** It refuses to start with `database schema is newer than this binary`.
   Do not work around this.
 - **The KEK does not change during an upgrade.** Keep it available. Snapshots and backups are useless without it.
@@ -43,6 +48,30 @@ real herdr-core under systemd or in containers.
    sudo -u spaceman spaceman -c /etc/spaceman/spaceman.yaml backup verify bkp_…
    ```
 4. Confirm that you have an offline copy of the KEK whose ID matches the one in the backup manifest.
+
+## Version notes (v0.1.33)
+
+Upgrade central first, then the node agents, with a sealed backup taken first ([Before upgrading](#before-upgrading)).
+
+- **No migrations and no new node protocol minor** (still 21). Nothing in central's database schema or an agent's journal
+  schema changes from v0.1.32.
+- **Upgrade the node agents too.** The relocation check, the handling of submodules, the reduction of instance folders and
+  the worktree fix need them; the `CHANGELOG.md` entry says which changes work with central upgraded alone.
+- **Upgrading an agent can end the node's runs.** Without a runner host (`runner.mode: embedded`, the default),
+  [drain the node](/operators/nodes#draining-a-node) with `park`, wait until no live run is left
+  (`spaceman node get <node>` shows `live_runs`; `park` can take up to 10 minutes and leaves some runs alone), upgrade the
+  agent and lift the drain. With a runner host the runs keep running ([Upgrade a node](#upgrade-a-node-systemd)).
+- **Repositories with checked out submodules now show a reason.** The upgraded agent no longer runs Git inside a
+  submodule. A main folder or worktree with a checked out submodule, or one that still keeps a submodule's repository, is
+  not reported as clean: the repository report shows the reason, a worktree is not removed, and a relocation is blocked
+  until it is dealt with ([Submodules](/guide/repositories#submodules)). A Git repository nested inside a repository or
+  worktree blocks a relocation too ([Relocation](/operators/relocation)).
+- **Folders that only a dream holds are reduced to their transcripts.** An hourly pass deletes or reduces at most 50
+  folders in all, so a large backlog takes days to clear ([Retention](/guide/retention)).
+- **After a rollback of an agent,** a folder named `.reduced-<id>` can be left over from an interrupted reduction. The older
+  version ignores it; an upgraded agent finishes deleting it.
+- **Reload open browser tabs** after upgrading central, to get the image viewer and the other changes of the web app.
+- **Coming from v0.1.31 or older,** read the [v0.1.32 notes](#version-notes-v0-1-32) as well.
 
 ## Version notes (v0.1.32)
 

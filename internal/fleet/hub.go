@@ -413,10 +413,16 @@ func (h *Hub) Kick(nodeID string) {
 	s := h.sessions[nodeID]
 	h.mu.Unlock()
 	if s != nil {
-		select {
-		case s.kick <- struct{}{}:
-		default:
-		}
+		s.wake()
+	}
+}
+
+// wake asks the session's dispatch loop for a pass; one already pending covers it. It never waits: the loop may be gone,
+// and the slot it leaves full is never emptied.
+func (s *session) wake() {
+	select {
+	case s.kick <- struct{}{}:
+	default:
 	}
 }
 
@@ -666,7 +672,7 @@ func (h *Hub) run(ctx context.Context, s *session, ip string) error {
 	if h.OnConnected != nil {
 		h.spawn(func() { h.OnConnected(context.WithoutCancel(ctx), s.nodeID) })
 	}
-	s.kick <- struct{}{}
+	s.wake()
 
 	for {
 		env, err := h.read(ctx, s)
@@ -1347,10 +1353,10 @@ func (h *Hub) materialize(ctx context.Context, c db.NodeCommand, nodeID string, 
 	if err := json.Unmarshal([]byte(c.PayloadJson), &p); err != nil {
 		return msg, fmt.Errorf("%w: %w", errBadPayload, err)
 	}
-	// No agent has the locked launch an inquiry needs yet: any of them would start the run with the harness's own tools
-	// (ADR-0130). INQ-5 replaces this with the protocol minor of that launch.
-	if p.Kind == proto.KindInquiry {
-		return msg, fmt.Errorf("%w: inquiry runs need a locked launch, which node agents don't have yet", ErrNodeTooOld)
+	// An older agent would start an inquiry as an ordinary run, with the harness's own tools (ADR-0130).
+	if p.Kind == proto.KindInquiry && minor < proto.MinorInquiry {
+		return msg, fmt.Errorf("%w: inquiry runs need the locked launch of protocol minor %d; the node negotiated %d: upgrade its agent",
+			ErrNodeTooOld, proto.MinorInquiry, minor)
 	}
 	// An older agent would ignore the settings and run without the rules they add, deny rules included.
 	if len(p.ClaudeSettings) > 0 && minor < proto.MinorClaudeSettings {

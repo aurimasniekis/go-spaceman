@@ -97,6 +97,8 @@ type Launch struct {
 	SkillsRoot string
 	// SecretEnv is passed to the launcher shim only.
 	SecretEnv map[string]string
+	// ExactEnv says that SecretEnv is the whole environment: the shim adds it to nothing (an inquiry run, ADR-0130).
+	ExactEnv bool
 	// Login is a login file the harness reads and rewrites itself (a Codex ChatGPT login, ADR-0053); nil otherwise.
 	Login *Login
 	// SecretFiles are credential files the harness reads from its config dir (absolute paths): written by the node with
@@ -192,6 +194,9 @@ var reModel = regexp.MustCompile(`^[A-Za-z0-9._:/\[\]-]{1,128}$`)
 
 func checkCommon(c Context) error {
 	switch {
+	case c.Payload.Kind == proto.KindInquiry:
+		// An ordinary launch would give it the harness's own tools (ADR-0130).
+		return errors.New("harness: an inquiry run has its own locked launch, for Claude Code only")
 	case c.ConfigDir == "" || c.WorkDir == "" || c.RunDir == "" || c.RunID == "":
 		return errors.New("harness: incomplete launch context")
 	case c.Payload.Model != "" && !reModel.MatchString(c.Payload.Model):

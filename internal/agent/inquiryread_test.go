@@ -461,12 +461,12 @@ func TestInquiryNamesNeedAnInquiryCatalog(t *testing.T) {
 		for _, x := range fetchCatalog(context.Background(), func(context.Context, string, json.RawMessage) (json.RawMessage, error) {
 			obj := json.RawMessage(`{"type":"object"}`)
 			return json.Marshal([]proto.AgentTool{{Name: "repo_read", InputSchema: obj, Inquiry: inquiry}, {Name: "bash", InputSchema: obj, Inquiry: inquiry}, {Name: "spaceman_x", InputSchema: obj}})
-		}) {
+		}, inquiry) {
 			out = append(out, x.Name)
 		}
 		return out
 	}
-	if got := fmt.Sprint(names(true), names(false)); got != "[repo_read spaceman_x] [spaceman_x]" {
+	if got := fmt.Sprint(names(true), names(false)); got != "[repo_read] [spaceman_x]" {
 		t.Error(got)
 	}
 }

@@ -162,7 +162,10 @@ func (a *Agent) command(ctx context.Context, c proto.Command) {
 	case proto.CmdInterrupt:
 		// On the session's reader, like input: an interrupt the core can't take now is refused, not kept for later, when it
 		// would stop another turn.
-		if r, err := a.j.getRun(ctx, c.RunID); err == nil && r.TerminalID != "" {
+		if r, err := a.j.getRun(ctx, c.RunID); err == nil && r.Kind == proto.KindInquiry {
+			a.ack(ctx, c, proto.AckRejected, proto.RefusedInquiry)
+			return
+		} else if err == nil && r.TerminalID != "" {
 			if _, err := a.o.Runner.Interrupt(ctx, r.TerminalID); err != nil {
 				reason := proto.RefusedInterruptFailed
 				switch {
@@ -189,6 +192,10 @@ func (a *Agent) command(ctx context.Context, c proto.Command) {
 		}
 		if err != nil || r.TerminalID == "" || ended(r.State) {
 			refuse(proto.RefusedNotRunning)
+			return
+		}
+		if r.Kind == proto.KindInquiry {
+			refuse(proto.RefusedInquiry)
 			return
 		}
 		// Automated input is paused while an operator has taken over the terminal (SM-UI-004).
@@ -238,6 +245,7 @@ func (a *Agent) command(ctx context.Context, c proto.Command) {
 func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPayload) {
 	log := a.log.With(slog.String(obs.FieldRunID, c.RunID), slog.String(obs.FieldSpaceID, c.SpaceID))
 	defer a.launchInFlight(c.RunID)()
+	inquiry := p.Kind == proto.KindInquiry
 	// The cache and role memory report their long waits through the context (launchwait.go).
 	ctx = obs.WithWaitReporter(ctx, launchWaits(log))
 	l, ok := a.lease(c.SpaceID, c.Generation)
@@ -296,7 +304,7 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 			return
 		}
 		row.State, row.Error = proto.RunFailed, msg
-		if err != nil {
+		if err != nil && !inquiry { // whose error is one of the fixed texts, never what a program or the system said
 			row.Error = msg + ": " + err.Error()
 		}
 		if !held {
@@ -347,11 +355,15 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 		l = fresh
 		return true
 	}
-	if p.Kind == proto.KindInquiry {
-		// Its locked launch (ADR-0130) is not built yet: the ordinary one would give it the harness's own tools, a role
-		// memory and a configuration folder among the other instances'.
-		fail("this agent can't start inquiry runs", nil)
-		return
+	if inquiry {
+		// Only what the locked launch may take is left of the payload (ADR-0130); nothing else of it is looked at again.
+		if p, err = lockInquiry(p); err != nil {
+			fail(errInquiryPayload, err)
+			return
+		}
+		if p.HarnessVersion == "" && a.managedClaude() {
+			p.HarnessVersion = harness.ClaudeInquiryVersion() // whatever the node's channel is
+		}
 	}
 	if !ok {
 		fail("no valid lease for this space and generation", nil)
@@ -421,6 +433,15 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 		fail("harness not installed on this node", nil)
 		return
 	}
+	if inquiry && !managed {
+		// The program behind the name, by its real path: what is checked here is what runs.
+		var version string
+		if bin, version, err = inquiryBinary(ctx, h, bin); err != nil {
+			fail(errInquiryVersion, err)
+			return
+		}
+		p.HarnessVersion = cmp.Or(p.HarnessVersion, version)
+	}
 	if !managed && p.HarnessVersion != "" {
 		// An unmanaged node runs a pinned launch only when the installed version is the pin, and then by the absolute
 		// path it checked, so the core's PATH can't substitute another binary (ADR-0077).
@@ -484,105 +505,25 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 		fail("lease guard unavailable", err)
 		return
 	}
-	work := filepath.Join(space, "work")
-	if p.Workspace != "" {
-		work = filepath.Join(space, filepath.Clean("/"+p.Workspace))
-	}
-	// The worktree is prepared and the run's work folder recorded under the space's worktree lock, so a worktree removal
-	// (ADR-0107) either finishes before this launch looks at the worktree or sees this run using it.
-	unlockWorktrees := a.launchWorktreeLock(log, c.SpaceID, c.RunID)
-	if p.Worktree != nil {
-		if a.workBeingRemoved(space, worktreeDir(space, *p.Worktree)) {
-			unlockWorktrees()
-			fail("prepare worktree", errors.New("the worktree is being removed; launch again when that is done"))
-			return
-		}
-		dir, err := prepareWorktree(ctx, space, *p.Worktree)
-		if err != nil {
-			unlockWorktrees()
-			fail("prepare worktree", err)
-			return
-		}
-		work = dir
-	}
-	if a.workBeingRemoved(space, work) {
-		unlockWorktrees()
-		fail("prepare the work folder", errors.New("a worktree in or around it is being removed; launch again when that is done"))
-		return
-	}
-	if err := a.recordWorkdir(c.RunID, space, work); err != nil {
-		unlockWorktrees()
-		fail("record the work folder", err)
-		return
-	}
-	unlockWorktrees()
-	if a.afterRecordWorkdir != nil {
-		a.afterRecordWorkdir(work) // test hook: a symlink may be planted here, before the folder is created and resolved
-	}
-	var dreamMem []string // role memory checkouts a dream's memory/<role> links point at
-	if p.Dream != nil {
-		dir, links, err := a.prepareDream(ctx, c.SpaceID, space, c.RunID, p.InstanceID, *p.Dream)
-		if err != nil {
-			fail("prepare the dream", err)
-			return
-		}
-		work = dir
-		dreamMem = links
-	}
 	rd := a.runDir(c.RunID)
-	for _, d := range []string{rd, work, filepath.Join(space, "instances", p.InstanceID)} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			fail("prepare folders", err)
-			return
+	var (
+		dirs launchDirs
+		inq  inquiryDirs
+		step string
+	)
+	if inquiry {
+		inq, err = a.makeInquiryDirs(c.RunID)
+		defer func() { inq.discard() }()
+		step, dirs.work = errInquiryFolders, inq.work
+		if err == nil { // a worktree removal or a sync takes a live run without a record for one that may use any worktree
+			err = a.recordWorkdir(c.RunID, inq.root, inq.work)
 		}
+	} else {
+		dirs, step, err = a.prepareLaunch(ctx, log, c, &p, l.Workdir, space)
 	}
-	// Saved attachments of this instance's earlier runs that ended without cleaning up (ADR-0073).
-	a.pruneAttachments(ctx, l.Workdir, p.InstanceID, c.RunID)
-	// Harnesses key per-directory state by the real path (macOS: /tmp is /private/tmp).
-	if real, err := filepath.EvalSymlinks(work); err == nil {
-		work = real
-	}
-	// The folder was recorded and checked before it was created and resolved; a symlink planted in between could have
-	// pointed it into a worktree a removal has since claimed. Check the final folder and record it, under the lock.
-	unlockWorktrees = a.launchWorktreeLock(log, c.SpaceID, c.RunID)
-	if a.workBeingRemoved(space, work) {
-		unlockWorktrees()
-		fail("prepare the work folder", errors.New("a worktree in or around it is being removed; launch again when that is done"))
-		return
-	}
-	if err := a.recordWorkdir(c.RunID, space, work); err != nil {
-		unlockWorktrees()
-		fail("record the work folder", err)
-		return
-	}
-	unlockWorktrees()
-	spaceReal := space
-	if real, err := filepath.EvalSymlinks(space); err == nil {
-		spaceReal = real
-	}
-	// Role memory (ADR-0025): the instance's checkout, refreshed from the shared history at this safe boundary. A node
-	// without git runs without memory rather than not at all.
-	memDir, err := a.mem.prepare(ctx, c.SpaceID, p.Role, p.InstanceID)
 	if err != nil {
-		log.Warn("role memory unavailable for this run", obs.Err(err))
-		memDir = ""
-	} else if real, err := filepath.EvalSymlinks(memDir); err == nil {
-		memDir = real
-	}
-	if memDir != "" {
-		a.addMemoryNote(ctx, c.SpaceID, memDir, &p)
-	}
-	// Claude Code's auto memory is kept outside the space folder, where no other run's file tools reach (ADR-0068).
-	var autoMem string
-	if p.Harness == harness.KindClaude {
-		if _, set := p.ClaudeSettings["autoMemoryDirectory"]; set {
-			log.Warn("the profile's autoMemoryDirectory is ignored: SpaceMan keeps each instance's auto memory in its own folder")
-		}
-		autoMem, err = PrepareAutoMemory(filepath.Join(space, "instances", p.InstanceID, "claude"), a.autoMemoryDir(c.SpaceID, p.InstanceID), work)
-		if err != nil {
-			fail("prepare auto memory", err)
-			return
-		}
+		fail(step, err)
+		return
 	}
 	if managed {
 		// The version is held as late as practical (after clone, worktree and memory preparation), so the tamper
@@ -636,66 +577,48 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 		log.Info("claude code version resolved", slog.String("requested", res.Requested), slog.String("version", res.Version))
 		bin = res.Path
 	}
-	built, err := h.Build(harness.Context{AgentBinary: helper, BridgeSocket: a.o.BridgeSocket, ConfigDir: filepath.Join(space, "instances", p.InstanceID),
-		SpaceDir: spaceReal, SpaceInstances: spaceInstances(space), WorkDir: work, RunID: c.RunID, SpaceID: c.SpaceID, RunDir: rd, Binary: bin, Payload: p, MemoryDir: memDir, ExtraDirs: dreamMem,
-		AutoMemoryDir: autoMem, SelfUpdate: selfUpdate})
+	var built harness.Launch
+	if inquiry {
+		built, err = harness.BuildClaudeInquiry(harness.ClaudeInquiry{AgentBinary: helper, BridgeSocket: a.o.BridgeSocket, RunID: c.RunID, RunDir: rd, Binary: bin,
+			ConfigDir: inq.config, WorkDir: inq.work, HomeDir: inq.home, SystemText: p.SystemText, Prompt: p.Prompt, Model: p.Model,
+			OAuthToken: p.Secrets[harness.ClaudeOAuthTokenEnv]})
+	} else {
+		built, err = h.Build(harness.Context{AgentBinary: helper, BridgeSocket: a.o.BridgeSocket, ConfigDir: filepath.Join(space, "instances", p.InstanceID),
+			SpaceDir: dirs.space, SpaceInstances: spaceInstances(space), WorkDir: dirs.work, RunID: c.RunID, SpaceID: c.SpaceID, RunDir: rd, Binary: bin, Payload: p,
+			MemoryDir: dirs.memDir, ExtraDirs: dirs.dreamMem, AutoMemoryDir: dirs.autoMem, SelfUpdate: selfUpdate})
+	}
 	if err != nil {
 		fail("build launch", err)
 		return
 	}
-	for path, content := range built.Files {
-		if err := os.WriteFile(path, content, 0o600); err != nil {
-			fail("write harness files", err)
-			return
-		}
+	if inquiry {
+		step, err = errInquiryLock, inq.write(built)
+	} else {
+		step, err = a.writeLaunch(log, p, built)
 	}
-	for path, patch := range built.MergeJSON {
-		if err := MergeJSONFile(path, patch); err != nil {
-			fail("write harness state", err)
-			return
-		}
-	}
-	for path, keys := range built.OwnJSON {
-		if err := OwnJSONKeysFile(log, path, keys, built.StripJSON[path]...); err != nil {
-			fail("write harness settings", err)
-			return
-		}
-	}
-	if built.SkillsRoot != "" {
-		if err := syncSkills(built.SkillsRoot, p.Skills); err != nil {
-			fail("write skills", err)
-			return
-		}
-	} else if len(p.Skills) > 0 {
-		log.Warn("this harness's skill loading is not verified; skills were not materialized", slog.Int("skills", len(p.Skills)))
-	}
-	if err := a.linkLogin(built.Login, built.LoginLinks); err != nil {
-		fail("write login", err)
+	if err != nil {
+		fail(step, err)
 		return
 	}
-	if err := removeCredentialFiles(built.RemoveFiles); err != nil { // after the login links are gone
-		fail("remove stored credentials", err)
-		return
-	}
-	if err := removeCredentialDirs(built.RemoveDirs); err != nil {
-		fail("remove stored credentials", err)
-		return
-	}
-	if err := writeSecretFiles(built.SecretFiles); err != nil { // after the login links are gone
-		fail("write login", err)
-		return
-	}
-	built.SecretEnv = passthroughEnv(a.o.EnvPassthrough, os.LookupEnv, built) // before the secrets file the shim reads
-	secretValues := []string{p.RunToken}
-	for _, v := range built.SecretEnv {
-		secretValues = append(secretValues, v)
-	}
-	if err := a.saveDialogLaunch(c.RunID, p.Harness, row.Bin.Version, append([]string{work, memDir}, dreamMem...), built, secretValues); err != nil {
-		log.Warn("dialog watch: save the launch context", obs.Err(err)) // the watch then answers nothing that depends on it
+	if !inquiry { // whose environment is exact, and whose terminal is never typed into
+		built.SecretEnv = passthroughEnv(a.o.EnvPassthrough, os.LookupEnv, built) // before the secrets file the shim reads
+		secretValues := []string{p.RunToken}
+		for _, v := range built.SecretEnv {
+			secretValues = append(secretValues, v)
+		}
+		if err := a.saveDialogLaunch(c.RunID, p.Harness, row.Bin.Version, append([]string{dirs.work, dirs.memDir}, dirs.dreamMem...), built, secretValues); err != nil {
+			log.Warn("dialog watch: save the launch context", obs.Err(err)) // the watch then answers nothing that depends on it
+		}
 	}
 	if err := a.rememberRunToken(ctx, c.RunID, p.RunToken); err != nil {
 		fail("journal the run token", err)
 		return
+	}
+	if inquiry { // before the secrets are written: it can take long
+		if err := a.pinSources(ctx, c.RunID, p.RunToken); err != nil {
+			fail(proto.InquiryNoSource, err)
+			return
+		}
 	}
 	if err := writeSecrets(rd, built.SecretEnv, p.RunToken); err != nil {
 		fail("write secret file", err)
@@ -716,17 +639,22 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 	_ = a.j.updateRun(ctx, row)
 	a.limitStartOffset(ctx, row)
 	a.report(ctx, row)
-	spec := runner.Spec{Name: row.TerminalName, Argv: argv, Cwd: work, Env: built.Env, Labels: labels}
-	var (
-		proc *runner.Process
-		step string
-	)
+	spec := runner.Spec{Name: row.TerminalName, Argv: argv, Cwd: dirs.work, Env: built.Env, Labels: labels}
+	var proc *runner.Process
 	for began := time.Now(); ; {
 		// Resolved before every start: the guard may have ended since the last look (an outage, a retirement while the
 		// guard lock was released), and herdr-core starts a program under a finished parent without an error (S-2).
 		// Nothing would end that run if this agent died (SM-NODE-008).
 		step = "lease guard unavailable"
 		if spec.Parent, err = a.ensureGuard(ctx, c.SpaceID); err == nil {
+			if inquiry { // right before every start: nothing of the lock may have changed while the launch waited
+				if err := inq.verify(built, a.managedSettings); err != nil {
+					_ = os.Remove(filepath.Join(rd, SecretsFile))
+					fail(errInquiryLock, err)
+					return
+				}
+				inq.started = true // from here on the program may exist, and its folders are its own
+			}
 			step = "start"
 			proc, err = a.o.Runner.Start(ctx, spec)
 			if errors.Is(err, runner.ErrNameTaken) || errors.Is(err, runner.ErrUncertain) {
@@ -756,12 +684,14 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 		if !errors.Is(err, runner.ErrUnavailable) || time.Since(began) >= launchCoreWait || !a.pauseForCore(ctx) {
 			break
 		}
+		inq.started = false
 		if !stillWanted() {
 			_ = os.Remove(filepath.Join(rd, SecretsFile))
 			return
 		}
 	}
 	if err != nil {
+		inq.started = false
 		_ = os.Remove(filepath.Join(rd, SecretsFile))
 		fail(step, err)
 		return
@@ -770,6 +700,149 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 	a.launchedRecording(c.RunID)
 	a.observe(ctx, row, *proc, false)
 	a.checkGuarded(ctx, *proc)
+}
+
+// launchDirs are the folders an ordinary launch prepared.
+type launchDirs struct {
+	work, space string // real paths
+	// memDir is the role memory checkout and autoMem Claude Code's auto memory ("" for none); dreamMem are the role memory
+	// checkouts a dream's memory/<role> links point at.
+	memDir, autoMem string
+	dreamMem        []string
+}
+
+// prepareLaunch prepares the folders of an ordinary launch: its work folder or worktree, its instance's folder and its
+// memory. On an error the string says what failed.
+func (a *Agent) prepareLaunch(ctx context.Context, log *slog.Logger, c proto.Command, p *proto.LaunchPayload, workdir, space string) (lf launchDirs, step string, err error) {
+	work := filepath.Join(space, "work")
+	if p.Workspace != "" {
+		work = filepath.Join(space, filepath.Clean("/"+p.Workspace))
+	}
+	// The worktree is prepared and the run's work folder recorded under the space's worktree lock, so a worktree removal
+	// (ADR-0107) either finishes before this launch looks at the worktree or sees this run using it.
+	unlockWorktrees := a.launchWorktreeLock(log, c.SpaceID, c.RunID)
+	if p.Worktree != nil {
+		if a.workBeingRemoved(space, worktreeDir(space, *p.Worktree)) {
+			unlockWorktrees()
+			return lf, "prepare worktree", errors.New("the worktree is being removed; launch again when that is done")
+		}
+		dir, err := prepareWorktree(ctx, space, *p.Worktree)
+		if err != nil {
+			unlockWorktrees()
+			return lf, "prepare worktree", err
+		}
+		work = dir
+	}
+	if a.workBeingRemoved(space, work) {
+		unlockWorktrees()
+		return lf, "prepare the work folder", errors.New("a worktree in or around it is being removed; launch again when that is done")
+	}
+	if err := a.recordWorkdir(c.RunID, space, work); err != nil {
+		unlockWorktrees()
+		return lf, "record the work folder", err
+	}
+	unlockWorktrees()
+	if a.afterRecordWorkdir != nil {
+		a.afterRecordWorkdir(work) // test hook: a symlink may be planted here, before the folder is created and resolved
+	}
+	if p.Dream != nil {
+		dir, links, err := a.prepareDream(ctx, c.SpaceID, space, c.RunID, p.InstanceID, *p.Dream)
+		if err != nil {
+			return lf, "prepare the dream", err
+		}
+		work = dir
+		lf.dreamMem = links
+	}
+	for _, d := range []string{a.runDir(c.RunID), work, filepath.Join(space, "instances", p.InstanceID)} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return lf, "prepare folders", err
+		}
+	}
+	// Saved attachments of this instance's earlier runs that ended without cleaning up (ADR-0073).
+	a.pruneAttachments(ctx, workdir, p.InstanceID, c.RunID)
+	// Harnesses key per-directory state by the real path (macOS: /tmp is /private/tmp).
+	if real, err := filepath.EvalSymlinks(work); err == nil {
+		work = real
+	}
+	// The folder was recorded and checked before it was created and resolved; a symlink planted in between could have
+	// pointed it into a worktree a removal has since claimed. Check the final folder and record it, under the lock.
+	unlockWorktrees = a.launchWorktreeLock(log, c.SpaceID, c.RunID)
+	if a.workBeingRemoved(space, work) {
+		unlockWorktrees()
+		return lf, "prepare the work folder", errors.New("a worktree in or around it is being removed; launch again when that is done")
+	}
+	if err := a.recordWorkdir(c.RunID, space, work); err != nil {
+		unlockWorktrees()
+		return lf, "record the work folder", err
+	}
+	unlockWorktrees()
+	lf.work, lf.space = work, space
+	if real, err := filepath.EvalSymlinks(space); err == nil {
+		lf.space = real
+	}
+	// Role memory (ADR-0025): the instance's checkout, refreshed from the shared history at this safe boundary. A node
+	// without git runs without memory rather than not at all.
+	memDir, err := a.mem.prepare(ctx, c.SpaceID, p.Role, p.InstanceID)
+	if err != nil {
+		log.Warn("role memory unavailable for this run", obs.Err(err))
+		memDir = ""
+	} else if real, err := filepath.EvalSymlinks(memDir); err == nil {
+		memDir = real
+	}
+	if memDir != "" {
+		a.addMemoryNote(ctx, c.SpaceID, memDir, p)
+	}
+	lf.memDir = memDir
+	// Claude Code's auto memory is kept outside the space folder, where no other run's file tools reach (ADR-0068).
+	if p.Harness == harness.KindClaude {
+		if _, set := p.ClaudeSettings["autoMemoryDirectory"]; set {
+			log.Warn("the profile's autoMemoryDirectory is ignored: SpaceMan keeps each instance's auto memory in its own folder")
+		}
+		lf.autoMem, err = PrepareAutoMemory(filepath.Join(space, "instances", p.InstanceID, "claude"), a.autoMemoryDir(c.SpaceID, p.InstanceID), work)
+		if err != nil {
+			return lf, "prepare auto memory", err
+		}
+	}
+	return lf, "", nil
+}
+
+// writeLaunch writes the files, settings, skills and logins of an ordinary launch. On an error the string says what failed.
+func (a *Agent) writeLaunch(log *slog.Logger, p proto.LaunchPayload, built harness.Launch) (string, error) {
+	for path, content := range built.Files {
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			return "write harness files", err
+		}
+	}
+	for path, patch := range built.MergeJSON {
+		if err := MergeJSONFile(path, patch); err != nil {
+			return "write harness state", err
+		}
+	}
+	for path, keys := range built.OwnJSON {
+		if err := OwnJSONKeysFile(log, path, keys, built.StripJSON[path]...); err != nil {
+			return "write harness settings", err
+		}
+	}
+	if built.SkillsRoot != "" {
+		if err := syncSkills(built.SkillsRoot, p.Skills); err != nil {
+			return "write skills", err
+		}
+	} else if len(p.Skills) > 0 {
+		log.Warn("this harness's skill loading is not verified; skills were not materialized", slog.Int("skills", len(p.Skills)))
+	}
+	if err := a.linkLogin(built.Login, built.LoginLinks); err != nil {
+		return "write login", err
+	}
+	if err := removeCredentialFiles(built.RemoveFiles); err != nil { // after the login links are gone
+		return "remove stored credentials", err
+	}
+	if err := removeCredentialDirs(built.RemoveDirs); err != nil {
+		return "remove stored credentials", err
+	}
+	if err := writeSecretFiles(built.SecretFiles); err != nil { // after the login links are gone
+		return "write login", err
+	}
+	return "", nil
 }
 
 // The wait for an adopted program to go after its kill (adopt): tries polls apart. Variables so a test can shorten it.
@@ -886,15 +959,20 @@ func (a *Agent) checkGuarded(ctx context.Context, programs ...runner.Process) {
 	})
 }
 
+// Errors of runs that did not end by themselves.
+const (
+	errUnguarded            = "the run's lease guard ended, so nothing would stop the run if the node agent died"
+	errRestartedBeforeStart = "agent restarted before the process started"
+)
+
 // stopUnguarded ends a run whose lease guard is gone and records why.
 func (a *Agent) stopUnguarded(ctx context.Context, runID string) {
-	const reason = "the run's lease guard ended, so nothing would stop the run if the node agent died"
 	unlock := a.runLock(runID)
 	unlockObs := a.observeLock(runID)
 	row, err := a.j.getRun(ctx, runID)
 	live := err == nil && !ended(row.State)
 	if live {
-		row.Error = reason
+		row.Error = errUnguarded
 		_ = a.j.updateRun(ctx, row)
 	}
 	unlockObs()
@@ -903,14 +981,18 @@ func (a *Agent) stopUnguarded(ctx context.Context, runID string) {
 		return
 	}
 	a.log.Warn("stopping a run without a lease guard", slog.String(obs.FieldRunID, runID))
-	a.stop(ctx, runID, "kill", 0, reason)
+	a.stop(ctx, runID, "kill", 0, errUnguarded)
 }
 
 func (a *Agent) wrap(helper, runDir string, l harness.Launch) []string {
 	if a.o.Wrap != nil {
 		return a.o.Wrap(runDir, l)
 	}
-	return append([]string{helper, "launch", "--secrets-file", filepath.Join(runDir, SecretsFile), "--"}, l.Argv...)
+	argv := []string{helper, "launch", "--secrets-file", filepath.Join(runDir, SecretsFile)}
+	if l.ExactEnv {
+		argv = append(argv, "--exact-env")
+	}
+	return append(append(argv, "--"), l.Argv...)
 }
 
 // observe updates a run from the runner's view of its process.
@@ -918,6 +1000,9 @@ func (a *Agent) observe(ctx context.Context, row runRow, p runner.Process, adopt
 	row.TerminalID, row.CoreID, row.Identity, row.PID = p.ID, p.CoreID, p.Identity(), p.PID
 	row.Adopted = row.Adopted || adopted
 	row.Status, row.StatusKind, row.Turn = p.Status.State, p.Status.Kind, p.Turn
+	if row.Kind == proto.KindInquiry {
+		row.Status, row.StatusKind, row.Turn = "", "", 0 // its state comes from the process alone (ADR-0130)
+	}
 	switch p.State {
 	case runner.StateLive:
 		if row.Desired == "stopped" {
@@ -949,6 +1034,9 @@ func (a *Agent) observe(ctx context.Context, row runRow, p runner.Process, adopt
 	}
 	if row.SessionID == "" {
 		row.SessionID = cmp.Or(prev.SessionID, session) // a concurrent observe may have found it first
+	}
+	if p.State == runner.StateFinished {
+		a.checkInquirySettings(ctx, prev) // before the end is recorded, so every report of the end has the result
 	}
 	_ = a.j.updateRun(ctx, row)
 	unlockObs()
@@ -1020,7 +1108,9 @@ func (a *Agent) runEndHooks(ctx context.Context, row runRow, started bool) {
 			a.goTrack(func() { a.limitScan(bctx, row.RunID, true) })
 		}
 		a.goTrack(func() {
-			a.mem.flush(bctx, row, "run ended")
+			if row.Kind != proto.KindInquiry { // it has no role memory
+				a.mem.flush(bctx, row, "run ended")
+			}
 			a.usageFinal(bctx, row)
 			a.retryRoleRenames(bctx, row.SpaceID) // a rename the run deferred moves now
 		})
@@ -1106,7 +1196,7 @@ func (a *Agent) stop(ctx context.Context, runID, mode string, grace time.Duratio
 	unlockObs()
 	unlock()
 	a.report(ctx, row)
-	if mode != "kill" {
+	if mode != "kill" && row.Kind != proto.KindInquiry { // no key is ever sent to an inquiry run's terminal (ADR-0130)
 		a.interruptCore(ctx, row.TerminalID)
 		if grace <= 0 {
 			grace = 15 * time.Second
@@ -1259,7 +1349,7 @@ func (a *Agent) reconcileRunner(ctx context.Context) error {
 				unlock()
 				continue
 			}
-			fresh.State, fresh.Error = proto.RunFailed, "agent restarted before the process started"
+			fresh.State, fresh.Error = proto.RunFailed, errRestartedBeforeStart
 			_ = a.j.updateRun(ctx, fresh)
 			unlockObs()
 			unlock()
@@ -1279,6 +1369,9 @@ func (a *Agent) reconcileRunner(ctx context.Context) error {
 				unlockObs()
 				unlock()
 				continue
+			}
+			if fresh.TerminalID != "" {
+				a.checkInquirySettings(ctx, fresh)
 			}
 			fresh.State, fresh.Reason = proto.RunLost, "process not found in the runner"
 			_ = a.j.updateRun(ctx, fresh)

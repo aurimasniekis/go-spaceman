@@ -1116,12 +1116,19 @@ func TestNarrowingDropsQueuedPins(t *testing.T) {
 			f.pin(in.ID, "rep_1")
 			f.pin(in.ID, "rep_2")
 			must(t, f.svc.Finish(f.ctx, ref, inquiries.RunDied))
+			ended := f.ask(alice, "k2") // its pins are not this change's to forget
+			_, err := f.svc.Cancel(f.ctx, alice, space, ended.ID)
+			must(t, err)
+			f.pin(ended.ID, "rep_1")
 
 			change(f)
 
 			wantState(t, f.get(in.ID), inquiries.Queued, "")
-			if n, kept := f.count("inquiry_revisions"), f.count("inquiry_revisions WHERE repository_id = 'rep_2'"); n != 1 || kept != 1 {
+			if n, kept := f.count("inquiry_revisions WHERE inquiry_id = '"+in.ID+"'"), f.count("inquiry_revisions WHERE repository_id = 'rep_2'"); n != 1 || kept != 1 {
 				t.Fatalf("%d pins, %d of the untouched repository", n, kept)
+			}
+			if n := f.count("inquiry_revisions WHERE inquiry_id = '" + ended.ID + "'"); n != 1 {
+				t.Fatalf("%d pins of the other inquiry, want 1", n)
 			}
 		})
 	}
@@ -1138,13 +1145,18 @@ func TestRepositoryRemovalStopsTheRun(t *testing.T) {
 	in := f.ask(alice, "k")
 	ref := f.start(in.ID)
 	var stopped []string
+	// The request that removes it ends with the commit; the stop still goes out, and one that fails is logged.
+	ctx, cancel := context.WithCancel(f.ctx)
+	defer cancel()
 	stop := func(ctx context.Context, runID string) error {
 		stopped = append(stopped, runID)
-		return ctx.Err()
+		cancel()
+		must(t, ctx.Err())
+		return errors.New("the node is away")
 	}
 	remove := func(rollback error) error {
 		return f.s.W().TxNamed(f.ctx, "test.remove", func(tx *store.Tx) error {
-			must(t, inquiries.RepositoryRemovedTx(f.ctx, tx, f.aw, admin, space, "rep_1", nil, stop))
+			must(t, inquiries.RepositoryRemovedTx(ctx, tx, f.aw, admin, space, "rep_1", nil, stop))
 			if len(stopped) != 0 {
 				t.Fatal("stopped inside the transaction")
 			}

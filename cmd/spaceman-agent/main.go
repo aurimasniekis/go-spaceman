@@ -265,16 +265,21 @@ func noMemoryFastForward(cfg *config.AgentConfig) bool { return !cfg.Memory.Fast
 
 func launchCmd() *cobra.Command {
 	var secrets string
+	var exact bool
 	cmd := &cobra.Command{
-		Use:    "launch --secrets-file FILE -- COMMAND [ARGS…]",
+		Use:    "launch --secrets-file FILE [--exact-env] -- COMMAND [ARGS…]",
 		Short:  "Internal: launcher shim (reads and unlinks the run's secret file, then execs the harness)",
 		Hidden: true,
 		Args:   cobra.MinimumNArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
+			if exact {
+				return agent.LaunchExact(secrets, args)
+			}
 			return agent.LaunchShim(secrets, args)
 		},
 	}
 	cmd.Flags().StringVar(&secrets, "secrets-file", "", "per-run secret file")
+	cmd.Flags().BoolVar(&exact, "exact-env", false, "start COMMAND with the file's variables and no others (inquiry runs)")
 	return cmd
 }
 
@@ -301,16 +306,21 @@ func leaseGuardCmd() *cobra.Command {
 
 func mcpBridgeCmd() *cobra.Command {
 	var run, socket string
+	var inquiry bool
 	cmd := &cobra.Command{
 		Use:    "mcp-bridge --run RUN --socket SOCKET",
 		Short:  "Internal: stdio MCP server that forwards the harness's SpaceMan tool calls to the node agent",
 		Hidden: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if inquiry {
+				return agent.MCPInquiryBridge(cmd.Context(), os.Stdin, os.Stdout, run, socket)
+			}
 			return agent.MCPBridge(cmd.Context(), os.Stdin, os.Stdout, run, socket)
 		},
 	}
 	cmd.Flags().StringVar(&run, "run", "", "run ID")
 	cmd.Flags().StringVar(&socket, "socket", "", "agent bridge socket")
+	cmd.Flags().BoolVar(&inquiry, "inquiry", false, "serve an inquiry run: its own tools only")
 	return cmd
 }
 

@@ -305,6 +305,11 @@ type Agent struct {
 	statusSnaps    map[string]StatusObservation
 	failureClasses map[string]string
 	stopScans      map[string]time.Time
+	// managedSettings are the paths that must not exist when an inquiry run starts (inquiry.go); tests replace them.
+	managedSettings []string
+	// pinSources fetches the repositories an inquiry run may read and pins their commits, before its program starts. An error
+	// ends the run with proto.InquiryNoSource. Until INQ-6 provides it, it refuses every inquiry.
+	pinSources func(ctx context.Context, runID, token string) error
 	// disk is the disk usage measurement (diskusage.go).
 	disk diskState
 	// pruneAsks are the instance.prune_check messages waiting for central's verdict, by check ID (instanceprune.go),
@@ -325,8 +330,9 @@ type Agent struct {
 // journaled and sent again until usage.ack, usagefinal.go). 19 is proto.MinorRecordingGone (a recording.ack with gone
 // ends the run's shipping, recordingGoneLocked in record.go). 20 is proto.MinorDiskUsage (disk.usage reports of the
 // node's disk usage scan, diskusage.go). 21 is proto.MinorInstancePrune (the node asks central before it deletes an ended
-// instance's folder, instanceprune.go).
-const agentMaxMinor = 21
+// instance's folder, instanceprune.go). 22 is proto.MinorInquiry (the locked launch of inquiry runs and their settings
+// check, inquiry.go).
+const agentMaxMinor = 22
 
 // helloMaxMinor is the minor the hello advertises; a variable only so a test can tell it apart from proto.MaxMinor.
 var helloMaxMinor = agentMaxMinor
@@ -390,6 +396,7 @@ func New(j *Journal, o Options) *Agent {
 	}
 	a := &Agent{o: o, j: j, log: obs.Component(o.Log, "agent"), leases: map[string]leaseRow{}, heartbeat: 10 * time.Second,
 		recorders: map[string]*recorder{}, wake: make(chan struct{}, 1), guardLocks: map[string]*sync.Mutex{}, runLocks: map[string]*refMutex{}, removing: map[string]bool{}, launching: map[string]int{}, takeovers: map[string]*takeover{},
+		managedSettings: managedSettingsPaths(), pinSources: noInquirySources,
 		inquiryReads: make(chan struct{}, maxInquiryReads)}
 	a.mem = newMemManager(a)
 	return a

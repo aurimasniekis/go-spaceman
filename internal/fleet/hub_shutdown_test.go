@@ -106,8 +106,14 @@ func dialNode(t *testing.T, u, cred string) *websocket.Conn {
 // sendHello sends the node's hello; a connection central already closed may refuse the write.
 func sendHello(t *testing.T, conn *websocket.Conn) error {
 	t.Helper()
+	return sendHelloMax(t, conn, proto.MaxMinor)
+}
+
+// sendHelloMax is sendHello for a node whose newest protocol minor is maxMinor.
+func sendHelloMax(t *testing.T, conn *websocket.Conn, maxMinor int) error {
+	t.Helper()
 	b, err := proto.Encode("msg_hello", proto.TypeHello, time.Now(), proto.Hello{AgentVersion: "test", MinMinor: proto.MinMinor,
-		MaxMinor: proto.MaxMinor, Runs: []proto.RunReport{}, Leases: []proto.LeaseState{}})
+		MaxMinor: maxMinor, Runs: []proto.RunReport{}, Leases: []proto.LeaseState{}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -187,6 +187,11 @@ UPDATE runs SET harness_version = sqlc.arg(harness_version), harness_requested =
 WHERE id = sqlc.arg(id) AND generation = sqlc.arg(generation)
   AND (harness_version != sqlc.arg(harness_version) OR harness_requested != sqlc.arg(harness_requested) OR harness_fallback != sqlc.arg(harness_fallback));
 
+-- name: SetRunInquirySettings :execrows
+-- The first settings check of an inquiry run stays.
+UPDATE runs SET inquiry_settings = sqlc.arg(inquiry_settings), version = version + 1, updated_at = sqlc.arg(now)
+WHERE id = sqlc.arg(id) AND generation = sqlc.arg(generation) AND kind = 'inquiry' AND inquiry_settings = '';
+
 -- name: MarkNodeRunsUnknown :execrows
 UPDATE runs SET observed = 'unknown', version = version + 1, updated_at = sqlc.arg(now)
 WHERE node_id = sqlc.arg(node_id) AND observed IN ('pending', 'starting', 'running', 'stopping');

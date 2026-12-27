@@ -31,6 +31,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/aurimasniekis/go-spaceman/internal/harness"
+	"github.com/aurimasniekis/go-spaceman/internal/proto"
 )
 
 const lockMCPEnv = "SM_LOCK_FAKE_MCP"
@@ -1038,6 +1041,11 @@ func checkLockRun(t *testing.T, r *lockRun, c lockCase) {
 		}
 		if got := lockNoOrgSettings(r.debug); got != (v.managed == "none") {
 			t.Errorf("the run counts: %v, organisation %q: %q", got, v.managed, lockOrgLines(r.debug))
+		}
+		// The node's own reading of the same log.
+		reading := map[string]string{"none": proto.InquirySettingsNone, "error": proto.InquirySettingsFetchFailed, "hang": proto.InquirySettingsFetchFailed}
+		if got, w := harness.ClaudeInquirySettings(r.debug), cmp.Or(reading[v.managed], proto.InquirySettingsUnexpected); got != w {
+			t.Errorf("the node reads %s, want %s, organisation %q: %q", got, w, v.managed, lockOrgLines(r.debug))
 		}
 		if r.orgFile != want.file {
 			t.Errorf("remote-settings.json in the config dir: %v, organisation %q", r.orgFile, v.managed)
