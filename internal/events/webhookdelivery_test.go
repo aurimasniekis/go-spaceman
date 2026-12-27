@@ -616,7 +616,8 @@ func TestWebhookReaders(t *testing.T) {
 		f.settled(s)
 		d, err := f.svc.Deliveries(f.ctx, "spc_a", s.ID, 10)
 		must(t, err)
-		if len(d) != 1 || d[0].Outcome != OutcomeQuarantined || strings.Contains(mustJSON(d), "hidden") || strings.Contains(mustJSON(d), "team/app") {
+		// The detail quotes no cause, because a cause can quote the event and the history is not filtered.
+		if len(d) != 1 || d[0].Outcome != OutcomeQuarantined || d[0].Detail != "see the quarantine entry" || strings.Contains(mustJSON(d), "hidden") || strings.Contains(mustJSON(d), "team/app") {
 			t.Fatalf("history %s", mustJSON(d))
 		}
 	})

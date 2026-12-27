@@ -10,8 +10,10 @@ import (
 	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
+	"github.com/aurimasniekis/go-spaceman/internal/attachments"
 	"github.com/aurimasniekis/go-spaceman/internal/events/template"
 	"github.com/aurimasniekis/go-spaceman/internal/eventwaits"
+	"github.com/aurimasniekis/go-spaceman/internal/inbox"
 	"github.com/aurimasniekis/go-spaceman/internal/obs"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
@@ -54,6 +56,8 @@ var (
 	errWebhookConfidential = &webhookRefusal{"the event is confidential, and the subscription does not include confidential events"}
 	errWebhookSubject      = &webhookRefusal{"the subscription's subject does not match the event any more"}
 	errWebhookDamaged      = &webhookRefusal{"the stored event is damaged"}
+	// errWebhookSubscriptionGone ends the making of an item for a subscription deleted meanwhile.
+	errWebhookSubscriptionGone = &webhookRefusal{"the subscription was deleted"}
 )
 
 // webhookView is what one subscription may see of its source's events now.
@@ -90,18 +94,65 @@ func (v webhookView) open(stored gitlab.Stored) ([]byte, error) {
 }
 
 // openWebhook gives e the data the subscription's space may see, read from its stored form. Process calls it for every
-// origin before anything else sees the event.
-func (svc *Service) openWebhook(ctx context.Context, r db.EventSubscription, e template.Event, stored gitlab.Stored, o Origin) (template.Event, error) {
+// origin before anything else sees the event, and again in the transaction that makes the item (q).
+func openWebhook(ctx context.Context, q *db.Queries, r db.EventSubscription, e template.Event, stored gitlab.Stored, o Origin) (template.Event, error) {
 	// A changed subject starts afresh, as a Pulse consumer would; reprocessing is a person's decision.
 	if o.Kind != OriginReprocess && !eventwaits.SubjectMatches(r.EffectiveSubject, e.Subject) {
 		return e, errWebhookSubject
 	}
-	view, err := webhookViewOf(ctx, svc.s.R(), r)
+	view, err := webhookViewOf(ctx, q, r)
 	if err != nil {
 		return e, err
 	}
 	e.Data, err = view.open(stored)
 	return e, err
+}
+
+// createWebhookItem makes the item of a webhook event, whose data e holds as the space could see it. The item's
+// transaction checks that again and records the payload's attachment, so a revocation before it counts, and a failed or
+// interrupted attempt leaves no item and no attachment: at most content that no attachment records, which the attachment
+// garbage collection removes.
+func (svc *Service) createWebhookItem(ctx context.Context, r db.EventSubscription, e template.Event, stored gitlab.Stored, o Origin, in inbox.CreateInput) (*inbox.Item, bool, error) {
+	var payload *attachments.Attachment
+	if len(e.Data) > 0 && svc.att != nil {
+		if c, err := svc.att.WriteContent(ctx, bytes.NewReader(e.Data)); err == nil {
+			payload = svc.att.Prepare(ingestActor, r.SpaceID, payloadName(e), c, "")
+			withPayload(&in, payload.ID)
+		} else {
+			in.Trusted["payload_error"] = err.Error()
+		}
+	}
+	var unrecorded error // why the payload's attachment could not be recorded
+	in.Check = func(ctx context.Context, tx *store.Tx) error {
+		unrecorded = nil
+		cur, err := tx.Q.GetEventSubscription(ctx, r.ID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return errWebhookSubscriptionGone
+		} else if err != nil {
+			return err
+		}
+		now, err := openWebhook(ctx, tx.Q, cur, e, stored, o)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(now.Data, e.Data) {
+			return errors.New("events: what the space may see of the event changed while it was processed")
+		}
+		if payload != nil {
+			unrecorded = svc.att.RegisterTx(ctx, tx, ingestActor, payload)
+		}
+		return unrecorded
+	}
+	it, created, err := svc.inbox.Create(ctx, ingestActor, r.SpaceID, in)
+	// As for a Pulse event, a payload the space has no room for does not hold the item back.
+	if apperr.CodeOf(unrecorded) == apperr.CodePrecondition {
+		payload = nil
+		in.AttachmentIDs, in.PayloadRef = nil, ""
+		delete(in.Trusted, "payload")
+		in.Trusted["payload_error"] = unrecorded.Error()
+		return svc.inbox.Create(ctx, ingestActor, r.SpaceID, in)
+	}
+	return it, created, err
 }
 
 // webhookQuarantine is what a quarantine entry keeps of a webhook event: the stored form with its marks, so that every

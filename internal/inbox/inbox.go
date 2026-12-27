@@ -115,6 +115,9 @@ type CreateInput struct {
 	// DeferNoticeWhilePaused holds back control's notification while the space is paused (decided in the creating
 	// transaction, against the space's state at that moment); it is sent when the space resumes (SM-EVT-014).
 	DeferNoticeWhilePaused bool
+	// Check, when set, runs in the creating transaction once the item is new, before its attachments are referenced (so it
+	// may record one of them); its error rolls the item back. It does not run for a duplicate.
+	Check func(ctx context.Context, tx *store.Tx) error
 }
 
 // Service manages inboxes.
@@ -278,6 +281,11 @@ func (svc *Service) create(ctx context.Context, tx *store.Tx, actor audit.Actor,
 			return "", false, err
 		}
 		return existing.ID, false, nil
+	}
+	if in.Check != nil {
+		if err := in.Check(ctx, tx); err != nil {
+			return "", false, err
+		}
 	}
 	if err := attachments.Reference(ctx, tx, spaceID, OwnerKind, id, in.AttachmentIDs); err != nil {
 		return "", false, err

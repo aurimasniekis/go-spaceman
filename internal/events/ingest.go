@@ -20,6 +20,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"golang.org/x/time/rate"
 
+	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 	"github.com/aurimasniekis/go-spaceman/internal/attachments"
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/events/template"
@@ -128,12 +129,17 @@ func (svc *Service) process(ctx context.Context, subID string, e template.Event,
 		return errors.New("events: a webhook event and only that is processed from its stored form")
 	}
 	if webhook {
-		if e, err = svc.openWebhook(ctx, r, e, *stored, o); err != nil {
+		if e, err = openWebhook(ctx, svc.s.R(), r, e, *stored, o); err != nil {
 			return err
 		}
 	}
 	start, outcome := time.Now(), ""
-	defer func() { svc.observe(r.Delivery, o.Kind, outcome, err, time.Since(start)) }()
+	defer func() {
+		// What the space turns out not to see is not counted, as when it is refused above.
+		if refused := (*webhookRefusal)(nil); !errors.As(err, &refused) {
+			svc.observe(r.Delivery, o.Kind, outcome, err, time.Since(start))
+		}
+	}()
 	prior, err := svc.s.R().CountEventDeliveriesOf(ctx, db.CountEventDeliveriesOfParams{SubscriptionID: subID, EventID: e.ID})
 	if err != nil {
 		return err
@@ -204,17 +210,25 @@ func (svc *Service) process(ctx context.Context, subID string, e template.Event,
 		// While the space is paused, control hears of the item when it resumes unless the subscription says wake
 		// (SM-EVT-014). A stop subscription's stragglers (delivered before its consumer stopped) are deferred too.
 		AutomationDepth: depth + 1, DeferNoticeWhilePaused: r.WhilePaused != PausedWake}
-	// The raw payload is retained as an attachment of the item (SM-INBOX-002, SM-EVT-008).
-	if len(e.Data) > 0 && svc.att != nil {
-		name := "event-" + e.ID + ".json"
-		if a, err := svc.att.Upload(ctx, ingestActor, r.SpaceID, name, bytes.NewReader(e.Data)); err == nil {
-			in.AttachmentIDs, in.PayloadRef = []string{a.ID}, attachments.URIScheme+a.ID
-			trusted["payload"] = in.PayloadRef
-		} else {
-			trusted["payload_error"] = err.Error()
+	var it *inbox.Item
+	var created bool
+	if stored != nil {
+		it, created, err = svc.createWebhookItem(ctx, r, e, *stored, o, in)
+		// The same event would be refused again, so it is not retried but kept for a person.
+		if apperr.CodeOf(err) == apperr.CodeInvalid {
+			return svc.quarantine(ctx, r, e, stored, seq, o, err)
 		}
+	} else {
+		// The raw payload is retained as an attachment of the item (SM-INBOX-002, SM-EVT-008).
+		if len(e.Data) > 0 && svc.att != nil {
+			if a, err := svc.att.Upload(ctx, ingestActor, r.SpaceID, payloadName(e), bytes.NewReader(e.Data)); err == nil {
+				withPayload(&in, a.ID)
+			} else {
+				trusted["payload_error"] = err.Error()
+			}
+		}
+		it, created, err = svc.inbox.Create(ctx, ingestActor, r.SpaceID, in)
 	}
-	it, created, err := svc.inbox.Create(ctx, ingestActor, r.SpaceID, in)
 	if err != nil {
 		return err
 	}
@@ -236,6 +250,15 @@ func (svc *Service) process(ctx context.Context, subID string, e template.Event,
 		svc.o.OnAccepted(slug, e)
 	}
 	return svc.observeWaits(ctx, r, bound, e, o, outcome, it.ID)
+}
+
+// payloadName names the attachment that retains an event's payload.
+func payloadName(e template.Event) string { return "event-" + e.ID + ".json" }
+
+// withPayload makes the attachment the item's payload.
+func withPayload(in *inbox.CreateInput, attachmentID string) {
+	in.AttachmentIDs, in.PayloadRef = []string{attachmentID}, attachments.URIScheme+attachmentID
+	in.Trusted["payload"] = in.PayloadRef
 }
 
 // maxObserveAttempts bounds how often a failing Observe naks one event on one subscription (ADR-0123 §5.1): from this

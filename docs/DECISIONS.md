@@ -10544,8 +10544,17 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
       days, and are delivered when it runs again.
     - A deleted subscription's bodies are cleared in batches after the deletion, and those of a purged space in
       `DrainSpaceWebhooks`. A stop of central between the two leaves the rest to GL-T9's housekeeping.
-    - Residual: the grant is read just before the item is written, not in the same transaction. A grant revoked in between
-      does not stop the event being handled at that moment. What a space received while it had the grant stays in its inbox.
+    - The transaction that makes the item checks again, through the same code: the subscription, its subject and
+      `include_confidential`, the grant and the references (`inbox.CreateInput.Check`). If the space may not see the event any
+      more, nothing is written; if it may see less of it, the attempt fails and the next one carries only that. The payload's
+      attachment is recorded in the same transaction, so a failed or interrupted attempt leaves no item and no attachment
+      row. It can leave content in the blob store that no row names: no space lists, counts or exports it, and the hourly
+      attachment garbage collection removes it once it is over an hour old.
+    - An event the inbox refuses as invalid (for example a correlation key over 256 bytes) would be refused again, so it goes
+      to quarantine at once, whichever validation refused it. Other failures are retried. A Pulse event is handled as before.
+    - Residual: an event filtered out or quarantined is recorded after the first check only, so a revocation in between can
+      leave that history or quarantine entry (which every read filters). What a space received while it had the grant stays
+      in its inbox.
     - The writer time of the intake: with 100 granted spaces, 200 subscriptions and about 190 waiting events each, one
       accepted event took 141 ms before and 38 ms after its targets and budget checks became single statements (both on a
       loaded machine, so compare them only with each other).
@@ -10590,6 +10599,9 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   Nothing calls `DropExpiredWebhookSecrets` yet, so an expired secret stays sealed in the database until housekeeping does.
   An event nobody waits for still stores a row without a body, and no budget covers rows: one valid source can add up to
   4.3 million a day. Limit the rows per source, or clean up unmatched ones earlier.
+  Quarantine has no limit either: an entry keeps up to 1 MiB, counts towards no webhook budget, and no query deletes
+  entries except with their subscription. Give it a retention and a cap. A stop of central while a payload is written can
+  leave a partly written file in the attachment spool (`tmp/`), as for any upload; nothing removes those yet.
 - **GL-T10 (real check).** Also record what GitLab's UI does with a signing token (decision 5), and which deliveries it
   logs.
 - **GL-T11 (waits).** `internal/eventwaits`, `internal/agenttools`; the migration and keys of decisions 10 and 13.
