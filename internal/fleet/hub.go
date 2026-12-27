@@ -1076,7 +1076,13 @@ func (h *Hub) handle(ctx context.Context, s *session, env proto.Envelope) error 
 		if svc.opts.RecordingsDir == "" {
 			return nil
 		}
-		seq, gone, err := svc.rec.applyRun(s.seq, c, r.RecordingDeletedAt.Valid, ended(r.Observed))
+		// The read that answers a question about an ended run outlives the message: it ends with Recordings.
+		if len(c.Records) == 0 && !r.RecordingDeletedAt.Valid && ended(r.Observed) && svc.rec.askEnded(c.RunID, func(seq uint64) { //nolint:contextcheck
+			_ = s.send(proto.TypeRecordingAck, svc.now(), proto.RecordingAck{RunID: c.RunID, Seq: seq})
+		}) {
+			return nil
+		}
+		seq, gone, err := svc.rec.applyRun(s.seq, c, r.RecordingDeletedAt.Valid)
 		// A message that could not be applied at all and leaves nothing known of what central holds (the recording
 		// could not be opened, nothing stored before) is not acknowledged: a node that probes for central's sequence
 		// would take an ack of 0 for one (ADR-0097, addendum). It asks again. Any other outcome is acked with what is

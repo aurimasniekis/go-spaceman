@@ -65,9 +65,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   for good where it can't. They are now marked unknown when the node has not connected within
   `nodes.offline_event_grace` of central's start, as after a disconnect. Upgrade central.
 - **A central that lost recording data while nodes stayed connected** (restored from a backup) was not sent it again.
-  After a reconnect the node agent now asks central what it holds of each recording and re-ships what is missing from
-  its local copy. Asking about an ended run no longer leaves its recording open on central. Upgrade central and the node
-  agents.
+  After a reconnect the node agent now asks central what it holds of each recording, one at a time and before a running
+  run's new output goes out, and re-ships what is missing from its local copy. Where central does not answer within
+  10 seconds the output goes anyway, and a loss can then stay unnoticed. Central answers for an ended run without
+  opening its recording or holding up other nodes. Upgrade central and the node agents.
 - **The run-ended message of a run with more than one task** named only one of them. It now names each with its status.
 - **A node revoked or disabled while it was connecting.** The connection was accepted and served until the periodic
   credential check, showing as connected in `spaceman_node_connected`. It is now refused as it registers.
@@ -89,7 +90,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   unit's SIGTERM to the runner host's own `hc server stop` as well, so a core started by hand, and its programs, stayed
   running. The runner host now runs the command again. Upgrade `spaceman-agent` on the node; the unit files are
   unchanged, and the new code takes effect when the runner host next starts (restarting it ends every run, so drain
-  first).
+  first). That first restart is still carried out by the old process, so it can still miss a core outside the unit.
 - **Control is no longer told "run ended" for a run that SpaceMan already carries on.** A run parked and resumed quickly
   (a usage limit with another account, an agent or planned restart, a node drain) could be announced as ended beside the
   message naming its new run. Upgrade the central server.

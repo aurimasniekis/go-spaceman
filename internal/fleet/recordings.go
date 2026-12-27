@@ -39,9 +39,14 @@ type Recordings struct {
 	log     *slog.Logger
 	mu      sync.Mutex
 	w       map[string]*recording.Writer
-	// ends holds, per ended run a node only asked about, what is stored of it, so that asking again opens nothing
-	// (storedOfEndedLocked). An entry ends when the run's recording is opened or deleted.
+	// ends holds, per ended run a node only asked about, what is stored of it, so that asking again reads nothing
+	// (askEnded). An entry ends when the run's recording is opened or deleted.
 	ends map[string]uint64
+	// probing holds the runs whose answer to such a question is being read, outside mu. Opening or deleting the run's
+	// recording removes the entry, which makes what the read found stale.
+	probing map[string]*probeRead
+	// reads bounds the reads askEnded has under way, the ones it has given up waiting for included.
+	reads chan struct{}
 	// resync holds, per run whose writer failed, the node connection the failure happened on (SM-REC-003, ADR-0010
 	// addendum): on that connection nothing is stored past the gap the failure left (records already on their way
 	// there must not overtake the records central lost); the node's re-ship on its next connection clears it.
@@ -117,7 +122,7 @@ func newRecordings(dir string, store artifacts.Store, log *slog.Logger, now func
 		archive = false
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Recordings{dir: dir, store: store, archive: archive, log: log, w: map[string]*recording.Writer{}, ends: map[string]uint64{}, subs: map[string]map[*Viewer]struct{}{},
+	return &Recordings{dir: dir, store: store, archive: archive, log: log, w: map[string]*recording.Writer{}, ends: map[string]uint64{}, probing: map[string]*probeRead{}, reads: make(chan struct{}, maxProbeReads), subs: map[string]map[*Viewer]struct{}{},
 		resync: map[string]uint64{}, closedOn: map[string]uint64{}, touched: map[string]time.Time{}, failed: map[string]failure{}, reopenBackoff: defaultReopenBackoff, unsynced: map[string]*recording.Writer{}, archiving: map[string]chan struct{}{}, deleted: map[string]time.Time{}, now: now, ctx: ctx, cancel: cancel}
 }
 
@@ -185,6 +190,7 @@ func (r *Recordings) writer(runID string) (*recording.Writer, error) {
 		delete(r.unsynced, runID)
 	}
 	delete(r.ends, runID)
+	delete(r.probing, runID)
 	dir, err := r.Dir(runID)
 	if err != nil {
 		return nil, err
@@ -220,7 +226,153 @@ func (r *Recordings) archivedTail(ctx context.Context, runID string) (int, uint6
 		return 0, 0, err
 	}
 	defer o.Close()
-	return n, recording.LastSeq(o), nil
+	// LastSeq takes a read that fails for the end of the segment, which would report less than is stored.
+	er := &errReader{r: o}
+	seq := recording.LastSeq(er)
+	if er.err != nil {
+		return 0, 0, er.err
+	}
+	return n, seq, nil
+}
+
+// errReader keeps the first error of r other than its end.
+type errReader struct {
+	r   io.Reader
+	err error
+}
+
+func (e *errReader) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) && e.err == nil {
+		e.err = err
+	}
+	return n, err
+}
+
+// maxProbeReads bounds how many recordings askEnded reads at once.
+const maxProbeReads = 8
+
+// probeReadTimeout bounds one such read; a variable so tests can shorten it.
+var probeReadTimeout = 10 * time.Second
+
+type probeRead struct{ _ byte }
+
+// askEnded answers a node's question (an empty chunk) about an ended run's recording. A node asks about every run it
+// keeps, after central restarted or reconnected, and central handles a node's messages one at a time under a lock all
+// nodes share: so no writer is opened (it would read the whole recording and stay open, as nothing more may ever
+// arrive), only the last segment is read, outside the lock and apart from the node's messages, within probeReadTimeout.
+// answer is called with what is stored, at once or later; a read that fails or takes too long is not answered, and the
+// node asks again or goes on without. It reports false, without calling answer, when the question is for applyRun: the
+// recording is open, deleted or waiting to be reopened after a failure.
+func (r *Recordings) askEnded(runID string, answer func(seq uint64)) bool {
+	r.mu.Lock()
+	if _, gone := r.deleted[runID]; gone || r.closed || r.w[runID] != nil {
+		r.mu.Unlock()
+		return false
+	}
+	if seq, ok := r.ends[runID]; ok {
+		r.mu.Unlock()
+		answer(seq)
+		return true
+	}
+	if f, ok := r.failed[runID]; ok && r.now().Before(f.retry) {
+		r.mu.Unlock()
+		return false
+	}
+	if f := r.unsynced[runID]; f != nil {
+		// What a failure wrote after the last sync must be gone before the recording is read back as stored.
+		if f.DropUnsynced() != nil {
+			r.mu.Unlock()
+			return false
+		}
+		delete(r.unsynced, runID)
+	}
+	if r.probing[runID] != nil {
+		r.mu.Unlock()
+		return true // the read under way answers
+	}
+	p := &probeRead{}
+	r.probing[runID] = p
+	archiving := r.archiving[runID]
+	r.mu.Unlock()
+	go func() {
+		seq, err := r.readStored(runID, archiving)
+		r.mu.Lock()
+		current := r.probing[runID] == p
+		if current {
+			delete(r.probing, runID)
+		}
+		switch w := r.w[runID]; {
+		case w != nil: // records arrived while the read was under way
+			seq, err = w.Stored(), nil
+		case !current: // opened and closed again, or deleted: what was read may be stale
+			r.mu.Unlock()
+			return
+		case err == nil:
+			r.ends[runID] = seq
+			delete(r.failed, runID)
+		}
+		r.mu.Unlock()
+		if err != nil {
+			r.log.Warn("recording not read; the node's question about it is not answered", slog.String("run.id", runID), obs.Err(err))
+			return
+		}
+		answer(seq)
+	}()
+	return true
+}
+
+// readStored returns the last sequence number stored of a run, from its last segment, once archiving (an upload of the
+// run that was under way) has ended. It gives up after probeReadTimeout: a read of the local disk can't be cancelled,
+// so it is left behind, holding its place in reads until it returns.
+func (r *Recordings) readStored(runID string, archiving <-chan struct{}) (uint64, error) {
+	ctx, cancel := context.WithTimeout(r.ctx, probeReadTimeout)
+	defer cancel()
+	if archiving != nil {
+		select {
+		case <-archiving:
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
+	select {
+	case r.reads <- struct{}{}:
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+	type result struct {
+		seq uint64
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		defer func() { <-r.reads }()
+		seq, err := r.lastStored(ctx, runID)
+		done <- result{seq, err}
+	}()
+	select {
+	case res := <-done:
+		return res.seq, res.err
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+}
+
+// lastStored reads the last sequence number of a run's recording: of the spool, else of the archive.
+func (r *Recordings) lastStored(ctx context.Context, runID string) (uint64, error) {
+	dir, err := r.Dir(runID)
+	if err != nil {
+		return 0, err
+	}
+	seq, err := recording.LastSeqIn(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		err = nil
+	}
+	if err != nil || seq > 0 || !r.archive {
+		return seq, err
+	}
+	_, seq, err = r.archivedTail(ctx, runID)
+	return seq, err
 }
 
 // apply stores a chunk that arrived on node connection conn (the hub's connection number) and returns the highest
@@ -233,15 +385,14 @@ func (r *Recordings) archivedTail(ctx context.Context, runID string) (int, uint6
 // the next chunk reopens the recording from what is durably on disk, and until the node re-ships, a chunk on the same
 // connection that starts past Stored()+1 (records sent behind the failed ones) is not stored: it is acked Stored().
 func (r *Recordings) apply(conn uint64, c proto.RecordingChunk) (uint64, error) {
-	seq, _, err := r.applyRun(conn, c, false, false)
+	seq, _, err := r.applyRun(conn, c, false)
 	return seq, err
 }
 
 // applyRun is apply for a run whose database row says its recording was deleted (durable): such a chunk is dropped and
 // acked like one for a run in the in-memory deleted mark, so a node's catch-up after the mark expired or central
-// restarted does not bring the recording back. gone reports that the run's recording was deleted (nothing stored). ended
-// says the run has ended: asking about it then keeps no writer.
-func (r *Recordings) applyRun(conn uint64, c proto.RecordingChunk, durablyDeleted, ended bool) (uint64, bool, error) {
+// restarted does not bring the recording back. gone reports that the run's recording was deleted (nothing stored).
+func (r *Recordings) applyRun(conn uint64, c proto.RecordingChunk, durablyDeleted bool) (uint64, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
@@ -263,12 +414,6 @@ func (r *Recordings) applyRun(conn uint64, c proto.RecordingChunk, durablyDelete
 			}
 		}
 		return high, true, nil
-	}
-	// A node asks what is stored with an empty chunk, for every run it keeps. Nothing more may ever arrive for an ended
-	// one, so no writer is kept open for it (until shutdown, with what reading an archived recording costs).
-	probe := ended && len(c.Records) == 0 && r.w[c.RunID] == nil
-	if seq, ok := r.ends[c.RunID]; ok && probe {
-		return seq, false, nil
 	}
 	if f, ok := r.failed[c.RunID]; ok && r.w[c.RunID] == nil {
 		if now.Before(f.retry) {
@@ -343,13 +488,6 @@ func (r *Recordings) applyRun(conn uint64, c proto.RecordingChunk, durablyDelete
 	}
 	seq := w.Stored()
 	delete(r.failed, c.RunID)
-	if probe {
-		if err := w.Close(); err == nil {
-			r.ends[c.RunID] = seq
-		}
-		delete(r.w, c.RunID)
-		return seq, false, nil
-	}
 	if closed {
 		_ = w.Close()
 		delete(r.w, c.RunID)
@@ -676,6 +814,7 @@ func (r *Recordings) Delete(ctx context.Context, runID string) error {
 	// Marked before the lock is released: a chunk that arrives while the folder is removed must not reopen a writer.
 	r.deleted[runID] = r.now()
 	delete(r.ends, runID)
+	delete(r.probing, runID)
 	if w := r.w[runID]; w != nil {
 		_ = w.Close()
 		delete(r.w, runID)

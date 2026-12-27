@@ -7653,9 +7653,17 @@
   applied.
 - **A central that loses records while the agent stays up (2026-12-27).** An acknowledgement below one that came on an
   earlier connection lowers too (within a connection central's answers only rise). A run the node believes central has
-  whole sends nothing, so after each reconnect the node sends it one empty `recording` message, paced at 20 a second.
-  Central answers that for an ended run without keeping a writer open, and caches the stored sequence until the
-  recording is opened or deleted.
+  whole sends nothing, so after each reconnect the node sends it one empty `recording` message, one at a time: the
+  next waits for the answer, or 10 s. For a run that goes on writing the order matters: output shipped before central's
+  answer would be stored above the hole, acknowledged higher, and hide the loss. So after a reconnect the catch-up
+  asks before it sends anything of a run whose acknowledgement came over an earlier connection, live runs first, and
+  their live output waits meanwhile (`shipLive`). **Limit:** an answer that does not come within 10 s lets the output
+  go, so a central that is that slow just then can still have a loss hidden.
+- **Central answers for an ended run outside the recordings lock.** Every node's messages pass that lock, and opening a
+  writer reads the whole recording. For an empty `recording` message about an ended run central opens no writer: it
+  reads the last segment, apart from the lock and the node's read loop, gives up after 10 s (no answer then), reads at
+  most 8 at once, and caches the result until the recording is opened or deleted. A writer opened or a deletion made
+  during the read discards what was read; records that arrived are answered from the writer.
 - **Open: records shipped above a restored value before the lowered answer arrives.** A catch-up that starts from a
   restored value can still ship local records above that value before the first answer arrives. This happens when the
   previous process stored records it never had acknowledged. If central then turns out to hold less, it has already

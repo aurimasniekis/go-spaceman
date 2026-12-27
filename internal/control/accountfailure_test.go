@@ -96,7 +96,7 @@ func TestAccountFailureNotices(t *testing.T) {
 	// A run its draining node will park comes back by itself, although it has no wait yet.
 	e.accountFailure(fleet.AccountFailureEvent{Run: run("run_4", "worker"), Class: "billing_error", AccountID: "acc_2", Reason: fleet.SwitchFailoverOff,
 		DrainParks: true})
-	if got = e.controlBodies("spc_a"); len(got) != 3 || !containsAll(got[2], "run_4", "restarts this run by itself", "don't relaunch or reassign") {
+	if got = e.controlBodies("spc_a"); len(got) != 3 || !containsAll(got[2], "run_4", "restarts this run by itself", "don't relaunch or reassign", "If the drain is lifted") {
 		t.Fatalf("control messages %q", got)
 	}
 
