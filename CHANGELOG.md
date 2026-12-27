@@ -65,6 +65,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **An event the inbox refuses is quarantined at once.** A Pulse event that could never become an item, such as one
+  whose rendered body is over the inbox's limit, was redelivered again and again and stored another copy of its payload
+  each time.
 - **A subscription moved to another template stays on it.** Publishing the first template no longer moves a subscription
   that follows the latest version back. Migration 0093 corrects stored rows; one already moved back looks right and has to
   be moved again by hand.

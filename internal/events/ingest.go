@@ -1,7 +1,6 @@
 package events
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -231,20 +230,12 @@ func (svc *Service) process(ctx context.Context, subID string, e template.Event,
 	}
 	if stored != nil {
 		it, created, err = svc.createWebhookItem(ctx, r, e, *stored, o, in)
-		// The same event would be refused again, so it is not retried but kept for a person.
-		if apperr.CodeOf(err) == apperr.CodeInvalid {
-			return svc.quarantine(ctx, r, e, stored, seq, o, err)
-		}
 	} else {
-		// The raw payload is retained as an attachment of the item (SM-INBOX-002, SM-EVT-008).
-		if len(e.Data) > 0 && svc.att != nil {
-			if a, err := svc.att.Upload(ctx, ingestActor, r.SpaceID, payloadName(e), bytes.NewReader(e.Data)); err == nil {
-				withPayload(&in, a.ID)
-			} else {
-				trusted["payload_error"] = err.Error()
-			}
-		}
-		it, created, err = svc.inbox.Create(ctx, ingestActor, r.SpaceID, in)
+		it, created, err = svc.createEventItem(ctx, r, e, in, nil)
+	}
+	// The inbox would refuse the same event again, so it is not retried but kept for a person.
+	if apperr.CodeOf(err) == apperr.CodeInvalid {
+		return svc.quarantine(ctx, r, e, stored, seq, o, err)
 	}
 	if err != nil {
 		return err

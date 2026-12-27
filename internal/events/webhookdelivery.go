@@ -118,18 +118,7 @@ func openWebhook(ctx context.Context, q *db.Queries, r db.EventSubscription, e t
 // interrupted attempt leaves no item and no attachment: at most content that no attachment records, which the attachment
 // garbage collection removes.
 func (svc *Service) createWebhookItem(ctx context.Context, r db.EventSubscription, e template.Event, stored gitlab.Stored, o Origin, in inbox.CreateInput) (*inbox.Item, bool, error) {
-	var payload *attachments.Attachment
-	if len(e.Data) > 0 && svc.att != nil {
-		if c, err := svc.att.WriteContent(ctx, bytes.NewReader(e.Data)); err == nil {
-			payload = svc.att.Prepare(ingestActor, r.SpaceID, payloadName(e), c, "")
-			withPayload(&in, payload.ID)
-		} else {
-			in.Trusted["payload_error"] = err.Error()
-		}
-	}
-	var unrecorded error // why the payload's attachment could not be recorded
-	in.Check = func(ctx context.Context, tx *store.Tx) error {
-		unrecorded = nil
+	return svc.createEventItem(ctx, r, e, in, func(ctx context.Context, tx *store.Tx) error {
 		cur, err := tx.Q.GetEventSubscription(ctx, r.ID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return errWebhookSubscriptionGone
@@ -143,13 +132,38 @@ func (svc *Service) createWebhookItem(ctx context.Context, r db.EventSubscriptio
 		if !bytes.Equal(now.Data, e.Data) {
 			return errors.New("events: what the space may see of the event changed while it was processed")
 		}
+		return nil
+	})
+}
+
+// createEventItem adds an event's item with the raw payload as its attachment (SM-INBOX-002, SM-EVT-008), recorded in the
+// item's own transaction: an item that is refused, or exists already, leaves no attachment behind. check, when set, runs
+// first in that transaction.
+func (svc *Service) createEventItem(ctx context.Context, r db.EventSubscription, e template.Event, in inbox.CreateInput, check func(context.Context, *store.Tx) error) (*inbox.Item, bool, error) {
+	var payload *attachments.Attachment
+	if len(e.Data) > 0 && svc.att != nil {
+		if c, err := svc.att.WriteContent(ctx, bytes.NewReader(e.Data)); err == nil {
+			payload = svc.att.Prepare(ingestActor, r.SpaceID, payloadName(e), c, "")
+			withPayload(&in, payload.ID)
+		} else {
+			in.Trusted["payload_error"] = err.Error()
+		}
+	}
+	var unrecorded error // why the payload's attachment could not be recorded
+	in.Check = func(ctx context.Context, tx *store.Tx) error {
+		unrecorded = nil
+		if check != nil {
+			if err := check(ctx, tx); err != nil {
+				return err
+			}
+		}
 		if payload != nil {
 			unrecorded = svc.att.RegisterTx(ctx, tx, ingestActor, payload)
 		}
 		return unrecorded
 	}
 	it, created, err := svc.inbox.Create(ctx, ingestActor, r.SpaceID, in)
-	// As for a Pulse event, a payload the space has no room for does not hold the item back.
+	// A payload the space has no room for does not hold the item back.
 	if apperr.CodeOf(unrecorded) == apperr.CodePrecondition {
 		payload = nil
 		in.AttachmentIDs, in.PayloadRef = nil, ""
