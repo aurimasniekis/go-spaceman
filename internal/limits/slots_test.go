@@ -706,7 +706,7 @@ func TestSlotMoves(t *testing.T) {
 		f.run("spc_b", "worker")
 		f.parked("lwt_m", "spc_b", "agent_restart", "", time.Minute)
 		if err := f.ask("spc_b"); fleet.IsNodeFull(err) || apperr.CodeOf(err) != apperr.CodeRateLimited || !strings.Contains(err.Error(), "1 that SpaceMan is restarting") ||
-			!strings.Contains(err.Error(), "this ends within ten minutes") {
+			!strings.Contains(err.Error(), "SpaceMan is restarting a run, which keeps its place in the limit; start more when a run ends") {
 			t.Fatalf("launch beside a move at the limit: %v", err)
 		}
 		f.clk.Advance(time.Minute)

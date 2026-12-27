@@ -94,7 +94,7 @@ func (svc *Service) Admit(ctx context.Context, tx *store.Tx, a fleet.Admission) 
 			next := "start more when one ends"
 			if int64(len(runs)) < limit {
 				// Only the runs about to come back fill the limit: nothing needs to end.
-				next = "A run that SpaceMan is restarting fills the limit until it is live again; this ends within ten minutes"
+				next = "SpaceMan is restarting a run, which keeps its place in the limit; start more when a run ends"
 			}
 			return apperr.New(apperr.CodeRateLimited, "the space has %d worker and diagnostic runs active%s (limit %d): %s. %s; %s",
 				len(runs), movingNote, limit, describeRuns(counted), notCountedInSpace, next)
