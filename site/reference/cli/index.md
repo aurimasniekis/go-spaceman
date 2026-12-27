@@ -46,7 +46,7 @@ Every command accepts these.
 | [`spaceman disk-usage`](./disk-usage) | Disk usage per space and node from the nodes' latest scans (not live) |
 | [`spaceman docs`](./docs) | Generate documentation |
 | [`spaceman dream`](./dream) | Dream configurations of a space: list, create, update, start and runs (--space) |
-| [`spaceman event`](./event) | Events: Pulse connections, templates and subscriptions |
+| [`spaceman event`](./event) | Events: Pulse connections, webhook sources, templates and subscriptions |
 | [`spaceman event-waits`](./event-waits) | Agents' event waits: list, show and cancel (--space) |
 | [`spaceman git-key`](./git-key) | Shared Git SSH keys (ADR-0058): generate, list, show, edit, rotate and delete |
 | [`spaceman harbor-pilot`](./harbor-pilot) | The Harbor Pilot gateway (ADR-0060): the connection and a space's settings |

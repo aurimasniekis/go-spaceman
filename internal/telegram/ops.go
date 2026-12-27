@@ -316,6 +316,24 @@ var Ops = map[string]api.TelegramClass{
 	"verify-audit-chain":            api.TelegramExcluded,
 	"verify-backup":                 api.TelegramExcluded,
 
+	// Webhook sources (ADR-0129): installation administration with step-up and what hangs on it, never from a chat.
+	"list-webhook-sources":          api.TelegramExcluded,
+	"get-webhook-source":            api.TelegramExcluded,
+	"create-webhook-source":         api.TelegramExcluded,
+	"update-webhook-source":         api.TelegramExcluded,
+	"delete-webhook-source":         api.TelegramExcluded,
+	"rotate-webhook-secret":         api.TelegramExcluded,
+	"change-webhook-auth-mode":      api.TelegramExcluded,
+	"drop-previous-webhook-secret":  api.TelegramExcluded,
+	"list-webhook-deliveries":       api.TelegramExcluded,
+	"get-webhook-source-requests":   api.TelegramExcluded,
+	"list-webhook-grants":           api.TelegramExcluded,
+	"add-webhook-grant":             api.TelegramExcluded,
+	"delete-webhook-grant":          api.TelegramExcluded,
+	"list-space-webhook-sources":    api.TelegramExcluded,
+	"get-space-webhook-source":      api.TelegramExcluded,
+	"list-space-webhook-deliveries": api.TelegramExcluded,
+
 	// Fleet-scope grants (ADR-0106): installation administration with step-up, never from a chat.
 	"list-event-fleet-scope-grants":  api.TelegramExcluded,
 	"get-event-fleet-scope-grant":    api.TelegramExcluded,

@@ -10242,8 +10242,10 @@
 
 ### ADR-0129 — GitLab events by webhook: webhook sources, an authenticated public endpoint, durable intake and space grants (security-relevant change)
 
-- **Status:** Proposed, 2026-12-26. **Planned: only the normaliser (GL-T3), the storage (migrations `0086` and `0087`), the source service
-  (GL-T2), the endpoint and the durable intake (GL-T4) and the delivery to subscriptions (GL-T5) are built; no source can be created yet.** Operator request: receive GitLab events by webhook, without NATS. The operator answered the five questions below on 2026-12-26. Requirements SM-EVT-021…028
+- **Status:** Proposed, 2026-12-26. **Partly built: the normaliser (GL-T3), the storage (migrations `0086` and `0087`), the source service
+  (GL-T2), the endpoint and the durable intake (GL-T4), the delivery to subscriptions (GL-T5), the API, authorization, audit and CLI (GL-T6) and
+  the templates (GL-T7). The UI, retention, waits, the check against a real GitLab and Terraform are not.** With GL-T6 a source can be created,
+  so the nine GitLab templates are seeded. Operator request: receive GitLab events by webhook, without NATS. The operator answered the five questions below on 2026-12-26. Requirements SM-EVT-021…028
   (`docs/GOAL.md`), threats T-66…T-77 (`docs/THREAT_MODEL.md`), GitLab facts in `docs/contracts/gitlab-webhooks.md`.
 - **Security-relevant because:** central will get a public endpoint that unauthenticated clients can reach and that must be
   let past the sign-in in front of central; event content from a second kind of sender reaches agents; and one source may
@@ -10405,6 +10407,15 @@
    comment, `event_type: "note"` says it is not confidential, unless another listed field says otherwise. Reprocessing a
    quarantine entry that this setting now drops is **refused with the reason**, like a revoked grant (decision 2), and the
    entry is not marked `reprocessed`: a silent drop would look like success.
+   **Publishing does not widen it (added 2026-12-27):** a subscription that follows the latest version and includes
+   confidential events is held at its version when one is published, because publishing needs `template:write` only. Its
+   page and API answer say that a newer version waits for an installation administrator
+   (`version_waiting_for_admin`), who moves it by updating it.
+   **A space does not list confidential events (added 2026-12-27):** its list of a source's recent messages leaves them
+   out for everybody in the space, whatever its subscriptions include; only the installation administrators' list shows
+   them, marked. They are left out before the list's limit, the space's `last_event_at` is that of the newest listed
+   message, a confidential event is not queued for a subscription that does not include them (so it takes none of its
+   budget), and such a subscription's waiting and expired counts leave out those queued while it did.
 9. **Management.** `/webhook-sources` for installation administrators (all writes, with grants and rotation) and
    `/spaces/{space_id}/webhook-sources` to read a space's own sources and their recent deliveries, a CLI command per
    operation (ADR-0040), a UI and later Terraform. `/event-connections` keeps returning Pulse connections only. Every change
@@ -10579,9 +10590,28 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
     - The writer time of the intake: with 100 granted spaces, 200 subscriptions and about 190 waiting events each, one
       accepted event took 141 ms before and 38 ms after its targets and budget checks became single statements (both on a
       loaded machine, so compare them only with each other).
-- **GL-T6 (API, CLI).** Grants under `/webhook-sources/{id}/grants`. `include_confidential` is set like other subscription
-  settings and audited. Secrets are read from standard input or a file, never an argument; one is returned only once, when
+- **GL-T6 (API, CLI).** Grants under `/webhook-sources/{id}/grants`. `include_confidential` is audited, and **only an
+  installation administrator turns it on** (corrected 2026-12-27): `event_connection:write` with step-up, so never SpaceMan MCP
+  or Telegram. Turning it off needs `subscription:write` only, and an edit of other settings neither turns it on nor drops
+  it. While it is on, a change of the subscription's subject, variables, definition or following needs the same authority as
+  turning it on, because it changes which confidential events arrive. A subscription's source cannot change. Secrets are read from standard input or a file, never an argument; one is returned only once, when
   SpaceMan generated it.
+  - **Built 2026-12-27** (`internal/api/webhooks.go`, `internal/events/webhookviews.go`, `internal/cli/cmd_webhooks.go`). What
+    the decisions left open:
+    - Every write of a source or grant is `event_connection:write` with step-up. The administrators' reads (they hold hook IDs,
+      grants and events no space may see) need the same permission without step-up. A space's reads need `subscription:read`
+      there. All the new operations are excluded from SpaceMan MCP and Telegram.
+    - Administrators get a source's full URL, null while `webhooks.public_base_url` is unset. A new source or mode in
+      signing mode comes with a warning where central has no https public address, and secret-token mode's refusal names
+      the settings.
+    - A space lists its own sources and the installation sources it has a grant on. Of the latter it sees the name, source
+      key, GitLab address, whether it is enabled and its own grants: not the allowed lists, the secret's times or the last
+      event, which would tell of other projects. Recent deliveries are read for its own sources only.
+    - No new operation takes an `Idempotency-Key`, so no record can hold a secret.
+    - A subscription shows whether its space may still use the source and, if so, how many events wait and how many expired,
+      without naming any.
+    - Refused requests: counts by result since central started under `/webhook-sources/{id}/requests`, and one audit record a
+      source and minute at most (`webhook_source.requests_refused`). Counts not yet recorded are lost when central stops.
   - **Subscriptions** take the source key in their subject (see GL-T2), so what creates one has to show the source's key to
     a space that may see the source.
   - **Deleting a source or a space with many deliveries** in one statement holds the only writer for seconds (4.6 s for
@@ -10600,13 +10630,18 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   | `gitlab-issue` | open, reopen, close | normal | |
   | `gitlab-pipeline` | failed, canceled | high | `include_successes` |
   | `gitlab-job` | failed and not allowed to fail | high | `include_successes` |
-  | `gitlab-deployment` | failed, blocked, rejected | high | `include_successes` |
+  | `gitlab-deployment` | failed | high | `include_successes`, `include_blocked_and_rejected` |
   | `gitlab-release` | create | normal | |
   | `gitlab-tag` | created | low | |
   | `gitlab-push` | default branch only | low | `all_branches` |
 
-  The help text for pipelines says to leave `exclude_author` empty (an agent needs to hear that its own push failed), and
-  that subscribing to pipelines and jobs reports one failure twice.
+  The help text for pipelines, jobs and deployments says to leave `exclude_author` empty (an agent needs to hear that its
+  own push failed). The pipeline and job descriptions say that subscribing to both reports one failure twice.
+  `blocked` and `rejected` deployments have their own flag (the operator's default is failed ones): GitLab also says
+  `blocked` for a deployment waiting for a manual action, and sends `failed` after `rejected`. Pipelines, jobs, deployments,
+  tags and pushes of one commit share a correlation; a deployment takes the full commit ID from `commit_url`. A deleted
+  branch has a key of its own, from a hash of its ref. A rendered correlation or dedup key over the inbox's 256 bytes (a
+  long project path) becomes its start plus a hash of the whole key.
 - **GL-T8 (UI).** A source stays "waiting for the first event" until a verified one arrives. Setup shows the URL, the
   secret step, the triggers to tick, **Log successful deliveries**, and the warnings of decisions 3 and 5.
 - **GL-T9 (operations).** Restore (`internal/backup/apply.go`) resets every subscription's cursor: it must **skip webhook

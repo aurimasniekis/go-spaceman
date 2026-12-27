@@ -49,6 +49,8 @@ type builtin struct {
 	notes                   string // version 1's notes; empty means the go-pulse-github contract
 }
 
+const gitlabSeedNotes = "Seeded from the GitLab webhook contract (docs/contracts/gitlab-webhooks.md)."
+
 const harborPilotSeedNotes = "Seeded from the Harbor Pilot v0.1.3 events contract (docs/contracts/harbor-pilot.md)."
 
 var builtins = []builtin{
@@ -64,6 +66,15 @@ var builtins = []builtin{
 	{"harbor-pilot-budget", "Harbor Pilot budgets", "Harbor Pilot budget warnings and exhausted budgets (evt.harborpilot.budget.threshold.*); project_id routes a project's budgets to its space.", template.HarborPilotBudget, harborPilotSeedNotes},
 	{"harbor-pilot-quota", "Harbor Pilot quota windows", "Harbor Pilot provider quota windows that ran out or recovered (evt.harborpilot.quota.window.*); not scoped to a project.", template.HarborPilotQuota, harborPilotSeedNotes},
 	{"harbor-pilot-access-blocked", "Harbor Pilot blocked requests", "Model requests Harbor Pilot refused by policy, including blocking-budget refusals (evt.harborpilot.access.request.blocked); not scoped to a project.", template.HarborPilotAccessBlocked, harborPilotSeedNotes},
+	{"gitlab-merge-request", "GitLab merge requests", "Opened, reopened, closed, merged, approved and unapproved merge requests; edits and new commits with include_updates (evt.gitlab.<source>.webhook.merge_request.*).", template.GitLabMergeRequest, gitlabSeedNotes},
+	{"gitlab-note", "GitLab comments", "New comments on merge requests and issues (evt.gitlab.<source>.webhook.note.*).", template.GitLabNote, gitlabSeedNotes},
+	{"gitlab-issue", "GitLab issues", "Opened, reopened and closed issues (evt.gitlab.<source>.webhook.issue.*).", template.GitLabIssue, gitlabSeedNotes},
+	{"gitlab-pipeline", "GitLab pipelines", "Failed and canceled pipelines; successful ones with include_successes. Subscribing to pipelines and jobs reports one failure twice (evt.gitlab.<source>.webhook.pipeline.*).", template.GitLabPipeline, gitlabSeedNotes},
+	{"gitlab-job", "GitLab jobs", "Failed jobs that were not allowed to fail; successful ones with include_successes. Subscribing to pipelines and jobs reports one failure twice (evt.gitlab.<source>.webhook.job.*).", template.GitLabJob, gitlabSeedNotes},
+	{"gitlab-deployment", "GitLab deployments", "Failed deployments; blocked and rejected ones with include_blocked_and_rejected, successful ones with include_successes (evt.gitlab.<source>.webhook.deployment.*).", template.GitLabDeployment, gitlabSeedNotes},
+	{"gitlab-release", "GitLab releases", "New releases (evt.gitlab.<source>.webhook.release.*).", template.GitLabRelease, gitlabSeedNotes},
+	{"gitlab-tag", "GitLab tags", "New tags (evt.gitlab.<source>.webhook.tag_push.*).", template.GitLabTag, gitlabSeedNotes},
+	{"gitlab-push", "GitLab pushes", "Pushes to the default branch; every branch with all_branches (evt.gitlab.<source>.webhook.push.*).", template.GitLabPush, gitlabSeedNotes},
 }
 
 // builtinVersion is a later published version of a built-in template.
@@ -330,7 +341,8 @@ func (svc *Service) SaveDraft(ctx context.Context, actor audit.Actor, templateID
 }
 
 // Publish freezes a draft. Subscriptions that follow the template's latest version move to it when its definition binds
-// with their variables and keeps their subject; others stay on their version and report why (SM-EVT-006).
+// with their variables and keeps their subject, unless they include confidential events; others stay on their version
+// (SM-EVT-006).
 func (svc *Service) Publish(ctx context.Context, actor audit.Actor, versionID string) (*TemplateVersion, []string, error) {
 	v, err := svc.GetVersion(ctx, versionID)
 	if err != nil {
@@ -364,7 +376,9 @@ func (svc *Service) Publish(ctx context.Context, actor audit.Actor, versionID st
 }
 
 // moveFollowers moves the subscriptions that follow a template's latest version to a newly published version when its
-// definition binds with their variables and keeps their subject, and returns the IDs of those it holds back.
+// definition binds with their variables and keeps their subject, and returns the IDs of those it holds back. One that
+// includes confidential events is always held: a changed definition can widen which of them arrive, which only an
+// installation administrator may allow (ADR-0129), and publishing needs no such authority.
 func (svc *Service) moveFollowers(ctx context.Context, tx *store.Tx, templateID, versionID string, def template.Definition) ([]string, error) {
 	followers, err := tx.Q.ListFollowingSubscriptions(ctx, sql.NullString{String: templateID, Valid: true})
 	if err != nil {
@@ -375,7 +389,7 @@ func (svc *Service) moveFollowers(ctx context.Context, tx *store.Tx, templateID,
 		var vars map[string]string
 		_ = json.Unmarshal([]byte(s.VarsJson), &vars)
 		b, err := def.Bind(vars)
-		if err != nil || b.Subject != s.EffectiveSubject {
+		if err != nil || b.Subject != s.EffectiveSubject || s.IncludeConfidential == 1 {
 			// A subject change needs a matching Pulse grant: never follow it silently.
 			held = append(held, s.ID)
 			continue

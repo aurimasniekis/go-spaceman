@@ -24,10 +24,11 @@
 - **Pulse connections only.** Connections use the go-pulse SDK with Pulse `.creds` (a client tag is required), also for
   core NATS subscriptions; a plain NATS server without Pulse-issued credentials cannot be connected. Direct GitHub
   webhooks are not implemented (SM-EVT-019).
-- **No GitLab events yet.** Receiving GitLab webhooks is planned (ADR-0129, SM-EVT-021…028) and only partly built: central has
-  the endpoint, stores events and delivers them, but no source can be created. The design will still have gaps: an event sent while SpaceMan is unreachable is lost unless a
+- **GitLab webhooks are untried and unfinished.** Sources, the endpoint, delivery, the API and the CLI are built (ADR-0129,
+  SM-EVT-021…028), but nothing has been tried against a live GitLab, and there is no UI, no waits, and no cleanup of old
+  delivery rows yet. There are gaps by design: an event sent while SpaceMan is unreachable is lost unless a
   person resends it from GitLab, which keeps a limited history and may be set not to log deliveries; and a push of more
-  branches or tags than GitLab's limit (3 by default) sends no webhook. Also planned to remain: GitLab 19.7 and later does
+  branches or tags than GitLab's limit (3 by default) sends no webhook. Also: GitLab 19.7 and later does
   not log successful deliveries of a new webhook unless that is turned on, so an event something else answered with success
   cannot be resent; bodies over 4 MiB, bursts over 3,000 a minute per source and requests that find no place to be read or
   processed in time are refused and lost, and count towards

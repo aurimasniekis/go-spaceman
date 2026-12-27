@@ -173,15 +173,16 @@ func (svc *Service) acceptWebhookTx(ctx context.Context, tx *store.Tx, sourceID,
 		return out, nil
 	}
 	subject := ev.Subject
+	confidential := ev.Confidential
 	keepBody := stored != nil && stored.BodyBytes > 0
 	if keepBody {
-		subject = stored.Subject
+		subject, confidential = stored.Subject, stored.Confidential == 1
 	}
 	spaces, err := webhookSpaces(ctx, tx.Q, src, ev.Project, ev.ProjectID)
 	if err != nil {
 		return out, err
 	}
-	queue, err := webhookSubscribers(ctx, tx.Q, sourceID, stored, spaces, subject)
+	queue, err := webhookSubscribers(ctx, tx.Q, sourceID, stored, spaces, subject, confidential)
 	if err != nil {
 		return out, err
 	}
@@ -305,8 +306,9 @@ func webhookSpaces(ctx context.Context, q *db.Queries, src db.GetWebhookSourceRo
 }
 
 // webhookSubscribers returns the subscriptions of the spaces that match the subject and do not have the message yet, or
-// only an expired target of it.
-func webhookSubscribers(ctx context.Context, q *db.Queries, sourceID string, stored *db.GetWebhookDeliveryByMessageRow, spaces map[string]bool, subject string) ([]db.ListWebhookSubscriptionsRow, error) {
+// only an expired target of it. A confidential event is not queued for a subscription that does not include them, so no
+// count of a space tells of it (ADR-0129 decision 8).
+func webhookSubscribers(ctx context.Context, q *db.Queries, sourceID string, stored *db.GetWebhookDeliveryByMessageRow, spaces map[string]bool, subject string, confidential bool) ([]db.ListWebhookSubscriptionsRow, error) {
 	if len(spaces) == 0 {
 		return nil, nil
 	}
@@ -326,7 +328,7 @@ func webhookSubscribers(ctx context.Context, q *db.Queries, sourceID string, sto
 	}
 	var out []db.ListWebhookSubscriptionsRow
 	for _, s := range subs {
-		if spaces[s.SpaceID] && !has[s.ID] && eventwaits.SubjectMatches(s.EffectiveSubject, subject) {
+		if spaces[s.SpaceID] && !has[s.ID] && (!confidential || s.IncludeConfidential == 1) && eventwaits.SubjectMatches(s.EffectiveSubject, subject) {
 			out = append(out, s)
 		}
 	}

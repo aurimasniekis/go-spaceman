@@ -23,7 +23,7 @@ import (
 )
 
 // Webhook sources (ADR-0129): GitLab events received by webhook, through the endpoint in internal/webhooks.
-// Nothing outside this service creates one yet (no API).
+// The API (GL-T6) is how one is created.
 //
 // Only installation administrators create, change, rotate or delete a source, a space's own included. This service takes
 // the actor and does not check that: its callers must.
@@ -60,6 +60,8 @@ type WebhookSource struct {
 	GitLabURL string `json:"gitlab_url"`
 	// HookID is the unguessable part of the endpoint's path; empty in what a space reads.
 	HookID string `json:"hook_id,omitempty"`
+	// URL is for installation administrators only, as HookID is.
+	URL *string `json:"url" doc:"The full URL GitLab posts to; null while webhooks.public_base_url is unset (the URL is then public_url followed by /webhooks/gitlab/<hook_id>)"`
 	// SourceKey is the source's part of an event's subject; it stays when the source is renamed.
 	SourceKey string `json:"source_key"`
 	AuthMode  string `json:"auth_mode" enum:"signing,secret_token"`
@@ -118,11 +120,15 @@ type WebhookModeChange struct {
 
 func webhookAAD(id string) []byte { return []byte("webhook_source:" + id) }
 
-func webhookSourceFromRow(r db.GetWebhookSourceRow) (*WebhookSource, error) {
+func (svc *Service) webhookSourceFromRow(r db.GetWebhookSourceRow) (*WebhookSource, error) {
 	s := &WebhookSource{ID: r.ID, Name: r.Name, SpaceID: r.SpaceID.String, GitLabURL: r.Url, HookID: r.HookID, SourceKey: r.SourceKey,
 		AuthMode: r.AuthMode, Enabled: r.Enabled == 1, DisabledReason: r.DisabledReason,
 		SecretSetAt: fromMicros(r.SecretSetAt), Version: r.Version,
 		CreatedAt: fromMicros(r.CreatedAt), UpdatedAt: fromMicros(r.UpdatedAt)}
+	if base := svc.o.WebhookPublicBaseURL; base != "" {
+		u := strings.TrimRight(base, "/") + gitlab.EndpointPath + r.HookID
+		s.URL = &u
+	}
 	if err := json.Unmarshal([]byte(r.AllowedProjectsJson), &s.AllowedProjects); err != nil {
 		return nil, err
 	}
@@ -239,6 +245,22 @@ func (svc *Service) sealWebhookSecret(id, mode, token string) (sealed []byte, ge
 	return sealed, generated, nil
 }
 
+// webhookAddressAdvice names what to set where central has no https public address.
+const webhookAddressAdvice = "set webhooks.public_base_url (or public_url) to an https address"
+
+// WebhookAddressWarning says why GitLab cannot post to this installation safely: empty where its public address is https.
+func (svc *Service) WebhookAddressWarning() string {
+	if svc.webhookAddressIsHTTPS() {
+		return ""
+	}
+	return "there is no https public address for GitLab to post to, so events would arrive unencrypted or not at all: " + webhookAddressAdvice
+}
+
+func (svc *Service) webhookAddressIsHTTPS() bool {
+	u, err := url.Parse(svc.o.WebhookBaseURL)
+	return err == nil && u.Scheme == "https"
+}
+
 // checkWebhookMode refuses an unknown mode, and the secret-token mode unless central's public address is https: the
 // token travels in every request (ADR-0129 decision 5).
 func (svc *Service) checkWebhookMode(mode string) error {
@@ -246,8 +268,8 @@ func (svc *Service) checkWebhookMode(mode string) error {
 	case WebhookSigning:
 		return nil
 	case WebhookSecretToken:
-		if u, err := url.Parse(svc.o.WebhookBaseURL); err != nil || u.Scheme != "https" {
-			return apperr.New(apperr.CodePrecondition, "secret-token mode needs an https public address")
+		if !svc.webhookAddressIsHTTPS() {
+			return apperr.New(apperr.CodePrecondition, "secret-token mode needs an https public address: %s", webhookAddressAdvice)
 		}
 		return nil
 	}
@@ -338,7 +360,7 @@ func (svc *Service) CreateWebhookSource(ctx context.Context, actor audit.Actor, 
 			return err
 		}
 		// Read before the commit: a failed read after it would lose a generated secret, which is shown only once.
-		src, err = readWebhookSource(ctx, tx.Q, id)
+		src, err = svc.readWebhookSource(ctx, tx.Q, id)
 		return err
 	})
 	if err != nil {
@@ -350,17 +372,17 @@ func (svc *Service) CreateWebhookSource(ctx context.Context, actor audit.Actor, 
 
 // GetWebhookSource returns a source, for installation administrators.
 func (svc *Service) GetWebhookSource(ctx context.Context, id string) (*WebhookSource, error) {
-	return readWebhookSource(ctx, svc.s.R(), id)
+	return svc.readWebhookSource(ctx, svc.s.R(), id)
 }
 
-func readWebhookSource(ctx context.Context, q *db.Queries, id string) (*WebhookSource, error) {
+func (svc *Service) readWebhookSource(ctx context.Context, q *db.Queries, id string) (*WebhookSource, error) {
 	r, err := q.GetWebhookSource(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, notFound("webhook source")
 	} else if err != nil {
 		return nil, err
 	}
-	return webhookSourceFromRow(r)
+	return svc.webhookSourceFromRow(r)
 }
 
 // ListWebhookSources returns every source, for installation administrators.
@@ -371,7 +393,7 @@ func (svc *Service) ListWebhookSources(ctx context.Context) ([]*WebhookSource, e
 	}
 	out := make([]*WebhookSource, 0, len(rows))
 	for _, r := range rows {
-		s, err := webhookSourceFromRow(db.GetWebhookSourceRow(r))
+		s, err := svc.webhookSourceFromRow(db.GetWebhookSourceRow(r))
 		if err != nil {
 			return nil, err
 		}
@@ -390,7 +412,7 @@ func (svc *Service) GetSpaceWebhookSource(ctx context.Context, spaceID, id strin
 	if s.SpaceID == "" || s.SpaceID != spaceID {
 		return nil, notFound("webhook source")
 	}
-	s.HookID = ""
+	s.HookID, s.URL = "", nil
 	return s, nil
 }
 
@@ -402,11 +424,11 @@ func (svc *Service) ListSpaceWebhookSources(ctx context.Context, spaceID string)
 	}
 	out := make([]*WebhookSource, 0, len(rows))
 	for _, r := range rows {
-		s, err := webhookSourceFromRow(db.GetWebhookSourceRow(r))
+		s, err := svc.webhookSourceFromRow(db.GetWebhookSourceRow(r))
 		if err != nil {
 			return nil, err
 		}
-		s.HookID = ""
+		s.HookID, s.URL = "", nil
 		out = append(out, s)
 	}
 	return out, nil
@@ -516,7 +538,7 @@ func (svc *Service) RotateWebhookSecret(ctx context.Context, actor audit.Actor, 
 				if _, err = svc.audit.Append(ctx, tx, webhookAudit(actor, "webhook_source.secret_rotated", id, details)); err != nil {
 					return err
 				}
-				src, err = readWebhookSource(ctx, tx.Q, id) // before the commit, as in CreateWebhookSource
+				src, err = svc.readWebhookSource(ctx, tx.Q, id) // before the commit, as in CreateWebhookSource
 				return err
 			}, nil
 		})
@@ -550,7 +572,7 @@ func (svc *Service) ChangeWebhookAuthMode(ctx context.Context, actor audit.Actor
 					map[string]any{"from": cur.AuthMode, "to": in.AuthMode, "secret_generated": secret != ""})); err != nil {
 					return err
 				}
-				src, err = readWebhookSource(ctx, tx.Q, id) // before the commit, as in CreateWebhookSource
+				src, err = svc.readWebhookSource(ctx, tx.Q, id) // before the commit, as in CreateWebhookSource
 				return err
 			}, nil
 		})

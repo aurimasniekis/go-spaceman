@@ -109,6 +109,12 @@ function SubscriptionPage() {
         )}
       </Group>
       {s.last_error && <ErrorAlert error={new Error(s.last_error)} title="Last error" />}
+      {s.version_waiting_for_admin && (
+        <Alert color="owlYellow" title={`Version ${s.version_waiting_for_admin} waits for an installation administrator`}>
+          This subscription includes confidential events, so it does not follow new template versions by itself. An installation administrator
+          can move it by updating it to the new version.
+        </Alert>
+      )}
       {core && (
         <Alert color="owlYellow" title="Non-durable subscription (core NATS)">
           {coreExplanation} Messages are deduplicated by their Nats-Msg-Id header or, without one, by a hash of their subject, type, source, time and payload.

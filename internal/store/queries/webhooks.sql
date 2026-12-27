@@ -184,11 +184,11 @@ WHERE w.hook_id = ?;
 UPDATE webhook_sources SET last_event_at = CAST(sqlc.arg(now) AS INTEGER) WHERE connection_id = sqlc.arg(connection_id);
 
 -- name: GetWebhookDeliveryByMessage :one
-SELECT id, subject, project_path, project_id, unmatched, body_bytes FROM webhook_deliveries
+SELECT id, subject, project_path, project_id, confidential, unmatched, body_bytes FROM webhook_deliveries
 WHERE connection_id = ? AND id_kind = ? AND message_id = ?;
 
 -- name: GetWebhookDeliveryByHash :one
-SELECT id, subject, project_path, project_id, unmatched, body_bytes FROM webhook_deliveries
+SELECT id, subject, project_path, project_id, confidential, unmatched, body_bytes FROM webhook_deliveries
 WHERE connection_id = sqlc.arg(connection_id) AND body_hash = sqlc.arg(body_hash) AND received_at > sqlc.arg(since)
 ORDER BY received_at DESC LIMIT 1;
 
@@ -209,7 +209,7 @@ UPDATE webhook_deliveries SET unmatched = 0 WHERE id = ?;
 
 -- Disabled subscriptions too: like a durable consumer, they find what arrived meanwhile when they are enabled again.
 -- name: ListWebhookSubscriptions :many
-SELECT s.id, s.space_id, s.effective_subject FROM event_subscriptions s JOIN spaces p ON p.id = s.space_id
+SELECT s.id, s.space_id, s.effective_subject, s.include_confidential FROM event_subscriptions s JOIN spaces p ON p.id = s.space_id
 WHERE s.connection_id = ? AND p.state <> 'archived' ORDER BY s.id;
 
 -- Of a source's subscriptions, those with something to expire: over their budget, or waiting since before the cutoff. One
@@ -300,3 +300,39 @@ SELECT delivery_id, body_bytes FROM webhook_delivery_targets WHERE subscription_
 
 -- name: ListArchivedSpaceIDs :many
 SELECT id FROM spaces WHERE state = 'archived' ORDER BY id;
+
+-- The API's reads (GL-T6). The sources a space has a grant on.
+-- name: ListWebhookGrantedSourceIDs :many
+SELECT DISTINCT connection_id FROM webhook_grants WHERE space_id = ? ORDER BY connection_id;
+
+-- A source's newest messages, without their bodies, and what became of their targets. confidential_too is 1 only for the
+-- installation administrators: a space's list leaves confidential events out before the limit, so that a short page does
+-- not tell of them.
+-- name: ListWebhookDeliveries :many
+SELECT d.id, d.received_at, d.event, d.action, d.project_path, d.project_id, d.confidential, d.unmatched,
+  (SELECT count(*) FROM webhook_delivery_targets t WHERE t.delivery_id = d.id AND t.state = 'waiting') AS waiting,
+  (SELECT count(*) FROM webhook_delivery_targets t WHERE t.delivery_id = d.id AND t.state = 'done') AS done,
+  (SELECT count(*) FROM webhook_delivery_targets t WHERE t.delivery_id = d.id AND t.state = 'expired') AS expired
+FROM webhook_deliveries d WHERE d.connection_id = sqlc.arg(connection_id)
+  AND (d.confidential = 0 OR CAST(sqlc.arg(confidential_too) AS INTEGER) = 1)
+ORDER BY d.received_at DESC LIMIT sqlc.arg(batch);
+
+-- Those no grant covered. unmatched = 1 is written out, or SQLite cannot use the partial index.
+-- name: ListUnmatchedWebhookDeliveries :many
+SELECT d.id, d.received_at, d.event, d.action, d.project_path, d.project_id, d.confidential
+FROM webhook_deliveries d WHERE d.connection_id = sqlc.arg(connection_id) AND d.unmatched = 1
+ORDER BY d.received_at DESC LIMIT sqlc.arg(batch);
+
+-- A subscription that does not include confidential events counts none of them, also those it held while it did.
+-- name: CountExpiredWebhookTargets :one
+SELECT count(*) AS expired, CAST(coalesce(max(t.finished_at), 0) AS INTEGER) AS last_expired_at
+FROM webhook_delivery_targets t JOIN webhook_deliveries d ON d.id = t.delivery_id
+WHERE t.subscription_id = sqlc.arg(subscription_id) AND t.state = 'expired'
+  AND (d.confidential = 0 OR CAST(sqlc.arg(confidential_too) AS INTEGER) = 1);
+
+-- name: CountWaitingConfidentialWebhookTargets :one
+SELECT count(*) FROM webhook_delivery_targets t JOIN webhook_deliveries d ON d.id = t.delivery_id
+WHERE t.subscription_id = ? AND t.state = 'waiting' AND d.confidential = 1;
+
+-- name: SetSubscriptionIncludeConfidential :exec
+UPDATE event_subscriptions SET include_confidential = ? WHERE id = ?;

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -101,6 +102,22 @@ func forbidden(v any) []string {
 	return out
 }
 
+// A deployment takes the full commit ID from commit_url only when it agrees with short_sha.
+func TestDeploymentSHA(t *testing.T) {
+	for url, want := range map[string]string{
+		web + "/-/commit/" + sha2:                          sha2,
+		web + "/-/commit/" + strings.Repeat("3", 40):       "22222222",
+		web + "/-/commit/" + strings.Repeat("2", 39):       "22222222",
+		web + "/-/commit/" + strings.Repeat("2", 40) + "x": "22222222",
+		"": "22222222",
+	} {
+		ev := normalise(t, edited(t, "deployment", func(v map[string]any) { v["commit_url"] = url }))
+		if got := parse(t, ev.Data.ForStorage())["resource"].(map[string]any)["sha"]; got != want {
+			t.Errorf("commit_url %q: sha %v", url, got)
+		}
+	}
+}
+
 func TestBodyTypes(t *testing.T) {
 	cases := []struct {
 		sample, event, action, kind, status, sha, ref, url string
@@ -114,7 +131,7 @@ func TestBodyTypes(t *testing.T) {
 		{"merge_request", "merge_request", "open", "merge_request", "opened", sha2, "oil", web + "/-/merge_requests/16", 16},
 		{"pipeline", "pipeline", "failed", "pipeline", "failed", sha2, "main", web + "/-/pipelines/31", 31},
 		{"build", "job", "failed", "job", "failed", sha2, "main", "", 1977},
-		{"deployment", "deployment", "failed", "deployment", "failed", "22222222", "main", web + "/-/jobs/1977", 15},
+		{"deployment", "deployment", "failed", "deployment", "failed", sha2, "main", web + "/-/jobs/1977", 15},
 		{"release", "release", "create", "release", "", sha2, "v1.0.0", web + "/-/releases/v1.0.0", 1},
 	}
 	for _, c := range cases {
@@ -542,6 +559,11 @@ func TestForkPipelineMergeRequest(t *testing.T) {
 		"no project ID, foreign link": {pipeline(8888, upstreamURL, true), "secret/upstream"},
 		"no project ID and no link":   {pipeline(8888, "", true), ""},
 		"not a merge request address": {pipeline(8888, "https://gitlab.example.com/secret/upstream", false), ""},
+		"target is a string":          {pipeline("7", upstreamURL, false), "secret/upstream"},
+		"target is zero, own link":    {pipeline(0, web+"/-/merge_requests/4", false), ""},
+		"target is negative, no link": {pipeline(-7, "", false), ""},
+		"target is a fraction":        {pipeline(7.5, "", false), ""},
+		"target is an object":         {pipeline(map[string]any{"id": 7}, web+"/-/merge_requests/4", false), ""},
 	} {
 		doc := filtered(t, c.ev)
 		if mr := at(doc, "payload.merge_request"); mr != nil {
@@ -567,6 +589,18 @@ func TestForkPipelineMergeRequest(t *testing.T) {
 		if at(filtered(t, ev), "payload.merge_request.title") != "PRIVATE TITLE" {
 			t.Errorf("%s: own merge request removed", name)
 		}
+	}
+}
+
+// A body without project.id names its project in project_id, which also decides whose a referenced merge request is.
+func TestProjectIDFallback(t *testing.T) {
+	ev := normalise(t, edited(t, "note", func(v map[string]any) { delete(v["project"].(map[string]any), "id") }))
+	doc := filtered(t, ev)
+	if ev.ProjectID != 7 || at(doc, "repository.id") != 7.0 {
+		t.Errorf("project ID = %d, repository %v", ev.ProjectID, at(doc, "repository"))
+	}
+	if at(doc, "payload.merge_request.source_project_id") != 7.0 {
+		t.Errorf("own source removed: %v", at(doc, "payload.merge_request"))
 	}
 }
 
@@ -619,6 +653,27 @@ func TestStored(t *testing.T) {
 	got, err := FromStorage(ev.Data.ForStorage()).Filter(keep)
 	if err != nil || !bytes.Equal(got, want) {
 		t.Errorf("after storage: %s, %v", got, err)
+	}
+}
+
+func TestFailedJobs(t *testing.T) {
+	ev := normalise(t, edited(t, "pipeline", func(v map[string]any) {
+		job := func(name, status string, allowed bool) map[string]any {
+			return map[string]any{"name": name, "status": status, "allow_failure": allowed}
+		}
+		builds := []any{job("passed", "success", false), job("optional", "failed", true), job("", "failed", false)}
+		for i := range maxFailedJobs {
+			builds = append(builds, job("unit"+strconv.Itoa(i), "failed", false))
+		}
+		v["builds"], v["bridges"] = builds, []any{job("downstream", "failed", false)}
+	}))
+	got, _ := at(filtered(t, ev), "payload.failed_jobs").(string)
+	if !strings.HasPrefix(got, "unit0, unit1, ") || !strings.HasSuffix(got, "unit19 and 1 more") {
+		t.Errorf("failed_jobs = %q", got)
+	}
+	ev = normalise(t, edited(t, "pipeline", func(v map[string]any) { v["builds"] = []any{} }))
+	if got := at(filtered(t, ev), "payload.failed_jobs"); got != nil {
+		t.Errorf("failed_jobs = %v without a failed job", got)
 	}
 }
 

@@ -81,6 +81,7 @@ func (f *fx) update(s *Subscription, in SubscriptionUpdate) {
 	f.t.Helper()
 	cur, err := f.svc.GetSubscription(f.ctx, s.SpaceID, s.ID)
 	must(f.t, err)
+	in.ConfidentialAuthority = func() error { return nil } // as an installation administrator, for one that has it on
 	_, err = f.svc.UpdateSubscription(f.ctx, admin, s.SpaceID, s.ID, cur.Version, in)
 	must(f.t, err)
 }

@@ -8,6 +8,14 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **GitLab webhook sources can be managed (ADR-0129, security-relevant).** Installation administrators create, change,
+  enable, disable, rotate and delete them and grant spaces their projects, over the new API under `/webhook-sources`
+  (step-up for every write) and with `spaceman event webhook`. A space reads the sources it may use under
+  `/spaces/{space_id}/webhook-sources`, without hook IDs. Subscriptions gain `include_confidential`, which only an
+  installation administrator turns on (publishing a template holds such a following subscription at its version, and a
+  space's own list of recent events leaves confidential ones out), and the nine GitLab templates are now seeded. Administrators
+  get each source's full URL where `webhooks.public_base_url` is set. Secrets are shown once. Refused
+  requests are summed up in the audit log. No part has been tried against a live GitLab.
 - **Central cleans up after GitLab webhooks and reports on them (ADR-0129).** Hourly it deletes event bodies nobody waits
   for, message records older than 30 days or over 100,000 per source, expired secrets, and old or excess quarantine
   entries of webhook subscriptions (30 days; 100 and 16 MiB per subscription, 1,000 and 64 MiB per space), and once a day
@@ -51,16 +59,17 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Changed
 
-- **Central has an endpoint for GitLab webhooks, which nothing can use yet (ADR-0129, planned, security-relevant).**
-  `POST /webhooks/gitlab/<id>` on the main host answers 404 to every request, because no webhook source can be created. The
-  Mini App host answers 404 as well. New setting `webhooks.public_base_url` (environment
+- **Central has an endpoint for GitLab webhooks (ADR-0129, security-relevant).**
+  `POST /webhooks/gitlab/<id>` on the main host answers 404 unless the ID is an enabled webhook source's and the request
+  verifies. The Mini App host always answers 404. New setting `webhooks.public_base_url` (environment
   `SPACEMAN_WEBHOOKS_PUBLIC_BASE_URL`), for a public address other than `public_url`, and new metric
-  `spaceman_webhook_requests_total`. Leave the path behind the sign-in of your proxy for now.
-- **Central delivers stored GitLab webhook events to subscriptions (ADR-0129, planned, security-relevant).** Nothing uses it
-  yet, because no webhook source can be created. A space gets an event only while a grant covers the event's project, and
-  confidential events only where the subscription includes them. Pulse subscriptions work as before.
-- **Migrations 0086 and 0087 prepare central's database for GitLab webhooks (ADR-0129, planned).** Existing event
-  connections and subscriptions stay as they are, and nothing uses the new tables yet. Central migrates at its
+  `spaceman_webhook_requests_total`. Your proxy must let that path, and only it, through without sign-in before GitLab
+  can reach it.
+- **Central delivers GitLab webhook events to subscriptions (ADR-0129, security-relevant).** A space gets an event only
+  while a grant covers the event's project (or the source is its own), and confidential events only where the subscription
+  includes them. Pulse subscriptions work as before.
+- **Migrations 0086 and 0087 prepare central's database for GitLab webhooks (ADR-0129).** Existing event
+  connections and subscriptions stay as they are. Central migrates at its
   first start and writes the usual snapshot before.
 - **An ended instance's folder that only a scheduled dream still holds keeps just its transcripts (ADR-0126).** A dream
   reads a limited amount per run, newest first, so in a busy space thousands of folders were kept whole for up to
