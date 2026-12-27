@@ -115,7 +115,8 @@ func TestInquiryRunsMigrationKeepsData(t *testing.T) {
 	}
 }
 
-// Every launch looks for an inquiry run with its instance or session, so the look must not read the other runs.
+// Every launch looks for an inquiry run with its instance or session, so the look must not read the
+// other runs, nor every inquiry run there has been.
 func TestInquiryRunLookupUsesItsIndex(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -124,9 +125,11 @@ func TestInquiryRunLookupUsesItsIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	plan := queryPlan(ctx, t, s, "SELECT 1 FROM runs WHERE kind = 'inquiry' AND (instance_id = CAST('ins_a' AS TEXT) COLLATE NOCASE OR session_id <> '' AND session_id = CAST('s' AS TEXT) COLLATE NOCASE)")
-	if !strings.Contains(plan, "USING COVERING INDEX ix_runs_inquiry") {
-		t.Fatalf("plan reads other runs:\n%s", plan)
+	for column, index := range map[string]string{"instance_id": "ix_runs_inquiry_instance", "session_id": "ix_runs_inquiry_session"} {
+		plan := queryPlan(ctx, t, s, "SELECT 1 FROM runs WHERE kind = 'inquiry' AND "+column+" = CAST('a' AS TEXT) COLLATE NOCASE")
+		if !strings.Contains(plan, index+" ("+column+"=?)") {
+			t.Errorf("plan reads more than the run looked for:\n%s", plan)
+		}
 	}
 }
 

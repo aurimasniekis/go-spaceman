@@ -145,6 +145,9 @@ func Add[T any](r *Registry, name, description string, kinds []string, readOnly 
 				dec := json.NewDecoder(bytes.NewReader(args))
 				dec.DisallowUnknownFields()
 				if err := dec.Decode(&in); err != nil {
+					if p.Kind == KindInquiry { // the error repeats what the model wrote
+						return nil, apperr.New(apperr.CodeInvalid, "invalid arguments for %s", name)
+					}
 					return nil, apperr.New(apperr.CodeInvalid, "invalid arguments for %s: %v", name, err)
 				}
 			}

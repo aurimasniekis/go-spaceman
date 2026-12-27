@@ -48,6 +48,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/human"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/inbox"
+	"github.com/aurimasniekis/go-spaceman/internal/inquiries"
 	"github.com/aurimasniekis/go-spaceman/internal/instanceprune"
 	"github.com/aurimasniekis/go-spaceman/internal/kb"
 	"github.com/aurimasniekis/go-spaceman/internal/keyring"
@@ -145,6 +146,8 @@ type Central struct {
 	KB *kb.Service
 	// Dreams runs the dreamer (ADR-0027).
 	Dreams *dream.Service
+	// Inquiries answers read-only questions from outside (ADR-0130).
+	Inquiries *inquiries.Service
 	// Usage keeps runs' usage and native transcripts (ADR-0028).
 	Usage *usage.Service
 	// Catalog holds prompts, harness profiles, role templates and space roles (SM-PROMPT-*).
@@ -387,6 +390,9 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 			if c.Supervisor != nil {
 				c.Supervisor.OnRunEnded(runID)
 			}
+			if c.Inquiries != nil {
+				c.Inquiries.Kick()
+			}
 			if c.Human != nil {
 				c.Human.Kick() // route responses the run had not acknowledged (SM-HUM-009)
 			}
@@ -422,6 +428,9 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 			}
 			if state == "active" && c.Notifier != nil {
 				c.Notifier.Kick() // work that waited while paused starts control now, not at the next slow sweep (ADR-0056)
+			}
+			if state == "active" && c.Inquiries != nil {
+				c.Inquiries.Kick() // inquiries that waited while paused
 			}
 		},
 		OnRunIdle: func(runID string) {
@@ -537,7 +546,19 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 		if run.Launch.AccountRef == "" {
 			return nil, nil
 		}
-		env, err := c.Accounts.SecretEnv(ctx, run.SpaceID, run.Harness, run.Launch.AccountRef)
+		var env map[string]string
+		var err error
+		if run.Kind == proto.KindInquiry {
+			// Its account is not bound to the space: it is the one the inquiry was started on, while that is running.
+			var id string
+			if id, err = c.Inquiries.RunAccount(ctx, run.ID); err == nil && id != run.Launch.AccountRef {
+				err = accounts.ErrUnavailable
+			} else if err == nil {
+				env, err = c.Accounts.InquirySecretEnv(ctx, run.Harness, id)
+			}
+		} else {
+			env, err = c.Accounts.SecretEnv(ctx, run.SpaceID, run.Harness, run.Launch.AccountRef)
+		}
 		if errors.Is(err, accounts.ErrUnavailable) {
 			return nil, fmt.Errorf("%w: account %s was deleted, disabled or unbound after the launch", fleet.ErrCredentialsUnavailable, run.Launch.AccountRef)
 		}
@@ -646,7 +667,17 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 	c.Worktrees = worktrees.New(st, c.Audit, c.Fleet, c.Repos, c.Queue, o.Clock, obs.Component(log, "worktrees"))
 	c.Worktrees.Control = c.Messages
 	c.Fleet.Hub().WorktreeRemoved = c.Worktrees.OnRemoved
-	c.Fleet.Hub().OnConnected = c.Repos.OnNodeConnected
+	launcher := inquiries.FleetLauncher{Fleet: c.Fleet, RecordingMaxBytes: func(ctx context.Context, spaceID string) int64 {
+		return c.Limits.Value(ctx, nil, spaceID, limits.RecordingQuota)
+	}}
+	c.Inquiries = inquiries.New(st, c.Audit, o.Clock, inquiries.Options{Launcher: launcher, Gate: inquiries.ConfirmedAccount, Scan: inquiries.NewScan(st),
+		Noticed: c.Human.Kick, Log: obs.Component(log, "inquiries")})
+	c.Fleet.Hub().InquiryCall = c.Inquiries.NodeCall
+	c.Repos.StopInquiryRun = launcher.Stop
+	c.Fleet.Hub().OnConnected = func(ctx context.Context, nodeID string) {
+		c.Repos.OnNodeConnected(ctx, nodeID)
+		c.Inquiries.Kick() // runs it may have ended or started meanwhile, and inquiries that waited for it
+	}
 	c.XSpace = xspace.New(st, c.Audit, c.Changes, c.Inbox, c.Queue, c.KB, o.Clock, obs.Component(log, "xspace"))
 	c.XSpace.Outbox = c.Outbox
 	c.XSpace.Notified = c.Notifier.Kick
@@ -717,7 +748,7 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 	}
 	c.Gateway.Gate = c.Approvals
 	c.Tools = agenttools.New(agenttools.Deps{Inbox: c.Inbox, Queue: c.Queue, Attachments: c.Attachments, Human: c.Human, EventWaits: c.EventWaits,
-		Extra: []func(*agenttools.Registry){messages.Tools(c.Messages), control.Tools(c.Fleet, c.Queue, c.Catalog), memory.Tools(c.Memory, c.Dreams.MemoryRolesOfRun), kb.Tools(c.KB), repos.Tools(c.Repos), worktrees.Tools(c.Worktrees), dream.Tools(c.Dreams), xspace.Tools(c.XSpace)}, Upstream: c.Gateway, Gate: c.Approvals})
+		Extra: []func(*agenttools.Registry){messages.Tools(c.Messages), control.Tools(c.Fleet, c.Queue, c.Catalog), memory.Tools(c.Memory, c.Dreams.MemoryRolesOfRun), kb.Tools(c.KB), repos.Tools(c.Repos), worktrees.Tools(c.Worktrees), dream.Tools(c.Dreams), xspace.Tools(c.XSpace), inquiries.Tools(c.Inquiries)}, Upstream: c.Gateway, Gate: c.Approvals})
 	// Every agent tool call counts as its run's activity for the control watchdog (ADR-0099).
 	c.Fleet.Hub().Tools = c.Watchdog.Tools(c.Limits.ToolCalls(c.Tools.Dispatch))
 	c.Fleet.Hub().Stage = c.Tools.Stage // the bytes of agent uploads (ADR-0109)
@@ -1105,6 +1136,8 @@ func (c *Central) Serve(ctx context.Context) error {
 	go c.KB.Run(ctx)
 	c.Repos.Bind(ctx)
 	go c.Dreams.Run(ctx)
+	// Inquiries: queued ones start, ends are taken into account, and runs nobody waits for are stopped (ADR-0130).
+	go c.Inquiries.Run(ctx)
 	c.Supervisor.Bind(ctx)
 	// Notices deferred while a space was paused that a resume did not get to send before central stopped (SM-EVT-014).
 	go c.Supervisor.FlushDeferred(ctx)

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -204,6 +205,29 @@ func TestManagedInquiryVersion(t *testing.T) {
 		t.Errorf("run %s, version %q: %s", row.State, row.Bin.Version, row.Error)
 	}
 
+	// The version is held and checked after the repositories came, however long they took: one that is gone by then is
+	// waited for again.
+	gone := false
+	a.pinSources = func(context.Context, string, string) error {
+		gone = true
+		time.Sleep(2 * a.o.Claude.DownloadTimeout)
+		cached := filepath.Join(m.Dir(), "2.1.358")
+		if err := os.Chmod(cached, 0o700); err != nil { //nolint:gosec // a cached version is read-only
+			t.Error(err)
+		}
+		if err := os.RemoveAll(cached); err != nil {
+			t.Error(err)
+		}
+		return nil
+	}
+	limit := a.o.Claude.DownloadTimeout
+	a.o.Claude.DownloadTimeout = 3 * time.Second
+	launchInquiry(a, "run_slowfetch", inquiryPayload())
+	if row := getRun(t, a, "run_slowfetch"); !gone || row.State != proto.RunRunning || row.Bin.Version != "2.1.358" {
+		t.Errorf("after a slow fetch: run %s, version %q: %s", row.State, row.Bin.Version, row.Error)
+	}
+	a.o.Claude.DownloadTimeout, a.pinSources = limit, pinned
+
 	// What is planted while the launch goes on is seen before the program starts.
 	for what, plant := range map[string]func(root string) error{
 		"remote-settings.json in the configuration folder": func(r string) error {
@@ -230,6 +254,32 @@ func TestManagedInquiryVersion(t *testing.T) {
 		_ = os.RemoveAll(filepath.Join(dir, "inquiries"))
 		launchInquiry(a, id, inquiryPayload())
 		refusedInquiry(t, what, a, f, dir, id, errInquiryLock)
+	}
+}
+
+// SM-INQ-007: on a node that doesn't manage Claude Code too, the program is looked at after the repositories came: one that was
+// replaced during the fetch is not started.
+func TestInquiryProgramReplacedDuringTheFetch(t *testing.T) {
+	for _, pin := range []string{"", "2.1.358"} {
+		a, f, dir := inquiryAgent(t, "2.1.358", nil)
+		a.pinSources = func(context.Context, string, string) error {
+			return os.WriteFile(filepath.Join(dir, "claude-bin"), []byte("#!/bin/sh\necho '2.1.900 (Claude Code)'\n"), 0o700) //nolint:gosec // a program
+		}
+		p := inquiryPayload()
+		p.HarnessVersion = pin
+		launchInquiry(a, inqRun, p)
+		refusedInquiry(t, "replaced, pin "+pin, a, f, dir, inqRun, errInquiryVersion)
+
+		// Another confirmed version is recorded as what it is.
+		a, _, dir = inquiryAgent(t, "2.1.358", nil)
+		a.pinSources = func(context.Context, string, string) error {
+			return os.WriteFile(filepath.Join(dir, "claude-bin"), []byte("#!/bin/sh\necho '2.1.317 (Claude Code)'\n"), 0o700) //nolint:gosec // a program
+		}
+		launchInquiry(a, inqRun, p)
+		row := getRun(t, a, inqRun)
+		if pin == "" && (row.State != proto.RunRunning || row.Bin.Version != "2.1.317") || pin != "" && row.State != proto.RunFailed {
+			t.Errorf("pin %q: run %s with version %q", pin, row.State, row.Bin.Version)
+		}
 	}
 }
 
@@ -323,7 +373,7 @@ func TestInquiryLockNotEstablished(t *testing.T) {
 	}
 }
 
-// SM-INQ-006: what changes while the launch waits for its repositories is seen right before the start.
+// SM-INQ-006: what changes after the launch wrote it is seen right before the start.
 func TestInquiryChangedBeforeStart(t *testing.T) {
 	// linked replaces the file at path by a link to a file with the same content.
 	linked := func(path string) error {
@@ -354,11 +404,10 @@ func TestInquiryChangedBeforeStart(t *testing.T) {
 		"a repository around the data folder": func(dir, _ string) error { return os.Mkdir(filepath.Join(dir, ".git"), 0o700) },
 	} {
 		a, f, dir := inquiryAgent(t, "2.1.358", nil)
-		a.pinSources = func(context.Context, string, string) error {
+		a.beforeLastCheck = func() {
 			if err := change(dir, a.inquiryRoot(inqRun)); err != nil {
 				t.Errorf("%s: %v", what, err)
 			}
-			return nil
 		}
 		launchInquiry(a, inqRun, inquiryPayload())
 		refusedInquiry(t, what, a, f, dir, inqRun, errInquiryLock)
@@ -671,7 +720,21 @@ func TestInquiryBridgeTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	socket := shortSocket(t)
-	scriptedAgent(t, socket, func(int) *bridgeResponse { return &bridgeResponse{OK: true, Result: catalog} })
+	var refusal atomic.Pointer[string]
+	var silent atomic.Bool
+	got := scriptedAgent(t, socket, func(int) *bridgeResponse {
+		if silent.Load() {
+			return nil
+		}
+		if said := refusal.Load(); said != nil {
+			return &bridgeResponse{Error: *said}
+		}
+		return &bridgeResponse{OK: true, Result: catalog}
+	})
+	go func() {
+		for range got { //nolint:revive // only drained
+		}
+	}()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cr, sw := io.Pipe()
@@ -693,5 +756,39 @@ func TestInquiryBridgeTools(t *testing.T) {
 	slices.Sort(tools)
 	if !slices.Equal(tools, proto.InquiryTools()) {
 		t.Errorf("tools %v, want %v", tools, proto.InquiryTools())
+	}
+
+	// SM-INQ-013: a refusal is one of the fixed texts, whoever refuses.
+	call := func(tool string) string {
+		t.Helper()
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: map[string]any{"x": 1}})
+		if err != nil {
+			return err.Error()
+		}
+		if !res.IsError {
+			t.Errorf("%s is not refused", tool)
+		}
+		return res.Content[0].(*mcp.TextContent).Text
+	}
+	for _, tool := range proto.InquiryTools() {
+		for _, said := range append(proto.InquiryRefusals(), "said: x", "invalid arguments for "+tool+": json: unknown field \"said\"", "") {
+			refusal.Store(&said)
+			want := said
+			if !slices.Contains(proto.InquiryRefusals(), said) {
+				want = proto.InquiryRefused
+			}
+			if got := call(tool); got != want {
+				t.Errorf("%s refused with %q is told %q", tool, said, got)
+			}
+		}
+	}
+	if got := call("said"); got == "" || strings.Contains(got, "said") {
+		t.Errorf("an unknown tool: %s", got)
+	}
+	silent.Store(true) // the bridge's own error: the agent goes away before it answers
+	for _, tool := range proto.InquiryTools() {
+		if got := call(tool); got != proto.InquiryRefused {
+			t.Errorf("%s without an answer is told %q", tool, got)
+		}
 	}
 }

@@ -53,22 +53,26 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   256 bytes, an empty value is no filter) and `spaceman inbox list` takes `--correlation-id`. It combines with status
   and paging and narrows the counts too; a token with `inbox:read_own` searches only the items it filed.
 - **Groundwork for read-only inquiries (security-relevant, ADR-0130).** Runs can have the kind `inquiry`, which nothing
-  starts yet. Such a run may use six tools and nothing else, takes no messages, input or terminal takeover, and its
+  but central starts. Such a run may use six tools and nothing else, takes no messages, input or terminal takeover, and its
   transcript, recording and terminal open only in a web session with the new permission `inquiry:review` (operators and
   admins). Nothing else resumes its conversation or instance. No new role can be named `inquiry`; a role that has the name
   keeps working. Central's migration 0089 rebuilds the table of runs and is forward-only. It runs before central serves
   and copies every run: about a second at the size most installations have, and in tests with 100,000 runs 12 seconds on a
   normally loaded machine and 127 seconds on a heavily loaded one. It needs free disk space for a copy of the table, and
   central refuses to start the migration, with nothing changed, when there is too little. **Before you roll back:**
-  central also applies 0090 and each node's journal applies 0013, both forward-only. An older central refuses a database
-  at 90 and an older agent does not start on a journal at 13, also when only the node is rolled back. Restore the
+  central also applies 0090 and 0095 and each node's journal applies 0013, all forward-only. An older central refuses a database
+  at 95 and an older agent does not start on a journal at 13, also when only the node is rolled back. Restore the
   snapshot written before the upgrade: central's `pre-migrate-*.db`, and the agent's in
   `<data_dir>/journal/backups/` ([Upgrade and rollback](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/upgrade.md)). Nodes have the locked launch such
   runs need (node protocol 1.22): Claude Code 2.1.317 or 2.1.358 without built-in tools, with fixed settings, its own
   folders and an exact environment. They also have the tools with which such a run lists, reads and searches a space's
   allowed repositories: at one commit, fetched before its program starts, within the level and the denied paths, with
-  likely secrets masked and every read recorded by central first. Nothing starts such a run yet, and none of it was tried
-  with a real account.
+  likely secrets masked and every read recorded by central first. None of it was tried with a real account.
+- **Central can run read-only inquiries, which nobody can ask yet (security-relevant, ADR-0130).** It starts them, limits
+  them, takes only answers without images, HTML and unlisted links, holds an answer that shows a likely secret, address,
+  internal name or path, and blocks an account whose organisation has settings of its own. There is no API or page for
+  it: nobody can ask, turn inquiries on or confirm the account they need. The role name `inquiry` can't be given an
+  account pool any more, unless the space has such a role. Migration 0095 adds a table, three columns and indexes.
 
 ### Changed
 

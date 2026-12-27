@@ -50,6 +50,9 @@ type ClaudeInquiry struct {
 // reInquiryModel is reModel without a leading "-" or other sign.
 var reInquiryModel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,127}$`)
 
+// ClaudeInquiryModelOK reports whether an inquiry can be launched with a model of this name.
+func ClaudeInquiryModelOK(m string) bool { return reInquiryModel.MatchString(m) }
+
 func (c ClaudeInquiry) check() error {
 	for _, p := range []string{c.AgentBinary, c.BridgeSocket, c.RunDir, c.Binary, c.ConfigDir, c.WorkDir, c.HomeDir} {
 		if !filepath.IsAbs(p) {

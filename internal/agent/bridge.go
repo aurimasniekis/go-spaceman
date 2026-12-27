@@ -291,6 +291,17 @@ func mcpBridge(ctx context.Context, in io.Reader, out io.Writer, run, socket str
 	s := mcp.NewServer(&mcp.Implementation{Name: "spaceman", Version: buildinfo.Get().Version}, nil)
 	if !inquiry {
 		addNodeTools(s, call)
+	} else {
+		// The SDK's own refusals, as of a tool that isn't there, repeat what was asked for.
+		s.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+			return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+				res, err := next(ctx, method, req)
+				if err != nil && method == "tools/call" {
+					err = errors.New(proto.InquiryRefused)
+				}
+				return res, err
+			}
+		})
 	}
 	// The catalog is read before the harness's MCP handshake is answered, which it does not wait long for, so this call
 	// does not wait for a restarting agent beyond fetchCatalog's own brief retries.
@@ -311,7 +322,11 @@ func mcpBridge(ctx context.Context, in io.Reader, out io.Writer, run, socket str
 				raw, err := call(ctx, name, args)
 				if err != nil {
 					// Tool errors go to the model as results it can read and act on, not as protocol failures.
-					return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}, nil //nolint:nilerr // reported in the result
+					msg := err.Error()
+					if inquiry { // whatever central, the node or this process says
+						msg = proto.InquiryRefusal(msg)
+					}
+					return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: msg}}}, nil //nolint:nilerr // reported in the result
 				}
 				if upstream {
 					// An external server's result, relayed by central's gateway: passed through as the upstream sent it.

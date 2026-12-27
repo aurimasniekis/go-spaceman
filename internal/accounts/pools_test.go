@@ -169,6 +169,26 @@ func name(ids map[string]string, id string) string {
 	return id
 }
 
+// SM-INQ-018: the account for inquiries isn't chosen as a role's pool. A role that had the name before keeps its own.
+func TestInquiryPoolIsReserved(t *testing.T) {
+	f := newFx(t)
+	a := f.add("a", "claude_oauth_token", "ta")
+	_, err := f.svc.SetBindings(f.ctx, admin, "spc_a", []Binding{{AccountID: a.ID, Default: true}})
+	must(t, err)
+	if _, err := f.svc.SetRolePool(f.ctx, admin, "spc_a", "inquiry", []PoolEntry{{AccountID: a.ID}}, 0); apperr.CodeOf(err) != apperr.CodeInvalid {
+		t.Fatalf("a pool named inquiry: %v", err)
+	}
+	_, err = f.svc.SetRolePool(f.ctx, admin, "spc_a", "inquiry", nil, 0)
+	must(t, err)
+	must(t, f.s.W().TxNamed(f.ctx, "seed", func(tx *store.Tx) error {
+		_, err := tx.SQL.ExecContext(f.ctx, "INSERT INTO role_templates (id, slug, name, kind, created_at, created_by, updated_at) VALUES ('rtp_i', 'i', 'I', 'worker', 0, 't', 0); "+
+			"INSERT INTO space_roles (space_id, name, template_id, created_at, created_by, updated_at) VALUES ('spc_a', 'inquiry', 'rtp_i', 0, 't', 0)")
+		return err
+	}))
+	_, err = f.svc.SetRolePool(f.ctx, admin, "spc_a", "inquiry", []PoolEntry{{AccountID: a.ID}}, 0)
+	must(t, err)
+}
+
 // A role pool only holds accounts bound to the space, unbinding drops them, and writes honour If-Match.
 func TestRolePoolWrites(t *testing.T) {
 	f := newFx(t)

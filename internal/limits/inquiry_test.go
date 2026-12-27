@@ -1,8 +1,11 @@
 package limits
 
 import (
+	"context"
+	"encoding/json"
 	"testing"
 
+	"github.com/aurimasniekis/go-spaceman/internal/fleet"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 )
 
@@ -28,5 +31,24 @@ func TestInquiryRunsStayOutOfSlotsAndBudget(t *testing.T) {
 	}
 	if err := f.admit("spc_a", proto.KindInquiry); err != nil {
 		t.Fatalf("an inquiry in a space over its limits: %v", err)
+	}
+}
+
+// SM-INQ-017: the space's limit of tool calls per run is not an inquiry's: its reads have their own.
+func TestToolCallsOfInquiriesAreNotLimitedHere(t *testing.T) {
+	f := newFx(t)
+	_, err := f.svc.Set(f.ctx, admin, "spc_a", 0, Input{Values: map[string]int64{ToolCallsPerRun: 1}})
+	must(t, err)
+	call := f.svc.ToolCalls(func(context.Context, *fleet.RunPrincipal, string, json.RawMessage) (json.RawMessage, error) {
+		return nil, nil
+	})
+	for kind, want := range map[string]bool{proto.KindInquiry: true, "worker": false} {
+		p := &fleet.RunPrincipal{RunID: f.run("spc_a", kind), SpaceID: "spc_a", Kind: kind}
+		if _, err := call(f.ctx, p, "x", nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := call(f.ctx, p, "x", nil); (err == nil) != want {
+			t.Errorf("a second call of a run of kind %s: %v", kind, err)
+		}
 	}
 }

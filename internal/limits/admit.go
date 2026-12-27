@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
@@ -196,6 +197,32 @@ func usageTokens(source, models string) (int64, bool) {
 	return n, true
 }
 
+// InquiryTokens is what a space's inquiry runs started since then have reported: input, what was written to the prompt cache
+// and output. The cache counts here, unlike in the space's budget, because Claude Code sends nearly all that an inquiry
+// reads that way; what is read back from the cache doesn't. A run whose usage is not known counts for nothing. Inquiries
+// have their own allowance and don't count for the space's budget (ADR-0130).
+func InquiryTokens(ctx context.Context, q *db.Queries, spaceID string, since time.Time) (int64, error) {
+	rows, err := q.ListInquiryUsageSince(ctx, db.ListInquiryUsageSinceParams{SpaceID: spaceID, CreatedAt: since.UnixMicro()})
+	if err != nil {
+		return 0, err
+	}
+	var sum int64
+	for _, r := range rows {
+		n, known := usageTokens(r.Source, r.ModelsJson)
+		var ms []proto.ModelUsage
+		if !known || json.Unmarshal([]byte(r.ModelsJson), &ms) != nil {
+			continue
+		}
+		sum += n
+		for _, m := range ms {
+			if m.CacheWrite != nil {
+				sum += *m.CacheWrite
+			}
+		}
+	}
+	return sum, nil
+}
+
 func level(used, limit, warn int64) string {
 	switch {
 	case limit <= 0:
@@ -362,7 +389,9 @@ func (svc *Service) countToolCall(ctx context.Context, p *fleet.RunPrincipal) er
 		if err != nil {
 			return err
 		}
-		limit = v.Get(ToolCallsPerRun)
+		if limit = v.Get(ToolCallsPerRun); p.Kind == proto.KindInquiry {
+			limit = 0 // its reads and its time are limited by the inquiry (ADR-0130)
+		}
 		if row, err := tx.Q.GetRunToolCalls(ctx, p.RunID); err == nil {
 			calls = row.Calls
 		} else if !errors.Is(err, sql.ErrNoRows) {

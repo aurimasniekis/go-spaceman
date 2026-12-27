@@ -196,26 +196,9 @@ From the design review of ADR-0130, for the work packages that take them:
   days. Decided by INQ-3 (ADR-0130 point 17): `correlation_id` is removed, of the key only a digest is kept, and the
   request's digest is removed with the text.
 
-What INQ-3 (`internal/inquiries`) leaves to later work packages. The service is not built in central yet, and whatever is
-missing fails closed:
-- INQ-5, INQ-8: implement `Launcher`, with the run ID that `Start` gives it; map a run's end to an `Outcome`; schedule
-  queued inquiries with `Start`; put `NextDeadline` and `Expire` on the deadline timer (run time, expiry, text removal).
-- INQ-6: write `inquiry_revisions` and `inquiry_reads`, within the settings' read limits, and check each read against
-  the settings as they are then: a retried run keeps the commits pinned by the first. `seq` is unique per inquiry, so the
-  second run continues the numbering, and the reads of the first count toward the budget.
-- INQ-7: `inquiry_get` calls `RecordFetch` before it gives the question; `Record` refuses a run without it.
-- INQ-7: `Options.Scan` (without it every answer is held), the formal checks on an answer, and evidence built from the
-  recorded reads of the current run before `Record`.
-- INQ-8: stop, at start-up, on reconnect and periodically, every live run that `RunsNotAlive` lists. A lost `Stop` and
-  a central that died before making one rest on this.
-- INQ-8: pass the launcher's `Stop` to `RepositoryRemovedTx` in `internal/repos`, which passes nil until then: until
-  then only the reconciliation stops a run that the removal of its repository ended.
-- INQ-8: `RunsNotAlive` returns every past run, and rows of `inquiry_runs` are never removed: ask about the runs that
-  are alive instead.
+What INQ-3 (`internal/inquiries`) leaves to later work packages. INQ-5 to INQ-8 have
+done theirs, as ADR-0130 records; whatever is missing fails closed:
 - INQ-11: before saving a further denied path, tell the administrator how many held answers it closes.
-- INQ-8: `Options.Gate` (without it nothing can be turned on or run; it refuses with `CodePrecondition`). It is told
-  the run's account, empty where none is chosen yet, and refuses any but the confirmed one. With it the
-  account confirmation that a restore also has to ask for again; the daily token allowance, which is stored and required but not yet enforced.
 - INQ-9, INQ-11: only installation administrators call `SetSettings` and `UnblockAccount`.
 - INQ-10: `Options.OpenReview` and `CloseReview`, `ReleaseTx` in the decision's transaction, and pass the closer to
   `RestoreTx` in `internal/backup` and to `RepositoryRemovedTx` in `internal/repos`.
@@ -228,41 +211,17 @@ missing fails closed:
   API token, an agent, MCP or Telegram (SM-INQ-015). With a test.
 - INQ-4: no dream takes an inquiry run as evidence, decided by run kind on the node, also with transcript roles `*`; the
   run's configuration folder is not where other instances have theirs (SM-INQ-019). With a test.
-- INQ-5: the node sends fixed texts as the `error` of an inquiry run, never program output: the text is shown in run
-  reads, which need no `inquiry:review` (from the review of INQ-4).
-- INQ-6: set `Agent.pinSources`, which the launch calls before it starts the program. Done (from INQ-5, as are the next
-  points).
-- INQ-8: `RunEnd.Outcome` (`internal/inquiries`) maps a run's end and the stored settings check to an outcome and says when to
-  block the account: take the end only once the node has reported the check, count failed fetches in a row (three: tell
-  the installation administrator), and look at usage limits and refused accounts first, which it leaves out. The node
-  sends the check with the reports of an ended run, and again after a reconnect only until central has acknowledged that
-  end: central keeps what it got.
-- INQ-8: only accounts with a setup token can serve inquiries; say so where the account is chosen.
 - INQ-12: retention and the deletion of a space also remove `<data dir>/inquiries/<hash>` on the node, the MCP logs under
   its `home` folder included. Nothing removes these folders yet, except when a launch fails before its program starts.
-- INQ-6: limit the work of one search (files, bytes, time) and report a search that was cut short; each search masks
-  every readable file, up to 80 times per inquiry. Done: ADR-0130 point 6.
-- INQ-6: say what a line longer than the 40,000-character result limit gives. Done: ADR-0130 point 8.
-- INQ-6: say how the operator lists paths (exact, folder, pattern); listing a folder opens the configuration files in it.
-  Done: ADR-0130 point 7.
-- INQ-7: evidence is built from the read numbers (`inquiry_reads.seq`) the tool results name; a read without a path can't
-  be cited. The scanner takes the classes `internal/secrets` finds.
-- INQ-8: set the hub's `InquiryCall` to the service's `NodeCall`; without it every read is refused.
 - INQ-11: say, before saving, that a repository without a URL (clone policy manual) can't be read by inquiries, and show
   how paths are written (ADR-0130 point 7).
-- INQ-7: links in an answer are `https` only; no `spaceman://` references.
-- INQ-7: say which formal errors the model hears before a result is recorded (too long, image, HTML, link host).
-- INQ-7: the scanner reuses INQ-6's secret patterns and writes no second set.
-- INQ-8: the space's `max_tool_calls_per_run` doesn't count for inquiry runs; only their own limit applies (decided
-  2026-12-27). Until then a low value would end an inquiry below its 80 reads.
-- INQ-8: the look-up for an inquiry run at every launch reads all of `ix_runs_inquiry` (about 9 ms with 50,000 inquiry
-  runs); revisit it if inquiry runs are kept without limit.
-- INQ-8, INQ-10: end-to-end attack tests: a search oracle, a key read from its second line, an encoded answer, forced
-  holds.
+- INQ-10: end-to-end attack test of forced holds. The others are `TestInquiryAttack` (INQ-8) and `TestScan` (INQ-7).
 - INQ-9: say whether an asker can list its inquiries; if so, its own only, without text after 30 days.
 - INQ-9: say which roles hold `inquiry:ask` and `inquiry:read_own`; a scoped token carries only what its role holds.
 - INQ-12: the operator page says that backups keep inquiry text beyond 30 days, and that the scan stops accidents, not
   someone who tries.
+- Open from INQ-8: whether one retry (`CLAUDE_CODE_MAX_RETRIES=1`) is enough for real runs is known only after the checks of
+  K-20.
 
 | WP | Scope | Requirements | Status |
 |---|---|---|---|
@@ -271,9 +230,9 @@ missing fails closed:
 | INQ-3 | Data model and inquiry service | SM-INQ-001, SM-INQ-003, SM-INQ-017 | implemented and tested (simulated): storage and service with a fake launcher; nothing runs or exposes it yet |
 | INQ-4 | Run kind `inquiry`, closed by default, its transcript, recording, terminal and dreams included (hard) | SM-INQ-004, SM-INQ-005, SM-INQ-015, SM-INQ-019 | implemented |
 | INQ-5 | Locked launch on the node and the log check (hard) | SM-INQ-006, SM-INQ-007, SM-INQ-009, SM-INQ-019 | implemented and tested (simulated: fake runner, stub programs); nothing checked with a real account (K-20) |
-| INQ-6 | Repository read tools, path policy, masking on the node and read records (hard) | SM-INQ-010…014 | implemented and tested (simulated): the tools on the node, fetched and pinned by the locked launch, and the records in central; central doesn't answer the node and starts no inquiry until INQ-8 |
-| INQ-7 | Question, answer and decline tools, scanner | SM-INQ-008, SM-INQ-012…014, SM-INQ-016 | todo |
-| INQ-8 | Scheduler, limits, account, recovery, the gate | SM-INQ-008, SM-INQ-009, SM-INQ-017, SM-INQ-018, SM-INQ-021, SM-INQ-024 | todo |
+| INQ-6 | Repository read tools, path policy, masking on the node and read records (hard) | SM-INQ-010…014 | implemented and tested (simulated): the tools on the node, fetched and pinned by the locked launch, and the records in central |
+| INQ-7 | Question, answer and decline tools, scanner | SM-INQ-008, SM-INQ-012…014, SM-INQ-016 | implemented and tested (simulated) |
+| INQ-8 | Scheduler, limits, account, recovery, the gate | SM-INQ-008, SM-INQ-009, SM-INQ-017, SM-INQ-018, SM-INQ-021, SM-INQ-024 | implemented and tested (simulated): central runs inquiries, but nobody can ask one, turn them on or confirm an account until INQ-9; nothing checked with a real account (K-20) |
 | INQ-9 | Public API and permissions | SM-INQ-001, SM-INQ-002, SM-INQ-016, SM-INQ-023 | todo |
 | INQ-10 | Review by a person: the operation, the human action and the review view of the inquiry page | SM-INQ-015, SM-INQ-023 | todo |
 | INQ-11 | Web UI | SM-INQ-022 | todo |
