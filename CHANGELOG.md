@@ -32,6 +32,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   (`spaceman.inbox.item_status_changed.v1`) once for every change of an item's status, with the item's and space's IDs,
   the old and new status, its link, version and correlation ID, so an integration no longer has to poll for it. It never
   carries the title, body or status reason.
+- **Filter the inbox by correlation ID.** `GET /spaces/{space_id}/inbox` takes `correlation_id` (exact match, at most
+  256 bytes, an empty value is no filter) and `spaceman inbox list` takes `--correlation-id`. It combines with status
+  and paging and narrows the counts too; a token with `inbox:read_own` searches only the items it filed.
 
 ### Changed
 

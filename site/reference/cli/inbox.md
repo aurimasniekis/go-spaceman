@@ -69,6 +69,7 @@ API: `list-inbox` ([HTTP API](../api)).
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--all` | bool |  | follow next_cursor and print every page |
+| `--correlation-id` | string |  | only items with exactly this correlation ID; counts follow it (empty: no filter) |
 | `--cursor` | string |  | continue from a previous page's next_cursor |
 | `--limit` | integer |  | maximum number of items |
 | `--space` | string |  | space ID or slug (env SPACEMAN_SPACE) |

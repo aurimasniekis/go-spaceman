@@ -2936,7 +2936,7 @@ export interface paths {
         };
         /**
          * List a space's inbox
-         * @description Newest first. Bodies are untrusted content. An API token with inbox:read_own instead of inbox:read gets only the items it filed, and counts of those.
+         * @description Newest first. Bodies are untrusted content. correlation_id narrows the items and the counts; status narrows only the items. An API token with inbox:read_own instead of inbox:read gets only the items it filed, and counts of those.
          */
         get: operations["list-inbox"];
         put?: never;
@@ -21665,6 +21665,8 @@ export interface operations {
         parameters: {
             query?: {
                 status?: "new" | "in_progress" | "deferred" | "rejected" | "done";
+                /** @description Only items with exactly this correlation ID, at most 256 bytes. Empty: no filter. Also narrows counts. */
+                correlation_id?: string;
                 cursor?: string;
                 limit?: number;
             };

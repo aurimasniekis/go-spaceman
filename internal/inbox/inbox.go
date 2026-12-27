@@ -374,22 +374,39 @@ type Page struct {
 	NextCursor string  `json:"next_cursor,omitempty"`
 }
 
-// List returns a page of a space's inbox, optionally filtered by status.
-func (svc *Service) List(ctx context.Context, spaceID, status, cursor string, limit int) (*Page, error) {
-	return svc.list(ctx, spaceID, nil, status, cursor, limit)
+// Filter narrows a list of items. An empty field does not narrow it.
+type Filter struct {
+	Status string
+	// CorrelationID matches an item's correlation ID exactly; at most MaxDedupKey bytes, as on create.
+	CorrelationID string
 }
 
-// ListFiled returns a page of the items of a space's inbox that f filed (ADR-0117), optionally filtered by status.
-func (svc *Service) ListFiled(ctx context.Context, spaceID string, f Filer, status, cursor string, limit int) (*Page, error) {
-	return svc.list(ctx, spaceID, &f, status, cursor, limit)
+func validCorrelationFilter(correlationID string) error {
+	if len(correlationID) > MaxDedupKey {
+		return apperr.New(apperr.CodeInvalid, "correlation_id is at most 256 bytes")
+	}
+	return nil
 }
 
-func (svc *Service) list(ctx context.Context, spaceID string, f *Filer, status, cursor string, limit int) (*Page, error) {
+// List returns a page of a space's inbox, newest first.
+func (svc *Service) List(ctx context.Context, spaceID string, flt Filter, cursor string, limit int) (*Page, error) {
+	return svc.list(ctx, spaceID, nil, flt, cursor, limit)
+}
+
+// ListFiled returns a page of the items of a space's inbox that f filed (ADR-0117).
+func (svc *Service) ListFiled(ctx context.Context, spaceID string, f Filer, flt Filter, cursor string, limit int) (*Page, error) {
+	return svc.list(ctx, spaceID, &f, flt, cursor, limit)
+}
+
+func (svc *Service) list(ctx context.Context, spaceID string, f *Filer, flt Filter, cursor string, limit int) (*Page, error) {
 	if f != nil && !f.valid() {
 		return nil, errNotFound
 	}
-	if status != "" && !statuses[status] {
-		return nil, apperr.New(apperr.CodeInvalid, "unknown status %q", status)
+	if flt.Status != "" && !statuses[flt.Status] {
+		return nil, apperr.New(apperr.CodeInvalid, "unknown status %q", flt.Status)
+	}
+	if err := validCorrelationFilter(flt.CorrelationID); err != nil {
+		return nil, err
 	}
 	if limit <= 0 || limit > 200 {
 		limit = 50
@@ -409,12 +426,19 @@ func (svc *Service) list(ctx context.Context, spaceID string, f *Filer, status, 
 	}
 	var rows []db.InboxItem
 	var err error
-	if f == nil {
-		rows, err = svc.s.R().ListInboxItems(ctx, db.ListInboxItemsParams{SpaceID: spaceID, Status: status, BeforeAt: beforeAt, BeforeID: beforeID,
-			Lim: int64(limit + 1)})
-	} else {
+	lim := int64(limit + 1)
+	switch {
+	case f == nil && flt.CorrelationID == "":
+		rows, err = svc.s.R().ListInboxItems(ctx, db.ListInboxItemsParams{SpaceID: spaceID, Status: flt.Status, BeforeAt: beforeAt, BeforeID: beforeID, Lim: lim})
+	case f == nil:
+		rows, err = svc.s.R().ListInboxItemsCorrelated(ctx, db.ListInboxItemsCorrelatedParams{SpaceID: spaceID, CorrelationID: flt.CorrelationID,
+			Status: flt.Status, BeforeAt: beforeAt, BeforeID: beforeID, Lim: lim})
+	case flt.CorrelationID == "":
 		rows, err = svc.s.R().ListOwnInboxItems(ctx, db.ListOwnInboxItemsParams{SpaceID: spaceID, UserID: f.UserID, TokenID: f.TokenID,
-			Status: status, BeforeAt: beforeAt, BeforeID: beforeID, Lim: int64(limit + 1)})
+			Status: flt.Status, BeforeAt: beforeAt, BeforeID: beforeID, Lim: lim})
+	default:
+		rows, err = svc.s.R().ListOwnInboxItemsCorrelated(ctx, db.ListOwnInboxItemsCorrelatedParams{SpaceID: spaceID, UserID: f.UserID, TokenID: f.TokenID,
+			CorrelationID: flt.CorrelationID, Status: flt.Status, BeforeAt: beforeAt, BeforeID: beforeID, Lim: lim})
 	}
 	if err != nil {
 		return nil, err
@@ -431,33 +455,64 @@ func (svc *Service) list(ctx context.Context, spaceID string, f *Filer, status, 
 	return p, nil
 }
 
-// Counts returns the number of items per status.
-func (svc *Service) Counts(ctx context.Context, spaceID string) (map[string]int64, error) {
+// Counts returns the number of items per status, of those with the correlation ID when one is given.
+func (svc *Service) Counts(ctx context.Context, spaceID, correlationID string) (map[string]int64, error) {
+	if err := validCorrelationFilter(correlationID); err != nil {
+		return nil, err
+	}
+	out := zeroCounts()
+	if correlationID != "" {
+		rows, err := svc.s.R().CountInboxByStatusCorrelated(ctx, db.CountInboxByStatusCorrelatedParams{SpaceID: spaceID, CorrelationID: correlationID})
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			out[r.Status] = r.N
+		}
+		return out, nil
+	}
 	rows, err := svc.s.R().CountInboxByStatus(ctx, spaceID)
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]int64{StatusNew: 0, StatusInProgress: 0, StatusDeferred: 0, StatusRejected: 0, StatusDone: 0}
 	for _, r := range rows {
 		out[r.Status] = r.N
 	}
 	return out, nil
 }
 
-// CountsFiled returns the number of items per status among those f filed (ADR-0117).
-func (svc *Service) CountsFiled(ctx context.Context, spaceID string, f Filer) (map[string]int64, error) {
+// CountsFiled is Counts among the items f filed (ADR-0117).
+func (svc *Service) CountsFiled(ctx context.Context, spaceID string, f Filer, correlationID string) (map[string]int64, error) {
 	if !f.valid() {
 		return nil, errNotFound
+	}
+	if err := validCorrelationFilter(correlationID); err != nil {
+		return nil, err
+	}
+	out := zeroCounts()
+	if correlationID != "" {
+		rows, err := svc.s.R().CountOwnInboxByStatusCorrelated(ctx, db.CountOwnInboxByStatusCorrelatedParams{SpaceID: spaceID,
+			UserID: f.UserID, TokenID: f.TokenID, CorrelationID: correlationID})
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			out[r.Status] = r.N
+		}
+		return out, nil
 	}
 	rows, err := svc.s.R().CountOwnInboxByStatus(ctx, db.CountOwnInboxByStatusParams{SpaceID: spaceID, UserID: f.UserID, TokenID: f.TokenID})
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]int64{StatusNew: 0, StatusInProgress: 0, StatusDeferred: 0, StatusRejected: 0, StatusDone: 0}
 	for _, r := range rows {
 		out[r.Status] = r.N
 	}
 	return out, nil
+}
+
+func zeroCounts() map[string]int64 {
+	return map[string]int64{StatusNew: 0, StatusInProgress: 0, StatusDeferred: 0, StatusRejected: 0, StatusDone: 0}
 }
 
 // FiledTaskIDs returns the IDs of the tasks that the items f filed in a space are linked to (linked_kind task,
