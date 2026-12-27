@@ -87,6 +87,13 @@ Any data counts, not only whole heartbeats, so a node in the middle of a large t
 A node that was only unreachable, such as a suspended laptop, reconnects as after any lost connection. Node agents of
 every release send heartbeats at the interval central gives them, so none needs an upgrade.
 
+A long `nodes.heartbeat_interval` lengthens this limit: at one minute it is six minutes, more than the shortest lease
+(three minutes) with the default grace (two), so a silent node's runs can end before central has closed the connection.
+
+The node agent watches its side the same way. A connection that has brought nothing for 60 seconds is closed and dialled
+again, well before the lease guard would end the runs. A quiet connection is pinged first, which every central answers,
+so this does not depend on the heartbeat interval.
+
 ## When central is unreachable
 
 ```mermaid

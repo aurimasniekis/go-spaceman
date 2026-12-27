@@ -23,6 +23,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
+	"github.com/aurimasniekis/go-spaceman/internal/wsalive"
 )
 
 // SecretsResolver returns the secrets to attach to a run's launch at dispatch time (accounts, M3). They are only put on
@@ -117,6 +118,8 @@ type Hub struct {
 	stopped bool
 	// disconnected, when set (tests only), sees every connection whose end onDisconnect finished handling.
 	disconnected func(*session)
+	// handling, when set (tests only), runs before each message of a connection is handled.
+	handling func(envType string)
 }
 
 func (h *Hub) workAdd() {
@@ -356,10 +359,8 @@ type session struct {
 	pruning atomic.Bool
 	// memory serializes this node's memory syncs (git runs outside any transaction, one at a time per node).
 	memory chan struct{}
-	// heard counts the parts of messages received from the node and reading is true while central waits for them
-	// (watchSilence).
-	heard   atomic.Uint64
-	reading atomic.Bool
+	// alive is what central has received from the node (watchSilence).
+	alive wsalive.Activity
 	// minor is the negotiated protocol minor version (set before the session is registered).
 	minor int
 	// seq numbers the connection among all of the hub's connections (set before fleet.node_connect).
@@ -681,6 +682,9 @@ func (h *Hub) run(ctx context.Context, s *session, ip string) error {
 		if err != nil {
 			return err
 		}
+		if h.handling != nil {
+			h.handling(env.Type)
+		}
 		if err := h.handle(ctx, s, env); err != nil {
 			s.log.Warn("node message", slog.String("type", env.Type), obs.Err(err))
 		}
@@ -688,7 +692,7 @@ func (h *Hub) run(ctx context.Context, s *session, ip string) error {
 }
 
 func (h *Hub) read(ctx context.Context, s *session) (proto.Envelope, error) {
-	typ, data, err := s.readMessage(ctx)
+	typ, data, err := s.alive.ReadMessage(ctx, s.conn)
 	if err != nil {
 		return proto.Envelope{}, err
 	}

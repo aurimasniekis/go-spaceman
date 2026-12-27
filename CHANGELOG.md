@@ -56,6 +56,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **A node agent reconnects when its connection to central dies silently.** After a cut network or a vanished proxy the
+  agent counted itself as connected until TCP gave up, about 15 minutes, while the lease guard ended its runs after
+  about three. It now pings a quiet connection and dials again when nothing has arrived for 60 seconds. Upgrade the node
+  agents; every central answers the pings, and there is no migration or protocol change.
 - **Control is no longer told "run ended" for a run that SpaceMan already carries on.** A run parked and resumed quickly
   (a usage limit with another account, an agent or planned restart, a node drain) could be announced as ended beside the
   message naming its new run. Upgrade the central server.

@@ -35,6 +35,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/recording"
 	"github.com/aurimasniekis/go-spaceman/internal/runner"
+	"github.com/aurimasniekis/go-spaceman/internal/wsalive"
 )
 
 // Options configure the agent.
@@ -59,8 +60,11 @@ type Options struct {
 	BridgeSocket string
 	Capacity     int
 	ReconnectMax time.Duration
-	Clock        clock.Clock
-	Log          *slog.Logger
+	// CentralSilenceLimit is how long a connection that brings nothing from central is kept (watchCentral); 0 is the
+	// default, one minute.
+	CentralSilenceLimit time.Duration
+	Clock               clock.Clock
+	Log                 *slog.Logger
 	// Wrap overrides how a harness launch becomes a runner argv (tests); nil uses the launcher shim.
 	Wrap func(runDir string, l harness.Launch) []string
 	// RecordingCreate creates recording segment files; nil uses the filesystem (fault tests inject a full disk).
@@ -287,6 +291,8 @@ type Agent struct {
 	preConn bool
 	// helloStage, when set, runs after the hello snapshot and before the connection is set. Tests race a report there.
 	helloStage func()
+	// handling, when set (tests only), runs before each message from central is handled.
+	handling func(envType string)
 	// snapshotReconciled, when set, runs after the monitor has handled a runner "snapshot" event. Tests wait on it so a late
 	// reconcile cannot send a report into a later step.
 	snapshotReconciled func()
@@ -379,6 +385,9 @@ func New(j *Journal, o Options) *Agent {
 	}
 	if o.ReconnectMax <= 0 {
 		o.ReconnectMax = 30 * time.Second
+	}
+	if o.CentralSilenceLimit <= 0 {
+		o.CentralSilenceLimit = centralSilenceLimit
 	}
 	if o.HTTPClient == nil {
 		o.HTTPClient = http.DefaultClient
@@ -570,8 +579,10 @@ func (a *Agent) session(ctx context.Context) error {
 		a.takeCapabilities(ctx)
 	}
 	dctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	alive := &wsalive.Activity{}
 	conn, resp, err := websocket.Dial(dctx, u, &websocket.DialOptions{HTTPClient: a.o.HTTPClient, Subprotocols: []string{proto.Subprotocol},
-		HTTPHeader: http.Header{"Authorization": {"Bearer " + a.o.Credential}}})
+		HTTPHeader:     http.Header{"Authorization": {"Bearer " + a.o.Credential}},
+		OnPongReceived: func(context.Context, []byte) { alive.Heard() }})
 	cancel()
 	if resp != nil && resp.Body != nil {
 		_ = resp.Body.Close()
@@ -581,6 +592,10 @@ func (a *Agent) session(ctx context.Context) error {
 	}
 	conn.SetReadLimit(proto.MaxMessage)
 	defer func() { _ = conn.CloseNow() }()
+	// Watched from the start: a welcome that never arrives ends the connection too.
+	watchCtx, watchCancel := context.WithCancel(ctx)
+	defer watchCancel()
+	go a.watchCentral(watchCtx, conn, alive)
 	a.mu.Lock()
 	a.preConn = true
 	a.mu.Unlock()
@@ -625,7 +640,7 @@ func (a *Agent) session(ctx context.Context) error {
 	hbCtx, hbCancel := context.WithCancel(ctx)
 	defer hbCancel()
 	for {
-		typ, data, err := conn.Read(ctx)
+		typ, data, err := alive.ReadMessage(ctx, conn)
 		if err != nil {
 			return err
 		}
@@ -635,6 +650,9 @@ func (a *Agent) session(ctx context.Context) error {
 		env, err := proto.Decode(data)
 		if err != nil {
 			return err
+		}
+		if a.handling != nil {
+			a.handling(env.Type)
 		}
 		switch env.Type {
 		case proto.TypeWelcome:
