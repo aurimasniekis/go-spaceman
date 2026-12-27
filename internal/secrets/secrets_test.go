@@ -1,12 +1,14 @@
 package secrets
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -48,7 +50,7 @@ func key(t *testing.T) string {
 
 func mask(t *testing.T, s string, o Options) string {
 	t.Helper()
-	out, err := Mask(s, o)
+	out, err := Mask(context.Background(), s, o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,6 +112,17 @@ func TestMask(t *testing.T) {
 		"random in a path":     {"https://example.com/a/bbbbbbbbbbbbbbbbbbbbbbbbbb/" + r, r},
 		"base32":               {"seed k3j4h5k3jh45k6jh3k45h2m7", "k3j4h5"},
 		"number in assignment": {"password: 1234", "1234"},
+		"DB_PASS":              {"DB_PASS=" + word, word},
+		"pass":                 {"pass = \"" + word + "\"", word},
+		"name and value":       {"os.Setenv(\"DB_PASSWORD\", \"" + word + "\")", word},
+		"a pair":               {"(\"password\", \"" + word + "\")", word},
+		"a pair over lines":    {"set(\n  'SMTP_PASS',\n  '" + word + "')", word},
+		"a header pair":        {"h.Set(\"X-Auth-Token\", `" + word + "`)", word},
+		// Names inside a bare value that code takes for no value are still looked at.
+		"name in a refused run": {"token: x.PASSWORD=" + word + "(", word},
+		"name after a variable": {"token=$HOME.PASSWORD=" + word, word},
+		// A value too long to be judged as a variable is masked, and so is what a name at its end is given.
+		"name in a long run": {"token = " + strings.Repeat("a.", 150) + "password = \"" + word + "\"", word},
 	} {
 		for _, o := range []Options{{}, {Code: true}} {
 			out := mask(t, "before\n"+c.text+"\nafter\n", o)
@@ -122,7 +135,7 @@ func TestMask(t *testing.T) {
 		}
 	}
 	// In a document a plain word after the name is the password; so are the lines of a YAML block.
-	for _, s := range []string{"The password: " + word, "password: " + word, "password: |\n  " + word + "\n  two " + word + "\nnext: a"} {
+	for _, s := range []string{"pass: " + word, "db-pass: " + word, "The password: " + word, "password: " + word, "password: |\n  " + word + "\n  two " + word + "\nnext: a"} {
 		if out := mask(t, s, Options{}); strings.Contains(out, word) {
 			t.Errorf("%q", out)
 		}
@@ -168,6 +181,9 @@ func TestMaskLeavesTheRest(t *testing.T) {
 		"see docs/plans/2026-11-15-account-switching.md", "https://example.com/docs/getting-started/installation", "The token is sent in a header.",
 		"a_very_long_snake_case_identifier_2_with_numbers", "550e8400-e29b-41d4-a716-446655440000", "ssh://git@example.com/a/b.git", "==============================",
 		"password = os.environ[name]", "secret: process.env.SECRET", "token = $1",
+		"bypass = \"the cache\"", "compass: \"north\"", "passed := \"all of them\"", "if passed == \"yes\" {", "pass_count = \"three\"", "for pass := range 3 {",
+		"func run(pass *analysis.Pass) error {", "t.Setenv(\"BYPASS\", \"on\")", "f(\"compass\", \"north\")", "check(\"passed\", \"yes\")",
+		"slog.String(\"token\", name)", "os.Getenv(\"API_TOKEN\")", "[]string{\"password\", \"token\"}", "assert.Equal(t, \"password\", field)",
 	} {
 		if out := mask(t, s, Options{Code: true}); out != s {
 			t.Errorf("%q became %q", s, out)
@@ -175,21 +191,86 @@ func TestMaskLeavesTheRest(t *testing.T) {
 	}
 }
 
-// The work grows with the text's size, not faster: these take milliseconds each, and minutes if it did.
-func TestMaskOfRepeatedText(t *testing.T) {
-	for _, s := range []string{"token", "token: |\n  ", "key_", "api_key=\"", "password = `", keyStart, "a1B2", "12345678:", "://a:b", "<token>", "--token ", "token:\n\n", "token = x\n", "<token>x", "token: a b\n"} {
-		start := time.Now()
-		if _, err := Mask(strings.Repeat(s, (1<<16)/len(s)), Options{Code: true}); err != nil {
-			t.Errorf("%q: %v", s, err)
-		}
-		if d := time.Since(start); d > 10*time.Second {
-			t.Errorf("%q took %s", s, d)
+// Every key is masked, also one that starts inside a key without an end, or after it.
+func TestMaskKeyInsideKeyBlock(t *testing.T) {
+	a, b, c := letters(12), letters(12), letters(12)
+	for _, s := range []string{
+		keyStart + a + "\n" + keyStart + b + "\nsome text.\n" + keyStart + c,
+		"x: " + keyStart + "y: " + keyStart + a + "\n" + b + "\nsome text.\nz: " + keyStart + c,
+		keyStart + a + "\n---- BEGIN SSH2 ENCRYPTED " + "PRIVATE KEY ----\n" + b + "\n---- END SSH2 ENCRYPTED " + "PRIVATE KEY ----\nsome text.\n" + keyStart + c,
+	} {
+		out := mask(t, s, Options{})
+		if strings.Contains(out, a) || strings.Contains(out, b) || strings.Contains(out, c) || !strings.Contains(out, "\nsome text.\n") {
+			t.Errorf("%q became %q", s, out)
 		}
 	}
 }
 
+// The work grows with the text's size, not faster. Two sizes are compared, so that the machine's speed doesn't matter:
+// sixteen times the text takes about sixteen times as long, and 256 times if every match reads on to the end.
+func TestMaskOfRepeatedText(t *testing.T) {
+	const small, large = 8 << 10, 128 << 10
+	ssh2 := "---- BEGIN SSH2 ENCRYPTED " + "PRIVATE KEY ----"
+	texts := []string{"token", "token: |\n  ", "key_", "api_key=\"", "password = `", keyStart, "a1B2", "12345678:", "://a:b", "<token>", "--token ", "token:\n\n", "token = x\n",
+		"<token>x", "token: a b\n", "PuTTY-User-Key-File-2: x\n", "x: ---- BEGIN " + "PRIVATE KEY ----\n", "password=x", "password=$x", "token=a.b::", "(\"token\", ",
+		strings.TrimSpace(keyStart) + " " + ssh2 + " " + strings.Replace(ssh2, "BEGIN", "END", 1) + "\n"}
+	for _, s := range texts {
+		for _, tail := range []string{"", "("} {
+			took := func(size int) time.Duration {
+				text := strings.Repeat(s, size/len(s)) + tail
+				start := time.Now()
+				if _, err := Mask(context.Background(), text, Options{Code: true}); err != nil {
+					t.Fatalf("%q: %v", s, err)
+				}
+				return time.Since(start)
+			}
+			// The quickest of a few runs, and not below what a clock measures well.
+			a := max(min(took(small), took(small), took(small)), time.Millisecond)
+			b := took(large)
+			if b > 80*a {
+				b = min(b, took(large))
+			}
+			if b > 80*a {
+				t.Errorf("%q%q: %s for %d bytes, %s for %d", s, tail, a, small, b, large)
+			}
+		}
+	}
+}
+
+// endingContext ends after it was asked a number of times.
+type endingContext struct {
+	context.Context
+	left int
+}
+
+func (c *endingContext) Err() error {
+	if c.left--; c.left < 0 {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+// Masking stops when its context ends, wherever it is then, and gives no text.
+func TestMaskStopsWithItsContext(t *testing.T) {
+	text := keyStart + "abc\nPuTTY-User-Key-File-2: x\n" + strings.Repeat("password = \"x\" a@b 12345678: eyJ a1B2c3D4e5F6g7H8i9J0k1 https://x bearer\n", 20)
+	n := 0
+	for ; ; n++ {
+		out, err := Mask(&endingContext{context.Background(), n}, text, Options{})
+		if err == nil {
+			break
+		}
+		if out != "" || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("ended after %d: %q, %v", n, out, err)
+		}
+	}
+	// Asked in every loop, not only at the start.
+	if n < 80 {
+		t.Errorf("the context was asked %d times", n)
+	}
+}
+
 func TestMaskFailsOnBinary(t *testing.T) {
-	if out, err := Mask("a\xff", Options{}); err == nil || out != "" {
+	if out, err := Mask(context.Background(), "a\xff", Options{}); err == nil || out != "" {
 		t.Errorf("%q, %v", out, err)
 	}
 }
@@ -201,7 +282,7 @@ func FuzzMask(f *testing.F) {
 	f.Add("secret: |\n a\n\n b\nc", false)
 	f.Add("a://b:c@d\r\n", true)
 	f.Fuzz(func(t *testing.T, s string, code bool) {
-		out, err := Mask(s, Options{Code: code})
+		out, err := Mask(context.Background(), s, Options{Code: code})
 		if err != nil {
 			return
 		}
@@ -213,7 +294,7 @@ func FuzzMask(f *testing.F) {
 				t.Fatalf("%q became %q", s, out)
 			}
 		}
-		if rePEM.MatchString(out) {
+		if rePEM.MatchString(out) || reSSH2.MatchString(out) {
 			t.Fatalf("%q became %q", s, out)
 		}
 	})
@@ -228,7 +309,7 @@ func BenchmarkMask(b *testing.B) {
 	text := sb.String()
 	b.SetBytes(int64(len(text)))
 	for b.Loop() {
-		if _, err := Mask(text, Options{Code: true}); err != nil {
+		if _, err := Mask(context.Background(), text, Options{Code: true}); err != nil {
 			b.Fatal(err)
 		}
 	}

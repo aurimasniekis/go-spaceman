@@ -10797,6 +10797,14 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
      - The secret patterns are one package (`internal/secrets`), which the scan of point 9 uses too. A path that itself
        holds a likely secret is not listed or read.
      - A listing opens no file, so it can name one that then turns out to be binary.
+     - The work of masking grows with the file's size and no faster, and it ends with the call. A file that isn't through
+       by then gives no content and isn't recorded as read.
+     - **What masking does not find** (a limit, T-81): a password that looks like an ordinary word anywhere but after or
+       with a name the patterns know. Such as `curl -u user:word`, a table row `| password | word |`, the second part of
+       `"abc" + "def"`, a known token cut into parts under 20 characters, a name in CamelCase that ends in `Pass`, and a
+       name and value given as arguments that don't follow the opening bracket (`set(ctx, "password", "word")`) or that
+       stand in a list. Random strings of letters only are not found, and of base32 ones of 32 characters about one in
+       four is missed. The scan of point 9 holds an answer that shows one of these no better: it uses the same patterns.
   7. **Disclosure.** The lower of the asked level and the space's maximum applies. Each level adds to the one above it:
 
      | Level | Readable |

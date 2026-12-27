@@ -36,10 +36,12 @@ const (
 
 	// maxReadFile is the largest file that can be read. The fetch leaves larger ones out where the server can.
 	maxReadFile = 1 << 20
-	// maxTreeEntries and maxTreeBytes bound the list of a commit's files.
-	maxTreeEntries = 200_000
-	maxTreeBytes   = 64 << 20
+	// maxTreeBytes and maxTreeEntries bound the list of a commit's files.
+	maxTreeBytes = 64 << 20
 )
+
+// maxTreeEntries is a variable so that a test can lower it.
+var maxTreeEntries = 200_000
 
 // Limits of fetching a run's repositories, together. Variables so that tests can shorten them.
 var (

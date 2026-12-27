@@ -49,6 +49,8 @@ var (
 	searchTime       = 8 * time.Second
 	searchFiles      = 5_000
 	searchBytes      = 64 << 20
+	// maskSource masks one file of a repository; its context ends the work.
+	maskSource = secrets.Mask
 )
 
 const maxInquiryReads = 2
@@ -189,13 +191,21 @@ func (r *inquiryReader) dir() string {
 
 // files lists what may be read. A path that itself holds a secret isn't.
 func (r *inquiryReader) files(ctx context.Context, keep func(string) bool) ([]treeFile, error) {
-	return r.g.sourceFiles(ctx, r.dir(), r.repo.Commit, func(p string) bool {
+	files, err := r.g.sourceFiles(ctx, r.dir(), r.repo.Commit, func(p string) bool {
 		if !keep(p) || r.policy.Check(p) != nil {
 			return false
 		}
-		found, err := secrets.Find(p, secrets.Options{Code: true})
+		found, err := secrets.Find(ctx, p, secrets.Options{Code: true})
 		return err == nil && len(found) == 0
 	})
+	if err == nil {
+		// A path looked at after the end was left out: what is listed then is not all there is.
+		err = ctx.Err()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return files, nil
 }
 
 // inFolder is a filter for one file or everything in a folder; "" is the whole repository.
@@ -263,11 +273,11 @@ func (r *inquiryReader) list(ctx context.Context) (string, error) {
 
 // maskedLines is a file as an inquiry sees it: text only, secrets masked in the whole of it, then cut into lines. It
 // reports false for a file that can't be shown.
-func maskedLines(path string, data []byte) ([]string, bool) {
+func maskedLines(ctx context.Context, path string, data []byte) ([]string, bool) {
 	if data == nil || bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
 		return nil, false
 	}
-	text, err := secrets.Mask(string(data), secrets.Options{Code: pathpolicy.IsSource(path)})
+	text, err := maskSource(ctx, string(data), secrets.Options{Code: pathpolicy.IsSource(path)})
 	if err != nil {
 		return nil, false
 	}
@@ -318,9 +328,12 @@ func (r *inquiryReader) read(ctx context.Context) (string, error) {
 	var lines []string
 	ok := false
 	if err := r.g.readSources(ctx, r.dir(), files, func(f treeFile, data []byte) bool {
-		lines, ok = maskedLines(f.path, data)
+		lines, ok = maskedLines(ctx, f.path, data)
 		return true
 	}); err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	if !ok {
@@ -401,9 +414,13 @@ func (r *inquiryReader) search(ctx context.Context) (string, error) {
 			if short != "" {
 				return false
 			}
+			lines, ok := maskedLines(sctx, f.path, data)
+			if sctx.Err() != nil { // a file that wasn't masked in time gives nothing and isn't counted
+				short = "at its time limit"
+				return false
+			}
 			seen++
 			read += len(data)
-			lines, ok := maskedLines(f.path, data)
 			if !ok {
 				return true
 			}

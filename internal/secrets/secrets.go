@@ -3,9 +3,13 @@
 //
 // It finds known formats, what is assigned to a name that says it is a secret, and long random strings. It can't find a
 // secret that looks like an ordinary word in an ordinary place. In doubt it finds one too many.
+//
+// Anyone who can commit a file chooses the text, so the work has to grow with the text's size and no faster: no rule may
+// read on from every match to a far end. A context ends the work, and then nothing is known about the text.
 package secrets
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -42,8 +46,10 @@ type Options struct {
 }
 
 var (
-	rePEM = regexp.MustCompile(`(?s)-----BEGIN [^-\n]{0,60}(?:PRIVATE KEY|Static key)[^-\n]{0,20}-----.*?-----END [^-\n]{0,60}(?:PRIVATE KEY|Static key)[^-\n]{0,20}-----` +
-		`|---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----.*?---- END SSH2 ENCRYPTED PRIVATE KEY ----`)
+	// rePEM and reSSH2 are whole keys. They stay two patterns: in one, a PEM key without its end would be read for to the
+	// end of the text again after every SSH2 key that follows it.
+	rePEM  = regexp.MustCompile(`(?s)-----BEGIN [^-\n]{0,60}(?:PRIVATE KEY|Static key)[^-\n]{0,20}-----.*?-----END [^-\n]{0,60}(?:PRIVATE KEY|Static key)[^-\n]{0,20}-----`)
+	reSSH2 = regexp.MustCompile(`(?s)---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----.*?---- END SSH2 ENCRYPTED PRIVATE KEY ----`)
 	// rePEMStart is a key whose end is missing: its lines are masked as long as they look like one.
 	rePEMStart = regexp.MustCompile(`----[- ]BEGIN [^-\n]{0,60}(?:PRIVATE KEY|Static key)[^-\n]{0,20}[- ]----|PuTTY-User-Key-File-[0-9]`)
 	reKeyLine  = regexp.MustCompile(`^[\s"'\x60+\\#/*;,>|.-]*(?:[A-Za-z0-9+/=]*|[A-Za-z0-9-]{1,40}: [^\n]*)(?:\\[nr])*[\s"'\x60+\\;,)]*$`)
@@ -89,6 +95,9 @@ var (
 	reElement = regexp.MustCompile(`^(?:[ \t][^<>\n]*)?>([^<]+)<`)
 	reFlag    = regexp.MustCompile(`^[ \t]+("[^"\n]*"|'[^'\n]*'|[^\s"'-][^\s]*)`)
 
+	// reNextArgument is what stands between a quoted name and the argument after it.
+	reNextArgument = regexp.MustCompile(`^[ \t\r\n]*,[ \t\r\n]*`)
+
 	// reOperator is what stands between the name and its value: a closing quote or bracket, perhaps a type, and a sign.
 	reOperator = regexp.MustCompile(`^["'\x60]?\]?[ \t]*(?::?[ \t]*[\w&*<>\[\].?|]{1,60}[ \t]*)?(:=|=>|[=!]==?|=|:|\()[ \t]*`)
 	// Anchored once, in front: with an anchor in each alternative it would look through the whole text.
@@ -119,9 +128,9 @@ func containsAny(s string, literals ...string) bool {
 var noValue = map[string]bool{"null": true, "nil": true, "none": true, "true": true, "false": true, "undefined": true, "string": true, "str": true,
 	"bool": true, "boolean": true, "int": true, "number": true, "bytes": true, "required": true, "optional": true, "yes": true, "no": true}
 
-// Find returns the likely secrets of a text, in order and without overlap. It fails on text it can't read: then nothing
-// is known about it.
-func Find(text string, o Options) (found []Finding, err error) {
+// Find returns the likely secrets of a text, in order and without overlap. It fails on text it can't read, and when ctx
+// ends before it is through: then nothing is known about the text.
+func Find(ctx context.Context, text string, o Options) (found []Finding, err error) {
 	if !utf8.ValidString(text) {
 		return nil, errors.New("not valid UTF-8")
 	}
@@ -135,6 +144,8 @@ func Find(text string, o Options) (found []Finding, err error) {
 			found = append(found, Finding{c, start, end})
 		}
 	}
+	// stopped is asked before every step and in every loop. What was found by then is not returned.
+	stopped := func() bool { return ctx.Err() != nil }
 	group := func(c Class, re *regexp.Regexp) {
 		for _, m := range re.FindAllStringSubmatchIndex(text, -1) {
 			add(c, m[2], m[3])
@@ -142,30 +153,44 @@ func Find(text string, o Options) (found []Finding, err error) {
 	}
 	low := lower(text)
 	if containsAny(text, "BEGIN ", "PuTTY-User-Key-File-") {
-		for _, m := range rePEM.FindAllStringIndex(text, -1) {
-			add(PrivateKey, m[0], m[1])
+		for _, re := range []*regexp.Regexp{rePEM, reSSH2} {
+			for _, m := range re.FindAllStringIndex(text, -1) {
+				add(PrivateKey, m[0], m[1])
+			}
 		}
+		end := 0 // of the last key without an end: one that starts before it ends there too
 		for _, m := range rePEMStart.FindAllStringIndex(text, -1) {
-			add(PrivateKey, m[0], keyEnd(text, m[1]))
+			if stopped() {
+				break
+			}
+			if m[0] >= end {
+				end = keyEnd(ctx, text, m[1])
+				add(PrivateKey, m[0], end)
+			}
 		}
 	}
 	for _, f := range tokens {
-		if containsAny(text, f.literals...) {
+		if !stopped() && containsAny(text, f.literals...) {
 			for _, m := range f.re.FindAllStringIndex(text, -1) {
 				add(Token, m[0], m[1])
 			}
 		}
 	}
-	if strings.Contains(text, "://") {
+	if !stopped() && strings.Contains(text, "://") {
 		group(Token, reUserInfo)
 	}
-	if containsAny(low, "bearer", "basic", "digest", "apikey") {
+	if !stopped() && containsAny(low, "bearer", "basic", "digest", "apikey") {
 		group(Token, reHeader)
 	}
 	named := nameEnds(low)
 	masked := 0 // a value can hold more names, which need no look once all of it is found
+	var run bareRun
 	for _, end := range slices.Sorted(maps.Keys(named)) {
-		if end <= masked {
+		if stopped() {
+			break
+		}
+		// A name that ends where the masked stretch ends is given what follows it.
+		if end < masked {
 			continue
 		}
 		if s, e, ok := element(text, named[end], end); ok {
@@ -173,12 +198,20 @@ func Find(text string, o Options) (found []Finding, err error) {
 			masked = e
 			continue
 		}
-		if s, e, ok := value(text, named[end], end, o); ok {
+		if s, e, long, ok := value(text, named[end], end, o, &run); ok {
+			add(Assignment, s, e)
+			if !long {
+				masked = max(masked, e)
+			}
+		} else if s, e, ok := argument(text, named[end], end); ok {
 			add(Assignment, s, e)
 			masked = max(masked, e)
 		}
 	}
 	runs(text, func(start, end int) {
+		if stopped() {
+			return
+		}
 		if end-start >= 32 {
 			for _, m := range reHex.FindAllStringIndex(text[start:end], -1) {
 				add(Random, start+m[0], start+m[1])
@@ -188,7 +221,7 @@ func Find(text string, o Options) (found []Finding, err error) {
 			add(Random, start, end)
 		}
 	})
-	for at := 0; ; at++ {
+	for at := 0; !stopped(); at++ {
 		i := strings.IndexByte(text[at:], ':')
 		if i < 0 {
 			break
@@ -204,6 +237,9 @@ func Find(text string, o Options) (found []Finding, err error) {
 		if m := reTelegram.FindStringIndex(text[at:]); m != nil {
 			add(Token, start, at+m[1])
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	slices.SortFunc(found, func(a, b Finding) int {
 		if a.Start != b.Start {
@@ -223,8 +259,8 @@ func Find(text string, o Options) (found []Finding, err error) {
 }
 
 // Mask replaces every likely secret of a text. The text keeps its number of lines. On an error there is no text to show.
-func Mask(text string, o Options) (string, error) {
-	found, err := Find(text, o)
+func Mask(ctx context.Context, text string, o Options) (string, error) {
+	found, err := Find(ctx, text, o)
 	if err != nil {
 		return "", err
 	}
@@ -290,6 +326,13 @@ func nameEnds(low string) map[int]int {
 			at += i + len(name)
 		}
 	}
+	each("pass", func(start, end int) {
+		// Only the whole word, or the last part of a name as in DB_PASS: not "bypass", "compass" or "passed".
+		if (start == 0 || !word(low[start-1]) || low[start-1] == '_') &&
+			(end == len(low) || !word(low[end]) && low[end] != '.' && low[end] != '-') {
+			take(start, end)
+		}
+	})
 	for _, name := range names {
 		each(name, func(start, end int) {
 			// Short ones count only where a word starts, and one also has to end there.
@@ -330,9 +373,9 @@ func runs(text string, fn func(start, end int)) {
 }
 
 // keyEnd is where a key without an end stops: before the first line that doesn't look like one.
-func keyEnd(text string, from int) int {
+func keyEnd(ctx context.Context, text string, from int) int {
 	end := lineEnd(text, from)
-	for end < len(text) {
+	for end < len(text) && ctx.Err() == nil {
 		next := lineEnd(text, end+1)
 		if !reKeyLine.MatchString(text[end+1 : next]) {
 			break
@@ -368,46 +411,100 @@ func element(text string, start, end int) (int, int, bool) {
 	return end + m[2], end + m[3], true
 }
 
-// value finds what is assigned to the name text[start:end], or passed to it.
-func value(text string, start, end int, o Options) (int, int, bool) {
+// argument finds the value passed after a name that is itself the first argument, as in ("password", "value").
+func argument(text string, start, end int) (int, int, bool) {
+	if end >= len(text) || strings.IndexByte("\"'`", text[end]) < 0 {
+		return 0, 0, false
+	}
+	from := start
+	for from > 0 && start-from < 100 && (word(text[from-1]) || strings.IndexByte(":.-", text[from-1]) >= 0) {
+		from--
+	}
+	if from == 0 || text[from-1] != text[end] {
+		return 0, 0, false
+	}
+	open := from - 1
+	for open > 0 && from-open < 100 && strings.IndexByte(" \t\r\n", text[open-1]) >= 0 {
+		open--
+	}
+	if open == 0 || text[open-1] != '(' {
+		return 0, 0, false
+	}
+	m := reNextArgument.FindStringIndex(text[end+1:])
+	if m == nil {
+		return 0, 0, false
+	}
+	at := end + 1 + m[1]
+	return quotedValue(text[at:], at)
+}
+
+// quotedValue finds the content of a quoted value at the start of s, which stands at off.
+func quotedValue(s string, off int) (int, int, bool) {
+	q := reQuoted.FindStringSubmatchIndex(s)
+	for i := 2; i+1 < len(q); i += 2 {
+		if q[i] >= 0 {
+			return off + q[i], off + q[i+1], strings.TrimSpace(s[q[i]:q[i+1]]) != ""
+		}
+	}
+	return 0, 0, false
+}
+
+// bareRun is the last stretch read as a bare value. Every name in it has a value that ends where it ends, so it is read
+// once, however many names it holds.
+type bareRun struct{ from, end int }
+
+func (r *bareRun) at(text string, at int) string {
+	if at < r.from || at >= r.end {
+		r.from, r.end = at, at+len(reBare.FindString(text[at:]))
+	}
+	return text[at:r.end]
+}
+
+// maxVariable is the longest bare value that code may take for a variable. A longer one is masked, and every name in it
+// is still looked at: a variable's name can stand right before a secret.
+const maxVariable = 200
+
+// value finds what is assigned to the name text[start:end], or passed to it. long says that the value was too long to be
+// judged, so that the names inside it still need a look.
+func value(text string, start, end int, o Options, run *bareRun) (from, to int, long, ok bool) {
 	rest := text[end:]
 	m := reOperator.FindStringSubmatchIndex(rest)
 	if m == nil {
-		return 0, 0, false
+		return 0, 0, false, false
 	}
 	op := rest[m[2]:m[3]]
 	at := end + m[1]
 	rest = text[at:]
 	if op == ":" {
 		if b := reBlock.FindStringSubmatchIndex(rest); b != nil {
-			return at + b[2], at + b[2] + len(strings.TrimRight(rest[b[2]:b[3]], "\n")), true
+			return at + b[2], at + b[2] + len(strings.TrimRight(rest[b[2]:b[3]], "\n")), false, true
 		}
 	}
 	// A quoted value may start on the next line.
 	quoted := strings.TrimLeft(rest, " \t\r\n")
-	if q := reQuoted.FindStringSubmatchIndex(quoted); q != nil {
-		off := at + len(rest) - len(quoted)
-		for i := 2; i+1 < len(q); i += 2 {
-			if q[i] >= 0 {
-				return off + q[i], off + q[i+1], strings.TrimSpace(quoted[q[i]:q[i+1]]) != ""
-			}
-		}
+	if reQuoted.MatchString(quoted) {
+		from, to, ok = quotedValue(quoted, at+len(rest)-len(quoted))
+		return from, to, false, ok
 	}
 	if op == "(" || op == "==" || op == "!=" || op == "===" || op == "!==" {
-		return 0, 0, false
+		return 0, 0, false, false
 	}
-	bare := reBare.FindString(rest)
-	if bare == "" || noValue[strings.ToLower(bare)] || strings.HasPrefix(bare, "$") {
-		return 0, 0, false
+	bare := run.at(text, at)
+	if bare == "" || len(bare) <= len("undefined") && noValue[strings.ToLower(bare)] || strings.HasPrefix(bare, "$") {
+		return 0, 0, false, false
 	}
 	// NAME=value, as a shell or an environment file writes it, is a value in code too.
 	tight := op == "=" && m[0] == 0 && m[1] == 1 && strings.ToUpper(text[start:end]) == text[start:end]
 	if o.Code && !tight {
-		if after := rest[len(bare):]; reVariable.MatchString(bare) || strings.HasPrefix(after, "(") || strings.HasPrefix(after, "[") || strings.HasPrefix(after, "{") || strings.HasPrefix(after, "<") {
-			return 0, 0, false
+		if after := rest[len(bare):]; strings.HasPrefix(after, "(") || strings.HasPrefix(after, "[") || strings.HasPrefix(after, "{") || strings.HasPrefix(after, "<") {
+			return 0, 0, false, false
+		}
+		long = len(bare) > maxVariable
+		if !long && reVariable.MatchString(bare) {
+			return 0, 0, false, false
 		}
 	}
-	return at, at + len(bare), true
+	return at, at + len(bare), long, true
 }
 
 // window is the length a random string is judged by.
