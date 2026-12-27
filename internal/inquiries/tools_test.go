@@ -24,6 +24,9 @@ func (f *fx) call(run, tool string, args any) (string, error) {
 	r := agenttools.New(agenttools.Deps{Extra: []func(*agenttools.Registry){inquiries.Tools(f.svc)}})
 	out, err := r.Dispatch(f.ctx, &fleet.RunPrincipal{RunID: run, SpaceID: space, Kind: proto.KindInquiry, Role: proto.RoleInquiry}, tool, raw)
 	if err != nil {
+		if !slices.Contains(proto.InquiryRefusals(), err.Error()) {
+			f.t.Errorf("%s is refused with a text that isn't fixed: %v", tool, err)
+		}
 		return "", err
 	}
 	var text string
@@ -148,7 +151,7 @@ func TestEvidenceIsTheCitedReads(t *testing.T) {
 	uncited, err := f.readOne(ref.RunID, nil)
 	must(t, err)
 	for what, seq := range map[string]int64{"never recorded": 9000, "a listing": listing, "the first run's": old, "zero": 0, "negative": -1, "one past a search": hits + 2} {
-		if err := f.answers(ref.RunID, "x", file, seq); apperr.CodeOf(err) != apperr.CodeInvalid || !strings.Contains(err.Error(), fmt.Sprint(seq)) {
+		if err := f.answers(ref.RunID, "x", file, seq); apperr.CodeOf(err) != apperr.CodeInvalid {
 			t.Errorf("citing %s (%d): %v", what, seq, err)
 		}
 	}
@@ -194,6 +197,33 @@ func TestDeclineTool(t *testing.T) {
 	must(t, f.svc.Finish(f.ctx, ref, inquiries.RunCompleted))
 	if in := f.get(ref.InquiryID); in.State != inquiries.Declined || in.DeclineReason != inquiries.NotFound {
 		t.Errorf("%s %q", in.State, in.DeclineReason)
+	}
+}
+
+// SM-INQ-013: a refusal is a fixed text and repeats nothing of the call. (call looks at every refusal of these tests.)
+func TestRefusalsRepeatNothing(t *testing.T) {
+	t.Parallel()
+	const said = "said: x"
+	f := newFx(t)
+	f.configure(space, func(s *inquiries.Settings) { s.LinkHosts = []string{"docs.example.com"} })
+	in := f.ask(alice, "k")
+	unfetched := f.startUnfetched(in.ID)
+	calls := map[string][]any{
+		"inquiry_get":     {map[string]any{said: 1}, said, []string{said}},
+		"inquiry_answer":  {map[string]any{said: 1}, map[string]any{"answer": 1}, map[string]any{"answer": "x", "reads": said}, map[string]any{"answer": "[x](https://" + said + ")"}, map[string]any{"answer": said, "reads": []int{7}}, map[string]any{"answer": said}},
+		"inquiry_decline": {map[string]any{said: 1}, map[string]any{"reason": said}, map[string]any{"reason": []string{said}}, map[string]any{"reason": "unclear"}},
+	}
+	for tool, args := range calls {
+		for _, a := range args {
+			if _, err := f.call(unfetched.RunID, tool, a); err == nil || strings.Contains(err.Error(), "said") {
+				t.Errorf("%s %v: %v", tool, a, err)
+			}
+		}
+	}
+	for _, tool := range []string{"inquiry_get", "inquiry_answer", "inquiry_decline"} { // of a run that has no say
+		if _, err := f.call("run_"+said, tool, map[string]any{}); err == nil || strings.Contains(err.Error(), "said") {
+			t.Errorf("%s: %v", tool, err)
+		}
 	}
 }
 

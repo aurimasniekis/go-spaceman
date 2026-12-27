@@ -352,6 +352,8 @@ func recordTx(ctx context.Context, tx *store.Tx, r db.Inquiry, res Result) error
 	if err := tx.Q.MarkInquiryRunRecorded(ctx, db.MarkInquiryRunRecordedParams{Now: tx.NowMicros(), RunID: r.RunID}); err != nil {
 		return err
 	}
+	// The run may still end by itself, and then be stopped, before its time is up: what it said would be lost otherwise.
+	r.RunDeadlineAt = max(r.RunDeadlineAt, tx.Now.Add(2*exitGrace).UnixMicro())
 	if res.Decline != "" {
 		r.ResultKind, r.ResultDecline = "decline", res.Decline
 		return save(ctx, tx, &r)

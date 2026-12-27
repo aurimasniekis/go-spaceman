@@ -181,7 +181,7 @@ func cite(ctx context.Context, tx *store.Tx, r db.Inquiry, set Settings, reads [
 	for _, seq := range reads {
 		read, err := tx.Q.GetInquiryRunRead(ctx, db.GetInquiryRunReadParams{InquiryID: r.ID, RunID: r.RunID, Seq: seq})
 		if errors.Is(err, sql.ErrNoRows) || err == nil && read.Path == "" {
-			return nil, apperr.New(apperr.CodeInvalid, "%d is not the number of a read; repo_read and repo_search give them", seq)
+			return nil, apperr.New(apperr.CodeInvalid, "reads has a number that is not one of a read; repo_read and repo_search give them")
 		} else if err != nil {
 			return nil, err
 		}

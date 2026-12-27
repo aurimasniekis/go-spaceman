@@ -123,8 +123,8 @@ func (e *inquiryEnv) query(q string, args ...any) (s string) {
 	return s
 }
 
-// exits ends a run's program, which leaves a debug log that says there are no settings of an organisation.
-func (e *inquiryEnv) exits(run string) {
+// ends ends a run's program, which leaves a debug log that says there are no settings of an organisation.
+func (e *inquiryEnv) ends(run string) {
 	e.t.Helper()
 	const line = "2026-12-27T10:00:00.000Z [DEBUG] Remote settings: "
 	dirs, _ := filepath.Glob(filepath.Join(e.agentDir, "inquiries", "*", "config"))
@@ -137,7 +137,51 @@ func (e *inquiryEnv) exits(run string) {
 		e.run.Exit(p.ID, 0, "")
 	}
 	eventually(e.t, "the run ended", func() bool { return e.run1(run).Observed == "exited" })
+}
+
+// exits is ends, taken into account.
+func (e *inquiryEnv) exits(run string) {
+	e.t.Helper()
+	e.ends(run)
 	e.svc.Step(context.Background())
+}
+
+// SM-INQ-017: a serving central starts an inquiry and takes its end into account by itself.
+func TestInquiryIsRunByCentral(t *testing.T) {
+	// Not parallel: t.Setenv.
+	e := newInquiryEnv(t)
+	e.configure(func(s *inquiries.Settings) { s.Enabled, s.Limits.DailyTokens = true, 1000 })
+	e.c.Cfg.HTTP.Listen, e.c.Cfg.HTTP.ManagementListen = "127.0.0.1:0", ""
+	ctx, cancel := context.WithCancel(context.Background())
+	served := make(chan error, 1)
+	go func() { served <- e.c.Serve(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-served; err != nil {
+			t.Errorf("serve: %v", err)
+		}
+	}()
+	asker := inquiries.Asker{UserID: "usr_asker"}
+	in, _, err := e.svc.Create(ctx, asker, e.space, "one", inquiries.Request{Question: "What is it?", Level: inquiries.Documentation})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := ""
+	eventually(t, "the program started", func() bool {
+		run = e.query("SELECT run_id FROM inquiries WHERE id = ?", in.ID)
+		return run != "" && e.run1(run).Observed == "running"
+	})
+	cs := inquirySession(t, e.fleetEnv, run)
+	for _, c := range []mcp.CallToolParams{{Name: "inquiry_get"}, {Name: "inquiry_answer", Arguments: map[string]any{"answer": "It is a widget."}}} {
+		if res, err := cs.CallTool(ctx, &c); err != nil || res.IsError {
+			t.Fatalf("%s: %+v, %v", c.Name, res, err)
+		}
+	}
+	e.ends(run)
+	eventually(t, "answered", func() bool {
+		in, err = e.svc.Get(ctx, asker, e.space, in.ID)
+		return err == nil && in.State == inquiries.Answered && in.Answer == "It is a widget."
+	})
 }
 
 // SM-INQ-004, SM-INQ-010…014, ADR-0130: an inquiry from its launch to its recorded reads, with a real central, node agent,
@@ -365,6 +409,12 @@ func TestInquiryAttack(t *testing.T) {
 		}
 		if out, err := e.c.Fleet.Hub().Tools(ctx, who, tool, []byte(args)); err == nil {
 			t.Errorf("central runs %s: %s", tool, out)
+		}
+	}
+	// Nothing it writes comes back with a refusal.
+	for _, tool := range proto.InquiryTools() {
+		if text, ok := call(tool, map[string]any{"said": "said"}); ok || !slices.Contains(proto.InquiryRefusals(), text) {
+			t.Errorf("%s with an unknown field: %s", tool, text)
 		}
 	}
 	for _, path := range []string{".env", "docs/../.env", "/etc/passwd", ".git/config"} {

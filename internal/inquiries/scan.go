@@ -136,12 +136,23 @@ func scanTexts(ctx context.Context, texts []string, n names) ([]string, error) {
 // unmark removes what Markdown puts into a word that is shown without it.
 var unmark = regexp.MustCompile("\\\\([!-/:-@\\[-^{-~_])|\\*+|\x60+|~~")
 
-// readings are the ways a text can be read: as it is, normalised, and as shown once Markdown is rendered. It reports false
-// for a text that can't be read.
+// readings are the ways a text can be read: as it is, normalised, and as shown once Markdown is rendered, where an entity can
+// stand for any character. It reports false for a text that can't be read.
 func readings(text string) ([]string, bool) {
 	if !utf8.ValidString(text) {
 		return nil, false
 	}
+	normal, ok := normalised(text)
+	if !ok {
+		return nil, false
+	}
+	shown, ok := normalised(html.UnescapeString(normal))
+	return []string{text, normal, unmark.ReplaceAllString(shown, "$1")}, ok
+}
+
+// normalised is a text without invisible characters and with one form of each other. It reports false for a control
+// character or one that means nothing.
+func normalised(text string) (string, bool) {
 	const ideographicStop = 0x3002
 	normal := strings.Map(func(c rune) rune {
 		switch {
@@ -158,10 +169,10 @@ func readings(text string) ([]string, bool) {
 	}, norm.NFKC.String(text))
 	for _, c := range normal {
 		if unicode.IsControl(c) && c != '\n' && c != '\t' && c != '\r' || c == utf8.RuneError || unicode.In(c, unicode.Co, unicode.Cs) {
-			return nil, false
+			return "", false
 		}
 	}
-	return []string{text, normal, unmark.ReplaceAllString(html.UnescapeString(normal), "$1")}, true
+	return normal, true
 }
 
 func hasIPv6(low string) bool {

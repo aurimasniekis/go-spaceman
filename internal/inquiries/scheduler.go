@@ -65,11 +65,21 @@ func (svc *Service) Step(ctx context.Context) time.Duration {
 			svc.o.Log.Warn(what, append(attrs, obs.Err(err))...)
 		}
 	}
+	runs, err := svc.s.R().ListUnsettledInquiryRuns(ctx)
+	if err != nil {
+		warn("list inquiry runs", err)
+		return next
+	}
+	// The ends come first: a run that ended in time is not overdue because central looks late.
+	for _, r := range runs {
+		if !fleet.Live(r.Observed) {
+			warn("take the end of an inquiry run into account", svc.settle(ctx, r), slog.String("run.id", r.RunID))
+		}
+	}
 	if _, err := svc.Expire(ctx); err != nil {
 		warn("end overdue inquiries", err)
 	}
-	runs, err := svc.s.R().ListUnsettledInquiryRuns(ctx)
-	if err != nil {
+	if runs, err = svc.s.R().ListUnsettledInquiryRuns(ctx); err != nil {
 		warn("list inquiry runs", err)
 		return next
 	}
@@ -77,8 +87,7 @@ func (svc *Service) Step(ctx context.Context) time.Duration {
 	stops := map[string]time.Time{}
 	for _, r := range runs {
 		switch {
-		case !fleet.Live(r.Observed):
-			warn("take the end of an inquiry run into account", svc.settle(ctx, r), slog.String("run.id", r.RunID))
+		case !fleet.Live(r.Observed): // one that ended just now is taken into account in the next round
 			continue
 		case r.IsCurrent == 1 && r.RecordedAt == 0:
 			continue
