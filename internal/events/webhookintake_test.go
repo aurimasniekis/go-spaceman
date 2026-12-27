@@ -404,6 +404,16 @@ func TestWebhookBudgets(t *testing.T) {
 		f.wantTargets("m7", "a:waiting")
 		detail(f, webhookExpiredSubscription, 6)
 	})
+	t.Run("250 per request unless set otherwise", func(t *testing.T) {
+		f, src, _ := setup(t)
+		f.mustSub("spc_a", "a", src)
+		for i := range 260 {
+			send(f, src, "team/app", fmt.Sprint("m", i))
+		}
+		f.svc.webhookBudgets.subscriptionEvents = 1
+		send(f, src, "team/app", "last")
+		detail(f, webhookExpiredSubscription, 250)
+	})
 	t.Run("too old", func(t *testing.T) {
 		f, src, _ := setup(t)
 		f.mustSub("spc_a", "a", src)

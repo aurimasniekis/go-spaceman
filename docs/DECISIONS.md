@@ -10299,12 +10299,18 @@
       So another source's slow or failing requests never take a source's last slot.
       Neither do a stranger's to the same source: once an address has sent it a verified request, the source's own slot
       is for such (proven) addresses only, and strangers have the shared pool. A source remembers at most 1,000 proven
-      addresses (an IPv6 /64 is one), in memory, and forgets the one longest without a verified request. A proven address
+      addresses (an IPv6 /64 is one), in memory, and forgets the one longest without a verified request.
+      **The list belongs to the current secret.** Only a request that the current secret verifies proves an address (not
+      the previous one during a rotation's overlap), and a message ID that has proved one proves nothing again, so a
+      captured request sent from many addresses cannot push the sender's out. The list is forgotten when the secret or
+      the mode changes, noticed at the next request before it gets a slot, and when a request finds the source disabled;
+      a source disabled and enabled again with no request in between keeps it, for the same secret. A proven address
       waits up to 6 s for a slot, a stranger up to 2 s, and of one source at most 500 and 100 requests wait. In
       secret-token mode the token is checked before the slot, so every request that gets there counts as proven.
       **What remains in signing mode:** someone who knows the hook ID can still stop a source, not only slow it, by
       holding its two shared slots with stalled requests, for a sender whose address is not proven: every sender after a
-      restart of central until its first verified request, and a sender on a new address, among them each further address
+      restart of central or a change of secret until its first request verified with the current secret (during a rotation's
+      overlap, until it sends the new one), and a sender on a new address, among them each further address
       of a GitLab that sends from several. The same holds for an attacker who shares the sender's address. An
       allowed-addresses list prevents all of it, because it is checked before the slot.
    4. Signing mode: HMAC-SHA256 over the raw bytes, compared in constant time with every `v1` signature.

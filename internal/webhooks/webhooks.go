@@ -169,6 +169,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if o.failed && h.sources.fail(ep.SourceID, from, h.clock.Now()) {
 			o.status = http.StatusTooManyRequests
 		}
+	} else {
+		h.sources.forget(ep.SourceID) // a disabled source keeps nobody as proven
 	}
 	h.sources.count(ep.SourceID, o.result, h.clock.Now())
 	h.metrics.WebhookRequest(o.result)
@@ -244,9 +246,12 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, ep *events.Webho
 	if o := h.verify(r.Context(), ep, p, body); o != nil {
 		return o
 	}
-	h.sources.prove(ep.SourceID, from, h.clock.Now())
 	if !h.sources.accept(ep.SourceID, h.clock.Now()) {
 		return &outcome{http.StatusTooManyRequests, metrics.WebhookRateLimited, false}
+	}
+	// Only signing mode asks who has proven itself. After the accepted limit, which so bounds the messages remembered.
+	if signed && p.byCurrent {
+		h.sources.prove(ep.SourceID, from, p.current, p.id.Value, h.clock.Now())
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), storeTimeout)
 	defer cancel()
@@ -254,10 +259,15 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, ep *events.Webho
 }
 
 // bodySlot takes a slot to read the body in. A stalled body keeps one for readTimeout, and in signing mode anyone who
-// knows the hook ID can send such requests. So once an address has sent the source a verified request, the source's own
-// slot is for those addresses only, and they may wait longer for any. In secret-token mode the token is already checked,
-// so every request here is from the sender.
+// knows the hook ID can send such requests. So once an address has sent the source a request verified with its current
+// secret, the source's own slot is
+// for those addresses only, and they may wait longer for any. In secret-token mode the token is already checked, so every
+// request here is from the sender.
 func (h *Handler) bodySlot(ctx context.Context, ep *events.WebhookEndpoint, from address, signed bool) (release func(), ok bool) {
+	// The secret may have changed since the addresses proved themselves.
+	if signed && h.sources.any(ep.SourceID) {
+		h.useCurrentSecret(ctx, ep.SourceID)
+	}
 	mayOwn := func() bool {
 		proven, some := h.sources.standing(ep.SourceID, from)
 		return !signed || proven || !some
@@ -272,9 +282,28 @@ func (h *Handler) bodySlot(ctx context.Context, ep *events.WebhookEndpoint, from
 		failing: func() bool { return signed && h.sources.failing(ep.SourceID, from, h.clock.Now()) }})
 }
 
+// useCurrentSecret reads which secret is current, without checking a request against it. A failure to read it is left
+// to the verification that follows.
+func (h *Handler) useCurrentSecret(ctx context.Context, sourceID string) {
+	_, _ = h.intake.MatchWebhookSecret(ctx, sourceID, func(mode string, key []byte) bool {
+		h.sources.use(sourceID, fingerprint(mode, key))
+		return true // the current one comes first
+	})
+}
+
 // verify checks the request against the source's secrets; nil means it is authentic.
 func (h *Handler) verify(ctx context.Context, ep *events.WebhookEndpoint, p *proof, body []byte) *outcome {
-	ok, err := h.intake.MatchWebhookSecret(ctx, ep.SourceID, p.matches(body))
+	match, first := p.matches(body), true
+	p.byCurrent = false
+	ok, err := h.intake.MatchWebhookSecret(ctx, ep.SourceID, func(mode string, key []byte) bool {
+		matched := match(mode, key)
+		if first { // the current secret
+			first = false
+			p.current, p.byCurrent = fingerprint(mode, key), matched
+			h.sources.use(ep.SourceID, p.current)
+		}
+		return matched
+	})
 	switch {
 	case apperr.CodeOf(err) == apperr.CodeNotFound: // deleted meanwhile
 		return &outcome{http.StatusNotFound, metrics.WebhookInactive, false}

@@ -1072,10 +1072,10 @@ func TestProvenAddresses(t *testing.T) {
 		t.Fatal("proven before any request")
 	}
 	for i := range maxProvenClients {
-		s.prove("x", at(i), now.Add(time.Duration(i)))
+		s.prove("x", at(i), secretID{}, strconv.Itoa(i), now.Add(time.Duration(i)))
 	}
-	s.prove("x", at(0), now.Add(time.Hour)) // again: the second one is now the oldest
-	s.prove("x", at(maxProvenClients), now.Add(time.Hour))
+	s.prove("x", at(0), secretID{}, "again", now.Add(time.Hour)) // the second one is now the oldest
+	s.prove("x", at(maxProvenClients), secretID{}, "new", now.Add(time.Hour))
 	for i, want := range map[int]bool{0: true, 1: false, 2: true, maxProvenClients: true} {
 		if proven, any := s.standing("x", at(i)); proven != want || !any {
 			t.Errorf("address %d: proven %v", i, proven)
@@ -1087,6 +1087,209 @@ func TestProvenAddresses(t *testing.T) {
 	if proven, any := s.standing("y", at(0)); proven || any {
 		t.Fatal("another source is affected")
 	}
+}
+
+// A message proves an address once, and only while the secret that verified it is current. Its ID is kept while the message
+// could still be sent again.
+func TestProofIsNotRepeated(t *testing.T) {
+	s, now := newSources(), time.Unix(1000, 0)
+	a, b := client(netip.MustParseAddr("192.0.2.1")), client(netip.MustParseAddr("192.0.2.2"))
+	current, other := fingerprint("signing", []byte("one")), fingerprint("signing", []byte("two"))
+	if current == other || current == fingerprint("secret_token", []byte("one")) {
+		t.Fatal("secrets are not told apart")
+	}
+	s.use("x", current)
+	s.prove("x", a, other, "m0", now)
+	if s.any("x") {
+		t.Fatal("proven with another secret")
+	}
+	s.prove("x", a, current, "m1", now)
+	for _, at := range []time.Time{now, now.Add(2 * maxClockSkew)} {
+		s.prove("x", b, current, "m1", at)
+		if proven, _ := s.standing("x", b); proven {
+			t.Fatalf("proven by a repeat after %s", at.Sub(now))
+		}
+	}
+	s.prove("x", b, current, "m2", now.Add(2*maxClockSkew+limitWindow))
+	if len(s.m["x"].provers) != 1 {
+		t.Fatalf("%d messages remembered", len(s.m["x"].provers))
+	}
+}
+
+// standing checks whether the address counts as proven for the source.
+func (e *env) standing(what string, src *events.WebhookSource, from string, want bool) {
+	e.t.Helper()
+	if proven, _ := e.h.sources.standing(src.ID, client(netip.MustParseAddr(from))); proven != want {
+		e.t.Fatalf("%s: %s proven %v, want %v", what, from, proven, want)
+	}
+}
+
+func TestProvenEndsWithTheSecret(t *testing.T) {
+	const old, sender = "203.0.113.9", "198.51.100.7"
+	e := newEnv(t)
+	src, secret := e.source("main", events.WebhookSigning)
+	n := 0
+	send := func(what, secret, from string, code int) {
+		t.Helper()
+		n++
+		r := e.signed(src, secret, fmt.Sprint("m", n), body("push"))
+		r.from = from
+		e.want(what, r, code)
+	}
+	rotate := func(overlap time.Duration) string {
+		t.Helper()
+		cur, err := e.svc.GetWebhookSource(e.ctx, src.ID)
+		must(t, err)
+		_, s, err := e.svc.RotateWebhookSecret(e.ctx, admin, src.ID, cur.Version, events.WebhookRotation{Overlap: &overlap})
+		must(t, err)
+		return s
+	}
+	enable := func(on int) { e.exec("UPDATE event_connections SET enabled = ? WHERE id = ?", on, src.ID) }
+
+	send("first", secret, old, 200)
+	e.standing("first", src, old, true)
+
+	// Replaced without overlap: a request with the old secret is refused, and finds its address forgotten.
+	second := rotate(0)
+	send("the replaced secret", secret, old, 404)
+	e.standing("replaced", src, old, false)
+
+	// During an overlap the previous secret is accepted, and proves nothing.
+	third := rotate(time.Hour)
+	send("the previous secret", second, old, 200)
+	e.standing("overlap", src, old, false)
+	send("the current secret", third, sender, 200)
+	e.standing("current", src, sender, true)
+
+	// A source seen disabled forgets, whatever its secret is afterwards.
+	enable(0)
+	send("disabled", third, sender, 404)
+	enable(1)
+	e.standing("enabled again", src, sender, false)
+
+	// A secret replaced while the source is disabled, with no request in between.
+	send("again", third, old, 200)
+	enable(0)
+	fourth := rotate(0)
+	enable(1)
+	send("after enabling", fourth, sender, 200)
+	e.standing("after enabling", src, old, false)
+	e.standing("after enabling", src, sender, true)
+
+	// Another mode, and back.
+	mode := func(to string) string {
+		t.Helper()
+		cur, err := e.svc.GetWebhookSource(e.ctx, src.ID)
+		must(t, err)
+		_, s, err := e.svc.ChangeWebhookAuthMode(e.ctx, admin, src.ID, cur.Version, events.WebhookModeChange{AuthMode: to})
+		must(t, err)
+		return s
+	}
+	token := mode(events.WebhookSecretToken)
+	e.want("a token", e.withToken(src, token, "t1", body("push")), 200)
+	e.standing("another mode", src, sender, false)
+	fifth := mode(events.WebhookSigning)
+	send("signing again", fifth, old, 200)
+	e.standing("signing again", src, sender, false)
+}
+
+// One captured request, sent again from more addresses than a source remembers, does not push the sender out.
+func TestReplayDoesNotPushTheSenderOut(t *testing.T) {
+	e := newEnv(t)
+	src, secret := e.source("main", events.WebhookSigning)
+	r := e.signed(src, secret, "m1", body("push"))
+	e.want("the sender", r, 200)
+	for i := range maxProvenClients + 5 {
+		r.from = fmt.Sprintf("2001:db8:%x:%x::1", i>>8, i&0xff)
+		e.want("the replay", r, 200)
+	}
+	e.standing("after the replays", src, "198.51.100.7", true)
+	if n := len(e.h.sources.m[src.ID].proven); n != 1 {
+		t.Fatalf("%d addresses proven", n)
+	}
+}
+
+// A proven sender waits longer for a slot than a stranger, and in secret-token mode every sender counts as proven.
+func TestProvenWaitsLonger(t *testing.T) {
+	for _, mode := range []string{events.WebhookSigning, events.WebhookSecretToken} {
+		t.Run(mode, func(t *testing.T) {
+			e := newEnv(t)
+			e.h.bodyWait, e.h.provenBodyWait = 20*time.Millisecond, time.Minute
+			src, secret := e.source("main", mode)
+			req := func(id string) *request {
+				if mode == events.WebhookSecretToken {
+					return e.withToken(src, secret, id, body("push"))
+				}
+				return e.signed(src, secret, id, body("push"))
+			}
+			if mode == events.WebhookSigning {
+				e.want("the sender proves itself", req("m0"), 200)
+			}
+			// All slots the source can have, held by others.
+			var held []func()
+			for range 1 + sharedPerSource {
+				release, ok := e.h.bodies.acquire(e.ctx, 0, slotRequest{source: src.ID, from: client(netip.MustParseAddr("192.0.2.1")),
+					mayOwn: func() bool { return true }, failing: func() bool { return false }})
+				if !ok {
+					t.Fatal("no slot")
+				}
+				held = append(held, release)
+			}
+			r := req("m1")
+			got := make(chan int, 1)
+			go func() {
+				code, err := e.try(r)
+				if err != nil {
+					t.Error(err)
+				}
+				got <- code
+			}()
+			e.waitFor("the request waits", func() bool {
+				e.h.bodies.mu.Lock()
+				defer e.h.bodies.mu.Unlock()
+				return len(e.h.bodies.waiting) == 1
+			})
+			e.h.bodies.mu.Lock()
+			proven := e.h.bodies.queued[queue{src.ID, true}]
+			e.h.bodies.mu.Unlock()
+			if proven != 1 {
+				t.Error("it waits among the strangers")
+			}
+			time.Sleep(10 * e.h.bodyWait) // well past what a stranger may wait
+			for _, release := range held {
+				release()
+			}
+			if code := <-got; code != 200 {
+				t.Fatalf("%d", code)
+			}
+		})
+	}
+}
+
+// A secret replaced since the sender's last request is noticed before the slot: the address it proved waits as a
+// stranger does, also while nothing has been verified with the new one.
+func TestReplacedSecretBeforeTheSlot(t *testing.T) {
+	e := newEnv(t)
+	e.h.bodyWait, e.h.provenBodyWait = 20*time.Millisecond, time.Minute
+	src, secret := e.source("main", events.WebhookSigning)
+	e.want("the sender proves itself", e.signed(src, secret, "m0", body("push")), 200)
+	none := time.Duration(0)
+	_, _, err := e.svc.RotateWebhookSecret(e.ctx, admin, src.ID, src.Version, events.WebhookRotation{Overlap: &none})
+	must(t, err)
+	for range 1 + sharedPerSource {
+		release, ok := e.h.bodies.acquire(e.ctx, 0, slotRequest{source: src.ID, from: client(netip.MustParseAddr("192.0.2.1")),
+			mayOwn: func() bool { return true }, failing: func() bool { return false }})
+		if !ok {
+			t.Fatal("no slot")
+		}
+		defer release()
+	}
+	start := time.Now()
+	e.want("with the replaced secret", e.signed(src, secret, "m1", body("push")), 503)
+	if d := time.Since(start); d > 30*time.Second {
+		t.Fatalf("it waited %s", d)
+	}
+	e.standing("after the rotation", src, "198.51.100.7", false)
 }
 
 // Only so many requests of a source wait, strangers and proven addresses apart.

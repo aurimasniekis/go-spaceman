@@ -2,6 +2,7 @@ package webhooks
 
 import (
 	"context"
+	"crypto/sha256"
 	"maps"
 	"net/netip"
 	"slices"
@@ -85,9 +86,26 @@ type ResultCount struct {
 	Last  time.Time
 }
 
+// secretID tells a source's secrets apart without holding them.
+type secretID [sha256.Size]byte
+
+func fingerprint(mode string, key []byte) secretID {
+	h := sha256.New()
+	h.Write([]byte(mode + "\x00"))
+	h.Write(key)
+	return secretID(h.Sum(nil))
+}
+
 type source struct {
-	// proven holds the addresses that have sent a verified request, with when they last did.
-	proven   map[netip.Addr]time.Time
+	// secret is the current secret as last read, and proven holds the addresses that have sent a request verified with it,
+	// with when they last did.
+	secret secretID
+	proven map[netip.Addr]time.Time
+	// provers holds the IDs of the messages that proved an address, until when they could be sent again, so that a repeat
+	// proves nothing.
+	provers      map[string]time.Time
+	proversSwept time.Time
+
 	failures map[netip.Addr]*window
 	swept    time.Time
 	accepted window
@@ -105,17 +123,59 @@ func newSources() *sources { return &sources{m: map[string]*source{}} }
 func (s *sources) get(id string) *source {
 	src := s.m[id]
 	if src == nil {
-		src = &source{proven: map[netip.Addr]time.Time{}, failures: map[netip.Addr]*window{}, results: map[metrics.WebhookResult]ResultCount{}}
+		src = &source{proven: map[netip.Addr]time.Time{}, provers: map[string]time.Time{}, failures: map[netip.Addr]*window{}, results: map[metrics.WebhookResult]ResultCount{}}
 		s.m[id] = src
 	}
 	return src
 }
 
-// prove remembers that the address has sent the source a verified request.
-func (s *sources) prove(id string, from address, now time.Time) {
+// use notes the source's current secret. What another one proved is forgotten.
+func (s *sources) use(id string, current secretID) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	proven := s.get(id).proven
+	if src := s.get(id); src.secret != current {
+		src.secret = current
+		clear(src.proven)
+	}
+}
+
+// forget drops the source's proven addresses.
+func (s *sources) forget(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if src := s.m[id]; src != nil {
+		clear(src.proven)
+	}
+}
+
+// any reports whether an address is remembered as proven for the source.
+func (s *sources) any(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	src := s.m[id]
+	return src != nil && len(src.proven) > 0
+}
+
+// prove remembers that the address has sent the source the message, verified with the secret. It does nothing when that is
+// no longer the current secret, or when the message has proved an address before: a captured request that is sent again
+// from many addresses must not push the sender's out.
+func (s *sources) prove(id string, from address, secret secretID, message string, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	src := s.get(id)
+	if src.secret != secret {
+		return
+	}
+	if until, ok := src.provers[message]; ok && !now.After(until) {
+		return
+	}
+	if now.Sub(src.proversSwept) >= limitWindow {
+		src.proversSwept = now
+		maps.DeleteFunc(src.provers, func(_ string, until time.Time) bool { return now.After(until) })
+	}
+	// A signed time may be maxClockSkew ahead, and stays acceptable for as long again.
+	src.provers[message] = now.Add(2 * maxClockSkew)
+	proven := src.proven
 	if _, ok := proven[from.key]; !ok && len(proven) >= maxProvenClients {
 		var oldest netip.Addr
 		for a, at := range proven {
