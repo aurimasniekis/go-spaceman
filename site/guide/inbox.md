@@ -39,6 +39,25 @@ Operators can mark an item in progress or done, defer it until a time, reject it
 change is checked against the version you saw, so two people cannot overwrite each other's decision, and every change is
 audited.
 
+## Finding items by correlation ID
+
+An item can carry a **correlation ID**, the sender's own reference for the work it belongs to. The list takes it as a
+filter, in the API (`GET /api/v1/spaces/<space>/inbox?correlation_id=<id>`) and in the CLI:
+
+```sh
+spaceman inbox list --space payments --correlation-id order-4211 --status done
+```
+
+- The match is exact and case-sensitive: `order-42` finds neither `order-4211` nor `ORDER-42`.
+- It combines with `status`, `cursor` and `limit`. Keep the same filters while following `next_cursor`.
+- `counts` then counts only the items with that correlation ID. As without the filter, `status` does not narrow them.
+- An empty value is the same as none: it does not mean "items without a correlation ID". A script should check that its
+  value is set.
+- As on create, it is at most 256 bytes.
+
+A token with `inbox:read_own` ([own-item reads](/operators/access#narrowed-grants-and-own-item-reads)) searches only the
+items it filed. An ID used only by someone else's item answers exactly like one nobody used.
+
 ## Attachments
 
 Click an image to open it large, or move to it with **Tab** and press **Enter**. This works for the previews under

@@ -3098,6 +3098,18 @@
   `ci.yaml` job (`make test-store`, `scripts/store-tests.sh`) runs every package whose tests use `storetest` and is not
   on that list, without the race detector, at 1 s and strict; the list is computed. The release gate has no such job:
   there these packages run only under `-race`, at 3 s, and the 1 s check is `ci`'s on `main`.
+- **Update, 2026-12-27, coverage job at 3 s (not security-relevant):** the hosted coverage job failed on a slow runner
+  with a 1.1 s write-transaction hold in `internal/approvals` (`TestRequire`) against its 1 s limit. `ci.yaml`'s
+  coverage job now sets `SM_TEST_TX_MAX=3s`, like the race jobs; this supersedes "the coverage floor stays at 1 s"
+  above for `ci`. `internal/approvals` is on the floor's list, so `scripts/store-tests.sh` now runs it explicitly at
+  1 s and strict, and the store-tests job keeps that check. The release gate's coverage step stays at 1 s. Local limits
+  don't change.
+- **Update, 2026-12-27, every store package at 1 s without the race detector (not security-relevant):** review of the
+  update above found that the other store-backed packages on the floor's list had lost their 1 s check in `ci`.
+  `scripts/store-tests.sh` now runs every package whose tests use `storetest`, so `ci`'s store-tests job holds all of
+  them to 1 s and strict; this supersedes "is not on that list" and the explicit `internal/approvals` entry above. The
+  release gate's coverage step now sets `SM_TEST_TX_MAX=3s`, as `ci`'s does; the release gate has no store-tests job,
+  so the 1 s check is `ci`'s on `main`. Local limits don't change.
 
 ### ADR-0063 — SpaceMan admin MCP: SpaceMan's own API as an MCP server for a space's runs, through a secretless internal token (security-relevant change)
 - **Status:** **Accepted**, 2026-11-08 (proposed 2026-11-07). The operator's decisions are recorded with the design;
@@ -8304,7 +8316,8 @@
   (`ownEvent`, recorded as `filtered`). So an installation cannot subscribe to its own
   `evt.spaceman.fleet.run.dialog_detected` to raise an inbox item when one of its runs is stopped at a dialog, though
   that is the event's main use. The guard exists because ingestion publishes events of its own (the item's
-  `inbox.item.created`, the events of tasks made from it): ingesting those would feed itself.
+  `inbox.item.created`, `inbox.item.status_changed`, the events of tasks made from it): ingesting those would feed
+  itself.
 - **Decision:**
   1. **A per-subscription boolean `ingest_own`** (default false) in the API, the OpenAPI spec (and so the MCP
      catalog, which is built from it) and the CLI (`--ingest-own`). An installation-level allow-list was the
@@ -10244,8 +10257,8 @@
 ### ADR-0129 — GitLab events by webhook: webhook sources, an authenticated public endpoint, durable intake and space grants (security-relevant change)
 
 - **Status:** Proposed, 2026-12-26. **Partly built: the normaliser (GL-T3), the storage (migrations `0086` and `0087`), the source service
-  (GL-T2), the endpoint and the durable intake (GL-T4), the delivery to subscriptions (GL-T5), the API, authorization, audit and CLI (GL-T6) and
-  the templates (GL-T7), and retention (the hourly cleanup). The UI, waits, the check against a real GitLab and Terraform are not.** With GL-T6 a source can be created,
+  (GL-T2), the endpoint and the durable intake (GL-T4), the delivery to subscriptions (GL-T5), the API, authorization, audit and CLI (GL-T6),
+  the templates (GL-T7), retention (the hourly cleanup) and the UI (GL-T8). Waits, the check against a real GitLab and Terraform are not.** With GL-T6 a source can be created,
   so the nine GitLab templates are seeded. Operator request: receive GitLab events by webhook, without NATS. The operator answered the five questions below on 2026-12-26. Requirements SM-EVT-021…028
   (`docs/GOAL.md`), threats T-66…T-77 (`docs/THREAT_MODEL.md`), GitLab facts in `docs/contracts/gitlab-webhooks.md`.
 - **Security-relevant because:** central will get a public endpoint that unauthenticated clients can reach and that must be
@@ -10410,11 +10423,15 @@
    **Publishing does not widen it (added 2026-12-27):** a subscription that follows the latest version and includes
    confidential events is held at its version when one is published, because publishing needs `template:write` only. Its
    page and API answer say that a newer version waits for an installation administrator
-   (`version_waiting_for_admin`), who moves it by updating it.
+   (`version_waiting_for_admin`), who moves it by updating it. Turning `include_confidential` off releases it: nothing
+   confidential is involved any more, so the same update moves it to the latest published version, unless that version
+   changes the subject or the request names another version.
    **A space does not list confidential events (added 2026-12-27):** its list of a source's recent messages leaves them
    out for everybody in the space, whatever its subscriptions include; only the installation administrators' list shows
-   them, marked. They are left out before the list's limit, the space's `last_event_at` is that of the newest listed
-   message, a confidential event is not queued for a subscription that does not include them (so it takes none of its
+   them, marked. They are left out before the list's limit, the space's `last_event_at` is that of the newest such event of
+   the allowed projects (kept per project, so no number of other messages hides it; a source keeps its 5,000 most recent
+   projects, so that a sender that names ever new paths adds no rows without end, and a project older than those counts
+   as never heard of), a confidential event is not queued for a subscription that does not include them (so it takes none of its
    budget), and such a subscription's waiting and expired counts leave out those queued while it did.
 9. **Management.** `/webhook-sources` for installation administrators (all writes, with grants and rotation) and
    `/spaces/{space_id}/webhook-sources` to read a space's own sources and their recent deliveries, a CLI command per

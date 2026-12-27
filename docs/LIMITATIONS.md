@@ -24,8 +24,8 @@
 - **Pulse connections only.** Connections use the go-pulse SDK with Pulse `.creds` (a client tag is required), also for
   core NATS subscriptions; a plain NATS server without Pulse-issued credentials cannot be connected. Direct GitHub
   webhooks are not implemented (SM-EVT-019).
-- **GitLab webhooks are untried and unfinished.** Sources, the endpoint, delivery, the API and the CLI are built (ADR-0129,
-  SM-EVT-021…028), but nothing has been tried against a live GitLab, and there is no UI and no waits yet. Delivery writes
+- **GitLab webhooks are untried and unfinished.** Sources, the endpoint, delivery, the API, the CLI and the web UI are built (ADR-0129,
+  SM-EVT-021…028), but nothing has been tried against a live GitLab, and there are no waits yet. Delivery writes
   one item at a time: one event for 200 subscriptions took about 3 s on a loaded development machine (71 to 83 items a
   second with small events, 49 to 51 with events of 753 kB), and other writes waited on average 39 to 81 ms each meanwhile
   (ADR-0129). There are gaps by design: an event sent while SpaceMan is unreachable is lost unless a
@@ -41,6 +41,9 @@
   events accepted after it and brings back dropped secrets and revoked grants (every webhook source is disabled until an
   administrator has reviewed it, but SpaceMan cannot say which of them changed since the backup); and a grant follows a path, so a new project
   that takes over a renamed project's path inherits it.
+- **A new sign-in can lose a pasted signing token.** When an SSO session's sign-in is no longer recent, saving a GitLab
+  source leaves the page to sign in again, and a token pasted into the form is gone: generate it again in GitLab's still
+  open webhook form.
 - **What GitLab webhooks keep is bounded by fixed limits.** A source keeps at most 100,000 finished messages, so a very
   busy one forgets a message's ID before its 30 days and a later resend makes a second item. A webhook subscription's
   quarantine loses its resolved and oldest entries over 100 entries or 16 MiB (1,000 and 64 MiB per space), and every entry

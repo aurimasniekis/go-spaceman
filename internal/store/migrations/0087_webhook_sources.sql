@@ -4,10 +4,11 @@
 -- webhook_sources             what only a webhook source has: its endpoint, authentication mode and sealed secrets.
 -- webhook_grants              the projects and groups of an installation source that a space may see. No row, no event.
 -- webhook_deliveries          one row per accepted message, committed before the sender gets its 200; kept 30 days.
+-- webhook_project_events      when each project of a space's own source last sent an event.
 -- webhook_delivery_targets    one row per message and subscription: each subscription has its own position and retries.
 -- webhook_backlogs            running totals of the waiting targets, for the budgets.
 -- event_subscriptions.include_confidential
---                             off for every existing subscription; ingestion is to enforce it (decision 8).
+--                             off for every existing subscription; ingestion enforces it (decision 8).
 
 -- +goose Up
 CREATE TABLE webhook_sources (
@@ -53,6 +54,17 @@ CREATE TABLE webhook_grants (
 
 CREATE INDEX ix_webhook_grants_space ON webhook_grants (space_id);
 
+-- When each project of a space's own source last sent an event that is not confidential: what the space is told as the
+-- source's last event, read for the projects it may see without reading the messages. Kept as long as the messages are.
+CREATE TABLE webhook_project_events (
+  connection_id TEXT NOT NULL REFERENCES webhook_sources (connection_id) ON DELETE CASCADE,
+  project_path  TEXT NOT NULL COLLATE NOCASE CHECK (project_path <> ''),
+  last_event_at INTEGER NOT NULL,
+  PRIMARY KEY (connection_id, project_path)
+) STRICT, WITHOUT ROWID;
+
+CREATE INDEX ix_webhook_project_events_newest ON webhook_project_events (connection_id, last_event_at);
+
 -- A rowid table, because a body can be 1 MiB. The body is the last column, so reading the others does not read it.
 CREATE TABLE webhook_deliveries (
   -- The event ID that processing deduplicates on; every row has its own.
@@ -85,6 +97,8 @@ CREATE TABLE webhook_deliveries (
 
 CREATE INDEX ix_webhook_deliveries_hash ON webhook_deliveries (connection_id, body_hash, received_at) WHERE body_hash IS NOT NULL;
 CREATE INDEX ix_webhook_deliveries_source ON webhook_deliveries (connection_id, received_at DESC);
+-- A space's list, which leaves confidential events out, without reading past them.
+CREATE INDEX ix_webhook_deliveries_visible ON webhook_deliveries (connection_id, received_at DESC) WHERE confidential = 0;
 CREATE INDEX ix_webhook_deliveries_received ON webhook_deliveries (received_at);
 CREATE INDEX ix_webhook_deliveries_unmatched ON webhook_deliveries (connection_id, received_at DESC) WHERE unmatched = 1;
 CREATE INDEX ix_webhook_deliveries_stored ON webhook_deliveries (received_at) WHERE body IS NOT NULL;

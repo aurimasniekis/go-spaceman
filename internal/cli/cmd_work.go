@@ -23,8 +23,9 @@ var (
 func (a *App) inboxCmd() *cobra.Command {
 	return group("inbox", "A space's inbox: list, show, add and triage items (--space)", nil,
 		a.cmd(opts{use: "list", short: "Inbox items, newest first", op: "list-inbox", alias: []string{"ls"}, scoped: true, paged: true,
-			query: []qflag{qs("status", "status", "only items with this status (new, in_progress, deferred, rejected, done)"), limitFlag()},
-			view:  view{items: "items", cols: inboxCols, empty: "The inbox is empty."}}),
+			query: []qflag{qs("status", "status", "only items with this status (new, in_progress, deferred, rejected, done)"),
+				qs("correlation-id", "correlation_id", "only items with exactly this correlation ID; counts follow it (empty: no filter)"), limitFlag()},
+			view: view{items: "items", cols: inboxCols, empty: "The inbox is empty."}}),
 		a.cmd(opts{use: "get", short: "Show an inbox item", op: "get-inbox-item", scoped: true, args: pos("item")}),
 		a.cmd(opts{use: "create", short: "Add an item to the inbox", op: "create-inbox-item", scoped: true, idem: true,
 			example: "spaceman inbox create --space payments --title \"Rotate the signing key\" --body-file note.md --urgency high",

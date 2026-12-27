@@ -308,17 +308,53 @@ SELECT id FROM spaces WHERE state = 'archived' ORDER BY id;
 -- name: ListWebhookGrantedSourceIDs :many
 SELECT DISTINCT connection_id FROM webhook_grants WHERE space_id = ? ORDER BY connection_id;
 
--- A source's newest messages, without their bodies, and what became of their targets. confidential_too is 1 only for the
--- installation administrators: a space's list leaves confidential events out before the limit, so that a short page does
--- not tell of them.
+-- A source's newest messages, without their bodies, and what became of their targets: the installation administrators'
+-- list, confidential ones included.
 -- name: ListWebhookDeliveries :many
 SELECT d.id, d.received_at, d.event, d.action, d.project_path, d.project_id, d.confidential, d.unmatched,
   (SELECT count(*) FROM webhook_delivery_targets t WHERE t.delivery_id = d.id AND t.state = 'waiting') AS waiting,
   (SELECT count(*) FROM webhook_delivery_targets t WHERE t.delivery_id = d.id AND t.state = 'done') AS done,
   (SELECT count(*) FROM webhook_delivery_targets t WHERE t.delivery_id = d.id AND t.state = 'expired') AS expired
 FROM webhook_deliveries d WHERE d.connection_id = sqlc.arg(connection_id)
-  AND (d.confidential = 0 OR CAST(sqlc.arg(confidential_too) AS INTEGER) = 1)
 ORDER BY d.received_at DESC LIMIT sqlc.arg(batch);
+
+-- A space's list leaves confidential events out before the limit, so that a short page does not tell of them.
+-- confidential = 0 is written out, or SQLite cannot use the partial index.
+-- name: ListVisibleWebhookDeliveries :many
+SELECT d.id, d.received_at, d.event, d.action, d.project_path, d.project_id, d.confidential, d.unmatched,
+  (SELECT count(*) FROM webhook_delivery_targets t WHERE t.delivery_id = d.id AND t.state = 'waiting') AS waiting,
+  (SELECT count(*) FROM webhook_delivery_targets t WHERE t.delivery_id = d.id AND t.state = 'done') AS done,
+  (SELECT count(*) FROM webhook_delivery_targets t WHERE t.delivery_id = d.id AND t.state = 'expired') AS expired
+FROM webhook_deliveries d WHERE d.connection_id = sqlc.arg(connection_id) AND d.confidential = 0
+ORDER BY d.received_at DESC LIMIT sqlc.arg(batch);
+
+-- name: TouchWebhookProject :exec
+INSERT INTO webhook_project_events (connection_id, project_path, last_event_at) VALUES (?1, ?2, ?3)
+ON CONFLICT (connection_id, project_path) DO UPDATE SET last_event_at = excluded.last_event_at;
+
+-- A source keeps only its newest projects: whoever holds its secret can name any path. Deletes those past the first
+-- keep, at most batch of them.
+-- name: TrimWebhookProjects :exec
+DELETE FROM webhook_project_events
+WHERE webhook_project_events.connection_id = sqlc.arg(connection_id) AND webhook_project_events.project_path IN (
+  SELECT p.project_path FROM webhook_project_events p WHERE p.connection_id = sqlc.arg(connection_id)
+  ORDER BY p.last_event_at DESC LIMIT sqlc.arg(batch) OFFSET sqlc.arg(keep));
+
+-- The newest event of any project of the source, of one project, or of those below a group (from "group/" to "group0",
+-- the next character after the slash). 0: none.
+-- name: GetWebhookLastEvent :one
+SELECT CAST(coalesce(max(last_event_at), 0) AS INTEGER) FROM webhook_project_events WHERE connection_id = ?;
+
+-- name: GetWebhookProjectLastEvent :one
+SELECT CAST(coalesce(max(last_event_at), 0) AS INTEGER) FROM webhook_project_events
+WHERE connection_id = sqlc.arg(connection_id) AND project_path = sqlc.arg(project_path);
+
+-- The group's is found by walking the source's projects from the newest, to the first one of the group: the unary plus
+-- keeps SQLite from reading the group's whole range of the primary key and sorting it.
+-- name: GetWebhookGroupLastEvent :one
+SELECT CAST(coalesce((SELECT p.last_event_at FROM webhook_project_events p
+  WHERE p.connection_id = sqlc.arg(connection_id) AND +p.project_path >= sqlc.arg(from_path) AND +p.project_path < sqlc.arg(to_path)
+  ORDER BY p.last_event_at DESC LIMIT 1), 0) AS INTEGER);
 
 -- Those no grant covered. unmatched = 1 is written out, or SQLite cannot use the partial index.
 -- name: ListUnmatchedWebhookDeliveries :many

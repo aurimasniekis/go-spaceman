@@ -33714,7 +33714,7 @@
     },
     "/spaces/{space_id}/inbox": {
       "get": {
-        "description": "Newest first. Bodies are untrusted content. An API token with inbox:read_own instead of inbox:read gets only the items it filed, and counts of those.",
+        "description": "Newest first. Bodies are untrusted content. correlation_id narrows the items and the counts; status narrows only the items. An API token with inbox:read_own instead of inbox:read gets only the items it filed, and counts of those.",
         "operationId": "list-inbox",
         "parameters": [
           {
@@ -33738,6 +33738,17 @@
                 "rejected",
                 "done"
               ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only items with exactly this correlation ID, at most 256 bytes. Empty: no filter. Also narrows counts.",
+            "explode": false,
+            "in": "query",
+            "name": "correlation_id",
+            "schema": {
+              "description": "Only items with exactly this correlation ID, at most 256 bytes. Empty: no filter. Also narrows counts.",
+              "maxLength": 256,
               "type": "string"
             }
           },

@@ -2091,6 +2091,12 @@ type WebhookGrant struct {
 	CreatedBy    string
 }
 
+type WebhookProjectEvent struct {
+	ConnectionID string
+	ProjectPath  string
+	LastEventAt  int64
+}
+
 type WebhookSource struct {
 	ConnectionID         string
 	HookID               string

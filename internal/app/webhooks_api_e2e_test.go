@@ -15,8 +15,10 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/auth"
 	"github.com/aurimasniekis/go-spaceman/internal/authz"
+	"github.com/aurimasniekis/go-spaceman/internal/config"
 	"github.com/aurimasniekis/go-spaceman/internal/events"
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
+	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/webhooks"
 )
 
@@ -85,6 +87,21 @@ func TestWebhookRules(t *testing.T) {
 	}
 }
 
+// The public address set for webhooks reaches the service: administrators get each source's URL under it.
+func TestWebhookPublicAddressOverHTTP(t *testing.T) {
+	t.Parallel()
+	h := newHarnessWith(t, func(c *config.Config) { c.Webhooks.PublicBaseURL = "https://hooks.example.com" })
+	admin := h.client()
+	admin.bearer = userToken(t, h.c.Auth, "installation@example.com", []auth.GrantInput{{Role: authz.RoleAdmin, Domain: authz.Global}})
+	r := admin.do("POST", "/webhook-sources", map[string]any{"name": "shared", "gitlab_url": "https://gitlab.example.com"}, "Idempotency-Key", "create-shared-0001")
+	expect(t, r, 201)
+	var out api.WebhookSecretOut
+	r.json(t, &out)
+	if out.Warning != "" || out.Source.URL == nil || *out.Source.URL != "https://hooks.example.com"+webhooks.Path+out.Source.HookID {
+		t.Fatalf("create: %s", r.body)
+	}
+}
+
 // ADR-0129 over HTTP: who may do what with sources, grants and confidential events, what a space sees, that a secret is
 // shown once, and that every change is audited without it.
 func TestWebhookSourcesOverHTTP(t *testing.T) {
@@ -128,6 +145,10 @@ func TestWebhookSourcesOverHTTP(t *testing.T) {
 		r.json(t, &out)
 		if !strings.HasPrefix(out.Secret, "whsec_") || r.header.Get("Cache-Control") != "no-store" {
 			t.Fatalf("create: %s", r.body)
+		}
+		// This installation has no https public address.
+		if !strings.Contains(out.Warning, "webhooks.public_base_url") || out.Source.URL != nil {
+			t.Fatalf("create without a public address: %s", r.body)
 		}
 		return *out.Source, out.Secret
 	}
@@ -310,6 +331,22 @@ func TestWebhookSourcesOverHTTP(t *testing.T) {
 	expect(t, r, 200)
 	r = admin.do("POST", ownPath+"/auth-mode", map[string]any{"auth_mode": "signing"}, "If-Match", r.header.Get("ETag"))
 	expect(t, r, 422)
+	// As left behind by an installation whose public address was https before.
+	if err := h.c.Store.W().Tx(ctx, func(tx *store.Tx) error {
+		_, err := tx.SQL.ExecContext(ctx, "UPDATE webhook_sources SET auth_mode = 'secret_token' WHERE connection_id = ?", own.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r = admin.do("GET", ownPath, nil)
+	r = admin.do("POST", ownPath+"/auth-mode", map[string]any{"auth_mode": "signing"}, "If-Match", r.header.Get("ETag"))
+	expect(t, r, 200)
+	var moved api.WebhookSecretOut
+	r.json(t, &moved)
+	if !strings.Contains(moved.Warning, "webhooks.public_base_url") {
+		t.Fatalf("mode change without a public address: %s", r.body)
+	}
+	secrets = append(secrets, moved.Secret)
 	r = admin.do("GET", ownPath, nil)
 	r = admin.do("PUT", ownPath, map[string]any{"name": "own-a", "gitlab_url": own.GitLabURL, "enabled": false, "allowed_projects": []string{},
 		"allowed_addresses": []string{"203.0.113.0/24"}}, "If-Match", r.header.Get("ETag"))

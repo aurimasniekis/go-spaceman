@@ -1,8 +1,9 @@
 # GitLab webhooks
 
 GitLab can post its events straight to central, without Pulse or NATS (ADR-0129, security-relevant). This has not been
-tried against a live GitLab yet. Sources and grants are managed by installation administrators only, over the API or
-with `spaceman event webhook`.
+tried against a live GitLab yet. Sources and grants are managed by installation administrators only, in the web UI
+(**Events → GitLab webhooks**, see [Events](/guide/events#gitlab-webhook-sources)), over the API or with
+`spaceman event webhook`.
 
 ## Before you start
 
@@ -132,6 +133,7 @@ sends no webhook at all.
 | Stored event bodies in total | 1 GiB, then the endpoint answers 503 |
 | Event body | deleted once no subscription waits for it |
 | Message record (ID, project, event type) | 30 days, at most 100,000 per source without a body |
+| When a project of a space's own source last sent an event | 30 days, at most 5,000 projects per source; a new one over that drops the oldest |
 | Quarantine of webhook subscriptions | 30 days; 100 entries and 16 MiB per subscription, 1,000 and 64 MiB per space; resolved and older entries go first |
 
 Cleanup runs at central's start and hourly. The limits are fixed.
@@ -195,4 +197,4 @@ refusals without accepted requests in `spaceman_webhook_requests_total` (a sourc
 | 429 / `rate_limited` | Over 3,000 a minute for one source, or many failing requests from one address. |
 | 503 / `busy` or `store_full` | Central is overloaded, or 1 GiB of events waits: look for a paused space or disabled subscription. |
 | GitLab disabled the webhook | It does after repeated failures. Fix the cause, then use **Test**. |
-| Accepted, but no inbox item | No grant covers the project (`deliveries --unmatched`), the subscription's subject or template filters it, it is confidential and the subscription does not include that, or it is in the subscription's quarantine. |
+| Accepted, but no inbox item | No grant covers the project (`deliveries --unmatched`), the subscription's subject or template filters it, it is confidential and the subscription does not include that (turning it on brings no earlier events: resend them from GitLab), or it is in the subscription's quarantine. |

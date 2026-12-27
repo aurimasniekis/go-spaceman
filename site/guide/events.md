@@ -208,6 +208,33 @@ is what accepts them. This is new and has not been tried against a live GitLab.
 with a recent re-authentication, so agents and chats cannot. A source belongs to one space, or to the installation, which
 reaches a space only through a grant naming projects (`group/project`) or groups (`group/`).
 
+### In the web UI
+
+Administrators manage sources under **Events → GitLab webhooks**:
+
+1. In GitLab, open the group or project, start **Settings → Webhooks → Add new webhook**, press **Generate signing
+   token** and copy it. Keep the form open.
+2. **Add GitLab source**: a name, the GitLab's address, the owner and that token. For a webhook made with GitLab's API or
+   Terraform, choose **SpaceMan generates it** instead: the secret is shown once, in a dialog that stays until you confirm
+   you copied it. Older GitLab uses a secret token, which SpaceMan always generates.
+3. The source's page lists the steps and shows which are done: add the webhook in GitLab (the URL to paste, or, while
+   `webhooks.public_base_url` is unset, the path and the missing setting; the triggers; **Log successful deliveries**),
+   grant a project or group to a space, subscribe in that space, send a test from GitLab and see it reach the
+   subscription. A subscription's filters may still leave it out of the inbox, and confidential issues and comments are
+   left out unless the subscription includes them.
+
+A source shows **waiting for the first event** until a verified one arrives. When the newest request was refused, a
+source that never accepted one shows **requests refused**, with the reason and what to do. A source that has accepted
+requests before shows **latest request refused**: SpaceMan cannot tell who sent a request that failed verification, so
+look at the webhook's recent events in GitLab before changing anything, and act only if failed ones are listed there.
+The same page replaces the secret, changes the mode, enables and
+disables the source, gives grants and lists recent events.
+
+A space's **Events → GitLab webhooks** tab shows, read-only, the sources the space may use. **Subscribe** offers them next
+to Pulse connections, with the GitLab templates; only an administrator sees **Include confidential issues and comments**.
+
+### From the command line
+
 ```bash
 spaceman event webhook create --name acme --gitlab-url https://gitlab.example.com \
   --allowed-address 203.0.113.0/24 --secret-file acme.token
@@ -235,13 +262,15 @@ is removed the subscription stays and receives nothing.
 
 **Confidential issues and comments** are dropped unless the subscription has `include_confidential`. Only an installation
 administrator turns it on, and while it is on, only one changes the subject, variables, definition or following. A space
-operator can turn it off. Publishing a template needs no such administrator, so a subscription that follows the latest
+operator can turn it off. Turning it on does not bring earlier events: what arrived while it was off was not queued for
+the subscription. To get one, resend it from the webhook's recent events in GitLab. Publishing a template needs no such administrator, so a subscription that follows the latest
 version and includes confidential events stays on its version when one is published: its page and
-`version_waiting_for_admin` say so, and an administrator moves it by updating it to that version.
+`version_waiting_for_admin` say so, and an administrator moves it by updating it to that version. Turning confidential
+events off releases it: it moves to the latest version at once, unless that version changes the subject.
 
 A space's own list of a source's recent events (`spaceman event webhook space deliveries`) never shows confidential
-ones, whatever its subscriptions include, and neither does the source's `last_event_at` there. Only the installation
-administrators' list shows them, marked `confidential`.
+ones, whatever its subscriptions include, and neither does the source's `last_event_at` there, which counts only events
+of the allowed projects. Only the installation administrators' list shows them, marked `confidential`.
 
 ## Subscribing a space
 
