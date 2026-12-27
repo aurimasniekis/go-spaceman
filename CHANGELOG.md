@@ -31,7 +31,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   and refuses, so its source folder stays where it is. A release that failed can be asked for again, also when later
   relocations exist (`relocation_id`; the CLI takes `--relocation`; the space page lists such folders). A retry after a block while
   finalizing no longer asks the destination for files that are gone, and a node whose `spaces` folder is on another
-  filesystem can be a destination. A move
+  filesystem can be a destination. A source folder that was kept is listed on the space page with its node, its path and
+  what to do. A move
   whose node agent restarted during a step no longer hangs: central sends the step again, and an export made again
   replaces the files of the first. Migration 0097
   rebuilds the table of relocations and is forward-only: an older central refuses a database at 97. Node journal

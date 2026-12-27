@@ -38,6 +38,51 @@ describe('folders of earlier relocations', () => {
   })
 })
 
+describe('kept folders', () => {
+  const kept = { ...relocation, id: 'rel_0', state: 'done', source_state: 'kept', generation_after: 2, destination_node_id: 'nod_2' }
+  const back = { ...kept, id: 'rel_1', source_state: 'retained', source_node_id: 'nod_2', destination_node_id: 'nod_1', generation_after: 3 }
+  const show = (items: unknown[], nodeID: string) => {
+    vi.spyOn(api, 'GET').mockImplementation((async (path: string) => ({
+      data: path.endsWith('/relocation') ? { ...relocation, mode: 'precheck', state: 'checked' } : path.endsWith('/relocations') ? { items }
+        : path === '/spaces/{space_id}' ? { id: 'spc_1', workdir: 'app-1', node_id: nodeID } : { items: [] },
+      response: new Response(),
+    })) as never)
+    const post = vi.spyOn(api, 'POST').mockResolvedValue({ data: kept, response: new Response() } as never)
+    post.mockClear()
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MantineProvider>
+          <EarlierSources spaceId="spc_1" canMove />
+        </MantineProvider>
+      </QueryClientProvider>,
+    )
+    return post
+  }
+
+  it('names the folders and says to delete them by hand', async () => {
+    show([kept], 'nod_2')
+    expect(await screen.findByText(/delete them on the node by hand/)).toBeInTheDocument()
+    expect(screen.getByText('spaces/app-1')).toBeInTheDocument()
+    expect(screen.getByText('memory/spc_1')).toBeInTheDocument()
+    expect(screen.getByText('automemory/spc_1')).toBeInTheDocument()
+  })
+
+  it('never says to delete the folders of a space that came back, and asks the node again', async () => {
+    const post = show([back, kept], 'nod_1')
+    expect(await screen.findByText(/don't delete these folders by hand/)).toBeInTheDocument()
+    expect(screen.queryByText(/delete them on the node by hand/)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Ask the node again' }))
+    await waitFor(() => expect(post).toHaveBeenCalled())
+    expect(post.mock.calls[0]?.[1]).toMatchObject({ params: { query: { relocation_id: 'rel_0' } } })
+  })
+
+  it('leaves alone the folders of a space that is on its way back', async () => {
+    show([kept], 'nod_1')
+    expect(await screen.findByText(/on its way there: don't delete/)).toBeInTheDocument()
+    expect(screen.queryByText(/delete them on the node by hand/)).toBeNull()
+  })
+})
+
 describe('relocation retry', () => {
   it('sends the version of the relocation it shows', async () => {
     vi.spyOn(api, 'GET').mockImplementation((async (path: string) => ({

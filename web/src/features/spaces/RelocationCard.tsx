@@ -1,7 +1,7 @@
 import { Badge, Button, Card, Group, List, Stack, Table, Text, Tooltip } from '@mantine/core'
 import { useQueryClient } from '@tanstack/react-query'
 import { api, unwrap, type Relocation } from '@/api/client'
-import { keys, useNodes, useRelocation, useRelocations } from '@/api/queries'
+import { keys, useNodes, useRelocation, useRelocations, useSpace } from '@/api/queries'
 import { ago, datetime } from '@/lib/format'
 import { notifyError, notifyOk } from '@/lib/notify'
 
@@ -115,34 +115,75 @@ export function RelocationWarnings({ r }: { r: Relocation }) {
 /** Source states with a folder or a retained copy that can still be deleted. */
 const releasable = ['retained', 'pending', 'unreachable']
 
-/** Source folders that earlier relocations left and that are still there: a newer relocation or a precheck doesn't hide them. */
-export function EarlierSources({ spaceId, canMove }: { spaceId: string; canMove: boolean }) {
+/** Asks for a source folder to be released and refreshes what shows it. */
+function useReleaseSource(spaceId: string) {
   const qc = useQueryClient()
-  const all = useRelocations(spaceId)
-  const shown = useRelocation(spaceId).data
-  const nodes = useNodes()
-  const left = (all.data?.items ?? []).filter((r) => r.state === 'done' && releasable.includes(r.source_state ?? '') && r.id !== shown?.id)
-  if (left.length === 0) return null
-  const release = async (id: string) => {
+  return async (id: string, done: string) => {
     try {
       unwrap(await api.POST('/spaces/{space_id}/relocation/release', { params: { path: { space_id: spaceId }, query: { relocation_id: id } } }))
-      notifyOk('The source folder will be deleted')
+      notifyOk(done)
     } catch (e) {
       notifyError(e, 'Could not delete the source folder')
     }
-    void qc.invalidateQueries({ queryKey: keys.relocation(spaceId) })
-  }
+    void qc.invalidateQueries({ queryKey: keys.relocation(spaceId) })  }
+}
+
+/** A source folder the node left in place: where it is and what to do, which depends on whether the space came back. */
+function KeptSource({ spaceId, r, canMove }: { spaceId: string; r: Relocation; canMove: boolean }) {
+  const space = useSpace(spaceId).data
+  const all = useRelocations(spaceId).data
+  const node = useNodes().data?.find((n) => n.id === r.source_node_id)?.name ?? r.source_node_id
+  const release = useReleaseSource(spaceId)
+  // Central's own rule (CountLaterReturns): after a return, asking again touches only the retained copy.
+  const cameBack = all?.items?.some((l) => l.state === 'done' && l.destination_node_id === r.source_node_id && (l.generation_after ?? 0) > (r.generation_after ?? 0))
+  const thereNow = space?.node_id === r.source_node_id || space?.desired_node_id === r.source_node_id
+  return (
+    <Stack gap={4}>
+      <Text size="sm">
+        {node}: kept, moved {ago(r.finished_at ?? r.created_at)}. The node left the source folder in place.
+      </Text>
+      {space && all && (
+        <>
+          <Text size="xs" c="dimmed">
+            Under the node agent's data directory: <span className="mono">spaces/{space.workdir}</span>, <span className="mono">memory/{space.id}</span>,{' '}
+            <span className="mono">automemory/{space.id}</span>
+          </Text>
+          <Text size="xs" c="dimmed">
+            {cameBack
+              ? "The space came back to this node after that move, so don't delete these folders by hand: they may hold newer work. Ask the node again to clear this entry; only a retained copy of that move is deleted."
+              : thereNow
+                ? "The space is on this node, or on its way there: don't delete these folders."
+                : "The node can't tell that they are the copy this move left. If you need nothing from them, delete them on the node by hand, then ask the node again to clear this entry."}
+          </Text>
+        </>
+      )}
+      {canMove && (
+        <Button size="xs" variant="default" w="fit-content" onClick={() => void release(r.id, 'The node was asked again')}>Ask the node again</Button>
+      )}
+    </Stack>
+  )
+}
+
+/** Source folders that earlier relocations left and that are still there: a newer relocation or a precheck doesn't hide them. */
+export function EarlierSources({ spaceId, canMove }: { spaceId: string; canMove: boolean }) {
+  const all = useRelocations(spaceId)
+  const latest = useRelocation(spaceId).data
+  const nodes = useNodes()
+  const release = useReleaseSource(spaceId)
+  const shown = latest?.mode === 'precheck' ? undefined : latest?.id // the card shows no precheck
+  const left = (all.data?.items ?? []).filter((r) => r.state === 'done' && [...releasable, 'kept'].includes(r.source_state ?? '') && r.id !== shown)
+  if (left.length === 0) return null
   return (
     <Card mb="md" withBorder>
       <Stack gap="xs">
         <Text fw={600}>Folders left by earlier relocations</Text>
-        {left.map((r) => (
+        {left.map((r) => r.source_state === 'kept' ? <KeptSource key={r.id} spaceId={spaceId} r={r} canMove={canMove} /> : (
           <Group key={r.id} justify="space-between">
             <Text size="sm">
               {nodes.data?.find((n) => n.id === r.source_node_id)?.name ?? r.source_node_id}: {r.source_state}
               {r.retain_until ? ` until ${datetime(r.retain_until)}` : ''}, moved {ago(r.finished_at ?? r.created_at)}
             </Text>
-            {canMove && <Button size="xs" variant="default" onClick={() => void release(r.id)}>Delete this source folder</Button>}
+            {canMove && <Button size="xs" variant="default" onClick={() => void release(r.id, 'The source folder will be deleted')}>Delete this source folder</Button>}
           </Group>
         ))}
       </Stack>
@@ -229,12 +270,7 @@ export function RelocationCard({ spaceId, canMove }: { spaceId: string; canMove:
             {r.retain_until ? ` until ${datetime(r.retain_until)}` : ''}. {r.continuity.label}.
           </Text>
         )}
-        {r.source_state === 'kept' && (
-          <Text size="xs" c="dimmed">
-            The source node left the folder in place: the space came back to it, or the node can't tell that the folder is the copy this
-            relocation left. The audit log has the reason.
-          </Text>
-        )}
+        {r.state === 'done' && r.source_state === 'kept' && <KeptSource spaceId={spaceId} r={r} canMove={canMove} />}
       </Stack>
     </Card>
   )
