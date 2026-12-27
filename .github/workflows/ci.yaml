@@ -119,15 +119,16 @@ jobs:
           key: go-race-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum', 'tools/go.sum') }}
           restore-keys: go-race-${{ runner.os }}-
       - name: race tests
-        # The race detector slows SQLite transactions several-fold on shared runners (500 ms was exceeded by up to
-        # 290 ms). The non-race coverage job uses the same 1 s (ADR-0062, update 2026-11-13, coverage at 1 s).
+        # The race detector and shared runners make wall time unreliable: unrelated tests held the write lock 1.01 to
+        # 1.53 s under -race here. The 1 s limit is checked without the race detector, by the coverage and store-tests
+        # jobs (ADR-0062).
         # scripts/race.sh builds modernc's SQLite without checkptr (ADR-0062, update 2026-11-13, hold analysis).
         # internal/app runs as its own invocation next to the other packages (scripts/race.sh); on a 4-vCPU runner its
         # cap is 2: under -race an internal/app test binary reached 10-12 GB resident at 4, which with the other packages
         # exhausted a 16 GB hosted runner (three runner losses after ~54 min). The run takes about 16 to 23 minutes at
         # the lower cap, measured on a hosted runner. The heavy-gate slot (scripts/gate-slot.sh) is off here: CI=true.
         env:
-          SM_TEST_TX_MAX: 1s
+          SM_TEST_TX_MAX: 3s
           SM_TEST_TX_STRICT: "1"
           RACE_APP_PARALLEL: "2"
           RACE_APP_TIMEOUT: 35m # slower at the lower cap; the job limit below stays above it
@@ -172,7 +173,7 @@ jobs:
           restore-keys: go-race-agent-${{ runner.os }}-
       - name: race tests
         env:
-          SM_TEST_TX_MAX: 1s # as the race job
+          SM_TEST_TX_MAX: 3s # as the race job
           SM_TEST_TX_STRICT: "1"
           RACE_SCOPE: agent
           RACE_AGENT_SHARDS: "4"
@@ -209,13 +210,41 @@ jobs:
       - name: coverage floor
         # The write-transaction guard (Hallpass HP-DB-004) is 100 ms locally and 500 ms in the full gate. GitHub's
         # shared hosted runners showed 260-750 ms holds in packages a PR didn't touch, so the hosted coverage job uses
-        # 1 s, as the race job does (ADR-0062, update 2026-11-13, coverage at 1 s).
+        # 1 s (ADR-0062, update 2026-11-13, coverage at 1 s).
         env:
           SM_TEST_TX_MAX: 1s
           SM_TEST_TX_STRICT: "1"
           # One package at a time, as before ADR-0069: more at once on a 4-core runner adds lock-hold noise.
           COVERAGE_PARALLEL: "1"
         run: make coverage
+
+  # The race job's write-transaction limit is relaxed, and the coverage floor runs only its own package list. This job
+  # runs every other package that opens a store without the race detector (scripts/store-tests.sh computes the list).
+  store-tests:
+    name: go store tests (no race detector)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Go module and build cache (store tests)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-store-tests-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum', 'tools/go.sum') }}
+          restore-keys: go-store-tests-${{ runner.os }}-
+      - name: store tests
+        env:
+          SM_TEST_TX_MAX: 1s # as the coverage job
+          SM_TEST_TX_STRICT: "1"
+        run: make test-store
 
   login-timing:
     name: login timing (known vs unknown account)

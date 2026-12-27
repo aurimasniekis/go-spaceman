@@ -93,7 +93,7 @@ jobs:
           go-version-file: go.mod
       - name: vet and race tests
         env:
-          SM_TEST_TX_MAX: 1s # race detector overhead on shared runners; see ci.yaml
+          SM_TEST_TX_MAX: 3s # race detector and shared runners make wall time unreliable; see ci.yaml
           SM_TEST_TX_STRICT: "1"
           RACE_APP_PARALLEL: "2" # race-detector memory on 16 GB runners; see ci.yaml
           RACE_APP_TIMEOUT: 35m # see ci.yaml
