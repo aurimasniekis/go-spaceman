@@ -2,6 +2,7 @@ package webhooks
 
 import (
 	"context"
+	"crypto/sha256"
 	"maps"
 	"net/netip"
 	"slices"
@@ -85,9 +86,34 @@ type ResultCount struct {
 	Last  time.Time
 }
 
+// secretID tells a source's secrets apart without holding them.
+type secretID [sha256.Size]byte
+
+func fingerprint(mode string, key []byte) secretID {
+	h := sha256.New()
+	h.Write([]byte(mode + "\x00"))
+	h.Write(key)
+	return secretID(h.Sum(nil))
+}
+
+// proof of an address: when it last sent a verified request, and which secret verified it.
+type addressProof struct {
+	at     time.Time
+	secret secretID
+}
+
 type source struct {
-	// proven holds the addresses that have sent a verified request, with when they last did.
-	proven   map[netip.Addr]time.Time
+	// current and previous are the secrets the source accepted when last read; previous is zero outside a rotation's
+	// overlap. changes counts what made them out of date, so that an older read is not applied after a newer one.
+	current, previous secretID
+	changes           uint64
+	// proven holds the addresses that have sent a verified request.
+	proven map[netip.Addr]addressProof
+	// provers holds the IDs of the messages that proved an address, until when they could be sent again, so that a repeat
+	// proves nothing.
+	provers      map[string]time.Time
+	proversSwept time.Time
+
 	failures map[netip.Addr]*window
 	swept    time.Time
 	accepted window
@@ -105,27 +131,107 @@ func newSources() *sources { return &sources{m: map[string]*source{}} }
 func (s *sources) get(id string) *source {
 	src := s.m[id]
 	if src == nil {
-		src = &source{proven: map[netip.Addr]time.Time{}, failures: map[netip.Addr]*window{}, results: map[metrics.WebhookResult]ResultCount{}}
+		src = &source{proven: map[netip.Addr]addressProof{}, provers: map[string]time.Time{}, failures: map[netip.Addr]*window{}, results: map[metrics.WebhookResult]ResultCount{}}
 		s.m[id] = src
 	}
 	return src
 }
 
-// prove remembers that the address has sent the source a verified request.
-func (s *sources) prove(id string, from address, now time.Time) {
+// reading is called before the source's secrets are read, and returns what use needs to tell whether the read is still
+// good.
+func (s *sources) reading(id string) uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	proven := s.get(id).proven
-	if _, ok := proven[from.key]; !ok && len(proven) >= maxProvenClients {
-		var oldest netip.Addr
-		for a, at := range proven {
-			if !oldest.IsValid() || at.Before(proven[oldest]) {
-				oldest = a
-			}
-		}
-		delete(proven, oldest)
+	return s.get(id).changes
+}
+
+// use notes the secrets the source accepts, the current one and during an overlap the previous one, and forgets the
+// addresses proven by any other. A read that something newer has overtaken since reading is ignored: a request that read
+// the secrets just before a rotation must not bring the old ones back.
+func (s *sources) use(id string, reading uint64, current, previous secretID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	src := s.get(id)
+	if src.changes != reading {
+		return
 	}
-	proven[from.key] = now
+	if src.current != current || src.previous != previous {
+		src.current, src.previous = current, previous
+		src.changes++
+	}
+	maps.DeleteFunc(src.proven, func(_ netip.Addr, p addressProof) bool {
+		return p.secret != current && p.secret != previous
+	})
+}
+
+// forget drops the source's proven addresses.
+func (s *sources) forget(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if src := s.m[id]; src != nil {
+		clear(src.proven)
+	}
+}
+
+// any reports whether an address is remembered as proven for the source.
+func (s *sources) any(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	src := s.m[id]
+	return src != nil && len(src.proven) > 0
+}
+
+// prove remembers that the address has sent the source the message, verified with the secret, for as long as the source
+// accepts that secret. It does nothing when the message has proved an address before: a captured request that is sent again
+// from many addresses must not push the sender's out.
+func (s *sources) prove(id string, from address, secret secretID, message string, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	src := s.get(id)
+	if until, ok := src.provers[message]; ok && !now.After(until) {
+		return
+	}
+	if now.Sub(src.proversSwept) >= limitWindow {
+		src.proversSwept = now
+		maps.DeleteFunc(src.provers, func(_ string, until time.Time) bool { return now.After(until) })
+	}
+	// A signed time may be maxClockSkew ahead, and stays acceptable for as long again.
+	src.provers[message] = now.Add(2 * maxClockSkew)
+	// A secret that was not read yet is newer than what was, or about to be forgotten by the next read. Either way a read
+	// under way may be older than this request's.
+	if secret != src.current && secret != src.previous {
+		src.changes++
+	}
+	old, known := src.proven[from.key]
+	switch {
+	case known && old.secret == src.current:
+		// It stays proven as long as the newest secret it has used.
+		secret = old.secret
+	case !known && len(src.proven) >= maxProvenClients && !src.makeRoom(secret):
+		return
+	}
+	src.proven[from.key] = addressProof{at: now, secret: secret}
+}
+
+// makeRoom forgets one proven address for one that the secret proved, and reports whether it did. Addresses of a secret
+// that is not the current one go first, the longest without a verified request first among equals. An address of the
+// previous secret never takes the place of one of the current secret, so that its holder cannot push out a sender that
+// uses the new one.
+func (src *source) makeRoom(secret secretID) bool {
+	var victim netip.Addr
+	var worst addressProof
+	for a, p := range src.proven {
+		older := p.secret != src.current
+		if !victim.IsValid() || older && worst.secret == src.current ||
+			older == (worst.secret != src.current) && p.at.Before(worst.at) {
+			victim, worst = a, p
+		}
+	}
+	if worst.secret == src.current && secret != src.current && secret == src.previous {
+		return false
+	}
+	delete(src.proven, victim)
+	return true
 }
 
 // standing reports whether the address has sent the source a verified request, and whether any address has.
