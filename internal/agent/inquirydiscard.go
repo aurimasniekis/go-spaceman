@@ -62,7 +62,13 @@ func (a *Agent) sweepInquiries(ctx context.Context) {
 		if ctx.Err() != nil || !e.IsDir() || live[dir] { // IsDir is false for a symlink
 			continue
 		}
-		if _, newest, ok := recordingTreeStat(dir); !ok || newest.After(cutoff) {
+		_, newest, ok := recordingTreeStat(dir)
+		if !ok {
+			// Its text stays until somebody can read the folder again, so this is not left unsaid. Its name is a hash.
+			a.log.Warn("inquiry folder not swept: it cannot be read", slog.String("folder", e.Name()))
+			continue
+		}
+		if newest.After(cutoff) {
 			continue
 		}
 		if id := owners[dir]; id != "" {

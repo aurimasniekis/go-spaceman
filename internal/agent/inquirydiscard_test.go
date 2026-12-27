@@ -1,11 +1,14 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -91,6 +94,26 @@ func TestSweepInquiries(t *testing.T) {
 		if there(recordings[id]) != kept {
 			t.Errorf("recording of %s: kept %v, want %v", id, !kept, kept)
 		}
+	}
+}
+
+// SM-INQ-020: a folder the sweep cannot read is kept, and said so.
+func TestSweepInquiriesUnreadable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads anything")
+	}
+	a := restartableAgent(t, t.TempDir())
+	var logs bytes.Buffer
+	a.log = slog.New(slog.NewTextHandler(&logs, nil))
+	folder, _ := left(t, a, ids.New(ids.Run), 31*24*time.Hour)
+	locked := filepath.Join(folder, "config")
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	a.sweepInquiries(context.Background())
+	if !there(folder) || !strings.Contains(logs.String(), "cannot be read") {
+		t.Fatalf("kept %v, log %q", there(folder), logs.String())
 	}
 }
 
