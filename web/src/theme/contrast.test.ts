@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { lightOwl, nightOwl } from './nightowl'
-import { ACCENTS, CODE_TOKENS, DARK_DIMMED, LIGHT_DIMMED, owlBlue, owlGreen, owlPurple, owlRed, owlYellow, theme } from './theme'
+import { ACCENTS, CODE_TOKENS, DARK_DIMMED, ERROR, LIGHT_DIMMED, owlBlue, owlGreen, owlPurple, owlRed, owlYellow, theme } from './theme'
 
 function luminance(hex: string): number {
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
@@ -20,6 +20,10 @@ describe('theme contrast', () => {
     ['dark dimmed on body', DARK_DIMMED, nightOwl.bg],
     ['dark dimmed on raised', DARK_DIMMED, nightOwl.bgRaised],
     ['dark dimmed on a hovered or selected row', DARK_DIMMED, '#1d3b53'],
+    ['dark field error on body', ERROR.dark, nightOwl.bg],
+    ['dark field error on raised', ERROR.dark, nightOwl.bgRaised],
+    ['light field error on body', ERROR.light, lightOwl.bg],
+    ['light field error on white', ERROR.light, '#ffffff'],
     ['light text on body', lightOwl.fg, lightOwl.bg],
     ['light text on raised', lightOwl.fg, lightOwl.bgRaised],
     ['light dimmed on body', LIGHT_DIMMED, lightOwl.bg],

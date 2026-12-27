@@ -67,6 +67,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   stay as they were; links to footnote references changed form. Comes with central.
 - **Closing the image viewer no longer takes the focus from a field.** When the page changed under the open viewer and
   the new view focused a field of its own, the focus moved away a moment later. Comes with central.
+- **Field errors are readable.** The small red text under a field was below the WCAG contrast minimum in both themes.
+  Comes with central.
 - **A node that vanished is no longer listed as connected.** When a node's host lost power or its network without closing
   the connection, central kept the node connected until TCP keepalive or a proxy ended it. Central now closes a
   connection from which nothing has arrived for six heartbeat intervals, and never less than 90 seconds
