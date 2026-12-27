@@ -8505,11 +8505,13 @@ export interface components {
             report?: components["schemas"]["ProtoSpaceCheck"];
             /** @description Repositories cloned on the destination of a source_unavailable relocation: the operator's list and the configured repositories with a URL */
             repositories?: components["schemas"]["FleetRepoSpec"][];
+            /** @description Central was restored from a backup after this relocation finished, so it may not know of later moves: a folder on the source may hold newer work, and a release deletes only the retained copy */
+            restored_since?: boolean;
             /** Format: date-time */
             retain_until?: string;
             source_node_id: string;
             /**
-             * @description What happened to the source folder. unreachable: the node could not do it, so the folder or the retained copy is still there. kept: the node left the folder in place because the space came back to it, or because it can't tell that the folder is the copy this relocation left
+             * @description What happened to the source folder. unreachable: the node could not do it, so the folder or the retained copy is still there. kept: the node left the folder in place because the space came back to it, because it can't tell that the folder is the copy this relocation left, or because central was restored from a backup since and asked only for the retained copy
              * @enum {string}
              */
             source_state?: "" | "pending" | "retained" | "deleted" | "unreachable" | "kept";

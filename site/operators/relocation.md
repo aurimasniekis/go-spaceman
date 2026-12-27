@@ -127,13 +127,18 @@ stateDiagram-v2
    | `retained` | Moved aside to `retained/` on the source, until the retention ends or you delete it |
    | `deleted` | Gone |
    | `unreachable` | The source could not do it, or its agent is before v0.1.34 and refuses: the folder or the retained copy is still there. You can ask again |
-   | `kept` | The source left the folder in place: the space came back to that node, or the node has no record that shows that the folder is the copy this relocation left |
+   | `kept` | The source left the folder in place: the space came back to that node, the node has no record that shows that the folder is the copy this relocation left, or central was restored from a backup since |
 
    A space can come back to a node while an earlier relocation's copy still waits there. The end of a retention deletes only
    the copy under `retained/`, never the space's own folder. A folder in place is moved or deleted only when the node's last lease of
    the space is from before the relocation and no other relocation has put anything there. So a space that came back is safe,
    also when it is archived or already moving away again. Asking again after it came back deletes only the copy under
    `retained/`, also when the node's journal was restored from an older snapshot. The audit log says why a folder was kept.
+
+   After central was restored from a backup, it may not know of moves made after that backup. For a relocation that
+   finished before the restore, a release therefore asks only for the copy under `retained/`. A folder that was never moved
+   aside stays and is reported as `kept`: look into it on the node, because it may hold newer work, before you delete
+   anything. Then **Ask the node again** clears the entry.
 
 Use **Run precheck** in the dialog (or `precheck: true`) to see the inspection before deciding. A precheck changes
 nothing.

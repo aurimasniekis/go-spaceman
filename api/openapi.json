@@ -6986,6 +6986,10 @@
             },
             "type": "array"
           },
+          "restored_since": {
+            "description": "Central was restored from a backup after this relocation finished, so it may not know of later moves: a folder on the source may hold newer work, and a release deletes only the retained copy",
+            "type": "boolean"
+          },
           "retain_until": {
             "format": "date-time",
             "type": "string"
@@ -6994,7 +6998,7 @@
             "type": "string"
           },
           "source_state": {
-            "description": "What happened to the source folder. unreachable: the node could not do it, so the folder or the retained copy is still there. kept: the node left the folder in place because the space came back to it, or because it can't tell that the folder is the copy this relocation left",
+            "description": "What happened to the source folder. unreachable: the node could not do it, so the folder or the retained copy is still there. kept: the node left the folder in place because the space came back to it, because it can't tell that the folder is the copy this relocation left, or because central was restored from a backup since and asked only for the retained copy",
             "enum": [
               "",
               "pending",

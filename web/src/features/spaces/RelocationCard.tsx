@@ -118,15 +118,21 @@ const releasable = ['retained', 'pending', 'unreachable']
 /** Asks for a source folder to be released and refreshes what shows it. */
 function useReleaseSource(spaceId: string) {
   const qc = useQueryClient()
-  return async (id: string, done: string) => {
+  return async (id: string, done: string, failed = 'Could not delete the source folder') => {
     try {
       unwrap(await api.POST('/spaces/{space_id}/relocation/release', { params: { path: { space_id: spaceId }, query: { relocation_id: id } } }))
       notifyOk(done)
     } catch (e) {
-      notifyError(e, 'Could not delete the source folder')
+      notifyError(e, failed)
     }
     void qc.invalidateQueries({ queryKey: keys.relocation(spaceId) })  }
 }
+
+const askAgain = ' Ask the node again to clear this entry; only a retained copy of that move is deleted.'
+
+/** What a release will do: after a restore of central, a folder that was never moved aside is not touched. */
+const releaseNotice = (r: Relocation) =>
+  r.restored_since && r.source_state !== 'retained' ? 'Central was restored since that move, so only a retained copy is deleted' : 'The source folder will be deleted'
 
 /** A source folder the node left in place: where it is and what to do, which depends on whether the space came back. */
 function KeptSource({ spaceId, r, canMove }: { spaceId: string; r: Relocation; canMove: boolean }) {
@@ -150,15 +156,17 @@ function KeptSource({ spaceId, r, canMove }: { spaceId: string; r: Relocation; c
           </Text>
           <Text size="xs" c="dimmed">
             {cameBack
-              ? "The space came back to this node after that move, so don't delete these folders by hand: they may hold newer work. Ask the node again to clear this entry; only a retained copy of that move is deleted."
+              ? `The space came back to this node after that move, so don't delete these folders by hand: they may hold newer work.${canMove ? askAgain : ''}`
               : thereNow
                 ? "The space is on this node, or on its way there: don't delete these folders."
-                : "The node can't tell that they are the copy this move left. If you need nothing from them, delete them on the node by hand, then ask the node again to clear this entry."}
+                : r.restored_since
+                  ? `Central was restored from a backup after that move, so the space may have come back to this node since without central knowing. Look into these folders on the node before you delete anything: they may hold newer work.${canMove ? askAgain : ''}`
+                  : `The node can't tell that they are the copy this move left. If you need nothing from them, delete them on the node by hand${canMove ? ', then ask the node again to clear this entry' : ''}.`}
           </Text>
         </>
       )}
       {canMove && (
-        <Button size="xs" variant="default" w="fit-content" onClick={() => void release(r.id, 'The node was asked again')}>Ask the node again</Button>
+        <Button size="xs" variant="default" w="fit-content" onClick={() => void release(r.id, 'The node was asked again', 'Could not ask the node again')}>Ask the node again</Button>
       )}
     </Stack>
   )
@@ -183,7 +191,7 @@ export function EarlierSources({ spaceId, canMove }: { spaceId: string; canMove:
               {nodes.data?.find((n) => n.id === r.source_node_id)?.name ?? r.source_node_id}: {r.source_state}
               {r.retain_until ? ` until ${datetime(r.retain_until)}` : ''}, moved {ago(r.finished_at ?? r.created_at)}
             </Text>
-            {canMove && <Button size="xs" variant="default" onClick={() => void release(r.id, 'The source folder will be deleted')}>Delete this source folder</Button>}
+            {canMove && <Button size="xs" variant="default" onClick={() => void release(r.id, releaseNotice(r))}>Delete this source folder</Button>}
           </Group>
         ))}
       </Stack>
@@ -210,7 +218,7 @@ export function RelocationCard({ spaceId, canMove }: { spaceId: string; canMove:
             ? unwrap(await api.POST('/spaces/{space_id}/relocation/cancel', { params }))
             : unwrap(await api.POST('/spaces/{space_id}/relocation/release', { params: { ...params, query: { relocation_id: r.id } } }))
       qc.setQueryData(keys.relocation(spaceId), next)
-      notifyOk(what === 'cancel' ? 'Relocation cancelled' : what === 'release' ? 'The source folder will be deleted' : 'Relocation resumed')
+      notifyOk(what === 'cancel' ? 'Relocation cancelled' : what === 'release' ? releaseNotice(r) : 'Relocation resumed')
     } catch (e) {
       notifyError(e, 'Could not change the relocation')
       void qc.invalidateQueries({ queryKey: keys.relocation(spaceId) })

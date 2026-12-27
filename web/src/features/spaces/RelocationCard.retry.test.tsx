@@ -41,10 +41,10 @@ describe('folders of earlier relocations', () => {
 describe('kept folders', () => {
   const kept = { ...relocation, id: 'rel_0', state: 'done', source_state: 'kept', generation_after: 2, destination_node_id: 'nod_2' }
   const back = { ...kept, id: 'rel_1', source_state: 'retained', source_node_id: 'nod_2', destination_node_id: 'nod_1', generation_after: 3 }
-  const show = (items: unknown[], nodeID: string) => {
+  const show = (items: unknown[], nodeID: string, { canMove = true, desired = '' } = {}) => {
     vi.spyOn(api, 'GET').mockImplementation((async (path: string) => ({
       data: path.endsWith('/relocation') ? { ...relocation, mode: 'precheck', state: 'checked' } : path.endsWith('/relocations') ? { items }
-        : path === '/spaces/{space_id}' ? { id: 'spc_1', workdir: 'app-1', node_id: nodeID } : { items: [] },
+        : path === '/spaces/{space_id}' ? { id: 'spc_1', workdir: 'app-1', node_id: nodeID, desired_node_id: desired } : { items: [] },
       response: new Response(),
     })) as never)
     const post = vi.spyOn(api, 'POST').mockResolvedValue({ data: kept, response: new Response() } as never)
@@ -52,7 +52,7 @@ describe('kept folders', () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <MantineProvider>
-          <EarlierSources spaceId="spc_1" canMove />
+          <EarlierSources spaceId="spc_1" canMove={canMove} />
         </MantineProvider>
       </QueryClientProvider>,
     )
@@ -80,6 +80,29 @@ describe('kept folders', () => {
     show([kept], 'nod_1')
     expect(await screen.findByText(/on its way there: don't delete/)).toBeInTheDocument()
     expect(screen.queryByText(/delete them on the node by hand/)).toBeNull()
+  })
+
+  it('leaves alone the folders of a space whose way back is still running', async () => {
+    show([kept], 'nod_2', { desired: 'nod_1' })
+    expect(await screen.findByText(/on its way there: don't delete/)).toBeInTheDocument()
+    expect(screen.queryByText(/delete them on the node by hand/)).toBeNull()
+  })
+
+  it('says to look into the folders first when central was restored since', async () => {
+    show([{ ...kept, restored_since: true }], 'nod_2')
+    expect(await screen.findByText(/restored from a backup.*Look into these folders/)).toBeInTheDocument()
+    expect(screen.queryByText(/delete them on the node by hand/)).toBeNull()
+  })
+
+  it.each([
+    ['moved away', [kept], 'nod_2'],
+    ['came back', [back, kept], 'nod_1'],
+    ['restored', [{ ...kept, restored_since: true }], 'nod_2'],
+  ])('tells a viewer who may not relocate nothing about asking again (%s)', async (_, items, node) => {
+    show(items, node, { canMove: false })
+    expect(await screen.findByText('spaces/app-1')).toBeInTheDocument()
+    expect(screen.queryByText(/ask the node again/i)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Ask the node again' })).toBeNull()
   })
 })
 

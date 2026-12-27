@@ -919,6 +919,17 @@ func (svc *Service) applyRelease(ctx context.Context, nodeID string, r db.Reloca
 		if err != nil {
 			return err
 		}
+		// After a restore only the retained copy was asked for, so a folder that was never moved aside may still be in place.
+		// Asking again for a kept one, after someone has looked, clears the entry.
+		if state == "deleted" && rep.Release.Action == proto.ReleaseDeleteRetained && (cur.SourceState == "pending" || cur.SourceState == "unreachable") {
+			restored, err := restoredSince(ctx, tx.Q, cur)
+			if err != nil {
+				return err
+			}
+			if restored {
+				state = "kept"
+			}
+		}
 		until := cur.RetainUntil
 		if state != "retained" {
 			until = sql.NullInt64{}
@@ -1009,7 +1020,14 @@ func (svc *Service) renewReleaseTx(ctx context.Context, tx *store.Tx, r db.Reloc
 			return err
 		}
 		if back > 0 {
-			return svc.withdrawReleaseTx(ctx, tx, r)
+			return svc.withdrawReleaseTx(ctx, tx, r, "the space came back to this node")
+		}
+		restored, err := restoredSince(ctx, tx.Q, r)
+		if err != nil {
+			return err
+		}
+		if restored {
+			return svc.withdrawReleaseTx(ctx, tx, r, "central was restored from a backup after the relocation")
 		}
 	}
 	if p.Action == was {
@@ -1023,8 +1041,7 @@ func (svc *Service) renewReleaseTx(ctx context.Context, tx *store.Tx, r db.Reloc
 
 // withdrawReleaseTx cancels a source release and records that the folder was kept. The relocation keeps the command's ID: the
 // node may have done it long ago, and its report then still counts.
-func (svc *Service) withdrawReleaseTx(ctx context.Context, tx *store.Tx, r db.Relocation) error {
-	const why = "the space came back to this node"
+func (svc *Service) withdrawReleaseTx(ctx context.Context, tx *store.Tx, r db.Relocation, why string) error {
 	if _, err := tx.SQL.ExecContext(ctx, `UPDATE node_commands SET state = 'cancelled', reason = ? WHERE id = ?`, why, r.ReleaseCommandID); err != nil {
 		return err
 	}

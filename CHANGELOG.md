@@ -32,7 +32,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   relocations exist (`relocation_id`; the CLI takes `--relocation`; the space page lists such folders). A retry after a block while
   finalizing no longer asks the destination for files that are gone, and a node whose `spaces` folder is on another
   filesystem can be a destination. A source folder that was kept is listed on the space page with its node, its path and
-  what to do. A move
+  what to do. After central was restored from a backup, releasing a source
+  folder of an earlier relocation deletes only the retained copy, and the space page says to look into a kept folder
+  before deleting it, because central may not know that the space came back. A move
   whose node agent restarted during a step no longer hangs: central sends the step again, and an export made again
   replaces the files of the first. Migration 0097
   rebuilds the table of relocations and is forward-only: an older central refuses a database at 97. Node journal

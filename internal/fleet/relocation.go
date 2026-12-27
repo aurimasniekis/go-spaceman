@@ -82,7 +82,8 @@ type Relocation struct {
 	GenerationAfter   int64                 `json:"generation_after,omitempty"`
 	PausedSpace       bool                  `json:"paused_space" doc:"The relocation paused the space"`
 	Error             string                `json:"error,omitempty"`
-	SourceState       string                `json:"source_state,omitempty" enum:",pending,retained,deleted,unreachable,kept" doc:"What happened to the source folder. unreachable: the node could not do it, so the folder or the retained copy is still there. kept: the node left the folder in place because the space came back to it, or because it can't tell that the folder is the copy this relocation left"`
+	SourceState       string                `json:"source_state,omitempty" enum:",pending,retained,deleted,unreachable,kept" doc:"What happened to the source folder. unreachable: the node could not do it, so the folder or the retained copy is still there. kept: the node left the folder in place because the space came back to it, because it can't tell that the folder is the copy this relocation left, or because central was restored from a backup since and asked only for the retained copy"`
+	RestoredSince     bool                  `json:"restored_since,omitempty" doc:"Central was restored from a backup after this relocation finished, so it may not know of later moves: a folder on the source may hold newer work, and a release deletes only the retained copy"`
 	RetainUntil       *time.Time            `json:"retain_until,omitempty"`
 	Version           int64                 `json:"version"`
 	CreatedAt         time.Time             `json:"created_at"`
@@ -201,6 +202,39 @@ func relocationOut(r db.Relocation) *Relocation {
 	return o
 }
 
+// restoredSince reports whether central was restored from a backup after the relocation finished. Moves made after the
+// backup, also one that brought the space back to the source, are then unknown here. A notice that can't be read counts.
+func restoredSince(ctx context.Context, q *db.Queries, r db.Relocation) (bool, error) {
+	if r.State != RelocDone {
+		return false, nil
+	}
+	s, err := q.GetSetting(ctx, settingRestored)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	var notice struct {
+		AppliedAt time.Time `json:"applied_at"`
+	}
+	if json.Unmarshal([]byte(s.Value), &notice) != nil || notice.AppliedAt.IsZero() {
+		return true, nil //nolint:nilerr // without its time, every finished relocation counts as before the restore
+	}
+	finished := r.CreatedAt
+	if r.FinishedAt.Valid {
+		finished = r.FinishedAt.Int64
+	}
+	return finished <= notice.AppliedAt.UnixMicro(), nil
+}
+
+// relocationView is relocationOut with what depends on more than the relocation's row.
+func (svc *Service) relocationView(ctx context.Context, r db.Relocation) (*Relocation, error) {
+	o := relocationOut(r)
+	var err error
+	o.RestoredSince, err = restoredSince(ctx, svc.s.R(), r)
+	return o, err
+}
+
 // GetRelocation returns the space's relocation in progress, or its latest one.
 func (svc *Service) GetRelocation(ctx context.Context, spaceID string) (*Relocation, error) {
 	r, err := svc.s.R().GetActiveRelocation(ctx, spaceID)
@@ -212,7 +246,7 @@ func (svc *Service) GetRelocation(ctx context.Context, spaceID string) (*Relocat
 	} else if err != nil {
 		return nil, err
 	}
-	return relocationOut(r), nil
+	return svc.relocationView(ctx, r)
 }
 
 // ListRelocations returns a space's relocations, newest first.
@@ -226,7 +260,11 @@ func (svc *Service) ListRelocations(ctx context.Context, spaceID string, limit i
 	}
 	out := make([]*Relocation, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, relocationOut(r))
+		o, err := svc.relocationView(ctx, r)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, o)
 	}
 	return out, nil
 }
@@ -574,7 +612,7 @@ func (svc *Service) relocationByID(ctx context.Context, id string) (*Relocation,
 	if err != nil {
 		return nil, err
 	}
-	return relocationOut(r), nil
+	return svc.relocationView(ctx, r)
 }
 
 func (svc *Service) syncWaitSeconds() int {
@@ -806,14 +844,19 @@ func (svc *Service) queueSourceDeleteTx(ctx context.Context, tx *store.Tx, r db.
 	if err != nil {
 		return err
 	}
-	// The copy that was moved aside is all there is to delete once it exists or the space came back since: the folder in
-	// place may then be a newer one, and a node with a restored journal can't tell.
+	// The copy that was moved aside is all there is to delete once it exists, the space came back since, or central was
+	// restored since and may not know that it did: the folder in place may then be a newer one, and a node with a restored
+	// journal can't tell.
 	back, err := tx.Q.CountLaterReturns(ctx, r.ID)
 	if err != nil {
 		return err
 	}
+	restored, err := restoredSince(ctx, tx.Q, r)
+	if err != nil {
+		return err
+	}
 	action := proto.ReleaseDeleteSource
-	if r.SourceState == "retained" || back > 0 {
+	if r.SourceState == "retained" || back > 0 || restored {
 		action = proto.ReleaseDeleteRetained
 	}
 	cmd, err := svc.queueRelocationCommand(ctx, tx, r.SourceNodeID, r.SpaceID, r.GenerationBefore, r.ID, proto.CmdRelocateRelease,

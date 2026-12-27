@@ -1334,6 +1334,10 @@
   - A release asked for again after such a return is `delete_retained`: it can't touch a folder in place. The node's proof
     fails when its journal was restored from a snapshot taken before the space left (it then records the older generation),
     so central, which knows that the space came back, does not ask for the folders in place at all.
+  - A restore of central loses that knowledge when the space came back after the backup, and a node journal restored from
+    before the first move would then prove the wrong thing too. So for a relocation that finished before the last applied
+    restore, central asks only for `delete_retained`, and withdraws an open release of a folder in place. A source that
+    was never moved aside is recorded as `kept`, not `deleted`; asking again for a `kept` one clears it.
   - The three actions are new names: agents before v0.1.34 can't prove anything and refuse them, so their source folder stays in
     place (`unreachable`) until it is released after an upgrade or the next prepare moves it aside. The alternative, sending them
     the old actions as long as the space was not back, was rejected: nothing on such a node checks it. A release that an older
