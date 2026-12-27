@@ -239,6 +239,31 @@ done theirs, as ADR-0130 records; whatever is missing fails closed:
 | INQ-12 | Retention, export, user documentation | SM-INQ-020 | todo |
 | INQ-13 | Terraform provider: inquiry settings (optional) | SM-INQ-001 | todo |
 
+### FS — Fair sharing of a node's worker slots (operator decision 2026-12-27; ADR-0131, Proposed)
+Two pull requests, one after the other, and no code before ADR-0131 is approved. FS-1 is the risky core and nothing else.
+FS-2 is everything people and agents read or set. Without FS-2 no reservation can be made, and agents aren't told how to use
+their place, so both go into the same release.
+
+| WP | Scope | Requirements | Tier | Status |
+|---|---|---|---|---|
+| FS-0 | ADR-0131, SM-LIMIT-004…012, TRACEABILITY rows | SM-LIMIT-004…012 (design) | hard | in review |
+| FS-1 | The core: the migration; the deal as a pure function (order, holds, moves, reservations) with the ADR's table as its test; `Admit` and `LaunchRun` with the refusal that commits; the `node_slots` job; the messages for a hold, a missed turn and an expired request; parked runs (`node_full`); restart and restore | SM-LIMIT-004…006, SM-LIMIT-007 (the rule), SM-LIMIT-008, SM-LIMIT-010, SM-LIMIT-012 | hard | todo |
+| FS-2 | *Texts and signals:* the refusal's full text, the launch result while others wait, the tool description, the watchdog's `NodeFree` per space, metrics, the web text for `node_full`, the guides. *Reservations and pages:* the two operations, the space's `node_slots`, CLI, the Nodes and Limits pages, generated references, operator guide | SM-LIMIT-007 (setting), SM-LIMIT-009, SM-LIMIT-011 | standard | todo |
+
+Follow-ups of the design review, for whoever takes the work package:
+
+- **FS-1, refusal:** keep today's text with the reason `node_full` in front; FS-2 writes the final one.
+- **FS-1, moves:** a move is defined by the wait's cause (ADR-0131 decision 7). Cover the fresh retry that `resumeFailedTx`
+  writes. For a usage-limit wait nothing marks it as a move today, so it could lose the slot it just got.
+- **FS-1, budgets:** read the 24-hour budget only for the space about to get a hold, not for every waiting space inside the write
+  transaction.
+- **FS-1, control at its limit:** test both cases that are passed over, parked (`ControlWait`) and live with `limit_kind` set.
+- **FS-2, held accounts:** a launch of control's refused for a held account keeps its hold for the full five minutes. Accepted at
+  first; `spaceman_node_slot_unused_hold_seconds_total` must include it, and the operator guide says what a high value means.
+- **FS-2, incidents:** the guide says beside `incident_workers: interrupt` that the freed slot can go to another space, and
+  recommends a reserved slot (ADR-0131 decision 9).
+- **FS-2, end to end:** the case with four ready tasks (ADR-0131, test plan) goes here, because it follows the final texts.
+
 ## 2. Phase checklist (run at the start and end of each WP)
 
 1. Reread the relevant GOAL.md requirements and the contracts each one touches.
@@ -609,7 +634,8 @@ done theirs, as ADR-0130 records; whatever is missing fails closed:
 | 2026-12-27 | Revoke during a node handshake | Confirmed: the connection registered after the revoke and was served until the credential re-check. The registration now checks the credential and refuses the connection. | branch `fix/agent-connections-and-endings` | `internal/fleet` `TestNodeRevokedDuringHandshake` |
 | 2026-12-27 | Run-end tests through real reports | From the review of PR #454: a blocked task through an agent restart, a failed resume and a usage-limit park, driven by node reports with central fully wired (all behaved). The run-ended message now names every task of the run. | branch `fix/agent-connections-and-endings` | `internal/app` `TestBlockedTask*`; `internal/control` `TestRunEndedNamesEveryTask` |
 | 2026-12-27 | Recording follow-ups of PR #260 | A lower acknowledgement than an earlier connection's is a loss; the node asks once per connection about recordings it has nothing to send for; central answers such a question for an ended run without keeping a writer (ADR-0097, amended). No protocol change, no migration. | branch `fix/agent-connections-and-endings` | `internal/agent` `TestReconnectReshipsWhatCentralLost`; `internal/fleet` `TestProbeOfEndedRunKeepsNoWriter` |
-| 2026-12-27 | Relocation and worktree follow-ups | A relocation names, exports or blocks on what it left behind silently; a refused worktree names its cause; the node agent removes a left KB check at start; LFS endpoint and idle-check nits. Not done: looking into checked out submodules, and an action that discards a kept worktree entry. No migration. | branch `fix/repos-and-relocation` (#670) | `internal/agent` `leftbehind_test.go`, `worktree_blockers_test.go`, `TestWorktreeIdleFailsClosed`; `internal/fleet` `TestCheckIssuesLeftBehind`, `TestOldAgentNote`; CI on the PR |
+| 2026-12-27 | Relocation and worktree follow-ups | A relocation names, exports or blocks on what it left behind silently; a refused worktree names its cause; the node agent removes a left KB check at start; LFS endpoint and idle-check nits. Not done: looking into checked out submodules, and an action that discards a kept worktree entry. Migration 0096 (what was asked before a delete). | branch `fix/repos-and-relocation` (#670) | `internal/agent` `leftbehind_test.go`, `worktree_blockers_test.go`, `TestWorktreeIdleFailsClosed`; `internal/fleet` `TestCheckIssuesLeftBehind`, `TestOldAgentNote`; CI on the PR |
+| 2026-12-27 | FS-0 | Fair sharing of a node's worker slots: ADR-0131 (Proposed), SM-LIMIT-004…012 and the split into FS-1 and FS-2. Reworked after the design review: one miss ends a request, free slots are dealt in order, a table of worked examples. Documents only. | branch `docs/fair-node-slots` | `make traceability` |
 
 ## 4. Process deviations
 
