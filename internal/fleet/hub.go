@@ -414,10 +414,16 @@ func (h *Hub) Kick(nodeID string) {
 	s := h.sessions[nodeID]
 	h.mu.Unlock()
 	if s != nil {
-		select {
-		case s.kick <- struct{}{}:
-		default:
-		}
+		s.wake()
+	}
+}
+
+// wake asks the session's dispatch loop for a pass; one already pending covers it. It never waits: the loop may be gone,
+// and the slot it leaves full is never emptied.
+func (s *session) wake() {
+	select {
+	case s.kick <- struct{}{}:
+	default:
 	}
 }
 
@@ -668,7 +674,7 @@ func (h *Hub) run(ctx context.Context, s *session, ip string) error {
 	if h.OnConnected != nil {
 		h.spawn(func() { h.OnConnected(context.WithoutCancel(ctx), s.nodeID) })
 	}
-	s.kick <- struct{}{}
+	s.wake()
 
 	for {
 		env, err := h.read(ctx, s)
