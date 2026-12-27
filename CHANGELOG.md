@@ -55,6 +55,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- A node connection that ended while central was still setting it up could stay listed as connected until the node
+  connected again or central restarted: the node's disconnect was not recorded and its runs were not marked unknown.
 - **A control that ends in its first turn keeps its conversation (ADR-0056).** The supervisor's restart, the watchdog's restart and
   auto-start began anew unless the last run had finished a turn. They now resume a control that had started working. If
   the resumed run ends without starting to work, or a session was resumed twice without finishing a turn, control starts in a
