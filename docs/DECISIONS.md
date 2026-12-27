@@ -8737,7 +8737,8 @@
   the HEAD the listing showed when the removal was requested, kept in the request's audit event when it is at most 64
   bytes, as the node's answer is validated; only answers of the last max(30, 4 x days) days, newest 5000, are read),
   and calls the same `Request` method for each (so central refuses a live run, the node checks again and nothing is
-  forced). Owners that cannot be resolved (older than the listing's 1000-run window), failed or open tasks, unowned
+  forced). Owners that cannot be resolved (no run was launched there; the owner is looked up however old it is, not read from a
+  window of the newest runs), failed or open tasks, unowned
   worktrees and a limit of 0 are never touched. The step is bounded (`retention.WorktreeBatchPerSpace` 10 removals per
   space, `WorktreeBatchPerPass` 50 per pass; the next daily pass continues, and each pass starts at the space after
   the one where the last pass spent the whole batch), waits at most 30 seconds per space for the nodes' answers (an
@@ -8925,7 +8926,7 @@
      same lookup the automatic pass orders by, is not counted) or its report is from an earlier node (nothing to tidy); it is retried on the next
      daily pass in the same period. It is work waiting for control, so with `control_autostart` on it starts the
      space's control when none is running; a space keeps the limit at 0 where that is unwanted.
-     The summary comes from one `List` (the node's last report joined with the newest 1000 runs): worktrees in total,
+     The summary comes from one `List` (the node's last report joined with the runs that own its worktrees): worktrees in total,
      finished ones (what `spaceman_worktrees_prune` would try), the oldest finished one's age in days, and worktrees
      no run created. It names no worktree, branch or path and does not say what was refused before (that would need
      the audit log). Periods are aligned to the Unix epoch, not to when the limit was set; changing the period starts
@@ -9524,6 +9525,11 @@
   was kept for ever but never stored either). A central with no recordings directory still answers nothing. A deleted recording's local copy is no longer re-shipped in full after a restart against a central
   at minor 19 or later. Against an older central it still is, paced and behind live output. Nothing about a gone run
   is persisted on the node.
+- **Addendum, 2026-12-27:** the journal prune needs no reconcile for a run central answered `refused` once its final
+  state was sent. Central can never apply that node's report of such a run, and after an agent restart an older ended run
+  is otherwise acknowledged only by a second connection, so a purged space's runs would outlive `journal_retention`.
+  Central also sums up, per connection, the refusals of runs it has no row for in one warning (their number and space
+  IDs, checked and bounded) instead of one each.
 - **Rejected:** a node-side timeout that gives up on an unanswered run (the node can't tell a refusal from a slow or
   restarting central, and giving up would lose records central would have stored); a separate `recording.refused`
   message type (the ack already carries the run and every node version decodes it, ignoring the new field).

@@ -371,9 +371,10 @@ func TestPruneSpaceTriesRefusedLast(t *testing.T) {
 	}
 }
 
-// With more than 1000 runs in the space the owner of an old worktree is not found: it shows as unowned and is never
-// a candidate (fails safe).
-func TestPruneSpaceKeepsWorktreesBeyondTheRunWindow(t *testing.T) {
+// The owner of a folder is looked up, not read from a window of the newest runs: with more than 1000 newer runs in the
+// space an old worktree is still owned and a candidate. A later run in the same folder of another repository does not
+// take it.
+func TestPruneSpaceFindsOwnerBeyondAnyWindow(t *testing.T) {
 	f := newFx(t, proto.MinorWorktreeRemove)
 	hour := f.clk.Now().Add(-time.Hour).UnixMicro()
 	for part := 0; part < 5; part++ { // in parts: one big transaction would hold the write lock too long
@@ -382,18 +383,11 @@ func TestPruneSpaceKeepsWorktreesBeyondTheRunWindow(t *testing.T) {
 			SELECT 'run_bulk' || (? + i), 'spc_a', 'nod_1', 1, 'worker', 'implementor', 'claude-code', 'ins_x', 'running', 'exited', '{}', ?, 't', ?, ? FROM n`,
 			part*200, hour, hour, hour)
 	}
+	f.exec(`INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, desired, observed, launch_json, created_at, created_by, ended_at, updated_at)
+		VALUES ('run_other', 'spc_a', 'nod_1', 1, 'worker', 'implementor', 'claude-code', 'ins_x', 'running', 'exited', '{"worktree":{"repo":"web","branch":"spaceman/tsk_1"}}', ?, 't', ?, ?)`, hour, hour, hour)
 	c, err := f.svc.Candidates(f.ctx, "spc_a", "", 7, 0)
-	if err != nil || len(c) != 0 {
+	if err != nil || len(c) != 1 || c[0].Name != "spaceman-tsk_1" || c[0].Run.ID != "run_done" {
 		t.Fatalf("%v %+v", err, c)
-	}
-	l, err := f.svc.List(f.ctx, "spc_a", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range l.Worktrees {
-		if e.Name == "spaceman-tsk_1" && (e.Owned || e.Prunable) {
-			t.Fatalf("%+v", e)
-		}
 	}
 }
 

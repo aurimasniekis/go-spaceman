@@ -319,20 +319,24 @@ func RegisterFleet(f *fleet.Service) func(api huma.API, d *Deps) {
 
 		tags = []string{"runs"}
 		huma.Register(api, huma.Operation{OperationID: "list-runs", Method: http.MethodGet, Path: "/spaces/{space_id}/runs", Summary: "A space's runs, newest first",
+			Description: "Without a cursor: the newest limit runs, and every older live run on top. While there are older runs the response " +
+				"holds next_cursor: pass it as cursor for the next page, which holds at most limit older runs and none the walk has returned " +
+				"before. Runs launched during a walk are not part of it.",
 			Tags: tags},
 			func(ctx context.Context, in *struct {
 				SpacePath
-				Limit   int      `query:"limit" minimum:"1" maximum:"500" default:"100" doc:"How many of the newest runs to list; live runs are always included on top"`
+				Cursor  string   `query:"cursor" doc:"Opaque cursor from a previous response's next_cursor"`
+				Limit   int      `query:"limit" minimum:"1" maximum:"500" default:"100" doc:"How many runs a page holds; the first page (no cursor) has every live run on top"`
 				Include []string `query:"include" enum:"manifest,prompt" doc:"What lists leave out by default (GET the run for it): manifest, each run's manifest; prompt, its launch prompt and system text"`
-			}) (*struct {
-				Body struct {
-					Items []*fleet.Run `json:"items"`
-				}
-			}, error) {
+			}) (*struct{ Body runPage }, error) {
 				if in.Limit == 0 {
 					in.Limit = 100
 				}
-				rs, err := f.ListRuns(ctx, in.SpaceID, in.Limit)
+				after, err := decodeRunCursor(in.Cursor)
+				if err != nil {
+					return nil, d.fail(ctx, "runs.list", err)
+				}
+				rs, next, err := f.ListRunsPage(ctx, in.SpaceID, in.Limit, after)
 				if err != nil {
 					return nil, d.fail(ctx, "runs.list", err)
 				}
@@ -350,13 +354,7 @@ func RegisterFleet(f *fleet.Service) func(api huma.API, d *Deps) {
 						r.Launch.Prompt, r.Launch.SystemText = "", ""
 					}
 				}
-				out := &struct {
-					Body struct {
-						Items []*fleet.Run `json:"items"`
-					}
-				}{}
-				out.Body.Items = rs
-				return out, nil
+				return &struct{ Body runPage }{Body: runPage{Items: rs, NextCursor: encodeRunCursor(next)}}, nil
 			})
 		huma.Register(api, huma.Operation{OperationID: "list-space-usage-limits", Method: http.MethodGet, Path: "/spaces/{space_id}/usage-limits",
 			Summary: "A space's usage-limit holds",

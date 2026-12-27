@@ -90,6 +90,8 @@ type Hub struct {
 	// reports the gap dropped.
 	diskUsageMinGap  time.Duration
 	diskUsageDropped atomic.Int64
+	// unknownDelay overrides unknownLogDelay when non-zero (tests).
+	unknownDelay time.Duration
 	// WorktreeRemoved receives the outcomes of space.worktree.remove commands (ADR-0107); nil drops them.
 	WorktreeRemoved func(ctx context.Context, nodeID string, rep proto.WorktreeRemoved)
 	// Stage receives one part of a file a run uploads, after the hub authenticated the run (ADR-0109); nil refuses uploads.
@@ -390,6 +392,8 @@ type session struct {
 	// sizes serializes terminal.sizes pushes: each reads the run sizes and sends them under it, so a push that read
 	// older sizes can never be sent after a newer one (ADR-0075).
 	sizes sync.Mutex
+	// unknown sums up the recordings refused for runs central has no row for.
+	unknown unknownRecordings
 }
 
 func newHub(svc *Service) *Hub {
@@ -696,6 +700,7 @@ func (h *Hub) run(ctx context.Context, s *session, ip string) error {
 	}
 	s.wake()
 
+	defer s.unknown.flush(s.log) // what the delayed summary has not logged
 	for {
 		env, err := h.read(ctx, s)
 		if err != nil {
@@ -1101,7 +1106,18 @@ func (h *Hub) handle(ctx context.Context, s *session, env proto.Envelope) error 
 			if s.minor >= proto.MinorRecordingGone && (errors.Is(err, sql.ErrNoRows) || err == nil) {
 				_ = s.send(proto.TypeRecordingAck, svc.now(), proto.RecordingAck{RunID: c.RunID, Gone: proto.RecordingRefused})
 			}
-			return apperr.New(apperr.CodeForbidden, "recording for a run not assigned to this node")
+			switch {
+			case errors.Is(err, sql.ErrNoRows):
+				if s.unknown.add(c.RunID, c.SpaceID) {
+					h.summarizeUnknown(s)
+				}
+				return nil
+			case err != nil:
+				return err
+			}
+			// The run and the space are central's own, not what the node sent.
+			s.log.Warn("recording for a run not assigned to this node", slog.String(obs.FieldRunID, r.ID), slog.String(obs.FieldSpaceID, r.SpaceID))
+			return nil
 		}
 		if svc.opts.RecordingsDir == "" {
 			return nil

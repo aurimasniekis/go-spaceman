@@ -4,7 +4,6 @@ import { createFileRoute } from '@tanstack/react-router'
 import { useMe, useRuns, useSpace } from '@/api/queries'
 import { AnchorLink } from '@/components/AnchorLink'
 import { ErrorAlert } from '@/components/ErrorAlert'
-import { RunState } from '@/components/StatusBadge'
 import { SpaceAccountsCard } from '@/features/accounts/SpaceAccountsCard'
 import { SpaceAttentionCard } from '@/features/attention/SpaceAttentionCard'
 import { SpaceRolesCard } from '@/features/catalog/SpaceRolesCard'
@@ -13,6 +12,7 @@ import { SpaceMcpCard } from '@/features/mcp/SpaceMcpCard'
 import { RunLimitBadge } from '@/features/limits/LimitTime'
 import { WatchdogBadge } from '@/features/spaces/WatchdogBadge'
 import { RunDialogBadge } from '@/features/runs/RunDialogBadge'
+import { RunHistory } from '@/features/runs/RunHistory'
 import { harnessLabel, isBlockedOnDialog, isEnded, kindLabel, RunDot, RunWaitsBadge, runStateText, runTitle, sortRuns } from '@/features/runs/runInfo'
 import { EarlierSources, NewerNodeAlert, RelocationCard } from '@/features/spaces/RelocationCard'
 import { SpaceUsageCard } from '@/features/usage/UsageCards'
@@ -106,39 +106,7 @@ function SpacePage() {
           <Tabs.Tab value="about">Goals &amp; instructions</Tabs.Tab>
         </Tabs.List>
         <Tabs.Panel value="runs" pt="sm">
-          <ErrorAlert error={runs.error} />
-          <Card p={0}>
-            <Table>
-              <Table.Thead>
-                <Table.Tr>
-                  <Table.Th>Agent</Table.Th>
-                  <Table.Th>Kind</Table.Th>
-                  <Table.Th>State</Table.Th>
-                  <Table.Th>Started</Table.Th>
-                  <Table.Th>Run</Table.Th>
-                </Table.Tr>
-              </Table.Thead>
-              <Table.Tbody>
-                {all.map((r) => (
-                  <Table.Tr key={r.id}>
-                    <Table.Td>
-                      <Group gap={8} wrap="nowrap">
-                        <RunDot run={r} />
-                        <AnchorLink to="/spaces/$spaceId/runs/$runId" params={{ spaceId, runId: r.id }} size="sm">{runTitle(r)}</AnchorLink>
-                      </Group>
-                    </Table.Td>
-                    <Table.Td><Text size="sm" c="dimmed">{kindLabel(r.kind)} · {harnessLabel(r.harness)}</Text></Table.Td>
-                    <Table.Td><RunState run={r} /></Table.Td>
-                    <Table.Td><Tooltip label={datetime(r.started_at ?? r.created_at)}><Text size="sm" c="dimmed">{ago(isSet(r.started_at) ? r.started_at : r.created_at)}</Text></Tooltip></Table.Td>
-                    <Table.Td><Text size="xs" c="dimmed" className="mono">{r.id}</Text></Table.Td>
-                  </Table.Tr>
-                ))}
-                {runs.isSuccess && all.length === 0 && (
-                  <Table.Tr><Table.Td colSpan={5}><Text size="sm" c="dimmed" ta="center" p="md">No runs yet.</Text></Table.Td></Table.Tr>
-                )}
-              </Table.Tbody>
-            </Table>
-          </Card>
+          <RunHistory spaceId={spaceId} />
         </Tabs.Panel>
         <Tabs.Panel value="about" pt="sm">
           <Stack gap="md">

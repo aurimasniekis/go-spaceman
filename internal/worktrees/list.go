@@ -85,7 +85,18 @@ func (svc *Service) List(ctx context.Context, spaceID, repo string) (*Listing, e
 	if err != nil {
 		return nil, err
 	}
-	runs, err := svc.fleet.ListRuns(ctx, spaceID, 1000)
+	var folders []string
+	for _, rp := range ov.Items {
+		if rp.Status == nil {
+			continue
+		}
+		for _, w := range rp.Status.Worktrees {
+			if name, ok := strings.CutPrefix(w.Path, "worktrees/"); ok {
+				folders = append(folders, name)
+			}
+		}
+	}
+	runs, err := svc.fleet.WorktreeOwners(ctx, spaceID, folders)
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +115,7 @@ func (svc *Service) List(ctx context.Context, spaceID, repo string) (*Listing, e
 			rt.add(t)
 		}
 	}
-	// ListRuns is newest first: the first run seen for a repository and folder is the owner.
+	// The runs are newest first: the first run seen for a repository and folder is the owner.
 	type key struct{ repo, name string }
 	owners := map[key]*fleet.Run{}
 	for _, r := range runs {

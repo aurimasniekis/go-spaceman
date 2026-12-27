@@ -85,16 +85,17 @@ default, with the same arguments as the agent tools:
   and a `next_cursor` while more rows remain; pass it back as `cursor` with the same other arguments. A row that
   stays in the list for the whole walk is returned exactly once, whatever changes between pages. A list the API pages
   itself (the audit log, the inbox, usage series) keeps its own `limit`, `cursor` and `next_cursor`, and only its
-  rows are shaped.
+  rows are shaped. `list_runs` is one of those, so its walk reaches every run of the space: the first page holds the
+  newest `limit` runs (20 by default, at most 500) and every older live run, and `next_cursor` leads to the older ones.
 - **How far a list reaches.** Where the API caps the rows it returns, the executor asks for the most it gives and
-  the answer holds `total_at_least` (a lower bound) instead of `total`. `list_runs` reaches the newest 500 runs;
+  the answer holds `total_at_least` (a lower bound) instead of `total`.
   `list_subscription_delivery` the newest 500 deliveries; `list_run_dialogs` and `list_relocations` 200;
   `list_messages` and the cross-space requests the newest 500 too. The human action lists ask for 500 rows out of the first
   5,500 of the space's rank order (pending actions first), so under `sort` `newest` the 500 are the newest of those rows,
   not necessarily the newest in the space. Narrow with the filters to reach rows beyond that.
 - **Order.** Every list keeps the API's order: by name or slug, `list_tasks` in queue order, the human action
-  lists as their `sort` says, histories newest first. Only the newest-first lists on a key that never changes (runs,
-  messages, cross-space requests, run dialogs, relocations, subscription deliveries) page by keyset, as above. The
+  lists as their `sort` says, histories newest first. Only the newest-first lists on a key that never changes
+  (messages, cross-space requests, run dialogs, relocations, subscription deliveries) page by keyset, as above. The
   others page in the API's order by the last row's id and offset: if the list is reordered between pages, a row may
   be skipped or repeated.
 - The rest of an answer (counts, policy) is kept, and every simple or `fields` answer carries `view`; an advanced

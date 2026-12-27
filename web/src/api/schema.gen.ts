@@ -4036,7 +4036,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** A space's runs, newest first */
+        /**
+         * A space's runs, newest first
+         * @description Without a cursor: the newest limit runs, and every older live run on top. While there are older runs the response holds next_cursor: pass it as cursor for the next page, which holds at most limit older runs and none the walk has returned before. Runs launched during a walk are not part of it.
+         */
         get: operations["list-runs"];
         put?: never;
         /** Launch a run on the space's node */
@@ -11443,15 +11446,6 @@ export interface components {
             readonly $schema?: string;
             items: components["schemas"]["FleetRunDialog"][];
         };
-        "List-runsResponse": {
-            /**
-             * Format: uri
-             * @description A URL to the JSON Schema for this object.
-             * @example /api/v1/schemas/List-runsResponse.json
-             */
-            readonly $schema?: string;
-            items: components["schemas"]["FleetRun"][];
-        };
         "List-schedulesResponse": {
             /**
              * Format: uri
@@ -13474,6 +13468,17 @@ export interface components {
             readonly $schema?: string;
             /** @description control, or role:<name> (a running run of that role) */
             to: string;
+        };
+        RunPage: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/RunPage.json
+             */
+            readonly $schema?: string;
+            items: components["schemas"]["FleetRun"][];
+            /** @description Set while there are older runs: pass it as cursor */
+            next_cursor?: string;
         };
         SampleEvent: {
             data: unknown;
@@ -24855,7 +24860,9 @@ export interface operations {
     "list-runs": {
         parameters: {
             query?: {
-                /** @description How many of the newest runs to list; live runs are always included on top */
+                /** @description Opaque cursor from a previous response's next_cursor */
+                cursor?: string;
+                /** @description How many runs a page holds; the first page (no cursor) has every live run on top */
                 limit?: number;
                 /** @description What lists leave out by default (GET the run for it): manifest, each run's manifest; prompt, its launch prompt and system text */
                 include?: ("manifest" | "prompt")[];
@@ -24874,7 +24881,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["List-runsResponse"];
+                    "application/json": components["schemas"]["RunPage"];
                 };
             };
             /** @description Error */

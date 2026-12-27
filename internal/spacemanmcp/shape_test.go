@@ -207,7 +207,7 @@ func TestCatalogViewArguments(t *testing.T) {
 		}
 		return s.Properties
 	}
-	for _, name := range []string{"list_spaces", "list_runs", "list_tasks", "list_nodes"} {
+	for _, name := range []string{"list_spaces", "list_tasks", "list_nodes"} {
 		tl, _ := c.Tool(name)
 		p := props(tl)
 		for _, k := range []string{"view", "fields", "limit", "cursor"} {
@@ -219,9 +219,20 @@ func TestCatalogViewArguments(t *testing.T) {
 			t.Errorf("%s: shape %v paged %v description %q", name, tl.Shape, tl.Paged, tl.Description)
 		}
 	}
+	// The API pages the run list itself: its cursor reaches every run, and the executor asks for a small first page.
 	runs, _ := c.Tool("list_runs")
-	if !runs.Capped || !slices.Contains(runs.QueryParams, "include") || slices.Contains(runs.QueryParams, "limit") {
-		t.Errorf("list_runs: capped %v query %v", runs.Capped, runs.QueryParams)
+	if runs.Paged || runs.Capped || !slices.Contains(runs.QueryParams, "cursor") || !slices.Contains(runs.QueryParams, "limit") {
+		t.Errorf("list_runs: paged %v capped %v query %v", runs.Paged, runs.Capped, runs.QueryParams)
+	}
+	var rec seen
+	ex := &spacemanmcp.Executor{Handler: echo(&rec, 200, `{"items":[],"next_cursor":"abc"}`)}
+	res, _ := call(t, ex, "list_runs", `{"space_id":"spc_1"}`)
+	if !strings.Contains(rec.uri, "limit=20") || !strings.Contains(string(res.Body), `"next_cursor":"abc"`) {
+		t.Errorf("list_runs default page: %s %s", rec.uri, res.Body)
+	}
+	call(t, ex, "list_runs", `{"space_id":"spc_1","limit":500,"cursor":"abc"}`)
+	if !strings.Contains(rec.uri, "limit=500") || !strings.Contains(rec.uri, "cursor=abc") {
+		t.Errorf("list_runs next page: %s", rec.uri)
 	}
 	audit, _ := c.Tool("list_audit")
 	if !audit.Shape || audit.Paged || !slices.Contains(audit.QueryParams, "cursor") || !slices.Contains(audit.QueryParams, "limit") {

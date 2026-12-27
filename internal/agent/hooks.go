@@ -81,20 +81,42 @@ func (a *Agent) stopFailureIntake(ctx context.Context, req bridgeRequest) bridge
 	return bridgeResponse{OK: true}
 }
 
+// limitDriftDelay is how long after the hook's scan limitDrift looks again before it warns: Claude Code can write the
+// limit record after its StopFailure hook ran (seen in production: the run ended with the limit 18 seconds later), and
+// the delay is comfortably longer than that while the warning still comes close to the event. A variable for tests.
+var limitDriftDelay = 30 * time.Second
+
 // limitDrift warns when Claude Code said a turn stopped at a rate limit (StopFailure error rate_limit) and the scan that
-// hook started read the transcript and found no open usage limit. It stays silent when the scan did not run (no transcript
-// yet, a stat or a scan error): that is not a format drift. Detection reads typed transcript fields recorded for the versions in
-// docs/contracts/harnesses.md: a field a newer Claude Code renames would otherwise stop it silently, and the run would sit
-// idle at its limit without being parked, switched or shown as limited. A rate limit that is not a usage limit (a
-// transient 429 that outlived Claude Code's retries) lands here too, so this is a signal for the operator, never a limit.
-// Shapes only: the run and the harness version.
+// hook started read the transcript and found no open usage limit, and limitDriftDelay later there is still none. It
+// stays silent when a scan did not run, the first or the second (no transcript, a stat or a scan error): that is not a
+// format drift.
+// Detection reads typed transcript fields recorded for the versions in docs/contracts/harnesses.md: a field a newer
+// Claude Code renames would otherwise stop it silently, and the run would sit idle at its limit without being parked,
+// switched or shown as limited. A rate limit that is not a usage limit (a transient 429 that outlived Claude Code's
+// retries) lands here too, so this is a signal for the operator, never a limit. Shapes only: the run and the harness
+// version. The wait is a timer: it holds no lock and no goroutine, and an agent that stops meanwhile drops it.
 func (a *Agent) limitDrift(ctx context.Context, runID string) {
-	r, err := a.j.getRun(ctx, runID)
-	if err != nil || ended(r.State) || r.Harness != harness.KindClaude || r.Limit.Kind != "" {
+	if r, err := a.j.getRun(ctx, runID); err != nil || ended(r.State) || r.Harness != harness.KindClaude || r.Limit.Kind != "" {
 		return
 	}
-	a.log.Warn("claude stopped at a rate limit but its transcript holds no recognised usage-limit record; "+
-		"check the harness contract for this version", slog.String(obs.FieldRunID, runID), slog.String(obs.FieldHarnessVersion, r.Bin.Version))
+	time.AfterFunc(limitDriftDelay, func() {
+		a.goTrack(func() {
+			// Scan again first: a record written since the first scan opens the limit here. The scan leaves a run that
+			// ended meanwhile alone, so that one is read as its end read it (final). A transcript that cannot be read
+			// now says nothing about its format: no warning.
+			if !a.limitScan(ctx, runID, false) {
+				if r, err := a.j.getRun(ctx, runID); err != nil || !ended(r.State) || !a.limitScan(ctx, runID, true) {
+					return
+				}
+			}
+			r, err := a.j.getRun(ctx, runID)
+			if err != nil || r.Limit.Kind != "" {
+				return
+			}
+			a.log.Warn("claude stopped at a rate limit but its transcript holds no recognised usage-limit record; "+
+				"check the harness contract for this version", slog.String(obs.FieldRunID, runID), slog.String(obs.FieldHarnessVersion, r.Bin.Version))
+		})
+	})
 }
 
 func (a *Agent) statusLineIntake(ctx context.Context, req bridgeRequest) bridgeResponse {

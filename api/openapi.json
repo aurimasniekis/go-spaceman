@@ -14250,30 +14250,6 @@
         ],
         "type": "object"
       },
-      "List-runsResponse": {
-        "additionalProperties": false,
-        "properties": {
-          "$schema": {
-            "description": "A URL to the JSON Schema for this object.",
-            "examples": [
-              "/api/v1/schemas/List-runsResponse.json"
-            ],
-            "format": "uri",
-            "readOnly": true,
-            "type": "string"
-          },
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/FleetRun"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "type": "object"
-      },
       "List-schedulesResponse": {
         "additionalProperties": false,
         "properties": {
@@ -19665,6 +19641,34 @@
         },
         "required": [
           "to"
+        ],
+        "type": "object"
+      },
+      "RunPage": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/RunPage.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/FleetRun"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "description": "Set while there are older runs: pass it as cursor",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
         ],
         "type": "object"
       },
@@ -38975,6 +38979,7 @@
     },
     "/spaces/{space_id}/runs": {
       "get": {
+        "description": "Without a cursor: the newest limit runs, and every older live run on top. While there are older runs the response holds next_cursor: pass it as cursor for the next page, which holds at most limit older runs and none the walk has returned before. Runs launched during a walk are not part of it.",
         "operationId": "list-runs",
         "parameters": [
           {
@@ -38987,13 +38992,23 @@
             }
           },
           {
-            "description": "How many of the newest runs to list; live runs are always included on top",
+            "description": "Opaque cursor from a previous response's next_cursor",
+            "explode": false,
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "description": "Opaque cursor from a previous response's next_cursor",
+              "type": "string"
+            }
+          },
+          {
+            "description": "How many runs a page holds; the first page (no cursor) has every live run on top",
             "explode": false,
             "in": "query",
             "name": "limit",
             "schema": {
               "default": 100,
-              "description": "How many of the newest runs to list; live runs are always included on top",
+              "description": "How many runs a page holds; the first page (no cursor) has every live run on top",
               "format": "int64",
               "maximum": 500,
               "minimum": 1,
@@ -39023,7 +39038,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/List-runsResponse"
+                  "$ref": "#/components/schemas/RunPage"
                 }
               }
             },

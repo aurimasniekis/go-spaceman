@@ -45,9 +45,13 @@ const shapeHint = " Returns simple rows by default (ids, names, status and dates
 // that order is (a name, a slug, a history's time, a queue position, a caller's sort): a reorder between pages may skip
 // or repeat a row. TestEveryPagedListKeepsTheAPIOrder holds the catalog to this.
 var keysetLists = map[string]bool{
-	"list-runs": true, "list-messages": true, "list-run-dialogs": true, "list-subscription-delivery": true,
+	"list-messages": true, "list-run-dialogs": true, "list-subscription-delivery": true,
 	"list-relocations": true, "list-xspace-requests": true, "list-all-xspace-requests": true,
 }
+
+// pageDefaults are the limits the executor sends for a list the API pages itself when the caller gives none, where the
+// API's own default page is too large for an agent to read.
+var pageDefaults = map[string]int{"list-runs": agenttools.DefaultPageSize}
 
 // createdKey is the paging key of a list the API returns newest first by creation time.
 func createdKey(m map[string]any) string { return agenttools.TimeKey(m["created_at"]) }
@@ -56,7 +60,7 @@ func createdKey(m map[string]any) string { return agenttools.TimeKey(m["created_
 // creation time, the key the API orders them by: an id is minted before the write transaction, so it can sort against
 // the creation order.
 var sortKeys = map[string]func(map[string]any) string{
-	"list-runs": createdKey, "list-relocations": createdKey, "list-messages": createdKey,
+	"list-relocations": createdKey, "list-messages": createdKey,
 	"list-xspace-requests": createdKey, "list-all-xspace-requests": createdKey,
 }
 

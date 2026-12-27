@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Added
+
+- The run list reaches every run of a space. `GET /spaces/{space_id}/runs` returns `next_cursor` while there are older runs and takes it as `cursor`, `spaceman run list` has `--cursor` and `--all`, and a space's **Run history** has **Show older runs**. Without a cursor the answer is what it was: the newest runs and every live one.
+
+### Changed
+
+- The admin MCP's `list_runs` pages through the API, so it reaches runs older than the newest 500. It still returns 20 rows by default; the live runs older than those come on top of the first page, `limit` goes up to 500 instead of 100, and the answer no longer has `total` or `total_at_least`.
+- Central sums up the recordings it refuses for runs it has no record of (those of a purged space) in one warning per node connection, with their number and space IDs, instead of one warning for each. A refused run that exists is still warned about, now with the run and space IDs.
+
+### Fixed
+
+- A worktree or repository folder keeps its owning run however old it is. In a space with many runs (more than 1000 for the worktree list, 500 for the Repositories page), older ones showed as made by hand. Finished worktrees of those runs now count as SpaceMan's own: where `worktree_retention_days` is set, the next daily passes can remove them, and the clean-up message counts them as finished. The node's checks before a removal are unchanged.
+- The web UI's run history no longer stops at the newest 200 runs without saying so.
+- The node agent no longer warns that a transcript holds no usage-limit record when Claude Code writes the record shortly after its hook: it looks again after 30 seconds.
+- A node agent started after a space was purged now deletes that space's old runs after `journal_retention`. Before, their journal rows and recordings stayed until the agent had connected a second time.
+
 ## [0.1.34] - 2026-12-27
 
 This release adds GitLab events by webhook, read-only inquiries from outside (off by default), fair sharing of a full

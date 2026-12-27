@@ -557,7 +557,18 @@ func (svc *Service) List(ctx context.Context, spaceID string) (*Overview, error)
 	for _, st := range rep.Repositories {
 		states[st.ID] = st
 	}
-	owners := svc.worktreeOwners(ctx, spaceID)
+	var folders []string
+	for _, st := range states {
+		if st.Check == nil {
+			continue
+		}
+		for _, w := range st.Check.Worktrees {
+			if name, ok := strings.CutPrefix(w.Path, "worktrees/"); ok {
+				folders = append(folders, name)
+			}
+		}
+	}
+	owners := svc.worktreeOwners(ctx, spaceID, folders)
 	var nodeMinor int64 = -1 // the space's node's protocol minor (-1: unknown)
 	if n, err := q.GetNode(ctx, sp.NodeID); err == nil && n.ProtocolMinor > 0 {
 		nodeMinor = n.ProtocolMinor
@@ -590,13 +601,13 @@ func (svc *Service) List(ctx context.Context, spaceID string) (*Overview, error)
 }
 
 // worktreeOwners maps worktree folders to the latest run SpaceMan launched there (workspace ownership, SM-REPO-003).
-func (svc *Service) worktreeOwners(ctx context.Context, spaceID string) map[string]string {
+func (svc *Service) worktreeOwners(ctx context.Context, spaceID string, folders []string) map[string]string {
 	owners := map[string]string{}
-	runs, err := svc.fleet.ListRuns(ctx, spaceID, 500)
+	runs, err := svc.fleet.WorktreeOwners(ctx, spaceID, folders)
 	if err != nil {
 		return owners
 	}
-	// ListRuns is newest first: the first run seen for a folder is its latest owner.
+	// The runs are newest first: the first run seen for a folder is its latest owner.
 	for _, r := range runs {
 		if w := r.Launch.Worktree; w != nil && w.Branch != "" {
 			p := "worktrees/" + strings.ReplaceAll(w.Branch, "/", "-")

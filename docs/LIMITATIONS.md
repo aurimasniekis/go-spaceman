@@ -725,10 +725,9 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   times the retention days, if longer) are read to tell what was refused. Otherwise remove them with git
   when done or through control (ADR-0107). Once per `worktree_cleanup_message_days`-day period (off by default: 0; set it to 7 for a weekly message) the
   same pass also sends the space's control one message asking it to tidy, only when a worktree is finished and was not refused at its current HEAD; it counts
-  from the node's last report and the newest 1000 runs, names no worktree, and removes nothing, but as work waiting for control it starts control when `control_autostart` is on and none runs (an installation with many spaces holding finished worktrees starts that many controls once per period; set the limit to 0 where that is unwanted). Only active spaces are asked. Its periods are aligned
-  to the Unix epoch, and a space whose node has not reported a finished worktree gets no message. The worktree listing reads the newest 1000 runs of the space (plus every live run), so with more
-  than 1000 runs a worktree whose owning run ended outside that window shows as unowned ("made by hand"). That fails safe:
-  an unowned worktree is never picked by `spaceman_worktrees_prune`.
+  from the node's last report and the runs that own its worktrees, names no worktree, and removes nothing, but as work waiting for control it starts control when `control_autostart` is on and none runs (an installation with many spaces holding finished worktrees starts that many controls once per period; set the limit to 0 where that is unwanted). Only active spaces are asked. Its periods are aligned
+  to the Unix epoch, and a space whose node has not reported a finished worktree gets no message. A worktree's owner is the latest run SpaceMan launched
+  with its repository and branch, however old that run is.
 - **Reassignment does not move work.** Reassigning a task (the task drawer, `spaceman task update --role/--run`, the API)
   records the new role and run; it never stops the run working on it or starts another: control acts on the new
   assignee. A run of another space is refused; a run ID that matches no run is accepted as given (SM-CTRL-004).
@@ -813,6 +812,11 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   protocol minor 19 or later. With an older central the node keeps probing such a run with its catch-up backoff (up to
   30 s), and the run's local recording stays until the node's journal is reset. Live output of other runs is not held
   back by it. A node gives up on a gone run in memory only, so after an agent restart it asks once more.
+- **Purging a space does not clean its node at once.** The space's folder stays until an operator deletes it. The local
+  recordings and journal rows of its runs stay until `journal_retention` has passed since each run ended. The node agent
+  deletes them on its hourly prune, after it has connected and central has answered that it will never store them
+  (ADR-0114). With a central below node protocol minor 19, or while the node can't reach central, they stay. There is no
+  immediate deletion.
 - **A write failure on central's own disk** stops central's copy of that recording, and nothing marks it there. The
   node keeps its local recording. Tested: node-side only (`make test-fault`).
 - **Central's retention deletes central's copy only.** `retention_recordings_days` deletes central's copy of an ended
