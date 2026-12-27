@@ -7,7 +7,6 @@ import (
 	"errors"
 	"log/slog"
 	"regexp"
-	"strings"
 	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
@@ -51,10 +50,6 @@ type builtin struct {
 }
 
 const gitlabSeedNotes = "Seeded from the GitLab webhook contract (docs/contracts/gitlab-webhooks.md)."
-
-// offerGitLabTemplates seeds the GitLab built-ins, which lists them. A seeded version never changes, so nothing is stored
-// while no GitLab webhook source can be created (ADR-0129): the change that lets one be created turns this on.
-var offerGitLabTemplates = false
 
 const harborPilotSeedNotes = "Seeded from the Harbor Pilot v0.1.3 events contract (docs/contracts/harbor-pilot.md)."
 
@@ -100,9 +95,6 @@ var builtinLaterVersions = map[string][]builtinVersion{
 // later versions a built-in template is missing.
 func (svc *Service) SeedBuiltins(ctx context.Context) error {
 	for _, b := range builtins {
-		if !offerGitLabTemplates && strings.HasPrefix(b.slug, "gitlab-") {
-			continue
-		}
 		if r, err := svc.s.R().GetEventTemplateBySlug(ctx, b.slug); err == nil {
 			if r.Builtin != 1 {
 				svc.o.Log.Warn("built-in event template not seeded: a template already uses its slug", slog.String("slug", b.slug))

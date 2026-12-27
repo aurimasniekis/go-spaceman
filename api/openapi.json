@@ -4920,6 +4920,101 @@
         ],
         "type": "object"
       },
+      "EventsSpaceWebhookGrant": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "project_id": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "EventsSpaceWebhookSource": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/EventsSpaceWebhookSource.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "allowed_addresses": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "allowed_projects": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "auth_mode": {
+            "enum": [
+              "signing",
+              "secret_token"
+            ],
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "gitlab_url": {
+            "type": "string"
+          },
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/EventsSpaceWebhookGrant"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_event_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owned": {
+            "description": "The space's own source; false: an installation source the space has a grant on",
+            "type": "boolean"
+          },
+          "previous_secret_until": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "secret_set_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "source_key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "source_key",
+          "gitlab_url",
+          "enabled",
+          "owned"
+        ],
+        "type": "object"
+      },
       "EventsSubscription": {
         "additionalProperties": false,
         "properties": {
@@ -4983,6 +5078,10 @@
           "id": {
             "type": "string"
           },
+          "include_confidential": {
+            "description": "Accept confidential issues and confidential or internal comments of a webhook source; off by default, and only an installation administrator turns it on",
+            "type": "boolean"
+          },
           "ingest_own": {
             "description": "Ingest events this SpaceMan published itself (its spaceman-origin) on this subscription. Off by default: own events are filtered as a loop guard. Allowed only when the subject is exactly evt.spaceman.fleet.run.dialog_detected, evt.spaceman.fleet.run.dialog_cleared, evt.spaceman.fleet.node.disconnected or evt.spaceman.fleet.node.connected; refused for anything else, such as inbox or task events. Only own events at automation depth 0 are ingested, so SpaceMan's events about what an ingestion caused (its items and their tasks) are never ingested again; event_depth still applies.",
             "type": "boolean"
@@ -5045,6 +5144,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "webhook": {
+            "$ref": "#/components/schemas/EventsWebhookSubscriptionState",
+            "description": "Of a subscription on a webhook source"
+          },
           "while_paused": {
             "description": "While the space is paused: defer (default) keeps ingesting and tells control about new items when the space resumes; wake keeps ingesting and tells control at once; stop stops the subscription until the space resumes (durable events wait in the stream; core NATS messages published meanwhile are lost)",
             "enum": [
@@ -5076,7 +5179,8 @@
           "quarantined",
           "state",
           "version",
-          "created_at"
+          "created_at",
+          "include_confidential"
         ],
         "type": "object"
       },
@@ -5200,6 +5304,232 @@
           "status",
           "definition",
           "created_at"
+        ],
+        "type": "object"
+      },
+      "EventsWebhookDelivery": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "confidential": {
+            "type": "boolean"
+          },
+          "done": {
+            "description": "Subscriptions that handled it",
+            "format": "int64",
+            "type": "integer"
+          },
+          "event": {
+            "type": "string"
+          },
+          "expired": {
+            "description": "Subscriptions for which it expired unhandled",
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "project_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "received_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "unmatched": {
+            "description": "No grant covered the project when it was received",
+            "type": "boolean"
+          },
+          "waiting": {
+            "description": "Subscriptions it waits for (0 in the list of unmatched events)",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "received_at",
+          "event",
+          "confidential",
+          "unmatched",
+          "waiting",
+          "done",
+          "expired"
+        ],
+        "type": "object"
+      },
+      "EventsWebhookGrant": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/EventsWebhookGrant.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "project_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "source_id",
+          "space_id",
+          "path",
+          "created_at",
+          "created_by"
+        ],
+        "type": "object"
+      },
+      "EventsWebhookSource": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/EventsWebhookSource.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "allowed_addresses": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "allowed_projects": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "auth_mode": {
+            "enum": [
+              "signing",
+              "secret_token"
+            ],
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "gitlab_url": {
+            "type": "string"
+          },
+          "hook_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_event_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "previous_secret_until": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "secret_set_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "source_key": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "gitlab_url",
+          "source_key",
+          "auth_mode",
+          "enabled",
+          "allowed_projects",
+          "allowed_addresses",
+          "secret_set_at",
+          "version",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "EventsWebhookSubscriptionState": {
+        "additionalProperties": false,
+        "properties": {
+          "access": {
+            "description": "false: the space may not use the source any more (no grant), so the subscription receives nothing",
+            "type": "boolean"
+          },
+          "expired": {
+            "description": "Events that expired unprocessed (over a budget or older than 7 days), as far as their records are kept",
+            "format": "int64",
+            "type": "integer"
+          },
+          "last_expired_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "waiting": {
+            "description": "Events waiting to be processed",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "access",
+          "waiting",
+          "expired"
         ],
         "type": "object"
       },
@@ -10577,6 +10907,126 @@
         "required": [
           "token",
           "expires_at"
+        ],
+        "type": "object"
+      },
+      "ItemsOutSpaceWebhookSourceBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/ItemsOutSpaceWebhookSourceBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/EventsSpaceWebhookSource"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ItemsOutWebhookDeliveryBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/ItemsOutWebhookDeliveryBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/EventsWebhookDelivery"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ItemsOutWebhookGrantBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/ItemsOutWebhookGrantBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/EventsWebhookGrant"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ItemsOutWebhookRequestCountBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/ItemsOutWebhookRequestCountBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WebhookRequestCount"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ItemsOutWebhookSourceBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/ItemsOutWebhookSourceBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/EventsWebhookSource"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
         ],
         "type": "object"
       },
@@ -20468,6 +20918,10 @@
             ],
             "type": "string"
           },
+          "include_confidential": {
+            "description": "Accept confidential issues and confidential or internal comments of a webhook source. Off by default. Turning it on needs an installation administrator (event_connection:write with step-up).",
+            "type": "boolean"
+          },
           "ingest_own": {
             "description": "Ingest events this SpaceMan published itself (its spaceman-origin) on this subscription; off by default, when they are filtered as a loop guard. Allowed only when the subscription's subject is exactly evt.spaceman.fleet.run.dialog_detected, evt.spaceman.fleet.run.dialog_cleared, evt.spaceman.fleet.node.disconnected or evt.spaceman.fleet.node.connected; any other subject (inbox, task and every event ingestion can cause) is refused with 422. Only own events at automation depth 0 are ingested, so SpaceMan's events about what an ingestion caused (its items and their tasks) are never ingested again; event_depth still applies.",
             "type": "boolean"
@@ -20538,6 +20992,10 @@
               "latest"
             ],
             "type": "string"
+          },
+          "include_confidential": {
+            "description": "Accept a webhook source's confidential events. Turning it on, or changing the subject, variables, definition or following while it is on, needs an installation administrator (event_connection:write with step-up). Turning it off needs subscription:write only. Omitted: unchanged.",
+            "type": "boolean"
           },
           "ingest_own": {
             "description": "Ingest events this SpaceMan published itself (its spaceman-origin) on this subscription; off by default, when they are filtered as a loop guard. Allowed only when the subscription's subject is exactly evt.spaceman.fleet.run.dialog_detected, evt.spaceman.fleet.run.dialog_cleared, evt.spaceman.fleet.node.disconnected or evt.spaceman.fleet.node.connected; any other subject (inbox, task and every event ingestion can cause) is refused with 422. Only own events at automation depth 0 are ingested, so SpaceMan's events about what an ingestion caused (its items and their tasks) are never ingested again; event_depth still applies. Omitted: unchanged; a subject change keeps it only on an allowed subject.",
@@ -22293,6 +22751,260 @@
           "kind",
           "used_pct",
           "observed_at"
+        ],
+        "type": "object"
+      },
+      "WebhookGrantBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/WebhookGrantBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "path": {
+            "description": "A project (group/project) or a group with its subgroups (group/)",
+            "maxLength": 500,
+            "type": "string"
+          },
+          "project_id": {
+            "description": "Pins a project's grant to GitLab's project ID",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "space_id": {
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "required": [
+          "space_id",
+          "path"
+        ],
+        "type": "object"
+      },
+      "WebhookModeBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/WebhookModeBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "auth_mode": {
+            "enum": [
+              "signing",
+              "secret_token"
+            ],
+            "type": "string"
+          },
+          "signing_token": {
+            "description": "A token GitLab generated, signing mode only, write-only; empty: SpaceMan generates the secret",
+            "maxLength": 100,
+            "type": "string"
+          }
+        },
+        "required": [
+          "auth_mode"
+        ],
+        "type": "object"
+      },
+      "WebhookRequestCount": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "last": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result",
+          "count",
+          "last"
+        ],
+        "type": "object"
+      },
+      "WebhookRotationBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/WebhookRotationBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "overlap_seconds": {
+            "description": "How long the old secret stays valid: default 86400, 0 drops it at once (a leak), at most 7 days",
+            "format": "int64",
+            "maximum": 604800,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "signing_token": {
+            "description": "A token GitLab generated, signing mode only, write-only; empty: SpaceMan generates the secret",
+            "maxLength": 100,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "WebhookSecretOut": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/WebhookSecretOut.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "secret": {
+            "description": "The generated secret, shown this once",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/EventsWebhookSource"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "type": "object"
+      },
+      "WebhookSourceBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/WebhookSourceBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "allowed_addresses": {
+            "description": "IP addresses and CIDR ranges requests may come from; empty: no restriction",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "allowed_projects": {
+            "description": "Projects (group/project) and groups (group/) the source accepts; empty: no restriction",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 200,
+            "type": "array"
+          },
+          "auth_mode": {
+            "description": "Default signing",
+            "enum": [
+              "signing",
+              "secret_token"
+            ],
+            "type": "string"
+          },
+          "enabled": {
+            "description": "Default true",
+            "type": "boolean"
+          },
+          "gitlab_url": {
+            "description": "The GitLab's address; links to other hosts are dropped from events",
+            "maxLength": 500,
+            "type": "string"
+          },
+          "name": {
+            "description": "Lowercase letters, digits and dashes",
+            "maxLength": 63,
+            "type": "string"
+          },
+          "signing_token": {
+            "description": "A token GitLab generated (whsec_…), signing mode only, write-only; empty: SpaceMan generates the secret",
+            "maxLength": 100,
+            "type": "string"
+          },
+          "space_id": {
+            "description": "The owning space; empty: the installation's source, which spaces reach through grants. Fixed at creation",
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "gitlab_url"
+        ],
+        "type": "object"
+      },
+      "WebhookSourcePatch": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/WebhookSourcePatch.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "allowed_addresses": {
+            "description": "Empty: no restriction",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "allowed_projects": {
+            "description": "Empty: no restriction",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 200,
+            "type": "array"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "gitlab_url": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 63,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "gitlab_url",
+          "enabled",
+          "allowed_projects",
+          "allowed_addresses"
         ],
         "type": "object"
       },
@@ -39526,6 +40238,165 @@
         ]
       }
     },
+    "/spaces/{space_id}/webhook-sources": {
+      "get": {
+        "description": "The space's own sources and the installation sources it has a grant on, without hook IDs. A subscription's subject starts with evt.gitlab.\u003csource_key\u003e.webhook.",
+        "operationId": "list-space-webhook-sources",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemsOutSpaceWebhookSourceBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "The webhook sources a space may use",
+        "tags": [
+          "webhook-sources"
+        ]
+      }
+    },
+    "/spaces/{space_id}/webhook-sources/{source_id}": {
+      "get": {
+        "description": "Another space's source, one without a grant and a missing one are all not found.",
+        "operationId": "get-space-webhook-source",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventsSpaceWebhookSource"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "A webhook source a space may use",
+        "tags": [
+          "webhook-sources"
+        ]
+      }
+    },
+    "/spaces/{space_id}/webhook-sources/{source_id}/deliveries": {
+      "get": {
+        "description": "Newest first, without content, and only those within the source's allowed projects. An installation source is not found: see the deliveries of the subscription.",
+        "operationId": "list-space-webhook-deliveries",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "format": "int64",
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemsOutWebhookDeliveryBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Recent events of a space's own webhook source",
+        "tags": [
+          "webhook-sources"
+        ]
+      }
+    },
     "/spaces/{space_id}/xspace/peers": {
       "get": {
         "operationId": "list-xspace-peers",
@@ -41969,6 +42840,702 @@
         "summary": "Issue a one-time password reset token",
         "tags": [
           "users"
+        ]
+      }
+    },
+    "/webhook-sources": {
+      "get": {
+        "description": "Every source, with its hook ID: the endpoint is POST /webhooks/gitlab/\u003chook_id\u003e. Installation administrators only.",
+        "operationId": "list-webhook-sources",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemsOutWebhookSourceBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "GitLab webhook sources",
+        "tags": [
+          "webhook-sources"
+        ]
+      },
+      "post": {
+        "description": "Signing mode (the default, GitLab 19.0 and later) verifies GitLab's signature. Set an allowed-addresses list as well, above all for a GitLab that sends from several addresses: without one, someone who knows the hook ID can hold the source's body slots and stop a sender on an address the source has not seen verify yet. Secret-token mode (before GitLab 19.0) has no replay protection: whoever sees one request can resend it or forge others until the secret is rotated. It needs an https public address; an allowed-addresses list is advised. A secret SpaceMan generated is in this response only: it is never shown again. One source is one trust boundary: whoever holds its secret can forge events for every project it covers. Needs event_connection:write with step-up.",
+        "operationId": "create-webhook-source",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookSourceBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookSecretOut"
+                }
+              }
+            },
+            "description": "Created",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Add a GitLab webhook source",
+        "tags": [
+          "webhook-sources"
+        ]
+      }
+    },
+    "/webhook-sources/{source_id}": {
+      "delete": {
+        "description": "Refused while a subscription uses it. Its grants and stored events go with it. Needs event_connection:write with step-up.",
+        "operationId": "delete-webhook-source",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "The resource version this update was based on, as \"\u003cversion\u003e\" (required)",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "description": "The resource version this update was based on, as \"\u003cversion\u003e\" (required)",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete an unused webhook source",
+        "tags": [
+          "webhook-sources"
+        ]
+      },
+      "get": {
+        "description": "No last_event_at: the source still waits for its first verified event. Installation administrators only.",
+        "operationId": "get-webhook-source",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventsWebhookSource"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "A webhook source (never its secret)",
+        "tags": [
+          "webhook-sources"
+        ]
+      },
+      "put": {
+        "description": "The owner, mode and secret stay. Needs event_connection:write with step-up.",
+        "operationId": "update-webhook-source",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "The resource version this update was based on, as \"\u003cversion\u003e\" (required)",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "description": "The resource version this update was based on, as \"\u003cversion\u003e\" (required)",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookSourcePatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventsWebhookSource"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Change, enable or disable a webhook source",
+        "tags": [
+          "webhook-sources"
+        ]
+      }
+    },
+    "/webhook-sources/{source_id}/auth-mode": {
+      "post": {
+        "description": "The old secret ends at once. Signing mode (the default, GitLab 19.0 and later) verifies GitLab's signature. Set an allowed-addresses list as well, above all for a GitLab that sends from several addresses: without one, someone who knows the hook ID can hold the source's body slots and stop a sender on an address the source has not seen verify yet. Secret-token mode (before GitLab 19.0) has no replay protection: whoever sees one request can resend it or forge others until the secret is rotated. It needs an https public address; an allowed-addresses list is advised. A secret SpaceMan generated is in this response only: it is never shown again. Needs event_connection:write with step-up.",
+        "operationId": "change-webhook-auth-mode",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "The resource version this update was based on, as \"\u003cversion\u003e\" (required)",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "description": "The resource version this update was based on, as \"\u003cversion\u003e\" (required)",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookModeBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookSecretOut"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Move a webhook source to the other authentication mode",
+        "tags": [
+          "webhook-sources"
+        ]
+      }
+    },
+    "/webhook-sources/{source_id}/deliveries": {
+      "get": {
+        "description": "Newest first, without content. unmatched lists only those no grant covered (a missing grant, or a renamed project). Installation administrators only.",
+        "operationId": "list-webhook-deliveries",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "unmatched",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "format": "int64",
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemsOutWebhookDeliveryBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "A webhook source's recent events",
+        "tags": [
+          "webhook-sources"
+        ]
+      }
+    },
+    "/webhook-sources/{source_id}/grants": {
+      "get": {
+        "description": "Installation administrators only.",
+        "operationId": "list-webhook-grants",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemsOutWebhookGrantBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Which spaces receive which projects of a source",
+        "tags": [
+          "webhook-sources"
+        ]
+      },
+      "post": {
+        "description": "Installation sources only. Needs event_connection:write with step-up.",
+        "operationId": "add-webhook-grant",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookGrantBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventsWebhookGrant"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Grant a space a project or group of a source",
+        "tags": [
+          "webhook-sources"
+        ]
+      }
+    },
+    "/webhook-sources/{source_id}/grants/{grant_id}": {
+      "delete": {
+        "description": "Applies to events already waiting. Items made while the grant held stay. Needs event_connection:write with step-up.",
+        "operationId": "delete-webhook-grant",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "grant_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Revoke a grant",
+        "tags": [
+          "webhook-sources"
+        ]
+      }
+    },
+    "/webhook-sources/{source_id}/previous-secret": {
+      "delete": {
+        "description": "Needs event_connection:write with step-up.",
+        "operationId": "drop-previous-webhook-secret",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "The resource version this update was based on, as \"\u003cversion\u003e\" (required)",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "description": "The resource version this update was based on, as \"\u003cversion\u003e\" (required)",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventsWebhookSource"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "End a rotation's overlap at once",
+        "tags": [
+          "webhook-sources"
+        ]
+      }
+    },
+    "/webhook-sources/{source_id}/requests": {
+      "get": {
+        "description": "Counts by result since central started, refusals and their reasons included. Refusals are also summed up in the audit log. Installation administrators only.",
+        "operationId": "get-webhook-source-requests",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemsOutWebhookRequestCountBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "What became of the requests to a webhook source",
+        "tags": [
+          "webhook-sources"
+        ]
+      }
+    },
+    "/webhook-sources/{source_id}/rotate-secret": {
+      "post": {
+        "description": "Within the source's mode; the old secret stays valid for the overlap. A secret SpaceMan generated is in this response only: it is never shown again. Needs event_connection:write with step-up.",
+        "operationId": "rotate-webhook-secret",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "description": "The resource version this update was based on, as \"\u003cversion\u003e\" (required)",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "description": "The resource version this update was based on, as \"\u003cversion\u003e\" (required)",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookRotationBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookSecretOut"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Replace a webhook source's secret",
+        "tags": [
+          "webhook-sources"
         ]
       }
     },

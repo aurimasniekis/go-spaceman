@@ -104,8 +104,7 @@ refused before the delivery history is read.
 
 ### Webhook sources
 
-These cover the endpoint for GitLab webhooks, `POST /webhooks/gitlab/<hook id>` (ADR-0129). No webhook source can be created
-yet, so every request is `unknown`. No label names a source, a space, a project or an address.
+These cover the endpoint for GitLab webhooks, `POST /webhooks/gitlab/<hook id>` (ADR-0129). Sources are made with `spaceman event webhook create`. No label names a source, a space, a project or an address.
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|

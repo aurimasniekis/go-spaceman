@@ -40,15 +40,17 @@ func TestWebhookInvalidItemIsQuarantined(t *testing.T) {
 	f := newWebhookFx(t)
 	src := f.source("own", "spc_a")
 	a, err := f.svc.CreateSubscription(f.ctx, admin, "spc_a", SubscriptionInput{Name: "a", ConnectionID: src.ID, Custom: &template.Definition{
-		Subject: "evt.gitlab.own.webhook.>", Title: "GitLab", Body: "b", Correlation: "gitlab:{{data.payload.object_attributes.title}}"}})
+		Subject: "evt.gitlab.own.webhook.>", Title: "GitLab", Body: "b"}})
 	must(t, err)
-	f.accept(src, headerID("m1"), gitlabEvent(t, src, "team/app", 1, strings.Repeat("k", 255)))
+	// Nothing a valid definition renders is refused (keys are bounded), so the stored one is damaged.
+	f.exec("UPDATE event_subscriptions SET custom_json = json_set(custom_json, '$.urgency', 'bogus') WHERE id = ?", a.ID)
+	f.accept(src, headerID("m1"), gitlabEvent(t, src, "team/app", 1, "hello"))
 	f.deliver()
 	f.settled(a)
 	f.wantTargets("m1", "a:done")
 	q, err := f.svc.Quarantine(f.ctx, "spc_a", a.ID, "")
 	must(t, err)
-	if len(q) != 1 || !strings.Contains(q[0].Error, "at most 256 bytes") {
+	if len(q) != 1 || !strings.Contains(q[0].Error, "urgency") {
 		t.Fatalf("quarantine %s", mustJSON(q))
 	}
 	if n := f.count("SELECT count(*) FROM webhook_delivery_targets WHERE attempts > 0"); n != 0 || len(f.items("spc_a")) != 0 ||

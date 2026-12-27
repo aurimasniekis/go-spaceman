@@ -33,9 +33,6 @@ func TestSeedBuiltinsSeedsEveryTemplate(t *testing.T) {
 	att := attachments.New(s, attachments.NewLocal(t.TempDir()), aw, attachments.Options{})
 	svc := New(s, kr, aw, ch, inbox.New(s, aw, ch, att), att, Options{Metrics: metrics.New()})
 
-	offerGitLabTemplates = true
-	t.Cleanup(func() { offerGitLabTemplates = false })
-
 	// An older installation: only the first two built-ins exist.
 	all := builtins
 	builtins = all[:2]
@@ -121,7 +118,7 @@ func TestSeedBuiltinsWarnsWhenASlugIsTaken(t *testing.T) {
 	}
 	ts, err := svc.ListTemplates(ctx)
 	must(t, err)
-	if len(ts) != len(builtins)-gitlabBuiltins {
+	if len(ts) != len(builtins) {
 		t.Fatalf("%d templates, %d built-ins", len(ts), len(builtins))
 	}
 	for _, x := range ts {
@@ -133,47 +130,31 @@ func TestSeedBuiltinsWarnsWhenASlugIsTaken(t *testing.T) {
 
 const gitlabBuiltins = 9
 
-// The GitLab built-ins are not stored while no GitLab source can be created; the switch seeds and lists all of them.
-func TestGitLabBuiltinsWaitForTheSwitch(t *testing.T) {
-	// Not parallel: it sets offerGitLabTemplates.
+// The GitLab built-ins are stored and listed like the others, each with its own seed notes.
+func TestGitLabBuiltinsAreSeeded(t *testing.T) {
+	t.Parallel()
 	f := newFx(t)
-	count := func() (stored, listed int) {
-		rows, err := f.svc.s.R().ListEventTemplates(f.ctx)
-		must(t, err)
-		for _, r := range rows {
-			if strings.HasPrefix(r.Slug, "gitlab-") {
-				stored++
-			}
-		}
-		ts, err := f.svc.ListTemplates(f.ctx)
-		must(t, err)
-		for _, x := range ts {
-			if strings.HasPrefix(x.Slug, "gitlab-") {
-				listed++
-				if !x.Builtin || len(x.Versions) != 1 || x.Versions[0].Status != "published" || x.Versions[0].Notes != gitlabSeedNotes {
-					t.Errorf("%s: %+v", x.Slug, x)
-				}
-			}
-		}
-		return stored, listed
-	}
-	if stored, listed := count(); stored != 0 || listed != 0 {
-		t.Fatalf("%d stored and %d listed with the switch off", stored, listed)
-	}
-	offerGitLabTemplates = true
-	t.Cleanup(func() { offerGitLabTemplates = false })
 	must(t, f.svc.SeedBuiltins(f.ctx))
-	if stored, listed := count(); stored != gitlabBuiltins || listed != gitlabBuiltins {
-		t.Errorf("%d stored and %d listed with the switch on", stored, listed)
+	ts, err := f.svc.ListTemplates(f.ctx)
+	must(t, err)
+	listed := 0
+	for _, x := range ts {
+		if !strings.HasPrefix(x.Slug, "gitlab-") {
+			continue
+		}
+		listed++
+		if !x.Builtin || len(x.Versions) != 1 || x.Versions[0].Status != "published" || x.Versions[0].Notes != gitlabSeedNotes {
+			t.Errorf("%s: %+v", x.Slug, x)
+		}
+	}
+	if listed != gitlabBuiltins {
+		t.Errorf("%d listed, want %d", listed, gitlabBuiltins)
 	}
 }
 
 // A project path of GitLab's longest, with the longest source key, makes keys over the inbox's limit: items are still
 // created, and two merge requests of the project stay apart. So does an event ID over the limit.
 func TestGitLabLongKeys(t *testing.T) {
-	// Not parallel: it sets offerGitLabTemplates.
-	offerGitLabTemplates = true
-	t.Cleanup(func() { offerGitLabTemplates = false })
 	f := newFx(t)
 	project := "acme/" + strings.Repeat("p", 250)
 	source := "s" + strings.Repeat("k", 38)

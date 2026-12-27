@@ -1,6 +1,6 @@
 # Contract: GitLab webhooks
 
-**SpaceMan's endpoint for GitLab webhooks exists, but no source can be created yet.** This file records what the design (ADR-0129, Proposed,
+**SpaceMan receives GitLab webhooks, but nothing has been tried against a live GitLab.** This file records what the design (ADR-0129, Proposed,
 security-relevant change, in `docs/DECISIONS.md`; SM-EVT-021…028 in `docs/GOAL.md`) relies on.
 
 **How this was established:**

@@ -115,31 +115,33 @@ type PreviewOut struct {
 
 // SubscriptionBody creates a subscription.
 type SubscriptionBody struct {
-	Name              string               `json:"name" maxLength:"80"`
-	ConnectionID      string               `json:"connection_id" maxLength:"64"`
-	TemplateVersionID string               `json:"template_version_id,omitempty" maxLength:"64"`
-	Follow            string               `json:"follow,omitempty" enum:"pinned,latest"`
-	Custom            *template.Definition `json:"custom,omitempty"`
-	Vars              map[string]string    `json:"vars,omitempty"`
-	Start             *events.Cursor       `json:"start,omitempty" doc:"Where the consumer starts; default new (no history). Core subscriptions accept only new."`
-	Delivery          string               `json:"delivery,omitempty" enum:"durable,core" doc:"durable (default): a JetStream durable consumer, acknowledged after the inbox commit, redelivered and replayable. core: a plain NATS Core subscription for sources that publish without JetStream; NON-DURABLE: no replay, no redelivery, no cursor, and messages published while SpaceMan is disconnected are lost. Fixed at creation."`
-	WhilePaused       string               `json:"while_paused,omitempty" enum:"defer,wake,stop" doc:"While the space is paused: defer (default) keeps ingesting and tells control about new items when the space resumes; wake keeps ingesting and tells control at once; stop stops the subscription until the space resumes (durable events wait in the stream; core NATS messages published meanwhile are lost)"`
-	IngestOwn         bool                 `json:"ingest_own,omitempty" doc:"Ingest events this SpaceMan published itself (its spaceman-origin) on this subscription; off by default, when they are filtered as a loop guard. Allowed only when the subscription's subject is exactly evt.spaceman.fleet.run.dialog_detected, evt.spaceman.fleet.run.dialog_cleared, evt.spaceman.fleet.node.disconnected or evt.spaceman.fleet.node.connected; any other subject (inbox, task and every event ingestion can cause) is refused with 422. Only own events at automation depth 0 are ingested, so SpaceMan's events about what an ingestion caused (its items and their tasks) are never ingested again; event_depth still applies."`
-	IngestOwnScope    string               `json:"ingest_own_scope,omitempty" enum:"space,fleet" doc:"Whose own events ingest_own admits: space (default) only this space's run dialog events, and the node events of the node this space is pinned to; fleet every space's and every node's. fleet needs ingest_own and a fleet-scope grant for this space, which only an installation administrator gives (PUT /event-fleet-scope-grants/{space_id}); without one it is refused with 403. The grant is checked again for every event, so after a revocation other spaces' events are filtered. The subjects stay the allow-list of ingest_own and the depth 0. A fleet-scoped subscription ingests only these data fields of a dialog event: space_id, run_id, dialog_id, dialog, signal, detected_at, cleared_at; node events keep theirs (node_id, name, labels, spaces, last_seen_at, disconnected_at, connected_at)."`
+	Name                string               `json:"name" maxLength:"80"`
+	ConnectionID        string               `json:"connection_id" maxLength:"64"`
+	TemplateVersionID   string               `json:"template_version_id,omitempty" maxLength:"64"`
+	Follow              string               `json:"follow,omitempty" enum:"pinned,latest"`
+	Custom              *template.Definition `json:"custom,omitempty"`
+	Vars                map[string]string    `json:"vars,omitempty"`
+	Start               *events.Cursor       `json:"start,omitempty" doc:"Where the consumer starts; default new (no history). Core subscriptions accept only new."`
+	Delivery            string               `json:"delivery,omitempty" enum:"durable,core" doc:"durable (default): a JetStream durable consumer, acknowledged after the inbox commit, redelivered and replayable. core: a plain NATS Core subscription for sources that publish without JetStream; NON-DURABLE: no replay, no redelivery, no cursor, and messages published while SpaceMan is disconnected are lost. Fixed at creation."`
+	WhilePaused         string               `json:"while_paused,omitempty" enum:"defer,wake,stop" doc:"While the space is paused: defer (default) keeps ingesting and tells control about new items when the space resumes; wake keeps ingesting and tells control at once; stop stops the subscription until the space resumes (durable events wait in the stream; core NATS messages published meanwhile are lost)"`
+	IngestOwn           bool                 `json:"ingest_own,omitempty" doc:"Ingest events this SpaceMan published itself (its spaceman-origin) on this subscription; off by default, when they are filtered as a loop guard. Allowed only when the subscription's subject is exactly evt.spaceman.fleet.run.dialog_detected, evt.spaceman.fleet.run.dialog_cleared, evt.spaceman.fleet.node.disconnected or evt.spaceman.fleet.node.connected; any other subject (inbox, task and every event ingestion can cause) is refused with 422. Only own events at automation depth 0 are ingested, so SpaceMan's events about what an ingestion caused (its items and their tasks) are never ingested again; event_depth still applies."`
+	IngestOwnScope      string               `json:"ingest_own_scope,omitempty" enum:"space,fleet" doc:"Whose own events ingest_own admits: space (default) only this space's run dialog events, and the node events of the node this space is pinned to; fleet every space's and every node's. fleet needs ingest_own and a fleet-scope grant for this space, which only an installation administrator gives (PUT /event-fleet-scope-grants/{space_id}); without one it is refused with 403. The grant is checked again for every event, so after a revocation other spaces' events are filtered. The subjects stay the allow-list of ingest_own and the depth 0. A fleet-scoped subscription ingests only these data fields of a dialog event: space_id, run_id, dialog_id, dialog, signal, detected_at, cleared_at; node events keep theirs (node_id, name, labels, spaces, last_seen_at, disconnected_at, connected_at)."`
+	IncludeConfidential bool                 `json:"include_confidential,omitempty" doc:"Accept confidential issues and confidential or internal comments of a webhook source. Off by default. Turning it on needs an installation administrator (event_connection:write with step-up)."`
 }
 
 // SubscriptionPatch updates a subscription.
 type SubscriptionPatch struct {
-	Name              string               `json:"name,omitempty" maxLength:"80"`
-	Enabled           bool                 `json:"enabled"`
-	TemplateVersionID string               `json:"template_version_id,omitempty" maxLength:"64"`
-	Follow            string               `json:"follow,omitempty" enum:"pinned,latest"`
-	Custom            *template.Definition `json:"custom,omitempty"`
-	Vars              map[string]string    `json:"vars,omitempty"`
-	Start             *events.Cursor       `json:"start,omitempty" doc:"Recreate the consumer at this position (required when the subject changes). Anything but new is a replay. Refused for core subscriptions, which have no cursor."`
-	WhilePaused       string               `json:"while_paused,omitempty" enum:"defer,wake,stop" doc:"While the space is paused: defer (default) keeps ingesting and tells control about new items when the space resumes; wake keeps ingesting and tells control at once; stop stops the subscription until the space resumes (durable events wait in the stream; core NATS messages published meanwhile are lost). Omitted: unchanged."`
-	IngestOwn         *bool                `json:"ingest_own,omitempty" doc:"Ingest events this SpaceMan published itself (its spaceman-origin) on this subscription; off by default, when they are filtered as a loop guard. Allowed only when the subscription's subject is exactly evt.spaceman.fleet.run.dialog_detected, evt.spaceman.fleet.run.dialog_cleared, evt.spaceman.fleet.node.disconnected or evt.spaceman.fleet.node.connected; any other subject (inbox, task and every event ingestion can cause) is refused with 422. Only own events at automation depth 0 are ingested, so SpaceMan's events about what an ingestion caused (its items and their tasks) are never ingested again; event_depth still applies. Omitted: unchanged; a subject change keeps it only on an allowed subject."`
-	IngestOwnScope    string               `json:"ingest_own_scope,omitempty" enum:"space,fleet" doc:"Whose own events ingest_own admits: space (default) only this space's run dialog events, and the node events of the node this space is pinned to; fleet every space's and every node's. fleet needs ingest_own and a fleet-scope grant for this space, which only an installation administrator gives (PUT /event-fleet-scope-grants/{space_id}); without one it is refused with 403. The grant is checked again for every event, so after a revocation other spaces' events are filtered. The subjects stay the allow-list of ingest_own and the depth 0. A fleet-scoped subscription ingests only these data fields of a dialog event: space_id, run_id, dialog_id, dialog, signal, detected_at, cleared_at; node events keep theirs (node_id, name, labels, spaces, last_seen_at, disconnected_at, connected_at). Omitted: unchanged, except that turning ingest_own off returns it to space. While it stays fleet, an update is refused once the space has lost its grant."`
+	Name                string               `json:"name,omitempty" maxLength:"80"`
+	Enabled             bool                 `json:"enabled"`
+	TemplateVersionID   string               `json:"template_version_id,omitempty" maxLength:"64"`
+	Follow              string               `json:"follow,omitempty" enum:"pinned,latest"`
+	Custom              *template.Definition `json:"custom,omitempty"`
+	Vars                map[string]string    `json:"vars,omitempty"`
+	Start               *events.Cursor       `json:"start,omitempty" doc:"Recreate the consumer at this position (required when the subject changes). Anything but new is a replay. Refused for core subscriptions, which have no cursor."`
+	WhilePaused         string               `json:"while_paused,omitempty" enum:"defer,wake,stop" doc:"While the space is paused: defer (default) keeps ingesting and tells control about new items when the space resumes; wake keeps ingesting and tells control at once; stop stops the subscription until the space resumes (durable events wait in the stream; core NATS messages published meanwhile are lost). Omitted: unchanged."`
+	IngestOwn           *bool                `json:"ingest_own,omitempty" doc:"Ingest events this SpaceMan published itself (its spaceman-origin) on this subscription; off by default, when they are filtered as a loop guard. Allowed only when the subscription's subject is exactly evt.spaceman.fleet.run.dialog_detected, evt.spaceman.fleet.run.dialog_cleared, evt.spaceman.fleet.node.disconnected or evt.spaceman.fleet.node.connected; any other subject (inbox, task and every event ingestion can cause) is refused with 422. Only own events at automation depth 0 are ingested, so SpaceMan's events about what an ingestion caused (its items and their tasks) are never ingested again; event_depth still applies. Omitted: unchanged; a subject change keeps it only on an allowed subject."`
+	IngestOwnScope      string               `json:"ingest_own_scope,omitempty" enum:"space,fleet" doc:"Whose own events ingest_own admits: space (default) only this space's run dialog events, and the node events of the node this space is pinned to; fleet every space's and every node's. fleet needs ingest_own and a fleet-scope grant for this space, which only an installation administrator gives (PUT /event-fleet-scope-grants/{space_id}); without one it is refused with 403. The grant is checked again for every event, so after a revocation other spaces' events are filtered. The subjects stay the allow-list of ingest_own and the depth 0. A fleet-scoped subscription ingests only these data fields of a dialog event: space_id, run_id, dialog_id, dialog, signal, detected_at, cleared_at; node events keep theirs (node_id, name, labels, spaces, last_seen_at, disconnected_at, connected_at). Omitted: unchanged, except that turning ingest_own off returns it to space. While it stays fleet, an update is refused once the space has lost its grant."`
+	IncludeConfidential *bool                `json:"include_confidential,omitempty" doc:"Accept a webhook source's confidential events. Turning it on, or changing the subject, variables, definition or following while it is on, needs an installation administrator (event_connection:write with step-up). Turning it off needs subscription:write only. Omitted: unchanged."`
 }
 
 type subOut struct {
@@ -393,7 +395,8 @@ func RegisterEvents(svc *events.Service) func(api huma.API, d *Deps) {
 				}
 				s, err := svc.CreateSubscription(ctx, Actor(ctx), in.SpaceID, events.SubscriptionInput{Name: in.Body.Name, ConnectionID: in.Body.ConnectionID,
 					TemplateVersionID: in.Body.TemplateVersionID, Follow: in.Body.Follow, Custom: in.Body.Custom, Vars: in.Body.Vars, Start: start,
-					Delivery: in.Body.Delivery, WhilePaused: in.Body.WhilePaused, IngestOwn: in.Body.IngestOwn, IngestOwnScope: in.Body.IngestOwnScope})
+					Delivery: in.Body.Delivery, WhilePaused: in.Body.WhilePaused, IngestOwn: in.Body.IngestOwn, IngestOwnScope: in.Body.IngestOwnScope,
+					IncludeConfidential: in.Body.IncludeConfidential, ConfidentialAuthority: d.confidentialAuthority(ctx)})
 				if err != nil {
 					return nil, d.fail(ctx, "events.subscription_create", err)
 				}
@@ -418,7 +421,8 @@ func RegisterEvents(svc *events.Service) func(api huma.API, d *Deps) {
 				}
 				s, err := svc.UpdateSubscription(ctx, Actor(ctx), in.SpaceID, in.SubscriptionID, v, events.SubscriptionUpdate{Name: in.Body.Name, Enabled: in.Body.Enabled,
 					TemplateVersionID: in.Body.TemplateVersionID, Follow: in.Body.Follow, Custom: in.Body.Custom, Vars: in.Body.Vars, Start: in.Body.Start,
-					WhilePaused: in.Body.WhilePaused, IngestOwn: in.Body.IngestOwn, IngestOwnScope: in.Body.IngestOwnScope})
+					WhilePaused: in.Body.WhilePaused, IngestOwn: in.Body.IngestOwn, IngestOwnScope: in.Body.IngestOwnScope,
+					IncludeConfidential: in.Body.IncludeConfidential, ConfidentialAuthority: d.confidentialAuthority(ctx)})
 				if err != nil {
 					return nil, d.fail(ctx, "events.subscription_update", err)
 				}

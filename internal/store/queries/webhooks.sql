@@ -296,3 +296,29 @@ SELECT delivery_id, body_bytes FROM webhook_delivery_targets WHERE subscription_
 
 -- name: ListArchivedSpaceIDs :many
 SELECT id FROM spaces WHERE state = 'archived' ORDER BY id;
+
+-- The API's reads (GL-T6). The sources a space has a grant on.
+-- name: ListWebhookGrantedSourceIDs :many
+SELECT DISTINCT connection_id FROM webhook_grants WHERE space_id = ? ORDER BY connection_id;
+
+-- A source's newest messages, without their bodies, and what became of their targets.
+-- name: ListWebhookDeliveries :many
+SELECT d.id, d.received_at, d.event, d.action, d.project_path, d.project_id, d.confidential, d.unmatched,
+  (SELECT count(*) FROM webhook_delivery_targets t WHERE t.delivery_id = d.id AND t.state = 'waiting') AS waiting,
+  (SELECT count(*) FROM webhook_delivery_targets t WHERE t.delivery_id = d.id AND t.state = 'done') AS done,
+  (SELECT count(*) FROM webhook_delivery_targets t WHERE t.delivery_id = d.id AND t.state = 'expired') AS expired
+FROM webhook_deliveries d WHERE d.connection_id = sqlc.arg(connection_id)
+ORDER BY d.received_at DESC LIMIT sqlc.arg(batch);
+
+-- Those no grant covered. unmatched = 1 is written out, or SQLite cannot use the partial index.
+-- name: ListUnmatchedWebhookDeliveries :many
+SELECT d.id, d.received_at, d.event, d.action, d.project_path, d.project_id, d.confidential
+FROM webhook_deliveries d WHERE d.connection_id = sqlc.arg(connection_id) AND d.unmatched = 1
+ORDER BY d.received_at DESC LIMIT sqlc.arg(batch);
+
+-- name: CountExpiredWebhookTargets :one
+SELECT count(*) AS expired, CAST(coalesce(max(finished_at), 0) AS INTEGER) AS last_expired_at
+FROM webhook_delivery_targets WHERE subscription_id = ? AND state = 'expired';
+
+-- name: SetSubscriptionIncludeConfidential :exec
+UPDATE event_subscriptions SET include_confidential = ? WHERE id = ?;
