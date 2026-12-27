@@ -185,7 +185,7 @@ with a link to its page. A row goes away when its cause does.
 
 | Cause | When | Goes away |
 |---|---|---|
-| Keeps failing | the last 5 or more requests were all refused or failed; counted since central started | after a request that succeeds, a restart of central, or disabling the source |
+| Keeps failing | the last 5 or more requests were all refused or failed; counted since central started, and requests other than POST not at all | after a request that succeeds, 24 hours after the last one that failed, a restart of central, or disabling the source |
 | Silent | it has sent events before and none for 7 days; a source that never sent one is not listed | after its next event |
 | Losing events | an event was given up over a subscription, space, source or quarantine budget | 24 hours after the last such loss |
 

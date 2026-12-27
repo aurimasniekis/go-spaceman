@@ -71,7 +71,7 @@ func RenderResult(w *Wait) (subject, body string) {
 		line("Answered at once from what SpaceMan had already received.")
 	}
 	if len(o.Subscriptions) > 0 {
-		line("Subscriptions: %s", codes(o.Subscriptions))
+		line("Subscriptions: %s", Codes(o.Subscriptions))
 	}
 	for _, f := range o.Failing {
 		t := "Not delivering: subscription " + code(f.Subscription)
@@ -87,7 +87,7 @@ func RenderResult(w *Wait) (subject, body string) {
 		line("%s", t)
 	}
 	if len(o.Paused) > 0 {
-		line("Paused: the space is paused, and %s deliver nothing while it is.", codes(o.Paused))
+		line("Paused: the space is paused, and %s deliver nothing while it is.", Codes(o.Paused))
 	}
 	if o.Reason != "" && w.State != StateTimedOut {
 		line("Why: %s", o.Reason)
@@ -123,7 +123,7 @@ func outcomeText(w *Wait) string {
 			s += ". " + o.Reason
 		}
 		if len(o.Unlisted) > 0 {
-			s += " Seen, but not in your list: " + codes(o.Unlisted) + "."
+			s += " Seen, but not in your list: " + Codes(o.Unlisted) + "."
 		}
 		return s
 	case StateUncovered:
@@ -164,7 +164,7 @@ func waitedFor(w *Wait) string {
 		parts = append(parts, "pull request #"+itoa(m.PullRequest))
 	}
 	if len(m.Workflows) > 0 {
-		parts = append(parts, "workflows "+codes(m.Workflows))
+		parts = append(parts, "workflows "+Codes(m.Workflows))
 	}
 	if m.App != "" {
 		parts = append(parts, "app "+code(m.App))
@@ -287,7 +287,8 @@ func code(s string) string {
 	return "`" + truncate(s, maxText) + "`"
 }
 
-func codes(l []string) string {
+// Codes shows untrusted texts as a list of code spans.
+func Codes(l []string) string {
 	out := make([]string, len(l))
 	for i, s := range l {
 		out[i] = code(s)

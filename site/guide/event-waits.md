@@ -60,7 +60,7 @@ of `head_sha`, `pull_request` or `run_id`.
 
 ## GitLab pipelines and merge requests
 
-These kinds take the events of a [GitLab webhook source](/operators/gitlab-webhooks) the space subscribes to. Name the
+These kinds take the events of a [GitLab webhook source](/operators/gitlab) the space subscribes to. Name the
 project by its full path, subgroups included, in `repository`.
 
 - **Which pipeline.** A wait by `head_sha` or `merge_request` ends with the first pipeline that finishes; child pipelines

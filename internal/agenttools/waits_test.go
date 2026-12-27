@@ -239,7 +239,7 @@ func TestWaitRowNamesUnlistedRuns(t *testing.T) {
 	f.exec(`UPDATE event_waits SET progress_json = '{"unlisted":["CI (.github/workflows/ci.yml)"]}'`)
 	var l waitListOut
 	must(t, f.call(f.wrk, "spaceman_waits_list", map[string]any{}, &l))
-	if got := l.Waits[0]["progress"]; got != "0 of 1 workflows completed; seen, but not in your list: CI (.github/workflows/ci.yml)" {
+	if got := l.Waits[0]["progress"]; got != "0 of 1 workflows completed; seen, but not in your list: `CI (.github/workflows/ci.yml)`" {
 		t.Fatalf("progress %v", got)
 	}
 }

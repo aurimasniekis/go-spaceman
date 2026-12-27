@@ -3,7 +3,6 @@ package agenttools
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
@@ -90,7 +89,7 @@ func toWaitRow(w *eventwaits.Wait) waitRow {
 		}
 		r.Progress = fmt.Sprintf("%d of %d workflows completed", done, n)
 		if len(w.Progress.Unlisted) > 0 && done < n && w.State != eventwaits.StateMatched {
-			r.Progress += "; seen, but not in your list: " + strings.Join(w.Progress.Unlisted, ", ")
+			r.Progress += "; seen, but not in your list: " + eventwaits.Codes(w.Progress.Unlisted)
 		}
 	}
 	if w.State != eventwaits.StateOpen {
