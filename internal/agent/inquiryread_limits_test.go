@@ -10,13 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aurimasniekis/go-spaceman/internal/pathpolicy"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/secrets"
 )
 
 // SM-INQ-012, SM-INQ-014: a file whose masking doesn't end in time gives no content and is not listed as read.
 func TestInquiryMaskingIsEnded(t *testing.T) {
-	e := newInqEnv(t, map[string]string{"docs/a.md": "needle\n", "docs/b.md": "needle, slow\n", "docs/c.md": "needle\n"})
+	e := newInqEnv(t, map[string]string{"docs/a.md": "needle\n", "docs/b.md": "needle\n", "docs/c.md": "needle, slow\n"})
 	e.pin()
 	mask, search, call := maskSource, searchTime, inquiryReadLimit
 	t.Cleanup(func() { maskSource, searchTime, inquiryReadLimit = mask, search, call })
@@ -28,16 +29,18 @@ func TestInquiryMaskingIsEnded(t *testing.T) {
 		}
 		return mask(ctx, text, o)
 	}
-	searchTime = 5 * time.Second
+	// It is the last file, so that only the check after the masking can tell that the search is not complete.
+	searchTime = 2 * time.Second
 	text := e.search("needle")
-	if !strings.HasPrefix(text, "1 matching lines") || !strings.Contains(text, "cut short at its time limit") || strings.Contains(text, "slow") {
+	if !strings.HasPrefix(text, "2 matching lines") || !strings.Contains(text, "cut short at its time limit") || strings.Contains(text, "slow") {
 		t.Errorf("search: %s", text)
 	}
-	if len(e.records) != 1 || len(e.records[0].Items) != 1 || e.records[0].Items[0].Path != "docs/a.md" {
+	if len(e.records) != 1 || len(e.records[0].Items) != 2 || e.records[0].Items[1].Path != "docs/b.md" {
 		t.Errorf("records %+v", e.records)
 	}
-	inquiryReadLimit = 5 * time.Second
-	if text, res := e.read("docs/b.md"); res.OK || text != "" || res.Result != nil || len(e.records) != 1 {
+	// Cut off, not missing.
+	inquiryReadLimit = 2 * time.Second
+	if text, res := e.read("docs/c.md"); res.OK || res.Error == errNoFile.Error() || text != "" || res.Result != nil || len(e.records) != 1 {
 		t.Errorf("read: %q %+v, records %+v", text, res, e.records)
 	}
 }
@@ -145,5 +148,64 @@ func TestInquiryFetchLeavesLargeFilesOut(t *testing.T) {
 	}
 	if text := e.search("line of"); !strings.HasPrefix(text, "0 matching") {
 		t.Errorf("search: %s", text)
+	}
+}
+
+// endsAfter is a context that ends after it was asked a number of times, without telling those who wait for it.
+type endsAfter struct {
+	context.Context
+	left int
+}
+
+func (c *endsAfter) Err() error {
+	if c.left--; c.left < 0 {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+// SM-INQ-012: a list of files that was cut off, wherever it was then, is no list, and a file that wasn't masked in time
+// is not taken for a missing one.
+func TestInquiryCutListIsNoList(t *testing.T) {
+	e := newInqEnv(t, map[string]string{"docs/a.md": "a\n", "docs/b.md": "b\n", "docs/c.md": "c\n"})
+	e.pin()
+	policy, err := pathpolicy.New(e.scope.Level, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := newProjectGit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &inquiryReader{a: e.a, g: g, req: bridgeRequest{Run: e.run}, repo: proto.InquiryRepository{ID: e.repo, Commit: e.pins[e.repo]}, policy: policy}
+	n := 0
+	for ; ; n++ {
+		files, err := r.files(&endsAfter{context.Background(), n}, func(string) bool { return true })
+		if err == nil {
+			if len(files) != 3 {
+				t.Errorf("ended after %d: %d files and no error", n, len(files))
+			}
+			break
+		}
+		if files != nil || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("ended after %d: %v, %v", n, files, err)
+		}
+	}
+	// Asked while the paths were looked at, not only at the end.
+	if n < 3 {
+		t.Errorf("the context was asked %d times", n)
+	}
+
+	// The context ends while the file is masked, after Git is through with it.
+	mask := maskSource
+	t.Cleanup(func() { maskSource = mask })
+	ctx := &endsAfter{context.Background(), 1 << 30}
+	maskSource = func(context.Context, string, secrets.Options) (string, error) {
+		ctx.left = 0
+		return "", context.DeadlineExceeded
+	}
+	r.in.Path, r.room = "docs/a.md", 1000
+	if text, err := r.read(ctx); text != "" || !errors.Is(err, context.DeadlineExceeded) || len(e.records) != 0 {
+		t.Errorf("read: %q, %v, records %+v", text, err, e.records)
 	}
 }

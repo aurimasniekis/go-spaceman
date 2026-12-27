@@ -198,9 +198,11 @@ func Find(ctx context.Context, text string, o Options) (found []Finding, err err
 			masked = e
 			continue
 		}
-		if s, e, long, ok := value(text, named[end], end, o, &run); ok {
+		if s, e, bare, ok := value(text, named[end], end, o, &run); ok {
 			add(Assignment, s, e)
-			if !long {
+			// A bare value stops at a quote or a bracket, where a name inside it can have its own value: in
+			// PASS=password="word" that is the word. So its names are still looked at.
+			if !bare {
 				masked = max(masked, e)
 			}
 		} else if s, e, ok := argument(text, named[end], end); ok {
@@ -297,6 +299,12 @@ func word(c byte) bool {
 	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
+// passJoined are what "pass" is written together with, as in SSHPASS.
+var passJoined = []string{"ssh", "pg", "db"}
+
+// begins says whether a word, or a part of a snake_case name, starts at i.
+func begins(low string, i int) bool { return i == 0 || !word(low[i-1]) || low[i-1] == '_' }
+
 // nameEnds finds the names in a lowered text that say their value is a secret: where each ends, and where its telling
 // part starts.
 func nameEnds(low string) map[int]int {
@@ -327,9 +335,15 @@ func nameEnds(low string) map[int]int {
 		}
 	}
 	each("pass", func(start, end int) {
-		// Only the whole word, or the last part of a name as in DB_PASS: not "bypass", "compass" or "passed".
-		if (start == 0 || !word(low[start-1]) || low[start-1] == '_') &&
-			(end == len(low) || !word(low[end]) && low[end] != '.' && low[end] != '-') {
+		// Only the whole word, the last part of a name as in DB_PASS, or one of passJoined, each also with digits after
+		// it: not "bypass", "compass" or "passed".
+		after := end
+		for after < len(low) && low[after] >= '0' && low[after] <= '9' {
+			after++
+		}
+		if (begins(low, start) || slices.ContainsFunc(passJoined, func(p string) bool {
+			return strings.HasSuffix(low[:start], p) && begins(low, start-len(p))
+		})) && (after == len(low) || !word(low[after]) && low[after] != '.' && low[after] != '-') {
 			take(start, end)
 		}
 	})
@@ -460,13 +474,12 @@ func (r *bareRun) at(text string, at int) string {
 	return text[at:r.end]
 }
 
-// maxVariable is the longest bare value that code may take for a variable. A longer one is masked, and every name in it
-// is still looked at: a variable's name can stand right before a secret.
+// maxVariable is the longest bare value that code may take for a variable. A longer one is masked.
 const maxVariable = 200
 
-// value finds what is assigned to the name text[start:end], or passed to it. long says that the value was too long to be
-// judged, so that the names inside it still need a look.
-func value(text string, start, end int, o Options, run *bareRun) (from, to int, long, ok bool) {
+// value finds what is assigned to the name text[start:end], or passed to it. bare says that the value was not quoted
+// and no block.
+func value(text string, start, end int, o Options, run *bareRun) (from, to int, bare, ok bool) {
 	rest := text[end:]
 	m := reOperator.FindStringSubmatchIndex(rest)
 	if m == nil {
@@ -489,22 +502,21 @@ func value(text string, start, end int, o Options, run *bareRun) (from, to int, 
 	if op == "(" || op == "==" || op == "!=" || op == "===" || op == "!==" {
 		return 0, 0, false, false
 	}
-	bare := run.at(text, at)
-	if bare == "" || len(bare) <= len("undefined") && noValue[strings.ToLower(bare)] || strings.HasPrefix(bare, "$") {
+	s := run.at(text, at)
+	if s == "" || len(s) <= len("undefined") && noValue[strings.ToLower(s)] || strings.HasPrefix(s, "$") {
 		return 0, 0, false, false
 	}
 	// NAME=value, as a shell or an environment file writes it, is a value in code too.
 	tight := op == "=" && m[0] == 0 && m[1] == 1 && strings.ToUpper(text[start:end]) == text[start:end]
 	if o.Code && !tight {
-		if after := rest[len(bare):]; strings.HasPrefix(after, "(") || strings.HasPrefix(after, "[") || strings.HasPrefix(after, "{") || strings.HasPrefix(after, "<") {
+		if after := rest[len(s):]; strings.HasPrefix(after, "(") || strings.HasPrefix(after, "[") || strings.HasPrefix(after, "{") || strings.HasPrefix(after, "<") {
 			return 0, 0, false, false
 		}
-		long = len(bare) > maxVariable
-		if !long && reVariable.MatchString(bare) {
+		if len(s) <= maxVariable && reVariable.MatchString(s) {
 			return 0, 0, false, false
 		}
 	}
-	return at, at + len(bare), long, true
+	return at, at + len(s), true, true
 }
 
 // window is the length a random string is judged by.

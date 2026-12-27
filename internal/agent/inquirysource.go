@@ -96,8 +96,16 @@ func (a *Agent) pinInquirySources(ctx context.Context, runID, token string) (err
 		return err
 	}
 	ctx, stop := context.WithCancelCause(ctx)
-	defer stop(nil)
-	go a.watchFetch(ctx, runID, root, stop)
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		a.watchFetch(ctx, runID, root, stop)
+	}()
+	// The watcher reads the folder, so it has ended before the folder is removed or the call returns.
+	defer func() {
+		stop(nil)
+		<-watched
+	}()
 	pins := make([]proto.InquiryRev, 0, len(res.Sources))
 	for _, s := range res.Sources {
 		commit, err := g.fetchInquirySource(ctx, root, s)
