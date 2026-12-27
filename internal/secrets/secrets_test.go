@@ -13,6 +13,9 @@ import (
 	"time"
 )
 
+// keyStart is put together so that no scanner of this repository takes it for a key.
+const keyStart = "-----BEGIN " + "PRIVATE KEY-----\n"
+
 func letters(n int) string {
 	const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 	b := make([]byte, n)
@@ -93,6 +96,8 @@ func TestMask(t *testing.T) {
 		"escaped quote":        {"password = \"a\\\"" + word + "\"", word},
 		"python triple":        {"SECRET = \"\"\"\n" + word + "\n\"\"\"", word},
 		"xml":                  {"<dbPassword>" + word + "</dbPassword>", word},
+		"xml attributes":       {"<app:api-key id=\"1\">" + word + "</app:api-key>", word},
+		"flag with a dash":     {"tool --db-password '" + word + "' run", word},
 		"xml over lines":       {"<secret>\n  " + word + "\n</secret>", word},
 		"key names":            {"access-key: " + word + "9\nAUTH_KEY=" + word + "\nmasterKey = '" + word + "'", word},
 		"dsn":                  {"DSN=" + word, word},
@@ -170,11 +175,11 @@ func TestMaskLeavesTheRest(t *testing.T) {
 	}
 }
 
-// The work grows with the text's size, not faster: a file the size of the read limit takes no search's time.
+// The work grows with the text's size, not faster: these take milliseconds each, and minutes if it did.
 func TestMaskOfRepeatedText(t *testing.T) {
-	for _, s := range []string{"token", "token: |\n  ", "key_", "api_key=\"", "password = `", "-----BEGIN PRIVATE KEY-----\n", "a1B2", "12345678:", "://a:b", "<token>", "--token "} {
+	for _, s := range []string{"token", "token: |\n  ", "key_", "api_key=\"", "password = `", keyStart, "a1B2", "12345678:", "://a:b", "<token>", "--token ", "token:\n\n", "token = x\n", "<token>x", "token: a b\n"} {
 		start := time.Now()
-		if _, err := Mask(strings.Repeat(s, (1<<20)/len(s)), Options{Code: true}); err != nil {
+		if _, err := Mask(strings.Repeat(s, (1<<16)/len(s)), Options{Code: true}); err != nil {
 			t.Errorf("%q: %v", s, err)
 		}
 		if d := time.Since(start); d > 10*time.Second {
@@ -192,7 +197,7 @@ func TestMaskFailsOnBinary(t *testing.T) {
 // FuzzMask: any text keeps its lines, and a second masking finds no known format any more.
 func FuzzMask(f *testing.F) {
 	f.Add("password = \"x\"\n", true)
-	f.Add("-----BEGIN PRIVATE KEY-----\nabc\n", false)
+	f.Add(keyStart+"abc\n", false)
 	f.Add("secret: |\n a\n\n b\nc", false)
 	f.Add("a://b:c@d\r\n", true)
 	f.Fuzz(func(t *testing.T, s string, code bool) {

@@ -85,13 +85,14 @@ var (
 	// reUserInfo is a login in a URL, its group: "user:password" or one long name, before the "@".
 	reUserInfo = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://([^\s/"'\x60<>@]*:[^\s"'\x60<>@]+|[^\s/:"'\x60<>@]{16,})@`)
 	reHeader   = regexp.MustCompile(`(?i)\b(?:bearer|basic|digest|apikey)[ \t]+([A-Za-z0-9._~+/=-]{8,})`)
-	// reElement is a named secret in XML.
-	reElement = regexp.MustCompile(`(?i)<[\w:.-]*(?:` + secretName + `)[\w:.-]*(?:[ \t][^<>\n]*)?>([^<]+)<`)
-	reFlag    = regexp.MustCompile(`(?i)--[a-z0-9-]*(?:` + secretName + `)[a-z0-9-]*[ \t]+("[^"\n]*"|'[^'\n]*'|[^\s"'-][^\s]*)`)
+	// reElement and reFlag read the value that follows a name in an XML element and after a command's flag.
+	reElement = regexp.MustCompile(`^(?:[ \t][^<>\n]*)?>([^<]+)<`)
+	reFlag    = regexp.MustCompile(`^[ \t]+("[^"\n]*"|'[^'\n]*'|[^\s"'-][^\s]*)`)
 
 	// reOperator is what stands between the name and its value: a closing quote or bracket, perhaps a type, and a sign.
 	reOperator = regexp.MustCompile(`^["'\x60]?\]?[ \t]*(?::?[ \t]*[\w&*<>\[\].?|]{1,60}[ \t]*)?(:=|=>|[=!]==?|=|:|\()[ \t]*`)
-	reQuoted   = regexp.MustCompile(`^[a-zA-Z&@$]{0,3}(?s:"""(.*?)"""|'''(.*?)'''|\x60([^\x60]*)\x60)|^[a-zA-Z&@$]{0,3}(?:"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)')`)
+	// Anchored once, in front: with an anchor in each alternative it would look through the whole text.
+	reQuoted   = regexp.MustCompile(`^[a-zA-Z&@$]{0,3}(?:(?s:"""(.*?)"""|'''(.*?)'''|\x60([^\x60]*)\x60)|"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)')`)
 	reBlock    = regexp.MustCompile(`^[|>][-+0-9]*[ \t]*\n((?:[ \t]+[^\n]*\n?|[ \t]*\n)+)`)
 	reBare     = regexp.MustCompile(`^[^\s"'\x60,;(){}\[\]<>]+`)
 	reVariable = regexp.MustCompile(`^[&*!]*[A-Za-z_$][A-Za-z_]*(?:(?:\.|->|::|\?\.)[A-Za-z_]\w*)*$`)
@@ -99,10 +100,7 @@ var (
 	reHex = regexp.MustCompile(`\b(?:0x)?(?:[0-9a-f]{32,}|[0-9A-F]{32,})\b`)
 )
 
-const secretName = `passw(?:or)?d|passwd|passphrase|\bpwd|_pwd|secret|credential|token|api[_-]?key|access[_-]?key|account[_-]?key|private[_-]?key|` +
-	`signing[_-]?key|encryption[_-]?key|master[_-]?key|shared[_-]?key|auth[_-]?key|\bdsn\b|connection[_-]?string`
-
-// names are the literals of secretName that stand for themselves, and keyNames what makes a name of a "key" after it.
+// names say by themselves that their value is a secret, and keyNames what makes a name of a "key" after it.
 var (
 	names    = []string{"password", "passwd", "passphrase", "pwd", "secret", "credential", "token", "dsn", "connectionstring", "connection_string", "connection-string"}
 	keyNames = []string{"api", "access", "account", "private", "signing", "encryption", "master", "shared", "auth"}
@@ -165,15 +163,14 @@ func Find(text string, o Options) (found []Finding, err error) {
 		group(Token, reHeader)
 	}
 	named := nameEnds(low)
-	if len(named) > 0 && strings.Contains(text, "<") {
-		group(Assignment, reElement)
-	}
-	if len(named) > 0 && strings.Contains(text, "--") {
-		group(Assignment, reFlag)
-	}
 	masked := 0 // a value can hold more names, which need no look once all of it is found
 	for _, end := range slices.Sorted(maps.Keys(named)) {
 		if end <= masked {
+			continue
+		}
+		if s, e, ok := element(text, named[end], end); ok {
+			add(Assignment, s, e)
+			masked = e
 			continue
 		}
 		if s, e, ok := value(text, named[end], end, o); ok {
@@ -350,6 +347,25 @@ func lineEnd(text string, from int) int {
 		return from + i
 	}
 	return len(text)
+}
+
+// element finds the value of a name that is an XML element's or a command's flag.
+func element(text string, start, end int) (int, int, bool) {
+	from := start
+	for from > 0 && start-from < 100 && (word(text[from-1]) || strings.IndexByte(":.-", text[from-1]) >= 0) {
+		from--
+	}
+	re := reFlag
+	if from > 0 && text[from-1] == '<' {
+		re = reElement
+	} else if !strings.HasPrefix(text[from:], "--") {
+		return 0, 0, false
+	}
+	m := re.FindStringSubmatchIndex(text[end:])
+	if m == nil {
+		return 0, 0, false
+	}
+	return end + m[2], end + m[3], true
 }
 
 // value finds what is assigned to the name text[start:end], or passed to it.
