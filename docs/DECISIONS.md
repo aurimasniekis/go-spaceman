@@ -10299,13 +10299,26 @@
       So another source's slow or failing requests never take a source's last slot.
       Neither do a stranger's to the same source: once an address has sent it a verified request, the source's own slot
       is for such (proven) addresses only, and strangers have the shared pool. A source remembers at most 1,000 proven
-      addresses (an IPv6 /64 is one), in memory, and forgets the one longest without a verified request. A proven address
-      waits up to 6 s for a slot, a stranger up to 2 s, and of one source at most 500 and 100 requests wait. In
-      secret-token mode the token is checked before the slot, so every request that gets there counts as proven.
+      addresses (an IPv6 /64 is one), in memory, and forgets the one longest without a verified request.
+      **Each address remembers which secret proved it**, and stays proven for as long as that secret is accepted: without
+      a rotation overlap it ends at once, else when the overlap ends by the clock or the previous secret is dropped. A
+      sender that still signs with the old secret during an overlap therefore keeps the source's own slot and its place in
+      the queue, and so does one that changes to the new secret; an address that has used both is remembered with the
+      newer one. When the list is full, addresses of the previous secret are forgotten first, and one of them never takes
+      the place of an address of the current secret, so a holder of the old secret cannot push out a sender that uses the
+      new one. (During an overlap that holder can forge events anyway; an overlap of 0 is the answer to a leak.) A message
+      ID that has proved an address proves nothing again, so a captured request sent from many addresses cannot push the
+      sender's out. A change of secret or mode is noticed at the next request before it gets a slot, and a request that
+      read the secrets before a rotation cannot bring the old ones back. The list is also forgotten when a request finds
+      the source disabled; a source disabled and enabled again with no request in between keeps it, for the secrets still
+      accepted. A proven address waits up to 6 s for a slot, a stranger up to 2 s, and of one source at most 500 and 100
+      requests wait. In secret-token mode the token is checked before the slot, so every request that gets there counts
+      as proven.
       **What remains in signing mode:** someone who knows the hook ID can still stop a source, not only slow it, by
       holding its two shared slots with stalled requests, for a sender whose address is not proven: every sender after a
-      restart of central until its first verified request, and a sender on a new address, among them each further address
-      of a GitLab that sends from several. The same holds for an attacker who shares the sender's address. An
+      restart of central or after a change of secret without an overlap (or whose overlap has ended before it used the
+      new one) until its first verified request, and a sender on a new address, among them each further address of a
+      GitLab that sends from several. The same holds for an attacker who shares the sender's address. An
       allowed-addresses list prevents all of it, because it is checked before the slot.
    4. Signing mode: HMAC-SHA256 over the raw bytes, compared in constant time with every `v1` signature.
    5. A limit on accepted requests per source (3,000 per minute), then parse and clean, store in one transaction and

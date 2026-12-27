@@ -48,6 +48,9 @@ type proof struct {
 	// Secret-token mode.
 	token [sha256.Size]byte
 
+	// secret is the fingerprint of the secret that the last check matched.
+	secret secretID
+
 	// id is the message ID of the headers; its kind is empty when there is none. badID marks one of a wrong form.
 	id    events.WebhookMessageID
 	badID bool
