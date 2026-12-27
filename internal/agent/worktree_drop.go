@@ -32,15 +32,18 @@ func nothingAt(dir string) bool {
 // drop those of other worktrees that are away.
 func dropGoneWorktree(ctx context.Context, g *projectGit, space, repo, name string) (worktreeEntry, error) {
 	keep := func(code, why string) error {
-		return refuse(code, "%s, so SpaceMan keeps git's entry for worktrees/%s in %s. If its folder was moved, move it back. If it was deleted and nothing of it is needed, delete the empty folder at worktrees/%s if one is left there (git worktree remove refuses while it is there), then run \"git worktree remove worktrees/%s\" in %s",
+		return refuse(code, "%s. SpaceMan therefore keeps git's entry for worktrees/%s in %s. If its folder was moved, move it back. If it was deleted and nothing of it is needed, delete the empty folder at worktrees/%s if one is left there (git worktree remove refuses while it is there), then run \"git worktree remove worktrees/%s\" in %s",
 			why, name, repo, name, name, repo)
 	}
-	gone, locked, admin := worktreeGone(space, repo, name)
+	gone, locked, admin, unsure := worktreeGone(space, repo, name)
 	switch {
 	case locked:
 		return worktreeEntry{}, keep(RefuseLocked, "git has it locked (\"git worktree unlock\" ends that)")
 	case !gone:
-		return worktreeEntry{}, keep(RefuseOutside, "it is not certain that the folder was deleted (it may be renamed or moved, or something can't be read)")
+		if unsure != "" {
+			unsure = ": " + unsure
+		}
+		return worktreeEntry{}, keep(RefuseOutside, "it is not certain that the folder was deleted (it may be renamed or moved, or something can't be read)"+unsure)
 	case admin == "":
 		return worktreeEntry{}, nil
 	}
@@ -80,6 +83,39 @@ var operationState = []struct{ prefix, operation string }{
 	{"BISECT_", "a bisect"}, {"sequencer", "a cherry-pick or revert"},
 }
 
+// unknownState says why a file or folder of a worktree's entry that is not in ordinaryState keeps the entry, or "" for the
+// settings of a sparse checkout, which hold no work.
+func unknownState(ctx context.Context, g *projectGit, repoDir, admin string, f fs.DirEntry) string {
+	name := f.Name()
+	at := filepath.Join(admin, name)
+	switch {
+	case strings.HasSuffix(name, ".lock"):
+		return "the entry holds " + truncateStr(name, 60) + ", a lock that a git command left when it was stopped midway, or still holds. " +
+			"If no git command is running there, delete " + shownPath(at) + " and try again"
+	case strings.HasPrefix(name, "sharedindex."):
+		return "it uses a split index (" + truncateStr(name, 60) + "), which SpaceMan does not read, so whether changes are staged is not known"
+	case name == "info" && f.IsDir():
+		kept, err := os.ReadDir(at)
+		if err == nil && !slices.ContainsFunc(kept, func(k fs.DirEntry) bool { return k.Name() != "sparse-checkout" || !k.Type().IsRegular() }) {
+			return ""
+		}
+		return "the entry's info folder holds more than the patterns of a sparse checkout"
+	case name == "config.worktree" && f.Type().IsRegular():
+		// Only parsed: git reads this one file and follows no include in it.
+		keys, err := g.run(ctx, repoDir, "config", "--file", at, "--no-includes", "--list", "--name-only", "-z")
+		if err != nil {
+			return "the entry's config.worktree can't be read"
+		}
+		for key := range strings.SplitSeq(keys, "\x00") {
+			if key != "" && key != "core.sparsecheckout" && key != "core.sparsecheckoutcone" && key != "index.sparse" {
+				return "the entry's config.worktree sets " + truncateStr(key, 60) + ", more than a sparse checkout does"
+			}
+		}
+		return ""
+	}
+	return "the entry holds " + truncateStr(name, 60) + ", which may be work in progress"
+}
+
 // entryHolds says what the entry (its folder admin in the repository's .git/worktrees) of a gone worktree holds that
 // dropping it would lose, as a refusal code and a reason, or "" for nothing: an operation in progress, references of its
 // own, staged changes, or a commit on no branch or tag. Whatever can't be read counts as held. git runs in the
@@ -96,7 +132,9 @@ func entryHolds(ctx context.Context, g *projectGit, repoDir, admin string, e wor
 	}
 	for _, f := range files {
 		if !slices.Contains(ordinaryState, f.Name()) {
-			return RefuseDirty, "the entry holds " + truncateStr(f.Name(), 60) + ", which may be work in progress"
+			if why := unknownState(ctx, g, repoDir, admin, f); why != "" {
+				return RefuseDirty, why
+			}
 		}
 	}
 	err = filepath.WalkDir(filepath.Join(admin, "refs"), func(_ string, d fs.DirEntry, err error) error {

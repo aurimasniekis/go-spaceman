@@ -208,6 +208,7 @@ function RestoreCard({ n }: { n: RestoreNotice }) {
           <Stat label="Leases renewed" value={r.leases_renewed} />
           <Stat label="Runs marked unknown" value={r.runs_unknown} />
           <Stat label="Commands cancelled" value={r.commands_cancelled} />
+          <Stat label="Relocations ended" value={r.relocations_ended ?? 0} />
           <Stat label="Subscriptions replaying" value={r.subscriptions_reset} />
           <Stat label="Approvals revoked" value={r.approvals_revoked} />
           <Stat label="Approvals still pending" value={r.pending_approvals} />

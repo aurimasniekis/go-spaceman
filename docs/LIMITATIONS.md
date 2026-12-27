@@ -543,12 +543,22 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
 - **The destination gets a keyed repository's key at Prepare.** For a repository with a SpaceMan SSH key, the
   relocation's destination receives the key in Prepare, before the lease moves, so the destination of a cancelled or
   failed relocation has held the key in memory. Nothing is stored on that node.
+- **After a restore, central knows where a space was last only from the nodes.** The space page names another node with newer
+  work once that node has connected with an agent from v0.1.34 on that still has its journal and the folder. Central compares lease
+  generations, not files, and moves nothing by itself. Spaces created after the backup are unknown to it.
 - **Native sessions are not carried.** Runs on the destination start fresh harness sessions (project continuity only).
 - **Without the source, only central's copies.** The unavailable-source flow restores acknowledged memory, the
   space's configured repositories that have a URL and the repositories the operator lists; everything else on the
   source may be lost.
 - **Retention by timer runs only in `spaceman serve`.** Expired retained folders are deleted by central's relocation timer;
   the source must be connected to delete them. A source that never returns keeps its folder.
+- **An older destination agent keeps a cancelled relocation's copy.** Before v0.1.34 it can't tell that copy from an older
+  folder of the space, so it refuses to discard it. The next move to that node puts the folder aside under `retained/`.
+- **An older source agent keeps the source folder.** Before v0.1.34 it can't tell it from the folder of a space that came back, so
+  it refuses to move or delete it (`unreachable`). An upgraded agent has no record of a space that left before the upgrade
+  and keeps its folder too (`kept`); delete it by hand.
+- **`spaces` on another filesystem than the data directory.** Setting a folder aside is a rename, so a release with `retain` fails
+  there, and so does a move to a node that still has an older folder of the space.
 - **Simulated evidence only.** Two in-process nodes with a fake runner and real Git; no relocation between real machines
   is recorded.
 

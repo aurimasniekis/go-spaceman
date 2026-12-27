@@ -483,7 +483,7 @@ func TestRelocationUnavailableSource(t *testing.T) {
 	}
 	eventuallyFor(t, "source folder retained", 20*time.Second, func() bool { return e.relocation(sp.ID).SourceState == "retained" })
 	// Releasing the retained folder deletes it on the source.
-	if _, err := e.c.Fleet.ReleaseRelocationSource(ctx, admin, sp.ID); err != nil {
+	if _, err := e.c.Fleet.ReleaseRelocationSource(ctx, admin, sp.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "retained folder deleted", func() bool { return e.relocation(sp.ID).SourceState == "deleted" })

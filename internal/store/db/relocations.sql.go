@@ -29,6 +29,33 @@ func (q *Queries) CancelSpaceNodeCommands(ctx context.Context, arg CancelSpaceNo
 	return result.RowsAffected()
 }
 
+const clearRestoredSpaceNode = `-- name: ClearRestoredSpaceNode :exec
+UPDATE restored_spaces SET node_id = '' WHERE space_id = ? AND node_id = ?
+`
+
+type ClearRestoredSpaceNodeParams struct {
+	SpaceID string
+	NodeID  string
+}
+
+func (q *Queries) ClearRestoredSpaceNode(ctx context.Context, arg ClearRestoredSpaceNodeParams) error {
+	_, err := q.db.ExecContext(ctx, clearRestoredSpaceNode, arg.SpaceID, arg.NodeID)
+	return err
+}
+
+const countLaterReturns = `-- name: CountLaterReturns :one
+SELECT count(*) FROM relocations r JOIN relocations l ON l.space_id = r.space_id AND l.dest_node_id = r.source_node_id
+  AND l.state = 'done' AND l.generation_after > r.generation_after
+WHERE r.id = ?
+`
+
+func (q *Queries) CountLaterReturns(ctx context.Context, id string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countLaterReturns, id)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countRunsWithSession = `-- name: CountRunsWithSession :one
 SELECT CAST(count(*) AS INTEGER) AS total, CAST(coalesce(sum(CASE WHEN node_id = ?1 THEN 1 ELSE 0 END), 0) AS INTEGER) AS on_node
 FROM runs WHERE space_id = ?2 AND session_id = ?3
@@ -52,6 +79,15 @@ func (q *Queries) CountRunsWithSession(ctx context.Context, arg CountRunsWithSes
 	return i, err
 }
 
+const deleteRestoredSpaces = `-- name: DeleteRestoredSpaces :exec
+DELETE FROM restored_spaces
+`
+
+func (q *Queries) DeleteRestoredSpaces(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, deleteRestoredSpaces)
+	return err
+}
+
 const finalizeSpaceNode = `-- name: FinalizeSpaceNode :execrows
 UPDATE spaces SET node_id = ?1, desired_node_id = NULL, version = version + 1, updated_at = ?2
 WHERE id = ?3 AND desired_node_id = ?1
@@ -72,7 +108,7 @@ func (q *Queries) FinalizeSpaceNode(ctx context.Context, arg FinalizeSpaceNodePa
 }
 
 const getActiveRelocation = `-- name: GetActiveRelocation :one
-SELECT id, space_id, source_node_id, dest_node_id, mode, state, blocked_step, dirty_policy, stop_runs, recovery, retain_days, acknowledgement, repos_json, report_json, issues_json, loss_json, export_json, prepare_json, step_command_id, release_command_id, generation_before, generation_after, paused_space, error, source_state, retain_until, version, created_at, created_by, updated_at, finished_at FROM relocations WHERE space_id = ? AND state NOT IN ('done', 'checked', 'failed', 'cancelled')
+SELECT id, space_id, source_node_id, dest_node_id, mode, state, blocked_step, dirty_policy, stop_runs, recovery, retain_days, acknowledgement, repos_json, report_json, issues_json, loss_json, export_json, prepare_json, step_command_id, release_command_id, generation_before, generation_after, paused_space, error, source_state, retain_until, version, created_at, created_by, updated_at, finished_at, ignored_asked FROM relocations WHERE space_id = ? AND state NOT IN ('done', 'checked', 'failed', 'cancelled')
 `
 
 func (q *Queries) GetActiveRelocation(ctx context.Context, spaceID string) (Relocation, error) {
@@ -110,12 +146,13 @@ func (q *Queries) GetActiveRelocation(ctx context.Context, spaceID string) (Relo
 		&i.CreatedBy,
 		&i.UpdatedAt,
 		&i.FinishedAt,
+		&i.IgnoredAsked,
 	)
 	return i, err
 }
 
 const getLatestRelocation = `-- name: GetLatestRelocation :one
-SELECT id, space_id, source_node_id, dest_node_id, mode, state, blocked_step, dirty_policy, stop_runs, recovery, retain_days, acknowledgement, repos_json, report_json, issues_json, loss_json, export_json, prepare_json, step_command_id, release_command_id, generation_before, generation_after, paused_space, error, source_state, retain_until, version, created_at, created_by, updated_at, finished_at FROM relocations WHERE space_id = ? ORDER BY created_at DESC, id DESC LIMIT 1
+SELECT id, space_id, source_node_id, dest_node_id, mode, state, blocked_step, dirty_policy, stop_runs, recovery, retain_days, acknowledgement, repos_json, report_json, issues_json, loss_json, export_json, prepare_json, step_command_id, release_command_id, generation_before, generation_after, paused_space, error, source_state, retain_until, version, created_at, created_by, updated_at, finished_at, ignored_asked FROM relocations WHERE space_id = ? ORDER BY created_at DESC, id DESC LIMIT 1
 `
 
 func (q *Queries) GetLatestRelocation(ctx context.Context, spaceID string) (Relocation, error) {
@@ -153,12 +190,58 @@ func (q *Queries) GetLatestRelocation(ctx context.Context, spaceID string) (Relo
 		&i.CreatedBy,
 		&i.UpdatedAt,
 		&i.FinishedAt,
+		&i.IgnoredAsked,
+	)
+	return i, err
+}
+
+const getReleasableRelocation = `-- name: GetReleasableRelocation :one
+SELECT id, space_id, source_node_id, dest_node_id, mode, state, blocked_step, dirty_policy, stop_runs, recovery, retain_days, acknowledgement, repos_json, report_json, issues_json, loss_json, export_json, prepare_json, step_command_id, release_command_id, generation_before, generation_after, paused_space, error, source_state, retain_until, version, created_at, created_by, updated_at, finished_at, ignored_asked FROM relocations WHERE space_id = ? AND state = 'done' AND source_state IN ('retained', 'pending', 'unreachable', 'kept')
+ORDER BY source_state = 'kept', generation_after DESC LIMIT 1
+`
+
+func (q *Queries) GetReleasableRelocation(ctx context.Context, spaceID string) (Relocation, error) {
+	row := q.db.QueryRowContext(ctx, getReleasableRelocation, spaceID)
+	var i Relocation
+	err := row.Scan(
+		&i.ID,
+		&i.SpaceID,
+		&i.SourceNodeID,
+		&i.DestNodeID,
+		&i.Mode,
+		&i.State,
+		&i.BlockedStep,
+		&i.DirtyPolicy,
+		&i.StopRuns,
+		&i.Recovery,
+		&i.RetainDays,
+		&i.Acknowledgement,
+		&i.ReposJson,
+		&i.ReportJson,
+		&i.IssuesJson,
+		&i.LossJson,
+		&i.ExportJson,
+		&i.PrepareJson,
+		&i.StepCommandID,
+		&i.ReleaseCommandID,
+		&i.GenerationBefore,
+		&i.GenerationAfter,
+		&i.PausedSpace,
+		&i.Error,
+		&i.SourceState,
+		&i.RetainUntil,
+		&i.Version,
+		&i.CreatedAt,
+		&i.CreatedBy,
+		&i.UpdatedAt,
+		&i.FinishedAt,
+		&i.IgnoredAsked,
 	)
 	return i, err
 }
 
 const getRelocation = `-- name: GetRelocation :one
-SELECT id, space_id, source_node_id, dest_node_id, mode, state, blocked_step, dirty_policy, stop_runs, recovery, retain_days, acknowledgement, repos_json, report_json, issues_json, loss_json, export_json, prepare_json, step_command_id, release_command_id, generation_before, generation_after, paused_space, error, source_state, retain_until, version, created_at, created_by, updated_at, finished_at FROM relocations WHERE id = ?
+SELECT id, space_id, source_node_id, dest_node_id, mode, state, blocked_step, dirty_policy, stop_runs, recovery, retain_days, acknowledgement, repos_json, report_json, issues_json, loss_json, export_json, prepare_json, step_command_id, release_command_id, generation_before, generation_after, paused_space, error, source_state, retain_until, version, created_at, created_by, updated_at, finished_at, ignored_asked FROM relocations WHERE id = ?
 `
 
 func (q *Queries) GetRelocation(ctx context.Context, id string) (Relocation, error) {
@@ -196,12 +279,13 @@ func (q *Queries) GetRelocation(ctx context.Context, id string) (Relocation, err
 		&i.CreatedBy,
 		&i.UpdatedAt,
 		&i.FinishedAt,
+		&i.IgnoredAsked,
 	)
 	return i, err
 }
 
 const getRelocationByCommand = `-- name: GetRelocationByCommand :one
-SELECT id, space_id, source_node_id, dest_node_id, mode, state, blocked_step, dirty_policy, stop_runs, recovery, retain_days, acknowledgement, repos_json, report_json, issues_json, loss_json, export_json, prepare_json, step_command_id, release_command_id, generation_before, generation_after, paused_space, error, source_state, retain_until, version, created_at, created_by, updated_at, finished_at FROM relocations WHERE step_command_id = ?1 OR release_command_id = ?1
+SELECT id, space_id, source_node_id, dest_node_id, mode, state, blocked_step, dirty_policy, stop_runs, recovery, retain_days, acknowledgement, repos_json, report_json, issues_json, loss_json, export_json, prepare_json, step_command_id, release_command_id, generation_before, generation_after, paused_space, error, source_state, retain_until, version, created_at, created_by, updated_at, finished_at, ignored_asked FROM relocations WHERE step_command_id = ?1 OR release_command_id = ?1
 `
 
 func (q *Queries) GetRelocationByCommand(ctx context.Context, commandID string) (Relocation, error) {
@@ -239,6 +323,23 @@ func (q *Queries) GetRelocationByCommand(ctx context.Context, commandID string) 
 		&i.CreatedBy,
 		&i.UpdatedAt,
 		&i.FinishedAt,
+		&i.IgnoredAsked,
+	)
+	return i, err
+}
+
+const getRestoredSpace = `-- name: GetRestoredSpace :one
+SELECT space_id, generation, node_id, node_generation FROM restored_spaces WHERE space_id = ?
+`
+
+func (q *Queries) GetRestoredSpace(ctx context.Context, spaceID string) (RestoredSpace, error) {
+	row := q.db.QueryRowContext(ctx, getRestoredSpace, spaceID)
+	var i RestoredSpace
+	err := row.Scan(
+		&i.SpaceID,
+		&i.Generation,
+		&i.NodeID,
+		&i.NodeGeneration,
 	)
 	return i, err
 }
@@ -296,8 +397,17 @@ func (q *Queries) InsertRelocation(ctx context.Context, arg InsertRelocationPara
 	return err
 }
 
+const insertRestoredSpaces = `-- name: InsertRestoredSpaces :exec
+INSERT INTO restored_spaces (space_id, generation) SELECT space_id, generation - CAST(?1 AS INTEGER) FROM execution_leases
+`
+
+func (q *Queries) InsertRestoredSpaces(ctx context.Context, step int64) error {
+	_, err := q.db.ExecContext(ctx, insertRestoredSpaces, step)
+	return err
+}
+
 const listActiveRelocations = `-- name: ListActiveRelocations :many
-SELECT id, space_id, source_node_id, dest_node_id, mode, state, blocked_step, dirty_policy, stop_runs, recovery, retain_days, acknowledgement, repos_json, report_json, issues_json, loss_json, export_json, prepare_json, step_command_id, release_command_id, generation_before, generation_after, paused_space, error, source_state, retain_until, version, created_at, created_by, updated_at, finished_at FROM relocations WHERE state NOT IN ('done', 'checked', 'failed', 'cancelled') ORDER BY created_at
+SELECT id, space_id, source_node_id, dest_node_id, mode, state, blocked_step, dirty_policy, stop_runs, recovery, retain_days, acknowledgement, repos_json, report_json, issues_json, loss_json, export_json, prepare_json, step_command_id, release_command_id, generation_before, generation_after, paused_space, error, source_state, retain_until, version, created_at, created_by, updated_at, finished_at, ignored_asked FROM relocations WHERE state NOT IN ('done', 'checked', 'failed', 'cancelled') ORDER BY created_at
 `
 
 func (q *Queries) ListActiveRelocations(ctx context.Context) ([]Relocation, error) {
@@ -341,6 +451,7 @@ func (q *Queries) ListActiveRelocations(ctx context.Context) ([]Relocation, erro
 			&i.CreatedBy,
 			&i.UpdatedAt,
 			&i.FinishedAt,
+			&i.IgnoredAsked,
 		); err != nil {
 			return nil, err
 		}
@@ -356,7 +467,7 @@ func (q *Queries) ListActiveRelocations(ctx context.Context) ([]Relocation, erro
 }
 
 const listActiveRelocationsByNode = `-- name: ListActiveRelocationsByNode :many
-SELECT id, space_id, source_node_id, dest_node_id, mode, state, blocked_step, dirty_policy, stop_runs, recovery, retain_days, acknowledgement, repos_json, report_json, issues_json, loss_json, export_json, prepare_json, step_command_id, release_command_id, generation_before, generation_after, paused_space, error, source_state, retain_until, version, created_at, created_by, updated_at, finished_at FROM relocations WHERE state NOT IN ('done', 'checked', 'failed', 'cancelled') AND (source_node_id = ?1 OR dest_node_id = ?1)
+SELECT id, space_id, source_node_id, dest_node_id, mode, state, blocked_step, dirty_policy, stop_runs, recovery, retain_days, acknowledgement, repos_json, report_json, issues_json, loss_json, export_json, prepare_json, step_command_id, release_command_id, generation_before, generation_after, paused_space, error, source_state, retain_until, version, created_at, created_by, updated_at, finished_at, ignored_asked FROM relocations WHERE state NOT IN ('done', 'checked', 'failed', 'cancelled') AND (source_node_id = ?1 OR dest_node_id = ?1)
 ORDER BY created_at
 `
 
@@ -401,6 +512,7 @@ func (q *Queries) ListActiveRelocationsByNode(ctx context.Context, nodeID string
 			&i.CreatedBy,
 			&i.UpdatedAt,
 			&i.FinishedAt,
+			&i.IgnoredAsked,
 		); err != nil {
 			return nil, err
 		}
@@ -416,7 +528,7 @@ func (q *Queries) ListActiveRelocationsByNode(ctx context.Context, nodeID string
 }
 
 const listDueRelocationRetention = `-- name: ListDueRelocationRetention :many
-SELECT id, space_id, source_node_id, dest_node_id, mode, state, blocked_step, dirty_policy, stop_runs, recovery, retain_days, acknowledgement, repos_json, report_json, issues_json, loss_json, export_json, prepare_json, step_command_id, release_command_id, generation_before, generation_after, paused_space, error, source_state, retain_until, version, created_at, created_by, updated_at, finished_at FROM relocations WHERE source_state = 'retained' AND retain_until IS NOT NULL AND retain_until <= ? ORDER BY retain_until
+SELECT id, space_id, source_node_id, dest_node_id, mode, state, blocked_step, dirty_policy, stop_runs, recovery, retain_days, acknowledgement, repos_json, report_json, issues_json, loss_json, export_json, prepare_json, step_command_id, release_command_id, generation_before, generation_after, paused_space, error, source_state, retain_until, version, created_at, created_by, updated_at, finished_at, ignored_asked FROM relocations WHERE source_state = 'retained' AND retain_until IS NOT NULL AND retain_until <= ? ORDER BY retain_until
 `
 
 func (q *Queries) ListDueRelocationRetention(ctx context.Context, retainUntil sql.NullInt64) ([]Relocation, error) {
@@ -460,6 +572,69 @@ func (q *Queries) ListDueRelocationRetention(ctx context.Context, retainUntil sq
 			&i.CreatedBy,
 			&i.UpdatedAt,
 			&i.FinishedAt,
+			&i.IgnoredAsked,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOpenReleases = `-- name: ListOpenReleases :many
+SELECT r.id, r.space_id, r.source_node_id, r.dest_node_id, r.mode, r.state, r.blocked_step, r.dirty_policy, r.stop_runs, r.recovery, r.retain_days, r.acknowledgement, r.repos_json, r.report_json, r.issues_json, r.loss_json, r.export_json, r.prepare_json, r.step_command_id, r.release_command_id, r.generation_before, r.generation_after, r.paused_space, r.error, r.source_state, r.retain_until, r.version, r.created_at, r.created_by, r.updated_at, r.finished_at, r.ignored_asked FROM relocations r JOIN node_commands c ON c.id = r.release_command_id
+WHERE r.source_node_id = ? AND r.state = 'done' AND c.state IN ('pending', 'sent', 'accepted', 'duplicate')
+ORDER BY r.generation_after
+`
+
+func (q *Queries) ListOpenReleases(ctx context.Context, sourceNodeID string) ([]Relocation, error) {
+	rows, err := q.db.QueryContext(ctx, listOpenReleases, sourceNodeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Relocation{}
+	for rows.Next() {
+		var i Relocation
+		if err := rows.Scan(
+			&i.ID,
+			&i.SpaceID,
+			&i.SourceNodeID,
+			&i.DestNodeID,
+			&i.Mode,
+			&i.State,
+			&i.BlockedStep,
+			&i.DirtyPolicy,
+			&i.StopRuns,
+			&i.Recovery,
+			&i.RetainDays,
+			&i.Acknowledgement,
+			&i.ReposJson,
+			&i.ReportJson,
+			&i.IssuesJson,
+			&i.LossJson,
+			&i.ExportJson,
+			&i.PrepareJson,
+			&i.StepCommandID,
+			&i.ReleaseCommandID,
+			&i.GenerationBefore,
+			&i.GenerationAfter,
+			&i.PausedSpace,
+			&i.Error,
+			&i.SourceState,
+			&i.RetainUntil,
+			&i.Version,
+			&i.CreatedAt,
+			&i.CreatedBy,
+			&i.UpdatedAt,
+			&i.FinishedAt,
+			&i.IgnoredAsked,
 		); err != nil {
 			return nil, err
 		}
@@ -475,7 +650,7 @@ func (q *Queries) ListDueRelocationRetention(ctx context.Context, retainUntil sq
 }
 
 const listRelocationsBySpace = `-- name: ListRelocationsBySpace :many
-SELECT id, space_id, source_node_id, dest_node_id, mode, state, blocked_step, dirty_policy, stop_runs, recovery, retain_days, acknowledgement, repos_json, report_json, issues_json, loss_json, export_json, prepare_json, step_command_id, release_command_id, generation_before, generation_after, paused_space, error, source_state, retain_until, version, created_at, created_by, updated_at, finished_at FROM relocations WHERE space_id = ? ORDER BY created_at DESC, id DESC LIMIT ?
+SELECT id, space_id, source_node_id, dest_node_id, mode, state, blocked_step, dirty_policy, stop_runs, recovery, retain_days, acknowledgement, repos_json, report_json, issues_json, loss_json, export_json, prepare_json, step_command_id, release_command_id, generation_before, generation_after, paused_space, error, source_state, retain_until, version, created_at, created_by, updated_at, finished_at, ignored_asked FROM relocations WHERE space_id = ? ORDER BY created_at DESC, id DESC LIMIT ?
 `
 
 type ListRelocationsBySpaceParams struct {
@@ -524,6 +699,39 @@ func (q *Queries) ListRelocationsBySpace(ctx context.Context, arg ListRelocation
 			&i.CreatedBy,
 			&i.UpdatedAt,
 			&i.FinishedAt,
+			&i.IgnoredAsked,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRestoredSpaces = `-- name: ListRestoredSpaces :many
+SELECT space_id, generation, node_id, node_generation FROM restored_spaces ORDER BY space_id
+`
+
+func (q *Queries) ListRestoredSpaces(ctx context.Context) ([]RestoredSpace, error) {
+	rows, err := q.db.QueryContext(ctx, listRestoredSpaces)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []RestoredSpace{}
+	for rows.Next() {
+		var i RestoredSpace
+		if err := rows.Scan(
+			&i.SpaceID,
+			&i.Generation,
+			&i.NodeID,
+			&i.NodeGeneration,
 		); err != nil {
 			return nil, err
 		}
@@ -736,6 +944,20 @@ func (q *Queries) SetRelocationFinal(ctx context.Context, arg SetRelocationFinal
 	return err
 }
 
+const setRelocationIgnoredAsked = `-- name: SetRelocationIgnoredAsked :exec
+UPDATE relocations SET ignored_asked = ? WHERE id = ?
+`
+
+type SetRelocationIgnoredAskedParams struct {
+	IgnoredAsked string
+	ID           string
+}
+
+func (q *Queries) SetRelocationIgnoredAsked(ctx context.Context, arg SetRelocationIgnoredAskedParams) error {
+	_, err := q.db.ExecContext(ctx, setRelocationIgnoredAsked, arg.IgnoredAsked, arg.ID)
+	return err
+}
+
 const setRelocationPolicy = `-- name: SetRelocationPolicy :exec
 UPDATE relocations SET dirty_policy = ? WHERE id = ?
 `
@@ -801,6 +1023,21 @@ func (q *Queries) SetRelocationSource(ctx context.Context, arg SetRelocationSour
 		arg.Now,
 		arg.ID,
 	)
+	return err
+}
+
+const setRestoredSpaceNode = `-- name: SetRestoredSpaceNode :exec
+UPDATE restored_spaces SET node_id = ?, node_generation = ? WHERE space_id = ?
+`
+
+type SetRestoredSpaceNodeParams struct {
+	NodeID         string
+	NodeGeneration int64
+	SpaceID        string
+}
+
+func (q *Queries) SetRestoredSpaceNode(ctx context.Context, arg SetRestoredSpaceNodeParams) error {
+	_, err := q.db.ExecContext(ctx, setRestoredSpaceNode, arg.NodeID, arg.NodeGeneration, arg.SpaceID)
 	return err
 }
 

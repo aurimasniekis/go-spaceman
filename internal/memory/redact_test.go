@@ -60,6 +60,7 @@ func TestRedactText(t *testing.T) {
 		"a https://host.example/o, b\nhttps://zz@host.example/p.\nend":                                            "a https://host.example/o, b\nhttps://host.example/p.\nend",
 		// In doubt nothing is shown, up to the last "@" that may end a password.
 		"'https://zzuser:zz/up@host.example/o' failed":   "'<not shown>' failed",
+		"'https://zzuser:zz#up@host.example/o' failed":   "'<not shown>' failed",
 		"'https://zzuser:zz?up@host.example/o' failed":   "'<not shown>' failed",
 		"'https://zzuser:zz zz@host.example/o' failed":   "'<not shown> failed",
 		"'https://zzuser:a@b zz@host.example/o' failed":  "'<not shown> failed",

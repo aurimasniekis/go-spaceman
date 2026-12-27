@@ -36,6 +36,7 @@ type Space struct {
 	PauseMode            string     `json:"pause_mode,omitempty" enum:",hold,interrupt,emergency"`
 	DisconnectPolicy     string     `json:"disconnect_policy" enum:"interrupt,kill"`
 	Workdir              string     `json:"workdir" doc:"Managed folder name on the node"`
+	NewerNodeID          string     `json:"newer_node_id,omitempty" doc:"Central was restored from a backup, and this other node had the space after that backup was taken: its folder there probably holds the newest work"`
 	Lease                *Lease     `json:"lease,omitempty"`
 	Version              int64      `json:"version"`
 	CreatedAt            time.Time  `json:"created_at"`
@@ -56,7 +57,7 @@ func (svc *Service) spaceFromRow(ctx context.Context, q *db.Queries, r db.Space)
 	s := &Space{ID: r.ID, Slug: r.Slug, Name: r.Name, Description: r.Description, Goals: r.Goals, StandingInstructions: r.StandingInstructions,
 		NodeID: r.NodeID, DesiredNodeID: r.DesiredNodeID.String, State: r.State, PauseMode: r.PauseMode, DisconnectPolicy: r.DisconnectPolicy,
 		Workdir: r.Workdir, Version: r.Version, CreatedAt: time.UnixMicro(r.CreatedAt).UTC(), UpdatedAt: time.UnixMicro(r.UpdatedAt).UTC(),
-		ArchivedAt: microsPtr(r.ArchivedAt)}
+		ArchivedAt: microsPtr(r.ArchivedAt), NewerNodeID: newerNode(ctx, q, r)}
 	if l, err := q.GetLease(ctx, r.ID); err == nil {
 		exp := time.UnixMicro(l.ExpiresAt).UTC()
 		s.Lease = &Lease{NodeID: l.NodeID, Generation: l.Generation, State: l.State, ExpiresAt: exp, Valid: l.State == "active" && svc.now().Before(exp)}

@@ -25,6 +25,7 @@ export const keys = {
   space: (id: string) => ['space', id] as const,
   runs: (space: string) => ['runs', space] as const,
   relocation: (space: string) => ['relocation', space] as const,
+  relocations: (space: string) => ['relocation', space, 'all'] as const,
   run: (space: string, run: string) => ['run', space, run] as const,
   nodes: ['nodes'] as const,
   node: (id: string) => ['node', id] as const,
@@ -212,6 +213,12 @@ export const useRelocation = (space: string) =>
       if (res.response.status === 404) return null
       return unwrap(res)
     },
+  })
+
+export const useRelocations = (space: string) =>
+  useQuery({
+    queryKey: keys.relocations(space),
+    queryFn: async ({ signal }) => unwrap(await api.GET('/spaces/{space_id}/relocations', { params: { path: { space_id: space } }, signal })),
   })
 
 export const useRun = (space: string, run: string) =>

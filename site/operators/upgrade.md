@@ -34,6 +34,16 @@ real herdr-core under systemd or in containers.
   start, so this also applies when you roll back only a node. To go back, restore the snapshot written before the upgrade:
   central's `<data_dir>/backups/pre-migrate-*.db` ([Rollback](#rollback)), and on a node the journal snapshot in
   `<data_dir>/journal/backups/`. Runs launched after the snapshot are not in it.
+- **Central's migrations 0097 and 0098** (rebuild the small table of relocations; a small table of what nodes report after a
+  restore) are forward-only too: an older central refuses a database at 98.
+- **The node journal's migration 0016** (at which lease generation the node last had each space) is forward-only: an agent
+  from before it refuses a journal at 16 and does not start, so this also applies when you roll back only a node. To go back,
+  stop the agent and restore the journal snapshot it wrote before the upgrade, in `<data_dir>/journal/backups/`. What the
+  journal recorded after the snapshot is lost, runs launched since then among it.
+- **Upgrade the node agents before you relocate a space.** An older agent refuses to move or delete the source folder after a
+  relocation, because it can't tell it from a folder of a space that came back. The folder then stays under `spaces/` with the
+  source state `unreachable`. The upgraded agent has no record of a space that left before the upgrade, so it keeps that folder too
+  (`kept`): delete it by hand when you are sure that the space is not on that node.
 - **Never run an older binary on a newer schema.** It refuses to start with `database schema is newer than this binary`.
   Do not work around this.
 - **The KEK does not change during an upgrade.** Keep it available. Snapshots and backups are useless without it.
@@ -54,16 +64,18 @@ real herdr-core under systemd or in containers.
 
 Upgrade central first, with a sealed backup taken first ([Before upgrading](#before-upgrading)).
 
-- **Forward-only migrations in central.** It applies 0086 and 0087, for GitLab events by webhook. 0086 rebuilds
-  `event_connections` (the existing connections and their subscriptions stay as they are); 0087 adds the webhook tables
-  and a column to `event_subscriptions`. There is no journal migration and no new node protocol minor (still 21).
-- **Migration 0100** (forward-only) adds two columns to the fleet-scope grants: who last wrote a grant, and when.
+- **Forward-only migrations in central.** It applies 0086 to 0098 and 0100. 0086 rebuilds `event_connections` (the existing
+  connections and their subscriptions stay as they are) and 0087 adds the webhook tables, both for GitLab events by
+  webhook. 0088 to 0096 add inquiries, GitLab waits, worker slot sharing and their indexes, 0097 rebuilds the small
+  table of relocations, 0098 adds a small table for what nodes report after a restore, and 0100 adds two columns to the
+  fleet-scope grants: who last wrote a grant, and when.
 - **Going back to v0.1.33 is not only swapping the program.** v0.1.33 refuses the migrated database. Before it migrates,
-  central writes a snapshot, `<data_dir>/backups/pre-migrate-0085-0087-<UTC>.db`; going back means restoring data from
+  central writes a snapshot, `<data_dir>/backups/pre-migrate-0085-0100-<UTC>.db`; going back means restoring data from
   before the migration. Once the new version has served nodes, restore the sealed backup instead of the snapshot
   ([Rollback](#rollback) says when each applies, and what is lost).
-- **The node agent's journal applies 0014 and 0015** (scratch folders and dreams), and the node protocol is now minor 23.
-  Both are forward-only: an older agent refuses the migrated journal (restore its snapshot to go back).
+- **The node agent's journal applies 0013 to 0016** (inquiry settings, scratch folders, dreams, and the lease generation of
+  each space), and the node protocol is now minor 23. All four are forward-only: an older agent refuses the migrated journal and does not
+  start (restore its snapshot to go back).
 - **`dream_unread_retention` is on by default (7 days).** A transcript no dream has read for that long is skipped and no
   longer keeps its instance's folder. The count starts with the first start of the upgraded agent, so the existing
   backlog stays readable for another 7 days. For dreams on a schedule the limit is never less than two intervals plus a
