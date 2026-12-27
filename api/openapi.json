@@ -12551,6 +12551,9 @@
             },
             "type": "array"
           },
+          "node_slots": {
+            "$ref": "#/components/schemas/LimitsSpaceSlots"
+          },
           "on_lower": {
             "description": "What lowering the concurrent-runs limit does to running runs",
             "enum": [
@@ -12735,6 +12738,133 @@
         ],
         "type": "object"
       },
+      "LimitsNodeSlotSpace": {
+        "additionalProperties": false,
+        "properties": {
+          "hold_until": {
+            "description": "A slot is held for the space until then",
+            "format": "date-time",
+            "type": "string"
+          },
+          "in_use": {
+            "description": "Slots in use, those kept for its restarting runs included",
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reservation_counts": {
+            "description": "Whether the reservation counts now: the space is active and on this node",
+            "type": "boolean"
+          },
+          "reserved_slots": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "spaces_ahead": {
+            "description": "Waiting spaces that go before this one",
+            "format": "int64",
+            "type": "integer"
+          },
+          "waiting_since": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "space_id",
+          "name",
+          "slug",
+          "in_use",
+          "reserved_slots",
+          "reservation_counts"
+        ],
+        "type": "object"
+      },
+      "LimitsNodeSlots": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/LimitsNodeSlots.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "capacity": {
+            "description": "Effective capacity; 0: not known, so nothing is shared",
+            "format": "int64",
+            "type": "integer"
+          },
+          "free": {
+            "description": "Slots the next launch can take",
+            "format": "int64",
+            "type": "integer"
+          },
+          "held": {
+            "description": "Slots held for a space whose turn it is",
+            "format": "int64",
+            "type": "integer"
+          },
+          "moving": {
+            "description": "Slots kept for runs SpaceMan is restarting or moving",
+            "format": "int64",
+            "type": "integer"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "reserved": {
+            "description": "Unused reserved slots, which stay empty",
+            "format": "int64",
+            "type": "integer"
+          },
+          "reserved_total": {
+            "description": "Sum of the reservations that count now",
+            "format": "int64",
+            "type": "integer"
+          },
+          "spaces": {
+            "description": "Spaces with slots in use, a reservation or a request",
+            "items": {
+              "$ref": "#/components/schemas/LimitsNodeSlotSpace"
+            },
+            "type": "array"
+          },
+          "used": {
+            "description": "Live worker and diagnostic runs",
+            "format": "int64",
+            "type": "integer"
+          },
+          "version": {
+            "description": "The node's version, the If-Match of a change to a reservation",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "node_id",
+          "version",
+          "capacity",
+          "used",
+          "moving",
+          "held",
+          "reserved",
+          "free",
+          "reserved_total",
+          "spaces"
+        ],
+        "type": "object"
+      },
       "LimitsRelated": {
         "additionalProperties": false,
         "properties": {
@@ -12761,6 +12891,39 @@
           "value",
           "source",
           "edit_at"
+        ],
+        "type": "object"
+      },
+      "LimitsSpaceSlots": {
+        "additionalProperties": false,
+        "properties": {
+          "hold_until": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "in_use": {
+            "description": "The node's slots this space has in use",
+            "format": "int64",
+            "type": "integer"
+          },
+          "reserved": {
+            "description": "Slots reserved for this space on its node",
+            "format": "int64",
+            "type": "integer"
+          },
+          "spaces_ahead": {
+            "description": "Waiting spaces that go before this one",
+            "format": "int64",
+            "type": "integer"
+          },
+          "waiting_since": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "in_use",
+          "reserved"
         ],
         "type": "object"
       },
@@ -19957,6 +20120,31 @@
         },
         "required": [
           "capacity_override"
+        ],
+        "type": "object"
+      },
+      "Set-node-slot-reservationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/Set-node-slot-reservationRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "reserved_slots": {
+            "description": "0 removes the reservation",
+            "format": "int64",
+            "maximum": 256,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "reserved_slots"
         ],
         "type": "object"
       },
@@ -29790,6 +29978,134 @@
           }
         },
         "summary": "Issue a new enrollment token (re-enrollment replaces the node's credentials)",
+        "tags": [
+          "nodes"
+        ]
+      }
+    },
+    "/nodes/{node_id}/slots": {
+      "get": {
+        "description": "Worker and diagnostic runs take a slot. A full node's next free slot goes to the waiting space with the fewest in use.",
+        "operationId": "get-node-slots",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "node_id",
+            "required": true,
+            "schema": {
+              "pattern": "^nod_[0-9a-z]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LimitsNodeSlots"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "A node's worker slots: in use, held, reserved and free, and the spaces that have, reserve or wait for them",
+        "tags": [
+          "nodes"
+        ]
+      }
+    },
+    "/nodes/{node_id}/slots/{space_id}": {
+      "put": {
+        "description": "Unused reserved slots stay empty for the space. If-Match is the node's version. A reservation can't be raised so that the node's reservations exceed its capacity. Running runs are never stopped. Audited.",
+        "operationId": "set-node-slot-reservation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "node_id",
+            "required": true,
+            "schema": {
+              "pattern": "^nod_[0-9a-z]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "space_id",
+            "required": true,
+            "schema": {
+              "pattern": "^spc_[0-9a-z]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The resource version this update was based on, as \"\u003cversion\u003e\" (required)",
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "description": "The resource version this update was based on, as \"\u003cversion\u003e\" (required)",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Set-node-slot-reservationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LimitsNodeSlots"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Reserve worker slots of a node for a space, or remove the reservation",
         "tags": [
           "nodes"
         ]

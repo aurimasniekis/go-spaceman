@@ -11,6 +11,7 @@ import { errorMessage, ErrorAlert } from '@/components/ErrorAlert'
 import { SectionHeader } from '@/features/spaces/SpaceHeader'
 import { HarborPilotLimitsCard } from '@/features/harborpilot/HarborPilotLimitsCard'
 import { limitValue, usd } from '@/features/limits/format'
+import { NodeSlotsCard } from '@/features/limits/NodeSlotsCard'
 import { UsageLimitsCard } from '@/features/limits/UsageLimitsCard'
 import { atLeast, roleIn } from '@/lib/access'
 import { ago } from '@/lib/format'
@@ -48,6 +49,7 @@ function LimitsPage() {
         {/* Usage limits come from their own queries, so they show even when this space's limits fail to load. */}
         <UsageLimitsCard spaceId={spaceId} />
         {l && (<>
+          {l.node_slots && <NodeSlotsCard s={l.node_slots} />}
           <HarborPilotLimitsCard spaceId={spaceId} />
           <BudgetCard l={l} />
           <Card p={0}>

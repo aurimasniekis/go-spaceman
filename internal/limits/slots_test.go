@@ -352,6 +352,65 @@ func TestSlotNodeFreeAndMetrics(t *testing.T) {
 	value("node_slot_unused_hold_seconds_total", 300)
 }
 
+// SM-LIMIT-007, SM-LIMIT-011: the node's view adds up, says who waits, how many go before and until when a slot is
+// held; a space's view counts the others only.
+func TestSlotViews(t *testing.T) {
+	f := newSlotFx(t)
+	a := []string{f.run("spc_a", "worker"), f.run("spc_a", "worker"), f.run("spc_a", "worker"), f.run("spc_a", "worker")}
+	f.refusedFor("spc_a")
+	f.clk.Advance(time.Second)
+	f.refusedFor("spc_b")
+	view := func() (*NodeSlots, map[string]NodeSlotSpace) {
+		t.Helper()
+		s, err := f.svc.NodeSlots(f.ctx, "nod_1")
+		must(t, err)
+		rows := map[string]NodeSlotSpace{}
+		for _, r := range s.Spaces {
+			rows[r.SpaceID] = r
+		}
+		return s, rows
+	}
+	// B has no slot in use, so it goes before A although A asked first.
+	s, rows := view()
+	if s.Used != 4 || s.Free != 0 || s.Held != 0 || *rows["spc_a"].SpacesAhead != 1 || *rows["spc_b"].SpacesAhead != 0 || rows["spc_a"].InUse != 4 {
+		t.Fatalf("waiting: %+v %+v", s, rows)
+	}
+	f.endRun(a[0])
+	f.pass()
+	s, rows = view()
+	if s.Used != 3 || s.Held != 1 || s.Free != 0 || rows["spc_b"].HoldUntil == nil || *rows["spc_b"].SpacesAhead != 0 || *rows["spc_a"].SpacesAhead != 1 {
+		t.Fatalf("held: %+v %+v", s, rows)
+	}
+	eff, err := f.svc.Effective(f.ctx, "spc_a")
+	must(t, err)
+	if x := eff.NodeSlots; x == nil || x.InUse != 3 || x.WaitingSince == nil || *x.SpacesAhead != 1 || x.HoldUntil != nil {
+		t.Fatalf("space: %+v", x)
+	}
+	// A space with an unused reserved slot goes first, and its reservation beyond the free slots stays empty.
+	n, err := f.s.R().GetNode(f.ctx, "nod_1")
+	must(t, err)
+	if _, err := f.svc.SetReservation(f.ctx, admin, "nod_1", "spc_c", n.Version, 2); err != nil {
+		t.Fatal(err)
+	}
+	f.endRun(a[1])
+	f.pass()
+	s, rows = view()
+	if s.Held != 1 || s.Reserved != 1 || s.Free != 0 || s.ReservedTotal != 2 || rows["spc_c"].ReservedSlots != 2 {
+		t.Fatalf("reserved: %+v %+v", s, rows)
+	}
+	// A node without a capacity shares nothing.
+	f.exec(`UPDATE nodes SET capacity = 0`)
+	s, rows = view()
+	if s.Capacity != 0 || s.Free != 0 || rows["spc_a"].WaitingSince != nil {
+		t.Fatalf("uncapped: %+v %+v", s, rows)
+	}
+	eff, err = f.svc.Effective(f.ctx, "spc_a")
+	must(t, err)
+	if eff.NodeSlots != nil {
+		t.Fatalf("uncapped space view: %+v", eff.NodeSlots)
+	}
+}
+
 // A request nothing came of ends after 24 hours, and control is told.
 func TestSlotRequestExpires(t *testing.T) {
 	f := newSlotFx(t)

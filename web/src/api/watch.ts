@@ -130,6 +130,7 @@ export function applyChange(qc: QueryClient, c: Change) {
     case 'node':
       invalidate(qc, keys.nodes)
       invalidate(qc, keys.node(c.resource_id))
+      invalidate(qc, keys.nodeSlots(c.resource_id)) // its capacity or a reservation changed
       invalidate(qc, ['run']) // an open run's restart_needed notice
       break
     case 'inbox_item':

@@ -71,9 +71,7 @@ func dealSlots(st slotState, canLaunch func(space string) (bool, error)) (slotDe
 		free--
 	}
 	// Only the turn of a space itself changes what it has in use, so the order holds for both rounds.
-	waiting := slices.SortedFunc(slices.Values(st.Waiting), func(a, b slotClaim) int {
-		return cmp.Or(cmp.Compare(used[a.Space], used[b.Space]), cmp.Compare(a.Since, b.Since), cmp.Compare(a.Space, b.Space))
-	})
+	waiting := slices.SortedFunc(slices.Values(st.Waiting), func(a, b slotClaim) int { return compareWaiting(used, a, b) })
 	unused := func(space string) int { return max(st.Reserved[space]-used[space], 0) }
 	passed := map[string]bool{}
 	hold := func(want func(space string) bool) error {
@@ -112,6 +110,11 @@ func dealSlots(st slotState, canLaunch func(space string) (bool, error)) (slotDe
 	}
 	d.Open = free
 	return d, nil
+}
+
+// compareWaiting is the order of the waiting spaces: the fewest slots in use, then the oldest request, then the ID.
+func compareWaiting(used map[string]int, a, b slotClaim) int {
+	return cmp.Or(cmp.Compare(used[a.Space], used[b.Space]), cmp.Compare(a.Since, b.Since), cmp.Compare(a.Space, b.Space))
 }
 
 func oldestFirst(cs []slotClaim) []slotClaim {

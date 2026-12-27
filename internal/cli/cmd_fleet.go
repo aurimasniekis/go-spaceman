@@ -66,6 +66,20 @@ func (a *App) nodeCmd() *cobra.Command {
 			}}),
 		a.cmd(opts{use: "clear-capacity", short: "Remove a node's capacity override: the agent's own setting applies again", op: "set-node-capacity",
 			get: "get-node", args: []arg{{"node", aNode}}, static: map[string]any{"capacity_override": nil}}),
+		a.cmd(opts{use: "slots", short: "A node's worker slots: in use, held, reserved and free, and the spaces that have or wait for them",
+			op: "get-node-slots", args: []arg{{"node", aNode}}, view: view{first: []string{"capacity", "used", "moving", "held", "reserved", "free"}}}),
+		a.cmd(opts{use: "reserve-slots <node> <space> <slots>", short: "Keep worker slots of a node for a space (0 removes the reservation)",
+			op: "set-node-slot-reservation", get: "get-node-slots", args: []arg{{"node", aNode}, {"space", aSpace}}, bodyArgs: []string{"reserved_slots"},
+			long: "Unused reserved slots stay empty for the space, also while it has no work. Running runs are not stopped. The node's reservations\n" +
+				"can't be raised above its capacity.",
+			prepare: func(_ context.Context, _ *cobra.Command, _ *call, body map[string]any) error {
+				n, err := strconv.Atoi(fmt.Sprint(body["reserved_slots"]))
+				if err != nil || n < 0 || n > maxNodeCapacity {
+					return usageErrorf("slots must be a whole number from 0 to %d", maxNodeCapacity)
+				}
+				body["reserved_slots"] = n
+				return nil
+			}}),
 		state("disable", "disabled", "Disable a node (no new runs; its lease stays)", ""),
 		state("enable", "active", "Enable a disabled node", ""),
 		a.cmd(opts{use: "drain", short: "Empty a node: no new runs, and its live runs go on (wait), are parked (park) or are stopped (stop)", op: "drain-node",

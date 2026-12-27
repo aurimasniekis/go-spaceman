@@ -31,6 +31,20 @@ func (q *Queries) DeleteNodeSlotRequest(ctx context.Context, spaceID string) err
 	return err
 }
 
+const deleteNodeSlotReservation = `-- name: DeleteNodeSlotReservation :exec
+DELETE FROM node_slot_reservations WHERE node_id = ? AND space_id = ?
+`
+
+type DeleteNodeSlotReservationParams struct {
+	NodeID  string
+	SpaceID string
+}
+
+func (q *Queries) DeleteNodeSlotReservation(ctx context.Context, arg DeleteNodeSlotReservationParams) error {
+	_, err := q.db.ExecContext(ctx, deleteNodeSlotReservation, arg.NodeID, arg.SpaceID)
+	return err
+}
+
 const getNodeSlotRequest = `-- name: GetNodeSlotRequest :one
 SELECT space_id, id, since, control_asked, holds, hold_until, hold_wait_id FROM node_slot_requests WHERE space_id = ?
 `
@@ -93,6 +107,49 @@ func (q *Queries) ListNodeFullWaits(ctx context.Context, nodeID string) ([]ListN
 	for rows.Next() {
 		var i ListNodeFullWaitsRow
 		if err := rows.Scan(&i.ID, &i.SpaceID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listNodeReservationRows = `-- name: ListNodeReservationRows :many
+SELECT r.space_id, s.name, s.slug, r.slots, CAST(s.node_id = r.node_id AND s.state = 'active' AS INTEGER) AS counts
+FROM node_slot_reservations r JOIN spaces s ON s.id = r.space_id WHERE r.node_id = ? ORDER BY r.space_id
+`
+
+type ListNodeReservationRowsRow struct {
+	SpaceID string
+	Name    string
+	Slug    string
+	Slots   int64
+	Counts  int64
+}
+
+// Every reservation of a node, with whether it counts: an archived space's, or one of a space that moved away, doesn't.
+func (q *Queries) ListNodeReservationRows(ctx context.Context, nodeID string) ([]ListNodeReservationRowsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listNodeReservationRows, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListNodeReservationRowsRow{}
+	for rows.Next() {
+		var i ListNodeReservationRowsRow
+		if err := rows.Scan(
+			&i.SpaceID,
+			&i.Name,
+			&i.Slug,
+			&i.Slots,
+			&i.Counts,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -267,6 +324,40 @@ func (q *Queries) ListNodesWithSlotRequests(ctx context.Context) ([]string, erro
 	return items, nil
 }
 
+const listSpaceNamesByNode = `-- name: ListSpaceNamesByNode :many
+SELECT id, name, slug FROM spaces WHERE node_id = ?
+`
+
+type ListSpaceNamesByNodeRow struct {
+	ID   string
+	Name string
+	Slug string
+}
+
+// The spaces that have a slot, a reservation or a request on a node are named in its view.
+func (q *Queries) ListSpaceNamesByNode(ctx context.Context, nodeID string) ([]ListSpaceNamesByNodeRow, error) {
+	rows, err := q.db.QueryContext(ctx, listSpaceNamesByNode, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSpaceNamesByNodeRow{}
+	for rows.Next() {
+		var i ListSpaceNamesByNodeRow
+		if err := rows.Scan(&i.ID, &i.Name, &i.Slug); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markLimitWaitNodeFull = `-- name: MarkLimitWaitNodeFull :exec
 UPDATE limit_waits SET last_error = 'node_full', version = version + 1, updated_at = ?1
 WHERE id = ?2 AND state = 'resuming' AND last_error <> 'node_full'
@@ -316,6 +407,31 @@ func (q *Queries) RenewNodeSlotHolds(ctx context.Context, holdUntil sql.NullInt6
 	return result.RowsAffected()
 }
 
+const setNodeSlotReservation = `-- name: SetNodeSlotReservation :exec
+INSERT INTO node_slot_reservations (node_id, space_id, slots, created_at, created_by, updated_at, updated_by)
+VALUES (?1, ?2, ?3, ?4, ?5, ?4, ?5)
+ON CONFLICT (node_id, space_id) DO UPDATE SET slots = excluded.slots, updated_at = excluded.updated_at, updated_by = excluded.updated_by
+`
+
+type SetNodeSlotReservationParams struct {
+	NodeID  string
+	SpaceID string
+	Slots   int64
+	Now     int64
+	By      string
+}
+
+func (q *Queries) SetNodeSlotReservation(ctx context.Context, arg SetNodeSlotReservationParams) error {
+	_, err := q.db.ExecContext(ctx, setNodeSlotReservation,
+		arg.NodeID,
+		arg.SpaceID,
+		arg.Slots,
+		arg.Now,
+		arg.By,
+	)
+	return err
+}
+
 const startNodeSlotClaims = `-- name: StartNodeSlotClaims :exec
 UPDATE limit_waits SET slot_claim_from = CAST(?1 AS INTEGER)
 WHERE state IN ('waiting', 'resuming') AND last_error = 'node_draining'
@@ -331,6 +447,25 @@ type StartNodeSlotClaimsParams struct {
 func (q *Queries) StartNodeSlotClaims(ctx context.Context, arg StartNodeSlotClaimsParams) error {
 	_, err := q.db.ExecContext(ctx, startNodeSlotClaims, arg.Now, arg.NodeID)
 	return err
+}
+
+const touchNodeVersion = `-- name: TouchNodeVersion :execrows
+UPDATE nodes SET version = version + 1, updated_at = ? WHERE id = ? AND version = ?
+`
+
+type TouchNodeVersionParams struct {
+	UpdatedAt int64
+	ID        string
+	Version   int64
+}
+
+// A changed reservation changes the node's version, which its If-Match names.
+func (q *Queries) TouchNodeVersion(ctx context.Context, arg TouchNodeVersionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, touchNodeVersion, arg.UpdatedAt, arg.ID, arg.Version)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const updateNodeSlotRequest = `-- name: UpdateNodeSlotRequest :exec

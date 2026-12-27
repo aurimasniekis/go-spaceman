@@ -74,3 +74,24 @@ WHERE id = sqlc.arg(id) AND state = 'waiting' AND resume_at > sqlc.arg(now);
 -- name: CountControlRunsAtLimit :one
 SELECT count(*) FROM runs WHERE space_id = ? AND kind = 'control' AND limit_kind <> ''
   AND observed IN ('pending', 'starting', 'running', 'stopping', 'unknown');
+
+-- Every reservation of a node, with whether it counts: an archived space's, or one of a space that moved away, doesn't.
+-- name: ListNodeReservationRows :many
+SELECT r.space_id, s.name, s.slug, r.slots, CAST(s.node_id = r.node_id AND s.state = 'active' AS INTEGER) AS counts
+FROM node_slot_reservations r JOIN spaces s ON s.id = r.space_id WHERE r.node_id = ? ORDER BY r.space_id;
+
+-- name: SetNodeSlotReservation :exec
+INSERT INTO node_slot_reservations (node_id, space_id, slots, created_at, created_by, updated_at, updated_by)
+VALUES (sqlc.arg(node_id), sqlc.arg(space_id), sqlc.arg(slots), sqlc.arg(now), sqlc.arg(by), sqlc.arg(now), sqlc.arg(by))
+ON CONFLICT (node_id, space_id) DO UPDATE SET slots = excluded.slots, updated_at = excluded.updated_at, updated_by = excluded.updated_by;
+
+-- name: DeleteNodeSlotReservation :exec
+DELETE FROM node_slot_reservations WHERE node_id = ? AND space_id = ?;
+
+-- A changed reservation changes the node's version, which its If-Match names.
+-- name: TouchNodeVersion :execrows
+UPDATE nodes SET version = version + 1, updated_at = ? WHERE id = ? AND version = ?;
+
+-- The spaces that have a slot, a reservation or a request on a node are named in its view.
+-- name: ListSpaceNamesByNode :many
+SELECT id, name, slug FROM spaces WHERE node_id = ?;
