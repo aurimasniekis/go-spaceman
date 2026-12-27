@@ -10623,6 +10623,16 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   Quarantine has no limit either: an entry keeps up to 1 MiB, counts towards no webhook budget, and no query deletes
   entries except with their subscription. Give it a retention and a cap. A stop of central while a payload is written can
   leave a partly written file in the attachment spool (`tmp/`), as for any upload; nothing removes those yet.
+  - **Built 2026-12-27** (`internal/events/webhookhousekeeping.go`; no migration). Restore skips webhook subscriptions.
+    Housekeeping runs at central's start and hourly, reads candidates off the writer and deletes in small transactions:
+    expired secrets, bodies nobody waits for, rows older than 30 days, and rows without a body over **100,000 per source**
+    (rows no subscription ever had and older than a day go first, then the oldest; a busier source forgets message IDs
+    before 30 days). The quarantine of webhook subscriptions keeps 30 days and at most 100 entries and 16 MiB per subscription, 1,000
+    and 64 MiB per space, resolved entries going first; the limits are applied when an entry is made and again hourly. Pulse
+    quarantine is unchanged. `CheckWebhookTotals` runs daily and a wrong total is recomputed, logged and counted.
+    Attachment spool files unwritten for a day are removed by the attachment garbage collection. Waiting events of idle
+    subscriptions already expire in the manager's rounds (GL-T5). The administrators' attention notice for a source that
+    fails, is silent or loses events is a follow-up after GL-T6; until then the metrics show it.
 - **GL-T10 (real check).** Also record what GitLab's UI does with a signing token (decision 5), and which deliveries it
   logs.
 - **GL-T11 (waits).** `internal/eventwaits`, `internal/agenttools`; the migration and keys of decisions 10 and 13.

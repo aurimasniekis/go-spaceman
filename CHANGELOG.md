@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **Central cleans up after GitLab webhooks and reports on them (ADR-0129).** Hourly it deletes event bodies nobody waits
+  for, message records older than 30 days or over 100,000 per source, expired secrets, and old or excess quarantine
+  entries of webhook subscriptions (30 days; 100 and 16 MiB per subscription, 1,000 and 64 MiB per space), and once a day
+  repairs wrong running totals. New `spaceman_webhook_*` metrics, among them events lost to a budget and silent sources,
+  and an operator guide. A restore no longer resets webhook subscriptions. Partly written attachment uploads that a stop
+  of central left behind are removed after a day.
 - **Attached images open large.** Clicking an image, in an attachment list or in a text, opens it in a viewer: fitted to
   the window or at actual size with scrolling, with previous and next, **Open in new tab** and **Download**. Until now
   only downloading it showed it at full size. In the Telegram Mini App the viewer has no **Open in new tab**.

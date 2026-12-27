@@ -266,6 +266,12 @@ func (svc *Service) GC(ctx context.Context) (removedRows int64, removedBlobs int
 	if err != nil {
 		return 0, 0, err
 	}
+	if spool, ok := svc.blobs.(interface{ RemoveStaleSpool(time.Time) (int, error) }); ok {
+		// The spool's file times are the system's, like the content's below.
+		if _, err := spool.RemoveStaleSpool(time.Now().Add(-staleSpoolAge)); err != nil {
+			return removedRows, 0, err
+		}
+	}
 	sums, err := svc.blobs.List(ctx)
 	if err != nil {
 		return removedRows, 0, err

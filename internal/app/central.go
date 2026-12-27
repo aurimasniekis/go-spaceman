@@ -1143,6 +1143,9 @@ func (c *Central) housekeeping(ctx context.Context) {
 		if _, err := c.Events.PurgeDeliveries(ctx); err != nil && ctx.Err() == nil {
 			c.Log.Warn("purge event deliveries", obs.Err(err))
 		}
+		if _, err := c.Events.CleanWebhooks(ctx); err != nil && ctx.Err() == nil {
+			c.Log.Warn("clean up webhook events", obs.Err(err))
+		}
 		if _, err := c.Outbox.Purge(ctx); err != nil && ctx.Err() == nil {
 			c.Log.Warn("purge published events", obs.Err(err))
 		}

@@ -37,6 +37,11 @@
   delivered; restoring a backup loses the
   events accepted after it and brings back dropped secrets and revoked grants; and a grant follows a path, so a new project
   that takes over a renamed project's path inherits it.
+- **What GitLab webhooks keep is bounded by fixed limits.** A source keeps at most 100,000 finished messages, so a very
+  busy one forgets a message's ID before its 30 days and a later resend makes a second item. A webhook subscription's
+  quarantine loses its resolved and oldest entries over 100 entries or 16 MiB (1,000 and 64 MiB per space), and every entry
+  after 30 days; Pulse quarantine has no such limit. Cleanup runs hourly, so a source can be over the row limit in between.
+  Administrators get no notice in the UI yet when a source fails, falls silent or loses events: watch the metrics.
 - **Core NATS subscriptions lose messages by design.** No replay, redelivery or cursor; messages are lost while SpaceMan
   is down or disconnected, after a storage failure, when the client drops them as a slow consumer, and over the
   ingestion rate. Subjects must still be Pulse subjects under `evt.`. Without a `Nats-Msg-Id`, messages are

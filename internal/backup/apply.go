@@ -117,13 +117,15 @@ func ApplyPendingRestore(ctx context.Context, st *store.Store, aw *audit.Writer,
 			{&rs.RunCredentialsRevoked, `UPDATE run_credentials SET revoked_at = ? WHERE revoked_at IS NULL`, []any{now}},
 			// Replay from the oldest delivery still stored (or from the subscription's creation when none is): events the
 			// source handled after the backup are seen again, and deduplication drops the ones the backup already holds.
+			// Webhook subscriptions have no stream to replay (ADR-0129): what waited is in the database.
 			{&rs.SubscriptionsReset, `UPDATE event_subscriptions SET
 				start_policy = CASE WHEN (SELECT min(stream_seq) FROM event_deliveries d WHERE d.subscription_id = event_subscriptions.id AND d.stream_seq > 0) IS NULL
 					THEN 'time' ELSE 'seq' END,
 				start_seq = (SELECT min(stream_seq) FROM event_deliveries d WHERE d.subscription_id = event_subscriptions.id AND d.stream_seq > 0),
 				start_time = CASE WHEN (SELECT min(stream_seq) FROM event_deliveries d WHERE d.subscription_id = event_subscriptions.id AND d.stream_seq > 0) IS NULL
 					THEN created_at ELSE NULL END,
-				replay = 0, cursor_generation = cursor_generation + 1, version = version + 1, updated_at = ?`, []any{now}},
+				replay = 0, cursor_generation = cursor_generation + 1, version = version + 1, updated_at = ?
+				WHERE connection_id NOT IN (SELECT id FROM event_connections WHERE kind = 'gitlab_webhook')`, []any{now}},
 			{&rs.ApprovalsRevoked, `UPDATE approvals SET state = 'revoked', state_reason = ?, updated_at = ? WHERE state = 'approved' AND uses_left > 0`,
 				[]any{"restored from a backup: uses after the backup are unknown; request the approval again", now}},
 			{&ignored, `UPDATE backups SET state = CASE WHEN id = ? THEN 'succeeded' ELSE 'interrupted' END, finished_at = coalesce(finished_at, ?),

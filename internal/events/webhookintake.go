@@ -12,6 +12,7 @@ import (
 
 	"github.com/aurimasniekis/go-spaceman/internal/eventwaits"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
+	"github.com/aurimasniekis/go-spaceman/internal/obs/metrics"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 	"github.com/aurimasniekis/go-spaceman/internal/webhooks/gitlab"
@@ -336,7 +337,7 @@ func webhookSubscribers(ctx context.Context, q *db.Queries, sourceID string, sto
 // smallest first, by expiring the oldest waiting events. The running totals say how much is over.
 func (svc *Service) expireWebhooks(ctx context.Context, tx *store.Tx, sourceID string, queued []db.ListWebhookSubscriptionsRow) error {
 	b := svc.webhookBudgets
-	x := &webhookExpiry{tx: tx, left: b.perRequest}
+	x := &webhookExpiry{tx: tx, left: b.perRequest, metrics: svc.o.Metrics}
 	// Hardly ever is anything over a budget, so one statement finds out for all subscriptions, and one for all spaces.
 	cutoff := tx.NowMicros() - b.age.Microseconds()
 	overdue, err := tx.Q.ListWebhookBacklogsToTrim(ctx, db.ListWebhookBacklogsToTrimParams{ConnectionID: sourceID, MaxEvents: b.subscriptionEvents,
@@ -398,8 +399,9 @@ func (e webhookExcess) any() bool { return e.events > 0 || e.bytes > 0 }
 
 // webhookExpiry expires targets, at most left more of them.
 type webhookExpiry struct {
-	tx   *store.Tx
-	left int
+	tx      *store.Tx
+	left    int
+	metrics *metrics.Metrics
 }
 
 // trimWebhooks expires the oldest waiting events until nothing is over the budget.
@@ -467,10 +469,13 @@ func (x *webhookExpiry) expireOld(ctx context.Context, subscriptionID string, cu
 // expire ends one target, and the event's body when nobody else waits for it.
 func (x *webhookExpiry) expire(ctx context.Context, t db.ListOldestWebhookTargetsRow, detail string) error {
 	x.left--
-	if _, err := x.tx.Q.ExpireWebhookTarget(ctx, db.ExpireWebhookTargetParams{DeliveryID: t.DeliveryID, SubscriptionID: t.SubscriptionID,
-		Now: sql.NullInt64{Int64: x.tx.NowMicros(), Valid: true}, Detail: detail}); err != nil {
+	n, err := x.tx.Q.ExpireWebhookTarget(ctx, db.ExpireWebhookTargetParams{DeliveryID: t.DeliveryID, SubscriptionID: t.SubscriptionID,
+		Now: sql.NullInt64{Int64: x.tx.NowMicros(), Valid: true}, Detail: detail})
+	if err != nil {
 		return err
 	}
-	_, err := x.tx.Q.ClearFinishedWebhookBody(ctx, t.DeliveryID)
+	// Counted after the commit: an intake that is refused expires nothing.
+	x.tx.AfterCommit(func() { x.metrics.WebhookExpired(metrics.WebhookExpiry(detail), n) })
+	_, err = x.tx.Q.ClearFinishedWebhookBody(ctx, t.DeliveryID)
 	return err
 }

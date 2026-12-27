@@ -15,6 +15,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/eventwaits"
 	"github.com/aurimasniekis/go-spaceman/internal/inbox"
 	"github.com/aurimasniekis/go-spaceman/internal/obs"
+	"github.com/aurimasniekis/go-spaceman/internal/obs/metrics"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 	"github.com/aurimasniekis/go-spaceman/internal/webhooks/gitlab"
@@ -373,6 +374,7 @@ func (w *webhookWorker) handle(eventID string) error {
 		}); err != nil {
 			return err
 		}
+		w.webhookHandled(ctx, quarantined != nil)
 		if w.troubled {
 			w.troubled = false
 			svc.setState(w.subID, "running", "")
@@ -382,6 +384,7 @@ func (w *webhookWorker) handle(eventID string) error {
 		if refused == errWebhookDamaged {
 			w.m.log.Warn("webhook event dropped: its stored form is damaged", slog.String("subscription", w.subID), slog.String("event_id", eventID))
 		}
+		svc.o.Metrics.WebhookDelivery(metrics.WebhookDropped)
 		return svc.settleWebhook(ctx, target, func(tx *store.Tx) error {
 			_, err := tx.Q.DeleteWebhookTarget(ctx, db.DeleteWebhookTargetParams{DeliveryID: eventID, SubscriptionID: w.subID})
 			return err
@@ -389,6 +392,7 @@ func (w *webhookWorker) handle(eventID string) error {
 	case ctx.Err() != nil:
 		return nil //nolint:nilerr // cut off by a halt, not failed: the next worker handles it again
 	}
+	svc.o.Metrics.WebhookDelivery(metrics.WebhookRetried)
 	delay := webhookBackoff[min(int(row.Attempts), len(webhookBackoff)-1)]
 	w.trouble("webhook event not delivered; it is retried", eventID, err)
 	return svc.s.W().TxNamed(ctx, "events.webhook_retry", func(tx *store.Tx) error {
@@ -415,7 +419,7 @@ func (svc *Service) settleWebhook(ctx context.Context, t webhookTarget, end func
 func (svc *Service) expireOldWebhooks(ctx context.Context, subID string, cutoff int64) (int, error) {
 	n := 0
 	err := svc.s.W().TxNamed(ctx, "events.webhook_expire", func(tx *store.Tx) error {
-		x := &webhookExpiry{tx: tx, left: webhookExpiryBatch}
+		x := &webhookExpiry{tx: tx, left: webhookExpiryBatch, metrics: svc.o.Metrics}
 		err := x.expireOld(ctx, subID, cutoff)
 		n = webhookExpiryBatch - x.left
 		return err
@@ -431,6 +435,13 @@ func (m *Manager) sweepWebhooks(ctx context.Context) {
 		m.log.Warn("list waiting webhook events", obs.Err(err))
 		return
 	}
+	var oldest int64
+	for _, b := range backlogs {
+		if b.Oldest > 0 && (oldest == 0 || b.Oldest < oldest) {
+			oldest = b.Oldest
+		}
+	}
+	m.svc.observeWebhooks(ctx, oldest)
 	cutoff := m.svc.o.Clock.Now().Add(-m.svc.webhookBudgets.age).UnixMicro()
 	left := webhookSweepExpiry
 	for _, b := range backlogs {
