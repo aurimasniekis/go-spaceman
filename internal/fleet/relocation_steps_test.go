@@ -285,6 +285,28 @@ func TestRelocationStepTable(t *testing.T) {
 	}
 }
 
+// Draining sends nothing yet and can be cancelled; it goes on after a restart. Finalizing can't be cancelled and finishes.
+func TestRelocationDrainingAndFinalizing(t *testing.T) {
+	for _, recovery := range []string{"retain", "delete"} {
+		d := newRelocDrive(t, recovery, false)
+		d.cancelled(false)
+
+		d = newRelocDrive(t, recovery, false)
+		d.svc.advanceRelocation(d.ctx, "rel_1") // as at central's start
+		if got := d.get().State; got != RelocChecking {
+			t.Fatalf("draining went on to %s", got)
+		}
+		d.until(RelocPreparing)
+		d.exec(`UPDATE relocations SET state = 'finalizing', step_command_id = '' WHERE id = 'rel_1'`)
+		if _, err := d.svc.CancelRelocation(d.ctx, holdActor, "spc_a"); err == nil {
+			t.Fatal("cancelled while finalizing")
+		}
+		d.exec(`UPDATE node_commands SET state = 'accepted' WHERE node_id = 'nod_2'`)
+		d.svc.advanceRelocation(d.ctx, "rel_1")
+		d.finished()
+	}
+}
+
 // With dirty_state refuse, state that is not pushed blocks the check; the retry with export carries it.
 func TestRelocationRefusedThenExported(t *testing.T) {
 	for _, recovery := range []string{"retain", "delete"} {

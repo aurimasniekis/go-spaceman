@@ -1265,6 +1265,44 @@
     `TestNestedWayOutWithoutCommand`, `TestReplacedTrackedFolderIsNotNested`, `TestRelocationExportsSparseCheckouts`,
     `TestRelocationNamesDeletedWorktreeStagedChanges`; `internal/app` `TestRelocationDeleteConfirmsIgnoredRepositories`;
     `internal/fleet` `TestCheckIssuesNamesNestedRepositories`.
+- **Amendment (2026-12-27, security-relevant): what holds at every step.** Two fixes led to it: a retry exports again and
+  removes the files of the earlier export on central first, and a cancel sends the destination a discard whenever a prepare
+  was queued, whatever step a retry went back to. In every cell nothing is lost, nothing is left over, and there is a way
+  on: a retry, a cancel or, for the source folder, another release.
+
+  | Step | Blocked, then retried | Cancelled | Central restarted | Node restarted or reconnected |
+  |---|---|---|---|---|
+  | `draining` | does not block | space stays on its source, paused | goes on when no run is active | goes on when its runs ended |
+  | `checking` | checks again; with `dirty_state = refuse`, unpushed state blocks here and the retry can choose `export` | as above; a discard if an earlier attempt queued a prepare | same command, the report is re-sent | the command is sent again |
+  | `exporting` (only with `export`) | `retain`: exports again; `delete`: checks first, then exports again. The earlier files are removed | as above; central's files are deleted | same command; stored files stay | sent again; a file that starts at offset 0 replaces the earlier one |
+  | `preparing_destination` | `retain`: prepares again from the same check and export; `delete`: checks first. The destination starts its own copy over | the destination stops its prepare, then discards its copy | same command | sent again; the destination starts its own copy over |
+  | `finalizing` | one transaction; it blocks at the check when `delete` was not asked about everything | refused | runs again | does not involve a node |
+  | `done`, source release | a release that failed (`unreachable`) can be asked for again | not possible | same command | sent again until its outcome is reported |
+  | `cancelled` or `failed`, discard | recorded in the audit log; the copy stays and the next prepare puts it aside | – | same command; files left on central are swept at start | sent again until its outcome is reported |
+
+  - **`recovery`** differs only where the source folder is concerned: with `delete` every retry goes back to the check, so
+    that nothing is deleted that the last check did not see. Before `done` neither touches the source folder.
+  - **A discard removes only what this relocation prepared.** Prepare creates the space and memory folders with a marker that
+    holds the relocation's ID; the marker stays until the node gets the space's lease. Without that marker the folder is
+    left alone and named in the audit log (`relocation.destination_discarded`): it is an older one that the prepare, which
+    may never have arrived, would have moved aside. Auto memory is never prepared, so never discarded. What a prepare did
+    move aside stays under `retained/`.
+  - The action is new (`discard_prepared`) because agents before v0.1.34 delete the space's folders on `discard` whatever put
+    them there. They refuse the new one, so their copy stays. Inferring from the prepare's acknowledged result instead was
+    rejected: such an agent deletes the auto memory too, which no prepare wrote. A newer agent treats both actions alike.
+  - A node runs the steps of a space one after the other in the order they arrive, and a discard first stops the prepare of its own
+    relocation. Before this they could run side by side, and the prepare could write the folder again after the discard.
+  - A command that a node accepted was never sent again, so an agent that restarted during a step left the move hanging.
+    Central now makes such commands deliverable when the node connects, until an outcome is reported.
+  - The deletion of a retained copy touches nothing else once the copy is complete (`RETAINED.md` is written last): the
+    space may have come back to that node.
+  - Tested (simulated): `internal/fleet` `TestRelocationStepTable` (check, export and prepare × every event ×
+    `recovery` × `dirty_state`), `TestRelocationDrainingAndFinalizing`, `TestRelocationRefusedThenExported`, `TestRelocationReleaseAfterRestart`,
+    `TestCancelDiscardIsSafeForOldAgents`, `TestSweepRelocationFiles`; `internal/agent`
+    `TestDiscardRemovesOnlyWhatItsRelocationPrepared`, `TestDiscardKeepsOlderFolders`, `TestDiscardStopsItsPrepare`,
+    `TestInterruptedRelocationStepRunsAgain`, `TestReleaseDeleteOfRetainedCopy`; `internal/app` with the fake runner
+    `TestRelocationRetryAfterExport`, `TestRelocationCancelKeepsOlderDestinationFolder`,
+    `TestRelocationResumesAfterCentralRestart`, `TestRelocationResumesAfterNodeRestart`. No real older agent was run.
 
 ### ADR-0038 — Cross-space requests: two-sided grants, destination-owned execution, disclosure on the reply (security-relevant change)
 - **Status:** Accepted, 2026-11-03 (M4-06).

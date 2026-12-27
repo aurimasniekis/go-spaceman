@@ -546,6 +546,8 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   source may be lost.
 - **Retention by timer runs only in `spaceman serve`.** Expired retained folders are deleted by central's relocation timer;
   the source must be connected to delete them. A source that never returns keeps its folder.
+- **An older destination agent keeps a cancelled relocation's copy.** Before v0.1.34 it can't tell that copy from an older
+  folder of the space, so it refuses to discard it. The next move to that node puts the folder aside under `retained/`.
 - **Simulated evidence only.** Two in-process nodes with a fake runner and real Git; no relocation between real machines
   is recorded.
 
