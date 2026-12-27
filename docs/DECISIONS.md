@@ -11150,13 +11150,15 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
 - **Deletion as built (INQ-12):**
   - The period is 30 days, **not a setting**: the node deletes on its own and would have to learn another one.
   - The inquiry's text is removed as before, by central's inquiry loop, also while a restore is not acknowledged.
-  - The daily retention pass deletes central's transcript and recording of an inquiry run that ended 30 days ago,
-    whatever the space keeps. A transcript that a node delivers later goes with the next pass.
+  - The daily retention pass deletes central's transcript and recording of an inquiry run that ended 30 days ago, or
+    whose inquiry did, whatever the space keeps. The second is for a run whose node disappeared: it is `unknown` and never
+    ends. A transcript that a node delivers later goes with the next pass; a late recording chunk is not stored.
   - A node deletes a run's folder, the harness's MCP logs under its `home` included, and the run's recording 30 days
     after they were last written, at its start and hourly. It needs neither central nor its journal for that.
   - Deleting a space queues `inquiry.discard` for each node that ran its inquiries. The command needs no lease and no new
     protocol version: only a node of 1.22 ran an inquiry. The node answers it only when everything is gone: a removal
-    that fails, or a program that did not end, is reported, the folders stay and central sends the command again. A
+    that fails, or a program that did not end, is reported, the folders stay and central sends the command again after a
+    pause that grows from a minute to an hour, and names node, command and runs on the Attention page (`node:read`). A
     node that never connects again deletes by its own period, as long as its agent runs.
   - A space export lists inquiries **without their text** (question, context, `correlation_id`, answer, evidence, scan
     result): an export is open to API tokens and would keep a copy past the period.
