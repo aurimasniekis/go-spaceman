@@ -519,6 +519,15 @@ func (svc *Service) deliverTargetTx(ctx context.Context, tx *store.Tx, r db.Even
 	if err := deliverTx(ctx, tx, r, e, 0, o, outcome, itemID, detail); err != nil {
 		return false, err
 	}
+	// An earlier attempt may have left the event in quarantine; it is delivered now.
+	if n, err := tx.Q.ResolveDeliveredWebhookQuarantine(ctx, db.ResolveDeliveredWebhookQuarantineParams{SubscriptionID: r.ID, EventID: e.ID,
+		Now: sql.NullInt64{Int64: tx.NowMicros(), Valid: true}}); err != nil {
+		return false, err
+	} else if n > 0 {
+		if err := svc.changes.Record(ctx, tx, r.SpaceID, "event_subscription", r.ID, "updated", r.Version); err != nil {
+			return false, err
+		}
+	}
 	if concerned, err := svc.waitsConcerned(ctx, tx, observation(r, bound, e, o, outcome, itemID)); err != nil || concerned {
 		return false, err
 	}

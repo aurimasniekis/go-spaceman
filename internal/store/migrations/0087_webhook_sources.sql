@@ -26,6 +26,8 @@ CREATE TABLE webhook_sources (
   -- JSON lists; empty: no restriction.
   allowed_projects_json  TEXT NOT NULL DEFAULT '[]',
   allowed_addresses_json TEXT NOT NULL DEFAULT '[]',
+  -- Why SpaceMan itself disabled the source, such as a restore; empty: it did not. Enabling the source clears it.
+  disabled_reason        TEXT NOT NULL DEFAULT '',
   -- The last verified event; NULL while the source waits for its first one.
   last_event_at          INTEGER,
   -- The size of the stored bodies of its messages, kept by the triggers below: the total over all sources has a limit.

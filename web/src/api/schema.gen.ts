@@ -4990,7 +4990,7 @@ export interface paths {
         };
         /**
          * Restore notice
-         * @description Whether this installation was restored from a backup, what the restore paused, stopped, reset and revoked, and how many of the spaces it paused are still paused.
+         * @description Whether this installation was restored from a backup, what the restore paused, stopped, reset and revoked, and how many of the spaces it paused are still paused. It also counts the webhook sources it disabled, which stay off until enabled.
          */
         get: operations["get-restore-state"];
         put?: never;
@@ -6518,6 +6518,8 @@ export interface components {
             runs_unknown: number;
             /** Format: int64 */
             subscriptions_reset: number;
+            /** Format: int64 */
+            webhook_sources_disabled: number;
         };
         BackupStaleMemory: {
             detail?: string;
@@ -7586,6 +7588,7 @@ export interface components {
             allowed_projects?: string[];
             /** @enum {string} */
             auth_mode?: "signing" | "secret_token";
+            disabled_reason?: string;
             enabled: boolean;
             gitlab_url: string;
             grants?: components["schemas"]["EventsSpaceWebhookGrant"][];
@@ -7735,7 +7738,7 @@ export interface components {
             event: string;
             /**
              * Format: int64
-             * @description Subscriptions for which it expired unhandled
+             * @description Subscriptions for which it expired unhandled: over a budget, older than 7 days or dropped from quarantine over a limit
              */
             expired: number;
             id: string;
@@ -7782,6 +7785,7 @@ export interface components {
             auth_mode: "signing" | "secret_token";
             /** Format: date-time */
             created_at: string;
+            disabled_reason?: string;
             enabled: boolean;
             gitlab_url: string;
             hook_id?: string;
@@ -7807,7 +7811,7 @@ export interface components {
             access: boolean;
             /**
              * Format: int64
-             * @description Events that expired unprocessed (over a budget or older than 7 days), as far as their records are kept
+             * @description Events that expired unprocessed (over a budget, older than 7 days or dropped from quarantine over a limit), as far as their records are kept
              */
             expired: number;
             /** Format: date-time */

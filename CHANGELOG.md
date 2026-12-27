@@ -21,7 +21,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   entries of webhook subscriptions (30 days; 100 and 16 MiB per subscription, 1,000 and 64 MiB per space), and once a day
   repairs wrong running totals. New `spaceman_webhook_*` metrics, among them events lost to a budget and silent sources,
   and an operator guide. A restore no longer resets webhook subscriptions, and disables every webhook source until an
-  installation administrator has enabled it again. Old delivery history is now deleted in batches. Partly written attachment uploads that a stop
+  installation administrator has enabled it again. A space sees that reason, and the restore notice counts the sources. Old delivery history is now deleted in batches. Partly written attachment uploads that a stop
   of central left behind are removed after a day.
 - **Attached images open large.** Clicking an image, in an attachment list or in a text, opens it in a viewer: fitted to
   the window or at actual size with scrolling, with previous and next, **Open in new tab** and **Download**. Until now

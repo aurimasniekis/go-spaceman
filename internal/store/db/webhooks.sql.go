@@ -494,7 +494,7 @@ func (q *Queries) GetWebhookEndpoint(ctx context.Context, hookID string) (GetWeb
 
 const getWebhookSource = `-- name: GetWebhookSource :one
 SELECT c.id, c.name, c.kind, c.url, c.enabled, c.space_id, c.version, c.created_at, c.created_by, c.updated_at, w.hook_id, w.source_key, w.auth_mode,
-  w.secret_set_at, w.previous_secret_until, w.allowed_projects_json, w.allowed_addresses_json, w.last_event_at, c.ca_pem AS disabled_reason
+  w.secret_set_at, w.previous_secret_until, w.allowed_projects_json, w.allowed_addresses_json, w.last_event_at, w.disabled_reason
 FROM event_connections c JOIN webhook_sources w ON w.connection_id = c.id WHERE c.id = ?
 `
 
@@ -520,8 +520,7 @@ type GetWebhookSourceRow struct {
 	DisabledReason       string
 }
 
-// The reads of a source leave its sealed secrets out; only GetWebhookSourceSecrets returns them. A webhook connection has no
-// CA: its ca_pem holds why SpaceMan disabled it (empty: it did not).
+// The reads of a source leave its sealed secrets out; only GetWebhookSourceSecrets returns them.
 func (q *Queries) GetWebhookSource(ctx context.Context, id string) (GetWebhookSourceRow, error) {
 	row := q.db.QueryRowContext(ctx, getWebhookSource, id)
 	var i GetWebhookSourceRow
@@ -582,6 +581,22 @@ func (q *Queries) GetWebhookStoredBytes(ctx context.Context) (int64, error) {
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const getWebhookTargetState = `-- name: GetWebhookTargetState :one
+SELECT state FROM webhook_delivery_targets WHERE delivery_id = ? AND subscription_id = ?
+`
+
+type GetWebhookTargetStateParams struct {
+	DeliveryID     string
+	SubscriptionID string
+}
+
+func (q *Queries) GetWebhookTargetState(ctx context.Context, arg GetWebhookTargetStateParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, getWebhookTargetState, arg.DeliveryID, arg.SubscriptionID)
+	var state string
+	err := row.Scan(&state)
+	return state, err
 }
 
 const insertWebhookConnection = `-- name: InsertWebhookConnection :exec
@@ -1309,7 +1324,7 @@ func (q *Queries) ListWebhookGrantsOfSpace(ctx context.Context, arg ListWebhookG
 
 const listWebhookSources = `-- name: ListWebhookSources :many
 SELECT c.id, c.name, c.kind, c.url, c.enabled, c.space_id, c.version, c.created_at, c.created_by, c.updated_at, w.hook_id, w.source_key, w.auth_mode,
-  w.secret_set_at, w.previous_secret_until, w.allowed_projects_json, w.allowed_addresses_json, w.last_event_at, c.ca_pem AS disabled_reason
+  w.secret_set_at, w.previous_secret_until, w.allowed_projects_json, w.allowed_addresses_json, w.last_event_at, w.disabled_reason
 FROM event_connections c JOIN webhook_sources w ON w.connection_id = c.id ORDER BY c.name
 `
 
@@ -1380,7 +1395,7 @@ func (q *Queries) ListWebhookSources(ctx context.Context) ([]ListWebhookSourcesR
 
 const listWebhookSourcesOfSpace = `-- name: ListWebhookSourcesOfSpace :many
 SELECT c.id, c.name, c.kind, c.url, c.enabled, c.space_id, c.version, c.created_at, c.created_by, c.updated_at, w.hook_id, w.source_key, w.auth_mode,
-  w.secret_set_at, w.previous_secret_until, w.allowed_projects_json, w.allowed_addresses_json, w.last_event_at, c.ca_pem AS disabled_reason
+  w.secret_set_at, w.previous_secret_until, w.allowed_projects_json, w.allowed_addresses_json, w.last_event_at, w.disabled_reason
 FROM event_connections c JOIN webhook_sources w ON w.connection_id = c.id WHERE c.space_id = ? ORDER BY c.name
 `
 
@@ -1694,6 +1709,27 @@ func (q *Queries) ReplaceWebhookSecret(ctx context.Context, arg ReplaceWebhookSe
 	return result.RowsAffected()
 }
 
+const resolveDeliveredWebhookQuarantine = `-- name: ResolveDeliveredWebhookQuarantine :execrows
+UPDATE event_quarantine SET status = 'reprocessed', resolved_at = ?1, resolved_by = 'system'
+WHERE subscription_id = ?2 AND event_id = ?3 AND status = 'open'
+`
+
+type ResolveDeliveredWebhookQuarantineParams struct {
+	Now            sql.NullInt64
+	SubscriptionID string
+	EventID        string
+}
+
+// A webhook event that is delivered closes what an earlier attempt left open in quarantine, such as when a stop fell
+// between the two.
+func (q *Queries) ResolveDeliveredWebhookQuarantine(ctx context.Context, arg ResolveDeliveredWebhookQuarantineParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, resolveDeliveredWebhookQuarantine, arg.Now, arg.SubscriptionID, arg.EventID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const restoreWebhookDeliveryBody = `-- name: RestoreWebhookDeliveryBody :execrows
 UPDATE webhook_deliveries SET subject = ?1, event = ?2, action = ?3,
   confidential = ?4, body_bytes = ?5, body = ?6
@@ -1803,19 +1839,18 @@ func (q *Queries) TouchWebhookSource(ctx context.Context, arg TouchWebhookSource
 }
 
 const updateWebhookConnection = `-- name: UpdateWebhookConnection :execrows
-UPDATE event_connections SET name = ?1, url = ?2, enabled = ?3, ca_pem = ?4,
-  version = version + 1, updated_at = ?5
-WHERE id = ?6 AND version = ?7 AND kind = 'gitlab_webhook'
+UPDATE event_connections SET name = ?1, url = ?2, enabled = ?3,
+  version = version + 1, updated_at = ?4
+WHERE id = ?5 AND version = ?6 AND kind = 'gitlab_webhook'
 `
 
 type UpdateWebhookConnectionParams struct {
-	Name           string
-	Url            string
-	Enabled        int64
-	DisabledReason string
-	Now            int64
-	ID             string
-	Version        int64
+	Name    string
+	Url     string
+	Enabled int64
+	Now     int64
+	ID      string
+	Version int64
 }
 
 // Every change of a source goes through this version check first, in the same transaction as the change of its details.
@@ -1824,7 +1859,6 @@ func (q *Queries) UpdateWebhookConnection(ctx context.Context, arg UpdateWebhook
 		arg.Name,
 		arg.Url,
 		arg.Enabled,
-		arg.DisabledReason,
 		arg.Now,
 		arg.ID,
 		arg.Version,
@@ -1836,18 +1870,25 @@ func (q *Queries) UpdateWebhookConnection(ctx context.Context, arg UpdateWebhook
 }
 
 const updateWebhookSourceLists = `-- name: UpdateWebhookSourceLists :execrows
-UPDATE webhook_sources SET allowed_projects_json = ?1, allowed_addresses_json = ?2
-WHERE connection_id = ?3
+UPDATE webhook_sources SET allowed_projects_json = ?1, allowed_addresses_json = ?2,
+  disabled_reason = ?3
+WHERE connection_id = ?4
 `
 
 type UpdateWebhookSourceListsParams struct {
 	AllowedProjectsJson  string
 	AllowedAddressesJson string
+	DisabledReason       string
 	ConnectionID         string
 }
 
 func (q *Queries) UpdateWebhookSourceLists(ctx context.Context, arg UpdateWebhookSourceListsParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, updateWebhookSourceLists, arg.AllowedProjectsJson, arg.AllowedAddressesJson, arg.ConnectionID)
+	result, err := q.db.ExecContext(ctx, updateWebhookSourceLists,
+		arg.AllowedProjectsJson,
+		arg.AllowedAddressesJson,
+		arg.DisabledReason,
+		arg.ConnectionID,
+	)
 	if err != nil {
 		return 0, err
 	}

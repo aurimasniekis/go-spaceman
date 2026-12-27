@@ -275,7 +275,8 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 	if rs := c.Restored; rs != nil {
 		log.Warn("restored from a backup: every space is paused and execution authority was renewed; resume spaces explicitly",
 			slog.String("backup.id", rs.BackupID), slog.Int("spaces_paused", len(rs.PausedSpaces)), slog.Int64("runs_unknown", rs.RunsUnknown),
-			slog.Int64("subscriptions_reset", rs.SubscriptionsReset), slog.Int64("approvals_revoked", rs.ApprovalsRevoked))
+			slog.Int64("subscriptions_reset", rs.SubscriptionsReset), slog.Int64("webhook_sources_disabled", rs.WebhookSourcesDisabled),
+			slog.Int64("approvals_revoked", rs.ApprovalsRevoked))
 	}
 	c.Auth = auth.New(st, c.Keyring, c.Audit, c.Bus, c.Authz, auth.Options{
 		PasswordMinBytes: cfg.Auth.PasswordMinLength, SessionIdle: cfg.Auth.SessionIdle.D(), SessionAbsolute: cfg.Auth.SessionAbsolute.D(),

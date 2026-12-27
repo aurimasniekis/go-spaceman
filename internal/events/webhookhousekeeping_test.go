@@ -237,6 +237,7 @@ func TestWebhookAfterRestore(t *testing.T) {
 	f := newWebhookFx(t)
 	src := f.source("shared", "")
 	f.grant(src, "spc_a", "team/")
+	own := f.source("own-b", "spc_a")
 	subs := []*Subscription{f.mustSub("spc_a", "defer", src), f.mustSub("spc_a", "stop", src), f.mustSub("spc_a", "wake", src)}
 	f.exec("UPDATE event_subscriptions SET while_paused = name WHERE name IN ('stop', 'wake')")
 	// A subscription with an entry in quarantine from before the backup.
@@ -265,7 +266,7 @@ func TestWebhookAfterRestore(t *testing.T) {
 	}))
 	rs, err := backup.ApplyPendingRestore(f.ctx, f.s, audit.NewWriter(f.svc.kr), changefeed.New(nil))
 	must(t, err)
-	if rs == nil || rs.SubscriptionsReset != 0 {
+	if rs == nil || rs.SubscriptionsReset != 0 || rs.WebhookSourcesDisabled != 2 {
 		t.Fatalf("restore state %+v", rs)
 	}
 	if n := f.count("SELECT sum(cursor_generation) FROM event_subscriptions"); n != generation {
@@ -275,6 +276,14 @@ func TestWebhookAfterRestore(t *testing.T) {
 	must(t, err)
 	if restored.Enabled || restored.DisabledReason != backup.RestoredSourceReason || restored.Version == src.Version {
 		t.Fatalf("source after the restore %+v", restored)
+	}
+	// A space's own source goes off too, and the space reads why, of it and of an installation source.
+	for _, id := range []string{own.ID, src.ID} {
+		seen, err := f.svc.WebhookSourceForSpace(f.ctx, "spc_a", id)
+		must(t, err)
+		if seen.Enabled || seen.DisabledReason != backup.RestoredSourceReason {
+			t.Fatalf("the space sees %+v", seen)
+		}
 	}
 	// The spaces are paused by the restore; "wake" and "defer" would take events in a paused space.
 	stop = f.deliver()
@@ -377,6 +386,9 @@ func TestWebhookQuarantineDropsThatLoseNothing(t *testing.T) {
 	entry("m1", "open", time.Now())
 	_, err := f.svc.trimWebhookQuarantine(f.ctx, "spc_a")
 	must(t, err)
+	if f.count("SELECT count(*) FROM webhook_deliveries WHERE message_id = 'm1' AND body IS NOT NULL") != 0 {
+		t.Fatal("the body of the dropped event stays although nobody waits for it")
+	}
 	must(t, f.s.W().TxNamed(f.ctx, "test.finish", func(tx *store.Tx) error {
 		var id string
 		if err := tx.SQL.QueryRowContext(f.ctx, "SELECT id FROM webhook_deliveries WHERE message_id = 'm1'").Scan(&id); err != nil {

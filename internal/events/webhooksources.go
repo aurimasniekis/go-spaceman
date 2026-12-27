@@ -448,7 +448,7 @@ func (svc *Service) changeWebhookSource(ctx context.Context, txName, id string, 
 		if cur.Version != version {
 			return errWebhookVersion(version)
 		}
-		conn := db.UpdateWebhookConnectionParams{Name: cur.Name, Url: cur.Url, Enabled: cur.Enabled, DisabledReason: cur.DisabledReason,
+		conn := db.UpdateWebhookConnectionParams{Name: cur.Name, Url: cur.Url, Enabled: cur.Enabled,
 			Now: tx.NowMicros(), ID: id, Version: version}
 		apply, err := change(cur, &conn)
 		if err != nil {
@@ -483,14 +483,15 @@ func (svc *Service) UpdateWebhookSource(ctx context.Context, actor audit.Actor, 
 		return nil, err
 	}
 	err := svc.changeWebhookSource(ctx, "events.webhook_update", id, version,
-		func(_ db.GetWebhookSourceRow, conn *db.UpdateWebhookConnectionParams) (func(*store.Tx) error, error) {
+		func(cur db.GetWebhookSourceRow, conn *db.UpdateWebhookConnectionParams) (func(*store.Tx) error, error) {
 			conn.Name, conn.Url, conn.Enabled = in.Name, in.GitLabURL, b2i(in.Enabled)
+			reason := cur.DisabledReason
 			if in.Enabled {
-				conn.DisabledReason = "" // the administrator has reviewed it
+				reason = "" // the administrator has reviewed it
 			}
 			return func(tx *store.Tx) error {
 				if _, err := tx.Q.UpdateWebhookSourceLists(ctx, db.UpdateWebhookSourceListsParams{ConnectionID: id,
-					AllowedProjectsJson: mustJSON(projects), AllowedAddressesJson: mustJSON(addresses)}); err != nil {
+					AllowedProjectsJson: mustJSON(projects), AllowedAddressesJson: mustJSON(addresses), DisabledReason: reason}); err != nil {
 					return err
 				}
 				_, err := svc.audit.Append(ctx, tx, webhookAudit(actor, "webhook_source.updated", id, map[string]any{"name": in.Name,

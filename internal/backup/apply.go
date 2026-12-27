@@ -48,6 +48,8 @@ type RestoreState struct {
 	RunCredentialsRevoked int64 `json:"run_credentials_revoked"`
 	// SubscriptionsReset replay from their oldest stored delivery (or their creation) on the next start.
 	SubscriptionsReset int64 `json:"subscriptions_reset"`
+	// WebhookSourcesDisabled take and deliver nothing until an installation administrator enables each again.
+	WebhookSourcesDisabled int64 `json:"webhook_sources_disabled"`
 	// ApprovalsRevoked were approved with uses left; their uses after the backup are unknown.
 	ApprovalsRevoked int64 `json:"approvals_revoked"`
 	// PendingApprovals stay pending with their human actions; approver and expiry are checked again before any use.
@@ -101,7 +103,7 @@ func ApplyPendingRestore(ctx context.Context, st *store.Store, aw *audit.Writer,
 		if rs.PausedSpaces, err = activeSpaces(ctx, tx); err != nil {
 			return err
 		}
-		var ignored, webhooksDisabled int64
+		var ignored int64
 		// Each statement's affected rows go to its counter, in order, within the one transaction.
 		for _, st := range []struct {
 			n    *int64
@@ -130,10 +132,10 @@ func ApplyPendingRestore(ctx context.Context, st *store.Store, aw *audit.Writer,
 				replay = 0, cursor_generation = cursor_generation + 1, version = version + 1, updated_at = ?
 				WHERE connection_id NOT IN (SELECT id FROM event_connections WHERE kind = 'gitlab_webhook')`, []any{now}},
 			// A restore brings back grants revoked, secrets dropped and lists changed since the backup, so no webhook source
-			// takes or delivers anything until an installation administrator has reviewed and enabled it (ADR-0129). For a
-			// webhook source ca_pem, which only Pulse uses otherwise, holds why it is disabled.
-			{&webhooksDisabled, `UPDATE event_connections SET enabled = 0, ca_pem = ?, version = version + 1, updated_at = ?
-				WHERE kind = 'gitlab_webhook'`, []any{RestoredSourceReason, now}},
+			// takes or delivers anything until an installation administrator has reviewed and enabled it (ADR-0129).
+			{&rs.WebhookSourcesDisabled, `UPDATE event_connections SET enabled = 0, version = version + 1, updated_at = ?
+				WHERE kind = 'gitlab_webhook'`, []any{now}},
+			{&ignored, `UPDATE webhook_sources SET disabled_reason = ?`, []any{RestoredSourceReason}},
 			{&rs.ApprovalsRevoked, `UPDATE approvals SET state = 'revoked', state_reason = ?, updated_at = ? WHERE state = 'approved' AND uses_left > 0`,
 				[]any{"restored from a backup: uses after the backup are unknown; request the approval again", now}},
 			{&ignored, `UPDATE backups SET state = CASE WHEN id = ? THEN 'succeeded' ELSE 'interrupted' END, finished_at = coalesce(finished_at, ?),
@@ -170,7 +172,7 @@ func ApplyPendingRestore(ctx context.Context, st *store.Store, aw *audit.Writer,
 				"spaces_paused": len(rs.PausedSpaces), "leases_renewed": rs.LeasesRenewed, "generation_step": LeaseGenerationStep,
 				"runs_unknown": rs.RunsUnknown, "commands_cancelled": rs.CommandsCancelled, "run_credentials_revoked": rs.RunCredentialsRevoked,
 				"subscriptions_reset":      rs.SubscriptionsReset,
-				"webhook_sources_disabled": webhooksDisabled, "approvals_revoked": rs.ApprovalsRevoked, "pending_approvals": rs.PendingApprovals,
+				"webhook_sources_disabled": rs.WebhookSourcesDisabled, "approvals_revoked": rs.ApprovalsRevoked, "pending_approvals": rs.PendingApprovals,
 				"open_human_actions": rs.OpenHumanActions, "outbox_pending": rs.OutboxPending}})
 		return err
 	})

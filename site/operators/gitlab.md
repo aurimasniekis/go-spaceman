@@ -143,7 +143,7 @@ An **open** quarantine entry dropped over a limit was never delivered. Its event
 
 Sources, their sealed secrets, grants and waiting events are in [backups](/operators/backup). A restore brings them back as
 they were when the backup was made, so it **disables every webhook source**, with the reason `restored from a backup`
-(`disabled_reason` in `spaceman event webhook get`). Until an installation administrator enables a source, nothing of it is
+(`disabled_reason` in `spaceman event webhook get`, which a space that may use the source can read too). Until an installation administrator enables a source, nothing of it is
 delivered: not the waiting events, whatever a subscription's `while_paused` says, not a reprocessed quarantine entry, and
 new requests are refused.
 

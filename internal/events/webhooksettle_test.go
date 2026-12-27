@@ -162,7 +162,7 @@ func testWebhookTargetWaits(t *testing.T, observer func(WaitObserver) WaitObserv
 }
 
 // A failure after the commit that ended the target, here of reading the new item back, leaves nothing to retry, so the
-// subscription's state shows no error, also not one of an earlier attempt.
+// subscription's state shows no error, also not one of an earlier attempt, and the event counts as delivered.
 func TestWebhookFailureAfterTheTargetEnded(t *testing.T) {
 	var f *fx
 	var unreadable atomic.Bool
@@ -190,8 +190,64 @@ func TestWebhookFailureAfterTheTargetEnded(t *testing.T) {
 	f.svc.webhookWakers.wake(a.ID)
 	f.settled(a)
 	eventually(t, "the error cleared", func() bool { _, last := f.state(a); return last == "" })
-	if out := logged.String(); !strings.Contains(out, "failed after it was settled") {
+	if out := logged.String(); !strings.Contains(out, "failed after it was delivered") {
 		t.Fatalf("log: %s", out)
 	}
 	f.wantTargets("m1", "a:done")
+	eventually(t, "counted", func() bool { return f.metric(webhookOutcomes, "delivered") == 1 })
+	if n := f.metric(webhookOutcomes, "retried"); n != 1 {
+		t.Fatalf("%v retried", n)
+	}
+}
+
+const webhookOutcomes = "spaceman_webhook_deliveries_total"
+
+// An event that is given up while it is handled and then fails was not delivered: the state keeps the error of the event
+// that still waits for its retry, and nothing is counted as retried.
+func TestWebhookFailureAfterTheTargetExpired(t *testing.T) {
+	f := newWebhookFx(t)
+	var logged syncBuffer
+	f.svc.o.Log = slog.New(slog.NewTextHandler(&logged, nil))
+	src := f.source("own", "spc_a")
+	a := f.mustSub("spc_a", "a", src)
+	var expire atomic.Bool
+	f.onWrite(attachments.Options{}, func() {
+		if expire.CompareAndSwap(true, false) {
+			f.exec(`UPDATE webhook_delivery_targets SET state = 'expired', finished_at = 1
+				WHERE delivery_id = (SELECT id FROM webhook_deliveries WHERE message_id = 'm2')`)
+		}
+	})
+	f.exec("CREATE TRIGGER t_fail BEFORE INSERT ON event_deliveries BEGIN SELECT RAISE(ABORT, 'broken'); END")
+	f.accept(src, headerID("m1"), gitlabEvent(t, src, "team/app", 1, "one"))
+	f.deliver()
+	f.failedOnce(a)
+	eventually(t, "the error shown", func() bool { _, last := f.state(a); return last == webhookFailedState })
+	expire.Store(true)
+	f.accept(src, headerID("m2"), gitlabEvent(t, src, "team/app", 2, "two"))
+	eventually(t, "the second failure", func() bool { return strings.Contains(logged.String(), "failed after it was given up") })
+	if _, last := f.state(a); last != webhookFailedState {
+		t.Fatalf("last error %q", last)
+	}
+	if n := f.metric(webhookOutcomes, "retried"); n != 1 {
+		t.Fatalf("%v retried", n)
+	}
+	f.wantTargets("m2", "a:expired")
+}
+
+// An entry that an earlier attempt left open, as after a stop between it and the end of the target, is closed when the
+// event is delivered.
+func TestWebhookDeliveryClosesTheOpenEntry(t *testing.T) {
+	f := newWebhookFx(t)
+	src := f.source("own", "spc_a")
+	a := f.mustSub("spc_a", "a", src)
+	f.accept(src, headerID("m1"), gitlabEvent(t, src, "team/app", 1, "one"))
+	f.exec(`INSERT INTO event_quarantine (id, subscription_id, event_id, subject, type, source, event_time, content_type, payload, error, created_at)
+		SELECT 'evq_left', ?1, id, subject, 't', 'x', 0, 'application/json', x'7b7d', 'e', 1 FROM webhook_deliveries`, a.ID)
+	f.deliver()
+	f.settled(a)
+	q, err := f.svc.Quarantine(f.ctx, "spc_a", a.ID, "")
+	must(t, err)
+	if len(q) != 1 || q[0].Status != "reprocessed" || len(f.items("spc_a")) != 1 {
+		t.Fatalf("quarantine %s", mustJSON(q))
+	}
 }

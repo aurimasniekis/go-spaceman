@@ -10688,11 +10688,15 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
     with `while_paused` `defer` or `wake` takes events in a paused space. So the restore disables every webhook source with the
     reason `restored from a backup` (`disabled_reason`), and nothing restored is delivered before an installation
     administrator has reviewed and enabled it: no waiting event, no new request, no reprocessed quarantine entry. Enabling
-    clears the reason. No migration: for a webhook connection the otherwise unused `event_connections.ca_pem` holds the
-    reason. Rejected: only documenting the review, which would deliver under a revoked grant before anyone could act.
+    clears the reason. The reason is a column of its own, `webhook_sources.disabled_reason`, added to migration 0087
+    itself, which no release or deployment had run: a development database that ran the earlier 0087 has to be recreated.
+    A space reads the reason of a source it may use, and the restore notice counts the sources disabled. Rejected: only
+    documenting the review, which would deliver under a revoked grant before anyone could act; and keeping the reason in
+    the unused `ca_pem` of the connection, which every query of Pulse connections had to filter out.
   - **Quarantine limits lose nothing silently.** An open entry dropped over a limit expires its target in the same
     transaction (detail `quarantine_limit`), so a resend is handled again; it is counted in
-    `spaceman_webhook_events_expired_total` and logged.
+    `spaceman_webhook_events_expired_total` and logged. An open entry that an earlier attempt left behind is closed
+    (`reprocessed`) when the same event is delivered.
 - **GL-T10 (real check).** Also record what GitLab's UI does with a signing token (decision 5), and which deliveries it
   logs.
 - **GL-T11 (waits).** `internal/eventwaits`, `internal/agenttools`; the migration and keys of decisions 10 and 13.
