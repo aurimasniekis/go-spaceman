@@ -10557,7 +10557,7 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
     (`ix_webhook_targets_space`, only with `state = 'waiting'` written in the query). For a source,
     `GetLargestWebhookBacklogOfSource` names the subscription to take them from.
   - **Built 2026-12-27** (`internal/events/webhookdelivery.go`; the checks in `process`, `ingest.go`). What the decisions left open:
-    - One worker per running subscription takes its oldest due event, one at a time; at most 8 events are handled at once over
+    - One worker per running subscription takes its oldest due event, one at a time; at most 4 events are handled at once over
       all subscriptions. `AcceptWebhook` wakes the workers after its commit. A worker reads the database when it starts, and
       each round of the connection manager wakes those with something waiting, so a restart or a lost wake-up strands nothing.
     - `Process` and `processWebhook` share one path. A webhook event is given in its stored form and is opened, for every
@@ -10584,6 +10584,21 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
       attachment garbage collection removes it once it is over an hour old.
     - An event the inbox refuses as invalid (for example a correlation key over 256 bytes) would be refused again, so it goes
       to quarantine at once, whichever validation refused it. Other failures are retried. A Pulse event is handled as before.
+    - **One transaction per delivery** (2026-12-27). The transaction that makes the item also records the delivery and ends
+      the target (`inbox.CreateInput.Then`), so these three commit together or not at all; a filtered event's delivery and
+      target end commit together too. While an open event wait of the space is still to hear of the event, the target stays
+      waiting until the wait has, as before, so a failure or a stop in between has the event handled again. An item that
+      existed already, a quarantined or refused event and the Pulse path are recorded as before.
+    - **Delivery rate.** Measured with one event for 200 subscriptions in 100 spaces, no open event waits, on a shared
+      10-CPU machine at load 12 to 14, so compare the numbers with each other. With 8 events handled at once, three commits
+      per target delivered 32 to 34 targets a second with 4 kB events (22 to 29 with 753 kB) and one commit 70 to 88 (53 to
+      59). With 4, one commit delivers 71 to 83 (49 to 51), so such an event takes about 3 s with small events. The rate is
+      bounded by commits of the single writer, so it depends on the disk and the load. Another write meanwhile waits for the
+      webhook transactions queued before it: on average 39 to 42 ms with 4 slots and 4 kB events (65 to 113 ms with 8), and
+      55 to 81 ms with 753 kB (90 to 138 ms with 8).
+    - **4 slots** (2026-12-27, before 8): that wait is about 40% shorter or better, for no measurable loss with small events
+      and about 10% with large ones. 2 slots shorten it further but cost 15 to 20%. Slow payload storage, where more slots
+      help, was not measured.
     - Residual: an event filtered out or quarantined is recorded after the first check only, so a revocation in between can
       leave that history or quarantine entry (which every read filters). What a space received while it had the grant stays
       in its inbox.

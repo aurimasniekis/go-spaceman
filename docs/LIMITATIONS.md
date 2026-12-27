@@ -25,8 +25,10 @@
   core NATS subscriptions; a plain NATS server without Pulse-issued credentials cannot be connected. Direct GitHub
   webhooks are not implemented (SM-EVT-019).
 - **GitLab webhooks are untried and unfinished.** Sources, the endpoint, delivery, the API and the CLI are built (ADR-0129,
-  SM-EVT-021…028), but nothing has been tried against a live GitLab, and there is no UI, no waits, and no cleanup of old
-  delivery rows yet. There are gaps by design: an event sent while SpaceMan is unreachable is lost unless a
+  SM-EVT-021…028), but nothing has been tried against a live GitLab, and there is no UI and no waits yet. Delivery writes
+  one item at a time: one event for 200 subscriptions took about 3 s on a loaded development machine (71 to 83 items a
+  second with small events, 49 to 51 with events of 753 kB), and other writes waited on average 39 to 81 ms each meanwhile
+  (ADR-0129). There are gaps by design: an event sent while SpaceMan is unreachable is lost unless a
   person resends it from GitLab, which keeps a limited history and may be set not to log deliveries; and a push of more
   branches or tags than GitLab's limit (3 by default) sends no webhook. Also: GitLab 19.7 and later does
   not log successful deliveries of a new webhook unless that is turned on, so an event something else answered with success
