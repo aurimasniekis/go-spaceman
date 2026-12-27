@@ -3098,6 +3098,12 @@
   `ci.yaml` job (`make test-store`, `scripts/store-tests.sh`) runs every package whose tests use `storetest` and is not
   on that list, without the race detector, at 1 s and strict; the list is computed. The release gate has no such job:
   there these packages run only under `-race`, at 3 s, and the 1 s check is `ci`'s on `main`.
+- **Update, 2026-12-27, coverage job at 3 s (not security-relevant):** the hosted coverage job failed on a slow runner
+  with a 1.1 s write-transaction hold in `internal/approvals` (`TestRequire`) against its 1 s limit. `ci.yaml`'s
+  coverage job now sets `SM_TEST_TX_MAX=3s`, like the race jobs; this supersedes "the coverage floor stays at 1 s"
+  above for `ci`. `internal/approvals` is on the floor's list, so `scripts/store-tests.sh` now runs it explicitly at
+  1 s and strict, and the store-tests job keeps that check. The release gate's coverage step stays at 1 s. Local limits
+  don't change.
 
 ### ADR-0063 — SpaceMan admin MCP: SpaceMan's own API as an MCP server for a space's runs, through a secretless internal token (security-relevant change)
 - **Status:** **Accepted**, 2026-11-08 (proposed 2026-11-07). The operator's decisions are recorded with the design;

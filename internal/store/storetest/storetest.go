@@ -18,15 +18,16 @@ import (
 // MaxTxDuration is the longest a write transaction may hold the write lock in tests (Hallpass HP-DB-004). Time spent
 // waiting for the writer and SQLITE_BUSY retries does not count (ADR-0070).
 // SM_TEST_TX_MAX overrides it for slow runners, and every bound stretches on an oversubscribed machine (effectiveMax); without the race detector the default matches the requirement. On
-// GitHub's hosted runners CI's coverage and store-tests jobs use 1s, its race steps 3s, its login-timing job 500ms and its
-// fuzz job 250ms (ADR-0062).
+// GitHub's hosted runners CI's race steps and coverage job use 3s, its store-tests job 1s, its login-timing job 500ms and
+// its fuzz job 250ms (ADR-0062).
 //
 // A binary built with the race detector defaults to RaceMaxTxDuration instead: the detector slows the pure-Go SQLite
 // several-fold, so a legitimate transaction (purging a space cascades over about forty child tables) takes 60-300 ms
 // on a loaded machine while it takes tens of ms without it. scripts/race.sh and `make check` already relax the guard
 // this way; the default makes a bare `go test -race` agree with them. The 100 ms requirement stays enforced by the
 // non-race runs: `make test`, `make coverage` and bare `go test`. `make check-fast` sets SM_TEST_TX_MAX=500ms, and
-// hosted CI uses 3s under the race detector and 1s, 500ms or 250ms without it (ADR-0062).
+// hosted CI uses 3s under the race detector and in the coverage job, 1s in the store-tests job, and 500ms or 250ms in
+// the login-timing and fuzz jobs (ADR-0062).
 var MaxTxDuration = func() time.Duration {
 	if v, err := time.ParseDuration(os.Getenv("SM_TEST_TX_MAX")); err == nil && v > 0 {
 		return v

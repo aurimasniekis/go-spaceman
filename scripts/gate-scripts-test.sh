@@ -271,8 +271,9 @@ users=$(cd "$root" && grep -rl --include='*_test.go' '"github.com/aurimasniekis/
   { xargs grep -L '^//go:build' || true; } | xargs -n1 dirname | sort -u) # grep -L's status says nothing here
 covered=$( (cd "$root" && ./scripts/coverage-floor.sh --list; tr ' ' '\n' <"$FAKE_GO_ARGS/store" | sed -n 's|^\./||p') | sort -u) || true
 missing=$(comm -23 <(printf '%s\n' "$users") <(printf '%s\n' "$covered")) || true
-if (( rc == 0 )) && [[ -n "$users" && -z "$missing" ]] && ! grep -q -- ' -race' "$FAKE_GO_ARGS/store"; then
-  ok "store-tests.sh: every store-backed package outside the coverage floor, without -race"
+if (( rc == 0 )) && [[ -n "$users" && -z "$missing" ]] && ! grep -q -- ' -race' "$FAKE_GO_ARGS/store" &&
+  grep -q -- ' ./internal/approvals\b' "$FAKE_GO_ARGS/store"; then
+  ok "store-tests.sh: every store-backed package outside the coverage floor, and internal/approvals, without -race"
 else
   bad "store-tests.sh: exit $rc, not tested: ${missing//$'\n'/ }: $out"
 fi

@@ -32,11 +32,11 @@ the value of `SM_TEST_TX_MAX`. Time spent waiting for the writer and retrying a 
 (ADR-0070). A test binary built with the race detector defaults to 500 ms instead, as `make race` already
 sets, because the detector slows SQLite several-fold. Without the race detector, the 100 ms limit applies to
 `make test`, `make coverage` and a bare `go test`; `make check-fast` sets `SM_TEST_TX_MAX=500ms`. GitHub's hosted
-runners are slower, so the coverage steps in `ci` and `release` and `ci`'s store-tests job use 1 s, the race steps 3 s,
-the login-timing jobs in `ci` and `release` 500 ms (their store setup holds the lock longer than the timing check needs),
+runners are slower, so the race steps and the coverage step in `ci` use 3 s, `ci`'s store-tests job and the
+coverage step in `release` use 1 s, the login-timing jobs in `ci` and `release` 500 ms (their store setup holds the lock longer than the timing check needs),
 and the fuzz jobs 250 ms (ADR-0062). The coverage floor runs only its own packages, so `make test-store` runs every
-other package whose tests use `storetest` without the race detector; it computes the list
-(`scripts/store-tests.sh`).
+other package whose tests use `storetest` without the race detector, and `internal/approvals` too (the floor runs it at
+3 s on `ci`, this job at 1 s); it computes the list (`scripts/store-tests.sh`).
 On a machine whose one-minute load average is over its CPU count (read from `/proc/loadavg`), a hold that exceeds the
 bound is compared with the bound times 1 plus that ratio, up to 8 times, whether the bound is the default or an
 `SM_TEST_TX_MAX` value. An idle machine, a system without `/proc/loadavg` and `SM_TEST_TX_STRICT=1` keep the bound as it
@@ -105,7 +105,7 @@ goes down skips the artifact upload.
 
 ### When a release gate fails
 
-- **`write transaction "…" held the write lock for … (> 1s, Hallpass HP-DB-004)` in the coverage or store-tests step:** rerun the failed job once
+- **`write transaction "…" held the write lock for … (> 1s or > 3s, Hallpass HP-DB-004)` in a coverage or store-tests step:** rerun the failed job once
   (`gh run rerun <run-id> --failed`). Hosted runners have noisy neighbours. If it fails again, or the same transaction
   shows up in several runs, treat it as a regression: run `make coverage` locally, where the limit is 100 ms, and move
   the slow work out of the transaction. Don't raise `SM_TEST_TX_MAX` to get a release through.
