@@ -164,6 +164,7 @@ type StartRelocationInput struct {
 
 // RetryRelocationInput resumes a blocked relocation.
 type RetryRelocationInput struct {
+	Version    int64  `json:"version,omitempty" minimum:"0" doc:"The relocation's version as you read it; the retry is refused when that is out of date. A retry without it never confirms a question about what will be deleted: the source is checked and you are asked again"`
 	DirtyState string `json:"dirty_state,omitempty" enum:"refuse,export" doc:"Change the policy before retrying (export carries the reported state)"`
 }
 
@@ -589,7 +590,9 @@ func (svc *Service) queueRelocationCommand(ctx context.Context, tx *store.Tx, no
 	return svc.queueCommandID(ctx, tx, nodeID, spaceID, "", max(gen, 1), kind, kind+":"+relocID+":"+ids.New(ids.Message), payload)
 }
 
-// RetryRelocation resumes a blocked relocation at the step that stopped it, optionally with a new dirty-state policy.
+// RetryRelocation resumes a blocked relocation, optionally with a new dirty-state policy, at the step that stopped it.
+// With recovery "delete" a clean relocation goes back to the check, so that nothing is deleted that the operator was not
+// asked about.
 func (svc *Service) RetryRelocation(ctx context.Context, actor audit.Actor, spaceID string, in RetryRelocationInput) (*Relocation, error) {
 	if in.DirtyState != "" && in.DirtyState != "refuse" && in.DirtyState != "export" {
 		return nil, apperr.New(apperr.CodeInvalid, "dirty_state must be refuse or export")
@@ -607,6 +610,16 @@ func (svc *Service) RetryRelocation(ctx context.Context, actor audit.Actor, spac
 		if r.State != RelocBlocked {
 			return apperr.New(apperr.CodePrecondition, "the relocation is %s; only a blocked relocation can be retried", r.State)
 		}
+		if in.Version != 0 && in.Version != r.Version {
+			return apperr.New(apperr.CodeConflict, "the relocation changed (version %d, you sent %d); reload, read why it is blocked and retry",
+				r.Version, in.Version)
+		}
+		// Without a version the sender may never have seen the block, so a question asked there is not answered by it.
+		if in.Version == 0 {
+			if err := tx.Q.SetRelocationIgnoredAsked(ctx, db.SetRelocationIgnoredAskedParams{ID: r.ID}); err != nil {
+				return err
+			}
+		}
 		if in.DirtyState != "" && in.DirtyState != r.DirtyPolicy {
 			if err := tx.Q.SetRelocationPolicy(ctx, db.SetRelocationPolicyParams{DirtyPolicy: in.DirtyState, ID: r.ID}); err != nil {
 				return err
@@ -618,7 +631,18 @@ func (svc *Service) RetryRelocation(ctx context.Context, actor audit.Actor, spac
 			return err
 		}
 		state, cmd := RelocPreparing, ""
-		switch r.BlockedStep {
+		step := r.BlockedStep
+		if r.Mode == RelocClean && r.Recovery == "delete" && step != "check" {
+			step = "check"
+			// What the earlier steps left is made again from the new check.
+			if err := tx.Q.SetRelocationExport(ctx, db.SetRelocationExportParams{ID: r.ID}); err != nil {
+				return err
+			}
+			if err := tx.Q.SetRelocationPrepare(ctx, db.SetRelocationPrepareParams{ID: r.ID}); err != nil {
+				return err
+			}
+		}
+		switch step {
 		case "check":
 			state = RelocChecking
 			if cmd, err = svc.queueRelocationCommand(ctx, tx, r.SourceNodeID, spaceID, r.GenerationBefore, r.ID, proto.CmdRelocateCheck,

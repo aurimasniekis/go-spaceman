@@ -19,7 +19,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   is said to be, both as notes that block nothing (`note` in an issue). Only when the source folder is to be deleted does
   the relocation block first: it says which repositories in ignored folders will be deleted, or that it could not look
   for all of them (also with an older node agent), and a retry confirms exactly that. A block for another reason
-  confirms nothing. Migration 0096 adds a column and is forward-only: an older central refuses a database at 96. A worktree renamed by hand is
+  confirms nothing. A retry names the version of the relocation it answers (`version`; the CLI takes `--version`) and is
+  refused when that is out of date; a retry without it confirms no such question. With the source folder to be deleted,
+  every retry goes back to the check, and a relocation whose check did not ask stops before it finalizes. Migration 0097
+  adds a column and is forward-only: an older central refuses a database at 97. A worktree renamed by hand is
   no longer called a folder of a repository outside the space, and a repository's own worktrees stay its own when its
   status check fails. Upgrade the central server and the node agents.
 - **A refused worktree says what blocks it.** For a deleted worktree the reason names a leftover lock file, a split

@@ -7096,6 +7096,12 @@
               "export"
             ],
             "type": "string"
+          },
+          "version": {
+            "description": "The relocation's version as you read it; the retry is refused when that is out of date. A retry without it never confirms a question about what will be deleted: the source is checked and you are asked again",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "type": "object"

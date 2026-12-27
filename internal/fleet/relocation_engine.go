@@ -772,6 +772,19 @@ func (svc *Service) finalizeRelocation(ctx context.Context, r db.Relocation) err
 		if !sp.DesiredNodeID.Valid || sp.DesiredNodeID.String != r.DestNodeID || sp.NodeID != r.SourceNodeID {
 			return svc.endRelocationTx(ctx, tx, r, RelocFailed, "the space's assignment changed during the relocation", audit.System)
 		}
+		// A check made before central asked about ignored repositories may have let the move pass: nothing is deleted then.
+		if r.Mode == RelocClean && r.Recovery == "delete" && r.ReportJson != "" {
+			var c proto.SpaceCheck
+			if err := json.Unmarshal([]byte(r.ReportJson), &c); err != nil || !askedAbout(r.IgnoredAsked, &c) {
+				if err := svc.relocMove(ctx, tx, r, RelocBlocked, "check", "", "the source folder is to be deleted, and you were not asked about "+
+					"everything that may go with it: retry to check the source again"); err != nil {
+					return err
+				}
+				_, err := svc.audit.Append(ctx, tx, audit.Event{Actor: audit.System, Action: "relocation.blocked", Outcome: audit.OutcomeFailure,
+					Target: audit.Target{Type: "space", ID: r.SpaceID}, Details: map[string]any{"relocation_id": r.ID, "step": "finalize"}})
+				return err
+			}
+		}
 		gen = r.GenerationBefore
 		if l, err := tx.Q.GetLease(ctx, r.SpaceID); err == nil {
 			gen = max(gen, l.Generation)

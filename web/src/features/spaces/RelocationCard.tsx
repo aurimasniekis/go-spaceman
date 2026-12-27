@@ -126,7 +126,7 @@ export function RelocationCard({ spaceId, canMove }: { spaceId: string; canMove:
       const params = { path: { space_id: spaceId } }
       const next =
         what === 'retry'
-          ? unwrap(await api.POST('/spaces/{space_id}/relocation/retry', { params, body: body ?? {} }))
+          ? unwrap(await api.POST('/spaces/{space_id}/relocation/retry', { params, body: { ...body, version: r.version } }))
           : what === 'cancel'
             ? unwrap(await api.POST('/spaces/{space_id}/relocation/cancel', { params }))
             : unwrap(await api.POST('/spaces/{space_id}/relocation/release', { params }))
@@ -134,6 +134,7 @@ export function RelocationCard({ spaceId, canMove }: { spaceId: string; canMove:
       notifyOk(what === 'cancel' ? 'Relocation cancelled' : what === 'release' ? 'The source folder will be deleted' : 'Relocation resumed')
     } catch (e) {
       notifyError(e, 'Could not change the relocation')
+      void qc.invalidateQueries({ queryKey: keys.relocation(spaceId) })
     }
   }
   const step = STEPS.indexOf(r.state as (typeof STEPS)[number])

@@ -43,7 +43,11 @@ func TestRelocationDeleteConfirmsIgnoredRepositories(t *testing.T) {
 	}
 	retry := func() {
 		t.Helper()
-		if _, err := e.c.Fleet.RetryRelocation(ctx, admin, sp.ID, fleet.RetryRelocationInput{}); err != nil {
+		r, err := e.c.Fleet.GetRelocation(ctx, sp.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.c.Fleet.RetryRelocation(ctx, admin, sp.ID, fleet.RetryRelocationInput{Version: r.Version}); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -8538,6 +8538,11 @@ export interface components {
              * @enum {string}
              */
             dirty_state?: "refuse" | "export";
+            /**
+             * Format: int64
+             * @description The relocation's version as you read it; the retry is refused when that is out of date. A retry without it never confirms a question about what will be deleted: the source is checked and you are asked again
+             */
+            version?: number;
         };
         FleetRun: {
             /**

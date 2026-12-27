@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 )
@@ -59,33 +60,63 @@ func askedAbout(record string, c *proto.SpaceCheck) bool {
 	return !now.OldAgent || was.OldAgent
 }
 
+// The question stays under the length of a relocation's message (2000 bytes) whatever the names are: it lists at most
+// shownRepos of a kind, each shortened to shownName bytes, after the counts and the instruction.
+const (
+	shownRepos = 10
+	shownName  = 70
+)
+
+// shortName keeps the end of a long path, which tells repositories apart.
+func shortName(p string) string {
+	if len(p) <= shownName {
+		return p
+	}
+	i := len(p) - shownName
+	for i < len(p) && !utf8.RuneStart(p[i]) {
+		i++
+	}
+	return "…" + p[i:]
+}
+
+func nameList(paths []string, where string) string {
+	var out []string
+	for _, p := range paths[:min(len(paths), shownRepos)] {
+		out = append(out, shortName(p))
+	}
+	s := strings.Join(out, ", ")
+	if n := len(paths) - len(out); n > 0 {
+		s += " and " + strconv.Itoa(n) + " more" + where
+	}
+	return s
+}
+
 // ignoredQuestion is what the operator is asked about c, and the record of it.
 func ignoredQuestion(c *proto.SpaceCheck) (record, question string) {
 	now := ignoredIn(c)
 	b, _ := json.Marshal(now)
-	var parts []string
-	if names := now.Repos; len(names) > 0 {
-		more := ""
-		if len(names) > 10 {
-			names, more = names[:10], " and "+strconv.Itoa(len(names)-10)+" more, listed with the issues"
-		}
-		parts = append(parts, "it holds Git repositories inside ignored folders, which a relocation does not carry and which will be deleted: "+
-			strings.Join(names, ", ")+more)
+	var counts, names []string
+	if n := len(now.Repos); n > 0 {
+		counts = append(counts, strconv.Itoa(n)+" Git repositories found in ignored folders, which a relocation does not carry, will be deleted")
+		names = append(names, "will be deleted: "+nameList(now.Repos, ", listed with the issues"))
 	}
 	unnamed := 0
 	for _, n := range now.More {
 		unnamed += n
 	}
 	if unnamed > 0 {
-		parts = append(parts, strconv.Itoa(unnamed)+" further repositories in ignored folders are not named and will be deleted too")
+		counts = append(counts, strconv.Itoa(unnamed)+" further repositories in ignored folders are not named and will be deleted too")
 	}
-	if len(now.Unsearched) > 0 {
-		parts = append(parts, "not all ignored folders of "+strings.Join(now.Unsearched[:min(len(now.Unsearched), 10)], ", ")+
-			" could be looked through, so there may be further repositories that will be deleted")
+	if n := len(now.Unsearched); n > 0 {
+		counts = append(counts, "in "+strconv.Itoa(n)+" repositories not all ignored folders could be looked through, so there may be further ones")
+		names = append(names, "not all ignored folders of "+nameList(now.Unsearched, "")+" could be looked through")
 	}
 	if now.OldAgent {
-		parts = append(parts, "the source node's agent is too old to look inside ignored folders, so repositories there are not named and will be deleted")
+		counts = append(counts, "the source node's agent is too old to look inside ignored folders, so repositories there are not named and will be deleted")
 	}
-	return string(b), "confirm before the source folder is deleted: " + strings.Join(parts, "; ") +
-		". Push or copy what you still need, then retry to confirm"
+	question = "confirm before the source folder is deleted: push or copy what you still need, then retry to confirm. " + strings.Join(counts, "; ")
+	if len(names) > 0 {
+		question += ". " + strings.Join(names, "; ")
+	}
+	return string(b), question
 }

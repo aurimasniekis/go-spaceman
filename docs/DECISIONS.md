@@ -1251,9 +1251,12 @@
     index), and a deleted worktree's unreferenced detached commit or staged changes and an unreadable folder block. With
     the source folder to be deleted, the relocation blocks until the operator has been asked about every repository in
     an ignored folder that the check in hand says will be deleted, and a retry of that block confirms. What was asked is
-    recorded on the relocation (migration 0096), not inferred from the saved report, which also holds reports that
+    recorded on the relocation (migration 0097), not inferred from the saved report, which also holds reports that
     blocked for another reason. An unfinished search, repositories beyond the fifty named per repository (by number) and
-    an agent that did not look (`ignored_searched` absent) ask too.
+    an agent that did not look (`ignored_searched` absent) ask too. A retry carries the relocation's `version` and is refused
+    when that is out of date; without it the recorded question is cleared, so it confirms nothing. With the source folder
+    to be deleted every retry goes back to the check, and finalizing blocks at the check when the saved report holds
+    something that was not asked about (a check made before the upgrade).
   - A snapshot's temporary index holds the whole work tree: the sparse checkout, sparse index and split index settings are
     off for it, and only a skip-worktree file that is not there keeps the index's version. Files staged against `HEAD` are
     tracked in it, also ignored ones. Before this, an export silently left out changes outside a sparse checkout.

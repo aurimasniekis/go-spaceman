@@ -270,6 +270,8 @@ API: `release-relocation` ([HTTP API](../api)).
 
 Resume a blocked relocation.
 
+Resumes a blocked relocation. The retry names the version of the relocation it answers and is refused when that is out of date. Without --version the version read just before is sent, except when the source folder is to be deleted: then the retry may confirm what is deleted, so give the version of the block you read (`status` shows both).
+
 ```sh
 spaceman space relocate retry <space> [flags]
 ```
@@ -280,6 +282,7 @@ API: `retry-relocation` ([HTTP API](../api)).
 |---|---|---|---|
 | `--dirty-state` | string |  | change the policy first: export carries the reported state through central |
 | `-f`, `--file` | string |  | request body as a JSON or YAML file (- reads standard input); flags override its fields |
+| `--version` | integer |  | the version of the relocation you read; required when the source folder is to be deleted |
 | `--wait` | bool |  | poll until the relocation finishes, is blocked or fails |
 | `--wait-timeout` | duration | `30m0s` | give up waiting after this long |
 

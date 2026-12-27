@@ -82,7 +82,11 @@ stateDiagram-v2
    relocation blocks and says which will be deleted; retrying that block is the confirmation. It names up to ten in the
    message and up to fifty per repository with the issues, and gives the number of the rest. It also asks when not all
    ignored folders could be looked through, and when the source's agent is too old to look there. A block for another
-   reason confirms nothing, and a repository that appears after the question is asked about again.
+   reason confirms nothing, and a repository that appears after the question is asked about again. The retry names the
+   version of the block it answers (`version`; the web page sends it, the CLI takes `--version`): an outdated one is refused,
+   and a retry without one confirms nothing. With the source folder to be deleted, every retry goes back to the check,
+   so the source has to be reachable, and a relocation whose check did not ask about everything stops before it
+   finalizes.
    **Older agents.** A node agent before v0.1.33 does not look for nested repositories, and one up to v0.1.33 does not
    look inside ignored folders; the report has a note that says so.
 3. **Decision.** Memory or uploads that did not sync block the relocation until you retry. Local-only Git state and loose

@@ -283,8 +283,35 @@ func (a *App) relocateCmd() *cobra.Command {
 			return nil
 		}})
 	retry := a.cmd(opts{use: "retry", short: "Resume a blocked relocation", op: "retry-relocation", args: spaceArg(), view: relocView(),
+		long: "Resumes a blocked relocation. The retry names the version of the relocation it answers and is refused when that is out of " +
+			"date. Without --version the version read just before is sent, except when the source folder is to be deleted: then " +
+			"the retry may confirm what is deleted, so give the version of the block you read (`status` shows both).",
 		form: func(f *form) {
-			f.str("dirty-state", "dirty_state", "change the policy first: export carries the reported state through central")
+			f.str("dirty-state", "dirty_state", "change the policy first: export carries the reported state through central").
+				integer("version", "version", "the version of the relocation you read; required when the source folder is to be deleted")
+		},
+		prepare: func(ctx context.Context, _ *cobra.Command, c *call, body map[string]any) error {
+			if _, ok := body["version"]; ok {
+				return nil
+			}
+			res, err := a.do(ctx, call{op: "get-relocation", params: c.params})
+			if err != nil {
+				return err
+			}
+			obj, err := res.Object()
+			if err != nil {
+				return err
+			}
+			v, ok := obj["version"]
+			if !ok {
+				return nil
+			}
+			if rec, _ := obj["recovery"].(map[string]any); rec["mode"] == "delete" && obj["state"] == "blocked" {
+				return usageErrorf("this relocation deletes the source folder. It is blocked: %s\nTo answer that, run again with --version %s",
+					cell(obj["error"]), numberString(v))
+			}
+			body["version"] = v
+			return nil
 		}})
 	g := group("relocate", "Move a space to another node: precheck, start, status, retry, cancel, release", []string{"relocation"},
 		wrap(precheck), wrap(startCmd),
