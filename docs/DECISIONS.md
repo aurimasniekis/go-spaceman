@@ -1350,9 +1350,10 @@
     every place that asks whether a relocation has ended, for a difference that only that entry shows.
   - **Where the newer work is.** A node's hello names the highest lease generation it ever had of each space whose folder it still
     has (`last_leases`, optional, from the journal of migration 0016). The restore records each space's generation in the
-    backup (migration 0098, `restored_spaces`). A generation above that and below the restore's step of 1,000,000 was granted
-    after the backup and before the restore; the highest one is where the space was last. When that is not the space's node, the
-    space says so (`newer_node_id`, and an alert on its page). Central decides nothing from it: a person looks first. It
+    backup (migration 0098, `restored_spaces`) and each node's report (migration 0101, `restored_space_nodes`). A generation above that and below the restore's step of 1,000,000 was granted
+    after the backup and before the restore; the highest one is where the space was last. A node can report a wrong one, so the
+    space names every other node with such a report that is above its own node's (`newer_node_ids`, highest first, and an alert
+    on its page). Central decides nothing from it: a person looks first. It
     doesn't know this while that node is offline, has an older agent, or lost its journal, nor for a space created after the
     backup. The note ends when the folder is gone from the node, or a relocation carried it or put it aside.
   - The three actions are new names: agents before v0.1.34 can't prove anything and refuse them, so their source folder stays in

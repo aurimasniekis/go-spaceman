@@ -212,11 +212,12 @@ func TestNewerNodeGoneAfterRelocation(t *testing.T) {
 		d := newRelocDrive(t, "retain", false)
 		r := d.until(RelocPreparing)
 		d.exec(`UPDATE relocations SET mode = ? WHERE id = 'rel_1'`, tc.mode)
-		d.exec(`INSERT INTO restored_spaces VALUES ('spc_a', 5, ?, 6)`, tc.newer)
+		d.exec(`INSERT INTO restored_spaces VALUES ('spc_a', 5)`)
+		d.exec(`INSERT INTO restored_space_nodes VALUES ('spc_a', ?, 6, 0)`, tc.newer)
 		d.report("nod_2", r.StepCommandID, d.outcome(r))
 		d.until(RelocDone)
-		if sp, err := d.svc.GetSpace(d.ctx, "spc_a"); err != nil || sp.NewerNodeID != tc.want {
-			t.Fatalf("%+v: newer on %q %v", tc, sp.NewerNodeID, err)
+		if sp, err := d.svc.GetSpace(d.ctx, "spc_a"); err != nil || strings.Join(sp.NewerNodeIDs, ",") != tc.want {
+			t.Fatalf("%+v: newer on %q %v", tc, sp.NewerNodeIDs, err)
 		}
 	}
 }
@@ -241,6 +242,9 @@ func TestNewerNodeAfterRestore(t *testing.T) {
 		{[]report{{"nod_1", 7}, {"nod_1", step + 6}, {"nod_2", 6}}, ""},
 		{[]report{{"nod_2", 6}, {"nod_2", 0}}, ""},
 		{[]report{{"nod_2", 6}, {"nod_1", 0}}, "nod_2"},
+		// A wrong high generation from one node doesn't hide what another reports.
+		{[]report{{"nod_3", step}, {"nod_2", 6}}, "nod_3,nod_2"},
+		{[]report{{"nod_3", step}, {"nod_2", 6}, {"nod_3", 0}}, "nod_2"},
 	} {
 		t.Run(fmt.Sprint(i), func(t *testing.T) {
 			d := newRelocDrive(t, "retain", false)
@@ -257,12 +261,12 @@ func TestNewerNodeAfterRestore(t *testing.T) {
 				}
 			}
 			sp, err := d.svc.GetSpace(context.Background(), "spc_a")
-			if err != nil || sp.NewerNodeID != tc.want {
-				t.Fatalf("newer on %q, want %q %v", sp.NewerNodeID, tc.want, err)
+			if err != nil || strings.Join(sp.NewerNodeIDs, ",") != tc.want {
+				t.Fatalf("newer on %q, want %q %v", sp.NewerNodeIDs, tc.want, err)
 			}
 			d.exec(`UPDATE spaces SET node_id = 'nod_2' WHERE id = 'spc_a'`)
-			if sp, _ := d.svc.GetSpace(context.Background(), "spc_a"); tc.want == "nod_2" && sp.NewerNodeID != "" {
-				t.Fatalf("still newer on %q after the space moved there", sp.NewerNodeID)
+			if sp, _ := d.svc.GetSpace(context.Background(), "spc_a"); tc.want == "nod_2" && len(sp.NewerNodeIDs) != 0 {
+				t.Fatalf("still newer on %q after the space moved there", sp.NewerNodeIDs)
 			}
 		})
 	}

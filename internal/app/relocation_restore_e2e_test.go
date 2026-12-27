@@ -155,12 +155,12 @@ func TestRestoreDuringRelocation(t *testing.T) {
 				if err != nil || s.NodeID != a.id || s.DesiredNodeID != "" || s.State != "paused" {
 					t.Fatalf("%s: space %+v %v", step, s, err)
 				}
-				want := ""
+				var want []string
 				if !tc.back {
-					want = b.id
+					want = []string{b.id}
 				}
-				if s.NewerNodeID != want {
-					t.Fatalf("%s: the newer work is said to be on %q, want %q", step, s.NewerNodeID, want)
+				if !slices.Equal(s.NewerNodeIDs, want) {
+					t.Fatalf("%s: the newer work is said to be on %q, want %q", step, s.NewerNodeIDs, want)
 				}
 				if _, err := os.Stat(newer); err != nil {
 					t.Fatalf("%s: the newer work is gone: %v", step, err)

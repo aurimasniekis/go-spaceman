@@ -7571,9 +7571,12 @@
           "name": {
             "type": "string"
           },
-          "newer_node_id": {
-            "description": "Central was restored from a backup, and this other node had the space after that backup was taken: its folder there probably holds the newest work",
-            "type": "string"
+          "newer_node_ids": {
+            "description": "Central was restored from a backup, and these other nodes had the space after that backup was taken: a folder there probably holds the newest work. The one that reports having had it last comes first",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "node_id": {
             "description": "The pinned node (effective assignment)",

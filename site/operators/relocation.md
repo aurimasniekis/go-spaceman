@@ -161,8 +161,9 @@ Central doesn't know what happened after the backup was taken: a space may have 
 - The space page lists that relocation with the folders on **both** nodes. Look into them before you delete anything: either may
   hold the newest work. **I looked into them: clear this entry** (`POST …/relocation/release` with its `relocation_id`) only
   removes the entry.
-- **Newer work is probably on …** on the space page (`newer_node_id` in the API) names another node that had the space after the
-  backup was taken. Push or copy what you need from the folder there before you resume the space. A relocation to that node
+- **Newer work is probably on …** on the space page (`newer_node_ids` in the API) names the other nodes that had the space after
+  the backup was taken, the one that reports having had it last first. Push or copy what you need from the folder there before
+  you resume the space. A relocation to that node
   doesn't use the folder: it puts it aside under `retained/`. Central knows this from what the nodes report when they connect,
   so not while that node is offline or has an agent before v0.1.34.
 - **After a second restore of the same backup** the page names no node for work done between the two restores: the second

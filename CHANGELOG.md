@@ -45,7 +45,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   old report of the destination finished it, the space was assigned to an old copy, and the source folder with newer work
   could be deleted. The relocation is now cancelled with the reason "ended by a restore", the space stays on its node, both
   nodes keep their folders, and a new relocation can start at once. The space page lists the folders to look into, and names
-  the other node when that one had the space after the backup was taken (`newer_node_id`; it needs the upgraded node agent).
+  the other nodes that had the space after the backup was taken (`newer_node_ids`; it needs the upgraded node agent). Every
+  node's report is kept, so one wrong report does not hide another (migration 0101).
 - **A refused worktree says what blocks it.** For a deleted worktree the reason names a leftover lock file, a split
   index, other unknown state, or the folder that keeps SpaceMan from being sure; the settings of a sparse checkout no
   longer block. A worktree folder with files but no `.git` file is said to be that, by the launch and by the removal. What

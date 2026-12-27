@@ -8736,8 +8736,8 @@ export interface components {
             id: string;
             lease?: components["schemas"]["FleetLease"];
             name: string;
-            /** @description Central was restored from a backup, and this other node had the space after that backup was taken: its folder there probably holds the newest work */
-            newer_node_id?: string;
+            /** @description Central was restored from a backup, and these other nodes had the space after that backup was taken: a folder there probably holds the newest work. The one that reports having had it last comes first */
+            newer_node_ids?: string[];
             /** @description The pinned node (effective assignment) */
             node_id: string;
             /** @enum {string} */

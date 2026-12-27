@@ -1364,10 +1364,15 @@ type Relocation struct {
 }
 
 type RestoredSpace struct {
-	SpaceID        string
-	Generation     int64
-	NodeID         string
-	NodeGeneration int64
+	SpaceID    string
+	Generation int64
+}
+
+type RestoredSpaceNode struct {
+	SpaceID    string
+	NodeID     string
+	Generation int64
+	Dismissed  int64
 }
 
 type RetentionPass struct {
