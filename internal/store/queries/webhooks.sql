@@ -205,9 +205,6 @@ WHERE id = sqlc.arg(id) AND body IS NULL;
 -- name: MarkWebhookDeliveryMatched :exec
 UPDATE webhook_deliveries SET unmatched = 0 WHERE id = ?;
 
--- name: ListWebhookGrantSpaces :many
-SELECT DISTINCT space_id FROM webhook_grants WHERE connection_id = ? ORDER BY space_id;
-
 -- Disabled subscriptions too: like a durable consumer, they find what arrived meanwhile when they are enabled again.
 -- name: ListWebhookSubscriptions :many
 SELECT s.id, s.space_id, s.effective_subject FROM event_subscriptions s JOIN spaces p ON p.id = s.space_id

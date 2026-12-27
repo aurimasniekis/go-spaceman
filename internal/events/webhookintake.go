@@ -9,7 +9,6 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 	"github.com/aurimasniekis/go-spaceman/internal/eventwaits"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
@@ -57,7 +56,7 @@ type webhookBudgets struct {
 
 func defaultWebhookBudgets() webhookBudgets {
 	return webhookBudgets{subscriptionEvents: 10_000, subscriptionBytes: 64 << 20, spaceBytes: 128 << 20, sourceBytes: 256 << 20,
-		totalBytes: 1 << 30, age: 7 * 24 * time.Hour, perRequest: 1000}
+		totalBytes: 1 << 30, age: 7 * 24 * time.Hour, perRequest: 250}
 }
 
 var (
@@ -288,21 +287,12 @@ func storedWebhook(ctx context.Context, q *db.Queries, sourceID string, id Webho
 
 // webhookSpaces returns the spaces that may see an event of the project.
 func webhookSpaces(ctx context.Context, q *db.Queries, src db.GetWebhookSourceRow, project string, projectID int64) (map[string]bool, error) {
-	candidates := []string{src.SpaceID.String}
-	if !src.SpaceID.Valid {
-		var err error
-		if candidates, err = q.ListWebhookGrantSpaces(ctx, src.ID); err != nil {
-			return nil, err
-		}
+	scopes, err := webhookScopes(ctx, q, src)
+	if err != nil {
+		return nil, err
 	}
 	spaces := map[string]bool{}
-	for _, id := range candidates {
-		scope, err := WebhookAccess(ctx, q, src.ID, id)
-		if apperr.CodeOf(err) == apperr.CodeNotFound {
-			continue
-		} else if err != nil {
-			return nil, err
-		}
+	for id, scope := range scopes {
 		if scope.Covers(project, projectID) {
 			spaces[id] = true
 		}

@@ -19,6 +19,13 @@ const (
 	maxAccepted = 3000
 	// maxFailingClients bounds the addresses one source remembers. Beyond it a new one counts as failing.
 	maxFailingClients = 1000
+	// maxProvenClients bounds the addresses one source remembers as having sent a verified request. Beyond it the one
+	// longest without such a request is forgotten.
+	maxProvenClients = 1000
+	// maxWaitingStrangers and maxWaitingProven bound the requests of one source that wait for a body slot, from unproven
+	// and from proven addresses. They are apart, so that strangers cannot fill the queue of the source's sender.
+	maxWaitingStrangers = 100
+	maxWaitingProven    = 500
 
 	// Besides a slot of its own, every source shares sharedSlots, at most sharedPerSource of them for one source and
 	// sharedPerClient for one address.
@@ -57,8 +64,11 @@ type window struct {
 	n     int
 }
 
+// current reports whether now is in the window. A time shortly before its start counts as in it: requests that run side
+// by side read the clock in one order and may be counted in another, and that must not restart a window.
 func (w *window) current(now time.Time) bool {
-	return !now.Before(w.start) && now.Sub(w.start) < limitWindow
+	d := now.Sub(w.start)
+	return d < limitWindow && d > -limitWindow
 }
 
 func (w *window) add(now time.Time) int {
@@ -76,6 +86,8 @@ type ResultCount struct {
 }
 
 type source struct {
+	// proven holds the addresses that have sent a verified request, with when they last did.
+	proven   map[netip.Addr]time.Time
 	failures map[netip.Addr]*window
 	swept    time.Time
 	accepted window
@@ -93,10 +105,36 @@ func newSources() *sources { return &sources{m: map[string]*source{}} }
 func (s *sources) get(id string) *source {
 	src := s.m[id]
 	if src == nil {
-		src = &source{failures: map[netip.Addr]*window{}, results: map[metrics.WebhookResult]ResultCount{}}
+		src = &source{proven: map[netip.Addr]time.Time{}, failures: map[netip.Addr]*window{}, results: map[metrics.WebhookResult]ResultCount{}}
 		s.m[id] = src
 	}
 	return src
+}
+
+// prove remembers that the address has sent the source a verified request.
+func (s *sources) prove(id string, from address, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	proven := s.get(id).proven
+	if _, ok := proven[from.key]; !ok && len(proven) >= maxProvenClients {
+		var oldest netip.Addr
+		for a, at := range proven {
+			if !oldest.IsValid() || at.Before(proven[oldest]) {
+				oldest = a
+			}
+		}
+		delete(proven, oldest)
+	}
+	proven[from.key] = now
+}
+
+// standing reports whether the address has sent the source a verified request, and whether any address has.
+func (s *sources) standing(id string, from address) (proven, some bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	src := s.get(id)
+	_, proven = src.proven[from.key]
+	return proven, len(src.proven) > 0
 }
 
 // fail counts a failed request and reports whether the address is over its limit for the source.
@@ -160,21 +198,38 @@ func (s *sources) results(id string) map[metrics.WebhookResult]ResultCount {
 type gate struct {
 	mu      sync.Mutex
 	waiting []*waiter
+	queued  map[queue]int // how many of waiting are in each queue
+}
+
+// queue names the waiting requests that are limited together.
+type queue struct {
+	source string
+	proven bool
 }
 
 type waiter struct {
-	take func() (undo func())
-	got  chan func()
+	queue queue
+	take  func() (undo func())
+	got   chan func()
 }
 
-// acquire waits at most wait for a place. release must be called once when ok.
-func (g *gate) acquire(ctx context.Context, wait time.Duration, take func() (undo func())) (release func(), ok bool) {
+// acquire waits at most wait for a place, and not at all when limit requests of its queue wait already. release must be
+// called once when ok.
+func (g *gate) acquire(ctx context.Context, wait time.Duration, in queue, limit int, take func() (undo func())) (release func(), ok bool) {
 	g.mu.Lock()
 	if undo := take(); undo != nil {
 		g.mu.Unlock()
 		return g.releaser(undo), true
 	}
-	w := &waiter{take: take, got: make(chan func(), 1)}
+	if g.queued[in] >= limit {
+		g.mu.Unlock()
+		return nil, false
+	}
+	if g.queued == nil {
+		g.queued = map[queue]int{}
+	}
+	g.queued[in]++
+	w := &waiter{queue: in, take: take, got: make(chan func(), 1)}
 	g.waiting = append(g.waiting, w)
 	g.mu.Unlock()
 
@@ -194,6 +249,7 @@ func (g *gate) acquire(ctx context.Context, wait time.Duration, take func() (und
 	default:
 	}
 	g.waiting = slices.DeleteFunc(g.waiting, func(o *waiter) bool { return o == w })
+	give(g.queued, in)
 	return nil, false
 }
 
@@ -207,6 +263,7 @@ func (g *gate) releaser(undo func()) func() {
 			if next == nil {
 				return false
 			}
+			give(g.queued, w.queue)
 			w.got <- next
 			return true
 		})
@@ -233,15 +290,31 @@ func newBodySlots() *bodySlots {
 	return &bodySlots{own: map[string]bool{}, bySource: map[string]int{}, byClient: map[netip.Addr]int{}, byHolder: map[holder]int{}}
 }
 
-// acquire takes the source's own slot, or a shared one. While failing reports true, the source and address together hold
-// one slot at most.
-func (b *bodySlots) acquire(ctx context.Context, wait time.Duration, source string, from address, failing func() bool) (release func(), ok bool) {
-	who := holder{source, from.key}
-	return b.gate.acquire(ctx, wait, func() func() {
-		if b.byHolder[who] > 0 && failing() {
+// slotRequest is what a request for a body slot brings.
+type slotRequest struct {
+	source string
+	from   address
+	// proven picks the queue the request waits in, and with it how many may wait there.
+	proven bool
+	// mayOwn reports whether the address may take the source's own slot, failing whether it has used up its failed
+	// requests. Both are asked again each time a place is offered.
+	mayOwn, failing func() bool
+}
+
+// acquire takes the source's own slot, if the request may have it, or a shared one. While failing reports true, the source
+// and address together hold one slot at most.
+func (b *bodySlots) acquire(ctx context.Context, wait time.Duration, r slotRequest) (release func(), ok bool) {
+	who := holder{r.source, r.from.key}
+	source, from := r.source, r.from
+	limit := maxWaitingStrangers
+	if r.proven {
+		limit = maxWaitingProven
+	}
+	return b.gate.acquire(ctx, wait, queue{source, r.proven}, limit, func() func() {
+		if b.byHolder[who] > 0 && r.failing() {
 			return nil
 		}
-		if !b.own[source] {
+		if !b.own[source] && r.mayOwn() {
 			b.own[source] = true
 			b.byHolder[who]++
 			return func() {
@@ -282,7 +355,8 @@ type normalisers struct {
 func newNormalisers() *normalisers { return &normalisers{running: map[string]bool{}} }
 
 func (n *normalisers) acquire(ctx context.Context, wait time.Duration, source string) (release func(), ok bool) {
-	return n.gate.acquire(ctx, wait, func() func() {
+	// Each waiting request holds a body slot, so the slots bound them.
+	return n.gate.acquire(ctx, wait, queue{source: source}, 1+sharedPerSource, func() func() {
 		if n.running[source] || len(n.running) >= maxNormalising {
 			return nil
 		}

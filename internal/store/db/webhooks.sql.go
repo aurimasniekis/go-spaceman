@@ -822,33 +822,6 @@ func (q *Queries) ListWebhookDeliverySizes(ctx context.Context, arg ListWebhookD
 	return items, nil
 }
 
-const listWebhookGrantSpaces = `-- name: ListWebhookGrantSpaces :many
-SELECT DISTINCT space_id FROM webhook_grants WHERE connection_id = ? ORDER BY space_id
-`
-
-func (q *Queries) ListWebhookGrantSpaces(ctx context.Context, connectionID string) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, listWebhookGrantSpaces, connectionID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []string{}
-	for rows.Next() {
-		var space_id string
-		if err := rows.Scan(&space_id); err != nil {
-			return nil, err
-		}
-		items = append(items, space_id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listWebhookGrants = `-- name: ListWebhookGrants :many
 SELECT id, connection_id, space_id, path, project_id, created_at, created_by FROM webhook_grants WHERE connection_id = ? ORDER BY space_id, path
 `

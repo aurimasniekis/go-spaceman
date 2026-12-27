@@ -34,11 +34,13 @@ const Path = "/webhooks/gitlab/"
 const MaxBodyBytes = 4 << 20
 
 const (
-	// readTimeout bounds reading one body, on the real clock; bodyWait waiting for a slot to read it, and normaliseWait
-	// waiting for its turn to be normalised.
-	readTimeout   = 10 * time.Second
-	bodyWait      = 2 * time.Second
-	normaliseWait = 5 * time.Second
+	// readTimeout bounds reading one body, on the real clock; bodyWait and provenBodyWait waiting for a slot to read it,
+	// and normaliseWait waiting for its turn to be normalised. GitLab waits 10 s for an answer, so a sender that has
+	// proven itself may wait most of that, which leaves 4 s to read, normalise and store.
+	readTimeout    = 10 * time.Second
+	bodyWait       = 2 * time.Second
+	provenBodyWait = 6 * time.Second
+	normaliseWait  = 5 * time.Second
 	// storeTimeout bounds normalising and storing a verified event. It does not end with the request: an event GitLab
 	// stopped waiting for is stored all the same, and a resend of it is a repeat.
 	storeTimeout = 20 * time.Second
@@ -52,7 +54,11 @@ var reHookID = regexp.MustCompile(`^[A-Za-z0-9_-]{22}$`)
 // IsPath reports whether a request path belongs to the endpoint, also when it is not clean or lacks the hook ID. Such a
 // request must reach the Handler and not a ServeMux, which answers it with a redirect: GitLab counts that as success, so
 // every event would be lost unnoticed.
-func IsPath(p string) bool { return strings.HasPrefix(path.Clean("/"+p)+"/", Path) }
+// The same holds for a path that starts with the prefix and leads out of it (Path + "../.."): a proxy that lets the prefix
+// through without sign-in must reach nothing else that way.
+func IsPath(p string) bool {
+	return strings.HasPrefix(p, Path) || strings.HasPrefix(path.Clean("/"+p)+"/", Path)
+}
 
 // Intake is the part of events.Service the endpoint uses.
 type Intake interface {
@@ -105,7 +111,7 @@ type Handler struct {
 	bodies      *bodySlots
 	normalisers *normalisers
 	// The constants of these names; changed by tests only.
-	readTimeout, bodyWait, normaliseWait time.Duration
+	readTimeout, bodyWait, provenBodyWait, normaliseWait time.Duration
 }
 
 // New returns the handler of the endpoint.
@@ -117,7 +123,8 @@ func New(intake Intake, o Options) *Handler {
 		o.Log = slog.New(slog.DiscardHandler)
 	}
 	return &Handler{intake: intake, sender: gitlabSender{}, trusted: o.TrustedProxies, clock: o.Clock, metrics: o.Metrics, log: o.Log,
-		sources: newSources(), bodies: newBodySlots(), normalisers: newNormalisers(), readTimeout: readTimeout, bodyWait: bodyWait, normaliseWait: normaliseWait}
+		sources: newSources(), bodies: newBodySlots(), normalisers: newNormalisers(), readTimeout: readTimeout, bodyWait: bodyWait,
+		provenBodyWait: provenBodyWait, normaliseWait: normaliseWait}
 }
 
 // Results returns what became of the source's requests since central started, by result. It says why requests were refused,
@@ -153,17 +160,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.unknown(w, r, metrics.WebhookError)
 		return
 	}
-	now := h.clock.Now()
 	o := &outcome{status: http.StatusNotFound, result: metrics.WebhookInactive}
 	if ep.Active {
 		from := client(httpguard.ClientIP(r, h.trusted))
 		o = h.serve(w, r, ep, from)
 		// The limit changes the answer of requests that fail, and nothing for one that verifies.
-		if o.failed && h.sources.fail(ep.SourceID, from, now) {
+		// The clock is read here: serving can take longer than a window, during which others have been counted.
+		if o.failed && h.sources.fail(ep.SourceID, from, h.clock.Now()) {
 			o.status = http.StatusTooManyRequests
 		}
 	}
-	h.sources.count(ep.SourceID, o.result, now)
+	h.sources.count(ep.SourceID, o.result, h.clock.Now())
 	h.metrics.WebhookRequest(o.result)
 	respond(w, r, o.status)
 }
@@ -217,9 +224,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, ep *events.Webho
 		return &outcome{http.StatusRequestEntityTooLarge, metrics.WebhookTooLarge, false}
 	}
 	// The slot is kept until the request is answered, so it bounds the bodies in memory too.
-	release, ok := h.bodies.acquire(r.Context(), h.bodyWait, ep.SourceID, from, func() bool {
-		return signed && h.sources.failing(ep.SourceID, from, h.clock.Now())
-	})
+	release, ok := h.bodySlot(r.Context(), ep, from, signed)
 	if !ok {
 		return &outcome{http.StatusServiceUnavailable, metrics.WebhookBusy, false}
 	}
@@ -239,12 +244,32 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, ep *events.Webho
 	if o := h.verify(r.Context(), ep, p, body); o != nil {
 		return o
 	}
+	h.sources.prove(ep.SourceID, from, h.clock.Now())
 	if !h.sources.accept(ep.SourceID, h.clock.Now()) {
 		return &outcome{http.StatusTooManyRequests, metrics.WebhookRateLimited, false}
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), storeTimeout)
 	defer cancel()
 	return h.store(ctx, ep, p, body)
+}
+
+// bodySlot takes a slot to read the body in. A stalled body keeps one for readTimeout, and in signing mode anyone who
+// knows the hook ID can send such requests. So once an address has sent the source a verified request, the source's own
+// slot is for those addresses only, and they may wait longer for any. In secret-token mode the token is already checked,
+// so every request here is from the sender.
+func (h *Handler) bodySlot(ctx context.Context, ep *events.WebhookEndpoint, from address, signed bool) (release func(), ok bool) {
+	mayOwn := func() bool {
+		proven, some := h.sources.standing(ep.SourceID, from)
+		return !signed || proven || !some
+	}
+	proven, _ := h.sources.standing(ep.SourceID, from)
+	proven = proven || !signed
+	wait := h.bodyWait
+	if proven {
+		wait = h.provenBodyWait
+	}
+	return h.bodies.acquire(ctx, wait, slotRequest{source: ep.SourceID, from: from, proven: proven, mayOwn: mayOwn,
+		failing: func() bool { return signed && h.sources.failing(ep.SourceID, from, h.clock.Now()) }})
 }
 
 // verify checks the request against the source's secrets; nil means it is authentic.

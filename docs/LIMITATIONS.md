@@ -29,7 +29,8 @@
   person resends it from GitLab, which keeps a limited history and may be set not to log deliveries; and a push of more
   branches or tags than GitLab's limit (3 by default) sends no webhook. Also planned to remain: GitLab 19.7 and later does
   not log successful deliveries of a new webhook unless that is turned on, so an event something else answered with success
-  cannot be resent; bodies over 4 MiB and bursts over 3,000 a minute per source are refused and lost, and count towards
+  cannot be resent; bodies over 4 MiB, bursts over 3,000 a minute per source and requests that find no place to be read or
+  processed in time are refused and lost, and count towards
   GitLab's disabling of the webhook; a secret-token source (needed before GitLab 19.0) has no replay protection beyond the
   token, and before 17.4 duplicates are recognised only by identical bodies within 10 minutes, so of two real events with
   the same body in that time **the second is lost**; events without a project (group-level epics) are counted and not

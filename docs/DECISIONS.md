@@ -10295,8 +10295,18 @@
       the token. Signing mode: a `webhook-id` within the bounds of decision 6, a well-formed `webhook-signature` and a
       `webhook-timestamp` at most 5 minutes off.
    3. A body slot: at most 4 MiB, read within 10 s. Each enabled source has one slot of its own and shares a pool of 8,
-      of which one source takes at most 2 and one client address at most 4. A request that finds none waits briefly, then
-      gets 503. So another source's slow or failing requests never take a source's last slot.
+      of which one source takes at most 2 and one client address at most 4. A request that finds none waits, then gets 503.
+      So another source's slow or failing requests never take a source's last slot.
+      Neither do a stranger's to the same source: once an address has sent it a verified request, the source's own slot
+      is for such (proven) addresses only, and strangers have the shared pool. A source remembers at most 1,000 proven
+      addresses (an IPv6 /64 is one), in memory, and forgets the one longest without a verified request. A proven address
+      waits up to 6 s for a slot, a stranger up to 2 s, and of one source at most 500 and 100 requests wait. In
+      secret-token mode the token is checked before the slot, so every request that gets there counts as proven.
+      **What remains in signing mode:** someone who knows the hook ID can still stop a source, not only slow it, by
+      holding its two shared slots with stalled requests, for a sender whose address is not proven: every sender after a
+      restart of central until its first verified request, and a sender on a new address, among them each further address
+      of a GitLab that sends from several. The same holds for an attacker who shares the sender's address. An
+      allowed-addresses list prevents all of it, because it is checked before the slot.
    4. Signing mode: HMAC-SHA256 over the raw bytes, compared in constant time with every `v1` signature.
    5. A limit on accepted requests per source (3,000 per minute), then parse and clean, store in one transaction and
       answer 200 with an empty body, also for a repeated message ID.
@@ -10486,12 +10496,15 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
       one counts as over the limit, which refuses nothing that verifies.
     - In secret-token mode the token is checked before the body is read and again after it, so a secret dropped meanwhile
       is not accepted. The body slot is held until the answer, so it bounds the bodies in memory. At most 2 bodies are
-      normalised at once, each of another source; a request waits 2 s for a slot and 5 s to be normalised, then gets 503.
-      An event that was verified is stored even when GitLab has stopped waiting.
+      normalised at once, each of another source; a request waits for a slot as decision 4 says and 5 s to be normalised,
+      then gets 503. An event that was verified is stored even when GitLab has stopped waiting. The clock for the
+      failed-attempt limit is read when the failure is counted, and a slightly older time does not restart a window.
+    - Every path that starts with `/webhooks/gitlab/` reaches the endpoint, also one that leads out of it
+      (`/webhooks/gitlab/../x`), so a proxy rule on that prefix exposes nothing else.
     - A repeat that names another project than the stored message queues nothing: GitLab resends the body it logged, and
       in secret-token mode the message ID proves nothing.
     - Targets are made for disabled subscriptions too, within the budgets, as a durable consumer keeps what arrives
-      meanwhile. One request expires at most 1,000 targets, because it holds the only writer; the next one goes on.
+      meanwhile. One request expires at most 250 targets, because it holds the only writer; the next one goes on.
       Events waiting longer than 7 days expire when their subscription gets another one; for idle subscriptions GL-T9
       has to do it.
     - `Handler.Results` returns a source's requests by result since central started, for installation administrators only
@@ -10548,6 +10561,8 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   Housekeeping also clears stored bodies that no target waits for (`ix_webhook_deliveries_stored`), as a second line behind
   GL-T5, and deletes in batches as in GL-T6.
   Nothing calls `DropExpiredWebhookSecrets` yet, so an expired secret stays sealed in the database until housekeeping does.
+  An event nobody waits for still stores a row without a body, and no budget covers rows: one valid source can add up to
+  4.3 million a day. Limit the rows per source, or clean up unmatched ones earlier.
 - **GL-T10 (real check).** Also record what GitLab's UI does with a signing token (decision 5), and which deliveries it
   logs.
 - **GL-T11 (waits).** `internal/eventwaits`, `internal/agenttools`; the migration and keys of decisions 10 and 13.

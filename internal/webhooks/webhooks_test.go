@@ -509,10 +509,11 @@ func TestRefusalsRevealNothing(t *testing.T) {
 	e.want("the known one", e.signed(src, secret, "m1", body("push")), 200)
 }
 
-// An unclean path or one without a hook ID must not be redirected: GitLab counts a redirect as success.
+// An unclean path or one without a hook ID must not be redirected: GitLab counts a redirect as success. And nothing
+// behind the raw prefix is anything else's.
 func TestIsPath(t *testing.T) {
 	for p, want := range map[string]bool{Path + "x": true, Path: true, "/webhooks/gitlab": true, "/webhooks//gitlab/x": true, "//webhooks/gitlab/x": true,
-		"/webhooks/./gitlab/x": true, "/a/../webhooks/gitlab/x": true, Path + "x/": true, Path + "../../api/v1/x": false, "/webhooks/gitlabx": false,
+		"/webhooks/./gitlab/x": true, "/a/../webhooks/gitlab/x": true, Path + "x/": true, Path + "../../api/v1/x": true, Path + "../..": true, "/webhooks/other": false, "/webhooks/gitlabx": false,
 		"/webhooks/": false, "/": false, "": false, "/api/webhooks/gitlab/x": false} {
 		if IsPath(p) != want {
 			t.Errorf("IsPath(%q) = %v", p, !want)
@@ -683,7 +684,7 @@ func (e *env) waitFor(what string, cond func() bool) {
 // come from one address.
 func TestSlowSourcesDoNotBlockAnother(t *testing.T) {
 	e := newEnv(t)
-	e.h.bodyWait = 200 * time.Millisecond
+	e.h.bodyWait, e.h.provenBodyWait = 200*time.Millisecond, 200*time.Millisecond
 	healthy, secret := e.source("healthy", events.WebhookSigning)
 	var slow []*request
 	for i := range 6 {
@@ -708,7 +709,7 @@ func TestBodySlots(t *testing.T) {
 	no, yes := func() bool { return false }, func() bool { return true }
 	one, two := client(netip.MustParseAddr("192.0.2.1")), client(netip.MustParseAddr("192.0.2.2"))
 	take := func(source string, from address, failing func() bool) func() {
-		release, ok := b.acquire(ctx, time.Millisecond, source, from, failing)
+		release, ok := b.acquire(ctx, time.Millisecond, slotRequest{source: source, from: from, mayOwn: yes, failing: failing})
 		if !ok {
 			return nil
 		}
@@ -757,7 +758,7 @@ func TestGateWaiting(t *testing.T) {
 			return func() { free++ }
 		}
 	}
-	release, ok := g.acquire(context.Background(), 0, take(func() bool { return true }))
+	release, ok := g.acquire(context.Background(), 0, queue{}, 10, take(func() bool { return true }))
 	if !ok {
 		t.Fatal("no place in an empty gate")
 	}
@@ -765,7 +766,7 @@ func TestGateWaiting(t *testing.T) {
 	wait := func(name string, d time.Duration, may func() bool) {
 		n := len(g.waiting)
 		go func() {
-			r, ok := g.acquire(context.Background(), d, take(may))
+			r, ok := g.acquire(context.Background(), d, queue{}, 10, take(may))
 			if !ok {
 				name += " timed out"
 			} else {
@@ -795,7 +796,7 @@ func TestGateWaiting(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	free = 0
-	if _, ok := g.acquire(ctx, time.Minute, take(func() bool { return true })); ok {
+	if _, ok := g.acquire(ctx, time.Minute, queue{}, 10, take(func() bool { return true })); ok {
 		t.Fatal("a place for an ended request")
 	}
 }
@@ -829,7 +830,7 @@ func (s *slowSender) normalise(b []byte, ep *events.WebhookEndpoint) (*gitlab.Ev
 // at once than allowed, and nothing stays taken.
 func TestParallelFlood(t *testing.T) {
 	e := newEnv(t)
-	e.h.bodyWait, e.h.normaliseWait = time.Minute, time.Minute
+	e.h.bodyWait, e.h.provenBodyWait, e.h.normaliseWait = time.Minute, time.Minute, time.Minute
 	slow := &slowSender{bySource: map[string]int{}}
 	e.h.sender = slow
 	const messages = 12
@@ -1037,4 +1038,176 @@ func FuzzProof(f *testing.F) {
 			}
 		}
 	})
+}
+
+// Stalled, wrongly signed requests from one address do not take the own slot of a source whose sender has proven itself
+// at another, also before the attacking address counts as failing.
+func TestStrangersLeaveTheOwnSlot(t *testing.T) {
+	e := newEnv(t)
+	e.h.bodyWait = 100 * time.Millisecond
+	src, secret := e.source("main", events.WebhookSigning)
+	e.want("the sender proves itself", e.signed(src, secret, "m0", body("push")), 200)
+	guessed := "whsec_" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	var attack []*request
+	for range 12 {
+		r := e.signed(src, guessed, "m", nil)
+		r.from = "203.0.113.9"
+		attack = append(attack, r)
+	}
+	e.hold(sharedPerSource, attack...)
+	for i := range 5 {
+		e.want("the sender", e.signed(src, secret, fmt.Sprint("m", i+1), body("push")), 200)
+	}
+	e.h.bodies.mu.Lock()
+	defer e.h.bodies.mu.Unlock()
+	if e.h.bodies.own[src.ID] || e.h.bodies.shared != sharedPerSource {
+		t.Fatalf("own slot taken: %v, shared %d", e.h.bodies.own[src.ID], e.h.bodies.shared)
+	}
+}
+
+func TestProvenAddresses(t *testing.T) {
+	s, now := newSources(), time.Unix(1000, 0)
+	at := func(i int) address { return client(netip.AddrFrom4([4]byte{10, 0, byte(i >> 8), byte(i)})) }
+	if proven, any := s.standing("x", at(0)); proven || any {
+		t.Fatal("proven before any request")
+	}
+	for i := range maxProvenClients {
+		s.prove("x", at(i), now.Add(time.Duration(i)))
+	}
+	s.prove("x", at(0), now.Add(time.Hour)) // again: the second one is now the oldest
+	s.prove("x", at(maxProvenClients), now.Add(time.Hour))
+	for i, want := range map[int]bool{0: true, 1: false, 2: true, maxProvenClients: true} {
+		if proven, any := s.standing("x", at(i)); proven != want || !any {
+			t.Errorf("address %d: proven %v", i, proven)
+		}
+	}
+	if len(s.m["x"].proven) != maxProvenClients {
+		t.Fatalf("%d addresses remembered", len(s.m["x"].proven))
+	}
+	if proven, any := s.standing("y", at(0)); proven || any {
+		t.Fatal("another source is affected")
+	}
+}
+
+// Only so many requests of a source wait, strangers and proven addresses apart.
+func TestWaitingLimit(t *testing.T) {
+	b := newBodySlots()
+	ctx, cancel := context.WithCancel(context.Background())
+	yes, no := func() bool { return true }, func() bool { return false }
+	ask := func(wait time.Duration, proven bool) (func(), bool) {
+		return b.acquire(ctx, wait, slotRequest{source: "a", from: client(netip.MustParseAddr("192.0.2.1")), proven: proven, mayOwn: yes, failing: no})
+	}
+	var held []func()
+	for range 1 + sharedPerSource {
+		release, ok := ask(0, false)
+		if !ok {
+			t.Fatal("no slot")
+		}
+		held = append(held, release)
+	}
+	var wg sync.WaitGroup
+	queued := func(q queue) int {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return b.queued[q]
+	}
+	fill := func(proven bool, n int) {
+		for range n {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if release, ok := ask(time.Minute, proven); ok {
+					release()
+				}
+			}()
+		}
+		for queued(queue{"a", proven}) < n {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	refused := func(proven bool) {
+		t.Helper()
+		start := time.Now()
+		if _, ok := ask(time.Minute, proven); ok || time.Since(start) > 10*time.Second {
+			t.Fatalf("proven %v: a full queue did not refuse at once", proven)
+		}
+	}
+	fill(false, maxWaitingStrangers)
+	refused(false)
+	fill(true, maxWaitingProven) // the strangers' queue is full, and this one is not
+	refused(true)
+	cancel()
+	wg.Wait()
+	for _, r := range held {
+		r()
+	}
+	if len(b.queued) != 0 || len(b.waiting) != 0 {
+		t.Fatalf("still waiting: %v", b.queued)
+	}
+}
+
+// A failure that is counted late does not restart the window that others opened meanwhile.
+func TestLateFailureKeepsTheWindow(t *testing.T) {
+	s, now := newSources(), time.Unix(1000, 0)
+	from := client(netip.MustParseAddr("192.0.2.1"))
+	for range 40 {
+		s.fail("x", from, now)
+	}
+	if !s.fail("x", from, now.Add(-15*time.Second)) || s.m["x"].failures[from.key].n != 41 {
+		t.Fatalf("a slightly older time restarted the window: %d", s.m["x"].failures[from.key].n)
+	}
+
+	// The same through the handler, for a request that outlasts a window: the clock is read when it is counted.
+	e := newEnv(t)
+	src, _ := e.source("main", events.WebhookSigning)
+	e.h.intake = changing{e.svc, func() {
+		e.clk.Advance(limitWindow + time.Second)
+		for range 40 {
+			e.h.sources.fail(src.ID, client(netip.MustParseAddr("198.51.100.7")), e.clk.Now())
+		}
+	}}
+	guessed := "whsec_" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	e.want("the slow request", e.signed(src, guessed, "m", body("push")), 429)
+}
+
+// An address that has used up its failed requests holds one body slot at most.
+func TestFailingAddressHoldsOneSlot(t *testing.T) {
+	e := newEnv(t)
+	e.h.bodyWait = 100 * time.Millisecond
+	src, secret := e.source("main", events.WebhookSigning)
+	for range maxFailures {
+		e.h.sources.fail(src.ID, client(netip.MustParseAddr("198.51.100.7")), e.clk.Now())
+	}
+	e.hold(1, e.signed(src, secret, "m1", nil))
+	e.want("a second one from the failing address", e.signed(src, secret, "m2", body("push")), 503)
+	r := e.signed(src, secret, "m3", body("push"))
+	r.from = "198.51.100.8"
+	e.want("another address", r, 200)
+}
+
+// leaving ends the request's context while its verified body is normalised, as a sender does that stops waiting.
+type leaving struct {
+	gitlabSender
+	leave context.CancelFunc
+}
+
+func (l leaving) normalise(b []byte, ep *events.WebhookEndpoint) (*gitlab.Event, error) {
+	l.leave()
+	return l.gitlabSender.normalise(b, ep)
+}
+
+func TestStoredAfterTheSenderHasGone(t *testing.T) {
+	e := newEnv(t)
+	src, secret := e.source("main", events.WebhookSigning)
+	r := e.signed(src, secret, "m1", body("push"))
+	ctx, cancel := context.WithCancel(e.ctx)
+	defer cancel()
+	e.h.sender = leaving{leave: cancel}
+	req := httptest.NewRequestWithContext(ctx, r.method, r.path, bytes.NewReader(r.body))
+	req.Header = r.header
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	if ctx.Err() == nil || rec.Code != 200 || e.deliveries() != "1" {
+		t.Fatalf("status %d, %s deliveries", rec.Code, e.deliveries())
+	}
 }

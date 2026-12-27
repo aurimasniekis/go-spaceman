@@ -73,35 +73,85 @@ func WebhookAccess(ctx context.Context, q *db.Queries, sourceID, spaceID string)
 	} else if err != nil {
 		return nil, err
 	}
-	var allowed []string
-	if err := json.Unmarshal([]byte(src.AllowedProjectsJson), &allowed); err != nil {
+	var rows []db.WebhookGrant
+	if !src.SpaceID.Valid {
+		if rows, err = q.ListWebhookGrantsOfSpace(ctx, db.ListWebhookGrantsOfSpaceParams{ConnectionID: sourceID, SpaceID: spaceID}); err != nil {
+			return nil, err
+		}
+	}
+	allowed, err := webhookAllowed(src)
+	if err != nil {
 		return nil, err
 	}
-	s := &WebhookScope{own: src.SpaceID.Valid}
-	for _, a := range allowed {
+	s := webhookScopeOf(src, allowed, rows)
+	if s == nil {
+		return nil, errNoWebhookAccess()
+	}
+	return s, nil
+}
+
+// webhookScopes returns what every space may see of the source, as WebhookAccess would one by one, with the grants of all
+// of them read at once. A space without access is not in it.
+func webhookScopes(ctx context.Context, q *db.Queries, src db.GetWebhookSourceRow) (map[string]*WebhookScope, error) {
+	bySpace := map[string][]db.WebhookGrant{}
+	if src.SpaceID.Valid {
+		bySpace[src.SpaceID.String] = nil
+	} else {
+		rows, err := q.ListWebhookGrants(ctx, src.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			bySpace[r.SpaceID] = append(bySpace[r.SpaceID], r)
+		}
+	}
+	allowed, err := webhookAllowed(src)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]*WebhookScope, len(bySpace))
+	for spaceID, rows := range bySpace {
+		if s := webhookScopeOf(src, allowed, rows); s != nil {
+			out[spaceID] = s
+		}
+	}
+	return out, nil
+}
+
+// webhookAllowed reads the source's allowed-projects list.
+func webhookAllowed(src db.GetWebhookSourceRow) ([]webhookPath, error) {
+	var list []string
+	if err := json.Unmarshal([]byte(src.AllowedProjectsJson), &list); err != nil {
+		return nil, err
+	}
+	var allowed []webhookPath
+	for _, a := range list {
 		p, ok := parseWebhookPath(a)
 		if !ok {
 			// Dropping the entry could leave an empty list, which restricts nothing.
 			return nil, errors.New("events: a source's allowed-projects list is damaged")
 		}
-		s.allowed = append(s.allowed, p)
+		allowed = append(allowed, p)
 	}
+	return allowed, nil
+}
+
+// webhookScopeOf is the rule for a space that is the source's own, or any space of an installation source: grants are that
+// space's, and nil means it sees nothing.
+func webhookScopeOf(src db.GetWebhookSourceRow, allowed []webhookPath, grants []db.WebhookGrant) *WebhookScope {
+	s := &WebhookScope{own: src.SpaceID.Valid, allowed: allowed}
 	if s.own {
-		return s, nil
+		return s
 	}
-	rows, err := q.ListWebhookGrantsOfSpace(ctx, db.ListWebhookGrantsOfSpaceParams{ConnectionID: sourceID, SpaceID: spaceID})
-	if err != nil {
-		return nil, err
-	}
-	for _, r := range rows {
+	for _, r := range grants {
 		if p, ok := parseWebhookPath(r.Path); ok {
 			s.grants = append(s.grants, webhookGrant{path: p, projectID: r.ProjectID.Int64})
 		}
 	}
 	if len(s.grants) == 0 {
-		return nil, errNoWebhookAccess()
+		return nil
 	}
-	return s, nil
+	return s
 }
 
 // Covers reports whether the space may see an event of the project. projectID is 0 when unknown, which no pinned grant
