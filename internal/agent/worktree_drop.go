@@ -32,7 +32,7 @@ func nothingAt(dir string) bool {
 // drop those of other worktrees that are away.
 func dropGoneWorktree(ctx context.Context, g *projectGit, space, repo, name string) (worktreeEntry, error) {
 	keep := func(code, why string) error {
-		return refuse(code, "%s, so SpaceMan keeps git's entry for worktrees/%s in %s. If its folder was moved, move it back. If it was deleted and nothing of it is needed, delete the empty folder at worktrees/%s if one is left there (git worktree remove refuses while it is there), then run \"git worktree remove worktrees/%s\" in %s",
+		return refuse(code, "%s. SpaceMan therefore keeps git's entry for worktrees/%s in %s. If its folder was moved, move it back. If it was deleted and nothing of it is needed, delete the empty folder at worktrees/%s if one is left there (git worktree remove refuses while it is there), then run \"git worktree remove worktrees/%s\" in %s",
 			why, name, repo, name, name, repo)
 	}
 	gone, locked, admin, unsure := worktreeGone(space, repo, name)
