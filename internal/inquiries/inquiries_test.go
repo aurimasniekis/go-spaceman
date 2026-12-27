@@ -146,7 +146,9 @@ func (f *fx) open() {
 			}
 			return f.hold, "finding", nil
 		},
-		OpenReview: func(_ context.Context, _ *store.Tx, _, id string) (string, error) { return "hum_" + id, nil },
+		OpenReview: func(_ context.Context, _ *store.Tx, _, id string, _ time.Time) (string, error) {
+			return "hum_" + id, nil
+		},
 		CloseReview: func(_ context.Context, _ *store.Tx, _, action string) error {
 			f.closed = append(f.closed, action)
 			return nil
@@ -295,7 +297,7 @@ func TestOffByDefault(t *testing.T) {
 	t.Parallel()
 	f := newFx(t)
 	_, _, err := f.svc.Create(f.ctx, alice, space, "k", request("q"))
-	wantCode(t, err, apperr.CodeConflict)
+	wantCode(t, err, apperr.CodeInquiriesDisabled)
 	if !errors.Is(err, inquiries.ErrDisabled) {
 		t.Fatalf("error %v", err)
 	}
@@ -444,6 +446,65 @@ func TestRateAndQueueLimits(t *testing.T) {
 	}
 }
 
+// A refusal by a count over time says when that count makes room, rounded up to a mark that shows no inquiry's moment.
+// No other refusal says a time.
+func TestRetryAfter(t *testing.T) {
+	t.Parallel()
+	refused := func(f *fx, a inquiries.Asker, want time.Duration) {
+		f.t.Helper()
+		_, _, err := f.svc.Create(f.ctx, a, space, "refused", request("q"))
+		var e *apperr.Error
+		if !errors.As(err, &e) || e.Code != apperr.CodeRateLimited || e.RetryAfter != want {
+			f.t.Fatalf("got %v (retry after %v), want rate_limited after %v", err, e.RetryAfter, want)
+		}
+	}
+	at := func(day, hour, minute int) time.Time { return time.Date(2026, 11, day, hour, minute, 0, 0, time.UTC) }
+	hourly := func(l *inquiries.Limits, n int64) { l.HourlyToken = n }
+	daily := func(l *inquiries.Limits, n int64) { l.Daily = n }
+	for _, tc := range []struct {
+		name  string
+		limit func(*inquiries.Limits, int64)
+		// The two inquiries are asked at first and second; each leaves the count a window later.
+		first, second time.Time
+		window        time.Duration
+		// The marks said for the first and for the second.
+		markFirst, markSecond time.Time
+	}{
+		{"hourly per token", hourly, at(3, 9, 3), at(3, 9, 13), time.Hour, at(3, 10, 10), at(3, 10, 20)},
+		{"daily per space", daily, at(3, 9, 3), at(3, 10, 13), 24 * time.Hour, at(4, 10, 0), at(4, 11, 0)},
+		{"hourly, leaving on a mark", hourly, at(3, 9, 0), at(3, 9, 10), time.Hour, at(3, 10, 10), at(3, 10, 20)},
+		{"daily, leaving on a mark", daily, at(3, 9, 0), at(3, 10, 0), 24 * time.Hour, at(4, 10, 0), at(4, 11, 0)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFx(t)
+			f.configure(space, func(s *inquiries.Settings) { tc.limit(&s.Limits, 2) })
+			to := func(when time.Time) { f.clk.Advance(when.Sub(f.clk.Now())) }
+			to(tc.first)
+			f.ask(alice, "1")
+			to(tc.second)
+			f.ask(alice, "2")
+			f.clk.Advance(5 * time.Minute)
+			refused(f, alice, tc.markFirst.Sub(f.clk.Now()))
+			// With the limit lowered, both have to leave.
+			f.configure(space, func(s *inquiries.Settings) { tc.limit(&s.Limits, 1) })
+			refused(f, alice, tc.markSecond.Sub(f.clk.Now()))
+			to(tc.second.Add(tc.window - time.Millisecond))
+			refused(f, alice, tc.markSecond.Sub(f.clk.Now()))
+			// The count itself is not rounded: room is made when the inquiry leaves, not at the mark.
+			f.clk.Advance(time.Millisecond)
+			f.ask(alice, "3")
+		})
+	}
+	t.Run("no time known", func(t *testing.T) {
+		t.Parallel()
+		f := newFx(t)
+		f.configure(space, func(s *inquiries.Settings) { s.Limits.Unfinished = 1 })
+		f.ask(alice, "1")
+		refused(f, alice, 0)
+	})
+}
+
 func TestRunningLimits(t *testing.T) {
 	t.Parallel()
 	f := newFx(t)
@@ -481,8 +542,8 @@ func TestPausedSpaceStaysQueuedUntilItExpires(t *testing.T) {
 	wantState(t, f.get(in.ID), inquiries.Queued, "")
 	next, err := f.svc.NextDeadline(f.ctx)
 	must(t, err)
-	if !next.Equal(in.ExpiresAt) {
-		t.Fatalf("next deadline %v, want %v", next, in.ExpiresAt)
+	if !next.Equal(*in.ExpiresAt) {
+		t.Fatalf("next deadline %v, want %v", next, *in.ExpiresAt)
 	}
 	f.clk.Advance(time.Hour)
 	f.expire()
@@ -804,8 +865,8 @@ func TestHeldPlaces(t *testing.T) {
 			continue
 		}
 		wantState(t, got, inquiries.Failed, inquiries.ReviewFull)
-		if got.Answer != "" {
-			t.Fatal("an unreleased answer shows")
+		if got.Answer != "" || got.ExpiresAt != nil {
+			t.Fatalf("an unreleased answer shows, or an expiry: %+v", got)
 		}
 	}
 	if held != 5 || byToken["atk_1"] != 2 {

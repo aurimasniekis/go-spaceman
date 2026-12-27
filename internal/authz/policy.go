@@ -113,6 +113,14 @@ var (
 	// space_config:write.
 	TelegramGroupWrite = perm("telegram_group", "write")
 
+	// InquiryAsk asks a space a question and cancels one's own (ADR-0130). InquiryReadOwn reads the inquiries the API token
+	// asked itself; InquiryRead reads all of the space's, as their askers see them.
+	InquiryAsk     = perm("inquiry", "ask")
+	InquiryReadOwn = perm("inquiry", "read_own")
+	InquiryRead    = perm("inquiry", "read")
+	// InquiryConfigure turns a space's inquiries on, changes their settings and confirms their account: only an
+	// installation administrator does.
+	InquiryConfigure = global("inquiry", "configure")
 	// InquiryReview shows held inquiry answers and decides them, and opens the transcript, recording and terminal of an
 	// inquiry run (ADR-0130). It is used from a signed-in web session only, whoever else holds it (auth.WebSession).
 	InquiryReview = perm("inquiry", "review")
@@ -153,7 +161,7 @@ var (
 // catalog lists every permission of the catalog above, so a permission can be named in a scoped grant (ADR-0117).
 // TestCatalogListsEveryPermission keeps it complete.
 var catalog = []Permission{
-	SpaceRead, SpaceWrite, SpaceCreate, SpacePurge, SpaceMove, SpaceExport, NodeRead, NodeWrite, NodeEnroll, RunRead, RunControl, RunDiag, TerminalWatch, TerminalTakeover, RecordingRead, RecordingDelete, InboxRead, InboxWrite, InboxReadOwn, QueueRead, QueueReadOwn, QueueWrite, MessageRead, MessageWrite, HumanRead, HumanRespond, ApprovalDecide, ApprovalPolicyRead, ApprovalPolicyWrite, AttachmentRead, AttachmentWrite, SubscriptionRead, SubscriptionWrite, ReplayExecute, KBRead, KBWrite, MemoryRead, MemoryWrite, SpaceConfigRead, SpaceConfigWrite, RetentionWrite, RoleRenameAdmin, TelegramGroupWrite, InquiryReview, XSpaceRead, XSpaceWrite, SecretWrite, TemplateRead, TemplateWrite, HumanTypePermissionWrite, HumanTypeRead, HumanTypeWrite, PromptRead, PromptWrite, MCPRead, MCPWrite, SkillRead, SkillWrite, AccountRead, AccountWrite, ConnectionRead, ConnectionWrite, UserRead, UserWrite, TokenAdmin, AuditRead, BackupRun, SystemRead, SystemWrite,
+	SpaceRead, SpaceWrite, SpaceCreate, SpacePurge, SpaceMove, SpaceExport, NodeRead, NodeWrite, NodeEnroll, RunRead, RunControl, RunDiag, TerminalWatch, TerminalTakeover, RecordingRead, RecordingDelete, InboxRead, InboxWrite, InboxReadOwn, QueueRead, QueueReadOwn, QueueWrite, MessageRead, MessageWrite, HumanRead, HumanRespond, ApprovalDecide, ApprovalPolicyRead, ApprovalPolicyWrite, AttachmentRead, AttachmentWrite, SubscriptionRead, SubscriptionWrite, ReplayExecute, KBRead, KBWrite, MemoryRead, MemoryWrite, SpaceConfigRead, SpaceConfigWrite, RetentionWrite, RoleRenameAdmin, TelegramGroupWrite, InquiryAsk, InquiryReadOwn, InquiryRead, InquiryConfigure, InquiryReview, XSpaceRead, XSpaceWrite, SecretWrite, TemplateRead, TemplateWrite, HumanTypePermissionWrite, HumanTypeRead, HumanTypeWrite, PromptRead, PromptWrite, MCPRead, MCPWrite, SkillRead, SkillWrite, AccountRead, AccountWrite, ConnectionRead, ConnectionWrite, UserRead, UserWrite, TokenAdmin, AuditRead, BackupRun, SystemRead, SystemWrite,
 }
 
 // PermissionByName returns the catalog permission named "object:action" (as Permission.String renders it).
@@ -218,11 +226,12 @@ var rolePermissions = map[Role][]Permission{
 	RoleViewer: {
 		SpaceRead, RunRead, InboxRead, InboxReadOwn, QueueRead, QueueReadOwn, MessageRead, HumanRead, AttachmentRead, SubscriptionRead, KBRead,
 		MemoryRead, SpaceConfigRead, TemplateRead, HumanTypeRead, PromptRead, MCPRead, SkillRead, NodeRead, ApprovalPolicyRead, XSpaceRead,
+		InquiryReadOwn,
 	},
 	RoleOperator: {
 		SpaceWrite, RunControl, RunDiag, TerminalWatch, RecordingRead, InboxWrite, QueueWrite, MessageWrite, HumanRespond, ApprovalDecide,
 		AttachmentWrite, SubscriptionWrite, ReplayExecute, KBWrite, MemoryWrite, SpaceConfigWrite, ConnectionRead, XSpaceWrite,
-		InquiryReview,
+		InquiryAsk, InquiryRead, InquiryReview,
 	},
 	// Admins hold every permission ("*"), including terminal takeover, recording deletion, secrets and,
 	// in the "*" domain, global administration.

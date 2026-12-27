@@ -25,10 +25,10 @@ const (
 
 // Request is what an asker asks.
 type Request struct {
-	Question      string `json:"question"`
-	Context       string `json:"context,omitempty"`
-	CorrelationID string `json:"correlation_id,omitempty"`
-	Level         Level  `json:"level"`
+	Question      string `json:"question" doc:"At most 4,000 characters. The model gets it as untrusted text"`
+	Context       string `json:"context,omitempty" doc:"What helps to understand the question, at most 16 KB. Untrusted text like the question"`
+	CorrelationID string `json:"correlation_id,omitempty" maxLength:"200" doc:"Your own reference, given back as it is"`
+	Level         Level  `json:"level" enum:"project_summary,documentation,technical_read_only" doc:"The highest disclosure level you want. The space's highest applies when it is lower"`
 }
 
 func (q Request) validate(key string) error {
@@ -88,14 +88,14 @@ func (svc *Service) Create(ctx context.Context, a Asker, spaceID, key string, q 
 			return err
 		}
 		if !set.Enabled {
-			return apperr.Wrap(apperr.CodeConflict, ErrDisabled, "inquiries_disabled")
+			return apperr.Wrap(apperr.CodeInquiriesDisabled, ErrDisabled, "inquiries are not turned on")
 		}
 		sp, err := tx.Q.GetSpace(ctx, spaceID)
 		if err != nil {
 			return err
 		}
 		if sp.State == "archived" {
-			return apperr.Wrap(apperr.CodeConflict, ErrDisabled, "inquiries_disabled")
+			return apperr.Wrap(apperr.CodeInquiriesDisabled, ErrDisabled, "inquiries are not turned on")
 		}
 		if err := admit(ctx, tx, a, spaceID, set.Limits); err != nil {
 			return err
@@ -127,25 +127,37 @@ func (svc *Service) Create(ctx context.Context, a Asker, spaceID, key string, q 
 	return view(row), created, nil
 }
 
-// admit counts a new inquiry against the limits.
+// admit counts a new inquiry against the limits. The hourly and daily refusals say about when a place frees up: the time
+// is rounded up to a full UTC 10 minutes or hour, so that it shows no single inquiry's moment, which may be another
+// asker's.
 func admit(ctx context.Context, tx *store.Tx, a Asker, spaceID string, l Limits) error {
+	hourAgo, dayAgo := tx.Now.Add(-time.Hour).UnixMicro(), tx.Now.Add(-24*time.Hour).UnixMicro()
 	for _, c := range []struct {
-		max   int64
-		why   string
-		count func() (int64, error)
+		max    int64
+		why    string
+		count  func() (int64, error)
+		window time.Duration // of a count over time
+		mark   time.Duration // what the time it makes room is rounded up to
+		at     func(place int64) (int64, error)
 	}{
 		{l.HourlyToken, "too many inquiries in the last hour", func() (int64, error) {
-			return tx.Q.CountInquiriesByAskerSince(ctx, db.CountInquiriesByAskerSinceParams{UserID: a.UserID, TokenID: a.TokenID,
-				CreatedAt: tx.Now.Add(-time.Hour).UnixMicro()})
+			return tx.Q.CountInquiriesByAskerSince(ctx, db.CountInquiriesByAskerSinceParams{UserID: a.UserID, TokenID: a.TokenID, CreatedAt: hourAgo})
+		}, time.Hour, 10 * time.Minute, func(place int64) (int64, error) {
+			return tx.Q.GetInquiryCreatedAtByAskerSince(ctx, db.GetInquiryCreatedAtByAskerSinceParams{UserID: a.UserID, TokenID: a.TokenID,
+				CreatedAt: hourAgo, Offset: place})
 		}},
 		{l.Daily, "the space has had its inquiries for the day", func() (int64, error) {
-			return tx.Q.CountInquiriesBySpaceSince(ctx, db.CountInquiriesBySpaceSinceParams{SpaceID: spaceID,
-				CreatedAt: tx.Now.Add(-24 * time.Hour).UnixMicro()})
+			return tx.Q.CountInquiriesBySpaceSince(ctx, db.CountInquiriesBySpaceSinceParams{SpaceID: spaceID, CreatedAt: dayAgo})
+		}, 24 * time.Hour, time.Hour, func(place int64) (int64, error) {
+			return tx.Q.GetInquiryCreatedAtBySpaceSince(ctx, db.GetInquiryCreatedAtBySpaceSinceParams{SpaceID: spaceID, CreatedAt: dayAgo, Offset: place})
 		}},
-		{l.DailyTokens, "the space's inquiries have used their tokens for the day", func() (int64, error) { return tokensUsed(ctx, tx, spaceID) }},
-		{l.Unfinished, "too many unfinished inquiries", func() (int64, error) { return tx.Q.CountUnfinishedInquiries(ctx, spaceID) }},
-		{l.Held, "too many answers are waiting for review", func() (int64, error) { return tx.Q.CountHeldInquiries(ctx, spaceID) }},
-		{l.HeldToken, "too many answers are waiting for review", func() (int64, error) {
+		{max: l.DailyTokens, why: "the space's inquiries have used their tokens for the day",
+			count: func() (int64, error) { return tokensUsed(ctx, tx, spaceID) }},
+		{max: l.Unfinished, why: "too many unfinished inquiries",
+			count: func() (int64, error) { return tx.Q.CountUnfinishedInquiries(ctx, spaceID) }},
+		{max: l.Held, why: "too many answers are waiting for review",
+			count: func() (int64, error) { return tx.Q.CountHeldInquiries(ctx, spaceID) }},
+		{max: l.HeldToken, why: "too many answers are waiting for review", count: func() (int64, error) {
 			return tx.Q.CountHeldInquiriesByAsker(ctx, db.CountHeldInquiriesByAskerParams{UserID: a.UserID, TokenID: a.TokenID})
 		}},
 	} {
@@ -153,9 +165,20 @@ func admit(ctx context.Context, tx *store.Tx, a Asker, spaceID string, l Limits)
 		if err != nil {
 			return err
 		}
-		if n >= c.max {
-			return apperr.New(apperr.CodeRateLimited, "%s", c.why)
+		if n < c.max {
+			continue
 		}
+		refused := apperr.New(apperr.CodeRateLimited, "%s", c.why)
+		if c.at != nil {
+			// The count falls under the limit when this one leaves the window: the oldest, unless the limit was lowered.
+			t, err := c.at(n - c.max)
+			if err != nil {
+				return err
+			}
+			// The first mark after that time, also when it is on one.
+			refused.RetryAfter = micros(t).Add(c.window).Truncate(c.mark).Add(c.mark).Sub(tx.Now)
+		}
+		return refused
 	}
 	return nil
 }

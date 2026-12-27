@@ -17,26 +17,26 @@ import (
 // Confirmation is what an installation administrator confirms: that the check with the real account in the contract
 // (docs/contracts/harnesses.md, K-20) passed for this account, on this node, with this version of Claude Code.
 type Confirmation struct {
-	AccountID      string
-	NodeID         string
-	HarnessVersion string
+	AccountID      string `json:"account_id"`
+	NodeID         string `json:"node_id" doc:"The node the check was made on: the space's"`
+	HarnessVersion string `json:"harness_version" doc:"The version of Claude Code the check was made with"`
 	// Shared accepts that the account also serves normal work, whose usage limit inquiries can then use up.
-	Shared bool
+	Shared bool `json:"shared" doc:"Accepts that the account also serves normal work, whose usage limit inquiries can then use up"`
 }
 
 // AccountStatus is a space's account for inquiries.
 type AccountStatus struct {
 	// Confirmed is nil while nobody has confirmed one, and after a restore.
-	Confirmed   *Confirmation
-	ConfirmedAt time.Time
-	ConfirmedBy string
+	Confirmed   *Confirmation `json:"confirmed,omitempty" doc:"Absent while nobody has confirmed an account, and after a restore"`
+	ConfirmedAt *time.Time    `json:"confirmed_at,omitempty"`
+	ConfirmedBy string        `json:"confirmed_by,omitempty"`
 	// Problem says why inquiries can't run on it now; empty when they can.
-	Problem string
+	Problem string `json:"problem,omitempty" doc:"Why inquiries can't run now. Absent when they can"`
 	// NodeID and HarnessVersion are what a confirmation would be about now.
-	NodeID         string
-	HarnessVersion string
+	NodeID         string `json:"node_id" doc:"The node a confirmation would be about now"`
+	HarnessVersion string `json:"harness_version" doc:"The version of Claude Code a confirmation would be about now. Empty when the node has none that can run inquiries"`
 	// Blocked is why the confirmed account is blocked, empty when it isn't.
-	Blocked string
+	Blocked string `json:"blocked,omitempty" doc:"Why the confirmed account is blocked for inquiries"`
 }
 
 func refuse(format string, args ...any) error {
@@ -157,7 +157,8 @@ func (svc *Service) Account(ctx context.Context, spaceID string) (AccountStatus,
 	}
 	if err == nil {
 		out.Confirmed = &Confirmation{AccountID: c.AccountID, NodeID: c.NodeID, HarnessVersion: c.HarnessVersion, Shared: c.Shared == 1}
-		out.ConfirmedAt, out.ConfirmedBy = micros(c.ConfirmedAt), c.ConfirmedBy
+		at := micros(c.ConfirmedAt)
+		out.ConfirmedAt, out.ConfirmedBy = &at, c.ConfirmedBy
 		b, err := q.GetInquiryAccountBlock(ctx, c.AccountID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return out, err

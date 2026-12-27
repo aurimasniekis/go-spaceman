@@ -53,6 +53,7 @@ Every command accepts these.
 | [`spaceman human`](./human) | Human actions: list, create, respond, assign, comment and cancel; types and policies |
 | [`spaceman identity`](./identity) | Your linked sign-in identities: list and unlink (a user's: `spaceman user identity`) |
 | [`spaceman inbox`](./inbox) | A space's inbox: list, show, add and triage items (--space) |
+| [`spaceman inquiry`](./inquiry) | Read-only inquiries: ask a space about its project (--space) |
 | [`spaceman kb`](./kb) | A space's knowledge bases: list, show, create, update; requests and proposals (--space) |
 | [`spaceman keys`](./keys) | Key-encryption key management |
 | [`spaceman limits`](./limits) | Space limits: show, override and list definitions; usage-limit holds and waits |
@@ -97,7 +98,9 @@ Every other operation of the API has a command. These belong to the browser's si
 | `create-telegram-download-link` | mints a signed, single-purpose download link for the Telegram Mini App: served only on the Mini App host, to a Mini App session (ADR-0083) |
 | `create-telegram-link-code` | Telegram linking (ADR-0083): only the browser session that created the code may use it, and API tokens are refused |
 | `create-telegram-session` | the Telegram Mini App's session exchange: served only on the Mini App host, from the Mini App's origin, with initData Telegram signs for the app (ADR-0083) |
+| `decide-inquiry-review` | the review of an inquiry's answer (ADR-0130): only a person signed in to the web UI may decide it, and API tokens are refused |
 | `delete-my-telegram-link` | Telegram linking (ADR-0083): a person's own browser session on the Account page |
+| `get-inquiry-review` | the review of an inquiry's answer (ADR-0130): only a person signed in to the web UI may see it, and API tokens are refused |
 | `get-my-telegram-link-prefs` | a Telegram link's own notification preferences: served only on the Mini App host, to that link's Mini App session (ADR-0083 amendment TG-10-4) |
 | `get-telegram-link-code` | Telegram linking (ADR-0083): only the browser session that created the code may use it, and API tokens are refused |
 | `get-telegram-me` | the Telegram Mini App's own identity (the get-me document): served only on the Mini App host, to a Mini App session (ADR-0083) |

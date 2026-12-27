@@ -196,14 +196,9 @@ From the design review of ADR-0130, for the work packages that take them:
   days. Decided by INQ-3 (ADR-0130 point 17): `correlation_id` is removed, of the key only a digest is kept, and the
   request's digest is removed with the text.
 
-What INQ-3 (`internal/inquiries`) leaves to later work packages. INQ-5 to INQ-8 have
+What INQ-3 (`internal/inquiries`) leaves to later work packages. INQ-5 to INQ-10 have
 done theirs, as ADR-0130 records; whatever is missing fails closed:
 - INQ-11: before saving a further denied path, tell the administrator how many held answers it closes.
-- INQ-9, INQ-11: only installation administrators call `SetSettings` and `UnblockAccount`.
-- INQ-10: `Options.OpenReview` and `CloseReview`, `ReleaseTx` in the decision's transaction, and pass the closer to
-  `RestoreTx` in `internal/backup` and to `RepositoryRemovedTx` in `internal/repos`.
-- INQ-9: don't use the general idempotency helper: it stores the response body in `idempotency_keys`, which the text
-  removal doesn't reach. The key belongs to the inquiry's own row (`Create`).
 - INQ-12: the retention period as a setting (the default is 30 days), and whether text removal waits, like other
   retention, until a restore is acknowledged.
 - INQ-4: the transcript, recording (download included) and terminal (live stream included) of an inquiry run open only
@@ -215,9 +210,6 @@ done theirs, as ADR-0130 records; whatever is missing fails closed:
   its `home` folder included. Nothing removes these folders yet, except when a launch fails before its program starts.
 - INQ-11: say, before saving, that a repository without a URL (clone policy manual) can't be read by inquiries, and show
   how paths are written (ADR-0130 point 7).
-- INQ-10: end-to-end attack test of forced holds. The others are `TestInquiryAttack` (INQ-8) and `TestScan` (INQ-7).
-- INQ-9: say whether an asker can list its inquiries; if so, its own only, without text after 30 days.
-- INQ-9: say which roles hold `inquiry:ask` and `inquiry:read_own`; a scoped token carries only what its role holds.
 - INQ-12: the operator page says that backups keep inquiry text beyond 30 days, and that the scan stops accidents, not
   someone who tries.
 - Open from INQ-8: whether one retry (`CLAUDE_CODE_MAX_RETRIES=1`) is enough for real runs is known only after the checks of
@@ -232,9 +224,9 @@ done theirs, as ADR-0130 records; whatever is missing fails closed:
 | INQ-5 | Locked launch on the node and the log check (hard) | SM-INQ-006, SM-INQ-007, SM-INQ-009, SM-INQ-019 | implemented and tested (simulated: fake runner, stub programs); nothing checked with a real account (K-20) |
 | INQ-6 | Repository read tools, path policy, masking on the node and read records (hard) | SM-INQ-010…014 | implemented and tested (simulated): the tools on the node, fetched and pinned by the locked launch, and the records in central |
 | INQ-7 | Question, answer and decline tools, scanner | SM-INQ-008, SM-INQ-012…014, SM-INQ-016 | implemented and tested (simulated) |
-| INQ-8 | Scheduler, limits, account, recovery, the gate | SM-INQ-008, SM-INQ-009, SM-INQ-017, SM-INQ-018, SM-INQ-021, SM-INQ-024 | implemented and tested (simulated): central runs inquiries, but nobody can ask one, turn them on or confirm an account until INQ-9; nothing checked with a real account (K-20) |
-| INQ-9 | Public API and permissions | SM-INQ-001, SM-INQ-002, SM-INQ-016, SM-INQ-023 | todo |
-| INQ-10 | Review by a person: the operation, the human action and the review view of the inquiry page | SM-INQ-015, SM-INQ-023 | todo |
+| INQ-8 | Scheduler, limits, account, recovery, the gate | SM-INQ-008, SM-INQ-009, SM-INQ-017, SM-INQ-018, SM-INQ-021, SM-INQ-024 | implemented and tested (simulated): central runs inquiries; nothing checked with a real account (K-20) |
+| INQ-9 | Public API and permissions | SM-INQ-001, SM-INQ-002, SM-INQ-016, SM-INQ-023 | implemented and tested (simulated): API, permissions and CLI |
+| INQ-10 | Review by a person: the operations and the human action (the page is INQ-11's) | SM-INQ-015, SM-INQ-023 | implemented and tested (simulated) |
 | INQ-11 | Web UI | SM-INQ-022 | todo |
 | INQ-12 | Retention, export, user documentation | SM-INQ-020 | todo |
 | INQ-13 | Terraform provider: inquiry settings (optional) | SM-INQ-001 | todo |

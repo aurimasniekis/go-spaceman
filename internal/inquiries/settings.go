@@ -37,7 +37,7 @@ type Limits struct {
 	Reads       int64 `json:"reads"`
 	ReadBytes   int64 `json:"read_bytes"`
 	// DailyTokens has no default: 0 is not set, and the switch can't be turned on.
-	DailyTokens int64 `json:"daily_tokens"`
+	DailyTokens int64 `json:"daily_tokens" doc:"Tokens the space's inquiries may use in 24 hours, applied late. 0: not set, and inquiries can't be turned on"`
 }
 
 // DefaultLimits are ADR-0130's.
@@ -53,16 +53,16 @@ const runningPerNode = 2
 type Repository struct {
 	RepositoryID string   `json:"repository_id"`
 	Branch       string   `json:"branch"`
-	PublicLabel  string   `json:"public_label"`
-	SummaryPaths []string `json:"summary_paths"`
+	PublicLabel  string   `json:"public_label" doc:"The name answers and evidence use instead of the repository's"`
+	SummaryPaths []string `json:"summary_paths" doc:"Files and folders readable at every level: * and ? within a name, a folder for everything in it. A folder opens the configuration files in it too"`
 }
 
 // Settings are a space's inquiry settings.
 type Settings struct {
 	SpaceID      string       `json:"space_id"`
 	Enabled      bool         `json:"enabled"`
-	MaxLevel     Level        `json:"max_level"`
-	ReviewMode   string       `json:"review_mode"`
+	MaxLevel     Level        `json:"max_level" enum:"project_summary,documentation,technical_read_only"`
+	ReviewMode   string       `json:"review_mode" enum:"held,every"`
 	Limits       Limits       `json:"limits"`
 	Repositories []Repository `json:"repositories"`
 	ExtraText    string       `json:"extra_text"`

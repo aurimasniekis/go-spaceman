@@ -10773,7 +10773,8 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
 ### ADR-0130 — Read-only inquiries from outside run as their own run kind with no shell, file or network tool (security-relevant change)
 
 - **Status:** Accepted, 2026-12-27 (operator answers and control's decisions). Partly implemented: INQ-3 to
-  INQ-8, so central can run an inquiry. Nothing exposes it yet: nobody can ask, turn inquiries on or confirm an account. Requirements SM-INQ-001…024, threats T-78…T-89.
+  INQ-10, so a space can be asked over the API and the CLI once an installation administrator has confirmed its account
+  and turned it on. The pages (INQ-11) and the deletion of a run's files after 30 days (INQ-12) are missing. Requirements SM-INQ-001…024, threats T-78…T-89.
 - **Security-relevant because:** someone outside the team gets to put text in front of a model, and what it answers leaves
   the installation, by default without a person looking at it.
 - **Context:** integrators want to ask a space about a project and get an answer with evidence. A space folder is no
@@ -11050,6 +11051,40 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   - **`max_tool_calls_per_run` doesn't limit an inquiry.** Its reads and its time do.
   - Migration 0095. It also replaces the index with which every launch looks for an inquiry run of its instance or session:
     the look-up no longer reads all of them.
+- **API as built (INQ-9):**
+  - Paths are nested: `/spaces/{space_id}/inquiries/{inquiry_id}`. The state `cancelled` belongs to an inquiry its asker ended.
+  - **Roles:** `inquiry:read_own` from viewer; `inquiry:ask`, `inquiry:read` and `inquiry:review` from operator;
+    `inquiry:configure` only installation-wide. A token for an integration is an operator's grant narrowed to `inquiry:ask` and
+    `inquiry:read_own`. It opens three operations: ask, get and cancel.
+  - **An asker can't list its inquiries.** It keeps the ID, or repeats the request with its key. The list needs
+    `inquiry:read` and has no answers. With `inquiry:read` one gets every inquiry of the space, as its asker would.
+  - **Asking and cancelling need a user**, so the root token can't, and only the asking token or signed-in user cancels.
+  - Without `inquiry:ask` the answer is 403, and where the token can't read the space at all 404, as everywhere
+    (SM-HUI-003). So a token with `inbox:write` alone gets 404, and one that also has `space:read` gets 403.
+  - A token with only the two permissions can't list spaces, so it names a space by its ID.
+  - A space that takes no inquiries answers 409 `inquiries_disabled`. A limit answers 429 with `Retry-After`. For the hourly
+    and the daily count it is the seconds until the first full UTC 10 minutes (hourly) or hour (daily) after the time
+    when enough of the counted inquiries have left the window. It is coarse on purpose: an exact time would show when a
+    single inquiry was asked, for the daily limit another asker's too. Where no time is known (full places, the daily
+    tokens) it is 60 seconds.
+  - An inquiry that failed with `review_full` has no `expires_at`.
+  - The `Idempotency-Key` (1 to 200 bytes) is kept with the inquiry and not by the general helper, which stores the response.
+    The same request again answers 200 with the same inquiry, another request 409.
+  - **Setting up:** settings are replaced whole, with every field and `If-Match` (`"0"` when they were never set). Confirming the account needs
+    `checked: true`, which says that the gate's checks passed. Both, and unblocking an account, need step-up.
+  - The SpaceMan MCP and Telegram have none of the operations; the CLI has all but the two of the review.
+- **Review as built (INQ-10):**
+  - The human action has the type `approval` and the reserved key `inquiry-review:<inquiry ID>`, and expires with the inquiry.
+    `internal/human` now has a list of finalizers, called in the transaction that ends an action; enforced approvals and
+    reviews each have one, and an error of either undoes the decision.
+  - **Only `decide-inquiry-review` decides it.** Answering or cancelling the action itself is refused for everyone, and
+    Telegram shows it without buttons and without its text. The two review operations refuse every request that isn't a
+    web session, so the asking token can't release its own answer.
+  - Release or denial, and what follows for the inquiry, are one transaction. If the inquiry may not be answered any more
+    (settings, account or time), a release ends it as `withdrawn` or `expired` and gives nothing out.
+  - Whatever ends the inquiry first closes the action: cancelling, turning off, narrowing, removing a repository, a restore.
+    Its expiry ends the inquiry, and the other way round.
+  - If the space can take no further human action, the inquiry fails with `review_full`; nothing is released unseen.
 - **Launch as built (INQ-5):** the accepted accounts are those with a setup token (`claude_oauth_token`), as the
   contract asks and as a subscription is stored; an API key account is refused. What the lock can't take
   refuses the launch, and what a profile, role or space adds (settings, hooks, skills, folders, a worktree) is dropped.

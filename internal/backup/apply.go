@@ -10,6 +10,7 @@ import (
 
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/changefeed"
+	"github.com/aurimasniekis/go-spaceman/internal/human"
 	"github.com/aurimasniekis/go-spaceman/internal/inquiries"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
@@ -149,8 +150,8 @@ func ApplyPendingRestore(ctx context.Context, st *store.Store, aw *audit.Writer,
 			}
 		}
 		// Later revocations are lost with a restore: inquiries from outside are turned off and the unfinished ones end
-		// (ADR-0130). Nothing opens a review yet; once one does, it is closed here.
-		if err := inquiries.RestoreTx(ctx, tx, aw, nil); err != nil {
+		// with their reviews (ADR-0130).
+		if err := inquiries.RestoreTx(ctx, tx, aw, inquiries.CloseReviews(human.New(st, aw, ch, nil))); err != nil {
 			return err
 		}
 		rs.PendingApprovals = count(`SELECT count(*) FROM approvals WHERE state = 'pending'`)

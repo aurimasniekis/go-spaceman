@@ -445,7 +445,12 @@ func (svc *Service) Finish(ctx context.Context, ref Ref, outcome Outcome) error 
 		r.State, r.RunDeadlineAt = string(AwaitingReview), 0
 		r.ExpiresAt = tx.Now.Add(time.Duration(set.Limits.ReviewHours) * time.Hour).UnixMicro()
 		if svc.o.OpenReview != nil {
-			if r.ReviewActionID, err = svc.o.OpenReview(ctx, tx, r.SpaceID, r.ID); err != nil {
+			r.ReviewActionID, err = svc.o.OpenReview(ctx, tx, r.SpaceID, r.ID, micros(r.ExpiresAt))
+			if apperr.CodeOf(err) == apperr.CodeRateLimited {
+				// The space has as many pending human actions as it may: nobody could be asked.
+				r.State = string(Running)
+				return svc.fail(ctx, tx, system, &r, ReviewFull)
+			} else if err != nil {
 				return err
 			}
 		}
