@@ -16,6 +16,12 @@ import (
 
 const week = 7 * 24 * time.Hour
 
+// limitSinceLong sets the age limit as one that has held for longer than any transcript of a test is old.
+func (e *ipEnv) limitSinceLong(age time.Duration) {
+	e.a.o.DreamUnreadRetention = age
+	e.a.dreamLimitSince.Store(1)
+}
+
 // transcript writes an instance's transcript that was last written age ago, and returns its path under instances/.
 func (e *ipEnv) transcript(n int, file string, age time.Duration) string {
 	e.Helper()
@@ -116,7 +122,7 @@ func TestDreamEvidenceDoneInstances(t *testing.T) {
 func TestDreamSkipsOld(t *testing.T) {
 	t.Parallel()
 	e := newIPEnv(t, proto.MinorInstancePrune)
-	e.a.o.DreamUnreadRetention = week
+	e.limitSinceLong(week)
 	e.run(ipID(1), proto.RunExited, 9*24*time.Hour) // all of it old
 	old1 := e.transcript(1, "a.jsonl", 9*24*time.Hour)
 	e.run(ipID(2), proto.RunExited, time.Hour) // an old and a new one
@@ -159,7 +165,7 @@ func TestDreamSkipsNothingWithoutLimit(t *testing.T) {
 func TestInstancePruneSkipsOldUnread(t *testing.T) {
 	t.Parallel()
 	e, _ := newIREnv(t)
-	e.a.o.DreamUnreadRetention = week
+	e.limitSinceLong(week)
 	old, recent := e.folder(ipID(1)), e.folder(ipID(2))
 	for n, age := range map[int]time.Duration{1: 8 * 24 * time.Hour, 2: 6 * 24 * time.Hour} {
 		e.run(ipID(n), proto.RunExited, age)
@@ -181,5 +187,102 @@ func TestInstancePruneSkipsOldUnread(t *testing.T) {
 	}
 	if _, note := e.report(1); note != "Skipped unread: 2 transcript(s) older than 7 day(s)." {
 		t.Fatalf("note %q", note)
+	}
+}
+
+// appliedAgo makes the journal say the age limit was first applied that long ago, and reads it as a start does.
+func (e *ipEnv) appliedAgo(age time.Duration) {
+	e.Helper()
+	e.exec(`UPDATE dream_limit SET since = ?`, e.a.now().Add(-age).UnixMicro())
+	e.a.startDreamLimit(context.Background())
+}
+
+// The first start with a limit skips nothing, however old the backlog is: the age counts from then on. A restart keeps
+// that moment.
+func TestDreamLimitSparesTheBacklog(t *testing.T) {
+	t.Parallel()
+	e, _ := newIREnv(t)
+	e.a.o.DreamUnreadRetention = week
+	e.a.startDreamLimit(context.Background())
+	var dirs []string
+	for n := 1; n <= 5; n++ {
+		dirs = append(dirs, e.folder(ipID(n)))
+		e.run(ipID(n), proto.RunExited, 8*24*time.Hour)
+		e.transcript(n, ipSession+".jsonl", 8*24*time.Hour)
+	}
+	e.want(e.a.pruneInstances(context.Background()), 0, map[string]int{keepDream: 5})
+	if got := e.evidence(20); len(got) != 5 {
+		t.Fatalf("offered %v", got)
+	}
+	e.appliedAgo(6 * 24 * time.Hour)
+	if got := e.evidence(20); len(got) != 5 {
+		t.Fatalf("offered after six days %v", got)
+	}
+	e.want(e.a.pruneInstances(context.Background()), 0, map[string]int{keepDream: 5})
+	for _, d := range dirs {
+		if gone(d) {
+			t.Fatal("deleted before the limit")
+		}
+	}
+	e.appliedAgo(8 * 24 * time.Hour)
+	if got := e.evidence(20); len(got) != 0 {
+		t.Fatalf("offered after eight days %v", got)
+	}
+	e.want(e.a.pruneInstances(context.Background()), 5, nil)
+}
+
+// Turning the limit off forgets when it was first applied, so turning it on again starts the count anew.
+func TestDreamLimitStartsAnew(t *testing.T) {
+	t.Parallel()
+	e := newIPEnv(t, 0)
+	old := 30 * 24 * time.Hour
+	e.run(ipID(1), proto.RunExited, old)
+	e.transcript(1, "a.jsonl", old)
+	start := func(age time.Duration) {
+		e.a.o.DreamUnreadRetention = age
+		e.a.dreamLimitSince.Store(0) // as a new process
+		e.a.startDreamLimit(context.Background())
+	}
+	start(week)
+	e.appliedAgo(old)
+	if !e.a.expired(e.a.now().Add(-old), 0) {
+		t.Fatal("a restart forgot the start")
+	}
+	start(0)
+	start(week)
+	if got := e.evidence(5); len(got) != 1 {
+		t.Fatalf("offered %v", got)
+	}
+}
+
+// The limit is never shorter than the dream's interval plus a day, so a weekly dream or a slower one misses nothing.
+func TestDreamLimitCoversTheInterval(t *testing.T) {
+	t.Parallel()
+	e, _ := newIREnv(t)
+	e.limitSinceLong(week)
+	e.verdict = func(id string) *proto.InstanceVerdict {
+		v := ipPrune(id, "drm_1")
+		v.DreamIntervalHours = 168
+		return v
+	}
+	age := week + 12*time.Hour
+	dir := e.folder(ipID(1))
+	e.run(ipID(1), proto.RunExited, age)
+	e.transcript(1, ipSession+".jsonl", age)
+	for _, c := range []struct {
+		interval int64
+		offered  int
+	}{{0, 0}, {24, 0}, {168, 1}, {720, 1}} {
+		files, err := e.a.dreamEvidence(context.Background(), ipSpace, e.space, proto.DreamSpec{ConfigID: "drm_" + strconv.FormatInt(c.interval, 10),
+			TranscriptRoles: []string{"*"}, MaxFiles: 5, MaxBytes: 1 << 20, IntervalHours: c.interval})
+		if err != nil || len(files) != c.offered {
+			t.Errorf("every %d h: offered %v, %v", c.interval, files, err)
+		}
+	}
+	for range 2 { // the second pass goes by what the first noted
+		e.want(e.a.pruneInstances(context.Background()), 0, map[string]int{keepDream: 1})
+	}
+	if gone(dir) {
+		t.Fatal("deleted")
 	}
 }

@@ -36,6 +36,14 @@ the node ([retention](./retention#ended-instances-folders-on-the-node)). The nex
 `DREAM.md` and in its record under Memory → Dreams. `dream_unread_retention: 0` skips none: a transcript then waits until
 the node's journal forgets its run (`journal_retention`).
 
+The limit does not shorten what a schedule needs: for a dream that runs every `interval_hours`, it is never less than
+that interval plus a day, so a weekly or monthly dream is still offered what was written right after the last one. The
+node learns the interval from central; with an older central the limit is the setting alone, so set it clearly longer than
+the longest dream interval. A dream that only runs by hand gets the setting alone.
+
+The age also never counts from before the node first ran with a limit. After an upgrade, after turning the limit on again,
+or with a new or lost journal, nothing is skipped until the limit has passed once, so dreams can still read the backlog.
+
 It may also ask knowledge bases ([Knowledge bases](./knowledge)) and read the space's instructions. It needs no
 recordings and no administrative access.
 

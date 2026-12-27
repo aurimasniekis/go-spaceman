@@ -195,6 +195,14 @@ func TestCheckDetails(t *testing.T) {
 	if !v.Prune || !slices.Equal(v.Dreams, []string{"drm_all", "drm_role"}) || !slices.Equal(v.Transcripts, []proto.StoredTranscript{{SessionID: "ses_same", Bytes: 300}}) {
 		t.Fatalf("verdict %+v", v)
 	}
+	if v.DreamIntervalHours != 24 {
+		t.Fatalf("interval %d", v.DreamIntervalHours)
+	}
+	// The longest interval of those that read it.
+	f.exec(`UPDATE dream_configs SET interval_hours = 168 WHERE id = 'drm_role'`, `UPDATE dream_configs SET interval_hours = 720 WHERE id = 'drm_else'`)
+	if v := f.check("nod_1", inst)[0]; v.DreamIntervalHours != 168 {
+		t.Fatalf("interval %d", v.DreamIntervalHours)
+	}
 	// A dream that leaves the role out does not hold it.
 	f.exec(`UPDATE dream_configs SET space_role = 'implementor' WHERE id = 'drm_all'`)
 	if v := f.check("nod_1", inst)[0]; !slices.Equal(v.Dreams, []string{"drm_role"}) {

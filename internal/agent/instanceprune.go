@@ -353,7 +353,7 @@ func (a *Agent) pruneSpaceInstances(ctx context.Context, spaceID, workdir string
 				}
 				p.kept[v.Reason]++
 				continue
-			case a.dreamStillHolds(ctx, root, v, changed[id], positions):
+			case a.dreamStillHolds(ctx, root, a.dreamHeld, v, changed[id], positions):
 				p.kept[keepDream]++
 				continue
 			}
@@ -364,8 +364,16 @@ func (a *Agent) pruneSpaceInstances(ctx context.Context, spaceID, workdir string
 					reducing++
 				}
 			}
+			share := (instancePruneFolders + 1) / 2
+			// One that waited for the share before needs no second look while the share is used up and the dream has still
+			// not read it.
+			if reducing >= share && a.dreamStillHolds(ctx, root, a.dreamWaits, v, changed[id], positions) {
+				p.kept[keepDream]++
+				p.capped = true
+				continue
+			}
 			mayReduce := func() bool {
-				ok := reducing < (instancePruneFolders+1)/2
+				ok := reducing < share
 				p.capped = p.capped || !ok
 				return ok
 			}
@@ -422,7 +430,23 @@ func (a *Agent) liveInstances(ctx context.Context) (live map[string]bool, unmatc
 			unmatched = append(unmatched, proc)
 		}
 	}
+	a.noteUnmatched(len(unmatched) > 0)
 	return live, unmatched, nil
+}
+
+// unmatchedWarning is what people see of a node whose prune is held back by a program it can't account for.
+const unmatchedWarning = "A running program that no run in the node's journal accounts for keeps ended instances' folders and " +
+	"scratch folders from being removed. Stop it on the node; the agent's log names its terminal."
+
+// noteUnmatched has the node's capabilities report, and no longer report, that the prune is held back.
+func (a *Agent) noteUnmatched(held bool) {
+	if a.unmatched.Swap(held) == held {
+		return
+	}
+	select {
+	case a.capsKick <- struct{}{}:
+	default: // one is waiting already, and takes the newest state
+	}
 }
 
 // mayRunOnOtherCore reports whether a journaled run's program may still run where the runner's list doesn't show it: it
@@ -561,6 +585,7 @@ func (a *Agent) setInstanceAside(ctx context.Context, root *os.Root, spaceID str
 	if a.mem.unpublished(ctx, spaceID, v.InstanceID) {
 		return "", keepMemory, nil
 	}
+	delete(a.dreamWaits, v.InstanceID)
 	reason, unread, skip, err := a.transcriptsHeld(ctx, root, v, len(runs) > 0, positions)
 	if err == nil {
 		err = ctx.Err()
@@ -573,6 +598,10 @@ func (a *Agent) setInstanceAside(ctx context.Context, root *os.Root, spaceID str
 	case err != nil:
 		return "", "", err
 	case reason == keepDream && !mayReduce():
+		if a.dreamWaits == nil {
+			a.dreamWaits = map[string]dreamHold{}
+		}
+		a.dreamWaits[v.InstanceID] = dreamHold{unread: unread, changed: changed}
 		return "", reason, nil // a later pass reduces it
 	case reason == keepDream: // the only reason: everything else was checked first
 		aside, err = a.reduceInstance(ctx, root, v.InstanceID)
@@ -606,19 +635,19 @@ type dreamHold struct {
 	changed int64 // the last change of the instance's journaled runs: a later run may have filled the folder again
 }
 
-// dreamStillHolds reports whether a folder an earlier pass left with only its transcripts still waits for a dream. It can
-// only keep a folder; when it is not sure, the full checks decide.
-func (a *Agent) dreamStillHolds(ctx context.Context, root *os.Root, v proto.InstanceVerdict, changed int64, positions map[string]map[string]int64) bool {
-	h, ok := a.dreamHeld[v.InstanceID]
+// dreamStillHolds reports whether a folder an earlier pass noted in held (dreamHeld, dreamWaits) still waits for a dream.
+// It can only keep a folder; when it is not sure, the full checks decide.
+func (a *Agent) dreamStillHolds(ctx context.Context, root *os.Root, held map[string]dreamHold, v proto.InstanceVerdict, changed int64, positions map[string]map[string]int64) bool {
+	h, ok := held[v.InstanceID]
 	if !ok {
 		return false
 	}
 	if changed != 0 && changed == h.changed && a.loadPositions(ctx, v.Dreams, positions) == nil && unreadBy(v.Dreams, positions, h.unread) {
-		if fi, err := root.Lstat(filepath.FromSlash(h.unread.path)); err == nil && fi.Mode().IsRegular() && fi.Size() == h.unread.size && !a.expired(fi.ModTime()) {
+		if fi, err := root.Lstat(filepath.FromSlash(h.unread.path)); err == nil && fi.Mode().IsRegular() && fi.Size() == h.unread.size && !a.expired(fi.ModTime(), v.DreamIntervalHours) {
 			return true
 		}
 	}
-	delete(a.dreamHeld, v.InstanceID)
+	delete(held, v.InstanceID)
 	return false
 }
 
@@ -812,8 +841,8 @@ func (r *reducer) move(dir *os.Root, name string, level int, as string) error {
 // uploaded), and, while the journal has the instance's runs (a dream finds an instance's role there, dreamEvidence),
 // every scheduled dream that reads the role must have read them to their end. It returns why the folder is kept, or "".
 // keepDream, with a transcript some dream has not read, is returned only when every file was looked at and nothing else
-// keeps the folder. A transcript some dream has not read that is older than dream_unread_retention holds nothing; those
-// are returned in skip.
+// keeps the folder. A transcript some dream has not read that is too old (expired) holds nothing; those are returned
+// in skip.
 func (a *Agent) transcriptsHeld(ctx context.Context, root *os.Root, v proto.InstanceVerdict, journaled bool, positions map[string]map[string]int64) (reason string, unread unreadFile, skip []unreadFile, err error) {
 	stored := map[string]int64{}
 	for _, t := range v.Transcripts {
@@ -862,7 +891,7 @@ func (a *Agent) transcriptsHeld(ctx context.Context, root *os.Root, v proto.Inst
 			// Not the end of the walk: a later file may keep the folder whole.
 			switch f := (unreadFile{name, fi.Size()}); {
 			case !journaled || !unreadBy(v.Dreams, positions, f):
-			case a.expired(fi.ModTime()):
+			case a.expired(fi.ModTime(), v.DreamIntervalHours):
 				skip = append(skip, unreadFile{filepath.FromSlash(name), f.size})
 			case unread.path == "":
 				unread = f

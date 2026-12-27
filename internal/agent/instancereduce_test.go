@@ -520,7 +520,7 @@ func TestInstancePruneReduceCap(t *testing.T) {
 	for i, want := range []struct {
 		folders, reduced, kept, checked int
 		more                            bool
-	}{{1, 2, 5, 6, true}, {0, 2, 5, 9, true}, {0, 1, 5, 10, false}, {0, 0, 5, 10, false}} {
+	}{{1, 2, 5, 6, true}, {0, 2, 5, 8, true}, {0, 1, 5, 9, false}, {0, 0, 5, 9, false}} {
 		p := e.a.pruneInstances(ctx)
 		e.want(p, want.folders, map[string]int{keepDream: want.kept})
 		if p.reduced != want.reduced || p.capped != want.more || *checked != want.checked {

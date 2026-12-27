@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -221,5 +222,112 @@ func TestInstancePruneChangedLabels(t *testing.T) {
 				t.Fatalf("deleted the folder of a live program: %s", e.log.String())
 			}
 		})
+	}
+}
+
+// A folder that waits for the reductions' share is not checked in full again while the share is used up; once the dream
+// has read it, it is.
+func TestInstancePruneWaitingChecksOnce(t *testing.T) {
+	prev := instancePruneFolders
+	instancePruneFolders = 2 // a share of one
+	defer func() { instancePruneFolders = prev }()
+	e, checked := newIREnv(t)
+	for n := 1; n <= 4; n++ {
+		e.full(ipID(n))
+	}
+	if p := e.a.pruneInstances(context.Background()); p.reduced != 1 || !p.capped || *checked != 4 {
+		t.Fatalf("pass %+v, %d checked", p, *checked)
+	}
+	*checked = 0
+	if p := e.a.pruneInstances(context.Background()); p.reduced != 1 || !p.capped || *checked != 1 {
+		t.Fatalf("pass %+v, %d checked", p, *checked)
+	}
+	// Read to the end: the two that still wait go, without a share.
+	e.dream(1, 1<<20)
+	*checked = 0
+	if p := e.a.pruneInstances(context.Background()); p.folders != 2 || *checked < 2 {
+		t.Fatalf("pass %+v, %d checked\n%s", p, *checked, e.log.String())
+	}
+}
+
+// Each pass over the scratch folders starts with the next space.
+func TestScratchPruneRotatesSpaces(t *testing.T) {
+	prev := instancePruneFolders
+	instancePruneFolders = 1
+	defer func() { instancePruneFolders = prev }()
+	e := newSPEnv(t, proto.MinorScratchPrune)
+	e.a.mu.Lock()
+	e.a.leases[ipOtherSpace] = leaseRow{SpaceID: ipOtherSpace, Generation: 1, ExpiresAt: e.a.leases[ipSpace].ExpiresAt, Workdir: "beta"}
+	e.a.mu.Unlock()
+	var here, there []string
+	for n := 1; n <= 4; n++ {
+		session := fmt.Sprintf("cccccccc-1111-2222-3333-%012d", n)
+		run := fmt.Sprintf("run_%d", n)
+		e.journal(run, n, session, e.work(), proto.RunExited)
+		dir := e.scratch(e.work(), session)
+		if n > 2 {
+			e.exec(`UPDATE runs SET space_id = ? WHERE run_id = ?`, ipOtherSpace, run)
+			there = append(there, dir)
+		} else {
+			here = append(here, dir)
+		}
+	}
+	e.prune()
+	e.prune()
+	left := func(dirs []string) (n int) {
+		for _, d := range dirs {
+			if !gone(d) {
+				n++
+			}
+		}
+		return n
+	}
+	if a, b := left(here), left(there); a != 1 || b != 1 {
+		t.Fatalf("left %d and %d\n%s", a, b, e.log.String())
+	}
+}
+
+// Another user's folder, or one anybody may write, is not looked into.
+func TestScratchPruneRefusesOpenParent(t *testing.T) {
+	t.Parallel()
+	e := newSPEnv(t, proto.MinorScratchPrune)
+	e.journal("run_1", 1, spSession, e.work(), proto.RunExited)
+	dir := e.scratch(e.work(), spSession)
+	claude := filepath.Join(e.tmp, claudeScratchRoot())
+	if err := os.Chmod(claude, 0o777); err != nil { //nolint:gosec // what the test refuses
+		t.Fatal(err)
+	}
+	if p := e.prune(); p.folders != 0 || gone(dir) {
+		t.Fatalf("pass %+v", p)
+	}
+	if err := os.Chmod(claude, 0o700); err != nil { //nolint:gosec // a folder
+		t.Fatal(err)
+	}
+	if p := e.prune(); p.folders != 1 || !gone(dir) {
+		t.Fatalf("pass %+v\n%s", p, e.log.String())
+	}
+}
+
+// People see that a program no journaled run accounts for holds the prune back, until it is gone.
+func TestInstancePruneWarnsOfUnmatchedProgram(t *testing.T) {
+	t.Parallel()
+	e := newIPEnv(t, proto.MinorInstancePrune)
+	e.folder(ipID(1))
+	p, err := e.a.o.Runner.Start(context.Background(), runner.Spec{Name: "r-gone", Labels: map[string]string{"spaceman.run": "run_other"},
+		Argv: []string{"spaceman-agent", "--secrets-file", filepath.Join(e.a.runDir("run_gone"), SecretsFile), "--", "claude"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	warnings := func() []string { return e.a.capabilities(context.Background()).Warnings }
+	e.a.pruneInstances(context.Background())
+	if got := warnings(); len(got) != 1 || got[0] != unmatchedWarning {
+		t.Fatalf("warnings %v\n%s", got, e.log.String())
+	}
+	if _, err := e.a.o.Runner.Kill(context.Background(), p.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.a.pruneInstances(context.Background())
+	if got := warnings(); len(got) != 0 {
+		t.Fatalf("still warns: %v", got)
 	}
 }

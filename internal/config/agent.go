@@ -41,7 +41,9 @@ type AgentConfig struct {
 	InstanceRetention Duration `yaml:"instance_retention"`
 	// DreamUnreadRetention is how long after it was last written a transcript that no dream has read stays evidence (1h to
 	// 1 year; default 168h). An older one is skipped: the next dream is not offered it and says how many there were, and it
-	// no longer holds its instance's folder. 0 skips none, so a transcript waits until journal_retention ends.
+	// no longer holds its instance's folder. The age counts from no earlier than the first start with a limit, and for a
+	// dream that runs on a schedule the limit is never shorter than its interval plus a day. 0 skips none, so a transcript
+	// waits until journal_retention ends.
 	DreamUnreadRetention Duration          `yaml:"dream_unread_retention"`
 	Memory               AgentMemoryConfig `yaml:"memory"`
 	DiskUsage            DiskUsageConfig   `yaml:"disk_usage"`

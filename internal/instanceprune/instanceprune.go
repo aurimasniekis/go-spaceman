@@ -59,7 +59,7 @@ func (svc *Service) Check(ctx context.Context, nodeID string, req proto.Instance
 		}
 		v.InstanceID = id
 		if !v.Prune {
-			v.Transcripts, v.Dreams = nil, nil
+			v.Transcripts, v.Dreams, v.DreamIntervalHours = nil, nil, 0
 		}
 		out.Instances = append(out.Instances, v)
 	}
@@ -165,6 +165,7 @@ func (svc *Service) runs(ctx context.Context, spaceID, id string, cutoff int64, 
 		for _, d := range readers {
 			if d.Reads(role) && !slices.Contains(out.Dreams, d.ConfigID) {
 				out.Dreams = append(out.Dreams, d.ConfigID)
+				out.DreamIntervalHours = max(out.DreamIntervalHours, d.IntervalHours)
 			}
 		}
 	}

@@ -146,6 +146,10 @@ type Agent struct {
 	capsGen    uint64
 	capsStarts uint64
 	capsTaken  uint64
+	// unmatched is set while the latest look at the runner found a live program that holds back the prune, and capsKick
+	// then asks capsLoop to report that (noteUnmatched); one is buffered.
+	unmatched atomic.Bool
+	capsKick  chan struct{}
 	// capsSent is the newest generation sent to central (a hello counts), so an older one is never sent after it;
 	// capsSendMu makes reportCapabilities' check and send one step.
 	capsSent   uint64
@@ -343,8 +347,16 @@ type Agent struct {
 	beforeStage func(instanceID string)
 	// dreamHeld are the instance folders that hold only transcripts a dream has not read, as the prune last left them; only
 	// its pass uses it. reduceMoved, when set (tests), runs after a reduction moved its nth entry.
-	dreamHeld   map[string]dreamHold
-	reduceMoved func(n int)
+	dreamHeld map[string]dreamHold
+	// dreamLimitSince is when the age limit of unread transcripts was first applied, in microseconds; 0 while there is no
+	// limit, or it is not known (startDreamLimit).
+	dreamLimitSince atomic.Int64
+	// dreamWaits are the folders a pass found held only by a dream and left whole because the reductions' share was used
+	// up; only the prune's pass uses it.
+	dreamWaits map[string]dreamHold
+	// scratchFirst is the space the last pass over the scratch folders started with; only a pass uses it.
+	scratchFirst string
+	reduceMoved  func(n int)
 }
 
 // agentMaxMinor is the newest protocol minor this agent implements, advertised in the hello. It is a literal on purpose:
@@ -433,7 +445,7 @@ func New(j *Journal, o Options) *Agent {
 	a := &Agent{o: o, j: j, log: obs.Component(o.Log, "agent"), leases: map[string]leaseRow{}, heartbeat: 10 * time.Second,
 		recorders: map[string]*recorder{}, wake: make(chan struct{}, 1), guardLocks: map[string]*sync.Mutex{}, guardEnds: map[string]bool{}, runLocks: map[string]*refMutex{}, removing: map[string]bool{}, launching: map[string]int{}, takeovers: map[string]*takeover{},
 		managedSettings: managedSettingsPaths(),
-		inquiryReads:    make(chan struct{}, maxInquiryReads), pruneKick: make(chan struct{}, 1)}
+		inquiryReads:    make(chan struct{}, maxInquiryReads), pruneKick: make(chan struct{}, 1), capsKick: make(chan struct{}, 1)}
 	a.mem, a.pinSources = newMemManager(a), a.pinInquirySources
 	return a
 }
@@ -464,6 +476,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err := a.loadLeases(ctx); err != nil {
 		return err
 	}
+	a.startDreamLimit(ctx)
 	if err := a.reconcileRunner(ctx); err != nil {
 		a.log.Warn("initial runner reconcile", obs.Err(err))
 	}
@@ -603,6 +616,9 @@ func (a *Agent) capabilities(ctx context.Context) proto.Capabilities {
 			continue
 		}
 		c.Harnesses = append(c.Harnesses, h.Detect(ctx, bin))
+	}
+	if a.unmatched.Load() {
+		c.Warnings = []string{unmatchedWarning}
 	}
 	return c
 }

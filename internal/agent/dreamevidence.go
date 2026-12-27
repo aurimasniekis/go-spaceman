@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aurimasniekis/go-spaceman/internal/obs"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 )
@@ -21,6 +22,10 @@ import (
 // their runs' last change, those with a run that has not ended first, until nothing older can be newer than what was
 // already found. With an age limit (dream_unread_retention), a transcript no dream has read that is older is skipped: its
 // position moves to its end, it no longer holds the instance's folder, and the dream says how many there were.
+//
+// A transcript's age counts from its last write, but never from before the limit was first applied on this journal, so
+// that an upgrade, or turning the limit on, does not skip the whole backlog at once. And the limit is never shorter than
+// the dream's interval plus a day, where the node knows the interval, so that a dream on a long schedule misses nothing.
 
 // The bounds of the walk. Variables for tests.
 var (
@@ -110,10 +115,51 @@ func walkTranscripts(ctx context.Context, instances *os.Root, id string, limit i
 	return seen, complete
 }
 
-// expired reports whether an unread transcript last written at mod is too old to be read.
-func (a *Agent) expired(mod time.Time) bool {
+// unreadAge is the age limit of unread transcripts for a dream that runs every intervalHours (0: not known, or only by
+// hand); 0 is none.
+func (a *Agent) unreadAge(intervalHours int64) time.Duration {
 	age := a.o.DreamUnreadRetention
-	return age > 0 && mod.Before(a.now().Add(-age))
+	if age <= 0 || intervalHours <= 0 {
+		return max(age, 0)
+	}
+	return max(age, time.Duration(intervalHours)*time.Hour+24*time.Hour)
+}
+
+// expired reports whether an unread transcript last written at mod is too old to be read by such a dream. While it is
+// not journaled when the limit was first applied, nothing is too old.
+func (a *Agent) expired(mod time.Time, intervalHours int64) bool {
+	age, since := a.unreadAge(intervalHours), a.dreamLimitSince.Load()
+	if age <= 0 || since == 0 {
+		return false
+	}
+	before := a.now().Add(-age)
+	return mod.Before(before) && time.UnixMicro(since).Before(before)
+}
+
+// startDreamLimit journals when the age limit of unread transcripts was first applied, or forgets it while there is no
+// limit, so that turning it on starts the count anew. A restart keeps it.
+func (a *Agent) startDreamLimit(ctx context.Context) {
+	since, err := a.j.dreamLimit(ctx, a.o.DreamUnreadRetention > 0)
+	if err != nil {
+		a.log.Warn("dreams: no transcript is skipped for its age, the journal does not say since when the limit holds", obs.Err(err))
+		return
+	}
+	a.dreamLimitSince.Store(since)
+}
+
+// dreamLimit returns when the age limit was first applied, journaling now if it was not; off forgets it and returns 0.
+func (j *Journal) dreamLimit(ctx context.Context, on bool) (since int64, err error) {
+	err = j.s.W().TxNamed(ctx, "journal.dream_limit", func(tx *store.Tx) error {
+		if !on {
+			_, err := tx.SQL.ExecContext(ctx, `DELETE FROM dream_limit`)
+			return err
+		}
+		if _, err := tx.SQL.ExecContext(ctx, `INSERT INTO dream_limit (id, since) VALUES (1, ?) ON CONFLICT DO NOTHING`, tx.NowMicros()); err != nil {
+			return err
+		}
+		return tx.SQL.QueryRowContext(ctx, `SELECT since FROM dream_limit WHERE id = 1`).Scan(&since)
+	})
+	return since, err
 }
 
 // dreamEvidence finds transcript files with bytes past the configuration's position, newest first, and skips the unread
@@ -157,7 +203,7 @@ func (a *Agent) dreamEvidence(ctx context.Context, spaceID, space string, d prot
 			}
 			switch {
 			case fi.Size() <= from:
-			case a.expired(fi.ModTime()):
+			case a.expired(fi.ModTime(), d.IntervalHours):
 				skipped = append(skipped, unreadFile{path: rel, size: fi.Size()})
 			default:
 				fresh = true
@@ -183,7 +229,7 @@ func (a *Agent) dreamEvidence(ctx context.Context, spaceID, space string, d prot
 	}
 	// old reports whether every transcript of an instance is past the age limit.
 	old := func(i evidenceInstance) bool {
-		return !i.live && a.expired(time.UnixMicro(i.last).Add(dreamClockSlack))
+		return !i.live && a.expired(time.UnixMicro(i.last).Add(dreamClockSlack), d.IntervalHours)
 	}
 
 	walked := 0

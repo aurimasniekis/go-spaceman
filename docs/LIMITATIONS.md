@@ -317,7 +317,8 @@
 - **A deleted instance's conversation can't be resumed.** A launch that names the instance starts with a new folder.
 - **A scheduled dream that never gets to a transcript holds it for a while.** The folder waits until every enabled dream
   configuration on a schedule that reads the role has read the transcript to the end, until it is older than
-  `dream_unread_retention` (7 days; it is then skipped and counted), or until the node's journal forgets the instance's
+  `dream_unread_retention` (7 days, never less than the dream's interval plus a day, and counted from no earlier than the
+  first start with a limit; it is then skipped and counted), or until the node's journal forgets the instance's
   runs (`journal_retention`). When that is the only reason, the folder keeps just its transcripts (`.jsonl` files under
   `claude/projects`) and the rest is deleted. A configuration that only runs by hand holds nothing.
 - **In a busy space a dream does not read everything.** It takes the newest transcripts, up to `max_files` and

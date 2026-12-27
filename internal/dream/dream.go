@@ -402,6 +402,7 @@ func transcriptScope(ctx context.Context, q catalog.RoleNameReader, c db.DreamCo
 // Reader is a dream configuration that starts on a schedule, with the transcripts it reads.
 type Reader struct {
 	ConfigID       string
+	IntervalHours  int64
 	roles, exclude []string
 }
 
@@ -422,7 +423,7 @@ func ScheduledReaders(ctx context.Context, q catalog.RoleNameReader, cfgs []db.D
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, Reader{ConfigID: c.ID, roles: roles, exclude: exclude})
+		out = append(out, Reader{ConfigID: c.ID, IntervalHours: c.IntervalHours, roles: roles, exclude: exclude})
 	}
 	return out, nil
 }
@@ -457,7 +458,7 @@ func (svc *Service) start(ctx context.Context, actor audit.Actor, c db.DreamConf
 		return nil, err
 	}
 	spec := &proto.DreamSpec{ConfigID: c.ID, MemoryRoles: parseList(c.MemoryRolesJson), TranscriptRoles: transcripts, ExcludeRoles: exclude,
-		MaxFiles: int(c.MaxFiles), MaxBytes: c.MaxBytes}
+		MaxFiles: int(c.MaxFiles), MaxBytes: c.MaxBytes, IntervalHours: c.IntervalHours}
 	// The space role decides the kind: anything but dreamer is refused before a run exists (the check after launch
 	// below stays for a launcher without the hook).
 	notDreamer := apperr.New(apperr.CodePrecondition, "the space role %s does not run as kind dreamer", c.SpaceRole)

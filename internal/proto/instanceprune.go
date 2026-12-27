@@ -108,6 +108,9 @@ type InstanceVerdict struct {
 	Reason      string             `json:"reason,omitempty"`
 	Transcripts []StoredTranscript `json:"transcripts,omitempty"`
 	Dreams      []string           `json:"dreams,omitempty"`
+	// DreamIntervalHours is the longest interval of those dreams: the node skips no transcript of the folder sooner than
+	// that plus a day, however short its own limit. 0 from a central that does not say.
+	DreamIntervalHours int64 `json:"dream_interval_hours,omitempty"`
 	// Final answers a scratch check: with Prune true, nothing of SpaceMan's resumes the instance, and Final says that its
 	// work is over too (its task is done or cancelled, or its last run ended longer ago than the retention). Without it the
 	// node removes a run's scratch folder only when the run's worktree is gone.

@@ -147,6 +147,8 @@ type Capabilities struct {
 	Git       *ToolInfo       `json:"git,omitempty"`
 	Features  []string        `json:"features"`
 	Extra     json.RawMessage `json:"extra,omitempty"`
+	// Warnings are conditions on the node an operator has to act on, in the agent's words.
+	Warnings []string `json:"warnings,omitempty" doc:"Conditions on the node an operator has to act on"`
 }
 
 // RunnerInfo describes the node's runner.
@@ -743,6 +745,9 @@ type DreamSpec struct {
 	ExcludeRoles    []string `json:"exclude_roles,omitempty"`
 	MaxFiles        int      `json:"max_files"`
 	MaxBytes        int64    `json:"max_bytes"`
+	// IntervalHours is the configuration's schedule (0: only by hand): the node skips no unread transcript sooner than
+	// that plus a day. 0 from a central that does not say.
+	IntervalHours int64 `json:"interval_hours,omitempty"`
 }
 
 // Usage sources.

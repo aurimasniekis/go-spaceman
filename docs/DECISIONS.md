@@ -570,6 +570,14 @@
      its position moves to its end, so it is not offered again and holds no instance folder (ADR-0126), and it is counted.
      The next dream that commits says the count in `DREAM.md`, and the node sends it with the commit's acknowledgement,
      which central shows as the dream run's detail. No central migration and no new protocol message.
+  3. The age counts from the later of the transcript's last write and the moment the limit was first applied, which the
+     journal records (migration 0015), so neither an upgrade nor turning the limit on skips the whole backlog at once. A
+     restart keeps that moment, 0 forgets it, and a journal without it counts as a first time. A journal restored from a
+     snapshot that has it keeps the moment of the snapshot.
+  4. For a dream on a schedule the limit is never shorter than its interval plus one day. Central names the interval in
+     the dream's launch (`interval_hours`) and, as the longest of the folder's readers, in the prune verdict
+     (`dream_interval_hours`); both are optional fields that an older peer ignores. With an older central the limit is the
+     node's setting alone.
 
 ### ADR-0028 — Usage comes only from harness records; transcripts are stored apart from recordings
 - **Status:** Accepted, 2026-11-02.
@@ -10081,7 +10089,9 @@
    anyway. A program still running on the old core after that is no longer protected. Evidence for when this happens:
    docs/contracts/herdr-core.md S-14.
   5. **Fails closed.** No connection, no answer in 30 seconds, an older central, an error or any doubt keeps the folder.
-     The next pass asks again.
+     The next pass asks again. While a live program that no journaled run accounts for keeps every folder, the node says so
+     in its capabilities (`warnings`), which the Nodes page shows (amended 2026-12-27). The orphan reconcile (ADR-0127)
+     reads a program's run from its command too.
   6. **Kept because the folder holds the only full copy:** a transcript over 64 MiB (central keeps only its start), Codex
      sessions (never uploaded), and transcript bytes that an enabled, scheduled dream which reads the role has not read.
      A dream that only runs by hand holds nothing. Unread bytes older than `dream_unread_retention` hold nothing either

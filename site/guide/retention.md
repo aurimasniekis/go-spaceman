@@ -96,7 +96,8 @@ for it. Such a folder keeps only what the dream may still read: the transcripts 
 `claude/projects`, subagents' included), unchanged and in place. Everything else in it, such as plugins, caches,
 configuration and saved attachments, is deleted, under the same checks and limits as a whole folder. The folder itself
 goes once the dream has read the transcripts, once the unread ones are older than the node agent's
-`dream_unread_retention` (7 days by default, [Dreams](./dreams#what-a-dream-sees)), or when the node's journal forgets the
+`dream_unread_retention` (7 days by default and never less than the dream's interval plus a day,
+[Dreams](./dreams#what-a-dream-sees)), or when the node's journal forgets the
 instance's runs (`journal_retention`). A launch that names such an instance gets its configuration written anew.
 
 Each pass writes one log line, `instance folders pruned`, with the number of folders deleted (`folders`) and reduced to

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/harness"
@@ -88,7 +89,20 @@ func openScratch(dir string) (*os.Root, error) {
 		return nil, err
 	}
 	defer uid.Close()
+	// The temporary folder may be shared: another user could have made this folder first.
+	switch fi, err := uid.Stat("."); {
+	case err != nil:
+		return nil, err
+	case !ownScratch(fi):
+		return nil, errors.New("the folder of Claude Code in the temporary folder is not this user's own")
+	}
 	return openDir(uid, key, false)
+}
+
+// ownScratch reports whether Claude Code's folder in the temporary folder is this user's and nobody else's to write.
+func ownScratch(fi fs.FileInfo) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == os.Getuid() && fi.Mode().Perm()&0o022 == 0
 }
 
 // scratchRun is one journaled run of a session that may have a scratch folder.
@@ -196,7 +210,12 @@ func (a *Agent) pruneScratch(ctx context.Context, removed *int) instancePass {
 	pctx, cancel := context.WithTimeout(ctx, instancePruneBudget)
 	defer cancel()
 	spaces := a.pruneSpaces()
-	for _, id := range slices.Sorted(maps.Keys(spaces)) {
+	// Each pass starts one space further, as for the instance folders.
+	order := startAfter(slices.Sorted(maps.Keys(spaces)), a.scratchFirst)
+	if len(order) > 0 {
+		a.scratchFirst = order[0]
+	}
+	for _, id := range order {
 		if pctx.Err() != nil {
 			p.capped = true
 			break
