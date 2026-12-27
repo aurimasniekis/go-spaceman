@@ -127,6 +127,8 @@ Administrative API for SpaceMan. Browser sessions use a session cookie and send 
 | `POST` | `/nodes/{node_id}/drain` | `drain-node` | Drain a node: no new runs, and its live runs go on, are parked or are stopped |
 | `POST` | `/nodes/{node_id}/drain/lift` | `lift-node-drain` | Lift a node's drain: launches are admitted again and parked runs resume |
 | `POST` | `/nodes/{node_id}/enrollment` | `reissue-enrollment` | Issue a new enrollment token (re-enrollment replaces the node's credentials) |
+| `GET` | `/nodes/{node_id}/slots` | `get-node-slots` | A node's worker slots: in use, held, reserved and free, and the spaces that have, reserve or wait for them |
+| `PUT` | `/nodes/{node_id}/slots/{space_id}` | `set-node-slot-reservation` | Reserve worker slots of a node for a space, or remove the reservation |
 | `POST` | `/nodes/{node_id}/state` | `set-node-state` | Enable, disable or revoke a node (disable and revoke close its connection) |
 
 ### spaces
