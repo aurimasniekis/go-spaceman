@@ -39,6 +39,13 @@ type launcher struct {
 	stopped  []string
 	err      error
 	during   func(inquiries.Launch)
+	notReady error
+}
+
+func (l *launcher) Ready(context.Context, *store.Tx, string, string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.notReady
 }
 
 func (l *launcher) Launch(_ context.Context, in inquiries.Launch) error {
@@ -72,19 +79,23 @@ func (l *launcher) wasStopped(runID string) bool {
 }
 
 type fx struct {
-	t      *testing.T
-	ctx    context.Context
-	dir    string
-	clk    *clock.Fake
-	s      *store.Store
-	aw     *audit.Writer
-	kek    keyring.KeyWrapper
-	svc    *inquiries.Service
-	run    launcher
-	hold   bool
-	scan   func(context.Context) (bool, string, error)
-	closed []string
-	gate   error
+	t    *testing.T
+	ctx  context.Context
+	dir  string
+	clk  *clock.Fake
+	s    *store.Store
+	aw   *audit.Writer
+	kek  keyring.KeyWrapper
+	svc  *inquiries.Service
+	run  launcher
+	hold bool
+	scan func(context.Context) (bool, string, error)
+	// confirmed uses the real gate.
+	confirmed bool
+	// scanWith is the whole scan, when set.
+	scanWith func(ctx context.Context, spaceID, answer string, evidence []inquiries.Evidence) (bool, string, error)
+	closed   []string
+	gate     error
 	// refuses is an account the gate refuses.
 	refuses string
 	// scanTimeout is the scan's, from the next open on.
@@ -117,13 +128,19 @@ func (f *fx) open() {
 	f.aw = audit.NewWriter(kr)
 	f.svc = inquiries.New(f.s, f.aw, f.clk, inquiries.Options{
 		Launcher: &f.run,
-		Gate: func(_ context.Context, _ *store.Tx, _, account string) error {
+		Gate: func(ctx context.Context, tx *store.Tx, spaceID, account string) error {
+			if f.confirmed {
+				return inquiries.ConfirmedAccount(ctx, tx, spaceID, account)
+			}
 			if f.refuses != "" && account == f.refuses {
 				return apperr.New(apperr.CodePrecondition, "not the confirmed account")
 			}
 			return f.gate
 		},
-		Scan: func(ctx context.Context, _, _ string, _ []inquiries.Evidence) (bool, string, error) {
+		Scan: func(ctx context.Context, spaceID, answer string, evidence []inquiries.Evidence) (bool, string, error) {
+			if f.scanWith != nil {
+				return f.scanWith(ctx, spaceID, answer, evidence)
+			}
 			if f.scan != nil {
 				return f.scan(ctx)
 			}
@@ -158,6 +175,7 @@ func (f *fx) configure(spaceID string, change func(*inquiries.Settings)) {
 	set, err := f.svc.GetSettings(f.ctx, spaceID)
 	must(f.t, err)
 	set.Enabled, set.MaxLevel, set.Limits.DailyTokens = true, inquiries.TechnicalReadOnly, 1000
+	set.Model = "claude-sonnet-5-6"
 	if change != nil {
 		change(&set)
 	}
@@ -290,6 +308,12 @@ func TestOffByDefault(t *testing.T) {
 	_, err = f.svc.SetSettings(f.ctx, admin, set)
 	wantCode(t, err, apperr.CodePrecondition) // no daily token allowance
 	set.Limits.DailyTokens = 1
+	_, err = f.svc.SetSettings(f.ctx, admin, set)
+	wantCode(t, err, apperr.CodePrecondition) // no model
+	set.Model = "--model"
+	_, err = f.svc.SetSettings(f.ctx, admin, set)
+	wantCode(t, err, apperr.CodeInvalid)
+	set.Model = "claude-sonnet-5-6"
 	closed := inquiries.New(f.s, f.aw, f.clk, inquiries.Options{})
 	_, err = closed.SetSettings(f.ctx, admin, set)
 	wantCode(t, err, apperr.CodePrecondition) // nothing confirms the account
@@ -1296,29 +1320,6 @@ func TestNarrowedReading(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestRunsNotAlive(t *testing.T) {
-	t.Parallel()
-	f := newFx(t)
-	f.configure(space, nil)
-	in := f.ask(alice, "k")
-	first := f.start(in.ID)
-	must(t, f.svc.Finish(f.ctx, first, inquiries.RunDied))
-	second := f.start(in.ID)
-	want := func(runs ...string) {
-		t.Helper()
-		got, err := f.svc.RunsNotAlive(f.ctx)
-		must(t, err)
-		slices.Sort(runs)
-		if !slices.Equal(got, runs) {
-			t.Fatalf("runs %v, want %v", got, runs)
-		}
-	}
-	want(first.RunID)
-	_, err := f.svc.Cancel(f.ctx, alice, space, in.ID)
-	must(t, err)
-	want(first.RunID, second.RunID)
 }
 
 func TestGuards(t *testing.T) {

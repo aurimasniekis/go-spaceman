@@ -11,6 +11,7 @@ import (
 
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
+	"github.com/aurimasniekis/go-spaceman/internal/harness"
 	"github.com/aurimasniekis/go-spaceman/internal/pathpolicy"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
@@ -79,6 +80,8 @@ func DefaultSettings(spaceID string) Settings {
 		Repositories: []Repository{}, DeniedPaths: []string{}, PublicNames: []string{}, LinkHosts: []string{}}
 }
 
+var linkHost = regexp.MustCompile(`^(?i)(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*$`)
+
 var publicLabel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
 
 const (
@@ -116,8 +119,8 @@ func (s *Settings) validate() error {
 	if utf8.RuneCountInString(s.ExtraText) > maxExtraText {
 		v.Add("extra_text", "at most %d characters", maxExtraText)
 	}
-	if len(s.Model) > 200 {
-		v.Add("model", "is too long")
+	if s.Model != "" && !harness.ClaudeInquiryModelOK(s.Model) {
+		v.Add("model", "is not a model name")
 	}
 	list := func(field string, l []string) {
 		if len(l) > maxListEntries {
@@ -134,6 +137,12 @@ func (s *Settings) validate() error {
 	list("denied_paths", s.DeniedPaths)
 	list("public_names", s.PublicNames)
 	list("link_hosts", s.LinkHosts)
+	for _, h := range s.LinkHosts {
+		if !linkHost.MatchString(h) {
+			v.Add("link_hosts", "an entry is a host name such as docs.example.com, without a scheme, port or path")
+			break
+		}
+	}
 	paths := func(field string, l []string) {
 		for _, e := range l {
 			if err := pathpolicy.ValidEntry(e); err != nil {
@@ -250,6 +259,9 @@ func (svc *Service) SetSettings(ctx context.Context, actor audit.Actor, in Setti
 			}
 			if in.Limits.DailyTokens <= 0 {
 				return apperr.New(apperr.CodePrecondition, "set the daily token allowance before turning inquiries on")
+			}
+			if in.Model == "" {
+				return apperr.New(apperr.CodePrecondition, "choose the model before turning inquiries on")
 			}
 			if !cur.Enabled || !narrows(cur, in) {
 				if err := svc.gate(ctx, tx, in.SpaceID, ""); err != nil {

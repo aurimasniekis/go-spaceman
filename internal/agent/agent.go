@@ -286,6 +286,8 @@ type Agent struct {
 	// beforeEnsureGuard runs in a launch before it takes the guard lock; onRunEndHooks runs at the start of runEndHooks.
 	// Test hooks.
 	beforeEnsureGuard func()
+	// beforeLastCheck runs once everything for a launch is written, before its last checks and the start.
+	beforeLastCheck func()
 	// afterRecordWorkdir runs in a launch after it recorded its work folder and released the worktree lock.
 	afterRecordWorkdir func(work string)
 	onRunEndHooks      func(runID string)

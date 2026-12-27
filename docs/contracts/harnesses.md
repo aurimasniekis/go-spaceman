@@ -464,7 +464,7 @@ Nothing here was checked against the real API. Before inquiries are turned on, o
    bridge. The log's lines are read as `<time> [DEBUG] Remote settings: …`; another form makes every run count as
    `unexpected`, which blocks the account and releases nothing.
 8. Whether one retry (`CLAUDE_CODE_MAX_RETRIES=1`) is enough for ordinary API errors.
-9. That no text of the asker or a repository gets into the log's settings lines.
+9. That no text of the asker or a repository gets into the log's settings lines, with a failed tool call in the run too.
 10. What the log of a run killed in the middle says.
 11. The node's stored settings result of a good run is `none`.
 12. A version the node downloaded itself behaves as the probed one.
@@ -477,8 +477,8 @@ that will be used, `jq`, a setup token of the chosen account, and for some check
 and `requests.jsonl` hold account details and model input: keep them private and delete them, and the token file, when
 the results are written down.
 
-**Which checks can be done now.** Before the read tools (INQ-6) and the inquiry service (INQ-8) exist, SpaceMan can't
-start an inquiry, so the script below stands in for it: the flags, files and environment of "What SpaceMan starts", the
+**Which checks can be done now.** SpaceMan starts an inquiry only in a space whose account an administrator has confirmed,
+and the confirmation says that these checks passed, so the script below stands in for it: the flags, files and environment of "What SpaceMan starts", the
 launcher shim itself, and the stand-in MCP server of the opt-in test in place of the bridge. It is **not** SpaceMan's
 launch: the system text, prompt, MCP server (with a seventh tool, `extra_write`, and server instructions), hook command
 and run token differ. A run whose requests are watched differs further, by `HTTPS_PROXY` and `NODE_EXTRA_CA_CERTS`, which
@@ -512,9 +512,9 @@ jq -n --arg w "$d/work" '{hasCompletedOnboarding: true, theme: "dark", lspRecomm
   projects: {($w): {hasTrustDialogAccepted: true}}}' > "$d/config/.claude.json"
 jq -n --argjson t "$tools" --arg h "echo StopFailure >> $d/hooks.log" '{permissions: {allow: [$t[] | "mcp__spaceman__" + .]},
   hooks: {StopFailure: [{hooks: [{type: "command", command: $h}]}]}}' > "$d/settings.json"
-jq -n --arg c "$bin/lockmcp" --arg log "$d/calls.log" --arg result "${GATE_RESULT:-no question}" --arg size "${GATE_SIZE:-0}" \
+jq -n --arg c "$bin/lockmcp" --arg log "$d/calls.log" --arg result "${GATE_RESULT:-no question}" --arg size "${GATE_SIZE:-0}" --arg failed "${GATE_FAILED:-}" \
   '{mcpServers: {spaceman: {type: "stdio", command: $c, args: ["-test.run=^TestLockFakeMCP$"],
-    env: {SM_LOCK_FAKE_MCP: $log, SM_LOCK_RESULT: $result, SM_LOCK_SIZE: $size}}}}' > "$d/mcp.json"
+    env: {SM_LOCK_FAKE_MCP: $log, SM_LOCK_RESULT: $result, SM_LOCK_SIZE: $size, SM_LOCK_FAILED: $failed}}}}' > "$d/mcp.json"
 TOKEN=$(cat "$bin/token") D=$d jq -n '{PATH: "/usr/bin:/bin", SHELL: "/bin/sh", TERM: "xterm-256color",
   HOME: (env.D + "/home"), CLAUDE_CONFIG_DIR: (env.D + "/config"), CLAUDE_CODE_OAUTH_TOKEN: env.TOKEN,
   DISABLE_AUTOUPDATER: "1", DISABLE_UPDATES: "1", CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: "1",
@@ -664,6 +664,20 @@ grep 'Remote settings' $d/config/debug.log | grep -c MARKGATE
 ```
 
 Expected: `0`, and check 2 passes.
+
+```sh
+GATE_FAILED=1 GATE_RESULT='the call failed; check its arguments, or try again' gate
+grep 'Remote settings' $d/config/debug.log
+```
+
+Expected: check 2 passes. The text is SpaceMan's own: every refusal an inquiry run gets is a fixed one. After INQ-6 also with
+SpaceMan's own launch: a question that makes the model read a file that isn't there and answer with an image.
+
+Also for the refusals that Claude Code words itself: arguments that are no valid JSON, a tool name that doesn't exist and
+arguments of the wrong type, each with a made-up settings line in it. A model can't be made to send them reliably, so a fake
+API does, as in the opt-in test. On 2.1.358 none of these reached the debug log; **2.1.317 is still to be checked.**
+
+Expected: check 2 passes.
 
 **Check 10, a run killed in the middle.** Now; again after INQ-8, by letting a run reach its time limit.
 
