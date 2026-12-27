@@ -1508,6 +1508,98 @@ func (q *Queries) ListRunsBySpace(ctx context.Context, arg ListRunsBySpaceParams
 	return items, nil
 }
 
+const listRunsBySpaceBefore = `-- name: ListRunsBySpaceBefore :many
+SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked, inquiry_settings FROM runs
+WHERE space_id = ?1 AND created_at <= ?2 AND (created_at < ?2 OR id < ?3)
+ORDER BY created_at DESC, id DESC LIMIT ?4
+`
+
+type ListRunsBySpaceBeforeParams struct {
+	SpaceID   string
+	CreatedAt int64
+	ID        string
+	RowLimit  int64
+}
+
+// The runs of a space that sort after (created_at, id) in ListRunsBySpace's order: the next page of a walk. The first
+// created_at comparison is the range ix_runs_space serves; the second cuts the rows of the same microsecond.
+func (q *Queries) ListRunsBySpaceBefore(ctx context.Context, arg ListRunsBySpaceBeforeParams) ([]Run, error) {
+	rows, err := q.db.QueryContext(ctx, listRunsBySpaceBefore,
+		arg.SpaceID,
+		arg.CreatedAt,
+		arg.ID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Run{}
+	for rows.Next() {
+		var i Run
+		if err := rows.Scan(
+			&i.ID,
+			&i.SpaceID,
+			&i.NodeID,
+			&i.Generation,
+			&i.Kind,
+			&i.Role,
+			&i.Harness,
+			&i.InstanceID,
+			&i.SessionID,
+			&i.Desired,
+			&i.Observed,
+			&i.TerminalID,
+			&i.CoreID,
+			&i.Identity,
+			&i.Pid,
+			&i.ExitCode,
+			&i.EndReason,
+			&i.Error,
+			&i.Status,
+			&i.StatusKind,
+			&i.Turn,
+			&i.Adopted,
+			&i.LaunchJson,
+			&i.ManifestJson,
+			&i.Version,
+			&i.CreatedAt,
+			&i.CreatedBy,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.ObservedAt,
+			&i.UpdatedAt,
+			&i.RecordingDeletedAt,
+			&i.TerminalCols,
+			&i.TerminalRows,
+			&i.HarnessVersion,
+			&i.HarnessRequested,
+			&i.HarnessFallback,
+			&i.LimitKind,
+			&i.LimitResetsAt,
+			&i.LimitSince,
+			&i.Failure,
+			&i.FailureAt,
+			&i.FailureSince,
+			&i.FailureRetries,
+			&i.TurnEndedAt,
+			&i.AccountRefused,
+			&i.Worked,
+			&i.InquirySettings,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRunsToDrain = `-- name: ListRunsToDrain :many
 SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked, inquiry_settings FROM runs
 WHERE desired = 'running' AND observed IN ('pending', 'starting', 'running', 'stopping', 'unknown')

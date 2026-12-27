@@ -458,7 +458,7 @@ func (a *App) waitRelocation(cmd *cobra.Command, spaceRef string, timeout time.D
 
 func (a *App) runCmd() *cobra.Command {
 	return group("run", "Runs: list, show, launch, stop, restart, send input; usage, recordings and transcripts (--space)", []string{"runs"},
-		a.cmd(opts{use: "list", short: "A space's runs, newest first", op: "list-runs", alias: []string{"ls"}, scoped: true,
+		a.cmd(opts{use: "list", short: "A space's runs, newest first", op: "list-runs", alias: []string{"ls"}, scoped: true, paged: true,
 			query: []qflag{limitFlag(), qs("include", "include", "also return what lists leave out: manifest, prompt (comma-separated)")},
 			view:  view{items: "items", cols: runCols, empty: "No runs."}}),
 		a.cmd(opts{use: "get", short: "Show a run", op: "get-run", scoped: true, args: pos("run")}),

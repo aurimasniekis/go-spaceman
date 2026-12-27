@@ -177,6 +177,9 @@ func (e *Executor) request(ctx context.Context, c Call) (*http.Request, error) {
 			q.Set(name, v)
 		}
 	}
+	if n := pageDefaults[t.OperationID]; n > 0 && q.Get(ArgLimit) == "" {
+		q.Set(ArgLimit, strconv.Itoa(n))
+	}
 	if t.Paged && t.APILimit > 0 {
 		q.Set(ArgLimit, strconv.Itoa(t.APILimit)) // the executor pages: take all the API gives
 	}

@@ -151,7 +151,7 @@ func TestXspaceRequestsNewestFirst(t *testing.T) {
 // the creation time, not the id.
 func TestNewestFirstListsPageByCreationTime(t *testing.T) {
 	t.Parallel()
-	for tool, prefix := range map[string]string{"list_runs": "run_", "list_relocations": "rel_", "list_messages": "msg_"} {
+	for tool, prefix := range map[string]string{"list_relocations": "rel_", "list_messages": "msg_"} {
 		// The API's order (created_at desc): the _a row was created after the _z row, though its id sorts first.
 		body := mustJSON(map[string]any{"items": []any{
 			map[string]any{"id": prefix + "a", "created_at": "2026-03-05T10:00:00Z"},
@@ -181,7 +181,7 @@ func TestNewestFirstListsPageByCreationTime(t *testing.T) {
 func TestCappedListsSendTheAPIMaximum(t *testing.T) {
 	t.Parallel()
 	for tool, want := range map[string]string{
-		"list_runs": "limit=500", "list_run_dialogs": "limit=200", "list_relocations": "limit=200",
+		"list_run_dialogs": "limit=200", "list_relocations": "limit=200",
 		"list_subscription_delivery": "limit=500", "list_human_actions": "limit=500", "list_pending_human_actions": "limit=500",
 		"list_messages": "limit=500", "list_xspace_requests": "limit=500", "list_all_xspace_requests": "limit=500",
 	} {
@@ -373,7 +373,7 @@ func TestEveryPagedListKeepsTheAPIOrder(t *testing.T) {
 		}
 		checked++
 	}
-	if checked < 30 || keyset != 7 {
-		t.Errorf("%d paged tools checked, %d by keyset (want at least 30 and 7)", checked, keyset)
+	if checked < 30 || keyset != 6 {
+		t.Errorf("%d paged tools checked, %d by keyset (want at least 30 and 6)", checked, keyset)
 	}
 }

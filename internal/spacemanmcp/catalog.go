@@ -259,6 +259,9 @@ func newTool(op operation, method, path string, rule api.Rule, e Entry, componen
 			if p.Description != "" {
 				m["description"] = p.Description
 			}
+			if n := pageDefaults[op.OperationID]; n > 0 && p.Name == ArgLimit {
+				m["default"] = n
+			}
 			if p.Name == ArgBody || p.Name == ArgIfMatch {
 				return nil, fmt.Errorf("parameter %q clashes with a tool argument", p.Name)
 			}

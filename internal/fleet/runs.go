@@ -1083,25 +1083,77 @@ func (svc *Service) GetRun(ctx context.Context, id string) (*Run, error) {
 	return out, nil
 }
 
+// RunCursor is where a walk of a space's runs stands: after the row (CreatedAt, ID) in the list's order (newest first
+// by creation time, then ID). Shown are the live runs older than that row which the first page already returned on top,
+// so that the later pages leave them out.
+type RunCursor struct {
+	CreatedAt int64
+	ID        string
+	Shown     []string
+}
+
 // ListRuns returns a space's runs, newest first. The limit bounds the history: every live run (observed pending,
 // starting, running, stopping or unknown; see Live) is always included however old it is, so a long-lived control run
 // is never pushed out of the list by newer ended worker runs.
 func (svc *Service) ListRuns(ctx context.Context, spaceID string, limit int) ([]*Run, error) {
-	rows, err := svc.s.R().ListRunsBySpace(ctx, db.ListRunsBySpaceParams{SpaceID: spaceID, Limit: int64(limit)})
+	out, _, err := svc.ListRunsPage(ctx, spaceID, limit, nil)
+	return out, err
+}
+
+// ListRunsPage returns one page of a space's runs, newest first, and the cursor of the older ones (nil on the last
+// page). The first page (no cursor) holds the newest limit runs and every older live run on top; a later page holds at
+// most limit of the runs after the cursor that the first page did not return. A walk so returns every run once, also
+// one that ended or was launched while it went on (a newer run is not part of the walk).
+func (svc *Service) ListRunsPage(ctx context.Context, spaceID string, limit int, after *RunCursor) ([]*Run, *RunCursor, error) {
+	var (
+		rows []db.Run
+		next *RunCursor
+		err  error
+	)
+	if after == nil {
+		rows, next, err = svc.firstRunsPage(ctx, spaceID, limit)
+	} else {
+		rows, next, err = svc.laterRunsPage(ctx, spaceID, limit, after)
+	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	out := make([]*Run, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, runFromRow(r))
+	}
+	if err := svc.attachWaitsOfSpace(ctx, spaceID, out); err != nil {
+		return nil, nil, err
+	}
+	return out, next, nil
+}
+
+func (svc *Service) firstRunsPage(ctx context.Context, spaceID string, limit int) ([]db.Run, *RunCursor, error) {
+	// One row more than the page tells whether there are older runs.
+	rows, err := svc.s.R().ListRunsBySpace(ctx, db.ListRunsBySpaceParams{SpaceID: spaceID, Limit: int64(limit) + 1})
+	if err != nil {
+		return nil, nil, err
+	}
+	var next *RunCursor
+	if len(rows) > limit && limit > 0 {
+		rows = rows[:limit]
+		next = &RunCursor{CreatedAt: rows[limit-1].CreatedAt, ID: rows[limit-1].ID}
 	}
 	live, err := svc.s.R().ListActiveRunsBySpace(ctx, spaceID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	seen := make(map[string]bool, len(rows))
 	for _, r := range rows {
 		seen[r.ID] = true
 	}
 	for _, r := range live {
-		if !seen[r.ID] {
-			rows = append(rows, r)
+		if seen[r.ID] {
+			continue
+		}
+		rows = append(rows, r)
+		if next != nil && (r.CreatedAt < next.CreatedAt || r.CreatedAt == next.CreatedAt && r.ID < next.ID) {
+			next.Shown = append(next.Shown, r.ID)
 		}
 	}
 	sort.SliceStable(rows, func(i, j int) bool {
@@ -1110,14 +1162,43 @@ func (svc *Service) ListRuns(ctx context.Context, spaceID string, limit int) ([]
 		}
 		return rows[i].ID > rows[j].ID
 	})
-	out := make([]*Run, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, runFromRow(r))
+	return rows, next, nil
+}
+
+func (svc *Service) laterRunsPage(ctx context.Context, spaceID string, limit int, after *RunCursor) ([]db.Run, *RunCursor, error) {
+	shown := make(map[string]bool, len(after.Shown))
+	for _, id := range after.Shown {
+		shown[id] = true
 	}
-	if err := svc.attachWaitsOfSpace(ctx, spaceID, out); err != nil {
-		return nil, err
+	// Enough rows to fill the page after leaving out what was shown, and one more to tell whether there are older runs.
+	all, err := svc.s.R().ListRunsBySpaceBefore(ctx, db.ListRunsBySpaceBeforeParams{SpaceID: spaceID,
+		CreatedAt: after.CreatedAt, ID: after.ID, RowLimit: int64(limit + len(shown) + 1)})
+	if err != nil {
+		return nil, nil, err
 	}
-	return out, nil
+	rows := make([]db.Run, 0, limit)
+	for _, r := range all {
+		if len(rows) == limit {
+			if shown[r.ID] {
+				continue
+			}
+			last := rows[len(rows)-1]
+			next := &RunCursor{CreatedAt: last.CreatedAt, ID: last.ID}
+			// What the walk has passed leaves the cursor.
+			for _, id := range after.Shown {
+				if shown[id] {
+					next.Shown = append(next.Shown, id)
+				}
+			}
+			return rows, next, nil
+		}
+		if shown[r.ID] {
+			delete(shown, r.ID)
+			continue
+		}
+		rows = append(rows, r)
+	}
+	return rows, nil, nil
 }
 
 // applyReport records a node's observation of a run. Reports for another node or an older lease generation are

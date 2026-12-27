@@ -165,6 +165,13 @@ SELECT * FROM runs WHERE id = ?;
 -- name: ListRunsBySpace :many
 SELECT * FROM runs WHERE space_id = ? ORDER BY created_at DESC, id DESC LIMIT ?;
 
+-- The runs of a space that sort after (created_at, id) in ListRunsBySpace's order: the next page of a walk. The first
+-- created_at comparison is the range ix_runs_space serves; the second cuts the rows of the same microsecond.
+-- name: ListRunsBySpaceBefore :many
+SELECT * FROM runs
+WHERE space_id = sqlc.arg(space_id) AND created_at <= sqlc.arg(created_at) AND (created_at < sqlc.arg(created_at) OR id < sqlc.arg(id))
+ORDER BY created_at DESC, id DESC LIMIT sqlc.arg(row_limit);
+
 -- The active runs of a node or a space are its live ones (fleet.Live: observed not exited, failed or lost). desired is
 -- not consulted: a run that ended on its own keeps desired = 'running', and counting it blocked archive and relocation.
 -- name: ListActiveRunsByNode :many

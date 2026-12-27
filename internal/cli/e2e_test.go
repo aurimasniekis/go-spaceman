@@ -103,6 +103,10 @@ func TestCLIAgainstCentral(t *testing.T) {
 		t.Fatalf("history %s", out)
 	}
 
+	// The run list pages by cursor, so it takes --all and --cursor.
+	e.ok(t, "run", "list", "--space", "payments", "--all")
+	e.code(t, ExitAPI, "run", "list", "--space", "payments", "--cursor", "nonsense")
+
 	// Inbox with --all pagination, triage with If-Match.
 	for _, title := range []string{"one", "two", "three"} {
 		e.ok(t, "inbox", "create", "--space", "payments", "--title", title, "--body", "body of "+title, "--urgency", "high")
