@@ -95,7 +95,7 @@ const countOwnInboxByStatus = `-- name: CountOwnInboxByStatus :many
 SELECT status, count(*) AS n FROM inbox_items
 WHERE space_id = ?1 AND source_kind = 'operator' AND source_id = ?2
   AND source_token_id = ?3 AND source_token_id <> ''
-GROUP BY status
+GROUP BY +status
 `
 
 type CountOwnInboxByStatusParams struct {
@@ -471,9 +471,9 @@ type ListInboxItemsCorrelatedParams struct {
 	Lim           int64
 }
 
-// The correlation ID reads are queries of their own, with a plain equality an index on correlation_id could serve, and
-// so that the unfiltered count keeps its covering index. Their counts group by +status: a plain status makes SQLite
-// walk the status index over the whole space, even when an index on correlation_id exists.
+// The correlation ID reads are queries of their own, with a plain equality that ix_inbox_correlation serves, and so that
+// the unfiltered count keeps its covering index. Their counts group by +status: a plain status makes SQLite walk the
+// status index over the whole space, not ix_inbox_correlation.
 func (q *Queries) ListInboxItemsCorrelated(ctx context.Context, arg ListInboxItemsCorrelatedParams) ([]InboxItem, error) {
 	rows, err := q.db.QueryContext(ctx, listInboxItemsCorrelated,
 		arg.SpaceID,
@@ -613,6 +613,7 @@ func (q *Queries) ListOwnInboxItems(ctx context.Context, arg ListOwnInboxItemsPa
 }
 
 const listOwnInboxItemsCorrelated = `-- name: ListOwnInboxItemsCorrelated :many
+
 SELECT id, space_id, source_kind, source_id, source_label, title, content_type, body, payload_ref, correlation_id, dedup_key, trusted_json, subscription_id, urgency, status, status_reason, defer_until, linked_kind, linked_id, received_at, created_by, updated_at, version, notice_deferred, depth, source_token_id FROM inbox_items
 WHERE space_id = ?1 AND source_kind = 'operator' AND source_id = ?2
   AND source_token_id = ?3 AND source_token_id <> '' AND correlation_id = ?4
@@ -633,6 +634,7 @@ type ListOwnInboxItemsCorrelatedParams struct {
 	Lim           int64
 }
 
+// as above: ix_inbox_source_token, not the whole space
 func (q *Queries) ListOwnInboxItemsCorrelated(ctx context.Context, arg ListOwnInboxItemsCorrelatedParams) ([]InboxItem, error) {
 	rows, err := q.db.QueryContext(ctx, listOwnInboxItemsCorrelated,
 		arg.SpaceID,

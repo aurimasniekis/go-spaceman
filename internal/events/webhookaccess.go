@@ -11,6 +11,7 @@ import (
 
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
+	"github.com/aurimasniekis/go-spaceman/internal/eventwaits"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
@@ -170,6 +171,48 @@ func (s *WebhookScope) Covers(project string, projectID int64) bool {
 	})
 }
 
+// mayCover is Covers for a project known by its path only, as an event wait names it: a grant pinned to a project ID
+// counts. It only decides whether a wait may be made; every event is still checked with its ID.
+func (s *WebhookScope) mayCover(project string) bool {
+	if s == nil {
+		return false
+	}
+	any := *s
+	any.grants = slices.Clone(s.grants)
+	for i := range any.grants {
+		any.grants[i].projectID = 0
+	}
+	return any.Covers(project, 0)
+}
+
+// WebhookProjectSource returns the key of the webhook source a connection is, when it may show the space events of the
+// project, else "" (eventwaits.Options.GitLabSource).
+func WebhookProjectSource(ctx context.Context, q *db.Queries, connectionID, spaceID, project string) (string, error) {
+	scope, err := WebhookAccess(ctx, q, connectionID, spaceID)
+	if apperr.CodeOf(err) == apperr.CodeNotFound {
+		return "", nil
+	} else if err != nil || !scope.mayCover(project) {
+		return "", err
+	}
+	src, err := q.GetWebhookSource(ctx, connectionID)
+	if err != nil {
+		return "", err
+	}
+	return src.SourceKey, nil
+}
+
+// WebhookSourceDisabled reports whether a connection is a webhook source that is disabled, so that nothing arrives from
+// it (eventwaits.Options.SourceDisabled).
+func WebhookSourceDisabled(ctx context.Context, q *db.Queries, connectionID string) (bool, error) {
+	src, err := q.GetWebhookSource(ctx, connectionID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil // a Pulse connection
+	} else if err != nil {
+		return false, err
+	}
+	return src.Enabled == 0, nil
+}
+
 // KeepsReference reports whether an event may name another project to the space (gitlab.Stored.Filter): one inside its
 // grant, or for its own source on the allowed-projects list. Without a list, its own source keeps none. A reference has
 // no project ID, so a pinned grant keeps none.
@@ -314,9 +357,25 @@ func (svc *Service) RemoveWebhookGrant(ctx context.Context, actor audit.Actor, s
 		if _, err := tx.Q.DeleteWebhookGrant(ctx, db.DeleteWebhookGrantParams{ID: grantID, ConnectionID: sourceID}); err != nil {
 			return err
 		}
-		_, err = svc.audit.Append(ctx, tx, webhookAudit(actor, "webhook_grant.revoked", sourceID,
-			map[string]any{"grant_id": grantID, "space_id": rows[i].SpaceID, "path": rows[i].Path}))
-		return err
+		if _, err := svc.audit.Append(ctx, tx, webhookAudit(actor, "webhook_grant.revoked", sourceID,
+			map[string]any{"grant_id": grantID, "space_id": rows[i].SpaceID, "path": rows[i].Path})); err != nil {
+			return err
+		}
+		// An event wait that the grant let through no longer is: it ends as uncovered now rather than at its timeout.
+		subs, err := tx.Q.ListEventSubscriptionsBySpace(ctx, rows[i].SpaceID)
+		if err != nil {
+			return err
+		}
+		for _, s := range subs {
+			if s.ConnectionID != sourceID {
+				continue
+			}
+			if err := svc.recheckWaits(ctx, tx, eventwaits.CoverageChange{SpaceID: s.SpaceID, SubscriptionID: s.ID, Name: s.Name,
+				Reason: eventwaits.ReasonSubscriptionChanged}); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 

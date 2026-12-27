@@ -210,6 +210,9 @@ func (sv *Supervisor) OnRunEnded(runID string) {
 		if err != nil {
 			return
 		}
+		if r.Kind == agenttools.KindInquiry {
+			return // the inquiry service follows its own runs; control has no part in them (ADR-0130)
+		}
 		if r.Kind != agenttools.KindControl {
 			// A run SpaceMan carries on (a usage limit, an agent or a planned restart, a drain) is announced by its wait's
 			// messages (OnLimitWaitTx), not as ended. This runs after the end is committed, so the wait may be resumed
@@ -223,7 +226,7 @@ func (sv *Supervisor) OnRunEnded(runID string) {
 			if l, _, err := sv.q.List(ctx, r.SpaceID); err == nil {
 				for _, t := range l {
 					if t.AssigneeRun == r.ID {
-						task = fmt.Sprintf(" Its task %s (%s) is %s.", t.ID, t.Title, t.Status)
+						task += fmt.Sprintf(" Its task %s (%s) is %s.", t.ID, t.Title, t.Status)
 					}
 				}
 			}
@@ -289,7 +292,11 @@ func (sv *Supervisor) recover(ctx context.Context, r *fleet.Run) {
 		}
 		return
 	}
-	sv.relaunch(ctx, r, c, crashRestartReason)
+	why := crashRestartReason
+	if r.EndReason == fleet.EndLeaseExpired {
+		why = leaseRestartReason
+	}
+	sv.relaunch(ctx, r, c, why)
 }
 
 // restartStalled starts control again after the watchdog stopped it (ADR-0099), the way recovery does. The restart

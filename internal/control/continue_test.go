@@ -117,7 +117,17 @@ func TestControlContinuesConversation(t *testing.T) {
 		{"second resume worked, first by auto-start", again(crashed, byAutostart, 0, 1, "exited", "exited"), retry, ""},
 		{"second resume worked, both by auto-start", again(resume(byAutostart, 1, "exited", "exited"), byAutostart, 0, 1, "exited", "exited"), retry, ""},
 		{"second resume hung, both killed", again(resume(byPerson, 0, "exited", "killed"), byAutostart, 0, 0, "exited", "killed"), retry, ""},
-		{"second resume, node lost twice", again(resume(bySupervisor, 1, "lost", "holder_lost"), bySupervisor, 0, 1, "lost", "holder_lost"), retry, ""},
+		{"second resume, node lost twice", again(resume(bySupervisor, 1, "lost", "holder_lost"), bySupervisor, 0, 1, "lost", "holder_lost"), cont, ""},
+		// Cuts from outside don't count towards the bound.
+		{"second resume, agent restarted twice", again(resume(bySupervisor, 1, "exited", fleet.EndStoppedByRestart), bySupervisor, 0, 1, "exited", fleet.EndStoppedByRestart), cont, ""},
+		{"second resume, planned restart twice", again(resume(bySupervisor, 1, "exited", fleet.EndPlannedRestart), bySupervisor, 0, 1, "exited", fleet.EndPlannedRestart), cont, ""},
+		{"second resume, lease guard twice", again(resume(bySupervisor, 1, "exited", fleet.EndLeaseExpired), bySupervisor, 0, 1, "exited", fleet.EndLeaseExpired), cont, ""},
+		{"second resume, one cut and one crash", again(crashed, bySupervisor, 0, 1, "lost", "holder_lost"), cont, ""},
+		// The count starts again at a finished turn: a resume without one, a run that finished one, another without one.
+		{"count restarts at a finished turn", []ctlRun{first,
+			{id: "run_0a", by: bySupervisor, prompt: "note", session: "ses_ctl", manifest: resumedSesCtl, worked: 1, age: 150 * time.Minute, lived: time.Minute, reason: "exited"},
+			{id: "run_0b", by: byPerson, prompt: "note", session: "ses_ctl", manifest: resumedSesCtl, turn: 1, worked: 1, age: 2 * time.Hour, lived: time.Minute, reason: "exited"},
+			crashed[1]}, cont, ""},
 		{"second resume, first never started", again(crashed, bySupervisor, 0, 0, "failed", ""), cont, ""},
 		{"second resume, first stopped before it started", again(crashed, bySupervisor, 0, 0, "exited", "stopped before start"), cont, ""},
 		{"second resume, first finished a turn", again(crashed, bySupervisor, 1, 1, "exited", "exited"), cont, ""},
@@ -282,6 +292,33 @@ func TestControlSweepBoundsResumes(t *testing.T) {
 				t.Fatalf("%d resumes before the new conversation, want 2", resumes)
 			}
 		})
+	}
+}
+
+// Three cuts from outside during one long turn keep the conversation: the node's runs ended with it, not by anything the
+// session did. (Kills end it after two resumes: TestControlSweepBoundsResumes.)
+func TestControlOutsideCutsKeepConversation(t *testing.T) {
+	e := newContinueEnv(t, ctlRun{id: "run_1", by: "user:usr_op", prompt: "be control", session: "ses_ctl", worked: 1, reason: "exited"})
+	e.sv.MaxRestarts = 0
+	e.sv.Limit = func(context.Context, string, string) int64 { return 1 }
+	e.sv.OnRunEnded("run_1")
+	e.sv.ControlWanted(e.ctx, "spc_a")
+	for i, reason := range []string{"holder_lost", fleet.EndStoppedByRestart, fleet.EndPlannedRestart, fleet.EndLeaseExpired} {
+		r := e.latestControl()
+		if r.ResumedSession() != "ses_ctl" {
+			t.Fatalf("after %d cuts: not resumed: %+v", i, r)
+		}
+		r = e.endLatest(1, reason)
+		if reason == "holder_lost" {
+			e.exec(`UPDATE runs SET observed = 'lost' WHERE id = ?`, r.ID)
+		}
+		e.sv.OnRunEnded(r.ID)
+		if e.latestControl().ID == r.ID {
+			e.sv.ControlWanted(e.ctx, "spc_a")
+		}
+	}
+	if r := e.latestControl(); r.ResumedSession() != "ses_ctl" || strings.Contains(r.Launch.Prompt, lostNote) {
+		t.Fatalf("the conversation was given up: %+v", r)
 	}
 }
 

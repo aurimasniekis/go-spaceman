@@ -181,7 +181,7 @@ func (d *Deps) terminalStream(w http.ResponseWriter, r *http.Request, f *fleet.S
 		if p.ViaTelegram() && !d.telegramFeature(ctx, spaceID, TelegramFeatureTerminalWatch) {
 			return false
 		}
-		return d.Authz != nil && d.Authz.AllowedAll(p.Subjects(), spaceID, authz.TerminalWatch)
+		return d.mayWatchTerminal(p, spaceID, run.Kind)
 	})
 	defer guard.close()
 	// The stored output is read under one of central's catch-up slots, taken before the stream starts so a refusal is
@@ -300,12 +300,16 @@ func (d *Deps) terminalStream(w http.ResponseWriter, r *http.Request, f *fleet.S
 	}
 }
 
-// recordingRun is spaceRun for the operations that serve a recording: a run whose recording was deleted is gone (410),
+// recordingRun is spaceRun for the operations that serve a recording, live or stored. An inquiry run's is refused to
+// everyone but a reviewer in the web UI (mayReadOutput). A run whose recording was deleted is gone (410),
 // whatever a spool folder an older release recreated or an object it uploaded still holds.
 func (d *Deps) recordingRun(ctx context.Context, f *fleet.Service, spaceID, runID string) (*fleet.Run, *Problem) {
 	r, err := d.spaceRun(ctx, f, spaceID, runID)
 	if err != nil {
 		return nil, newProblem(http.StatusNotFound, "not_found", "run not found", nil)
+	}
+	if !d.mayReadOutput(PrincipalFrom(ctx), spaceID, r.Kind) {
+		return nil, errInquiryOutput()
 	}
 	if r.RecordingDeleted {
 		return nil, newProblem(http.StatusGone, "recording_deleted", "this run's recording was deleted", nil)

@@ -16,6 +16,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/clock"
 	"github.com/aurimasniekis/go-spaceman/internal/config"
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
+	"github.com/aurimasniekis/go-spaceman/internal/keyring"
 	"github.com/aurimasniekis/go-spaceman/internal/keyring/keyringtest"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
@@ -35,6 +36,7 @@ type fx struct {
 	s       *store.Store
 	clk     *clock.Fake
 	svc     *Service
+	kr      *keyring.Keyring
 	mu      sync.Mutex
 	stopped []string
 	notes   []note
@@ -46,7 +48,7 @@ func newFx(t *testing.T) *fx {
 	clk := clock.NewFake(time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC))
 	s := storetest.Open(t, storetest.WithClock(clk))
 	kr := keyringtest.Load(t, s)
-	f := &fx{t: t, ctx: context.Background(), s: s, clk: clk}
+	f := &fx{t: t, ctx: context.Background(), s: s, clk: clk, kr: kr}
 	f.svc = New(s, audit.NewWriter(kr), changefeed.New(nil), config.Default().LimitValues(), clk, nil)
 	f.svc.Stop = func(_ context.Context, _ audit.Actor, runID, _ string) error {
 		f.mu.Lock()

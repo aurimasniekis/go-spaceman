@@ -27,6 +27,18 @@ func class(conclusion string) string {
 	return "failure"
 }
 
+// linkOf keeps the link of a fact: GitHub's only when it points at GitHub; a GitLab one was checked against its source's
+// address when the event was received (internal/webhooks/gitlab).
+func linkOf(kind, u string) string {
+	if !gitlabKind(kind) {
+		return githubURL(u)
+	}
+	if (strings.HasPrefix(u, "https://") || strings.HasPrefix(u, "http://")) && !strings.ContainsAny(u, " \t\r\n\"<>") {
+		return u
+	}
+	return ""
+}
+
 // githubURL keeps a link only when it points at GitHub; anything else is dropped.
 func githubURL(u string) string {
 	if strings.HasPrefix(u, "https://github.com/") && !strings.ContainsAny(u, " \t\r\n\"<>") {
@@ -44,11 +56,11 @@ func prList(s string) []int64 {
 // seen is a fact as a wait reports it.
 func seen(f fact, eventID, subID, itemID string, receivedAt int64) Seen {
 	return Seen{Kind: f.kind, ObjectID: f.key, Name: f.name, Path: f.path, HeadSHA: f.headSHA, Attempt: f.attempt, Status: f.status, Conclusion: f.conclusion,
-		PRState: f.prState, HTMLURL: githubURL(f.htmlURL), PullRequests: prList(f.prs), EventID: eventID, SubscriptionID: subID, InboxItemID: itemID, ReceivedAt: receivedAt}
+		Source: f.source, PRState: f.prState, HTMLURL: linkOf(f.kind, f.htmlURL), PullRequests: prList(f.prs), EventID: eventID, SubscriptionID: subID, InboxItemID: itemID, ReceivedAt: receivedAt}
 }
 
 func factOf(r db.EventFact) fact {
-	return fact{kind: r.Kind, key: r.ObjectKey, headSHA: r.HeadSha, name: r.Name, path: r.Path, status: r.Status, conclusion: r.Conclusion,
+	return fact{source: r.Source, stateAt: r.StateAt, kind: r.Kind, key: r.ObjectKey, headSHA: r.HeadSha, name: r.Name, path: r.Path, status: r.Status, conclusion: r.Conclusion,
 		prState: r.PrState, htmlURL: r.HtmlUrl, prs: r.PullRequests, attempt: r.Attempt}
 }
 
@@ -74,6 +86,9 @@ func (w *Wait) consider(f fact, action string, s Seen) (done, changed bool) {
 	m := &w.Matcher
 	if f.kind != m.Kind {
 		return false, false
+	}
+	if gitlabKind(m.Kind) {
+		return w.considerGitLab(f, action, s)
 	}
 	switch m.Kind {
 	case KindWorkflowRun, KindCheckSuite:
@@ -133,6 +148,17 @@ func (w *Wait) consider(f fact, action string, s Seen) (done, changed bool) {
 	return false, false
 }
 
+// unlistedName is how a run that no workflows entry names is shown: its name and file path.
+func unlistedName(f fact) string {
+	switch {
+	case f.name == "" || f.name == f.path:
+		return f.path
+	case f.path == "":
+		return f.name
+	}
+	return f.name + " (" + f.path + ")"
+}
+
 // progress records a completion against the workflows entries it satisfies (§5.4): a path entry names one workflow file;
 // a name entry is satisfied by the first run with that name (later runs of the same name only add their path to the
 // paths seen). A re-run of the run that satisfied an entry replaces it when its attempt is not older. The wait resolves
@@ -144,11 +170,13 @@ func (w *Wait) progress(f fact, s Seen) (done, changed bool) {
 	}
 	failed := false
 	var later []Seen // later failing runs of a path entry, which the outcome names beside the entry's first run
+	listed := false
 	for _, e := range w.Matcher.Workflows {
 		isPath := strings.Contains(e, "/")
 		if (isPath && f.path != e) || (!isPath && f.name != e) {
 			continue
 		}
+		listed = true
 		if !isPath && f.path != "" && !slices.Contains(p.Paths[e], f.path) {
 			if p.Paths == nil {
 				p.Paths = map[string][]string{}
@@ -177,6 +205,11 @@ func (w *Wait) progress(f fact, s Seen) (done, changed bool) {
 			changed = true
 		}
 		failed = failed || class(f.conclusion) == "failure"
+	}
+	// A finished run that no entry names: a mistyped entry would otherwise show only as a timeout.
+	if name := unlistedName(f); !listed && name != "" && len(p.Unlisted) < MaxWorkflows && !slices.Contains(p.Unlisted, name) {
+		p.Unlisted = append(p.Unlisted, name)
+		changed = true
 	}
 	out := Outcome{Expected: len(w.Matcher.Workflows)}
 	for _, e := range w.Matcher.Workflows {
@@ -213,15 +246,22 @@ func (svc *Service) lookback(ctx context.Context, tx *store.Tx, w *Wait) (bool, 
 		// Every run the matcher already knows has completed, at the attempt it knows; an attempt still requested or
 		// underway is not known yet, so its completion counts (a check suite has no attempt: fresh only drops the
 		// lookback and cuts by receive time there).
-		if m.Kind == KindWorkflowRun {
+		if m.Kind == KindWorkflowRun || m.Kind == KindGitLabPipeline {
 			for _, r := range facts {
 				f := factOf(r)
-				if f.status != "completed" {
+				if f.status != "completed" || f.source != m.Source {
 					continue
 				}
 				if (m.RunID != 0 && f.key == itoa(m.RunID)) || (m.HeadSHA != "" && strings.EqualFold(f.headSHA, m.HeadSHA)) ||
-					(m.PullRequest != 0 && slices.Contains(prList(f.prs), m.PullRequest)) {
+					(m.PullRequest != 0 && slices.Contains(prList(f.prs), m.PullRequest)) ||
+					(m.PipelineID != 0 && f.key == itoa(m.PipelineID)) || (m.MergeRequest != 0 && slices.Contains(prList(f.prs), m.MergeRequest)) {
 					w.AfterAttempts[f.key] = f.attempt
+					if m.Kind == KindGitLabPipeline {
+						if w.Progress.Finished == nil {
+							w.Progress.Finished = map[string]int64{}
+						}
+						w.Progress.Finished[f.key] = f.stateAt
+					}
 				}
 			}
 		}
@@ -240,6 +280,8 @@ type event struct {
 	o      Observation
 	first  int64 // its first delivery to the space (central's clock)
 	action string
+	// stale: the fact is not newer than the stored one, so the state it names is not the object's.
+	stale bool
 }
 
 // counts reports whether an event may resolve the wait by time and origin: a forward-only wait counts only events first
@@ -258,6 +300,9 @@ func (svc *Service) matchFact(ctx context.Context, tx *store.Tx, e event, f fact
 		return err
 	}
 	s := seen(f, e.o.Event.ID, e.o.SubscriptionID, e.o.InboxItemID, e.first)
+	if e.stale {
+		f.prState = ""
+	}
 	for _, r := range rows {
 		w, err := fromRow(r)
 		if err != nil {
@@ -266,10 +311,16 @@ func (svc *Service) matchFact(ctx context.Context, tx *store.Tx, e event, f fact
 			}
 			continue
 		}
+		action := e.action
 		if !e.counts(w) {
-			continue
+			// A GitLab merge request that is merged or closed stays so, however long its event waited for delivery: the
+			// state answers as it does in the lookback, the action does not.
+			if f.kind != KindGitLabMergeRequest {
+				continue
+			}
+			action = ""
 		}
-		done, changed := w.consider(f, e.action, s)
+		done, changed := w.consider(f, action, s)
 		switch {
 		case done:
 			if _, err := svc.resolve(ctx, tx, w, StateMatched, "", systemActor); err != nil {

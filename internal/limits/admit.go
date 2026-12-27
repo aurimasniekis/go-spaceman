@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
@@ -52,14 +53,25 @@ func describeRuns(runs []countedRun) string {
 	return strings.Join(parts, ", ")
 }
 
-// Admit refuses a launch beyond the space's concurrency limit, the node's capacity, or an exceeded budget. It runs
-// inside the launch transaction, so concurrent launches cannot both take the last slot.
+// Admit refuses a launch beyond the space's concurrency limit, an exceeded budget, or the node's worker slots, which the
+// spaces of a full node share in order (slots.go, ADR-0131). It runs inside the launch transaction, so concurrent
+// launches cannot both take the last slot. The space's own limit and budget come first: a slot wouldn't help a launch
+// they refuse. An inquiry run takes no worker slot and is not under the space's budget: the inquiry service has its own
+// limits (ADR-0130).
 func (svc *Service) Admit(ctx context.Context, tx *store.Tx, a fleet.Admission) error {
+	if a.Kind == proto.KindInquiry {
+		return nil
+	}
 	v, err := svc.For(ctx, tx.Q, a.SpaceID)
 	if err != nil {
 		return err
 	}
+	var slots *nodeSlots
+	caller := callerOf(a)
 	if workKind(a.Kind) {
+		if slots, err = svc.loadSlots(ctx, tx, a.NodeID); err != nil {
+			return err
+		}
 		// Only live runs count (fleet.Live, the runs spaceman_runs_list shows): a run that exited, failed or was lost
 		// frees its slot even while its desired state is still "running". A run waiting for its usage limit to reset
 		// frees its space slot too, but not the node's (below).
@@ -67,37 +79,20 @@ func (svc *Service) Admit(ctx context.Context, tx *store.Tx, a fleet.Admission) 
 		if err != nil {
 			return err
 		}
-		if limit := v.Get(ConcurrentRuns); int64(len(runs)) >= limit {
+		// A run SpaceMan is restarting is about to be live again: a launch must not take its place within the limit.
+		moving, movingNote := 0, ""
+		if slots.capacity > 0 && !slots.isMove(a.LimitWaitID) {
+			if moving = slots.moving(a.SpaceID); moving > 0 {
+				movingNote = fmt.Sprintf(" and %d that SpaceMan is restarting", moving)
+			}
+		}
+		if limit := v.Get(ConcurrentRuns); int64(len(runs)+moving) >= limit {
 			counted := make([]countedRun, 0, len(runs))
 			for _, r := range runs {
 				counted = append(counted, countedRun{r.ID, r.Kind, r.Role, r.Observed})
 			}
-			return apperr.New(apperr.CodeRateLimited, "the space has %d worker and diagnostic runs active (limit %d): %s. %s; start more when one ends",
-				len(runs), limit, describeRuns(counted), notCountedInSpace)
-		}
-		capacity, err := tx.Q.GetNodeCapacity(ctx, a.NodeID)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if capacity > 0 {
-			onNode, err := tx.Q.ListLiveWorkRunsOnNode(ctx, a.NodeID)
-			if err != nil {
-				return err
-			}
-			if int64(len(onNode)) >= capacity {
-				// Other spaces' runs are only counted, never named: this space's caller may not see them.
-				var own []countedRun
-				others := 0
-				for _, r := range onNode {
-					if r.SpaceID != a.SpaceID {
-						others++
-						continue
-					}
-					own = append(own, countedRun{r.ID, r.Kind, r.Role, r.Observed})
-				}
-				return apperr.New(apperr.CodeRateLimited, "the space's node runs %d worker and diagnostic runs (its capacity is %d, shared by every space on the node): "+
-					"%d of other spaces and %d of this space (%s). %s; start more when one ends", len(onNode), capacity, others, len(own), describeRuns(own), notCounted)
-			}
+			return apperr.New(apperr.CodeRateLimited, "the space has %d worker and diagnostic runs active%s (limit %d): %s. %s; start more when one ends",
+				len(runs), movingNote, limit, describeRuns(counted), notCountedInSpace)
 		}
 	}
 	b, err := svc.budget(ctx, tx.Q, a.SpaceID, v)
@@ -105,8 +100,15 @@ func (svc *Service) Admit(ctx context.Context, tx *store.Tx, a fleet.Admission) 
 		return err
 	}
 	if b.State == BudgetExceeded {
-		return apperr.New(apperr.CodeRateLimited, "the space's reported usage of the last 24 hours is over its budget (%s); no new runs start until it is "+
+		refusal := apperr.New(apperr.CodeRateLimited, "the space's reported usage of the last 24 hours is over its budget (%s); no new runs start until it is "+
 			"below or the budget is raised. Usage is reported late, so this is not a hard limit", b.summary())
+		if slots != nil {
+			return slots.overBudget(ctx, caller, refusal)
+		}
+		return refusal
+	}
+	if slots != nil {
+		return slots.takeSlot(ctx, caller)
 	}
 	return nil
 }
@@ -195,6 +197,32 @@ func usageTokens(source, models string) (int64, bool) {
 	return n, true
 }
 
+// InquiryTokens is what a space's inquiry runs started since then have reported: input, what was written to the prompt cache
+// and output. The cache counts here, unlike in the space's budget, because Claude Code sends nearly all that an inquiry
+// reads that way; what is read back from the cache doesn't. A run whose usage is not known counts for nothing. Inquiries
+// have their own allowance and don't count for the space's budget (ADR-0130).
+func InquiryTokens(ctx context.Context, q *db.Queries, spaceID string, since time.Time) (int64, error) {
+	rows, err := q.ListInquiryUsageSince(ctx, db.ListInquiryUsageSinceParams{SpaceID: spaceID, CreatedAt: since.UnixMicro()})
+	if err != nil {
+		return 0, err
+	}
+	var sum int64
+	for _, r := range rows {
+		n, known := usageTokens(r.Source, r.ModelsJson)
+		var ms []proto.ModelUsage
+		if !known || json.Unmarshal([]byte(r.ModelsJson), &ms) != nil {
+			continue
+		}
+		sum += n
+		for _, m := range ms {
+			if m.CacheWrite != nil {
+				sum += *m.CacheWrite
+			}
+		}
+	}
+	return sum, nil
+}
+
 func level(used, limit, warn int64) string {
 	switch {
 	case limit <= 0:
@@ -262,7 +290,7 @@ func (svc *Service) budget(ctx context.Context, q *db.Queries, spaceID string, v
 // its warning share or its limit. It never stops a run.
 func (svc *Service) OnUsage(ctx context.Context, runID string) {
 	r, err := svc.s.R().GetRun(ctx, runID)
-	if err != nil {
+	if err != nil || r.Kind == proto.KindInquiry {
 		return
 	}
 	v, err := svc.For(ctx, svc.s.R(), r.SpaceID)
@@ -361,7 +389,9 @@ func (svc *Service) countToolCall(ctx context.Context, p *fleet.RunPrincipal) er
 		if err != nil {
 			return err
 		}
-		limit = v.Get(ToolCallsPerRun)
+		if limit = v.Get(ToolCallsPerRun); p.Kind == proto.KindInquiry {
+			limit = 0 // its reads and its time are limited by the inquiry (ADR-0130)
+		}
 		if row, err := tx.Q.GetRunToolCalls(ctx, p.RunID); err == nil {
 			calls = row.Calls
 		} else if !errors.Is(err, sql.ErrNoRows) {

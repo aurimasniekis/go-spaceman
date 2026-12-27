@@ -184,6 +184,87 @@ number) in TG-3a; no agent migration and no protocol change. TG-12a/b/c are in t
 | TG-13 | Group mode | SM-TG-002, SM-TG-008 | in progress: TG-13-1 (authorization core) implemented, tested (simulated); TG-13-2 (binding, ephemeral replies, topics) todo |
 | TG-14 | Docs, site, screenshots, LIMITATIONS/SECURITY, threat model; real verification (gated on deployment items and a test bot) | SM-TG-001…014 | todo |
 
+### INQ — Read-only inquiries from outside (operator answers 2026-12-27; ADR-0130)
+One pull request per WP; central migration 0088 is INQ-3's, 0089 is INQ-4's and 0090 is INQ-5's. The inquiry-related node
+protocol version is raised once, by INQ-5 (1.22); INQ-6 builds on it. INQ-5 and INQ-6 come out in the same release, so minor 22 covers both. INQ-3 and INQ-4 can run side by side, then INQ-5, INQ-6 and INQ-9,
+then INQ-7, then INQ-8 and INQ-10, then INQ-11 and INQ-12. INQ-4 and INQ-8 both change `internal/fleet` and don't overlap.
+The switch is not offered in a release before INQ-10 has merged, and not turned on before the gate (K-20). INQ-13 is in
+terraform-provider-spaceman.
+
+From the design review of ADR-0130, for the work packages that take them:
+- INQ-3, INQ-12: decide and state whether `correlation_id` and the idempotency key, both outside text, are removed after 30
+  days. Decided by INQ-3 (ADR-0130 point 17): `correlation_id` is removed, of the key only a digest is kept, and the
+  request's digest is removed with the text.
+
+What INQ-3 (`internal/inquiries`) leaves to later work packages. INQ-5 to INQ-8 have
+done theirs, as ADR-0130 records; whatever is missing fails closed:
+- INQ-11: before saving a further denied path, tell the administrator how many held answers it closes.
+- INQ-9, INQ-11: only installation administrators call `SetSettings` and `UnblockAccount`.
+- INQ-10: `Options.OpenReview` and `CloseReview`, `ReleaseTx` in the decision's transaction, and pass the closer to
+  `RestoreTx` in `internal/backup` and to `RepositoryRemovedTx` in `internal/repos`.
+- INQ-9: don't use the general idempotency helper: it stores the response body in `idempotency_keys`, which the text
+  removal doesn't reach. The key belongs to the inquiry's own row (`Create`).
+- INQ-12: the retention period as a setting (the default is 30 days), and whether text removal waits, like other
+  retention, until a restore is acknowledged.
+- INQ-4: the transcript, recording (download included) and terminal (live stream included) of an inquiry run open only
+  for a signed-in web session with `inquiry:review`, checked at opening and at the live stream's re-check; never for an
+  API token, an agent, MCP or Telegram (SM-INQ-015). With a test.
+- INQ-4: no dream takes an inquiry run as evidence, decided by run kind on the node, also with transcript roles `*`; the
+  run's configuration folder is not where other instances have theirs (SM-INQ-019). With a test.
+- INQ-12: retention and the deletion of a space also remove `<data dir>/inquiries/<hash>` on the node, the MCP logs under
+  its `home` folder included. Nothing removes these folders yet, except when a launch fails before its program starts.
+- INQ-11: say, before saving, that a repository without a URL (clone policy manual) can't be read by inquiries, and show
+  how paths are written (ADR-0130 point 7).
+- INQ-10: end-to-end attack test of forced holds. The others are `TestInquiryAttack` (INQ-8) and `TestScan` (INQ-7).
+- INQ-9: say whether an asker can list its inquiries; if so, its own only, without text after 30 days.
+- INQ-9: say which roles hold `inquiry:ask` and `inquiry:read_own`; a scoped token carries only what its role holds.
+- INQ-12: the operator page says that backups keep inquiry text beyond 30 days, and that the scan stops accidents, not
+  someone who tries.
+- Open from INQ-8: whether one retry (`CLAUDE_CODE_MAX_RETRIES=1`) is enough for real runs is known only after the checks of
+  K-20.
+
+| WP | Scope | Requirements | Status |
+|---|---|---|---|
+| INQ-1 | Prove the tool lock of the launch | SM-INQ-006, SM-INQ-007, SM-INQ-009 | done: probe and contract (real CLI, fake API); nothing checked with a real account |
+| INQ-2 | ADR-0130, SM-INQ-001…024, threats T-78…T-89, TRACEABILITY rows | SM-INQ-001…024 (design) | implemented (docs) |
+| INQ-3 | Data model and inquiry service | SM-INQ-001, SM-INQ-003, SM-INQ-017 | implemented and tested (simulated): storage and service with a fake launcher; nothing runs or exposes it yet |
+| INQ-4 | Run kind `inquiry`, closed by default, its transcript, recording, terminal and dreams included (hard) | SM-INQ-004, SM-INQ-005, SM-INQ-015, SM-INQ-019 | implemented |
+| INQ-5 | Locked launch on the node and the log check (hard) | SM-INQ-006, SM-INQ-007, SM-INQ-009, SM-INQ-019 | implemented and tested (simulated: fake runner, stub programs); nothing checked with a real account (K-20) |
+| INQ-6 | Repository read tools, path policy, masking on the node and read records (hard) | SM-INQ-010…014 | implemented and tested (simulated): the tools on the node, fetched and pinned by the locked launch, and the records in central |
+| INQ-7 | Question, answer and decline tools, scanner | SM-INQ-008, SM-INQ-012…014, SM-INQ-016 | implemented and tested (simulated) |
+| INQ-8 | Scheduler, limits, account, recovery, the gate | SM-INQ-008, SM-INQ-009, SM-INQ-017, SM-INQ-018, SM-INQ-021, SM-INQ-024 | implemented and tested (simulated): central runs inquiries, but nobody can ask one, turn them on or confirm an account until INQ-9; nothing checked with a real account (K-20) |
+| INQ-9 | Public API and permissions | SM-INQ-001, SM-INQ-002, SM-INQ-016, SM-INQ-023 | todo |
+| INQ-10 | Review by a person: the operation, the human action and the review view of the inquiry page | SM-INQ-015, SM-INQ-023 | todo |
+| INQ-11 | Web UI | SM-INQ-022 | todo |
+| INQ-12 | Retention, export, user documentation | SM-INQ-020 | todo |
+| INQ-13 | Terraform provider: inquiry settings (optional) | SM-INQ-001 | todo |
+
+### FS — Fair sharing of a node's worker slots (operator decision 2026-12-27; ADR-0131, Accepted)
+Two pull requests, one after the other. FS-1 is the risky core and nothing else.
+FS-2 is everything people and agents read or set. Without FS-2 no reservation can be made, and agents aren't told how to use
+their place, so both go into the same release.
+
+| WP | Scope | Requirements | Tier | Status |
+|---|---|---|---|---|
+| FS-0 | ADR-0131, SM-LIMIT-004…012, TRACEABILITY rows | SM-LIMIT-004…012 (design) | hard | done |
+| FS-1 | The core: the migration; the deal as a pure function (order, holds, moves, reservations) with the ADR's table as its test; `Admit` and `LaunchRun` with the refusal that commits; the `node_slots` job; the messages for a hold, a missed turn and an expired request; parked runs (`node_full`); restart and restore | SM-LIMIT-004…006, SM-LIMIT-007 (the rule), SM-LIMIT-008, SM-LIMIT-010, SM-LIMIT-012 | hard | implemented |
+| FS-2 | *Texts and signals:* the refusal's full text, the launch result while others wait, the tool description, the watchdog's `NodeFree` per space, metrics, the web text for `node_full`, the guides. *Reservations and pages:* the two operations, the space's `node_slots`, CLI, the Nodes and Limits pages, generated references, operator guide | SM-LIMIT-007 (setting), SM-LIMIT-009, SM-LIMIT-011 | standard | todo |
+
+Follow-ups of the design review, for whoever takes the work package:
+
+- **FS-1, refusal:** keep today's text with the reason `node_full` in front; FS-2 writes the final one.
+- **FS-1, moves:** a move is defined by the wait's cause (ADR-0131 decision 7). Cover the fresh retry that `resumeFailedTx`
+  writes. For a usage-limit wait nothing marks it as a move today, so it could lose the slot it just got.
+- **FS-1, budgets:** read the 24-hour budget only for the space about to get a hold, not for every waiting space inside the write
+  transaction.
+- **FS-1, control at its limit:** test both cases that are passed over, parked (`ControlWait`) and live with `limit_kind` set.
+- **FS-2, held accounts:** a launch of control's refused for a held account keeps its hold for the full five minutes. Accepted at
+  first; `spaceman_node_slot_unused_hold_seconds_total` must include it, and the operator guide says what a high value means.
+- **FS-2, incidents:** the guide says beside `incident_workers: interrupt` that the freed slot can go to another space, and
+  recommends a reserved slot (ADR-0131 decision 9).
+- **FS-2, end to end:** the case with four ready tasks (ADR-0131, test plan) came with FS-1
+  (`TestNodeSlotsFourTasksBesideTwoThatAsk`); FS-2 checks it against the final texts.
+
 ## 2. Phase checklist (run at the start and end of each WP)
 
 1. Reread the relevant GOAL.md requirements and the contracts each one touches.
@@ -540,6 +621,22 @@ number) in TG-3a; no agent migration and no protocol change. TG-12a/b/c are in t
 | 2026-12-27 | ADR-0129 GL-T8 review | The token GitLab generates is the default when adding a source; setup steps that show what is done, up to an event in a space; the status follows the newest request; the address warning follows the current URL; the secret dialog asks before the page is left. No API change. | `feat/gitlab-ui` (into `main`) | `web/src/features/events/webhooks` tests; `web/e2e/ui-gitlab-webhooks.spec.ts`; CI on the PR |
 | 2026-12-27 | ADR-0129 GL-T6 and GL-T8 follow-ups | Turning confidential events off releases a held following subscription to the latest version; a partial index for a space's list; a space's last event time is kept per project, so messages of other projects no longer hide it; the missing tests; the guide says earlier events are not brought. UI: an event in quarantine counts as reaching the subscription, a calmer status after a restart, a clearer refused-address advice. Migration 0087 (unreleased) gains the index and a table. | `feat/gitlab-followups` (into `main`) | `internal/events` `TestTurningConfidential*`, `TestSpaceLastEventAt`, `TestRepeatKeepsStoredConfidentiality`; `internal/store` `TestListVisibleWebhookDeliveriesPlan`; `internal/app` `TestWebhook*`; `web/src/features/events/webhooks` tests; CI on the PR |
 | 2026-12-27 | Silent node connections | Central closes a node connection from which nothing has arrived for six heartbeat intervals, at least 90 s, counted only while central waits to read. No migration, no protocol change, no agent change. | branch `fix/hub-missed-heartbeats` | `internal/fleet` `TestSilentNodeConnectionIsClosed` (fails without the check), `TestLiveNodeConnectionStays`, `TestSlowLargeNodeMessageKeepsConnection` |
+| 2026-12-27 | INQ-1, INQ-2 | Inquiries: the tool lock probed, then ADR-0130 (security-relevant), SM-INQ-001…024, threats T-78…T-89, K-20, and the contract corrected on when an answer counts and what a failed settings fetch does. Documents only after the probe. | `e1ac7faa`, `e2078042`, `6071a24c` (probe) | `make traceability`; probe: `TestRealClaudeInquiryToolLock` |
+| 2026-12-27 | INQ-3 | Inquiry data model and service: migration 0088, `internal/inquiries` against a fake launcher, and a restore turning inquiries off. Nothing exposes or runs it yet. | `fbd64191` | `go test` of `internal/inquiries`, `internal/backup`, `internal/store`; `make traceability` |
+| 2026-12-27 | INQ-4 | The run kind `inquiry`, closed by default: central refuses every tool but the six by the run's kind, launches by anything but the inquiry service, messages, input, takeover, restarts and tasks, and every launch into the instance or conversation of such a run; its limits and failures change no hold, wait, switch or budget; its output opens for a web session with the new `inquiry:review` only; no dream reads it. Migration 0089 rebuilds `runs` (forward-only; 100,000 runs with 6 KiB of JSON each took 12 s on a normally loaded machine and 127 s on a heavily loaded one, one measurement each, before central serves; refused when the disk has no room for the copy). Nothing starts such a run yet; no protocol change. | `feat/inquiries-run-kind` (into `main`) | `internal/store` `TestInquiryRunsMigration*`; `internal/agenttools` `TestInquiryRunsUseOnlyTheirTools`; `internal/app` `TestInquiryRunIsClosed`; `internal/fleet` `TestLaunchInquiry*`, `TestLaunchRunRefusesInquiries`, `TestLaunchRunNeverContinuesAnInquiry`, `TestInquiryRun*`; `internal/api` `TestInquiryRunOutputIsForReviewersOnTheWeb`; `internal/agent` `TestDreamReadsNoInquiryTranscript` |
+| 2026-12-27 | INQ-5 | The locked launch of inquiry runs on the node: fixed arguments, settings, environment and folders whatever the launch asks for, confirmed Claude Code versions only, a last look before the start, the settings check of the log when the run has ended, fixed error texts, nothing typed into the terminal. Node protocol 1.22, central migration 0090, node journal migration 0013. Central sends an inquiry to no older node. Nothing can start one, and a node refuses it until INQ-6. The opt-in test against the real CLI was compiled, not run. | `feat/inquiries-locked-launch` (into `main`) | `internal/harness` `TestBuildClaudeInquiry`, `TestClaudeInquirySettings`; `internal/agent` `TestInquiry*`, `TestManagedInquiryVersion`, `TestLaunchExactEnvironment`; `internal/fleet` `TestLaunchInquiry`, `TestInquirySettingsCheckIsKept`; `internal/inquiries` `TestRunEndOutcome` |
+| 2026-12-27 | INQ-6 | Inquiry reading: `repo_list`, `repo_read` and `repo_search` on the node, from a bare copy per run at the pinned commit; one path policy for central and the node (`internal/pathpolicy`); secrets masked in the whole file (`internal/secrets`); central records each read against the settings of that moment, or there is no content. New node messages `inquiry.call` and `inquiry.reply`, for inquiry runs only, in protocol minor 22 together with INQ-5; no migration. The locked launch fetches and pins before the program starts, without holding up other launches; a failed or slow fetch, a stop and a crash leave no copy. Central starts no such run yet. | `feat/inquiries-read-tools` | `go test` of `internal/pathpolicy`, `internal/secrets`, `internal/inquiries`, `internal/agenttools`; `TestInquiry*` of `internal/agent` and `internal/fleet`; `internal/app` `TestInquiryReadsAreRecorded` (launch to recorded read); `make traceability` |
+| 2026-12-27 | Silent central connections | The node agent pings a quiet connection and reconnects when nothing has arrived for 60 s, counted only while it reads; the counter is shared with central (`internal/wsalive`). No migration, no protocol change; released centrals answer the pings. | branch `fix/agent-connections-and-endings` | `internal/agent` `TestSilentCentralConnectionReconnects`, `TestQuietCentralConnectionStays`, `TestSlowCentralMessageKeepsConnection`, `TestSlowHandlingKeepsConnection` |
+| 2026-12-27 | Absent nodes after a central stop | A node that has not connected within `nodes.offline_event_grace` of central's start has the runs from before the start marked unknown, reported node or not (ADR-0108). No migration. | branch `fix/agent-connections-and-endings` | `internal/fleet` `TestAbsentNodeRunsUnknownAfterGrace`, `TestReturningNodeKeepsItsRuns`, `TestLateNodeRunsComeBack`, `TestAbsentNodeAfterTwoRestarts`, `TestAbsentUnreportedNodeRunsUnknown` |
+| 2026-12-27 | Lease guard ends are recorded | The lease guard leaves a note beside the lease file; the agent logs the end once per space and gives the runs the end reason `lease_expired` with the guard's reason in their error. Control's restart says so. When the guard ends runs is unchanged. No migration, no protocol change. | branch `fix/agent-connections-and-endings` | `internal/app` `TestLeaseGuardEndIsRecorded`; `internal/agent` `TestEndedByGuardWithoutANote` |
+| 2026-12-27 | Cuts from outside don't use up control's resume bound | Follow-ups 1, 2, 3 and 5 of the second review of PR #626: resumes cut off with their node aren't counted (ADR-0056, amended), the query looks up the newest finished run once, the count's restart is tested. No migration, no protocol change. | branch `fix/agent-connections-and-endings` | `internal/control` `TestControlOutsideCutsKeepConversation`, `TestControlContinuesConversation` |
+| 2026-12-27 | Follow-ups of the dialog hold after an agent restart | Refusals of the hold have their own reason, which central doesn't count; a hold ended by failed reads is on the run's audit trail (`run.dialog_unread`, ADR-0102); runs an unreadable journal didn't list are held when first sent to; tests for the five untested behaviours. No protocol minor, no migration. | branch `fix/agent-connections-and-endings` | `internal/agent` `TestDialogRestart*`; `internal/fleet` `TestRunDialogUnreadIsAudited`, `TestUncontinued*`; `internal/messages` `TestNotifierUnreadRefusalIsNotCounted` |
+| 2026-12-27 | Account failure before a drain parks the run | Follow-ups of PR #598: control is told the run comes back when its draining node will park it, also before the park; a test covers a run that ends in the same report. | branch `fix/agent-connections-and-endings` | `internal/fleet` `TestAccountFailureBeforeDrainPark`, `TestAccountFailureOfRunEndingInSameReport`; `internal/control` accountfailure test |
+| 2026-12-27 | Revoke during a node handshake | Confirmed: the connection registered after the revoke and was served until the credential re-check. The registration now checks the credential and refuses the connection. | branch `fix/agent-connections-and-endings` | `internal/fleet` `TestNodeRevokedDuringHandshake` |
+| 2026-12-27 | Run-end tests through real reports | From the review of PR #454: a blocked task through an agent restart, a failed resume and a usage-limit park, driven by node reports with central fully wired (all behaved). The run-ended message now names every task of the run. | branch `fix/agent-connections-and-endings` | `internal/app` `TestBlockedTask*`; `internal/control` `TestRunEndedNamesEveryTask` |
+| 2026-12-27 | Recording follow-ups of PR #260 | A lower acknowledgement than an earlier connection's is a loss; the node asks once per connection about recordings it has nothing to send for; central answers such a question for an ended run without keeping a writer (ADR-0097, amended). No protocol change, no migration. | branch `fix/agent-connections-and-endings` | `internal/agent` `TestReconnectReshipsWhatCentralLost`; `internal/fleet` `TestProbeOfEndedRunKeepsNoWriter` |
+| 2026-12-27 | FS-0 | Fair sharing of a node's worker slots: ADR-0131 (Proposed), SM-LIMIT-004…012 and the split into FS-1 and FS-2. Reworked after the design review: one miss ends a request, free slots are dealt in order, a table of worked examples. Documents only. | branch `docs/fair-node-slots` | `make traceability` |
+| 2026-12-27 | FS-1 | The core of fair slot sharing (ADR-0131, Accepted, with the seven points of its second review): the deal as one pure function that a launch and the `node_slots` job both ask, slot requests with a hold of five minutes, moves that keep their slot, parked runs with the reason `node_full`. Migration 0096. Nothing changes while no node is full. | branch `feat/fair-node-slots` | `internal/limits` `TestDealSlots*`, `TestSlot*`; `internal/fleet` `TestNodeFullWaitKeepsItsPlace`; `internal/app` `TestNodeSlots*` |
 
 ## 4. Process deviations
 

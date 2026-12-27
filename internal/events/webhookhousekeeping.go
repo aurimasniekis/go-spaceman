@@ -49,8 +49,8 @@ const (
 	webhookTotalsInterval = 24 * time.Hour
 	// webhookRecent is how long a row without a subscription is not preferred for deletion.
 	webhookRecent = 24 * time.Hour
-	// webhookSilentAfter is when a source that used to send counts as silent.
-	webhookSilentAfter = 7 * 24 * time.Hour
+	// WebhookSilentAfter is when a source that used to send counts as silent.
+	WebhookSilentAfter = 7 * 24 * time.Hour
 )
 
 // WebhookCleanup is what one housekeeping run deleted and repaired.
@@ -411,7 +411,7 @@ func (svc *Service) observeWebhooks(ctx context.Context, oldest int64) {
 	now := svc.o.Clock.Now()
 	waiting, err1 := svc.s.R().GetWebhookWaiting(ctx)
 	stored, err2 := svc.s.R().GetWebhookStoredBytes(ctx)
-	silent, err3 := svc.s.R().CountSilentWebhookSources(ctx, now.Add(-webhookSilentAfter).UnixMicro())
+	silent, err3 := svc.s.R().CountSilentWebhookSources(ctx, now.Add(-WebhookSilentAfter).UnixMicro())
 	if err := errors.Join(err1, err2, err3); err != nil {
 		svc.o.Log.Warn("read the webhook intake's state", obs.Err(err))
 		return

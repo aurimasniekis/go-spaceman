@@ -2,10 +2,12 @@ package app_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -55,8 +57,12 @@ type fleetEnv struct {
 	clk clock.Clock
 	// recCreate creates central's recording segment files on the next startCentral (nil: the filesystem).
 	recCreate func(path string) (recording.File, error)
+	// claude is the Claude Code of the next startAgent ("": a program that does nothing).
+	claude string
 	// agent is the running agent (startAgent), for tests that look at what it has sent.
 	agent *agent.Agent
+	// agentLog is the next startAgent's logger (nil: testLog).
+	agentLog *slog.Logger
 }
 
 // newFleetEnv starts central for an end-to-end test. Leases last 5 s with a 1 s grace by default, so that restarting
@@ -213,14 +219,15 @@ func (e *fleetEnv) enroll() {
 
 func (e *fleetEnv) startAgent() {
 	e.t.Helper()
+	log := cmp.Or(e.agentLog, testLog())
 	ctx, cancel := context.WithCancel(context.Background())
 	j, err := agent.OpenJournal(ctx, filepath.Join(e.agentDir, "journal"), discard(), nil)
 	if err != nil {
 		e.t.Fatal(err)
 	}
 	a := agent.New(j, agent.Options{DataDir: e.agentDir, CentralURL: e.srv.URL, Credential: e.cred, Runner: e.run,
-		RunnerInfo: proto.RunnerInfo{Kind: "fake", CoreID: "fakecore", Mode: "external"}, HarnessBinaries: map[string]string{hns.KindClaude: "/usr/bin/true", hns.KindCodex: "/usr/bin/true"},
-		AgentBinary: "/usr/bin/true", BridgeSocket: e.bridge, ReconnectMax: 200 * time.Millisecond, MemoryStatusInterval: 200 * time.Millisecond, Capacity: 4, Log: testLog()})
+		RunnerInfo: proto.RunnerInfo{Kind: "fake", CoreID: "fakecore", Mode: "external"}, HarnessBinaries: map[string]string{hns.KindClaude: cmp.Or(e.claude, "/usr/bin/true"), hns.KindCodex: "/usr/bin/true"},
+		AgentBinary: "/usr/bin/true", BridgeSocket: e.bridge, ReconnectMax: 200 * time.Millisecond, MemoryStatusInterval: 200 * time.Millisecond, Capacity: 4, Log: log})
 	e.agent, e.agentFn, e.agentJ, e.done = a, cancel, j, make(chan struct{})
 	go func() { _ = a.Run(ctx); close(e.done) }()
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
+	"github.com/aurimasniekis/go-spaceman/internal/wsalive"
 )
 
 // SecretsResolver returns the secrets to attach to a run's launch at dispatch time (accounts, M3). They are only put on
@@ -93,6 +94,9 @@ type Hub struct {
 	WorktreeRemoved func(ctx context.Context, nodeID string, rep proto.WorktreeRemoved)
 	// Stage receives one part of a file a run uploads, after the hub authenticated the run (ADR-0109); nil refuses uploads.
 	Stage func(ctx context.Context, p *RunPrincipal, st proto.AttachmentStage) proto.AttachmentStageAck
+	// InquiryCall answers what a node asks for an inquiry run it reads repositories for, after the hub authenticated the run
+	// (ADR-0130); nil refuses.
+	InquiryCall func(ctx context.Context, runID string, call proto.InquiryCall) (proto.InquiryReply, error)
 	// OnConnected is called (on its own goroutine) once a node's connection is set up and its leases granted.
 	OnConnected func(ctx context.Context, nodeID string)
 
@@ -117,6 +121,8 @@ type Hub struct {
 	stopped bool
 	// disconnected, when set (tests only), sees every connection whose end onDisconnect finished handling.
 	disconnected func(*session)
+	// handling, when set (tests only), runs before each message of a connection is handled.
+	handling func(envType string)
 }
 
 func (h *Hub) workAdd() {
@@ -356,10 +362,8 @@ type session struct {
 	pruning atomic.Bool
 	// memory serializes this node's memory syncs (git runs outside any transaction, one at a time per node).
 	memory chan struct{}
-	// heard counts the parts of messages received from the node and reading is true while central waits for them
-	// (watchSilence).
-	heard   atomic.Uint64
-	reading atomic.Bool
+	// alive is what central has received from the node (watchSilence).
+	alive wsalive.Activity
 	// minor is the negotiated protocol minor version (set before the session is registered).
 	minor int
 	// seq numbers the connection among all of the hub's connections (set before fleet.node_connect).
@@ -615,6 +619,12 @@ func (h *Hub) run(ctx context.Context, s *session, ip string) error {
 		m.NodeConnect(metrics.NodeDuplicate)
 		old.close(websocket.StatusPolicyViolation, "replaced by a newer connection")
 	}
+	// A revoke, disable or re-enrollment that committed during the handshake found no session to close. Now that it is
+	// registered, either that call saw it or this read sees what it committed.
+	if !svc.nodeCredentialValid(ctx, s.nodeID, s.credID) {
+		s.close(websocket.StatusPolicyViolation, "node credential no longer valid")
+		return errors.New("node credential revoked during the handshake")
+	}
 	m.NodeConnect(metrics.NodeAccepted)
 	m.NodeConnected(1)
 	s.counted = true
@@ -655,6 +665,7 @@ func (h *Hub) run(ctx context.Context, s *session, ip string) error {
 	svc.wakeWaitsOnNode(ctx, s.nodeID)
 	// The stale-run sweep's due time depends on which nodes are connected and since when (ADR-0074).
 	svc.wakeDeadlines()
+	svc.slotsChanged() // the hello may have changed the capacity
 	// The node learns which of its terminals are taken over before any command (it refuses run.input for them).
 	if s.minor >= proto.MinorTakeover {
 		if err := h.sendTakeovers(ctx, s); err != nil {
@@ -681,6 +692,9 @@ func (h *Hub) run(ctx context.Context, s *session, ip string) error {
 		if err != nil {
 			return err
 		}
+		if h.handling != nil {
+			h.handling(env.Type)
+		}
 		if err := h.handle(ctx, s, env); err != nil {
 			s.log.Warn("node message", slog.String("type", env.Type), obs.Err(err))
 		}
@@ -688,7 +702,7 @@ func (h *Hub) run(ctx context.Context, s *session, ip string) error {
 }
 
 func (h *Hub) read(ctx context.Context, s *session) (proto.Envelope, error) {
-	typ, data, err := s.readMessage(ctx)
+	typ, data, err := s.alive.ReadMessage(ctx, s.conn)
 	if err != nil {
 		return proto.Envelope{}, err
 	}
@@ -985,6 +999,8 @@ func (h *Hub) handle(ctx context.Context, s *session, env proto.Envelope) error 
 		return nil
 	case proto.TypeAttachmentStage:
 		return h.attachmentStageMessage(ctx, s, env)
+	case proto.TypeInquiryCall:
+		return h.inquiryCallMessage(ctx, s, env)
 	case proto.TypeRelocationReport:
 		var rep proto.RelocationReport
 		if err := env.Decode(&rep); err != nil {
@@ -1064,6 +1080,12 @@ func (h *Hub) handle(ctx context.Context, s *session, env proto.Envelope) error 
 			return apperr.New(apperr.CodeForbidden, "recording for a run not assigned to this node")
 		}
 		if svc.opts.RecordingsDir == "" {
+			return nil
+		}
+		// The read that answers a question about an ended run outlives the message: it ends with Recordings.
+		if len(c.Records) == 0 && !r.RecordingDeletedAt.Valid && ended(r.Observed) && svc.rec.askEnded(c.RunID, func(seq uint64) { //nolint:contextcheck
+			_ = s.send(proto.TypeRecordingAck, svc.now(), proto.RecordingAck{RunID: c.RunID, Seq: seq})
+		}) {
 			return nil
 		}
 		seq, gone, err := svc.rec.applyRun(s.seq, c, r.RecordingDeletedAt.Valid)
@@ -1352,6 +1374,11 @@ func (h *Hub) materialize(ctx context.Context, c db.NodeCommand, nodeID string, 
 	var p proto.LaunchPayload
 	if err := json.Unmarshal([]byte(c.PayloadJson), &p); err != nil {
 		return msg, fmt.Errorf("%w: %w", errBadPayload, err)
+	}
+	// An older agent would start an inquiry as an ordinary run, with the harness's own tools (ADR-0130).
+	if p.Kind == proto.KindInquiry && minor < proto.MinorInquiry {
+		return msg, fmt.Errorf("%w: inquiry runs need the locked launch of protocol minor %d; the node negotiated %d: upgrade its agent",
+			ErrNodeTooOld, proto.MinorInquiry, minor)
 	}
 	// An older agent would ignore the settings and run without the rules they add, deny rules included.
 	if len(p.ClaudeSettings) > 0 && minor < proto.MinorClaudeSettings {

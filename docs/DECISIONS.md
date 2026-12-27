@@ -2351,8 +2351,11 @@
     clone). The session is resumed again, counted like any restart. The watchdog's own stop is no such reason: a resume that
     never worked and didn't answer it has failed.
   - **Bound:** a session is resumed at most twice without finishing a turn (`maxResumes`), whoever resumed it (the supervisor,
-    the watchdog, auto-start, a person) and however those runs ended, a stop by a person included. The count starts again
-    when the session finishes a turn. A resume whose program never ran counts only for the restart budget. So one polite stop
+    the watchdog, auto-start, a person), a stop by a person or a kill included. The count starts again
+    when the session finishes a turn. A resume whose program never ran counts only for the restart budget, and so does one
+    cut off from outside (amended 2026-12-27): the run was lost, or ended by an agent restart, a planned restart or the
+    lease guard. Such cuts say nothing about the conversation however often they come during one long turn. A resume after
+    a usage limit counts towards the bound, but is not itself held back by it. So one polite stop
     of a control working in its first turn, resumed or not, keeps the conversation; without the bound auto-start could
     resume a session that keeps ending its program, or hangs, at every sweep.
   - After a failed resume, or at the bound, control starts in a new conversation. The supervisor and the watchdog give it the
@@ -7648,6 +7651,19 @@
   count changed, it starts again from the lowered value, before anything above that value goes out (kept-back live
   records included). `TestLoweredAckDuringTheRunsCatchUp` (agent) holds the catch-up until the lowered answer is
   applied.
+- **A central that loses records while the agent stays up (2026-12-27).** An acknowledgement below one that came on an
+  earlier connection lowers too (within a connection central's answers only rise). A run the node believes central has
+  whole sends nothing, so after each reconnect the node sends it one empty `recording` message, one at a time: the
+  next waits for the answer, or 10 s. For a run that goes on writing the order matters: output shipped before central's
+  answer would be stored above the hole, acknowledged higher, and hide the loss. So after a reconnect the catch-up
+  asks before it sends anything of a run whose acknowledgement came over an earlier connection, live runs first, and
+  their live output waits meanwhile (`shipLive`). **Limit:** an answer that does not come within 10 s lets the output
+  go, so a central that is that slow just then can still have a loss hidden.
+- **Central answers for an ended run outside the recordings lock.** Every node's messages pass that lock, and opening a
+  writer reads the whole recording. For an empty `recording` message about an ended run central opens no writer: it
+  reads the last segment, apart from the lock and the node's read loop, gives up after 10 s (no answer then), reads at
+  most 8 at once, and caches the result until the recording is opened or deleted. A writer opened or a deletion made
+  during the read discards what was read; records that arrived are answered from the writer.
 - **Open: records shipped above a restored value before the lowered answer arrives.** A catch-up that starts from a
   restored value can still ship local records above that value before the first answer arrives. This happens when the
   previous process stored records it never had acknowledged. If central then turns out to hold less, it has already
@@ -8189,6 +8205,9 @@
        and `detected_at`; and, after the commit, a notification to the operators and to control (not to control about
        its own run) with the excerpt, deduplicated per occurrence. The event carries no screen text: a subscriber
        looks the occurrence up by `dialog_id` (the notice and the run's `run_dialogs` row; an API list is a follow-up).
+     - `cleared` with signal `screen_unreadable` (amended 2026-12-27) clears nothing: the node gave up reading the screen
+       of a run it found at its start and holds its safe input no longer. Audit `run.dialog_unread`. Earlier centrals
+       find no dialog to clear.
      - `cleared`: audit `run.dialog_cleared`, `run_dialogs.cleared_at`, and `evt.spaceman.fleet.run.dialog_cleared`.
   9. **The excerpt** is the dialog's last 20 lines, at most 2 KiB, with the run's secret values (its secret env and run
      token, known to the agent process that launched it) and token-shaped strings masked. The secret values are kept in
@@ -9688,6 +9707,7 @@
 | K-17 | Account switching not verified with **two real claude.ai accounts** (ADR-0090; plan S-1, T1), except that resuming a session under another real subscription account has been seen to work in production. Not verified: `oauthAccount` in `.claude.json` after the change; whether the status line shows the new account's `rate_limits`; whether `StopFailure` and `Notification` fire as documented at a real limit (only if one can be reached cheaply). The Codex half (plan S-2, C1) is separate. Two subscription tokens come from the operator out of band; no token, email or account identity goes into the repository, logs or attachments. | SM-RUN-007, SM-ACCT-007 (real evidence) | Recorded in `docs/contracts/harnesses.md` when plan T1 runs. Until then the switch is implemented and simulated only (AGENTS.md status rules). Covers the switch path of K-16 |
 | K-18 | Failover on a refused account and the transient-error retry (ADR-0111) not verified with a **real** refused account or a real API error: how Claude Code reports `authentication_failed`, `oauth_org_not_allowed`, `account_on_hold`, `billing_error`, `overloaded` and `server_error` through StopFailure in a live session; whether the program stays idle or exits after one; whether a typed retry prompt continues the turn. None was seen on the node in the 14 days before the change (2026-11-30). **Partly answered on 2026-12-23** (ADR-0128, Claude Code 2.1.357 with a scripted local API): after a 500, 529 or 400 the program stays at its prompt with status `error`, and typed text starts a new turn; a 401 is reported as `blocked` with kind `auth`. Still open: the StopFailure classes of real errors, and a refused real account. | SM-RUN-007 (real evidence) | Recorded in `docs/contracts/harnesses.md` when one is observed. Until then the hold, the move and the retry are implemented and simulated only (fake reports, fake clock) |
 | K-19 | GitLab webhooks (ADR-0129, planned): every GitLab fact in `docs/contracts/gitlab-webhooks.md` is from documentation or source reading, none observed against a live GitLab. | SM-EVT-021…028 (real evidence) | Real check (GL-T10) once the public path is open and a test project exists. |
+| K-20 | Inquiries (ADR-0130) not checked against the real API: the gate in `docs/contracts/harnesses.md`, "Locked inquiry launch" (tools and added context on the real version, model and account; the debug log of an organisation without managed settings; feature flags; refusal, usage limit and revoked credential; compaction; launch under herdr-core). | Turning inquiries on anywhere (SM-INQ-021) | open |
 
 ### ADR-0120 — SpaceMan stops a finished worker run after it sat idle past hand-back (`worker_stop_after_handback_minutes`)
 
@@ -10698,7 +10718,14 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
     quarantine is unchanged. `CheckWebhookTotals` runs daily and a wrong total is recomputed, logged and counted.
     Attachment spool files unwritten for a day are removed by the attachment garbage collection. Waiting events of idle
     subscriptions already expire in the manager's rounds (GL-T5). The administrators' attention notice for a source that
-    fails, is silent or loses events is a follow-up after GL-T6; until then the metrics show it.
+    fails, is silent or loses events is a follow-up after GL-T6; until then the metrics show it. Built 2026-12-27: a section
+    `webhooks` of `GET /attention` for holders of `connection:write` in the global domain, worked out on each request, one
+    row per source and cause and only for enabled sources of spaces that are not archived. **Failing:** the last 5 or more
+    requests since central started were all refused or failed, the latest less than 24 hours ago (in memory, as the source's
+    refusal counts are; a request other than POST is not counted, since GitLab only posts). Without the lapse a quiet
+    source would keep the notice for requests anyone who knows its address can send. **Silent:**
+    the condition of the gauge. **Losing:** an event given up over a subscription, space, source or quarantine budget in
+    the last 24 hours (migration `0092`, an index); waiting too long is not a budget and raises none.
   - **Restore disables webhook sources** (2026-12-27, **security-relevant change**). A restore brings back grants revoked,
     secrets dropped, lists and modes changed and sources disabled or deleted since the backup, and a restored subscription
     with `while_paused` `defer` or `wake` takes events in a paused space. So the restore disables every webhook source with the
@@ -10716,6 +10743,15 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
 - **GL-T10 (real check).** Also record what GitLab's UI does with a signing token (decision 5), and which deliveries it
   logs.
 - **GL-T11 (waits).** `internal/eventwaits`, `internal/agenttools`; the migration and keys of decisions 10 and 13.
+  Built 2026-12-27 (migration `0091`, an ordinary one: no table references the rebuilt ones). The ordering rule of
+  decision 13: an event whose highest job ID is greater replaces the stored pipeline state; with the same jobs a finished
+  state replaces an unfinished one and never the reverse, and of two finished ones the later `finished_at` wins. A merge
+  request's state is ordered by `updated_at`; `approved` and `new_commits` are offered to waits whatever that order.
+  A stored `merged` or `closed` state answers a wait whatever the action that stated it, also when its event was received
+  before the wait was made (it would otherwise be lost: the lookback ran before the fact existed). A fact's source is that
+  of the webhook connection that delivered the event, never the subject's, and a Pulse event states no GitLab fact.
+  Disabling a source or narrowing its allowed projects ends the open waits left without events as `uncovered`, a new wait
+  on a disabled source is refused, and `fresh` also counts a later `finished_at` of the same jobs (a manual job).
 
 - **Alternatives rejected:**
   - A bridge publishing GitLab events to NATS, like pulse-github: the operator asked for no NATS, it is another service to
@@ -10733,3 +10769,584 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   GitLab's limit (3 by default) never arrives (LIMITATIONS, Event ingestion). A secret-token source is as strong as the
   secrecy of each request that carries its token (THREAT_MODEL T-66, T-67). The migration is the step that is costly to
   undo. No route answers anything but 404 until a source can be created.
+
+### ADR-0130 — Read-only inquiries from outside run as their own run kind with no shell, file or network tool (security-relevant change)
+
+- **Status:** Accepted, 2026-12-27 (operator answers and control's decisions). Partly implemented: INQ-3 to
+  INQ-8, so central can run an inquiry. Nothing exposes it yet: nobody can ask, turn inquiries on or confirm an account. Requirements SM-INQ-001…024, threats T-78…T-89.
+- **Security-relevant because:** someone outside the team gets to put text in front of a model, and what it answers leaves
+  the installation, by default without a person looking at it.
+- **Context:** integrators want to ask a space about a project and get an answer with evidence. A space folder is no
+  sandbox and every run on a node shares one OS user (SM-SEC-001), so a run that has a shell can promise neither
+  read-only nor confidentiality. A prompt-injected question must find nothing to call.
+- **Evidence:** `docs/contracts/harnesses.md`, "Locked inquiry launch" (2.1.317 and 2.1.358 against a fake API). It shows
+  that the client's lock holds against the model, and that settings of the account's organisation get through it.
+- **Operator answers (2026-12-27):**
+  1. A locked run kind that reads through recorded tools is enough; no OS isolation. Claude Code only in version 1.
+  2. By default only answers that SpaceMan's scan finds suspicious are held for a person, at every level, technical
+     answers included. A space can choose review of every answer.
+  3. The highest level, `technical_read_only` (source code), is available from the start and is still set per space.
+  4. The model is paid by an existing subscription that an installation administrator chooses for the inquiry pool. No
+     separate API account is required.
+  5. Evidence carries file paths and commit IDs, with the repository's public label instead of its name.
+  6. Inquiry text is kept 30 days.
+- **Control's decisions:** the path is `/spaces/{space_id}/inquiries/{id}`, so that a token limited to one space is checked
+  against that space; there is an extra state `cancelled`; inquiries are off by default and only installation
+  administrators turn them on.
+- **Decision:**
+  1. **Run kind `inquiry`** with six tools: `inquiry_get`, `repo_list`, `repo_read`, `repo_search`, `inquiry_answer`,
+     `inquiry_decline`. A new kind starts with no tools; upstream MCP catalog and calls are refused for it before anything
+     else. Central refuses every other SpaceMan and upstream MCP tool by the run's kind, not by what the client says.
+     **Central is the barrier for SpaceMan's and upstream MCP tools only:** it can refuse only calls that reach it. A
+     built-in tool of the harness, such as a shell, runs on the node without asking central. For those, the client's lock and an account whose organisation
+     has no managed settings are the only barriers. Only the inquiry service starts the kind; launching it through the
+     API, control or a space role is refused, as are messages to it and terminal takeover, and the role name `inquiry`
+     is reserved.
+  2. **Launch (binds the node).** Print mode (`claude -p`) under the runner's terminal, nothing piped to stdin; the run's
+     state comes from the process exit. Flags and hooks are forced in code, so no profile, role or launch setting
+     loosens them. Every launch gets a fresh configuration folder without account details, a new empty working folder
+     outside every repository and space, and an allowlisted environment. Lowest Claude Code version: **2.1.317**, and a
+     version whose lock and log lines aren't confirmed is refused. Interactive mode is not used.
+  3. **What counts.** Only a recorded `inquiry_answer` or `inquiry_decline` with a recorded `inquiry_get` in the same
+     run: central records that the run was given the question, and refuses a result from a run without that record. Text
+     output is never an answer. **The first recorded result of a run is final**, and the model is told only
+     "recorded". After a failed settings fetch the second run records its own.
+  4. **Held until the run is over.** Central holds what was recorded until the process has exited and the node has
+     checked the run's debug log. It counts only if the log positively says there are no organisation settings. Without
+     that check the answer is never released: if the node is gone before it reports, the inquiry ends at its deadline.
+  5. **Settings results.** A failed or timed-out settings fetch: the run doesn't count and is tried once more; the account
+     is **not** blocked, and after three failed fetches in a row the installation administrator gets a notice. A log that
+     shows applied organisation settings or a settings line that isn't known blocks the account for inquiries until an
+     installation administrator has looked, however the run ended. A missing log, or a log without a settings line, blocks
+     it when the run ended normally or had already recorded `inquiry_get`; a run that ended before that doesn't count and
+     is tried once more. An inquiry gets at most two runs, whatever the reason. The log is detection only, since an
+     organisation's hook runs as the same user and could rewrite it. The account's organisation must have no managed
+     settings.
+  6. **Reading.** The node reads Git objects of the space's allowed repositories at one commit pinned when the inquiry
+     starts (branch per repository; a failed fetch fails the inquiry after its retry). Tools name a repository by its
+     public label. No worktree, no hook. Before content reaches the model, central records the read and checks the run,
+     the path and the budget; without the record there is no content. An answer cites recorded reads only. Evidence
+     proves what was delivered to the model, not that the answer follows from it, and the node is trusted for it.
+     **The node masks the whole file first.** Search, line ranges and line counts work on the masked text only, never on
+     the Git object as it is, so a search can't be used to guess a secret and a range can't cut off what marks one.
+     Masking keeps the number of lines. If masking fails, the model gets no content.
+     **One tool call is one read**, however many lines a search finds. A search without a hit counts, and so does listing a
+     repository's files; both are recorded without a path, so no answer can cite them. What is delivered counts in bytes,
+     and an inquiry's second run goes on with the first one's numbers and limits. *Added by INQ-6:*
+     - The node fetches **a bare copy of its own for each run**, of one commit per repository, from the configured URL with
+       the authentication and host keys of an ordinary clone, in at most 4 minutes and 1 GiB. It leaves files over 1 MiB
+       out where the server can. The space's own clone is no source: agents can write there, its Git configuration and
+       replaced objects included. The copies lie in the run's folder on the node, count in its disk usage, and are removed
+       when the run ends or, after a crash, when the agent starts again. **A repository without a URL can't be read**: the
+       inquiry fails with `source_unavailable`.
+     - **All of it is fetched and pinned before the run's program starts.** A fetch that fails or takes too long, a stop of
+       the run and a stop of the agent end the launch: no program starts, no copy is left, and the run's error is one of the
+       fixed texts. The fetch doesn't hold up other launches of the space, and what is checked about the program and written
+       for it comes after the fetch, whether the node manages Claude Code or not.
+     - The node asks central with `inquiry.call` and `inquiry.reply`, in node protocol 1.22 like the locked launch.
+     - Every call asks central for the settings of that moment, and a record made under other settings is refused.
+     - **One search stops** after 5,000 files, 64 MiB, 8 seconds or 50 lines, and says that it was cut short and why.
+     - The secret patterns are one package (`internal/secrets`), which the scan of point 9 uses too. A path that itself
+       holds a likely secret is not listed or read.
+     - A listing opens no file, so it can name one that then turns out to be binary.
+     - The work of masking grows with the file's size and no faster, and it ends with the call. A file that isn't through
+       by then gives no content and isn't recorded as read.
+     - **What masking does not find** (a limit, T-81): a password that looks like an ordinary word anywhere but after or
+       with a name the patterns know. Such as `curl -u user:word`, a table row `| password | word |`, the second part of
+       `"abc" + "def"`, a known token cut into parts under 20 characters, a word joined to `pass` other than `SSHPASS`,
+       `PGPASS` and `DBPASS` in any case (`userPass`, `myDBPass`), a name that goes on after `pass` with more than digits
+       (`DB_PASS_2`, `DB_PASS_OLD`), and a
+       name and value given as arguments that don't follow the opening bracket (`set(ctx, "password", "word")`) or that
+       stand in a list. Random strings of letters only are not found, and of base32 ones of 32 characters about one in
+       four is missed. The scan of point 9 holds an answer that shows one of these no better: it uses the same patterns.
+  7. **Disclosure.** The lower of the asked level and the space's maximum applies. Each level adds to the one above it:
+
+     | Level | Readable |
+     |---|---|
+     | `project_summary` | files named `README` or `README.<text type>`, and the paths the operator lists |
+     | `documentation` | also Markdown files, and files of a text type under a `docs` or `doc` folder |
+     | `technical_read_only` | also files of a source code type |
+
+     Text types: `.md`, `.markdown`, `.mdx`, `.rst`, `.adoc`, `.txt`. **Source code types (closed list):** `.go`, `.rs`,
+     `.c`, `.h`, `.cc`, `.cpp`, `.hpp`, `.cs`, `.java`, `.kt`, `.kts`, `.scala`, `.swift`, `.m`, `.mm`, `.py`, `.rb`,
+     `.php`, `.pl`, `.lua`, `.ex`, `.exs`, `.erl`, `.hs`, `.clj`, `.dart`, `.zig`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`,
+     `.tsx`, `.vue`, `.svelte`, `.css`, `.scss`, `.less`, `.sh`, `.bash`, `.zsh`, `.ps1`, `.proto`, `.graphql`.
+     Configuration, inventory, values and data files (YAML, TOML, JSON, INI, XML, Terraform, SQL and the like) are not
+     source code. Any other file is refused, unless the operator listed its path.
+     **How the operator writes paths:** a file or a folder from the top of the repository, `*` for any characters and `?`
+     for one within a name; no `**`, no `[…]`. A folder stands for everything in it, so **listing a folder opens the
+     configuration files in it**, except those denied. Listed paths are exact in letter case. Denied ones apply in any, and
+     a single name without a leading `/` is denied at any depth. Settings with an entry that can't be read this way are refused.
+
+     **Denied at every level**, in any letter case, at any depth (a folder pattern denies everything under it):
+
+     | What | Names |
+     |---|---|
+     | Environment | `.env`, `.env.*`, `*.env`, `.envrc` |
+     | Keys and certificates | `*.pem`, `*.key`, `*.p8`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.ppk`, `*.asc`, `*.gpg`, `*.pgp`, `*.age`, `*.kdbx`, `*.crt`, `*.cer`, `*.der`, `id_rsa*`, `id_dsa*`, `id_ecdsa*`, `id_ed25519*`, `known_hosts`, `authorized_keys` |
+     | Credentials | `.netrc`, `_netrc`, `.npmrc`, `.yarnrc*`, `.pypirc`, `.git-credentials`, `.htpasswd`, `.pgpass`, `.my.cnf`, `.dockercfg`, `kubeconfig*`, `secret.*`, `secrets.*`, `credential.*`, `credentials.*`, and the folders `secrets`, `.secrets`, `credentials`, `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker` |
+     | State and inventory | `*.tfstate`, `*.tfstate.*`, `*.tfvars`, `*.tfvars.json`, `*.db`, `*.sqlite`, `*.sqlite3`, `*.dump`, and the folders `.terraform`, `group_vars`, `host_vars` |
+     | Agent instructions and settings | `AGENTS.md`, `CLAUDE.md`, `CLAUDE.local.md`, `GEMINI.md`, `copilot-instructions.md`, `.cursorrules`, `.windsurfrules`, `.mcp.json`, `.aider*`, and the folders `.claude`, `.codex`, `.cursor`, `.git` |
+     | The operator's own | the space's denied paths |
+
+     **A denial always wins**, over a level, a file type and a path the operator lists, and it covers `repo_list`,
+     `repo_read`, `repo_search` and evidence alike. Also refused: a path with `..`, an absolute path, a part that looks like
+     an option (leading `-`), Git revision syntax, control characters, symlinks, submodules, binary files (a NUL byte or
+     not UTF-8) and files over 1 MiB. The level is enforced for input and is guidance for wording. Widening either list
+     needs a decision recorded here.
+  8. **Sizes and content.** Every tool result stays under 40,000 characters, because Claude Code cuts large results and
+     names a local file in their place. A file that doesn't fit is read on from the line the result names. Of a single line
+     `repo_read` gives the first 10,000 bytes and says so; the rest of that line can't be read. Question at most 4,000 characters, context 16 KB, `correlation_id` 200, answer
+     8,000. No images or HTML in an answer; links only to hosts the space lists. `inquiry_decline` takes a reason from a
+     fixed list and no text.
+  9. **Scan.** Central scans the answer **and every evidence reference**, after Unicode normalisation (compatibility forms,
+     invisible characters removed, letter case folded). At least these hold it: known token formats, private key blocks,
+     password assignments, long random or encoded strings, IP addresses, host names with an internal suffix (`.local`,
+     `.internal`, `.lan`, `.corp`, `.intranet`, `.localdomain`, `.home.arpa`) or a single label in a URL, the real names of
+     the repositories and their owners, node and space names, local paths, operating system details and e-mail addresses.
+     **Names the operator made public don't hold an answer:** the public labels, and the names the operator lists as
+     public (the space's name, a repository's name). Every other real name does. When a space is set up, the page warns
+     if its own name isn't listed. The commit ID of an evidence reference is not a "long random string".
+     **In doubt means hold:** any match, an error, a timeout or text the scan can't read. The scan is the only automatic
+     barrier before an answer leaves. The model and the asker are never told what it found.
+  10. **Review.** A held answer, or every answer where the space says so, waits in the state `awaiting_review`, which the
+     asker sees; it is the same whichever of the two caused it. The human action holds **only the inquiry's ID**, and
+     events, notices and Telegram messages hold no question, answer or scan result. An answer that has not been released
+     is shown, and released or denied, only on the inquiry page, by **a person signed in to the web UI** who holds
+     `inquiry:review` (the space's operators and administrators): never by an API token, an agent, MCP or Telegram. The
+     run's transcript, recording and terminal hold the answer too. The transcript, the recording (download included)
+     and the terminal (live stream included) of an inquiry run open only for a person signed in to the web UI who holds
+     `inquiry:review`: never for an API token, an agent, MCP or Telegram (the Mini App included), whatever other
+     permission they hold, `recording:read` and `terminal:watch` too. The check is made at opening and at every
+     re-check of a live stream. **An inquiry run is never evidence for a dream:** the node decides it by the run's
+     kind, whatever roles a dream configuration reads (`*` included), and keeps the run's configuration folder apart
+     from where other instances have theirs.
+     The asking token's owner may release it if they hold that role themselves: many installations have only one
+     person, and that person can read the space anyway. Denied is reported as `declined`, without the reviewer's text. Review expires
+     after 72 hours. A space has five places for held answers and an asking token two: an answer that would need a sixth
+     or a third is never released and the inquiry fails with `review_full`, and while the places are full new inquiries
+     get 429.
+  11. **Limits and account.** These are the defaults.
+
+      | Limit | Default |
+      |---|---|
+      | Running at once | 1 per space, 2 per node |
+      | Unfinished (queued, running, awaiting review) | 10 per space |
+      | Awaiting review | 5 per space, 2 per token |
+      | New inquiries | 10 per hour per token, 30 per day per space |
+      | Run time | 10 minutes, then the run is killed |
+      | Whole inquiry | 60 minutes to start and finish, plus 72 hours for review |
+      | Content read | 80 reads and 600 KB per inquiry |
+      | Tokens per day | no default: it must be set before the switch can be turned on; applied late |
+
+      The reserved pool `inquiry` holds the chosen subscription and is bound strictly. Inquiries never fail over, never
+      wait parked on a usage limit and never put a hold on an account. Their usage is left out of the space's 24-hour
+      budget and has its own allowance. They take no worker slot. That is what SpaceMan does itself: when the chosen
+      account also serves normal work, the UI says so and the administrator confirms it. The installation's operator is
+      responsible for the account provider's terms.
+  12. **Gate.** The feature is not turned on anywhere before the check with the real account in the contract has passed
+      (K-20). The administrator confirms it, and SpaceMan records who, when, node, account and Claude Code version. It
+      asks again when the node, the account, its credential or the version changes. The release must not offer the switch
+      before review of held answers exists. **The gate is asked to turn inquiries on, to widen a space's settings and
+      before every run**, never to narrow them or to turn them off. While it refuses, queued inquiries wait until their
+      deadline and then fail with `withdrawn`.
+  13. **API and permissions.** `inquiry:ask`, `inquiry:read_own`, `inquiry:read` and `inquiry:review` (the latter two
+      for the space's operators and administrators, not for agents) and `inquiry:configure` (installation
+      administrators). `Idempotency-Key` is required and kept unique with the inquiry's own row. The API is left out of
+      the SpaceMan MCP and Telegram. **All the asker gets**, and nothing else: `id`, `space_id`, `state`, the asked and
+      effective level, `correlation_id`, `created_at`, `expires_at`, `finished_at`; when `answered`, `answer` and
+      `evidence` (kind, reference, revision); when `declined`, `decline_reason`; when `failed`, `failure_code`. No run,
+      attempt, scan result or review ID.
+  14. **States.** `queued`, `running`, `awaiting_review`, `answered`, `declined`, `failed`, `expired`, `cancelled`. All
+      state is in the database; a run that died is started once more, then the inquiry fails.
+
+      | Decline reason | Meaning |
+      |---|---|
+      | `out_of_scope` | not a question about this project |
+      | `not_found` | the readable content does not answer it |
+      | `not_allowed` | answering needs what may not be read or told |
+      | `unclear` | the question can't be understood |
+      | `not_released` | a reviewer denied the answer (never chosen by the model) |
+
+      | Failure code | Meaning |
+      |---|---|
+      | `source_unavailable` | a repository could not be fetched |
+      | `run_failed` | the run died, timed out or ended without a result |
+      | `not_verified` | the run's settings check did not pass |
+      | `account_unavailable` | the account is refused, limited or blocked |
+      | `review_full` | no free place for a held answer |
+      | `withdrawn` | the space or installation no longer allows it |
+      | `internal_error` | anything else, with no detail |
+
+  15. **Ending a held or recorded answer.** Cancelling closes the review, and a later approval releases nothing. Turning
+      inquiries off ends every open and held inquiry of the space; lowering the level ends the running and held ones
+      above it; blocking the account ends its running and held ones. They fail with `withdrawn` and their reviews are
+      closed. A release checks state, switch, level and account again in its own transaction. **Narrowing what may be
+      read ends them too:** removing a repository (from the space's inquiry settings or from the space), changing its
+      branch, taking away a listed path or denying a further path ends the running inquiries of the space, which could
+      read it, and closes the held answers whose pinned repositories or reads include it. A denied path may be in any
+      repository, so it closes every held answer; so does a removal for an answer with nothing recorded about what it
+      could read. A later approval releases nothing. A queued inquiry stays queued and forgets the commits it was pinned to
+      of a repository narrowed this way, so that its second run does not read what was taken away.
+      **A run that is not its inquiry's current one must not be alive.** A run is stopped after the change that ends
+      it. The service also lists those runs, so that a stop that failed, or that central died before making, is made
+      good: at start-up, on reconnect and periodically, since neither of the first two has to happen soon.
+  16. **Restore.** A restore from a backup (ADR-0031) keeps pending human actions and loses later revocations, so it also
+      turns inquiries off everywhere, ends every open and held inquiry, closes their reviews and asks for the account
+      confirmation again. A token revoked after the backup works again: check tokens before turning inquiries back on.
+  17. **Retention.** After 30 days the text, read records, transcript, recording, configuration folder and harness logs
+      are deleted; a row without text stays. Audit and logs hold no text. Backups keep the text as long as they are
+      kept, which can be longer than 30 days. **The `correlation_id` and the idempotency key are outside text too:** the
+      `correlation_id` is removed with the rest, and the key is never stored, only its SHA-256, as is that of the request.
+      The key's digest stays on the row, so a key never creates a second inquiry. **The request's digest is removed with
+      the text**, because it would confirm a guess of a short question: until then another body under the same key is a
+      conflict, and afterwards the same key returns the old inquiry, without its text, whatever the body says.
+- **Answers as built (INQ-7):**
+  - `inquiry_get` gives the question between marks that are new every time, so the text can't write its own end, after the
+    level, the public labels, the allowed link hosts and the operator's text for outsiders.
+  - **What the model is told before a result is recorded**, so that it can try again: an answer that is empty or too long,
+    or has an image, HTML, a control character or a link that is not `https` to a listed host; a number that is no read of
+    this run with a path; a decline reason that is not on the list. All of these are about form. After it is recorded the
+    model hears "recorded" only, and a later result changes nothing.
+  - **Every refusal of a tool call is a fixed text** (hardening), whoever refuses: central, the node or its bridge. None
+    repeats an argument, a field name or a setting. The bridge replaces any other text by a general one.
+  - The form is checked as the Markdown parser reads the answer and again as plain text outside the code it finds, since
+    whoever shows the answer may read Markdown differently. Code is no HTML and no link; the scan looks at it all the same.
+  - An answer without a cited read is taken. **Evidence cites the current run's reads only**, at most 50.
+  - The scan looks at the text as it is, normalised, and as it reads once Markdown marks and HTML entities are gone,
+    normalised again after the entities. It knows the names of every node, space and repository of the installation, with the owners and the private host in a
+    repository's URL. A name counts however its words are joined (`my-app`, `my_app`, `MyApp`), and one inside a longer
+    public name does not. **A name that is an ordinary word holds every answer with that word** until an administrator
+    lists it as public. The commit IDs of the evidence don't hold an answer in its text either: the asker gets them.
+  - It holds too much in places: `time.Local` in Go code looks like an internal host, `/users/{id}` like a local path.
+- **Running as built (INQ-8):**
+  - **One loop in central** starts, settles, stops and expires, woken by what happens and at least once a minute. Everything
+    it needs is in the database, so a start of central is a round like any other.
+  - **The oldest question starts first**, where its space and node have a place. A place is taken until the run is dead, also
+    when its inquiry has moved on, and a second run never starts beside the first. A paused space, a node that is away,
+    draining or too old, an account on hold and a used-up token allowance keep it queued and cost no run.
+  - **The end of a run counts for its account even when its inquiry had moved on:** a cancelled one whose log shows settings of
+    an organisation blocks the account too. A usage limit or a refused account fails the inquiry with
+    `account_unavailable`, unless the run had recorded its result before.
+  - A run that goes on for a minute after its result is killed; what it recorded still counts if its log passes. **A result
+    recorded shortly before the run's time is up isn't lost:** the run then has two minutes from the result, never past the
+    inquiry's own deadline, and an end is taken into account before anything is called overdue. A run that
+    ran another version than the confirmed one doesn't count and is tried once more.
+  - A lost run counts as died. If its node comes back within a day, its settings check is still looked at.
+  - The notice of three failed fetches in a row, and one when an account is blocked, goes to the people of the run's space,
+    once a day for each account. It names the account's ID and nothing of the inquiry.
+  - **The pool `inquiry` is a table of its own** (`inquiry_accounts`), not a role's pool: one account per space, chosen and
+    confirmed in one step. The ordinary role pools refuse the name. The account need not be bound to the space, and then no
+    normal run can get it. If any space binds it, the administrator has to accept that it is shared, and a binding made later
+    makes the confirmation ask again.
+  - **The confirmation** names the account, the node and the version, which must be the present ones. A new credential, node
+    or version, a disabled or blocked account and a role named `inquiry` make it void. A node that manages Claude Code
+    runs inquiries on the newest version whose lock is confirmed, whatever its channel is, so its updates don't void it. A
+    restore forgets it.
+  - **The daily allowance** counts what the runs started in the last 24 hours reported: input, writes to the prompt cache and
+    output. The cache counts here, unlike in a space's budget, because nearly all of an inquiry's input goes through it.
+    Usage that isn't known counts for nothing.
+  - The model must be chosen before inquiries are turned on.
+  - **`max_tool_calls_per_run` doesn't limit an inquiry.** Its reads and its time do.
+  - Migration 0095. It also replaces the index with which every launch looks for an inquiry run of its instance or session:
+    the look-up no longer reads all of them.
+- **Launch as built (INQ-5):** the accepted accounts are those with a setup token (`claude_oauth_token`), as the
+  contract asks and as a subscription is stored; an API key account is refused. What the lock can't take
+  refuses the launch, and what a profile, role or space adds (settings, hooks, skills, folders, a worktree) is dropped.
+  The run's folders are `<data dir>/inquiries/<hash of the run ID>`. Central keeps the node's settings check with the run
+  (`runs.inquiry_settings`); acting on it is INQ-8's. The details are in the contract, "What SpaceMan starts".
+- **Numbers and order:** central migration 0088 is INQ-3's, 0089 is INQ-4's and 0090 is INQ-5's (0086 and 0087 belong to
+  the GitLab webhook work). The inquiry-related node protocol version is raised once, by INQ-5 (1.22), and INQ-6 builds on it. The
+  `runs` table is rebuilt to accept the new kind, which is forward-only; storing inquiries as `diagnostic` runs with a
+  marker was rejected, since every place that forgets the marker would hand them diagnostic tools. A node with an older
+  protocol is refused before launch. The work is split as in PLAN.md, INQ.
+- **Rejected:**
+  - A KB-style session with a read-only prompt and deny rules: with a shell, read-only is asked for and not enforced, and
+    evidence is only claimed.
+  - OS isolation per run with native tools: worthwhile only as general isolation for all runs, a separate project.
+  - Codex in version 1: its read-only sandbox still reads everything the OS user can.
+  - Central calling a model API itself: a second model client, API keys only; the read tools and records would carry over,
+    so it stays possible.
+  - Review of every technical answer (the plan's proposal): the operator chose held answers only.
+  - A separate API-key account with a spending limit at the provider (the plan's proposal): not required.
+- **Consequences and residual risk (read this before turning inquiries on):**
+  - By default an answer leaves without a person.
+  - **The scan stops accidents, not someone who tries.** A question can ask for content encoded, translated, reversed,
+    paraphrased or spelled out, and the scan will find nothing. A space that can't accept that chooses review of every
+    answer, and gives an asking token only to people it trusts.
+  - There is no hard money cap with a subscription. Time, reads, rate and length bound the use.
+  - **A subscription that also serves normal work shares the provider's usage limit.** SpaceMan places no hold for
+    inquiries, but can't stop them from using up that limit, and then normal runs hit it. Print mode samples no usage
+    windows, so SpaceMan can't stop early, and the daily allowance is applied late.
+  - **Agents and people with access to the node's OS user can read an inquiry run's transcript, configuration folder,
+    logs and local recording there until they are deleted.** Every run on a node uses that user (SM-SEC-001), so the
+    access rules of point 10 hold for what central serves, not on the node.
+  - An asker can force holds and fill the review places, which stops that token's, or the space's, new inquiries until a
+    person decides or the review expires.
+  - The organisation-settings check comes after the run. It keeps a result from counting, not a hook or a built-in tool
+    from running.
+
+### ADR-0131 — A full node's next free worker slot goes to the space with the fewest running workers, held for it for five minutes; optional reserved slots
+
+- **Status:** Accepted, 2026-12-27, reworked the same day after its design review; the seven points of the second review are
+  worked in. The core (FS-1) is built; texts, metrics, the reservation API, CLI and pages (FS-2) are not. Requirements
+  SM-LIMIT-004…012. Work split and follow-ups in PLAN.md, FS.
+- **Promised by the operator's decision (2026-12-27):** when a node is full and several spaces have work ready, the next free
+  slot goes to the space with the fewest running workers, and among equals to the one that has waited longest. An
+  administrator can keep a number of slots for one space. Nothing running is stopped for this, and when only one space has
+  work, it can use every slot its own limit allows.
+- **Context, from the code:**
+  - Every run but an inquiry is created in `LaunchRun` (`internal/fleet/runs.go`): control's `spaceman_worker_launch`
+    (`internal/control/tools.go`), a person or token over the API, and the resume of a parked run
+    (`internal/fleet/limitwait.go`, `resume`). Its transaction calls `Admit` (`internal/limits/admit.go`), which counts the
+    live worker and diagnostic runs of the space and then of the node.
+  - A refusal rolls the transaction back, so nothing remembers who was refused. The slot goes to whichever launch comes
+    first after a run has ended. That favours a control that happens to be awake, or that asks in a loop.
+  - A parked run whose resume is refused tries again every two minutes (`limitRetrySoon`), with the reason `space_full`
+    even when it was the node that was full.
+  - The control watchdog reminds control of ready tasks when `NodeFree` shows a free slot (`internal/control/watchdog.go`).
+    That is one reminder to every space at once, so it doesn't decide who gets the slot. On a full node it says nothing.
+  - A space is pinned to one node, central is the only writer, and write transactions run one after another.
+- **Decision:**
+  1. **What takes a slot stays as it is:** live worker and diagnostic runs, including one kept alive at its usage limit.
+     Control, KB, dreamer and inquiry runs take none, so they never wait here. A node without a known capacity has no
+     order.
+  2. **A space has work ready when control or a parked run was refused for want of a node slot.** That refusal is recorded
+     as the space's **slot request**, at most one per space, with the time of the first refusal. Asking again changes
+     nothing, so a loop gains nothing. The queue is not read for this: a ready task may be waiting on purpose, and holding
+     slots for it would leave them empty.
+
+     | Who was refused | Recorded | What happens when the slot is there |
+     |---|---|---|
+     | A parked run resuming after a usage limit | yes | SpaceMan resumes the run; control gets no message |
+     | Control, launching a worker | yes | control gets a message; if it is asleep, the message starts it as any other does |
+     | A person or token over the API | no | nothing: the refusal shows the state of the node, and the person tries again |
+     | Control, KB, dreamer and inquiry runs | never refused for this | |
+
+     - **Both control and a parked run wait:** the parked run goes first, the one that has waited longest if there are
+       several. Control is messaged only when no parked run waits.
+     - The space's own limit, its budget, a pause and a drain are checked before the slot. A launch they refuse records no
+       request, because a slot wouldn't help it. `Admit` therefore checks the caller's budget earlier than today.
+  3. **Order.** Among the spaces that wait and can launch now: the fewest slots in use on the node, then the oldest request,
+     then the space ID. A run waiting at its usage limit counts here although the space's own limit leaves it out: it
+     occupies a slot. So does a run that is being moved (decision 7).
+     A space *can launch now* when it is active, not relocating, below its own limit and within its budget, holds a valid
+     lease and its node is not draining, and somebody can use the slot: a parked run of it waits, or its control waits and is
+     neither parked nor live at a usage limit. The others are passed over and keep their place. *Below its own limit* counts
+     the space's own moves with an open claim (decision 7) as live runs, here and for an ordinary launch of the space: they
+     are about to be live again. The resume of a move counts only live runs. On a node without a capacity, where nothing is
+     shared, moves aren't counted.
+  4. **The slot is held for five minutes.** The first space in the order gets the free slot as a **hold**, and its parked run
+     is resumed or its control told once. The next worker or diagnostic launch of that space uses the hold, whoever asks.
+     The resume of a move is no such launch: it takes its own slot (decision 6, step 1) and leaves the hold and the request
+     as they are.
+     - **Used:** the request ends. If somebody else of the space still waits (control beside a parked run, a second parked
+       run), it stays, dated from this launch. For a second worker control asks again; the messages say so.
+     - **One miss ends the request.** The hold runs out, the slot goes to the next space, and control is told so. Its next
+       launch is admitted or records a new request. So a space that was away for a while is behind only spaces with as few
+       slots, not behind everyone who came back in time. A parked run that misses its hold loses the request too and records
+       a new one at its next retry; control is told only if it had asked itself.
+     - **It can't come** (it can no longer launch now, see decision 3): the hold is taken back at once and the place kept. That
+       is no miss. A launch refused for the budget while the space has a hold is such a case.
+     - A hold, once given, is not taken away because a space with fewer workers asks later.
+     - A request ends unused after 24 hours, and control is told, so nobody waits for a message that won't come. It also ends
+       when nobody of the space waits any more (the parked run was released).
+  5. **Reserved slots.** An administrator sets a number for a space on a node. It counts while the space is active and
+     pinned to that node. The unused part stays empty for that space: no other space can use it, even when the first has no
+     work. This is the one exception to "a single busy space can use everything", and it exists only where an administrator
+     asked for it. The page says so. A reservation is no upper limit: beyond it the space competes like any other. It
+     doesn't raise the space's own limit either.
+     - Setting one so that the node's reservations exceed its capacity is refused. The capacity can still drop below the sum
+       later (an override, or the agent's own report). Nothing special follows: the rule never keeps more slots than are
+       free, and a waiting space gets its reserved slot before one is kept for a space that doesn't wait.
+     - Setting one while others use the slots stops nothing. The space is first in the order until it has its slots.
+     - Reserving the whole capacity is allowed, with a warning that other spaces then can't start workers there.
+  6. **The rule.** *Free slots* are the capacity less the live runs, never below zero. They are dealt one at a time, each to
+     the first of these that still lacks one, until none is left:
+
+     1. a **move**, the oldest first (of the same time: by ID);
+     2. an open **hold**, the oldest first (of the same time: by ID);
+     3. a **waiting** space with an unused reserved slot, in the order of decision 3: it gets a hold;
+     4. an **unused reserved slot** of any space: it stays empty;
+     5. any other **waiting** space, in the order of decision 3: it gets a hold.
+
+     A slot dealt to a space in steps 1 to 3 counts as in use by it in the later steps, so it also fills its reservation. A
+     space gets at most one hold. A hold that gets no slot is taken back, its place kept.
+
+     **A launch is admitted exactly when the deal, with its space among the waiting (as the youngest if it has no request),
+     gives that space a hold in step 2, 3 or 5.** The resume of a move is admitted when step 1 gives that move its slot. A
+     space's own moves are thus out of reach for its ordinary launches and never lead to a hold. Slots left over after step 5
+     are open to whoever launches next, as today.
+
+     Worked examples, which are the first rows of the test table. "A 3" means three live runs of A; waiting spaces are
+     listed with the oldest request first:
+
+     | # | Case | Capacity | Live | Also | Waiting | Result |
+     |---|---|---|---|---|---|---|
+     | 1 | A run of A ended, A asked first | 4 | A 3 | | A, B | B gets a hold |
+     | 2 | One busy space | 4 | A 3 | | A | A gets a hold |
+     | 3 | Nobody waits | 4 | A 3 | | none | 1 slot open, the next launch takes it |
+     | 4 | Equal number of slots | 4 | A 1, B 1, D 1 | | B, A | B gets a hold |
+     | 5 | A missed its turn and asked again (review 1) | 10 | B 5, C 4 | | C, B, A | A gets a hold |
+     | 6 | Two reservations, one slot free (review 2) | 4 | D 3 | reserved: A 2, B 2 | A, B | A gets a hold; B is next |
+     | 7 | The same, two slots free (review 2) | 4 | D 2 | reserved: A 2, B 2 | A, B | A and B get a hold each |
+     | 8 | The free slot is the space's own move (review 3) | 4 | S 2, D 1 | move: S | S | the move keeps it; no hold for S, its launch is refused |
+     | 9 | Several ready tasks, the second launch (review 4) | 10 | A 1, B 5, C 3 | | B, C, A | A gets a hold |
+     | 10 | Reserved, but no work | 4 | A 3 | reserved: B 1 | A | the slot stays empty for B |
+     | 11 | Capacity lowered below the reservations | 2 | none | reserved: A 2, B 2 | B | B gets a hold, 1 slot stays empty |
+     | 12 | A hold is open, a space with fewer slots asks | 4 | A 1, D 2 | hold: A | B | A keeps its hold |
+     | 13 | Capacity lowered while a hold is open | 3 | A 1, D 2 | hold: A | none | the hold is taken back, A keeps its place |
+     | 14 | Reservation made while a hold is open | 4 | D 3 | hold: A; reserved: B 1 | B | A keeps its hold; B is next |
+     | 15 | A move fills a reservation | 4 | A 1, D 1 | move: A; reserved: A 2 | D | the move keeps its slot; D gets a hold |
+     | 16 | Capacity lowered below the live runs | 3 | A 2, D 2 | | B | nothing is free and nothing is stopped |
+
+  7. **SpaceMan's own moves keep their slot.** An account switch, a switch-back, a planned restart and an agent restart end a
+     run and start it again. That is not freed capacity, and losing it would amount to stopping a running worker. What makes
+     a wait (`limit_waits`) a *move* is **its cause**: `switch_back`, `account_failure`, `planned_restart` or
+     `agent_restart`, or a usage limit with an account switch that still has a target account. **The fresh retry after a
+     failed `--resume`** (`resumeFailedTx`) is a move whatever its cause: its run had a slot a moment ago. Only the waits of
+     worker and diagnostic runs are moves: a control run takes no slot, so its restart claims none.
+     - A move claims the slot from the end of the run until its resume succeeds, is refused for a reason other than the run
+       still ending, or ten minutes have passed. After a drain it claims from the lift, for ten minutes at most, until its
+       first attempt.
+     - A run parked at a usage limit until the reset gave its slot up and asks like any other. So does a move whose claim is
+       over.
+  8. **Replacing one's own worker gives no right to its slot.** Control stops finished workers all the time, so such a
+     right would let a space keep its slots for ever. The guide and the tool's description say so. Control can ask first and
+     stop afterwards: its place is then recorded, with one slot less in use.
+  9. **Incidents and diagnostics have no priority.** `incident_capacity` and preemption act on the space's own queue
+     (`internal/queue/incident.go`), and any space can call its work an incident. A space that must always be able to react
+     gets a reserved slot. A diagnostic run takes a slot like a worker.
+     **With `incident_workers: interrupt`** preemption stops the worker (`StopWorkerTx`, `internal/fleet/preempt.go`), and on
+     a contended node its slot can go to another space. The space then has neither that worker nor, until its turn comes, one
+     for the incident. The default, `finish`, stops nothing. The guide says this next to the setting.
+- **No starvation:** a waiting space with no slot in use gets the next free one before any space that has one. Only spaces that
+  also use none and asked earlier go before it, and each of those then has a slot in use or a newer request. Moves, holds
+  already given and reserved slots are not up for sharing. A space with slots in use either gets one or its runs end and it
+  reaches zero; with one long-running worker it can wait for hours while spaces without any go first. The limits of this are
+  runs that never end, a node reserved in full, and a space that never answers.
+- **How it runs:**
+  - The deal is a pure function of the capacity, live runs, moves, holds, reservations and waiting spaces. `LaunchRun`'s
+    transaction deals with the caller among the waiting, stores the holds, then admits or refuses. So the right space wins
+    even if its launch is the first thing after a run ended. The refusal of a slot to control or a parked run is the one
+    refusal that commits: it is decided before the launch writes anything, the request and the other spaces' holds are all it
+    saves, and the error is returned after the commit.
+  - **Budgets are read late.** The budget of a waiting space means reading its usage of 24 hours inside the write transaction,
+    so it is read only for the space about to get a hold. If it is exceeded, that space is passed over and the next one
+    is checked.
+  - A deadline job `node_slots` (`internal/app/central.go`, `deadlines`) does the same without a caller. It is woken when a
+    run ends, a request is recorded, or a capacity, reservation, drain, pause, limit or lease changes, when control parks at
+    or leaves a usage limit, and by the end of a hold or of a move's claim. If a wake is lost, the next launch or a pass every minute while
+    requests exist repairs it.
+  - **Many controls at once:** the writer lock puts them in line, and each decides on committed data. The message is written
+    in the transaction that gives the hold (`NotifyControlTx`, key: request and number of the hold), so there is no hold for
+    control without a message and no second message.
+  - **A message doesn't always wake control.** Auto-start (`ControlWanted`) does nothing while control is parked at its usage
+    limit, and a live control at one gets no notice (`ListNoticeCandidates`); decision 3 passes both over. It also does
+    nothing where it is switched off, without a control role, or after six starts in an hour, and a Codex control gets a
+    notice only between turns. Those cases are not checked: each costs one unused hold at most.
+  - **A launch refused after the slot was granted** (a held account, a full account pool) rolls back and leaves the hold as
+    it was, so control can correct the launch within the five minutes. If it can't, the slot stays empty until the hold ends;
+    the metric for unused holds shows how often. A parked run refused that way no longer waits for a slot, so its hold
+    passes at once to its own space's control if that waits too, otherwise to the next space.
+  - **Central restarts:** requests, holds and reservations are in the database. Holds open at the start get a full five
+    minutes again, since nobody could use them meanwhile. A restore from a backup deletes requests and keeps reservations.
+  - A parked run refused for the node gets the wait reason `node_full`. The hold wakes it (as `wakeNodeWaits` does today), and
+    it retries every 15 minutes in case that fails.
+  - `NodeFree` takes the space and returns what that space could start now, so the watchdog no longer reminds control of a
+    slot held for another space.
+- **Data:** one migration (0096) with two new tables.
+  `node_slot_requests`: space (primary key, deleted with the space), ID, since, whether control asked, number of holds, hold
+  until, and the wait of the parked run the hold was given to. Which parked runs wait is read from their wait reason, not stored twice. `node_slot_reservations`: node and space
+  (primary key), slots, created and updated time and author. The node of a request is the space's, so a relocated space keeps
+  its place. The same migration adds two columns to `limit_waits`: a marker for the fresh retry of decision 7, whose row
+  didn't show it, and the time a lifted drain starts the wait's claim. Nothing is backfilled: requests start with the first refusal after the upgrade. The migration is
+  forward-only, like all of them.
+- **What agents see.** The refusal keeps the code `rate_limited` and names its reason, `node_full`. Other spaces are only
+  counted, never named, as today.
+  - *Refusal to control:*
+
+    > node_full: the space's node has no free worker slot for this space now (capacity 4: 3 used by other spaces, 1 by this
+    > space, 0 held or reserved for others). Your request is recorded since 14:05 UTC; 1 space goes before you. Don't ask
+    > again and don't wait in a loop: go on with other work or end your turn, and SpaceMan messages you when a slot is held
+    > for you.
+
+    To a person or token it says the first sentence and "Nothing was recorded; try again later."
+  - *Hold:* "A worker slot is held for this space until 14:35 UTC. Launch the worker you want with spaceman_worker_launch; it
+    can be another task than before. If you don't, the slot goes to the next space and your place ends. If you have more ready
+    tasks, launch the next one right after it; if it is refused, your new place is recorded."
+  - *Launch result, while other spaces wait:* "Other spaces wait for a slot on this node. If you have more ready tasks, launch
+    the next one now; if it is refused, your new place is recorded."
+  - *Missed or expired:* "The worker slot held for this space until 14:35 UTC was not used and went on. Your place has
+    ended. If you still have work, launch the worker again: it starts, or your new place is recorded." After 24 hours the
+    first sentence is "No worker slot came free for this space in 24 hours."
+  - The tool's description says in two sentences what a refusal records and that each further worker needs its own launch.
+  - **Old agents:** the tool's input doesn't change, and a control that doesn't know the rule and keeps asking keeps its
+    place. Node agents are not involved: no protocol change.
+- **API and CLI:**
+
+  | Operation | Permission | What |
+  |---|---|---|
+  | `GET /nodes/{node_id}/slots` (`get-node-slots`) | `node:read`, global | capacity, used, moving, held, reserved and free slots; per space the slots in use, reservation, waiting since, place, hold until |
+  | `PUT /nodes/{node_id}/slots/{space_id}` (`set-node-slot-reservation`) | `node:write`, global, as for the capacity | `reserved_slots` 0–256; 0 removes it; needs `If-Match` of the node; audited as `node.slots_reserved` |
+  | the space's limits (existing) | as today | adds `node_slots`: in use here, reserved, waiting since, spaces ahead, hold until; no other space's name |
+
+  `spaceman node slots <node>` and `spaceman node reserve-slots <node> <space> <n>`.
+- **UI.** *Nodes*, under Capacity: used, held, reserved and free; a table of the spaces with slots in use, reservation, and
+  "waiting since" or "held until"; administrators edit the reservation there. Warnings for reservations above the capacity
+  and for a node reserved in full. *Limits* of a space: one line, such as "Waiting for a slot since 14:05, 1 space ahead".
+  The parked-run list gets a text for `node_full`.
+- **Metrics,** without node or space labels: `spaceman_node_slot_requests` (open), `spaceman_node_slot_wait_seconds`
+  (request to launch), `spaceman_node_slot_requests_ended_total{outcome}` (`used`, `missed`, `expired`, `removed`) and
+  `spaceman_node_slot_unused_hold_seconds_total`, which shows whether five minutes is too long.
+- **Test plan:**
+  - *The rule* (table test of the pure function): the sixteen examples of decision 6, then own limit, pause, budget, drain,
+    lease and a control at its usage limit passed over, the tie on the space ID, and several moves.
+  - *Properties* (random states, fixed seed): live runs, moves, holds and kept slots never exceed the capacity; every free slot
+    is dealt or open; none is open while a space that can launch waits without a hold; **none is kept for a reservation while a waiting space
+    with an unused reserved slot has no hold**; no space gets a hold from its own move's slot.
+  - *Over time* (fake clock, 24 hours, runs of 60 minutes, capacity 10): B and C start with five runs each and ask every
+    minute, A misses its first hold because it is away for 20 minutes. Each space gets about a third of the slots, and A its
+    first within a few minutes of coming back. Then several absent spaces at once, against the cost stated below.
+  - *Transactions* (SQLite): a refusal commits only the request and holds; twenty launches at once for one free slot start
+    one run; a repeated refusal writes nothing; a refused API launch records nothing; the message exists exactly when a hold
+    for control does; the budget is read only for the space about to be chosen.
+  - *Fleet and control:* a parked run resumes on its hold and control, waiting too, gets no message for it but keeps a place;
+    an account switch, a restart and the fresh retry after a failed `--resume` on a full node with others waiting keep their
+    slot; the space's own launch can't take it; the watchdog is silent about a held slot; a restart of central keeps places
+    and renews holds.
+  - *End to end* (fake runner): two spaces on a node with one slot take turns, the second woken by the message only. **One
+    space with four ready tasks beside two that ask every minute:** it follows the messages, and all four tasks run without it
+    asking in a loop.
+  - *API, CLI and web:* permissions, validation, no names of other spaces in a space's view, the page's states and an
+    accessibility check.
+- **Decided by the operator (2026-12-27, all six as the design review recommended):**
+  1. A freed slot is held for five minutes for the space whose turn it is (decision 4).
+  2. A space that doesn't use its turn loses its place and has to ask again (decision 4).
+  3. Unused reserved slots stay empty when their space has no work (decision 5).
+  4. Incidents get no priority on a full node, even when a space stopped its own worker for one (decision 9).
+  5. A space that stops its own worker has no right to the freed slot (decision 8).
+  6. A space with one long-running worker can wait for hours while spaces without any go first (decision 3).
+- **Rejected:**
+  - *Central starts the refused launch itself* when the slot is free. It would waste no slot and need no message, but the
+    prompt, task and branch may be out of date by then, and the choice of the task is control's. It can be added on top of
+    these requests if unused holds turn out to be costly.
+  - *Working out who waits from ready tasks:* see decision 2.
+  - *No hold, only a message to the next space:* any launch in between takes the slot, which is today's problem.
+  - *A second chance behind the others after a missed turn* (the first draft): spaces that are served come back with a fresh
+    request and stay ahead, so one miss could starve a space until its request expired.
+  - *Subtracting every other space's claim from the free slots* (the first draft): claims above the free slots block each
+    other, and slots stay empty while the spaces they are reserved for wait.
+  - *Requests for launches over the API:* a person rarely comes back within five minutes, so most of these holds would go
+    unused.
+  - *Stopping runs to restore fairness:* excluded by the operator.
+- **Left out:** weights per space, priorities between spaces, a tool to give a request back (it costs one hold at most), a
+  setting for the hold time, several holds per space, a forecast in the refusal of who would get a slot freed by stopping a
+  worker (it can be wrong a moment later), Terraform support for reservations.
+- **Consequences:**
+  - **Holds cost idle slots.** A space that doesn't come costs five slot-minutes per request, since its miss ends it. A
+    slot can pass along absent spaces: with *k* of them ahead it stays empty for 5·*k* minutes, so 15 for three. Ten absent
+    spaces on a node with ten free slots leave all ten empty for five minutes, once.
+  - A space that holds many slots of a contended node loses them to others as its runs end.
+  - Agents learn how many spaces wait before theirs, beyond the run counts they already see; no permission or security default
+    changes.

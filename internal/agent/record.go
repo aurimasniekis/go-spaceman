@@ -430,7 +430,7 @@ func (a *Agent) pump(ctx context.Context, s *recShipper, st runner.Stream, flush
 				return false
 			default:
 				s.add(ctx, recording.Record{Kind: recording.KindOut, Data: c.data})
-				a.dialogOutput(ctx, s.row.RunID) // the dialog watch reads the screen once the output goes quiet (ADR-0102)
+				a.dialogOutput(ctx, s.row) // the dialog watch reads the screen once the output goes quiet (ADR-0102)
 			}
 		}
 	}
@@ -754,7 +754,10 @@ func (a *Agent) catchUpSweep(ctx context.Context, conn *websocket.Conn, gen uint
 		dirty := a.unshipped[r.RunID] || a.held[r.RunID] != nil
 		// A restored acknowledgement says what central stored, not what this process sent: the local recording may
 		// hold records above it (catchUpRun compares).
-		clean := !dirty && (a.caughtUp[r.RunID] || known && !a.restored[r.RunID] && a.sentSeq[r.RunID] <= acked)
+		// A live run goes on writing: what central holds of it is asked first (catchUpRun), or what it writes now would
+		// be stored above records central lost, and hide the loss.
+		clean := !dirty && (a.caughtUp[r.RunID] || known && !a.restored[r.RunID] && a.sentSeq[r.RunID] <= acked &&
+			(ended(r.State) || a.answeredLocked(r.RunID)))
 		if clean && a.catchUpGen == gen {
 			// Everything sent so far was acknowledged (or this pass sent it): nothing to re-ship.
 			a.caughtUp[r.RunID] = true
@@ -955,6 +958,12 @@ func (a *Agent) catchUpRun(ctx context.Context, conn *websocket.Conn, gen uint64
 	} else if err != nil {
 		return err
 	}
+	// An acknowledgement from an earlier connection may be more than central still holds (restored from a backup, say):
+	// nothing goes out above it before central's answer on this connection, live output included (shipLive keeps it
+	// back until this catch-up ends). A central that does not answer does not keep it back for good.
+	if err := a.awaitAnswer(ctx, conn, r, others, a.answered(r.RunID)); err != nil && !errors.Is(err, errSeqUnknown) {
+		return err
+	}
 	if a.isRecordingGone(r.RunID) {
 		return nil // the answer said central will never store it (recordingGoneLocked cleared its marks)
 	}
@@ -1019,18 +1028,17 @@ func (a *Agent) catchUpRun(ctx context.Context, conn *websocket.Conn, gen uint64
 	}
 }
 
-// seqKnownWait bounds how long a catch-up waits for central's answer to its probe before it skips the run (it is
-// asked again by a later sweep, after the pass's backoff).
+// seqKnownWait bounds how long a question to central waits for its answer: a catch-up then skips a run whose sequence
+// is not known (it is asked again by a later sweep, after the pass's backoff), and goes on with one whose
+// acknowledgement is only from an earlier connection.
 var seqKnownWait = 10 * time.Second
 
-// errSeqUnknown is awaitSeqKnown's failure when central's answer did not come within seqKnownWait.
+// errSeqUnknown is awaitAnswer's failure when central's answer did not come within seqKnownWait.
 var errSeqUnknown = errors.New("central's recording sequence is not known yet")
 
-// awaitSeqKnown returns once this process knows central's recording sequence of the run, asking with an empty
-// recording message every seqProbeEvery (a run's own recorder may ask too: harmless). Meanwhile it serves the other
-// runs whose live output waits (others). It fails with errSeqUnknown when the answer does not come within
-// seqKnownWait (the caller skips the run), or with the connection's error when that ends. The run is first marked as
-// not compared with central (uncomparedRecording), so an answer that comes late cannot make the sweep take it for clean.
+// awaitSeqKnown returns once this process knows central's recording sequence of the run (awaitAnswer). The run is
+// first marked as not compared with central (uncomparedRecording), so an answer that comes late cannot make the sweep
+// take it for clean.
 func (a *Agent) awaitSeqKnown(ctx context.Context, conn *websocket.Conn, r runRow, others func() error) error {
 	known := func() bool {
 		a.mu.Lock()
@@ -1041,9 +1049,33 @@ func (a *Agent) awaitSeqKnown(ctx context.Context, conn *websocket.Conn, r runRo
 		return nil
 	}
 	a.uncomparedRecording(r.RunID)
+	return a.awaitAnswer(ctx, conn, r, others, known)
+}
+
+// answeredLocked reports whether nothing is left to ask central about the run on this connection: its latest answer
+// came on it, or nothing was acknowledged, or central will never store the run. On the first connection nothing was
+// acknowledged over an earlier one: a restart leaves the sequence unknown until central answers (awaitSeqKnown).
+func (a *Agent) answeredLocked(runID string) bool {
+	return a.recordingGone[runID] || a.connSeq <= 1 || a.acked[runID] == 0 || a.ackedOn[runID] == a.connSeq
+}
+
+// answered is answeredLocked as awaitAnswer's condition.
+func (a *Agent) answered(runID string) func() bool {
+	return func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.answeredLocked(runID)
+	}
+}
+
+// awaitAnswer returns once done, asking central what it holds of the run with an empty recording message every
+// seqProbeEvery meanwhile (a run's own recorder may ask too: harmless) and serving the other runs whose live output
+// waits (others). It fails with errSeqUnknown when done does not come within seqKnownWait, or with the connection's
+// error when that ends.
+func (a *Agent) awaitAnswer(ctx context.Context, conn *websocket.Conn, r runRow, others func() error, done func() bool) error {
 	deadline := time.Now().Add(seqKnownWait)
 	var probed time.Time
-	for !known() {
+	for !done() {
 		if time.Now().After(deadline) {
 			return errSeqUnknown
 		}
@@ -1163,7 +1195,13 @@ func (a *Agent) recordingAck(ack proto.RecordingAck) {
 		a.wakeCatchUpLocked()
 	}
 	prev, had := a.acked[ack.RunID]
-	lowered := first && had && ack.Seq < prev
+	// Within a connection central's answers only rise. A lower one than an earlier connection's, or than the saved one,
+	// says central lost records meanwhile (restored from a backup, say).
+	lowered := had && ack.Seq < prev && (first || a.ackedOn[ack.RunID] != a.connSeq)
+	if a.ackedOn == nil {
+		a.ackedOn = map[string]uint64{}
+	}
+	a.ackedOn[ack.RunID] = a.connSeq
 	advanced := ack.Seq > prev
 	start := false
 	switch {
@@ -1313,6 +1351,35 @@ func (a *Agent) probeSeq(ctx context.Context, row runRow, g *seqGate) {
 	}
 	g.probed = now
 	_ = a.sendOn(ctx, conn, proto.TypeRecording, proto.RecordingChunk{RunID: row.RunID, SpaceID: row.SpaceID, Records: []json.RawMessage{}})
+}
+
+// reprobeRecordings asks central, once per connection, what it stores of each run whose recording this process believes
+// it has all of. An ended run sends nothing more, so a central that lost records while the agent stayed up (restored
+// from a backup) would otherwise never be noticed. A lower answer re-ships from the local recording (recordingAck).
+// Live runs and runs with something to send are asked by the catch-up (catchUpRun), before it sends anything. One
+// question is open at a time: central reads for each answer, and the node's other messages go in between.
+func (a *Agent) reprobeRecordings(ctx context.Context, conn *websocket.Conn) {
+	runs, err := a.j.runs(ctx, false)
+	if err != nil {
+		a.log.Debug("list runs to ask central about their recordings", obs.Err(err))
+		return
+	}
+	for _, r := range runs {
+		a.mu.Lock()
+		ask := a.conn == conn && a.acked[r.RunID] > 0 && !a.restored[r.RunID] && !a.unshipped[r.RunID] && !a.recordingGone[r.RunID] &&
+			a.ackedOn[r.RunID] != a.connSeq
+		a.mu.Unlock()
+		if !ask {
+			continue
+		}
+		if _, err := os.Stat(a.RecordingDir(r.RunID)); err != nil {
+			continue // nothing left to re-ship from
+		}
+		err := a.awaitAnswer(ctx, conn, r, func() error { return nil }, a.answered(r.RunID))
+		if err != nil && !errors.Is(err, errSeqUnknown) {
+			return
+		}
+	}
 }
 
 // recordingAckedFile keeps central's last acknowledged recording sequence of a run, so a restarted agent's catch-up

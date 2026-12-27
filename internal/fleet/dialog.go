@@ -82,12 +82,19 @@ func (svc *Service) runDialog(ctx context.Context, nodeID string, d proto.RunDia
 		if d.Outcome != proto.DialogCleared && ended(r.Observed) {
 			return nil // a dialog message that reaches central after its run ended (the end already closed what was open)
 		}
+		if r.Kind == proto.KindInquiry {
+			d.Excerpt = "" // its screen can hold the answer, which only a reviewer sees (ADR-0130)
+		}
 		actor := audit.Actor{Type: audit.ActorNode, ID: nodeID}
 		details := map[string]any{"space_id": r.SpaceID, "dialog_id": d.ID, "dialog": d.Dialog, "signal": d.Signal}
 		ev := outbox.RunDialog{Run: outboxRun(r), DialogID: d.ID, Dialog: d.Dialog, Signal: d.Signal, HarnessVersion: d.HarnessVersion,
 			DetectedAt: d.DetectedAt.UTC()}
 		if d.Outcome == proto.DialogCleared {
 			n, err := tx.Q.ClearRunDialog(ctx, db.ClearRunDialogParams{ClearedAt: sql.NullInt64{Int64: tx.NowMicros(), Valid: true}, ID: d.ID, RunID: r.ID})
+			if err == nil && n == 0 && d.Signal == proto.DialogSignalUnreadable {
+				_, err = svc.audit.Append(ctx, tx, audit.Event{Actor: actor, Action: "run.dialog_unread", Target: audit.Target{Type: "run", ID: r.ID},
+					Details: details})
+			}
 			if err != nil || n == 0 {
 				return err
 			}
@@ -125,7 +132,8 @@ func (svc *Service) runDialog(ctx context.Context, nodeID string, d proto.RunDia
 				return err
 			}
 		}
-		if notify := svc.opts.OnRunDialog; notify != nil {
+		// Nobody can take over an inquiry run to answer the dialog, so nobody is asked to: its time limit ends it.
+		if notify := svc.opts.OnRunDialog; notify != nil && r.Kind != proto.KindInquiry {
 			run := r
 			got := dialogFromRow(db.RunDialog{ID: row.ID, RunID: row.RunID, SpaceID: row.SpaceID, NodeID: row.NodeID, Dialog: row.Dialog,
 				Signal: row.Signal, Outcome: row.Outcome, Answer: row.Answer, Excerpt: row.Excerpt, HarnessVersion: row.HarnessVersion,

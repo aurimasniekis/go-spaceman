@@ -36,7 +36,9 @@ func TestWebhookDeliveryIsOneTransaction(t *testing.T) {
 	filtered, err := f.svc.CreateSubscription(f.ctx, admin, "spc_a", SubscriptionInput{Name: "f", ConnectionID: src.ID, Custom: &template.Definition{
 		Subject: "evt.gitlab.own.webhook.>", Title: "GitLab", Body: "b", Filters: []template.Filter{{Path: "data.object_kind", Op: "eq", Value: "none"}}}})
 	must(t, err)
-	f.accept(src, headerID("m1"), gitlabEvent(t, src, "team/app", 1, "hello"))
+	// An issue event, which states no event-wait fact (a merge request's or a pipeline's is recorded after the delivery).
+	f.accept(src, headerID("m1"), normalised(t, src, map[string]any{"object_kind": "issue", "event_type": "issue",
+		"project": map[string]any{"id": 1, "path_with_namespace": "team/app"}, "object_attributes": map[string]any{"iid": 7, "action": "open", "confidential": false}}))
 	mu.Lock()
 	clear(txs)
 	mu.Unlock()

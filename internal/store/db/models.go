@@ -330,6 +330,7 @@ type EventFact struct {
 	Repository     string
 	Kind           string
 	ObjectKey      string
+	Source         string
 	HeadSha        string
 	Name           string
 	Path           string
@@ -337,6 +338,7 @@ type EventFact struct {
 	Status         string
 	Conclusion     string
 	Attempt        int64
+	StateAt        int64
 	PrState        string
 	HtmlUrl        string
 	SubscriptionID string
@@ -470,6 +472,7 @@ type EventWait struct {
 type EventWaitCoverage struct {
 	SpaceID        string
 	SubscriptionID string
+	Source         string
 	Repository     string
 	SeenAt         int64
 }
@@ -732,6 +735,125 @@ type InboxItem struct {
 	SourceTokenID  string
 }
 
+type Inquiry struct {
+	ID             string
+	SpaceID        string
+	UserID         string
+	TokenID        string
+	KeyHash        []byte
+	RequestHash    []byte
+	Question       string
+	Context        string
+	CorrelationID  string
+	Answer         string
+	EvidenceJson   string
+	ScanResult     string
+	AskedLevel     string
+	Level          string
+	State          string
+	DeclineReason  string
+	FailureCode    string
+	RunID          string
+	Attempts       int64
+	AccountID      string
+	ResultKind     string
+	ResultDecline  string
+	ReviewActionID string
+	ExpiresAt      int64
+	RunDeadlineAt  int64
+	CreatedAt      int64
+	UpdatedAt      int64
+	FinishedAt     int64
+	TextPurgedAt   int64
+	Version        int64
+}
+
+type InquiryAccount struct {
+	SpaceID        string
+	AccountID      string
+	SecretVersion  int64
+	NodeID         string
+	HarnessVersion string
+	Shared         int64
+	ConfirmedAt    int64
+	ConfirmedBy    string
+}
+
+type InquiryAccountBlock struct {
+	AccountID string
+	Reason    string
+	BlockedAt int64
+}
+
+type InquiryRead struct {
+	InquiryID    string
+	Seq          int64
+	RunID        string
+	Kind         string
+	RepositoryID string
+	Path         string
+	CommitID     string
+	BlobID       string
+	LineFrom     int64
+	LineTo       int64
+	Bytes        int64
+	Cited        int64
+	CreatedAt    int64
+}
+
+type InquiryRepository struct {
+	SpaceID          string
+	RepositoryID     string
+	Branch           string
+	PublicLabel      string
+	SummaryPathsJson string
+}
+
+type InquiryRevision struct {
+	InquiryID    string
+	RepositoryID string
+	CommitID     string
+}
+
+type InquiryRun struct {
+	RunID      string
+	InquiryID  string
+	Attempt    int64
+	AccountID  string
+	StartedAt  int64
+	FetchedAt  int64
+	RecordedAt int64
+	SettledAt  int64
+	Settings   string
+}
+
+type InquirySetting struct {
+	SpaceID         string
+	Enabled         int64
+	MaxLevel        string
+	ReviewMode      string
+	RunningMax      int64
+	UnfinishedMax   int64
+	HeldMax         int64
+	HeldTokenMax    int64
+	HourlyTokenMax  int64
+	DailyMax        int64
+	RunMinutes      int64
+	OpenMinutes     int64
+	ReviewHours     int64
+	ReadsMax        int64
+	ReadBytesMax    int64
+	DailyTokensMax  sql.NullInt64
+	ExtraText       string
+	DeniedPathsJson string
+	PublicNamesJson string
+	LinkHostsJson   string
+	Model           string
+	Version         int64
+	UpdatedAt       int64
+	UpdatedBy       string
+}
+
 type KbProposal struct {
 	ID           string
 	KbID         string
@@ -858,6 +980,8 @@ type LimitWait struct {
 	SwitchToAccountID string
 	AccountSwitchID   string
 	Cause             string
+	FreshRetry        int64
+	SlotClaimFrom     sql.NullInt64
 }
 
 type LoginThrottle struct {
@@ -1042,6 +1166,26 @@ type NodeEnrollment struct {
 	UsedAt    sql.NullInt64
 	CreatedAt int64
 	CreatedBy string
+}
+
+type NodeSlotRequest struct {
+	SpaceID      string
+	ID           string
+	Since        int64
+	ControlAsked int64
+	Holds        int64
+	HoldUntil    sql.NullInt64
+	HoldWaitID   string
+}
+
+type NodeSlotReservation struct {
+	NodeID    string
+	SpaceID   string
+	Slots     int64
+	CreatedAt int64
+	CreatedBy string
+	UpdatedAt int64
+	UpdatedBy string
 }
 
 type NotificationPref struct {
@@ -1317,6 +1461,7 @@ type Run struct {
 	TurnEndedAt        sql.NullInt64
 	AccountRefused     int64
 	Worked             int64
+	InquirySettings    string
 }
 
 type RunCredential struct {

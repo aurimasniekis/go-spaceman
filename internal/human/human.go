@@ -458,6 +458,7 @@ var reservedDedupPrefixes = []string{
 	"control-watchdog:", // control watchdog: control does not answer its reminders (ADR-0099)
 	"account-failure:",  // control: the people notice of an account the provider refused (ADR-0111)
 	"control-limited:",  // control watchdog: control stays at a usage limit past its known reset
+	"inquiry-account:",  // inquiries: the people notice of a blocked account or one whose settings can't be fetched (ADR-0130)
 }
 
 // ReservedDedup reports whether key is in a namespace only SpaceMan's own services may use.

@@ -203,7 +203,7 @@ func (q *Queries) LastBudgetNotice(ctx context.Context, arg LastBudgetNoticePara
 }
 
 const listActiveWorkRunsInSpace = `-- name: ListActiveWorkRunsInSpace :many
-SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked FROM runs WHERE space_id = ? AND kind IN ('worker', 'diagnostic') AND desired = 'running'
+SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked, inquiry_settings FROM runs WHERE space_id = ? AND kind IN ('worker', 'diagnostic') AND desired = 'running'
   AND observed IN ('pending', 'starting', 'running', 'unknown')
 ORDER BY created_at DESC, id DESC
 `
@@ -265,6 +265,7 @@ func (q *Queries) ListActiveWorkRunsInSpace(ctx context.Context, spaceID string)
 			&i.TurnEndedAt,
 			&i.AccountRefused,
 			&i.Worked,
+			&i.InquirySettings,
 		); err != nil {
 			return nil, err
 		}
@@ -412,7 +413,7 @@ const listSpaceUsageSince = `-- name: ListSpaceUsageSince :many
 SELECT r.id AS run_id, r.created_at, COALESCE(u.source, '') AS source, COALESCE(u.models_json, '[]') AS models_json,
   COALESCE(u.estimate_json, '') AS estimate_json
 FROM runs r LEFT JOIN run_usage u ON u.run_id = r.id
-WHERE r.space_id = ? AND r.created_at >= ?
+WHERE r.space_id = ? AND r.created_at >= ? AND r.kind <> 'inquiry'
 `
 
 type ListSpaceUsageSinceParams struct {
@@ -428,6 +429,7 @@ type ListSpaceUsageSinceRow struct {
 	EstimateJson string
 }
 
+// Usage that counts for the space's 24-hour budget: inquiry runs have their own allowance (ADR-0130).
 func (q *Queries) ListSpaceUsageSince(ctx context.Context, arg ListSpaceUsageSinceParams) ([]ListSpaceUsageSinceRow, error) {
 	rows, err := q.db.QueryContext(ctx, listSpaceUsageSince, arg.SpaceID, arg.CreatedAt)
 	if err != nil {

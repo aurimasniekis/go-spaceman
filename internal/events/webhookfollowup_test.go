@@ -147,6 +147,7 @@ func TestSpaceLastEventAt(t *testing.T) {
 		t.Fatalf("outside the list: %v", got)
 	}
 	want(push("team/app"))
+	push("group/a") // an older project of the group
 	at := push("Group/sub/app")
 	want(at)
 	for range 101 {

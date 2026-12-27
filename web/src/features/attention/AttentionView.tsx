@@ -6,7 +6,7 @@ import { isMiniApp } from '@/api/session'
 import { AnchorLink } from '@/components/AnchorLink'
 import { formatBytes } from '@/components/composer/upload'
 import { ago, datetime } from '@/lib/format'
-import { groupAttention, kindOptions, summaryText, KIND_LABELS, spaceOptions, targetRoute, truncate, truncatedKinds, type Attention, type AttentionSpace, type Row, type TargetRoute } from './targets'
+import { groupAttention, kindOptions, summaryText, KIND_LABELS, spaceOptions, targetRoute, truncate, truncatedKinds, type Attention, type AttentionSpace, type Row, type TargetRoute, WEBHOOK_CAUSES } from './targets'
 
 export type { Attention, AttentionSpace }
 
@@ -194,7 +194,7 @@ export function AttentionView({ data }: { data: Attention }) {
           {cut.length > 0 && <Text size="xs" c="dimmed">Showing the newest of each kind: {cut.map((c) => `${c.shown} of ${c.total} ${(KIND_LABELS[c.kind as keyof typeof KIND_LABELS] ?? c.kind).toLowerCase()}`).join(', ')}.</Text>}
         </>
       )}
-      {(data.nodes !== undefined || data.outbox || data.backups || data.storage) && (
+      {(data.nodes !== undefined || data.outbox || data.backups || data.storage || data.webhooks) && (
         <SimpleGrid cols={{ base: 1, md: 2 }}>
           {data.nodes !== undefined && (
             <Section title="Nodes" ok={nodes.length === 0}>
@@ -208,6 +208,17 @@ export function AttentionView({ data }: { data: Attention }) {
                   ))}
                 </List>
               )}
+            </Section>
+          )}
+          {data.webhooks && (
+            <Section title="Webhook sources" ok={false}>
+              <Stack gap={4}>
+                {data.webhooks.map((w) => (
+                  <Text key={`${w.source_id}:${w.cause}`} size="sm">
+                    {miniApp ? w.name : <AnchorLink to="/events/webhooks/$sourceId" params={{ sourceId: w.source_id }} size="sm">{w.name}</AnchorLink>} {WEBHOOK_CAUSES[w.cause]} {datetime(w.since)}.
+                  </Text>
+                ))}
+              </Stack>
             </Section>
           )}
           {data.outbox && (

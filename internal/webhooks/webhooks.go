@@ -133,6 +133,10 @@ func (h *Handler) Results(sourceID string) map[metrics.WebhookResult]ResultCount
 	return h.sources.results(sourceID)
 }
 
+// Failing returns the sources whose latest requests since central started were all refused or failed, the latest within
+// failingFor, with the first of them, for the administrators' notice.
+func (h *Handler) Failing() map[string]time.Time { return h.sources.allFailing(h.clock.Now()) }
+
 // outcome is how a request ends.
 type outcome struct {
 	status int

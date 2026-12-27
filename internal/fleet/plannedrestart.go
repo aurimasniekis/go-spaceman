@@ -143,6 +143,9 @@ func (svc *Service) RestartRun(ctx context.Context, actor audit.Actor, runID, wh
 
 // restartAllowedTx refuses a planned restart that could not bring the run back now: nothing is stopped then.
 func (svc *Service) restartAllowedTx(ctx context.Context, tx *store.Tx, r db.Run) error {
+	if r.Kind == proto.KindInquiry {
+		return apperr.New(apperr.CodePrecondition, "inquiry runs are never restarted")
+	}
 	if !parkKind(r.Kind) {
 		return apperr.New(apperr.CodePrecondition, "knowledge-base and dreamer runs are not restarted; they are short, so let this one end")
 	}

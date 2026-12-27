@@ -269,7 +269,7 @@ func (r *Registry) Stage(ctx context.Context, p *fleet.RunPrincipal, st proto.At
 	if !ok || r.d.Attachments == nil {
 		return fail(apperr.New(apperr.CodeUnavailable, "uploads are not available"))
 	}
-	if !slices.Contains(t.kinds, p.Kind) {
+	if !t.mayUse(p.Kind) {
 		return fail(apperr.New(apperr.CodeForbidden, "%s runs may not use %s", p.Kind, proto.ToolAttachmentUpload))
 	}
 	key := p.RunID + "/" + st.StageID

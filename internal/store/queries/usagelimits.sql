@@ -104,8 +104,8 @@ ORDER BY u.resets_at DESC, u.id DESC LIMIT sqlc.arg(lim);
 
 -- name: InsertLimitWait :exec
 INSERT INTO limit_waits (id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id,
-  resume_at, release_at, attempts, switch_to_account_id, account_switch_id, cause, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+  resume_at, release_at, attempts, switch_to_account_id, account_switch_id, cause, fresh_retry, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- A planned restart (ADR-0127): written while its run is still alive, with the reason it waits for.
 -- name: InsertPlannedRestart :exec
@@ -223,6 +223,7 @@ WHERE id = sqlc.arg(id) AND (failure_retries != 0 OR failure_since IS NOT NULL);
 -- name: ListFailureRetryCandidates :many
 SELECT * FROM runs WHERE failure IN ('overloaded', 'server_error') AND failure_at IS NOT NULL
   AND failure_retries < CAST(sqlc.arg(max_retries) AS INTEGER) AND limit_kind = '' AND desired = 'running' AND observed = 'running'
+  AND kind <> 'inquiry'
 ORDER BY failure_at, id LIMIT sqlc.arg(lim);
 
 -- A run's retry prompt was refused (its terminal taken over, a usage limit): its idle time starts again.
@@ -258,7 +259,7 @@ ORDER BY created_at, id;
 -- name: ListUncontinuedRuns :many
 SELECT r.* FROM runs r
 WHERE r.observed IN ('starting', 'running', 'stopping') AND r.observed = 'running' AND r.desired = 'running'
-  AND r.limit_kind = ''
+  AND r.limit_kind = '' AND r.kind <> 'inquiry'
   AND (r.status = 'error' OR (r.status = 'blocked' AND r.status_kind = 'auth')
     OR (r.kind <> 'control' AND r.status IN ('idle', 'done') AND r.failure IN ('overloaded', 'server_error') AND r.failure_at IS NULL))
   AND (CAST(sqlc.arg(run_id) AS TEXT) = '' OR r.id = CAST(sqlc.arg(run_id) AS TEXT))

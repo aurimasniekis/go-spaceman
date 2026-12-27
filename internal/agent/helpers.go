@@ -54,6 +54,38 @@ func LaunchShim(secretsFile string, argv []string) error {
 	return syscall.Exec(path, argv, env) //nolint:gosec // the harness argv built by the agent
 }
 
+// LaunchExact is LaunchShim with --exact-env, for an inquiry run (ADR-0130): the environment is what the secrets file holds
+// and nothing else, so no variable of the node, of herdr-core or of the operator reaches the run. Without the file, with
+// one that can't be removed, or for a command that is not an absolute path it starts nothing.
+func LaunchExact(secretsFile string, argv []string) error {
+	if len(argv) == 0 || !filepath.IsAbs(argv[0]) {
+		return errors.New("launch: an exact environment needs a command by absolute path")
+	}
+	b, err := os.ReadFile(secretsFile) //nolint:gosec // agent-owned path
+	if err != nil {
+		return fmt.Errorf("launch: secrets file: %w", err)
+	}
+	if err := os.Remove(secretsFile); err != nil {
+		return fmt.Errorf("launch: secrets file: %w", err)
+	}
+	var m map[string]string
+	if err := json.Unmarshal(b, &m); err != nil {
+		return errors.New("launch: secrets file: not a JSON object of strings")
+	}
+	if len(m) == 0 {
+		return errors.New("launch: secrets file: no environment")
+	}
+	env := make([]string, 0, len(m))
+	for k, v := range m {
+		if k == "" || strings.ContainsAny(k, "=\x00") || strings.ContainsRune(v, 0) {
+			return errors.New("launch: secrets file: an invalid variable")
+		}
+		env = append(env, k+"="+v)
+	}
+	slices.Sort(env)
+	return syscall.Exec(argv[0], argv, env) //nolint:gosec // the harness argv built by the agent
+}
+
 // inherited reports environment variables a run must never inherit from the node agent or the herdr-core server:
 // another Claude Code or Codex session's markers (a nested-session marker turns off transcripts, verified with Claude
 // Code 2.1.316) and provider credentials from the node's environment, which would bypass SpaceMan accounts
@@ -238,6 +270,15 @@ func mergeInto(dst, patch map[string]any) {
 	}
 }
 
+// noteAndEnd leaves the guard's note (guardNote) and returns why it ends. A note that can't be written does not keep the
+// runs alive: the guard ends all the same.
+func noteAndEnd(leaseFile, why string, at time.Time) error {
+	if err := writeJSONFile(guardNoteFile(leaseFile), guardNote{Why: why, At: at}); err != nil {
+		return fmt.Errorf("lease guard: %s; ending the space's runs (not noted: %w)", why, err)
+	}
+	return fmt.Errorf("lease guard: %s; ending the space's runs", why)
+}
+
 // LeaseGuard is `spaceman-agent lease-guard --lease-file F`: it runs as the parent terminal of a space's runs and
 // exits once the lease file's valid_until has passed or the file is missing or invalid; herdr-core then ends every
 // run terminal parented to it (S-2, ADR-0017). It depends only on the local clock and the file, so it holds the bound
@@ -249,10 +290,13 @@ func LeaseGuard(ctx context.Context, leaseFile string, now func() time.Time) err
 		var lf LeaseFile
 		b, err := os.ReadFile(leaseFile) //nolint:gosec // agent-owned path
 		if err != nil || json.Unmarshal(b, &lf) != nil || lf.ValidUntil.IsZero() {
-			return fmt.Errorf("lease guard: lease file unreadable; ending the space's runs")
+			return noteAndEnd(leaseFile, "lease file unreadable", now())
 		}
 		if !now().Before(lf.ValidUntil) {
-			return fmt.Errorf("lease guard: lease expired at %s; ending the space's runs", lf.ValidUntil.Format(time.RFC3339))
+			if lf.Revoked {
+				return errors.New("lease guard: lease revoked; ending the space's runs")
+			}
+			return noteAndEnd(leaseFile, "lease expired at "+lf.ValidUntil.Format(time.RFC3339), now())
 		}
 		select {
 		case <-ctx.Done():

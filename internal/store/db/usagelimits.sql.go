@@ -110,7 +110,7 @@ func (q *Queries) DeleteLimitWait(ctx context.Context, id string) error {
 }
 
 const getActiveLimitWait = `-- name: GetActiveLimitWait :one
-SELECT id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id, resume_at, release_at, state, new_run_id, attempts, last_error, version, created_at, updated_at, switch_to_account_id, account_switch_id, cause FROM limit_waits WHERE space_id = ? AND instance_id = ? AND state IN ('waiting', 'resuming')
+SELECT id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id, resume_at, release_at, state, new_run_id, attempts, last_error, version, created_at, updated_at, switch_to_account_id, account_switch_id, cause, fresh_retry, slot_claim_from FROM limit_waits WHERE space_id = ? AND instance_id = ? AND state IN ('waiting', 'resuming')
 `
 
 type GetActiveLimitWaitParams struct {
@@ -146,12 +146,14 @@ func (q *Queries) GetActiveLimitWait(ctx context.Context, arg GetActiveLimitWait
 		&i.SwitchToAccountID,
 		&i.AccountSwitchID,
 		&i.Cause,
+		&i.FreshRetry,
+		&i.SlotClaimFrom,
 	)
 	return i, err
 }
 
 const getLimitWait = `-- name: GetLimitWait :one
-SELECT id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id, resume_at, release_at, state, new_run_id, attempts, last_error, version, created_at, updated_at, switch_to_account_id, account_switch_id, cause FROM limit_waits WHERE id = ?
+SELECT id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id, resume_at, release_at, state, new_run_id, attempts, last_error, version, created_at, updated_at, switch_to_account_id, account_switch_id, cause, fresh_retry, slot_claim_from FROM limit_waits WHERE id = ?
 `
 
 func (q *Queries) GetLimitWait(ctx context.Context, id string) (LimitWait, error) {
@@ -182,12 +184,14 @@ func (q *Queries) GetLimitWait(ctx context.Context, id string) (LimitWait, error
 		&i.SwitchToAccountID,
 		&i.AccountSwitchID,
 		&i.Cause,
+		&i.FreshRetry,
+		&i.SlotClaimFrom,
 	)
 	return i, err
 }
 
 const getLimitWaitByRun = `-- name: GetLimitWaitByRun :one
-SELECT id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id, resume_at, release_at, state, new_run_id, attempts, last_error, version, created_at, updated_at, switch_to_account_id, account_switch_id, cause FROM limit_waits WHERE run_id = ?
+SELECT id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id, resume_at, release_at, state, new_run_id, attempts, last_error, version, created_at, updated_at, switch_to_account_id, account_switch_id, cause, fresh_retry, slot_claim_from FROM limit_waits WHERE run_id = ?
 `
 
 func (q *Queries) GetLimitWaitByRun(ctx context.Context, runID string) (LimitWait, error) {
@@ -218,12 +222,14 @@ func (q *Queries) GetLimitWaitByRun(ctx context.Context, runID string) (LimitWai
 		&i.SwitchToAccountID,
 		&i.AccountSwitchID,
 		&i.Cause,
+		&i.FreshRetry,
+		&i.SlotClaimFrom,
 	)
 	return i, err
 }
 
 const getLimitWaitResumedInto = `-- name: GetLimitWaitResumedInto :one
-SELECT id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id, resume_at, release_at, state, new_run_id, attempts, last_error, version, created_at, updated_at, switch_to_account_id, account_switch_id, cause FROM limit_waits WHERE space_id = ? AND new_run_id = ? AND state = 'resumed' ORDER BY created_at DESC, id DESC LIMIT 1
+SELECT id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id, resume_at, release_at, state, new_run_id, attempts, last_error, version, created_at, updated_at, switch_to_account_id, account_switch_id, cause, fresh_retry, slot_claim_from FROM limit_waits WHERE space_id = ? AND new_run_id = ? AND state = 'resumed' ORDER BY created_at DESC, id DESC LIMIT 1
 `
 
 type GetLimitWaitResumedIntoParams struct {
@@ -260,6 +266,8 @@ func (q *Queries) GetLimitWaitResumedInto(ctx context.Context, arg GetLimitWaitR
 		&i.SwitchToAccountID,
 		&i.AccountSwitchID,
 		&i.Cause,
+		&i.FreshRetry,
+		&i.SlotClaimFrom,
 	)
 	return i, err
 }
@@ -340,8 +348,8 @@ func (q *Queries) GetUsageLimit(ctx context.Context, id string) (UsageLimit, err
 
 const insertLimitWait = `-- name: InsertLimitWait :exec
 INSERT INTO limit_waits (id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id,
-  resume_at, release_at, attempts, switch_to_account_id, account_switch_id, cause, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  resume_at, release_at, attempts, switch_to_account_id, account_switch_id, cause, fresh_retry, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertLimitWaitParams struct {
@@ -363,6 +371,7 @@ type InsertLimitWaitParams struct {
 	SwitchToAccountID string
 	AccountSwitchID   string
 	Cause             string
+	FreshRetry        int64
 	CreatedAt         int64
 	UpdatedAt         int64
 }
@@ -387,6 +396,7 @@ func (q *Queries) InsertLimitWait(ctx context.Context, arg InsertLimitWaitParams
 		arg.SwitchToAccountID,
 		arg.AccountSwitchID,
 		arg.Cause,
+		arg.FreshRetry,
 		arg.CreatedAt,
 		arg.UpdatedAt,
 	)
@@ -477,7 +487,7 @@ func (q *Queries) InsertUsageLimit(ctx context.Context, arg InsertUsageLimitPara
 }
 
 const listActiveControlLimitWaits = `-- name: ListActiveControlLimitWaits :many
-SELECT id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id, resume_at, release_at, state, new_run_id, attempts, last_error, version, created_at, updated_at, switch_to_account_id, account_switch_id, cause FROM limit_waits WHERE space_id = ? AND run_kind = 'control' AND state IN ('waiting', 'resuming') ORDER BY created_at, id
+SELECT id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id, resume_at, release_at, state, new_run_id, attempts, last_error, version, created_at, updated_at, switch_to_account_id, account_switch_id, cause, fresh_retry, slot_claim_from FROM limit_waits WHERE space_id = ? AND run_kind = 'control' AND state IN ('waiting', 'resuming') ORDER BY created_at, id
 `
 
 // A space's open control waits, oldest first (autostart leaves a parked control to its wait).
@@ -515,6 +525,8 @@ func (q *Queries) ListActiveControlLimitWaits(ctx context.Context, spaceID strin
 			&i.SwitchToAccountID,
 			&i.AccountSwitchID,
 			&i.Cause,
+			&i.FreshRetry,
+			&i.SlotClaimFrom,
 		); err != nil {
 			return nil, err
 		}
@@ -530,7 +542,7 @@ func (q *Queries) ListActiveControlLimitWaits(ctx context.Context, spaceID strin
 }
 
 const listControlRunsAfter = `-- name: ListControlRunsAfter :many
-SELECT n.id, n.space_id, n.node_id, n.generation, n.kind, n.role, n.harness, n.instance_id, n.session_id, n.desired, n.observed, n.terminal_id, n.core_id, n.identity, n.pid, n.exit_code, n.end_reason, n.error, n.status, n.status_kind, n.turn, n.adopted, n.launch_json, n.manifest_json, n.version, n.created_at, n.created_by, n.started_at, n.ended_at, n.observed_at, n.updated_at, n.recording_deleted_at, n.terminal_cols, n.terminal_rows, n.harness_version, n.harness_requested, n.harness_fallback, n.limit_kind, n.limit_resets_at, n.limit_since, n.failure, n.failure_at, n.failure_since, n.failure_retries, n.turn_ended_at, n.account_refused, n.worked FROM runs p JOIN runs n ON n.space_id = p.space_id AND n.kind = 'control'
+SELECT n.id, n.space_id, n.node_id, n.generation, n.kind, n.role, n.harness, n.instance_id, n.session_id, n.desired, n.observed, n.terminal_id, n.core_id, n.identity, n.pid, n.exit_code, n.end_reason, n.error, n.status, n.status_kind, n.turn, n.adopted, n.launch_json, n.manifest_json, n.version, n.created_at, n.created_by, n.started_at, n.ended_at, n.observed_at, n.updated_at, n.recording_deleted_at, n.terminal_cols, n.terminal_rows, n.harness_version, n.harness_requested, n.harness_fallback, n.limit_kind, n.limit_resets_at, n.limit_since, n.failure, n.failure_at, n.failure_since, n.failure_retries, n.turn_ended_at, n.account_refused, n.worked, n.inquiry_settings FROM runs p JOIN runs n ON n.space_id = p.space_id AND n.kind = 'control'
   AND (n.created_at > p.created_at OR (n.created_at = p.created_at AND n.id > p.id))
 WHERE p.id = ? ORDER BY n.created_at, n.id
 `
@@ -593,6 +605,7 @@ func (q *Queries) ListControlRunsAfter(ctx context.Context, id string) ([]Run, e
 			&i.TurnEndedAt,
 			&i.AccountRefused,
 			&i.Worked,
+			&i.InquirySettings,
 		); err != nil {
 			return nil, err
 		}
@@ -608,7 +621,7 @@ func (q *Queries) ListControlRunsAfter(ctx context.Context, id string) ([]Run, e
 }
 
 const listDeferredLimitWaits = `-- name: ListDeferredLimitWaits :many
-SELECT id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id, resume_at, release_at, state, new_run_id, attempts, last_error, version, created_at, updated_at, switch_to_account_id, account_switch_id, cause FROM limit_waits WHERE space_id = ? AND state = 'waiting' AND last_error = ? AND resume_at > ? ORDER BY created_at, id LIMIT ?
+SELECT id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id, resume_at, release_at, state, new_run_id, attempts, last_error, version, created_at, updated_at, switch_to_account_id, account_switch_id, cause, fresh_retry, slot_claim_from FROM limit_waits WHERE space_id = ? AND state = 'waiting' AND last_error = ? AND resume_at > ? ORDER BY created_at, id LIMIT ?
 `
 
 type ListDeferredLimitWaitsParams struct {
@@ -658,6 +671,8 @@ func (q *Queries) ListDeferredLimitWaits(ctx context.Context, arg ListDeferredLi
 			&i.SwitchToAccountID,
 			&i.AccountSwitchID,
 			&i.Cause,
+			&i.FreshRetry,
+			&i.SlotClaimFrom,
 		); err != nil {
 			return nil, err
 		}
@@ -673,7 +688,7 @@ func (q *Queries) ListDeferredLimitWaits(ctx context.Context, arg ListDeferredLi
 }
 
 const listDueLimitWaits = `-- name: ListDueLimitWaits :many
-SELECT id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id, resume_at, release_at, state, new_run_id, attempts, last_error, version, created_at, updated_at, switch_to_account_id, account_switch_id, cause FROM limit_waits WHERE state = 'waiting' AND resume_at <= ?
+SELECT id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id, resume_at, release_at, state, new_run_id, attempts, last_error, version, created_at, updated_at, switch_to_account_id, account_switch_id, cause, fresh_retry, slot_claim_from FROM limit_waits WHERE state = 'waiting' AND resume_at <= ?
 ORDER BY CASE run_kind WHEN 'control' THEN 0 ELSE 1 END, CASE WHEN switch_to_account_id <> '' THEN 0 ELSE 1 END, created_at, id LIMIT ?
 `
 
@@ -718,6 +733,8 @@ func (q *Queries) ListDueLimitWaits(ctx context.Context, arg ListDueLimitWaitsPa
 			&i.SwitchToAccountID,
 			&i.AccountSwitchID,
 			&i.Cause,
+			&i.FreshRetry,
+			&i.SlotClaimFrom,
 		); err != nil {
 			return nil, err
 		}
@@ -780,8 +797,9 @@ func (q *Queries) ListDueUsageLimits(ctx context.Context, resetsAt sql.NullInt64
 }
 
 const listFailureRetryCandidates = `-- name: ListFailureRetryCandidates :many
-SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked FROM runs WHERE failure IN ('overloaded', 'server_error') AND failure_at IS NOT NULL
+SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked, inquiry_settings FROM runs WHERE failure IN ('overloaded', 'server_error') AND failure_at IS NOT NULL
   AND failure_retries < CAST(?1 AS INTEGER) AND limit_kind = '' AND desired = 'running' AND observed = 'running'
+  AND kind <> 'inquiry'
 ORDER BY failure_at, id LIMIT ?2
 `
 
@@ -848,6 +866,7 @@ func (q *Queries) ListFailureRetryCandidates(ctx context.Context, arg ListFailur
 			&i.TurnEndedAt,
 			&i.AccountRefused,
 			&i.Worked,
+			&i.InquirySettings,
 		); err != nil {
 			return nil, err
 		}
@@ -863,7 +882,7 @@ func (q *Queries) ListFailureRetryCandidates(ctx context.Context, arg ListFailur
 }
 
 const listHoldWaitsToWake = `-- name: ListHoldWaitsToWake :many
-SELECT id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id, resume_at, release_at, state, new_run_id, attempts, last_error, version, created_at, updated_at, switch_to_account_id, account_switch_id, cause FROM limit_waits WHERE state = 'waiting' AND resume_at > ?1
+SELECT id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id, resume_at, release_at, state, new_run_id, attempts, last_error, version, created_at, updated_at, switch_to_account_id, account_switch_id, cause, fresh_retry, slot_claim_from FROM limit_waits WHERE state = 'waiting' AND resume_at > ?1
   AND (usage_limit_id = ?2 OR last_error = 'account_held')
 ORDER BY resume_at, id LIMIT ?3
 `
@@ -910,6 +929,8 @@ func (q *Queries) ListHoldWaitsToWake(ctx context.Context, arg ListHoldWaitsToWa
 			&i.SwitchToAccountID,
 			&i.AccountSwitchID,
 			&i.Cause,
+			&i.FreshRetry,
+			&i.SlotClaimFrom,
 		); err != nil {
 			return nil, err
 		}
@@ -925,7 +946,7 @@ func (q *Queries) ListHoldWaitsToWake(ctx context.Context, arg ListHoldWaitsToWa
 }
 
 const listLimitWaitsBySpace = `-- name: ListLimitWaitsBySpace :many
-SELECT id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id, resume_at, release_at, state, new_run_id, attempts, last_error, version, created_at, updated_at, switch_to_account_id, account_switch_id, cause FROM limit_waits WHERE space_id = ? ORDER BY created_at DESC, id DESC LIMIT ?
+SELECT id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id, resume_at, release_at, state, new_run_id, attempts, last_error, version, created_at, updated_at, switch_to_account_id, account_switch_id, cause, fresh_retry, slot_claim_from FROM limit_waits WHERE space_id = ? ORDER BY created_at DESC, id DESC LIMIT ?
 `
 
 type ListLimitWaitsBySpaceParams struct {
@@ -967,6 +988,8 @@ func (q *Queries) ListLimitWaitsBySpace(ctx context.Context, arg ListLimitWaitsB
 			&i.SwitchToAccountID,
 			&i.AccountSwitchID,
 			&i.Cause,
+			&i.FreshRetry,
+			&i.SlotClaimFrom,
 		); err != nil {
 			return nil, err
 		}
@@ -982,7 +1005,7 @@ func (q *Queries) ListLimitWaitsBySpace(ctx context.Context, arg ListLimitWaitsB
 }
 
 const listLimitWaitsToRelease = `-- name: ListLimitWaitsToRelease :many
-SELECT id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id, resume_at, release_at, state, new_run_id, attempts, last_error, version, created_at, updated_at, switch_to_account_id, account_switch_id, cause FROM limit_waits WHERE state = 'waiting' AND release_at IS NOT NULL AND release_at <= ? ORDER BY release_at, id
+SELECT id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id, resume_at, release_at, state, new_run_id, attempts, last_error, version, created_at, updated_at, switch_to_account_id, account_switch_id, cause, fresh_retry, slot_claim_from FROM limit_waits WHERE state = 'waiting' AND release_at IS NOT NULL AND release_at <= ? ORDER BY release_at, id
 `
 
 func (q *Queries) ListLimitWaitsToRelease(ctx context.Context, releaseAt sql.NullInt64) ([]LimitWait, error) {
@@ -1019,6 +1042,8 @@ func (q *Queries) ListLimitWaitsToRelease(ctx context.Context, releaseAt sql.Nul
 			&i.SwitchToAccountID,
 			&i.AccountSwitchID,
 			&i.Cause,
+			&i.FreshRetry,
+			&i.SlotClaimFrom,
 		); err != nil {
 			return nil, err
 		}
@@ -1034,7 +1059,7 @@ func (q *Queries) ListLimitWaitsToRelease(ctx context.Context, releaseAt sql.Nul
 }
 
 const listLimitedLiveRuns = `-- name: ListLimitedLiveRuns :many
-SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked FROM runs WHERE observed IN ('starting', 'running', 'stopping') AND limit_kind <> '' AND desired = 'running'
+SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked, inquiry_settings FROM runs WHERE observed IN ('starting', 'running', 'stopping') AND limit_kind <> '' AND desired = 'running'
   AND kind IN ('control', 'worker', 'diagnostic')
 ORDER BY id LIMIT ?
 `
@@ -1098,6 +1123,7 @@ func (q *Queries) ListLimitedLiveRuns(ctx context.Context, limit int64) ([]Run, 
 			&i.TurnEndedAt,
 			&i.AccountRefused,
 			&i.Worked,
+			&i.InquirySettings,
 		); err != nil {
 			return nil, err
 		}
@@ -1113,7 +1139,7 @@ func (q *Queries) ListLimitedLiveRuns(ctx context.Context, limit int64) ([]Run, 
 }
 
 const listLimitedLiveRunsInSpace = `-- name: ListLimitedLiveRunsInSpace :many
-SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked FROM runs WHERE space_id = ? AND observed IN ('starting', 'running', 'stopping') AND limit_kind <> '' AND desired = 'running'
+SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked, inquiry_settings FROM runs WHERE space_id = ? AND observed IN ('starting', 'running', 'stopping') AND limit_kind <> '' AND desired = 'running'
   AND kind IN ('control', 'worker', 'diagnostic')
 ORDER BY id LIMIT ?
 `
@@ -1181,6 +1207,7 @@ func (q *Queries) ListLimitedLiveRunsInSpace(ctx context.Context, arg ListLimite
 			&i.TurnEndedAt,
 			&i.AccountRefused,
 			&i.Worked,
+			&i.InquirySettings,
 		); err != nil {
 			return nil, err
 		}
@@ -1482,7 +1509,7 @@ func (q *Queries) ListOpenUsageLimitsBySpace(ctx context.Context, spaceID string
 }
 
 const listStuckLimitWaits = `-- name: ListStuckLimitWaits :many
-SELECT id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id, resume_at, release_at, state, new_run_id, attempts, last_error, version, created_at, updated_at, switch_to_account_id, account_switch_id, cause FROM limit_waits WHERE state = 'resuming' AND updated_at < ? ORDER BY updated_at, id LIMIT ?
+SELECT id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id, resume_at, release_at, state, new_run_id, attempts, last_error, version, created_at, updated_at, switch_to_account_id, account_switch_id, cause, fresh_retry, slot_claim_from FROM limit_waits WHERE state = 'resuming' AND updated_at < ? ORDER BY updated_at, id LIMIT ?
 `
 
 type ListStuckLimitWaitsParams struct {
@@ -1525,6 +1552,8 @@ func (q *Queries) ListStuckLimitWaits(ctx context.Context, arg ListStuckLimitWai
 			&i.SwitchToAccountID,
 			&i.AccountSwitchID,
 			&i.Cause,
+			&i.FreshRetry,
+			&i.SlotClaimFrom,
 		); err != nil {
 			return nil, err
 		}
@@ -1540,7 +1569,7 @@ func (q *Queries) ListStuckLimitWaits(ctx context.Context, arg ListStuckLimitWai
 }
 
 const listTaskLimitWaits = `-- name: ListTaskLimitWaits :many
-SELECT id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id, resume_at, release_at, state, new_run_id, attempts, last_error, version, created_at, updated_at, switch_to_account_id, account_switch_id, cause FROM limit_waits WHERE task_id = ? AND state = 'waiting' ORDER BY created_at, id
+SELECT id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id, resume_at, release_at, state, new_run_id, attempts, last_error, version, created_at, updated_at, switch_to_account_id, account_switch_id, cause, fresh_retry, slot_claim_from FROM limit_waits WHERE task_id = ? AND state = 'waiting' ORDER BY created_at, id
 `
 
 // A task's waiting waits (limit_waits(task_id) index): cancelled when the task is done with or given to another run.
@@ -1578,6 +1607,8 @@ func (q *Queries) ListTaskLimitWaits(ctx context.Context, taskID string) ([]Limi
 			&i.SwitchToAccountID,
 			&i.AccountSwitchID,
 			&i.Cause,
+			&i.FreshRetry,
+			&i.SlotClaimFrom,
 		); err != nil {
 			return nil, err
 		}
@@ -1593,9 +1624,9 @@ func (q *Queries) ListTaskLimitWaits(ctx context.Context, taskID string) ([]Limi
 }
 
 const listUncontinuedRuns = `-- name: ListUncontinuedRuns :many
-SELECT r.id, r.space_id, r.node_id, r.generation, r.kind, r.role, r.harness, r.instance_id, r.session_id, r.desired, r.observed, r.terminal_id, r.core_id, r.identity, r.pid, r.exit_code, r.end_reason, r.error, r.status, r.status_kind, r.turn, r.adopted, r.launch_json, r.manifest_json, r.version, r.created_at, r.created_by, r.started_at, r.ended_at, r.observed_at, r.updated_at, r.recording_deleted_at, r.terminal_cols, r.terminal_rows, r.harness_version, r.harness_requested, r.harness_fallback, r.limit_kind, r.limit_resets_at, r.limit_since, r.failure, r.failure_at, r.failure_since, r.failure_retries, r.turn_ended_at, r.account_refused, r.worked FROM runs r
+SELECT r.id, r.space_id, r.node_id, r.generation, r.kind, r.role, r.harness, r.instance_id, r.session_id, r.desired, r.observed, r.terminal_id, r.core_id, r.identity, r.pid, r.exit_code, r.end_reason, r.error, r.status, r.status_kind, r.turn, r.adopted, r.launch_json, r.manifest_json, r.version, r.created_at, r.created_by, r.started_at, r.ended_at, r.observed_at, r.updated_at, r.recording_deleted_at, r.terminal_cols, r.terminal_rows, r.harness_version, r.harness_requested, r.harness_fallback, r.limit_kind, r.limit_resets_at, r.limit_since, r.failure, r.failure_at, r.failure_since, r.failure_retries, r.turn_ended_at, r.account_refused, r.worked, r.inquiry_settings FROM runs r
 WHERE r.observed IN ('starting', 'running', 'stopping') AND r.observed = 'running' AND r.desired = 'running'
-  AND r.limit_kind = ''
+  AND r.limit_kind = '' AND r.kind <> 'inquiry'
   AND (r.status = 'error' OR (r.status = 'blocked' AND r.status_kind = 'auth')
     OR (r.kind <> 'control' AND r.status IN ('idle', 'done') AND r.failure IN ('overloaded', 'server_error') AND r.failure_at IS NULL))
   AND (CAST(?1 AS TEXT) = '' OR r.id = CAST(?1 AS TEXT))
@@ -1680,6 +1711,7 @@ func (q *Queries) ListUncontinuedRuns(ctx context.Context, arg ListUncontinuedRu
 			&i.TurnEndedAt,
 			&i.AccountRefused,
 			&i.Worked,
+			&i.InquirySettings,
 		); err != nil {
 			return nil, err
 		}
@@ -1858,7 +1890,7 @@ func (q *Queries) ListUsageLimitsToTellPeople(ctx context.Context, arg ListUsage
 }
 
 const listWaitingLimitWaitsInSpace = `-- name: ListWaitingLimitWaitsInSpace :many
-SELECT w.id, w.space_id, w.run_id, w.task_id, w.run_kind, w.role, w.node_id, w.instance_id, w.harness, w.session_id, w.launch_json, w.usage_limit_id, w.resume_at, w.release_at, w.state, w.new_run_id, w.attempts, w.last_error, w.version, w.created_at, w.updated_at, w.switch_to_account_id, w.account_switch_id, w.cause FROM limit_waits w JOIN runs r ON r.id = w.run_id
+SELECT w.id, w.space_id, w.run_id, w.task_id, w.run_kind, w.role, w.node_id, w.instance_id, w.harness, w.session_id, w.launch_json, w.usage_limit_id, w.resume_at, w.release_at, w.state, w.new_run_id, w.attempts, w.last_error, w.version, w.created_at, w.updated_at, w.switch_to_account_id, w.account_switch_id, w.cause, w.fresh_retry, w.slot_claim_from FROM limit_waits w JOIN runs r ON r.id = w.run_id
 WHERE w.space_id = ? AND w.state = 'waiting' AND w.resume_at > ? AND w.last_error IN ('', 'account_held')
   AND (w.cause = '' AND r.limit_kind <> '' OR w.cause = 'account_failure')
 ORDER BY w.resume_at, w.id LIMIT ?
@@ -1906,6 +1938,8 @@ func (q *Queries) ListWaitingLimitWaitsInSpace(ctx context.Context, arg ListWait
 			&i.SwitchToAccountID,
 			&i.AccountSwitchID,
 			&i.Cause,
+			&i.FreshRetry,
+			&i.SlotClaimFrom,
 		); err != nil {
 			return nil, err
 		}

@@ -8,7 +8,7 @@ export const ENDED = ['exited', 'failed', 'lost'] as const
 
 export const isEnded = (r: Run) => (ENDED as readonly string[]).includes(r.observed)
 
-const KIND_LABEL: Record<Run['kind'], string> = { control: 'Control', worker: 'Worker', kb: 'Knowledge base', dreamer: 'Dreamer', diagnostic: 'Diagnostic' }
+const KIND_LABEL: Record<Run['kind'], string> = { control: 'Control', worker: 'Worker', kb: 'Knowledge base', dreamer: 'Dreamer', diagnostic: 'Diagnostic', inquiry: 'Inquiry' }
 const HARNESS_LABEL: Record<Run['harness'], string> = { 'claude-code': 'Claude Code', codex: 'Codex' }
 
 export const kindLabel = (k: Run['kind']) => KIND_LABEL[k] ?? k

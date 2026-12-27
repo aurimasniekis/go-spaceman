@@ -14,6 +14,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/outbox"
+	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 )
@@ -156,6 +157,8 @@ func (svc *Service) Update(ctx context.Context, actor audit.Actor, spaceID, id s
 			r, err := tx.Q.GetRun(ctx, in.AssigneeRun)
 			if err == nil && r.SpaceID != spaceID {
 				return apperr.New(apperr.CodeInvalid, "assignee run %q is not a run of this space", in.AssigneeRun)
+			} else if err == nil && r.Kind == proto.KindInquiry {
+				return apperr.New(apperr.CodeForbidden, "run %q is an inquiry run, which takes no tasks", in.AssigneeRun)
 			} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}

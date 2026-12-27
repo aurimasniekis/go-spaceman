@@ -39,30 +39,42 @@ var (
 	reSHA        = regexp.MustCompile("^[0-9a-f]{40}$")
 	reApp        = regexp.MustCompile("^[a-z0-9][a-z0-9-]{0,99}$")
 	rePath       = regexp.MustCompile(`^data(\.[A-Za-z0-9_-]+)+$`)
+
+	reSHA256        = regexp.MustCompile("^[0-9a-f]{64}$")
+	reSourceKey     = regexp.MustCompile("^" + template.GitLabSourceKeyPattern + "$")
+	reGitLabProject = regexp.MustCompile("^" + template.GitLabProjectPattern + "$")
 )
 
 // Matcher is what a wait waits for (ADR-0123 §3.1). Its normalized JSON is stored, and its hash makes a repeated call
 // from the same instance return the open wait it already has.
 type Matcher struct {
-	Kind        string            `json:"kind"`
-	Repository  string            `json:"repository,omitempty"`
-	HeadSHA     string            `json:"head_sha,omitempty"`
-	PullRequest int64             `json:"pull_request,omitempty"`
-	RunID       int64             `json:"run_id,omitempty"`
-	Workflows   []string          `json:"workflows,omitempty"`
-	App         string            `json:"app,omitempty"`
-	Actions     []string          `json:"actions,omitempty"`
-	Subject     string            `json:"subject,omitempty"`
-	Filters     []template.Filter `json:"filters,omitempty"`
-	Fresh       bool              `json:"fresh,omitempty"`
-	MinAttempt  int64             `json:"min_attempt,omitempty"`
+	Kind        string `json:"kind"`
+	Repository  string `json:"repository,omitempty"`
+	HeadSHA     string `json:"head_sha,omitempty"`
+	PullRequest int64  `json:"pull_request,omitempty"`
+	// MergeRequest (a merge request's number in its project) and PipelineID are for the GitLab kinds.
+	MergeRequest int64 `json:"merge_request,omitempty"`
+	PipelineID   int64 `json:"pipeline_id,omitempty"`
+	// Source is the key of the webhook source (GitLab kinds): events of another source never count. Create fills it in
+	// when one source delivers the project to the space.
+	Source     string            `json:"source,omitempty"`
+	RunID      int64             `json:"run_id,omitempty"`
+	Workflows  []string          `json:"workflows,omitempty"`
+	App        string            `json:"app,omitempty"`
+	Actions    []string          `json:"actions,omitempty"`
+	Subject    string            `json:"subject,omitempty"`
+	Filters    []template.Filter `json:"filters,omitempty"`
+	Fresh      bool              `json:"fresh,omitempty"`
+	MinAttempt int64             `json:"min_attempt,omitempty"`
 }
 
 func ci(kind string) bool { return kind == KindWorkflowRun || kind == KindCheckSuite }
 
 // pinned reports whether the matcher names an immutable thing (a commit or a run) and so may be answered from the facts
 // SpaceMan already holds.
-func (m *Matcher) pinned() bool { return ci(m.Kind) && (m.HeadSHA != "" || m.RunID != 0) }
+func (m *Matcher) pinned() bool {
+	return (ci(m.Kind) && (m.HeadSHA != "" || m.RunID != 0)) || (m.Kind == KindGitLabPipeline && (m.HeadSHA != "" || m.PipelineID != 0))
+}
 
 // lookback reports whether the wait is first checked against the facts in its creating transaction (§5.3): pinned CI
 // matchers and pull request waits for a terminal state, never with fresh.
@@ -70,7 +82,7 @@ func (m *Matcher) lookback() bool {
 	if m.Fresh {
 		return false
 	}
-	if m.Kind == KindPullRequest {
+	if m.Kind == KindPullRequest || m.Kind == KindGitLabMergeRequest {
 		return slices.ContainsFunc(m.Actions, func(a string) bool { return slices.Contains(terminalPR, a) })
 	}
 	return m.pinned()
@@ -99,13 +111,18 @@ func (m *Matcher) normalize() error {
 		if m.Subject != "" || len(m.Filters) > 0 {
 			v.Add("subject", "subject and filters are only for kind event")
 		}
+		if m.MergeRequest != 0 || m.PipelineID != 0 || m.Source != "" {
+			v.Add("kind", "merge_request, pipeline_id and source are for the GitLab kinds only")
+		}
+	case KindGitLabPipeline, KindGitLabMergeRequest:
+		m.normalizeGitLab(v)
 	case KindEvent:
 		if m.Repository != "" {
 			v.Add("repository", "is not used with kind event; filter on data.repository.full_name instead")
 		}
 		m.normalizeEvent(v)
 	default:
-		v.Add("kind", "must be workflow_run, check_suite, pull_request, pull_request_review or event")
+		v.Add("kind", "must be workflow_run, check_suite, pull_request, pull_request_review, gitlab_pipeline, gitlab_merge_request or event")
 		return v.Err()
 	}
 	switch {
@@ -204,7 +221,7 @@ func (m *Matcher) normalizePR(v *apperr.Validation) {
 
 func (m *Matcher) normalizeEvent(v *apperr.Validation) {
 	m.Subject = strings.TrimSpace(m.Subject)
-	if m.HeadSHA != "" || m.PullRequest != 0 || m.RunID != 0 || len(m.Workflows) > 0 || m.App != "" || len(m.Actions) > 0 || m.Fresh || m.MinAttempt != 0 {
+	if m.HeadSHA != "" || m.PullRequest != 0 || m.MergeRequest != 0 || m.PipelineID != 0 || m.Source != "" || m.RunID != 0 || len(m.Workflows) > 0 || m.App != "" || len(m.Actions) > 0 || m.Fresh || m.MinAttempt != 0 {
 		v.Add("kind", "kind event takes subject and filters only")
 	}
 	if err := envelope.ValidateFilter(m.Subject); err != nil || !strings.HasPrefix(m.Subject, "evt.") {
@@ -257,6 +274,9 @@ func (m *Matcher) hash() string {
 // subjects are the subjects the matcher needs a subscription to deliver; the account token is a wildcard, since the
 // account key is not tied to a repository anywhere in SpaceMan.
 func (m *Matcher) subjects() []string {
+	if gitlabKind(m.Kind) {
+		return m.gitlabSubjects()
+	}
 	const base = "evt.github.*.webhook."
 	switch m.Kind {
 	case KindWorkflowRun:
@@ -304,6 +324,9 @@ func SubjectMatches(filter, subject string) bool {
 
 // label is a short description from constrained fields only ("workflow_run owner/repo@1a2b3c4").
 func (m *Matcher) label() string {
+	if gitlabKind(m.Kind) {
+		return m.gitlabLabel()
+	}
 	switch {
 	case m.Kind == KindEvent:
 		return "event " + m.Subject

@@ -349,12 +349,11 @@ SELECT CAST(coalesce(max(last_event_at), 0) AS INTEGER) FROM webhook_project_eve
 SELECT CAST(coalesce(max(last_event_at), 0) AS INTEGER) FROM webhook_project_events
 WHERE connection_id = sqlc.arg(connection_id) AND project_path = sqlc.arg(project_path);
 
--- The group's is found by walking the source's projects from the newest, to the first one of the group: the unary plus
--- keeps SQLite from reading the group's whole range of the primary key and sorting it.
+-- The group's is read over its own range of the primary key, so a quiet group costs nothing however many other projects
+-- the source has.
 -- name: GetWebhookGroupLastEvent :one
-SELECT CAST(coalesce((SELECT p.last_event_at FROM webhook_project_events p
-  WHERE p.connection_id = sqlc.arg(connection_id) AND +p.project_path >= sqlc.arg(from_path) AND +p.project_path < sqlc.arg(to_path)
-  ORDER BY p.last_event_at DESC LIMIT 1), 0) AS INTEGER);
+SELECT CAST(coalesce(max(last_event_at), 0) AS INTEGER) FROM webhook_project_events
+WHERE connection_id = sqlc.arg(connection_id) AND project_path >= sqlc.arg(from_path) AND project_path < sqlc.arg(to_path);
 
 -- Those no grant covered. unmatched = 1 is written out, or SQLite cannot use the partial index.
 -- name: ListUnmatchedWebhookDeliveries :many

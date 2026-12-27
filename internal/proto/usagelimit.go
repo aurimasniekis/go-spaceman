@@ -120,9 +120,12 @@ func (l RunLimit) Normalized(now time.Time) (RunLimit, bool) {
 }
 
 // ForMinor returns the report as a session negotiated at minor may carry it: below MinorUsageLimit it has no limit,
-// and below MinorAccountUsage no failure class and no limit source. The node applies it before sending, central on
+// below MinorAccountUsage no failure class and no limit source, and below MinorInquiry no settings check. The node applies it before sending, central on
 // receipt. The receiver (and the limit it points to) is never changed.
 func (r RunReport) ForMinor(minor int) RunReport {
+	if minor < MinorInquiry {
+		r.InquirySettings = ""
+	}
 	if minor < MinorUsageLimit {
 		r.Limit = nil
 	}

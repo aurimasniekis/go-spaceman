@@ -8,6 +8,22 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **Spaces share the worker slots of a full node in order (ADR-0131).** The next free slot goes to the waiting space with the
+  fewest running workers there, then to the one that has waited longest. A refused launch by control or of a parked run
+  records the space's place, so asking in a loop gains nothing; SpaceMan holds a free slot for five minutes and resumes the
+  parked run or messages control. A run that SpaceMan restarts or moves to another account keeps its slot. Nothing running is
+  stopped, and nothing changes while no node is full. Refusals for want of a slot start with `node_full`. Migration 0096
+  (forward-only).
+
+- **Attention notice for webhook sources (ADR-0129).** Installation administrators see a GitLab webhook source that keeps
+  failing, is silent although it used to send, or loses events to a budget, once per source and cause, until the cause is
+  gone. `GET /attention` has a new section `webhooks`. Migration 0092.
+
+- **Agents can wait for GitLab pipelines and merge requests (ADR-0129).** `spaceman_wait_for` has the kinds
+  `gitlab_pipeline` (by commit, merge request or pipeline ID) and `gitlab_merge_request` (merged, closed, approved, new
+  commits). A success counts although the subscription drops it, a retried pipeline does not answer with its old result,
+  and equal projects of two webhook sources stay apart. Migration 0091. Untried against a live GitLab.
+
 - **The web UI manages GitLab webhooks (ADR-0129).** Installation administrators add sources under Events → GitLab webhooks,
   with the setup steps for GitLab, the secret shown once, the reasons of refused requests, rotation, mode change, grants and
   recent events. A space sees the sources it may use and subscribes to them; a subscription shows what waits or expired,
@@ -36,9 +52,33 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - **Filter the inbox by correlation ID.** `GET /spaces/{space_id}/inbox` takes `correlation_id` (exact match, at most
   256 bytes, an empty value is no filter) and `spaceman inbox list` takes `--correlation-id`. It combines with status
   and paging and narrows the counts too; a token with `inbox:read_own` searches only the items it filed.
+- **Groundwork for read-only inquiries (security-relevant, ADR-0130).** Runs can have the kind `inquiry`, which nothing
+  but central starts. Such a run may use six tools and nothing else, takes no messages, input or terminal takeover, and its
+  transcript, recording and terminal open only in a web session with the new permission `inquiry:review` (operators and
+  admins). Nothing else resumes its conversation or instance. No new role can be named `inquiry`; a role that has the name
+  keeps working. Central's migration 0089 rebuilds the table of runs and is forward-only. It runs before central serves
+  and copies every run: about a second at the size most installations have, and in tests with 100,000 runs 12 seconds on a
+  normally loaded machine and 127 seconds on a heavily loaded one. It needs free disk space for a copy of the table, and
+  central refuses to start the migration, with nothing changed, when there is too little. **Before you roll back:**
+  central also applies 0090, 0095 and 0096 and each node's journal applies 0013, all forward-only. An older central refuses a database
+  at 96 and an older agent does not start on a journal at 13, also when only the node is rolled back. Restore the
+  snapshot written before the upgrade: central's `pre-migrate-*.db`, and the agent's in
+  `<data_dir>/journal/backups/` ([Upgrade and rollback](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/upgrade.md)). Nodes have the locked launch such
+  runs need (node protocol 1.22): Claude Code 2.1.317 or 2.1.358 without built-in tools, with fixed settings, its own
+  folders and an exact environment. They also have the tools with which such a run lists, reads and searches a space's
+  allowed repositories: at one commit, fetched before its program starts, within the level and the denied paths, with
+  likely secrets masked and every read recorded by central first. None of it was tried with a real account.
+- **Central can run read-only inquiries, which nobody can ask yet (security-relevant, ADR-0130).** It starts them, limits
+  them, takes only answers without images, HTML and unlisted links, holds an answer that shows a likely secret, address,
+  internal name or path, and blocks an account whose organisation has settings of its own. There is no API or page for
+  it: nobody can ask, turn inquiries on or confirm the account they need. The role name `inquiry` can't be given an
+  account pool any more, unless the space has such a role. Migration 0095 adds a table, three columns and indexes.
 
 ### Changed
 
+- **Migration 0088 prepares central's database for read-only inquiries from outside (ADR-0130, planned).** It adds
+  tables only; no API, page or agent uses them yet, and like every migration it can't be undone without restoring the
+  snapshot taken before it.
 - **Central has an endpoint for GitLab webhooks (ADR-0129, security-relevant).**
   `POST /webhooks/gitlab/<id>` on the main host answers 404 unless the ID is an enabled webhook source's and the request
   verifies. The Mini App host always answers 404. New setting `webhooks.public_base_url` (environment
@@ -56,6 +96,52 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **A node agent reconnects when its connection to central dies silently.** After a cut network or a vanished proxy the
+  agent counted itself as connected until TCP gave up, about 15 minutes, while the lease guard ended its runs after
+  about three. It now pings a quiet connection and dials again when nothing has arrived for 60 seconds. Upgrade the node
+  agents; every central answers the pings, and there is no migration or protocol change.
+- **Runs of a node that never comes back after a central stop no longer stay "running".** When central stopped or
+  crashed without recording a node's disconnect, its runs kept their last state until the stale-run sweep ended them, and
+  for good where it can't. They are now marked unknown when the node has not connected within
+  `nodes.offline_event_grace` of central's start, as after a disconnect. Upgrade central.
+- **A central that lost recording data while nodes stayed connected** (restored from a backup) was not sent it again.
+  After a reconnect the node agent now asks central what it holds of each recording, one at a time and before a running
+  run's new output goes out, and re-ships what is missing from its local copy. Where central does not answer within
+  10 seconds the output goes anyway, and a loss can then stay unnoticed. Central answers for an ended run without
+  opening its recording or holding up other nodes. Upgrade central and the node agents.
+- **The run-ended message of a run with more than one task** named only one of them. It now names each with its status.
+- **A node revoked or disabled while it was connecting.** The connection was accepted and served until the periodic
+  credential check, showing as connected in `spaceman_node_connected`. It is now refused as it registers.
+- **An account failure on a node that is draining.** When the failure was reported before the drain parked the run,
+  control was told the run "stays idle" and to relaunch it; it is now told that the run comes back by itself.
+- **The input hold after a node agent restart.** Messages now arrive soon after the hold ends: central no longer counts
+  its refusals as failed deliveries. When the hold ends because the screen could not be read, the run's audit trail says
+  so. If the agent can't list its runs at start, each is still held until its screen was read. Upgrade central and the
+  node agents.
+- **Control keeps its conversation through outages during a long turn.** A conversation that was resumed twice without
+  finishing a turn started afresh, also when the resumed runs were only cut off with their node. Resumes that ended as
+  lost, by an agent restart, by a planned restart or by the lease guard no longer count towards that bound; the restart
+  budgets still bound them, and kills still count.
+- **Runs ended by a space's lease guard say so.** When a node stalls and the space's lease runs out, its lease guard ends
+  the runs while the node agent lives on; they showed as "exited" with no explanation and the node logged nothing. The
+  agent now logs a warning with the space and the guard's reason, and each run has the end reason `lease_expired` and an
+  error saying why, which control's message carries. Upgrade the node agents; no protocol change.
+- **Stopping or restarting the runner host's unit reaches a herdr-core that runs outside it.** systemd could send the
+  unit's SIGTERM to the runner host's own `hc server stop` as well, so a core started by hand, and its programs, stayed
+  running. The runner host now runs the command again. Upgrade `spaceman-agent` on the node; the unit files are
+  unchanged, and the new code takes effect when the runner host next starts (restarting it ends every run, so drain
+  first). That first restart is still carried out by the old process, so it can still miss a core outside the unit.
+- **A mistyped `workflows` entry of a wait shows.** The wait's row and timeout message name the finished runs of the
+  commit that match no entry, and a bare file name such as `ci.yml` is refused.
+- **Inbox reads stay fast at many items.** A list or count filtered by correlation ID, and a token's own-item counts, no
+  longer read the whole space (at 50,000 items: from about 350 ms to under 1 ms, and from about 390 ms to 50 ms).
+  Migration 0094. `spaceman_inbox_list` also takes `correlation_id`.
+- **An event the inbox refuses is quarantined at once.** A Pulse event that could never become an item, such as one
+  whose rendered body is over the inbox's limit, was redelivered again and again and stored another copy of its payload
+  each time.
+- **A subscription moved to another template stays on it.** Publishing the first template no longer moves a subscription
+  that follows the latest version back. Migration 0093 corrects stored rows; one already moved back looks right and has to
+  be moved again by hand.
 - **Control is no longer told "run ended" for a run that SpaceMan already carries on.** A run parked and resumed quickly
   (a usage limit with another account, an agent or planned restart, a node drain) could be announced as ended beside the
   message naming its new run. Upgrade the central server.

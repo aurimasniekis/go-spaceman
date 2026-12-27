@@ -67,8 +67,13 @@ UPDATE nodes SET offline_reported_at = sqlc.arg(now) WHERE id = sqlc.arg(id) AND
 UPDATE nodes SET offline_reported_at = NULL WHERE id = ? AND offline_reported_at IS NOT NULL;
 
 -- Enrolled nodes not yet reported offline: the candidates for a report after a central start (ADR-0108).
--- name: ListNodesUnreportedOffline :many
-SELECT id FROM nodes WHERE state = 'active' AND offline_reported_at IS NULL ORDER BY id;
+-- The nodes central waits for from its start: active ones not yet reported offline (ADR-0108), and any with a run it
+-- still counts as running on them.
+-- name: ListNodesAwaitedAtStart :many
+SELECT id FROM nodes
+WHERE (state = 'active' AND offline_reported_at IS NULL)
+  OR EXISTS (SELECT 1 FROM runs r WHERE r.node_id = nodes.id AND r.observed IN ('pending', 'starting', 'running', 'stopping'))
+ORDER BY id;
 
 -- name: InsertNodeEnrollment :exec
 INSERT INTO node_enrollments (mac, node_id, hint, expires_at, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?);
@@ -187,6 +192,16 @@ UPDATE runs SET harness_version = sqlc.arg(harness_version), harness_requested =
 WHERE id = sqlc.arg(id) AND generation = sqlc.arg(generation)
   AND (harness_version != sqlc.arg(harness_version) OR harness_requested != sqlc.arg(harness_requested) OR harness_fallback != sqlc.arg(harness_fallback));
 
+-- A node that has not connected since central started (MarkNodeRunsUnknown, for the runs that existed then).
+-- name: MarkAbsentNodeRunsUnknown :execrows
+UPDATE runs SET observed = 'unknown', version = version + 1, updated_at = sqlc.arg(now)
+WHERE node_id = sqlc.arg(node_id) AND observed IN ('pending', 'starting', 'running', 'stopping') AND created_at <= sqlc.arg(started);
+
+-- name: SetRunInquirySettings :execrows
+-- The first settings check of an inquiry run stays.
+UPDATE runs SET inquiry_settings = sqlc.arg(inquiry_settings), version = version + 1, updated_at = sqlc.arg(now)
+WHERE id = sqlc.arg(id) AND generation = sqlc.arg(generation) AND kind = 'inquiry' AND inquiry_settings = '';
+
 -- name: MarkNodeRunsUnknown :execrows
 UPDATE runs SET observed = 'unknown', version = version + 1, updated_at = sqlc.arg(now)
 WHERE node_id = sqlc.arg(node_id) AND observed IN ('pending', 'starting', 'running', 'stopping');
@@ -240,8 +255,15 @@ SELECT launch_json FROM runs WHERE space_id = ? AND instance_id = ? AND session_
 -- name: ListResumesSinceTurn :many
 SELECT r.* FROM runs r WHERE r.space_id = sqlc.arg(space_id) AND r.instance_id = sqlc.arg(instance_id) AND r.session_id = sqlc.arg(session_id)
   AND r.turn = 0 AND coalesce(json_extract(r.manifest_json, '$.session.resumed'), 0) = 1
-  AND NOT EXISTS (SELECT 1 FROM runs t WHERE t.space_id = r.space_id AND t.instance_id = r.instance_id AND t.session_id = r.session_id
-    AND t.turn > 0 AND (t.created_at > r.created_at OR t.created_at = r.created_at AND t.id > r.id));
+  AND ((r.created_at, r.id) > (SELECT t.created_at, t.id FROM runs t WHERE t.space_id = sqlc.arg(space_id) AND t.instance_id = sqlc.arg(instance_id)
+    AND t.session_id = sqlc.arg(session_id) AND t.turn > 0 ORDER BY t.created_at DESC, t.id DESC LIMIT 1)) IS NOT 0;
+
+-- Whether an inquiry run of any space has this instance or session: nothing else may continue it (ADR-0130). Two look-ups,
+-- each in its own index, so that it reads no other inquiry run.
+-- name: InquiryRunHas :one
+SELECT CAST(EXISTS (SELECT 1 FROM runs WHERE kind = 'inquiry' AND instance_id = CAST(sqlc.arg(instance_id) AS TEXT) COLLATE NOCASE)
+  OR (CAST(sqlc.arg(session_id) AS TEXT) <> ''
+    AND EXISTS (SELECT 1 FROM runs WHERE kind = 'inquiry' AND session_id = CAST(sqlc.arg(session_id) AS TEXT) COLLATE NOCASE)) AS INTEGER) AS found;
 
 -- name: GetLatestControlRun :one
 SELECT * FROM runs WHERE space_id = ? AND kind = 'control' ORDER BY created_at DESC, id DESC LIMIT 1;
