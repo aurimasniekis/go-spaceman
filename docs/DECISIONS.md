@@ -10967,6 +10967,22 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
       The key's digest stays on the row, so a key never creates a second inquiry. **The request's digest is removed with
       the text**, because it would confirm a guess of a short question: until then another body under the same key is a
       conflict, and afterwards the same key returns the old inquiry, without its text, whatever the body says.
+- **Answers as built (INQ-7):**
+  - `inquiry_get` gives the question between marks that are new every time, so the text can't write its own end, after the
+    level, the public labels, the allowed link hosts and the operator's text for outsiders.
+  - **What the model is told before a result is recorded**, so that it can try again: an answer that is empty or too long,
+    or has an image, HTML, a control character or a link that is not `https` to a listed host; a number that is no read of
+    this run with a path; a decline reason that is not on the list. All of these are about form. After it is recorded the
+    model hears "recorded" only, and a later result changes nothing.
+  - The form is checked as the Markdown parser reads the answer and again as plain text outside the code it finds, since
+    whoever shows the answer may read Markdown differently. Code is no HTML and no link; the scan looks at it all the same.
+  - An answer without a cited read is taken. **Evidence cites the current run's reads only**, at most 50.
+  - The scan looks at the text as it is, normalised, and as it reads once Markdown marks and HTML entities are gone. It
+    knows the names of every node, space and repository of the installation, with the owners and the private host in a
+    repository's URL. A name counts however its words are joined (`my-app`, `my_app`, `MyApp`), and one inside a longer
+    public name does not. **A name that is an ordinary word holds every answer with that word** until an administrator
+    lists it as public. The commit IDs of the evidence don't hold an answer in its text either: the asker gets them.
+  - It holds too much in places: `time.Local` in Go code looks like an internal host, `/users/{id}` like a local path.
 - **Launch as built (INQ-5):** the accepted accounts are those with a setup token (`claude_oauth_token`), as the
   contract asks and as a subscription is stored; an API key account is refused. What the lock can't take
   refuses the launch, and what a profile, role or space adds (settings, hooks, skills, folders, a worktree) is dropped.

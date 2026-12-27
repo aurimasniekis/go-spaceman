@@ -72,19 +72,21 @@ func (l *launcher) wasStopped(runID string) bool {
 }
 
 type fx struct {
-	t      *testing.T
-	ctx    context.Context
-	dir    string
-	clk    *clock.Fake
-	s      *store.Store
-	aw     *audit.Writer
-	kek    keyring.KeyWrapper
-	svc    *inquiries.Service
-	run    launcher
-	hold   bool
-	scan   func(context.Context) (bool, string, error)
-	closed []string
-	gate   error
+	t    *testing.T
+	ctx  context.Context
+	dir  string
+	clk  *clock.Fake
+	s    *store.Store
+	aw   *audit.Writer
+	kek  keyring.KeyWrapper
+	svc  *inquiries.Service
+	run  launcher
+	hold bool
+	scan func(context.Context) (bool, string, error)
+	// scanWith is the whole scan, when set.
+	scanWith func(ctx context.Context, spaceID, answer string, evidence []inquiries.Evidence) (bool, string, error)
+	closed   []string
+	gate     error
 	// refuses is an account the gate refuses.
 	refuses string
 	// scanTimeout is the scan's, from the next open on.
@@ -123,7 +125,10 @@ func (f *fx) open() {
 			}
 			return f.gate
 		},
-		Scan: func(ctx context.Context, _, _ string, _ []inquiries.Evidence) (bool, string, error) {
+		Scan: func(ctx context.Context, spaceID, answer string, evidence []inquiries.Evidence) (bool, string, error) {
+			if f.scanWith != nil {
+				return f.scanWith(ctx, spaceID, answer, evidence)
+			}
 			if f.scan != nil {
 				return f.scan(ctx)
 			}

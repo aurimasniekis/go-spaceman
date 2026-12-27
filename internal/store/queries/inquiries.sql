@@ -157,6 +157,19 @@ SELECT * FROM inquiry_revisions WHERE inquiry_id = ? ORDER BY repository_id;
 SELECT CAST(coalesce(max(seq), 0) AS INTEGER) AS last_seq, CAST(coalesce(sum(bytes), 0) AS INTEGER) AS bytes
 FROM inquiry_reads WHERE inquiry_id = ?;
 
+-- name: GetInquiryRunRead :one
+SELECT * FROM inquiry_reads WHERE inquiry_id = ? AND run_id = ? AND seq = ?;
+
+-- name: MarkInquiryReadCited :exec
+UPDATE inquiry_reads SET cited = 1 WHERE inquiry_id = ? AND seq = ?;
+
+-- name: ListInquiryScanNames :many
+-- Every real name the scan of an answer looks for: nodes, spaces and repositories of the installation, a repository with its URL.
+SELECT name, '' AS url FROM nodes
+UNION SELECT name, '' FROM spaces
+UNION SELECT slug, '' FROM spaces
+UNION SELECT name, url FROM space_repositories;
+
 -- name: InsertInquiryRead :exec
 INSERT INTO inquiry_reads (inquiry_id, seq, run_id, kind, repository_id, path, commit_id, blob_id, line_from, line_to, bytes, created_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);

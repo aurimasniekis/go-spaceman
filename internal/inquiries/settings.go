@@ -79,6 +79,8 @@ func DefaultSettings(spaceID string) Settings {
 		Repositories: []Repository{}, DeniedPaths: []string{}, PublicNames: []string{}, LinkHosts: []string{}}
 }
 
+var linkHost = regexp.MustCompile(`^(?i)(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*$`)
+
 var publicLabel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
 
 const (
@@ -134,6 +136,12 @@ func (s *Settings) validate() error {
 	list("denied_paths", s.DeniedPaths)
 	list("public_names", s.PublicNames)
 	list("link_hosts", s.LinkHosts)
+	for _, h := range s.LinkHosts {
+		if !linkHost.MatchString(h) {
+			v.Add("link_hosts", "an entry is a host name such as docs.example.com, without a scheme, port or path")
+			break
+		}
+	}
 	paths := func(field string, l []string) {
 		for _, e := range l {
 			if err := pathpolicy.ValidEntry(e); err != nil {

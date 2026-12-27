@@ -272,7 +272,7 @@ missing fails closed:
 | INQ-4 | Run kind `inquiry`, closed by default, its transcript, recording, terminal and dreams included (hard) | SM-INQ-004, SM-INQ-005, SM-INQ-015, SM-INQ-019 | implemented |
 | INQ-5 | Locked launch on the node and the log check (hard) | SM-INQ-006, SM-INQ-007, SM-INQ-009, SM-INQ-019 | implemented and tested (simulated: fake runner, stub programs); nothing checked with a real account (K-20) |
 | INQ-6 | Repository read tools, path policy, masking on the node and read records (hard) | SM-INQ-010…014 | implemented and tested (simulated): the tools on the node, fetched and pinned by the locked launch, and the records in central; central doesn't answer the node and starts no inquiry until INQ-8 |
-| INQ-7 | Question, answer and decline tools, scanner | SM-INQ-008, SM-INQ-012…014, SM-INQ-016 | todo |
+| INQ-7 | Question, answer and decline tools, scanner | SM-INQ-008, SM-INQ-012…014, SM-INQ-016 | implemented and tested (simulated) |
 | INQ-8 | Scheduler, limits, account, recovery, the gate | SM-INQ-008, SM-INQ-009, SM-INQ-017, SM-INQ-018, SM-INQ-021, SM-INQ-024 | todo |
 | INQ-9 | Public API and permissions | SM-INQ-001, SM-INQ-002, SM-INQ-016, SM-INQ-023 | todo |
 | INQ-10 | Review by a person: the operation, the human action and the review view of the inquiry page | SM-INQ-015, SM-INQ-023 | todo |

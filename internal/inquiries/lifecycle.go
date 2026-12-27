@@ -314,6 +314,29 @@ func (svc *Service) Record(ctx context.Context, ref Ref, res Result) error {
 	if err := res.validate(); err != nil {
 		return err
 	}
+	return svc.s.W().TxNamed(ctx, "inquiries.record", func(tx *store.Tx) error {
+		r, err := current(ctx, tx, ref)
+		if err != nil {
+			return err
+		}
+		return recordTx(ctx, tx, r, res)
+	})
+}
+
+// recordTx keeps a valid result of r's current run.
+func recordTx(ctx context.Context, tx *store.Tx, r db.Inquiry, res Result) error {
+	if r.ResultKind != "" {
+		return nil
+	}
+	if n, err := tx.Q.CountFetchedInquiryRun(ctx, db.CountFetchedInquiryRunParams{RunID: r.RunID, InquiryID: r.ID}); err != nil {
+		return err
+	} else if n == 0 {
+		return apperr.Wrap(apperr.CodePrecondition, ErrNotFetched, "call inquiry_get first")
+	}
+	if res.Decline != "" {
+		r.ResultKind, r.ResultDecline = "decline", res.Decline
+		return save(ctx, tx, &r)
+	}
 	if res.Evidence == nil {
 		res.Evidence = []Evidence{}
 	}
@@ -321,26 +344,8 @@ func (svc *Service) Record(ctx context.Context, ref Ref, res Result) error {
 	if err != nil {
 		return err
 	}
-	return svc.s.W().TxNamed(ctx, "inquiries.record", func(tx *store.Tx) error {
-		r, err := current(ctx, tx, ref)
-		if err != nil {
-			return err
-		}
-		if r.ResultKind != "" {
-			return nil
-		}
-		if n, err := tx.Q.CountFetchedInquiryRun(ctx, db.CountFetchedInquiryRunParams{RunID: ref.RunID, InquiryID: ref.InquiryID}); err != nil {
-			return err
-		} else if n == 0 {
-			return apperr.Wrap(apperr.CodePrecondition, ErrNotFetched, "call inquiry_get first")
-		}
-		if res.Decline != "" {
-			r.ResultKind, r.ResultDecline = "decline", res.Decline
-		} else {
-			r.ResultKind, r.Answer, r.EvidenceJson = "answer", res.Answer, string(ev)
-		}
-		return save(ctx, tx, &r)
-	})
+	r.ResultKind, r.Answer, r.EvidenceJson = "answer", res.Answer, string(ev)
+	return save(ctx, tx, &r)
 }
 
 // Finish applies how a run ended. A recorded result counts only with Completed: it is declined, released, or held for

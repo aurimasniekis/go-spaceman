@@ -385,6 +385,37 @@ func (q *Queries) GetInquiryByRun(ctx context.Context, runID string) (Inquiry, e
 	return i, err
 }
 
+const getInquiryRunRead = `-- name: GetInquiryRunRead :one
+SELECT inquiry_id, seq, run_id, kind, repository_id, path, commit_id, blob_id, line_from, line_to, bytes, cited, created_at FROM inquiry_reads WHERE inquiry_id = ? AND run_id = ? AND seq = ?
+`
+
+type GetInquiryRunReadParams struct {
+	InquiryID string
+	RunID     string
+	Seq       int64
+}
+
+func (q *Queries) GetInquiryRunRead(ctx context.Context, arg GetInquiryRunReadParams) (InquiryRead, error) {
+	row := q.db.QueryRowContext(ctx, getInquiryRunRead, arg.InquiryID, arg.RunID, arg.Seq)
+	var i InquiryRead
+	err := row.Scan(
+		&i.InquiryID,
+		&i.Seq,
+		&i.RunID,
+		&i.Kind,
+		&i.RepositoryID,
+		&i.Path,
+		&i.CommitID,
+		&i.BlobID,
+		&i.LineFrom,
+		&i.LineTo,
+		&i.Bytes,
+		&i.Cited,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const getInquirySettings = `-- name: GetInquirySettings :one
 
 SELECT space_id, enabled, max_level, review_mode, running_max, unfinished_max, held_max, held_token_max, hourly_token_max, daily_max, run_minutes, open_minutes, review_hours, reads_max, read_bytes_max, daily_tokens_max, extra_text, denied_paths_json, public_names_json, link_hosts_json, model, version, updated_at, updated_by FROM inquiry_settings WHERE space_id = ?
@@ -694,6 +725,42 @@ func (q *Queries) ListInquiryRevisions(ctx context.Context, inquiryID string) ([
 	return items, nil
 }
 
+const listInquiryScanNames = `-- name: ListInquiryScanNames :many
+SELECT name, '' AS url FROM nodes
+UNION SELECT name, '' FROM spaces
+UNION SELECT slug, '' FROM spaces
+UNION SELECT name, url FROM space_repositories
+`
+
+type ListInquiryScanNamesRow struct {
+	Name string
+	Url  string
+}
+
+// Every real name the scan of an answer looks for: nodes, spaces and repositories of the installation, a repository with its URL.
+func (q *Queries) ListInquiryScanNames(ctx context.Context) ([]ListInquiryScanNamesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listInquiryScanNames)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListInquiryScanNamesRow{}
+	for rows.Next() {
+		var i ListInquiryScanNamesRow
+		if err := rows.Scan(&i.Name, &i.Url); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listNotCurrentInquiryRuns = `-- name: ListNotCurrentInquiryRuns :many
 SELECT r.run_id FROM inquiry_runs r JOIN inquiries i ON i.id = r.inquiry_id
 WHERE i.state <> 'running' OR i.run_id <> r.run_id ORDER BY r.run_id
@@ -926,6 +993,20 @@ func (q *Queries) ListPurgeableInquiries(ctx context.Context, arg ListPurgeableI
 		return nil, err
 	}
 	return items, nil
+}
+
+const markInquiryReadCited = `-- name: MarkInquiryReadCited :exec
+UPDATE inquiry_reads SET cited = 1 WHERE inquiry_id = ? AND seq = ?
+`
+
+type MarkInquiryReadCitedParams struct {
+	InquiryID string
+	Seq       int64
+}
+
+func (q *Queries) MarkInquiryReadCited(ctx context.Context, arg MarkInquiryReadCitedParams) error {
+	_, err := q.db.ExecContext(ctx, markInquiryReadCited, arg.InquiryID, arg.Seq)
+	return err
 }
 
 const markInquiryRunFetched = `-- name: MarkInquiryRunFetched :exec
