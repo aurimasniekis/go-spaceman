@@ -92,21 +92,43 @@ func TestLimitParserClaude2_1_332(t *testing.T) {
 // A StopFailure with error rate_limit whose transcript the scan reads but finds no limit record it recognises (here: a newer
 // Claude Code that renamed apiError) is logged as a warning, so a drift of the format does not stop detection silently.
 // A recognised record opens the limit and logs nothing. When the scan did not read the transcript (none yet, or it cannot
-// be read) there is no format to blame: nothing is logged. The warning carries no transcript text.
+// be read) there is no format to blame: nothing is logged. The warning carries no transcript text. It waits for a second
+// look: a record written after the first scan opens the limit and logs nothing, a run that ended meanwhile still warns.
 func TestStopFailureRateLimitWithoutRecordWarns(t *testing.T) {
-	old := limitSettle
-	limitSettle = time.Hour // only the hook's scan runs
-	t.Cleanup(func() { limitSettle = old })
+	old, oldDelay := limitSettle, limitDriftDelay
+	limitSettle = time.Hour // only the hook's scans run
+	limitDriftDelay = 500 * time.Millisecond
+	t.Cleanup(func() { limitSettle, limitDriftDelay = old, oldDelay })
+	renamed := func(t *testing.T, transcript string, at time.Time) {
+		rec := strings.Replace(rt.LimitRecord(proto.LimitFiveHour, at.Add(time.Hour), at), `"apiError":`, `"apiErrorCode":`, 1)
+		if err := rt.AppendTranscript(transcript, rt.TypedRecord(at), rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	typed := func(t *testing.T, transcript string, at time.Time) {
+		if err := rt.AppendTranscript(transcript, rt.TypedRecord(at)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, c := range []struct {
 		name string
 		// write fills the run's transcript; nil leaves no transcript file.
-		write     func(t *testing.T, transcript string, at time.Time)
+		write func(t *testing.T, transcript string, at time.Time)
+		// meanwhile runs between the first scan and the second look.
+		meanwhile func(t *testing.T, a *Agent, transcript string, at time.Time)
 		wantWarn  bool
 		wantLimit bool
 	}{
-		{"renamed field", func(t *testing.T, transcript string, at time.Time) {
-			rec := strings.Replace(rt.LimitRecord(proto.LimitFiveHour, at.Add(time.Hour), at), `"apiError":`, `"apiErrorCode":`, 1)
-			if err := rt.AppendTranscript(transcript, rt.TypedRecord(at), rec); err != nil {
+		{"renamed field", renamed, nil, true, false},
+		{"record written after the scan", typed, func(t *testing.T, _ *Agent, transcript string, at time.Time) {
+			if err := rt.AppendTranscript(transcript, rt.LimitRecord(proto.LimitFiveHour, at.Add(time.Hour), at)); err != nil {
+				t.Fatal(err)
+			}
+		}, false, true},
+		{"run ended meanwhile", renamed, func(t *testing.T, a *Agent, _ string, _ time.Time) {
+			row := getRun(t, a, "run_drift")
+			row.State = proto.RunExited
+			if err := a.j.updateRun(context.Background(), row); err != nil {
 				t.Fatal(err)
 			}
 		}, true, false},
@@ -115,8 +137,8 @@ func TestStopFailureRateLimitWithoutRecordWarns(t *testing.T) {
 			if err := rt.AppendTranscript(transcript, rt.TypedRecord(at), rec); err != nil {
 				t.Fatal(err)
 			}
-		}, false, true},
-		{"no transcript yet", nil, false, false},
+		}, nil, false, true},
+		{"no transcript yet", nil, nil, false, false},
 		{"unopenable transcript", func(t *testing.T, transcript string, at time.Time) {
 			// Stat succeeds but open fails: a scan error. Root opens anything, so the case needs another user.
 			if os.Geteuid() == 0 {
@@ -125,7 +147,7 @@ func TestStopFailureRateLimitWithoutRecordWarns(t *testing.T) {
 			if err := os.WriteFile(transcript, nil, 0o000); err != nil {
 				t.Fatal(err)
 			}
-		}, false, false},
+		}, nil, false, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			logs := &syncBuffer{}
@@ -137,10 +159,19 @@ func TestStopFailureRateLimitWithoutRecordWarns(t *testing.T) {
 			if err := os.MkdirAll(filepath.Dir(transcript), 0o700); err != nil {
 				t.Fatal(err)
 			}
+			at := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
 			if c.write != nil {
-				c.write(t, transcript, time.Now().UTC().Add(-time.Minute).Truncate(time.Second))
+				c.write(t, transcript, at)
 			}
 			a.stopFailureIntake(context.Background(), bridgeRequest{Run: runID, Tool: ToolHookStopFailure, Args: json.RawMessage(`{"error":"rate_limit"}`)})
+			if c.meanwhile != nil {
+				waitFor(t, "the first scan", func() bool { return getRun(t, a, runID).Limit.Offset > 0 })
+				if strings.Contains(logs.String(), "no recognised usage-limit record") {
+					t.Fatal("warned before the second look")
+				}
+				c.meanwhile(t, a, transcript, at)
+			}
+			time.Sleep(3 * limitDriftDelay) // past the second look
 			a.drain(10 * time.Second)
 			out := logs.String()
 			warned := strings.Contains(out, "no recognised usage-limit record")
