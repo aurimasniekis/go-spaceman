@@ -65,6 +65,19 @@ func TestCLIAgainstCentral(t *testing.T) {
 		t.Fatalf("idempotent create %v %v", sp, again)
 	}
 	e.code(t, ExitConflict, "space", "create", "payments", "--node", "n1")
+
+	// Worker slots: the node's counts and the spaces, and a reservation (ADR-0131).
+	e.ok(t, "node", "set-capacity", "n1", "4")
+	e.code(t, ExitUsage, "node", "reserve-slots", "n1", "payments", "many")
+	if out := e.ok(t, "node", "reserve-slots", "n1", "payments", "2"); !strings.Contains(out, "Spaces:") || !strings.Contains(out, "payments") {
+		t.Fatalf("reserve-slots %s", out)
+	}
+	if n := e.obj(t, "node", "slots", "n1"); n["reserved"].(float64) != 2 || len(items(t, n, "spaces")) != 1 {
+		t.Fatalf("slots %v", n)
+	}
+	if out := e.ok(t, "node", "reserve-slots", "n1", "payments", "0"); strings.Contains(out, "Spaces:") {
+		t.Fatalf("removed reservation %s", out)
+	}
 	upd := e.obj(t, "space", "update", "payments", "--goals", "Ship payouts")
 	if str(upd, "goals") != "Ship payouts" || str(upd, "name") != "Payments" {
 		t.Fatalf("update kept other fields? %v", upd)
