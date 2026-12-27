@@ -20,6 +20,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - A worktree or repository folder keeps its owning run however old it is. In a space with many runs (more than 1000 for the worktree list, 500 for the Repositories page), older ones showed as made by hand. Finished worktrees of those runs now count as SpaceMan's own: where `worktree_retention_days` is set, the next daily passes can remove them, and the clean-up message counts them as finished. The node's checks before a removal are unchanged.
 - The web UI's run history no longer stops at the newest 200 runs without saying so.
 - The node agent no longer warns that a transcript holds no usage-limit record when Claude Code writes the record shortly after its hook: it looks again after 30 seconds.
+- A usage limit hit by a resumed session is no longer stored on the run before it, when the session was resumed while the node agent still looked at that run's transcript. Central then also held the earlier run's account, which can be another one.
+- A recording central refused (while it ran on a wrong backup) is shipped again once the right database lists the run, instead of being deleted with the run after `journal_retention` without having reached it.
+- The Repositories page shows each repository's own run for a worktree folder; two repositories with a branch of the same name both showed the newer run.
+- The worktree list and the Repositories page no longer read the launch data of every run of a space to find who owns a folder: with 20,000 runs of 16 KiB launch data, a worktree list spent 1.3 s on it, now about 2 ms. Central applies migration 0102 (an index), which is forward-only.
 - A node agent started after a space was purged now deletes that space's old runs after `journal_retention`. Before, their journal rows and recordings stayed until the agent had connected a second time.
 
 ## [0.1.34] - 2026-12-27
