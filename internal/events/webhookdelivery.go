@@ -27,7 +27,7 @@ import (
 
 const (
 	// webhookSlots bounds the events handled at once over all subscriptions, because each holds a body of up to 1 MiB.
-	webhookSlots = 8
+	webhookSlots = 4
 	// webhookPause is how long a worker waits when its subscription is over its ingestion rate or the database fails.
 	webhookPause = 5 * time.Second
 	// webhookSweepExpiry bounds the targets one round of the manager expires.
@@ -307,6 +307,14 @@ func (w *webhookWorker) trouble(msg, eventID string, err error) {
 	w.m.log.Warn(msg, slog.String("subscription", w.subID), slog.String("event_id", eventID), obs.Err(err))
 }
 
+// recovered clears the error the subscription's state shows, if it shows one.
+func (w *webhookWorker) recovered() {
+	if w.troubled {
+		w.troubled = false
+		w.m.svc.setState(w.subID, "running", "")
+	}
+}
+
 // next takes the oldest event that is due and handles it. An error is the database's: nothing was recorded.
 func (w *webhookWorker) next() (pause, error) {
 	svc := w.m.svc
@@ -371,10 +379,7 @@ func (w *webhookWorker) handle(eventID string) error {
 				return err
 			}
 		}
-		if w.troubled {
-			w.troubled = false
-			svc.setState(w.subID, "running", "")
-		}
+		w.recovered()
 		return nil
 	case errors.As(err, &refused):
 		if refused == errWebhookDamaged {
@@ -386,6 +391,14 @@ func (w *webhookWorker) handle(eventID string) error {
 		})
 	case ctx.Err() != nil:
 		return nil //nolint:nilerr // cut off by a halt, not failed: the next worker handles it again
+	}
+	// A failure can follow the commit that ended the target, such as of reading the new item back. Nothing is retried then.
+	if _, gerr := svc.s.R().GetWaitingWebhookEvent(ctx, db.GetWaitingWebhookEventParams{DeliveryID: eventID, SubscriptionID: w.subID}); errors.Is(gerr, sql.ErrNoRows) {
+		w.m.log.Warn("webhook event failed after it was settled", slog.String("subscription", w.subID), slog.String("event_id", eventID), obs.Err(err))
+		w.recovered()
+		return nil
+	} else if gerr != nil {
+		return gerr
 	}
 	delay := webhookBackoff[min(int(row.Attempts), len(webhookBackoff)-1)]
 	w.trouble("webhook event not delivered; it is retried", eventID, err)

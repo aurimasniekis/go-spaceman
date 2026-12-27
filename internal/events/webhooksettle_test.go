@@ -3,11 +3,14 @@ package events
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/aurimasniekis/go-spaceman/internal/attachments"
 	"github.com/aurimasniekis/go-spaceman/internal/changefeed"
 	"github.com/aurimasniekis/go-spaceman/internal/events/template"
 	"github.com/aurimasniekis/go-spaceman/internal/eventwaits"
@@ -59,14 +62,25 @@ func TestWebhookDeliveryIsOneTransaction(t *testing.T) {
 	f.wantTotals()
 }
 
-// The item, its delivery and the end of the target are made together or not at all.
+// The item, its delivery and the end of the target are made together or not at all, also on the second try, without the
+// payload, when the space has no room for it.
 func TestWebhookDeliveryFailureUndoesTheItem(t *testing.T) {
-	for name, on := range map[string]string{"the history": "INSERT ON event_deliveries", "the target": "UPDATE OF state ON webhook_delivery_targets"} {
+	for name, c := range map[string]struct {
+		on        string
+		overQuota bool
+	}{
+		"the history":                      {on: "INSERT ON event_deliveries"},
+		"the target":                       {on: "UPDATE OF state ON webhook_delivery_targets"},
+		"the history, without the payload": {on: "INSERT ON event_deliveries", overQuota: true},
+	} {
 		t.Run(name, func(t *testing.T) {
 			f := newWebhookFx(t)
 			src := f.source("own", "spc_a")
 			a := f.mustSub("spc_a", "a", src)
-			f.exec("CREATE TRIGGER t_fail BEFORE " + on + " BEGIN SELECT RAISE(ABORT, 'broken'); END")
+			if c.overQuota {
+				f.onWrite(attachments.Options{QuotaBytes: 1}, func() {})
+			}
+			f.exec("CREATE TRIGGER t_fail BEFORE " + c.on + " BEGIN SELECT RAISE(ABORT, 'broken'); END")
 			f.accept(src, headerID("m1"), gitlabEvent(t, src, "team/app", 1, "hello"))
 			stop := f.deliver()
 			f.failedOnce(a)
@@ -101,14 +115,26 @@ func (w *failingOnce) Observe(ctx context.Context, o eventwaits.Observation) err
 	return w.Service.Observe(ctx, o)
 }
 
+// cannotTell is an observer that cannot tell whether a delivery concerns it.
+type cannotTell struct{ WaitObserver }
+
 // While an event wait is to hear of an event, its target ends only after the wait has, so a failure or a stop in between
-// has the event handled again.
+// has the event handled again. An observer that cannot tell is always still to hear of it.
 func TestWebhookTargetWaitsForTheEventWait(t *testing.T) {
+	for name, observer := range map[string]func(WaitObserver) WaitObserver{
+		"an observer that can tell": func(w WaitObserver) WaitObserver { return w },
+		"an observer that cannot":   func(w WaitObserver) WaitObserver { return cannotTell{w} },
+	} {
+		t.Run(name, func(t *testing.T) { testWebhookTargetWaits(t, observer) })
+	}
+}
+
+func testWebhookTargetWaits(t *testing.T, observer func(WaitObserver) WaitObserver) {
 	f := newWebhookFx(t)
 	x := &waitsFx{delivered: map[string]int{}}
 	ew := eventwaits.New(f.s, eventwaits.Options{Audit: f.svc.audit, Changes: changefeed.New(nil),
 		Deliver: func(_ context.Context, _ *store.Tx, w *eventwaits.Wait) (string, error) { return "msg_" + w.ID, nil }})
-	f.svc.o.Waits = &failingOnce{Service: ew}
+	f.svc.o.Waits = observer(&failingOnce{Service: ew})
 	x.waitFx = &waitFx{fx: f, ew: ew}
 	src := f.source("own", "spc_a")
 	a := f.mustSub("spc_a", "a", src)
@@ -133,4 +159,39 @@ func TestWebhookTargetWaitsForTheEventWait(t *testing.T) {
 		t.Fatalf("history %v", o)
 	}
 	f.wantTotals()
+}
+
+// A failure after the commit that ended the target, here of reading the new item back, leaves nothing to retry, so the
+// subscription's state shows no error, also not one of an earlier attempt.
+func TestWebhookFailureAfterTheTargetEnded(t *testing.T) {
+	var f *fx
+	var unreadable atomic.Bool
+	f = newWebhookFx(t, func(o *store.Options) {
+		guard := o.TxObserver
+		o.TxObserver = func(name string, d time.Duration, err error) {
+			guard(name, d, err)
+			if name == "inbox.create" && err == nil && unreadable.CompareAndSwap(true, false) {
+				f.exec("ALTER TABLE attachment_refs RENAME TO attachment_refs_gone")
+			}
+		}
+	})
+	var logged syncBuffer
+	f.svc.o.Log = slog.New(slog.NewTextHandler(&logged, nil))
+	src := f.source("own", "spc_a")
+	a := f.mustSub("spc_a", "a", src)
+	f.exec("CREATE TRIGGER t_fail BEFORE INSERT ON event_deliveries BEGIN SELECT RAISE(ABORT, 'broken'); END")
+	f.accept(src, headerID("m1"), gitlabEvent(t, src, "team/app", 1, "hello"))
+	f.deliver()
+	f.failedOnce(a)
+	eventually(t, "the error shown", func() bool { _, last := f.state(a); return last == webhookFailedState })
+	unreadable.Store(true)
+	f.exec("DROP TRIGGER t_fail")
+	f.exec("UPDATE webhook_delivery_targets SET next_attempt_at = 1")
+	f.svc.webhookWakers.wake(a.ID)
+	f.settled(a)
+	eventually(t, "the error cleared", func() bool { _, last := f.state(a); return last == "" })
+	if out := logged.String(); !strings.Contains(out, "failed after it was settled") {
+		t.Fatalf("log: %s", out)
+	}
+	f.wantTargets("m1", "a:done")
 }
