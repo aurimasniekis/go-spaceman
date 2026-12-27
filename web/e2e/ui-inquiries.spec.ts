@@ -64,7 +64,7 @@ test('inquiries: set a space up and review a held answer', async ({ page }) => {
       created_at: new Date().toISOString(), expires_at: new Date(Date.now() + 86_400_000).toISOString() },
     question: hostile, context: hostile, answer: hostile, findings: hostile,
     evidence: [{ kind: 'file', reference: `web:${'deep/'.repeat(30)}README.md#L1-L2`, revision: 'a'.repeat(40) }],
-    user_id: 'usr_01abcdefghjkmnpqrstvwxyz00', token_id: 'tok_01abcdefghjkmnpqrstvwxyz00', text_removed: false,
+    user_id: 'usr_01abcdefghjkmnpqrstvwxyz00', token_id: 'tok_00000000000000000000000000', text_removed: false,
   }
   await page.route('**/api/v1/spaces/*/inquiries/inq_e2e/review', (route) =>
     route.fulfill({ json: route.request().method() === 'POST' ? { ...held, inquiry: { ...held.inquiry, state: 'declined', decline_reason: 'not_released' } } : held }))
