@@ -6,41 +6,21 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+## [0.1.33] - 2026-12-27
+
+This release keeps control's conversation when it ends in its first turn, stops a relocation that would leave a nested Git
+repository behind, reduces the folders that only a dream still holds to their transcripts, opens attached images in a
+viewer, and hardens the Markdown and Mermaid rendering and the node's Git calls around submodules. **Upgrade central and
+the node agents, central first:** the relocation, submodule, folder and worktree changes need the upgraded agents. There
+is no database migration, neither in central nor in the node agent's journal, and no new node protocol minor (still 21,
+as in v0.1.32). The steps, and what changes for repositories with submodules, are in
+[Upgrade and rollback](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/upgrade.md#version-notes-v0133).
+
 ### Added
 
 - **Attached images open large.** Clicking an image, in an attachment list or in a text, opens it in a viewer: fitted to
   the window or at actual size with scrolling, with previous and next, **Open in new tab** and **Download**. Until now
-  only downloading it showed it at full size. In the Telegram Mini App the viewer has no **Open in new tab**.
-
-### Security
-
-- Hardening of the Markdown sanitizer: a narrower set of allowed HTML elements and attributes in rendered bodies.
-- Hardening of the Markdown sanitizer, continued: a rendered body keeps only the classes and data attributes the renderer
-  itself writes (for footnotes, code blocks, tables, diagrams and heading links). The `dialog` and `label` elements and
-  the `download` attribute are not allowed.
-- Hardening of the Markdown sanitizer, continued: a rendered body keeps IDs, keyboard focus and visually hidden text only
-  where the renderer itself writes them. Popover and `name` attributes are not allowed. A heading and a footnote no
-  longer share an ID, and a link to a footnote with a non-ASCII label scrolls to its note.
-- Hardening of Mermaid diagrams: labels keep their text formatting and inline colors, without images or media, and styles
-  refer only to the diagram itself. A diagram with image shapes, actor icons from an address or, anywhere in its text or
-  configuration, a CSS function that takes an address (such as `url(` written directly before its bracket) shows its
-  source and the reason instead. Styles are plain CSS: values with colors, calculations, transforms, gradients and simple
-  effects, without escapes or comments. Blocks, groups, subgraphs, loops and composite states nest up to 10 levels. Diagrams
-  can't set the label sanitizer, the C4 element colors or the Sankey link color from their own configuration.
-- Limits for Mermaid diagrams, continued: a block diagram holds up to 200 blocks and spaces, a packet diagram up to 512
-  rows, and a gantt chart with excluded dates makes at most 36,500 days be stepped through (its date format is at most 64
-  characters). Event modeling diagrams with HTML tags in their data (any `<`) aren't drawn. A diagram over a limit shows
-  its source and the reason. A sequence actor's link may again have a
-  title such as "color".
-- **Hardening of the node's Git calls around submodules (security-relevant).** The node no longer runs Git inside a
-  submodule: not for a status or a comparison, and not for a checkout, reset or restore. It therefore can't say what a
-  checked out submodule holds, and treats that as unknown, never as clean. A worktree that has one (or a submodule
-  folder with files, or a submodule's repository still kept in its Git folder) is not removed (`untracked`), and a
-  repository or worktree like that shows the reason in the repository report and blocks a relocation. So does a worktree
-  whose folder is gone or taken by something else while git still keeps its submodule's repository; there the way on is to
-  move the kept `modules` folder out of the space, which deletes nothing; where the worktree's folder is still there, the
-  reason says to copy the submodules' files first, because git can't read them in that folder afterwards. A repository whose
-  submodules were never checked out works as before. The reason says how to go on; see "Submodules" in the repositories guide. Upgrade the node agent.
+  only downloading it showed it at full size. In the Telegram Mini App the viewer has no **Open in new tab**. Comes with central; reload open browser tabs.
 
 ### Changed
 
@@ -55,8 +35,6 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
-- A node connection that ended while central was still setting it up could stay listed as connected until the node
-  connected again or central restarted: the node's disconnect was not recorded and its runs were not marked unknown.
 - **A control that ends in its first turn keeps its conversation (ADR-0056).** The supervisor's restart, the watchdog's restart and
   auto-start began anew unless the last run had finished a turn. They now resume a control that had started working. If
   the resumed run ends without starting to work, or a session was resumed twice without finishing a turn, control starts in a
@@ -81,12 +59,41 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   on no branch and needed ignored files, and, when a folder holds more files than SpaceMan looks through, the limit. A
   worktree folder in the space that no repository lists is no longer said to belong to a repository outside it. The advice to
   run `git worktree repair` is now given only while every other worktree of the repository is at its folder, because git
-  can otherwise take over another repository's worktree. Upgrade the central server and the node agent.
+  can otherwise take over another repository's worktree. The report and the dialog also no longer say that nothing would be lost: they say, before anything moves, that ignored
+  files and Git repositories inside ignored folders are not checked and not carried. Upgrade the central server and the node
+  agent.
   [Relocation](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/relocation.md).
 - **Relocation restores a worktree inside its repository's folder.** With a worktree in a folder of the repository that is
   not ignored, preparing the destination failed with "the folder already exists". Upgrade the node agent.
-- **The relocation report no longer says that nothing would be lost.** The report and the dialog now say, before anything
-  moves, that ignored files and Git repositories inside ignored folders are not checked and not carried.
+- A node connection that ended while central was still setting it up could stay listed as connected until the node
+  connected again or central restarted: the node's disconnect was not recorded and its runs were not marked unknown. Works with central
+  upgraded alone.
+- **A heading and a footnote in a rendered text no longer share an ID**, and a link to a footnote with a non-ASCII label
+  scrolls to its note. Works with central upgraded alone.
+
+### Security
+
+- **Hardening of the node's Git calls around submodules (security-relevant).** The node no longer runs Git inside a
+  submodule: not for a status or a comparison, and not for a checkout, reset or restore. It therefore can't say what a
+  checked out submodule holds, and treats that as unknown, never as clean. A worktree that has one (or a submodule
+  folder with files, or a submodule's repository still kept in its Git folder) is not removed (`untracked`), and a
+  repository or worktree like that shows the reason in the repository report and blocks a relocation. So does a worktree
+  whose folder is gone or taken by something else while git still keeps its submodule's repository; there the way on is to
+  move the kept `modules` folder out of the space, which deletes nothing; where the worktree's folder is still there, the
+  reason says to copy the submodules' files first, because git can't read them in that folder afterwards. A repository whose
+  submodules were never checked out works as before. The reason says how to go on; see "Submodules" in the repositories guide. Upgrade the node agent.
+- Hardening of the Markdown sanitizer: a rendered body keeps a narrower set of HTML elements and attributes. Classes, data
+  attributes, IDs, keyboard focus and visually hidden text are kept only where the renderer itself writes them (for
+  footnotes, code blocks, tables, diagrams and heading links). The `dialog` and `label` elements, the `download` and
+  `name` attributes and popover attributes are not allowed. Comes with central.
+- Hardening of Mermaid diagrams: labels keep their text formatting and inline colors, without images or media, and styles
+  are plain CSS that refers only to the diagram itself. Image shapes, actor icons from an address and CSS functions that
+  take an address are not supported. Blocks, groups, subgraphs, loops and composite states nest up to 10 levels, a block
+  diagram holds up to 200 blocks and spaces, a packet diagram up to 512 rows, and a gantt chart with excluded dates makes
+  at most 36,500 days be stepped through (its date format is at most 64 characters). Event modeling diagrams with HTML tags
+  in their data (any `<`) aren't drawn. Diagrams can't set the label sanitizer, the C4 element colors or the Sankey link
+  color from their own configuration. A diagram that isn't allowed or is over a limit shows its source and the reason.
+  Comes with central.
 
 ## [0.1.32] - 2026-12-25
 
@@ -3690,7 +3697,8 @@ First release candidate (pre-release; not production-ready, see docs/RELEASE_REA
 - Product contract (`docs/GOAL.md`), architectural decisions, execution plan, requirement traceability matrix and verified dependency
   contracts for herdr-core, Pulse, go-pulse-github, Porch, Hallpass, Claude Code and Codex.
 
-[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.32...HEAD
+[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.33...HEAD
+[0.1.33]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.32...v0.1.33
 [0.1.32]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.31...v0.1.32
 [0.1.31]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.30...v0.1.31
 [0.1.30]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.29...v0.1.30
