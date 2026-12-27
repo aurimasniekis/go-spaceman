@@ -117,7 +117,8 @@ func TestAutoModeSetupWizardIsNotAnswered(t *testing.T) {
 			s += fmt.Sprintf(" %s%d. %s\n", mark, i+1, o)
 		}
 		s += "\n Enter to confirm · Esc to cancel\n"
-		if r := Classify(s, claude("2.1.358")); r.Kind != Unknown || len(r.Keys) != 0 || r.Answer != "" {
+		// The wizard is no registry entry's: the onboarding prompt's entry must not take it for its own.
+		if r := Classify(s, claude("2.1.358")); r.Kind != Unknown || r.ID != UnknownID || len(r.Keys) != 0 || r.Answer != "" {
 			t.Fatalf("%v: got kind %d id %q keys %v answer %q", options, r.Kind, r.ID, r.Keys, r.Answer)
 		}
 	}

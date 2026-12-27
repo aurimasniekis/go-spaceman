@@ -103,6 +103,8 @@ type dialogWatch struct {
 	unread bool
 	// failed counts the reads of an unread run's screen that failed.
 	failed int
+	// adopted is set once the run is known: launched by this process, or found running at its start.
+	adopted bool
 }
 
 // firstRead is what a check made of a run's screen, for a run not read since the agent started.
@@ -118,6 +120,10 @@ const (
 type dialogs struct {
 	mu   sync.Mutex
 	runs map[string]*dialogWatch
+	// unlisted is set when the start could not read the live runs: each is then adopted when safe input is first sent
+	// to it (dialogAdoptUnlisted). ctx is the agent's, for the reads that arms (mu).
+	unlisted bool
+	ctx      context.Context
 	// pending is the ordered queue of run.dialog messages not yet sent (mu).
 	pending []proto.RunDialog
 	// reports are the runs whose report waits to be sent (mu): a flag and a clear change what a report says (blocked on
@@ -177,7 +183,7 @@ func (a *Agent) saveDialogLaunch(runID, kind, version string, dirs []string, bui
 	a.dlg.mu.Lock()
 	w := a.dlg.watchLocked(runID)
 	w.secrets, w.secretsKnown = keep, true
-	w.unread = false // launched by this process: not a program it found running
+	w.unread, w.adopted = false, true // launched by this process: not a program it found running
 	a.dlg.mu.Unlock()
 	return writeJSONFile(filepath.Join(a.runDir(runID), dialogContextFile), l)
 }
@@ -220,29 +226,59 @@ func (a *Agent) dialogRestore(ctx context.Context) {
 	if _, ok := a.o.Runner.(runner.Screen); !ok {
 		return
 	}
-	runs, err := a.j.runs(ctx, true)
+	a.dlg.mu.Lock()
+	a.dlg.ctx = ctx
+	a.dlg.mu.Unlock()
+	list := a.j.runs
+	if a.dialogList != nil {
+		list = a.dialogList
+	}
+	runs, err := list(ctx, true)
 	if err != nil {
 		a.log.Warn("dialog watch: read the live runs", obs.Err(err))
+		a.dlg.mu.Lock()
+		a.dlg.unlisted = true
+		a.dlg.mu.Unlock()
 		return
 	}
 	for _, row := range runs {
 		if row.Kind == proto.KindInquiry {
 			continue
 		}
-		open, flagged := a.loadOpenDialog(row)
-		a.dlg.mu.Lock()
-		w := a.dlg.watchLocked(row.RunID)
-		w.unread = true
-		if flagged {
-			w.blocked = &open
-		}
-		// A recorder attached by the start's reconcile may have armed a timer that ends with that recorder.
-		if w.timer != nil {
-			w.timer.Stop()
-			w.timer = nil
-		}
-		a.dialogArmLocked(ctx, row.RunID, w, dialogQuiet)
-		a.dlg.mu.Unlock()
+		a.dialogAdopt(row)
+	}
+}
+
+// dialogAdopt takes over the watch of a run found running: it restores a saved flag, holds safe input until the screen
+// is read and arms that read.
+func (a *Agent) dialogAdopt(row runRow) {
+	open, flagged := a.loadOpenDialog(row)
+	a.dlg.mu.Lock()
+	defer a.dlg.mu.Unlock()
+	w := a.dlg.watchLocked(row.RunID)
+	w.unread, w.adopted = true, true
+	if flagged {
+		w.blocked = &open
+	}
+	// A recorder attached by the start's reconcile may have armed a timer that ends with that recorder.
+	if w.timer != nil {
+		w.timer.Stop()
+		w.timer = nil
+	}
+	a.dialogArmLocked(a.dlg.ctx, row.RunID, w, dialogQuiet)
+}
+
+// dialogAdoptUnlisted adopts a live run that the start could not list, before its first safe input.
+func (a *Agent) dialogAdoptUnlisted(row runRow) {
+	if _, ok := a.o.Runner.(runner.Screen); !ok || row.Kind == proto.KindInquiry {
+		return
+	}
+	a.dlg.mu.Lock()
+	w := a.dlg.runs[row.RunID]
+	adopt := a.dlg.unlisted && (w == nil || !w.adopted)
+	a.dlg.mu.Unlock()
+	if adopt {
+		a.dialogAdopt(row)
 	}
 }
 
@@ -255,33 +291,46 @@ func (a *Agent) dialogUnread(runID string) bool {
 }
 
 // dialogFirstRead settles a check of a run not read since the agent started: the hold of its safe input ends, or the
-// screen is read again after dialogQuiet. Called under the run's dialog lock.
+// screen is read again after dialogQuiet. When failed reads end the hold, central is told: nobody has seen that screen.
+// Called under the run's dialog lock.
 func (a *Agent) dialogFirstRead(ctx context.Context, runID string, got firstRead) {
 	if ctx.Err() != nil {
 		return
 	}
+	if a.dialogSettleFirstRead(ctx, runID, got) {
+		if row, err := a.j.getRun(ctx, runID); err == nil {
+			a.dialogQueue(proto.RunDialog{ID: ids.New(ids.Dialog), RunID: runID, SpaceID: row.SpaceID, Generation: row.Generation,
+				Outcome: proto.DialogCleared, Dialog: dialog.UnknownID, Signal: proto.DialogSignalUnreadable, DetectedAt: a.now().UTC()})
+		}
+	}
+}
+
+// dialogSettleFirstRead is dialogFirstRead's change of the watch. It reports whether failed reads ended a hold with no
+// flag, so safe input can now reach the program.
+func (a *Agent) dialogSettleFirstRead(ctx context.Context, runID string, got firstRead) (gaveUp bool) {
 	a.dlg.mu.Lock()
 	defer a.dlg.mu.Unlock()
 	w := a.dlg.runs[runID]
 	if w == nil || !w.unread {
-		return
+		return false
 	}
 	if got == firstReadFailed {
 		w.failed++
 		if w.failed >= dialogFirstReadTries {
 			a.log.Warn("dialog watch: the screen of a run found at start cannot be read; its input is no longer held",
 				slog.String(obs.FieldRunID, runID))
-			got = firstReadDone
+			got, gaveUp = firstReadDone, w.blocked == nil
 		}
 	}
 	if got == firstReadDone {
 		w.unread = false
 		if w.blocked != nil {
-			return // the flag's re-reads go on
+			return gaveUp // the flag's re-reads go on
 		}
 	}
 	// After the first read too: output that arrived during it did not re-arm the timer.
 	a.dialogArmLocked(ctx, runID, w, dialogQuiet)
+	return gaveUp
 }
 
 // dialogArmLocked (re)arms a run's timer to read its screen after delay (a.dlg.mu held).

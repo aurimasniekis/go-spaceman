@@ -28,7 +28,8 @@ import (
 //     recovery's, so the pair stays consistent across a central restart.
 //   - Central restart. The first deadline round after a start waits for every enrolled (active) node not yet reported,
 //     as if it had disconnected at the start: one that does not connect within the grace is reported once. A node
-//     reported before the restart is not reported again, and its next connection publishes the recovery.
+//     reported before the restart is not reported again, and its next connection publishes the recovery. A node that does
+//     not connect within that grace also has its runs marked unknown (SM-NODE-005), whether or not it is reported.
 //   - Timing. There are no timers of the hub's own: the waits are one deadline of central's deadline loop
 //     (NextNodeOffline and NodeOfflineDue), driven by Options.Clock. Hub.Shutdown drops the waits, a report never starts
 //     after it, and a report in progress is connection work Shutdown waits for.
@@ -146,10 +147,10 @@ func (svc *Service) NodeOfflineDue(ctx context.Context) (int, error) {
 	return n, errors.Join(errs...)
 }
 
-// primeNodeOffline starts a wait for every enrolled node not yet reported that has had no connection in this process
-// (central's start).
+// primeNodeOffline starts a wait for every node central waits for from its start (ListNodesAwaitedAtStart) that has had
+// no connection in this process.
 func (svc *Service) primeNodeOffline(ctx context.Context) error {
-	ids, err := svc.s.R().ListNodesUnreportedOffline(ctx)
+	ids, err := svc.s.R().ListNodesAwaitedAtStart(ctx)
 	if err != nil {
 		return err
 	}
@@ -171,7 +172,8 @@ func (svc *Service) primeNodeOffline(ctx context.Context) error {
 
 // reportNodeOffline publishes fleet.node.disconnected for a node whose wait w ended, unless a newer connection began
 // since, the node is no longer active or it was already reported. It reports whether it published. The wait is
-// dropped once decided either way.
+// dropped once decided either way. A wait from central's start also marks the node's runs unknown, as the end of a
+// connection does: central may have stopped without recording that end, and the node may never come back.
 func (svc *Service) reportNodeOffline(ctx context.Context, nodeID string, w *offlineWait) (bool, error) {
 	h := svc.hub
 	published := false
@@ -184,6 +186,13 @@ func (svc *Service) reportNodeOffline(ctx context.Context, nodeID string, w *off
 		h.mu.Unlock()
 		if !current {
 			return nil
+		}
+		if w.seq == 0 {
+			// Only the runs from before the start: one launched since waits for the node like any other.
+			if _, err := tx.Q.MarkAbsentNodeRunsUnknown(ctx, db.MarkAbsentNodeRunsUnknownParams{Now: tx.NowMicros(), NodeID: nodeID,
+				Started: h.started.UnixMicro()}); err != nil {
+				return err
+			}
 		}
 		node, err := tx.Q.GetNode(ctx, nodeID)
 		if errors.Is(err, sql.ErrNoRows) {

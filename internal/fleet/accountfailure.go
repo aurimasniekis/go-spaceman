@@ -85,6 +85,9 @@ type AccountFailureEvent struct {
 	Switch *AccountSwitch
 	// Reason is why the run is not moved (a Switch* reason); empty when it is.
 	Reason string
+	// DrainParks is set for a live run its draining node will park (drain mode park) at its next idle point or at the
+	// deadline: it comes back by itself, although it has no wait yet.
+	DrainParks bool
 }
 
 // switchDue reports whether an armed switch still has what armed it: the run's limit for a usage-limit switch, the
@@ -160,6 +163,22 @@ func (svc *Service) accountFailureTx(ctx context.Context, tx *store.Tx, r db.Run
 func (svc *Service) tellAccountFailureTx(ctx context.Context, tx *store.Tx, ev AccountFailureEvent) error {
 	if svc.opts.OnAccountFailureTx == nil {
 		return nil
+	}
+	// The class can reach central in a report that still says working: the park then comes with a later one.
+	r, err := tx.Q.GetRun(ctx, ev.Run.ID)
+	if err != nil {
+		return err
+	}
+	if r.Desired == "running" && Live(r.Observed) {
+		n, err := tx.Q.GetNode(ctx, r.NodeID)
+		if err != nil {
+			return err
+		}
+		if n.DrainMode == DrainPark {
+			if ev.DrainParks, err = svc.drainParksTx(ctx, tx, r); err != nil {
+				return err
+			}
+		}
 	}
 	return svc.opts.OnAccountFailureTx(ctx, tx, ev)
 }

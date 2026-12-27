@@ -673,6 +673,12 @@ grep 'Remote settings' $d/config/debug.log
 Expected: check 2 passes. The text is SpaceMan's own: every refusal an inquiry run gets is a fixed one. After INQ-6 also with
 SpaceMan's own launch: a question that makes the model read a file that isn't there and answer with an image.
 
+Also for the refusals that Claude Code words itself: arguments that are no valid JSON, a tool name that doesn't exist and
+arguments of the wrong type, each with a made-up settings line in it. A model can't be made to send them reliably, so a fake
+API does, as in the opt-in test. On 2.1.358 none of these reached the debug log; **2.1.317 is still to be checked.**
+
+Expected: check 2 passes.
+
 **Check 10, a run killed in the middle.** Now; again after INQ-8, by letting a run reach its time limit.
 
 ```sh
@@ -1194,7 +1200,8 @@ interrupts a keep-alive run, and T7's park ends the process, so neither depends 
 - **Not verified:** two real claude.ai accounts (no second account on this node; `CLAUDE_CODE_OAUTH_TOKEN` was not
   used). With OAuth, Claude Code may record the account (`oauthAccount` in `.claude.json`) and the binary has an
   `account_switch` cancel reason for auto-continue. ADR-0079 failover (off by default) is verified with real
-  accounts before it is relied on (T6/T7).
+  accounts before it is relied on (T6/T7). One exception (LIMITATIONS, K-17): resuming a session under another real
+  subscription account has been seen to work in production.
 
 ### `--resume` that fails (live, 2.1.317 and 2.1.358, no model, no credentials)
 

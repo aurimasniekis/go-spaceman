@@ -226,7 +226,7 @@ func (sv *Supervisor) OnRunEnded(runID string) {
 			if l, _, err := sv.q.List(ctx, r.SpaceID); err == nil {
 				for _, t := range l {
 					if t.AssigneeRun == r.ID {
-						task = fmt.Sprintf(" Its task %s (%s) is %s.", t.ID, t.Title, t.Status)
+						task += fmt.Sprintf(" Its task %s (%s) is %s.", t.ID, t.Title, t.Status)
 					}
 				}
 			}
@@ -292,7 +292,11 @@ func (sv *Supervisor) recover(ctx context.Context, r *fleet.Run) {
 		}
 		return
 	}
-	sv.relaunch(ctx, r, c, crashRestartReason)
+	why := crashRestartReason
+	if r.EndReason == fleet.EndLeaseExpired {
+		why = leaseRestartReason
+	}
+	sv.relaunch(ctx, r, c, why)
 }
 
 // restartStalled starts control again after the watchdog stopped it (ADR-0099), the way recovery does. The restart
