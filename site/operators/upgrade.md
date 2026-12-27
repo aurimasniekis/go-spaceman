@@ -70,8 +70,11 @@ Upgrade central first, then the node agents, with a sealed backup taken first ([
   not reported as clean: the repository report shows the reason, a worktree is not removed, and a relocation is blocked
   until it is dealt with ([Submodules](/guide/repositories#submodules)). A Git repository nested inside a repository or
   worktree blocks a relocation too ([Relocation](/operators/relocation)).
-- **Folders that only a dream holds are reduced to their transcripts.** An hourly pass deletes or reduces at most 50
-  folders in all, so a large backlog takes days to clear ([Retention](/guide/retention)).
+- **Folders that only a dream holds are reduced to their transcripts.** This starts by itself once a node agent is
+  upgraded, and it can't be undone: what is deleted from a folder is gone. An hourly pass deletes or reduces at most 50
+  folders in all, so a large backlog takes days to clear ([Retention](/guide/retention)). To turn it off, set
+  `instance_retention: 0` in the node agent's configuration before you start the upgraded agent (the first pass runs 10
+  to 20 minutes after the start). That turns off the deletion of ended instances' folders too.
 - **After a rollback of an agent,** a folder named `.reduced-<id>` can be left over from an interrupted reduction. The older
   version ignores it; an upgraded agent finishes deleting it.
 - **Reload open browser tabs** after upgrading central, to get the image viewer and the other changes of the web app.
