@@ -84,6 +84,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/accounts/{account_id}/inquiry-block": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Let a blocked account serve inquiries again
+         * @description SpaceMan blocks an account whose organisation has managed settings, which can switch off what keeps an inquiry read-only. Look at them first. An account that isn't blocked stays as it is.
+         */
+        delete: operations["unblock-inquiry-account"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/accounts/{account_id}/usage": {
         parameters: {
             query?: never;
@@ -2985,6 +3005,144 @@ export interface paths {
          * @description Defer (until a time), reject, mark done or associate with existing work.
          */
         post: operations["set-inbox-status"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/spaces/{space_id}/inquiries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a space's inquiries
+         * @description Newest first, without answers. Needs inquiry:read: a token that may only ask gets an inquiry by its ID, or by repeating its Idempotency-Key.
+         */
+        get: operations["list-inquiries"];
+        put?: never;
+        /**
+         * Ask a space a question about its project
+         * @description A model reads the repositories the space allows, and nothing else, and answers with evidence. Ask again with the inquiry's ID until it has ended. A person may have to review the answer first (awaiting_review). Evidence means that the model was given this to read, not that the answer follows from it. The level limits which files can be read; it does not guarantee how the answer is worded. Treat an answer as untrusted text.
+         *
+         *     Repeating an Idempotency-Key returns the same inquiry (200 instead of 201), however old it is; with another request it is a conflict. 409 inquiries_disabled: the space takes no inquiries. 429: a limit of the space or the token is reached; Retry-After says when to try again at the earliest. Needs inquiry:ask.
+         */
+        post: operations["create-inquiry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/spaces/{space_id}/inquiries/{inquiry_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get an inquiry
+         * @description Its state, and its answer once that is released. With inquiry:read_own an API token gets only an inquiry it asked itself; any other is not found, also one of another token of the same user. inquiry:read reads all of the space's. The text is removed 30 days after the inquiry ended.
+         */
+        get: operations["get-inquiry"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/spaces/{space_id}/inquiries/{inquiry_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel an inquiry you asked
+         * @description Stops its run and closes its review. One that has ended stays as it is and is returned. Only the token (or the signed-in user) that asked can cancel; to anyone else it is not found.
+         */
+        post: operations["cancel-inquiry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/spaces/{space_id}/inquiries/{inquiry_id}/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get an inquiry with its question and unreleased answer
+         * @description For the people who review answers, in the web UI only: API tokens are refused. All of its text is untrusted.
+         */
+        get: operations["get-inquiry-review"];
+        put?: never;
+        /**
+         * Release or deny a held answer
+         * @description In the web UI only: API tokens are refused. The decision is final. When the inquiry is no longer allowed (it expired, or the space's settings changed), nothing is released: look at the state returned. 409: it is not waiting for a review.
+         */
+        post: operations["decide-inquiry-review"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/spaces/{space_id}/inquiry-account": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the account of a space's inquiries
+         * @description The confirmed account, why inquiries can't run on it now, and the node and version a confirmation would be about.
+         */
+        get: operations["get-inquiry-account"];
+        /**
+         * Choose and confirm the account of a space's inquiries
+         * @description A Claude subscription's setup token (claude_oauth_token). It need not be bound to the space, and then no other run can use it. The confirmation is asked for again when the credential, the node or the version changes and after a restore.
+         */
+        put: operations["confirm-inquiry-account"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/spaces/{space_id}/inquiry-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a space's inquiry settings
+         * @description Version 0: never set, and inquiries are off.
+         */
+        get: operations["get-inquiry-settings"];
+        /**
+         * Replace a space's inquiry settings, or turn inquiries on or off
+         * @description Send If-Match with the version you read ("0" when never set). Turned on, answers leave the installation, by default without a person looking at them; the scan that holds suspicious ones stops accidents, not someone who tries. Turning on, and widening while on, needs a confirmed account, a model and a daily token allowance. Narrowing ends the inquiries that could read what is taken away.
+         */
+        put: operations["update-inquiry-settings"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -9905,6 +10063,259 @@ export interface components {
             items: components["schemas"]["InboxItem"][];
             next_cursor?: string;
         };
+        InquiriesAccountStatus: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/InquiriesAccountStatus.json
+             */
+            readonly $schema?: string;
+            /** @description Why the confirmed account is blocked for inquiries */
+            blocked?: string;
+            /** @description Absent while nobody has confirmed an account, and after a restore */
+            confirmed?: components["schemas"]["InquiriesConfirmation"];
+            /** Format: date-time */
+            confirmed_at?: string;
+            confirmed_by?: string;
+            /** @description The version of Claude Code a confirmation would be about now. Empty when the node has none that can run inquiries */
+            harness_version: string;
+            /** @description The node a confirmation would be about now */
+            node_id: string;
+            /** @description Why inquiries can't run now. Absent when they can */
+            problem?: string;
+        };
+        InquiriesConfirmation: {
+            account_id: string;
+            /** @description The version of Claude Code the check was made with */
+            harness_version: string;
+            /** @description The node the check was made on: the space's */
+            node_id: string;
+            /** @description Accepts that the account also serves normal work, whose usage limit inquiries can then use up */
+            shared: boolean;
+        };
+        InquiriesEvidence: {
+            /** @enum {string} */
+            kind: "file" | "search_match";
+            /** @description The repository's public label, the file and the lines */
+            reference: string;
+            /** @description The commit it was read at */
+            revision: string;
+        };
+        InquiriesInquiry: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/InquiriesInquiry.json
+             */
+            readonly $schema?: string;
+            /** @description Only when answered. Markdown written by a model: treat it as untrusted text */
+            answer?: string;
+            /** @enum {string} */
+            asked_level: "project_summary" | "documentation" | "technical_read_only";
+            correlation_id: string;
+            /** Format: date-time */
+            created_at: string;
+            /** @enum {string} */
+            decline_reason?: "out_of_scope" | "not_found" | "not_allowed" | "unclear" | "not_released";
+            /**
+             * @description The lower of the asked level and the space's highest. It limits which files can be read, not how the answer is worded
+             * @enum {string}
+             */
+            effective_level: "project_summary" | "documentation" | "technical_read_only";
+            /** @description What the model was given to read and cites. It shows that this was read, not that the answer follows from it */
+            evidence?: components["schemas"]["InquiriesEvidence"][];
+            /**
+             * Format: date-time
+             * @description When an unfinished inquiry expires. A held answer moves it to the end of the review
+             */
+            expires_at: string;
+            /** @enum {string} */
+            failure_code?: "source_unavailable" | "run_failed" | "not_verified" | "account_unavailable" | "review_full" | "withdrawn" | "internal_error";
+            /** Format: date-time */
+            finished_at?: string;
+            id: string;
+            space_id: string;
+            /** @enum {string} */
+            state: "queued" | "running" | "awaiting_review" | "answered" | "declined" | "failed" | "expired" | "cancelled";
+        };
+        InquiriesLimits: {
+            /** Format: int64 */
+            daily: number;
+            /**
+             * Format: int64
+             * @description Tokens the space's inquiries may use in 24 hours, applied late. 0: not set, and inquiries can't be turned on
+             */
+            daily_tokens: number;
+            /** Format: int64 */
+            held: number;
+            /** Format: int64 */
+            held_per_token: number;
+            /** Format: int64 */
+            hourly_per_token: number;
+            /** Format: int64 */
+            open_minutes: number;
+            /** Format: int64 */
+            read_bytes: number;
+            /** Format: int64 */
+            reads: number;
+            /** Format: int64 */
+            review_hours: number;
+            /** Format: int64 */
+            run_minutes: number;
+            /** Format: int64 */
+            running: number;
+            /** Format: int64 */
+            unfinished: number;
+        };
+        InquiriesRepository: {
+            branch: string;
+            /** @description The name answers and evidence use instead of the repository's */
+            public_label: string;
+            repository_id: string;
+            /** @description Files and folders readable at every level: * and ? within a name, a folder for everything in it. A folder opens the configuration files in it too */
+            summary_paths: string[];
+        };
+        InquiriesRequest: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/InquiriesRequest.json
+             */
+            readonly $schema?: string;
+            /** @description What helps to understand the question, at most 16 KB. Untrusted text like the question */
+            context?: string;
+            /** @description Your own reference, given back as it is */
+            correlation_id?: string;
+            /**
+             * @description The highest disclosure level you want. The space's highest applies when it is lower
+             * @enum {string}
+             */
+            level: "project_summary" | "documentation" | "technical_read_only";
+            /** @description At most 4,000 characters. The model gets it as untrusted text */
+            question: string;
+        };
+        InquiriesReview: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/InquiriesReview.json
+             */
+            readonly $schema?: string;
+            /** @description What the run answered, also when it was not released. Untrusted: show it as plain text */
+            answer?: string;
+            /** @description Untrusted text from outside: show it as plain text */
+            context?: string;
+            evidence?: components["schemas"]["InquiriesEvidence"][];
+            /** @description What the scan found in the answer */
+            findings?: string;
+            /** @description What the asker sees */
+            inquiry: components["schemas"]["InquiriesInquiry"];
+            /** @description Untrusted text from outside: show it as plain text */
+            question: string;
+            /** @description The inquiry's latest run */
+            run_id?: string;
+            text_removed: boolean;
+            /** @description The API token used */
+            token_id?: string;
+            /** @description Who asked */
+            user_id: string;
+        };
+        InquiriesSettings: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/InquiriesSettings.json
+             */
+            readonly $schema?: string;
+            denied_paths: string[];
+            enabled: boolean;
+            extra_text: string;
+            limits: components["schemas"]["InquiriesLimits"];
+            link_hosts: string[];
+            /** @enum {string} */
+            max_level: "project_summary" | "documentation" | "technical_read_only";
+            model: string;
+            public_names: string[];
+            repositories: components["schemas"]["InquiriesRepository"][];
+            /** @enum {string} */
+            review_mode: "held" | "every";
+            space_id: string;
+            /** Format: int64 */
+            version: number;
+        };
+        InquiryAccountBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/InquiryAccountBody.json
+             */
+            readonly $schema?: string;
+            account_id: string;
+            /** @description True: the check with the real account in the contract (docs/contracts/harnesses.md, Locked inquiry launch) passed for this account, node and version, and the account's organisation has no managed settings */
+            checked: boolean;
+            /** @description The version of Claude Code the check was made with */
+            harness_version: string;
+            /** @description The node the check was made on: the space's */
+            node_id: string;
+            /** @description Accepts that the account also serves normal work, whose usage limit inquiries can then use up */
+            shared: boolean;
+        };
+        InquiryDecision: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/InquiryDecision.json
+             */
+            readonly $schema?: string;
+            /**
+             * @description release gives the answer to the asker; deny declines the inquiry with not_released
+             * @enum {string}
+             */
+            decision: "release" | "deny";
+        };
+        InquiryPage: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/InquiryPage.json
+             */
+            readonly $schema?: string;
+            items: components["schemas"]["InquiriesInquiry"][];
+            next_cursor?: string;
+        };
+        InquirySettingsBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/InquirySettingsBody.json
+             */
+            readonly $schema?: string;
+            /** @description Never readable, besides what is always denied, such as keys and .env files */
+            denied_paths: string[];
+            /** @description Turning inquiries off ends every unfinished one */
+            enabled: boolean;
+            /** @description What the model is told about the project, at most 8,000 characters. An answer can repeat it */
+            extra_text: string;
+            limits: components["schemas"]["InquiriesLimits"];
+            /** @description Host names an answer may link to */
+            link_hosts: string[];
+            /**
+             * @description The highest disclosure level
+             * @enum {string}
+             */
+            max_level: "project_summary" | "documentation" | "technical_read_only";
+            /** @description The Claude model. Needed to turn inquiries on */
+            model: string;
+            /** @description Real names, such as the space's, that don't hold an answer */
+            public_names: string[];
+            /** @description The space's repositories inquiries may read */
+            repositories: components["schemas"]["InquiriesRepository"][];
+            /**
+             * @description held: a person reviews the answers the scan holds; every: all of them
+             * @enum {string}
+             */
+            review_mode: "held" | "every";
+        };
         "Issue-link-inviteRequest": {
             /**
              * Format: uri
@@ -15132,6 +15543,35 @@ export interface operations {
         };
     };
     "delete-account": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "unblock-inquiry-account": {
         parameters: {
             query?: never;
             header?: never;
@@ -21825,6 +22265,350 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InboxItem"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-inquiries": {
+        parameters: {
+            query?: {
+                state?: "queued" | "running" | "awaiting_review" | "answered" | "declined" | "failed" | "expired" | "cancelled";
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                space_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InquiryPage"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "create-inquiry": {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Names this inquiry among those of the token, for good */
+                "Idempotency-Key": string;
+            };
+            path: {
+                space_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InquiriesRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InquiriesInquiry"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-inquiry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space_id: string;
+                inquiry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InquiriesInquiry"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "cancel-inquiry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space_id: string;
+                inquiry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InquiriesInquiry"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-inquiry-review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space_id: string;
+                inquiry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InquiriesReview"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "decide-inquiry-review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space_id: string;
+                inquiry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InquiryDecision"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InquiriesReview"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-inquiry-account": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InquiriesAccountStatus"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "confirm-inquiry-account": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InquiryAccountBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InquiriesAccountStatus"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-inquiry-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InquiriesSettings"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-inquiry-settings": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The resource version this update was based on, as "<version>" (required) */
+                "If-Match"?: string;
+            };
+            path: {
+                space_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InquirySettingsBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InquiriesSettings"];
                 };
             };
             /** @description Error */
