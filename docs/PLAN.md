@@ -159,16 +159,6 @@ runs, spaces and notifications without fan-out, plus a Mini App on its own cooki
 setting through the API and terraform-provider-spaceman. One PR per WP; central migration 0051 (or the next free
 number) in TG-3a; no agent migration and no protocol change. TG-12a/b/c are in terraform-provider-spaceman.
 
-From the design review of ADR-0130, for the work packages that take them:
-- INQ-3, INQ-12: decide and state whether `correlation_id` and the idempotency key, both outside text, are removed after 30
-  days.
-- INQ-7: links in an answer are `https` only; no `spaceman://` references.
-- INQ-8, INQ-10: end-to-end attack tests: a search oracle, a key read from its second line, an encoded answer, forced
-  holds.
-- INQ-9: say whether an asker can list its inquiries; if so, its own only, without text after 30 days.
-- INQ-12: the operator page says that backups keep inquiry text beyond 30 days, and that the scan stops accidents, not
-  someone who tries.
-
 | WP | Scope | Requirements | Status |
 |---|---|---|---|
 | TG-0 | ADR-0083, SM-TG-001…014, `docs/contracts/telegram.md` (Bot API 10.4), TRACEABILITY rows, the "no chat notifications" statements | SM-TG-001…014 (design) | implemented (docs) |
@@ -195,17 +185,40 @@ From the design review of ADR-0130, for the work packages that take them:
 | TG-14 | Docs, site, screenshots, LIMITATIONS/SECURITY, threat model; real verification (gated on deployment items and a test bot) | SM-TG-001…014 | todo |
 
 ### INQ — Read-only inquiries from outside (operator answers 2026-12-27; ADR-0130)
-One pull request per WP; central migrations from 0088. INQ-3 and INQ-4 can run side by side, then INQ-5, INQ-6 and INQ-9,
+One pull request per WP; INQ-4 gets the central migration numbers from 0088 on. The inquiry-related node protocol version
+is raised once, by INQ-5; INQ-6 builds on it. INQ-3 and INQ-4 can run side by side, then INQ-5, INQ-6 and INQ-9,
 then INQ-7, then INQ-8 and INQ-10, then INQ-11 and INQ-12. INQ-4 and INQ-8 both change `internal/fleet` and don't overlap.
 The switch is not offered in a release before INQ-10 has merged, and not turned on before the gate (K-20). INQ-13 is in
 terraform-provider-spaceman.
+
+From the design review of ADR-0130, for the work packages that take them:
+- INQ-3, INQ-12: decide and state whether `correlation_id` and the idempotency key, both outside text, are removed after 30
+  days.
+- INQ-4: the transcript, recording (download included) and terminal (live stream included) of an inquiry run open only
+  for a signed-in web session with `inquiry:review`, checked at opening and at the live stream's re-check; never for an
+  API token, an agent, MCP or Telegram (SM-INQ-015). With a test.
+- INQ-4: no dream takes an inquiry run as evidence, decided by run kind on the node, also with transcript roles `*`; the
+  run's configuration folder is not where other instances have theirs (SM-INQ-019). With a test.
+- INQ-6: limit the work of one search (files, bytes, time) and report a search that was cut short; each search masks
+  every readable file, up to 80 times per inquiry.
+- INQ-6: say what a line longer than the 40,000-character result limit gives.
+- INQ-6: say how the operator lists paths (exact, folder, pattern); listing a folder opens the configuration files in it.
+- INQ-7: links in an answer are `https` only; no `spaceman://` references.
+- INQ-7: say which formal errors the model hears before a result is recorded (too long, image, HTML, link host).
+- INQ-7: the scanner reuses INQ-6's secret patterns and writes no second set.
+- INQ-8, INQ-10: end-to-end attack tests: a search oracle, a key read from its second line, an encoded answer, forced
+  holds.
+- INQ-9: say whether an asker can list its inquiries; if so, its own only, without text after 30 days.
+- INQ-9: say which roles hold `inquiry:ask` and `inquiry:read_own`; a scoped token carries only what its role holds.
+- INQ-12: the operator page says that backups keep inquiry text beyond 30 days, and that the scan stops accidents, not
+  someone who tries.
 
 | WP | Scope | Requirements | Status |
 |---|---|---|---|
 | INQ-1 | Prove the tool lock of the launch | SM-INQ-006, SM-INQ-007, SM-INQ-009 | done: probe and contract (real CLI, fake API); nothing checked with a real account |
 | INQ-2 | ADR-0130, SM-INQ-001…024, threats T-78…T-89, TRACEABILITY rows | SM-INQ-001…024 (design) | implemented (docs) |
 | INQ-3 | Data model and inquiry service | SM-INQ-001, SM-INQ-003, SM-INQ-017 | todo |
-| INQ-4 | Run kind `inquiry`, closed by default (hard) | SM-INQ-004, SM-INQ-005 | todo |
+| INQ-4 | Run kind `inquiry`, closed by default, its transcript, recording, terminal and dreams included (hard) | SM-INQ-004, SM-INQ-005, SM-INQ-015, SM-INQ-019 | todo |
 | INQ-5 | Locked launch on the node and the log check (hard) | SM-INQ-006, SM-INQ-007, SM-INQ-009, SM-INQ-019 | todo |
 | INQ-6 | Repository read tools, path policy, masking on the node and read records (hard) | SM-INQ-010…014 | todo |
 | INQ-7 | Question, answer and decline tools, scanner | SM-INQ-008, SM-INQ-012…014, SM-INQ-016 | todo |

@@ -10278,7 +10278,8 @@
      outside every repository and space, and an allowlisted environment. Lowest Claude Code version: **2.1.317**, and a
      version whose lock and log lines aren't confirmed is refused. Interactive mode is not used.
   3. **What counts.** Only a recorded `inquiry_answer` or `inquiry_decline` with a recorded `inquiry_get` in the same
-     run. Text output is never an answer. **The first recorded result is final**, and the model is told only "recorded".
+     run. Text output is never an answer. **The first recorded result of a run is final**, and the model is told only
+     "recorded". After a failed settings fetch the second run records its own.
   4. **Held until the run is over.** Central holds what was recorded until the process has exited and the node has
      checked the run's debug log. It counts only if the log positively says there are no organisation settings. Without
      that check the answer is never released: if the node is gone before it reports, the inquiry ends at its deadline.
@@ -10339,6 +10340,9 @@
      password assignments, long random or encoded strings, IP addresses, host names with an internal suffix (`.local`,
      `.internal`, `.lan`, `.corp`, `.intranet`, `.localdomain`, `.home.arpa`) or a single label in a URL, the real names of
      the repositories and their owners, node and space names, local paths, operating system details and e-mail addresses.
+     **Names the operator made public don't hold an answer:** the public labels, and the names the operator lists as
+     public (the space's name, a repository's name). Every other real name does. When a space is set up, the page warns
+     if its own name isn't listed. The commit ID of an evidence reference is not a "long random string".
      **In doubt means hold:** any match, an error, a timeout or text the scan can't read. The scan is the only automatic
      barrier before an answer leaves. The model and the asker are never told what it found.
   10. **Review.** A held answer, or every answer where the space says so, waits in the state `awaiting_review`, which the
@@ -10346,9 +10350,15 @@
      events, notices and Telegram messages hold no question, answer or scan result. An answer that has not been released
      is shown, and released or denied, only on the inquiry page, by **a person signed in to the web UI** who holds
      `inquiry:review` (the space's operators and administrators): never by an API token, an agent, MCP or Telegram. The
-     run's transcript, recording and terminal hold the answer too and are open to the same people only. The asking
-     token's owner may release it if they hold that role themselves: many installations have only one person, and that
-     person can read the space anyway. Denied is reported as `declined`, without the reviewer's text. Review expires
+     run's transcript, recording and terminal hold the answer too. The transcript, the recording (download included)
+     and the terminal (live stream included) of an inquiry run open only for a person signed in to the web UI who holds
+     `inquiry:review`: never for an API token, an agent, MCP or Telegram (the Mini App included), whatever other
+     permission they hold, `recording:read` and `terminal:watch` too. The check is made at opening and at every
+     re-check of a live stream. **An inquiry run is never evidence for a dream:** the node decides it by the run's
+     kind, whatever roles a dream configuration reads (`*` included), and keeps the run's configuration folder apart
+     from where other instances have theirs.
+     The asking token's owner may release it if they hold that role themselves: many installations have only one
+     person, and that person can read the space anyway. Denied is reported as `declined`, without the reviewer's text. Review expires
      after 72 hours. A space has five places for held answers and an asking token two: an answer that would need a sixth
      or a third is never released and the inquiry fails with `review_full`, and while the places are full new inquiries
      get 429.
@@ -10412,7 +10422,8 @@
   17. **Retention.** After 30 days the text, read records, transcript, recording, configuration folder and harness logs
       are deleted; a row without text stays. Audit and logs hold no text. Backups keep the text as long as they are
       kept, which can be longer than 30 days.
-- **Numbers and order:** central migrations from 0088 (0086 and 0087 belong to the GitLab webhook work). The
+- **Numbers and order:** central migrations from 0088 on go to INQ-4 (0086 and 0087 belong to the GitLab webhook
+  work). The inquiry-related node protocol version is raised once, by INQ-5, and INQ-6 builds on it. The
   `runs` table is rebuilt to accept the new kind, which is forward-only; storing inquiries as `diagnostic` runs with a
   marker was rejected, since every place that forgets the marker would hand them diagnostic tools. A node with an older
   protocol is refused before launch. The work is split as in PLAN.md, INQ.
@@ -10434,6 +10445,9 @@
   - **A subscription that also serves normal work shares the provider's usage limit.** SpaceMan places no hold for
     inquiries, but can't stop them from using up that limit, and then normal runs hit it. Print mode samples no usage
     windows, so SpaceMan can't stop early, and the daily allowance is applied late.
+  - **Agents and people with access to the node's OS user can read an inquiry run's transcript, configuration folder,
+    logs and local recording there until they are deleted.** Every run on a node uses that user (SM-SEC-001), so the
+    access rules of point 10 hold for what central serves, not on the node.
   - An asker can force holds and fill the review places, which stops that token's, or the space's, new inquiries until a
     person decides or the review expires.
   - The organisation-settings check comes after the run. It keeps a result from counting, not a hook or a built-in tool

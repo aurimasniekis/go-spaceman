@@ -625,7 +625,8 @@ Each requirement is a single obligation. Its status lives in `docs/TRACEABILITY.
   confirmed. Anything else is refused before launch.
 - SM-INQ-008 Only a recorded `inquiry_answer` or `inquiry_decline` after a recorded `inquiry_get` of the same run counts,
   and text output is never an answer. The first recorded result is final and the model is told only that it was
-  recorded. Central holds it until the process has exited and SM-INQ-009 has passed, and never releases it without that.
+  recorded; first and final count per run. Central holds it until the process has exited and SM-INQ-009 has passed,
+  and never releases it without that.
 - SM-INQ-009 The account's organisation has no managed settings. A run counts only if its debug log positively says so.
   After a failed or timed-out settings fetch it doesn't count and is tried once more, and three such fetches in a row
   notify the administrator. Applied settings or an unknown settings line block the account for inquiries until an
@@ -643,11 +644,14 @@ Each requirement is a single obligation. Its status lives in `docs/TRACEABILITY.
 - SM-INQ-013 Every inquiry tool result, wrapping included, is at most 40,000 characters.
 - SM-INQ-014 The node masks likely secrets in a whole file before any search, line range or count, and gives no content
   when masking fails. A scan of the answer and its evidence, after Unicode normalisation, holds it on any of the classes
-  in ADR-0130, on an error, a timeout or unreadable text.
+  in ADR-0130, on an error, a timeout or unreadable text. The public labels and the names the operator lists as public
+  don't hold an answer; other real names do.
 - SM-INQ-015 By default a person reviews only held answers, at every level; a space can require review of every answer. An
   unreleased answer is shown and released only on the inquiry page, to a person signed in to the web UI who is an
-  operator or administrator of the space, never to an API token, an agent, MCP or Telegram. The human action holds only
-  the inquiry's ID, and a release checks state, switch, level and account again.
+  operator or administrator of the space, never to an API token, an agent, MCP or Telegram. The transcript, recording
+  (download included) and terminal (live stream included) of an inquiry run open only for such a person, whatever other
+  permission the caller holds. The human action holds only the inquiry's ID, and a release checks state, switch, level
+  and account again.
 - SM-INQ-016 The question is at most 4,000 characters and its context 16 KB, both given to the model as untrusted text. An
   answer is at most 8,000 characters, has no image or HTML, and links only to hosts the space lists.
 - SM-INQ-017 By default: 1 running inquiry per space and 2 per node; 10 unfinished per space; 5 awaiting review per space
@@ -659,15 +663,17 @@ Each requirement is a single obligation. Its status lives in `docs/TRACEABILITY.
   fails them over, parks them or puts a hold on an account for them, and counts their usage against their own daily
   allowance, which must be set before they are turned on, not against the space's budget. An account that also serves
   normal work is shown as such and confirmed; its provider's limit stays shared.
-- SM-INQ-019 Every inquiry has a new instance and conversation, never resumed, with memory off.
+- SM-INQ-019 Every inquiry has a new instance and conversation, never resumed, with memory off. An inquiry run is never
+  evidence for a dream: the node decides it by run kind, whatever transcript roles are configured, `*` included, and
+  the run's configuration folder is not where other instances have theirs.
 - SM-INQ-020 The text of an inquiry (question, context, answer, read records, transcript, recording, configuration folder
   and logs) is deleted after 30 days by default. Audit and logs never hold that text.
 - SM-INQ-021 Inquiries are not turned on anywhere before the check with a real account in
   `docs/contracts/harnesses.md`, "Locked inquiry launch", has passed. SpaceMan records who confirmed it, when, and for
   which node, account and Claude Code version, and asks again when the node, account, credential or version changes.
 - SM-INQ-022 The UI lists and shows a space's inquiries and lets an installation administrator set them up, with a warning
-  that answers leave the installation and that the scan stops accidents, not someone who tries. Outside text is shown as
-  plain text.
+  that answers leave the installation and that the scan stops accidents, not someone who tries. Setting up a space, it
+  warns if the space's own name isn't listed as public. Outside text is shown as plain text.
 - SM-INQ-023 The asker gets only the fields listed in ADR-0130: never a run, attempt, scan result or review ID. A held
   answer is shown to the asker as awaiting review, the same whether the scan or the space's rule held it.
 - SM-INQ-024 A restore from a backup turns inquiries off everywhere, ends every open and held inquiry, closes their reviews

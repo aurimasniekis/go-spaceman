@@ -290,11 +290,11 @@
 | SM-INQ-012 | INQ-6, INQ-7 | todo |  |  | ADR-0130. Not implemented. |
 | SM-INQ-013 | INQ-6, INQ-7 | todo |  |  | ADR-0130. Not implemented. |
 | SM-INQ-014 | INQ-6, INQ-7 | todo |  |  | ADR-0130. Not implemented. Masking is on the node (INQ-6), the scan of answer and evidence in central (INQ-7). |
-| SM-INQ-015 | INQ-10 | todo |  |  | ADR-0130. Not implemented. |
+| SM-INQ-015 | INQ-4, INQ-10 | todo |  |  | ADR-0130. Not implemented. |
 | SM-INQ-016 | INQ-7, INQ-9 | todo |  |  | ADR-0130. Not implemented. |
 | SM-INQ-017 | INQ-3, INQ-8 | todo |  |  | ADR-0130. Not implemented. |
 | SM-INQ-018 | INQ-8 | todo |  |  | ADR-0130. Not implemented. |
-| SM-INQ-019 | INQ-5, INQ-8 | todo |  |  | ADR-0130. Not implemented. |
+| SM-INQ-019 | INQ-4, INQ-5, INQ-8 | todo |  |  | ADR-0130. Not implemented. |
 | SM-INQ-020 | INQ-12 | todo |  |  | ADR-0130. Not implemented. |
 | SM-INQ-021 | INQ-8 | todo |  |  | ADR-0130. The check has not been run (DECISIONS K-20). |
 | SM-INQ-022 | INQ-11 | todo |  |  | ADR-0130. Not implemented. |
