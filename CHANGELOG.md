@@ -17,58 +17,6 @@ migrations 0086 to 0101 and the node agent's journal 0013 to 0016, all forward-o
 before you start: some fixes need the runner host restarted, unread dream transcripts are now given up after 7 days by
 default, and the Terraform provider needs a newer release for the new settings.
 
-### Fixed
-
-- **A relocation carries the changes of a sparse checkout.** An export left out changed and new files outside the
-  checkout's patterns without a word, although the work was counted as carried. It also keeps a file that is staged
-  although it is ignored, and an ignored file in a merge conflict. Upgrade the node agents.
-- **A relocation names what it would leave behind silently.** Changes to files marked `assume-unchanged` or
-  `skip-worktree` are counted, named and carried by an export. A commit that only a deleted worktree's detached `HEAD`
-  has, changes that only its index has, and a folder of a repository or worktree
-  that the node agent can't read, block the relocation by name. Git
-  repositories inside ignored folders are listed one by one, and a node agent too old to look for nested repositories
-  is said to be, both as notes that block nothing (`note` in an issue). Only when the source folder is to be deleted does
-  the relocation block first: it says which repositories in ignored folders will be deleted, or that it could not look
-  for all of them (also with an older node agent), and a retry confirms exactly that. A block for another reason
-  confirms nothing. A retry names the version of the relocation it answers (`version`; the CLI takes `--version`) and is
-  refused when that is out of date; a retry without it confirms no such question. With the source folder to be deleted,
-  every retry goes back to the check and exports again, and a relocation whose check did not ask stops before it
-  finalizes. A cancel discards the destination's copy whatever step a retry went back to, and only that
-  copy: it used to delete an older folder of the space there, and the space's auto memory, when the destination had not
-  prepared anything yet. An older node agent refuses the new discard and keeps the folder. Releasing a source
-  folder never touches a space that has come back to that node, also when the space is archived or moving away: the node
-  works on the folder in place only when its own record of leases shows that it is the copy this relocation left, and
-  reports `kept` otherwise. The end of a retention touches only the copy under `retained/`. An older node agent can't tell
-  and refuses, so its source folder stays where it is. A release that failed can be asked for again, also when later
-  relocations exist (`relocation_id`; the CLI takes `--relocation`; the space page lists such folders). A retry after a block while
-  finalizing no longer asks the destination for files that are gone, and a node whose `spaces` folder is on another
-  filesystem can be a destination. A source folder that was kept is listed on the space page with its node, its path and
-  what to do. After central was restored from a backup, releasing a source
-  folder of an earlier relocation deletes only the retained copy, and the space page says to look into a kept folder
-  before deleting it, because central may not know that the space came back. A move
-  whose node agent restarted during a step no longer hangs: central sends the step again, and an export made again
-  replaces the files of the first. Migrations 0097
-  (rebuilds the table of relocations) and 0098 are forward-only: an older central refuses the migrated database. Node journal
-  migration 0016 is forward-only too: going back to an older agent means restoring its journal snapshot. A worktree renamed by hand is
-  no longer called a folder of a repository outside the space, and a repository's own worktrees stay its own when its
-  status check fails. Upgrade the central server and the node agents.
-- **A restore of central ends the relocations that were in progress in the backup.** Such a move went on after the restore: an
-  old report of the destination finished it, the space was assigned to an old copy, and the source folder with newer work
-  could be deleted. The relocation is now cancelled with the reason "ended by a restore", the space stays on its node, both
-  nodes keep their folders, and a new relocation can start at once. The space page lists the folders to look into, and names
-  the other nodes that had the space after the backup was taken (`newer_node_ids`; it needs the upgraded node agent). Every
-  node's report is kept, so one wrong report does not hide another (migration 0101).
-- **A refused worktree says what blocks it.** For a deleted worktree the reason names a leftover lock file, a split
-  index, other unknown state, or the folder that keeps SpaceMan from being sure; the settings of a sparse checkout no
-  longer block. A worktree folder with files but no `.git` file is said to be that, by the launch and by the removal. What
-  a KB proposal check left behind when the node agent stopped during it is removed at the next start. Upgrade the node
-  agent.
-- **Documented: restoring the same backup twice.** The hint about newer work on another node stays empty for work done
-  between the two restores (operator page on relocation).
-- **The "Newer work is probably on …" alert can be dismissed** once the work is copied (space page, or
-  `spaceman space relocate dismiss-newer-work`); no folder is touched.
-- **The API text of `release-relocation`** no longer says that `relocation_id` is required for a move that a restore ended.
-
 ### Added
 
 - Administrators can reserve a node's worker slots for a space (`spaceman node reserve-slots`, the Nodes page); the Nodes and Limits pages show who uses, holds and waits for slots, and new `spaceman_node_slot_*` metrics count it. A `node_full` refusal says how many spaces go before and whether other spaces' reserved slots are in the way, and the watchdog reminds control only of a slot its space can use. Migration 0099 (an index) is forward-only.
@@ -185,6 +133,55 @@ default, and the Terraform provider needs a newer release for the new settings.
 
 ### Fixed
 
+- **A relocation carries the changes of a sparse checkout.** An export left out changed and new files outside the
+  checkout's patterns without a word, although the work was counted as carried. It also keeps a file that is staged
+  although it is ignored, and an ignored file in a merge conflict. Upgrade the node agents.
+- **A relocation names what it would leave behind silently.** Changes to files marked `assume-unchanged` or
+  `skip-worktree` are counted, named and carried by an export. A commit that only a deleted worktree's detached `HEAD`
+  has, changes that only its index has, and a folder of a repository or worktree
+  that the node agent can't read, block the relocation by name. Git
+  repositories inside ignored folders are listed one by one, and a node agent too old to look for nested repositories
+  is said to be, both as notes that block nothing (`note` in an issue). Only when the source folder is to be deleted does
+  the relocation block first: it says which repositories in ignored folders will be deleted, or that it could not look
+  for all of them (also with an older node agent), and a retry confirms exactly that. A block for another reason
+  confirms nothing. A retry names the version of the relocation it answers (`version`; the CLI takes `--version`) and is
+  refused when that is out of date; a retry without it confirms no such question. With the source folder to be deleted,
+  every retry goes back to the check and exports again, and a relocation whose check did not ask stops before it
+  finalizes. A cancel discards the destination's copy whatever step a retry went back to, and only that
+  copy: it used to delete an older folder of the space there, and the space's auto memory, when the destination had not
+  prepared anything yet. An older node agent refuses the new discard and keeps the folder. Releasing a source
+  folder never touches a space that has come back to that node, also when the space is archived or moving away: the node
+  works on the folder in place only when its own record of leases shows that it is the copy this relocation left, and
+  reports `kept` otherwise. The end of a retention touches only the copy under `retained/`. An older node agent can't tell
+  and refuses, so its source folder stays where it is. A release that failed can be asked for again, also when later
+  relocations exist (`relocation_id`; the CLI takes `--relocation`; the space page lists such folders). A retry after a block while
+  finalizing no longer asks the destination for files that are gone, and a node whose `spaces` folder is on another
+  filesystem can be a destination. A source folder that was kept is listed on the space page with its node, its path and
+  what to do. After central was restored from a backup, releasing a source
+  folder of an earlier relocation deletes only the retained copy, and the space page says to look into a kept folder
+  before deleting it, because central may not know that the space came back. A move
+  whose node agent restarted during a step no longer hangs: central sends the step again, and an export made again
+  replaces the files of the first. Migrations 0097
+  (rebuilds the table of relocations) and 0098 are forward-only: an older central refuses the migrated database. Node journal
+  migration 0016 is forward-only too: going back to an older agent means restoring its journal snapshot. A worktree renamed by hand is
+  no longer called a folder of a repository outside the space, and a repository's own worktrees stay its own when its
+  status check fails. Upgrade the central server and the node agents.
+- **A restore of central ends the relocations that were in progress in the backup.** Such a move went on after the restore: an
+  old report of the destination finished it, the space was assigned to an old copy, and the source folder with newer work
+  could be deleted. The relocation is now cancelled with the reason "ended by a restore", the space stays on its node, both
+  nodes keep their folders, and a new relocation can start at once. The space page lists the folders to look into, and names
+  the other nodes that had the space after the backup was taken (`newer_node_ids`; it needs the upgraded node agent). Every
+  node's report is kept, so one wrong report does not hide another (migration 0101).
+- **A refused worktree says what blocks it.** For a deleted worktree the reason names a leftover lock file, a split
+  index, other unknown state, or the folder that keeps SpaceMan from being sure; the settings of a sparse checkout no
+  longer block. A worktree folder with files but no `.git` file is said to be that, by the launch and by the removal. What
+  a KB proposal check left behind when the node agent stopped during it is removed at the next start. Upgrade the node
+  agent.
+- **Documented: restoring the same backup twice.** The hint about newer work on another node stays empty for work done
+  between the two restores (operator page on relocation).
+- **The "Newer work is probably on …" alert can be dismissed** once the work is copied (space page, or
+  `spaceman space relocate dismiss-newer-work`); no folder is touched.
+- **The API text of `release-relocation`** no longer says that `relocation_id` is required for a move that a restore ended.
 - **Hardening: the instance folder prune no longer goes by a live program's labels.** It reads the run from the command
   the node agent started the program with. While one of the agent's programs belongs to no run the journal knows, the
   node keeps every space's folders, not only those of one space.
@@ -258,25 +255,9 @@ default, and the Terraform provider needs a newer release for the new settings.
   connection from which nothing has arrived for six heartbeat intervals, and never less than 90 seconds
   (`nodes.heartbeat_interval`; see "When a node goes silent" in the nodes guide). Central only; node agents need no
   upgrade, and there is no migration.
-- **Fewer random secrets slip past masking (SM-INQ-014).** A random value of letters and digits with nothing around it
-  that says it is one was missed about 5 times in 100 at 20 characters; now about 3 times, about 1 in 100 at 24 and 2 in
-  1,000 at 32. A few more long names with acronyms are masked.
 - **Replacing a fleet-scope grant keeps who gave it first (ADR-0106).** Every `PUT` overwrote `granted_at` and
   `granted_by`; they now stay, and the new `updated_at` and `updated_by` say who wrote the grant last. Migration 0100 is
   forward-only. For a grant made before, the first time is gone: both pairs hold its last write.
-- **A new wait for a closed GitLab merge request is no longer answered by a close that was already undone (ADR-0129).**
-  With the close and the reopening both received but not yet delivered when the wait was made, it was answered `closed`.
-  A wait that is already open when both arrive can still be answered `closed`. Making a merge request wait now reads the
-  queue for that merge request only.
-- **The 10-second wait for central's answer about a recording no longer adds up across runs.** While one run waited, the
-  next run's question was waited for inside that wait, and so on: a first run's output could be held for many times the
-  limit, and a run central had answered for as long as another's question took. Upgrade the node agents.
-- **Reads that never return for one node no longer stop recording answers for all nodes (SM-REC-003).** Central reads at
-  most 8 ended runs' recordings at once to answer the nodes' questions; one node now holds at most 4 of those places, and
-  a question that finds none is logged as such. Upgrade central.
-- **Failed inquiry discards on the Attention page (SM-INQ-020).** A revoked node is no longer listed as "asked again"; an
-  open page now learns of a failure and of its end; more than 20 are counted and said to be there; and after a success the
-  next failure is retried after a minute again, not up to an hour later.
 
 ## [0.1.33] - 2026-12-27
 
