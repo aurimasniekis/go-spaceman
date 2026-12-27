@@ -520,15 +520,7 @@ func (svc *Service) setStatus(ctx context.Context, actor audit.Actor, spaceID, i
 		if r.Version != version {
 			return apperr.New(apperr.CodePrecondition, "the item changed since version %d (now %d)", version, r.Version)
 		}
-		var defer_ sql.NullInt64
-		if in.DeferUntil != nil {
-			defer_ = sql.NullInt64{Int64: in.DeferUntil.UnixMicro(), Valid: true}
-		}
-		if _, err := tx.Q.UpdateInboxStatus(ctx, db.UpdateInboxStatusParams{Status: in.Status, StatusReason: in.Reason, DeferUntil: defer_,
-			LinkedKind: in.LinkedKind, LinkedID: in.LinkedID, Now: tx.NowMicros(), ID: id, Version: version}); err != nil {
-			return err
-		}
-		if err := svc.changes.Record(ctx, tx, spaceID, "inbox_item", id, "updated", version+1); err != nil {
+		if err := svc.UpdateStatusTx(ctx, tx, r, in); err != nil {
 			return err
 		}
 		_, err = svc.audit.Append(ctx, tx, audit.Event{Actor: actor, Action: "inbox.item_status", Target: audit.Target{Type: "inbox_item", ID: id},
@@ -539,6 +531,44 @@ func (svc *Service) setStatus(ctx context.Context, actor audit.Actor, spaceID, i
 		return nil, err
 	}
 	return svc.get(ctx, spaceID, id, f)
+}
+
+// UpdateStatusTx writes the status, reason, deferral and link of in to r, an item read in tx, and records the change.
+// A change of status also records its event for publication (SM-OBS-004); a change of only the reason, deferral or link
+// publishes nothing. It is the only writer of an item's status: a service that moves an item inside its own transaction
+// calls it too. The caller has decided that the change is allowed, and audits it.
+func (svc *Service) UpdateStatusTx(ctx context.Context, tx *store.Tx, r db.InboxItem, in StatusInput) error {
+	var until sql.NullInt64
+	if in.DeferUntil != nil {
+		until = sql.NullInt64{Int64: in.DeferUntil.UnixMicro(), Valid: true}
+	}
+	n, err := tx.Q.UpdateInboxStatus(ctx, db.UpdateInboxStatusParams{Status: in.Status, StatusReason: in.Reason, DeferUntil: until,
+		LinkedKind: in.LinkedKind, LinkedID: in.LinkedID, Now: tx.NowMicros(), ID: r.ID, Version: r.Version})
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return apperr.New(apperr.CodePrecondition, "the item changed since version %d", r.Version)
+	}
+	if err := svc.changes.Record(ctx, tx, r.SpaceID, "inbox_item", r.ID, "updated", r.Version+1); err != nil {
+		return err
+	}
+	if in.Status == r.Status {
+		return nil
+	}
+	// The correlation and the link are the caller's text: only plain identifiers are published. The data carries the
+	// item's own correlation or none; only the header falls back to the item ID.
+	ev := outbox.InboxItemStatusChanged{SpaceID: r.SpaceID, ItemID: r.ID, From: r.Status, To: in.Status, Version: r.Version + 1,
+		CorrelationID: outbox.CleanID(r.CorrelationID)}
+	if kind, id := outbox.CleanID(in.LinkedKind), outbox.CleanID(in.LinkedID); kind != "" && id != "" {
+		ev.LinkedKind, ev.LinkedID = kind, id
+	}
+	corr := ev.CorrelationID
+	if corr == "" {
+		corr = r.ID
+	}
+	_, err = svc.Outbox.Enqueue(ctx, tx, outbox.Event{Depth: r.Depth, Correlation: corr, Payload: ev})
+	return err
 }
 
 func b2i(b bool) int64 {

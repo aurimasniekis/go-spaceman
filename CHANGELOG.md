@@ -6,16 +6,6 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
-## [0.1.33] - 2026-12-27
-
-This release keeps control's conversation when it ends in its first turn, stops a relocation that would leave a nested Git
-repository behind, reduces the folders that only a dream still holds to their transcripts, opens attached images in a
-viewer, and hardens the Markdown and Mermaid rendering and the node's Git calls around submodules. **Upgrade central and
-the node agents, central first:** the relocation, submodule, folder and worktree changes need the upgraded agents. There
-is no database migration, neither in central nor in the node agent's journal, and no new node protocol minor (still 21,
-as in v0.1.32). The steps, and what changes for repositories with submodules, are in
-[Upgrade and rollback](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/upgrade.md#version-notes-v0133).
-
 ### Added
 
 - **The web UI manages GitLab webhooks (ADR-0129).** Installation administrators add sources under Events → GitLab webhooks,
@@ -38,9 +28,10 @@ as in v0.1.32). The steps, and what changes for repositories with submodules, ar
   and an operator guide. A restore no longer resets webhook subscriptions, and disables every webhook source until an
   installation administrator has enabled it again. A space sees that reason, and the restore notice counts the sources. Old delivery history is now deleted in batches. Partly written attachment uploads that a stop
   of central left behind are removed after a day.
-- **Attached images open large.** Clicking an image, in an attachment list or in a text, opens it in a viewer: fitted to
-  the window or at actual size with scrolling, with previous and next, **Open in new tab** and **Download**. Until now
-  only downloading it showed it at full size. In the Telegram Mini App the viewer has no **Open in new tab**. Comes with central; reload open browser tabs.
+- **An event when an inbox item changes status.** SpaceMan publishes `evt.spaceman.inbox.item.status_changed`
+  (`spaceman.inbox.item_status_changed.v1`) once for every change of an item's status, with the item's and space's IDs,
+  the old and new status, its link, version and correlation ID, so an integration no longer has to poll for it. It never
+  carries the title, body or status reason.
 
 ### Changed
 
@@ -56,6 +47,25 @@ as in v0.1.32). The steps, and what changes for repositories with submodules, ar
 - **Migrations 0086 and 0087 prepare central's database for GitLab webhooks (ADR-0129).** Existing event
   connections and subscriptions stay as they are. Central migrates at its
   first start and writes the usual snapshot before.
+
+## [0.1.33] - 2026-12-27
+
+This release keeps control's conversation when it ends in its first turn, stops a relocation that would leave a nested Git
+repository behind, reduces the folders that only a dream still holds to their transcripts, opens attached images in a
+viewer, and hardens the Markdown and Mermaid rendering and the node's Git calls around submodules. **Upgrade central and
+the node agents, central first:** the relocation, submodule, folder and worktree changes need the upgraded agents. There
+is no database migration, neither in central nor in the node agent's journal, and no new node protocol minor (still 21,
+as in v0.1.32). The steps, and what changes for repositories with submodules, are in
+[Upgrade and rollback](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/upgrade.md#version-notes-v0133).
+
+### Added
+
+- **Attached images open large.** Clicking an image, in an attachment list or in a text, opens it in a viewer: fitted to
+  the window or at actual size with scrolling, with previous and next, **Open in new tab** and **Download**. Until now
+  only downloading it showed it at full size. In the Telegram Mini App the viewer has no **Open in new tab**. Comes with central; reload open browser tabs.
+
+### Changed
+
 - **An ended instance's folder that only a scheduled dream still holds keeps just its transcripts (ADR-0126).** A dream
   reads a limited amount per run, newest first, so in a busy space thousands of folders were kept whole for up to
   `journal_retention`, each with its own copy of the plugins. When the unread transcripts are the only reason to keep a

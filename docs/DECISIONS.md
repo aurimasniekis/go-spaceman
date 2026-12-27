@@ -8304,7 +8304,8 @@
   (`ownEvent`, recorded as `filtered`). So an installation cannot subscribe to its own
   `evt.spaceman.fleet.run.dialog_detected` to raise an inbox item when one of its runs is stopped at a dialog, though
   that is the event's main use. The guard exists because ingestion publishes events of its own (the item's
-  `inbox.item.created`, the events of tasks made from it): ingesting those would feed itself.
+  `inbox.item.created`, `inbox.item.status_changed`, the events of tasks made from it): ingesting those would feed
+  itself.
 - **Decision:**
   1. **A per-subscription boolean `ingest_own`** (default false) in the API, the OpenAPI spec (and so the MCP
      catalog, which is built from it) and the CLI (`--ingest-own`). An installation-level allow-list was the
