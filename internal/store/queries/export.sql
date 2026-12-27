@@ -50,6 +50,11 @@ WHERE h.space_id = sqlc.arg(space_id) AND c.id > sqlc.arg(after_id) ORDER BY c.i
 -- name: ExportMessages :many
 SELECT * FROM messages WHERE space_id = sqlc.arg(space_id) AND id > sqlc.arg(after_id) ORDER BY id LIMIT sqlc.arg(lim);
 
+-- No text: an inquiry's text is deleted 30 days after it ended, and an export would keep a copy.
+-- name: ExportInquiries :many
+SELECT id, space_id, user_id, token_id, asked_level, level, state, decline_reason, failure_code, created_at, updated_at, finished_at, text_purged_at
+FROM inquiries WHERE space_id = sqlc.arg(space_id) AND id > sqlc.arg(after_id) ORDER BY id LIMIT sqlc.arg(lim);
+
 -- name: ExportAttachments :many
 SELECT * FROM attachments WHERE space_id = sqlc.arg(space_id) AND id > sqlc.arg(after_id) ORDER BY id LIMIT sqlc.arg(lim);
 

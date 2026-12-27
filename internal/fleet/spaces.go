@@ -327,6 +327,7 @@ func (svc *Service) PurgeSpace(ctx context.Context, actor audit.Actor, id string
 		}
 	}
 	var runIDs []string
+	var inquiries map[string][]string // the space's inquiry runs, by the node that ran them
 	err := svc.s.W().TxNamed(ctx, "fleet.purge_space", func(tx *store.Tx) error {
 		sp, err := tx.Q.GetSpace(ctx, id)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -338,6 +339,9 @@ func (svc *Service) PurgeSpace(ctx context.Context, actor audit.Actor, id string
 			return apperr.New(apperr.CodePrecondition, "only archived spaces can be purged")
 		}
 		if runIDs, err = spaceRunIDs(ctx, tx, id); err != nil {
+			return err
+		}
+		if inquiries, err = inquiryRunIDs(ctx, tx, id); err != nil {
 			return err
 		}
 		// The revocation queue is not tied to the runs, so it outlives the delete below (ADR-0060 decision 5).
@@ -353,6 +357,15 @@ func (svc *Service) PurgeSpace(ctx context.Context, actor audit.Actor, id string
 		} {
 			if _, err := tx.SQL.ExecContext(ctx, q, id); err != nil {
 				return err
+			}
+		}
+		// After the delete above: these outlive the space, so that the nodes delete the inquiries' text (SM-INQ-020).
+		for nodeID, runs := range inquiries {
+			for chunk := range slices.Chunk(runs, proto.InquiryDiscardMax) {
+				if err := svc.queueCommand(ctx, tx, nodeID, id, "", 1, proto.CmdInquiryDiscard, "inquiry-discard:"+chunk[0],
+					proto.InquiryDiscardPayload{RunIDs: chunk}); err != nil {
+					return err
+				}
 			}
 		}
 		// The space's grants go through the auth service so the authorization engine forgets them once this commits.
@@ -377,6 +390,9 @@ func (svc *Service) PurgeSpace(ctx context.Context, actor audit.Actor, id string
 		return err
 	}
 	svc.telegramSpaceChanged(id)
+	for nodeID := range inquiries {
+		svc.hub.Kick(nodeID)
+	}
 	for _, runID := range runIDs {
 		if err := svc.rec.Delete(ctx, runID); err != nil {
 			svc.opts.Log.Warn("purge: recording not deleted from the artifact store", slog.String("run.id", runID), slog.Any("error", err))
@@ -395,6 +411,24 @@ func (svc *Service) telegramSpaceChanged(spaceID string) {
 	if svc.bus != nil {
 		svc.bus.Publish(eventbus.Event{Topic: eventbus.TopicTelegramSettings, Key: spaceID})
 	}
+}
+
+// inquiryRunIDs lists a space's inquiry runs by node.
+func inquiryRunIDs(ctx context.Context, tx *store.Tx, spaceID string) (map[string][]string, error) {
+	rows, err := tx.SQL.QueryContext(ctx, `SELECT node_id, id FROM runs WHERE space_id = ? AND kind = ? ORDER BY node_id, id`, spaceID, proto.KindInquiry)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]string{}
+	for rows.Next() {
+		var nodeID, id string
+		if err := rows.Scan(&nodeID, &id); err != nil {
+			return nil, err
+		}
+		out[nodeID] = append(out[nodeID], id)
+	}
+	return out, rows.Err()
 }
 
 // spaceRunIDs lists the IDs of a space's runs.

@@ -38,8 +38,8 @@ type InquiryPath struct {
 
 // InquiryPage is a page of a space's inquiries.
 type InquiryPage struct {
-	Items      []*inquiries.Inquiry `json:"items"`
-	NextCursor string               `json:"next_cursor,omitempty"`
+	Items      []*inquiries.ListItem `json:"items"`
+	NextCursor string                `json:"next_cursor,omitempty"`
 }
 
 // InquiryDecision is a reviewer's decision on a held answer.
@@ -157,14 +157,14 @@ func RegisterInquiries(svc *inquiries.Service) func(api huma.API, d *Deps) {
 				return &inquiryOut{Body: q}, nil
 			})
 		huma.Register(api, op("list-inquiries", http.MethodGet, "/spaces/{space_id}/inquiries", "List a space's inquiries",
-			"Newest first, without answers. Needs inquiry:read: a token that may only ask gets an inquiry by its ID, or by repeating its Idempotency-Key."),
+			"Newest first, without answers. Who asked is told only to a person signed in to the web UI. Needs inquiry:read: a token that may only ask gets an inquiry by its ID, or by repeating its Idempotency-Key."),
 			func(ctx context.Context, in *struct {
 				SpacePath
 				State  string `query:"state" enum:"queued,running,awaiting_review,answered,declined,failed,expired,cancelled" required:"false"`
 				Cursor string `query:"cursor" maxLength:"64"`
 				Limit  int    `query:"limit" minimum:"1" maximum:"100" default:"50"`
 			}) (*struct{ Body InquiryPage }, error) {
-				l, next, err := svc.List(ctx, in.SpaceID, inquiries.State(in.State), in.Cursor, in.Limit)
+				l, next, err := svc.List(ctx, in.SpaceID, inquiries.State(in.State), in.Cursor, in.Limit, PrincipalFrom(ctx).WebSession())
 				if err != nil {
 					return nil, d.fail(ctx, "inquiries.list", err)
 				}

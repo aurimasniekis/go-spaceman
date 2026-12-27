@@ -2,11 +2,12 @@ import { Badge, Box, Group, UnstyledButton } from '@mantine/core'
 import { Link, useRouterState } from '@tanstack/react-router'
 import type { ReactNode } from 'react'
 import { isMiniApp } from '@/api/session'
-import { useHumanActions, useInbox, useMessages, useRuns, useXSpaceRequests } from '@/api/queries'
+import { useHumanActions, useInbox, useMe, useMessages, useRuns, useXSpaceRequests } from '@/api/queries'
+import { atLeast, roleIn } from '@/lib/access'
 
-type Section = 'overview' | 'terminals' | 'inbox' | 'queue' | 'human' | 'messages' | 'repositories' | 'knowledge' | 'memory' | 'events' | 'schedules' | 'limits' | 'accounts' | 'usage' | 'cross-space'
+type Section = 'overview' | 'terminals' | 'inbox' | 'queue' | 'human' | 'messages' | 'repositories' | 'knowledge' | 'memory' | 'events' | 'schedules' | 'limits' | 'accounts' | 'usage' | 'cross-space' | 'inquiries'
 type To = '/spaces/$spaceId' | '/spaces/$spaceId/terminals' | '/spaces/$spaceId/inbox' | '/spaces/$spaceId/queue' | '/spaces/$spaceId/human' | '/spaces/$spaceId/messages' | '/spaces/$spaceId/repositories'
-  | '/spaces/$spaceId/knowledge' | '/spaces/$spaceId/memory' | '/spaces/$spaceId/events' | '/spaces/$spaceId/schedules' | '/spaces/$spaceId/limits' | '/spaces/$spaceId/accounts' | '/spaces/$spaceId/usage' | '/spaces/$spaceId/cross-space'
+  | '/spaces/$spaceId/knowledge' | '/spaces/$spaceId/memory' | '/spaces/$spaceId/events' | '/spaces/$spaceId/schedules' | '/spaces/$spaceId/limits' | '/spaces/$spaceId/accounts' | '/spaces/$spaceId/usage' | '/spaces/$spaceId/cross-space' | '/spaces/$spaceId/inquiries'
 
 /**
  * Section links of a space; inbox, human actions and messages show how many items wait. They are navigation links
@@ -14,6 +15,8 @@ type To = '/spaces/$spaceId' | '/spaces/$spaceId/terminals' | '/spaces/$spaceId/
  */
 export function SpaceNav({ spaceId }: { spaceId: string }) {
   const mini = isMiniApp()
+  // Reading a space's inquiries takes inquiry:read, which operators and administrators hold.
+  const inquiries = atLeast(roleIn(useMe().data, spaceId), 'operator')
   const path = useRouterState({ select: (s) => s.location.pathname })
   const fresh = useInbox(spaceId, '').data?.pages[0]?.counts.new ?? 0
   const human = useHumanActions(spaceId)
@@ -22,7 +25,7 @@ export function SpaceNav({ spaceId }: { spaceId: string }) {
   const incoming = (useXSpaceRequests(spaceId, !mini).data ?? []).filter((r) => r.side === 'incoming' && r.state === 'pending').length
   const running = (useRuns(spaceId).data ?? []).filter((r) => !['exited', 'failed', 'lost'].includes(r.observed)).length
   const active: Section = path.includes('/terminals') || path.includes('/runs/') ? 'terminals' : path.includes('/inbox') ? 'inbox' : path.includes('/events') ? 'events' : path.includes('/queue') ? 'queue'
-    : path.includes('/schedules') ? 'schedules' : path.includes('/limits') ? 'limits' : path.includes('/accounts') ? 'accounts' : path.includes('/usage') ? 'usage' : path.includes('/repositories') ? 'repositories'
+    : path.includes('/inquiries') ? 'inquiries' : path.includes('/schedules') ? 'schedules' : path.includes('/limits') ? 'limits' : path.includes('/accounts') ? 'accounts' : path.includes('/usage') ? 'usage' : path.includes('/repositories') ? 'repositories'
     : path.includes('/human') ? 'human' : path.includes('/messages') ? 'messages' : path.includes('/memory') ? 'memory' : path.includes('/knowledge') ? 'knowledge' : path.includes('/cross-space') ? 'cross-space' : 'overview'
   const count = (n: number, color?: string) => (n > 0 ? <Badge size="xs" color={color} circle={n < 10}>{n}</Badge> : null)
   const items: { key: Section; to: To; label: string; extra?: ReactNode }[] = [
@@ -32,6 +35,7 @@ export function SpaceNav({ spaceId }: { spaceId: string }) {
     { key: 'queue', to: '/spaces/$spaceId/queue', label: 'Queue' },
     { key: 'human', to: '/spaces/$spaceId/human', label: 'Human actions', extra: count(waiting, 'owlYellow') },
     { key: 'messages', to: '/spaces/$spaceId/messages', label: 'Messages', extra: count(forOperators, 'owlYellow') },
+    ...(inquiries ? [{ key: 'inquiries' as const, to: '/spaces/$spaceId/inquiries' as const, label: 'Inquiries' }] : []),
     { key: 'repositories', to: '/spaces/$spaceId/repositories', label: 'Repositories' },
     { key: 'knowledge', to: '/spaces/$spaceId/knowledge', label: 'Knowledge' },
     { key: 'memory', to: '/spaces/$spaceId/memory', label: 'Memory' },

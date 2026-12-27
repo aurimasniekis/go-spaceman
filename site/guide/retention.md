@@ -17,6 +17,9 @@ which keeps the data until someone deletes it or the space is purged.
 | Attachment retention | `limits.retention_attachments_days` | an attachment older than the period whose items are all finished: done or rejected inbox items, unchanged for the period, with no open task or human action linked to them | an attachment that an open inbox item, or an item linked to open work, uses |
 | Finished human-action retention | `limits.retention_human_actions_days` | a resolved, cancelled or expired human action (with its comments and notifications), counted from when it finished | an action that an open task, an open follow-up or an open inbox item refers to, or whose response was not acknowledged yet |
 
+What an [inquiry](/operators/inquiries) leaves is not under these periods: its text, and central's transcript and
+recording of its run, are deleted 30 days after it ended.
+
 The audit log has its own, installation-wide period, `retention.audit_days` in the configuration file (0, the default,
 keeps it forever; otherwise at least 30 days). It cannot be set per space.
 
@@ -157,6 +160,7 @@ is a ZIP file:
 | `tasks.jsonl`, `task_dependencies.jsonl`, `task_blockers.jsonl` | queue tasks and how they relate |
 | `human_actions.jsonl`, `human_comments.jsonl` | human actions with their requests and responses, and their comments |
 | `messages.jsonl` | messages between agents, control and operators |
+| `inquiries.jsonl` | who asked [inquiries](/operators/inquiries), when and how they ended, without their text |
 | `attachments.jsonl`, `attachment_refs.jsonl`, `attachments/<id>` | attachment metadata, which item uses which, and the content |
 
 ::: warning The archive is not encrypted

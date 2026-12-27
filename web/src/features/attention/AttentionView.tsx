@@ -174,6 +174,7 @@ export function AttentionView({ data }: { data: Attention }) {
   const cut = truncatedKinds({ items: source.items, item_counts: data.item_counts ?? {} })
   const empty = grouped.act.length + grouped.watch.length === 0
   const nodes = data.nodes ?? []
+  const discards = data.failed_discards ?? []
   const miniApp = isMiniApp()
   return (
     <Stack gap="md">
@@ -194,7 +195,7 @@ export function AttentionView({ data }: { data: Attention }) {
           {cut.length > 0 && <Text size="xs" c="dimmed">Showing the newest of each kind: {cut.map((c) => `${c.shown} of ${c.total} ${(KIND_LABELS[c.kind as keyof typeof KIND_LABELS] ?? c.kind).toLowerCase()}`).join(', ')}.</Text>}
         </>
       )}
-      {(data.nodes !== undefined || data.outbox || data.backups || data.storage || data.webhooks) && (
+      {(data.nodes !== undefined || discards.length > 0 || data.outbox || data.backups || data.storage || data.webhooks) && (
         <SimpleGrid cols={{ base: 1, md: 2 }}>
           {data.nodes !== undefined && (
             <Section title="Nodes" ok={nodes.length === 0}>
@@ -208,6 +209,19 @@ export function AttentionView({ data }: { data: Attention }) {
                   ))}
                 </List>
               )}
+            </Section>
+          )}
+          {discards.length > 0 && (
+            <Section title="Inquiry text left on nodes" ok={false}>
+              <Stack gap={4}>
+                <Text size="sm">A node could not delete what the inquiries of a deleted space left. It is asked again, at most an hour apart. See its agent's log.</Text>
+                {discards.map((d) => (
+                  <Text key={d.command_id} size="sm" style={{ overflowWrap: 'anywhere' }}>
+                    {miniApp ? d.node_name : <AnchorLink to="/nodes" size="sm">{d.node_name}</AnchorLink>}: command <span className="mono">{d.command_id}</span> since {datetime(d.since)},
+                    for {(d.run_ids ?? []).length === 1 ? 'run' : 'runs'} <span className="mono">{(d.run_ids ?? []).join(', ')}</span>
+                  </Text>
+                ))}
+              </Stack>
             </Section>
           )}
           {data.webhooks && (

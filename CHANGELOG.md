@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **Pages for read-only inquiries (ADR-0130).** A space lists its inquiries, shows a held answer with what the scan found
+  for release or denial, and lets installation administrators set it up and confirm its account. A held answer's human
+  action links to its page. The list of the API tells who asked to a web session only.
+- **What an inquiry leaves is deleted after 30 days (ADR-0130, security-relevant).** Central deletes the transcript and
+  recording of an inquiry run, a node the run's folders and recording, also while it can't reach central. Deleting a
+  space deletes its inquiries on the nodes too; a node that fails to is named on the Attention page. A space export
+  lists inquiries without their text. Guides for operators and integrators.
 - **`dream_unread_retention` on the node agent (ADR-0027), 7 days by default.** A transcript that no dream has read within
   it is skipped: it is no longer offered and no longer holds its instance's folder, and the next dream says how many were
   skipped. The age counts from no earlier than the first start with a limit, anew after the agent was stopped for more

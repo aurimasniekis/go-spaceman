@@ -413,6 +413,15 @@ func TestInquiryReviewOverHTTP(t *testing.T) {
 		expect(t, r, 403)
 	}
 
+	// Who asked shows in the list to a signed-in person only, never to a token.
+	for name, c := range map[string]*client{"reviewer": olga, "administrator's token": h.admin} {
+		r = c.do("GET", base+"/inquiries", nil)
+		expect(t, r, 200)
+		if got := strings.Contains(string(r.body), `"user_id"`); got != (name == "reviewer") {
+			t.Errorf("%s: %s", name, r.body)
+		}
+	}
+
 	r = olga.do("GET", one+"/review", nil)
 	expect(t, r, 200)
 	var rv inquiries.Review

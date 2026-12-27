@@ -263,7 +263,7 @@ func TestListInquiries(t *testing.T) {
 	must(t, err)
 	var got []string
 	for cursor, pages := "", 0; ; pages++ {
-		l, next, err := f.svc.List(f.ctx, space, "", cursor, 2)
+		l, next, err := f.svc.List(f.ctx, space, "", cursor, 2, false)
 		must(t, err)
 		for _, in := range l {
 			if in.Answer != "" || in.Evidence != nil {
@@ -278,9 +278,14 @@ func TestListInquiries(t *testing.T) {
 	if len(got) != 3 || got[0] != max(ids[0], ids[1], ids[2]) || got[2] != min(ids[0], ids[1], ids[2]) {
 		t.Errorf("listed %v of %v", got, ids)
 	}
-	l, _, err := f.svc.List(f.ctx, space, inquiries.Answered, "", 0)
+	l, _, err := f.svc.List(f.ctx, space, inquiries.Answered, "", 0, false)
 	must(t, err)
-	if len(l) != 1 || l[0].ID != ids[0] {
-		t.Errorf("answered: %v", l)
+	if len(l) != 1 || l[0].ID != ids[0] || l[0].UserID != "" || l[0].TokenID != "" {
+		t.Errorf("answered: %+v", l)
+	}
+	l, _, err = f.svc.List(f.ctx, space, inquiries.Answered, "", 0, true)
+	must(t, err)
+	if len(l) != 1 || l[0].UserID != alice.UserID || l[0].TokenID != alice.TokenID || l[0].Answer != "" {
+		t.Errorf("with askers: %+v", l)
 	}
 }
