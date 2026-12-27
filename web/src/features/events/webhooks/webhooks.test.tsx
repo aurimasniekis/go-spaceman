@@ -161,15 +161,15 @@ describe('GitLab sources: administrator', () => {
     const qc = show(admin, () => <SourceDetail sourceId="whs_1" />, detailSeed(good, [{ result: 'stored', count: 1, last: at }]))
     expect(await screen.findByText('receiving')).toBeInTheDocument()
     await change(qc, keys.webhookRequests('whs_1'), [{ result: 'stored', count: 1, last: at }, { result: 'bad_credentials', count: 3, last: later }])
-    expect(await screen.findByText('requests refused')).toBeInTheDocument()
+    expect(await screen.findByText('latest request refused')).toBeInTheDocument()
     expect(screen.queryByText('receiving')).not.toBeInTheDocument()
-    expect(screen.getByText(/No request has been accepted since .*does not match the secret.*Replace secret/)).toBeInTheDocument()
+    expect(screen.getByText(/The last accepted request was at .*does not match the secret.*Replace secret/)).toBeInTheDocument()
   })
 
   it('says the same in the list', async () => {
     show(admin, () => <SourcesTab />, [[keys.webhookSources, [{ ...source, last_event_at: at }]], [keys.spaces, []],
       [keys.webhookRequests('whs_1'), [{ result: 'bad_credentials', count: 1, last: later }]]])
-    expect(await screen.findByText('requests refused')).toBeInTheDocument()
+    expect(await screen.findByText('latest request refused')).toBeInTheDocument()
   })
 
   it('says a source was restored from a backup', async () => {
@@ -257,33 +257,65 @@ describe('setup steps', () => {
     [keys.subscriptions(SPACE), subs], [[...keys.subscription(SPACE, 'sub_1'), 'deliveries'], rows],
   ]
   const states = () => screen.getAllByText(/^(done|to do)$/).map((e) => e.textContent)
-  const title = () => screen.findByText('See it arrive')
+  const title = () => screen.findByText('The event reaches the subscription')
+  const at = '2026-12-27T10:00:00Z'
+  const reached = { ...mine, last_event_at: at }
+  const detail = (over: object, subs: unknown[], rows: unknown[], grants: unknown[] = [grant], requests: unknown[] = []) =>
+    show(admin, () => <SourceDetail sourceId="whs_1" />, seeded(over, grants, subs, rows, requests))
 
-  it('starts with everything to do', async () => {
-    show(admin, () => <SourceDetail sourceId="whs_1" />, seeded({}, [], [], []))
+  it('starts with everything to do, and says that confidential events are left out', async () => {
+    detail({}, [], [], [])
+    await title()
+    expect(states()).toEqual(['to do', 'to do', 'to do', 'to do', 'to do'])
+    expect(screen.getByText(/Confidential issues and comments are left out/)).toBeInTheDocument()
+  })
+
+  it('does not count a refused request as the webhook added', async () => {
+    detail({}, [], [], [], [{ result: 'bad_credentials', count: 1, last: at }])
     await title()
     expect(states()).toEqual(['to do', 'to do', 'to do', 'to do', 'to do'])
   })
 
-  it('goes on after the first request until the space receives something', async () => {
-    const qc = show(admin, () => <SourceDetail sourceId="whs_1" />,
-      seeded({ last_event_at: '2026-12-27T10:00:00Z' }, [grant], [mine], [{ id: 1, outcome: 'filtered' }]))
+  it('does not count subscriptions of other sources', async () => {
+    detail({}, [{ ...reached, connection_id: 'whs_other' }], [])
+    await title()
+    expect(states()).toEqual(['to do', 'done', 'to do', 'to do', 'to do'])
+  })
+
+  it('is done once an event reaches the subscription, and keeps saying that the filters left it out', async () => {
+    const qc = detail({ last_event_at: at }, [mine], [])
     await title()
     expect(states()).toEqual(['done', 'done', 'done', 'done', 'to do'])
     expect(screen.getByRole('link', { name: 'Subscribe in Example' })).toBeInTheDocument()
-    expect(screen.getByText(/its filters left it out/)).toBeInTheDocument()
-    await change(qc, [...keys.subscription(SPACE, 'sub_1'), 'deliveries'], [{ id: 2, outcome: 'accepted' }])
-    await waitFor(() => expect(screen.queryByText('See it arrive')).not.toBeInTheDocument())
+    await change(qc, keys.subscriptions(SPACE), [reached])
+    await change(qc, [...keys.subscription(SPACE, 'sub_1'), 'deliveries'], [{ id: 1, outcome: 'filtered' }])
+    // Folded, with the reason nothing is in the inbox still on the page.
+    expect(await screen.findByText(/its filters left it out/)).toBeInTheDocument()
+    expect(screen.queryByText('The event reaches the subscription')).not.toBeInTheDocument()
     click('Show the steps')
     expect(states()).toEqual(['done', 'done', 'done', 'done', 'done'])
-    expect(screen.getByRole('link', { name: 'See what arrived through notes' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Open notes' })).toBeInTheDocument()
+    await change(qc, [...keys.subscription(SPACE, 'sub_1'), 'deliveries'], [{ id: 2, outcome: 'accepted' }])
+    expect(await screen.findByRole('link', { name: 'See what arrived through notes' })).toBeInTheDocument()
+    expect(screen.queryByText(/its filters left it out/)).not.toBeInTheDocument()
   })
 
-  it('has no grant step for a space’s own source', async () => {
-    show(admin, () => <SourceDetail sourceId="whs_1" />, seeded({ space_id: SPACE }, [], [], []))
-    await title()
+  it('says an event is in quarantine', async () => {
+    detail({ last_event_at: at }, [reached], [{ id: 1, outcome: 'quarantined' }])
+    expect(await screen.findByText(/is in its quarantine/)).toBeInTheDocument()
+  })
+
+  it('stays done when the delivery rows are gone', async () => {
+    detail({ last_event_at: at }, [reached], [])
+    click((await screen.findByRole('button', { name: 'Show the steps' })).textContent!)
+    expect(states()).toEqual(['done', 'done', 'done', 'done', 'done'])
+  })
+
+  it('has no grant step for a space’s own source, and needs no grant', async () => {
+    detail({ space_id: SPACE, last_event_at: at }, [reached], [], [])
+    click((await screen.findByRole('button', { name: 'Show the steps' })).textContent!)
     expect(screen.queryByText('Grant a project or group to a space')).not.toBeInTheDocument()
-    expect(states()).toHaveLength(4)
+    expect(states()).toEqual(['done', 'done', 'done', 'done'])
   })
 })
 

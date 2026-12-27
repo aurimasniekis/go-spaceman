@@ -41,6 +41,9 @@
   events accepted after it and brings back dropped secrets and revoked grants (every webhook source is disabled until an
   administrator has reviewed it, but SpaceMan cannot say which of them changed since the backup); and a grant follows a path, so a new project
   that takes over a renamed project's path inherits it.
+- **A new sign-in can lose a pasted signing token.** When an SSO session's sign-in is no longer recent, saving a GitLab
+  source leaves the page to sign in again, and a token pasted into the form is gone: generate it again in GitLab's still
+  open webhook form.
 - **What GitLab webhooks keep is bounded by fixed limits.** A source keeps at most 100,000 finished messages, so a very
   busy one forgets a message's ID before its 30 days and a later resend makes a second item. A webhook subscription's
   quarantine loses its resolved and oldest entries over 100 entries or 16 MiB (1,000 and 64 MiB per space), and every entry

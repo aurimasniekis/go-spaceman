@@ -102,7 +102,7 @@ test('GitLab webhooks: set up a source, receive an event, subscribe, replace the
   // A request signed with another token after it: the source says so instead of "receiving".
   expect((await send('e2e-bad', `whsec_${Buffer.alloc(32).toString('base64')}`)).status()).toBe(404)
   await page.reload()
-  await expect(page.getByText('requests refused')).toBeVisible()
+  await expect(page.getByText('latest request refused')).toBeVisible()
   await check(page, 'refused source')
 
   await page.getByRole('button', { name: 'Replace secret' }).click()

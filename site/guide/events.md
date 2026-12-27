@@ -219,10 +219,15 @@ Administrators manage sources under **Events → GitLab webhooks**:
    you copied it. Older GitLab uses a secret token, which SpaceMan always generates.
 3. The source's page lists the steps and shows which are done: add the webhook in GitLab (the URL to paste, or, while
    `webhooks.public_base_url` is unset, the path and the missing setting; the triggers; **Log successful deliveries**),
-   grant a project or group to a space, subscribe in that space, send a test from GitLab and see it arrive.
+   grant a project or group to a space, subscribe in that space, send a test from GitLab and see it reach the
+   subscription. A subscription's filters may still leave it out of the inbox, and confidential issues and comments are
+   left out unless the subscription includes them.
 
-A source shows **waiting for the first event** until a verified one arrives, and **requests refused**, with the reason and
-what to do, whenever the newest request was refused. The same page replaces the secret, changes the mode, enables and
+A source shows **waiting for the first event** until a verified one arrives. When the newest request was refused, a
+source that never accepted one shows **requests refused**, with the reason and what to do. A source that has accepted
+requests before shows **latest request refused**: SpaceMan cannot tell who sent a request that failed verification, so
+look at the webhook's recent events in GitLab before changing anything, and act only if failed ones are listed there.
+The same page replaces the secret, changes the mode, enables and
 disables the source, gives grants and lists recent events.
 
 A space's **Events → GitLab webhooks** tab shows, read-only, the sources the space may use. **Subscribe** offers them next

@@ -14,8 +14,10 @@ export interface Progress {
   granted: boolean
   spaces: string[]
   subscriptions: Subscription[]
-  /** The subscription an event reached the inbox through. */
-  arrived?: Subscription
+  /** A subscription an event reached, whatever its filters then did. */
+  reached?: Subscription
+  /** The subscription one of its latest events reached the inbox through. */
+  inboxed?: Subscription
   filtered: boolean
   quarantined: boolean
 }
@@ -27,21 +29,34 @@ export function useSetupProgress(source: WebhookSource, requests: WebhookRequest
   const subscriptions = lists.flatMap((l) => l.data ?? []).filter((s) => s.connection_id === source.id)
   const deliveries = useSpaceDeliveriesList(subscriptions)
   const outcomes = deliveries.flatMap((d) => d.data ?? []).map((d) => d.outcome)
-  // Delivery rows are removed after a while: a subscription that has none left but saw an event did receive.
-  const arrived = subscriptions.find((s, i) => {
-    const rows = deliveries[i]?.data
-    return rows && (rows.some((d) => ARRIVED.has(d.outcome)) || (rows.length === 0 && !!s.last_event_at))
-  })
+  // Delivery rows are limited and removed after a while, so "reached" rests on the subscription's own time.
+  const reached = subscriptions.find((s) => !!s.last_event_at)
+  const inboxed = subscriptions.find((_, i) => deliveries[i]?.data?.some((d) => ARRIVED.has(d.outcome)))
   return {
     known: (!!source.space_id || grants !== undefined) && [...lists, ...deliveries].every((q) => !q.isPending),
     requested: !!source.last_event_at || requests.some((r) => accepted(r.result)),
     granted: spaces.length > 0,
     spaces,
     subscriptions,
-    arrived,
-    filtered: !arrived && outcomes.includes('filtered'),
-    quarantined: !arrived && outcomes.includes('quarantined'),
+    reached,
+    inboxed,
+    filtered: !inboxed && outcomes.includes('filtered'),
+    quarantined: !inboxed && outcomes.includes('quarantined'),
   }
+}
+
+/** Why none of the latest events reached the inbox, where the deliveries say so. */
+export function NotInInbox({ progress: p }: { progress: Progress }) {
+  if (p.filtered) {
+    return (
+      <Text size="sm">
+        An event reached the subscription, but its filters left it out. GitLab’s test repeats your latest item, whose action
+        the template may not keep: open or comment on a merge request instead.
+      </Text>
+    )
+  }
+  if (p.quarantined) return <Text size="sm">An event reached the subscription but is in its quarantine. Open the subscription to see why.</Text>
+  return null
 }
 
 function Step({ title, done, children }: { title: string; done: boolean; children: React.ReactNode }) {
@@ -109,22 +124,21 @@ export function SetupSteps({ source, progress: p }: { source: WebhookSource; pro
           Use the webhook’s <b>Test</b> menu in GitLab. GitLab’s own success mark does not prove that SpaceMan received it.
         </Text>
       </Step>
-      <Step title="See it arrive" done={!!p.arrived}>
-        {p.arrived ? (
-          <AnchorLink to="/spaces/$spaceId/events/$subscriptionId" params={{ spaceId: p.arrived.space_id, subscriptionId: p.arrived.id }} size="sm">
-            See what arrived through {p.arrived.name}
+      <Step title="The event reaches the subscription" done={!!p.reached}>
+        <NotInInbox progress={p} />
+        {p.inboxed ? (
+          <AnchorLink to="/spaces/$spaceId/events/$subscriptionId" params={{ spaceId: p.inboxed.space_id, subscriptionId: p.inboxed.id }} size="sm">
+            See what arrived through {p.inboxed.name}
           </AnchorLink>
-        ) : p.filtered ? (
+        ) : p.reached ? (
+          <AnchorLink to="/spaces/$spaceId/events/$subscriptionId" params={{ spaceId: p.reached.space_id, subscriptionId: p.reached.id }} size="sm">
+            Open {p.reached.name}
+          </AnchorLink>
+        ) : !p.filtered && !p.quarantined && (
           <Text size="sm">
-            An event reached the subscription, but its filters left it out. GitLab’s test repeats your latest item, whose action
-            the template may not keep: open or comment on a merge request instead.
-          </Text>
-        ) : p.quarantined ? (
-          <Text size="sm">An event reached the subscription but is in its quarantine. Open the subscription to see why.</Text>
-        ) : (
-          <Text size="sm">
-            The event appears in the space’s inbox. An event sent before the grant and the subscription existed is not delivered
-            later: send another.
+            What its filters keep appears in the space’s inbox. An event sent before the grant and the subscription existed
+            is not delivered later: send another. Confidential issues and comments are left out unless the subscription
+            includes them.
           </Text>
         )}
       </Step>

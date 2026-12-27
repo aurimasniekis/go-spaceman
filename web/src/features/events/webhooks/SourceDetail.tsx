@@ -11,7 +11,7 @@ import { ago, datetime } from '@/lib/format'
 import { fieldError, required } from '@/lib/form'
 import { notifyError, notifyOk } from '@/lib/notify'
 import { DeliveryTable } from './DeliveryTable'
-import { SetupSteps, useSetupProgress } from './SetupSteps'
+import { NotInInbox, SetupSteps, useSetupProgress } from './SetupSteps'
 import { AddressWarning, focusableScroll, TRUST_BOUNDARY, useReturnFocus } from './shared'
 import { EditSourceModal, ModeModal, RotateModal, SecretReveal, useRefreshSources } from './SourceModals'
 import { accepted, resultText, sourceStatus } from './status'
@@ -126,9 +126,10 @@ function Loaded({ source: s }: { source: WebhookSource }) {
           <Stack gap="sm" align="flex-start">
             {!progress.known ? <Text size="sm" c="dimmed" role="status">Checking how far the setup is…</Text> : (
               <>
-                {/* Folded once a space receives (nothing hidden stays focusable); it stays at hand for another webhook. */}
-                {progress.arrived && <Button variant="default" size="xs" aria-expanded={steps} onClick={() => setSteps(!steps)}>{steps ? 'Hide the steps' : 'Show the steps'}</Button>}
-                {(!progress.arrived || steps) && (
+                {/* Folded once an event reaches a subscription (nothing hidden stays focusable); it stays at hand for another webhook. */}
+                {progress.reached && <Button variant="default" size="xs" aria-expanded={steps} onClick={() => setSteps(!steps)}>{steps ? 'Hide the steps' : 'Show the steps'}</Button>}
+                {progress.reached && !steps && <NotInInbox progress={progress} />}
+                {(!progress.reached || steps) && (
                   <>
                     <Text size="sm" c="dimmed">{TRUST_BOUNDARY}</Text>
                     <SetupSteps source={s} progress={progress} />
