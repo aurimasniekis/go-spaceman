@@ -157,8 +157,8 @@ func (a *Agent) noteDreamLimit(ctx context.Context) {
 }
 
 // dreamLimit notes now as the last time the agent ran with the age limit, and returns that time and since when the count
-// holds: the first note, or the first one after a gap of more than dreamLimitGap. A clock set back changes nothing but
-// the last time. off forgets both and returns 0.
+// holds: the first note, or the first one after a gap of more than dreamLimitGap. It is never later than now: after a
+// clock that was ahead is set right, the count starts anew. off forgets both and returns 0.
 func (j *Journal) dreamLimit(ctx context.Context, on bool) (since, seen int64, err error) {
 	err = j.s.W().TxNamed(ctx, "journal.dream_limit", func(tx *store.Tx) error {
 		if !on {
@@ -167,7 +167,7 @@ func (j *Journal) dreamLimit(ctx context.Context, on bool) (since, seen int64, e
 		}
 		seen = tx.NowMicros()
 		return tx.SQL.QueryRowContext(ctx, `INSERT INTO dream_limit (id, since, seen) VALUES (1, ?1, ?1)
-			ON CONFLICT (id) DO UPDATE SET since = CASE WHEN excluded.seen - seen > ?2 THEN excluded.seen ELSE since END, seen = excluded.seen
+			ON CONFLICT (id) DO UPDATE SET since = CASE WHEN excluded.seen - seen > ?2 OR since > excluded.seen THEN excluded.seen ELSE since END, seen = excluded.seen
 			RETURNING since`, seen, dreamLimitGap.Microseconds()).Scan(&since)
 	})
 	return since, seen, err

@@ -576,7 +576,8 @@
      Time the agent did not run does not count either: it notes every hour that it runs, and when the last note is more
      than a day old the count starts anew, and until then nothing is skipped. That covers a node that was off, a journal
      restored from a snapshot and a clock that jumped ahead by more than a day; a smaller jump or a shorter stop counts
-     as time passed. A clock set back skips nothing sooner.
+     as time passed. A clock set back skips nothing sooner, and a count that would
+     start later than the clock says (after a clock that was far ahead) starts anew at the current time.
   4. For a dream on a schedule the limit is never shorter than two of its intervals plus one day, since a failed dream is
      not retried before the next one is due. Central names the interval in
      the dream's launch (`interval_hours`) and, as the longest of the folder's readers, in the prune verdict

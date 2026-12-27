@@ -48,9 +48,10 @@ The node's journal forgets an ended run after `journal_retention` (30 days by de
 are no longer offered. So a monthly dream that starts late can miss the first hours of its month, and for a dream that
 runs less often than about every two weeks, set `journal_retention` longer than the limit you need.
 
-The age also never counts time the node agent did not run. After an upgrade, after turning the limit on again, with a new
+The age also does not count long stops of the node agent, only shorter ones. After an upgrade, after turning the limit on again, with a new
 or lost journal, or after the agent was stopped for more than a day, nothing is skipped until the limit has passed once,
-so dreams can still read the backlog.
+so dreams can still read the backlog. A node that is off for more than a day again and again, each time before the limit
+has passed, therefore skips nothing; its transcripts then wait until `journal_retention` ends.
 
 It may also ask knowledge bases ([Knowledge bases](./knowledge)) and read the space's instructions. It needs no
 recordings and no administrative access.

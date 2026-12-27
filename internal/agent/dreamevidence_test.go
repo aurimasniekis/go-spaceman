@@ -258,7 +258,7 @@ func TestDreamLimitStartsAnew(t *testing.T) {
 }
 
 // Time the agent did not run does not count: after a gap of more than a day, or a clock that jumped ahead, the count
-// starts anew. A shorter gap and a clock set back leave it.
+// starts anew. A shorter gap and a clock set back, but not to before the count's start, leave it.
 func TestDreamLimitDoesNotCountTimeOff(t *testing.T) {
 	t.Parallel()
 	e := newIPEnv(t, 0)
@@ -281,7 +281,7 @@ func TestDreamLimitDoesNotCountTimeOff(t *testing.T) {
 	}
 	clk.Advance(dreamLimitGap) // off for no more than a day
 	e.a.noteDreamLimit(ctx)
-	clk.Set(clk.Now().Add(-240 * time.Hour))
+	clk.Set(clk.Now().Add(-48 * time.Hour))
 	e.a.noteDreamLimit(ctx)
 	if got := e.a.dreamLimitSince.Load(); got != first {
 		t.Fatalf("the count moved from %d to %d", first, got)
@@ -299,6 +299,32 @@ func TestDreamLimitDoesNotCountTimeOff(t *testing.T) {
 		e.a.noteDreamLimit(ctx)
 	}
 	offered("after the limit of running time", 0)
+}
+
+// A clock that was once far ahead does not put the age limit off for that long: the count starts at the corrected time.
+func TestDreamLimitAfterAClockFarAhead(t *testing.T) {
+	t.Parallel()
+	e := newIPEnv(t, 0)
+	e.a.o.DreamUnreadRetention = week
+	clk := e.a.o.Clock.(*clock.Fake)
+	ctx := context.Background()
+	e.run(ipID(1), proto.RunExited, 30*24*time.Hour)
+	e.transcript(1, "a.jsonl", 30*24*time.Hour)
+	now := clk.Now()
+	clk.Set(now.Add(365 * 24 * time.Hour))
+	e.a.noteDreamLimit(ctx)
+	clk.Set(now.Add(time.Hour))
+	e.a.noteDreamLimit(ctx)
+	if got := e.a.dreamLimitSince.Load(); got != clk.Now().UnixMicro() {
+		t.Fatalf("since %d, want now", got)
+	}
+	for range 8 * 24 {
+		clk.Advance(time.Hour)
+		e.a.noteDreamLimit(ctx)
+	}
+	if got := e.evidence(5); len(got) != 0 {
+		t.Fatalf("offered after the limit of running time %v", got)
+	}
 }
 
 // One failed dream of a long schedule costs nothing: the limit covers two intervals and a day.
