@@ -42,6 +42,7 @@ var codeStatus = map[apperr.Code]int{
 	apperr.CodeAlreadyExists:        http.StatusConflict,
 	apperr.CodeConflict:             http.StatusConflict,
 	apperr.CodeForbidden:            http.StatusForbidden,
+	apperr.CodeInquiriesDisabled:    http.StatusConflict,
 	apperr.CodePrecondition:         http.StatusConflict,
 	apperr.CodePreconditionRequired: http.StatusPreconditionRequired,
 	apperr.CodeUnavailable:          http.StatusServiceUnavailable,

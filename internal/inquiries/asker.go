@@ -25,10 +25,10 @@ const (
 
 // Request is what an asker asks.
 type Request struct {
-	Question      string `json:"question"`
-	Context       string `json:"context,omitempty"`
-	CorrelationID string `json:"correlation_id,omitempty"`
-	Level         Level  `json:"level"`
+	Question      string `json:"question" doc:"At most 4,000 characters. The model gets it as untrusted text"`
+	Context       string `json:"context,omitempty" doc:"What helps to understand the question, at most 16 KB. Untrusted text like the question"`
+	CorrelationID string `json:"correlation_id,omitempty" maxLength:"200" doc:"Your own reference, given back as it is"`
+	Level         Level  `json:"level" enum:"project_summary,documentation,technical_read_only" doc:"The highest disclosure level you want. The space's highest applies when it is lower"`
 }
 
 func (q Request) validate(key string) error {
@@ -88,14 +88,14 @@ func (svc *Service) Create(ctx context.Context, a Asker, spaceID, key string, q 
 			return err
 		}
 		if !set.Enabled {
-			return apperr.Wrap(apperr.CodeConflict, ErrDisabled, "inquiries_disabled")
+			return apperr.Wrap(apperr.CodeInquiriesDisabled, ErrDisabled, "inquiries are not turned on")
 		}
 		sp, err := tx.Q.GetSpace(ctx, spaceID)
 		if err != nil {
 			return err
 		}
 		if sp.State == "archived" {
-			return apperr.Wrap(apperr.CodeConflict, ErrDisabled, "inquiries_disabled")
+			return apperr.Wrap(apperr.CodeInquiriesDisabled, ErrDisabled, "inquiries are not turned on")
 		}
 		if err := admit(ctx, tx, a, spaceID, set.Limits); err != nil {
 			return err

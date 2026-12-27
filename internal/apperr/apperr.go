@@ -24,6 +24,8 @@ const (
 	CodeReauth        Code = "reauth_required"
 	CodeMFARequired   Code = "mfa_required"
 	CodeUnauthorized  Code = "unauthorized"
+	// CodeInquiriesDisabled: the space takes no inquiries (ADR-0130).
+	CodeInquiriesDisabled Code = "inquiries_disabled"
 	// CodePreconditionRequired: an update without If-Match (optimistic concurrency is mandatory, SM-API-002).
 	CodePreconditionRequired Code = "precondition_required"
 )

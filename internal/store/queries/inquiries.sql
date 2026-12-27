@@ -149,6 +149,11 @@ WHERE r.settled_at = 0 AND coalesce(u.node_id, s.node_id) = ?
 -- name: ListOpenInquiriesBySpace :many
 SELECT * FROM inquiries WHERE state IN ('queued', 'running', 'awaiting_review') AND space_id = ? ORDER BY id;
 
+-- name: ListInquiryPage :many
+-- Newest first: an ID starts with its time.
+SELECT * FROM inquiries WHERE space_id = sqlc.arg(space_id) AND (sqlc.arg(state) = '' OR state = sqlc.arg(state))
+  AND (sqlc.arg(before) = '' OR id < sqlc.arg(before)) ORDER BY id DESC LIMIT sqlc.arg(max_rows);
+
 -- name: ListOpenInquiriesByAccount :many
 SELECT * FROM inquiries WHERE state IN ('running', 'awaiting_review') AND account_id = ? ORDER BY id;
 

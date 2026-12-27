@@ -735,6 +735,78 @@ func (q *Queries) ListDueInquiries(ctx context.Context, arg ListDueInquiriesPara
 	return items, nil
 }
 
+const listInquiryPage = `-- name: ListInquiryPage :many
+SELECT id, space_id, user_id, token_id, key_hash, request_hash, question, context, correlation_id, answer, evidence_json, scan_result, asked_level, level, state, decline_reason, failure_code, run_id, attempts, account_id, result_kind, result_decline, review_action_id, expires_at, run_deadline_at, created_at, updated_at, finished_at, text_purged_at, version FROM inquiries WHERE space_id = ?1 AND (?2 = '' OR state = ?2)
+  AND (?3 = '' OR id < ?3) ORDER BY id DESC LIMIT ?4
+`
+
+type ListInquiryPageParams struct {
+	SpaceID string
+	State   interface{}
+	Before  interface{}
+	MaxRows int64
+}
+
+// Newest first: an ID starts with its time.
+func (q *Queries) ListInquiryPage(ctx context.Context, arg ListInquiryPageParams) ([]Inquiry, error) {
+	rows, err := q.db.QueryContext(ctx, listInquiryPage,
+		arg.SpaceID,
+		arg.State,
+		arg.Before,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Inquiry{}
+	for rows.Next() {
+		var i Inquiry
+		if err := rows.Scan(
+			&i.ID,
+			&i.SpaceID,
+			&i.UserID,
+			&i.TokenID,
+			&i.KeyHash,
+			&i.RequestHash,
+			&i.Question,
+			&i.Context,
+			&i.CorrelationID,
+			&i.Answer,
+			&i.EvidenceJson,
+			&i.ScanResult,
+			&i.AskedLevel,
+			&i.Level,
+			&i.State,
+			&i.DeclineReason,
+			&i.FailureCode,
+			&i.RunID,
+			&i.Attempts,
+			&i.AccountID,
+			&i.ResultKind,
+			&i.ResultDecline,
+			&i.ReviewActionID,
+			&i.ExpiresAt,
+			&i.RunDeadlineAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.FinishedAt,
+			&i.TextPurgedAt,
+			&i.Version,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listInquiryRepositories = `-- name: ListInquiryRepositories :many
 SELECT space_id, repository_id, branch, public_label, summary_paths_json FROM inquiry_repositories WHERE space_id = ? ORDER BY public_label
 `

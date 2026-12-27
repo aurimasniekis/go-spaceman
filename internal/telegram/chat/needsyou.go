@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/api"
+	"github.com/aurimasniekis/go-spaceman/internal/human"
 	"github.com/aurimasniekis/go-spaceman/internal/telegram/botapi"
 	"github.com/aurimasniekis/go-spaceman/internal/telegram/card"
 	"github.com/aurimasniekis/go-spaceman/internal/telegram/settings"
@@ -508,14 +509,15 @@ type enforcedApproval struct {
 }
 
 // approvalOf reads the enforced approval behind an approval action and sets the form's mode. Not found means advisory,
-// unless the action carries the approvals package's dedup key ("approval:…"); any other answer counts as enforced with
+// unless the action carries a dedup key of a service that enforces it ("approval:…", "inquiry-review:…"); any other answer counts as enforced with
 // nothing to show (decided in the browser), never as advisory.
 func (h *Handler) approvalOf(ctx context.Context, c caller, s spaceRef, a humanAction, f *form) *enforcedApproval {
 	var ap enforcedApproval
 	r := c.get(ctx, "/spaces/"+s.ID+"/human-actions/"+a.ID+"/approval", &ap)
 	switch {
-	case r.status == http.StatusNotFound && strings.HasPrefix(a.DedupKey, "approval:"):
-		// The approvals package's dedup key without its row yet (or a failed link): enforced, as the server counts it.
+	case r.status == http.StatusNotFound && human.DecidedElsewhere(a.DedupKey):
+		// The approvals package's dedup key without its row yet (or a failed link), or an inquiry's review, which only the web
+		// UI decides: enforced, as the server counts it.
 		f.enforced = true
 		return nil
 	case r.status == http.StatusNotFound:

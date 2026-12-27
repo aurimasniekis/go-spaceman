@@ -173,8 +173,8 @@ func (svc *Service) finalize(ctx context.Context, tx *store.Tx, actor audit.Acto
 		}
 	}
 	tx.AfterCommit(svc.Kick)
-	if svc.OnFinalized != nil {
-		if err := svc.OnFinalized(ctx, tx, r, status, outcome, actor); err != nil {
+	for _, f := range svc.finalizers {
+		if err := f(ctx, tx, r, status, outcome, actor); err != nil {
 			return err
 		}
 	}
@@ -215,6 +215,17 @@ func (svc *Service) Cancel(ctx context.Context, actor audit.Actor, spaceID, id s
 	}
 	svc.notified()
 	return svc.Get(ctx, spaceID, id)
+}
+
+// CancelTx cancels a pending action inside the caller's transaction. One that is gone or final stays as it is.
+func (svc *Service) CancelTx(ctx context.Context, tx *store.Tx, actor audit.Actor, spaceID, id, reason string) error {
+	r, err := tx.Q.GetHumanAction(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (r.SpaceID != spaceID || !pending(r.Status))) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return svc.finalize(ctx, tx, actor, r, Cancelled, "", "", reason, "cancelled")
 }
 
 // Assign sets (or clears) who works on an action. Assigning moves it to in_progress; clearing returns it to open.

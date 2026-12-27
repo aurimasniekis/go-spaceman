@@ -665,9 +665,11 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 		return c.Limits.Value(ctx, nil, spaceID, limits.RecordingQuota)
 	}}
 	c.Inquiries = inquiries.New(st, c.Audit, o.Clock, inquiries.Options{Launcher: launcher, Gate: inquiries.ConfirmedAccount, Scan: inquiries.NewScan(st),
+		OpenReview: inquiries.OpenReview(c.Human), CloseReview: inquiries.CloseReviews(c.Human), Human: c.Human,
 		Noticed: c.Human.Kick, Log: obs.Component(log, "inquiries")})
+	c.Human.OnFinalized(c.Inquiries.ReviewFinalized)
 	c.Fleet.Hub().InquiryCall = c.Inquiries.NodeCall
-	c.Repos.StopInquiryRun = launcher.Stop
+	c.Repos.StopInquiryRun, c.Repos.CloseReview = launcher.Stop, inquiries.CloseReviews(c.Human)
 	c.Fleet.Hub().OnConnected = func(ctx context.Context, nodeID string) {
 		c.Repos.OnNodeConnected(ctx, nodeID)
 		c.Inquiries.Kick() // runs it may have ended or started meanwhile, and inquiries that waited for it
@@ -1287,9 +1289,10 @@ func (c *Central) approverStillAuthorized(ctx context.Context, by audit.Actor, s
 
 // enforcedApproval reports whether an enforced approval (ADR-0024) stands behind an approval action, for the Telegram
 // respond rule. The approvals package asks with the dedup key "approval:<id>" before it links its row to the action, so
-// that key alone counts too: in that window the action is never taken for advisory.
+// that key alone counts too: in that window the action is never taken for advisory. The review of an inquiry counts as
+// well.
 func (c *Central) enforcedApproval(ctx context.Context, a *human.Action) (bool, error) {
-	if strings.HasPrefix(a.DedupKey, "approval:") {
+	if human.DecidedElsewhere(a.DedupKey) {
 		return true, nil
 	}
 	if c.Approvals == nil {

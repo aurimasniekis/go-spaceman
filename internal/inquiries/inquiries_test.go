@@ -146,7 +146,9 @@ func (f *fx) open() {
 			}
 			return f.hold, "finding", nil
 		},
-		OpenReview: func(_ context.Context, _ *store.Tx, _, id string) (string, error) { return "hum_" + id, nil },
+		OpenReview: func(_ context.Context, _ *store.Tx, _, id string, _ time.Time) (string, error) {
+			return "hum_" + id, nil
+		},
 		CloseReview: func(_ context.Context, _ *store.Tx, _, action string) error {
 			f.closed = append(f.closed, action)
 			return nil
@@ -295,7 +297,7 @@ func TestOffByDefault(t *testing.T) {
 	t.Parallel()
 	f := newFx(t)
 	_, _, err := f.svc.Create(f.ctx, alice, space, "k", request("q"))
-	wantCode(t, err, apperr.CodeConflict)
+	wantCode(t, err, apperr.CodeInquiriesDisabled)
 	if !errors.Is(err, inquiries.ErrDisabled) {
 		t.Fatalf("error %v", err)
 	}

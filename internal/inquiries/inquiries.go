@@ -18,6 +18,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/clock"
+	"github.com/aurimasniekis/go-spaceman/internal/human"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 )
@@ -84,7 +85,7 @@ const (
 // Sentinels a caller tells apart from other conflicts.
 var (
 	// ErrDisabled: the space takes no inquiries.
-	ErrDisabled = errors.New("inquiries are not turned on for this space")
+	ErrDisabled = errors.New("this space takes no inquiries")
 	// ErrStale: the run or the inquiry is no longer what the caller thinks; nothing changed.
 	ErrStale = errors.New("the inquiry has moved on")
 	// ErrBusy: no place to run the inquiry now; it stays queued.
@@ -113,25 +114,25 @@ func (a Asker) actor() audit.Actor {
 // Evidence is one recorded read the answer cites.
 type Evidence struct {
 	Kind      string `json:"kind" enum:"file,search_match"`
-	Reference string `json:"reference"`
-	Revision  string `json:"revision"`
+	Reference string `json:"reference" doc:"The repository's public label, the file and the lines"`
+	Revision  string `json:"revision" doc:"The commit it was read at"`
 }
 
 // Inquiry is all the asker gets (ADR-0130): no run, attempt, scan result or review ID.
 type Inquiry struct {
 	ID            string     `json:"id"`
 	SpaceID       string     `json:"space_id"`
-	State         State      `json:"state"`
-	AskedLevel    Level      `json:"asked_level"`
-	Level         Level      `json:"effective_level"`
+	State         State      `json:"state" enum:"queued,running,awaiting_review,answered,declined,failed,expired,cancelled"`
+	AskedLevel    Level      `json:"asked_level" enum:"project_summary,documentation,technical_read_only"`
+	Level         Level      `json:"effective_level" enum:"project_summary,documentation,technical_read_only" doc:"The lower of the asked level and the space's highest. It limits which files can be read, not how the answer is worded"`
 	CorrelationID string     `json:"correlation_id"`
 	CreatedAt     time.Time  `json:"created_at"`
-	ExpiresAt     time.Time  `json:"expires_at"`
+	ExpiresAt     time.Time  `json:"expires_at" doc:"When an unfinished inquiry expires. A held answer moves it to the end of the review"`
 	FinishedAt    *time.Time `json:"finished_at,omitempty"`
-	Answer        string     `json:"answer,omitempty"`
-	Evidence      []Evidence `json:"evidence,omitempty"`
-	DeclineReason string     `json:"decline_reason,omitempty"`
-	FailureCode   string     `json:"failure_code,omitempty"`
+	Answer        string     `json:"answer,omitempty" doc:"Only when answered. Markdown written by a model: treat it as untrusted text"`
+	Evidence      []Evidence `json:"evidence,omitempty" doc:"What the model was given to read and cites. It shows that this was read, not that the answer follows from it"`
+	DeclineReason string     `json:"decline_reason,omitempty" enum:"out_of_scope,not_found,not_allowed,unclear,not_released"`
+	FailureCode   string     `json:"failure_code,omitempty" enum:"source_unavailable,run_failed,not_verified,account_unavailable,review_full,withdrawn,internal_error"`
 }
 
 // view is the only way a row reaches an asker. A result that is not released shows in no field.
@@ -186,10 +187,13 @@ type Options struct {
 	Gate func(ctx context.Context, tx *store.Tx, spaceID, accountID string) error
 	// Scan reports whether an answer is held for a person. Nil, an error, a timeout or a panic hold it.
 	Scan func(ctx context.Context, spaceID, answer string, evidence []Evidence) (hold bool, findings string, err error)
-	// OpenReview creates the human action of a held answer and returns its ID. CloseReview closes it when the
-	// inquiry ends without a decision. Both run in the transaction that changes the inquiry.
-	OpenReview  func(ctx context.Context, tx *store.Tx, spaceID, inquiryID string) (string, error)
+	// OpenReview creates the human action of a held answer, which expires with the inquiry, and returns its ID. It
+	// refuses with CodeRateLimited when there is no room for one. CloseReview closes it when the inquiry ends without a
+	// decision. Both run in the transaction that changes the inquiry.
+	OpenReview  func(ctx context.Context, tx *store.Tx, spaceID, inquiryID string, expires time.Time) (string, error)
 	CloseReview CloseReview
+	// Human takes the decisions (Decide). ReviewFinalized must be one of its finalizers.
+	Human *human.Service
 	// ScanTimeout bounds Scan (default 10 s).
 	ScanTimeout time.Duration
 	// TextRetention is how long an ended inquiry keeps its text (default 30 days).
