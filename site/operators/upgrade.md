@@ -50,7 +50,7 @@ Upgrade central first, with a sealed backup taken first ([Before upgrading](#bef
   before the migration. Once the new version has served nodes, restore the sealed backup instead of the snapshot
   ([Rollback](#rollback) says when each applies, and what is lost).
 - **Let the webhook path through your proxy** before GitLab can reach a source: `POST /webhooks/gitlab/<id>` on the main
-  host, and only it, without sign-in ([GitLab webhooks](/operators/gitlab)). Nothing answers there until an
+  host, and only it, without sign-in ([GitLab webhooks](/operators/gitlab)). The endpoint answers 404 until an
   installation administrator adds a source.
 
 ## Version notes (v0.1.33)

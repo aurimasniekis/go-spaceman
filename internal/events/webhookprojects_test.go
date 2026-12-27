@@ -46,11 +46,13 @@ func TestWebhookProjectLimit(t *testing.T) {
 	if got := f.projects(src); got != "g/1 g/3 g/2" {
 		t.Fatalf("within the limit: %s", got)
 	}
+	// Another source's newer projects do not count towards this one's limit.
+	f.pushes(clk, other, "x/three")
 	f.pushes(clk, src, "g/4", "g/5")
 	if got := f.projects(src); got != "g/5 g/4 g/1" {
 		t.Fatalf("over the limit: %s", got)
 	}
-	if got := f.projects(other); got != "x/two x/one" {
+	if got := f.projects(other); got != "x/three x/two x/one" {
 		t.Fatalf("another source: %s", got)
 	}
 }
@@ -113,7 +115,7 @@ func txCount(t *testing.T, mt *metrics.Metrics, name string) (n float64) {
 	return n
 }
 
-// The last event of a group and of a whole source are found from the newest project down, not by reading every row.
+// The last event of a group is read over its own range of the primary key, that of a whole source from its newest project.
 func TestWebhookLastEventQueriesUseNewestIndex(t *testing.T) {
 	t.Parallel()
 	var queries []string
@@ -149,7 +151,11 @@ func TestWebhookLastEventQueriesUseNewestIndex(t *testing.T) {
 		}
 		must(t, rows.Err())
 		got := strings.Join(plan, "; ")
-		if !strings.Contains(got, "ix_webhook_project_events_newest") || strings.Contains(got, "TEMP B-TREE") {
+		want := "ix_webhook_project_events_newest"
+		if name == "group" {
+			want = "PRIMARY KEY (connection_id=? AND project_path>? AND project_path<?)"
+		}
+		if !strings.Contains(got, want) || strings.Contains(got, "TEMP B-TREE") {
 			t.Fatalf("%s: plan %s", name, got)
 		}
 	}
