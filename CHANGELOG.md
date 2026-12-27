@@ -8,6 +8,15 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **Attention notice for webhook sources (ADR-0129).** Installation administrators see a GitLab webhook source that keeps
+  failing, is silent although it used to send, or loses events to a budget, once per source and cause, until the cause is
+  gone. `GET /attention` has a new section `webhooks`. Migration 0092.
+
+- **Agents can wait for GitLab pipelines and merge requests (ADR-0129).** `spaceman_wait_for` has the kinds
+  `gitlab_pipeline` (by commit, merge request or pipeline ID) and `gitlab_merge_request` (merged, closed, approved, new
+  commits). A success counts although the subscription drops it, a retried pipeline does not answer with its old result,
+  and equal projects of two webhook sources stay apart. Migration 0091. Untried against a live GitLab.
+
 - **The web UI manages GitLab webhooks (ADR-0129).** Installation administrators add sources under Events → GitLab webhooks,
   with the setup steps for GitLab, the secret shown once, the reasons of refused requests, rotation, mode change, grants and
   recent events. A space sees the sources it may use and subscribes to them; a subscription shows what waits or expired,
@@ -111,6 +120,17 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   running. The runner host now runs the command again. Upgrade `spaceman-agent` on the node; the unit files are
   unchanged, and the new code takes effect when the runner host next starts (restarting it ends every run, so drain
   first). That first restart is still carried out by the old process, so it can still miss a core outside the unit.
+- **A mistyped `workflows` entry of a wait shows.** The wait's row and timeout message name the finished runs of the
+  commit that match no entry, and a bare file name such as `ci.yml` is refused.
+- **Inbox reads stay fast at many items.** A list or count filtered by correlation ID, and a token's own-item counts, no
+  longer read the whole space (at 50,000 items: from about 350 ms to under 1 ms, and from about 390 ms to 50 ms).
+  Migration 0094. `spaceman_inbox_list` also takes `correlation_id`.
+- **An event the inbox refuses is quarantined at once.** A Pulse event that could never become an item, such as one
+  whose rendered body is over the inbox's limit, was redelivered again and again and stored another copy of its payload
+  each time.
+- **A subscription moved to another template stays on it.** Publishing the first template no longer moves a subscription
+  that follows the latest version back. Migration 0093 corrects stored rows; one already moved back looks right and has to
+  be moved again by hand.
 - **Control is no longer told "run ended" for a run that SpaceMan already carries on.** A run parked and resumed quickly
   (a usage limit with another account, an agent or planned restart, a node drain) could be announced as ended beside the
   message naming its new run. Upgrade the central server.

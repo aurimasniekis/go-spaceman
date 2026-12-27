@@ -143,6 +143,8 @@ not stored (docs EV, 2026-12-26).
   tag). The documented release body names nobody, so its login is empty.
 - A deployment's commit ID is the end of `commit_url` when that is a full SHA starting with `short_sha`, so that it matches
   the ID in pipeline and job events.
+- `payload.latest_job_id` of a pipeline: the highest ID among all its `builds` and `bridges`, which event waits use to
+  order a retried pipeline's events.
 - Four values are added for the templates. `payload.deleted_key` of a push that deletes a branch: `deleted:` and a hash
   of its `ref`, because such a push has no commit to be keyed by. `payload.is_default_branch` of a push: its `ref` is `refs/heads/` plus
   `project.default_branch`. `payload.target_title` of a comment: the title of its merge request or issue.

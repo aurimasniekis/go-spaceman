@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -191,6 +192,45 @@ func (b *Bound) Admits(repository string) bool {
 			if !strings.HasPrefix(strings.ToLower(v), strings.ToLower(f.Value)) {
 				return false
 			}
+		case "absent":
+			return false
+		}
+	}
+	return named
+}
+
+// AdmitsBelow reports whether the subscription's scope is a group of the repository: a prefix filter on the full name
+// that ends at a path segment names it, and no other filter on the repository or its owner excludes it (ADR-0129: a
+// GitLab subscription scoped by group covers that group's projects).
+func (b *Bound) AdmitsBelow(repository string) bool {
+	owner, _, ok := strings.Cut(repository, "/")
+	if !ok {
+		return false
+	}
+	named := false
+	for _, f := range b.repoFilters() {
+		v := repository
+		if f.Path == ownerPath {
+			v = owner
+		}
+		switch f.Op {
+		case "eq":
+			if !strings.EqualFold(f.Value, v) {
+				return false
+			}
+		case "in":
+			if !slices.ContainsFunc(f.Values, func(x string) bool { return strings.EqualFold(x, v) }) {
+				return false
+			}
+		case "ne":
+			if strings.EqualFold(f.Value, v) {
+				return false
+			}
+		case "prefix":
+			if !strings.HasPrefix(strings.ToLower(v), strings.ToLower(f.Value)) {
+				return false
+			}
+			named = named || (f.Path == repoPath && strings.HasSuffix(f.Value, "/"))
 		case "absent":
 			return false
 		}

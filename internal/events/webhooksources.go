@@ -15,6 +15,7 @@ import (
 
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
+	"github.com/aurimasniekis/go-spaceman/internal/eventwaits"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/keyring"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
@@ -494,15 +495,37 @@ func (svc *Service) UpdateWebhookSource(ctx context.Context, actor audit.Actor, 
 					AllowedProjectsJson: mustJSON(projects), AllowedAddressesJson: mustJSON(addresses), DisabledReason: reason}); err != nil {
 					return err
 				}
-				_, err := svc.audit.Append(ctx, tx, webhookAudit(actor, "webhook_source.updated", id, map[string]any{"name": in.Name,
-					"gitlab_url": in.GitLabURL, "enabled": in.Enabled, "allowed_projects": projects, "allowed_addresses": addresses}))
-				return err
+				if _, err := svc.audit.Append(ctx, tx, webhookAudit(actor, "webhook_source.updated", id, map[string]any{"name": in.Name,
+					"gitlab_url": in.GitLabURL, "enabled": in.Enabled, "allowed_projects": projects, "allowed_addresses": addresses})); err != nil {
+					return err
+				}
+				return svc.recheckSourceWaits(ctx, tx, id)
 			}, nil
 		})
 	if err != nil {
 		return nil, err
 	}
 	return svc.GetWebhookSource(ctx, id)
+}
+
+// recheckSourceWaits ends, inside the transaction that changed a source, the open event waits that it can no longer
+// answer: the source is disabled, or its allowed-projects list no longer has the project.
+func (svc *Service) recheckSourceWaits(ctx context.Context, tx *store.Tx, sourceID string) error {
+	subs, err := tx.Q.ListWebhookSubscriptions(ctx, sourceID)
+	if err != nil {
+		return err
+	}
+	for _, s := range subs {
+		row, err := tx.Q.GetEventSubscription(ctx, s.ID)
+		if err != nil {
+			return err
+		}
+		if err := svc.recheckWaits(ctx, tx, eventwaits.CoverageChange{SpaceID: s.SpaceID, SubscriptionID: s.ID, Name: row.Name,
+			Reason: eventwaits.ReasonSubscriptionChanged, Source: true}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // RotateWebhookSecret gives a source a new secret of the same mode, keeping the old one for the overlap. secret is the

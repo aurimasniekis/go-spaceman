@@ -36,6 +36,8 @@ type Origin struct {
 	Fresh bool
 	// attempt is set by Process from the delivery history.
 	attempt int64
+	// source is set by Process: the key of the webhook source whose connection delivered the event, empty for Pulse.
+	source string
 	// target is set by a webhook worker: the target that the delivery ends.
 	target *webhookTarget
 }

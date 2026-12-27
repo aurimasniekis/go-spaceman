@@ -49,6 +49,8 @@ spaceman inbox list --space payments --correlation-id order-4211 --status done
 ```
 
 - The match is exact and case-sensitive: `order-42` finds neither `order-4211` nor `ORDER-42`.
+- In a URL, percent-encode the value: `github:org/app#42` is `correlation_id=github%3Aorg%2Fapp%2342`. An unencoded `#`
+  cuts the value off, and a `+` reads as a space.
 - It combines with `status`, `cursor` and `limit`. Keep the same filters while following `next_cursor`.
 - `counts` then counts only the items with that correlation ID. As without the filter, `status` does not narrow them.
 - An empty value is the same as none: it does not mean "items without a correlation ID". A script should check that its

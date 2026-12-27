@@ -107,8 +107,8 @@ in a way that is not purely additive gets a new type version (`.v2`).
 #### Following inbox items
 
 `inbox.item.status_changed` lets an integration follow an item without polling. Match on `item_id`: it is always there,
-while `correlation_id` is not. A plain identifier is up to 128 characters of ASCII letters, digits, `.`, `_`, `:` and
-`-`, starting with a letter or digit. The `spaceman-correlation-id` header falls back to the `item_id`; the data does
+while `correlation_id` is not. A plain identifier is up to 128 characters of ASCII letters, digits, `.`, `_`, `:`, `-`,
+`/`, `#`, `@`, `+` and `=`, starting with a letter or digit. The `spaceman-correlation-id` header falls back to the `item_id`; the data does
 not.
 
 A retried publish can deliver an item's events out of order. `version` grows with every change of the item, so apply an
@@ -116,7 +116,8 @@ event only when its `version` is higher than the last one applied for that item.
 gaps between versions are normal.
 
 Events can also be missing: one is dead-lettered after 24 hours of failed publishing, and changes made while publishing
-is off are never recorded. After an outage, read the items again through the API.
+is off are never recorded. After an outage, read the items again through the API. After central is restored from a backup,
+an item's `version` can be lower than one already seen: drop the remembered versions and read the items again.
 
 Every event but the node events belongs to one space (`space_id`). A node event is installation-wide: it is about
 a node, which several spaces or none may be pinned to, so it has no `space_id` and lists the spaces in `spaces`.

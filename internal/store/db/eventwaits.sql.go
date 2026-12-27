@@ -71,7 +71,7 @@ func (q *Queries) FirstEventDeliveryAt(ctx context.Context, arg FirstEventDelive
 
 const getEventFact = `-- name: GetEventFact :one
 
-SELECT space_id, repository, kind, object_key, head_sha, name, path, pull_requests, status, conclusion, attempt, pr_state, html_url, subscription_id, event_id, inbox_item_id, received_at FROM event_facts WHERE space_id = ? AND kind = ? AND repository = ? AND object_key = ?
+SELECT space_id, repository, kind, object_key, source, head_sha, name, path, pull_requests, status, conclusion, attempt, state_at, pr_state, html_url, subscription_id, event_id, inbox_item_id, received_at FROM event_facts WHERE space_id = ? AND kind = ? AND repository = ? AND object_key = ? AND source = ?
 `
 
 type GetEventFactParams struct {
@@ -79,6 +79,7 @@ type GetEventFactParams struct {
 	Kind       string
 	Repository string
 	ObjectKey  string
+	Source     string
 }
 
 // Event waits, part 1 (ADR-0123): the facts SpaceMan last saw of CI objects and pull requests, and the repositories seen
@@ -89,6 +90,7 @@ func (q *Queries) GetEventFact(ctx context.Context, arg GetEventFactParams) (Eve
 		arg.Kind,
 		arg.Repository,
 		arg.ObjectKey,
+		arg.Source,
 	)
 	var i EventFact
 	err := row.Scan(
@@ -96,6 +98,7 @@ func (q *Queries) GetEventFact(ctx context.Context, arg GetEventFactParams) (Eve
 		&i.Repository,
 		&i.Kind,
 		&i.ObjectKey,
+		&i.Source,
 		&i.HeadSha,
 		&i.Name,
 		&i.Path,
@@ -103,6 +106,7 @@ func (q *Queries) GetEventFact(ctx context.Context, arg GetEventFactParams) (Eve
 		&i.Status,
 		&i.Conclusion,
 		&i.Attempt,
+		&i.StateAt,
 		&i.PrState,
 		&i.HtmlUrl,
 		&i.SubscriptionID,
@@ -151,16 +155,23 @@ func (q *Queries) GetEventWait(ctx context.Context, id string) (EventWait, error
 const getEventWaitCoverage = `-- name: GetEventWaitCoverage :one
 SELECT CAST(COALESCE(MAX(seen_at), 0) AS INTEGER) AS seen_at FROM event_wait_coverage
 WHERE space_id = ?1 AND subscription_id = ?2 AND lower(repository) = ?3
+  AND source = ?4
 `
 
 type GetEventWaitCoverageParams struct {
 	SpaceID        string
 	SubscriptionID string
 	Repository     string
+	Source         string
 }
 
 func (q *Queries) GetEventWaitCoverage(ctx context.Context, arg GetEventWaitCoverageParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, getEventWaitCoverage, arg.SpaceID, arg.SubscriptionID, arg.Repository)
+	row := q.db.QueryRowContext(ctx, getEventWaitCoverage,
+		arg.SpaceID,
+		arg.SubscriptionID,
+		arg.Repository,
+		arg.Source,
+	)
 	var seen_at int64
 	err := row.Scan(&seen_at)
 	return seen_at, err
@@ -421,8 +432,8 @@ func (q *Queries) ListDueEventWaits(ctx context.Context, arg ListDueEventWaitsPa
 }
 
 const listEventFactsByRepository = `-- name: ListEventFactsByRepository :many
-SELECT space_id, repository, kind, object_key, head_sha, name, path, pull_requests, status, conclusion, attempt, pr_state, html_url, subscription_id, event_id, inbox_item_id, received_at FROM event_facts WHERE space_id = ?1 AND lower(repository) = ?2 AND kind = ?3
-ORDER BY received_at, object_key
+SELECT space_id, repository, kind, object_key, source, head_sha, name, path, pull_requests, status, conclusion, attempt, state_at, pr_state, html_url, subscription_id, event_id, inbox_item_id, received_at FROM event_facts WHERE space_id = ?1 AND lower(repository) = ?2 AND kind = ?3
+ORDER BY received_at, object_key, source
 `
 
 type ListEventFactsByRepositoryParams struct {
@@ -446,6 +457,7 @@ func (q *Queries) ListEventFactsByRepository(ctx context.Context, arg ListEventF
 			&i.Repository,
 			&i.Kind,
 			&i.ObjectKey,
+			&i.Source,
 			&i.HeadSha,
 			&i.Name,
 			&i.Path,
@@ -453,6 +465,7 @@ func (q *Queries) ListEventFactsByRepository(ctx context.Context, arg ListEventF
 			&i.Status,
 			&i.Conclusion,
 			&i.Attempt,
+			&i.StateAt,
 			&i.PrState,
 			&i.HtmlUrl,
 			&i.SubscriptionID,
@@ -801,8 +814,8 @@ func (q *Queries) NextEventWaitDeadline(ctx context.Context) (int64, error) {
 }
 
 const pruneEventFacts = `-- name: PruneEventFacts :execrows
-DELETE FROM event_facts WHERE (space_id, kind, repository, object_key) IN (
-  SELECT f.space_id, f.kind, f.repository, f.object_key FROM event_facts f WHERE f.received_at < ?1 LIMIT ?2)
+DELETE FROM event_facts WHERE (space_id, kind, repository, object_key, source) IN (
+  SELECT f.space_id, f.kind, f.repository, f.object_key, f.source FROM event_facts f WHERE f.received_at < ?1 LIMIT ?2)
 `
 
 type PruneEventFactsParams struct {
@@ -819,8 +832,8 @@ func (q *Queries) PruneEventFacts(ctx context.Context, arg PruneEventFactsParams
 }
 
 const pruneEventWaitCoverage = `-- name: PruneEventWaitCoverage :execrows
-DELETE FROM event_wait_coverage WHERE (space_id, subscription_id, repository) IN (
-  SELECT c.space_id, c.subscription_id, c.repository FROM event_wait_coverage c WHERE c.seen_at < ?1 LIMIT ?2)
+DELETE FROM event_wait_coverage WHERE (space_id, subscription_id, repository, source) IN (
+  SELECT c.space_id, c.subscription_id, c.repository, c.source FROM event_wait_coverage c WHERE c.seen_at < ?1 LIMIT ?2)
 `
 
 type PruneEventWaitCoverageParams struct {
@@ -920,8 +933,8 @@ func (q *Queries) SetEventWaitMessage(ctx context.Context, arg SetEventWaitMessa
 }
 
 const touchEventWaitCoverage = `-- name: TouchEventWaitCoverage :exec
-INSERT INTO event_wait_coverage (space_id, subscription_id, repository, seen_at) VALUES (?, ?, ?, ?)
-ON CONFLICT (space_id, subscription_id, repository) DO UPDATE SET seen_at = excluded.seen_at
+INSERT INTO event_wait_coverage (space_id, subscription_id, repository, seen_at, source) VALUES (?, ?, ?, ?, ?)
+ON CONFLICT (space_id, subscription_id, repository, source) DO UPDATE SET seen_at = excluded.seen_at
 WHERE excluded.seen_at - event_wait_coverage.seen_at >= 3600000000
 `
 
@@ -930,6 +943,7 @@ type TouchEventWaitCoverageParams struct {
 	SubscriptionID string
 	Repository     string
 	SeenAt         int64
+	Source         string
 }
 
 // Upserted at most once an hour per key.
@@ -939,6 +953,7 @@ func (q *Queries) TouchEventWaitCoverage(ctx context.Context, arg TouchEventWait
 		arg.SubscriptionID,
 		arg.Repository,
 		arg.SeenAt,
+		arg.Source,
 	)
 	return err
 }
@@ -983,12 +998,12 @@ func (q *Queries) UpdateEventWaitProgress(ctx context.Context, arg UpdateEventWa
 
 const upsertEventFact = `-- name: UpsertEventFact :exec
 INSERT INTO event_facts (space_id, repository, kind, object_key, head_sha, name, path, pull_requests, status, conclusion, attempt, pr_state,
-  html_url, subscription_id, event_id, inbox_item_id, received_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (space_id, kind, repository, object_key) DO UPDATE SET head_sha = excluded.head_sha, name = excluded.name, path = excluded.path,
+  html_url, subscription_id, event_id, inbox_item_id, received_at, state_at, source)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (space_id, kind, repository, object_key, source) DO UPDATE SET head_sha = excluded.head_sha, name = excluded.name, path = excluded.path,
   pull_requests = excluded.pull_requests, status = excluded.status, conclusion = excluded.conclusion, attempt = excluded.attempt,
   pr_state = excluded.pr_state, html_url = excluded.html_url, subscription_id = excluded.subscription_id, event_id = excluded.event_id,
-  inbox_item_id = excluded.inbox_item_id, received_at = excluded.received_at
+  inbox_item_id = excluded.inbox_item_id, received_at = excluded.received_at, state_at = excluded.state_at
 `
 
 type UpsertEventFactParams struct {
@@ -1009,6 +1024,8 @@ type UpsertEventFactParams struct {
 	EventID        string
 	InboxItemID    string
 	ReceivedAt     int64
+	StateAt        int64
+	Source         string
 }
 
 func (q *Queries) UpsertEventFact(ctx context.Context, arg UpsertEventFactParams) error {
@@ -1030,6 +1047,8 @@ func (q *Queries) UpsertEventFact(ctx context.Context, arg UpsertEventFactParams
 		arg.EventID,
 		arg.InboxItemID,
 		arg.ReceivedAt,
+		arg.StateAt,
+		arg.Source,
 	)
 	return err
 }

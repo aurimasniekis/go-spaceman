@@ -613,6 +613,61 @@ func TestFailedAttemptLimit(t *testing.T) {
 	e.want("a minute later", wrong(src), 404)
 }
 
+// A source counts as failing from the fifth failed request in a row, until one succeeds.
+func TestFailingSources(t *testing.T) {
+	e := newEnv(t)
+	src, secret := e.source("bad", events.WebhookSigning)
+	guessed := "whsec_" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	first := e.clk.Now()
+	for i := range failingAfter {
+		if got := e.h.Failing(); len(got) != 0 {
+			t.Fatalf("failing after %d failures: %v", i, got)
+		}
+		e.want("a failure", e.signed(src, guessed, "m", body("push")), 404)
+		e.clk.Advance(time.Second)
+	}
+	if got := e.h.Failing(); !got[src.ID].Equal(first) {
+		t.Fatalf("failing %v, want %s since %s", got, src.ID, first)
+	}
+	e.want("a request that verifies", e.signed(src, secret, "m1", body("push")), 200)
+	if got := e.h.Failing(); len(got) != 0 {
+		t.Fatalf("failing after a success: %v", got)
+	}
+}
+
+// The failing notice lapses a day after the latest failure, as nothing else ends it on a quiet source, and a request that
+// is not a POST is not counted: whoever opens the address in a browser must not raise it.
+func TestFailingSourcesLapse(t *testing.T) {
+	e := newEnv(t)
+	src, _ := e.source("bad", events.WebhookSigning)
+	guessed := "whsec_" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	fail := func() { e.want("a failure", e.signed(src, guessed, "m", body("push")), 404) }
+	for range failingAfter {
+		r := e.signed(src, guessed, "m", nil)
+		r.method = http.MethodGet
+		e.want("a GET", r, 404)
+	}
+	if got := e.h.Failing(); len(got) != 0 {
+		t.Fatalf("failing after GET requests: %v", got)
+	}
+	for range failingAfter {
+		fail()
+	}
+	e.clk.Advance(failingFor - time.Second)
+	if got := e.h.Failing(); len(got) != 1 {
+		t.Fatalf("failing within a day: %v", got)
+	}
+	e.clk.Advance(time.Second)
+	if got := e.h.Failing(); len(got) != 0 {
+		t.Fatalf("still failing a day after the latest failure: %v", got)
+	}
+	// One failure later is not a sixth in a row: the run starts anew.
+	fail()
+	if got := e.h.Failing(); len(got) != 0 {
+		t.Fatalf("failing after one failure a day later: %v", got)
+	}
+}
+
 // One client can use a whole IPv6 /64, and the addresses a source remembers are bounded.
 func TestFailureKeys(t *testing.T) {
 	a, b, c := client(netip.MustParseAddr("2001:db8::1")), client(netip.MustParseAddr("2001:db8::ffff:2")), client(netip.MustParseAddr("2001:db8:0:1::1"))

@@ -19,8 +19,12 @@ type cover struct {
 	ids, names []string
 	// could names the subscriptions on a needed subject whose repository scope does not (or not yet) admit the repository.
 	could []string
+	// disabled names the subscriptions on a needed subject whose webhook source is disabled.
+	disabled []string
 	// missing are the needed subjects no covering subscription delivers.
 	missing []string
+	// sources are the webhook sources of the covering subscriptions (GitLab kinds), sorted.
+	sources []string
 }
 
 func (c cover) ok() bool { return len(c.ids) > 0 && len(c.missing) == 0 }
@@ -46,11 +50,13 @@ func bindSubscription(ctx context.Context, q *db.Queries, s db.EventSubscription
 	return def.Bind(vars)
 }
 
-// coverage computes which enabled subscriptions of the space cover the matcher: their effective subject can deliver a
+// cover computes which enabled subscriptions of the space cover the matcher: their effective subject can deliver a
 // needed subject (NATS wildcard rules), and, for the GitHub kinds, their repository scope admits the repository
 // (Bound.Admits), or they are account-wide (Bound.AccountWide, the definition ingestion uses for evidence) and have
-// delivered an event of the repository within CoverageRetention. The event kind needs the subject only.
-func coverage(ctx context.Context, q *db.Queries, spaceID string, m *Matcher, now time.Time) (cover, error) {
+// delivered an event of the repository within CoverageRetention. The event kind needs the subject only. For the GitLab
+// kinds the subscription's source must also let the space see the project (Options.GitLabVisible), and a filter on a
+// group's path names the projects below it.
+func (svc *Service) cover(ctx context.Context, q *db.Queries, spaceID string, m *Matcher, now time.Time) (cover, error) {
 	var c cover
 	subs, err := q.ListEventSubscriptionsBySpace(ctx, spaceID)
 	if err != nil {
@@ -78,8 +84,31 @@ func coverage(ctx context.Context, q *db.Queries, spaceID string, m *Matcher, no
 		if len(hits) == 0 {
 			continue
 		}
+		source := ""
+		if gitlabKind(m.Kind) {
+			// Fail closed: without the check no subscription covers.
+			if svc.o.GitLabSource != nil {
+				if source, err = svc.o.GitLabSource(ctx, q, s.ConnectionID, spaceID, m.Repository); err != nil {
+					return c, err
+				}
+			}
+			if source == "" || (m.Source != "" && source != m.Source) {
+				c.could = append(c.could, s.Name)
+				continue
+			}
+		}
+		if svc.o.SourceDisabled != nil {
+			off, err := svc.o.SourceDisabled(ctx, q, s.ConnectionID)
+			if err != nil {
+				return c, err
+			}
+			if off {
+				c.disabled = append(c.disabled, s.Name)
+				continue
+			}
+		}
 		if m.Kind != KindEvent {
-			ok, err := admits(ctx, q, spaceID, s.ID, b, m.Repository, now)
+			ok, err := admits(ctx, q, spaceID, s.ID, b, m.Repository, source, now)
 			if err != nil {
 				return c, err
 			}
@@ -89,6 +118,10 @@ func coverage(ctx context.Context, q *db.Queries, spaceID string, m *Matcher, no
 			}
 		}
 		c.ids, c.names = append(c.ids, s.ID), append(c.names, s.Name)
+		if source != "" && !slices.Contains(c.sources, source) {
+			c.sources = append(c.sources, source)
+			slices.Sort(c.sources)
+		}
 		for _, h := range hits {
 			got[h] = true
 		}
@@ -101,14 +134,15 @@ func coverage(ctx context.Context, q *db.Queries, spaceID string, m *Matcher, no
 	return c, nil
 }
 
-func admits(ctx context.Context, q *db.Queries, spaceID, subID string, b *template.Bound, repo string, now time.Time) (bool, error) {
-	if b.Admits(repo) {
+// source is the webhook source of a GitLab subscription, else "": only then does a group's path name its projects.
+func admits(ctx context.Context, q *db.Queries, spaceID, subID string, b *template.Bound, repo, source string, now time.Time) (bool, error) {
+	if b.Admits(repo) || (source != "" && b.AdmitsBelow(repo)) {
 		return true, nil
 	}
 	if !b.AccountWide() {
 		return false, nil
 	}
-	seen, err := q.GetEventWaitCoverage(ctx, db.GetEventWaitCoverageParams{SpaceID: spaceID, SubscriptionID: subID, Repository: repo})
+	seen, err := q.GetEventWaitCoverage(ctx, db.GetEventWaitCoverageParams{SpaceID: spaceID, SubscriptionID: subID, Repository: repo, Source: source})
 	if err != nil {
 		return false, err
 	}
@@ -122,6 +156,9 @@ var suggestion = map[string]string{
 	KindPullRequest:       "a github-pull-request subscription for this repository, or check the pull request yourself",
 	KindPullRequestReview: "a github-pr-review subscription for this repository, or check the pull request yourself",
 	KindEvent:             "a subscription on this subject, or check it yourself",
+
+	KindGitLabPipeline:     "a gitlab-pipeline subscription for this project, or check the pipeline yourself",
+	KindGitLabMergeRequest: "a gitlab-merge-request subscription for this project, or check the merge request yourself",
 }
 
 // what says, in the refusal, what the space does not receive and what the agent could not be told.
@@ -129,7 +166,7 @@ func (m *Matcher) what(c cover) string {
 	switch m.Kind {
 	case KindEvent:
 		return fmt.Sprintf("no events on %s, so SpaceMan cannot tell you when one arrives", m.Subject)
-	case KindPullRequest, KindPullRequestReview:
+	case KindPullRequest, KindPullRequestReview, KindGitLabMergeRequest:
 		var ev []string
 		for _, s := range c.missing {
 			p := strings.Split(s, ".")
@@ -147,9 +184,17 @@ func (m *Matcher) what(c cover) string {
 }
 
 func notCovered(m *Matcher, c cover) error {
+	if len(c.disabled) > 0 {
+		return errPrecondition("The webhook source behind %s is disabled, so nothing arrives and SpaceMan cannot tell you. "+
+			"Ask a person through spaceman_human_ask for an installation administrator to enable it, or check yourself.", strings.Join(c.disabled, ", "))
+	}
 	could := "none"
 	if len(c.could) > 0 {
-		could = strings.Join(c.could, ", ") + " (their repository scope does not name it, and no event of it arrived through them in the last 30 days)"
+		why := "their repository scope does not name it, and no event of it arrived through them in the last 30 days"
+		if gitlabKind(m.Kind) {
+			why = "their scope does not name the project and no event of it arrived through them in the last 30 days, or their source does not show it to this space"
+		}
+		could = strings.Join(c.could, ", ") + " (" + why + ")"
 	}
 	return errPrecondition("This space receives %s. Subscriptions that could: %s. Ask control (or a person through spaceman_human_ask) to add %s.",
 		m.what(c), could, suggestion[m.Kind])
@@ -173,6 +218,8 @@ type CoverageChange struct {
 	// Rescoped: the subscription was deleted or its subject changed, so the repositories it delivered before are no
 	// evidence for it any more; its coverage rows are deleted.
 	Rescoped bool
+	// Source: not the subscription changed, but the webhook source that delivers to it.
+	Source bool
 }
 
 // RecheckCoverage runs inside the write transaction that disabled, deleted or changed a subscription (UpdateSubscription,
@@ -202,7 +249,7 @@ func (svc *Service) RecheckCoverage(ctx context.Context, tx *store.Tx, ch Covera
 			}
 			continue
 		}
-		c, err := coverage(ctx, tx.Q, ch.SpaceID, &w.Matcher, tx.Now)
+		c, err := svc.cover(ctx, tx.Q, ch.SpaceID, &w.Matcher, tx.Now)
 		if err != nil {
 			return err
 		}
@@ -211,8 +258,11 @@ func (svc *Service) RecheckCoverage(ctx context.Context, tx *store.Tx, ch Covera
 			if how == "" {
 				how = "changed"
 			}
-			w.Outcome = Outcome{Subscriptions: []string{ch.Name}, Reason: fmt.Sprintf("The subscription %q that delivered these events was %s; "+
-				"SpaceMan can no longer tell you. Check it yourself or ask control.", ch.Name, how)}
+			what := fmt.Sprintf("The subscription %q that delivered these events was %s", ch.Name, how)
+			if ch.Source {
+				what = fmt.Sprintf("The webhook source behind the subscription %q was disabled or no longer shows this project", ch.Name)
+			}
+			w.Outcome = Outcome{Subscriptions: []string{ch.Name}, Reason: what + "; SpaceMan can no longer tell you. Check it yourself or ask control."}
 			if _, err := svc.resolve(ctx, tx, w, StateUncovered, ch.Reason, systemActor); err != nil {
 				return err
 			}

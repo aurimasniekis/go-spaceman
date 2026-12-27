@@ -22,9 +22,10 @@ import (
 // ---- inbox (SM-INBOX, SM-MCP-003) ----
 
 type inboxListIn struct {
-	Status string `json:"status,omitempty" jsonschema:"new, in_progress, deferred, rejected or done; empty lists all"`
-	Cursor string `json:"cursor,omitempty" jsonschema:"next_cursor from a previous call"`
-	Limit  int    `json:"limit,omitempty" jsonschema:"at most 50 (default 20)"`
+	Status      string `json:"status,omitempty" jsonschema:"new, in_progress, deferred, rejected or done; empty lists all"`
+	Correlation string `json:"correlation_id,omitempty" jsonschema:"only items with exactly this correlation ID; empty lists all"`
+	Cursor      string `json:"cursor,omitempty" jsonschema:"next_cursor from a previous call"`
+	Limit       int    `json:"limit,omitempty" jsonschema:"at most 50 (default 20)"`
 	Select
 }
 
@@ -78,11 +79,11 @@ func limitOr(n, def, max int) int {
 }
 
 func (r *Registry) registerInbox() {
-	Add(r, "spaceman_inbox_list", "List your space's inbox items (newest first), optionally by status, one page at a time (limit, default 20, at most 50; "+
+	Add(r, "spaceman_inbox_list", "List your space's inbox items (newest first), optionally by status or correlation ID, one page at a time (limit, default 20, at most 50; "+
 		"next_cursor, when more remain, goes back as cursor). Rows are compact (id, title, status, urgency, source, time); bodies are not included: use spaceman_inbox_get. "+
 		"fields picks other top-level fields, view full returns every field.",
 		allKinds, true, func(ctx context.Context, p *fleet.RunPrincipal, in inboxListIn) (any, error) {
-			pg, err := r.d.Inbox.List(ctx, p.SpaceID, inbox.Filter{Status: in.Status}, in.Cursor, limitOr(in.Limit, 20, 50))
+			pg, err := r.d.Inbox.List(ctx, p.SpaceID, inbox.Filter{Status: in.Status, CorrelationID: in.Correlation}, in.Cursor, limitOr(in.Limit, 20, 50))
 			if err != nil {
 				return nil, err
 			}

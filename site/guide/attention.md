@@ -26,6 +26,8 @@ includes them.
 - A category appears only where you may read it. A viewer never sees another space's items.
 - With `system:read`, the page also shows the installation: nodes that are not connected, outbound events that failed, backups,
   and central's storage. They are described on the [Observability](/operators/observability#attention-page) page.
+- Installation administrators also see **Webhook sources**: [GitLab webhook sources](/operators/gitlab#monitor) that
+  keep failing, are silent or lose events.
 
 The list is computed on request and refreshes when the change feed reports a change to a space, run, task, human action,
 subscription, limit or backup. The CLI shows the same summary with `spaceman system attention`.

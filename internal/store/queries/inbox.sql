@@ -21,9 +21,9 @@ LIMIT sqlc.arg(lim);
 -- name: CountInboxByStatus :many
 SELECT status, count(*) AS n FROM inbox_items WHERE space_id = ? GROUP BY status;
 
--- The correlation ID reads are queries of their own, with a plain equality an index on correlation_id could serve, and
--- so that the unfiltered count keeps its covering index. Their counts group by +status: a plain status makes SQLite
--- walk the status index over the whole space, even when an index on correlation_id exists.
+-- The correlation ID reads are queries of their own, with a plain equality that ix_inbox_correlation serves, and so that
+-- the unfiltered count keeps its covering index. Their counts group by +status: a plain status makes SQLite walk the
+-- status index over the whole space, not ix_inbox_correlation.
 
 -- name: ListInboxItemsCorrelated :many
 SELECT * FROM inbox_items
@@ -52,7 +52,7 @@ LIMIT sqlc.arg(lim);
 SELECT status, count(*) AS n FROM inbox_items
 WHERE space_id = sqlc.arg(space_id) AND source_kind = 'operator' AND source_id = sqlc.arg(user_id)
   AND source_token_id = sqlc.arg(token_id) AND source_token_id <> ''
-GROUP BY status;
+GROUP BY +status; -- as above: ix_inbox_source_token, not the whole space
 
 -- name: ListOwnInboxItemsCorrelated :many
 SELECT * FROM inbox_items

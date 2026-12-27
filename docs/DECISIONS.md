@@ -10718,7 +10718,14 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
     quarantine is unchanged. `CheckWebhookTotals` runs daily and a wrong total is recomputed, logged and counted.
     Attachment spool files unwritten for a day are removed by the attachment garbage collection. Waiting events of idle
     subscriptions already expire in the manager's rounds (GL-T5). The administrators' attention notice for a source that
-    fails, is silent or loses events is a follow-up after GL-T6; until then the metrics show it.
+    fails, is silent or loses events is a follow-up after GL-T6; until then the metrics show it. Built 2026-12-27: a section
+    `webhooks` of `GET /attention` for holders of `connection:write` in the global domain, worked out on each request, one
+    row per source and cause and only for enabled sources of spaces that are not archived. **Failing:** the last 5 or more
+    requests since central started were all refused or failed, the latest less than 24 hours ago (in memory, as the source's
+    refusal counts are; a request other than POST is not counted, since GitLab only posts). Without the lapse a quiet
+    source would keep the notice for requests anyone who knows its address can send. **Silent:**
+    the condition of the gauge. **Losing:** an event given up over a subscription, space, source or quarantine budget in
+    the last 24 hours (migration `0092`, an index); waiting too long is not a budget and raises none.
   - **Restore disables webhook sources** (2026-12-27, **security-relevant change**). A restore brings back grants revoked,
     secrets dropped, lists and modes changed and sources disabled or deleted since the backup, and a restored subscription
     with `while_paused` `defer` or `wake` takes events in a paused space. So the restore disables every webhook source with the
@@ -10736,6 +10743,15 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
 - **GL-T10 (real check).** Also record what GitLab's UI does with a signing token (decision 5), and which deliveries it
   logs.
 - **GL-T11 (waits).** `internal/eventwaits`, `internal/agenttools`; the migration and keys of decisions 10 and 13.
+  Built 2026-12-27 (migration `0091`, an ordinary one: no table references the rebuilt ones). The ordering rule of
+  decision 13: an event whose highest job ID is greater replaces the stored pipeline state; with the same jobs a finished
+  state replaces an unfinished one and never the reverse, and of two finished ones the later `finished_at` wins. A merge
+  request's state is ordered by `updated_at`; `approved` and `new_commits` are offered to waits whatever that order.
+  A stored `merged` or `closed` state answers a wait whatever the action that stated it, also when its event was received
+  before the wait was made (it would otherwise be lost: the lookback ran before the fact existed). A fact's source is that
+  of the webhook connection that delivered the event, never the subject's, and a Pulse event states no GitLab fact.
+  Disabling a source or narrowing its allowed projects ends the open waits left without events as `uncovered`, a new wait
+  on a disabled source is refused, and `fresh` also counts a later `finished_at` of the same jobs (a manual job).
 
 - **Alternatives rejected:**
   - A bridge publishing GitLab events to NATS, like pulse-github: the operator asked for no NATS, it is another service to
