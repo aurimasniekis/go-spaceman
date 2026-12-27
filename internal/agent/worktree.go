@@ -110,6 +110,15 @@ func prepareWorktree(ctx context.Context, space string, w proto.Worktree) (strin
 		return "", fmt.Errorf("worktrees/%s exists but is not a worktree of %s; SpaceMan does not overwrite it", name, w.Repo)
 	}
 	if at := goneHolder(repo, w.Branch); at != "" {
+		if _, err := os.Lstat(filepath.Join(at, ".git")); errors.Is(err, fs.ErrNotExist) && !nothingAt(at) {
+			where := "a folder outside worktrees/ (\"git worktree list\" in " + repoRel + " shows it)"
+			if filepath.Dir(at) == filepath.Dir(realDir) || filepath.Dir(at) == filepath.Dir(dir) {
+				where = "worktrees/" + filepath.Base(at)
+			}
+			return "", fmt.Errorf("git still has branch %s in %s, which has files but no .git file, so it is no checkout any more. "+
+				"SpaceMan does not overwrite or delete them: move what is needed out of that folder and delete it, then launch again",
+				w.Branch, where)
+		}
 		if filepath.Dir(at) == filepath.Dir(realDir) || filepath.Dir(at) == filepath.Dir(dir) {
 			return "", fmt.Errorf("git still has branch %s in worktrees/%s, but that folder is gone or is no checkout any more. If it was deleted, remove that worktree (spaceman_worktree_remove with repo %s and name %s; the branch is kept), then launch again. If it was moved, move it back",
 				w.Branch, filepath.Base(at), repoRel, filepath.Base(at))

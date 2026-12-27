@@ -347,3 +347,22 @@ func TestWorktreeIdleBlockedByLaunchingRunWithoutWorkdir(t *testing.T) {
 		t.Fatal("a run without a workdir file must block the refresh")
 	}
 }
+
+// What can't be read never counts as idle: a run's empty work folder record, or a journal that can't be read.
+func TestWorktreeIdleFailsClosed(t *testing.T) {
+	a, _, space, _ := lockEnv(t, true)
+	wt := filepath.Join(space, "worktrees", "any")
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if a.worktreeIdle(cancelled, ccSpace)(wt) {
+		t.Fatal("a journal read error must not count as idle")
+	}
+	if err := a.j.insertRun(context.Background(), runRow{RunID: "run_empty", SpaceID: ccSpace, Generation: 1, TerminalName: RunName("run_empty"),
+		InstanceID: "ins_empty", Desired: "running", State: proto.RunRunning}); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(a.runDir("run_empty"), workdirFile), "")
+	if a.worktreeIdle(context.Background(), ccSpace)(wt) {
+		t.Fatal("an empty work folder record must not count as idle")
+	}
+}

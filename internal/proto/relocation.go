@@ -91,6 +91,7 @@ type WorktreeCheck struct {
 	// report), "cached" (an idle worktree whose earlier counts were reused; StatusAt is when they were taken) or
 	// "unchecked" (no status was run and none is cached; the counts are unknown, never clean, and Error says so).
 	Status   string     `json:"status,omitempty" enum:"fresh,cached,unchecked"`
+	Hidden   []string   `json:"hidden_edits,omitempty" doc:"Changed files, counted in dirty, that assume-unchanged or skip-worktree hide from git status"`
 	StatusAt *time.Time `json:"status_at,omitempty" doc:"When the counts were taken"`
 	Error    string     `json:"error,omitempty"`
 }
@@ -123,6 +124,11 @@ type RepoCheck struct {
 	Worktrees []WorktreeCheck `json:"worktrees"`
 	Nested    []NestedRepo    `json:"nested_repositories,omitempty" doc:"Git repositories inside the work tree or a worktree, which a relocation does not carry"`
 	Error     string          `json:"error,omitempty"`
+	Hidden    []string        `json:"hidden_edits,omitempty" doc:"Changed files, counted in dirty, that assume-unchanged or skip-worktree hide from git status"`
+	// IgnoredRepos are repositories inside ignored folders, which are never carried. A relocation report only.
+	IgnoredRepos      []string `json:"ignored_repositories,omitempty" doc:"Git repositories inside ignored folders, which a relocation does not carry"`
+	IgnoredUnsearched bool     `json:"ignored_unsearched,omitempty" doc:"Not all of the ignored folders were looked through"`
+	IgnoredMore       int      `json:"ignored_more,omitempty" doc:"Further repositories in ignored folders that ignored_repositories does not name"`
 }
 
 // LooseCheck counts files in the space folder that belong to no repository (outside instances/, which is harness state).
@@ -153,6 +159,11 @@ type SpaceCheck struct {
 	Instances    []InstanceCheck          `json:"instances"`
 	Flushed      bool                     `json:"flushed" doc:"Memory, recordings and transcripts were flushed and acknowledged in time"`
 	Errors       []string                 `json:"errors,omitempty"`
+	// NestedSearched says that the node looked for repositories inside repositories. Older agents do not say it, and
+	// the releases before v0.1.33 did not look.
+	NestedSearched bool `json:"nested_searched,omitempty" doc:"The node looked for Git repositories inside repositories"`
+	// IgnoredSearched says that the node also looked inside ignored folders; without it, none named means nothing.
+	IgnoredSearched bool `json:"ignored_searched,omitempty" doc:"The node looked for Git repositories inside ignored folders"`
 }
 
 // ExportedWorktree is a worktree's place in a relocation.
@@ -236,9 +247,21 @@ func (p RelocatePreparePayload) Redacted() RelocatePreparePayload {
 
 // Release actions.
 const (
-	ReleaseRetain  = "retain"  // source: move the folder and memory aside under retained/ (kept until deleted)
-	ReleaseDelete  = "delete"  // source: delete the folder and memory, or the retained copy
-	ReleaseDiscard = "discard" // destination: drop what a cancelled relocation prepared
+	// ReleaseRetainSource: source: move the folder, memory and auto memory aside under retained/ (kept until deleted).
+	// ReleaseDeleteSource: source: delete them, or what a retain already moved aside. Both leave the folders alone unless
+	// the node can tell that they are the copy this relocation left there (GenerationAfter). An agent before v0.1.34
+	// can't; it refuses these actions.
+	ReleaseRetainSource = "retain_source"
+	ReleaseDeleteSource = "delete_source"
+	// ReleaseDeleteRetained: source: delete the copy under retained/ and nothing else; a missing one is done.
+	ReleaseDeleteRetained = "delete_retained"
+
+	ReleaseRetain  = "retain"  // source: what central before v0.1.34 sends for ReleaseRetainSource
+	ReleaseDelete  = "delete"  // source: what it sends for ReleaseDeleteSource and ReleaseDeleteRetained
+	ReleaseDiscard = "discard" // destination: what it sends for ReleaseDiscardPrepared
+	// ReleaseDiscardPrepared: destination: drop what this relocation prepared, and only that. An agent before v0.1.34
+	// deletes the space's folder on ReleaseDiscard whatever put it there; it refuses this action and removes nothing.
+	ReleaseDiscardPrepared = "discard_prepared"
 )
 
 // RelocateReleasePayload is the body of space.relocate.release.
@@ -246,6 +269,9 @@ type RelocateReleasePayload struct {
 	RelocationID string `json:"relocation_id"`
 	Workdir      string `json:"workdir"`
 	Action       string `json:"action"`
+	// GenerationAfter is the lease generation the space moved on with, for the release of a source. A node that held a lease
+	// of the space at this generation or a later one got the space back since: its folder there is not the old copy.
+	GenerationAfter int64 `json:"generation_after,omitempty"`
 }
 
 // PreparedRepo is one materialized repository.
@@ -279,6 +305,15 @@ type PrepareResult struct {
 type ReleaseResult struct {
 	Action     string `json:"action"`
 	RetainedAs string `json:"retained_as,omitempty" doc:"Folder name under the node's retained/ directory"`
+	// Kept are folders of the space that were left alone: a discard's that this relocation did not put there, and a source's
+	// that can't be told to be the copy this relocation left (Reason says why).
+	Kept   []string `json:"kept,omitempty"`
+	Reason string   `json:"reason,omitempty"`
+}
+
+// RetainsSource reports whether a release action keeps the source's copy under retained/.
+func RetainsSource(action string) bool {
+	return action == ReleaseRetainSource || action == ReleaseRetain
 }
 
 // RelocationReport is the outcome of a space.relocate.* command (TypeRelocationReport). Reports are state: the node

@@ -82,7 +82,8 @@ type Relocation struct {
 	GenerationAfter   int64                 `json:"generation_after,omitempty"`
 	PausedSpace       bool                  `json:"paused_space" doc:"The relocation paused the space"`
 	Error             string                `json:"error,omitempty"`
-	SourceState       string                `json:"source_state,omitempty" enum:",pending,retained,deleted,unreachable" doc:"What happened to the source folder"`
+	SourceState       string                `json:"source_state,omitempty" enum:",pending,retained,deleted,unreachable,kept" doc:"What happened to the source folder. unreachable: the node could not do it, so the folder or the retained copy is still there. kept: the node left the folder in place because the space came back to it, because it can't tell that the folder is the copy this relocation left, or because central was restored from a backup since and asked only for the retained copy. On a cancelled relocation: a restore ended it while it was in progress, both nodes keep their folders and either may hold the newest work; a release then only clears this"`
+	RestoredSince     bool                  `json:"restored_since,omitempty" doc:"Central was restored from a backup after this relocation was started, so it may not know of later moves: a folder on the source may hold newer work, and a release deletes only the retained copy"`
 	RetainUntil       *time.Time            `json:"retain_until,omitempty"`
 	Version           int64                 `json:"version"`
 	CreatedAt         time.Time             `json:"created_at"`
@@ -107,10 +108,11 @@ type RepoSpec struct {
 
 // Issue is one thing that would be lost by a clean relocation, or that stops it.
 type Issue struct {
-	Code       string `json:"code" enum:"dirty,untracked,unpushed,stash,detached,no_remote,worktree,loose_files,memory_unsynced,recordings_pending,transcripts_pending,active_runs,inspect_error"`
+	Code       string `json:"code" enum:"dirty,untracked,unpushed,stash,detached,no_remote,worktree,loose_files,memory_unsynced,recordings_pending,transcripts_pending,active_runs,inspect_error,nested_repository,ignored_repository,old_agent"`
 	Path       string `json:"path,omitempty"`
 	Detail     string `json:"detail"`
-	Exportable bool   `json:"exportable" doc:"An explicit export carries it; otherwise it blocks until resolved"`
+	Exportable bool   `json:"exportable" doc:"An explicit export carries it; otherwise it blocks until resolved, unless it is a note"`
+	Note       bool   `json:"note,omitempty" doc:"It only informs: nothing is blocked and nothing needs an export"`
 }
 
 // LossReport is what a source_unavailable relocation may lose, from what central knows.
@@ -163,6 +165,7 @@ type StartRelocationInput struct {
 
 // RetryRelocationInput resumes a blocked relocation.
 type RetryRelocationInput struct {
+	Version    int64  `json:"version,omitempty" minimum:"0" doc:"The relocation's version as you read it; the retry is refused when that is out of date. A retry without it never confirms a question about what will be deleted: the source is checked and you are asked again"`
 	DirtyState string `json:"dirty_state,omitempty" enum:"refuse,export" doc:"Change the policy before retrying (export carries the reported state)"`
 }
 
@@ -199,6 +202,17 @@ func relocationOut(r db.Relocation) *Relocation {
 	return o
 }
 
+// relocationView is relocationOut with what depends on more than the relocation's row.
+func (svc *Service) relocationView(ctx context.Context, r db.Relocation) (*Relocation, error) {
+	o := relocationOut(r)
+	if r.State != RelocDone && r.SourceState != "kept" { // no folder of it is left to anyone's care
+		return o, nil
+	}
+	var err error
+	o.RestoredSince, err = restoredSince(ctx, svc.s.R(), r)
+	return o, err
+}
+
 // GetRelocation returns the space's relocation in progress, or its latest one.
 func (svc *Service) GetRelocation(ctx context.Context, spaceID string) (*Relocation, error) {
 	r, err := svc.s.R().GetActiveRelocation(ctx, spaceID)
@@ -210,7 +224,7 @@ func (svc *Service) GetRelocation(ctx context.Context, spaceID string) (*Relocat
 	} else if err != nil {
 		return nil, err
 	}
-	return relocationOut(r), nil
+	return svc.relocationView(ctx, r)
 }
 
 // ListRelocations returns a space's relocations, newest first.
@@ -224,7 +238,11 @@ func (svc *Service) ListRelocations(ctx context.Context, spaceID string, limit i
 	}
 	out := make([]*Relocation, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, relocationOut(r))
+		o, err := svc.relocationView(ctx, r)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, o)
 	}
 	return out, nil
 }
@@ -525,8 +543,9 @@ func (svc *Service) lossReport(ctx context.Context, tx *store.Tx, sp db.Space, a
 			"Recording output and native transcripts the source had not uploaded",
 			"Native harness sessions (always node-local)",
 		}}
+	var agentVersion string
 	if n, err := tx.Q.GetNode(ctx, sp.NodeID); err == nil {
-		l.SourceLastSeen = microsPtr(n.LastSeenAt)
+		l.SourceLastSeen, agentVersion = microsPtr(n.LastSeenAt), n.AgentVersion
 	}
 	cols, err := tx.Q.ListMemoryCollections(ctx, sp.ID)
 	if err != nil {
@@ -548,7 +567,7 @@ func (svc *Service) lossReport(ctx context.Context, tx *store.Tx, sp db.Space, a
 		if json.Unmarshal([]byte(last.ReportJson), &c) == nil {
 			at := c.CheckedAt
 			l.LastCheckAt = &at
-			l.LastIssues = checkIssues(&c)
+			l.LastIssues = append(checkIssues(&c), oldAgentNote(&c, agentVersion)...)
 		}
 	}
 	return l, nil
@@ -571,7 +590,7 @@ func (svc *Service) relocationByID(ctx context.Context, id string) (*Relocation,
 	if err != nil {
 		return nil, err
 	}
-	return relocationOut(r), nil
+	return svc.relocationView(ctx, r)
 }
 
 func (svc *Service) syncWaitSeconds() int {
@@ -587,13 +606,24 @@ func (svc *Service) queueRelocationCommand(ctx context.Context, tx *store.Tx, no
 	return svc.queueCommandID(ctx, tx, nodeID, spaceID, "", max(gen, 1), kind, kind+":"+relocID+":"+ids.New(ids.Message), payload)
 }
 
-// RetryRelocation resumes a blocked relocation at the step that stopped it, optionally with a new dirty-state policy.
+// RetryRelocation resumes a blocked relocation, optionally with a new dirty-state policy, at the step that stopped it.
+// With recovery "delete" a clean relocation goes back to the check, so that nothing is deleted that the operator was not
+// asked about.
 func (svc *Service) RetryRelocation(ctx context.Context, actor audit.Actor, spaceID string, in RetryRelocationInput) (*Relocation, error) {
 	if in.DirtyState != "" && in.DirtyState != "refuse" && in.DirtyState != "export" {
 		return nil, apperr.New(apperr.CodeInvalid, "dirty_state must be refuse or export")
 	}
 	var id string
 	var kick []string
+	if r, err := svc.s.R().GetActiveRelocation(ctx, spaceID); err == nil {
+		defer svc.relocLock(r.ID)()
+		// Read again under the lock. A retry of the export uploads every file again; one that goes back to the check
+		// has them removed when the check is reported.
+		if r, err = svc.s.R().GetRelocation(ctx, r.ID); err == nil && r.State == RelocBlocked && r.BlockedStep == "export" &&
+			(in.Version == 0 || in.Version == r.Version) {
+			svc.removeExportedFiles(r.ID)
+		}
+	}
 	err := svc.s.W().TxNamed(ctx, "fleet.relocation_retry", func(tx *store.Tx) error {
 		r, err := tx.Q.GetActiveRelocation(ctx, spaceID)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -604,6 +634,16 @@ func (svc *Service) RetryRelocation(ctx context.Context, actor audit.Actor, spac
 		id = r.ID
 		if r.State != RelocBlocked {
 			return apperr.New(apperr.CodePrecondition, "the relocation is %s; only a blocked relocation can be retried", r.State)
+		}
+		if in.Version != 0 && in.Version != r.Version {
+			return apperr.New(apperr.CodeConflict, "the relocation changed (version %d, you sent %d); reload, read why it is blocked and retry",
+				r.Version, in.Version)
+		}
+		// Without a version the sender may never have seen the block, so a question asked there is not answered by it.
+		if in.Version == 0 {
+			if err := tx.Q.SetRelocationIgnoredAsked(ctx, db.SetRelocationIgnoredAskedParams{ID: r.ID}); err != nil {
+				return err
+			}
 		}
 		if in.DirtyState != "" && in.DirtyState != r.DirtyPolicy {
 			if err := tx.Q.SetRelocationPolicy(ctx, db.SetRelocationPolicyParams{DirtyPolicy: in.DirtyState, ID: r.ID}); err != nil {
@@ -616,7 +656,20 @@ func (svc *Service) RetryRelocation(ctx context.Context, actor audit.Actor, spac
 			return err
 		}
 		state, cmd := RelocPreparing, ""
-		switch r.BlockedStep {
+		step := r.BlockedStep
+		if r.Mode == RelocClean && r.Recovery == "delete" {
+			step = "check"
+		}
+		if step == "check" {
+			// What the earlier steps left is made again from the new check. Finalizing blocks at the check too, after them.
+			if err := tx.Q.SetRelocationExport(ctx, db.SetRelocationExportParams{ID: r.ID}); err != nil {
+				return err
+			}
+			if err := tx.Q.SetRelocationPrepare(ctx, db.SetRelocationPrepareParams{ID: r.ID}); err != nil {
+				return err
+			}
+		}
+		switch step {
 		case "check":
 			state = RelocChecking
 			if cmd, err = svc.queueRelocationCommand(ctx, tx, r.SourceNodeID, spaceID, r.GenerationBefore, r.ID, proto.CmdRelocateCheck,
@@ -709,10 +762,16 @@ func (svc *Service) endRelocationTx(ctx context.Context, tx *store.Tx, r db.Relo
 			return err
 		}
 	}
-	// The destination may hold a prepared copy: discard it there (a copy, never the only one).
-	if r.Mode != RelocPrecheck && (r.State == RelocPreparing || (r.State == RelocBlocked && r.BlockedStep == "prepare")) {
+	// The destination may hold a prepared copy once a prepare was queued, whatever step a retry went back to. Whether the
+	// prepare ever arrived is not known here, so the node decides: it removes only folders with this relocation's marker.
+	var prepares int
+	if err := tx.SQL.QueryRowContext(ctx, `SELECT count(*) FROM node_commands WHERE node_id = ? AND space_id = ? AND kind = ? AND idempotency_key LIKE ?`,
+		r.DestNodeID, r.SpaceID, proto.CmdRelocatePrepare, proto.CmdRelocatePrepare+":"+r.ID+":%").Scan(&prepares); err != nil {
+		return err
+	}
+	if prepares > 0 {
 		if _, err := svc.queueRelocationCommand(ctx, tx, r.DestNodeID, r.SpaceID, r.GenerationBefore+1, r.ID, proto.CmdRelocateRelease,
-			proto.RelocateReleasePayload{RelocationID: r.ID, Workdir: sp.Workdir, Action: proto.ReleaseDiscard}); err != nil {
+			proto.RelocateReleasePayload{RelocationID: r.ID, Workdir: sp.Workdir, Action: proto.ReleaseDiscardPrepared}); err != nil {
 			return err
 		}
 	}
@@ -728,20 +787,30 @@ func (svc *Service) endRelocationTx(ctx context.Context, tx *store.Tx, r db.Relo
 	return err
 }
 
-// ReleaseRelocationSource deletes the retained source folder of a finished relocation now (the operator acknowledges it
-// is no longer needed).
-func (svc *Service) ReleaseRelocationSource(ctx context.Context, actor audit.Actor, spaceID string) (*Relocation, error) {
+// ReleaseRelocationSource deletes the source folder of a finished relocation now (the operator acknowledges it is no longer
+// needed): of the given one, or of the latest whose source folder is still there. For one that a restore ended it deletes
+// nothing and only clears the entry.
+func (svc *Service) ReleaseRelocationSource(ctx context.Context, actor audit.Actor, spaceID, relocationID string) (*Relocation, error) {
 	var r db.Relocation
 	err := svc.s.W().TxNamed(ctx, "fleet.relocation_release", func(tx *store.Tx) error {
 		var err error
-		r, err = tx.Q.GetLatestRelocation(ctx, spaceID)
+		if relocationID != "" {
+			if r, err = tx.Q.GetRelocation(ctx, relocationID); err == nil && r.SpaceID != spaceID {
+				err = sql.ErrNoRows
+			}
+		} else if r, err = tx.Q.GetReleasableRelocation(ctx, spaceID); errors.Is(err, sql.ErrNoRows) {
+			r, err = tx.Q.GetLatestRelocation(ctx, spaceID)
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			return errNoRelocation
 		} else if err != nil {
 			return err
 		}
-		if r.State != RelocDone || (r.SourceState != "retained" && r.SourceState != "pending") {
-			return apperr.New(apperr.CodePrecondition, "the latest relocation has no retained source folder to release (source %q)", r.SourceState)
+		if r.State == RelocCancelled && r.SourceState == "kept" {
+			return svc.clearRestoredTx(ctx, tx, r, actor)
+		}
+		if r.State != RelocDone || r.SourceState == "deleted" {
+			return apperr.New(apperr.CodePrecondition, "the relocation has no source folder to release (source %q)", r.SourceState)
 		}
 		return svc.queueSourceDeleteTx(ctx, tx, r, actor)
 	})
@@ -757,8 +826,23 @@ func (svc *Service) queueSourceDeleteTx(ctx context.Context, tx *store.Tx, r db.
 	if err != nil {
 		return err
 	}
+	// The copy that was moved aside is all there is to delete once it exists, the space came back since, or central was
+	// restored since and may not know that it did: the folder in place may then be a newer one, and a node with a restored
+	// journal can't tell.
+	back, err := tx.Q.CountLaterReturns(ctx, r.ID)
+	if err != nil {
+		return err
+	}
+	restored, err := restoredSince(ctx, tx.Q, r)
+	if err != nil {
+		return err
+	}
+	action := proto.ReleaseDeleteSource
+	if r.SourceState == "retained" || back > 0 || restored {
+		action = proto.ReleaseDeleteRetained
+	}
 	cmd, err := svc.queueRelocationCommand(ctx, tx, r.SourceNodeID, r.SpaceID, r.GenerationBefore, r.ID, proto.CmdRelocateRelease,
-		proto.RelocateReleasePayload{RelocationID: r.ID, Workdir: sp.Workdir, Action: proto.ReleaseDelete})
+		proto.RelocateReleasePayload{RelocationID: r.ID, Workdir: sp.Workdir, Action: action, GenerationAfter: r.GenerationAfter})
 	if err != nil {
 		return err
 	}

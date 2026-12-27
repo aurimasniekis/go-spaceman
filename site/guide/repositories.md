@@ -209,12 +209,16 @@ Worktrees are removed only when control (or a person's tool call) asks. Control 
   folder moved by hand looks the same as a deleted one, so the launch fails instead, and nothing changes, when the entry
   is locked, has staged changes, holds a merge, rebase, cherry-pick, revert or bisect in progress or a commit that no
   branch or tag contains, or when SpaceMan can't be sure. The error says which: move the folder back, or, when nothing of
-  it is needed, run the `git worktree remove` it names. A folder moved outside `worktrees/`, or to a deeper folder inside it,
+  it is needed, run the `git worktree remove` it names. The error names what keeps the entry: a leftover `*.lock` file
+  (delete it once no git command runs there), a split index, settings or files SpaceMan does not know, or, when it can't
+  be sure the folder was deleted, the folder of `worktrees/` or the file that is in the way. The settings of a sparse
+  checkout hold no work and keep nothing. SpaceMan has no action that discards such an entry. A folder moved outside `worktrees/`, or to a deeper folder inside it,
   is not told apart from a deleted one: a launch on its branch can then drop git's entry it still points at. Don't use git in
   such a moved folder once its branch was launched again: it shares its state with the new checkout.
 - A launch also fails when the worktree's folder has files but no `.git` file (move them out and delete the folder), and
   while its branch is checked out in another worktree. If that one's folder is gone, the error says so: remove that
-  worktree with `spaceman_worktree_remove`, then launch again.
+  worktree with `spaceman_worktree_remove`, then launch again. If it has files but no `.git` file, move them out and delete
+  the folder first.
 
 With more than 1000 runs in a space, a worktree whose owning run ended outside the newest 1000 is listed as unowned. That fails
 safe: an unowned worktree is never picked by the prune tool.

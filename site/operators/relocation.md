@@ -66,8 +66,29 @@ stateDiagram-v2
    `git add` is reported as a submodule.
    **Folders of old worktrees.** When a worktree's folder was deleted without `git worktree remove` and something else is
    there now, such as a clone, Git still lists the worktree. The check names the folder, says what to do, and blocks.
-   **Ignored files.** Files that Git ignores, and Git repositories inside ignored folders, are not checked, named or
-   carried. They stay in the source folder and are deleted with it. The report and the dialog say so.
+   **Hidden edits.** Changes to files marked `assume-unchanged` or `skip-worktree`, which `git status` does not show, are
+   counted as changed files, named, and carried by an export.
+   **Sparse checkouts.** An export carries the changed and new files also outside the checkout's patterns. The checkout's
+   settings are not carried: the destination has a full checkout.
+   **Deleted or moved worktrees.** When a worktree's folder is gone while git's entry still has a detached `HEAD` with
+   commits on no branch, tag or remote, the check names the commit and blocks until a branch has it. Changes that are only staged in such an entry block too, with
+   a command that brings the folder back.
+   **Unreadable folders.** A folder of a repository or worktree that the node agent can't read blocks: what is in it
+   would not be carried.
+   **Ignored files.** Files that Git ignores are not checked or carried. Git repositories inside ignored folders are
+   named one by one as notes, which block nothing, and are not carried either. All of it stays in the source folder and
+   is deleted with it. The report and the dialog say so.
+   **Confirmation before a delete.** When the source folder is to be **deleted** and holds such repositories, the
+   relocation blocks and says which will be deleted; retrying that block is the confirmation. It names up to ten in the
+   message and up to fifty per repository with the issues, and gives the number of the rest. It also asks when not all
+   ignored folders could be looked through, and when the source's agent is too old to look there. A block for another
+   reason confirms nothing, and a repository that appears after the question is asked about again. The retry names the
+   version of the block it answers (`version`; the web page sends it, the CLI takes `--version`): an outdated one is refused,
+   and a retry without one confirms nothing. With the source folder to be deleted, every retry goes back to the check,
+   so the source has to be reachable, and a relocation whose check did not ask about everything stops before it
+   finalizes.
+   **Older agents.** A node agent before v0.1.33 does not look for nested repositories, and one up to v0.1.33 does not
+   look inside ignored folders; the report has a note that says so.
 3. **Decision.** Memory or uploads that did not sync block the relocation until you retry. Local-only Git state and loose
    files are **refused** by default (`dirty_state = refuse`): push or clean up and retry, or retry with **Export and
    continue** (`dirty_state = export`). Nothing is ever lost silently.
@@ -97,15 +118,56 @@ stateDiagram-v2
    fenced and stopped.
 7. **Source folder.** The source moves its folder and the space's memory under `retained/` (default) or deletes them. A
    retained copy is kept for the days you chose, or until you delete it with **Delete the retained source folder**
-   (`POST …/relocation/release`).
+   (`POST …/relocation/release`). Folders that earlier relocations left are listed below the relocation card, each with its own
+   button (`relocation_id`).
+
+   | Source folder | Meaning |
+   |---|---|
+   | `pending` | The source has not reported yet, for example because it is offline |
+   | `retained` | Moved aside to `retained/` on the source, until the retention ends or you delete it |
+   | `deleted` | Gone |
+   | `unreachable` | The source could not do it, or its agent is before v0.1.34 and refuses: the folder or the retained copy is still there. You can ask again |
+   | `kept` | The source left the folder in place: the space came back to that node, the node has no record that shows that the folder is the copy this relocation left, or central was restored from a backup since |
+
+   A space can come back to a node while an earlier relocation's copy still waits there. The end of a retention deletes only
+   the copy under `retained/`, never the space's own folder. A folder in place is moved or deleted only when the node's last lease of
+   the space is from before the relocation and no other relocation has put anything there. So a space that came back is safe,
+   also when it is archived or already moving away again. Asking again after it came back deletes only the copy under
+   `retained/`, also when the node's journal was restored from an older snapshot. The audit log says why a folder was kept.
+
+   After a restore of central a release deletes less: see
+   [After central was restored from a backup](#after-central-was-restored-from-a-backup).
 
 Use **Run precheck** in the dialog (or `precheck: true`) to see the inspection before deciding. A precheck changes
 nothing.
 
 A relocation is resumable. If central restarts, or a node disconnects in the middle, the relocation continues from where
-the database says it is once the nodes reconnect. A step that failed (for example a clone the destination's Git
+the database says it is once the nodes reconnect; a step that a node was in when its agent restarted runs again there, from
+the start. A step that failed (for example a clone the destination's Git
 credentials cannot read) leaves the relocation **blocked** with the reason; fix it and **Retry**, or **Cancel**. A cancelled
-relocation leaves the space on its source, paused, and the destination discards what it prepared.
+relocation leaves the space on its source, paused, and the destination discards what it prepared for this relocation, and
+nothing else: an older folder of the space stays. A node agent before v0.1.34 can't tell the two apart, so it refuses and
+keeps the folder; the next move there puts it aside, or delete it by hand. Don't change anything in the source folder
+while a relocation runs: work added after the check may not be carried, and is deleted with the folder when you chose to
+delete it.
+
+## After central was restored from a backup
+
+Central doesn't know what happened after the backup was taken: a space may have moved on, or come back, since.
+
+- **A relocation that was in progress in the backup is ended** by the restore: it is `cancelled` with the reason "ended by a
+  restore". The space stays on the node it has in the backup, paused. Reports that the nodes still send for the move count for
+  nothing, and nothing is deleted on either node, whichever recovery you had chosen. You can start a new relocation at once.
+- The space page lists that relocation with the folders on **both** nodes. Look into them before you delete anything: either may
+  hold the newest work. **I looked into them: clear this entry** (`POST …/relocation/release` with its `relocation_id`) only
+  removes the entry.
+- **Newer work is probably on …** on the space page (`newer_node_id` in the API) names another node that had the space after the
+  backup was taken. Push or copy what you need from the folder there before you resume the space. A relocation to that node
+  doesn't use the folder: it puts it aside under `retained/`. Central knows this from what the nodes report when they connect,
+  so not while that node is offline or has an agent before v0.1.34.
+- **For a relocation that was started before the restore and is finished**, a release asks only for the copy under `retained/`. A
+  folder that was never moved aside stays and is reported as `kept`: look into it on the node, because it may hold newer work,
+  before you delete anything. Then **Ask the node again** clears the entry.
 
 ## When the source node is unavailable
 
@@ -127,7 +189,9 @@ to the unavailable-source flow (`source_unavailable: true`), which:
 Relocation is global administration (`space:relocate`). Starting, retrying and releasing need a recent re-authentication
 with MFA in the UI; API tokens (Terraform) are not asked. The audit log records `relocation.requested` (also when it is
 refused, as *denied*), `relocation.checked`, `relocation.refused`, `relocation.blocked`, `relocation.exported`,
-`relocation.retried`, `relocation.cancelled`, `relocation.failed`, `space.relocated` and `relocation.source_released`.
+`relocation.retried`, `relocation.cancelled`, `relocation.failed`, `space.relocated`, `relocation.source_released` and
+`relocation.destination_discarded` (what a cancelled relocation's destination did with its copy; *failed* when the copy is
+still there).
 
 ## Limits
 

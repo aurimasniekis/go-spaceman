@@ -44,6 +44,15 @@ func TestApplyPendingRestore(t *testing.T) {
 				return err
 			}
 		}
+		// It was moving to another node (ADR-0037).
+		for _, q := range []string{`INSERT INTO nodes (id, name, state, created_at, created_by, updated_at) VALUES ('nod_dest', 'dest', 'active', 0, 't', 0)`,
+			`UPDATE spaces SET desired_node_id = 'nod_dest'`,
+			`INSERT INTO relocations (id, space_id, source_node_id, dest_node_id, mode, state, recovery, step_command_id, created_at, created_by, updated_at)
+				SELECT 'rel_1', id, node_id, 'nod_dest', 'clean', 'preparing_destination', 'delete', 'cmd_1', 0, 't', 0 FROM spaces`} {
+			if _, err := tx.SQL.ExecContext(f.ctx, q); err != nil {
+				return err
+			}
+		}
 		_, err := tx.SQL.ExecContext(f.ctx, `INSERT INTO inquiries (id, space_id, user_id, key_hash, request_hash, question, asked_level, level, state,
 			expires_at, created_at, updated_at) VALUES ('inq_1', ?, 'usr_1', zeroblob(32), zeroblob(32), 'q', 'documentation', 'documentation',
 			'queued', 0, 0, 0)`, f.spaceID)
@@ -56,7 +65,8 @@ func TestApplyPendingRestore(t *testing.T) {
 	rs, err := backup.ApplyPendingRestore(f.ctx, st, aw, ch)
 	must(t, err)
 	if rs == nil || rs.BackupID != m.ID || len(rs.PausedSpaces) != 1 || rs.PausedSpaces[0] != f.spaceID || rs.LeasesRenewed != 1 || rs.RunsUnknown != 1 ||
-		rs.CommandsCancelled != 1 || rs.RunCredentialsRevoked != 1 || rs.ApprovalsRevoked != 1 || rs.PendingApprovals != 1 {
+		rs.CommandsCancelled != 1 || rs.RunCredentialsRevoked != 1 || rs.ApprovalsRevoked != 1 || rs.PendingApprovals != 1 ||
+		rs.RelocationsEnded != 1 {
 		t.Fatalf("restore state: %+v", rs)
 	}
 	var state, mode string
@@ -76,6 +86,17 @@ func TestApplyPendingRestore(t *testing.T) {
 	must(t, st.ReadDB().QueryRowContext(f.ctx, `SELECT state || '/' || failure_code FROM inquiries`).Scan(&inquiry))
 	if enabled != 0 || inquiry != "failed/withdrawn" {
 		t.Errorf("inquiries enabled %d, %s", enabled, inquiry)
+	}
+	var reloc, step, source, moving string
+	must(t, st.ReadDB().QueryRowContext(f.ctx, `SELECT r.state, r.step_command_id, r.source_state, coalesce(s.desired_node_id, '') FROM relocations r
+		JOIN spaces s ON s.id = r.space_id`).Scan(&reloc, &step, &source, &moving))
+	if reloc != "cancelled" || step != "" || source != "kept" || moving != "" {
+		t.Errorf("relocation %s, step %q, source folder %q, space moving to %q", reloc, step, source, moving)
+	}
+	var backupGen int64
+	must(t, st.ReadDB().QueryRowContext(f.ctx, `SELECT generation FROM restored_spaces WHERE space_id = ?`, f.spaceID).Scan(&backupGen))
+	if backupGen != 3 {
+		t.Errorf("lease generation in the backup recorded as %d", backupGen)
 	}
 	var requests, reservations int
 	must(t, st.ReadDB().QueryRowContext(f.ctx, `SELECT (SELECT count(*) FROM node_slot_requests), (SELECT count(*) FROM node_slot_reservations)`).Scan(&requests, &reservations))

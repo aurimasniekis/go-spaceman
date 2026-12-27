@@ -1358,6 +1358,14 @@ type Relocation struct {
 	CreatedBy        string
 	UpdatedAt        int64
 	FinishedAt       sql.NullInt64
+	IgnoredAsked     string
+}
+
+type RestoredSpace struct {
+	SpaceID        string
+	Generation     int64
+	NodeID         string
+	NodeGeneration int64
 }
 
 type RetentionPass struct {

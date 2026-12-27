@@ -219,6 +219,14 @@ func relocView() view {
 	return view{first: []string{"mode", "state", "blocked_step", "source_node_id", "destination_node_id", "error"}, after: writeIssues}
 }
 
+// exportableCell says whether an export carries an issue; a note blocks nothing.
+func exportableCell(issue map[string]any) string {
+	if note, _ := issue["note"].(bool); note {
+		return "note"
+	}
+	return cell(issue["exportable"])
+}
+
 func writeIssues(w io.Writer, obj map[string]any) {
 	issues, _ := obj["issues"].([]any)
 	if len(issues) == 0 {
@@ -229,7 +237,7 @@ func writeIssues(w io.Writer, obj map[string]any) {
 	fmt.Fprintln(tw, "  CODE\tPATH\tEXPORTABLE\tDETAIL")
 	for _, it := range issues {
 		m, _ := it.(map[string]any)
-		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", cell(m["code"]), cell(m["path"]), cell(m["exportable"]), cell(m["detail"]))
+		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", cell(m["code"]), cell(m["path"]), exportableCell(m), cell(m["detail"]))
 	}
 	_ = tw.Flush()
 	if l, ok := obj["loss"].(map[string]any); ok && cell(l["statement"]) != "" {
@@ -332,8 +340,35 @@ func (a *App) relocateCmd() *cobra.Command {
 			return nil
 		}})
 	retry := a.cmd(opts{use: "retry", short: "Resume a blocked relocation", op: "retry-relocation", args: spaceArg(), view: relocView(),
+		long: "Resumes a blocked relocation. The retry names the version of the relocation it answers and is refused when that is out of " +
+			"date. Without --version the version read just before is sent, except when the source folder is to be deleted: then " +
+			"the retry may confirm what is deleted, so give the version of the block you read (`status` shows both).",
 		form: func(f *form) {
-			f.str("dirty-state", "dirty_state", "change the policy first: export carries the reported state through central")
+			f.str("dirty-state", "dirty_state", "change the policy first: export carries the reported state through central").
+				integer("version", "version", "the version of the relocation you read; required when the source folder is to be deleted")
+		},
+		prepare: func(ctx context.Context, _ *cobra.Command, c *call, body map[string]any) error {
+			if _, ok := body["version"]; ok {
+				return nil
+			}
+			res, err := a.do(ctx, call{op: "get-relocation", params: c.params})
+			if err != nil {
+				return err
+			}
+			obj, err := res.Object()
+			if err != nil {
+				return err
+			}
+			v, ok := obj["version"]
+			if !ok {
+				return nil
+			}
+			if rec, _ := obj["recovery"].(map[string]any); rec["mode"] == "delete" && obj["state"] == "blocked" {
+				return usageErrorf("this relocation deletes the source folder. It is blocked: %s\nTo answer that, run again with --version %s",
+					cell(obj["error"]), numberString(v))
+			}
+			body["version"] = v
+			return nil
 		}})
 	g := group("relocate", "Move a space to another node: precheck, start, status, retry, cancel, release", []string{"relocation"},
 		wrap(precheck), wrap(startCmd),
@@ -343,8 +378,8 @@ func (a *App) relocateCmd() *cobra.Command {
 		wrap(retry),
 		a.cmd(opts{use: "cancel", short: "Cancel a relocation before it finalizes (the space stays on its source, paused)", op: "cancel-relocation",
 			args: spaceArg(), view: relocView()}),
-		a.cmd(opts{use: "release", short: "Delete the source folder the latest relocation retained", op: "release-relocation", args: spaceArg(),
-			view: relocView(), confirm: "delete the retained source folder"}),
+		a.cmd(opts{use: "release", short: "Delete the source folder a finished relocation left", op: "release-relocation", args: spaceArg(),
+			query: []qflag{qs("relocation", "relocation_id", "the relocation (see history); default: the latest whose source folder is still there")}, view: relocView(), confirm: "delete the retained source folder"}),
 	)
 	return g
 }

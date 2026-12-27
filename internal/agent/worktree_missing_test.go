@@ -328,6 +328,8 @@ func TestLaunchOnABranchHeldByAGoneWorktree(t *testing.T) {
 			t.Errorf("%s: the error names the space's path: %v", branch, err)
 		}
 	}
+	removeAll(t, filepath.Join(dir, ".git"))
+	held("spaceman/b", "worktrees/spaceman-a, which has files but no .git file")
 	removeAll(t, dir)
 	held("spaceman/b", "folder is gone", "spaceman_worktree_remove with repo repos/api and name spaceman-a")
 	if _, err := e.remove("spaceman-a"); err != nil {

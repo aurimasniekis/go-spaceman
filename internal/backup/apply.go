@@ -10,6 +10,7 @@ import (
 
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/changefeed"
+	"github.com/aurimasniekis/go-spaceman/internal/fleet"
 	"github.com/aurimasniekis/go-spaceman/internal/human"
 	"github.com/aurimasniekis/go-spaceman/internal/inquiries"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
@@ -23,7 +24,7 @@ const SettingRestored = "backup.restored"
 // (ADR-0006), and the source installation may have granted new generations after the backup was taken; the step puts
 // the restored installation's next grant above anything the source plausibly issued, so commands and reports from
 // before the restore are fenced rather than mistaken for current ones (SM-STORE-006).
-const LeaseGenerationStep = 1_000_000
+const LeaseGenerationStep = fleet.RestoreGenerationStep
 
 // RestoreReason is recorded on everything a restore stops, cancels or revokes.
 const RestoreReason = "restored from a backup: execution authority was renewed"
@@ -50,6 +51,8 @@ type RestoreState struct {
 	RunCredentialsRevoked int64 `json:"run_credentials_revoked"`
 	// SubscriptionsReset replay from their oldest stored delivery (or their creation) on the next start.
 	SubscriptionsReset int64 `json:"subscriptions_reset"`
+	// RelocationsEnded were in progress at backup time; the space stays on its node there and no folder is touched.
+	RelocationsEnded int64 `json:"relocations_ended"`
 	// WebhookSourcesDisabled take and deliver nothing until an installation administrator enables each again.
 	WebhookSourcesDisabled int64 `json:"webhook_sources_disabled"`
 	// ApprovalsRevoked were approved with uses left; their uses after the backup are unknown.
@@ -73,8 +76,9 @@ const RestoredSourceReason = "restored from a backup"
 // with desired state stopped; unacknowledged node commands are cancelled and run credentials revoked; every event
 // subscription but a webhook source's gets a new cursor that replays from its oldest stored delivery (never skipping an
 // event, ingestion deduplicates); every webhook source is disabled; approvals that were approved with uses left are
-// revoked (their use after the backup is unknown), while pending approvals and open human actions are kept; backup runs in progress are marked interrupted. The state is
-// recorded under SettingRestored and audited. It returns nil when no restore is pending.
+// revoked (their use after the backup is unknown), while pending approvals and open human actions are kept; relocations in
+// progress are ended without touching a folder; backup runs in progress are marked interrupted. The state is recorded under
+// SettingRestored and audited. It returns nil when no restore is pending.
 func ApplyPendingRestore(ctx context.Context, st *store.Store, aw *audit.Writer, ch *changefeed.Recorder) (*RestoreState, error) {
 	pend, err := st.R().GetSetting(ctx, SettingRestorePending)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -154,6 +158,10 @@ func ApplyPendingRestore(ctx context.Context, st *store.Store, aw *audit.Writer,
 		if err := inquiries.RestoreTx(ctx, tx, aw, inquiries.CloseReviews(human.New(st, aw, ch, nil))); err != nil {
 			return err
 		}
+		// The nodes may have finished these since, and their old reports must not carry them on (ADR-0037).
+		if rs.RelocationsEnded, err = fleet.RestoreTx(ctx, tx, aw, ch); err != nil {
+			return err
+		}
 		rs.PendingApprovals = count(`SELECT count(*) FROM approvals WHERE state = 'pending'`)
 		rs.OpenHumanActions = count(`SELECT count(*) FROM human_actions WHERE status IN ('open', 'in_progress')`)
 		rs.OutboxPending = count(`SELECT count(*) FROM event_outbox WHERE published_at IS NULL AND dead_at IS NULL`)
@@ -181,6 +189,7 @@ func ApplyPendingRestore(ctx context.Context, st *store.Store, aw *audit.Writer,
 				"spaces_paused": len(rs.PausedSpaces), "leases_renewed": rs.LeasesRenewed, "generation_step": LeaseGenerationStep,
 				"runs_unknown": rs.RunsUnknown, "commands_cancelled": rs.CommandsCancelled, "run_credentials_revoked": rs.RunCredentialsRevoked,
 				"subscriptions_reset":      rs.SubscriptionsReset,
+				"relocations_ended":        rs.RelocationsEnded,
 				"webhook_sources_disabled": rs.WebhookSourcesDisabled, "approvals_revoked": rs.ApprovalsRevoked, "pending_approvals": rs.PendingApprovals,
 				"open_human_actions": rs.OpenHumanActions, "outbox_pending": rs.OutboxPending}})
 		return err

@@ -3718,7 +3718,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Delete the source folder the latest relocation retained */
+        /**
+         * Delete the source folder a finished relocation left
+         * @description Without relocation_id it is the latest relocation whose source folder is still there. The node deletes the retained copy; a folder still in place only when it can tell that it is the copy that relocation left (otherwise source_state is kept). For a relocation that a restore of central ended it deletes nothing: it only clears the entry (relocation_id is required).
+         */
         post: operations["release-relocation"];
         delete?: never;
         options?: never;
@@ -6737,6 +6740,8 @@ export interface components {
             paused_spaces: string[];
             /** Format: int64 */
             pending_approvals: number;
+            /** Format: int64 */
+            relocations_ended: number;
             /** Format: date-time */
             restored_at: string;
             resumed_spaces: string[];
@@ -8264,10 +8269,12 @@ export interface components {
         };
         FleetIssue: {
             /** @enum {string} */
-            code: "dirty" | "untracked" | "unpushed" | "stash" | "detached" | "no_remote" | "worktree" | "loose_files" | "memory_unsynced" | "recordings_pending" | "transcripts_pending" | "active_runs" | "inspect_error";
+            code: "dirty" | "untracked" | "unpushed" | "stash" | "detached" | "no_remote" | "worktree" | "loose_files" | "memory_unsynced" | "recordings_pending" | "transcripts_pending" | "active_runs" | "inspect_error" | "nested_repository" | "ignored_repository" | "old_agent";
             detail: string;
-            /** @description An explicit export carries it; otherwise it blocks until resolved */
+            /** @description An explicit export carries it; otherwise it blocks until resolved, unless it is a note */
             exportable: boolean;
+            /** @description It only informs: nothing is blocked and nothing needs an export */
+            note?: boolean;
             path?: string;
         };
         FleetLaunchInput: {
@@ -8554,14 +8561,16 @@ export interface components {
             report?: components["schemas"]["ProtoSpaceCheck"];
             /** @description Repositories cloned on the destination of a source_unavailable relocation: the operator's list and the configured repositories with a URL */
             repositories?: components["schemas"]["FleetRepoSpec"][];
+            /** @description Central was restored from a backup after this relocation was started, so it may not know of later moves: a folder on the source may hold newer work, and a release deletes only the retained copy */
+            restored_since?: boolean;
             /** Format: date-time */
             retain_until?: string;
             source_node_id: string;
             /**
-             * @description What happened to the source folder
+             * @description What happened to the source folder. unreachable: the node could not do it, so the folder or the retained copy is still there. kept: the node left the folder in place because the space came back to it, because it can't tell that the folder is the copy this relocation left, or because central was restored from a backup since and asked only for the retained copy. On a cancelled relocation: a restore ended it while it was in progress, both nodes keep their folders and either may hold the newest work; a release then only clears this
              * @enum {string}
              */
-            source_state?: "" | "pending" | "retained" | "deleted" | "unreachable";
+            source_state?: "" | "pending" | "retained" | "deleted" | "unreachable" | "kept";
             space_id: string;
             /** @enum {string} */
             state: "requested" | "draining" | "checking" | "blocked" | "exporting" | "preparing_destination" | "finalizing" | "done" | "checked" | "failed" | "cancelled";
@@ -8590,6 +8599,11 @@ export interface components {
              * @enum {string}
              */
             dirty_state?: "refuse" | "export";
+            /**
+             * Format: int64
+             * @description The relocation's version as you read it; the retry is refused when that is out of date. A retry without it never confirms a question about what will be deleted: the source is checked and you are asked again
+             */
+            version?: number;
         };
         FleetRun: {
             /**
@@ -8746,6 +8760,8 @@ export interface components {
             id: string;
             lease?: components["schemas"]["FleetLease"];
             name: string;
+            /** @description Central was restored from a backup, and this other node had the space after that backup was taken: its folder there probably holds the newest work */
+            newer_node_id?: string;
             /** @description The pinned node (effective assignment) */
             node_id: string;
             /** @enum {string} */
@@ -12523,6 +12539,17 @@ export interface components {
             dirty: number;
             error?: string;
             head?: string;
+            /** @description Changed files, counted in dirty, that assume-unchanged or skip-worktree hide from git status */
+            hidden_edits?: string[];
+            /**
+             * Format: int64
+             * @description Further repositories in ignored folders that ignored_repositories does not name
+             */
+            ignored_more?: number;
+            /** @description Git repositories inside ignored folders, which a relocation does not carry */
+            ignored_repositories?: string[];
+            /** @description Not all of the ignored folders were looked through */
+            ignored_unsearched?: boolean;
             /** @description Git repositories inside the work tree or a worktree, which a relocation does not carry */
             nested_repositories?: components["schemas"]["ProtoNestedRepo"][];
             /** @description Relative to the space folder */
@@ -12560,9 +12587,13 @@ export interface components {
             /** @description Memory, recordings and transcripts were flushed and acknowledged in time */
             flushed: boolean;
             folder_exists: boolean;
+            /** @description The node looked for Git repositories inside ignored folders */
+            ignored_searched?: boolean;
             instances: components["schemas"]["ProtoInstanceCheck"][];
             loose: components["schemas"]["ProtoLooseCheck"];
             memory: components["schemas"]["ProtoMemoryCollectionStatus"][];
+            /** @description The node looked for Git repositories inside repositories */
+            nested_searched?: boolean;
             /** @description Runs whose recording central has not fully stored */
             recordings_pending: string[];
             repositories: components["schemas"]["ProtoRepoCheck"][];
@@ -12584,6 +12615,8 @@ export interface components {
             dirty: number;
             error?: string;
             head: string;
+            /** @description Changed files, counted in dirty, that assume-unchanged or skip-worktree hide from git status */
+            hidden_edits?: string[];
             /** @description Relative to the space folder */
             path: string;
             /** @enum {string} */
@@ -24023,7 +24056,10 @@ export interface operations {
     };
     "release-relocation": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The relocation whose source folder is deleted */
+                relocation_id?: string;
+            };
             header?: never;
             path: {
                 space_id: string;

@@ -42,6 +42,13 @@ describe('relocation report', () => {
     expect(screen.getByText(/repositories inside ignored folders/)).toBeInTheDocument()
   })
 
+  it('shows a note as neither blocking nor needing an export', () => {
+    report([{ code: 'ignored_repository', path: 'app/deps/a', detail: 'Not carried.', exportable: false, note: true }])
+    expect(screen.getByText(/Not carried\./)).toBeInTheDocument()
+    expect(screen.getByText(/Clean: everything the check covers/)).toBeInTheDocument()
+    expect(screen.queryByText(/blocks until resolved/)).not.toBeInTheDocument()
+  })
+
   it('names a nested repository and still says what is not checked', () => {
     report([{ code: 'nested_repository', path: 'app/tool', detail: 'Move it.', exportable: false }])
     expect(screen.getByText('app/tool:')).toBeInTheDocument()

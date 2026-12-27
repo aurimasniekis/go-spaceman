@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -68,7 +69,7 @@ func gitEnv(extra ...string) []string {
 		}
 		env = append(env, kv)
 	}
-	return append(env, append([]string{"GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_NO_LAZY_FETCH=1"}, extra...)...)
+	return append(env, append([]string{"GIT_TERMINAL_PROMPT=0", "LC_ALL=C", "GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0"}, extra...)...)
 }
 
 // runEnv runs git in dir; inside an existing repository it first refuses repository configuration that would run a
@@ -87,6 +88,17 @@ func (g *projectGit) runEnv(ctx context.Context, dir string, timeout time.Durati
 }
 
 func (g *projectGit) rawEnv(ctx context.Context, dir string, timeout time.Duration, env []string, args ...string) (string, error) {
+	out, _, err := g.rawBoth(ctx, dir, timeout, env, args...)
+	return out, err
+}
+
+// runWarn is run that also returns what git wrote to standard error when it succeeded (its warnings). It is for
+// commands that do not need the configuration guard.
+func (g *projectGit) runWarn(ctx context.Context, dir string, args ...string) (out, warnings string, err error) {
+	return g.rawBoth(ctx, dir, 2*time.Minute, nil, args...)
+}
+
+func (g *projectGit) rawBoth(ctx context.Context, dir string, timeout time.Duration, env []string, args ...string) (string, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, g.bin, append(append([]string{}, safeGitOpts...), memory.NoSubmodules(args)...)...) //nolint:gosec // fixed git subcommands; validated arguments
@@ -97,9 +109,9 @@ func (g *projectGit) rawEnv(ctx context.Context, dir string, timeout time.Durati
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
 		msg := clipMiddle(memory.RedactText(strings.TrimSpace(errb.String())), maxGitErr)
-		return out.String(), fmt.Errorf("git %s: %s", args[0], firstNonEmpty(msg, err.Error()))
+		return out.String(), errb.String(), fmt.Errorf("git %s: %s", args[0], firstNonEmpty(msg, err.Error()))
 	}
-	return out.String(), nil
+	return out.String(), errb.String(), nil
 }
 
 // lsRemote asks a configured URL for its refs (git ls-remote args), from outside any repository: GIT_DIR names a path
@@ -142,7 +154,7 @@ func lfsEndpoint(remote string) string {
 	if !strings.HasPrefix(l, "http://") && !strings.HasPrefix(l, "https://") {
 		return remote
 	}
-	u := strings.TrimRight(remote, "/")
+	u := strings.TrimSuffix(remote, "/") // only one, as git-lfs does
 	if !strings.HasSuffix(u, ".git") {
 		u += ".git"
 	}
@@ -307,6 +319,10 @@ func (g *projectGit) inspectSpace(ctx context.Context, space string) (repos []pr
 		}
 		repos = append(repos, rc)
 	}
+	// A worktree of one repository can be inside an ignored folder of another: its own repository's export carries it.
+	for i := range repos {
+		repos[i].IgnoredRepos = slices.DeleteFunc(repos[i].IgnoredRepos, func(p string) bool { return claimed[p] })
+	}
 	for _, p := range l.linked {
 		if !claimed[p] {
 			errs = append(errs, p+unclaimed(space, p))
@@ -318,8 +334,17 @@ func (g *projectGit) inspectSpace(ctx context.Context, space string) (repos []pr
 // unclaimed says why the folder at p, which has a .git file and which no repository's report lists as a worktree, can't
 // be relocated.
 func unclaimed(space, p string) string {
-	target, err := gitLinkTarget(filepath.Join(space, filepath.FromSlash(p)))
-	if err != nil || !inSpace(space, target) {
+	abs := filepath.Join(space, filepath.FromSlash(p))
+	if cmd := repairRenamed(space, abs); cmd != "" {
+		return " is a worktree that was moved or renamed without git, so no repository lists it here. Tell git where it is (\"" +
+			cmd + "\") and check again"
+	}
+	target, err := gitLinkTarget(abs)
+	if err != nil {
+		return " has a .git file or link that SpaceMan can't follow: the Git folder it names is not there, for example after" +
+			" the folder or its repository was renamed or moved without git; SpaceMan cannot relocate it"
+	}
+	if !inSpace(space, target) {
 		return " is a linked worktree or submodule of a repository outside the space folder; SpaceMan cannot relocate it"
 	}
 	why := " has a .git file that leads to " + shownPath(target) + " in the space folder, but no repository's report lists a" +
@@ -418,18 +443,15 @@ func (g *projectGit) inspectRepoBudget(ctx context.Context, space, rel string, b
 	var err error
 	if rc.Dirty, rc.Untracked, rc.Paths, err = g.status(ctx, dir); err != nil {
 		rc.Error = err.Error()
-		var sub *submoduleError
-		if !errors.As(err, &sub) {
-			return rc
-		}
-		// The rest of the report still holds, the worktrees too.
+		// The rest of the report may still hold, and the worktrees are listed either way: without them the repository's
+		// own worktrees would be taken for folders that no repository has.
 	}
 	if st := g.line(ctx, dir, "stash", "list", "--format=%H"); st != "" {
 		rc.Stashes = len(strings.Split(st, "\n"))
 	}
 	wts, err := g.worktrees(ctx, dir)
 	if err != nil {
-		rc.Error = err.Error()
+		rc.Error = firstNonEmpty(rc.Error, err.Error())
 		return rc
 	}
 	// The report still lists the other worktrees; the error blocks a relocation of the whole repository.
@@ -440,7 +462,7 @@ func (g *projectGit) inspectRepoBudget(ctx context.Context, space, rel string, b
 	var pend []wtPending
 	for _, w := range wts {
 		wc := proto.WorktreeCheck{Branch: w.branch, Head: w.head}
-		relp, err := filepath.Rel(realSpace, realPath(w.path))
+		relp, err := filepath.Rel(realSpace, looseRealPath(w.path))
 		if err != nil || strings.HasPrefix(relp, "..") {
 			wc.Path, wc.Error = w.path, "a worktree outside the space folder; SpaceMan cannot relocate it"
 			rc.Worktrees = append(rc.Worktrees, wc)
@@ -504,6 +526,15 @@ func (g *projectGit) worktrees(ctx context.Context, dir string) ([]worktree, err
 var exportIdent = []string{"GIT_AUTHOR_NAME=SpaceMan relocation", "GIT_AUTHOR_EMAIL=relocation@spaceman.invalid",
 	"GIT_COMMITTER_NAME=SpaceMan relocation", "GIT_COMMITTER_EMAIL=relocation@spaceman.invalid"}
 
+// wholeIndexEnv is for a temporary index that holds a whole work tree: the repository's sparse checkout, sparse index or
+// split index do not apply to it. The patterns of a sparse checkout would leave changed and new files outside them out,
+// without a word.
+var wholeIndexEnv = []string{"GIT_CONFIG_COUNT=4",
+	"GIT_CONFIG_KEY_0=core.sparseCheckout", "GIT_CONFIG_VALUE_0=false",
+	"GIT_CONFIG_KEY_1=core.sparseCheckoutCone", "GIT_CONFIG_VALUE_1=false",
+	"GIT_CONFIG_KEY_2=index.sparse", "GIT_CONFIG_VALUE_2=false",
+	"GIT_CONFIG_KEY_3=core.splitIndex", "GIT_CONFIG_VALUE_3=false"}
+
 // snapshot returns a commit holding the work tree's changed and untracked (not ignored) files on top of HEAD, built in a
 // temporary index so the repository's own index, work tree and refs are untouched; "" when nothing changed.
 func (g *projectGit) snapshot(ctx context.Context, dir, head string) (string, error) {
@@ -519,11 +550,14 @@ func (g *projectGit) snapshot(ctx context.Context, dir, head string) (string, er
 	_ = f.Close()
 	_ = os.Remove(idx)
 	defer os.Remove(idx)
-	env := append([]string{"GIT_INDEX_FILE=" + idx}, exportIdent...)
+	env := append(append([]string{"GIT_INDEX_FILE=" + idx}, exportIdent...), wholeIndexEnv...)
 	if head != "" {
 		if _, err := g.runEnv(ctx, dir, 2*time.Minute, env, "read-tree", head); err != nil {
 			return "", err
 		}
+	}
+	if err := g.takeIndex(ctx, dir, head, env); err != nil {
+		return "", err
 	}
 	if _, err := g.runEnv(ctx, dir, 5*time.Minute, env, "add", "-A", "--", "."); err != nil {
 		return "", err
@@ -547,6 +581,81 @@ func (g *projectGit) snapshot(ctx context.Context, dir, head string) (string, er
 	}
 	c, err := g.runEnv(ctx, dir, time.Minute, env, args...)
 	return strings.TrimSpace(c), err
+}
+
+// belowLink reports whether one of the folders above rel, a slash path inside dir, is a symbolic link.
+func belowLink(dir, rel string) bool {
+	for p := path.Dir(rel); p != "." && p != "/"; p = path.Dir(p) {
+		if fi, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(p))); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// takeIndex puts into the temporary index of env, which holds head, what only the work tree's own index knows. Files
+// staged against head are tracked, also ignored ones, so "git add" reads them. A skip-worktree file that is not there (a
+// sparse checkout leaves them out) keeps its mark, so that it is not taken for deleted.
+func (g *projectGit) takeIndex(ctx context.Context, dir, head string, env []string) error {
+	base := head
+	if base == "" {
+		out, err := g.run(ctx, dir, "hash-object", "-t", "tree", "/dev/null")
+		if err != nil {
+			return err
+		}
+		base = strings.TrimSpace(out)
+	}
+	staged, err := g.run(ctx, dir, "diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", base, "--")
+	if err != nil {
+		return err
+	}
+	var add, unmerged []string
+	f := strings.Split(staged, "\x00")
+	for i := 0; i+1 < len(f); i += 2 {
+		m := strings.Fields(f[i]) // :<old mode> <new mode> <old object> <new object> <status>
+		if len(m) == 5 && m[4] == "U" {
+			// The work tree says what is there, also in a file that is ignored and that HEAD does not have.
+			// "git add" refuses a path below a folder that a link has replaced; the snapshot gets the link.
+			if fi, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(f[i+1]))); err == nil && !fi.IsDir() && !belowLink(dir, f[i+1]) {
+				unmerged = append(unmerged, f[i+1])
+			}
+		}
+		if len(m) != 5 || strings.Trim(m[3], "0") == "" {
+			continue // deleted or unmerged: the work tree says what is there
+		}
+		add = append(add, "--cacheinfo", m[1]+","+m[3]+","+f[i+1])
+	}
+	for chunk := range slices.Chunk(add, 400) {
+		if _, err := g.runEnv(ctx, dir, 2*time.Minute, env, append([]string{"update-index", "--add", "--replace"}, chunk...)...); err != nil {
+			return err
+		}
+	}
+	for chunk := range slices.Chunk(unmerged, 400) {
+		if _, err := g.runEnv(ctx, dir, 5*time.Minute, append([]string{"GIT_LITERAL_PATHSPECS=1"}, env...),
+			append([]string{"add", "-f", "--"}, chunk...)...); err != nil {
+			return err
+		}
+	}
+	list, err := g.run(ctx, dir, "ls-files", "-v", "-z")
+	if err != nil {
+		return err
+	}
+	var left []string
+	for e := range strings.SplitSeq(list, "\x00") {
+		tag, p, ok := strings.Cut(e, " ")
+		if !ok || !strings.EqualFold(tag, "S") {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(p))); notThere(err) {
+			left = append(left, p)
+		}
+	}
+	for chunk := range slices.Chunk(left, 400) {
+		if _, err := g.runEnv(ctx, dir, 2*time.Minute, env, append([]string{"update-index", "--skip-worktree", "--"}, chunk...)...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // exportRepo writes a bundle of every ref of the repository plus snapshot commits of its main work tree and worktrees
@@ -573,19 +682,16 @@ func (g *projectGit) exportRepo(ctx context.Context, space, rel, out string) (pr
 	var err error
 	ex := proto.ExportedRepo{Path: rel, Blob: filepath.Base(out), Branch: rc.Branch, Head: rc.Head, Remotes: rc.Remotes, Branches: rc.Branches,
 		Worktrees: []proto.ExportedWorktree{}, Stashes: []proto.ExportedStash{}}
-	var refs []string
-	defer func() {
-		for _, r := range refs {
+	unpin := func() {
+		for _, r := range strings.Fields(g.line(context.WithoutCancel(ctx), dir, "for-each-ref", "--format=%(refname)", exportRefs)) {
 			_, _ = g.run(context.WithoutCancel(ctx), dir, "update-ref", "-d", r)
 		}
-	}()
+	}
+	unpin() // an export that a stop of the agent interrupted left its own
+	defer unpin()
 	pin := func(name, commit string) error {
-		ref := exportRefs + name
-		if _, err := g.run(ctx, dir, "update-ref", ref, commit); err != nil {
-			return err
-		}
-		refs = append(refs, ref)
-		return nil
+		_, err := g.run(ctx, dir, "update-ref", exportRefs+name, commit)
+		return err
 	}
 	if ex.Snapshot, err = g.snapshot(ctx, dir, rc.Head); err != nil {
 		return ex, fmt.Errorf("snapshot the work tree: %w", err)

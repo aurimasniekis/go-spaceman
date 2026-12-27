@@ -221,8 +221,10 @@ func TestLFSEndpoint(t *testing.T) {
 		"https://example.com/o/r":      "https://example.com/o/r.git/info/lfs",
 		"https://example.com/o/r.git":  "https://example.com/o/r.git/info/lfs",
 		"https://example.com/o/r.git/": "https://example.com/o/r.git/info/lfs",
-		"git@example.com:o/r.git":      "git@example.com:o/r.git",
-		"ssh://git@example.com/o/r":    "ssh://git@example.com/o/r",
+		// git-lfs trims one trailing slash, not all of them.
+		"https://example.com/o/r//": "https://example.com/o/r/.git/info/lfs",
+		"git@example.com:o/r.git":   "git@example.com:o/r.git",
+		"ssh://git@example.com/o/r": "ssh://git@example.com/o/r",
 	} {
 		if got := lfsEndpoint(in); got != want {
 			t.Errorf("lfsEndpoint(%q) = %q, want %q", in, got, want)

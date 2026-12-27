@@ -205,7 +205,7 @@ Aliases: `relocation`.
 | [`spaceman space relocate cancel`](#spaceman-space-relocate-cancel) | Cancel a relocation before it finalizes (the space stays on its source, paused) |
 | [`spaceman space relocate history`](#spaceman-space-relocate-history) | Every relocation of the space, newest first |
 | [`spaceman space relocate precheck`](#spaceman-space-relocate-precheck) | Inspect the source for a relocation; nothing changes |
-| [`spaceman space relocate release`](#spaceman-space-relocate-release) | Delete the source folder the latest relocation retained |
+| [`spaceman space relocate release`](#spaceman-space-relocate-release) | Delete the source folder a finished relocation left |
 | [`spaceman space relocate retry`](#spaceman-space-relocate-retry) | Resume a blocked relocation |
 | [`spaceman space relocate start`](#spaceman-space-relocate-start) | Relocate a stopped space to another node |
 | [`spaceman space relocate status`](#spaceman-space-relocate-status) | The relocation in progress, or the latest one |
@@ -254,7 +254,7 @@ API: `start-relocation` ([HTTP API](../api)).
 
 ## spaceman space relocate release
 
-Delete the source folder the latest relocation retained.
+Delete the source folder a finished relocation left.
 
 ```sh
 spaceman space relocate release <space> [flags]
@@ -264,11 +264,14 @@ API: `release-relocation` ([HTTP API](../api)).
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
+| `--relocation` | string |  | the relocation (see history); default: the latest whose source folder is still there |
 | `--yes` | bool |  | confirm: delete the retained source folder |
 
 ## spaceman space relocate retry
 
 Resume a blocked relocation.
+
+Resumes a blocked relocation. The retry names the version of the relocation it answers and is refused when that is out of date. Without --version the version read just before is sent, except when the source folder is to be deleted: then the retry may confirm what is deleted, so give the version of the block you read (`status` shows both).
 
 ```sh
 spaceman space relocate retry <space> [flags]
@@ -280,6 +283,7 @@ API: `retry-relocation` ([HTTP API](../api)).
 |---|---|---|---|
 | `--dirty-state` | string |  | change the policy first: export carries the reported state through central |
 | `-f`, `--file` | string |  | request body as a JSON or YAML file (- reads standard input); flags override its fields |
+| `--version` | integer |  | the version of the relocation you read; required when the source folder is to be deleted |
 | `--wait` | bool |  | poll until the relocation finishes, is blocked or fails |
 | `--wait-timeout` | duration | `30m0s` | give up waiting after this long |
 

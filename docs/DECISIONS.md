@@ -1269,11 +1269,127 @@
     worktree repair` is advised only while every other worktree of the repository is at its folder: git also rewrites
     the `.git` file at the others' folders, even one that another repository's worktree has taken.
   - Ignored files and repositories in ignored folders are not checked; the report and the dialog say so in a fixed
-    sentence, and a clean report no longer claims that nothing would be lost.
+    sentence, and a clean report no longer claims that nothing would be lost. Since the release after v0.1.33 the
+    repositories found inside ignored folders are listed one by one as notes (`note`, nothing is blocked), hidden
+    `assume-unchanged`/`skip-worktree` edits are counted and exported (found with the marks cleared in a copy of the
+    index), and a deleted worktree's unreferenced detached commit or staged changes and an unreadable folder block. With
+    the source folder to be deleted, the relocation blocks until the operator has been asked about every repository in
+    an ignored folder that the check in hand says will be deleted, and a retry of that block confirms. What was asked is
+    recorded on the relocation (migration 0097), not inferred from the saved report, which also holds reports that
+    blocked for another reason. An unfinished search, repositories beyond the fifty named per repository (by number) and
+    an agent that did not look (`ignored_searched` absent) ask too. A retry carries the relocation's `version` and is refused
+    when that is out of date; without it the recorded question is cleared, so it confirms nothing. With the source folder
+    to be deleted every retry goes back to the check, and finalizing blocks at the check when the saved report holds
+    something that was not asked about (a check made before the upgrade).
+  - A snapshot's temporary index holds the whole work tree: the sparse checkout, sparse index and split index settings are
+    off for it, and only a skip-worktree file that is not there keeps the index's version. Files staged against `HEAD` are
+    tracked in it, also ignored ones. Before this, an export silently left out changes outside a sparse checkout.
   - Tested (simulated): `internal/agent` `TestRelocationRefusesNestedRepositories`, `TestRelocationRefusesAddedClone`,
     `TestRelocationRefusesTakenWorktreeFolder`, `TestNestedWayOutMove`, `TestNestedWayOutRepair`,
-    `TestNestedWayOutWithoutCommand`, `TestReplacedTrackedFolderIsNotNested`;
+    `TestNestedWayOutWithoutCommand`, `TestReplacedTrackedFolderIsNotNested`, `TestRelocationExportsSparseCheckouts`,
+    `TestRelocationNamesDeletedWorktreeStagedChanges`; `internal/app` `TestRelocationDeleteConfirmsIgnoredRepositories`;
     `internal/fleet` `TestCheckIssuesNamesNestedRepositories`.
+- **Amendment (2026-12-27, security-relevant): what holds at every step.** Two fixes led to it: a retry exports again and
+  removes the files of the earlier export on central first, and a cancel sends the destination a discard whenever a prepare
+  was queued, whatever step a retry went back to. In every cell nothing is lost, nothing is left over, and there is a way
+  on: a retry, a cancel or, for the source folder, another release.
+
+  | Step | Blocked, then retried | Cancelled | Central restarted | Node restarted or reconnected |
+  |---|---|---|---|---|
+  | `draining` | does not block | space stays on its source, paused | goes on when no run is active | goes on when its runs ended |
+  | `checking` | checks again; with `dirty_state = refuse`, unpushed state blocks here and the retry can choose `export` | as above; a discard if an earlier attempt queued a prepare | same command, the report is re-sent | the command is sent again |
+  | `exporting` (only with `export`) | `retain`: exports again; `delete`: checks first, then exports again. The earlier files are removed | as above; central's files are deleted | same command; stored files stay | sent again; a file that starts at offset 0 replaces the earlier one |
+  | `preparing_destination` | `retain`: prepares again from the same check and export; `delete`: checks first. The destination starts its own copy over | the destination stops its prepare, then discards its copy | same command | sent again; the destination starts its own copy over |
+  | `finalizing` | one transaction; it blocks at the check when `delete` was not asked about everything | refused | runs again | does not involve a node |
+  | `done`, source release | a release that failed (`unreachable`) can be asked for again, also when later relocations exist | not possible | same command | sent again until its outcome is reported |
+  | `done`, first release (`retain_source`, `delete_source`), the space came back to the source since | asked again: only the copy under `retained/` is touched, a missing one is done (`deleted`) | not possible | same command | not sent again: withdrawn and recorded as `kept` |
+  | `done`, end of the retention (`delete_retained`), the space came back to the source since | asked again: only the copy under `retained/` is touched | not possible | same command | sent again: only that copy is touched, a missing one is done |
+  | any step before `done`, central restored from a backup of that moment | not possible: the restore ended it (`cancelled`, source state `kept`) and a new relocation can start at once | already ended; a release of it only clears the entry | stays ended | late reports count for nothing; neither node is sent anything |
+  | `cancelled` or `failed`, discard | recorded in the audit log; the copy stays and the next prepare puts it aside | – | same command; files left on central are swept at start | sent again until its outcome is reported |
+
+  - **`recovery`** differs only where the source folder is concerned: with `delete` every retry goes back to the check, so
+    that nothing is deleted that the last check did not see. Before `done` neither touches the source folder.
+  - **A discard removes only what this relocation prepared.** Prepare creates the space and memory folders with a marker that
+    holds the relocation's ID; the marker stays until the node gets the space's lease. Without that marker the folder is
+    left alone and named in the audit log (`relocation.destination_discarded`): it is an older one that the prepare, which
+    may never have arrived, would have moved aside. Auto memory is never prepared, so never discarded. What a prepare did
+    move aside stays under `retained/`.
+  - The action is new (`discard_prepared`) because agents before v0.1.34 delete the space's folders on `discard` whatever put
+    them there. They refuse the new one, so their copy stays. Inferring from the prepare's acknowledged result instead was
+    rejected: such an agent deletes the auto memory too, which no prepare wrote. A newer agent treats both actions alike.
+  - A node runs the steps of a space one after the other in the order they arrive, and a discard first stops the prepare of its own
+    relocation. Before this they could run side by side, and the prepare could write the folder again after the discard.
+  - A command that a node accepted was never sent again, so an agent that restarted during a step left the move hanging.
+    Central now makes such commands deliverable when the node connects, until an outcome is reported.
+  - **A release works on a folder in place only when the node can prove that it is this relocation's old copy.** A lease was not
+    enough: a space that is archived or moving away has none on its node. The node journals the highest generation of the leases
+    it ever had of a space (journal migration 0016), before it removes a prepare's marker. A release carries the generation the
+    space moved on with. The folder is the old copy when the node's last lease is from before that and no folder has a marker.
+    With no record (a space that left before the upgrade), a later lease or a marker, all three folders (space, memory, auto
+    memory) stay and the outcome is `kept`, a source state of its own (migration 0097 widens its constraint).
+  - A copy that was moved aside is named after its relocation, so it is always the old one: `delete_retained` touches only that
+    and counts a missing copy as done. Before this, the end of a retention deleted the live space when the copy had been removed
+    by hand.
+  - Central also withdraws a release when a later relocation brought the space back to that node, instead of sending it again. If
+    the node had done it and only the report was late, the report still counts.
+  - A release asked for again after such a return is `delete_retained`: it can't touch a folder in place. The node's proof
+    fails when its journal was restored from a snapshot taken before the space left (it then records the older generation),
+    so central, which knows that the space came back, does not ask for the folders in place at all.
+  - A restore of central loses that knowledge when the space came back after the backup, and a node journal restored from
+    before the first move would then prove the wrong thing too. So for a relocation that was started before the last applied
+    restore, central asks only for `delete_retained`, also when it finalizes one, and withdraws an open release of a folder in
+    place. The start counts, not the end: the end may be a late report. A source that was never moved aside is recorded as
+    `kept`, not `deleted`; asking again for a `kept` one clears it.
+  - **A restore ends every relocation that was in progress in the backup**, in the restore's own transaction (ADR-0031). The nodes
+    send the reports of their last week again on every connect, so such a relocation went on after the restore: the
+    destination's old report of its prepare finished it, the space was assigned to the old copy, and with `delete` the source
+    folder went with everything that was done there since. Now it is `cancelled` with the reason "ended by a restore", the space
+    stays on the node it has in the backup, and no discard is sent: the "prepared" copy may be where the space lived on. Both
+    nodes keep their folders. `cancelled` with the source state `kept` marks this case; the space page lists it until an
+    administrator clears the entry, which sends nothing to a node. A state of its own was rejected: it would have to be added to
+    every place that asks whether a relocation has ended, for a difference that only that entry shows.
+  - **Where the newer work is.** A node's hello names the highest lease generation it ever had of each space whose folder it still
+    has (`last_leases`, optional, from the journal of migration 0016). The restore records each space's generation in the
+    backup (migration 0098, `restored_spaces`). A generation above that and below the restore's step of 1,000,000 was granted
+    after the backup and before the restore; the highest one is where the space was last. When that is not the space's node, the
+    space says so (`newer_node_id`, and an alert on its page). Central decides nothing from it: a person looks first. It
+    doesn't know this while that node is offline, has an older agent, or lost its journal, nor for a space created after the
+    backup. The note ends when the folder is gone from the node, or a relocation carried it or put it aside.
+  - The three actions are new names: agents before v0.1.34 can't prove anything and refuse them, so their source folder stays in
+    place (`unreachable`) until it is released after an upgrade or the next prepare moves it aside. The alternative, sending them
+    the old actions as long as the space was not back, was rejected: nothing on such a node checks it. A release that an older
+    central queued gets the new action when the node connects. An agent refuses an older central's release of a folder in
+    place, because that says no generation.
+  - Every place that moves or removes a space's folder, memory or auto memory, and whether it is provably the old copy:
+
+    | Place | What it touches | Provably old, or why it is safe |
+    |---|---|---|
+    | Source release, folder in place | all three | proven by the generation and the marker, else kept |
+    | Retained copy: end of the retention, release | `retained/<copy>` | yes, by its name |
+    | Discard on the destination | space folder, memory | yes, by the marker with the relocation's ID |
+    | Prepare, a repeated attempt | the copy of its own earlier attempt | yes, by the same marker; it is gone once the node had the lease |
+    | Prepare, a folder already there | space folder, memory | not proven, so moved to `retained/…-previous-…`, never deleted by SpaceMan; refused while the node holds the lease |
+    | Start of the agent | `relocations/`; a KB check's temporary folder and Git's entry for it | staging files and the agent's own checkout only; the entry must name that checkout |
+    | Clean-up of ended instances (ADR-0126) | instance folders inside a space | only with a valid lease of the space and central's answer per instance |
+    | Worktree removal, dropped entries, KB checks | folders inside a space | only for a command with the space's current lease generation |
+    | Role rename (ADR-0093) | a role's folder inside the memory folder | not proven; renamed in the same folder or set aside there, never deleted; a prepare and a done release drop open renames |
+    | Clean-up of scratch folders, never started runs, attachments and inquiries | the run's own folders | none is a space's folder, memory or auto memory |
+    | Central: purge of a space | central's data and artifacts | sends nothing to a node; folders there stay |
+    | Central: files of a relocation | `relocations/<id>` on central | exported files only, once the relocation ended and its source folder is gone or kept |
+  - Tested (simulated): `internal/fleet` `TestRelocationStepTable` (check, export and prepare × every event ×
+    `recovery` × `dirty_state`), `TestRelocationDrainingAndFinalizing`, `TestRelocationRefusedThenExported`, `TestRelocationReleaseAfterRestart`,
+    `TestCancelDiscardIsSafeForOldAgents`, `TestSweepRelocationFiles`; `internal/agent`
+    `TestDiscardRemovesOnlyWhatItsRelocationPrepared`, `TestDiscardKeepsOlderFolders`, `TestDiscardStopsItsPrepare`,
+    `TestInterruptedRelocationStepRunsAgain`, `TestReleaseTouchesOnlyTheOldCopy`, `TestReleaseFromOlderCentral`,
+    `TestDeleteRetainedTouchesOnlyTheCopy`, `TestRetainAgain`; `internal/fleet` `TestReleaseNotSentAgainAfterSpaceCameBack`,
+    `TestOlderReleaseIsRenewed`, `TestRetentionDeletesOnlyTheCopy`, `TestReleaseIsSafeForOldAgents`, `TestReleaseKept`,
+    `TestReleaseOfEarlierRelocation`, `TestRetryAfterFinalizeBlockDropsTheExport`; `internal/app` with the fake runner
+    `TestEarlierReleaseSparesSpaceThatCameBack` (archived and moving away, `retain` and `delete`),
+    `TestRelocationRetryAfterExport`, `TestRelocationCancelKeepsOlderDestinationFolder`,
+    `TestRelocationResumesAfterCentralRestart`, `TestRelocationResumesAfterNodeRestart`. No real older agent was run.
+    For a restore: `internal/app` `TestRestoreDuringRelocation` (a real backup at every step, restored after the space moved on),
+    `internal/fleet` `TestRestoreEndsRelocationInProgress`, `TestFinalizeAfterRestoreKeepsTheSource`,
+    `TestNewerNodeAfterRestore`, `TestNewerNodeGoneAfterRelocation`; `internal/agent` `TestLastLeases`.
 
 ### ADR-0038 — Cross-space requests: two-sided grants, destination-owned execution, disclosure on the reply (security-relevant change)
 - **Status:** Accepted, 2026-11-03 (M4-06).
@@ -8909,7 +9025,10 @@
   gone worktree's own entry is dropped, so `removed` also means that its branch is free, under the rules of decision 1
   (`dropGoneWorktree`) and the removal's claim (no live run in it); an entry that holds something stays, and the answer is
   a refusal that says what (`dirty`, `unpushed`, `locked`, `live_run` or `git_error`). No check of an existing folder with
-  anything in it changed. Tests (simulated): `internal/worktrees`
+  anything in it changed. Later (after v0.1.33): the settings of a sparse checkout (`config.worktree` with only its keys,
+  `info/sparse-checkout`) count as no work, each other thing that keeps an entry is named, and the node agent removes at
+  its start the checkout and entry that a KB validation left when the agent stopped. There is no action that discards a
+  kept entry. Tests (simulated): `internal/worktrees`
   `TestPruneDoesNotPickPendingRemovals`, `TestPrunePendingEnds`, `TestPruneDoesNotPickRemovedBeforeTheReport`,
   `TestPruneRotatesRefused`; `internal/agent` `TestWorktreeRemoveCommandGoneCountsAsRemoved`, `TestRemoveGone*`.
 
