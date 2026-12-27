@@ -35,6 +35,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
 	"github.com/aurimasniekis/go-spaceman/internal/gitkeys"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
+	"github.com/aurimasniekis/go-spaceman/internal/inquiries"
 	"github.com/aurimasniekis/go-spaceman/internal/keyring"
 	"github.com/aurimasniekis/go-spaceman/internal/obs"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
@@ -482,6 +483,10 @@ func (svc *Service) Delete(ctx context.Context, actor audit.Actor, spaceID, id s
 		}
 		if len(kbs) > 0 {
 			return apperr.New(apperr.CodeConflict, "knowledge base %s uses this repository; point it at another repository first", strings.Join(kbs, ", "))
+		}
+		// Before the row goes: its inquiry settings go with it (ADR-0130).
+		if err := inquiries.RepositoryRemovedTx(ctx, tx, svc.audit, actor, spaceID, id, nil, nil); err != nil {
+			return err
 		}
 		if _, err := tx.Q.DeleteSpaceRepository(ctx, db.DeleteSpaceRepositoryParams{ID: id, SpaceID: spaceID}); err != nil {
 			return err

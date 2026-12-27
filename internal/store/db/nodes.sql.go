@@ -210,7 +210,7 @@ func (q *Queries) GetFirstLaunchOfSession(ctx context.Context, arg GetFirstLaunc
 }
 
 const getLatestControlRun = `-- name: GetLatestControlRun :one
-SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked FROM runs WHERE space_id = ? AND kind = 'control' ORDER BY created_at DESC, id DESC LIMIT 1
+SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked, inquiry_settings FROM runs WHERE space_id = ? AND kind = 'control' ORDER BY created_at DESC, id DESC LIMIT 1
 `
 
 func (q *Queries) GetLatestControlRun(ctx context.Context, spaceID string) (Run, error) {
@@ -264,6 +264,7 @@ func (q *Queries) GetLatestControlRun(ctx context.Context, spaceID string) (Run,
 		&i.TurnEndedAt,
 		&i.AccountRefused,
 		&i.Worked,
+		&i.InquirySettings,
 	)
 	return i, err
 }
@@ -424,7 +425,7 @@ func (q *Queries) GetNodeEnrollment(ctx context.Context, mac []byte) (NodeEnroll
 }
 
 const getRun = `-- name: GetRun :one
-SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked FROM runs WHERE id = ?
+SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked, inquiry_settings FROM runs WHERE id = ?
 `
 
 func (q *Queries) GetRun(ctx context.Context, id string) (Run, error) {
@@ -478,6 +479,7 @@ func (q *Queries) GetRun(ctx context.Context, id string) (Run, error) {
 		&i.TurnEndedAt,
 		&i.AccountRefused,
 		&i.Worked,
+		&i.InquirySettings,
 	)
 	return i, err
 }
@@ -576,6 +578,25 @@ func (q *Queries) GetSpaceBySlug(ctx context.Context, slug string) (Space, error
 		&i.AccountsVersion,
 	)
 	return i, err
+}
+
+const inquiryRunHas = `-- name: InquiryRunHas :one
+SELECT CAST(EXISTS (SELECT 1 FROM runs WHERE kind = 'inquiry' AND (instance_id = CAST(?1 AS TEXT) COLLATE NOCASE
+  OR session_id <> '' AND session_id = CAST(?2 AS TEXT) COLLATE NOCASE)) AS INTEGER) AS found
+`
+
+type InquiryRunHasParams struct {
+	InstanceID string
+	SessionID  string
+}
+
+// Whether an inquiry run of any space has this instance or session: nothing else may continue it (ADR-0130). It reads only
+// ix_runs_inquiry.
+func (q *Queries) InquiryRunHas(ctx context.Context, arg InquiryRunHasParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, inquiryRunHas, arg.InstanceID, arg.SessionID)
+	var found int64
+	err := row.Scan(&found)
+	return found, err
 }
 
 const insertNode = `-- name: InsertNode :exec
@@ -800,7 +821,7 @@ func (q *Queries) InsertSpace(ctx context.Context, arg InsertSpaceParams) error 
 }
 
 const listActiveRunsByNode = `-- name: ListActiveRunsByNode :many
-SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked FROM runs WHERE node_id = ? AND observed IN ('pending', 'starting', 'running', 'stopping', 'unknown') ORDER BY created_at
+SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked, inquiry_settings FROM runs WHERE node_id = ? AND observed IN ('pending', 'starting', 'running', 'stopping', 'unknown') ORDER BY created_at
 `
 
 // The active runs of a node or a space are its live ones (fleet.Live: observed not exited, failed or lost). desired is
@@ -862,6 +883,7 @@ func (q *Queries) ListActiveRunsByNode(ctx context.Context, nodeID string) ([]Ru
 			&i.TurnEndedAt,
 			&i.AccountRefused,
 			&i.Worked,
+			&i.InquirySettings,
 		); err != nil {
 			return nil, err
 		}
@@ -877,7 +899,7 @@ func (q *Queries) ListActiveRunsByNode(ctx context.Context, nodeID string) ([]Ru
 }
 
 const listActiveRunsBySpace = `-- name: ListActiveRunsBySpace :many
-SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked FROM runs WHERE space_id = ? AND observed IN ('pending', 'starting', 'running', 'stopping', 'unknown') ORDER BY created_at
+SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked, inquiry_settings FROM runs WHERE space_id = ? AND observed IN ('pending', 'starting', 'running', 'stopping', 'unknown') ORDER BY created_at
 `
 
 func (q *Queries) ListActiveRunsBySpace(ctx context.Context, spaceID string) ([]Run, error) {
@@ -937,6 +959,7 @@ func (q *Queries) ListActiveRunsBySpace(ctx context.Context, spaceID string) ([]
 			&i.TurnEndedAt,
 			&i.AccountRefused,
 			&i.Worked,
+			&i.InquirySettings,
 		); err != nil {
 			return nil, err
 		}
@@ -1257,7 +1280,7 @@ func (q *Queries) ListNodesUnreportedOffline(ctx context.Context) ([]string, err
 }
 
 const listResumesSinceTurn = `-- name: ListResumesSinceTurn :many
-SELECT r.id, r.space_id, r.node_id, r.generation, r.kind, r.role, r.harness, r.instance_id, r.session_id, r.desired, r.observed, r.terminal_id, r.core_id, r.identity, r.pid, r.exit_code, r.end_reason, r.error, r.status, r.status_kind, r.turn, r.adopted, r.launch_json, r.manifest_json, r.version, r.created_at, r.created_by, r.started_at, r.ended_at, r.observed_at, r.updated_at, r.recording_deleted_at, r.terminal_cols, r.terminal_rows, r.harness_version, r.harness_requested, r.harness_fallback, r.limit_kind, r.limit_resets_at, r.limit_since, r.failure, r.failure_at, r.failure_since, r.failure_retries, r.turn_ended_at, r.account_refused, r.worked FROM runs r WHERE r.space_id = ?1 AND r.instance_id = ?2 AND r.session_id = ?3
+SELECT r.id, r.space_id, r.node_id, r.generation, r.kind, r.role, r.harness, r.instance_id, r.session_id, r.desired, r.observed, r.terminal_id, r.core_id, r.identity, r.pid, r.exit_code, r.end_reason, r.error, r.status, r.status_kind, r.turn, r.adopted, r.launch_json, r.manifest_json, r.version, r.created_at, r.created_by, r.started_at, r.ended_at, r.observed_at, r.updated_at, r.recording_deleted_at, r.terminal_cols, r.terminal_rows, r.harness_version, r.harness_requested, r.harness_fallback, r.limit_kind, r.limit_resets_at, r.limit_since, r.failure, r.failure_at, r.failure_since, r.failure_retries, r.turn_ended_at, r.account_refused, r.worked, r.inquiry_settings FROM runs r WHERE r.space_id = ?1 AND r.instance_id = ?2 AND r.session_id = ?3
   AND r.turn = 0 AND coalesce(json_extract(r.manifest_json, '$.session.resumed'), 0) = 1
   AND NOT EXISTS (SELECT 1 FROM runs t WHERE t.space_id = r.space_id AND t.instance_id = r.instance_id AND t.session_id = r.session_id
     AND t.turn > 0 AND (t.created_at > r.created_at OR t.created_at = r.created_at AND t.id > r.id))
@@ -1327,6 +1350,7 @@ func (q *Queries) ListResumesSinceTurn(ctx context.Context, arg ListResumesSince
 			&i.TurnEndedAt,
 			&i.AccountRefused,
 			&i.Worked,
+			&i.InquirySettings,
 		); err != nil {
 			return nil, err
 		}
@@ -1342,7 +1366,7 @@ func (q *Queries) ListResumesSinceTurn(ctx context.Context, arg ListResumesSince
 }
 
 const listRunsBySpace = `-- name: ListRunsBySpace :many
-SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked FROM runs WHERE space_id = ? ORDER BY created_at DESC, id DESC LIMIT ?
+SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked, inquiry_settings FROM runs WHERE space_id = ? ORDER BY created_at DESC, id DESC LIMIT ?
 `
 
 type ListRunsBySpaceParams struct {
@@ -1407,6 +1431,7 @@ func (q *Queries) ListRunsBySpace(ctx context.Context, arg ListRunsBySpaceParams
 			&i.TurnEndedAt,
 			&i.AccountRefused,
 			&i.Worked,
+			&i.InquirySettings,
 		); err != nil {
 			return nil, err
 		}
@@ -1422,7 +1447,7 @@ func (q *Queries) ListRunsBySpace(ctx context.Context, arg ListRunsBySpaceParams
 }
 
 const listRunsToDrain = `-- name: ListRunsToDrain :many
-SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked FROM runs
+SELECT id, space_id, node_id, generation, kind, role, harness, instance_id, session_id, desired, observed, terminal_id, core_id, identity, pid, exit_code, end_reason, error, status, status_kind, turn, adopted, launch_json, manifest_json, version, created_at, created_by, started_at, ended_at, observed_at, updated_at, recording_deleted_at, terminal_cols, terminal_rows, harness_version, harness_requested, harness_fallback, limit_kind, limit_resets_at, limit_since, failure, failure_at, failure_since, failure_retries, turn_ended_at, account_refused, worked, inquiry_settings FROM runs
 WHERE desired = 'running' AND observed IN ('pending', 'starting', 'running', 'stopping', 'unknown')
   AND node_id IN (SELECT n.id FROM nodes n WHERE n.drain_mode = 'stop' OR n.drain_mode = 'park' AND runs.kind IN ('control', 'worker', 'diagnostic'))
 ORDER BY created_at, id
@@ -1487,6 +1512,7 @@ func (q *Queries) ListRunsToDrain(ctx context.Context) ([]Run, error) {
 			&i.TurnEndedAt,
 			&i.AccountRefused,
 			&i.Worked,
+			&i.InquirySettings,
 		); err != nil {
 			return nil, err
 		}
@@ -2033,6 +2059,32 @@ func (q *Queries) SetRunHarness(ctx context.Context, arg SetRunHarnessParams) (i
 		arg.HarnessVersion,
 		arg.HarnessRequested,
 		arg.HarnessFallback,
+		arg.Now,
+		arg.ID,
+		arg.Generation,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setRunInquirySettings = `-- name: SetRunInquirySettings :execrows
+UPDATE runs SET inquiry_settings = ?1, version = version + 1, updated_at = ?2
+WHERE id = ?3 AND generation = ?4 AND kind = 'inquiry' AND inquiry_settings = ''
+`
+
+type SetRunInquirySettingsParams struct {
+	InquirySettings string
+	Now             int64
+	ID              string
+	Generation      int64
+}
+
+// The first settings check of an inquiry run stays.
+func (q *Queries) SetRunInquirySettings(ctx context.Context, arg SetRunInquirySettingsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setRunInquirySettings,
+		arg.InquirySettings,
 		arg.Now,
 		arg.ID,
 		arg.Generation,

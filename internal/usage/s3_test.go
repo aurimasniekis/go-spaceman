@@ -40,7 +40,7 @@ func TestTranscriptsInS3(t *testing.T) {
 		t.Fatalf("local files left: %d", len(ents))
 	}
 	read := func(run string) ([]byte, error) {
-		o, _, err := svc.OpenTranscript(ctx, "spc_a", run)
+		o, _, err := svc.OpenTranscript(ctx, "spc_a", run, anyKind)
 		if err != nil {
 			return nil, err
 		}

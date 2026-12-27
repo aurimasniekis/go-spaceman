@@ -25,6 +25,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/keyring"
+	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 )
@@ -618,8 +619,11 @@ func (g granted) allows(tool string) bool {
 
 // grantsFor returns the enabled servers granted to a run's space and role, for a run of kind. A role-specific grant and
 // a "*" grant for the same server combine: the run may use the union of their tools. SpaceMan MCP servers are left out
-// for every kind but control and worker (ADR-0063).
+// for every kind but control and worker (ADR-0063). An inquiry run is granted nothing, whatever a grant says (ADR-0130).
 func grantsFor(ctx context.Context, q *db.Queries, spaceID, role, kind string) ([]granted, error) {
+	if kind == proto.KindInquiry {
+		return nil, nil
+	}
 	rows, err := q.ListMCPGrantsBySpace(ctx, spaceID)
 	if err != nil {
 		return nil, err

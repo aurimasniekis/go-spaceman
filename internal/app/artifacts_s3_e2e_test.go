@@ -120,7 +120,7 @@ func TestS3ArtifactStoreEndToEnd(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(e.cfg.DataDir, "transcripts", r.ID+".jsonl")); !os.IsNotExist(err) {
 		t.Fatalf("transcript left on the local disk: %v", err)
 	}
-	f, _, err := e.c.Usage.OpenTranscript(ctx, sp.ID, r.ID)
+	f, _, err := e.c.Usage.OpenTranscript(ctx, sp.ID, r.ID, anyKind)
 	if err != nil {
 		t.Fatal(err)
 	}

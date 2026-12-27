@@ -139,12 +139,13 @@ SELECT * FROM human_notifications WHERE state = 'pending' AND target_kind = 'ins
 -- name: ListHumanActionIDsNotifiedTo :many
 SELECT DISTINCT action_id FROM human_notifications WHERE space_id = ? AND target_run = ?;
 
+-- An inquiry run never takes a response (ADR-0130), here and in LiveRunOfRole.
 -- name: LiveRunOfInstance :one
-SELECT id FROM runs WHERE space_id = ? AND instance_id = ? AND desired = 'running' AND observed IN ('pending', 'starting', 'running')
+SELECT id FROM runs WHERE space_id = ? AND instance_id = ? AND kind <> 'inquiry' AND desired = 'running' AND observed IN ('pending', 'starting', 'running')
 ORDER BY created_at DESC LIMIT 1;
 
 -- name: LiveRunOfRole :one
-SELECT id FROM runs WHERE space_id = sqlc.arg(space_id) AND role = sqlc.arg(role) AND kind <> 'control' AND id <> sqlc.arg(not_run)
+SELECT id FROM runs WHERE space_id = sqlc.arg(space_id) AND role = sqlc.arg(role) AND kind NOT IN ('control', 'inquiry') AND id <> sqlc.arg(not_run)
   AND desired = 'running' AND observed IN ('pending', 'starting', 'running')
 ORDER BY created_at DESC LIMIT 1;
 

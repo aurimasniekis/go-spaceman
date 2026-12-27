@@ -210,6 +210,9 @@ func (sv *Supervisor) OnRunEnded(runID string) {
 		if err != nil {
 			return
 		}
+		if r.Kind == agenttools.KindInquiry {
+			return // the inquiry service follows its own runs; control has no part in them (ADR-0130)
+		}
 		if r.Kind != agenttools.KindControl {
 			// A run SpaceMan carries on (a usage limit, an agent or a planned restart, a drain) is announced by its wait's
 			// messages (OnLimitWaitTx), not as ended. This runs after the end is committed, so the wait may be resumed

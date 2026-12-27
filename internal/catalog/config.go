@@ -396,7 +396,8 @@ func (svc *Service) ListTemplates(ctx context.Context) ([]*RoleTemplate, error) 
 	return out, nil
 }
 
-// SaveSpaceRole creates or replaces a space's role.
+// SaveSpaceRole creates or replaces a space's role. The name of inquiry runs can't be given to a new role; a role that
+// already has it can still be edited (InquiryRoleFree).
 func (svc *Service) SaveSpaceRole(ctx context.Context, actor audit.Actor, spaceID string, in SpaceRole) (*SpaceRole, error) {
 	v := &apperr.Validation{}
 	if !reRoleName.MatchString(in.Name) {
@@ -423,6 +424,15 @@ func (svc *Service) SaveSpaceRole(ctx context.Context, actor audit.Actor, spaceI
 	err := svc.s.W().TxNamed(ctx, "catalog.space_role_save", func(tx *store.Tx) error {
 		if _, err := tx.Q.GetSpace(ctx, spaceID); err != nil {
 			return apperr.New(apperr.CodeNotFound, "space not found")
+		}
+		if in.Name == proto.RoleInquiry {
+			if _, err := tx.Q.GetSpaceRole(ctx, db.GetSpaceRoleParams{SpaceID: spaceID, Name: in.Name}); errors.Is(err, sql.ErrNoRows) {
+				v := &apperr.Validation{}
+				v.Add("name", errInquiryRole)
+				return v.Err()
+			} else if err != nil {
+				return err
+			}
 		}
 		if err := tx.Q.UpsertSpaceRole(ctx, db.UpsertSpaceRoleParams{SpaceID: spaceID, Name: in.Name, TemplateID: in.TemplateID, ProfileID: in.ProfileID,
 			PromptID: in.PromptID, PromptPin: in.PromptPin, Model: in.Model, SettingsJson: sj, Instructions: in.Instructions, SkillsJson: kj, Description: in.Description, Now: tx.NowMicros(),

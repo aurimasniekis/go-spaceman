@@ -75,6 +75,10 @@ func (a *Agent) startTakeover(ctx context.Context, w proto.Takeover) {
 		fail("the run has no live terminal on this node")
 		return
 	}
+	if r.Kind == proto.KindInquiry { // central refuses it too (ADR-0130)
+		fail(proto.RefusedInquiry)
+		return
+	}
 	// Mark the run taken over at once, so run.input commands arriving while the attach opens are refused too.
 	tctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	t := &takeover{id: w.TakeoverID, runID: w.RunID, ready: make(chan struct{}), cancel: cancel}

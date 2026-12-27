@@ -492,11 +492,18 @@ func val(p *int64) int64 {
 	return *p
 }
 
-// OpenTranscript opens a stored transcript for download. A full read of damaged content fails at its end.
-func (svc *Service) OpenTranscript(ctx context.Context, spaceID, runID string) (artifacts.Object, *Transcript, error) {
+// ErrTranscriptRefused is returned by OpenTranscript when mayRead refused the run's kind.
+var ErrTranscriptRefused = apperr.New(apperr.CodeForbidden, "this transcript is not yours to read")
+
+// OpenTranscript opens a stored transcript for download. mayRead is told the run's kind and decides whether the caller may
+// have it (an inquiry run's is for reviewers only, ADR-0130). A full read of damaged content fails at its end.
+func (svc *Service) OpenTranscript(ctx context.Context, spaceID, runID string, mayRead func(kind string) bool) (artifacts.Object, *Transcript, error) {
 	r, err := svc.s.R().GetRun(ctx, runID)
 	if err != nil || r.SpaceID != spaceID {
 		return nil, nil, apperr.New(apperr.CodeNotFound, "run not found")
+	}
+	if !mayRead(r.Kind) {
+		return nil, nil, ErrTranscriptRefused
 	}
 	t := svc.transcript(ctx, runID)
 	if t == nil || t.State != "stored" {
