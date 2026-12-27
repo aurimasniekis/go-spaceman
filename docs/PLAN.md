@@ -205,9 +205,15 @@ missing fails closed:
 - INQ-7: `inquiry_get` calls `RecordFetch` before it gives the question; `Record` refuses a run without it.
 - INQ-7: `Options.Scan` (without it every answer is held), the formal checks on an answer, and evidence built from the
   recorded reads before `Record`.
-- INQ-8: stop, at start-up and on reconnect, every live run that `RunsNotAlive` lists. A lost `Stop`, a central that
-  died before making one and a repository removed from its space all rest on this.
-- INQ-8: `Options.Gate` (without it nothing can be turned on or run; it refuses with `CodePrecondition`), with the
+- INQ-8: stop, at start-up, on reconnect and periodically, every live run that `RunsNotAlive` lists. A lost `Stop` and
+  a central that died before making one rest on this.
+- INQ-8: pass the launcher's `Stop` to `RepositoryRemovedTx` in `internal/repos`, which passes nil until then: until
+  then only the reconciliation stops a run that the removal of its repository ended.
+- INQ-8: `RunsNotAlive` returns every past run, and rows of `inquiry_runs` are never removed: ask about the runs that
+  are alive instead.
+- INQ-11: before saving a further denied path, tell the administrator how many held answers it closes.
+- INQ-8: `Options.Gate` (without it nothing can be turned on or run; it refuses with `CodePrecondition`). It is told
+  the run's account, empty where none is chosen yet, and refuses any but the confirmed one. With it the
   account confirmation that a restore also has to ask for again; the daily token allowance, which is stored and required but not yet enforced.
 - INQ-9, INQ-11: only installation administrators call `SetSettings` and `UnblockAccount`.
 - INQ-10: `Options.OpenReview` and `CloseReview`, `ReleaseTx` in the decision's transaction, and pass the closer to

@@ -2,6 +2,7 @@ package inquiries
 
 import (
 	"context"
+	"log/slog"
 	"slices"
 
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
@@ -67,6 +68,7 @@ func mayHaveRead(ctx context.Context, tx *store.Tx, inquiryID string, repositori
 
 // endReaders ends the running inquiries of a space and closes its held answers that may draw on what is removed:
 // the repositories, or, with denied, a path that may be in any of them. A running one may read whatever was allowed.
+// A queued one stays, without its commits of those repositories: its next run pins them as they are then.
 func (svc *Service) endReaders(ctx context.Context, tx *store.Tx, actor audit.Actor, open []db.Inquiry, removed []string, denied bool) error {
 	if !denied && len(removed) == 0 {
 		return nil
@@ -74,6 +76,13 @@ func (svc *Service) endReaders(ctx context.Context, tx *store.Tx, actor audit.Ac
 	for _, r := range open {
 		end := false
 		switch State(r.State) {
+		case Queued:
+			if len(removed) > 0 {
+				if err := tx.Q.DeleteInquiryRepositoryRevisions(ctx, db.DeleteInquiryRepositoryRevisionsParams{InquiryID: r.ID,
+					RepositoriesJson: jsonList(removed)}); err != nil {
+					return err
+				}
+			}
 		case Running:
 			end = true
 		case AwaitingReview:
@@ -95,9 +104,11 @@ func (svc *Service) endReaders(ctx context.Context, tx *store.Tx, actor audit.Ac
 
 // RepositoryRemovedTx is for a repository that is removed from its space, inside that transaction and before the row
 // goes: the running inquiries of a space whose inquiries could read it end, and so do the held answers that may draw on
-// it. closeReview may be nil: a release checks the state, so nothing is released either way. A run that was running is
-// stopped by whoever stops the ones RunsNotAlive lists.
-func RepositoryRemovedTx(ctx context.Context, tx *store.Tx, aw *audit.Writer, actor audit.Actor, spaceID, repositoryID string, closeReview CloseReview) error {
+// it. closeReview may be nil: a release checks the state, so nothing is released either way. stop stops the runs that
+// were running, after the commit; nil, or a stop that fails, leaves them to whoever stops the ones RunsNotAlive lists.
+func RepositoryRemovedTx(ctx context.Context, tx *store.Tx, aw *audit.Writer, actor audit.Actor, spaceID, repositoryID string,
+	closeReview CloseReview, stop StopRun,
+) error {
 	set, err := settingsOf(ctx, tx.Q, spaceID)
 	if err != nil {
 		return err
@@ -109,6 +120,6 @@ func RepositoryRemovedTx(ctx context.Context, tx *store.Tx, aw *audit.Writer, ac
 	if err != nil {
 		return err
 	}
-	svc := &Service{audit: aw, o: Options{CloseReview: closeReview}}
+	svc := &Service{audit: aw, o: Options{CloseReview: closeReview, Log: slog.Default()}, stopRun: stop}
 	return svc.endReaders(ctx, tx, actor, open, []string{repositoryID}, false)
 }

@@ -122,7 +122,7 @@ type decidedKey struct{}
 func decided(ctx context.Context) bool { return ctx.Value(decidedKey{}) != nil }
 
 func (svc *Service) stopAfterCommit(ctx context.Context, tx *store.Tx, runID string) {
-	if svc.o.Launcher == nil || runID == "" {
+	if svc.stopRun == nil || runID == "" {
 		return
 	}
 	ctx = context.WithoutCancel(ctx)
@@ -130,24 +130,28 @@ func (svc *Service) stopAfterCommit(ctx context.Context, tx *store.Tx, runID str
 }
 
 func (svc *Service) stop(ctx context.Context, runID string) {
-	if err := svc.o.Launcher.Stop(ctx, runID); err != nil {
+	if err := svc.stopRun(ctx, runID); err != nil {
 		svc.o.Log.Warn("stop an inquiry run", slog.String("run.id", runID), obs.Err(err))
 	}
 }
 
-// gate asks whether the space's inquiries may run now.
-func (svc *Service) gate(ctx context.Context, tx *store.Tx, spaceID string) error {
+// gate asks whether the space's inquiries may run now on the account, empty while none is chosen.
+func (svc *Service) gate(ctx context.Context, tx *store.Tx, spaceID, accountID string) error {
 	if svc.o.Gate == nil {
 		return apperr.New(apperr.CodePrecondition, "inquiries can't be turned on: nothing confirms the account yet")
 	}
-	return svc.o.Gate(ctx, tx, spaceID)
+	return svc.o.Gate(ctx, tx, spaceID, accountID)
 }
 
 // timeUp ends an inquiry whose time has passed. One that was still waiting while the gate refuses could not have run:
 // it fails rather than expires.
 func (svc *Service) timeUp(ctx context.Context, tx *store.Tx, r *db.Inquiry) error {
-	if State(r.State) == Queued && svc.gate(ctx, tx, r.SpaceID) != nil {
-		return svc.fail(ctx, tx, system, r, Withdrawn)
+	if State(r.State) == Queued {
+		if err := svc.gate(ctx, tx, r.SpaceID, ""); apperr.CodeOf(err) == apperr.CodePrecondition {
+			return svc.fail(ctx, tx, system, r, Withdrawn)
+		} else if err != nil {
+			return err
+		}
 	}
 	return svc.end(ctx, tx, system, r, Expired, "", "")
 }
@@ -203,7 +207,7 @@ func (svc *Service) Start(ctx context.Context, id, accountID string) error {
 		if sp.State != "active" {
 			return busy("the space is paused")
 		}
-		if err := svc.gate(ctx, tx, r.SpaceID); apperr.CodeOf(err) == apperr.CodePrecondition {
+		if err := svc.gate(ctx, tx, r.SpaceID, accountID); apperr.CodeOf(err) == apperr.CodePrecondition {
 			return busy("the account is not confirmed for inquiries")
 		} else if err != nil {
 			return err

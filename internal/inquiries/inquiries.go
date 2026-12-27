@@ -174,9 +174,10 @@ type Launcher interface {
 // Options connect the service to the parts that are built around it. Each missing one fails closed.
 type Options struct {
 	Launcher Launcher
-	// Gate reports whether a space's inquiries may run (the account and the check with it); it refuses with
-	// CodePrecondition. It is asked to turn a space on or widen it and before every run. Nil: it may not.
-	Gate func(ctx context.Context, tx *store.Tx, spaceID string) error
+	// Gate reports whether a space's inquiries may run on an account (and the check with it); it refuses with
+	// CodePrecondition. It is asked to turn a space on or widen it and before every run. accountID is the run's, or
+	// empty where none is chosen yet: then it says whether they may run at all. Nil: it may not.
+	Gate func(ctx context.Context, tx *store.Tx, spaceID, accountID string) error
 	// Scan reports whether an answer is held for a person. Nil, an error, a timeout or a panic hold it.
 	Scan func(ctx context.Context, spaceID, answer string, evidence []Evidence) (hold bool, findings string, err error)
 	// OpenReview creates the human action of a held answer and returns its ID. CloseReview closes it when the
@@ -190,6 +191,10 @@ type Options struct {
 	Log           *slog.Logger
 }
 
+// StopRun stops a run, like Launcher.Stop: it is called outside any transaction and does nothing for a run that does
+// not exist or has ended.
+type StopRun func(ctx context.Context, runID string) error
+
 // CloseReview closes a held answer's human action.
 type CloseReview func(ctx context.Context, tx *store.Tx, spaceID, actionID string) error
 
@@ -199,6 +204,8 @@ type Service struct {
 	audit *audit.Writer
 	clock clock.Clock
 	o     Options
+	// stopRun stops the run of an inquiry that ends; nil: whoever reconciles with RunsNotAlive does.
+	stopRun StopRun
 }
 
 // New builds the service.
@@ -215,7 +222,11 @@ func New(s *store.Store, aw *audit.Writer, c clock.Clock, o Options) *Service {
 	if o.Log == nil {
 		o.Log = slog.New(slog.DiscardHandler)
 	}
-	return &Service{s: s, audit: aw, clock: c, o: o}
+	svc := &Service{s: s, audit: aw, clock: c, o: o}
+	if o.Launcher != nil {
+		svc.stopRun = o.Launcher.Stop
+	}
+	return svc
 }
 
 func (svc *Service) record(ctx context.Context, tx *store.Tx, actor audit.Actor, action string, r db.Inquiry, details map[string]any) error {

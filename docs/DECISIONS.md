@@ -10702,9 +10702,11 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
       branch, taking away a listed path or denying a further path ends the running inquiries of the space, which could
       read it, and closes the held answers whose pinned repositories or reads include it. A denied path may be in any
       repository, so it closes every held answer; so does a removal for an answer with nothing recorded about what it
-      could read. A later approval releases nothing.
-      **A run that is not its inquiry's current one must not be alive.** The service lists those runs, so that a stop
-      that failed, or that central died before making, is made good (at start-up and on reconnect).
+      could read. A later approval releases nothing. A queued inquiry stays queued and forgets the commits it was pinned to
+      of a repository narrowed this way, so that its second run does not read what was taken away.
+      **A run that is not its inquiry's current one must not be alive.** A run is stopped after the change that ends
+      it. The service also lists those runs, so that a stop that failed, or that central died before making, is made
+      good: at start-up, on reconnect and periodically, since neither of the first two has to happen soon.
   16. **Restore.** A restore from a backup (ADR-0031) keeps pending human actions and loses later revocations, so it also
       turns inquiries off everywhere, ends every open and held inquiry, closes their reviews and asks for the account
       confirmation again. A token revoked after the backup works again: check tokens before turning inquiries back on.

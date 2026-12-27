@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -84,6 +85,8 @@ type fx struct {
 	scan   func(context.Context) (bool, string, error)
 	closed []string
 	gate   error
+	// refuses is an account the gate refuses.
+	refuses string
 	// scanTimeout is the scan's, from the next open on.
 	scanTimeout time.Duration
 }
@@ -114,7 +117,12 @@ func (f *fx) open() {
 	f.aw = audit.NewWriter(kr)
 	f.svc = inquiries.New(f.s, f.aw, f.clk, inquiries.Options{
 		Launcher: &f.run,
-		Gate:     func(context.Context, *store.Tx, string) error { return f.gate },
+		Gate: func(_ context.Context, _ *store.Tx, _, account string) error {
+			if f.refuses != "" && account == f.refuses {
+				return apperr.New(apperr.CodePrecondition, "not the confirmed account")
+			}
+			return f.gate
+		},
 		Scan: func(ctx context.Context, _, _ string, _ []inquiries.Evidence) (bool, string, error) {
 			if f.scan != nil {
 				return f.scan(ctx)
@@ -1035,6 +1043,125 @@ func TestLapsedGate(t *testing.T) {
 	must(t, err) // neither does turning off
 }
 
+func TestGateIsToldTheAccount(t *testing.T) {
+	t.Parallel()
+	f := newFx(t)
+	f.configure(space, nil)
+	f.exec(`INSERT INTO accounts (id, name, kind, secret_enc, secret_rotated_at, created_at, created_by, updated_at)
+		VALUES ('acc_2', 'two', 'claude_oauth_token', x'00', 0, 0, 't', 0)`)
+	f.refuses = "acc_2"
+	in := f.ask(alice, "k")
+	if err := f.svc.Start(f.ctx, in.ID, "acc_2"); !errors.Is(err, inquiries.ErrBusy) || len(f.run.launched) != 0 {
+		t.Fatalf("start on an account the gate refuses: %v", err)
+	}
+	wantState(t, f.get(in.ID), inquiries.Queued, "")
+	f.start(in.ID)
+}
+
+// A gate that fails is no refusal: the inquiry stays as it is until the gate answers.
+func TestGateErrorAtTheDeadline(t *testing.T) {
+	t.Parallel()
+	f := newFx(t)
+	f.configure(space, nil)
+	in := f.ask(alice, "k")
+	f.gate = errors.New("database is gone")
+	f.clk.Advance(time.Hour)
+	if _, err := f.svc.Expire(f.ctx); !errors.Is(err, f.gate) {
+		t.Fatalf("expire: %v", err)
+	}
+	if err := f.svc.Start(f.ctx, in.ID, acc); !errors.Is(err, f.gate) {
+		t.Fatalf("start: %v", err)
+	}
+	wantState(t, f.get(in.ID), inquiries.Queued, "")
+	f.gate = nil
+	f.expire()
+	wantState(t, f.get(in.ID), inquiries.Expired, "")
+}
+
+// A queued second run does not keep the commit of what was taken away since the first run pinned it.
+func TestNarrowingDropsQueuedPins(t *testing.T) {
+	t.Parallel()
+	one := inquiries.Repository{RepositoryID: "rep_1", Branch: "main", PublicLabel: "one"}
+	two := inquiries.Repository{RepositoryID: "rep_2", Branch: "main", PublicLabel: "two"}
+	list := func(f *fx, repos ...inquiries.Repository) {
+		f.configure(space, func(s *inquiries.Settings) { s.Repositories = repos })
+	}
+	other := one
+	other.Branch = "public"
+	for name, change := range map[string]func(*fx){
+		"another branch": func(f *fx) { list(f, other, two) },
+		"removed and added again": func(f *fx) {
+			list(f, two)
+			list(f, other, two)
+		},
+		"another branch with a lower level": func(f *fx) {
+			f.configure(space, func(s *inquiries.Settings) {
+				s.Repositories, s.MaxLevel = []inquiries.Repository{other, two}, inquiries.ProjectSummary
+			})
+		},
+		"removed from the space": func(f *fx) {
+			must(f.t, f.s.W().TxNamed(f.ctx, "test.remove", func(tx *store.Tx) error {
+				return inquiries.RepositoryRemovedTx(f.ctx, tx, f.aw, admin, space, "rep_1", nil, nil)
+			}))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFx(t)
+			f.repository("rep_1")
+			f.repository("rep_2")
+			list(f, one, two)
+			in := f.ask(alice, "k")
+			ref := f.start(in.ID)
+			f.pin(in.ID, "rep_1")
+			f.pin(in.ID, "rep_2")
+			must(t, f.svc.Finish(f.ctx, ref, inquiries.RunDied))
+
+			change(f)
+
+			wantState(t, f.get(in.ID), inquiries.Queued, "")
+			if n, kept := f.count("inquiry_revisions"), f.count("inquiry_revisions WHERE repository_id = 'rep_2'"); n != 1 || kept != 1 {
+				t.Fatalf("%d pins, %d of the untouched repository", n, kept)
+			}
+		})
+	}
+}
+
+// The removal of a repository from its space stops the runs it ends, after the commit.
+func TestRepositoryRemovalStopsTheRun(t *testing.T) {
+	t.Parallel()
+	f := newFx(t)
+	f.repository("rep_1")
+	f.configure(space, func(s *inquiries.Settings) {
+		s.Repositories = []inquiries.Repository{{RepositoryID: "rep_1", Branch: "main", PublicLabel: "one"}}
+	})
+	in := f.ask(alice, "k")
+	ref := f.start(in.ID)
+	var stopped []string
+	stop := func(ctx context.Context, runID string) error {
+		stopped = append(stopped, runID)
+		return ctx.Err()
+	}
+	remove := func(rollback error) error {
+		return f.s.W().TxNamed(f.ctx, "test.remove", func(tx *store.Tx) error {
+			must(t, inquiries.RepositoryRemovedTx(f.ctx, tx, f.aw, admin, space, "rep_1", nil, stop))
+			if len(stopped) != 0 {
+				t.Fatal("stopped inside the transaction")
+			}
+			return rollback
+		})
+	}
+	undo := errors.New("undo")
+	if err := remove(undo); !errors.Is(err, undo) || len(stopped) != 0 {
+		t.Fatalf("rolled back: %v, stopped %v", err, stopped)
+	}
+	must(t, remove(nil))
+	if !slices.Equal(stopped, []string{ref.RunID}) {
+		t.Fatalf("stopped %v", stopped)
+	}
+	wantState(t, f.get(in.ID), inquiries.Failed, inquiries.Withdrawn)
+}
+
 func TestGateIsAskedForWhatWidens(t *testing.T) {
 	t.Parallel()
 	f := newFx(t)
@@ -1056,6 +1183,7 @@ func TestGateIsAskedForWhatWidens(t *testing.T) {
 			s.Repositories = append(s.Repositories, inquiries.Repository{RepositoryID: "rep_2", Branch: "main", PublicLabel: "two"})
 		},
 		"branch":       func(s *inquiries.Settings) { s.Repositories[0].Branch = "other" },
+		"public label": func(s *inquiries.Settings) { s.Repositories[0].PublicLabel = "other" },
 		"summary path": func(s *inquiries.Settings) { s.Repositories[0].SummaryPaths = []string{"a", "b", "c"} },
 		"denied path":  func(s *inquiries.Settings) { s.DeniedPaths = nil },
 		"public name":  func(s *inquiries.Settings) { s.PublicNames = []string{"one", "owner"} },
@@ -1068,6 +1196,15 @@ func TestGateIsAskedForWhatWidens(t *testing.T) {
 		widen(&set)
 		if _, err := f.svc.SetSettings(f.ctx, admin, set); apperr.CodeOf(err) != apperr.CodePrecondition {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// Every limit, also one added later.
+	for i := range reflect.TypeFor[inquiries.Limits]().NumField() {
+		set := cur
+		l := reflect.ValueOf(&set.Limits).Elem().Field(i)
+		l.SetInt(l.Int() + 1)
+		if _, err := f.svc.SetSettings(f.ctx, admin, set); apperr.CodeOf(err) != apperr.CodePrecondition {
+			t.Errorf("limit %s: %v", reflect.TypeFor[inquiries.Limits]().Field(i).Name, err)
 		}
 	}
 	set := cur
@@ -1100,7 +1237,7 @@ func TestNarrowedReading(t *testing.T) {
 		"path denied":         {change(func(s *inquiries.Settings) { s.DeniedPaths = []string{"internal"} }), true},
 		"repository removed from the space": {func(f *fx) {
 			must(f.t, f.s.W().TxNamed(f.ctx, "test.remove", func(tx *store.Tx) error {
-				return inquiries.RepositoryRemovedTx(f.ctx, tx, f.aw, admin, space, "rep_1", nil)
+				return inquiries.RepositoryRemovedTx(f.ctx, tx, f.aw, admin, space, "rep_1", nil, nil)
 			}))
 		}, false},
 	} {
@@ -1123,9 +1260,15 @@ func TestNarrowedReading(t *testing.T) {
 			running := f.ask(alice, "r")
 			ref := f.start(running.ID)
 			must(t, f.svc.Record(f.ctx, ref, answer))
+			// Held, and only a read ties it to rep_1.
+			read := held("read", "rep_2")
+			f.exec(`INSERT INTO inquiry_reads (inquiry_id, seq, run_id, kind, repository_id, path, commit_id, blob_id, line_from, line_to, bytes, created_at)
+				VALUES (?, 1, 'run_x', 'file', 'rep_1', 'a', 'abc', 'def', 1, 2, 3, 0)`, read)
 			queued := f.ask(alice, "q")
 
 			tc.do(f)
+
+			wantState(t, f.get(read), inquiries.Failed, inquiries.Withdrawn)
 
 			wantState(t, f.get(running.ID), inquiries.Failed, inquiries.Withdrawn)
 			wantState(t, f.get(queued.ID), inquiries.Queued, "")

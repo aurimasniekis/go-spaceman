@@ -206,6 +206,21 @@ func (q *Queries) DeleteInquiryRepositories(ctx context.Context, spaceID string)
 	return err
 }
 
+const deleteInquiryRepositoryRevisions = `-- name: DeleteInquiryRepositoryRevisions :exec
+DELETE FROM inquiry_revisions WHERE inquiry_id = ?1 AND repository_id IN (SELECT value FROM json_each(?2))
+`
+
+type DeleteInquiryRepositoryRevisionsParams struct {
+	InquiryID        string
+	RepositoriesJson interface{}
+}
+
+// Forgets the commits an inquiry is pinned to of the repositories in the JSON array.
+func (q *Queries) DeleteInquiryRepositoryRevisions(ctx context.Context, arg DeleteInquiryRepositoryRevisionsParams) error {
+	_, err := q.db.ExecContext(ctx, deleteInquiryRepositoryRevisions, arg.InquiryID, arg.RepositoriesJson)
+	return err
+}
+
 const deleteInquiryRevisions = `-- name: DeleteInquiryRevisions :exec
 DELETE FROM inquiry_revisions WHERE inquiry_id = ?
 `

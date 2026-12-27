@@ -127,6 +127,10 @@ DELETE FROM inquiry_reads WHERE inquiry_id = ?;
 -- name: DeleteInquiryRevisions :exec
 DELETE FROM inquiry_revisions WHERE inquiry_id = ?;
 
+-- name: DeleteInquiryRepositoryRevisions :exec
+-- Forgets the commits an inquiry is pinned to of the repositories in the JSON array.
+DELETE FROM inquiry_revisions WHERE inquiry_id = sqlc.arg(inquiry_id) AND repository_id IN (SELECT value FROM json_each(sqlc.arg(repositories_json)));
+
 -- name: DisableAllInquiries :execrows
 UPDATE inquiry_settings SET enabled = 0, version = version + 1, updated_at = sqlc.arg(now), updated_by = sqlc.arg(by) WHERE enabled = 1;
 
