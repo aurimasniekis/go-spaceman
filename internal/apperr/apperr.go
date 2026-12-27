@@ -6,6 +6,7 @@ package apperr
 import (
 	"errors"
 	"fmt"
+	"time"
 )
 
 // Code is a stable, machine-readable error code.
@@ -42,6 +43,8 @@ type Error struct {
 	Message string
 	Fields  []FieldError
 	Err     error
+	// RetryAfter is when a rate_limited refusal can be tried again; 0: not known.
+	RetryAfter time.Duration
 }
 
 func (e *Error) Error() string {

@@ -127,25 +127,35 @@ func (svc *Service) Create(ctx context.Context, a Asker, spaceID, key string, q 
 	return view(row), created, nil
 }
 
-// admit counts a new inquiry against the limits.
+// admit counts a new inquiry against the limits. The hourly and daily refusals say when a place frees up; that is all
+// they add to what the refusal itself says.
 func admit(ctx context.Context, tx *store.Tx, a Asker, spaceID string, l Limits) error {
+	hourAgo, dayAgo := tx.Now.Add(-time.Hour).UnixMicro(), tx.Now.Add(-24*time.Hour).UnixMicro()
 	for _, c := range []struct {
-		max   int64
-		why   string
-		count func() (int64, error)
+		max    int64
+		why    string
+		count  func() (int64, error)
+		window time.Duration // of a count over time
+		at     func(place int64) (int64, error)
 	}{
 		{l.HourlyToken, "too many inquiries in the last hour", func() (int64, error) {
-			return tx.Q.CountInquiriesByAskerSince(ctx, db.CountInquiriesByAskerSinceParams{UserID: a.UserID, TokenID: a.TokenID,
-				CreatedAt: tx.Now.Add(-time.Hour).UnixMicro()})
+			return tx.Q.CountInquiriesByAskerSince(ctx, db.CountInquiriesByAskerSinceParams{UserID: a.UserID, TokenID: a.TokenID, CreatedAt: hourAgo})
+		}, time.Hour, func(place int64) (int64, error) {
+			return tx.Q.GetInquiryCreatedAtByAskerSince(ctx, db.GetInquiryCreatedAtByAskerSinceParams{UserID: a.UserID, TokenID: a.TokenID,
+				CreatedAt: hourAgo, Offset: place})
 		}},
 		{l.Daily, "the space has had its inquiries for the day", func() (int64, error) {
-			return tx.Q.CountInquiriesBySpaceSince(ctx, db.CountInquiriesBySpaceSinceParams{SpaceID: spaceID,
-				CreatedAt: tx.Now.Add(-24 * time.Hour).UnixMicro()})
+			return tx.Q.CountInquiriesBySpaceSince(ctx, db.CountInquiriesBySpaceSinceParams{SpaceID: spaceID, CreatedAt: dayAgo})
+		}, 24 * time.Hour, func(place int64) (int64, error) {
+			return tx.Q.GetInquiryCreatedAtBySpaceSince(ctx, db.GetInquiryCreatedAtBySpaceSinceParams{SpaceID: spaceID, CreatedAt: dayAgo, Offset: place})
 		}},
-		{l.DailyTokens, "the space's inquiries have used their tokens for the day", func() (int64, error) { return tokensUsed(ctx, tx, spaceID) }},
-		{l.Unfinished, "too many unfinished inquiries", func() (int64, error) { return tx.Q.CountUnfinishedInquiries(ctx, spaceID) }},
-		{l.Held, "too many answers are waiting for review", func() (int64, error) { return tx.Q.CountHeldInquiries(ctx, spaceID) }},
-		{l.HeldToken, "too many answers are waiting for review", func() (int64, error) {
+		{max: l.DailyTokens, why: "the space's inquiries have used their tokens for the day",
+			count: func() (int64, error) { return tokensUsed(ctx, tx, spaceID) }},
+		{max: l.Unfinished, why: "too many unfinished inquiries",
+			count: func() (int64, error) { return tx.Q.CountUnfinishedInquiries(ctx, spaceID) }},
+		{max: l.Held, why: "too many answers are waiting for review",
+			count: func() (int64, error) { return tx.Q.CountHeldInquiries(ctx, spaceID) }},
+		{max: l.HeldToken, why: "too many answers are waiting for review", count: func() (int64, error) {
 			return tx.Q.CountHeldInquiriesByAsker(ctx, db.CountHeldInquiriesByAskerParams{UserID: a.UserID, TokenID: a.TokenID})
 		}},
 	} {
@@ -153,9 +163,19 @@ func admit(ctx context.Context, tx *store.Tx, a Asker, spaceID string, l Limits)
 		if err != nil {
 			return err
 		}
-		if n >= c.max {
-			return apperr.New(apperr.CodeRateLimited, "%s", c.why)
+		if n < c.max {
+			continue
 		}
+		refused := apperr.New(apperr.CodeRateLimited, "%s", c.why)
+		if c.at != nil {
+			// The count falls under the limit when this one leaves the window: the oldest, unless the limit was lowered.
+			t, err := c.at(n - c.max)
+			if err != nil {
+				return err
+			}
+			refused.RetryAfter = max(micros(t).Add(c.window).Sub(tx.Now), time.Second)
+		}
+		return refused
 	}
 	return nil
 }

@@ -446,6 +446,52 @@ func TestRateAndQueueLimits(t *testing.T) {
 	}
 }
 
+// A refusal by a count over time says when that count makes room, and no other refusal says a time.
+func TestRetryAfter(t *testing.T) {
+	t.Parallel()
+	refused := func(f *fx, a inquiries.Asker, want time.Duration) {
+		f.t.Helper()
+		_, _, err := f.svc.Create(f.ctx, a, space, "refused", request("q"))
+		var e *apperr.Error
+		if !errors.As(err, &e) || e.Code != apperr.CodeRateLimited || e.RetryAfter != want {
+			f.t.Fatalf("got %v (retry after %v), want rate_limited after %v", err, e.RetryAfter, want)
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		limit  func(*inquiries.Limits, int64)
+		window time.Duration
+	}{
+		{"hourly per token", func(l *inquiries.Limits, n int64) { l.HourlyToken = n }, time.Hour},
+		{"daily per space", func(l *inquiries.Limits, n int64) { l.Daily = n }, 24 * time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFx(t)
+			f.configure(space, func(s *inquiries.Settings) { tc.limit(&s.Limits, 2) })
+			f.ask(alice, "1")
+			f.clk.Advance(10 * time.Minute)
+			f.ask(alice, "2")
+			f.clk.Advance(5 * time.Minute)
+			refused(f, alice, tc.window-15*time.Minute) // until the oldest leaves
+			// With the limit lowered, both have to leave.
+			f.configure(space, func(s *inquiries.Settings) { tc.limit(&s.Limits, 1) })
+			refused(f, alice, tc.window-5*time.Minute)
+			f.clk.Advance(tc.window - 5*time.Minute - time.Millisecond)
+			refused(f, alice, time.Second) // never less than a second
+			f.clk.Advance(time.Millisecond)
+			f.ask(alice, "3")
+		})
+	}
+	t.Run("no time known", func(t *testing.T) {
+		t.Parallel()
+		f := newFx(t)
+		f.configure(space, func(s *inquiries.Settings) { s.Limits.Unfinished = 1 })
+		f.ask(alice, "1")
+		refused(f, alice, 0)
+	})
+}
+
 func TestRunningLimits(t *testing.T) {
 	t.Parallel()
 	f := newFx(t)
@@ -483,8 +529,8 @@ func TestPausedSpaceStaysQueuedUntilItExpires(t *testing.T) {
 	wantState(t, f.get(in.ID), inquiries.Queued, "")
 	next, err := f.svc.NextDeadline(f.ctx)
 	must(t, err)
-	if !next.Equal(in.ExpiresAt) {
-		t.Fatalf("next deadline %v, want %v", next, in.ExpiresAt)
+	if !next.Equal(*in.ExpiresAt) {
+		t.Fatalf("next deadline %v, want %v", next, *in.ExpiresAt)
 	}
 	f.clk.Advance(time.Hour)
 	f.expire()
@@ -806,8 +852,8 @@ func TestHeldPlaces(t *testing.T) {
 			continue
 		}
 		wantState(t, got, inquiries.Failed, inquiries.ReviewFull)
-		if got.Answer != "" {
-			t.Fatal("an unreleased answer shows")
+		if got.Answer != "" || got.ExpiresAt != nil {
+			t.Fatalf("an unreleased answer shows, or an expiry: %+v", got)
 		}
 	}
 	if held != 5 || byToken["atk_1"] != 2 {

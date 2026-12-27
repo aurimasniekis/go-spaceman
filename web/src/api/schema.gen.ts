@@ -10126,9 +10126,9 @@ export interface components {
             evidence?: components["schemas"]["InquiriesEvidence"][];
             /**
              * Format: date-time
-             * @description When an unfinished inquiry expires. A held answer moves it to the end of the review
+             * @description When an unfinished inquiry expires. A held answer moves it to the end of the review. Absent after review_full
              */
-            expires_at: string;
+            expires_at?: string;
             /** @enum {string} */
             failure_code?: "source_unavailable" | "run_failed" | "not_verified" | "account_unavailable" | "review_full" | "withdrawn" | "internal_error";
             /** Format: date-time */
@@ -22331,6 +22331,15 @@ export interface operations {
             };
         };
         responses: {
+            /** @description The inquiry an earlier request with this Idempotency-Key made */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InquiriesInquiry"];
+                };
+            };
             /** @description Created */
             201: {
                 headers: {

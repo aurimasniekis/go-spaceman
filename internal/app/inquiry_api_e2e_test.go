@@ -122,7 +122,7 @@ func (h *inquiryAPI) held(id string) {
 			return err
 		}
 		_, err = tx.SQL.ExecContext(ctx, `UPDATE inquiries SET state = 'awaiting_review', answer = 'the held answer', scan_result = 'an IP address', result_kind = 'answer',
-			evidence_json = '[{"kind":"file","reference":"app:README.md#L1-L2","revision":"abc"}]', run_id = 'run_held', review_action_id = ?, expires_at = ? WHERE id = ?`, action, exp.UnixMicro(), id)
+			evidence_json = '[{"kind":"file","reference":"app:README.md#L1-L2","revision":"held-revision"}]', run_id = 'run_held', review_action_id = ?, expires_at = ? WHERE id = ?`, action, exp.UnixMicro(), id)
 		return err
 	}); err != nil {
 		h.t.Fatal(err)
@@ -257,7 +257,7 @@ func TestInquiriesOverHTTP(t *testing.T) {
 	for name, c := range map[string]*client{"asker": a, "reader": &whole} {
 		r = c.do("GET", path, nil)
 		expect(t, r, 200)
-		for _, secret := range []string{"held answer", "IP address", "README", "run_held", "hum_", "abc"} {
+		for _, secret := range []string{"held answer", "IP address", "README", "run_held", "hum_", "held-revision"} {
 			if strings.Contains(string(r.body), secret) {
 				t.Errorf("%s: a held inquiry shows %q: %s", name, secret, r.body)
 			}
@@ -280,8 +280,20 @@ func TestInquiriesOverHTTP(t *testing.T) {
 	h.exec("UPDATE inquiry_settings SET hourly_token_max = 1")
 	r = ask(a, h.space, "k3")
 	expect(t, r, 429)
-	if r.header.Get("Retry-After") == "" {
-		t.Error("429 without Retry-After")
+	if got := r.header.Get("Retry-After"); got != "3600" { // the fake clock stands: an hour after k1
+		t.Errorf("hourly limit: Retry-After %q", got)
+	}
+	h.exec("UPDATE inquiry_settings SET hourly_token_max = 100, daily_max = 1")
+	r = ask(a, h.space, "k3")
+	expect(t, r, 429)
+	if got := r.header.Get("Retry-After"); got != "86400" {
+		t.Errorf("daily limit: Retry-After %q", got)
+	}
+	h.exec("UPDATE inquiry_settings SET daily_max = 100, hourly_token_max = 100, unfinished_max = 1") // another is unfinished
+	r = ask(a, h.space, "k3")
+	expect(t, r, 429)
+	if got := r.header.Get("Retry-After"); got != "60" {
+		t.Errorf("no time known: Retry-After %q", got)
 	}
 }
 

@@ -111,6 +111,7 @@ func RegisterInquiries(svc *inquiries.Service) func(api huma.API, d *Deps) {
 				"conflict. 409 inquiries_disabled: the space takes no inquiries. 429: a limit of the space or the token is reached; Retry-After "+
 				"says when to try again at the earliest. Needs inquiry:ask.")
 		create.DefaultStatus = http.StatusCreated
+		create.Responses = map[string]*huma.Response{}
 		huma.Register(api, create, func(ctx context.Context, in *struct {
 			SpacePath
 			Key  string `header:"Idempotency-Key" required:"true" minLength:"1" maxLength:"200" doc:"Names this inquiry among those of the token, for good"`
@@ -132,6 +133,8 @@ func RegisterInquiries(svc *inquiries.Service) func(api huma.API, d *Deps) {
 				Body   *inquiries.Inquiry
 			}{Status: st, Body: q}, nil
 		})
+		create.Responses["200"] = &huma.Response{Description: "The inquiry an earlier request with this Idempotency-Key made",
+			Content: create.Responses["201"].Content}
 		huma.Register(api, op("get-inquiry", http.MethodGet, "/spaces/{space_id}/inquiries/{inquiry_id}", "Get an inquiry",
 			"Its state, and its answer once that is released. With inquiry:read_own an API token gets only an inquiry it asked itself; any "+
 				"other is not found, also one of another token of the same user. inquiry:read reads all of the space's. The text is removed 30 "+

@@ -11118,7 +11118,7 @@
             "type": "array"
           },
           "expires_at": {
-            "description": "When an unfinished inquiry expires. A held answer moves it to the end of the review",
+            "description": "When an unfinished inquiry expires. A held answer moves it to the end of the review. Absent after review_full",
             "format": "date-time",
             "type": "string"
           },
@@ -11165,8 +11165,7 @@
           "asked_level",
           "effective_level",
           "correlation_id",
-          "created_at",
-          "expires_at"
+          "created_at"
         ],
         "type": "object"
       },
@@ -34918,6 +34917,16 @@
           "required": true
         },
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InquiriesInquiry"
+                }
+              }
+            },
+            "description": "The inquiry an earlier request with this Idempotency-Key made"
+          },
           "201": {
             "content": {
               "application/json": {

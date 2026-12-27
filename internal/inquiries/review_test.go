@@ -68,7 +68,7 @@ func TestReviewByAPerson(t *testing.T) {
 			t.Errorf("the human action holds %q: %s", secret, b)
 		}
 	}
-	if !strings.Contains(a.Body, released.ID) || a.Type != human.TypeApproval || a.RequesterKind != "system" || a.ExpiresAt == nil || !a.ExpiresAt.Equal(f.get(released.ID).ExpiresAt) {
+	if !strings.Contains(a.Body, released.ID) || a.Type != human.TypeApproval || a.RequesterKind != "system" || a.ExpiresAt == nil || !a.ExpiresAt.Equal(*f.get(released.ID).ExpiresAt) {
 		t.Errorf("action %+v", a)
 	}
 	if got := f.get(released.ID); got.State != inquiries.AwaitingReview || got.Answer != "" || got.Evidence != nil {
@@ -239,7 +239,12 @@ func TestWhatIsReviewed(t *testing.T) {
 	h.PendingLimits = func(context.Context, *db.Queries, string) (int64, int64) { return 1, 1 }
 	full := f.ask(alice, "3")
 	f.answerIt(full.ID)
-	wantState(t, f.get(full.ID), inquiries.Failed, inquiries.ReviewFull)
+	got := f.get(full.ID)
+	wantState(t, got, inquiries.Failed, inquiries.ReviewFull)
+	// The review's expiry was set before nobody could be asked.
+	if got.ExpiresAt != nil {
+		t.Errorf("expires_at on review_full: %v", got.ExpiresAt)
+	}
 }
 
 // SM-INQ-002: a page of a space's inquiries has no answers and ends where the space's do.

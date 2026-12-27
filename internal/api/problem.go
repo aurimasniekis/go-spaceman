@@ -6,6 +6,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -117,7 +119,12 @@ func (d *Deps) fail(ctx context.Context, op string, err error) error {
 		}
 		pr := newProblem(st, ae.Code, ae.Message, ae.Fields)
 		if ae.Code == apperr.CodeRateLimited {
-			pr = pr.withHeader("Retry-After", "60")
+			after := 60 * time.Second // nothing says when
+			if ae.RetryAfter > 0 {
+				after = ae.RetryAfter
+			}
+			// Whole seconds, rounded up.
+			pr = pr.withHeader("Retry-After", strconv.FormatInt(int64((after+time.Second-1)/time.Second), 10))
 		}
 		return pr
 	}

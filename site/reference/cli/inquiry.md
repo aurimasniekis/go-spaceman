@@ -79,7 +79,7 @@ API: `unblock-inquiry-account` ([HTTP API](../api)).
 
 Ask a question.
 
-Prints the inquiry at once. Read it with `spaceman inquiry get` until it has ended.
+Prints the inquiry at once. Read it with `spaceman inquiry get` until it has ended. A token with only inquiry:ask and inquiry:read_own needs the space's ID for --space, not its slug: it can't list spaces.
 
 ```sh
 spaceman inquiry ask [flags]

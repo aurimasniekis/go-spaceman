@@ -11059,9 +11059,14 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   - **An asker can't list its inquiries.** It keeps the ID, or repeats the request with its key. The list needs
     `inquiry:read` and has no answers. With `inquiry:read` one gets every inquiry of the space, as its asker would.
   - **Asking and cancelling need a user**, so the root token can't, and only the asking token or signed-in user cancels.
-  - Without `inquiry:ask` the answer is 403, and where the token can't read the space at all 404, as everywhere (SM-HUI-003).
-  - A space that takes no inquiries answers 409 `inquiries_disabled`. A limit answers 429 with `Retry-After` of 60 seconds,
-    whatever the limit.
+  - Without `inquiry:ask` the answer is 403, and where the token can't read the space at all 404, as everywhere
+    (SM-HUI-003). So a token with `inbox:write` alone gets 404, and one that also has `space:read` gets 403.
+  - A token with only the two permissions can't list spaces, so it names a space by its ID.
+  - A space that takes no inquiries answers 409 `inquiries_disabled`. A limit answers 429 with `Retry-After`. For the hourly
+    and the daily count it is the time until enough of the counted inquiries have left the window (at least 1 second);
+    the daily one so tells when an inquiry of the space was asked, another asker's included. Where no time is known
+    (full places, the daily tokens) it is 60 seconds.
+  - An inquiry that failed with `review_full` has no `expires_at`.
   - The `Idempotency-Key` (1 to 200 bytes) is kept with the inquiry and not by the general helper, which stores the response.
     The same request again answers 200 with the same inquiry, another request 409.
   - **Setting up:** settings are replaced whole, with every field and `If-Match` (`"0"` when they were never set). Confirming the account needs

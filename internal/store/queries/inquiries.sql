@@ -125,6 +125,13 @@ SELECT count(*) FROM inquiries WHERE user_id = ? AND token_id = ? AND created_at
 -- name: CountInquiriesBySpaceSince :one
 SELECT count(*) FROM inquiries WHERE space_id = ? AND created_at > ?;
 
+-- name: GetInquiryCreatedAtByAskerSince :one
+-- When the inquiry at a place among those CountInquiriesByAskerSince counts was asked, the oldest at place 0.
+SELECT created_at FROM inquiries WHERE user_id = ? AND token_id = ? AND created_at > ? ORDER BY created_at LIMIT 1 OFFSET ?;
+
+-- name: GetInquiryCreatedAtBySpaceSince :one
+SELECT created_at FROM inquiries WHERE space_id = ? AND created_at > ? ORDER BY created_at LIMIT 1 OFFSET ?;
+
 -- name: CountUnfinishedInquiries :one
 SELECT count(*) FROM inquiries WHERE state IN ('queued', 'running', 'awaiting_review') AND space_id = ?;
 

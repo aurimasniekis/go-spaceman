@@ -127,7 +127,7 @@ type Inquiry struct {
 	Level         Level      `json:"effective_level" enum:"project_summary,documentation,technical_read_only" doc:"The lower of the asked level and the space's highest. It limits which files can be read, not how the answer is worded"`
 	CorrelationID string     `json:"correlation_id"`
 	CreatedAt     time.Time  `json:"created_at"`
-	ExpiresAt     time.Time  `json:"expires_at" doc:"When an unfinished inquiry expires. A held answer moves it to the end of the review"`
+	ExpiresAt     *time.Time `json:"expires_at,omitempty" doc:"When an unfinished inquiry expires. A held answer moves it to the end of the review. Absent after review_full"`
 	FinishedAt    *time.Time `json:"finished_at,omitempty"`
 	Answer        string     `json:"answer,omitempty" doc:"Only when answered. Markdown written by a model: treat it as untrusted text"`
 	Evidence      []Evidence `json:"evidence,omitempty" doc:"What the model was given to read and cites. It shows that this was read, not that the answer follows from it"`
@@ -138,7 +138,12 @@ type Inquiry struct {
 // view is the only way a row reaches an asker. A result that is not released shows in no field.
 func view(r db.Inquiry) *Inquiry {
 	out := &Inquiry{ID: r.ID, SpaceID: r.SpaceID, State: State(r.State), AskedLevel: Level(r.AskedLevel), Level: Level(r.Level),
-		CorrelationID: r.CorrelationID, CreatedAt: micros(r.CreatedAt), ExpiresAt: micros(r.ExpiresAt)}
+		CorrelationID: r.CorrelationID, CreatedAt: micros(r.CreatedAt)}
+	// Nothing of an answer that found no place for its review waits any more, though the row may hold the review's expiry.
+	if out.State != Failed || r.FailureCode != ReviewFull {
+		t := micros(r.ExpiresAt)
+		out.ExpiresAt = &t
+	}
 	if r.FinishedAt > 0 {
 		t := micros(r.FinishedAt)
 		out.FinishedAt = &t

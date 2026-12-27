@@ -99,6 +99,8 @@ A token for a service that only asks a space read-only questions, once an instal
 spaceman token create asker --grant 'operator:<space>+inquiry:ask+inquiry:read_own' --expires-in-days 90
 ```
 
+The narrowed token can't list spaces, so it needs the space's ID, not its slug (`--space`, and in the API path).
+
 An operator token that isn't narrowed can ask too. Answers that wait for a review are shown to people with
 `inquiry:review` in a web session only, never to a token.
 

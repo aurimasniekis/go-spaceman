@@ -442,6 +442,47 @@ func (q *Queries) GetInquiryByRun(ctx context.Context, runID string) (Inquiry, e
 	return i, err
 }
 
+const getInquiryCreatedAtByAskerSince = `-- name: GetInquiryCreatedAtByAskerSince :one
+SELECT created_at FROM inquiries WHERE user_id = ? AND token_id = ? AND created_at > ? ORDER BY created_at LIMIT 1 OFFSET ?
+`
+
+type GetInquiryCreatedAtByAskerSinceParams struct {
+	UserID    string
+	TokenID   string
+	CreatedAt int64
+	Offset    int64
+}
+
+// When the inquiry at a place among those CountInquiriesByAskerSince counts was asked, the oldest at place 0.
+func (q *Queries) GetInquiryCreatedAtByAskerSince(ctx context.Context, arg GetInquiryCreatedAtByAskerSinceParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getInquiryCreatedAtByAskerSince,
+		arg.UserID,
+		arg.TokenID,
+		arg.CreatedAt,
+		arg.Offset,
+	)
+	var created_at int64
+	err := row.Scan(&created_at)
+	return created_at, err
+}
+
+const getInquiryCreatedAtBySpaceSince = `-- name: GetInquiryCreatedAtBySpaceSince :one
+SELECT created_at FROM inquiries WHERE space_id = ? AND created_at > ? ORDER BY created_at LIMIT 1 OFFSET ?
+`
+
+type GetInquiryCreatedAtBySpaceSinceParams struct {
+	SpaceID   string
+	CreatedAt int64
+	Offset    int64
+}
+
+func (q *Queries) GetInquiryCreatedAtBySpaceSince(ctx context.Context, arg GetInquiryCreatedAtBySpaceSinceParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getInquiryCreatedAtBySpaceSince, arg.SpaceID, arg.CreatedAt, arg.Offset)
+	var created_at int64
+	err := row.Scan(&created_at)
+	return created_at, err
+}
+
 const getInquiryRunAccount = `-- name: GetInquiryRunAccount :one
 SELECT r.account_id FROM inquiry_runs r JOIN inquiries i ON i.id = r.inquiry_id
 WHERE r.run_id = ? AND i.state = 'running' AND i.run_id = r.run_id

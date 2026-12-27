@@ -51,7 +51,8 @@ func (a *App) inquiryCmd() *cobra.Command {
 	)
 	return group("inquiry", "Read-only inquiries: ask a space about its project (--space)", []string{"inquiries"},
 		a.cmd(opts{use: "ask", short: "Ask a question", op: "create-inquiry", scoped: true, idem: true,
-			long:    "Prints the inquiry at once. Read it with `spaceman inquiry get` until it has ended.",
+			long: "Prints the inquiry at once. Read it with `spaceman inquiry get` until it has ended. A token with only inquiry:ask and " +
+				"inquiry:read_own needs the space's ID for --space, not its slug: it can't list spaces.",
 			example: "spaceman inquiry ask --space payments --level documentation --question \"How are refunds retried?\"",
 			form: func(f *form) {
 				f.text("question", "question", "question (required)").text("context", "context", "what helps to understand it").
