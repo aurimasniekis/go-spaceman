@@ -44,6 +44,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Changed
 
+- **Migration 0088 prepares central's database for read-only inquiries from outside (ADR-0130, planned).** It adds
+  tables only; no API, page or agent uses them yet, and like every migration it can't be undone without restoring the
+  snapshot taken before it.
 - **Migrations 0086 and 0087 prepare central's database for GitLab webhooks (ADR-0129, planned).** Existing event
   connections and subscriptions stay as they are, and nothing uses the new tables yet. Central migrates at its
   first start and writes the usual snapshot before.

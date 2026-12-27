@@ -185,7 +185,7 @@ number) in TG-3a; no agent migration and no protocol change. TG-12a/b/c are in t
 | TG-14 | Docs, site, screenshots, LIMITATIONS/SECURITY, threat model; real verification (gated on deployment items and a test bot) | SM-TG-001…014 | todo |
 
 ### INQ — Read-only inquiries from outside (operator answers 2026-12-27; ADR-0130)
-One pull request per WP; INQ-4 gets the central migration numbers from 0088 on. The inquiry-related node protocol version
+One pull request per WP; central migration 0088 is INQ-3's and 0089 is INQ-4's. The inquiry-related node protocol version
 is raised once, by INQ-5; INQ-6 builds on it. INQ-3 and INQ-4 can run side by side, then INQ-5, INQ-6 and INQ-9,
 then INQ-7, then INQ-8 and INQ-10, then INQ-11 and INQ-12. INQ-4 and INQ-8 both change `internal/fleet` and don't overlap.
 The switch is not offered in a release before INQ-10 has merged, and not turned on before the gate (K-20). INQ-13 is in
@@ -193,7 +193,22 @@ terraform-provider-spaceman.
 
 From the design review of ADR-0130, for the work packages that take them:
 - INQ-3, INQ-12: decide and state whether `correlation_id` and the idempotency key, both outside text, are removed after 30
-  days.
+  days. Decided by INQ-3 (ADR-0130 point 17): `correlation_id` is removed; of the key and the request only digests are kept.
+
+What INQ-3 (`internal/inquiries`) leaves to later work packages. The service is not built in central yet, and whatever is
+missing fails closed:
+- INQ-5, INQ-8: implement `Launcher`, with the run ID that `Start` gives it; map a run's end to an `Outcome`; schedule
+  queued inquiries with `Start`; put `NextDeadline` and `Expire` on the deadline timer (run time, expiry, text removal).
+- INQ-6: write `inquiry_revisions` and `inquiry_reads`, within the settings' read limits.
+- INQ-7: `Options.Scan` (without it every answer is held), the formal checks on an answer, and evidence built from the
+  recorded reads before `Record`.
+- INQ-8: `Options.Gate` (without it nothing can be turned on), with the account confirmation that a restore also has to
+  ask for again; the daily token allowance, which is stored and required but not yet enforced.
+- INQ-9, INQ-11: only installation administrators call `SetSettings` and `UnblockAccount`.
+- INQ-10: `Options.OpenReview` and `CloseReview`, `ReleaseTx` in the decision's transaction, and pass the closer to
+  `RestoreTx` in `internal/backup`.
+- INQ-12: the retention period as a setting (the default is 30 days), and whether text removal waits, like other
+  retention, until a restore is acknowledged.
 - INQ-4: the transcript, recording (download included) and terminal (live stream included) of an inquiry run open only
   for a signed-in web session with `inquiry:review`, checked at opening and at the live stream's re-check; never for an
   API token, an agent, MCP or Telegram (SM-INQ-015). With a test.
@@ -217,7 +232,7 @@ From the design review of ADR-0130, for the work packages that take them:
 |---|---|---|---|
 | INQ-1 | Prove the tool lock of the launch | SM-INQ-006, SM-INQ-007, SM-INQ-009 | done: probe and contract (real CLI, fake API); nothing checked with a real account |
 | INQ-2 | ADR-0130, SM-INQ-001…024, threats T-78…T-89, TRACEABILITY rows | SM-INQ-001…024 (design) | implemented (docs) |
-| INQ-3 | Data model and inquiry service | SM-INQ-001, SM-INQ-003, SM-INQ-017 | todo |
+| INQ-3 | Data model and inquiry service | SM-INQ-001, SM-INQ-003, SM-INQ-017 | implemented and tested (simulated): storage and service with a fake launcher; nothing runs or exposes it yet |
 | INQ-4 | Run kind `inquiry`, closed by default, its transcript, recording, terminal and dreams included (hard) | SM-INQ-004, SM-INQ-005, SM-INQ-015, SM-INQ-019 | todo |
 | INQ-5 | Locked launch on the node and the log check (hard) | SM-INQ-006, SM-INQ-007, SM-INQ-009, SM-INQ-019 | todo |
 | INQ-6 | Repository read tools, path policy, masking on the node and read records (hard) | SM-INQ-010…014 | todo |

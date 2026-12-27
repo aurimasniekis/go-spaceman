@@ -10521,8 +10521,8 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
 
 ### ADR-0130 — Read-only inquiries from outside run as their own run kind with no shell, file or network tool (security-relevant change)
 
-- **Status:** Accepted, 2026-12-27 (operator answers and control's decisions). Not implemented. Requirements
-  SM-INQ-001…024, threats T-78…T-89.
+- **Status:** Accepted, 2026-12-27 (operator answers and control's decisions). Partly implemented: the data model and
+  the inquiry service (INQ-3), which nothing starts or exposes yet. Requirements SM-INQ-001…024, threats T-78…T-89.
 - **Security-relevant because:** someone outside the team gets to put text in front of a model, and what it answers leaves
   the installation, by default without a person looking at it.
 - **Context:** integrators want to ask a space about a project and get an answer with evidence. A space folder is no
@@ -10700,9 +10700,11 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
       confirmation again. A token revoked after the backup works again: check tokens before turning inquiries back on.
   17. **Retention.** After 30 days the text, read records, transcript, recording, configuration folder and harness logs
       are deleted; a row without text stays. Audit and logs hold no text. Backups keep the text as long as they are
-      kept, which can be longer than 30 days.
-- **Numbers and order:** central migrations from 0088 on go to INQ-4 (0086 and 0087 belong to the GitLab webhook
-  work). The inquiry-related node protocol version is raised once, by INQ-5, and INQ-6 builds on it. The
+      kept, which can be longer than 30 days. **The `correlation_id` and the idempotency key are outside text too:** the
+      `correlation_id` is removed with the rest, and the key is never stored, only its SHA-256, as is that of the request.
+      Both digests stay on the row, so a key never creates a second inquiry and another body is still a conflict.
+- **Numbers and order:** central migration 0088 is INQ-3's and 0089 is INQ-4's (0086 and 0087 belong to the GitLab
+  webhook work). The inquiry-related node protocol version is raised once, by INQ-5, and INQ-6 builds on it. The
   `runs` table is rebuilt to accept the new kind, which is forward-only; storing inquiries as `diagnostic` runs with a
   marker was rejected, since every place that forgets the marker would hand them diagnostic tools. A node with an older
   protocol is refused before launch. The work is split as in PLAN.md, INQ.

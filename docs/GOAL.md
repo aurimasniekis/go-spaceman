@@ -634,7 +634,8 @@ SM-EVT-021…028 are **planned, not built** (operator addition, §9; design in A
 
 ### SM-INQ — Read-only inquiries from outside (operator addition, §9; design in ADR-0130, security-relevant change)
 - SM-INQ-001 Inquiries are off by default. Only an installation administrator turns them on or changes a space's inquiry
-  settings (maximum level, review mode, repositories and public labels, limits, account, text for outsiders).
+  settings (maximum level, review mode, repositories and public labels, the list of public names,
+  limits, account, text for outsiders).
 - SM-INQ-002 A token with `inquiry:ask` and `inquiry:read_own` asks a space a question and reads and cancels its own
   inquiries, and can do nothing else with those permissions. Another token's inquiry is not found. Creation is idempotent.
 - SM-INQ-003 An inquiry is queued, running, awaiting review, answered, declined, failed, expired or cancelled. A decline

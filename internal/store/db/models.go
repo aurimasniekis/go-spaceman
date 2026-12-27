@@ -732,6 +732,110 @@ type InboxItem struct {
 	SourceTokenID  string
 }
 
+type Inquiry struct {
+	ID             string
+	SpaceID        string
+	UserID         string
+	TokenID        string
+	KeyHash        []byte
+	RequestHash    []byte
+	Question       string
+	Context        string
+	CorrelationID  string
+	Answer         string
+	EvidenceJson   string
+	ScanResult     string
+	AskedLevel     string
+	Level          string
+	State          string
+	DeclineReason  string
+	FailureCode    string
+	RunID          string
+	Attempts       int64
+	AccountID      string
+	ResultKind     string
+	ResultDecline  string
+	ReviewActionID string
+	ExpiresAt      int64
+	RunDeadlineAt  int64
+	CreatedAt      int64
+	UpdatedAt      int64
+	FinishedAt     int64
+	TextPurgedAt   int64
+	Version        int64
+}
+
+type InquiryAccountBlock struct {
+	AccountID string
+	Reason    string
+	BlockedAt int64
+}
+
+type InquiryRead struct {
+	InquiryID    string
+	Seq          int64
+	RunID        string
+	Kind         string
+	RepositoryID string
+	Path         string
+	CommitID     string
+	BlobID       string
+	LineFrom     int64
+	LineTo       int64
+	Bytes        int64
+	Cited        int64
+	CreatedAt    int64
+}
+
+type InquiryRepository struct {
+	SpaceID          string
+	RepositoryID     string
+	Branch           string
+	PublicLabel      string
+	SummaryPathsJson string
+}
+
+type InquiryRevision struct {
+	InquiryID    string
+	RepositoryID string
+	CommitID     string
+}
+
+type InquiryRun struct {
+	RunID     string
+	InquiryID string
+	Attempt   int64
+	AccountID string
+	StartedAt int64
+}
+
+type InquirySetting struct {
+	SpaceID         string
+	Enabled         int64
+	MaxLevel        string
+	ReviewMode      string
+	RunningMax      int64
+	UnfinishedMax   int64
+	HeldMax         int64
+	HeldTokenMax    int64
+	HourlyTokenMax  int64
+	DailyMax        int64
+	RunMinutes      int64
+	OpenMinutes     int64
+	ReviewHours     int64
+	ReadsMax        int64
+	ReadBytesMax    int64
+	DailyTokensMax  sql.NullInt64
+	ExtraText       string
+	DeniedPathsJson string
+	PublicNamesJson string
+	LinkHostsJson   string
+	Model           string
+	Version         int64
+	UpdatedAt       int64
+	UpdatedBy       string
+}
+
 type KbProposal struct {
 	ID           string
 	KbID         string
