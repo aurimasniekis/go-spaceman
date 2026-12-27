@@ -65,6 +65,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **A subscription moved to another template stays on it.** Publishing the first template no longer moves a subscription
+  that follows the latest version back. Migration 0093 corrects stored rows; one already moved back looks right and has to
+  be moved again by hand.
 - **Control is no longer told "run ended" for a run that SpaceMan already carries on.** A run parked and resumed quickly
   (a usage limit with another account, an agent or planned restart, a node drain) could be announced as ended beside the
   message naming its new run. Upgrade the central server.
