@@ -85,6 +85,31 @@ func (fc *wsCentral) collectAtLeast(t *testing.T, runID string, n int, quiet tim
 	return append(out, fc.collect(t, runID, quiet)...)
 }
 
+// collectUntil waits for a report of runID that is, then returns every report up to it and any that follow until none
+// has come for quiet. For a step whose report follows others the step caused too: the status reports go out at once, the
+// limit's only after the transcript scan, which can take longer than a quiet window.
+func (fc *wsCentral) collectUntil(t *testing.T, runID string, quiet time.Duration, is func(proto.RunReport) bool) []proto.RunReport {
+	t.Helper()
+	var out []proto.RunReport
+	deadline := time.After(15 * time.Second)
+	for len(out) == 0 || !is(out[len(out)-1]) {
+		select {
+		case env := <-fc.msgs:
+			noTranscriptText(t, env)
+			var r proto.RunReport
+			if env.Type == proto.TypeRunReport && env.Decode(&r) == nil && r.RunID == runID {
+				out = append(out, r)
+			}
+		case <-deadline:
+			return out
+		}
+	}
+	return append(out, fc.collect(t, runID, quiet)...)
+}
+
+func limitOpen(r proto.RunReport) bool    { return r.Limit != nil && !r.Limit.Cleared }
+func limitCleared(r proto.RunReport) bool { return r.Limit != nil && r.Limit.Cleared }
+
 // limitChanges counts the reports whose limit differs from the report before (the first against before).
 func limitChanges(before *proto.RunLimit, rs []proto.RunReport) int {
 	n := 0
@@ -576,7 +601,7 @@ func TestUsageLimitClearedWhileRunStaysWorking(t *testing.T) {
 	if err := f.HitLimit(row.TerminalID, transcript, proto.LimitFiveHour, reset, at); err != nil {
 		t.Fatal(err)
 	}
-	rs := fc.collectAtLeast(t, runID, 1, 300*time.Millisecond)
+	rs := fc.collectUntil(t, runID, 300*time.Millisecond, limitOpen)
 	if len(rs) == 0 {
 		t.Fatal("no report after the limit was hit")
 	}
@@ -590,7 +615,7 @@ func TestUsageLimitClearedWhileRunStaysWorking(t *testing.T) {
 	if err := rt.AppendTranscript(transcript, rt.NoticeRecord(reset), rt.AutoContinueRecord(reset), rt.AssistantRecord("msg_continue", reset.Add(time.Second))); err != nil {
 		t.Fatal(err)
 	}
-	rs = fc.collectAtLeast(t, runID, 1, 500*time.Millisecond)
+	rs = fc.collectUntil(t, runID, 500*time.Millisecond, limitCleared)
 	if len(rs) == 0 {
 		t.Fatal("no report after the reset")
 	}
@@ -629,7 +654,7 @@ func TestUsageLimitClearedForRunAdoptedWorking(t *testing.T) {
 	if err := f.HitLimit(row.TerminalID, transcript, proto.LimitFiveHour, reset, at); err != nil {
 		t.Fatal(err)
 	}
-	rs := fc.collectAtLeast(t, runID, 1, 300*time.Millisecond)
+	rs := fc.collectUntil(t, runID, 300*time.Millisecond, limitOpen)
 	if len(rs) == 0 {
 		t.Fatal("no report after the limit was hit")
 	}
@@ -695,7 +720,7 @@ func TestUsageLimitIdleRunIsNotPolled(t *testing.T) {
 	if err := f.HitLimit(row.TerminalID, transcript, proto.LimitFiveHour, reset, at); err != nil {
 		t.Fatal(err)
 	}
-	rs := fc.collectAtLeast(t, runID, 1, 300*time.Millisecond)
+	rs := fc.collectUntil(t, runID, 300*time.Millisecond, limitOpen)
 	if len(rs) == 0 {
 		t.Fatal("no report after the limit was hit")
 	}
