@@ -24,7 +24,7 @@
 - **Pulse connections only.** Connections use the go-pulse SDK with Pulse `.creds` (a client tag is required), also for
   core NATS subscriptions; a plain NATS server without Pulse-issued credentials cannot be connected. Direct GitHub
   webhooks are not implemented (SM-EVT-019).
-- **GitLab webhooks are untried and unfinished.** Sources, the endpoint, delivery, the API and the CLI are built (ADR-0129,
+- **GitLab webhooks are untried and unfinished.** Sources, the endpoint, delivery, the API, the CLI and the web UI are built (ADR-0129,
   SM-EVT-021…028), but nothing has been tried against a live GitLab, and there are no waits yet. Delivery writes
   one item at a time: one event for 200 subscriptions took about 3 s on a loaded development machine (71 to 83 items a
   second with small events, 49 to 51 with events of 753 kB), and other writes waited on average 39 to 81 ms each meanwhile

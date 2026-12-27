@@ -7,7 +7,7 @@
 -- webhook_delivery_targets    one row per message and subscription: each subscription has its own position and retries.
 -- webhook_backlogs            running totals of the waiting targets, for the budgets.
 -- event_subscriptions.include_confidential
---                             off for every existing subscription; ingestion is to enforce it (decision 8).
+--                             off for every existing subscription; ingestion enforces it (decision 8).
 
 -- +goose Up
 CREATE TABLE webhook_sources (

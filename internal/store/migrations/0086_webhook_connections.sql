@@ -1,5 +1,5 @@
--- 0086_webhook_connections: a second kind of event connection, for GitLab events by webhook (ADR-0129, planned: no service
--- or endpoint uses it yet). Its other tables are in 0087.
+-- 0086_webhook_connections: a second kind of event connection, for GitLab events by webhook (ADR-0129). Its other tables
+-- are in 0087.
 --
 -- event_connections is rebuilt to allow the kind 'gitlab_webhook' (SQLite cannot alter a CHECK constraint) and gets an
 -- owning space: NULL is the installation, which owns every existing connection. event_subscriptions references it and
