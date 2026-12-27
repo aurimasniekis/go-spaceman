@@ -48,10 +48,8 @@ type proof struct {
 	// Secret-token mode.
 	token [sha256.Size]byte
 
-	// current is the fingerprint of the source's current secret as the last check read it, and byCurrent whether that
-	// secret, not a previous one in its overlap, verified the request.
-	current   secretID
-	byCurrent bool
+	// secret is the fingerprint of the secret that the last check matched.
+	secret secretID
 
 	// id is the message ID of the headers; its kind is empty when there is none. badID marks one of a wrong form.
 	id    events.WebhookMessageID

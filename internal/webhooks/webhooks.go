@@ -250,8 +250,8 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, ep *events.Webho
 		return &outcome{http.StatusTooManyRequests, metrics.WebhookRateLimited, false}
 	}
 	// Only signing mode asks who has proven itself. After the accepted limit, which so bounds the messages remembered.
-	if signed && p.byCurrent {
-		h.sources.prove(ep.SourceID, from, p.current, p.id.Value, h.clock.Now())
+	if signed {
+		h.sources.prove(ep.SourceID, from, p.secret, p.id.Value, h.clock.Now())
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), storeTimeout)
 	defer cancel()
@@ -259,14 +259,13 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, ep *events.Webho
 }
 
 // bodySlot takes a slot to read the body in. A stalled body keeps one for readTimeout, and in signing mode anyone who
-// knows the hook ID can send such requests. So once an address has sent the source a request verified with its current
-// secret, the source's own slot is
-// for those addresses only, and they may wait longer for any. In secret-token mode the token is already checked, so every
-// request here is from the sender.
+// knows the hook ID can send such requests. So once an address has sent the source a verified request, the source's own
+// slot is for such addresses only, as long as the secret that proved them is accepted, and they may wait longer for any. In
+// secret-token mode the token is already checked, so every request here is from the sender.
 func (h *Handler) bodySlot(ctx context.Context, ep *events.WebhookEndpoint, from address, signed bool) (release func(), ok bool) {
-	// The secret may have changed since the addresses proved themselves.
-	if signed && h.sources.any(ep.SourceID) {
-		h.useCurrentSecret(ctx, ep.SourceID)
+	// The secrets or the mode may have changed since the addresses proved themselves.
+	if h.sources.any(ep.SourceID) {
+		h.useAcceptedSecrets(ctx, ep.SourceID)
 	}
 	mayOwn := func() bool {
 		proven, some := h.sources.standing(ep.SourceID, from)
@@ -282,27 +281,33 @@ func (h *Handler) bodySlot(ctx context.Context, ep *events.WebhookEndpoint, from
 		failing: func() bool { return signed && h.sources.failing(ep.SourceID, from, h.clock.Now()) }})
 }
 
-// useCurrentSecret reads which secret is current, without checking a request against it. A failure to read it is left
-// to the verification that follows.
-func (h *Handler) useCurrentSecret(ctx context.Context, sourceID string) {
-	_, _ = h.intake.MatchWebhookSecret(ctx, sourceID, func(mode string, key []byte) bool {
-		h.sources.use(sourceID, fingerprint(mode, key))
-		return true // the current one comes first
+// useAcceptedSecrets reads which secrets are accepted now, without checking a request against one. A failure to read them
+// is left to the verification that follows.
+func (h *Handler) useAcceptedSecrets(ctx context.Context, sourceID string) {
+	reading := h.sources.reading(sourceID)
+	var accepted [2]secretID // the current one and the previous one
+	n := 0
+	_, err := h.intake.MatchWebhookSecret(ctx, sourceID, func(mode string, key []byte) bool {
+		if n < len(accepted) {
+			accepted[n] = fingerprint(mode, key)
+			n++
+		}
+		return false // so that the next one is offered too
 	})
+	if err == nil {
+		h.sources.use(sourceID, reading, accepted[0], accepted[1])
+	}
 }
 
 // verify checks the request against the source's secrets; nil means it is authentic.
 func (h *Handler) verify(ctx context.Context, ep *events.WebhookEndpoint, p *proof, body []byte) *outcome {
-	match, first := p.matches(body), true
-	p.byCurrent = false
+	match := p.matches(body)
 	ok, err := h.intake.MatchWebhookSecret(ctx, ep.SourceID, func(mode string, key []byte) bool {
-		matched := match(mode, key)
-		if first { // the current secret
-			first = false
-			p.current, p.byCurrent = fingerprint(mode, key), matched
-			h.sources.use(ep.SourceID, p.current)
+		if !match(mode, key) {
+			return false
 		}
-		return matched
+		p.secret = fingerprint(mode, key)
+		return true
 	})
 	switch {
 	case apperr.CodeOf(err) == apperr.CodeNotFound: // deleted meanwhile
