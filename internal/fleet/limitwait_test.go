@@ -798,6 +798,10 @@ func TestLimitWaitResumeFailedRestartsFresh(t *testing.T) {
 	e.exec(`UPDATE runs SET observed = 'starting' WHERE id = ?`, resumed)
 	e.end(resumed, proto.RunFailed, "error")
 	w := e.waitOf(resumed)
+	// The marker keeps its slot although a usage limit is the cause (ADR-0131 decision 7).
+	if w.FreshRetry != 1 {
+		t.Fatalf("fresh retry not marked: %+v", w)
+	}
 	if w.SessionID != "" || w.ResumeAt != e.clk.Now().UnixMicro() || w.TaskID != "tsk_f" || !strings.Contains(w.LaunchJson, `"prompt":"do the task"`) {
 		t.Fatalf("fresh retry wait %+v", w)
 	}
@@ -920,6 +924,8 @@ func TestResumeOutcomeUnavailableCauses(t *testing.T) {
 		{"lease wrapped", fmt.Errorf("launch: %w", lease), WaitNodeOffline, limitRetryNode},
 		{"upstream", upstream, WaitUpstreamDown, limitRetryUpstream},
 		{"upstream wrapped", fmt.Errorf("launch: %w", upstream), WaitUpstreamDown, limitRetryUpstream},
+		{"no worker slot", NodeFull(apperr.New(apperr.CodeRateLimited, "node_full: full")), WaitNodeFull, limitRetrySlot},
+		{"the space's own limit", apperr.New(apperr.CodeRateLimited, "limit 2"), WaitSpaceFull, limitRetrySoon},
 	} {
 		at, reason, cancel := resumeOutcome(tc.err, now)
 		if reason != tc.reason || cancel || !at.Equal(now.Add(tc.retry)) {

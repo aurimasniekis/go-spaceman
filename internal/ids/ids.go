@@ -92,6 +92,7 @@ const (
 	RoleRename     = "rrn" // a space role's rename (ADR-0093)
 	Dialog         = "dlg" // one interactive dialog on a run's terminal (ADR-0102)
 	Inquiry        = "inq" // a read-only inquiry from outside (ADR-0130)
+	SlotRequest    = "nsr" // a space's place in the order for a node's worker slots (ADR-0131)
 )
 
 const encoding = "0123456789abcdefghjkmnpqrstvwxyz"
