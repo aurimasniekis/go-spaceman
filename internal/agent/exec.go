@@ -347,6 +347,12 @@ func (a *Agent) launch(ctx context.Context, c proto.Command, p proto.LaunchPaylo
 		l = fresh
 		return true
 	}
+	if p.Kind == proto.KindInquiry {
+		// Its locked launch (ADR-0130) is not built yet: the ordinary one would give it the harness's own tools, a role
+		// memory and a configuration folder among the other instances'.
+		fail("this agent can't start inquiry runs", nil)
+		return
+	}
 	if !ok {
 		fail("no valid lease for this space and generation", nil)
 		return

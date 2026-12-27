@@ -110,7 +110,7 @@ func TestTranscriptChunks(t *testing.T) {
 	if !ack.Done || ack.Error != "" || ack.Next != size {
 		t.Fatalf("final: %+v", ack)
 	}
-	f, tr, err := svc.OpenTranscript(ctx, "spc_a", runA)
+	f, tr, err := svc.OpenTranscript(ctx, "spc_a", runA, anyKind)
 	if err != nil || tr.State != "stored" {
 		t.Fatalf("open: %v %+v", err, tr)
 	}
@@ -127,7 +127,7 @@ func TestTranscriptChunks(t *testing.T) {
 	if ack := svc.Chunk(ctx, "nod_1", proto.TranscriptChunk{RunID: runB, Data: data, Size: size, Final: true, SHA256: sum([]byte("other"))}); ack.Error == "" {
 		t.Fatalf("bad checksum: %+v", ack)
 	}
-	if _, _, err := svc.OpenTranscript(ctx, "spc_a", runB); err == nil {
+	if _, _, err := svc.OpenTranscript(ctx, "spc_a", runB, anyKind); err == nil {
 		t.Fatal("a failed transcript was served")
 	}
 	if ack := svc.Chunk(ctx, "nod_1", proto.TranscriptChunk{RunID: runC, Size: proto.TranscriptMax + 1}); ack.Error == "" {
@@ -140,7 +140,7 @@ func TestTranscriptChunks(t *testing.T) {
 		}
 	}
 	must(svc.DeleteTranscript(ctx, audit.Actor{Type: audit.ActorUser, ID: "usr_a"}, "spc_a", runA))
-	if _, _, err := svc.OpenTranscript(ctx, "spc_a", runA); err == nil {
+	if _, _, err := svc.OpenTranscript(ctx, "spc_a", runA, anyKind); err == nil {
 		t.Fatal("a deleted transcript was served")
 	}
 	if err := svc.DeleteTranscript(ctx, audit.Actor{}, "spc_a", runA); apperr.CodeOf(err) != apperr.CodeNotFound {
@@ -192,3 +192,6 @@ func TestGatewayUsage(t *testing.T) {
 		t.Fatalf("the harness's figures didn't replace the fill: %+v", u)
 	}
 }
+
+// anyKind lets OpenTranscript open a run of every kind.
+func anyKind(string) bool { return true }

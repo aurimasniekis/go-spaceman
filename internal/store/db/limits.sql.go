@@ -412,7 +412,7 @@ const listSpaceUsageSince = `-- name: ListSpaceUsageSince :many
 SELECT r.id AS run_id, r.created_at, COALESCE(u.source, '') AS source, COALESCE(u.models_json, '[]') AS models_json,
   COALESCE(u.estimate_json, '') AS estimate_json
 FROM runs r LEFT JOIN run_usage u ON u.run_id = r.id
-WHERE r.space_id = ? AND r.created_at >= ?
+WHERE r.space_id = ? AND r.created_at >= ? AND r.kind <> 'inquiry'
 `
 
 type ListSpaceUsageSinceParams struct {
@@ -428,6 +428,7 @@ type ListSpaceUsageSinceRow struct {
 	EstimateJson string
 }
 
+// Usage that counts for the space's 24-hour budget: inquiry runs have their own allowance (ADR-0130).
 func (q *Queries) ListSpaceUsageSince(ctx context.Context, arg ListSpaceUsageSinceParams) ([]ListSpaceUsageSinceRow, error) {
 	rows, err := q.db.QueryContext(ctx, listSpaceUsageSince, arg.SpaceID, arg.CreatedAt)
 	if err != nil {

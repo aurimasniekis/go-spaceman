@@ -210,6 +210,9 @@ func (sv *Supervisor) OnRunEnded(runID string) {
 		if err != nil {
 			return
 		}
+		if r.Kind == agenttools.KindInquiry {
+			return // the inquiry service follows its own runs; control has no part in them (ADR-0130)
+		}
 		if r.Kind != agenttools.KindControl {
 			// A run parked at its usage limit is announced by its parked message (OnLimitWaitTx), not as ended.
 			// A wait given up at park (its task had finished) announces nothing, so the end is told.

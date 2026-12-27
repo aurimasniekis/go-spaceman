@@ -78,6 +78,13 @@ type Principal struct {
 // MFASatisfied reports whether this session completed MFA (or does not need it).
 func (p *Principal) MFASatisfied() bool { return !p.Limited }
 
+// WebSession reports whether p is a person's signed-in browser session: not an API or root token, an agent, an MCP call or
+// a person through Telegram, and with its second factor done.
+func (p *Principal) WebSession() bool {
+	return p != nil && p.User != nil && p.SessionID != "" && !p.Limited && p.TokenID == "" && p.RootTokenID == "" && p.TokenPurpose == "" &&
+		p.RunID == "" && !p.MCPEndpoint && p.TelegramLinkID == ""
+}
+
 // Subjects returns the authorization subjects that must all permit a request: the user for sessions; the token and
 // its user for API tokens (a token can never exceed its creator); the root token alone for root. An SSO session acts
 // as the user's SSO subject, which holds the user's grants plus the grants the identity provider's group mappings gave
