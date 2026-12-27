@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
@@ -161,12 +162,17 @@ type Launch struct {
 	InquiryID string
 	SpaceID   string
 	AccountID string
+	Model     string
 	Attempt   int
 }
 
-// Launcher starts and stops inquiry runs. Its calls are made outside any transaction. Stop of a run that does not
+// Launcher starts and stops inquiry runs. Launch and Stop are called outside any transaction. Stop of a run that does not
 // exist or has ended does nothing.
 type Launcher interface {
+	// Ready says whether a launch could work now: the space's node is connected and takes work, and the account is not on
+	// hold. It runs in the transaction that starts the inquiry, so that a launch that can't work costs no run.
+	// CodePrecondition and CodeUnavailable mean "not now".
+	Ready(ctx context.Context, tx *store.Tx, spaceID, accountID string) error
 	Launch(ctx context.Context, l Launch) error
 	Stop(ctx context.Context, runID string) error
 }
@@ -188,7 +194,9 @@ type Options struct {
 	ScanTimeout time.Duration
 	// TextRetention is how long an ended inquiry keeps its text (default 30 days).
 	TextRetention time.Duration
-	Log           *slog.Logger
+	// Noticed is called after the commit that left a notice for a space's people.
+	Noticed func()
+	Log     *slog.Logger
 }
 
 // StopRun stops a run, like Launcher.Stop: it is called outside any transaction and does nothing for a run that does
@@ -204,8 +212,12 @@ type Service struct {
 	audit *audit.Writer
 	clock clock.Clock
 	o     Options
-	// stopRun stops the run of an inquiry that ends; nil: whoever reconciles with RunsNotAlive does.
+	// stopRun stops the run of an inquiry that ends; nil: Step does.
 	stopRun StopRun
+
+	wake  chan struct{}
+	mu    sync.Mutex           // one Step at a time
+	stops map[string]time.Time // when Step last stopped a run that is still alive
 }
 
 // New builds the service.
@@ -222,7 +234,7 @@ func New(s *store.Store, aw *audit.Writer, c clock.Clock, o Options) *Service {
 	if o.Log == nil {
 		o.Log = slog.New(slog.DiscardHandler)
 	}
-	svc := &Service{s: s, audit: aw, clock: c, o: o}
+	svc := &Service{s: s, audit: aw, clock: c, o: o, wake: make(chan struct{}, 1)}
 	if o.Launcher != nil {
 		svc.stopRun = o.Launcher.Stop
 	}

@@ -104,6 +104,10 @@ func RestoreTx(ctx context.Context, tx *store.Tx, aw *audit.Writer, closeReview 
 	if _, err := tx.Q.DisableAllInquiries(ctx, db.DisableAllInquiriesParams{Now: tx.NowMicros(), By: "restore"}); err != nil {
 		return err
 	}
+	// The confirmation is asked for again: what the backup says about the account may no longer be so.
+	if err := tx.Q.DeleteInquiryAccounts(ctx); err != nil {
+		return err
+	}
 	open, err := tx.Q.ListOpenInquiries(ctx)
 	if err != nil {
 		return err

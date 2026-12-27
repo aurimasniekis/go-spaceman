@@ -128,9 +128,13 @@ func (q *Queries) CountInquiryRepositoryUse(ctx context.Context, arg CountInquir
 }
 
 const countRunningInquiries = `-- name: CountRunningInquiries :one
-SELECT count(*) FROM inquiries WHERE state = 'running' AND space_id = ?
+SELECT count(*) FROM inquiry_runs r JOIN inquiries i ON i.id = r.inquiry_id LEFT JOIN runs u ON u.id = r.run_id
+WHERE r.settled_at = 0 AND i.space_id = ?
+  AND (i.state = 'running' AND i.run_id = r.run_id OR u.observed IN ('pending', 'starting', 'running', 'stopping', 'unknown'))
 `
 
+// A place is taken by a running inquiry and by a run that is still alive although its inquiry has moved on: it is being
+// stopped. The run of a running inquiry is not settled.
 func (q *Queries) CountRunningInquiries(ctx context.Context, spaceID string) (int64, error) {
 	row := q.db.QueryRowContext(ctx, countRunningInquiries, spaceID)
 	var count int64
@@ -139,7 +143,9 @@ func (q *Queries) CountRunningInquiries(ctx context.Context, spaceID string) (in
 }
 
 const countRunningInquiriesOnNode = `-- name: CountRunningInquiriesOnNode :one
-SELECT count(*) FROM inquiries i JOIN spaces s ON s.id = i.space_id WHERE i.state = 'running' AND s.node_id = ?
+SELECT count(*) FROM inquiry_runs r JOIN inquiries i ON i.id = r.inquiry_id JOIN spaces s ON s.id = i.space_id LEFT JOIN runs u ON u.id = r.run_id
+WHERE r.settled_at = 0 AND coalesce(u.node_id, s.node_id) = ?
+  AND (i.state = 'running' AND i.run_id = r.run_id OR u.observed IN ('pending', 'starting', 'running', 'stopping', 'unknown'))
 `
 
 func (q *Queries) CountRunningInquiriesOnNode(ctx context.Context, nodeID string) (int64, error) {
@@ -160,6 +166,17 @@ type CountSpaceRepositoryParams struct {
 
 func (q *Queries) CountSpaceRepository(ctx context.Context, arg CountSpaceRepositoryParams) (int64, error) {
 	row := q.db.QueryRowContext(ctx, countSpaceRepository, arg.ID, arg.SpaceID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countSpacesBindingAccount = `-- name: CountSpacesBindingAccount :one
+SELECT count(*) FROM space_accounts WHERE account_id = ?
+`
+
+func (q *Queries) CountSpacesBindingAccount(ctx context.Context, accountID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countSpacesBindingAccount, accountID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -186,6 +203,15 @@ func (q *Queries) CountUsableInquiryAccount(ctx context.Context, id string) (int
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const deleteInquiryAccounts = `-- name: DeleteInquiryAccounts :exec
+DELETE FROM inquiry_accounts
+`
+
+func (q *Queries) DeleteInquiryAccounts(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, deleteInquiryAccounts)
+	return err
 }
 
 const deleteInquiryReads = `-- name: DeleteInquiryReads :exec
@@ -289,6 +315,37 @@ func (q *Queries) GetInquiry(ctx context.Context, id string) (Inquiry, error) {
 	return i, err
 }
 
+const getInquiryAccount = `-- name: GetInquiryAccount :one
+SELECT space_id, account_id, secret_version, node_id, harness_version, shared, confirmed_at, confirmed_by FROM inquiry_accounts WHERE space_id = ?
+`
+
+func (q *Queries) GetInquiryAccount(ctx context.Context, spaceID string) (InquiryAccount, error) {
+	row := q.db.QueryRowContext(ctx, getInquiryAccount, spaceID)
+	var i InquiryAccount
+	err := row.Scan(
+		&i.SpaceID,
+		&i.AccountID,
+		&i.SecretVersion,
+		&i.NodeID,
+		&i.HarnessVersion,
+		&i.Shared,
+		&i.ConfirmedAt,
+		&i.ConfirmedBy,
+	)
+	return i, err
+}
+
+const getInquiryAccountBlock = `-- name: GetInquiryAccountBlock :one
+SELECT account_id, reason, blocked_at FROM inquiry_account_blocks WHERE account_id = ?
+`
+
+func (q *Queries) GetInquiryAccountBlock(ctx context.Context, accountID string) (InquiryAccountBlock, error) {
+	row := q.db.QueryRowContext(ctx, getInquiryAccountBlock, accountID)
+	var i InquiryAccountBlock
+	err := row.Scan(&i.AccountID, &i.Reason, &i.BlockedAt)
+	return i, err
+}
+
 const getInquiryByKey = `-- name: GetInquiryByKey :one
 SELECT id, space_id, user_id, token_id, key_hash, request_hash, question, context, correlation_id, answer, evidence_json, scan_result, asked_level, level, state, decline_reason, failure_code, run_id, attempts, account_id, result_kind, result_decline, review_action_id, expires_at, run_deadline_at, created_at, updated_at, finished_at, text_purged_at, version FROM inquiries WHERE space_id = ? AND user_id = ? AND token_id = ? AND key_hash = ?
 `
@@ -381,6 +438,50 @@ func (q *Queries) GetInquiryByRun(ctx context.Context, runID string) (Inquiry, e
 		&i.FinishedAt,
 		&i.TextPurgedAt,
 		&i.Version,
+	)
+	return i, err
+}
+
+const getInquiryRunAccount = `-- name: GetInquiryRunAccount :one
+SELECT r.account_id FROM inquiry_runs r JOIN inquiries i ON i.id = r.inquiry_id
+WHERE r.run_id = ? AND i.state = 'running' AND i.run_id = r.run_id
+`
+
+// The account of a run that is its inquiry's current one.
+func (q *Queries) GetInquiryRunAccount(ctx context.Context, runID string) (string, error) {
+	row := q.db.QueryRowContext(ctx, getInquiryRunAccount, runID)
+	var account_id string
+	err := row.Scan(&account_id)
+	return account_id, err
+}
+
+const getInquiryRunRead = `-- name: GetInquiryRunRead :one
+SELECT inquiry_id, seq, run_id, kind, repository_id, path, commit_id, blob_id, line_from, line_to, bytes, cited, created_at FROM inquiry_reads WHERE inquiry_id = ? AND run_id = ? AND seq = ?
+`
+
+type GetInquiryRunReadParams struct {
+	InquiryID string
+	RunID     string
+	Seq       int64
+}
+
+func (q *Queries) GetInquiryRunRead(ctx context.Context, arg GetInquiryRunReadParams) (InquiryRead, error) {
+	row := q.db.QueryRowContext(ctx, getInquiryRunRead, arg.InquiryID, arg.RunID, arg.Seq)
+	var i InquiryRead
+	err := row.Scan(
+		&i.InquiryID,
+		&i.Seq,
+		&i.RunID,
+		&i.Kind,
+		&i.RepositoryID,
+		&i.Path,
+		&i.CommitID,
+		&i.BlobID,
+		&i.LineFrom,
+		&i.LineTo,
+		&i.Bytes,
+		&i.Cited,
+		&i.CreatedAt,
 	)
 	return i, err
 }
@@ -694,24 +795,104 @@ func (q *Queries) ListInquiryRevisions(ctx context.Context, inquiryID string) ([
 	return items, nil
 }
 
-const listNotCurrentInquiryRuns = `-- name: ListNotCurrentInquiryRuns :many
-SELECT r.run_id FROM inquiry_runs r JOIN inquiries i ON i.id = r.inquiry_id
-WHERE i.state <> 'running' OR i.run_id <> r.run_id ORDER BY r.run_id
+const listInquiryScanNames = `-- name: ListInquiryScanNames :many
+SELECT name, '' AS url FROM nodes
+UNION SELECT name, '' FROM spaces
+UNION SELECT slug, '' FROM spaces
+UNION SELECT name, url FROM space_repositories
 `
 
-func (q *Queries) ListNotCurrentInquiryRuns(ctx context.Context) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, listNotCurrentInquiryRuns)
+type ListInquiryScanNamesRow struct {
+	Name string
+	Url  string
+}
+
+// Every real name the scan of an answer looks for: nodes, spaces and repositories of the installation, a repository with its URL.
+func (q *Queries) ListInquiryScanNames(ctx context.Context) ([]ListInquiryScanNamesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listInquiryScanNames)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListInquiryScanNamesRow{}
+	for rows.Next() {
+		var i ListInquiryScanNamesRow
+		if err := rows.Scan(&i.Name, &i.Url); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listInquiryUsageSince = `-- name: ListInquiryUsageSince :many
+SELECT u.source, u.models_json FROM runs r JOIN run_usage u ON u.run_id = r.id
+WHERE r.space_id = ? AND r.created_at >= ? AND r.kind = 'inquiry'
+`
+
+type ListInquiryUsageSinceParams struct {
+	SpaceID   string
+	CreatedAt int64
+}
+
+type ListInquiryUsageSinceRow struct {
+	Source     string
+	ModelsJson string
+}
+
+// What a space's inquiry runs reported since a time, for their own daily allowance.
+func (q *Queries) ListInquiryUsageSince(ctx context.Context, arg ListInquiryUsageSinceParams) ([]ListInquiryUsageSinceRow, error) {
+	rows, err := q.db.QueryContext(ctx, listInquiryUsageSince, arg.SpaceID, arg.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListInquiryUsageSinceRow{}
+	for rows.Next() {
+		var i ListInquiryUsageSinceRow
+		if err := rows.Scan(&i.Source, &i.ModelsJson); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLastInquiryRunSettings = `-- name: ListLastInquiryRunSettings :many
+SELECT settings FROM inquiry_runs WHERE account_id = ? AND settled_at > 0 AND settings <> '' ORDER BY settled_at DESC, run_id DESC LIMIT ?
+`
+
+type ListLastInquiryRunSettingsParams struct {
+	AccountID string
+	Limit     int64
+}
+
+// The settings checks of an account's runs that made one, the newest first.
+func (q *Queries) ListLastInquiryRunSettings(ctx context.Context, arg ListLastInquiryRunSettingsParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listLastInquiryRunSettings, arg.AccountID, arg.Limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	items := []string{}
 	for rows.Next() {
-		var run_id string
-		if err := rows.Scan(&run_id); err != nil {
+		var settings string
+		if err := rows.Scan(&settings); err != nil {
 			return nil, err
 		}
-		items = append(items, run_id)
+		items = append(items, settings)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -928,6 +1109,123 @@ func (q *Queries) ListPurgeableInquiries(ctx context.Context, arg ListPurgeableI
 	return items, nil
 }
 
+const listQueuedInquiries = `-- name: ListQueuedInquiries :many
+SELECT i.id, i.space_id, a.account_id FROM inquiries i JOIN inquiry_accounts a ON a.space_id = i.space_id
+WHERE i.state = 'queued' ORDER BY i.created_at, i.id
+`
+
+type ListQueuedInquiriesRow struct {
+	ID        string
+	SpaceID   string
+	AccountID string
+}
+
+func (q *Queries) ListQueuedInquiries(ctx context.Context) ([]ListQueuedInquiriesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listQueuedInquiries)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListQueuedInquiriesRow{}
+	for rows.Next() {
+		var i ListQueuedInquiriesRow
+		if err := rows.Scan(&i.ID, &i.SpaceID, &i.AccountID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUnsettledInquiryRuns = `-- name: ListUnsettledInquiryRuns :many
+SELECT r.run_id, r.inquiry_id, i.space_id, r.account_id, r.started_at, r.fetched_at, r.recorded_at,
+  CAST(i.state = 'running' AND i.run_id = r.run_id AS INTEGER) AS is_current,
+  CAST(coalesce(u.observed, '') AS TEXT) AS observed, u.exit_code, CAST(coalesce(u.error, '') AS TEXT) AS error,
+  CAST(coalesce(u.inquiry_settings, '') AS TEXT) AS inquiry_settings, CAST(coalesce(u.limit_kind, '') AS TEXT) AS limit_kind,
+  CAST(coalesce(u.failure, '') AS TEXT) AS failure, CAST(coalesce(u.harness_version, '') AS TEXT) AS harness_version
+FROM inquiry_runs r JOIN inquiries i ON i.id = r.inquiry_id LEFT JOIN runs u ON u.id = r.run_id
+WHERE r.settled_at = 0 ORDER BY r.run_id
+`
+
+type ListUnsettledInquiryRunsRow struct {
+	RunID           string
+	InquiryID       string
+	SpaceID         string
+	AccountID       string
+	StartedAt       int64
+	FetchedAt       int64
+	RecordedAt      int64
+	IsCurrent       int64
+	Observed        string
+	ExitCode        sql.NullInt64
+	Error           string
+	InquirySettings string
+	LimitKind       string
+	Failure         string
+	HarnessVersion  string
+}
+
+// Every inquiry run central has not finished with: those alive, those that ended since, and those that were never launched
+// (no run row). It reads only ix_inquiry_runs_unsettled, however many inquiries there have been.
+func (q *Queries) ListUnsettledInquiryRuns(ctx context.Context) ([]ListUnsettledInquiryRunsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listUnsettledInquiryRuns)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListUnsettledInquiryRunsRow{}
+	for rows.Next() {
+		var i ListUnsettledInquiryRunsRow
+		if err := rows.Scan(
+			&i.RunID,
+			&i.InquiryID,
+			&i.SpaceID,
+			&i.AccountID,
+			&i.StartedAt,
+			&i.FetchedAt,
+			&i.RecordedAt,
+			&i.IsCurrent,
+			&i.Observed,
+			&i.ExitCode,
+			&i.Error,
+			&i.InquirySettings,
+			&i.LimitKind,
+			&i.Failure,
+			&i.HarnessVersion,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const markInquiryReadCited = `-- name: MarkInquiryReadCited :exec
+UPDATE inquiry_reads SET cited = 1 WHERE inquiry_id = ? AND seq = ?
+`
+
+type MarkInquiryReadCitedParams struct {
+	InquiryID string
+	Seq       int64
+}
+
+func (q *Queries) MarkInquiryReadCited(ctx context.Context, arg MarkInquiryReadCitedParams) error {
+	_, err := q.db.ExecContext(ctx, markInquiryReadCited, arg.InquiryID, arg.Seq)
+	return err
+}
+
 const markInquiryRunFetched = `-- name: MarkInquiryRunFetched :exec
 UPDATE inquiry_runs SET fetched_at = ?1 WHERE run_id = ?2 AND inquiry_id = ?3 AND fetched_at = 0
 `
@@ -940,6 +1238,20 @@ type MarkInquiryRunFetchedParams struct {
 
 func (q *Queries) MarkInquiryRunFetched(ctx context.Context, arg MarkInquiryRunFetchedParams) error {
 	_, err := q.db.ExecContext(ctx, markInquiryRunFetched, arg.Now, arg.RunID, arg.InquiryID)
+	return err
+}
+
+const markInquiryRunRecorded = `-- name: MarkInquiryRunRecorded :exec
+UPDATE inquiry_runs SET recorded_at = ?1 WHERE run_id = ?2 AND recorded_at = 0
+`
+
+type MarkInquiryRunRecordedParams struct {
+	Now   int64
+	RunID string
+}
+
+func (q *Queries) MarkInquiryRunRecorded(ctx context.Context, arg MarkInquiryRunRecordedParams) error {
+	_, err := q.db.ExecContext(ctx, markInquiryRunRecorded, arg.Now, arg.RunID)
 	return err
 }
 
@@ -996,6 +1308,24 @@ type PurgeInquiryTextParams struct {
 func (q *Queries) PurgeInquiryText(ctx context.Context, arg PurgeInquiryTextParams) error {
 	_, err := q.db.ExecContext(ctx, purgeInquiryText, arg.Now, arg.ID)
 	return err
+}
+
+const settleInquiryRun = `-- name: SettleInquiryRun :execrows
+UPDATE inquiry_runs SET settled_at = ?1, settings = ?2 WHERE run_id = ?3 AND settled_at = 0
+`
+
+type SettleInquiryRunParams struct {
+	Now      int64
+	Settings string
+	RunID    string
+}
+
+func (q *Queries) SettleInquiryRun(ctx context.Context, arg SettleInquiryRunParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, settleInquiryRun, arg.Now, arg.Settings, arg.RunID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const unblockInquiryAccount = `-- name: UnblockInquiryAccount :execrows
@@ -1068,6 +1398,38 @@ func (q *Queries) UpdateInquiry(ctx context.Context, arg UpdateInquiryParams) (i
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const upsertInquiryAccount = `-- name: UpsertInquiryAccount :exec
+INSERT INTO inquiry_accounts (space_id, account_id, secret_version, node_id, harness_version, shared, confirmed_at, confirmed_by)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (space_id) DO UPDATE SET account_id = excluded.account_id, secret_version = excluded.secret_version, node_id = excluded.node_id,
+  harness_version = excluded.harness_version, shared = excluded.shared, confirmed_at = excluded.confirmed_at, confirmed_by = excluded.confirmed_by
+`
+
+type UpsertInquiryAccountParams struct {
+	SpaceID        string
+	AccountID      string
+	SecretVersion  int64
+	NodeID         string
+	HarnessVersion string
+	Shared         int64
+	ConfirmedAt    int64
+	ConfirmedBy    string
+}
+
+func (q *Queries) UpsertInquiryAccount(ctx context.Context, arg UpsertInquiryAccountParams) error {
+	_, err := q.db.ExecContext(ctx, upsertInquiryAccount,
+		arg.SpaceID,
+		arg.AccountID,
+		arg.SecretVersion,
+		arg.NodeID,
+		arg.HarnessVersion,
+		arg.Shared,
+		arg.ConfirmedAt,
+		arg.ConfirmedBy,
+	)
+	return err
 }
 
 const upsertInquirySettings = `-- name: UpsertInquirySettings :exec

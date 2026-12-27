@@ -121,6 +121,9 @@ func (svc *Service) Create(ctx context.Context, a Asker, spaceID, key string, q 
 	if err != nil {
 		return nil, false, err
 	}
+	if created {
+		svc.Kick()
+	}
 	return view(row), created, nil
 }
 
@@ -139,6 +142,7 @@ func admit(ctx context.Context, tx *store.Tx, a Asker, spaceID string, l Limits)
 			return tx.Q.CountInquiriesBySpaceSince(ctx, db.CountInquiriesBySpaceSinceParams{SpaceID: spaceID,
 				CreatedAt: tx.Now.Add(-24 * time.Hour).UnixMicro()})
 		}},
+		{l.DailyTokens, "the space's inquiries have used their tokens for the day", func() (int64, error) { return tokensUsed(ctx, tx, spaceID) }},
 		{l.Unfinished, "too many unfinished inquiries", func() (int64, error) { return tx.Q.CountUnfinishedInquiries(ctx, spaceID) }},
 		{l.Held, "too many answers are waiting for review", func() (int64, error) { return tx.Q.CountHeldInquiries(ctx, spaceID) }},
 		{l.HeldToken, "too many answers are waiting for review", func() (int64, error) {

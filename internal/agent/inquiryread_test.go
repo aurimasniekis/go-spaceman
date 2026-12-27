@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -112,6 +113,9 @@ func (e *inqEnv) call(tool string, args map[string]any) (string, bridgeResponse)
 	}
 	res := e.a.bridgeCall(e.ctx, bridgeRequest{Run: e.run, Token: bridgeToken, Tool: tool, Args: b})
 	var text string
+	if !res.OK && !slices.Contains(proto.InquiryRefusals(), res.Error) {
+		e.t.Errorf("%s is refused with a text that isn't fixed: %s", tool, res.Error)
+	}
 	if res.OK {
 		if err := json.Unmarshal(res.Result, &text); err != nil {
 			e.t.Fatal(err)
@@ -264,7 +268,7 @@ func TestInquiryReadNeedsItsRecord(t *testing.T) {
 			t.Errorf("record %+v", r)
 		}
 	}
-	e.refuse = &proto.InquiryReply{Error: "used up", Code: "rate_limited"}
+	e.refuse = &proto.InquiryReply{Error: errUsedUp.Error(), Code: "rate_limited"}
 	each("over budget", false)
 	e.refuse = &proto.InquiryReply{}
 	each("no number", false)

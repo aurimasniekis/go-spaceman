@@ -10784,9 +10784,8 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
 
 ### ADR-0130 — Read-only inquiries from outside run as their own run kind with no shell, file or network tool (security-relevant change)
 
-- **Status:** Accepted, 2026-12-27 (operator answers and control's decisions). Partly implemented: the data model and
-  the inquiry service (INQ-3), the run kind (INQ-4), the locked launch on the node (INQ-5) and the read tools with their
-  records (INQ-6). Nothing starts or exposes an inquiry yet. Requirements SM-INQ-001…024, threats T-78…T-89.
+- **Status:** Accepted, 2026-12-27 (operator answers and control's decisions). Partly implemented: INQ-3 to
+  INQ-8, so central can run an inquiry. Nothing exposes it yet: nobody can ask, turn inquiries on or confirm an account. Requirements SM-INQ-001…024, threats T-78…T-89.
 - **Security-relevant because:** someone outside the team gets to put text in front of a model, and what it answers leaves
   the installation, by default without a person looking at it.
 - **Context:** integrators want to ask a space about a project and get an answer with evidence. A space folder is no
@@ -10854,7 +10853,8 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
        inquiry fails with `source_unavailable`.
      - **All of it is fetched and pinned before the run's program starts.** A fetch that fails or takes too long, a stop of
        the run and a stop of the agent end the launch: no program starts, no copy is left, and the run's error is one of the
-       fixed texts. The fetch doesn't hold up other launches of the space.
+       fixed texts. The fetch doesn't hold up other launches of the space, and what is checked about the program and written
+       for it comes after the fetch, whether the node manages Claude Code or not.
      - The node asks central with `inquiry.call` and `inquiry.reply`, in node protocol 1.22 like the locked launch.
      - Every call asks central for the settings of that moment, and a record made under other settings is refused.
      - **One search stops** after 5,000 files, 64 MiB, 8 seconds or 50 lines, and says that it was cut short and why.
@@ -11013,6 +11013,55 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
       The key's digest stays on the row, so a key never creates a second inquiry. **The request's digest is removed with
       the text**, because it would confirm a guess of a short question: until then another body under the same key is a
       conflict, and afterwards the same key returns the old inquiry, without its text, whatever the body says.
+- **Answers as built (INQ-7):**
+  - `inquiry_get` gives the question between marks that are new every time, so the text can't write its own end, after the
+    level, the public labels, the allowed link hosts and the operator's text for outsiders.
+  - **What the model is told before a result is recorded**, so that it can try again: an answer that is empty or too long,
+    or has an image, HTML, a control character or a link that is not `https` to a listed host; a number that is no read of
+    this run with a path; a decline reason that is not on the list. All of these are about form. After it is recorded the
+    model hears "recorded" only, and a later result changes nothing.
+  - **Every refusal of a tool call is a fixed text** (hardening), whoever refuses: central, the node or its bridge. None
+    repeats an argument, a field name or a setting. The bridge replaces any other text by a general one.
+  - The form is checked as the Markdown parser reads the answer and again as plain text outside the code it finds, since
+    whoever shows the answer may read Markdown differently. Code is no HTML and no link; the scan looks at it all the same.
+  - An answer without a cited read is taken. **Evidence cites the current run's reads only**, at most 50.
+  - The scan looks at the text as it is, normalised, and as it reads once Markdown marks and HTML entities are gone,
+    normalised again after the entities. It knows the names of every node, space and repository of the installation, with the owners and the private host in a
+    repository's URL. A name counts however its words are joined (`my-app`, `my_app`, `MyApp`), and one inside a longer
+    public name does not. **A name that is an ordinary word holds every answer with that word** until an administrator
+    lists it as public. The commit IDs of the evidence don't hold an answer in its text either: the asker gets them.
+  - It holds too much in places: `time.Local` in Go code looks like an internal host, `/users/{id}` like a local path.
+- **Running as built (INQ-8):**
+  - **One loop in central** starts, settles, stops and expires, woken by what happens and at least once a minute. Everything
+    it needs is in the database, so a start of central is a round like any other.
+  - **The oldest question starts first**, where its space and node have a place. A place is taken until the run is dead, also
+    when its inquiry has moved on, and a second run never starts beside the first. A paused space, a node that is away,
+    draining or too old, an account on hold and a used-up token allowance keep it queued and cost no run.
+  - **The end of a run counts for its account even when its inquiry had moved on:** a cancelled one whose log shows settings of
+    an organisation blocks the account too. A usage limit or a refused account fails the inquiry with
+    `account_unavailable`, unless the run had recorded its result before.
+  - A run that goes on for a minute after its result is killed; what it recorded still counts if its log passes. **A result
+    recorded shortly before the run's time is up isn't lost:** the run then has two minutes from the result, never past the
+    inquiry's own deadline, and an end is taken into account before anything is called overdue. A run that
+    ran another version than the confirmed one doesn't count and is tried once more.
+  - A lost run counts as died. If its node comes back within a day, its settings check is still looked at.
+  - The notice of three failed fetches in a row, and one when an account is blocked, goes to the people of the run's space,
+    once a day for each account. It names the account's ID and nothing of the inquiry.
+  - **The pool `inquiry` is a table of its own** (`inquiry_accounts`), not a role's pool: one account per space, chosen and
+    confirmed in one step. The ordinary role pools refuse the name. The account need not be bound to the space, and then no
+    normal run can get it. If any space binds it, the administrator has to accept that it is shared, and a binding made later
+    makes the confirmation ask again.
+  - **The confirmation** names the account, the node and the version, which must be the present ones. A new credential, node
+    or version, a disabled or blocked account and a role named `inquiry` make it void. A node that manages Claude Code
+    runs inquiries on the newest version whose lock is confirmed, whatever its channel is, so its updates don't void it. A
+    restore forgets it.
+  - **The daily allowance** counts what the runs started in the last 24 hours reported: input, writes to the prompt cache and
+    output. The cache counts here, unlike in a space's budget, because nearly all of an inquiry's input goes through it.
+    Usage that isn't known counts for nothing.
+  - The model must be chosen before inquiries are turned on.
+  - **`max_tool_calls_per_run` doesn't limit an inquiry.** Its reads and its time do.
+  - Migration 0095. It also replaces the index with which every launch looks for an inquiry run of its instance or session:
+    the look-up no longer reads all of them.
 - **Launch as built (INQ-5):** the accepted accounts are those with a setup token (`claude_oauth_token`), as the
   contract asks and as a subscription is stored; an API key account is refused. What the lock can't take
   refuses the launch, and what a profile, role or space adds (settings, hooks, skills, folders, a worktree) is dropped.

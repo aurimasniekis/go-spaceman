@@ -105,7 +105,7 @@ func (svc *Service) endReaders(ctx context.Context, tx *store.Tx, actor audit.Ac
 // RepositoryRemovedTx is for a repository that is removed from its space, inside that transaction and before the row
 // goes: the running inquiries of a space whose inquiries could read it end, and so do the held answers that may draw on
 // it. closeReview may be nil: a release checks the state, so nothing is released either way. stop stops the runs that
-// were running, after the commit; nil, or a stop that fails, leaves them to whoever stops the ones RunsNotAlive lists.
+// were running, after the commit; nil, or a stop that fails, leaves them to Step.
 func RepositoryRemovedTx(ctx context.Context, tx *store.Tx, aw *audit.Writer, actor audit.Actor, spaceID, repositoryID string,
 	closeReview CloseReview, stop StopRun,
 ) error {

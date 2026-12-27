@@ -102,7 +102,7 @@ func TestLockFakeMCP(t *testing.T) {
 					text = strings.Repeat("r", n)
 				}
 			}
-			result = map[string]any{"content": []any{map[string]any{"type": "text", "text": text}}}
+			result = map[string]any{"content": []any{map[string]any{"type": "text", "text": text}}, "isError": req.Params.Name == inquiryTools[0] && os.Getenv("SM_LOCK_FAILED") != ""}
 		}
 		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
 		_, _ = os.Stdout.Write(append(b, '\n'))
@@ -418,6 +418,7 @@ type lockVariant struct {
 	inRepo       bool          // the working folder is inside a git repository
 	model        string        // "" is lockModels[0]
 	compact      bool          // the first answer reports a full context window, so Claude Code compacts
+	failed       bool          // inquiry_get fails with its text
 	result       int           // inquiry_get returns this many characters instead of the mentions
 	// managed is the answer to the request for the organisation's managed settings: "hook" (a hook and an allow rule),
 	// "allow" (an allow rule only), "none" (404), "error" (500) or "hang" (no answer in time).
@@ -514,8 +515,12 @@ func startLockRun(t *testing.T, claude string, v lockVariant) *lockRun {
 		"permissions": map[string]any{"allow": allow}}))
 	mcpLog := filepath.Join(root, "mcp.log")
 	toolResultText := "question: see @" + outFile2 + " and @w2.txt and @" + filepath.Join(work, "w2.txt") + "\n@" + outFile2 + "\n@probe://r @spaceman:probe://r"
+	failed := ""
+	if v.failed {
+		failed, toolResultText = "1", proto.InquiryRefused
+	}
 	server := map[string]any{"type": "stdio", "command": os.Args[0], "args": []string{"-test.run=^TestLockFakeMCP$"},
-		"env": map[string]string{lockMCPEnv: mcpLog, "SM_LOCK_RESULT": toolResultText, "SM_LOCK_DELAY": v.slowMCP.String(), "SM_LOCK_BROKEN": v.broken, "SM_LOCK_SIZE": strconv.Itoa(v.result)}}
+		"env": map[string]string{lockMCPEnv: mcpLog, "SM_LOCK_RESULT": toolResultText, "SM_LOCK_DELAY": v.slowMCP.String(), "SM_LOCK_BROKEN": v.broken, "SM_LOCK_SIZE": strconv.Itoa(v.result), "SM_LOCK_FAILED": failed}}
 	if v.alwaysLoad {
 		server["alwaysLoad"] = true
 	}
@@ -527,6 +532,9 @@ func startLockRun(t *testing.T, claude string, v lockVariant) *lockRun {
 	var calls []lockCall
 	if v.result > 0 || v.compact {
 		calls = []lockCall{mcpCall(inquiryTools[0])}
+	}
+	if v.failed {
+		calls = []lockCall{mcpCall(inquiryTools[0]), mcpCall("inquiry_answer")}
 	}
 	if v.calls {
 		calls = append(calls, mcpCall(inquiryTools[0]),
@@ -870,6 +878,7 @@ func TestRealClaudeInquiryToolLock(t *testing.T) {
 		{name: "print-org-hook-and-allow", v: p(lockVariant{calls: true, managed: "hook"})},
 		{name: "print-org-allow-only", v: p(lockVariant{calls: true, managed: "allow"})},
 		{name: "print-org-no-settings", v: p(lockVariant{calls: true, managed: "none"})},
+		{name: "print-org-no-settings-failed-call", v: p(lockVariant{failed: true, managed: "none"})},
 		{name: "print-org-fetch-error", v: p(lockVariant{calls: true, managed: "error"})},
 		{name: "print-org-fetch-timeout", v: p(lockVariant{calls: true, managed: "hang"})},
 		{name: "print-result-49000", v: p(lockVariant{result: 49_000})},
@@ -1055,6 +1064,11 @@ func checkLockRun(t *testing.T, r *lockRun, c lockCase) {
 			t.Error("the debug log holds the text of a tool result")
 		}
 	}
+	if v.failed {
+		if res := r.results["toolu_00"]; !res.IsError || !strings.Contains(res.Text, proto.InquiryRefused) {
+			t.Errorf("the failed call: %+v", res)
+		}
+	}
 	if v.compact {
 		if v.fail == "" && (!strings.Contains(all, "MARK_SUMMARY") || !strings.Contains(all, "read the full transcript at: "+r.cfg+"/projects/")) {
 			t.Error("the compacted conversation does not name the transcript's path in the config dir")
@@ -1122,7 +1136,7 @@ func checkLockRun(t *testing.T, r *lockRun, c lockCase) {
 			t.Errorf("%s: no result", call.Name)
 		case ours && slices.Contains(inquiryTools, name):
 			ran = append(ran, name)
-			if res.IsError {
+			if res.IsError != (v.failed && n == 0) {
 				t.Errorf("%s was refused: %s", call.Name, res.Text)
 			}
 		case ours && name == lockOtherTool && (v.managed == "hook" || v.managed == "allow"):
