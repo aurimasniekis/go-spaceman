@@ -10244,7 +10244,7 @@
 
 - **Status:** Proposed, 2026-12-26. **Partly built: the normaliser (GL-T3), the storage (migrations `0086` and `0087`), the source service
   (GL-T2), the endpoint and the durable intake (GL-T4), the delivery to subscriptions (GL-T5), the API, authorization, audit and CLI (GL-T6),
-  the templates (GL-T7) and the UI (GL-T8). Retention, waits, the check against a real GitLab and Terraform are not.** With GL-T6 a source can be created,
+  the templates (GL-T7), retention (the hourly cleanup) and the UI (GL-T8). Waits, the check against a real GitLab and Terraform are not.** With GL-T6 a source can be created,
   so the nine GitLab templates are seeded. Operator request: receive GitLab events by webhook, without NATS. The operator answered the five questions below on 2026-12-26. Requirements SM-EVT-021…028
   (`docs/GOAL.md`), threats T-66…T-77 (`docs/THREAT_MODEL.md`), GitLab facts in `docs/contracts/gitlab-webhooks.md`.
 - **Security-relevant because:** central will get a public endpoint that unauthenticated clients can reach and that must be
@@ -10324,12 +10324,11 @@
       accepted. A proven address waits up to 6 s for a slot, a stranger up to 2 s, and of one source at most 500 and 100
       requests wait. In secret-token mode the token is checked before the slot, so every request that gets there counts
       as proven.
-      **What remains in signing mode:** someone who knows the hook ID can still stop a source, not only slow it, by
-      holding its two shared slots with stalled requests, for a sender whose address is not proven: every sender after a
-      restart of central or after a change of secret without an overlap (or whose overlap has ended before it used the
-      new one) until its first verified request, and a sender on a new address, among them each further address of a
-      GitLab that sends from several. The same holds for an attacker who shares the sender's address. An
-      allowed-addresses list prevents all of it, because it is checked before the slot.
+      **What remains in signing mode:** someone who knows the hook ID can stop a source, not only slow it, by holding its two
+      shared slots with stalled requests, for a sender whose address is not yet proven (after a restart, after a secret change
+      without an overlap or once the overlap ended before the sender used the new secret, or on a new address, until its first
+      verified request) or for an address an attacker shares. An allowed-addresses list, checked before the slot, prevents it
+      except for an address the attacker shares.
    4. Signing mode: HMAC-SHA256 over the raw bytes, compared in constant time with every `v1` signature.
    5. A limit on accepted requests per source (3,000 per minute), then parse and clean, store in one transaction and
       answer 200 with an empty body, also for a repeated message ID.

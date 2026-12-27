@@ -1,5 +1,5 @@
--- 0087_webhook_sources: what the webhook sources of 0086 need besides their connection (ADR-0129, planned: no service or
--- endpoint uses these tables yet). An ordinary migration: goose commits it together with its version row.
+-- 0087_webhook_sources: what the webhook sources of 0086 need besides their connection (ADR-0129).
+-- An ordinary migration: goose commits it together with its version row.
 --
 -- webhook_sources             what only a webhook source has: its endpoint, authentication mode and sealed secrets.
 -- webhook_grants              the projects and groups of an installation source that a space may see. No row, no event.
