@@ -244,9 +244,11 @@ func (a *Agent) dreamCommit(ctx context.Context, c proto.Command) error {
 	})
 }
 
-// instanceRoles maps the space's agent instances to their roles.
+// instanceRoles maps the space's agent instances to their roles, for dreams. An instance that had an inquiry run is not in
+// it: its transcripts are never evidence, whatever roles a dream reads (SM-INQ-019).
 func (j *Journal) instanceRoles(ctx context.Context, spaceID string) (map[string]string, error) {
-	rows, err := j.s.ReadDB().QueryContext(ctx, `SELECT DISTINCT instance_id, role FROM runs WHERE space_id = ? AND instance_id != ''`, spaceID)
+	rows, err := j.s.ReadDB().QueryContext(ctx, `SELECT DISTINCT instance_id, role FROM runs WHERE space_id = ? AND instance_id != ''
+		AND instance_id NOT IN (SELECT instance_id FROM runs WHERE kind = ?)`, spaceID, proto.KindInquiry)
 	if err != nil {
 		return nil, err
 	}

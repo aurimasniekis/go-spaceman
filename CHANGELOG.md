@@ -36,9 +36,29 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - **Filter the inbox by correlation ID.** `GET /spaces/{space_id}/inbox` takes `correlation_id` (exact match, at most
   256 bytes, an empty value is no filter) and `spaceman inbox list` takes `--correlation-id`. It combines with status
   and paging and narrows the counts too; a token with `inbox:read_own` searches only the items it filed.
+- **Groundwork for read-only inquiries (security-relevant, ADR-0130).** Runs can have the kind `inquiry`, which nothing
+  starts yet. Such a run may use six tools and nothing else, takes no messages, input or terminal takeover, and its
+  transcript, recording and terminal open only in a web session with the new permission `inquiry:review` (operators and
+  admins). Nothing else resumes its conversation or instance. No new role can be named `inquiry`; a role that has the name
+  keeps working. Central's migration 0089 rebuilds the table of runs and is forward-only. It runs before central serves
+  and copies every run: about a second at the size most installations have, and in tests with 100,000 runs 12 seconds on a
+  normally loaded machine and 127 seconds on a heavily loaded one. It needs free disk space for a copy of the table, and
+  central refuses to start the migration, with nothing changed, when there is too little. **Before you roll back:**
+  central also applies 0090 and each node's journal applies 0013, both forward-only. An older central refuses a database
+  at 90 and an older agent does not start on a journal at 13, also when only the node is rolled back. Restore the
+  snapshot written before the upgrade: central's `pre-migrate-*.db`, and the agent's in
+  `<data_dir>/journal/backups/` ([Upgrade and rollback](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/upgrade.md)). Nodes have the locked launch such
+  runs need (node protocol 1.22): Claude Code 2.1.317 or 2.1.358 without built-in tools, with fixed settings, its own
+  folders and an exact environment. They also have the tools with which such a run lists, reads and searches a space's
+  allowed repositories: at one commit, fetched before its program starts, within the level and the denied paths, with
+  likely secrets masked and every read recorded by central first. Nothing starts such a run yet, and none of it was tried
+  with a real account.
 
 ### Changed
 
+- **Migration 0088 prepares central's database for read-only inquiries from outside (ADR-0130, planned).** It adds
+  tables only; no API, page or agent uses them yet, and like every migration it can't be undone without restoring the
+  snapshot taken before it.
 - **Central has an endpoint for GitLab webhooks (ADR-0129, security-relevant).**
   `POST /webhooks/gitlab/<id>` on the main host answers 404 unless the ID is an enabled webhook source's and the request
   verifies. The Mini App host always answers 404. New setting `webhooks.public_base_url` (environment

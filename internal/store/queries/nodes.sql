@@ -197,6 +197,11 @@ WHERE id = sqlc.arg(id) AND generation = sqlc.arg(generation)
 UPDATE runs SET observed = 'unknown', version = version + 1, updated_at = sqlc.arg(now)
 WHERE node_id = sqlc.arg(node_id) AND observed IN ('pending', 'starting', 'running', 'stopping') AND created_at <= sqlc.arg(started);
 
+-- name: SetRunInquirySettings :execrows
+-- The first settings check of an inquiry run stays.
+UPDATE runs SET inquiry_settings = sqlc.arg(inquiry_settings), version = version + 1, updated_at = sqlc.arg(now)
+WHERE id = sqlc.arg(id) AND generation = sqlc.arg(generation) AND kind = 'inquiry' AND inquiry_settings = '';
+
 -- name: MarkNodeRunsUnknown :execrows
 UPDATE runs SET observed = 'unknown', version = version + 1, updated_at = sqlc.arg(now)
 WHERE node_id = sqlc.arg(node_id) AND observed IN ('pending', 'starting', 'running', 'stopping');
@@ -252,6 +257,12 @@ SELECT r.* FROM runs r WHERE r.space_id = sqlc.arg(space_id) AND r.instance_id =
   AND r.turn = 0 AND coalesce(json_extract(r.manifest_json, '$.session.resumed'), 0) = 1
   AND ((r.created_at, r.id) > (SELECT t.created_at, t.id FROM runs t WHERE t.space_id = sqlc.arg(space_id) AND t.instance_id = sqlc.arg(instance_id)
     AND t.session_id = sqlc.arg(session_id) AND t.turn > 0 ORDER BY t.created_at DESC, t.id DESC LIMIT 1)) IS NOT 0;
+
+-- Whether an inquiry run of any space has this instance or session: nothing else may continue it (ADR-0130). It reads only
+-- ix_runs_inquiry.
+-- name: InquiryRunHas :one
+SELECT CAST(EXISTS (SELECT 1 FROM runs WHERE kind = 'inquiry' AND (instance_id = CAST(sqlc.arg(instance_id) AS TEXT) COLLATE NOCASE
+  OR session_id <> '' AND session_id = CAST(sqlc.arg(session_id) AS TEXT) COLLATE NOCASE)) AS INTEGER) AS found;
 
 -- name: GetLatestControlRun :one
 SELECT * FROM runs WHERE space_id = ? AND kind = 'control' ORDER BY created_at DESC, id DESC LIMIT 1;

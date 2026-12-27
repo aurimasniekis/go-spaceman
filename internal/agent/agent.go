@@ -111,6 +111,11 @@ type Agent struct {
 	// and forwardTool; tests replace them).
 	stagePart    func(context.Context, proto.AttachmentStage) proto.AttachmentStageAck
 	recordUpload func(context.Context, bridgeRequest) bridgeResponse
+	// askInquiry asks central about an inquiry run (sendInquiryCall; tests replace it). inquiryReads are the read tools at
+	// work, and inquiryReplies the calls waiting for an answer, guarded by mu.
+	askInquiry     func(context.Context, proto.InquiryCall) proto.InquiryReply
+	inquiryReads   chan struct{}
+	inquiryReplies map[string]chan proto.InquiryReply
 
 	mu        sync.Mutex
 	loginMu   sync.Mutex // shared harness logins (login.go)
@@ -316,6 +321,11 @@ type Agent struct {
 	statusSnaps    map[string]StatusObservation
 	failureClasses map[string]string
 	stopScans      map[string]time.Time
+	// managedSettings are the paths that must not exist when an inquiry run starts (inquiry.go); tests replace them.
+	managedSettings []string
+	// pinSources fetches the repositories an inquiry run may read and pins their commits, before its program starts. An error
+	// ends the run with proto.InquiryNoSource. It is pinInquirySources; tests replace it.
+	pinSources func(ctx context.Context, runID, token string) error
 	// disk is the disk usage measurement (diskusage.go).
 	disk diskState
 	// pruneAsks are the instance.prune_check messages waiting for central's verdict, by check ID (instanceprune.go),
@@ -336,8 +346,9 @@ type Agent struct {
 // journaled and sent again until usage.ack, usagefinal.go). 19 is proto.MinorRecordingGone (a recording.ack with gone
 // ends the run's shipping, recordingGoneLocked in record.go). 20 is proto.MinorDiskUsage (disk.usage reports of the
 // node's disk usage scan, diskusage.go). 21 is proto.MinorInstancePrune (the node asks central before it deletes an ended
-// instance's folder, instanceprune.go).
-const agentMaxMinor = 21
+// instance's folder, instanceprune.go). 22 is proto.MinorInquiry (the locked launch of inquiry runs and their settings
+// check, inquiry.go).
+const agentMaxMinor = 22
 
 // helloMaxMinor is the minor the hello advertises; a variable only so a test can tell it apart from proto.MaxMinor.
 var helloMaxMinor = agentMaxMinor
@@ -353,6 +364,13 @@ func (a *Agent) track(f func()) {
 	a.bgMu.Unlock()
 	defer a.bg.Done()
 	f()
+}
+
+// draining reports that the agent stops: it takes no new background work and waits for what is running.
+func (a *Agent) draining() bool {
+	a.bgMu.Lock()
+	defer a.bgMu.Unlock()
+	return a.stopping
 }
 
 // goTrack is track on its own goroutine. It reports whether f was started: false once the agent is draining.
@@ -403,8 +421,10 @@ func New(j *Journal, o Options) *Agent {
 		o.HTTPClient = http.DefaultClient
 	}
 	a := &Agent{o: o, j: j, log: obs.Component(o.Log, "agent"), leases: map[string]leaseRow{}, heartbeat: 10 * time.Second,
-		recorders: map[string]*recorder{}, wake: make(chan struct{}, 1), guardLocks: map[string]*sync.Mutex{}, guardEnds: map[string]bool{}, runLocks: map[string]*refMutex{}, removing: map[string]bool{}, launching: map[string]int{}, takeovers: map[string]*takeover{}}
-	a.mem = newMemManager(a)
+		recorders: map[string]*recorder{}, wake: make(chan struct{}, 1), guardLocks: map[string]*sync.Mutex{}, guardEnds: map[string]bool{}, runLocks: map[string]*refMutex{}, removing: map[string]bool{}, launching: map[string]int{}, takeovers: map[string]*takeover{},
+		managedSettings: managedSettingsPaths(),
+		inquiryReads:    make(chan struct{}, maxInquiryReads)}
+	a.mem, a.pinSources = newMemManager(a), a.pinInquirySources
 	return a
 }
 
@@ -442,6 +462,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	// Role renames the journal holds open (deferred, failed, or interrupted by a stop) are tried again now that the
 	// journal knows which runs are still alive (ADR-0093).
 	a.goTrack(func() { a.retryRoleRenames(context.WithoutCancel(ctx), "") })
+	a.goTrack(func() { a.sweepInquirySources(context.WithoutCancel(ctx)) })
 	// Managed Claude Code: after the reconcile, so the journal's live and adoptable runs keep their versions.
 	var claudeWG sync.WaitGroup
 	defer claudeWG.Wait()
@@ -748,6 +769,11 @@ func (a *Agent) session(ctx context.Context) error {
 			var ack proto.AttachmentStageAck
 			if err := env.Decode(&ack); err == nil {
 				a.attachmentStageAck(ack)
+			}
+		case proto.TypeInquiryReply:
+			var res proto.InquiryReply
+			if err := env.Decode(&res); err == nil {
+				a.inquiryReply(res)
 			}
 		case proto.TypeTakeoverState:
 			var st proto.TakeoverState

@@ -49,6 +49,7 @@ const CATALOG: [name: string, role: Role, globalOnly?: true][] = [
   ['retention:write', 'admin'],
   ['space_role_rename:admin', 'admin'],
   ['telegram_group:write', 'admin'],
+  ['inquiry:review', 'operator'],
   ['xspace:read', 'viewer'],
   ['xspace:write', 'operator'],
   ['secret:write', 'admin'],

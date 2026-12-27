@@ -1902,7 +1902,7 @@ func (q *Queries) ListStrandedHumanNotifications(ctx context.Context, limit int6
 }
 
 const liveRunOfInstance = `-- name: LiveRunOfInstance :one
-SELECT id FROM runs WHERE space_id = ? AND instance_id = ? AND desired = 'running' AND observed IN ('pending', 'starting', 'running')
+SELECT id FROM runs WHERE space_id = ? AND instance_id = ? AND kind <> 'inquiry' AND desired = 'running' AND observed IN ('pending', 'starting', 'running')
 ORDER BY created_at DESC LIMIT 1
 `
 
@@ -1911,6 +1911,7 @@ type LiveRunOfInstanceParams struct {
 	InstanceID string
 }
 
+// An inquiry run never takes a response (ADR-0130), here and in LiveRunOfRole.
 func (q *Queries) LiveRunOfInstance(ctx context.Context, arg LiveRunOfInstanceParams) (string, error) {
 	row := q.db.QueryRowContext(ctx, liveRunOfInstance, arg.SpaceID, arg.InstanceID)
 	var id string
@@ -1919,7 +1920,7 @@ func (q *Queries) LiveRunOfInstance(ctx context.Context, arg LiveRunOfInstancePa
 }
 
 const liveRunOfRole = `-- name: LiveRunOfRole :one
-SELECT id FROM runs WHERE space_id = ?1 AND role = ?2 AND kind <> 'control' AND id <> ?3
+SELECT id FROM runs WHERE space_id = ?1 AND role = ?2 AND kind NOT IN ('control', 'inquiry') AND id <> ?3
   AND desired = 'running' AND observed IN ('pending', 'starting', 'running')
 ORDER BY created_at DESC LIMIT 1
 `

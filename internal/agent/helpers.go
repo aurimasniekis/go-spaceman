@@ -54,6 +54,38 @@ func LaunchShim(secretsFile string, argv []string) error {
 	return syscall.Exec(path, argv, env) //nolint:gosec // the harness argv built by the agent
 }
 
+// LaunchExact is LaunchShim with --exact-env, for an inquiry run (ADR-0130): the environment is what the secrets file holds
+// and nothing else, so no variable of the node, of herdr-core or of the operator reaches the run. Without the file, with
+// one that can't be removed, or for a command that is not an absolute path it starts nothing.
+func LaunchExact(secretsFile string, argv []string) error {
+	if len(argv) == 0 || !filepath.IsAbs(argv[0]) {
+		return errors.New("launch: an exact environment needs a command by absolute path")
+	}
+	b, err := os.ReadFile(secretsFile) //nolint:gosec // agent-owned path
+	if err != nil {
+		return fmt.Errorf("launch: secrets file: %w", err)
+	}
+	if err := os.Remove(secretsFile); err != nil {
+		return fmt.Errorf("launch: secrets file: %w", err)
+	}
+	var m map[string]string
+	if err := json.Unmarshal(b, &m); err != nil {
+		return errors.New("launch: secrets file: not a JSON object of strings")
+	}
+	if len(m) == 0 {
+		return errors.New("launch: secrets file: no environment")
+	}
+	env := make([]string, 0, len(m))
+	for k, v := range m {
+		if k == "" || strings.ContainsAny(k, "=\x00") || strings.ContainsRune(v, 0) {
+			return errors.New("launch: secrets file: an invalid variable")
+		}
+		env = append(env, k+"="+v)
+	}
+	slices.Sort(env)
+	return syscall.Exec(argv[0], argv, env) //nolint:gosec // the harness argv built by the agent
+}
+
 // inherited reports environment variables a run must never inherit from the node agent or the herdr-core server:
 // another Claude Code or Codex session's markers (a nested-session marker turns off transcripts, verified with Claude
 // Code 2.1.316) and provider credentials from the node's environment, which would bypass SpaceMan accounts

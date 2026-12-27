@@ -40,8 +40,9 @@ const (
 	// removal (the space.worktree.remove command and worktree.removed reports, ADR-0107); 17: agent attachment uploads
 	// (attachment.stage and attachment.stage_ack, ADR-0109); 18: acknowledged final usage reports (usage.ack, ADR-0113);
 	// 19: recordings central will never store (recording.ack with gone, ADR-0114); 20: disk usage reports (disk.usage, ADR-0121);
-	// 21: pruning ended instances' folders (instance.prune_check and instance.prune_verdict, ADR-0126)
-	MaxMinor = 21
+	// 21: pruning ended instances' folders (instance.prune_check and instance.prune_verdict, ADR-0126); 22: inquiry runs
+	// (their locked launch, the settings check on run reports, and inquiry.call and inquiry.reply, ADR-0130)
+	MaxMinor = 22
 	// ConnectPath is the WebSocket endpoint on central.
 	ConnectPath = "/agent/v1/connect"
 	// MaxMessage bounds one envelope (recording chunks travel in their own bounded messages).
@@ -361,8 +362,12 @@ type RunReport struct {
 	Failure string `json:"failure,omitempty"`
 	// FailureCleared (minor ≥ 13) says the failure is over: the run started a new turn after it. The node repeats it on
 	// every report until another failure arrives; it never accompanies a Failure.
-	FailureCleared bool      `json:"failure_cleared,omitempty"`
-	ObservedAt     time.Time `json:"observed_at"`
+	FailureCleared bool `json:"failure_cleared,omitempty"`
+	// InquirySettings (minor ≥ 22, ADR-0130) is what the log of an ended inquiry run says about settings of the account's
+	// organisation (InquirySettingsNone and the others); empty when no check was made. Always empty below minor 22
+	// (ForMinor).
+	InquirySettings string    `json:"inquiry_settings,omitempty"`
+	ObservedAt      time.Time `json:"observed_at"`
 }
 
 // Reconcile is central's desired state of the node's runs, sent after hello and on demand.

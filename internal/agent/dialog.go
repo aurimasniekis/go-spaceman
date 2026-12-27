@@ -204,9 +204,11 @@ func (a *Agent) dialogContext(row runRow) dialog.Context {
 }
 
 // dialogOutput notes output of a run: the screen is read once the output has been quiet for dialogQuiet. Called for every
-// output chunk the recorder reads, so it only re-arms a timer.
-func (a *Agent) dialogOutput(ctx context.Context, runID string) {
-	if _, ok := a.o.Runner.(runner.Screen); !ok {
+// output chunk the recorder reads, so it only re-arms a timer. An inquiry run has no dialog watch: no key is ever sent to its
+// terminal, and nothing of its screen leaves the node in a dialog report (ADR-0130).
+func (a *Agent) dialogOutput(ctx context.Context, row runRow) {
+	runID := row.RunID
+	if _, ok := a.o.Runner.(runner.Screen); !ok || row.Kind == proto.KindInquiry {
 		return
 	}
 	a.dlg.mu.Lock()
@@ -240,6 +242,9 @@ func (a *Agent) dialogRestore(ctx context.Context) {
 		return
 	}
 	for _, row := range runs {
+		if row.Kind == proto.KindInquiry {
+			continue
+		}
 		a.dialogAdopt(row)
 	}
 }
@@ -265,7 +270,7 @@ func (a *Agent) dialogAdopt(row runRow) {
 
 // dialogAdoptUnlisted adopts a live run that the start could not list, before its first safe input.
 func (a *Agent) dialogAdoptUnlisted(row runRow) {
-	if _, ok := a.o.Runner.(runner.Screen); !ok {
+	if _, ok := a.o.Runner.(runner.Screen); !ok || row.Kind == proto.KindInquiry {
 		return
 	}
 	a.dlg.mu.Lock()
@@ -415,7 +420,7 @@ func (a *Agent) dialogCheck(ctx context.Context, runID string) {
 		a.dialogClearLocked(ctx, row)
 		a.dialogForget(runID)
 	}
-	if err != nil || row.State != proto.RunRunning || row.TerminalID == "" || row.Desired == "stopped" {
+	if err != nil || row.Kind == proto.KindInquiry || row.State != proto.RunRunning || row.TerminalID == "" || row.Desired == "stopped" {
 		return
 	}
 	readCtx, cancel := context.WithTimeout(ctx, dialogReadTimeout)

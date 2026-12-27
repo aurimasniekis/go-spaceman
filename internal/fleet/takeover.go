@@ -219,6 +219,9 @@ func (svc *Service) StartTakeover(ctx context.Context, actor audit.Actor, label,
 }
 
 func takeoverRunnable(r db.Run) error {
+	if r.Kind == proto.KindInquiry {
+		return errInquiryInput
+	}
 	if r.Desired != "running" || ended(r.Observed) || r.TerminalID == "" {
 		return apperr.New(apperr.CodePrecondition, "only a running run with a live terminal can be taken over")
 	}

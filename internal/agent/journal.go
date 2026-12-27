@@ -67,6 +67,9 @@ type runRow struct {
 	// TokenHash is the SHA-256 of the run's bridge token (empty: none). It is written only by setRunToken; updateRun
 	// empties it when the run ends.
 	TokenHash []byte
+	// InquirySettings is the settings check of an ended inquiry run (ADR-0130); written only by setRunInquirySettings, never
+	// by updateRun.
+	InquirySettings string
 }
 
 // harnessRun is the harness binary a run launched: for managed Claude Code the cached version and its absolute path, the
@@ -77,7 +80,7 @@ type harnessRun struct {
 
 const runCols = `run_id, space_id, generation, kind, role, harness, instance_id, terminal_name, terminal_id, core_id, identity, pid, desired, state,
   exit_code, reason, error, session_id, status, status_kind, turn, adopted, updated_at, harness_version, harness_path, harness_requested,
-  harness_fallback, limit_kind, limit_resets_at, limit_since, limit_offset, created_at, token_hash`
+  harness_fallback, limit_kind, limit_resets_at, limit_since, limit_offset, created_at, token_hash, inquiry_settings`
 
 func scanRun(sc interface{ Scan(...any) error }) (runRow, error) {
 	var r runRow
@@ -86,7 +89,7 @@ func scanRun(sc interface{ Scan(...any) error }) (runRow, error) {
 	var resets, since sql.NullInt64
 	err := sc.Scan(&r.RunID, &r.SpaceID, &r.Generation, &r.Kind, &r.Role, &r.Harness, &r.InstanceID, &r.TerminalName, &r.TerminalID, &r.CoreID,
 		&r.Identity, &r.PID, &r.Desired, &r.State, &exit, &r.Reason, &r.Error, &r.SessionID, &r.Status, &r.StatusKind, &r.Turn, &adopted, &r.UpdatedAt,
-		&r.Bin.Version, &r.Bin.Path, &r.Bin.Requested, &r.Bin.Fallback, &r.Limit.Kind, &resets, &since, &r.Limit.Offset, &r.CreatedAt, &r.TokenHash)
+		&r.Bin.Version, &r.Bin.Path, &r.Bin.Requested, &r.Bin.Fallback, &r.Limit.Kind, &resets, &since, &r.Limit.Offset, &r.CreatedAt, &r.TokenHash, &r.InquirySettings)
 	r.Limit.ResetsAt, r.Limit.Since = timeOf(resets), timeOf(since)
 	if exit.Valid {
 		v := int(exit.Int64)
@@ -96,12 +99,16 @@ func scanRun(sc interface{ Scan(...any) error }) (runRow, error) {
 	return r, err
 }
 
-// report is the run's report; its usage limit is normalized at now.
+// report is the run's report; its usage limit is normalized at now. Every report is made here, so an inquiry run's error is
+// one of the fixed texts wherever it was written.
 func (r runRow) report(now time.Time) proto.RunReport {
+	if r.Kind == proto.KindInquiry {
+		r.Error = inquiryError(r.Error)
+	}
 	return proto.RunReport{RunID: r.RunID, SpaceID: r.SpaceID, Generation: r.Generation, State: r.State, TerminalID: r.TerminalID, CoreID: r.CoreID,
 		Identity: r.Identity, PID: r.PID, ExitCode: r.ExitCode, Reason: r.Reason, Error: r.Error, Status: r.Status, StatusKind: r.StatusKind,
 		Turn: r.Turn, SessionID: r.SessionID, Adopted: r.Adopted, HarnessVersion: r.Bin.Version, HarnessRequested: r.Bin.Requested,
-		HarnessFallback: r.Bin.Fallback, Limit: r.Limit.wire(now), ObservedAt: time.UnixMicro(r.UpdatedAt).UTC()}
+		HarnessFallback: r.Bin.Fallback, Limit: r.Limit.wire(now), InquirySettings: r.InquirySettings, ObservedAt: time.UnixMicro(r.UpdatedAt).UTC()}
 }
 
 func timeOf(v sql.NullInt64) *time.Time {

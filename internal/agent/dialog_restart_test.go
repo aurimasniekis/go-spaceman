@@ -265,7 +265,7 @@ func TestDialogRestoreReplacesAnEarlierTimer(t *testing.T) {
 	gone, cancel := context.WithCancel(context.Background())
 	cancel()
 	e.a.dialogForget(e.run)
-	e.a.dialogOutput(gone, e.run)
+	e.a.dialogOutput(gone, runRow{RunID: e.run})
 	e.a.dialogRestore(context.Background())
 	waitFor(t, "read", func() bool { return !e.a.dialogUnread(e.run) })
 }

@@ -57,6 +57,8 @@ type fleetEnv struct {
 	clk clock.Clock
 	// recCreate creates central's recording segment files on the next startCentral (nil: the filesystem).
 	recCreate func(path string) (recording.File, error)
+	// claude is the Claude Code of the next startAgent ("": a program that does nothing).
+	claude string
 	// agent is the running agent (startAgent), for tests that look at what it has sent.
 	agent *agent.Agent
 	// agentLog is the next startAgent's logger (nil: testLog).
@@ -224,7 +226,7 @@ func (e *fleetEnv) startAgent() {
 		e.t.Fatal(err)
 	}
 	a := agent.New(j, agent.Options{DataDir: e.agentDir, CentralURL: e.srv.URL, Credential: e.cred, Runner: e.run,
-		RunnerInfo: proto.RunnerInfo{Kind: "fake", CoreID: "fakecore", Mode: "external"}, HarnessBinaries: map[string]string{hns.KindClaude: "/usr/bin/true", hns.KindCodex: "/usr/bin/true"},
+		RunnerInfo: proto.RunnerInfo{Kind: "fake", CoreID: "fakecore", Mode: "external"}, HarnessBinaries: map[string]string{hns.KindClaude: cmp.Or(e.claude, "/usr/bin/true"), hns.KindCodex: "/usr/bin/true"},
 		AgentBinary: "/usr/bin/true", BridgeSocket: e.bridge, ReconnectMax: 200 * time.Millisecond, MemoryStatusInterval: 200 * time.Millisecond, Capacity: 4, Log: log})
 	e.agent, e.agentFn, e.agentJ, e.done = a, cancel, j, make(chan struct{})
 	go func() { _ = a.Run(ctx); close(e.done) }()

@@ -37,7 +37,7 @@ Grants assign a role in one space, or in every space (`*`, global). Stronger rol
 | Role | Can |
 |---|---|
 | **viewer** | Read spaces, runs, configuration and catalogs. Global viewers also see nodes. |
-| **operator** | Everything a viewer can, plus launch and stop runs (including diagnostic runs, `run:diagnose`), pause and edit spaces, watch terminals and read recordings. |
+| **operator** | Everything a viewer can, plus launch and stop runs (including diagnostic runs, `run:diagnose`), pause and edit spaces, watch terminals and read recordings. Those of a read-only inquiry only in the web UI (`inquiry:review`). |
 | **admin** | Everything, including terminal takeover, recording deletion, secrets and [human-action type permissions](../guide/human-actions#type-permissions). In `*`: nodes, users, tokens, audit, system settings and creating spaces. |
 
 Authorization uses [Casbin](https://casbin.org) with roles per domain. A space you cannot read looks exactly like one
