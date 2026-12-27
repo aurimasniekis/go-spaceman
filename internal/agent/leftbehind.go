@@ -255,11 +255,13 @@ func (g *projectGit) goneCommits(ctx context.Context, space, rel string, rc *pro
 		if filepath.Base(folder) == "tree" && strings.HasPrefix(filepath.Base(filepath.Dir(folder)), kbCheckPrefix) && !inSpace(space, folder) {
 			continue // a KB validation's checkout: the agent's own, holding nothing
 		}
-		at := "its entry " + shownPath(adm)
+		// An entry without a readable gitdir file names no folder.
+		at, deleted := "<folder>", "the deleted worktree of git's entry "+shownPath(adm)
 		var l listedHead
 		ok := false
 		if folder != "" {
 			at = shownPath(folder)
+			deleted = "the deleted worktree at " + at
 			l, ok = listed[looseRealPath(folder)]
 		}
 		head, detached := l.head, l.detached
@@ -271,21 +273,36 @@ func (g *projectGit) goneCommits(ctx context.Context, space, rel string, rc *pro
 				why = append(why, "git has an entry for a deleted worktree that it does not list, "+shownPath(adm)+", so SpaceMan can't check"+
 					" whether it has commits or staged changes of its own")
 				continue
-			case err == nil && strings.HasPrefix(file, "ref: "):
-				continue // a branch holds what it has
+			case err == nil && strings.HasPrefix(file, "ref: refs/"):
+				// The branch holds its commits, but not what is only staged here. A branch without commits has no name.
+				head = g.line(ctx, repo, "rev-parse", "--verify", "--quiet", strings.TrimPrefix(file, "ref: ")+"^{commit}")
+				if head == "" {
+					head = strings.Repeat("0", 40)
+				}
 			case err != nil || !objectName.MatchString(file):
 				why = append(why, "the HEAD of the deleted worktree's entry "+shownPath(adm)+" can't be read")
 				continue
+			default:
+				head, detached = file, true
 			}
-			head, detached = file, true
 		}
-		if p, err := g.stagedOnly(ctx, repo, adm, head); err != nil {
-			why = append(why, "the index of the deleted worktree at "+at+" can't be compared with its commit, so SpaceMan can't tell whether it"+
+		if p, conflicted, err := g.stagedOnly(ctx, repo, adm, head); err != nil {
+			why = append(why, "the index of "+deleted+" can't be compared with its commit, so SpaceMan can't tell whether it"+
 				" has staged changes: "+err.Error())
 		} else if p != "" {
-			why = append(why, "the deleted worktree at "+at+" has staged changes, e.g. "+truncateStr(p, 100)+", which a relocation would leave"+
-				" behind. To keep them, make the folder again with a .git file that says \"gitdir: "+adm+"\" and run \"git -C "+at+
-				" checkout-index -a\"; to drop them, run \"git -C "+shownPath(repo)+" worktree remove "+at+"\"")
+			keep := "make the folder again with a .git file that says \"gitdir: " + adm + "\" and run \"git -C " + at + " checkout-index -a\""
+			drop := "run \"git -C " + shownPath(repo) + " worktree remove " + at + "\""
+			if folder == "" {
+				keep = "make an empty folder with a .git file that says \"gitdir: " + adm + "\", run \"git -C " + at + " checkout-index -a\" for it" +
+					" and then delete the entry's folder " + shownPath(adm)
+				drop = "delete the entry's folder " + shownPath(adm)
+			}
+			if conflicted != "" {
+				keep += ". That leaves out files with a merge conflict without a word, such as " + truncateStr(conflicted, 100) +
+					": \"git -C " + at + " checkout-index --stage=all -a\" writes each side of those into a temporary file and lists them"
+			}
+			why = append(why, deleted+" has staged changes, e.g. "+truncateStr(p, 100)+", which a relocation would leave"+
+				" behind. To keep them, "+keep+". To drop them, "+drop)
 		}
 		if !detached || strings.Trim(head, "0") == "" {
 			continue // a branch holds what it has
@@ -299,7 +316,11 @@ func (g *projectGit) goneCommits(ctx context.Context, space, rel string, rc *pro
 		if err == nil && cerr == nil {
 			what = strconv.Itoa(count) + " commit(s) that are on no branch, tag or remote"
 		}
-		why = append(why, "git still has an entry for a worktree that is not at "+at+" any more, with "+what+", which a relocation"+
+		gone := "git still has an entry for a worktree that is not at " + at + " any more"
+		if folder == "" {
+			gone = "git still has the entry " + shownPath(adm) + " of a worktree whose folder it no longer knows"
+		}
+		why = append(why, gone+", with "+what+", which a relocation"+
 			" would leave behind. If the worktree was moved, move it back. Otherwise give the commits a branch (\"git -C "+
 			shownPath(repo)+" branch <name> "+head+"\") and check again")
 	}
@@ -331,25 +352,31 @@ func listedHeads(out string) map[string]listedHead {
 }
 
 // stagedOnly names a file that the index of the entry adm has differently from the commit head, or "" for none: a deleted
-// worktree has nothing else that holds it. An entry without an index has nothing staged.
-func (g *projectGit) stagedOnly(ctx context.Context, repo, adm, head string) (string, error) {
+// worktree has nothing else that holds it. conflicted names one of them that has a merge conflict. An entry without an
+// index has nothing staged.
+func (g *projectGit) stagedOnly(ctx context.Context, repo, adm, head string) (staged, conflicted string, err error) {
 	index := filepath.Join(adm, "index")
 	if _, err := os.Lstat(index); notThere(err) {
-		return "", nil
+		return "", "", nil
 	}
 	if strings.Trim(head, "0") == "" { // a branch without commits
 		out, err := g.run(ctx, repo, "hash-object", "-t", "tree", "/dev/null")
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		head = strings.TrimSpace(out)
 	}
-	args := append(append([]string{}, strictOpts...), "diff-index", "--cached", "--ignore-submodules=none", "--name-only", "-z", head, "--")
-	out, err := g.runEnv(ctx, repo, 2*time.Minute, []string{"GIT_NO_REPLACE_OBJECTS=1", "GIT_INDEX_FILE=" + index}, args...)
-	if err != nil {
-		return "", err
+	diff := func(filter ...string) (string, error) {
+		args := append(append([]string{}, strictOpts...), "diff-index", "--cached", "--ignore-submodules=none", "--name-only", "-z")
+		out, err := g.runEnv(ctx, repo, 2*time.Minute, []string{"GIT_NO_REPLACE_OBJECTS=1", "GIT_INDEX_FILE=" + index},
+			append(append(args, filter...), head, "--")...)
+		return firstPath(out), err
 	}
-	return firstPath(out), nil
+	if staged, err = diff(); err != nil || staged == "" {
+		return "", "", err
+	}
+	conflicted, err = diff("--diff-filter=U")
+	return staged, conflicted, err
 }
 
 // looseRealPath is realPath for a path that may not exist: the links of its existing part are resolved.

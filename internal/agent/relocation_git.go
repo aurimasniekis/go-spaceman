@@ -598,10 +598,16 @@ func (g *projectGit) takeIndex(ctx context.Context, dir, head string, env []stri
 	if err != nil {
 		return err
 	}
-	var add []string
+	var add, unmerged []string
 	f := strings.Split(staged, "\x00")
 	for i := 0; i+1 < len(f); i += 2 {
 		m := strings.Fields(f[i]) // :<old mode> <new mode> <old object> <new object> <status>
+		if len(m) == 5 && m[4] == "U" {
+			// The work tree says what is there, also in a file that is ignored and that HEAD does not have.
+			if fi, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(f[i+1]))); err == nil && !fi.IsDir() {
+				unmerged = append(unmerged, f[i+1])
+			}
+		}
 		if len(m) != 5 || strings.Trim(m[3], "0") == "" {
 			continue // deleted or unmerged: the work tree says what is there
 		}
@@ -609,6 +615,12 @@ func (g *projectGit) takeIndex(ctx context.Context, dir, head string, env []stri
 	}
 	for chunk := range slices.Chunk(add, 400) {
 		if _, err := g.runEnv(ctx, dir, 2*time.Minute, env, append([]string{"update-index", "--add", "--replace"}, chunk...)...); err != nil {
+			return err
+		}
+	}
+	for chunk := range slices.Chunk(unmerged, 400) {
+		if _, err := g.runEnv(ctx, dir, 5*time.Minute, append([]string{"GIT_LITERAL_PATHSPECS=1"}, env...),
+			append([]string{"add", "-f", "--"}, chunk...)...); err != nil {
 			return err
 		}
 	}
