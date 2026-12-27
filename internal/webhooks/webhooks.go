@@ -28,7 +28,7 @@ import (
 
 // Path is the route prefix; the full path is Path + the hook ID. Central serves it on the main host, outside the API
 // handler, and never on the Mini App host.
-const Path = "/webhooks/gitlab/"
+const Path = gitlab.EndpointPath
 
 // MaxBodyBytes bounds one request body.
 const MaxBodyBytes = 4 << 20

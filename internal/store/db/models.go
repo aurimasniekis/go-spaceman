@@ -1996,6 +1996,7 @@ type WebhookSource struct {
 	PreviousSecretUntil  sql.NullInt64
 	AllowedProjectsJson  string
 	AllowedAddressesJson string
+	DisabledReason       string
 	LastEventAt          sql.NullInt64
 	StoredBytes          int64
 }

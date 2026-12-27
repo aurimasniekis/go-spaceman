@@ -17,18 +17,18 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?);
 -- The reads of a source leave its sealed secrets out; only GetWebhookSourceSecrets returns them.
 -- name: GetWebhookSource :one
 SELECT c.id, c.name, c.kind, c.url, c.enabled, c.space_id, c.version, c.created_at, c.created_by, c.updated_at, w.hook_id, w.source_key, w.auth_mode,
-  w.secret_set_at, w.previous_secret_until, w.allowed_projects_json, w.allowed_addresses_json, w.last_event_at
+  w.secret_set_at, w.previous_secret_until, w.allowed_projects_json, w.allowed_addresses_json, w.last_event_at, w.disabled_reason
 FROM event_connections c JOIN webhook_sources w ON w.connection_id = c.id WHERE c.id = ?;
 
 -- name: ListWebhookSources :many
 SELECT c.id, c.name, c.kind, c.url, c.enabled, c.space_id, c.version, c.created_at, c.created_by, c.updated_at, w.hook_id, w.source_key, w.auth_mode,
-  w.secret_set_at, w.previous_secret_until, w.allowed_projects_json, w.allowed_addresses_json, w.last_event_at
+  w.secret_set_at, w.previous_secret_until, w.allowed_projects_json, w.allowed_addresses_json, w.last_event_at, w.disabled_reason
 FROM event_connections c JOIN webhook_sources w ON w.connection_id = c.id ORDER BY c.name;
 
 -- The sources a space owns, not the installation's that it has a grant for.
 -- name: ListWebhookSourcesOfSpace :many
 SELECT c.id, c.name, c.kind, c.url, c.enabled, c.space_id, c.version, c.created_at, c.created_by, c.updated_at, w.hook_id, w.source_key, w.auth_mode,
-  w.secret_set_at, w.previous_secret_until, w.allowed_projects_json, w.allowed_addresses_json, w.last_event_at
+  w.secret_set_at, w.previous_secret_until, w.allowed_projects_json, w.allowed_addresses_json, w.last_event_at, w.disabled_reason
 FROM event_connections c JOIN webhook_sources w ON w.connection_id = c.id WHERE c.space_id = ? ORDER BY c.name;
 
 -- name: GetWebhookSourceSecrets :one
@@ -36,11 +36,13 @@ SELECT auth_mode, secret_enc, previous_secret_enc, previous_secret_until FROM we
 
 -- Every change of a source goes through this version check first, in the same transaction as the change of its details.
 -- name: UpdateWebhookConnection :execrows
-UPDATE event_connections SET name = sqlc.arg(name), url = sqlc.arg(url), enabled = sqlc.arg(enabled), version = version + 1, updated_at = sqlc.arg(now)
+UPDATE event_connections SET name = sqlc.arg(name), url = sqlc.arg(url), enabled = sqlc.arg(enabled),
+  version = version + 1, updated_at = sqlc.arg(now)
 WHERE id = sqlc.arg(id) AND version = sqlc.arg(version) AND kind = 'gitlab_webhook';
 
 -- name: UpdateWebhookSourceLists :execrows
-UPDATE webhook_sources SET allowed_projects_json = sqlc.arg(allowed_projects_json), allowed_addresses_json = sqlc.arg(allowed_addresses_json)
+UPDATE webhook_sources SET allowed_projects_json = sqlc.arg(allowed_projects_json), allowed_addresses_json = sqlc.arg(allowed_addresses_json),
+  disabled_reason = sqlc.arg(disabled_reason)
 WHERE connection_id = sqlc.arg(connection_id);
 
 -- Within a mode the current secret moves to the previous slot, whose own content ends at once.
@@ -182,11 +184,11 @@ WHERE w.hook_id = ?;
 UPDATE webhook_sources SET last_event_at = CAST(sqlc.arg(now) AS INTEGER) WHERE connection_id = sqlc.arg(connection_id);
 
 -- name: GetWebhookDeliveryByMessage :one
-SELECT id, subject, project_path, project_id, unmatched, body_bytes FROM webhook_deliveries
+SELECT id, subject, project_path, project_id, confidential, unmatched, body_bytes FROM webhook_deliveries
 WHERE connection_id = ? AND id_kind = ? AND message_id = ?;
 
 -- name: GetWebhookDeliveryByHash :one
-SELECT id, subject, project_path, project_id, unmatched, body_bytes FROM webhook_deliveries
+SELECT id, subject, project_path, project_id, confidential, unmatched, body_bytes FROM webhook_deliveries
 WHERE connection_id = sqlc.arg(connection_id) AND body_hash = sqlc.arg(body_hash) AND received_at > sqlc.arg(since)
 ORDER BY received_at DESC LIMIT 1;
 
@@ -207,7 +209,7 @@ UPDATE webhook_deliveries SET unmatched = 0 WHERE id = ?;
 
 -- Disabled subscriptions too: like a durable consumer, they find what arrived meanwhile when they are enabled again.
 -- name: ListWebhookSubscriptions :many
-SELECT s.id, s.space_id, s.effective_subject FROM event_subscriptions s JOIN spaces p ON p.id = s.space_id
+SELECT s.id, s.space_id, s.effective_subject, s.include_confidential FROM event_subscriptions s JOIN spaces p ON p.id = s.space_id
 WHERE s.connection_id = ? AND p.state <> 'archived' ORDER BY s.id;
 
 -- Of a source's subscriptions, those with something to expire: over their budget, or waiting since before the cutoff. One
@@ -271,10 +273,15 @@ SELECT d.id, d.subject, d.event, d.action, d.received_at, d.body, t.attempts
 FROM webhook_delivery_targets t JOIN webhook_deliveries d ON d.id = t.delivery_id
 WHERE t.delivery_id = ? AND t.subscription_id = ? AND t.state = 'waiting';
 
--- Also one that expired while it was being handled: it was delivered, so a repeat must not queue it again.
+-- name: GetWebhookTargetState :one
+SELECT state FROM webhook_delivery_targets WHERE delivery_id = ? AND subscription_id = ?;
+
+-- Also one that expired while it was being handled: it was delivered, so a repeat must not queue it again. Not one whose
+-- quarantine entry a limit has dropped meanwhile: nothing was made of it.
 -- name: FinishWebhookTarget :execrows
 UPDATE webhook_delivery_targets SET state = 'done', finished_at = sqlc.arg(now), next_attempt_at = NULL, detail = ''
-WHERE delivery_id = sqlc.arg(delivery_id) AND subscription_id = sqlc.arg(subscription_id) AND state <> 'done';
+WHERE delivery_id = sqlc.arg(delivery_id) AND subscription_id = sqlc.arg(subscription_id) AND state <> 'done'
+  AND detail <> 'quarantine_limit';
 
 -- name: RetryWebhookTarget :execrows
 UPDATE webhook_delivery_targets SET attempts = attempts + 1, next_attempt_at = sqlc.arg(next_attempt_at)
@@ -296,3 +303,45 @@ SELECT delivery_id, body_bytes FROM webhook_delivery_targets WHERE subscription_
 
 -- name: ListArchivedSpaceIDs :many
 SELECT id FROM spaces WHERE state = 'archived' ORDER BY id;
+
+-- The API's reads (GL-T6). The sources a space has a grant on.
+-- name: ListWebhookGrantedSourceIDs :many
+SELECT DISTINCT connection_id FROM webhook_grants WHERE space_id = ? ORDER BY connection_id;
+
+-- A source's newest messages, without their bodies, and what became of their targets. confidential_too is 1 only for the
+-- installation administrators: a space's list leaves confidential events out before the limit, so that a short page does
+-- not tell of them.
+-- name: ListWebhookDeliveries :many
+SELECT d.id, d.received_at, d.event, d.action, d.project_path, d.project_id, d.confidential, d.unmatched,
+  (SELECT count(*) FROM webhook_delivery_targets t WHERE t.delivery_id = d.id AND t.state = 'waiting') AS waiting,
+  (SELECT count(*) FROM webhook_delivery_targets t WHERE t.delivery_id = d.id AND t.state = 'done') AS done,
+  (SELECT count(*) FROM webhook_delivery_targets t WHERE t.delivery_id = d.id AND t.state = 'expired') AS expired
+FROM webhook_deliveries d WHERE d.connection_id = sqlc.arg(connection_id)
+  AND (d.confidential = 0 OR CAST(sqlc.arg(confidential_too) AS INTEGER) = 1)
+ORDER BY d.received_at DESC LIMIT sqlc.arg(batch);
+
+-- Those no grant covered. unmatched = 1 is written out, or SQLite cannot use the partial index.
+-- name: ListUnmatchedWebhookDeliveries :many
+SELECT d.id, d.received_at, d.event, d.action, d.project_path, d.project_id, d.confidential
+FROM webhook_deliveries d WHERE d.connection_id = sqlc.arg(connection_id) AND d.unmatched = 1
+ORDER BY d.received_at DESC LIMIT sqlc.arg(batch);
+
+-- A subscription that does not include confidential events counts none of them, also those it held while it did.
+-- name: CountExpiredWebhookTargets :one
+SELECT count(*) AS expired, CAST(coalesce(max(t.finished_at), 0) AS INTEGER) AS last_expired_at
+FROM webhook_delivery_targets t JOIN webhook_deliveries d ON d.id = t.delivery_id
+WHERE t.subscription_id = sqlc.arg(subscription_id) AND t.state = 'expired'
+  AND (d.confidential = 0 OR CAST(sqlc.arg(confidential_too) AS INTEGER) = 1);
+
+-- name: CountWaitingConfidentialWebhookTargets :one
+SELECT count(*) FROM webhook_delivery_targets t JOIN webhook_deliveries d ON d.id = t.delivery_id
+WHERE t.subscription_id = ? AND t.state = 'waiting' AND d.confidential = 1;
+
+-- name: SetSubscriptionIncludeConfidential :exec
+UPDATE event_subscriptions SET include_confidential = ? WHERE id = ?;
+
+-- A webhook event that is delivered closes what an earlier attempt left open in quarantine, such as when a stop fell
+-- between the two.
+-- name: ResolveDeliveredWebhookQuarantine :execrows
+UPDATE event_quarantine SET status = 'reprocessed', resolved_at = sqlc.arg(now), resolved_by = 'system'
+WHERE subscription_id = sqlc.arg(subscription_id) AND event_id = sqlc.arg(event_id) AND status = 'open';

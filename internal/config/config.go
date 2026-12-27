@@ -85,7 +85,7 @@ type WebhooksConfig struct {
 	// whose public_url is not reachable from there. https only, a lower-case host, no credentials, query or fragment.
 	// Empty: public_url. Only webhook sources use it. A path prefix is for the reverse proxy: it must strip the prefix
 	// before forwarding, because central serves only /webhooks/gitlab/<id>. The host must differ from
-	// telegram.miniapp_host, which answers 404 to webhooks. Nothing creates a webhook source yet.
+	// telegram.miniapp_host, which answers 404 to webhooks. Webhook sources are created through the API and the CLI.
 	PublicBaseURL string `yaml:"public_base_url"`
 }
 

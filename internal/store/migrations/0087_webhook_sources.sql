@@ -1,5 +1,5 @@
--- 0087_webhook_sources: what the webhook sources of 0086 need besides their connection (ADR-0129, planned: no service or
--- endpoint uses these tables yet). An ordinary migration: goose commits it together with its version row.
+-- 0087_webhook_sources: what the webhook sources of 0086 need besides their connection (ADR-0129).
+-- An ordinary migration: goose commits it together with its version row.
 --
 -- webhook_sources             what only a webhook source has: its endpoint, authentication mode and sealed secrets.
 -- webhook_grants              the projects and groups of an installation source that a space may see. No row, no event.
@@ -7,7 +7,7 @@
 -- webhook_delivery_targets    one row per message and subscription: each subscription has its own position and retries.
 -- webhook_backlogs            running totals of the waiting targets, for the budgets.
 -- event_subscriptions.include_confidential
---                             off for every existing subscription; ingestion is to enforce it (decision 8).
+--                             off for every existing subscription; ingestion enforces it (decision 8).
 
 -- +goose Up
 CREATE TABLE webhook_sources (
@@ -26,6 +26,8 @@ CREATE TABLE webhook_sources (
   -- JSON lists; empty: no restriction.
   allowed_projects_json  TEXT NOT NULL DEFAULT '[]',
   allowed_addresses_json TEXT NOT NULL DEFAULT '[]',
+  -- Why SpaceMan itself disabled the source, such as a restore; empty: it did not. Enabling the source clears it.
+  disabled_reason        TEXT NOT NULL DEFAULT '',
   -- The last verified event; NULL while the source waits for its first one.
   last_event_at          INTEGER,
   -- The size of the stored bodies of its messages, kept by the triggers below: the total over all sources has a limit.

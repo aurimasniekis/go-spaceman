@@ -1,6 +1,6 @@
 # Contract: GitLab webhooks
 
-**SpaceMan's endpoint for GitLab webhooks exists, but no source can be created yet.** This file records what the design (ADR-0129, Proposed,
+**SpaceMan receives GitLab webhooks, but nothing has been tried against a live GitLab.** This file records what the design (ADR-0129, Proposed,
 security-relevant change, in `docs/DECISIONS.md`; SM-EVT-021…028 in `docs/GOAL.md`) relies on.
 
 **How this was established:**
@@ -83,6 +83,7 @@ security-relevant change, in `docs/DECISIONS.md`; SM-EVT-021…028 in `docs/GOAL
 | A push of more than 3 branches, or 3 tags, sends no webhook at all (the default of `push_event_hooks_limit`). A push lists at most its 20 newest commits (`total_commits_count` has the real number). | docs EV, LIM (2026-12-26) |
 | gitlab.com limits calls per minute per top-level group: 500 on Free, 1,600 to 13,000 on paid plans and open source; above it all webhooks of the group pause until the next minute. | docs COM (2026-12-26) |
 | Group webhooks need Premium or Ultimate. Identical group and project webhooks both fire. | docs WH (2026-12-26) |
+| The webhook form's triggers are labelled **Push events**, **Tag push events**, **Comments**, **Confidential comments**, **Work item events**, **Confidential work item events** (older versions: issues events), **Merge request events**, **Job events**, **Pipeline events**, **Deployment events** and **Releases events**. | source `app/assets/javascripts/webhooks/constants.js`, `components/push_events.vue` on `master` (2026-12-27) |
 | gitlab.com sends from `34.74.90.64/28` and `34.74.226.0/24`. | docs COM (2026-12-26) |
 | GitLab blocks webhook requests to local network addresses until an administrator allows them. | docs SEC (2026-12-26) |
 | Confidential issues (work items) and confidential comments have their own triggers; a comment on a confidential issue has `event_type` `confidential_note`. | docs EV, API (2026-12-26) |
@@ -134,21 +135,27 @@ not stored (docs EV, 2026-12-26).
 | `merge_request` | `merge_request` | `object_attributes.action`; `update` with `oldrev` is `new_commits` | `iid`, `last_commit.id`, `source_branch`, `state`, `url` |
 | `pipeline` | `pipeline` | `object_attributes.status` | `object_attributes`: `id`, `sha`, `ref`, `status`, `url` |
 | `build` | `job` | `build_status` | `build_id`, `sha`, `ref`, `build_status`; the body has no job link |
-| `deployment` | `deployment` | `status` | `deployment_id`, `short_sha`, `ref`, `status`, `deployable_url` |
+| `deployment` | `deployment` | `status` | `deployment_id`, the full SHA at the end of `commit_url` (else `short_sha`), `ref`, `status`, `deployable_url` |
 | `release` | `release` | `action` | `id`, `commit.id`, `tag`, `url` |
 
 - An action or status that is not a word of lower-case letters and `_` becomes `unknown` or is left out.
 - The actor is `approver` (a deployment approval or rejection), else `user`, else `user_id` and `user_username` (push and
   tag). The documented release body names nobody, so its login is empty.
-- `payload.is_default_branch` is added to a push: its `ref` is `refs/heads/` plus `project.default_branch`.
+- A deployment's commit ID is the end of `commit_url` when that is a full SHA starting with `short_sha`, so that it matches
+  the ID in pipeline and job events.
+- Four values are added for the templates. `payload.deleted_key` of a push that deletes a branch: `deleted:` and a hash
+  of its `ref`, because such a push has no commit to be keyed by. `payload.is_default_branch` of a push: its `ref` is `refs/heads/` plus
+  `project.default_branch`. `payload.target_title` of a comment: the title of its merge request or issue.
+  `payload.failed_jobs` of a pipeline: the names of the jobs and bridges that failed and were not allowed to (at most 20,
+  then "and N more").
 - A body without a valid `project.path_with_namespace` is counted and not delivered. A path segment and a username may
   start with a dot; `.` and `..` are refused.
 - A pipeline keeps at most 500 `builds` and 500 `bridges`; an event with more is marked as shortened.
 - References to other projects are marked in the stored body and removed per reader (`gitlab.Stored.Filter`):
   `source_pipeline` and `root_pipeline_id`, a fork's `source` and `source_project_id`, and every kept link that is not below
   the event's own project. A reference known only by ID is always removed.
-- In a pipeline event, a `merge_request` whose `target_project_id` is not the event's project ID is marked as a whole, as
-  a reference to the project in its `url`; so is one without that ID (or in an event without a project ID) whose link is
+- In a pipeline event, a `merge_request` whose `target_project_id` is not the event's project ID (one that is there and is
+  not a positive integer included) is marked as a whole, as a reference to the project in its `url`; so is one without that ID (or in an event without a project ID) whose link is
   not below the event's own project.
 
 ## Which fields say that an event is confidential

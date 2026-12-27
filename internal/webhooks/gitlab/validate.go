@@ -2,6 +2,9 @@ package gitlab
 
 import "strings"
 
+// EndpointPath is the path of the public endpoint; the hook ID follows it (internal/webhooks).
+const EndpointPath = "/webhooks/gitlab/"
+
 // The checks of what an administrator enters, so that a source and its grants accept exactly what Normalise reads from a
 // body.
 
