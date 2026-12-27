@@ -603,6 +603,55 @@ Each requirement is a single obligation. Its status lives in `docs/TRACEABILITY.
   write-only and sealed. The Bot API base URL is the one exception: a central configuration-file setting only, so the
   write-only token can't be redirected through the API.
 
+### SM-INQ — Read-only inquiries from outside (operator addition, §9; design in ADR-0130, security-relevant change)
+- SM-INQ-001 Inquiries are off by default. Only an installation administrator turns them on or changes a space's inquiry
+  settings (maximum level, review mode, repositories and public labels, limits, account, text for outsiders).
+- SM-INQ-002 A token with `inquiry:ask` and `inquiry:read_own` asks a space a question and reads and cancels its own
+  inquiries, and can do nothing else with those permissions. Another token's inquiry is not found. Creation is idempotent.
+- SM-INQ-003 An inquiry is queued, running, answered, declined, failed, expired or cancelled. A failure carries a code
+  from a fixed list, never an internal message, and a late result changes nothing once the inquiry has ended.
+- SM-INQ-004 An inquiry runs as its own run kind with exactly six tools (`inquiry_get`, `repo_list`, `repo_read`,
+  `repo_search`, `inquiry_answer`, `inquiry_decline`). Central refuses every other tool, upstream MCP tools included, by
+  the run's kind and whatever the client says. No tool writes, runs a command or reaches the network.
+- SM-INQ-005 Only the inquiry service starts that kind. The run receives no message or notice, and takeover is refused.
+- SM-INQ-006 The node launches it locked: print mode under the run's terminal with nothing piped to stdin, no built-in
+  tool, a fixed prompt without the question or the space's goals, standing instructions, role prompt or memory, a fresh
+  configuration folder without account details for every launch, a new empty working folder that names no user, space or
+  host, and an allowlist of environment variables.
+- SM-INQ-007 Version 1 runs inquiries on Claude Code only, from 2.1.317, and only on versions whose lock and log lines are
+  confirmed. Anything else is refused before launch.
+- SM-INQ-008 Only a recorded `inquiry_answer` or `inquiry_decline` after a recorded `inquiry_get` of the same run counts,
+  and text output is never an answer. Central holds it until the process has exited and SM-INQ-009 has passed.
+- SM-INQ-009 The account's organisation has no managed settings. A run counts only if its debug log positively says so.
+  After a failed or timed-out settings fetch it doesn't count and is tried once more; applied settings, unknown lines or a
+  missing log also block the account for inquiries until an installation administrator has looked.
+- SM-INQ-010 Repository content is read only from the space's allowed repositories, as Git objects at a commit pinned when
+  the inquiry starts. No filesystem path, symlink or submodule is followed, and there is no worktree.
+- SM-INQ-011 The effective disclosure level is the lower of the one asked and the space's maximum
+  (`project_summary`, `documentation`, `technical_read_only`). It limits which files can be read; secret files and agent
+  instruction files are never readable. How an answer is worded is guidance, not a guarantee.
+- SM-INQ-012 No read record, no content: central records each read before the node returns it. Evidence is only the cited,
+  recorded reads, with the repository's public label, file path, line range and commit ID, never the repository's name.
+- SM-INQ-013 Every inquiry tool result, wrapping included, is at most 40,000 characters.
+- SM-INQ-014 Likely secrets are masked before the model sees content. A scan holds every answer with a likely secret, a
+  local path, operating system details, an e-mail address or an internal host, and holds when in doubt or when it fails.
+- SM-INQ-015 By default a person reviews only held answers, at every level; a space can require review of every answer. A
+  held answer is released only by a person who is not the asker, and nothing of it is visible to the asker before that.
+- SM-INQ-016 The question is at most 4,000 characters and its context 16 KB, both given to the model as untrusted text. An
+  answer is at most 8,000 characters, has no image or HTML, and links only to hosts the space lists.
+- SM-INQ-017 Running and waiting inquiries, new inquiries per token and space, run time, total time, review time and reads
+  per inquiry are limited.
+- SM-INQ-018 Inquiries use their own account pool with a subscription an installation administrator chose. They never
+  fail over, wait parked or put a hold on an account, and their usage counts against their own allowance, so normal work's
+  holds, failover and budget are not affected.
+- SM-INQ-019 Every inquiry has a new instance and conversation, never resumed, with memory off.
+- SM-INQ-020 The text of an inquiry (question, context, answer, read records, transcript, recording, configuration folder
+  and logs) is deleted after 30 days by default. Audit and logs never hold that text.
+- SM-INQ-021 Inquiries are not turned on anywhere before the check with a real account in
+  `docs/contracts/harnesses.md`, "Locked inquiry launch", has passed for that node, account and version.
+- SM-INQ-022 The UI lists and shows a space's inquiries and lets an installation administrator set them up, with a warning
+  that answers leave the installation. Outside text is shown as plain text.
+
 ## 6. Verification obligations (SM-VER)
 
 - SM-VER-001 Automated tests cover every topic in the brief §40. Simulated and real evidence are recorded separately.
@@ -640,3 +689,4 @@ procedure, requirement traceability. No unsupported production-readiness claims.
 | 2026-11-15 | Account switching: a usage limit moves a run to another account of its pool (the same session, resumed) unless the reset is near (then the run waits); per-run usage logged per account, role and space; a launch-time headroom gate, off by default. Design in ADR-0090 (Accepted, security-relevant change; operator answers 2026-11-15). | SM-ACCT-003 (amended), SM-ACCT-007, SM-RUN-007, SM-OBS-007 |
 | 2026-11-19 | Interactive dialogs on a run's terminal: known startup dialogs are answered from a registry, unknown ones flag the run `blocked_on_dialog`, notify control and the operators and publish `run.dialog_detected`; permission, tool-approval and login dialogs are never answered. | SM-RUN-002 (amended, ADR-0102) |
 | 2026-11-20 | Operator UI batch for v0.1.16: a cross-space Usage page with account windows, an itemised Attention list, Overview with usage, and the Configuration, Integrations and Access settings as tabbed hubs (existing URLs kept). Design in ADR-0103 (Accepted). | SM-UI-008, SM-UI-009, SM-UI-010 (new); SM-UI-003 (evidence changes, ADR-0103) |
+| 2026-12-27 | Read-only inquiries: a holder of a scoped token asks a space a question and gets an answer with evidence; a locked run kind with no shell, file or network tool; only answers the scan holds are reviewed by default. Design in ADR-0130 (Accepted, security-relevant change; operator answers 2026-12-27). | SM-INQ-001…022 |

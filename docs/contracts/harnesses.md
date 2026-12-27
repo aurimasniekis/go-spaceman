@@ -363,8 +363,10 @@ It passes the lock above, and differs in three ways:
    with a tool, never passed in the prompt.
 2. Stdin is the terminal or `/dev/null`, never a pipe with content. Takeover, messages and nudges stay refused, and no
    key is sent to the terminal: Ctrl-C and Ctrl-\ end the run.
-3. A run counts as answered or declined only with both: a recorded `inquiry_get`, and after it a recorded
-   `inquiry_answer` or `inquiry_decline`. Exit status and hooks don't change that. The process exit ends the run.
+3. A run counts as answered or declined only with all of these: a recorded `inquiry_get`, after it a recorded
+   `inquiry_answer` or `inquiry_decline`, and, once the process has exited, a debug log that passes requirement 7.
+   **Until then central holds what was recorded** and releases nothing. Exit status and hooks don't change that, and text
+   output is never an answer. The process exit ends the run.
 4. Every launch gets a fresh config dir without account details, with the account given as a setup token.
 5. A new, empty working folder outside every repository and space. **Neither its path nor the config dir's says anything
    about a user, space or host.**
@@ -381,14 +383,26 @@ It passes the lock above, and differs in three ways:
    - The run keeps a `--debug-file` log in its config dir, and **counts only if that log positively says there are no
      settings**: it has `Saved empty sentinel (404 response)`, and every line that mentions `Remote settings` is that one,
      `No settings found (404)` or `Saved to …/remote-settings.json`, each as the whole message of a `[DEBUG]` line.
-     Everything else means not counted: a missing log or line, a failed or timed-out fetch (a single failed attempt too),
-     settings applied or changed, and any line not listed here. The account is then not used for inquiries until an
-     administrator has looked. This detects and does not prevent: a hook of theirs may have run by then.
-   - **Central refuses every tool outside these six for an inquiry run, whatever the client allows:** `inquiry_get`,
+     Everything else means not counted. The node reads the log after the process has exited.
+   - **A failed or timed-out fetch** (a single failed attempt too): the run doesn't count and the inquiry is tried once
+     more, in a new run. The account is **not** blocked. This is a log that doesn't count, that has at least one of the
+     failure lines below, and whose every `Remote settings` line is a failure line or one of the three above. The failure
+     lines, as seen in the logs of the probe's two failing cases on 2.1.317 and 2.1.358 (the reasons seen were
+     `http_5xx/500` and `timeout`; the test asserts only the last line of each case):
+     `Fetch attempt failed (<reason>)`, `Retry <n>/<max> after <n>ms (<reason>)`,
+     `Fetch failed (<reason>) and no cached settings` and
+     `Loading promise timed out, resolving anyway (load and fetch barriers)`.
+   - **Applied or changed settings, any line not listed here, and a log that is missing or says nothing about them:** the
+     run doesn't count, and the account is not used for inquiries until an installation administrator has looked.
+   - All of this detects and does not prevent: an organisation's hook runs as the same user, may have run by then and
+     could rewrite the log. The barrier is central's refusal below, and an account whose organisation has no managed
+     settings.
+   - **Central refuses every tool outside these six for an inquiry run, by the run's kind and whatever the client
+     allows or says:** `inquiry_get`,
      `repo_list`, `repo_read`, `repo_search`, `inquiry_answer`, `inquiry_decline`.
 8. **Every tool result, wrapping included, stays well under 50,000 characters: at most 40,000 (T6, T7).**
-9. The answer scanner holds an answer with a local path (config dir and transcript paths included), an OS or kernel
-   version, or an e-mail address.
+9. The answer scanner holds an answer with a local path (config dir and transcript paths included), operating system
+   details (platform, shell, OS or kernel version) or an e-mail address.
 10. Nothing is loaded from settings files: hooks and the allow rule go in `--settings`.
 11. Retention covers the config dir and the MCP logs under `~/.cache/claude-cli-nodejs` (T12).
 12. **Lowest accepted Claude Code version: 2.1.317**, the oldest one probed. Older versions are refused, and so is every

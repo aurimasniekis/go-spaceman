@@ -184,6 +184,28 @@ number) in TG-3a; no agent migration and no protocol change. TG-12a/b/c are in t
 | TG-13 | Group mode | SM-TG-002, SM-TG-008 | in progress: TG-13-1 (authorization core) implemented, tested (simulated); TG-13-2 (binding, ephemeral replies, topics) todo |
 | TG-14 | Docs, site, screenshots, LIMITATIONS/SECURITY, threat model; real verification (gated on deployment items and a test bot) | SM-TG-001…014 | todo |
 
+### INQ — Read-only inquiries from outside (operator answers 2026-12-27; ADR-0130)
+One pull request per WP; central migrations from 0088. INQ-3 and INQ-4 can run side by side, then INQ-5, INQ-6 and INQ-9,
+then INQ-7, then INQ-8 and INQ-10, then INQ-11 and INQ-12. INQ-4 and INQ-8 both change `internal/fleet` and don't overlap.
+The switch is not offered in a release before INQ-10 has merged, and not turned on before the gate (K-20). INQ-13 is in
+terraform-provider-spaceman.
+
+| WP | Scope | Requirements | Status |
+|---|---|---|---|
+| INQ-1 | Prove the tool lock of the launch | SM-INQ-006, SM-INQ-007, SM-INQ-009 | done: probe and contract (real CLI, fake API); nothing checked with a real account |
+| INQ-2 | ADR-0130, SM-INQ-001…022, threats T-78…T-88, TRACEABILITY rows | SM-INQ-001…022 (design) | implemented (docs) |
+| INQ-3 | Data model and inquiry service | SM-INQ-001, SM-INQ-003, SM-INQ-017 | todo |
+| INQ-4 | Run kind `inquiry`, closed by default (hard) | SM-INQ-004, SM-INQ-005 | todo |
+| INQ-5 | Locked launch on the node and the log check (hard) | SM-INQ-006, SM-INQ-007, SM-INQ-009, SM-INQ-019 | todo |
+| INQ-6 | Repository read tools, path policy and read records (hard) | SM-INQ-010…013 | todo |
+| INQ-7 | Question, answer and decline tools, scanner | SM-INQ-008, SM-INQ-012…014, SM-INQ-016 | todo |
+| INQ-8 | Scheduler, limits, account, recovery, the gate | SM-INQ-008, SM-INQ-009, SM-INQ-017, SM-INQ-018, SM-INQ-021 | todo |
+| INQ-9 | Public API and permissions | SM-INQ-001, SM-INQ-002, SM-INQ-016 | todo |
+| INQ-10 | Review by a person | SM-INQ-015 | todo |
+| INQ-11 | Web UI | SM-INQ-022 | todo |
+| INQ-12 | Retention, export, user documentation | SM-INQ-020 | todo |
+| INQ-13 | Terraform provider: inquiry settings (optional) | SM-INQ-001 | todo |
+
 ## 2. Phase checklist (run at the start and end of each WP)
 
 1. Reread the relevant GOAL.md requirements and the contracts each one touches.
@@ -522,6 +544,7 @@ number) in TG-3a; no agent migration and no protocol change. TG-12a/b/c are in t
 | 2026-12-25 | ADR-0037 amendment | A relocation names a Git repository nested inside a repository or worktree and blocks on it; an export refuses it instead of recording a commit pointer. So does anything else at the folder of a worktree Git still lists. The report and dialog name what is not checked. No migration; one new report field. | branch `fix/relocation-nested-repo` | `internal/agent` `TestRelocationRefusesNestedRepositories`, `TestRelocationRefusesTakenWorktreeFolder`, `TestNestedWayOutMove`, `TestNestedWayOutWithoutCommand`, `internal/fleet` `TestCheckIssuesNamesNestedRepositories`; CI on the PR |
 | 2026-12-26 | ADR-0056 amendment | A control that ended in its first turn is resumed by the supervisor's restart, the watchdog's and auto-start; a failed resume, or a second one without a finished turn, is followed by one fresh start outside the restart budget; an end that says nothing about the conversation is resumed again. The prompt says which. Central only; no migration, no protocol change. | branch `fix/supervisor-resume` | `internal/control` `TestControlContinuesConversation`, `TestControlFreshRetryOutsideBudget`, `TestControlRestartOnAnotherNode`, `TestControlSweepBoundsResumes`, `TestControlFreshPromptHasOneNote`; `internal/app` `TestControlFirstTurnCrashResumesThenStartsFresh`; CI on the PR |
 | 2026-12-26 | ADR-0126 amendment | An ended instance's folder that only a scheduled dream still holds is reduced to its transcripts (`.jsonl` under `claude/projects`, in place); the rest is deleted, and the whole folder once the dream has read them. Same checks, lock, pace and cap as a full deletion; folders reduced before are skipped cheaply. Node agent only; no migration, no protocol or configuration change. Simulated evidence only | `feat/prune-reduce-dream-held` (into `main`) | `internal/agent` `TestInstancePruneReduce*`, `TestInstancePruneNodeKeeps`, `TestLaunchIntoReducedFolder` |
+| 2026-12-27 | INQ-1, INQ-2 | Inquiries: the tool lock probed, then ADR-0130 (security-relevant), SM-INQ-001…022, threats T-78…T-88, K-20, and the contract corrected on when an answer counts and what a failed settings fetch does. Documents only after the probe. | `e1ac7faa`, `e2078042`, `6071a24c` (probe) | `make traceability`; probe: `TestRealClaudeInquiryToolLock` |
 
 ## 4. Process deviations
 
