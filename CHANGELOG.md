@@ -51,6 +51,14 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   connections and subscriptions stay as they are. Central migrates at its
   first start and writes the usual snapshot before.
 
+### Fixed
+
+- **A node that vanished is no longer listed as connected.** When a node's host lost power or its network without closing
+  the connection, central kept the node connected until TCP keepalive or a proxy ended it. Central now closes a
+  connection from which nothing has arrived for six heartbeat intervals, and never less than 90 seconds
+  (`nodes.heartbeat_interval`; see "When a node goes silent" in the nodes guide). Central only; node agents need no
+  upgrade, and there is no migration.
+
 ## [0.1.33] - 2026-12-27
 
 This release keeps control's conversation when it ends in its first turn, stops a relocation that would leave a nested Git

@@ -75,6 +75,18 @@ renews it with every heartbeat (`nodes.heartbeat_interval`) for `nodes.lease_ttl
 generation; central fences off anything from an older generation and stops runs it does not recognise. Archiving a space
 revokes its lease.
 
+## When a node goes silent
+
+A node whose host vanishes without closing its connection (power loss, a cut network) just stops sending. Central closes
+a connection from which nothing has arrived for six `nodes.heartbeat_interval`s, and never less than 90 seconds: with
+the default interval the node is no longer listed as connected within about 95 seconds of the last data. It then counts
+as any disconnect: its runs show as **unknown**, and `fleet.node.disconnected` follows after
+`nodes.offline_event_grace`.
+
+Any data counts, not only whole heartbeats, so a node in the middle of a large transfer over a slow link stays connected.
+A node that was only unreachable, such as a suspended laptop, reconnects as after any lost connection. Node agents of
+every release send heartbeats at the interval central gives them, so none needs an upgrade.
+
 ## When central is unreachable
 
 ```mermaid
