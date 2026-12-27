@@ -270,6 +270,7 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 	}
 	c.Changes = changefeed.New(c.Bus)
 	c.Limits = limits.New(st, c.Audit, c.Changes, cfg.LimitValues(), o.Clock, obs.Component(log, "limits"))
+	c.Limits.Metrics = m
 	// The first start after a restore pauses every space and renews execution authority before anything else runs.
 	if c.Restored, err = backup.ApplyPendingRestore(ctx, st, c.Audit, c.Changes); err != nil {
 		_ = st.Close()

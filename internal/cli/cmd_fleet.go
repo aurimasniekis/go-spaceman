@@ -66,6 +66,21 @@ func (a *App) nodeCmd() *cobra.Command {
 			}}),
 		a.cmd(opts{use: "clear-capacity", short: "Remove a node's capacity override: the agent's own setting applies again", op: "set-node-capacity",
 			get: "get-node", args: []arg{{"node", aNode}}, static: map[string]any{"capacity_override": nil}}),
+		a.cmd(opts{use: "slots", short: "A node's worker slots: in use, held, reserved and free, and the spaces that have or wait for them",
+			op: "get-node-slots", args: []arg{{"node", aNode}}, view: slotsView()}),
+		a.cmd(opts{use: "reserve-slots <node> <space> <slots>", short: "Keep worker slots of a node for a space (0 removes the reservation)",
+			op: "set-node-slot-reservation", get: "get-node-slots", args: []arg{{"node", aNode}, {"space", aSpace}}, bodyArgs: []string{"reserved_slots"},
+			view: slotsView(),
+			long: "Unused reserved slots stay empty for the space, also while it has no work. Running runs are not stopped. The node's reservations\n" +
+				"can't be raised above its capacity.",
+			prepare: func(_ context.Context, _ *cobra.Command, _ *call, body map[string]any) error {
+				n, err := strconv.Atoi(fmt.Sprint(body["reserved_slots"]))
+				if err != nil || n < 0 || n > maxNodeCapacity {
+					return usageErrorf("slots must be a whole number from 0 to %d", maxNodeCapacity)
+				}
+				body["reserved_slots"] = n
+				return nil
+			}}),
 		state("disable", "disabled", "Disable a node (no new runs; its lease stays)", ""),
 		state("enable", "active", "Enable a disabled node", ""),
 		a.cmd(opts{use: "drain", short: "Empty a node: no new runs, and its live runs go on (wait), are parked (park) or are stopped (stop)", op: "drain-node",
@@ -153,6 +168,48 @@ func (a *App) spaceCmd() *cobra.Command {
 				example: "spaceman space export download --space payments --out payments-export.zip"}),
 		),
 	)
+}
+
+// slotsView shows a node's counts, then one line per space that has, reserves or waits for slots.
+func slotsView() view {
+	return view{first: []string{"capacity", "used", "moving", "held", "reserved", "free"}, omit: []string{"spaces"}, after: writeSlotSpaces}
+}
+
+func writeSlotSpaces(w io.Writer, obj map[string]any) {
+	spaces, _ := obj["spaces"].([]any)
+	if len(spaces) == 0 {
+		return
+	}
+	fmt.Fprintln(w, "\nSpaces:")
+	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "  SPACE\tIN USE\tRESERVED\tPLACE")
+	for _, it := range spaces {
+		m, _ := it.(map[string]any)
+		reserved := cell(m["reserved_slots"])
+		if reserved != "0" && m["reservation_counts"] != true {
+			reserved += " (does not count)"
+		}
+		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", cell(m["slug"]), cell(m["in_use"]), reserved, slotPlace(m))
+	}
+	_ = tw.Flush()
+}
+
+// slotPlace says where a space stands: a slot held for it, or since when it waits and behind how many spaces.
+func slotPlace(m map[string]any) string {
+	switch {
+	case m["hold_until"] != nil:
+		return "slot held until " + cell(m["hold_until"])
+	case m["waiting_since"] != nil:
+		place := "waiting since " + cell(m["waiting_since"]) + ", " + cell(m["spaces_ahead"]) + " ahead"
+		switch m["reserved_for_others"] {
+		case "all":
+			place += ", all slots reserved for others"
+		case "free":
+			place += ", free slots reserved for others"
+		}
+		return place
+	}
+	return "-"
 }
 
 // relocTerminal are the states a relocation stops in (until an operator acts).

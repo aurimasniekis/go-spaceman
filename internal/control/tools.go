@@ -118,7 +118,9 @@ func Tools(fl *fleet.Service, q *queue.Service, roles RoleLister) func(r *agentt
 			})
 		agenttools.Add(r, "spaceman_worker_launch", "Start a worker run for a ready, eligible task (control only). The task becomes running and is assigned to the "+
 			"worker; with repo set, the worker gets its own git worktree so writers never share a working tree. The worker reports with "+
-			"spaceman_task_set_status (review); you decide when the task is done. Returns the run_id, task_id, role and the task's new status (view full: the whole task).", ctrl, false,
+			"spaceman_task_set_status (review); you decide when the task is done. Returns the run_id, task_id, role and the task's new status (view full: the whole task). "+
+			"On a full node a refused launch records your space's place: don't ask again, SpaceMan messages you when a slot is held for you. Each further "+
+			"worker needs its own launch, and stopping one of your own gives no right to its slot.", ctrl, false,
 			func(ctx context.Context, p *fleet.RunPrincipal, in launchIn) (any, error) {
 				return launchWorker(ctx, fl, q, p, in)
 			})
@@ -188,22 +190,32 @@ func launchWorker(ctx context.Context, fl *fleet.Service, q *queue.Service, p *f
 		_, _ = fl.StopRun(ctx, actor(p), run.ID, "kill", "its task could not be started: "+err.Error())
 		return nil, err
 	}
+	var out map[string]any
 	switch {
 	case in.View == agenttools.ViewFull && len(in.Fields) == 0:
-		return map[string]any{"run_id": run.ID, "task": started}, nil
+		out = map[string]any{"run_id": run.ID, "task": started}
 	case len(in.Fields) > 0:
 		ack, err := agenttools.Ack(in.Select, nil, started)
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"run_id": run.ID, "task": ack}, nil
+		out = map[string]any{"run_id": run.ID, "task": ack}
+	default:
+		out = map[string]any{"run_id": run.ID, "task_id": started.ID, "role": in.Role, "task_status": started.Status, "task_version": started.Version}
+		if workspace != "" {
+			out["workspace"] = workspace
+		}
 	}
-	out := map[string]any{"run_id": run.ID, "task_id": started.ID, "role": in.Role, "task_status": started.Status, "task_version": started.Version}
-	if workspace != "" {
-		out["workspace"] = workspace
+	// The worker runs either way: a read that fails only leaves the note out.
+	if others, err := fl.OthersWaitForSlot(ctx, p.SpaceID); err == nil && others {
+		out["note"] = othersWaitNote
 	}
 	return out, nil
 }
+
+// othersWaitNote tells control, with a launch that started, that its place is not kept for more work (ADR-0131).
+const othersWaitNote = "Other spaces wait for a slot on this node. If you have more ready tasks, launch the next one now; if it is refused, " +
+	"your new place is recorded."
 
 // workerPrompt is the worker's first instruction: the task as written (operator or control content), then how to
 // report. It never grants anything; the worker's tools are fixed by its kind.

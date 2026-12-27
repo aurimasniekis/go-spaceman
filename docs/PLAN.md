@@ -224,7 +224,7 @@ it is fixed at 30 days, and text removal does not wait for a restore to be ackno
 | INQ-13 | Terraform provider: inquiry settings (optional) | SM-INQ-001 | todo |
 
 ### FS — Fair sharing of a node's worker slots (operator decision 2026-12-27; ADR-0131, Accepted)
-Two pull requests, one after the other. FS-1 is the risky core and nothing else.
+Built. Two pull requests, one after the other. FS-1 is the risky core and nothing else.
 FS-2 is everything people and agents read or set. Without FS-2 no reservation can be made, and agents aren't told how to use
 their place, so both go into the same release.
 
@@ -232,7 +232,7 @@ their place, so both go into the same release.
 |---|---|---|---|---|
 | FS-0 | ADR-0131, SM-LIMIT-004…012, TRACEABILITY rows | SM-LIMIT-004…012 (design) | hard | done |
 | FS-1 | The core: the migration; the deal as a pure function (order, holds, moves, reservations) with the ADR's table as its test; `Admit` and `LaunchRun` with the refusal that commits; the `node_slots` job; the messages for a hold, a missed turn and an expired request; parked runs (`node_full`); restart and restore | SM-LIMIT-004…006, SM-LIMIT-007 (the rule), SM-LIMIT-008, SM-LIMIT-010, SM-LIMIT-012 | hard | implemented |
-| FS-2 | *Texts and signals:* the refusal's full text, the launch result while others wait, the tool description, the watchdog's `NodeFree` per space, metrics, the web text for `node_full`, the guides. *Reservations and pages:* the two operations, the space's `node_slots`, CLI, the Nodes and Limits pages, generated references, operator guide | SM-LIMIT-007 (setting), SM-LIMIT-009, SM-LIMIT-011 | standard | todo |
+| FS-2 | *Texts and signals:* the refusal's full text, the launch result while others wait, the tool description, the watchdog's `NodeFree` per space, metrics, the web text for `node_full`, the guides. *Reservations and pages:* the two operations, the space's `node_slots`, CLI, the Nodes and Limits pages, generated references, operator guide | SM-LIMIT-007 (setting), SM-LIMIT-009, SM-LIMIT-011 | standard | implemented |
 
 Follow-ups of the design review, for whoever takes the work package:
 
@@ -623,6 +623,7 @@ Follow-ups of the design review, for whoever takes the work package:
 | 2026-12-27 | Relocation and worktree follow-ups | A relocation names, exports or blocks on what it left behind silently; a refused worktree names its cause; the node agent removes a left KB check at start; LFS endpoint and idle-check nits. Not done: looking into checked out submodules, and an action that discards a kept worktree entry. Migrations 0097 (what was asked before a delete, source state kept) and 0098 (where a space was last before a restore), journal migration 0016. A restore ends the relocations in progress. A discard removes only what its relocation prepared, a release works on a folder in place only when the node can prove that it is the old copy, a step runs again after its node restarted, and ADR-0037 has the table of steps. | branch `fix/repos-and-relocation` (#670) | `internal/agent` `leftbehind_test.go`, `worktree_blockers_test.go`, `TestWorktreeIdleFailsClosed`; `internal/fleet` `TestCheckIssuesLeftBehind`, `TestOldAgentNote`, `TestRelocationStepTable`, `TestReleaseNotSentAgainAfterSpaceCameBack`; `internal/app` `TestEarlierReleaseSparesSpaceThatCameBack`; CI on the PR |
 | 2026-12-27 | FS-0 | Fair sharing of a node's worker slots: ADR-0131 (Proposed), SM-LIMIT-004…012 and the split into FS-1 and FS-2. Reworked after the design review: one miss ends a request, free slots are dealt in order, a table of worked examples. Documents only. | branch `docs/fair-node-slots` | `make traceability` |
 | 2026-12-27 | FS-1 | The core of fair slot sharing (ADR-0131, Accepted, with the seven points of its second review): the deal as one pure function that a launch and the `node_slots` job both ask, slot requests with a hold of five minutes, moves that keep their slot, parked runs with the reason `node_full`. Migration 0096. Nothing changes while no node is full. | branch `feat/fair-node-slots` | `internal/limits` `TestDealSlots*`, `TestSlot*`; `internal/fleet` `TestNodeFullWaitKeepsItsPlace`; `internal/app` `TestNodeSlots*` |
+| 2026-12-27 | FS-2 | Texts, metrics and the watchdog's free slots per space; reservations (API, CLI, Nodes and Limits pages); migration 0099 (partial index); guides. After review: the restarting-run refusal, the CLI's table of spaces, reservations that keep a space out are named, paused spaces count in the sum, a view reads who fits once. | branch `feat/fair-node-slots-ui` | `internal/limits` `TestSlot*`; `internal/cli` `TestNodeSlotsTable`; `web` `NodeSlots.test.tsx` |
 
 ## 4. Process deviations
 

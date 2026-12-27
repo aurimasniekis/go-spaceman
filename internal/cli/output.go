@@ -36,6 +36,8 @@ type view struct {
 	cols  []col
 	// first lists the fields a single object shows first (the rest follow alphabetically).
 	first []string
+	// omit lists the fields a single object leaves to after.
+	omit []string
 	// after prints extra sections below a single object (relocation issues).
 	after func(w io.Writer, obj map[string]any)
 	// empty is printed (to stderr) when a list has no items.
@@ -148,6 +150,9 @@ func writeTable(w io.Writer, items []any, cols []col) error {
 func writeObject(w io.Writer, obj map[string]any, v view) error {
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	seen := map[string]bool{}
+	for _, k := range v.omit {
+		seen[k] = true
+	}
 	order := []string{}
 	for _, k := range append(append([]string{}, v.first...), "id", "slug", "name", "title", "state", "status", "version") {
 		if _, ok := obj[k]; ok && !seen[k] {

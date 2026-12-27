@@ -37,7 +37,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   before deleting it, because central may not know that the space came back. A move
   whose node agent restarted during a step no longer hangs: central sends the step again, and an export made again
   replaces the files of the first. Migrations 0097
-  (rebuilds the table of relocations) and 0098 are forward-only: an older central refuses a database at 98. Node journal
+  (rebuilds the table of relocations) and 0098 are forward-only: an older central refuses the migrated database. Node journal
   migration 0016 is forward-only too: going back to an older agent means restoring its journal snapshot. A worktree renamed by hand is
   no longer called a folder of a repository outside the space, and a repository's own worktrees stay its own when its
   status check fails. Upgrade the central server and the node agents.
@@ -54,6 +54,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- Administrators can reserve a node's worker slots for a space (`spaceman node reserve-slots`, the Nodes page); the Nodes and Limits pages show who uses, holds and waits for slots, and new `spaceman_node_slot_*` metrics count it. A `node_full` refusal says how many spaces go before and whether other spaces' reserved slots are in the way, and the watchdog reminds control only of a slot its space can use. Migration 0099 (an index) is forward-only.
 - **Pages for read-only inquiries (ADR-0130).** A space lists its inquiries, shows a held answer with what the scan found
   for release or denial, and lets installation administrators set it up and confirm its account. A held answer's human
   action links to its page. The list of the API tells who asked to a web session only.

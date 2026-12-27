@@ -306,6 +306,8 @@ var Ops = map[string]api.TelegramClass{
 	"update-mcp-server":             api.TelegramExcluded,
 	"update-node":                   api.TelegramExcluded,
 	"set-node-capacity":             api.TelegramExcluded,
+	"get-node-slots":                api.TelegramExcluded,
+	"set-node-slot-reservation":     api.TelegramExcluded,
 	"update-schedule":               api.TelegramExcluded,
 	"update-skill":                  api.TelegramExcluded,
 	"update-space":                  api.TelegramExcluded,

@@ -1709,6 +1709,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/nodes/{node_id}/slots": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A node's worker slots: in use, held, reserved and free, and the spaces that have, reserve or wait for them
+         * @description Worker and diagnostic runs take a slot. A full node's next free slot goes to the waiting space with the fewest in use.
+         */
+        get: operations["get-node-slots"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{node_id}/slots/{space_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Reserve worker slots of a node for a space, or remove the reservation
+         * @description Unused reserved slots stay empty for the space. If-Match is the node's version. A reservation can't be raised so that the node's reservations exceed its capacity. Running runs are never stopped. Audited.
+         */
+        put: operations["set-node-slot-reservation"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/nodes/{node_id}/state": {
         parameters: {
             query?: never;
@@ -10724,6 +10764,7 @@ export interface components {
             readonly $schema?: string;
             budget: components["schemas"]["LimitsBudget"];
             limits: components["schemas"]["LimitsLimit"][];
+            node_slots?: components["schemas"]["LimitsSpaceSlots"];
             /**
              * @description What lowering the concurrent-runs limit does to running runs
              * @enum {string}
@@ -10802,6 +10843,88 @@ export interface components {
             /** @description 0 means no limit */
             zero_means_none: boolean;
         };
+        LimitsNodeSlotSpace: {
+            /**
+             * Format: date-time
+             * @description A slot is held for the space until then
+             */
+            hold_until?: string;
+            /**
+             * Format: int64
+             * @description Slots in use, those kept for its restarting runs included
+             */
+            in_use: number;
+            name: string;
+            /** @description Whether the reservation counts now: the space is active and on this node */
+            reservation_counts: boolean;
+            /**
+             * @description What other spaces' reservations keep from this waiting space: the slots free now, or all slots until a reservation changes
+             * @enum {string}
+             */
+            reserved_for_others?: "free" | "all";
+            /** Format: int64 */
+            reserved_slots: number;
+            slug: string;
+            space_id: string;
+            /**
+             * Format: int64
+             * @description Waiting spaces that go before this one
+             */
+            spaces_ahead?: number;
+            /** Format: date-time */
+            waiting_since?: string;
+        };
+        LimitsNodeSlots: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/LimitsNodeSlots.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description Effective capacity; 0: not known, so nothing is shared
+             */
+            capacity: number;
+            /**
+             * Format: int64
+             * @description Slots the next launch can take
+             */
+            free: number;
+            /**
+             * Format: int64
+             * @description Slots held for a space whose turn it is
+             */
+            held: number;
+            /**
+             * Format: int64
+             * @description Slots kept for runs SpaceMan is restarting or moving
+             */
+            moving: number;
+            node_id: string;
+            /**
+             * Format: int64
+             * @description Unused reserved slots, which stay empty
+             */
+            reserved: number;
+            /**
+             * Format: int64
+             * @description Sum of the reservations that count now
+             */
+            reserved_total: number;
+            /** @description Spaces with slots in use, a reservation or a request */
+            spaces: components["schemas"]["LimitsNodeSlotSpace"][];
+            /**
+             * Format: int64
+             * @description Live worker and diagnostic runs
+             */
+            used: number;
+            /**
+             * Format: int64
+             * @description The node's version, the If-Match of a change to a reservation
+             */
+            version: number;
+        };
         LimitsRelated: {
             /** @description Where it is configured */
             edit_at: string;
@@ -10809,6 +10932,32 @@ export interface components {
             label: string;
             source: string;
             value: string;
+        };
+        LimitsSpaceSlots: {
+            /** Format: date-time */
+            hold_until?: string;
+            /**
+             * Format: int64
+             * @description The node's slots this space has in use
+             */
+            in_use: number;
+            /**
+             * Format: int64
+             * @description Slots reserved for this space on its node
+             */
+            reserved: number;
+            /**
+             * @description What other spaces' reservations keep from this waiting space: the slots free now, or all slots until a reservation changes
+             * @enum {string}
+             */
+            reserved_for_others?: "free" | "all";
+            /**
+             * Format: int64
+             * @description Waiting spaces that go before this one
+             */
+            spaces_ahead?: number;
+            /** Format: date-time */
+            waiting_since?: string;
         };
         Link: {
             /**
@@ -13575,6 +13724,19 @@ export interface components {
             readonly $schema?: string;
             /** Format: int64 */
             capacity_override: number | null;
+        };
+        "Set-node-slot-reservationRequest": {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/Set-node-slot-reservationRequest.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description 0 removes the reservation
+             */
+            reserved_slots: number;
         };
         "Set-node-stateRequest": {
             /**
@@ -19220,6 +19382,78 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FleetNodeEnrollment"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-node-slots": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                node_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LimitsNodeSlots"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "set-node-slot-reservation": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The resource version this update was based on, as "<version>" (required) */
+                "If-Match"?: string;
+            };
+            path: {
+                node_id: string;
+                space_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Set-node-slot-reservationRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LimitsNodeSlots"];
                 };
             };
             /** @description Error */

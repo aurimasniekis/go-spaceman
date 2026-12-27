@@ -18,17 +18,26 @@ var LimitRules = map[string]Rule{
 	"list-limit-definitions": FilteredRead(),
 	"get-space-limits":       InSpace(authz.SpaceConfigRead),
 	"set-space-limits":       InSpace(authz.SpaceConfigWrite),
-	"list-schedules":         InSpace(authz.SpaceConfigRead),
-	"get-schedule":           InSpace(authz.SpaceConfigRead),
-	"create-schedule":        InSpace(authz.SpaceConfigWrite),
-	"update-schedule":        InSpace(authz.SpaceConfigWrite),
-	"delete-schedule":        InSpace(authz.SpaceConfigWrite),
-	"preview-schedule":       InSpace(authz.SpaceConfigRead),
+	// Every space of a node is named in its view, so both are installation-wide (ADR-0131); setting a reservation is for
+	// administrators, like the capacity.
+	"get-node-slots":            Global(authz.NodeRead),
+	"set-node-slot-reservation": Global(authz.NodeWrite),
+	"list-schedules":            InSpace(authz.SpaceConfigRead),
+	"get-schedule":              InSpace(authz.SpaceConfigRead),
+	"create-schedule":           InSpace(authz.SpaceConfigWrite),
+	"update-schedule":           InSpace(authz.SpaceConfigWrite),
+	"delete-schedule":           InSpace(authz.SpaceConfigWrite),
+	"preview-schedule":          InSpace(authz.SpaceConfigRead),
 }
 
 type limitsOut struct {
 	ETag string `header:"ETag"`
 	Body *limits.Effective
+}
+
+type nodeSlotsOut struct {
+	ETag string `header:"ETag"`
+	Body *limits.NodeSlots
 }
 
 // SchedulePath identifies a schedule of a space.
@@ -112,6 +121,40 @@ func RegisterLimits(svc *limits.Service, sched *schedule.Service) func(api huma.
 					return nil, d.fail(ctx, "limits.set", err)
 				}
 				return &limitsOut{ETag: ETag(e.Version), Body: e}, nil
+			})
+
+		ntags := []string{"nodes"}
+		huma.Register(api, huma.Operation{OperationID: "get-node-slots", Method: http.MethodGet, Path: "/nodes/{node_id}/slots",
+			Summary:     "A node's worker slots: in use, held, reserved and free, and the spaces that have, reserve or wait for them",
+			Description: "Worker and diagnostic runs take a slot. A full node's next free slot goes to the waiting space with the fewest in use.", Tags: ntags},
+			func(ctx context.Context, in *NodePath) (*nodeSlotsOut, error) {
+				s, err := svc.NodeSlots(ctx, in.NodeID)
+				if err != nil {
+					return nil, d.fail(ctx, "nodes.slots", err)
+				}
+				return &nodeSlotsOut{ETag: ETag(s.Version), Body: s}, nil
+			})
+		huma.Register(api, huma.Operation{OperationID: "set-node-slot-reservation", Method: http.MethodPut, Path: "/nodes/{node_id}/slots/{space_id}",
+			Summary: "Reserve worker slots of a node for a space, or remove the reservation",
+			Description: "Unused reserved slots stay empty for the space. If-Match is the node's version. A reservation can't be raised so that the node's " +
+				"reservations exceed its capacity. Running runs are never stopped. Audited.", Tags: ntags},
+			func(ctx context.Context, in *struct {
+				NodePath
+				SpaceID string `path:"space_id" pattern:"^spc_[0-9a-z]{26}$"`
+				IfMatch
+				Body struct {
+					ReservedSlots int64 `json:"reserved_slots" minimum:"0" maximum:"256" doc:"0 removes the reservation"`
+				}
+			}) (*nodeSlotsOut, error) {
+				v, err := in.Version()
+				if err != nil {
+					return nil, d.fail(ctx, "nodes.reserve_slots", err)
+				}
+				s, err := svc.SetReservation(ctx, Actor(ctx), in.NodeID, in.SpaceID, v, in.Body.ReservedSlots)
+				if err != nil {
+					return nil, d.fail(ctx, "nodes.reserve_slots", err)
+				}
+				return &nodeSlotsOut{ETag: ETag(s.Version), Body: s}, nil
 			})
 
 		stags := []string{"schedules"}

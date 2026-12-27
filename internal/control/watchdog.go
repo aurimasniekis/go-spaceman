@@ -134,7 +134,7 @@ type observation struct {
 	Runs       []*fleet.Run    // the space's recent runs, live ones always included
 	MaxRuns    int64           // the space's max_concurrent_runs
 	NodeCapped bool            // the space's node has a capacity, shared by every space on it
-	NodeFree   int64           // worker and diagnostic runs the node still takes (with NodeCapped)
+	NodeFree   int64           // worker and diagnostic runs the space could start on it now (with NodeCapped)
 	Held       map[string]bool // roles (of eligible ready tasks) no account would launch now: every one is limited
 	// WhileWorking: the space's notice_while_working is on, so a Claude Code control in the middle of a turn takes the
 	// nudge as a queued message (ADR-0110).
@@ -954,7 +954,7 @@ func (w *Watchdog) read(ctx context.Context, spaceID string) (observation, error
 	}
 	o.MaxRuns = w.limit(ctx, spaceID, limits.ConcurrentRuns)
 	if w.sv.NodeFree != nil && sp.NodeID != "" {
-		if o.NodeFree, o.NodeCapped, err = w.sv.NodeFree(ctx, sp.NodeID); err != nil {
+		if o.NodeFree, o.NodeCapped, err = w.sv.NodeFree(ctx, spaceID, sp.NodeID); err != nil {
 			return o, err
 		}
 	}

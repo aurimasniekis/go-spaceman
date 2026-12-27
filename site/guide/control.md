@@ -91,6 +91,27 @@ pull request is merged, SpaceMan messages control with the result. Control's idl
 it again with its session resumed. Control's waits are listed with `spaceman_waits_list` (the whole space's, or one
 run's) and dropped with `spaceman_wait_cancel`.
 
+## Waiting for a slot on a full node
+
+The spaces of a full node get its worker slots [in turn](/operators/nodes#sharing-a-full-node), so control does not have
+to watch for one.
+
+- **Refused.** A launch that finds no slot for the space is refused with `node_full`. The space's place is recorded, once:
+  the refusal says since when, how many spaces go before, and whether other spaces' reserved slots are in the way.
+  Control should not ask again or wait in a loop. It goes on with other work or ends its turn.
+- **Held.** When it is the space's turn, control gets the message "A worker slot is held for this space", with the time
+  the hold ends, five minutes later. It launches the worker it wants with `spaceman_worker_launch`, which may be another
+  task than the one refused. A stopped control is started by the message like by any other, while
+  [control auto-start](#starting-and-stopping-on-its-own) is on.
+- **More work.** A hold is for one launch. With more ready tasks, control launches the next one right away: if that is
+  refused, the space has a new place. A launch that starts while other spaces wait says so.
+- **Missed or expired.** A hold that is not used goes to the next space, and a place for which no slot came free in 24
+  hours ends. Control is told in both cases and launches again if it still has work.
+- **Own workers.** Stopping a worker gives no right to its slot: it goes to whoever's turn it is.
+
+While it is parked or waiting at its usage limit, control gets no hold: the space keeps its place and is passed over. A
+parked worker that was refused a slot waits the same way, and SpaceMan resumes it when a slot is held for it.
+
 ## Starting and stopping on its own
 
 You do not have to keep control running. When work waits for control and no control run is live, SpaceMan **starts
@@ -129,7 +150,7 @@ review whose worker finished, a run that ended, or free worker slots while tasks
 this and reminds control.
 
 A worker slot is free only when both the space (`max_concurrent_runs`) and its node have room: the node's [capacity](/operators/nodes#node-capacity)
-is shared by every space on the node. While the node is full, ready tasks do not remind control; when nothing else
+is shared by every space on the node, and a slot held or reserved for another space is not room for this one ([sharing a full node](#waiting-for-a-slot-on-a-full-node)). While the node is full, ready tasks do not remind control; when nothing else
 waits, the watchdog's state says `node_full`. It looks again every minute, so control is reminded soon after room
 appears. A node that is [being drained](/operators/nodes#draining-a-node) counts as full, and the watchdog does not restart a
 control on it. When only ready tasks wait and control has finished no turn since its last reminder, a full node does not
