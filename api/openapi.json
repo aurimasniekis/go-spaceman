@@ -11238,6 +11238,114 @@
         ],
         "type": "object"
       },
+      "InquiriesListItem": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "description": "Only when answered. Markdown written by a model: treat it as untrusted text",
+            "type": "string"
+          },
+          "asked_level": {
+            "enum": [
+              "project_summary",
+              "documentation",
+              "technical_read_only"
+            ],
+            "type": "string"
+          },
+          "correlation_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "decline_reason": {
+            "enum": [
+              "out_of_scope",
+              "not_found",
+              "not_allowed",
+              "unclear",
+              "not_released"
+            ],
+            "type": "string"
+          },
+          "effective_level": {
+            "description": "The lower of the asked level and the space's highest. It limits which files can be read, not how the answer is worded",
+            "enum": [
+              "project_summary",
+              "documentation",
+              "technical_read_only"
+            ],
+            "type": "string"
+          },
+          "evidence": {
+            "description": "What the model was given to read and cites. It shows that this was read, not that the answer follows from it",
+            "items": {
+              "$ref": "#/components/schemas/InquiriesEvidence"
+            },
+            "type": "array"
+          },
+          "expires_at": {
+            "description": "When an unfinished inquiry expires. A held answer moves it to the end of the review. Absent after review_full",
+            "format": "date-time",
+            "type": "string"
+          },
+          "failure_code": {
+            "enum": [
+              "source_unavailable",
+              "run_failed",
+              "not_verified",
+              "account_unavailable",
+              "review_full",
+              "withdrawn",
+              "internal_error"
+            ],
+            "type": "string"
+          },
+          "finished_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "queued",
+              "running",
+              "awaiting_review",
+              "answered",
+              "declined",
+              "failed",
+              "expired",
+              "cancelled"
+            ],
+            "type": "string"
+          },
+          "token_id": {
+            "description": "The API token used. Only for a person signed in to the web UI",
+            "type": "string"
+          },
+          "user_id": {
+            "description": "Who asked. Only for a person signed in to the web UI",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "space_id",
+          "state",
+          "asked_level",
+          "effective_level",
+          "correlation_id",
+          "created_at"
+        ],
+        "type": "object"
+      },
       "InquiriesRepository": {
         "additionalProperties": false,
         "properties": {
@@ -11538,7 +11646,7 @@
           },
           "items": {
             "items": {
-              "$ref": "#/components/schemas/InquiriesInquiry"
+              "$ref": "#/components/schemas/InquiriesListItem"
             },
             "type": "array"
           },
@@ -34801,7 +34909,7 @@
     },
     "/spaces/{space_id}/inquiries": {
       "get": {
-        "description": "Newest first, without answers. Needs inquiry:read: a token that may only ask gets an inquiry by its ID, or by repeating its Idempotency-Key.",
+        "description": "Newest first, without answers. Who asked is told only to a person signed in to the web UI. Needs inquiry:read: a token that may only ask gets an inquiry by its ID, or by repeating its Idempotency-Key.",
         "operationId": "list-inquiries",
         "parameters": [
           {

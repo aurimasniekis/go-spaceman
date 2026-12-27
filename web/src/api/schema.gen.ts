@@ -3020,7 +3020,7 @@ export interface paths {
         };
         /**
          * List a space's inquiries
-         * @description Newest first, without answers. Needs inquiry:read: a token that may only ask gets an inquiry by its ID, or by repeating its Idempotency-Key.
+         * @description Newest first, without answers. Who asked is told only to a person signed in to the web UI. Needs inquiry:read: a token that may only ask gets an inquiry by its ID, or by repeating its Idempotency-Key.
          */
         get: operations["list-inquiries"];
         put?: never;
@@ -10167,6 +10167,41 @@ export interface components {
             /** Format: int64 */
             unfinished: number;
         };
+        InquiriesListItem: {
+            /** @description Only when answered. Markdown written by a model: treat it as untrusted text */
+            answer?: string;
+            /** @enum {string} */
+            asked_level: "project_summary" | "documentation" | "technical_read_only";
+            correlation_id: string;
+            /** Format: date-time */
+            created_at: string;
+            /** @enum {string} */
+            decline_reason?: "out_of_scope" | "not_found" | "not_allowed" | "unclear" | "not_released";
+            /**
+             * @description The lower of the asked level and the space's highest. It limits which files can be read, not how the answer is worded
+             * @enum {string}
+             */
+            effective_level: "project_summary" | "documentation" | "technical_read_only";
+            /** @description What the model was given to read and cites. It shows that this was read, not that the answer follows from it */
+            evidence?: components["schemas"]["InquiriesEvidence"][];
+            /**
+             * Format: date-time
+             * @description When an unfinished inquiry expires. A held answer moves it to the end of the review. Absent after review_full
+             */
+            expires_at?: string;
+            /** @enum {string} */
+            failure_code?: "source_unavailable" | "run_failed" | "not_verified" | "account_unavailable" | "review_full" | "withdrawn" | "internal_error";
+            /** Format: date-time */
+            finished_at?: string;
+            id: string;
+            space_id: string;
+            /** @enum {string} */
+            state: "queued" | "running" | "awaiting_review" | "answered" | "declined" | "failed" | "expired" | "cancelled";
+            /** @description The API token used. Only for a person signed in to the web UI */
+            token_id?: string;
+            /** @description Who asked. Only for a person signed in to the web UI */
+            user_id?: string;
+        };
         InquiriesRepository: {
             branch: string;
             /** @description The name answers and evidence use instead of the repository's */
@@ -10280,7 +10315,7 @@ export interface components {
              * @example /api/v1/schemas/InquiryPage.json
              */
             readonly $schema?: string;
-            items: components["schemas"]["InquiriesInquiry"][];
+            items: components["schemas"]["InquiriesListItem"][];
             next_cursor?: string;
         };
         InquirySettingsBody: {

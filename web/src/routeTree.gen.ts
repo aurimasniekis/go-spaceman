@@ -54,6 +54,7 @@ import { Route as SpacesSpaceIdCrossSpaceRouteImport } from './routes/spaces.$sp
 import { Route as SpacesSpaceIdEventsRouteImport } from './routes/spaces.$spaceId.events'
 import { Route as SpacesSpaceIdHumanRouteImport } from './routes/spaces.$spaceId.human'
 import { Route as SpacesSpaceIdInboxRouteImport } from './routes/spaces.$spaceId.inbox'
+import { Route as SpacesSpaceIdInquiriesRouteImport } from './routes/spaces.$spaceId.inquiries'
 import { Route as SpacesSpaceIdKnowledgeRouteImport } from './routes/spaces.$spaceId.knowledge'
 import { Route as SpacesSpaceIdLimitsRouteImport } from './routes/spaces.$spaceId.limits'
 import { Route as SpacesSpaceIdMemoryRouteImport } from './routes/spaces.$spaceId.memory'
@@ -67,6 +68,9 @@ import { Route as SpacesSpaceIdEventsIndexRouteImport } from './routes/spaces.$s
 import { Route as SpacesSpaceIdEventsSubscriptionIdRouteImport } from './routes/spaces.$spaceId.events.$subscriptionId'
 import { Route as SpacesSpaceIdInboxIndexRouteImport } from './routes/spaces.$spaceId.inbox.index'
 import { Route as SpacesSpaceIdInboxItemIdRouteImport } from './routes/spaces.$spaceId.inbox.$itemId'
+import { Route as SpacesSpaceIdInquiriesIndexRouteImport } from './routes/spaces.$spaceId.inquiries.index'
+import { Route as SpacesSpaceIdInquiriesInquiryIdRouteImport } from './routes/spaces.$spaceId.inquiries.$inquiryId'
+import { Route as SpacesSpaceIdInquiriesSettingsRouteImport } from './routes/spaces.$spaceId.inquiries.settings'
 import { Route as SpacesSpaceIdRunsIndexRouteImport } from './routes/spaces.$spaceId.runs.index'
 import { Route as SpacesSpaceIdRunsRunIdRouteImport } from './routes/spaces.$spaceId.runs.$runId'
 import { Route as SpacesSpaceIdEventsWebhooksSourceIdRouteImport } from './routes/spaces.$spaceId.events.webhooks.$sourceId'
@@ -298,6 +302,11 @@ const SpacesSpaceIdInboxRoute = SpacesSpaceIdInboxRouteImport.update({
   path: '/inbox',
   getParentRoute: () => SpacesSpaceIdRoute,
 } as any)
+const SpacesSpaceIdInquiriesRoute = SpacesSpaceIdInquiriesRouteImport.update({
+  id: '/inquiries',
+  path: '/inquiries',
+  getParentRoute: () => SpacesSpaceIdRoute,
+} as any)
 const SpacesSpaceIdKnowledgeRoute = SpacesSpaceIdKnowledgeRouteImport.update({
   id: '/knowledge',
   path: '/knowledge',
@@ -367,6 +376,24 @@ const SpacesSpaceIdInboxItemIdRoute =
     path: '/$itemId',
     getParentRoute: () => SpacesSpaceIdInboxRoute,
   } as any)
+const SpacesSpaceIdInquiriesIndexRoute =
+  SpacesSpaceIdInquiriesIndexRouteImport.update({
+    id: '/',
+    path: '/',
+    getParentRoute: () => SpacesSpaceIdInquiriesRoute,
+  } as any)
+const SpacesSpaceIdInquiriesInquiryIdRoute =
+  SpacesSpaceIdInquiriesInquiryIdRouteImport.update({
+    id: '/$inquiryId',
+    path: '/$inquiryId',
+    getParentRoute: () => SpacesSpaceIdInquiriesRoute,
+  } as any)
+const SpacesSpaceIdInquiriesSettingsRoute =
+  SpacesSpaceIdInquiriesSettingsRouteImport.update({
+    id: '/settings',
+    path: '/settings',
+    getParentRoute: () => SpacesSpaceIdInquiriesRoute,
+  } as any)
 const SpacesSpaceIdRunsIndexRoute = SpacesSpaceIdRunsIndexRouteImport.update({
   id: '/runs/',
   path: '/runs/',
@@ -435,6 +462,7 @@ export interface FileRoutesByFullPath {
   '/spaces/$spaceId/events': typeof SpacesSpaceIdEventsRouteWithChildren
   '/spaces/$spaceId/human': typeof SpacesSpaceIdHumanRoute
   '/spaces/$spaceId/inbox': typeof SpacesSpaceIdInboxRouteWithChildren
+  '/spaces/$spaceId/inquiries': typeof SpacesSpaceIdInquiriesRouteWithChildren
   '/spaces/$spaceId/knowledge': typeof SpacesSpaceIdKnowledgeRoute
   '/spaces/$spaceId/limits': typeof SpacesSpaceIdLimitsRoute
   '/spaces/$spaceId/memory': typeof SpacesSpaceIdMemoryRoute
@@ -447,9 +475,12 @@ export interface FileRoutesByFullPath {
   '/spaces/$spaceId/': typeof SpacesSpaceIdIndexRoute
   '/spaces/$spaceId/events/$subscriptionId': typeof SpacesSpaceIdEventsSubscriptionIdRoute
   '/spaces/$spaceId/inbox/$itemId': typeof SpacesSpaceIdInboxItemIdRoute
+  '/spaces/$spaceId/inquiries/$inquiryId': typeof SpacesSpaceIdInquiriesInquiryIdRoute
+  '/spaces/$spaceId/inquiries/settings': typeof SpacesSpaceIdInquiriesSettingsRoute
   '/spaces/$spaceId/runs/$runId': typeof SpacesSpaceIdRunsRunIdRoute
   '/spaces/$spaceId/events/': typeof SpacesSpaceIdEventsIndexRoute
   '/spaces/$spaceId/inbox/': typeof SpacesSpaceIdInboxIndexRoute
+  '/spaces/$spaceId/inquiries/': typeof SpacesSpaceIdInquiriesIndexRoute
   '/spaces/$spaceId/runs/': typeof SpacesSpaceIdRunsIndexRoute
   '/spaces/$spaceId/events/webhooks/$sourceId': typeof SpacesSpaceIdEventsWebhooksSourceIdRoute
   '/spaces/$spaceId/inbox/$itemId/diagram': typeof SpacesSpaceIdInboxItemIdDiagramRoute
@@ -506,9 +537,12 @@ export interface FileRoutesByTo {
   '/spaces/$spaceId': typeof SpacesSpaceIdIndexRoute
   '/spaces/$spaceId/events/$subscriptionId': typeof SpacesSpaceIdEventsSubscriptionIdRoute
   '/spaces/$spaceId/inbox/$itemId': typeof SpacesSpaceIdInboxItemIdRoute
+  '/spaces/$spaceId/inquiries/$inquiryId': typeof SpacesSpaceIdInquiriesInquiryIdRoute
+  '/spaces/$spaceId/inquiries/settings': typeof SpacesSpaceIdInquiriesSettingsRoute
   '/spaces/$spaceId/runs/$runId': typeof SpacesSpaceIdRunsRunIdRoute
   '/spaces/$spaceId/events': typeof SpacesSpaceIdEventsIndexRoute
   '/spaces/$spaceId/inbox': typeof SpacesSpaceIdInboxIndexRoute
+  '/spaces/$spaceId/inquiries': typeof SpacesSpaceIdInquiriesIndexRoute
   '/spaces/$spaceId/runs': typeof SpacesSpaceIdRunsIndexRoute
   '/spaces/$spaceId/events/webhooks/$sourceId': typeof SpacesSpaceIdEventsWebhooksSourceIdRoute
   '/spaces/$spaceId/inbox/$itemId/diagram': typeof SpacesSpaceIdInboxItemIdDiagramRoute
@@ -559,6 +593,7 @@ export interface FileRoutesById {
   '/spaces/$spaceId/events': typeof SpacesSpaceIdEventsRouteWithChildren
   '/spaces/$spaceId/human': typeof SpacesSpaceIdHumanRoute
   '/spaces/$spaceId/inbox': typeof SpacesSpaceIdInboxRouteWithChildren
+  '/spaces/$spaceId/inquiries': typeof SpacesSpaceIdInquiriesRouteWithChildren
   '/spaces/$spaceId/knowledge': typeof SpacesSpaceIdKnowledgeRoute
   '/spaces/$spaceId/limits': typeof SpacesSpaceIdLimitsRoute
   '/spaces/$spaceId/memory': typeof SpacesSpaceIdMemoryRoute
@@ -571,9 +606,12 @@ export interface FileRoutesById {
   '/spaces/$spaceId/': typeof SpacesSpaceIdIndexRoute
   '/spaces/$spaceId/events/$subscriptionId': typeof SpacesSpaceIdEventsSubscriptionIdRoute
   '/spaces/$spaceId/inbox/$itemId': typeof SpacesSpaceIdInboxItemIdRoute
+  '/spaces/$spaceId/inquiries/$inquiryId': typeof SpacesSpaceIdInquiriesInquiryIdRoute
+  '/spaces/$spaceId/inquiries/settings': typeof SpacesSpaceIdInquiriesSettingsRoute
   '/spaces/$spaceId/runs/$runId': typeof SpacesSpaceIdRunsRunIdRoute
   '/spaces/$spaceId/events/': typeof SpacesSpaceIdEventsIndexRoute
   '/spaces/$spaceId/inbox/': typeof SpacesSpaceIdInboxIndexRoute
+  '/spaces/$spaceId/inquiries/': typeof SpacesSpaceIdInquiriesIndexRoute
   '/spaces/$spaceId/runs/': typeof SpacesSpaceIdRunsIndexRoute
   '/spaces/$spaceId/events/webhooks/$sourceId': typeof SpacesSpaceIdEventsWebhooksSourceIdRoute
   '/spaces/$spaceId/inbox_/$itemId/diagram': typeof SpacesSpaceIdInboxItemIdDiagramRoute
@@ -625,6 +663,7 @@ export interface FileRouteTypes {
     | '/spaces/$spaceId/events'
     | '/spaces/$spaceId/human'
     | '/spaces/$spaceId/inbox'
+    | '/spaces/$spaceId/inquiries'
     | '/spaces/$spaceId/knowledge'
     | '/spaces/$spaceId/limits'
     | '/spaces/$spaceId/memory'
@@ -637,9 +676,12 @@ export interface FileRouteTypes {
     | '/spaces/$spaceId/'
     | '/spaces/$spaceId/events/$subscriptionId'
     | '/spaces/$spaceId/inbox/$itemId'
+    | '/spaces/$spaceId/inquiries/$inquiryId'
+    | '/spaces/$spaceId/inquiries/settings'
     | '/spaces/$spaceId/runs/$runId'
     | '/spaces/$spaceId/events/'
     | '/spaces/$spaceId/inbox/'
+    | '/spaces/$spaceId/inquiries/'
     | '/spaces/$spaceId/runs/'
     | '/spaces/$spaceId/events/webhooks/$sourceId'
     | '/spaces/$spaceId/inbox/$itemId/diagram'
@@ -696,9 +738,12 @@ export interface FileRouteTypes {
     | '/spaces/$spaceId'
     | '/spaces/$spaceId/events/$subscriptionId'
     | '/spaces/$spaceId/inbox/$itemId'
+    | '/spaces/$spaceId/inquiries/$inquiryId'
+    | '/spaces/$spaceId/inquiries/settings'
     | '/spaces/$spaceId/runs/$runId'
     | '/spaces/$spaceId/events'
     | '/spaces/$spaceId/inbox'
+    | '/spaces/$spaceId/inquiries'
     | '/spaces/$spaceId/runs'
     | '/spaces/$spaceId/events/webhooks/$sourceId'
     | '/spaces/$spaceId/inbox/$itemId/diagram'
@@ -748,6 +793,7 @@ export interface FileRouteTypes {
     | '/spaces/$spaceId/events'
     | '/spaces/$spaceId/human'
     | '/spaces/$spaceId/inbox'
+    | '/spaces/$spaceId/inquiries'
     | '/spaces/$spaceId/knowledge'
     | '/spaces/$spaceId/limits'
     | '/spaces/$spaceId/memory'
@@ -760,9 +806,12 @@ export interface FileRouteTypes {
     | '/spaces/$spaceId/'
     | '/spaces/$spaceId/events/$subscriptionId'
     | '/spaces/$spaceId/inbox/$itemId'
+    | '/spaces/$spaceId/inquiries/$inquiryId'
+    | '/spaces/$spaceId/inquiries/settings'
     | '/spaces/$spaceId/runs/$runId'
     | '/spaces/$spaceId/events/'
     | '/spaces/$spaceId/inbox/'
+    | '/spaces/$spaceId/inquiries/'
     | '/spaces/$spaceId/runs/'
     | '/spaces/$spaceId/events/webhooks/$sourceId'
     | '/spaces/$spaceId/inbox_/$itemId/diagram'
@@ -1122,6 +1171,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SpacesSpaceIdInboxRouteImport
       parentRoute: typeof SpacesSpaceIdRoute
     }
+    '/spaces/$spaceId/inquiries': {
+      id: '/spaces/$spaceId/inquiries'
+      path: '/inquiries'
+      fullPath: '/spaces/$spaceId/inquiries'
+      preLoaderRoute: typeof SpacesSpaceIdInquiriesRouteImport
+      parentRoute: typeof SpacesSpaceIdRoute
+    }
     '/spaces/$spaceId/knowledge': {
       id: '/spaces/$spaceId/knowledge'
       path: '/knowledge'
@@ -1213,6 +1269,27 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SpacesSpaceIdInboxItemIdRouteImport
       parentRoute: typeof SpacesSpaceIdInboxRoute
     }
+    '/spaces/$spaceId/inquiries/': {
+      id: '/spaces/$spaceId/inquiries/'
+      path: '/'
+      fullPath: '/spaces/$spaceId/inquiries/'
+      preLoaderRoute: typeof SpacesSpaceIdInquiriesIndexRouteImport
+      parentRoute: typeof SpacesSpaceIdInquiriesRoute
+    }
+    '/spaces/$spaceId/inquiries/$inquiryId': {
+      id: '/spaces/$spaceId/inquiries/$inquiryId'
+      path: '/$inquiryId'
+      fullPath: '/spaces/$spaceId/inquiries/$inquiryId'
+      preLoaderRoute: typeof SpacesSpaceIdInquiriesInquiryIdRouteImport
+      parentRoute: typeof SpacesSpaceIdInquiriesRoute
+    }
+    '/spaces/$spaceId/inquiries/settings': {
+      id: '/spaces/$spaceId/inquiries/settings'
+      path: '/settings'
+      fullPath: '/spaces/$spaceId/inquiries/settings'
+      preLoaderRoute: typeof SpacesSpaceIdInquiriesSettingsRouteImport
+      parentRoute: typeof SpacesSpaceIdInquiriesRoute
+    }
     '/spaces/$spaceId/runs/': {
       id: '/spaces/$spaceId/runs/'
       path: '/runs'
@@ -1289,12 +1366,31 @@ const SpacesSpaceIdInboxRouteChildren: SpacesSpaceIdInboxRouteChildren = {
 const SpacesSpaceIdInboxRouteWithChildren =
   SpacesSpaceIdInboxRoute._addFileChildren(SpacesSpaceIdInboxRouteChildren)
 
+interface SpacesSpaceIdInquiriesRouteChildren {
+  SpacesSpaceIdInquiriesInquiryIdRoute: typeof SpacesSpaceIdInquiriesInquiryIdRoute
+  SpacesSpaceIdInquiriesSettingsRoute: typeof SpacesSpaceIdInquiriesSettingsRoute
+  SpacesSpaceIdInquiriesIndexRoute: typeof SpacesSpaceIdInquiriesIndexRoute
+}
+
+const SpacesSpaceIdInquiriesRouteChildren: SpacesSpaceIdInquiriesRouteChildren =
+  {
+    SpacesSpaceIdInquiriesInquiryIdRoute: SpacesSpaceIdInquiriesInquiryIdRoute,
+    SpacesSpaceIdInquiriesSettingsRoute: SpacesSpaceIdInquiriesSettingsRoute,
+    SpacesSpaceIdInquiriesIndexRoute: SpacesSpaceIdInquiriesIndexRoute,
+  }
+
+const SpacesSpaceIdInquiriesRouteWithChildren =
+  SpacesSpaceIdInquiriesRoute._addFileChildren(
+    SpacesSpaceIdInquiriesRouteChildren,
+  )
+
 interface SpacesSpaceIdRouteChildren {
   SpacesSpaceIdAccountsRoute: typeof SpacesSpaceIdAccountsRoute
   SpacesSpaceIdCrossSpaceRoute: typeof SpacesSpaceIdCrossSpaceRoute
   SpacesSpaceIdEventsRoute: typeof SpacesSpaceIdEventsRouteWithChildren
   SpacesSpaceIdHumanRoute: typeof SpacesSpaceIdHumanRoute
   SpacesSpaceIdInboxRoute: typeof SpacesSpaceIdInboxRouteWithChildren
+  SpacesSpaceIdInquiriesRoute: typeof SpacesSpaceIdInquiriesRouteWithChildren
   SpacesSpaceIdKnowledgeRoute: typeof SpacesSpaceIdKnowledgeRoute
   SpacesSpaceIdLimitsRoute: typeof SpacesSpaceIdLimitsRoute
   SpacesSpaceIdMemoryRoute: typeof SpacesSpaceIdMemoryRoute
@@ -1316,6 +1412,7 @@ const SpacesSpaceIdRouteChildren: SpacesSpaceIdRouteChildren = {
   SpacesSpaceIdEventsRoute: SpacesSpaceIdEventsRouteWithChildren,
   SpacesSpaceIdHumanRoute: SpacesSpaceIdHumanRoute,
   SpacesSpaceIdInboxRoute: SpacesSpaceIdInboxRouteWithChildren,
+  SpacesSpaceIdInquiriesRoute: SpacesSpaceIdInquiriesRouteWithChildren,
   SpacesSpaceIdKnowledgeRoute: SpacesSpaceIdKnowledgeRoute,
   SpacesSpaceIdLimitsRoute: SpacesSpaceIdLimitsRoute,
   SpacesSpaceIdMemoryRoute: SpacesSpaceIdMemoryRoute,

@@ -45,6 +45,12 @@ export const keys = {
   queue: (space: string) => ['queue', space] as const,
   subscription: (space: string, id: string) => ['subscription', space, id] as const,
   inboxItem: (space: string, id: string) => ['inbox-item', space, id] as const,
+  /** The change feed doesn't cover inquiries: their queries refetch on their own (features/inquiries). */
+  inquiries: (space: string) => ['inquiries', space] as const,
+  inquiryList: (space: string, state: string) => ['inquiries', space, 'list', state] as const,
+  inquiryReview: (space: string, id: string) => ['inquiries', space, 'review', id] as const,
+  inquirySettings: (space: string) => ['inquiries', space, 'settings'] as const,
+  inquiryAccount: (space: string) => ['inquiries', space, 'account'] as const,
   human: (space: string) => ['human', space] as const,
   humanPending: ['human', 'pending'] as const,
   /** One human action read in full (comments, notifications); the linked-action query shares the prefix. */

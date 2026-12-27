@@ -39,6 +39,17 @@ beforeEach(() => {
   window.matchMedia ??= ((q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, onchange: null, dispatchEvent: () => false })) as unknown as typeof window.matchMedia
 })
 
+describe('ActionDetail of an inquiry review', () => {
+  it('links to the inquiry page and offers no decision or withdrawal', async () => {
+    const review = { ...base, version: 1, type: 'approval', requester_kind: 'system', dedup_key: 'inquiry-review:inq_9' } as unknown as HumanAction
+    get.mockResolvedValue(review)
+    render(<QueryClientProvider client={new QueryClient()}><MantineProvider><ActionDetail action={review} /></MantineProvider></QueryClientProvider>)
+    await screen.findByText("Decided on the inquiry's page")
+    expect(screen.queryByText('Respond')).toBeNull()
+    expect(screen.queryByText('Withdraw this action…')).toBeNull()
+  })
+})
+
 describe('ActionDetail comments stay live', () => {
   it('shows a posted comment at once, without the list version having to change', async () => {
     get.mockResolvedValue(withComments(listed, 1, ['first']))

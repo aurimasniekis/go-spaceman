@@ -148,9 +148,17 @@ func (svc *Service) Lookup(ctx context.Context, spaceID, id string) (*Inquiry, e
 	return view(r), nil
 }
 
+// ListItem is an inquiry in a space's list.
+type ListItem struct {
+	Inquiry
+	// UserID and TokenID say who asked. Only a person signed in to the web UI is told.
+	UserID  string `json:"user_id,omitempty" doc:"Who asked. Only for a person signed in to the web UI"`
+	TokenID string `json:"token_id,omitempty" doc:"The API token used. Only for a person signed in to the web UI"`
+}
+
 // List returns a space's inquiries, newest first, without their answers, and the cursor of the next page. state "" is every
-// state.
-func (svc *Service) List(ctx context.Context, spaceID string, state State, cursor string, limit int) ([]*Inquiry, string, error) {
+// state. askers adds who asked.
+func (svc *Service) List(ctx context.Context, spaceID string, state State, cursor string, limit int, askers bool) ([]*ListItem, string, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
@@ -163,11 +171,14 @@ func (svc *Service) List(ctx context.Context, spaceID string, state State, curso
 		rows = rows[:limit]
 		next = rows[limit-1].ID
 	}
-	out := make([]*Inquiry, 0, len(rows))
+	out := make([]*ListItem, 0, len(rows))
 	for _, r := range rows {
-		in := view(r)
-		in.Answer, in.Evidence = "", nil
-		out = append(out, in)
+		it := &ListItem{Inquiry: *view(r)}
+		it.Answer, it.Evidence = "", nil
+		if askers {
+			it.UserID, it.TokenID = r.UserID, r.TokenID
+		}
+		out = append(out, it)
 	}
 	return out, next, nil
 }
