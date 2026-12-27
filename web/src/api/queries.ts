@@ -12,6 +12,14 @@ export const UNWATCHED = 5_000
 export const keys = {
   me: ['me'] as const,
   system: ['system'] as const,
+  webhookSources: ['webhook-sources'] as const,
+  webhookSource: (id: string) => ['webhook-sources', id] as const,
+  webhookRequests: (id: string) => ['webhook-sources', id, 'requests'] as const,
+  webhookDeliveries: (id: string, unmatched: boolean) => ['webhook-sources', id, 'deliveries', unmatched] as const,
+  webhookGrants: (id: string) => ['webhook-sources', id, 'grants'] as const,
+  spaceWebhookSources: (space: string) => ['space-webhook-sources', space] as const,
+  spaceWebhookSource: (space: string, id: string) => ['space-webhook-sources', space, id] as const,
+  spaceWebhookDeliveries: (space: string, id: string) => ['space-webhook-sources', space, id, 'deliveries'] as const,
   systemStatus: ['system', 'status'] as const,
   spaces: ['spaces'] as const,
   space: (id: string) => ['space', id] as const,
@@ -259,6 +267,35 @@ export const useInboxItem = (space: string, id: string) =>
 
 export const useConnections = () =>
   useQuery({ queryKey: keys.connections, queryFn: async ({ signal }) => unwrap(await api.GET('/event-connections', { signal })).items, staleTime: UNWATCHED })
+
+// Webhook sources (ADR-0129) have no change-feed entries, and their events arrive by themselves: refresh on a timer.
+const WEBHOOK_REFRESH = 10_000
+
+/** Every webhook source, with its address (installation administrators only). */
+export const useWebhookSources = (enabled = true) =>
+  useQuery({ queryKey: keys.webhookSources, enabled, refetchInterval: WEBHOOK_REFRESH, queryFn: async ({ signal }) => unwrap(await api.GET('/webhook-sources', { signal })).items })
+
+export const useWebhookSource = (id: string) =>
+  useQuery({ queryKey: keys.webhookSource(id), refetchInterval: WEBHOOK_REFRESH, queryFn: async ({ signal }) => unwrap(await api.GET('/webhook-sources/{source_id}', { params: { path: { source_id: id } }, signal })) })
+
+export const useWebhookRequests = (id: string) =>
+  useQuery({ queryKey: keys.webhookRequests(id), refetchInterval: WEBHOOK_REFRESH, queryFn: async ({ signal }) => unwrap(await api.GET('/webhook-sources/{source_id}/requests', { params: { path: { source_id: id } }, signal })).items })
+
+export const useWebhookDeliveries = (id: string, unmatched: boolean) =>
+  useQuery({ queryKey: keys.webhookDeliveries(id, unmatched), refetchInterval: WEBHOOK_REFRESH, queryFn: async ({ signal }) => unwrap(await api.GET('/webhook-sources/{source_id}/deliveries', { params: { path: { source_id: id }, query: { unmatched, limit: 50 } }, signal })).items })
+
+export const useWebhookGrants = (id: string, enabled: boolean) =>
+  useQuery({ queryKey: keys.webhookGrants(id), enabled, queryFn: async ({ signal }) => unwrap(await api.GET('/webhook-sources/{source_id}/grants', { params: { path: { source_id: id } }, signal })).items })
+
+/** The webhook sources a space may use: its own and those it has a grant on. */
+export const useSpaceWebhookSources = (space: string, enabled = true) =>
+  useQuery({ queryKey: keys.spaceWebhookSources(space), enabled, refetchInterval: WEBHOOK_REFRESH, queryFn: async ({ signal }) => unwrap(await api.GET('/spaces/{space_id}/webhook-sources', { params: { path: { space_id: space } }, signal })).items })
+
+export const useSpaceWebhookSource = (space: string, id: string) =>
+  useQuery({ queryKey: keys.spaceWebhookSource(space, id), refetchInterval: WEBHOOK_REFRESH, queryFn: async ({ signal }) => unwrap(await api.GET('/spaces/{space_id}/webhook-sources/{source_id}', { params: { path: { space_id: space, source_id: id } }, signal })) })
+
+export const useSpaceWebhookDeliveries = (space: string, id: string, enabled: boolean) =>
+  useQuery({ queryKey: keys.spaceWebhookDeliveries(space, id), enabled, refetchInterval: WEBHOOK_REFRESH, queryFn: async ({ signal }) => unwrap(await api.GET('/spaces/{space_id}/webhook-sources/{source_id}/deliveries', { params: { path: { space_id: space, source_id: id }, query: { limit: 50 } }, signal })).items })
 
 /** Backups and the schedule (global admins only). The change feed refreshes it while a backup or verification runs. */
 export const useBackups = (enabled: boolean) =>

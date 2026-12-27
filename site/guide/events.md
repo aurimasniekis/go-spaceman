@@ -208,6 +208,23 @@ is what accepts them. This is new and has not been tried against a live GitLab.
 with a recent re-authentication, so agents and chats cannot. A source belongs to one space, or to the installation, which
 reaches a space only through a grant naming projects (`group/project`) or groups (`group/`).
 
+### In the web UI
+
+Administrators manage sources under **Events → GitLab webhooks**:
+
+1. **Add GitLab source**: a name, the GitLab's address, the owner and the authentication mode. A secret SpaceMan generates is
+   shown once, in a dialog that stays until you confirm you copied it.
+2. The source's page lists the steps in GitLab: the URL to paste (or, while `webhooks.public_base_url` is unset, the path and
+   the missing setting), the token, the triggers to tick and **Log successful deliveries**.
+3. Send a test from GitLab. The source shows **waiting for the first event** until a verified one arrives, and says when
+   requests arrived but were refused, with the reasons.
+
+The same page replaces the secret, changes the mode, enables and disables the source, gives grants and lists recent events.
+A space's **Events → GitLab webhooks** tab shows, read-only, the sources the space may use. **Subscribe** offers them next
+to Pulse connections, with the GitLab templates; only an administrator sees **Include confidential issues and comments**.
+
+### From the command line
+
 ```bash
 spaceman event webhook create --name acme --gitlab-url https://gitlab.example.com \
   --allowed-address 203.0.113.0/24 --secret-file acme.token

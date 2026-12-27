@@ -10,10 +10,14 @@ import { PageHeader } from '@/components/PageHeader'
 import { ConnectionModal } from '@/features/events/ConnectionModal'
 import { OutboundPanel } from '@/features/events/OutboundPanel'
 import { TemplateCreateModal } from '@/features/events/TemplateEditor'
+import { SourcesTab } from '@/features/events/webhooks/SourcesTab'
 import { hasGlobal } from '@/lib/access'
 import { datetime } from '@/lib/format'
 
-export const Route = createFileRoute('/events/')({ component: EventsPage })
+export const Route = createFileRoute('/events/')({
+  component: EventsPage,
+  validateSearch: (s: Record<string, unknown>): { tab?: string } => (typeof s.tab === 'string' ? { tab: s.tab } : {}),
+})
 
 function EventsPage() {
   const me = useMe().data
@@ -22,13 +26,16 @@ function EventsPage() {
   const conns = useConnections()
   const [editing, setEditing] = useState<EventConnection | 'new' | null>(null)
   const [creating, setCreating] = useState(false)
+  const { tab } = Route.useSearch()
+  const navigate = Route.useNavigate()
   return (
     <>
-      <PageHeader hub="integrations" title="Events" description="Pulse connections, the catalog of templates spaces subscribe with, and SpaceMan's own published events." />
-      <Tabs defaultValue="templates">
+      <PageHeader hub="integrations" title="Events" description="Pulse connections, GitLab webhooks, the catalog of templates spaces subscribe with, and SpaceMan's own published events." />
+      <Tabs value={tab === 'connections' || (admin && (tab === 'webhooks' || tab === 'publishing')) ? tab : 'templates'} onChange={(v) => void navigate({ search: v && v !== 'templates' ? { tab: v } : {}, replace: true })}>
         <Tabs.List>
           <Tabs.Tab value="templates">Templates</Tabs.Tab>
           <Tabs.Tab value="connections">Connections</Tabs.Tab>
+          {admin && <Tabs.Tab value="webhooks">GitLab webhooks</Tabs.Tab>}
           {admin && <Tabs.Tab value="publishing">Publishing</Tabs.Tab>}
         </Tabs.List>
         <Tabs.Panel value="templates" pt="sm">
@@ -89,6 +96,11 @@ function EventsPage() {
             </Table>
           </Card>
         </Tabs.Panel>
+        {admin && (tab === 'webhooks') && (
+          <Tabs.Panel value="webhooks" pt="sm">
+            <SourcesTab />
+          </Tabs.Panel>
+        )}
         {admin && (
           <Tabs.Panel value="publishing" pt="sm">
             <OutboundPanel enabled={admin} />

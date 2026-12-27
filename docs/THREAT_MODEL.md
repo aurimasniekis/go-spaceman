@@ -125,7 +125,7 @@ flowchart LR
 
 ## GitLab webhooks (ADR-0129, SM-EVT-021…028)
 
-**Partly built (no UI, waits or cleanup yet) and untried against a live GitLab.** These are the threats of the design and the mitigations it
+**Partly built (no waits or cleanup yet) and untried against a live GitLab.** These are the threats of the design and the mitigations it
 must implement; which of them are built and tested is in TRACEABILITY (SM-EVT-021…028). New assets: the webhook signing and secret tokens. New actors: a GitLab instance, anyone who
 writes text into a project it covers, and anyone on the internet who can reach the endpoint.
 

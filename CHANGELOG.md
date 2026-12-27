@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **The web UI manages GitLab webhooks (ADR-0129).** Installation administrators add sources under Events → GitLab webhooks,
+  with the setup steps for GitLab, the secret shown once, the reasons of refused requests, rotation, mode change, grants and
+  recent events. A space sees the sources it may use and subscribes to them; a subscription shows what waits or expired,
+  its confidential setting and, for administrators, a button to move it to a newer template version. Untried against a live
+  GitLab.
 - **GitLab webhook sources can be managed (ADR-0129, security-relevant).** Installation administrators create, change,
   enable, disable, rotate and delete them and grant spaces their projects, over the new API under `/webhook-sources`
   (step-up for every write) and with `spaceman event webhook`. A space reads the sources it may use under

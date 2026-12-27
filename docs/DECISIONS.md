@@ -10243,8 +10243,8 @@
 ### ADR-0129 — GitLab events by webhook: webhook sources, an authenticated public endpoint, durable intake and space grants (security-relevant change)
 
 - **Status:** Proposed, 2026-12-26. **Partly built: the normaliser (GL-T3), the storage (migrations `0086` and `0087`), the source service
-  (GL-T2), the endpoint and the durable intake (GL-T4), the delivery to subscriptions (GL-T5), the API, authorization, audit and CLI (GL-T6) and
-  the templates (GL-T7). The UI, retention, waits, the check against a real GitLab and Terraform are not.** With GL-T6 a source can be created,
+  (GL-T2), the endpoint and the durable intake (GL-T4), the delivery to subscriptions (GL-T5), the API, authorization, audit and CLI (GL-T6),
+  the templates (GL-T7) and the UI (GL-T8). Retention, waits, the check against a real GitLab and Terraform are not.** With GL-T6 a source can be created,
   so the nine GitLab templates are seeded. Operator request: receive GitLab events by webhook, without NATS. The operator answered the five questions below on 2026-12-26. Requirements SM-EVT-021…028
   (`docs/GOAL.md`), threats T-66…T-77 (`docs/THREAT_MODEL.md`), GitLab facts in `docs/contracts/gitlab-webhooks.md`.
 - **Security-relevant because:** central will get a public endpoint that unauthenticated clients can reach and that must be

@@ -83,6 +83,7 @@ security-relevant change, in `docs/DECISIONS.md`; SM-EVT-021…028 in `docs/GOAL
 | A push of more than 3 branches, or 3 tags, sends no webhook at all (the default of `push_event_hooks_limit`). A push lists at most its 20 newest commits (`total_commits_count` has the real number). | docs EV, LIM (2026-12-26) |
 | gitlab.com limits calls per minute per top-level group: 500 on Free, 1,600 to 13,000 on paid plans and open source; above it all webhooks of the group pause until the next minute. | docs COM (2026-12-26) |
 | Group webhooks need Premium or Ultimate. Identical group and project webhooks both fire. | docs WH (2026-12-26) |
+| The webhook form's triggers are labelled **Push events**, **Tag push events**, **Comments**, **Confidential comments**, **Work item events**, **Confidential work item events** (older versions: issues events), **Merge request events**, **Job events**, **Pipeline events**, **Deployment events** and **Releases events**. | source `app/assets/javascripts/webhooks/constants.js`, `components/push_events.vue` on `master` (2026-12-27) |
 | gitlab.com sends from `34.74.90.64/28` and `34.74.226.0/24`. | docs COM (2026-12-26) |
 | GitLab blocks webhook requests to local network addresses until an administrator allows them. | docs SEC (2026-12-26) |
 | Confidential issues (work items) and confidential comments have their own triggers; a comment on a confidential issue has `event_type` `confidential_note`. | docs EV, API (2026-12-26) |

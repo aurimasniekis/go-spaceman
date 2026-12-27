@@ -4,12 +4,14 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { useState } from 'react'
 import { api, unwrap, type Cursor, type Definition, type Subscription } from '@/api/client'
-import { keys, useConnections, useTemplates } from '@/api/queries'
+import { keys, useConnections, useMe, useSpaceWebhookSources, useTemplates } from '@/api/queries'
 import { errorMessage } from '@/components/ErrorAlert'
 import { fieldError, required } from '@/lib/form'
 import { coreExplanation, whilePausedOptions } from './badges'
 import { definitionError, definitionText, parseDefinition, starterDefinition } from './definition'
 import { PreviewPanel } from './PreviewPanel'
+import { CONFIDENTIAL_RISK } from './webhooks/shared'
+import { hasGlobal } from '@/lib/access'
 import { placeholderHelp } from './TemplateEditor'
 
 type Variable = Definition['variables'][number]
@@ -25,32 +27,42 @@ const FORM_ID = 'subscription-form'
  * subscription starts. A custom definition is checked as it is typed (structure only) and can be tested against a sample
  * event through the preview API, which runs the server's validation. By default only new events are delivered.
  * Delivery is a JetStream durable or, for sources that publish without JetStream, a non-durable core NATS subscription
- * (ADR-0042).
+ * (ADR-0042). A GitLab webhook source (ADR-0129) offers the GitLab templates; it delivers new events only and its source
+ * key fills the source_key variable.
  */
-export function SubscriptionModal({ spaceId, opened, onClose }: { spaceId: string; opened: boolean; onClose: () => void }) {
+export function SubscriptionModal({ spaceId, opened, onClose, initialConnection }: { spaceId: string; opened: boolean; onClose: () => void; initialConnection?: string }) {
   const qc = useQueryClient()
   const navigate = useNavigate()
   const templates = useTemplates()
   const conns = useConnections()
+  const hooks = useSpaceWebhookSources(spaceId, opened)
+  const admin = hasGlobal(useMe().data, 'admin')
+  const hookOf = (id: string) => (hooks.data ?? []).find((s) => s.id === id)
   const [error, setError] = useState('')
   const published = (templates.data ?? []).flatMap((t) => t.versions.filter((v) => v.status === 'published').map((v) => ({ t, v })))
 
   const form = useForm({
-    defaultValues: { name: '', connection: '', source: 'template' as 'template' | 'custom', version: '', custom: definitionText(starterDefinition), follow: false, vars: {} as Record<string, string>, policy: 'new' as Cursor['policy'], time: '', seq: '',
+    defaultValues: { name: '', connection: initialConnection ?? '', confidential: false, source: 'template' as 'template' | 'custom', version: '', custom: definitionText(starterDefinition), follow: false, vars: {} as Record<string, string>, policy: 'new' as Cursor['policy'], time: '', seq: '',
       delivery: 'durable' as 'durable' | 'core', whilePaused: 'defer' as Subscription['while_paused'] },
     onSubmit: async ({ value }) => {
       setError('')
       try {
-        const core = value.delivery === 'core'
-        const start: Cursor = { policy: core ? 'new' : value.policy, replay: false, generation: 0 }
-        if (!core && value.policy === 'time') start.time = new Date(value.time).toISOString()
-        if (!core && value.policy === 'seq') start.seq = Number(value.seq)
+        const hook = hookOf(value.connection)
+        const core = !hook && value.delivery === 'core'
+        const start: Cursor = { policy: core || hook ? 'new' : value.policy, replay: false, generation: 0 }
+        if (hook) {
+          // Webhook sources keep no history to start from.
+        } else if (!core && value.policy === 'time') start.time = new Date(value.time).toISOString()
+        else if (!core && value.policy === 'seq') start.seq = Number(value.seq)
         const source = value.source === 'custom'
           ? { custom: parseDefinition(value.custom).def as Definition }
           : { template_version_id: value.version, follow: value.follow ? ('latest' as const) : ('pinned' as const) }
+        const def = value.source === 'custom' ? parseDefinition(value.custom).def : published.find((p) => p.v.id === value.version)?.v.definition
+        const vars = hook && def?.variables?.some((v) => v?.name === 'source_key') ? { ...value.vars, source_key: hook.source_key } : value.vars
         const sub = unwrap(await api.POST('/spaces/{space_id}/subscriptions', {
           params: { path: { space_id: spaceId } },
-          body: { name: value.name, connection_id: value.connection, ...source, vars: value.vars, start, delivery: value.delivery, while_paused: value.whilePaused },
+          body: { name: value.name, connection_id: value.connection, ...source, vars, start, delivery: hook ? 'durable' : value.delivery, while_paused: value.whilePaused,
+            include_confidential: hook && admin && value.confidential ? true : undefined },
         }))
         void qc.invalidateQueries({ queryKey: keys.subscriptions(spaceId) })
         form.reset()
@@ -73,14 +85,26 @@ export function SubscriptionModal({ spaceId, opened, onClose }: { spaceId: strin
     <Modal opened={opened} onClose={onClose} title="Subscribe to events" size="lg">
       <form id={FORM_ID} onSubmit={(e) => { e.preventDefault(); void form.handleSubmit() }}>
         <Stack gap="sm">
-          {conns.isSuccess && conns.data.length === 0 && <Alert color="owlYellow">No Pulse connection exists yet. An administrator adds one under Events → Connections.</Alert>}
-          <SimpleGrid cols={2}>
+          {conns.isSuccess && conns.data.length === 0 && hooks.isSuccess && hooks.data.length === 0 && <Alert color="owlYellow">No connection exists yet. An administrator adds a Pulse connection or a GitLab source under Events.</Alert>}
+          <SimpleGrid cols={{ base: 1, sm: 2 }}>
             <form.Field name="name" validators={{ onBlur: required('Name') }}>
               {(f) => <TextInput label="Name" value={f.state.value} onBlur={f.handleBlur} onChange={(e) => f.handleChange(e.target.value)} error={fieldError(f.state.meta)} />}
             </form.Field>
             <form.Field name="connection" validators={{ onSubmit: required('Connection') }}>
-              {(f) => <Select label="Connection" value={f.state.value || null} onChange={(v) => f.handleChange(v ?? '')} error={f.state.meta.errors[0] ? String(f.state.meta.errors[0]) : undefined}
-                data={(conns.data ?? []).map((c) => ({ value: c.id, label: c.name, disabled: !c.enabled }))} />}
+              {(f) => <Select label="Connection" value={f.state.value || null} error={f.state.meta.errors[0] ? String(f.state.meta.errors[0]) : undefined}
+                onChange={(v) => {
+                  const next = v ?? ''
+                  // A GitLab source and a Pulse connection take different templates.
+                  if (Boolean(hookOf(next)) !== Boolean(hookOf(f.state.value))) {
+                    form.setFieldValue('version', '')
+                    clearVars()
+                  }
+                  f.handleChange(next)
+                }}
+                data={[
+                  ...(conns.data?.length ? [{ group: 'Pulse', items: conns.data.map((c) => ({ value: c.id, label: c.name, disabled: !c.enabled })) }] : []),
+                  ...(hooks.data?.length ? [{ group: 'GitLab webhooks', items: hooks.data.map((s) => ({ value: s.id, label: s.name, disabled: !s.enabled })) }] : []),
+                ]} />}
             </form.Field>
           </SimpleGrid>
           <form.Field name="source">
@@ -93,9 +117,13 @@ export function SubscriptionModal({ spaceId, opened, onClose }: { spaceId: strin
               </Stack>
             )}
           </form.Field>
-          <form.Subscribe selector={(s) => s.values.source}>
-            {(source) => source === 'custom' ? (
+          <form.Subscribe selector={(s) => ({ source: s.values.source, connection: s.values.connection })}>
+            {({ source, connection }) => {
+              const hook = hookOf(connection)
+              const offered = published.filter((p) => p.v.definition.subject.startsWith('evt.gitlab.') === Boolean(hook))
+              return source === 'custom' ? (
               <Stack gap="xs">
+                {hook && <Text size="xs">Its subject must start with <span className="mono">evt.gitlab.{hook.source_key}.webhook.</span></Text>}
                 <Text size="xs" c="dimmed">A custom definition belongs to this subscription only: it is not in the template catalog and has no versions. It is validated by the server like a template version before the subscription starts.</Text>
                 <Select label="Copy from a template" description="Optional: start from a published template's definition (replaces the editor's content)" searchable clearable
                   value={null} onChange={(vid) => {
@@ -104,7 +132,7 @@ export function SubscriptionModal({ spaceId, opened, onClose }: { spaceId: strin
                     form.setFieldValue('custom', definitionText(sel.v.definition))
                     clearVars()
                   }}
-                  data={published.map(({ t, v }) => ({ value: v.id, label: `${t.name} · v${v.version}` }))} />
+                  data={offered.map(({ t, v }) => ({ value: v.id, label: `${t.name} · v${v.version}` }))} />
                 <form.Field name="custom" validators={{
                   onChange: ({ value, fieldApi }) => (fieldApi.form.getFieldValue('source') === 'custom' ? definitionError({ value }) : undefined),
                   onSubmit: ({ value, fieldApi }) => (fieldApi.form.getFieldValue('source') === 'custom' ? definitionError({ value }) : undefined),
@@ -123,21 +151,23 @@ export function SubscriptionModal({ spaceId, opened, onClose }: { spaceId: strin
                 {(f) => (
                   <Select label="Template" value={f.state.value || null} searchable error={f.state.meta.errors[0] ? String(f.state.meta.errors[0]) : undefined}
                     onChange={(v) => { f.handleChange(v ?? ''); clearVars() }}
-                    data={published.map(({ t, v }) => ({ value: v.id, label: `${t.name} · v${v.version}` }))} />
+                    data={offered.map(({ t, v }) => ({ value: v.id, label: `${t.name} · v${v.version}` }))} />
                 )}
               </form.Field>
-            )}
+            )
+            }}
           </form.Subscribe>
-          <form.Subscribe selector={(s) => ({ source: s.values.source, vid: s.values.version, custom: s.values.custom })}>
-            {({ source, vid, custom }) => {
+          <form.Subscribe selector={(s) => ({ source: s.values.source, vid: s.values.version, custom: s.values.custom, connection: s.values.connection })}>
+            {({ source, vid, custom, connection }) => {
+              const hook = hookOf(connection)
               const sel = published.find((p) => p.v.id === vid)
               const def = source === 'custom' ? parseDefinition(custom).def : sel?.v.definition
               if (!def) return null
               return (
                 <Stack gap="xs">
-                  <Text size="xs" c="dimmed">Subject <span className="mono">{def.subject}</span></Text>
-                  <SimpleGrid cols={2}>
-                    {(def.variables ?? []).filter((v) => typeof v?.name === 'string').map((v) => (
+                  <Text size="xs" c="dimmed">Subject <span className="mono">{hook ? def.subject.replaceAll('{{vars.source_key}}', hook.source_key) : def.subject}</span></Text>
+                  <SimpleGrid cols={{ base: 1, sm: 2 }}>
+                    {(def.variables ?? []).filter((v) => typeof v?.name === 'string' && !(hook && v.name === 'source_key')).map((v) => (
                       <form.Field key={`${source}-${v.name}`} name={`vars.${v.name}` as `vars.${string}`} validators={{ onBlur: varError(v), onSubmit: varError(v) }}>
                         {(f) => <TextInput label={v.name} description={v.description} placeholder={v.example} classNames={{ input: 'mono' }} value={f.state.value ?? ''}
                           onBlur={f.handleBlur} onChange={(e) => f.handleChange(e.target.value)} error={fieldError(f.state.meta)} />}
@@ -153,6 +183,21 @@ export function SubscriptionModal({ spaceId, opened, onClose }: { spaceId: strin
               )
             }}
           </form.Subscribe>
+          <form.Subscribe selector={(s) => s.values.connection}>
+            {(connection) => hookOf(connection) ? (
+              <Stack gap="xs">
+                <Text size="xs" c="dimmed">New events only: a webhook source keeps no history to replay. An event is redelivered until its item is stored.</Text>
+                {admin && (
+                  <form.Field name="confidential">
+                    {(f) => <Switch label="Include confidential issues and comments" checked={f.state.value} onChange={(e) => f.handleChange(e.currentTarget.checked)} />}
+                  </form.Field>
+                )}
+                <form.Subscribe selector={(s) => s.values.confidential}>
+                  {(on) => admin && on && <Alert color="owlRed" title="Confidential content will reach this space">{CONFIDENTIAL_RISK}</Alert>}
+                </form.Subscribe>
+              </Stack>
+            ) : (
+              <Stack gap="sm">
           <form.Field name="delivery">
             {(f) => (
               <Stack gap={4}>
@@ -185,6 +230,9 @@ export function SubscriptionModal({ spaceId, opened, onClose }: { spaceId: strin
             ) : p === 'seq' ? (
               <form.Field name="seq">{(f) => <TextInput label="Stream sequence" value={f.state.value} onChange={(e) => f.handleChange(e.target.value.replace(/\D/g, ''))} />}</form.Field>
             ) : null}
+          </form.Subscribe>
+              </Stack>
+            )}
           </form.Subscribe>
           <form.Field name="whilePaused">
             {(f) => (
