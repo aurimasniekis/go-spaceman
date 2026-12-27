@@ -10,13 +10,15 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
 
 // TestRealClaudeResumeFailureExits records what the real Claude Code CLI does when --resume names a session it cannot
-// load (missing, empty or corrupt transcript): it must print "No conversation found" and EXIT, not sit at an empty
-// prompt the node would never notice. Interactive mode runs under a pseudo-terminal (script(1)) with stdin held open,
+// load (missing, empty or garbage transcript): it must print "No conversation found" and EXIT, not sit at an empty
+// prompt the node would never notice. A transcript with only its last line cut off is loaded: 2.1.358 shows the earlier
+// messages and waits (2.1.317 refused it like the others). Interactive mode runs under a pseudo-terminal (script(1)) with stdin held open,
 // as SpaceMan runs it. No model and no credentials are used: the resume fails before any request (a throwaway HOME and
 // config dir, an API address nothing listens on). Evidence: docs/contracts/harnesses.md ("--resume that fails").
 // Opt-in: SPACEMAN_REAL=1 with claude and script on PATH.
@@ -37,11 +39,12 @@ func TestRealClaudeResumeFailureExits(t *testing.T) {
 	cases := []struct {
 		name       string
 		transcript *string // nil: no transcript file
+		loads      bool    // the session is resumed: the program stays at its prompt
 	}{
-		{"missing", nil},
-		{"empty", ptr("")},
-		{"garbage", ptr("this is not json\n{\"broken\n")},
-		{"truncated", ptr("{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hi\"},\"sessionId\":\"" + id + "\"}\n{\"type\":\"assis")},
+		{"missing", nil, false},
+		{"empty", ptr(""), false},
+		{"garbage", ptr("this is not json\n{\"broken\n"), false},
+		{"truncated", ptr("{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hi\"},\"sessionId\":\"" + id + "\"}\n{\"type\":\"assis"), true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -66,6 +69,9 @@ func TestRealClaudeResumeFailureExits(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, script, "-qfec", "'"+claude+"' --resume "+id, "/dev/null") //nolint:gosec // the test's own CLI
+			// script(1) passes TERM on to the program, so a loaded session ends before its folders are removed.
+			cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+			cmd.WaitDelay = 5 * time.Second
 			cmd.Dir = work
 			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "CLAUDE_CONFIG_DIR=" + cfg,
 				"ANTHROPIC_BASE_URL=http://127.0.0.1:9", "ANTHROPIC_AUTH_TOKEN=dummy", "DISABLE_AUTOUPDATER=1",
@@ -80,6 +86,13 @@ func TestRealClaudeResumeFailureExits(t *testing.T) {
 			start := time.Now()
 			waitErr := cmd.Run()
 			took := time.Since(start)
+			if tc.loads {
+				text := ansi.ReplaceAllString(out.String(), "")
+				if ctx.Err() == nil || strings.Contains(text, "No conversation found") || !regexp.MustCompile(`❯[\s\x{a0}]*hi`).MatchString(text) {
+					t.Fatalf("the session was not resumed (err=%v):\n%s", waitErr, text)
+				}
+				return
+			}
 			if ctx.Err() != nil {
 				t.Fatalf("Claude Code did not exit after a failing --resume within 20s (idle at a prompt?):\n%s", ansi.ReplaceAllString(out.String(), ""))
 			}
