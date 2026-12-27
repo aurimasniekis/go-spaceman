@@ -65,6 +65,13 @@ export function InquiryReview({ spaceId, inquiryId }: { spaceId: string; inquiry
   const r: Review = q.data
   const i = r.inquiry
   const held = i.state === 'awaiting_review'
+  // Shown at the top and again where the buttons are: a long answer puts the two a screen or more apart.
+  const failed = (
+    <>
+      {notice && <Alert color="owlYellow" icon={<IconInfoCircle size={16} />} role="status">{notice}</Alert>}
+      {error && <Alert color="owlRed" icon={<IconAlertTriangle size={16} />} role="alert">{error}</Alert>}
+    </>
+  )
   return (
     <Stack gap="md">
       <Group gap="xs">
@@ -73,8 +80,7 @@ export function InquiryReview({ spaceId, inquiryId }: { spaceId: string; inquiry
         <Text size="sm" className="mono" style={{ overflowWrap: 'anywhere' }}>{i.id}</Text>
       </Group>
       <ErrorAlert error={q.error} />
-      {notice && <Alert color="owlYellow" icon={<IconInfoCircle size={16} />} role="status">{notice}</Alert>}
-      {error && <Alert color="owlRed" icon={<IconAlertTriangle size={16} />} role="alert">{error}</Alert>}
+      {failed}
       {held && (
         <Alert color="owlYellow" icon={<IconAlertTriangle size={16} />} title="A model wrote this answer for somebody outside">
           It has not left the installation. If you release it, whoever asked can fetch it. Read the question and the answer as
@@ -151,13 +157,15 @@ export function InquiryReview({ spaceId, inquiryId }: { spaceId: string; inquiry
         </>
       )}
 
+      {failed}
       {held && (
         <Group>
           <Button color="owlGreen" onClick={() => setAsking('release')}>Release the answer…</Button>
           <Button variant="default" onClick={() => setAsking('deny')}>Deny…</Button>
         </Group>
       )}
-      <Modal opened={asking !== null} onClose={() => setAsking(null)} title={asking === 'release' ? 'Release the answer?' : 'Deny the answer?'}>
+      {/* Decided or ended elsewhere meanwhile: the question goes with the buttons. */}
+      <Modal opened={held && asking !== null} onClose={() => setAsking(null)} title={asking === 'release' ? 'Release the answer?' : 'Deny the answer?'}>
         <Stack gap="sm">
           <Text size="sm">
             {asking === 'release'

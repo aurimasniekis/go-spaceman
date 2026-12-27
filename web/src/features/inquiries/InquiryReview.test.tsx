@@ -74,7 +74,7 @@ describe('InquiryReview', () => {
     post.mockResolvedValue(ok(review('failed')))
     show()
     await decide('Release the answer…', 'Release')
-    await screen.findByText(/Nothing was released: the inquiry ended first and is now "failed"/)
+    await screen.findAllByText(/Nothing was released: the inquiry ended first and is now "failed"/)
   })
 
   it('shows a decision made elsewhere in the meantime', async () => {
@@ -84,10 +84,31 @@ describe('InquiryReview', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Deny…' }))
     get.mockResolvedValue(ok(review('declined')))
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Deny' }))
-    await screen.findByText(/somewhere else in the meantime/)
+    await screen.findAllByText(/somewhere else in the meantime/)
     await screen.findByText('Declined')
     expect(screen.queryByRole('button', { name: 'Release the answer…' })).toBeNull()
   })
+
+  it('shows a failed decision again by the buttons', async () => {
+    get.mockResolvedValue(ok(review('awaiting_review')))
+    post.mockResolvedValue({ error: { detail: 'the store is busy' }, response: { status: 503 } })
+    show()
+    await decide('Release the answer…', 'Release')
+    await waitFor(() => expect(screen.getAllByText('the store is busy')).toHaveLength(2))
+    const answer = screen.getByRole('group', { name: 'Answer' })
+    const [, last] = screen.getAllByText('the store is busy')
+    expect(answer.compareDocumentPosition(last) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('closes the question once the inquiry is decided elsewhere', async () => {
+    get.mockResolvedValue(ok(review('awaiting_review')))
+    show()
+    fireEvent.click(await screen.findByRole('button', { name: 'Release the answer…' }))
+    await screen.findByRole('dialog')
+    get.mockResolvedValue(ok(review('declined')))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), { timeout: 8000 })
+    expect(post).not.toHaveBeenCalled()
+  }, 12_000)
 
   it('says that the text is gone', async () => {
     get.mockResolvedValue(ok(review('answered', { question: '', context: '', answer: '', findings: '', evidence: [], text_removed: true })))
