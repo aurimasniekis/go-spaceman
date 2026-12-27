@@ -50,6 +50,32 @@ func TestRelocationCarriesIgnoredConflictedFiles(t *testing.T) {
 	}
 }
 
+// A conflicted file below a folder that a link has replaced is left out, and the snapshot has the link and what it
+// holds.
+func TestRelocationConflictBelowReplacedFolder(t *testing.T) {
+	e := newNestedEnv(t)
+	conflict(t, e, e.app)
+	if err := os.Rename(filepath.Join(e.app, "docs"), filepath.Join(e.app, "docs2")); err != nil {
+		if !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, filepath.Join(e.app, "docs2", "c.log"), "moved\n")
+	if err := os.Symlink("docs2", filepath.Join(e.app, "docs")); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := e.g.snapshot(context.Background(), e.app, gitRun(t, e.app, "rev-parse", "HEAD"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := gitRun(t, e.app, "ls-tree", snap, "docs"); !strings.HasPrefix(got, "120000 ") {
+		t.Fatalf("docs: %q", got)
+	}
+	if got := gitRun(t, e.app, "show", snap+":docs2/c.log"); strings.TrimSpace(got) != "moved" {
+		t.Fatalf("docs2/c.log: %q", got)
+	}
+}
+
 // The way out for a deleted worktree with a conflict in its index says what checkout-index leaves out, and the command it
 // gives writes both files.
 func TestRelocationDeletedWorktreeWithConflict(t *testing.T) {
@@ -85,7 +111,7 @@ func TestRelocationWorktreeEntryWithoutGitdir(t *testing.T) {
 			removeAll(t, wt)
 			removeAll(t, filepath.Join(adm, "gitdir"))
 			rc, _ := e.check(t)
-			for _, want := range []string{"of git's entry " + shellQuote(adm), "has staged changes, e.g. staged", "git -C <folder> checkout-index -a",
+			for _, want := range []string{"of git's entry " + shellQuote(adm), "has staged changes, e.g. staged", "an empty folder outside the space", "git -C <folder> checkout-index -a",
 				"delete the entry's folder " + shellQuote(adm)} {
 				if !strings.Contains(rc.Error, want) {
 					t.Fatalf("want %q: %q", want, rc.Error)

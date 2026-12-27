@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -582,6 +583,16 @@ func (g *projectGit) snapshot(ctx context.Context, dir, head string) (string, er
 	return strings.TrimSpace(c), err
 }
 
+// belowLink reports whether one of the folders above rel, a slash path inside dir, is a symbolic link.
+func belowLink(dir, rel string) bool {
+	for p := path.Dir(rel); p != "." && p != "/"; p = path.Dir(p) {
+		if fi, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(p))); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // takeIndex puts into the temporary index of env, which holds head, what only the work tree's own index knows. Files
 // staged against head are tracked, also ignored ones, so "git add" reads them. A skip-worktree file that is not there (a
 // sparse checkout leaves them out) keeps its mark, so that it is not taken for deleted.
@@ -604,7 +615,8 @@ func (g *projectGit) takeIndex(ctx context.Context, dir, head string, env []stri
 		m := strings.Fields(f[i]) // :<old mode> <new mode> <old object> <new object> <status>
 		if len(m) == 5 && m[4] == "U" {
 			// The work tree says what is there, also in a file that is ignored and that HEAD does not have.
-			if fi, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(f[i+1]))); err == nil && !fi.IsDir() {
+			// "git add" refuses a path below a folder that a link has replaced; the snapshot gets the link.
+			if fi, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(f[i+1]))); err == nil && !fi.IsDir() && !belowLink(dir, f[i+1]) {
 				unmerged = append(unmerged, f[i+1])
 			}
 		}

@@ -293,7 +293,7 @@ func (g *projectGit) goneCommits(ctx context.Context, space, rel string, rc *pro
 			keep := "make the folder again with a .git file that says \"gitdir: " + adm + "\" and run \"git -C " + at + " checkout-index -a\""
 			drop := "run \"git -C " + shownPath(repo) + " worktree remove " + at + "\""
 			if folder == "" {
-				keep = "make an empty folder with a .git file that says \"gitdir: " + adm + "\", run \"git -C " + at + " checkout-index -a\" for it" +
+				keep = "make an empty folder outside the space with a .git file that says \"gitdir: " + adm + "\", run \"git -C " + at + " checkout-index -a\" for it" +
 					" and then delete the entry's folder " + shownPath(adm)
 				drop = "delete the entry's folder " + shownPath(adm)
 			}
