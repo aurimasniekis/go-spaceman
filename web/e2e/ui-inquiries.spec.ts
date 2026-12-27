@@ -13,7 +13,11 @@ import { Api, env, settle } from './stack'
 
 async function check(page: Page, what: string) {
   for (const colorScheme of ['light', 'dark'] as const) {
-    await page.emulateMedia({ colorScheme })
+    // The app keeps its own theme, dark by default: the browser's preference doesn't switch it.
+    await page.evaluate((t) => window.localStorage.setItem('mantine-color-scheme-value', t), colorScheme)
+    await page.reload()
+    await expect(page.locator('html')).toHaveAttribute('data-mantine-color-scheme', colorScheme)
+    await expect(page.getByRole('heading', { level: 4 }).or(page.getByRole('switch', { name: /Inquiries are on/ })).or(page.getByRole('table', { name: 'Inquiries' })).first()).toBeVisible()
     for (const width of [390, 1280]) {
       await page.setViewportSize({ width, height: width < 768 ? 844 : 900 })
       await settle(page)
@@ -80,4 +84,13 @@ test('inquiries: set a space up and review a held answer', async ({ page }) => {
   await page.getByRole('dialog').getByRole('button', { name: 'Deny' }).click()
   await expect(page.getByText('Declined', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Release the answer…' })).toHaveCount(0)
+
+  // A list with inquiries in it, which on a phone shows each state in full.
+  await page.route('**/api/v1/spaces/*/inquiries?*', (route) => route.fulfill({ json: { items: [{ ...held.inquiry, user_id: held.user_id, token_id: held.token_id }] } }))
+  await page.goto(`/spaces/${space.id}/inquiries`)
+  await check(page, 'list')
+  await page.setViewportSize({ width: 390, height: 844 })
+  const state = page.getByText('Waits for a person').filter({ visible: true })
+  await expect(state).toBeVisible()
+  expect(await state.evaluate((e) => e.scrollWidth <= e.clientWidth), 'the state is cut at 390px').toBe(true)
 })
