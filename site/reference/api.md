@@ -473,6 +473,7 @@ Administrative API for SpaceMan. Browser sessions use a session cookie and send 
 
 | Method | Path | Operation | Summary |
 |---|---|---|---|
+| `POST` | `/spaces/{space_id}/newer-work/dismiss` | `dismiss-newer-work` | Dismiss the note that other nodes have newer work after a restore |
 | `GET` | `/spaces/{space_id}/relocation` | `get-relocation` | The space's relocation in progress, or its latest one |
 | `POST` | `/spaces/{space_id}/relocation` | `start-relocation` | Relocate a stopped space to another node, or inspect it first (precheck) |
 | `POST` | `/spaces/{space_id}/relocation/cancel` | `cancel-relocation` | Cancel a relocation before it finalizes (the space stays on its source, paused) |

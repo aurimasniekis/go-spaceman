@@ -222,6 +222,41 @@ func TestNewerNodeGoneAfterRelocation(t *testing.T) {
 	}
 }
 
+// A person who has copied the work ends the note; only a later lease of that node brings it back.
+func TestDismissNewerWork(t *testing.T) {
+	d := newRelocDrive(t, "retain", false)
+	d.applyRestore()
+	hello := func(node string, gen int64) {
+		t.Helper()
+		if err := d.s.W().TxNamed(d.ctx, "test.hello", func(tx *store.Tx) error {
+			return d.svc.nodeLastLeasesTx(d.ctx, tx, node, []proto.LastLease{{SpaceID: "spc_a", Generation: gen}})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newer := func() string {
+		t.Helper()
+		sp, err := d.svc.GetSpace(d.ctx, "spc_a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(sp.NewerNodeIDs, ",")
+	}
+	hello("nod_2", 6)
+	sp, err := d.svc.DismissNewerWork(d.ctx, holdActor, "spc_a", DismissNewerWorkInput{NodeIDs: []string{"nod_2"}})
+	if err != nil || len(sp.NewerNodeIDs) != 0 {
+		t.Fatalf("after dismissing: %+v %v", sp, err)
+	}
+	hello("nod_2", 6) // the node reports the same again on every connect
+	if got := newer(); got != "" {
+		t.Fatalf("named again for the same lease: %q", got)
+	}
+	hello("nod_2", 7)
+	if got := newer(); got != "nod_2" {
+		t.Fatalf("a later lease is not named: %q", got)
+	}
+}
+
 // After a restore the space names the node that had it last, from what the nodes report of their leases.
 func TestNewerNodeAfterRestore(t *testing.T) {
 	type report struct {

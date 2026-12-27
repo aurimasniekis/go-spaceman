@@ -323,6 +323,10 @@ func (a *App) relocateCmd() *cobra.Command {
 			args: spaceArg(), view: relocView()}),
 		a.cmd(opts{use: "release", short: "Delete the source folder a finished relocation left", op: "release-relocation", args: spaceArg(),
 			query: []qflag{qs("relocation", "relocation_id", "the relocation (see history); default: the latest whose source folder is still there")}, view: relocView(), confirm: "delete the retained source folder"}),
+		a.cmd(opts{use: "dismiss-newer-work", short: "Dismiss the note that a node has newer work after a restore (no folder is touched)",
+			op: "dismiss-newer-work", args: spaceArg(), form: func(f *form) {
+				f.list("node-id", "node_ids", "a node from the space's newer_node_ids (repeatable)")
+			}}),
 	)
 	return g
 }

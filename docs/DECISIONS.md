@@ -1355,7 +1355,8 @@
     space names every other node with such a report that is above its own node's (`newer_node_ids`, highest first, and an alert
     on its page). Central decides nothing from it: a person looks first. It
     doesn't know this while that node is offline, has an older agent, or lost its journal, nor for a space created after the
-    backup. The note ends when the folder is gone from the node, or a relocation carried it or put it aside.
+    backup. The note ends when the folder is gone from the node, a relocation carried it or put it aside, or a person dismisses
+    it (`dismiss-newer-work`, audited); only a later lease of that node brings it back.
   - The three actions are new names: agents before v0.1.34 can't prove anything and refuse them, so their source folder stays in
     place (`unreachable`) until it is released after an upgrade or the next prepare moves it aside. The alternative, sending them
     the old actions as long as the space was not back, was rejected: nothing on such a node checks it. A release that an older

@@ -120,7 +120,7 @@ describe('after a restore of central', () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <MantineProvider>
-          <NewerNodeAlert spaceId="spc_1" />
+          <NewerNodeAlert spaceId="spc_1" canMove={canMove} />
           <RelocationCard spaceId="spc_1" canMove={canMove} />
           <EarlierSources spaceId="spc_1" canMove={canMove} />
         </MantineProvider>
@@ -128,6 +128,14 @@ describe('after a restore of central', () => {
     )
     return post
   }
+
+  it('dismisses the note of newer work, for every node it names', async () => {
+    const post = show(ended, { newer: 'nod_2,nod_3' })
+    expect(await screen.findByText('Newer work is probably on beta or nod_3')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'I have what I need: dismiss' }))
+    await waitFor(() => expect(post).toHaveBeenCalledWith('/spaces/{space_id}/newer-work/dismiss',
+      { params: { path: { space_id: 'spc_1' } }, body: { node_ids: ['nod_2', 'nod_3'] } }))
+  })
 
   it.each([
     ['the latest', ended],

@@ -98,6 +98,46 @@ func (svc *Service) clearRestoredTx(ctx context.Context, tx *store.Tx, r db.Relo
 	return err
 }
 
+// DismissNewerWorkInput names the nodes whose note of newer work is dealt with.
+type DismissNewerWorkInput struct {
+	NodeIDs []string `json:"node_ids" minItems:"1" maxItems:"100" doc:"Nodes from the space's newer_node_ids"`
+}
+
+// DismissNewerWork ends the note that these nodes have newer work of the space, once a person has copied it or found that
+// it is not needed. It asks no node anything and touches no folder; a node that reports a later lease is named again.
+func (svc *Service) DismissNewerWork(ctx context.Context, actor audit.Actor, spaceID string, in DismissNewerWorkInput) (*Space, error) {
+	err := svc.s.W().TxNamed(ctx, "fleet.newer_work_dismiss", func(tx *store.Tx) error {
+		if _, err := tx.Q.GetSpace(ctx, spaceID); errors.Is(err, sql.ErrNoRows) {
+			return errSpaceNotFound
+		} else if err != nil {
+			return err
+		}
+		var dismissed []string
+		for _, n := range in.NodeIDs {
+			changed, err := tx.Q.DismissRestoredSpaceNode(ctx, db.DismissRestoredSpaceNodeParams{SpaceID: spaceID, NodeID: n})
+			if err != nil {
+				return err
+			}
+			if changed > 0 {
+				dismissed = append(dismissed, n)
+			}
+		}
+		if len(dismissed) == 0 {
+			return nil
+		}
+		if err := svc.record(ctx, tx, spaceID, "space", spaceID, "updated", 0); err != nil {
+			return err
+		}
+		_, err := svc.audit.Append(ctx, tx, audit.Event{Actor: actor, Action: "relocation.newer_work_dismissed", Target: audit.Target{Type: "space", ID: spaceID},
+			Details: map[string]any{"node_ids": dismissed}})
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return svc.GetSpace(ctx, spaceID)
+}
+
 // nodeLastLeasesTx learns from a connecting node which spaces it had after the backup that central was restored from. A
 // generation above the backup's was granted after it, and one below the restore's step before the restore; the highest one
 // is where the space was last. A node names only spaces whose folder it still has, so an entry goes with the folder.

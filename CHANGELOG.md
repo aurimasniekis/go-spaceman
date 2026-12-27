@@ -54,6 +54,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   agent.
 - **Documented: restoring the same backup twice.** The hint about newer work on another node stays empty for work done
   between the two restores (operator page on relocation).
+- **The "Newer work is probably on …" alert can be dismissed** once the work is copied (space page, or
+  `spaceman space relocate dismiss-newer-work`); no folder is touched.
 
 ### Added
 

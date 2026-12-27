@@ -3580,6 +3580,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/spaces/{space_id}/newer-work/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dismiss the note that other nodes have newer work after a restore
+         * @description For the nodes of the space's newer_node_ids, once their work is copied or not needed. No node is asked anything and no folder is touched. A node that later reports a newer lease of the space is named again.
+         */
+        post: operations["dismiss-newer-work"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/spaces/{space_id}/queue/decisions": {
         parameters: {
             query?: never;
@@ -8236,6 +8256,16 @@ export interface components {
             standing_instructions?: string;
             /** @description Also give the space the starter roles (control, planner, implementor, reviewer, kb, dreamer) whose templates still exist */
             starter_roles?: boolean;
+        };
+        FleetDismissNewerWorkInput: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/FleetDismissNewerWorkInput.json
+             */
+            readonly $schema?: string;
+            /** @description Nodes from the space's newer_node_ids */
+            node_ids: string[];
         };
         FleetGatewaySpec: {
             /** @enum {string} */
@@ -23623,6 +23653,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MessagesMessage"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "dismiss-newer-work": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FleetDismissNewerWorkInput"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetSpace"];
                 };
             };
             /** @description Error */

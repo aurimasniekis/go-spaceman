@@ -166,6 +166,10 @@ Central doesn't know what happened after the backup was taken: a space may have 
   you resume the space. A relocation to that node
   doesn't use the folder: it puts it aside under `retained/`. Central knows this from what the nodes report when they connect,
   so not while that node is offline or has an agent before v0.1.34.
+- **The note ends** when a relocation carried that folder or put it aside, when the folder is gone and the node connects
+  again, or when you dismiss it after copying what you need: **I have what I need: dismiss** on the space page
+  (`spaceman space relocate dismiss-newer-work <space> --node-id <node>`). Dismissing touches no folder. A node that
+  reports a later lease of the space is named again.
 - **After a second restore of the same backup** the page names no node for work done between the two restores: the second
   restore can't know of the first, so it takes that work for work granted after itself. Nothing is deleted. Look for it on the
   nodes the space moved to after the first restore.
