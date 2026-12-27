@@ -452,6 +452,43 @@ func TestFailureVerificationRequiredTellsControl(t *testing.T) {
 	}
 }
 
+// A class that arrives in a report that still says working, before the drain parks the run, is told as a run that comes
+// back: the park follows with a later report.
+func TestAccountFailureBeforeDrainPark(t *testing.T) {
+	for _, c := range []struct {
+		mode string
+		want bool
+	}{{DrainPark, true}, {DrainWait, false}} {
+		t.Run(c.mode, func(t *testing.T) {
+			e := newFailEnv(t)
+			e.budget = -1 // no switch
+			e.running("run_w", "worker", 2)
+			e.freport("run_w", "working", 2, "", false)
+			e.drain(c.mode)
+			e.freport("run_w", "working", 2, "authentication_failed", false)
+			if len(e.failures) != 1 || e.failures[0].DrainParks != c.want || e.stops("run_w") != 0 {
+				t.Fatalf("told %+v, %d stops; want parks %v", e.failures, e.stops("run_w"), c.want)
+			}
+		})
+	}
+}
+
+// A run that ends in the report that carries the class is told too, as a run that does not come back.
+func TestAccountFailureOfRunEndingInSameReport(t *testing.T) {
+	e := newFailEnv(t)
+	e.budget = -1
+	e.running("run_w", "worker", 2)
+	e.drain(DrainPark)
+	r := e.observed("run_w")
+	if _, err := e.svc.applyReport(e.ctx, "nod_1", proto.RunReport{RunID: "run_w", SpaceID: "spc_a", Generation: 1, State: proto.RunExited, Reason: "exited",
+		Status: "error", Turn: 3, SessionID: r.SessionID, Failure: "authentication_failed", ObservedAt: e.clk.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.failures) != 1 || e.failures[0].Run.ID != "run_w" || e.failures[0].DrainParks {
+		t.Fatalf("told %+v", e.failures)
+	}
+}
+
 // The report that carries the failure class can also be the one that parks the run on a draining node: control is told
 // after the park, so it sees that the run comes back.
 func TestAccountFailureToldAfterDrainPark(t *testing.T) {

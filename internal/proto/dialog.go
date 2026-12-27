@@ -41,6 +41,11 @@ const (
 	DialogCleared  = "cleared"
 )
 
+// DialogSignalUnreadable is the signal of a cleared that clears no dialog: the node could not read the screen of a
+// program found running at agent start, so it holds the run's safe input no longer, and nobody has seen that screen.
+// Central records it on the run's audit trail; an earlier central finds no dialog to clear and ignores it.
+const DialogSignalUnreadable = "screen_unreadable"
+
 // DialogExcerptMax bounds a dialog's screen excerpt (bytes); DialogExcerptLines its lines.
 const (
 	DialogExcerptMax   = 2048

@@ -280,8 +280,9 @@ fi
 
 # Both lists above see only a test's own import of storetest, so nothing else may import it: a package that wraps it for
 # other packages' tests would keep those tests out of the store-tests run.
-helpers=$(cd "$root" && grep -rl --include='*.go' --exclude='*_test.go' \
-  '"github.com/aurimasniekis/go-spaceman/internal/store/storetest"' cmd internal test) || true # no match is the pass
+# web/ holds Go of the same module too (the embedded UI).
+helpers=$(cd "$root" && grep -rl --include='*.go' --exclude='*_test.go' --exclude-dir=node_modules \
+  '"github.com/aurimasniekis/go-spaceman/internal/store/storetest"' cmd internal test web) || true # no match is the pass
 if [[ -z "$helpers" ]]; then
   ok "storetest: imported by test files only"
 else

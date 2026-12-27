@@ -72,6 +72,8 @@ func uncontinuedEvent(r db.Run, ul UsageLimitSettings, prompts []db.ListNodeComm
 		switch {
 		case p.State == "pending" || p.State == "sent":
 			return ev, time.Time{}, false // still on its way to the node
+		case p.State == proto.AckRejected && p.Reason == proto.RefusedUnread:
+			due = later(due, answered) // held by a restarted agent for a moment: no refusal to report
 		case promptRefused(p.State, p.Reason):
 			ev.Why = FailureRetryRefused
 			ev.Refused++
@@ -114,7 +116,11 @@ func (svc *Service) uncontinuedRuns(ctx context.Context, q *db.Queries, runID st
 			continue
 		}
 		if ev.Why == FailureRetryRefused {
-			cmd, err := q.GetNodeCommand(ctx, prompts[len(prompts)-1].ID)
+			last := len(prompts) - 1
+			for last > 0 && prompts[last].Reason == proto.RefusedUnread {
+				last--
+			}
+			cmd, err := q.GetNodeCommand(ctx, prompts[last].ID)
 			if err != nil {
 				return err
 			}

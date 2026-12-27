@@ -397,7 +397,7 @@ func (a *Agent) mayRunOnOtherCore(coreID, reason string, exited bool, updatedAt 
 		return false
 	}
 	switch reason {
-	case "exited", "killed", "signaled", "server_stop", "host_shutdown", "holder_lost", "stopped_by_restart":
+	case "exited", "killed", "signaled", "server_stop", "host_shutdown", "holder_lost", "stopped_by_restart", endReasonLeaseExpired:
 		return false
 	}
 	return updatedAt >= a.now().Add(-a.retention()).UnixMicro()

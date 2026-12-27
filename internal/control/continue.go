@@ -66,6 +66,8 @@ func (sv *Supervisor) restartBudget(ctx context.Context, r *fleet.Run, c continu
 
 const (
 	crashRestartReason = "SpaceMan restarted you after your previous session ended unexpectedly."
+	// leaseRestartReason is crashRestartReason for a run its node's lease guard ended.
+	leaseRestartReason = "SpaceMan restarted you after your node's lease guard ended your previous session, as the node had not renewed the space's lease."
 
 	continuedNote = "This is your previous conversation, continued. A command that was running when you were stopped was cut off: check what it did before you run it again."
 	lostNote      = "Your previous conversation could not be continued, so this is a new one. Earlier work may exist in the workspace: look before you start."
@@ -99,7 +101,7 @@ func (sv *Supervisor) restartPrompt(ctx context.Context, r *fleet.Run, c continu
 // originalPrompt is a control run's prompt without what earlier restarts put after it: restartPrompt's note, auto-start's,
 // or that of a resume after a usage limit or a planned restart. Versions before the notes began with the same reasons.
 func originalPrompt(p string) string {
-	for _, why := range []string{crashRestartReason, watchdogRestartReason} {
+	for _, why := range []string{crashRestartReason, leaseRestartReason, watchdogRestartReason} {
 		p, _, _ = strings.Cut(p, "\n\n"+why)
 	}
 	return strings.TrimSuffix(fleet.WithoutFreshNote(p), " "+lostNote)
