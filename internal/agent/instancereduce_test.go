@@ -109,7 +109,7 @@ func (e *ipEnv) dream(n int, maxBytes int64) (evidence map[string]string) {
 	if err != nil {
 		e.Fatal(err)
 	}
-	if err := e.a.dreamCommit(ctx, proto.Command{RunID: run, SpaceID: ipSpace, Generation: 1}); err != nil {
+	if _, err := e.a.dreamCommit(ctx, proto.Command{RunID: run, SpaceID: ipSpace, Generation: 1}); err != nil {
 		e.Fatal(err)
 	}
 	return folderTree(e.T, filepath.Join(dir, "evidence"))

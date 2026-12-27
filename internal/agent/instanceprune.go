@@ -523,9 +523,13 @@ func (a *Agent) setInstanceAside(ctx context.Context, root *os.Root, spaceID str
 	if a.mem.unpublished(ctx, spaceID, v.InstanceID) {
 		return "", keepMemory, nil
 	}
-	reason, unread, err := a.transcriptsHeld(ctx, root, v, len(runs) > 0, positions)
+	reason, unread, skip, err := a.transcriptsHeld(ctx, root, v, len(runs) > 0, positions)
 	if err == nil {
 		err = ctx.Err()
+	}
+	// Only a folder that is let go: what is too old for a dream to read is counted as skipped before it can vanish.
+	if err == nil && (reason == "" || reason == keepDream) {
+		err = a.j.skipUnread(ctx, v.Dreams, skip)
 	}
 	switch {
 	case err != nil:
@@ -570,7 +574,7 @@ func (a *Agent) dreamStillHolds(ctx context.Context, root *os.Root, v proto.Inst
 		return false
 	}
 	if changed != 0 && changed == h.changed && a.loadPositions(ctx, v.Dreams, positions) == nil && unreadBy(v.Dreams, positions, h.unread) {
-		if fi, err := root.Lstat(filepath.FromSlash(h.unread.path)); err == nil && fi.Mode().IsRegular() && fi.Size() == h.unread.size {
+		if fi, err := root.Lstat(filepath.FromSlash(h.unread.path)); err == nil && fi.Mode().IsRegular() && fi.Size() == h.unread.size && !a.expired(fi.ModTime()) {
 			return true
 		}
 	}
@@ -762,15 +766,16 @@ func (r *reducer) move(dir *os.Root, name string, level int, as string) error {
 // uploaded), and, while the journal has the instance's runs (a dream finds an instance's role there, dreamEvidence),
 // every scheduled dream that reads the role must have read them to their end. It returns why the folder is kept, or "".
 // keepDream, with a transcript some dream has not read, is returned only when every file was looked at and nothing else
-// keeps the folder.
-func (a *Agent) transcriptsHeld(ctx context.Context, root *os.Root, v proto.InstanceVerdict, journaled bool, positions map[string]map[string]int64) (reason string, unread unreadFile, err error) {
+// keeps the folder. A transcript some dream has not read that is older than dream_unread_retention holds nothing; those
+// are returned in skip.
+func (a *Agent) transcriptsHeld(ctx context.Context, root *os.Root, v proto.InstanceVerdict, journaled bool, positions map[string]map[string]int64) (reason string, unread unreadFile, skip []unreadFile, err error) {
 	stored := map[string]int64{}
 	for _, t := range v.Transcripts {
 		stored[t.SessionID] = max(stored[t.SessionID], t.Bytes)
 	}
 	if journaled {
 		if err := a.loadPositions(ctx, v.Dreams, positions); err != nil {
-			return "", unread, err
+			return "", unread, nil, err
 		}
 	}
 	seen := map[string]bool{} // sessions with a transcript in some project folder
@@ -778,7 +783,7 @@ func (a *Agent) transcriptsHeld(ctx context.Context, root *os.Root, v proto.Inst
 		dir := path.Join(v.InstanceID, sub[0], sub[1])
 		there, err := plainDirs(root, v.InstanceID, sub[0], sub[1])
 		if err != nil {
-			return "", unread, err
+			return "", unread, nil, err
 		}
 		if !there {
 			continue
@@ -814,19 +819,23 @@ func (a *Agent) transcriptsHeld(ctx context.Context, root *os.Root, v proto.Inst
 				}
 			}
 			// Not the end of the walk: a later file may keep the folder whole.
-			if f := (unreadFile{name, fi.Size()}); journaled && unread.path == "" && unreadBy(v.Dreams, positions, f) {
+			switch f := (unreadFile{name, fi.Size()}); {
+			case !journaled || !unreadBy(v.Dreams, positions, f):
+			case a.expired(fi.ModTime()):
+				skip = append(skip, unreadFile{filepath.FromSlash(name), f.size})
+			case unread.path == "":
 				unread = f
 			}
 			return nil
 		})
 		if err != nil || reason != "" {
-			return reason, unread, err
+			return reason, unread, nil, err
 		}
 	}
 	if unread.path != "" {
-		return keepDream, unread, nil
+		return keepDream, unread, skip, nil
 	}
-	return "", unread, nil
+	return "", unread, skip, nil
 }
 
 // plainDirs reports whether the folder elem[0]/elem[1]/… exists in root with every level a real folder. A level that is

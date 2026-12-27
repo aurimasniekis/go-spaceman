@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
@@ -28,6 +29,7 @@ func TestDreamConsolidates(t *testing.T) {
 	}
 	e := newFleetEnv(t)
 	e.enroll()
+	e.dreamAge = 7 * 24 * time.Hour
 	e.startAgent()
 	ctx := context.Background()
 	admin := audit.Actor{Type: audit.ActorUser, ID: "usr_admin"}
@@ -189,8 +191,19 @@ func TestDreamConsolidates(t *testing.T) {
 	e.c.Dreams.Step(ctx)
 	eventually(t, "finished dream stopped", func() bool { o := e.run1(d2.RunID).Observed; return o == "exited" || o == "failed" })
 
-	// Evidence advanced: the next dream sees only what is new.
+	// Evidence advanced: the next dream sees only what is new. A transcript nobody read in time is skipped, and the dream's
+	// record says so.
+	old := filepath.Join(filepath.Dir(transcript), "old.jsonl")
+	write(old, `{"old":true}`+"\n", false)
+	at := time.Now().Add(-8 * 24 * time.Hour)
+	if err := os.Chtimes(old, at, at); err != nil {
+		t.Fatal(err)
+	}
 	d3, dir3 := startDream()
+	const skipped = "Skipped unread: 1 transcript(s) older than 7 day(s)."
+	if m, _ := os.ReadFile(filepath.Join(dir3, "DREAM.md")); !strings.Contains(string(m), skipped) {
+		t.Fatalf("skip not said: %s", m)
+	}
 	if m, _ := os.ReadFile(filepath.Join(dir3, "DREAM.md")); !strings.Contains(string(m), "Nothing new") {
 		t.Fatalf("old evidence offered again: %s", m)
 	}
@@ -198,6 +211,10 @@ func TestDreamConsolidates(t *testing.T) {
 	if r := e.bridgeCall(d3.RunID, tok3, "spaceman_dream_report", map[string]any{"summary": "Nothing to do.", "no_change": true}); !r.OK {
 		t.Fatalf("no-change report: %+v", r)
 	}
+	eventually(t, "the dream's record says what was skipped", func() bool {
+		runs, _ := e.c.Dreams.Runs(ctx, sp.ID, cfg.ID)
+		return len(runs) == 3 && runs[0].State == "succeeded" && runs[0].Detail == skipped
+	})
 	eventually(t, "no-change dream succeeded", func() bool {
 		runs, _ := e.c.Dreams.Runs(ctx, sp.ID, cfg.ID)
 		return len(runs) == 3 && runs[0].State == "succeeded" && runs[0].NoChange

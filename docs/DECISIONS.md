@@ -559,6 +559,17 @@
 - **Consequences:**
   - Dream memory changes merge with other instances' like any checkpoint; conflicts are preserved (ADR-0025).
   - Copies of transcript segments live in the dream folder on the node; they are as sensitive as the transcripts.
+- **Amendment (2026-12-27): discovery and an end for unread evidence.** The walk over all instances in random order,
+  cut at 5000 entries, practically never reached old transcripts in a busy space and could miss the newest. Now:
+  1. The node walks instances in the order of their runs' last journaled change, those with a run that has not ended
+     first, and stops once nothing older can be newer than what fills the dream's budget. One instance is walked level by
+     level (at most 5000 entries). An instance a configuration has nothing left to read of is noted (journal migration
+     0015) and not walked again until its runs change.
+  2. A transcript no dream has read that was last written longer ago than the node agent's `dream_unread_retention`
+     (operator decision: 7 days by default; 0 keeps the previous behaviour, until `journal_retention` ends) is skipped:
+     its position moves to its end, so it is not offered again and holds no instance folder (ADR-0126), and it is counted.
+     The next dream that commits says the count in `DREAM.md`, and the node sends it with the commit's acknowledgement,
+     which central shows as the dream run's detail. No central migration and no new protocol message.
 
 ### ADR-0028 — Usage comes only from harness records; transcripts are stored apart from recordings
 - **Status:** Accepted, 2026-11-02.
@@ -10051,7 +10062,8 @@
      The next pass asks again.
   6. **Kept because the folder holds the only full copy:** a transcript over 64 MiB (central keeps only its start), Codex
      sessions (never uploaded), and transcript bytes that an enabled, scheduled dream which reads the role has not read.
-     A dream that only runs by hand holds nothing.
+     A dream that only runs by hand holds nothing. Unread bytes older than `dream_unread_retention` hold nothing either
+     (ADR-0027, amended 2026-12-27).
      **Held by a dream alone (amended 2026-12-26): the folder is reduced to its transcripts.** A dream reads a bounded
      number of files and bytes per run, newest first, so in a busy space it never catches up, and thousands of folders were
      kept whole, each with its own copy of the plugins, for the few files the dream may read. When every check of a full

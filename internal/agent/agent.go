@@ -88,6 +88,9 @@ type Options struct {
 	// DiskUsage configures the disk usage measurement (ADR-0121, diskusage.go); nil leaves it out entirely (no scan, no
 	// report), which is what tests that do not exercise it get.
 	DiskUsage *DiskUsageOptions
+	// DreamUnreadRetention is how long a transcript no dream has read stays evidence; older ones are skipped and hold no
+	// instance folder. 0 keeps them for as long as the journal keeps their runs.
+	DreamUnreadRetention time.Duration
 	// InstancePrune configures the deletion of ended instances' folders (ADR-0126, instanceprune.go); nil or a zero
 	// retention deletes nothing.
 	InstancePrune *InstancePruneOptions

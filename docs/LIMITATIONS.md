@@ -315,14 +315,16 @@
 - **Subagent transcripts are deleted with the folder.** SpaceMan uploads a session's own transcript, not the files Claude
   Code keeps for its subagents, so those exist only on the node until the folder goes.
 - **A deleted instance's conversation can't be resumed.** A launch that names the instance starts with a new folder.
-- **A scheduled dream that never gets to a transcript holds it.** While the node's journal has the instance's
-  runs (`journal_retention`), the folder waits until every enabled dream configuration on a schedule that reads the role
-  has read it to the end. When that is the only reason, the folder keeps just its transcripts (`.jsonl` files under
+- **A scheduled dream that never gets to a transcript holds it for a while.** The folder waits until every enabled dream
+  configuration on a schedule that reads the role has read the transcript to the end, until it is older than
+  `dream_unread_retention` (7 days; it is then skipped and counted), or until the node's journal forgets the instance's
+  runs (`journal_retention`). When that is the only reason, the folder keeps just its transcripts (`.jsonl` files under
   `claude/projects`) and the rest is deleted. A configuration that only runs by hand holds nothing.
-- **In a busy space a dream practically never reads old transcripts.** It looks at no more than 5,000 files and folders
-  per run, from the space's instances in random order, and takes the newest transcripts among them, up to `max_files` and
-  `max_bytes` (20 files and 2 MiB by default). While more new transcripts arrive than it reads, the old ones wait until
-  the journal forgets their runs, and then go unread. With more entries than it looks at, it may miss new ones too.
+- **In a busy space a dream does not read everything.** It takes the newest transcripts, up to `max_files` and
+  `max_bytes` (20 files and 2 MiB by default); older ones are skipped unread once past the limit. It looks at no more
+  than 5,000 files and folders of one instance, a session's own transcript before its subagents', and finds instances by
+  their runs' last change in the journal, so a file written into an instance long after its runs ended may be missed.
+  The count of skipped transcripts covers the instances a dream or the folder prune came across.
 - **Folders central knows nothing of stay**, for example those of runs newer than a restored backup, and so do those of a
   space that moved away or was deleted.
 - **It needs both sides.** With an older central, or while central is not reachable, nothing is deleted.

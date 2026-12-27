@@ -147,6 +147,13 @@ func (j *Journal) commandDone(ctx context.Context, id, state, reason string) {
 	})
 }
 
+// commandNote is what a command that succeeded said about it, or "".
+func (j *Journal) commandNote(ctx context.Context, id string) string {
+	var note string
+	_ = j.s.ReadDB().QueryRowContext(ctx, `SELECT reason FROM commands WHERE id = ? AND state = 'done'`, id).Scan(&note)
+	return note
+}
+
 // insertRun records a launch intent before the process is started (SM-NODE-009).
 func (j *Journal) insertRun(ctx context.Context, r runRow) error {
 	return j.s.W().TxNamed(ctx, "journal.insert_run", func(tx *store.Tx) error {

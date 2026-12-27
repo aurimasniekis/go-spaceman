@@ -29,6 +29,13 @@ When a dream starts, the node prepares a folder for it:
   the budget.
 - `DREAM.md`: what is where.
 
+A dream finds the newest transcripts first, going by when each instance's runs last changed. A transcript that no dream
+has read within `dream_unread_retention` of its last change is **skipped**: 7 days by default, a setting of the node agent
+([configuration](/reference/configuration)). It is not offered any more, and it no longer keeps its instance's folder on
+the node ([retention](./retention#ended-instances-folders-on-the-node)). The next dream says how many were skipped, in
+`DREAM.md` and in its record under Memory → Dreams. `dream_unread_retention: 0` skips none: a transcript then waits until
+the node's journal forgets its run (`journal_retention`).
+
 It may also ask knowledge bases ([Knowledge bases](./knowledge)) and read the space's instructions. It needs no
 recordings and no administrative access.
 

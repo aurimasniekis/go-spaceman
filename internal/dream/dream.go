@@ -581,7 +581,8 @@ func (svc *Service) OnCommitAck(ctx context.Context, tx *store.Tx, commandID, re
 	if err != nil {
 		return nil //nolint:nilerr // not a dream command
 	}
-	state, detail := "succeeded", ""
+	// An accepting node may add a note: how many old transcripts the dream was not offered.
+	state, detail := "succeeded", reason[:min(len(reason), 500)]
 	if result != proto.AckAccepted && result != proto.AckDuplicate {
 		state, detail = "failed", "the node could not checkpoint the dream: "+reason
 	}

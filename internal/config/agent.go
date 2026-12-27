@@ -38,9 +38,13 @@ type AgentConfig struct {
 	// After the deletion the instance's old conversation can't be resumed. The same setting turns on the removal of the
 	// scratch folders of runs that ended for good, which waits for no retention once their task is done or cancelled or their
 	// worktree is gone.
-	InstanceRetention Duration          `yaml:"instance_retention"`
-	Memory            AgentMemoryConfig `yaml:"memory"`
-	DiskUsage         DiskUsageConfig   `yaml:"disk_usage"`
+	InstanceRetention Duration `yaml:"instance_retention"`
+	// DreamUnreadRetention is how long after it was last written a transcript that no dream has read stays evidence (1h to
+	// 1 year; default 168h). An older one is skipped: the next dream is not offered it and says how many there were, and it
+	// no longer holds its instance's folder. 0 skips none, so a transcript waits until journal_retention ends.
+	DreamUnreadRetention Duration          `yaml:"dream_unread_retention"`
+	Memory               AgentMemoryConfig `yaml:"memory"`
+	DiskUsage            DiskUsageConfig   `yaml:"disk_usage"`
 }
 
 // DiskUsageConfig configures the node's disk usage measurement (ADR-0121): one walk of the data directory per interval,

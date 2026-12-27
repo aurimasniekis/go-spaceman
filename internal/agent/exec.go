@@ -117,7 +117,11 @@ func (a *Agent) command(ctx context.Context, c proto.Command) {
 		return
 	}
 	if !fresh {
-		a.ack(ctx, c, proto.AckDuplicate, "")
+		note := ""
+		if c.Kind == proto.CmdDreamDone {
+			note = a.j.commandNote(ctx, c.CommandID)
+		}
+		a.ack(ctx, c, proto.AckDuplicate, note)
 		if r, err := a.j.getRun(ctx, c.RunID); err == nil {
 			a.report(ctx, r)
 		}

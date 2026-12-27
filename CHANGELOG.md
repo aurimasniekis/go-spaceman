@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **`dream_unread_retention` on the node agent (ADR-0027), 7 days by default.** A transcript that no dream has read within
+  it is skipped: it is no longer offered and no longer holds its instance's folder, and the next dream says how many were
+  skipped. `0` keeps the previous behaviour (until `journal_retention` ends). Journal migration 0015.
+
 - **The node removes the scratch folders of runs that ended for good (ADR-0126, node protocol minor 23).** Claude Code's
   per-session folders under `<tmp>/claude-<uid>` go within about an hour once the run can't be resumed: its task is done or
   cancelled, or its worktree is gone. Only sessions SpaceMan recorded from this release on; `instance_retention: 0` turns
@@ -90,6 +94,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **Dreams find the newest transcripts in a busy space.** The node looks by the journal's runs, newest first, instead of
+  at 5,000 entries in random order.
 - **Hardening: nothing of a launch that never started stays on the node.** When the node agent stops in the middle of a
   launch, ending the run afterwards also removes its secrets file and, for an inquiry, its folders.
 - **A mistyped `workflows` entry of a wait shows.** The wait's row and timeout message name the finished runs of the
