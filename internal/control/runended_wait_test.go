@@ -10,12 +10,14 @@ import (
 )
 
 // A parked worker's end is announced by its park message, so no run-ended notice is sent while its wait is waiting or
-// resuming. A wait given up at park (its task had finished) announced nothing, so the run's end is told to control.
+// resuming, nor once the wait is resumed: OnRunEnded runs after the end is committed, so the wait may already have
+// carried the run on under another one (a usage limit, a planned restart or a drain alike). A wait given up at park (its
+// task had finished) announced nothing, so the run's end is told to control.
 func TestRunEndedNoticeDependsOnLimitWaitState(t *testing.T) {
 	for _, tc := range []struct {
 		state, reason string
 		told          bool
-	}{{"waiting", "", false}, {"resuming", "", false}, {"cancelled", "task_moved", true}} {
+	}{{"waiting", "", false}, {"resuming", "", false}, {"resumed", "", false}, {"cancelled", "task_moved", true}} {
 		t.Run(tc.state, func(t *testing.T) {
 			e := newPeopleEnv(t)
 			e.sv.msgs = messages.New(e.s, e.aw, e.ch)
