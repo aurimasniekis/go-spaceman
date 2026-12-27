@@ -57,6 +57,7 @@ Upgrade central first, with a sealed backup taken first ([Before upgrading](#bef
 - **Forward-only migrations in central.** It applies 0086 and 0087, for GitLab events by webhook. 0086 rebuilds
   `event_connections` (the existing connections and their subscriptions stay as they are); 0087 adds the webhook tables
   and a column to `event_subscriptions`. There is no journal migration and no new node protocol minor (still 21).
+- **Migration 0100** (forward-only) adds two columns to the fleet-scope grants: who last wrote a grant, and when.
 - **Going back to v0.1.33 is not only swapping the program.** v0.1.33 refuses the migrated database. Before it migrates,
   central writes a snapshot, `<data_dir>/backups/pre-migrate-0085-0087-<UTC>.db`; going back means restoring data from
   before the migration. Once the new version has served nodes, restore the sealed backup instead of the snapshot

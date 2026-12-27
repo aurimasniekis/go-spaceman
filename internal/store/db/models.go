@@ -352,6 +352,8 @@ type EventFleetScopeGrant struct {
 	Reason    string
 	GrantedAt int64
 	GrantedBy string
+	UpdatedAt int64
+	UpdatedBy string
 }
 
 type EventOutbox struct {

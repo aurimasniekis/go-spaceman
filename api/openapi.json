@@ -4776,10 +4776,12 @@
             "type": "integer"
           },
           "granted_at": {
+            "description": "When the space was first given the grant",
             "format": "date-time",
             "type": "string"
           },
           "granted_by": {
+            "description": "Who first gave it",
             "type": "string"
           },
           "reason": {
@@ -4788,12 +4790,23 @@
           },
           "space_id": {
             "type": "string"
+          },
+          "updated_at": {
+            "description": "When it was last given or its reason replaced",
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by": {
+            "description": "Who did that",
+            "type": "string"
           }
         },
         "required": [
           "space_id",
           "granted_at",
           "granted_by",
+          "updated_at",
+          "updated_by",
           "fleet_subscriptions"
         ],
         "type": "object"

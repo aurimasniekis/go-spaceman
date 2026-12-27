@@ -7666,12 +7666,23 @@ export interface components {
              * @description The space's subscriptions with ingest_own_scope fleet
              */
             fleet_subscriptions: number;
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description When the space was first given the grant
+             */
             granted_at: string;
+            /** @description Who first gave it */
             granted_by: string;
             /** @description Why the space holds the grant, as the administrator gave it */
             reason?: string;
             space_id: string;
+            /**
+             * Format: date-time
+             * @description When it was last given or its reason replaced
+             */
+            updated_at: string;
+            /** @description Who did that */
+            updated_by: string;
         };
         EventsQuarantineEntry: {
             /**

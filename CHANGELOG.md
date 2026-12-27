@@ -201,6 +201,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - **Fewer random secrets slip past masking (SM-INQ-014).** A random value of letters and digits with nothing around it
   that says it is one was missed about 5 times in 100 at 20 characters; now about 3 times, about 1 in 100 at 24 and 2 in
   1,000 at 32. A few more long names with acronyms are masked.
+- **Replacing a fleet-scope grant keeps who gave it first (ADR-0106).** Every `PUT` overwrote `granted_at` and
+  `granted_by`; they now stay, and the new `updated_at` and `updated_by` say who wrote the grant last. Migration 0100 is
+  forward-only. For a grant made before, the first time is gone: both pairs hold its last write.
 
 ## [0.1.33] - 2026-12-27
 

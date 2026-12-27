@@ -85,14 +85,17 @@ func ownSpaceOnly(data json.RawMessage, spaceID string) (json.RawMessage, error)
 type FleetScopeGrant struct {
 	SpaceID   string    `json:"space_id"`
 	Reason    string    `json:"reason,omitempty" doc:"Why the space holds the grant, as the administrator gave it"`
-	GrantedAt time.Time `json:"granted_at"`
-	GrantedBy string    `json:"granted_by"`
+	GrantedAt time.Time `json:"granted_at" doc:"When the space was first given the grant"`
+	GrantedBy string    `json:"granted_by" doc:"Who first gave it"`
+	UpdatedAt time.Time `json:"updated_at" doc:"When it was last given or its reason replaced"`
+	UpdatedBy string    `json:"updated_by" doc:"Who did that"`
 	// FleetSubscriptions counts the space's subscriptions with ingest_own_scope fleet.
 	FleetSubscriptions int64 `json:"fleet_subscriptions" doc:"The space's subscriptions with ingest_own_scope fleet"`
 }
 
 func grantFromRow(r db.EventFleetScopeGrant, n int64) *FleetScopeGrant {
-	return &FleetScopeGrant{SpaceID: r.SpaceID, Reason: r.Reason, GrantedAt: fromMicros(r.GrantedAt), GrantedBy: r.GrantedBy, FleetSubscriptions: n}
+	return &FleetScopeGrant{SpaceID: r.SpaceID, Reason: r.Reason, GrantedAt: fromMicros(r.GrantedAt), GrantedBy: r.GrantedBy, UpdatedAt: fromMicros(r.UpdatedAt),
+		UpdatedBy: r.UpdatedBy, FleetSubscriptions: n}
 }
 
 // ListFleetScopeGrants returns every fleet-scope grant.
@@ -129,7 +132,8 @@ func (svc *Service) GetFleetScopeGrant(ctx context.Context, spaceID string) (*Fl
 	return grantFromRow(r, n), nil
 }
 
-// GrantFleetScope gives a space the fleet-scope grant, or replaces its reason (idempotent). The space must exist and
+// GrantFleetScope gives a space the fleet-scope grant, or replaces its reason (idempotent); who gave it first, and when,
+// stays. The space must exist and
 // not be archived.
 func (svc *Service) GrantFleetScope(ctx context.Context, actor audit.Actor, spaceID, reason string) (*FleetScopeGrant, error) {
 	reason = strings.TrimSpace(reason)
@@ -150,8 +154,9 @@ func (svc *Service) GrantFleetScope(ctx context.Context, actor audit.Actor, spac
 			return lookupErr
 		}
 		replaced := lookupErr == nil
-		if err := tx.Q.UpsertEventFleetScopeGrant(ctx, db.UpsertEventFleetScopeGrantParams{SpaceID: spaceID, Reason: reason, GrantedAt: tx.NowMicros(),
-			GrantedBy: actor.ID}); err != nil {
+		now := tx.NowMicros()
+		if err := tx.Q.UpsertEventFleetScopeGrant(ctx, db.UpsertEventFleetScopeGrantParams{SpaceID: spaceID, Reason: reason, GrantedAt: now,
+			GrantedBy: actor.ID, UpdatedAt: now, UpdatedBy: actor.ID}); err != nil {
 			return err
 		}
 		_, err = svc.audit.Append(ctx, tx, audit.Event{Actor: actor, Action: "event_fleet_scope.granted", Target: audit.Target{Type: "space", ID: spaceID},
