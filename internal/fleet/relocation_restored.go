@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/changefeed"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
@@ -123,7 +124,7 @@ func (svc *Service) DismissNewerWork(ctx context.Context, actor audit.Actor, spa
 			}
 		}
 		if len(dismissed) == 0 {
-			return nil
+			return apperr.New(apperr.CodeNotFound, "nothing was dismissed: the space has no note of newer work for these nodes (name them by ID, as in newer_node_ids)")
 		}
 		if err := svc.record(ctx, tx, spaceID, "space", spaceID, "updated", 0); err != nil {
 			return err

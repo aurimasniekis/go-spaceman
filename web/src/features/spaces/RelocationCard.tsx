@@ -218,9 +218,9 @@ export function NewerNodeAlert({ spaceId, canMove }: { spaceId: string; canMove:
   if (!space || ids.length === 0) return null
   const name = (id: string) => nodes?.find((n) => n.id === id)?.name ?? id
   const newer = ids.map(name).join(' or ')
-  const dismiss = async () => {
+  const dismiss = async (id: string) => {
     try {
-      unwrap(await api.POST('/spaces/{space_id}/newer-work/dismiss', { params: { path: { space_id: spaceId } }, body: { node_ids: ids } }))
+      unwrap(await api.POST('/spaces/{space_id}/newer-work/dismiss', { params: { path: { space_id: spaceId } }, body: { node_ids: [id] } }))
       notifyOk('Note dismissed; no folder was touched')
     } catch (e) {
       notifyError(e, 'Could not dismiss the note')
@@ -233,11 +233,11 @@ export function NewerNodeAlert({ spaceId, canMove }: { spaceId: string; canMove:
       space is on {name(space.node_id)} now, as in the backup. Before you resume it, look into <span className="mono">spaces/{space.workdir}</span> under
       the data directory of that node's agent, and push or copy what you need. A relocation to that node doesn't use that folder: it puts it aside
       under <span className="mono">retained/</span>.
-      {canMove && (
-        <Button size="xs" variant="default" display="block" mt="xs" onClick={() => void dismiss()}>
-          I have what I need: dismiss
+      {canMove && ids.map((id) => (
+        <Button key={id} size="xs" variant="default" display="block" mt="xs" onClick={() => void dismiss(id)}>
+          {ids.length > 1 ? `I have what I need from ${name(id)}: dismiss` : 'I have what I need: dismiss'}
         </Button>
-      )}
+      ))}
     </Alert>
   )
 }

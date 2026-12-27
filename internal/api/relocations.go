@@ -105,7 +105,8 @@ func RegisterRelocations(f *fleet.Service) func(api huma.API, d *Deps) {
 		huma.Register(api, huma.Operation{OperationID: "dismiss-newer-work", Method: http.MethodPost, Path: "/spaces/{space_id}/newer-work/dismiss",
 			Summary: "Dismiss the note that other nodes have newer work after a restore", Tags: tags,
 			Description: "For the nodes of the space's newer_node_ids, once their work is copied or not needed. No node is asked anything and no " +
-				"folder is touched. A node that later reports a newer lease of the space is named again."},
+				"folder is touched. A node that later reports a newer lease of the space is named again. Answers not_found when none of the " +
+				"given node IDs has a note."},
 			func(ctx context.Context, in *struct {
 				SpacePath
 				Body fleet.DismissNewerWorkInput

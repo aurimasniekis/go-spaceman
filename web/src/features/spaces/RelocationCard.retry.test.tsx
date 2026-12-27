@@ -129,12 +129,13 @@ describe('after a restore of central', () => {
     return post
   }
 
-  it('dismisses the note of newer work, for every node it names', async () => {
+  it('dismisses the note of newer work one node at a time', async () => {
     const post = show(ended, { newer: 'nod_2,nod_3' })
     expect(await screen.findByText('Newer work is probably on beta or nod_3')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'I have what I need: dismiss' }))
+    fireEvent.click(screen.getByRole('button', { name: 'I have what I need from nod_3: dismiss' }))
     await waitFor(() => expect(post).toHaveBeenCalledWith('/spaces/{space_id}/newer-work/dismiss',
-      { params: { path: { space_id: 'spc_1' } }, body: { node_ids: ['nod_2', 'nod_3'] } }))
+      { params: { path: { space_id: 'spc_1' } }, body: { node_ids: ['nod_3'] } }))
+    expect(screen.getByRole('button', { name: 'I have what I need from beta: dismiss' })).toBeInTheDocument()
   })
 
   it.each([

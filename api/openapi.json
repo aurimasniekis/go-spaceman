@@ -37473,7 +37473,7 @@
     },
     "/spaces/{space_id}/newer-work/dismiss": {
       "post": {
-        "description": "For the nodes of the space's newer_node_ids, once their work is copied or not needed. No node is asked anything and no folder is touched. A node that later reports a newer lease of the space is named again.",
+        "description": "For the nodes of the space's newer_node_ids, once their work is copied or not needed. No node is asked anything and no folder is touched. A node that later reports a newer lease of the space is named again. Answers not_found when none of the given node IDs has a note.",
         "operationId": "dismiss-newer-work",
         "parameters": [
           {

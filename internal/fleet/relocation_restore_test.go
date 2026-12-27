@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 )
@@ -246,6 +247,10 @@ func TestDismissNewerWork(t *testing.T) {
 	sp, err := d.svc.DismissNewerWork(d.ctx, holdActor, "spc_a", DismissNewerWorkInput{NodeIDs: []string{"nod_2"}})
 	if err != nil || len(sp.NewerNodeIDs) != 0 {
 		t.Fatalf("after dismissing: %+v %v", sp, err)
+	}
+	// A node's name, or a node with no note, matches nothing and is said to.
+	if _, err := d.svc.DismissNewerWork(d.ctx, holdActor, "spc_a", DismissNewerWorkInput{NodeIDs: []string{"nod_2"}}); apperr.CodeOf(err) != apperr.CodeNotFound {
+		t.Fatalf("dismissing again: %v", err)
 	}
 	hello("nod_2", 6) // the node reports the same again on every connect
 	if got := newer(); got != "" {

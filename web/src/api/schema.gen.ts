@@ -3631,7 +3631,7 @@ export interface paths {
         put?: never;
         /**
          * Dismiss the note that other nodes have newer work after a restore
-         * @description For the nodes of the space's newer_node_ids, once their work is copied or not needed. No node is asked anything and no folder is touched. A node that later reports a newer lease of the space is named again.
+         * @description For the nodes of the space's newer_node_ids, once their work is copied or not needed. No node is asked anything and no folder is touched. A node that later reports a newer lease of the space is named again. Answers not_found when none of the given node IDs has a note.
          */
         post: operations["dismiss-newer-work"];
         delete?: never;
