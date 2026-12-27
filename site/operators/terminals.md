@@ -102,13 +102,14 @@ From the command line: `spaceman run takeover start|type|renew|end` ([CLI refere
 A run that waits at a dialog SpaceMan does not answer shows as `blocked_on_dialog`, and safe input (notices and other
 automated messages) does not go into it. A run can outlive the node agent, so a restarted agent shows the run as
 blocked again at once and reads the screen of every run it finds running. Until that first read, safe input to those
-runs is refused as busy and sent later.
+runs is refused and sent later.
 
-The node lets input through again about 10 seconds after its start. A waiting message still arrives later than that: it
-can take a minute or more, and up to 5 minutes for a run in error, because central spaces its retries. For a run in error, after three refused notices in one turn the next ones come an hour apart, until the run's next turn.
+The node lets input through again about 10 seconds after its start, and a waiting message follows within a minute or two:
+central does not count these refusals as failed deliveries, so they don't slow its retries, also for a run in error.
 
-A screen read has a time limit, and a run whose screen cannot be read is held only for a few tries. A person can still
-type, with a takeover too.
+A screen read has a time limit, and a run whose screen cannot be read is held only for a few tries. The run's audit
+trail then says `run.dialog_unread`: input reaches it again although nobody has seen its screen. A person can still type,
+with a takeover too.
 
 ## Terminal size
 

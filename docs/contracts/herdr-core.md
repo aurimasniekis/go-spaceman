@@ -296,5 +296,9 @@ SIGKILL of the core. `TestRealHolderPlacement` in `internal/runner/hc` (`go test
   all ended exited about 3 s after its core was gone. **A core that is back sooner keeps it:** with a new core 0, 0.5 or
   2 s later the idle holder stayed and stayed current, with 4 s it was gone. `systemctl restart` of the runner host is that
   quick. CI checks the stop, wait and start under systemd (`scripts/systemd-smoke.sh`).
+- **The runner host's own `server stop` can get the unit's SIGTERM** (seen in CI, 2026-12-27: `hc server stop: signal:
+  terminated` during `systemctl restart`): with `KillMode=control-group` systemd signals the cgroup until it finds no
+  process it has not signalled, a command started meanwhile included. The host runs a stop command ended by SIGTERM
+  again. A container stop signals only PID 1's child (`tini` without `-g`), so this is systemd only.
 - **`hc schema` starts a core** when none answers, like other client commands: isolate it as for any spike.
 - **Unverified:** what `holder` says between a restart into another herdr-core version and the next new terminal.

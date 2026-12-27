@@ -625,6 +625,7 @@ func TestInstancePruneOtherCoreEnds(t *testing.T) {
 		{"exit code", "oldcore", proto.RunExited, "", 0, 48 * time.Hour, false},
 		{"holder lost", "oldcore", proto.RunLost, "holder_lost", nil, 48 * time.Hour, false},
 		{"stopped by a restart", "oldcore", proto.RunExited, orphanReason, nil, 48 * time.Hour, false},
+		{"ended by the lease guard", "oldcore", proto.RunExited, endReasonLeaseExpired, nil, 48 * time.Hour, false},
 		{"older than the journal keeps runs", "oldcore", proto.RunLost, lost, nil, 400 * day, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {

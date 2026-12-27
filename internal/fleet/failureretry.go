@@ -242,11 +242,12 @@ func promptRefused(state, reason string) bool {
 	return state == proto.AckRejected && reason != proto.RefusedInputUncertain
 }
 
-// refusedPrompts counts the prompts the node refused.
+// refusedPrompts counts the prompts the node refused, without those held only until a restarted agent had read the
+// run's screen (proto.RefusedUnread).
 func refusedPrompts(prompts []db.ListNodeCommandsByKeyRangeRow) int {
 	n := 0
 	for _, p := range prompts {
-		if promptRefused(p.State, p.Reason) {
+		if promptRefused(p.State, p.Reason) && p.Reason != proto.RefusedUnread {
 			n++
 		}
 	}

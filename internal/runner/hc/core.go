@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -121,12 +122,40 @@ func StopCore(ctx context.Context, o CoreOptions) error {
 	if err := o.validate(); err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, o.Binary, "server", "stop") //nolint:gosec // operator-configured binary
-	cmd.Env = o.env()
-	cmd.Dir = o.Home
-	out, err := cmd.CombinedOutput()
-	if err != nil {
+	for try := 1; ; try++ {
+		cmd := exec.CommandContext(ctx, o.Binary, "server", "stop") //nolint:gosec // operator-configured binary
+		cmd.Env = o.env()
+		cmd.Dir = o.Home
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			return nil
+		}
+		// systemd stops a unit by signalling every process in its cgroup, and goes on until it finds none it has not
+		// signalled: a command the runner host starts meanwhile gets the unit's SIGTERM too. Without another try a core
+		// outside the unit is never asked to stop, and it and its programs stay.
+		if try < stopTries && ctx.Err() == nil && terminated(err) {
+			select {
+			case <-ctx.Done():
+			case <-time.After(stopRetryPause):
+				continue
+			}
+		}
 		return fmt.Errorf("hc server stop: %w: %s", err, strings.TrimSpace(string(out)))
 	}
-	return nil
+}
+
+const (
+	// stopTries bounds how often a stop command ended by SIGTERM is run.
+	stopTries      = 5
+	stopRetryPause = 100 * time.Millisecond
+)
+
+// terminated reports whether a command was ended by SIGTERM.
+func terminated(err error) bool {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return false
+	}
+	ws, ok := exit.Sys().(syscall.WaitStatus)
+	return ok && ws.Signaled() && ws.Signal() == syscall.SIGTERM
 }

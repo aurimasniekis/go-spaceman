@@ -410,7 +410,10 @@ func (n *Notifier) OnCommandAck(ctx context.Context, tx *store.Tx, commandID, re
 	tx.AfterCommit(func() {
 		n.answered(commandID)
 		if result != proto.AckAccepted {
-			n.refused(commandID)
+			// The hold of a run found at the agent's start ends in seconds, so it is not a failed delivery.
+			if reason != proto.RefusedUnread {
+				n.refused(commandID)
+			}
 			// Only the node's fixed texts (busy, at a dialog, taken over, send failed) are logged, never input text.
 			n.log.Info("input refused by the node", slog.String("command.id", commandID), slog.String("result", result),
 				slog.String(proto.RefusalKey, proto.KnownRefusal(reason)))

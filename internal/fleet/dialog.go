@@ -91,6 +91,10 @@ func (svc *Service) runDialog(ctx context.Context, nodeID string, d proto.RunDia
 			DetectedAt: d.DetectedAt.UTC()}
 		if d.Outcome == proto.DialogCleared {
 			n, err := tx.Q.ClearRunDialog(ctx, db.ClearRunDialogParams{ClearedAt: sql.NullInt64{Int64: tx.NowMicros(), Valid: true}, ID: d.ID, RunID: r.ID})
+			if err == nil && n == 0 && d.Signal == proto.DialogSignalUnreadable {
+				_, err = svc.audit.Append(ctx, tx, audit.Event{Actor: actor, Action: "run.dialog_unread", Target: audit.Target{Type: "run", ID: r.ID},
+					Details: details})
+			}
 			if err != nil || n == 0 {
 				return err
 			}
