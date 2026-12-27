@@ -275,7 +275,8 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 	if rs := c.Restored; rs != nil {
 		log.Warn("restored from a backup: every space is paused and execution authority was renewed; resume spaces explicitly",
 			slog.String("backup.id", rs.BackupID), slog.Int("spaces_paused", len(rs.PausedSpaces)), slog.Int64("runs_unknown", rs.RunsUnknown),
-			slog.Int64("subscriptions_reset", rs.SubscriptionsReset), slog.Int64("approvals_revoked", rs.ApprovalsRevoked))
+			slog.Int64("subscriptions_reset", rs.SubscriptionsReset), slog.Int64("webhook_sources_disabled", rs.WebhookSourcesDisabled),
+			slog.Int64("approvals_revoked", rs.ApprovalsRevoked))
 	}
 	c.Auth = auth.New(st, c.Keyring, c.Audit, c.Bus, c.Authz, auth.Options{
 		PasswordMinBytes: cfg.Auth.PasswordMinLength, SessionIdle: cfg.Auth.SessionIdle.D(), SessionAbsolute: cfg.Auth.SessionAbsolute.D(),
@@ -537,7 +538,7 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 		return env, err
 	}
 	c.Attachments = attachments.New(st, attachments.NewStore(c.Artifacts, filepath.Join(artifactDir, "tmp")), c.Audit, attachments.Options{MaxBytes: cfg.HTTP.MaxUploadBytes,
-		QuotaBytes: cfg.Artifacts.SpaceQuotaBytes, Clock: o.Clock, QuotaFor: func(ctx context.Context, q *db.Queries, spaceID string) int64 {
+		QuotaBytes: cfg.Artifacts.SpaceQuotaBytes, Clock: o.Clock, Log: obs.Component(log, "attachments"), QuotaFor: func(ctx context.Context, q *db.Queries, spaceID string) int64 {
 			return c.Limits.Value(ctx, q, spaceID, limits.StorageQuota)
 		}})
 	c.Inbox = inbox.New(st, c.Audit, c.Changes, c.Attachments)
@@ -1144,6 +1145,9 @@ func (c *Central) housekeeping(ctx context.Context) {
 		}
 		if _, err := c.Events.PurgeDeliveries(ctx); err != nil && ctx.Err() == nil {
 			c.Log.Warn("purge event deliveries", obs.Err(err))
+		}
+		if _, err := c.Events.CleanWebhooks(ctx); err != nil && ctx.Err() == nil {
+			c.Log.Warn("clean up webhook events", obs.Err(err))
 		}
 		if _, err := c.Outbox.Purge(ctx); err != nil && ctx.Err() == nil {
 			c.Log.Warn("purge published events", obs.Err(err))

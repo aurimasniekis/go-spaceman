@@ -25,8 +25,10 @@
   core NATS subscriptions; a plain NATS server without Pulse-issued credentials cannot be connected. Direct GitHub
   webhooks are not implemented (SM-EVT-019).
 - **GitLab webhooks are untried and unfinished.** Sources, the endpoint, delivery, the API and the CLI are built (ADR-0129,
-  SM-EVT-021…028), but nothing has been tried against a live GitLab, and there are no waits and no cleanup of old
-  delivery rows yet. There are gaps by design: an event sent while SpaceMan is unreachable is lost unless a
+  SM-EVT-021…028), but nothing has been tried against a live GitLab, and there are no waits yet. Delivery writes
+  one item at a time: one event for 200 subscriptions took about 3 s on a loaded development machine (71 to 83 items a
+  second with small events, 49 to 51 with events of 753 kB), and other writes waited on average 39 to 81 ms each meanwhile
+  (ADR-0129). There are gaps by design: an event sent while SpaceMan is unreachable is lost unless a
   person resends it from GitLab, which keeps a limited history and may be set not to log deliveries; and a push of more
   branches or tags than GitLab's limit (3 by default) sends no webhook. Also: GitLab 19.7 and later does
   not log successful deliveries of a new webhook unless that is turned on, so an event something else answered with success
@@ -36,8 +38,14 @@
   token, and before 17.4 duplicates are recognised only by identical bodies within 10 minutes, so of two real events with
   the same body in that time **the second is lost**; events without a project (group-level epics) are counted and not
   delivered; restoring a backup loses the
-  events accepted after it and brings back dropped secrets and revoked grants; and a grant follows a path, so a new project
+  events accepted after it and brings back dropped secrets and revoked grants (every webhook source is disabled until an
+  administrator has reviewed it, but SpaceMan cannot say which of them changed since the backup); and a grant follows a path, so a new project
   that takes over a renamed project's path inherits it.
+- **What GitLab webhooks keep is bounded by fixed limits.** A source keeps at most 100,000 finished messages, so a very
+  busy one forgets a message's ID before its 30 days and a later resend makes a second item. A webhook subscription's
+  quarantine loses its resolved and oldest entries over 100 entries or 16 MiB (1,000 and 64 MiB per space), and every entry
+  after 30 days; Pulse quarantine has no such limit. Cleanup runs hourly, so a source can be over the row limit in between.
+  Administrators get no notice in the UI yet when a source fails, falls silent or loses events: watch the metrics.
 - **Core NATS subscriptions lose messages by design.** No replay, redelivery or cursor; messages are lost while SpaceMan
   is down or disconnected, after a storage failure, when the client drops them as a slow consumer, and over the
   ingestion rate. Subjects must still be Pulse subjects under `evt.`. Without a `Nats-Msg-Id`, messages are

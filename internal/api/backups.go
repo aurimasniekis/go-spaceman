@@ -72,7 +72,7 @@ func RegisterBackups(svc *backup.Service) func(api huma.API, d *Deps) {
 			})
 		huma.Register(api, huma.Operation{OperationID: "get-restore-state", Method: http.MethodGet, Path: "/system/restore", Summary: "Restore notice",
 			Description: "Whether this installation was restored from a backup, what the restore paused, stopped, reset and revoked, and how many of " +
-				"the spaces it paused are still paused.", Tags: tags},
+				"the spaces it paused are still paused. It also counts the webhook sources it disabled, which stay off until enabled.", Tags: tags},
 			func(ctx context.Context, _ *struct{}) (*struct{ Body RestoreNotice }, error) {
 				out := &struct{ Body RestoreNotice }{}
 				rs, err := backup.LoadRestoreState(ctx, d.Store.R())

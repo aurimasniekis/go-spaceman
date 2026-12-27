@@ -169,7 +169,12 @@ func (svc *Service) process(ctx context.Context, subID string, e template.Event,
 	}
 	if !res.Accepted {
 		outcome = OutcomeFiltered
-		if err := svc.deliver(ctx, r, e, seq, o, OutcomeFiltered, "", res.SkipReason); err != nil {
+		if o.target == nil {
+			err = svc.deliver(ctx, r, e, seq, o, OutcomeFiltered, "", res.SkipReason)
+		} else {
+			err = svc.deliverTarget(ctx, r, bound, e, o, OutcomeFiltered, "", res.SkipReason)
+		}
+		if err != nil || (o.target != nil && o.target.ended) {
 			return err
 		}
 		// A filtered event skipped the depth check above; the wait side applies it itself.
@@ -214,6 +219,16 @@ func (svc *Service) process(ctx context.Context, subID string, e template.Event,
 		AutomationDepth: depth + 1, DeferNoticeWhilePaused: r.WhilePaused != PausedWake}
 	var it *inbox.Item
 	var created bool
+	// A webhook worker's delivery is recorded in the item's own transaction: recorded says that it was, ended that the
+	// target ended with it.
+	recorded, ended := false, false
+	if o.target != nil {
+		in.Then = func(ctx context.Context, tx *store.Tx, itemID string) (err error) {
+			recorded = true
+			ended, err = svc.deliverTargetTx(ctx, tx, r, bound, e, o, OutcomeAccepted, itemID, "")
+			return err
+		}
+	}
 	if stored != nil {
 		it, created, err = svc.createWebhookItem(ctx, r, e, *stored, o, in)
 		// The same event would be refused again, so it is not retried but kept for a person.
@@ -241,7 +256,18 @@ func (svc *Service) process(ctx context.Context, subID string, e template.Event,
 	case o.Kind == OriginReplay:
 		outcome = OutcomeReplayed
 	}
-	if err := svc.deliver(ctx, r, e, seq, o, outcome, it.ID, ""); err != nil {
+	// An item that existed already ran nothing in a transaction, so its delivery is still to be recorded.
+	switch {
+	case created && recorded:
+		if ended {
+			o.target.ended = true
+		}
+	case o.target != nil:
+		err = svc.deliverTarget(ctx, r, bound, e, o, outcome, it.ID, "")
+	default:
+		err = svc.deliver(ctx, r, e, seq, o, outcome, it.ID, "")
+	}
+	if err != nil {
 		return err
 	}
 	if outcome == OutcomeAccepted && svc.o.OnAccepted != nil {
@@ -250,6 +276,9 @@ func (svc *Service) process(ctx context.Context, subID string, e template.Event,
 			slug = ref.TemplateSlug
 		}
 		svc.o.OnAccepted(slug, e)
+	}
+	if o.target != nil && o.target.ended {
+		return nil // no event wait is left to hear of it
 	}
 	return svc.observeWaits(ctx, r, bound, e, o, outcome, it.ID)
 }
@@ -278,8 +307,7 @@ func (svc *Service) observeWaits(ctx context.Context, r db.EventSubscription, bo
 	}
 	err := svc.hookAfterDeliver
 	if err == nil {
-		err = svc.o.Waits.Observe(ctx, eventwaits.Observation{SpaceID: r.SpaceID, SubscriptionID: r.ID, Event: e, Outcome: outcome, InboxItemID: itemID,
-			InScope: bound.InScope(e), AccountWide: bound.AccountWide(), Origin: o.Kind})
+		err = svc.o.Waits.Observe(ctx, observation(r, bound, e, o, outcome, itemID))
 	}
 	if err == nil {
 		return nil
@@ -451,13 +479,78 @@ func (svc *Service) observe(delivery, origin, outcome string, err error, took ti
 
 func (svc *Service) deliver(ctx context.Context, r db.EventSubscription, e template.Event, seq uint64, o Origin, outcome, itemID, detail string) error {
 	return svc.s.W().TxNamed(ctx, "events.delivery", func(tx *store.Tx) error {
-		if err := tx.Q.InsertEventDelivery(ctx, db.InsertEventDeliveryParams{SubscriptionID: r.ID, EventID: e.ID, Subject: e.Subject, Type: e.Type,
-			StreamSeq: int64(seq), Outcome: outcome, InboxItemID: itemID, Detail: truncate(detail, 1000), At: tx.NowMicros(), //nolint:gosec // stream sequences fit int64
-			Origin: o.Kind, Attempt: o.attempt, ReplayID: o.ReplayID}); err != nil {
-			return err
-		}
-		return tx.Q.TouchSubscription(ctx, db.TouchSubscriptionParams{LastEventAt: sql.NullInt64{Int64: tx.NowMicros(), Valid: true}, ID: r.ID})
+		return deliverTx(ctx, tx, r, e, seq, o, outcome, itemID, detail)
 	})
+}
+
+func deliverTx(ctx context.Context, tx *store.Tx, r db.EventSubscription, e template.Event, seq uint64, o Origin, outcome, itemID, detail string) error {
+	if err := tx.Q.InsertEventDelivery(ctx, db.InsertEventDeliveryParams{SubscriptionID: r.ID, EventID: e.ID, Subject: e.Subject, Type: e.Type,
+		StreamSeq: int64(seq), Outcome: outcome, InboxItemID: itemID, Detail: truncate(detail, 1000), At: tx.NowMicros(), //nolint:gosec // stream sequences fit int64
+		Origin: o.Kind, Attempt: o.attempt, ReplayID: o.ReplayID}); err != nil {
+		return err
+	}
+	return tx.Q.TouchSubscription(ctx, db.TouchSubscriptionParams{LastEventAt: sql.NullInt64{Int64: tx.NowMicros(), Valid: true}, ID: r.ID})
+}
+
+// deliverTarget is deliver for a webhook worker's target (o.target), which it ends too when it can.
+func (svc *Service) deliverTarget(ctx context.Context, r db.EventSubscription, bound *template.Bound, e template.Event, o Origin, outcome, itemID, detail string) error {
+	ended := false
+	err := svc.s.W().TxNamed(ctx, "events.delivery", func(tx *store.Tx) (err error) {
+		ended, err = svc.deliverTargetTx(ctx, tx, r, bound, e, o, outcome, itemID, detail)
+		return err
+	})
+	if err == nil {
+		o.target.ended = ended
+	}
+	return err
+}
+
+// waitFilter is a WaitObserver that can tell whether it has anything to do with a delivery.
+type waitFilter interface {
+	Concerns(ctx context.Context, tx *store.Tx, o eventwaits.Observation) (bool, error)
+}
+
+var _ waitFilter = (*eventwaits.Service)(nil)
+
+// deliverTargetTx records the delivery of a webhook worker's target and, in the same transaction, ends the target,
+// unless an event wait is still to hear of the event. Then the target ends only after the observation, so that a failure
+// or a stop in between has the event handled again. It says whether the target ended.
+func (svc *Service) deliverTargetTx(ctx context.Context, tx *store.Tx, r db.EventSubscription, bound *template.Bound, e template.Event, o Origin, outcome, itemID, detail string) (bool, error) {
+	if err := deliverTx(ctx, tx, r, e, 0, o, outcome, itemID, detail); err != nil {
+		return false, err
+	}
+	// An earlier attempt may have left the event in quarantine; it is delivered now.
+	if n, err := tx.Q.ResolveDeliveredWebhookQuarantine(ctx, db.ResolveDeliveredWebhookQuarantineParams{SubscriptionID: r.ID, EventID: e.ID,
+		Now: sql.NullInt64{Int64: tx.NowMicros(), Valid: true}}); err != nil {
+		return false, err
+	} else if n > 0 {
+		if err := svc.changes.Record(ctx, tx, r.SpaceID, "event_subscription", r.ID, "updated", r.Version); err != nil {
+			return false, err
+		}
+	}
+	if concerned, err := svc.waitsConcerned(ctx, tx, observation(r, bound, e, o, outcome, itemID)); err != nil || concerned {
+		return false, err
+	}
+	t := *o.target
+	return true, settleWebhookTx(ctx, tx, t, func(tx *store.Tx) error { return finishWebhookTarget(ctx, tx, t) })
+}
+
+// waitsConcerned reports whether the event-wait observer is still to hear of a delivery.
+func (svc *Service) waitsConcerned(ctx context.Context, tx *store.Tx, o eventwaits.Observation) (bool, error) {
+	if svc.o.Waits == nil {
+		return false, nil
+	}
+	f, ok := svc.o.Waits.(waitFilter)
+	if !ok {
+		return true, nil // it cannot tell
+	}
+	return f.Concerns(ctx, tx, o)
+}
+
+// observation is what the event-wait observer learns of a delivery.
+func observation(r db.EventSubscription, bound *template.Bound, e template.Event, o Origin, outcome, itemID string) eventwaits.Observation {
+	return eventwaits.Observation{SpaceID: r.SpaceID, SubscriptionID: r.ID, Event: e, Outcome: outcome, InboxItemID: itemID,
+		InScope: bound.InScope(e), AccountWide: bound.AccountWide(), Origin: o.Kind}
 }
 
 func (svc *Service) quarantine(ctx context.Context, r db.EventSubscription, e template.Event, stored *gitlab.Stored, seq uint64, o Origin, cause error) error {

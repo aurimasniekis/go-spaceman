@@ -10426,7 +10426,7 @@
     `event_subscriptions` (a plain added column). The waits one (decision 13) rebuilds `event_waits`, whose `CHECK` lists
     today's five kinds, and `event_facts`, whose primary key gains the source, and adds the source to
     `event_wait_coverage`. Backups carry sources, sealed secrets and waiting events; space export carries neither secrets
-    nor hook ids.
+    nor hook ids. A restore disables every source until an installation administrator enables it (GL-T9).
 11. **Public path.** The proxy in front of central lets `POST /webhooks/gitlab/`, and nothing else, through without sign-in
     or redirect, serves it over TLS only, passes the body and the `Content-Type`, `webhook-*`, `Idempotency-Key` and
     `X-Gitlab-*` headers unchanged, sets `X-Forwarded-For` (and is in `http.trusted_proxies`) and logs no headers or bodies
@@ -10557,7 +10557,7 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
     (`ix_webhook_targets_space`, only with `state = 'waiting'` written in the query). For a source,
     `GetLargestWebhookBacklogOfSource` names the subscription to take them from.
   - **Built 2026-12-27** (`internal/events/webhookdelivery.go`; the checks in `process`, `ingest.go`). What the decisions left open:
-    - One worker per running subscription takes its oldest due event, one at a time; at most 8 events are handled at once over
+    - One worker per running subscription takes its oldest due event, one at a time; at most 4 events are handled at once over
       all subscriptions. `AcceptWebhook` wakes the workers after its commit. A worker reads the database when it starts, and
       each round of the connection manager wakes those with something waiting, so a restart or a lost wake-up strands nothing.
     - `Process` and `processWebhook` share one path. A webhook event is given in its stored form and is opened, for every
@@ -10584,6 +10584,21 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
       attachment garbage collection removes it once it is over an hour old.
     - An event the inbox refuses as invalid (for example a correlation key over 256 bytes) would be refused again, so it goes
       to quarantine at once, whichever validation refused it. Other failures are retried. A Pulse event is handled as before.
+    - **One transaction per delivery** (2026-12-27). The transaction that makes the item also records the delivery and ends
+      the target (`inbox.CreateInput.Then`), so these three commit together or not at all; a filtered event's delivery and
+      target end commit together too. While an open event wait of the space is still to hear of the event, the target stays
+      waiting until the wait has, as before, so a failure or a stop in between has the event handled again. An item that
+      existed already, a quarantined or refused event and the Pulse path are recorded as before.
+    - **Delivery rate.** Measured with one event for 200 subscriptions in 100 spaces, no open event waits, on a shared
+      10-CPU machine at load 12 to 14, so compare the numbers with each other. With 8 events handled at once, three commits
+      per target delivered 32 to 34 targets a second with 4 kB events (22 to 29 with 753 kB) and one commit 70 to 88 (53 to
+      59). With 4, one commit delivers 71 to 83 (49 to 51), so such an event takes about 3 s with small events. The rate is
+      bounded by commits of the single writer, so it depends on the disk and the load. Another write meanwhile waits for the
+      webhook transactions queued before it: on average 39 to 42 ms with 4 slots and 4 kB events (65 to 113 ms with 8), and
+      55 to 81 ms with 753 kB (90 to 138 ms with 8).
+    - **4 slots** (2026-12-27, before 8): that wait is about 40% shorter or better, for no measurable loss with small events
+      and about 10% with large ones. 2 slots shorten it further but cost 15 to 20%. Slow payload storage, where more slots
+      help, was not measured.
     - Residual: an event filtered out or quarantined is recorded after the first check only, so a revocation in between can
       leave that history or quarantine entry (which every read filters). What a space received while it had the grant stays
       in its inbox.
@@ -10658,6 +10673,30 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   Quarantine has no limit either: an entry keeps up to 1 MiB, counts towards no webhook budget, and no query deletes
   entries except with their subscription. Give it a retention and a cap. A stop of central while a payload is written can
   leave a partly written file in the attachment spool (`tmp/`), as for any upload; nothing removes those yet.
+  - **Built 2026-12-27** (`internal/events/webhookhousekeeping.go`; no migration). Restore skips webhook subscriptions.
+    Housekeeping runs at central's start and hourly, reads candidates off the writer and deletes in small transactions:
+    expired secrets, bodies nobody waits for, rows older than 30 days, and rows without a body over **100,000 per source**
+    (rows no subscription ever had and older than a day go first, then the oldest; a busier source forgets message IDs
+    before 30 days). The quarantine of webhook subscriptions keeps 30 days and at most 100 entries and 16 MiB per subscription, 1,000
+    and 64 MiB per space, resolved entries going first; the limits are applied when an entry is made and again hourly. Pulse
+    quarantine is unchanged. `CheckWebhookTotals` runs daily and a wrong total is recomputed, logged and counted.
+    Attachment spool files unwritten for a day are removed by the attachment garbage collection. Waiting events of idle
+    subscriptions already expire in the manager's rounds (GL-T5). The administrators' attention notice for a source that
+    fails, is silent or loses events is a follow-up after GL-T6; until then the metrics show it.
+  - **Restore disables webhook sources** (2026-12-27, **security-relevant change**). A restore brings back grants revoked,
+    secrets dropped, lists and modes changed and sources disabled or deleted since the backup, and a restored subscription
+    with `while_paused` `defer` or `wake` takes events in a paused space. So the restore disables every webhook source with the
+    reason `restored from a backup` (`disabled_reason`), and nothing restored is delivered before an installation
+    administrator has reviewed and enabled it: no waiting event, no new request, no reprocessed quarantine entry. Enabling
+    clears the reason. The reason is a column of its own, `webhook_sources.disabled_reason`, added to migration 0087
+    itself, which no release or deployment had run: a development database that ran the earlier 0087 has to be recreated.
+    A space reads the reason of a source it may use, and the restore notice counts the sources disabled. Rejected: only
+    documenting the review, which would deliver under a revoked grant before anyone could act; and keeping the reason in
+    the unused `ca_pem` of the connection, which every query of Pulse connections had to filter out.
+  - **Quarantine limits lose nothing silently.** An open entry dropped over a limit expires its target in the same
+    transaction (detail `quarantine_limit`), so a resend is handled again; it is counted in
+    `spaceman_webhook_events_expired_total` and logged. An open entry that an earlier attempt left behind is closed
+    (`reprocessed`) when the same event is delivered.
 - **GL-T10 (real check).** Also record what GitLab's UI does with a signing token (decision 5), and which deliveries it
   logs.
 - **GL-T11 (waits).** `internal/eventwaits`, `internal/agenttools`; the migration and keys of decisions 10 and 13.

@@ -186,6 +186,15 @@ func (svc *Service) reprocess(ctx context.Context, r db.EventSubscription, q db.
 		return err
 	}
 	if webhook {
+		// Nothing a restore brought back is delivered before an administrator has reviewed its source (ADR-0129).
+		src, err := svc.s.R().GetWebhookSource(ctx, r.ConnectionID)
+		if err != nil {
+			return err
+		}
+		if src.DisabledReason != "" {
+			return apperr.New(apperr.CodePrecondition, "the event cannot be reprocessed: its webhook source is disabled (%s) until an "+
+				"installation administrator enables it", src.DisabledReason)
+		}
 		return svc.processWebhook(ctx, r.ID, e, gitlab.FromStorage(q.Payload), o)
 	}
 	e.Data = q.Payload
@@ -212,13 +221,24 @@ func (svc *Service) quarantineEntry(ctx context.Context, r db.EventSubscription,
 	return show(q), nil
 }
 
-// PurgeDeliveries removes delivery history older than the retention.
-func (svc *Service) PurgeDeliveries(ctx context.Context) (int64, error) {
-	var n int64
-	err := svc.s.W().TxNamed(ctx, "events.delivery_purge", func(tx *store.Tx) error {
-		var err error
-		n, err = tx.Q.PurgeEventDeliveries(ctx, svc.o.Clock.Now().Add(-svc.o.DeliveryRetention).UnixMicro())
-		return err
-	})
-	return n, err
+// deliveryPurgeBatch is how many deliveries one transaction of PurgeDeliveries deletes at most.
+const deliveryPurgeBatch = 1000
+
+// PurgeDeliveries removes delivery history older than the retention, in batches so that others can write in between. On a
+// failure it returns what the earlier batches removed.
+func (svc *Service) PurgeDeliveries(ctx context.Context) (total int64, err error) {
+	cutoff := svc.o.Clock.Now().Add(-svc.o.DeliveryRetention).UnixMicro()
+	for {
+		var n int64
+		if err := svc.s.W().TxNamed(ctx, "events.delivery_purge", func(tx *store.Tx) (err error) {
+			n, err = tx.Q.PurgeEventDeliveries(ctx, db.PurgeEventDeliveriesParams{Cutoff: cutoff, Batch: deliveryPurgeBatch})
+			return err
+		}); err != nil {
+			return total, err
+		}
+		total += n
+		if n < deliveryPurgeBatch {
+			return total, nil
+		}
+	}
 }

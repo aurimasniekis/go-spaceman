@@ -121,6 +121,7 @@ export default withMermaid(
             { text: 'Artifact storage', link: '/operators/storage' },
             { text: 'Backups and restore', link: '/operators/backup' },
             { text: 'Telegram setup', link: '/operators/telegram' },
+            { text: 'GitLab webhooks', link: '/operators/gitlab' },
             { text: 'Observability', link: '/operators/observability' },
             { text: 'Terraform', link: '/operators/terraform' },
             { text: 'Command line', link: '/operators/cli' },

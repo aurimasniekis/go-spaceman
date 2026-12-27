@@ -15,6 +15,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/eventwaits"
 	"github.com/aurimasniekis/go-spaceman/internal/inbox"
 	"github.com/aurimasniekis/go-spaceman/internal/obs"
+	"github.com/aurimasniekis/go-spaceman/internal/obs/metrics"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 	"github.com/aurimasniekis/go-spaceman/internal/webhooks/gitlab"
@@ -27,7 +28,7 @@ import (
 
 const (
 	// webhookSlots bounds the events handled at once over all subscriptions, because each holds a body of up to 1 MiB.
-	webhookSlots = 8
+	webhookSlots = 4
 	// webhookPause is how long a worker waits when its subscription is over its ingestion rate or the database fails.
 	webhookPause = 5 * time.Second
 	// webhookSweepExpiry bounds the targets one round of the manager expires.
@@ -44,6 +45,10 @@ const (
 	webhookBodyMissing = "body_missing"
 	// webhookFailedState is a subscription's last error while an event is retried. It names no cause: that is in the log.
 	webhookFailedState = "an event could not be processed; it is retried"
+
+	// The states of a delivery target that the worker tells apart.
+	webhookTargetWaiting = "waiting"
+	webhookTargetDone    = "done"
 )
 
 // webhookRefusal is why a stored event is not for a space. The reason says nothing about the event.
@@ -307,6 +312,14 @@ func (w *webhookWorker) trouble(msg, eventID string, err error) {
 	w.m.log.Warn(msg, slog.String("subscription", w.subID), slog.String("event_id", eventID), obs.Err(err))
 }
 
+// recovered clears the error the subscription's state shows, if it shows one.
+func (w *webhookWorker) recovered() {
+	if w.troubled {
+		w.troubled = false
+		w.m.svc.setState(w.subID, "running", "")
+	}
+}
+
 // next takes the oldest event that is due and handles it. An error is the database's: nothing was recorded.
 func (w *webhookWorker) next() (pause, error) {
 	svc := w.m.svc
@@ -335,25 +348,32 @@ func (w *webhookWorker) next() (pause, error) {
 	}
 	select {
 	case w.m.webhookSlots <- struct{}{}:
-		defer func() { <-w.m.webhookSlots }()
 	case <-w.taking.Done():
 		return pause{}, nil
 	}
-	return pause{}, w.handle(t.DeliveryID)
+	quarantined, err := func() (bool, error) {
+		defer func() { <-w.m.webhookSlots }()
+		return w.handle(t.DeliveryID)
+	}()
+	// Outside the slot: it reads the space's whole quarantine, and the slots are shared by every subscription.
+	if quarantined {
+		w.trimQuarantine(w.handling)
+	}
+	return pause{}, err
 }
 
-// handle processes one event and records what became of it.
-func (w *webhookWorker) handle(eventID string) error {
+// handle processes one event and records what became of it. quarantined says that it made a quarantine entry.
+func (w *webhookWorker) handle(eventID string) (quarantined bool, err error) {
 	svc, ctx := w.m.svc, w.handling
 	row, err := svc.s.R().GetWaitingWebhookEvent(ctx, db.GetWaitingWebhookEventParams{DeliveryID: eventID, SubscriptionID: w.subID})
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil // it expired or went meanwhile
+		return false, nil // it expired or went meanwhile
 	} else if err != nil {
-		return err
+		return false, err
 	}
 	target := webhookTarget{eventID: eventID, subID: w.subID}
 	if len(row.Body) == 0 {
-		return svc.settleWebhook(ctx, target, func(tx *store.Tx) error {
+		return false, svc.settleWebhook(ctx, target, func(tx *store.Tx) error {
 			_, err := tx.Q.ExpireWebhookTarget(ctx, db.ExpireWebhookTargetParams{DeliveryID: eventID, SubscriptionID: w.subID,
 				Now: sql.NullInt64{Int64: tx.NowMicros(), Valid: true}, Detail: webhookBodyMissing})
 			return err
@@ -361,61 +381,92 @@ func (w *webhookWorker) handle(eventID string) error {
 	}
 	// No depth: GitLab does not know SpaceMan's. No stream sequence either: a restore would take it for a Pulse cursor.
 	err = svc.processWebhook(ctx, w.subID, template.Event{ID: eventID, Subject: row.Subject, Type: webhookEventType + row.Event + "." + row.Action + ".v1",
-		Source: webhookEventSource, ContentType: "application/json", Time: fromMicros(row.ReceivedAt)}, gitlab.FromStorage(row.Body), Origin{})
-	var quarantined *QuarantinedError
+		Source: webhookEventSource, ContentType: "application/json", Time: fromMicros(row.ReceivedAt)}, gitlab.FromStorage(row.Body), Origin{target: &target})
+	var entry *QuarantinedError
 	var refused *webhookRefusal
 	switch {
-	case err == nil, errors.As(err, &quarantined):
-		if err := svc.settleWebhook(ctx, target, func(tx *store.Tx) error {
-			_, err := tx.Q.FinishWebhookTarget(ctx, db.FinishWebhookTargetParams{DeliveryID: eventID, SubscriptionID: w.subID,
-				Now: sql.NullInt64{Int64: tx.NowMicros(), Valid: true}})
-			return err
-		}); err != nil {
-			return err
+	case err == nil, errors.As(err, &entry):
+		if !target.ended {
+			if err := svc.settleWebhook(ctx, target, func(tx *store.Tx) error { return finishWebhookTarget(ctx, tx, target) }); err != nil {
+				return false, err
+			}
 		}
-		if w.troubled {
-			w.troubled = false
-			svc.setState(w.subID, "running", "")
+		if entry != nil {
+			svc.o.Metrics.WebhookDelivery(metrics.WebhookQuarantined)
+		} else {
+			svc.o.Metrics.WebhookDelivery(metrics.WebhookDelivered)
 		}
-		return nil
+		w.recovered()
+		return entry != nil, nil
 	case errors.As(err, &refused):
 		if refused == errWebhookDamaged {
 			w.m.log.Warn("webhook event dropped: its stored form is damaged", slog.String("subscription", w.subID), slog.String("event_id", eventID))
 		}
-		return svc.settleWebhook(ctx, target, func(tx *store.Tx) error {
+		svc.o.Metrics.WebhookDelivery(metrics.WebhookDropped)
+		return false, svc.settleWebhook(ctx, target, func(tx *store.Tx) error {
 			_, err := tx.Q.DeleteWebhookTarget(ctx, db.DeleteWebhookTargetParams{DeliveryID: eventID, SubscriptionID: w.subID})
 			return err
 		})
 	case ctx.Err() != nil:
-		return nil //nolint:nilerr // cut off by a halt, not failed: the next worker handles it again
+		return false, nil //nolint:nilerr // cut off by a halt, not failed: the next worker handles it again
 	}
+	// A failure can follow the commit that ended the target, such as of reading the new item back. Nothing is retried then.
+	state, serr := svc.s.R().GetWebhookTargetState(ctx, db.GetWebhookTargetStateParams{DeliveryID: eventID, SubscriptionID: w.subID})
+	switch {
+	case errors.Is(serr, sql.ErrNoRows): // the subscription or the event went meanwhile
+		return false, nil
+	case serr != nil:
+		return false, errors.Join(err, serr)
+	case state == webhookTargetDone:
+		w.m.log.Warn("webhook event failed after it was delivered", slog.String("subscription", w.subID), slog.String("event_id", eventID), obs.Err(err))
+		svc.o.Metrics.WebhookDelivery(metrics.WebhookDelivered)
+		w.recovered()
+		return false, nil
+	case state != webhookTargetWaiting:
+		// Given up while it was being handled, and counted then. It was not delivered, so the state keeps what it shows.
+		w.m.log.Warn("webhook event failed after it was given up", slog.String("subscription", w.subID), slog.String("event_id", eventID), obs.Err(err))
+		return false, nil
+	}
+	svc.o.Metrics.WebhookDelivery(metrics.WebhookRetried)
 	delay := webhookBackoff[min(int(row.Attempts), len(webhookBackoff)-1)]
 	w.trouble("webhook event not delivered; it is retried", eventID, err)
-	return svc.s.W().TxNamed(ctx, "events.webhook_retry", func(tx *store.Tx) error {
+	return false, svc.s.W().TxNamed(ctx, "events.webhook_retry", func(tx *store.Tx) error {
 		_, err := tx.Q.RetryWebhookTarget(ctx, db.RetryWebhookTargetParams{DeliveryID: eventID, SubscriptionID: w.subID,
 			NextAttemptAt: sql.NullInt64{Int64: tx.Now.Add(delay).UnixMicro(), Valid: true}})
 		return err
 	})
 }
 
-type webhookTarget struct{ eventID, subID string }
+// webhookTarget is the target a worker handles. ended: it was ended in the transaction that recorded the delivery.
+type webhookTarget struct {
+	eventID, subID string
+	ended          bool
+}
+
+func finishWebhookTarget(ctx context.Context, tx *store.Tx, t webhookTarget) error {
+	_, err := tx.Q.FinishWebhookTarget(ctx, db.FinishWebhookTargetParams{DeliveryID: t.eventID, SubscriptionID: t.subID,
+		Now: sql.NullInt64{Int64: tx.NowMicros(), Valid: true}})
+	return err
+}
 
 // settleWebhook ends a target, and with it the body when nobody else waits for it.
 func (svc *Service) settleWebhook(ctx context.Context, t webhookTarget, end func(tx *store.Tx) error) error {
-	return svc.s.W().TxNamed(ctx, "events.webhook_settle", func(tx *store.Tx) error {
-		if err := end(tx); err != nil {
-			return err
-		}
-		_, err := tx.Q.ClearFinishedWebhookBody(ctx, t.eventID)
+	return svc.s.W().TxNamed(ctx, "events.webhook_settle", func(tx *store.Tx) error { return settleWebhookTx(ctx, tx, t, end) })
+}
+
+func settleWebhookTx(ctx context.Context, tx *store.Tx, t webhookTarget, end func(tx *store.Tx) error) error {
+	if err := end(tx); err != nil {
 		return err
-	})
+	}
+	_, err := tx.Q.ClearFinishedWebhookBody(ctx, t.eventID)
+	return err
 }
 
 // expireOldWebhooks expires one batch of what a subscription has waited for since before cutoff, and returns how many.
 func (svc *Service) expireOldWebhooks(ctx context.Context, subID string, cutoff int64) (int, error) {
 	n := 0
 	err := svc.s.W().TxNamed(ctx, "events.webhook_expire", func(tx *store.Tx) error {
-		x := &webhookExpiry{tx: tx, left: webhookExpiryBatch}
+		x := &webhookExpiry{tx: tx, left: webhookExpiryBatch, metrics: svc.o.Metrics}
 		err := x.expireOld(ctx, subID, cutoff)
 		n = webhookExpiryBatch - x.left
 		return err
@@ -431,6 +482,13 @@ func (m *Manager) sweepWebhooks(ctx context.Context) {
 		m.log.Warn("list waiting webhook events", obs.Err(err))
 		return
 	}
+	var oldest int64
+	for _, b := range backlogs {
+		if b.Oldest > 0 && (oldest == 0 || b.Oldest < oldest) {
+			oldest = b.Oldest
+		}
+	}
+	m.svc.observeWebhooks(ctx, oldest)
 	cutoff := m.svc.o.Clock.Now().Add(-m.svc.webhookBudgets.age).UnixMicro()
 	left := webhookSweepExpiry
 	for _, b := range backlogs {

@@ -22,7 +22,9 @@ type SpaceWebhookSource struct {
 	SourceKey string `json:"source_key"`
 	GitLabURL string `json:"gitlab_url"`
 	Enabled   bool   `json:"enabled"`
-	Owned     bool   `json:"owned" doc:"The space's own source; false: an installation source the space has a grant on"`
+	// DisabledReason says why SpaceMan itself disabled the source; empty when it did not.
+	DisabledReason string `json:"disabled_reason,omitempty"`
+	Owned          bool   `json:"owned" doc:"The space's own source; false: an installation source the space has a grant on"`
 	// Grants are the space's, on an installation source.
 	Grants []SpaceWebhookGrant `json:"grants,omitempty"`
 
@@ -56,7 +58,7 @@ type WebhookDelivery struct {
 	Unmatched    bool      `json:"unmatched" doc:"No grant covered the project when it was received"`
 	Waiting      int64     `json:"waiting" doc:"Subscriptions it waits for (0 in the list of unmatched events)"`
 	Done         int64     `json:"done" doc:"Subscriptions that handled it"`
-	Expired      int64     `json:"expired" doc:"Subscriptions for which it expired unhandled"`
+	Expired      int64     `json:"expired" doc:"Subscriptions for which it expired unhandled: over a budget, older than 7 days or dropped from quarantine over a limit"`
 }
 
 // WebhookSubscriptionState is what a subscription on a webhook source says about that source. It tells of no event.
@@ -64,7 +66,7 @@ type WebhookSubscriptionState struct {
 	Access bool `json:"access" doc:"false: the space may not use the source any more (no grant), so the subscription receives nothing"`
 	// The counts are left out without access.
 	Waiting       int64      `json:"waiting" doc:"Events waiting to be processed"`
-	Expired       int64      `json:"expired" doc:"Events that expired unprocessed (over a budget or older than 7 days), as far as their records are kept"`
+	Expired       int64      `json:"expired" doc:"Events that expired unprocessed (over a budget, older than 7 days or dropped from quarantine over a limit), as far as their records are kept"`
 	LastExpiredAt *time.Time `json:"last_expired_at,omitempty"`
 }
 
@@ -107,7 +109,8 @@ func (svc *Service) WebhookSourceForSpace(ctx context.Context, spaceID, id strin
 	if err != nil {
 		return nil, err
 	}
-	out := &SpaceWebhookSource{ID: s.ID, Name: s.Name, SourceKey: s.SourceKey, GitLabURL: s.GitLabURL, Enabled: s.Enabled, Owned: s.SpaceID != ""}
+	out := &SpaceWebhookSource{ID: s.ID, Name: s.Name, SourceKey: s.SourceKey, GitLabURL: s.GitLabURL, Enabled: s.Enabled, DisabledReason: s.DisabledReason,
+		Owned: s.SpaceID != ""}
 	if out.Owned {
 		out.AuthMode, out.AllowedProjects, out.AllowedAddresses = s.AuthMode, s.AllowedProjects, s.AllowedAddresses
 		out.SecretSetAt, out.PreviousSecretUntil = &s.SecretSetAt, s.PreviousSecretUntil
