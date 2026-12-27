@@ -6,6 +6,7 @@ package apperr
 import (
 	"errors"
 	"fmt"
+	"time"
 )
 
 // Code is a stable, machine-readable error code.
@@ -24,6 +25,8 @@ const (
 	CodeReauth        Code = "reauth_required"
 	CodeMFARequired   Code = "mfa_required"
 	CodeUnauthorized  Code = "unauthorized"
+	// CodeInquiriesDisabled: the space takes no inquiries (ADR-0130).
+	CodeInquiriesDisabled Code = "inquiries_disabled"
 	// CodePreconditionRequired: an update without If-Match (optimistic concurrency is mandatory, SM-API-002).
 	CodePreconditionRequired Code = "precondition_required"
 )
@@ -40,6 +43,8 @@ type Error struct {
 	Message string
 	Fields  []FieldError
 	Err     error
+	// RetryAfter is when a rate_limited refusal can be tried again; 0: not known.
+	RetryAfter time.Duration
 }
 
 func (e *Error) Error() string {

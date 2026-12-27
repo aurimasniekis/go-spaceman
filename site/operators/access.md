@@ -77,9 +77,10 @@ A token grant can list `permissions` to narrow its role to those permissions onl
 Unknown names are refused. A narrowed grant is within the creator's grants when the creator holds every listed
 permission in that domain.
 
-Two permissions exist for narrowed grants: `inbox:read_own` reads only the inbox items the token filed itself (other
+Three permissions exist for narrowed grants: `inbox:read_own` reads only the inbox items the token filed itself (other
 items are not found, including items another token of the same user filed), and `queue:read_own` reads only the tasks
-those items are linked to. With `inbox:read` or `queue:read` a token reads everything, as before. Linking an inbox item
+those items are linked to. `inquiry:read_own` reads only the
+[inquiries](../reference/cli/inquiry) the token asked itself. With `inbox:read`, `queue:read` or `inquiry:read` a token reads everything, as before. Linking an inbox item
 to a task needs `queue:read`.
 
 A narrowed list that holds `object:write` without `object:read` can still read and change any `object` through the write
@@ -92,7 +93,18 @@ A token for a service that files inbox items in every space and reads back only 
 spaceman token create intake --grant 'operator:*+inbox:write+inbox:read_own+queue:read_own' --expires-in-days 90
 ```
 
-Over the API, the same grant is `{"role": "operator", "domain": "*", "permissions": ["inbox:write", "inbox:read_own",
+A token for a service that only asks a space read-only questions, once an installation administrator has turned them on there:
+
+```sh
+spaceman token create asker --grant 'operator:<space>+inquiry:ask+inquiry:read_own' --expires-in-days 90
+```
+
+The narrowed token can't list spaces, so it needs the space's ID, not its slug (`--space`, and in the API path).
+
+An operator token that isn't narrowed can ask too. Answers that wait for a review are shown to people with
+`inquiry:review` in a web session only, never to a token.
+
+Over the API, the first grant is `{"role": "operator", "domain": "*", "permissions": ["inbox:write", "inbox:read_own",
 "queue:read_own"]}` in `POST /api/v1/tokens`. In the web UI, the **New token** dialog has an optional
 permission list under each grant. It offers only the permissions the grant's role holds (and global-only ones only for
 "All spaces"), and leaving it empty keeps the whole role. It allows at most 32 permissions per grant. If a role or scope
