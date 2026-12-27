@@ -258,11 +258,12 @@ SELECT r.* FROM runs r WHERE r.space_id = sqlc.arg(space_id) AND r.instance_id =
   AND ((r.created_at, r.id) > (SELECT t.created_at, t.id FROM runs t WHERE t.space_id = sqlc.arg(space_id) AND t.instance_id = sqlc.arg(instance_id)
     AND t.session_id = sqlc.arg(session_id) AND t.turn > 0 ORDER BY t.created_at DESC, t.id DESC LIMIT 1)) IS NOT 0;
 
--- Whether an inquiry run of any space has this instance or session: nothing else may continue it (ADR-0130). It reads only
--- ix_runs_inquiry.
+-- Whether an inquiry run of any space has this instance or session: nothing else may continue it (ADR-0130). Two look-ups,
+-- each in its own index, so that it reads no other inquiry run.
 -- name: InquiryRunHas :one
-SELECT CAST(EXISTS (SELECT 1 FROM runs WHERE kind = 'inquiry' AND (instance_id = CAST(sqlc.arg(instance_id) AS TEXT) COLLATE NOCASE
-  OR session_id <> '' AND session_id = CAST(sqlc.arg(session_id) AS TEXT) COLLATE NOCASE)) AS INTEGER) AS found;
+SELECT CAST(EXISTS (SELECT 1 FROM runs WHERE kind = 'inquiry' AND instance_id = CAST(sqlc.arg(instance_id) AS TEXT) COLLATE NOCASE)
+  OR (CAST(sqlc.arg(session_id) AS TEXT) <> ''
+    AND EXISTS (SELECT 1 FROM runs WHERE kind = 'inquiry' AND session_id = CAST(sqlc.arg(session_id) AS TEXT) COLLATE NOCASE)) AS INTEGER) AS found;
 
 -- name: GetLatestControlRun :one
 SELECT * FROM runs WHERE space_id = ? AND kind = 'control' ORDER BY created_at DESC, id DESC LIMIT 1;

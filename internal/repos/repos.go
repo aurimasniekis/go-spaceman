@@ -205,6 +205,11 @@ type Service struct {
 	fleet   *fleet.Service
 	o       Options
 	base    context.Context
+
+	// StopInquiryRun and CloseReview end the inquiries that could read a repository that is removed (ADR-0130). Nil ones
+	// leave a run to the inquiry scheduler and a review to its own check.
+	StopInquiryRun inquiries.StopRun
+	CloseReview    inquiries.CloseReview
 }
 
 // New returns the service.
@@ -485,7 +490,7 @@ func (svc *Service) Delete(ctx context.Context, actor audit.Actor, spaceID, id s
 			return apperr.New(apperr.CodeConflict, "knowledge base %s uses this repository; point it at another repository first", strings.Join(kbs, ", "))
 		}
 		// Before the row goes: its inquiry settings go with it (ADR-0130).
-		if err := inquiries.RepositoryRemovedTx(ctx, tx, svc.audit, actor, spaceID, id, nil, nil); err != nil {
+		if err := inquiries.RepositoryRemovedTx(ctx, tx, svc.audit, actor, spaceID, id, svc.CloseReview, svc.StopInquiryRun); err != nil {
 			return err
 		}
 		if _, err := tx.Q.DeleteSpaceRepository(ctx, db.DeleteSpaceRepositoryParams{ID: id, SpaceID: spaceID}); err != nil {
