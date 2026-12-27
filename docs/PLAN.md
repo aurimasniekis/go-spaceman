@@ -201,10 +201,11 @@ missing fails closed:
 - INQ-5, INQ-8: implement `Launcher`, with the run ID that `Start` gives it; map a run's end to an `Outcome`; schedule
   queued inquiries with `Start`; put `NextDeadline` and `Expire` on the deadline timer (run time, expiry, text removal).
 - INQ-6: write `inquiry_revisions` and `inquiry_reads`, within the settings' read limits, and check each read against
-  the settings as they are then: a retried run keeps the commits pinned by the first.
+  the settings as they are then: a retried run keeps the commits pinned by the first. `seq` is unique per inquiry, so the
+  second run continues the numbering, and the reads of the first count toward the budget.
 - INQ-7: `inquiry_get` calls `RecordFetch` before it gives the question; `Record` refuses a run without it.
 - INQ-7: `Options.Scan` (without it every answer is held), the formal checks on an answer, and evidence built from the
-  recorded reads before `Record`.
+  recorded reads of the current run before `Record`.
 - INQ-8: stop, at start-up, on reconnect and periodically, every live run that `RunsNotAlive` lists. A lost `Stop` and
   a central that died before making one rest on this.
 - INQ-8: pass the launcher's `Stop` to `RepositoryRemovedTx` in `internal/repos`, which passes nil until then: until

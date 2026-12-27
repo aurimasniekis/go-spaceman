@@ -43,7 +43,8 @@ func checkRunsRoom(ctx context.Context, d *sql.DB, fsys fs.FS, dir string, keep 
 			free += uint64(fi.Size()) //nolint:gosec // a file size
 		}
 	}
-	if need := uint64(size) * 2; free < need { //nolint:gosec // a sum of page sizes
+	// Twice the size, and 2 % for what the WAL adds to every page and for the indexes' new layout.
+	if need := uint64(size) * 2 * 102 / 100; free < need { //nolint:gosec // a sum of page sizes
 		return fmt.Errorf("not enough free disk space for migration 0089, which copies the table of runs: it needs about %d MiB in %s and %d MiB are free; "+
 			"nothing was changed: free some space, for example by deleting old pre-migration snapshots in %s, and start again",
 			need>>20+1, dir, free>>20, backups)

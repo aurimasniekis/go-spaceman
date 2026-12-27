@@ -202,6 +202,35 @@ func TestInquiryRunsMigrationNeedsRoom(t *testing.T) {
 	checkMigrated(ctx, t, s, before)
 }
 
+// Open gives the check the number of snapshots it keeps: only what it then prunes counts as free.
+func TestInquiryRunsMigrationRoomCountsWhatOpenPrunes(t *testing.T) {
+	// Not parallel: it replaces diskUsage.
+	ctx := context.Background()
+	dir, c := filepath.Join(t.TempDir(), "data"), clock.NewFake(time.Unix(1_800_000_000, 0))
+	s, err := openAt(ctx, dir, c, embeddedUpTo(t, "0088"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(ctx, t, s, runRows...)
+	_ = s.Close()
+	stat := diskUsage
+	defer func() { diskUsage = stat }()
+	diskUsage = func(string) (fsstat.Usage, error) { return fsstat.Usage{Total: 1 << 30, Avail: 5 * 1024}, nil }
+	for _, day := range []string{"01", "02", "03"} {
+		if err := os.WriteFile(filepath.Join(dir, BackupsDir, "pre-migrate-0001-0002-202001"+day+"T000000Z.db"), make([]byte, 1<<20), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// With the snapshot of this start there are four.
+	if _, err := Open(ctx, Options{DataDir: dir, Clock: c, PreMigrationSnapshots: 4}); err == nil || !strings.Contains(err.Error(), "not enough free disk space") {
+		t.Fatalf("when every snapshot is kept: %v", err)
+	}
+	if s, err = Open(ctx, Options{DataDir: dir, Clock: c, PreMigrationSnapshots: 3}); err != nil {
+		t.Fatalf("when the oldest is pruned: %v", err)
+	}
+	_ = s.Close()
+}
+
 // checkRunsRoomAt runs the check on the database in dir, which is at 0088.
 func checkRunsRoomAt(ctx context.Context, t *testing.T, dir string, keep int) error {
 	t.Helper()
