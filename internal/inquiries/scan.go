@@ -32,6 +32,7 @@ const (
 	foundSystem     = "system_details"
 	foundMail       = "email_address"
 	foundUnreadable = "unreadable"
+	foundHidden     = "hidden_characters"
 )
 
 // classes are looked for in lowered text.
@@ -102,6 +103,10 @@ func withoutRevisions(answer string, evidence []Evidence) string {
 func scanTexts(ctx context.Context, texts []string, n names) ([]string, error) {
 	var out []string
 	for _, t := range texts {
+		// As it is and with entities resolved: a character that shows nothing can carry text past the person who reads.
+		if hidden(t) || hidden(html.UnescapeString(t)) {
+			out = append(out, foundHidden)
+		}
 		variants, ok := readings(t)
 		if !ok {
 			out = append(out, foundUnreadable)
@@ -131,6 +136,50 @@ func scanTexts(ctx context.Context, texts []string, n names) ([]string, error) {
 	}
 	slices.Sort(out)
 	return slices.Compact(out), ctx.Err()
+}
+
+// hidden reports a character that shows nothing where ordinary text has none. An emoji's own variation selector and the
+// joiner between two emoji are ordinary; anything else, tags and fillers included, is not.
+func hidden(text string) bool {
+	const (
+		textStyle, emojiStyle = 0xfe0e, 0xfe0f
+		joiner, keycap        = 0x200d, 0x20e3
+		blankBraille          = 0x2800
+	)
+	runes := []rune(text)
+	at := func(i int) rune {
+		if i < 0 || i >= len(runes) {
+			return 0
+		}
+		return runes[i]
+	}
+	for i, c := range runes {
+		switch {
+		case c == textStyle || c == emojiStyle:
+			// After a symbol, or in a keycap such as 1, the selector and U+20E3.
+			if prev := at(i - 1); emoji(prev) || strings.ContainsRune("©®‼⁉↔↕↖↗↘↙↩↪", prev) ||
+				strings.ContainsRune("#*0123456789", prev) && at(i+1) == keycap {
+				continue
+			}
+			return true
+		case c == joiner:
+			// Between two emoji; the first may carry a selector or a skin tone.
+			prev := at(i - 1)
+			if (emoji(prev) || prev == emojiStyle || prev >= 0x1f3fb && prev <= 0x1f3ff) && emoji(at(i+1)) {
+				continue
+			}
+			return true
+		case c == blankBraille || unicode.In(c, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point):
+			return true
+		}
+	}
+	return false
+}
+
+// emoji reports a symbol of the blocks that hold emoji.
+func emoji(c rune) bool {
+	return unicode.Is(unicode.So, c) && (c >= 0x2139 && c <= 0x27bf || c >= 0x2934 && c <= 0x2935 || c >= 0x2b00 && c <= 0x2bff ||
+		c >= 0x3030 && c <= 0x3299 || c >= 0x1f000)
 }
 
 // unmark removes what Markdown puts into a word that is shown without it.

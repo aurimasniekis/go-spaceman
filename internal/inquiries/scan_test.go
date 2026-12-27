@@ -155,3 +155,30 @@ func TestScanHoldsTheAnswer(t *testing.T) {
 		t.Errorf("a harmless answer: %+v", in)
 	}
 }
+
+// SM-INQ-014: a character that shows nothing holds the answer, whichever it is and however it is written. An emoji's own
+// selector and joiner don't.
+func TestScanHoldsHiddenCharacters(t *testing.T) {
+	t.Parallel()
+	f := newFx(t)
+	scan := inquiries.NewScan(f.s)
+	for _, text := range []string{
+		"a\U0000fe00b", "a\U0000fe0fb", "\U0000263a\U0000fe0f\U0000fe0f", "1\U0000fe0f", "a\U000e0100", "a\U000e01ef", "a\U000e0041",
+		"a\U0000034fb", "a\U00003164b", "a\U0000115fb", "a\U00001160b", "a\U0000ffa0b", "a\U00002800b", "a\U0000200bb", "a\U0000200db",
+		"\U0001f469\U0000200db", "a\U000000adb", "a\U0000202eb", "a\U0000180bb", "a\U000017b4b", "a&#xfe01;b", "a&#x2800;b", "a&ZeroWidthSpace;b",
+	} {
+		hold, found, err := scan(f.ctx, space, text, nil)
+		if err != nil || !hold || found != "hidden_characters" {
+			t.Errorf("%+q: %v, %q, %v", text, hold, found, err)
+		}
+	}
+	for _, text := range []string{
+		"done \U00002714\U0000fe0f", "love \U00002764\U0000fe0f", "\U000000a9\U0000fe0f", "1\U0000fe0f\U000020e3",
+		"\U0001f469\U0000200d\U0001f4bb", "\U0001f469\U0001f3fd\U0000200d\U0001f4bb", "\U0001f3f3\U0000fe0f\U0000200d\U0001f308",
+		"caf\U000000e9, na\U000000efve, \U000065e5\U0000672c\U00008a9e", "a\tb\r\nc",
+	} {
+		if hold, found, err := scan(f.ctx, space, text, nil); err != nil || hold {
+			t.Errorf("%+q: held for %q, %v", text, found, err)
+		}
+	}
+}

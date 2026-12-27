@@ -27,9 +27,9 @@ export function InquiryStateBadge({ state }: { state: InquiryState }) {
   return <Badge variant="light" color={STATES[state]?.color}>{STATES[state]?.label ?? state}</Badge>
 }
 
-// Control and format characters are invisible or reorder the text around them: a reader must see that they are there.
-// Tabs and line breaks stay as they are.
-const HIDDEN = /(?![\t\n\r])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu
+// Characters that show nothing (variation selectors and fillers among them, and the blank Braille pattern) or reorder the
+// text around them: a reader must see that they are there. Tabs and line breaks stay as they are.
+const HIDDEN = /(?![\t\n\r])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u{2800}]/gu
 
 export const visible = (s: string) => s.replace(HIDDEN, (c) => `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟩`)
 
