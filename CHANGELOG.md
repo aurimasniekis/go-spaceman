@@ -12,7 +12,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   enable, disable, rotate and delete them and grant spaces their projects, over the new API under `/webhook-sources`
   (step-up for every write) and with `spaceman event webhook`. A space reads the sources it may use under
   `/spaces/{space_id}/webhook-sources`, without hook IDs. Subscriptions gain `include_confidential`, which only an
-  installation administrator turns on, and the nine GitLab templates are now seeded. Secrets are shown once. Refused
+  installation administrator turns on (publishing a template holds such a following subscription at its version, and a
+  space's own list of recent events leaves confidential ones out), and the nine GitLab templates are now seeded. Administrators
+  get each source's full URL where `webhooks.public_base_url` is set. Secrets are shown once. Refused
   requests are summed up in the audit log. No part has been tried against a live GitLab.
 - **Attached images open large.** Clicking an image, in an attachment list or in a text, opens it in a viewer: fitted to
   the window or at actual size with scrolling, with previous and next, **Open in new tab** and **Download**. Until now

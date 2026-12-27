@@ -35,6 +35,9 @@ type SpaceWebhookSource struct {
 	LastEventAt         *time.Time `json:"last_event_at,omitempty"`
 }
 
+// spaceLastEventLookback is how many of a source's newest messages are searched for the last one a space may see.
+const spaceLastEventLookback = 100
+
 // SpaceWebhookGrant is a project or group of an installation source granted to the space.
 type SpaceWebhookGrant struct {
 	Path      string `json:"path"`
@@ -100,14 +103,22 @@ func (svc *Service) WebhookSourceForSpace(ctx context.Context, spaceID, id strin
 	if _, err := WebhookAccess(ctx, q, id, spaceID); err != nil {
 		return nil, err
 	}
-	s, err := readWebhookSource(ctx, q, id)
+	s, err := svc.readWebhookSource(ctx, q, id)
 	if err != nil {
 		return nil, err
 	}
 	out := &SpaceWebhookSource{ID: s.ID, Name: s.Name, SourceKey: s.SourceKey, GitLabURL: s.GitLabURL, Enabled: s.Enabled, Owned: s.SpaceID != ""}
 	if out.Owned {
 		out.AuthMode, out.AllowedProjects, out.AllowedAddresses = s.AuthMode, s.AllowedProjects, s.AllowedAddresses
-		out.SecretSetAt, out.PreviousSecretUntil, out.LastEventAt = &s.SecretSetAt, s.PreviousSecretUntil, s.LastEventAt
+		out.SecretSetAt, out.PreviousSecretUntil = &s.SecretSetAt, s.PreviousSecretUntil
+		// The newest message the space's list shows, not the source's own time, which a confidential event moves too.
+		newest, err := svc.ListSpaceWebhookDeliveries(ctx, spaceID, id, spaceLastEventLookback)
+		if err != nil {
+			return nil, err
+		}
+		if len(newest) > 0 {
+			out.LastEventAt = &newest[0].ReceivedAt
+		}
 		return out, nil
 	}
 	rows, err := q.ListWebhookGrantsOfSpace(ctx, db.ListWebhookGrantsOfSpaceParams{ConnectionID: id, SpaceID: spaceID})
@@ -138,7 +149,14 @@ func (svc *Service) ListWebhookDeliveries(ctx context.Context, sourceID string, 
 		}
 		return out, nil
 	}
-	rows, err := svc.s.R().ListWebhookDeliveries(ctx, db.ListWebhookDeliveriesParams{ConnectionID: sourceID, Batch: int64(limit)})
+	return svc.webhookDeliveries(ctx, sourceID, true, limit)
+}
+
+// webhookDeliveries reads a source's newest messages; confidential ones only for installation administrators.
+func (svc *Service) webhookDeliveries(ctx context.Context, sourceID string, confidentialToo bool, limit int) ([]*WebhookDelivery, error) {
+	out := []*WebhookDelivery{}
+	rows, err := svc.s.R().ListWebhookDeliveries(ctx, db.ListWebhookDeliveriesParams{ConnectionID: sourceID,
+		ConfidentialToo: b2i(confidentialToo), Batch: int64(limit)})
 	if err != nil {
 		return nil, err
 	}
@@ -150,9 +168,10 @@ func (svc *Service) ListWebhookDeliveries(ctx context.Context, sourceID string, 
 	return out, nil
 }
 
-// ListSpaceWebhookDeliveries returns the newest messages of a source the space owns. Those outside its allowed-projects
-// list leave no trace here, so fewer than limit can be returned. An installation source is "not found": its messages are
-// not one space's to read.
+// ListSpaceWebhookDeliveries returns the newest messages of a source the space owns. Confidential events are left out for
+// everybody in the space, whatever its subscriptions include (ADR-0129); only the installation administrators' list shows
+// them. Those outside the source's allowed-projects list leave no trace either, so fewer than limit can be returned. An
+// installation source is "not found": its messages are not one space's to read.
 func (svc *Service) ListSpaceWebhookDeliveries(ctx context.Context, spaceID, sourceID string, limit int) ([]*WebhookDelivery, error) {
 	src, err := svc.GetSpaceWebhookSource(ctx, spaceID, sourceID)
 	if err != nil {
@@ -162,7 +181,7 @@ func (svc *Service) ListSpaceWebhookDeliveries(ctx context.Context, spaceID, sou
 	if err != nil {
 		return nil, err
 	}
-	all, err := svc.ListWebhookDeliveries(ctx, sourceID, false, limit)
+	all, err := svc.webhookDeliveries(ctx, sourceID, false, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +209,16 @@ func (svc *Service) webhookSubscriptionState(ctx context.Context, r db.EventSubs
 		return nil, err
 	}
 	s.Waiting = b.Events
-	x, err := q.CountExpiredWebhookTargets(ctx, r.ID)
+	if r.IncludeConfidential != 1 {
+		// Those queued while the subscription still included them.
+		n, err := q.CountWaitingConfidentialWebhookTargets(ctx, r.ID)
+		if err != nil {
+			return nil, err
+		}
+		s.Waiting = max(0, s.Waiting-n)
+	}
+	x, err := q.CountExpiredWebhookTargets(ctx, db.CountExpiredWebhookTargetsParams{SubscriptionID: r.ID,
+		ConfidentialToo: int64(r.IncludeConfidential)})
 	if err != nil {
 		return nil, err
 	}

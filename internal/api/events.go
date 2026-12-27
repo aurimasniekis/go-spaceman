@@ -302,7 +302,7 @@ func RegisterEvents(svc *events.Service) func(api huma.API, d *Deps) {
 				return &struct{ Body *events.TemplateVersion }{Body: v}, nil
 			})
 		huma.Register(api, huma.Operation{OperationID: "publish-template", Method: http.MethodPost, Path: "/event-template-versions/{version_id}/publish",
-			Summary: "Publish a draft (it becomes immutable)", Description: "Subscriptions following the template move to it only when it keeps their subject; the others are listed as held.",
+			Summary: "Publish a draft (it becomes immutable)", Description: "Subscriptions following the template move to it only when it keeps their subject and they do not include confidential events; the others are listed as held. An installation administrator moves a subscription with confidential events by updating it to the new version.",
 			Tags: tags},
 			func(ctx context.Context, in *struct {
 				VersionID string `path:"version_id" maxLength:"64"`

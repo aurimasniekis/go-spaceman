@@ -224,7 +224,9 @@ spaceman event webhook grant add ecn_01... --space payments --path acme/payments
 - **One source is one trust boundary:** whoever holds its secret can forge events for every project it covers.
 - A source waits for its first event until one verifies (`last_event_at`). `event webhook requests` shows what was refused
   since central started and why, and the audit log sums refusals up. `event webhook deliveries --unmatched` lists events no
-  grant covered.
+  grant covered. Administrators read the full URL to give GitLab as `url`; it is null while `webhooks.public_base_url` is
+unset, and the URL is then `public_url` followed by `/webhooks/gitlab/<hook_id>`. Without an https public address a
+signing source is made with a `warning`, and a secret-token one is refused.
 
 A space sees the sources it may use, without the hook ID (`spaceman event webhook space list --space payments`), and
 subscribes to them like to any connection: the subject starts with `evt.gitlab.<source_key>.webhook.`, and the built-in
@@ -232,8 +234,14 @@ subscribes to them like to any connection: the subject starts with `evt.gitlab.<
 is removed the subscription stays and receives nothing.
 
 **Confidential issues and comments** are dropped unless the subscription has `include_confidential`. Only an installation
-administrator turns it on, and while it is on, only one changes the subject, variables or definition. A space operator can
-turn it off.
+administrator turns it on, and while it is on, only one changes the subject, variables, definition or following. A space
+operator can turn it off. Publishing a template needs no such administrator, so a subscription that follows the latest
+version and includes confidential events stays on its version when one is published: its page and
+`version_waiting_for_admin` say so, and an administrator moves it by updating it to that version.
+
+A space's own list of a source's recent events (`spaceman event webhook space deliveries`) never shows confidential
+ones, whatever its subscriptions include, and neither does the source's `last_event_at` there. Only the installation
+administrators' list shows them, marked `confidential`.
 
 ## Subscribing a space
 

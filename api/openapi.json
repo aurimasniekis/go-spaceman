@@ -5144,6 +5144,11 @@
             "format": "int64",
             "type": "integer"
           },
+          "version_waiting_for_admin": {
+            "description": "A newer published template version (its number) that waits for an installation administrator: the subscription follows the latest, but includes confidential events, so only an administrator moves it (by updating it to that version)",
+            "format": "int64",
+            "type": "integer"
+          },
           "webhook": {
             "$ref": "#/components/schemas/EventsWebhookSubscriptionState",
             "description": "Of a subscription on a webhook source"
@@ -5483,6 +5488,13 @@
             "format": "date-time",
             "type": "string"
           },
+          "url": {
+            "description": "The full URL GitLab posts to; null while webhooks.public_base_url is unset (the URL is then public_url followed by /webhooks/gitlab/\u003chook_id\u003e)",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "version": {
             "format": "int64",
             "type": "integer"
@@ -5492,6 +5504,7 @@
           "id",
           "name",
           "gitlab_url",
+          "url",
           "source_key",
           "auth_mode",
           "enabled",
@@ -22885,6 +22898,10 @@
           },
           "source": {
             "$ref": "#/components/schemas/EventsWebhookSource"
+          },
+          "warning": {
+            "description": "Why GitLab cannot post to this source safely: there is no https public address",
+            "type": "string"
           }
         },
         "required": [
@@ -26017,7 +26034,7 @@
     },
     "/event-template-versions/{version_id}/publish": {
       "post": {
-        "description": "Subscriptions following the template move to it only when it keeps their subject; the others are listed as held.",
+        "description": "Subscriptions following the template move to it only when it keeps their subject and they do not include confidential events; the others are listed as held. An installation administrator moves a subscription with confidential events by updating it to the new version.",
         "operationId": "publish-template",
         "parameters": [
           {
@@ -40335,7 +40352,7 @@
     },
     "/spaces/{space_id}/webhook-sources/{source_id}/deliveries": {
       "get": {
-        "description": "Newest first, without content, and only those within the source's allowed projects. An installation source is not found: see the deliveries of the subscription.",
+        "description": "Newest first, without content, only those within the source's allowed projects, and never confidential events (the installation administrators' list shows them). An installation source is not found: see the deliveries of the subscription.",
         "operationId": "list-space-webhook-deliveries",
         "parameters": [
           {

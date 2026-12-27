@@ -341,7 +341,8 @@ func (svc *Service) SaveDraft(ctx context.Context, actor audit.Actor, templateID
 }
 
 // Publish freezes a draft. Subscriptions that follow the template's latest version move to it when its definition binds
-// with their variables and keeps their subject; others stay on their version and report why (SM-EVT-006).
+// with their variables and keeps their subject, unless they include confidential events; others stay on their version
+// (SM-EVT-006).
 func (svc *Service) Publish(ctx context.Context, actor audit.Actor, versionID string) (*TemplateVersion, []string, error) {
 	v, err := svc.GetVersion(ctx, versionID)
 	if err != nil {
@@ -375,7 +376,9 @@ func (svc *Service) Publish(ctx context.Context, actor audit.Actor, versionID st
 }
 
 // moveFollowers moves the subscriptions that follow a template's latest version to a newly published version when its
-// definition binds with their variables and keeps their subject, and returns the IDs of those it holds back.
+// definition binds with their variables and keeps their subject, and returns the IDs of those it holds back. One that
+// includes confidential events is always held: a changed definition can widen which of them arrive, which only an
+// installation administrator may allow (ADR-0129), and publishing needs no such authority.
 func (svc *Service) moveFollowers(ctx context.Context, tx *store.Tx, templateID, versionID string, def template.Definition) ([]string, error) {
 	followers, err := tx.Q.ListFollowingSubscriptions(ctx, sql.NullString{String: templateID, Valid: true})
 	if err != nil {
@@ -386,7 +389,7 @@ func (svc *Service) moveFollowers(ctx context.Context, tx *store.Tx, templateID,
 		var vars map[string]string
 		_ = json.Unmarshal([]byte(s.VarsJson), &vars)
 		b, err := def.Bind(vars)
-		if err != nil || b.Subject != s.EffectiveSubject {
+		if err != nil || b.Subject != s.EffectiveSubject || s.IncludeConfidential == 1 {
 			// A subject change needs a matching Pulse grant: never follow it silently.
 			held = append(held, s.ID)
 			continue

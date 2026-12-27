@@ -47,6 +47,27 @@ func sendSigned(t *testing.T, h *harness, hookID, secret, messageID, project str
 	return resp.StatusCode
 }
 
+// signedIn is a browser session that has just verified its second factor.
+func signedIn(t *testing.T, h *harness, email string) *client {
+	t.Helper()
+	ui := h.client()
+	var me api.Me
+	r := ui.do("POST", "/auth/login", map[string]string{"email": email, "password": "correct horse battery staple"})
+	expect(t, r, 200)
+	r.json(t, &me)
+	ui.csrf = me.CSRFToken
+	var enr api.TOTPEnrollment
+	ui.do("POST", "/auth/mfa/enroll", nil).json(t, &enr)
+	secret, _ := auth.DecodeTOTPSecret(enr.Secret)
+	expect(t, ui.do("POST", "/auth/mfa/enroll/confirm", map[string]string{"code": auth.TOTPCode(secret, auth.TOTPStep(h.clk.Now()))}), 200)
+	h.clk.Advance(30 * time.Second)
+	r = ui.do("POST", "/auth/mfa/verify", map[string]string{"code": auth.TOTPCode(secret, auth.TOTPStep(h.clk.Now()))})
+	expect(t, r, 200)
+	r.json(t, &me)
+	ui.csrf = me.CSRFToken
+	return ui
+}
+
 // SM-EVT-027: every write of a webhook source or grant is installation administration with step-up.
 func TestWebhookRules(t *testing.T) {
 	t.Parallel()
@@ -252,6 +273,20 @@ func TestWebhookSourcesOverHTTP(t *testing.T) {
 	put(operator, map[string]any{"enabled": true, "include_confidential": true}, 403)
 	put(spaceAdmin, map[string]any{"enabled": true, "include_confidential": true}, 403)
 	put(admin, map[string]any{"enabled": true, "include_confidential": true}, 200)
+
+	// A browser session needs its step-up to be recent; the bearer tokens above have none to lose.
+	email := "stepup@example.com"
+	if _, err := h.c.Auth.Create(ctx, audit.System, auth.CreateInput{Email: email, DisplayName: "Step Up", Password: "correct horse battery staple",
+		Grants: []auth.GrantInput{{Role: authz.RoleAdmin, Domain: authz.Global}}}); err != nil {
+		t.Fatal(err)
+	}
+	put(admin, map[string]any{"enabled": true, "include_confidential": false}, 200)
+	ui := signedIn(t, h, email)
+	h.clk.Advance(h.c.Cfg.Auth.ReauthWindow.D() + time.Second)
+	if p := ui.do("PUT", one, map[string]any{"enabled": true, "include_confidential": true}, "If-Match", api.ETag(got.Version)).problem(t); p.Status != 401 ||
+		p.Code != "reauth_required" {
+		t.Fatalf("stale session: %+v", p)
+	}
 
 	// A subscription whose grant went is shown, and tells of no event.
 	expect(t, admin.do("DELETE", sharedPath+"/grants/"+grant.ID, nil), 204)

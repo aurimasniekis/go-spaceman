@@ -100,6 +100,8 @@ type WebhookModeBody struct {
 type WebhookSecretOut struct {
 	Source *events.WebhookSource `json:"source"`
 	Secret string                `json:"secret,omitempty" doc:"The generated secret, shown this once"`
+	// Warning comes with a new source or mode in signing mode where central has no https public address.
+	Warning string `json:"warning,omitempty" doc:"Why GitLab cannot post to this source safely: there is no https public address"`
 }
 
 // WebhookGrantBody creates a grant.
@@ -129,6 +131,12 @@ type webhookSecretOut struct {
 
 func secretResult(s *events.WebhookSource, secret string) *webhookSecretOut {
 	return &webhookSecretOut{ETag: ETag(s.Version), CacheControl: "no-store", Body: WebhookSecretOut{Source: s, Secret: secret}}
+}
+
+// warned adds the missing public address to a source that was made or moved to a mode which still allows that.
+func warned(out *webhookSecretOut, svc *events.Service) *webhookSecretOut {
+	out.Body.Warning = svc.WebhookAddressWarning()
+	return out
 }
 
 type itemsOut[T any] struct {
@@ -186,7 +194,7 @@ func RegisterWebhooks(svc *events.Service, requests WebhookRequests) func(api hu
 				if err != nil {
 					return nil, d.fail(ctx, "webhooks.source_create", err)
 				}
-				return secretResult(s, secret), nil
+				return warned(secretResult(s, secret), svc), nil
 			})
 		huma.Register(api, op("update-webhook-source", http.MethodPut, "/webhook-sources/{source_id}", "Change, enable or disable a webhook source",
 			"The owner, mode and secret stay. Needs event_connection:write with step-up."),
@@ -260,7 +268,7 @@ func RegisterWebhooks(svc *events.Service, requests WebhookRequests) func(api hu
 				if err != nil {
 					return nil, d.fail(ctx, "webhooks.auth_mode", err)
 				}
-				return secretResult(s, secret), nil
+				return warned(secretResult(s, secret), svc), nil
 			})
 		huma.Register(api, op("drop-previous-webhook-secret", http.MethodDelete, "/webhook-sources/{source_id}/previous-secret", "End a rotation's overlap at once",
 			"Needs event_connection:write with step-up."),
@@ -360,7 +368,7 @@ func RegisterWebhooks(svc *events.Service, requests WebhookRequests) func(api hu
 			})
 		huma.Register(api, op("list-space-webhook-deliveries", http.MethodGet, "/spaces/{space_id}/webhook-sources/{source_id}/deliveries",
 			"Recent events of a space's own webhook source",
-			"Newest first, without content, and only those within the source's allowed projects. An installation source is not found: see the deliveries of the subscription."),
+			"Newest first, without content, only those within the source's allowed projects, and never confidential events (the installation administrators' list shows them). An installation source is not found: see the deliveries of the subscription."),
 			func(ctx context.Context, in *struct {
 				SpaceWebhookSourcePath
 				Limit int `query:"limit" minimum:"1" maximum:"500" default:"100"`

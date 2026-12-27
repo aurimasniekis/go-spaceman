@@ -10407,6 +10407,15 @@
    comment, `event_type: "note"` says it is not confidential, unless another listed field says otherwise. Reprocessing a
    quarantine entry that this setting now drops is **refused with the reason**, like a revoked grant (decision 2), and the
    entry is not marked `reprocessed`: a silent drop would look like success.
+   **Publishing does not widen it (added 2026-12-27):** a subscription that follows the latest version and includes
+   confidential events is held at its version when one is published, because publishing needs `template:write` only. Its
+   page and API answer say that a newer version waits for an installation administrator
+   (`version_waiting_for_admin`), who moves it by updating it.
+   **A space does not list confidential events (added 2026-12-27):** its list of a source's recent messages leaves them
+   out for everybody in the space, whatever its subscriptions include; only the installation administrators' list shows
+   them, marked. They are left out before the list's limit, the space's `last_event_at` is that of the newest listed
+   message, a confidential event is not queued for a subscription that does not include them (so it takes none of its
+   budget), and such a subscription's waiting and expired counts leave out those queued while it did.
 9. **Management.** `/webhook-sources` for installation administrators (all writes, with grants and rotation) and
    `/spaces/{space_id}/webhook-sources` to read a space's own sources and their recent deliveries, a CLI command per
    operation (ADR-0040), a UI and later Terraform. `/event-connections` keeps returning Pulse connections only. Every change
@@ -10592,6 +10601,9 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
     - Every write of a source or grant is `event_connection:write` with step-up. The administrators' reads (they hold hook IDs,
       grants and events no space may see) need the same permission without step-up. A space's reads need `subscription:read`
       there. All the new operations are excluded from SpaceMan MCP and Telegram.
+    - Administrators get a source's full URL, null while `webhooks.public_base_url` is unset. A new source or mode in
+      signing mode comes with a warning where central has no https public address, and secret-token mode's refusal names
+      the settings.
     - A space lists its own sources and the installation sources it has a grant on. Of the latter it sees the name, source
       key, GitLab address, whether it is enabled and its own grants: not the allowed lists, the secret's times or the last
       event, which would tell of other projects. Recent deliveries are read for its own sources only.

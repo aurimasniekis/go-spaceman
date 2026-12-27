@@ -55,6 +55,9 @@ type Options struct {
 	// WebhookBaseURL is the public address GitLab posts webhooks to (ADR-0129). A source in secret-token mode needs it to
 	// be https. Empty: no such source can be made.
 	WebhookBaseURL string
+	// WebhookPublicBaseURL is webhooks.public_base_url as set. Administrators get each source's full URL under it; empty:
+	// none, because the address is then the one they reach SpaceMan on.
+	WebhookPublicBaseURL string
 	// Waits, when set, observes every delivered event after its delivery is recorded (ADR-0123): it records the facts
 	// agents' event waits are matched against. Nil: none.
 	Waits WaitObserver

@@ -126,6 +126,8 @@ type Subscription struct {
 	// IncludeConfidential and Webhook concern subscriptions on a webhook source (ADR-0129).
 	IncludeConfidential bool                      `json:"include_confidential" doc:"Accept confidential issues and confidential or internal comments of a webhook source; off by default, and only an installation administrator turns it on"`
 	Webhook             *WebhookSubscriptionState `json:"webhook,omitempty" doc:"Of a subscription on a webhook source"`
+	// VersionWaiting is set where publishing held a following subscription back for its confidential events (ADR-0129).
+	VersionWaiting int64 `json:"version_waiting_for_admin,omitempty" doc:"A newer published template version (its number) that waits for an installation administrator: the subscription follows the latest, but includes confidential events, so only an administrator moves it (by updating it to that version)"`
 }
 
 // Cursor is where a (re)created consumer starts.
@@ -649,6 +651,15 @@ func (svc *Service) subFromRow(ctx context.Context, r db.EventSubscription) (*Su
 		s.Template = ref
 	} else {
 		s.Custom = def
+	}
+	if ref != nil && s.Follow == "latest" && s.IncludeConfidential {
+		latest, err := svc.s.R().LatestPublishedTemplateVersion(ctx, ref.TemplateID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if err == nil && latest.Version > ref.Version {
+			s.VersionWaiting = latest.Version
+		}
 	}
 	if r.Delivery == DeliveryCore {
 		// No consumer: a plain subscription, which Pulse's subscribe grant allows (docs/contracts/pulse.md).

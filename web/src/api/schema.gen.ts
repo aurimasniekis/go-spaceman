@@ -840,7 +840,7 @@ export interface paths {
         put?: never;
         /**
          * Publish a draft (it becomes immutable)
-         * @description Subscriptions following the template move to it only when it keeps their subject; the others are listed as held.
+         * @description Subscriptions following the template move to it only when it keeps their subject and they do not include confidential events; the others are listed as held. An installation administrator moves a subscription with confidential events by updating it to the new version.
          */
         post: operations["publish-template"];
         delete?: never;
@@ -4709,7 +4709,7 @@ export interface paths {
         };
         /**
          * Recent events of a space's own webhook source
-         * @description Newest first, without content, and only those within the source's allowed projects. An installation source is not found: see the deliveries of the subscription.
+         * @description Newest first, without content, only those within the source's allowed projects, and never confidential events (the installation administrators' list shows them). An installation source is not found: see the deliveries of the subscription.
          */
         get: operations["list-space-webhook-deliveries"];
         put?: never;
@@ -7667,6 +7667,11 @@ export interface components {
             };
             /** Format: int64 */
             version: number;
+            /**
+             * Format: int64
+             * @description A newer published template version (its number) that waits for an installation administrator: the subscription follows the latest, but includes confidential events, so only an administrator moves it (by updating it to that version)
+             */
+            version_waiting_for_admin?: number;
             /** @description Of a subscription on a webhook source */
             webhook?: components["schemas"]["EventsWebhookSubscriptionState"];
             /**
@@ -7792,6 +7797,8 @@ export interface components {
             space_id?: string;
             /** Format: date-time */
             updated_at: string;
+            /** @description The full URL GitLab posts to; null while webhooks.public_base_url is unset (the URL is then public_url followed by /webhooks/gitlab/<hook_id>) */
+            url: string | null;
             /** Format: int64 */
             version: number;
         };
@@ -14647,6 +14654,8 @@ export interface components {
             /** @description The generated secret, shown this once */
             secret?: string;
             source: components["schemas"]["EventsWebhookSource"];
+            /** @description Why GitLab cannot post to this source safely: there is no https public address */
+            warning?: string;
         };
         WebhookSourceBody: {
             /**
