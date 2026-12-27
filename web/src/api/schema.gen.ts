@@ -7839,12 +7839,17 @@ export interface components {
             head_sha?: string;
             kind: string;
             /** Format: int64 */
+            merge_request?: number;
+            /** Format: int64 */
             min_attempt?: number;
+            /** Format: int64 */
+            pipeline_id?: number;
             /** Format: int64 */
             pull_request?: number;
             repository?: string;
             /** Format: int64 */
             run_id?: number;
+            source?: string;
             subject?: string;
             workflows?: string[];
         };
@@ -7856,6 +7861,7 @@ export interface components {
             expected?: number;
             failing?: components["schemas"]["EventwaitsSourceIssue"][];
             lookback?: boolean;
+            merge_request?: components["schemas"]["EventwaitsSeen"];
             paused?: string[];
             pull_request?: components["schemas"]["EventwaitsSeen"];
             reason?: string;
@@ -7887,6 +7893,7 @@ export interface components {
             pull_requests?: number[];
             /** Format: int64 */
             received_at?: number;
+            source?: string;
             status?: string;
             subscription_id?: string;
         };

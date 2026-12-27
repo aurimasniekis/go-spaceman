@@ -70,6 +70,9 @@ type Options struct {
 	// ingestion manager last saw them (nil: unknown, nothing is added to a result). The error text never reaches an agent:
 	// only a fixed category of it does.
 	SourceState func(subscriptionID string) (state, lastError string)
+	// GitLabSource returns the key of the webhook source a connection is, when the space may see that source's events of
+	// the project now, else "" (nil: always "", so no subscription covers a GitLab wait). events.WebhookProjectSource is it.
+	GitLabSource func(ctx context.Context, q *db.Queries, connectionID, spaceID, project string) (string, error)
 }
 
 // Service records facts and holds waits.
@@ -167,6 +170,16 @@ type prRef struct {
 type fact struct {
 	kind, key, headSHA, name, path, status, conclusion, prState, htmlURL, prs string
 	attempt                                                                   int64
+	// source is the webhook source's key (empty for Pulse).
+	source string
+	// stateAt is GitLab's time of the state, in microseconds (0: none).
+	stateAt int64
+}
+
+// factRow is what newer needs of a stored fact.
+type factRow struct {
+	attempt, stateAt, receivedAt int64
+	status, eventID              string
 }
 
 func statusRank(s string) int {
@@ -193,6 +206,9 @@ func subjectParts(subject string) (event, action string, ok bool) {
 // parse reads the fact an event states, or ok=false for an event that has none (another kind, an action that carries no
 // state, an unreadable payload). The subject names the kind and action: it is not payload content.
 func parse(e template.Event) (f fact, repo string, ok bool) {
+	if strings.HasPrefix(e.Subject, "evt.gitlab.") {
+		return parseGitLab(e)
+	}
 	event, action, ok := subjectParts(e.Subject)
 	if !ok {
 		return f, "", false
@@ -324,7 +340,10 @@ func (svc *Service) Observe(ctx context.Context, o Observation) error {
 	if err != nil || (!fixed && len(generic) == 0) {
 		return err
 	}
-	_, action, _ := subjectParts(o.Event.Subject)
+	_, action, ok := subjectParts(o.Event.Subject)
+	if !ok {
+		_, action, _ = gitlabSubjectParts(o.Event.Subject)
+	}
 	return svc.s.W().TxNamed(ctx, "eventwaits.observe", func(tx *store.Tx) error {
 		first, err := tx.Q.FirstEventDeliveryAt(ctx, db.FirstEventDeliveryAtParams{EventID: o.Event.ID, SpaceID: o.SpaceID})
 		if err != nil {
@@ -332,6 +351,11 @@ func (svc *Service) Observe(ctx context.Context, o Observation) error {
 		}
 		if first == 0 {
 			first = tx.NowMicros()
+		}
+		// A webhook event is delivered from the database, maybe long after central received it (its Time): a wait that
+		// counts only later events must not take one that was already waiting when the wait was made.
+		if at := o.Event.Time.UnixMicro(); strings.HasPrefix(o.Event.Subject, "evt.gitlab.") && !o.Event.Time.IsZero() && at < first {
+			first = at
 		}
 		e := event{o: o, first: first, action: action}
 		if fixed {
@@ -357,17 +381,21 @@ func (svc *Service) fact(ctx context.Context, tx *store.Tx, e event, f fact, rep
 	if err := svc.recordMerged(ctx, tx, o.SpaceID, f, repo); err != nil {
 		return err
 	}
-	cur, err := tx.Q.GetEventFact(ctx, db.GetEventFactParams{SpaceID: o.SpaceID, Kind: f.kind, Repository: repo, ObjectKey: f.key})
+	cur, err := tx.Q.GetEventFact(ctx, db.GetEventFactParams{SpaceID: o.SpaceID, Kind: f.kind, Repository: repo, ObjectKey: f.key, Source: f.source})
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 	case err != nil:
 		return err
 	case !newer(f, o.Event.ID, e.first, cur):
-		return svc.coverage(ctx, tx, o, repo)
+		if err := svc.coverage(ctx, tx, o, repo); err != nil || !momentary(f.kind, e.action) {
+			return err
+		}
+		return svc.matchFact(ctx, tx, e, f, repo)
 	}
 	if err := tx.Q.UpsertEventFact(ctx, db.UpsertEventFactParams{SpaceID: o.SpaceID, Repository: repo, Kind: f.kind, ObjectKey: f.key,
 		HeadSha: f.headSHA, Name: f.name, Path: f.path, PullRequests: f.prs, Status: f.status, Conclusion: f.conclusion, Attempt: f.attempt,
-		PrState: f.prState, HtmlUrl: f.htmlURL, SubscriptionID: o.SubscriptionID, EventID: o.Event.ID, InboxItemID: o.InboxItemID, ReceivedAt: e.first}); err != nil {
+		PrState: f.prState, HtmlUrl: f.htmlURL, SubscriptionID: o.SubscriptionID, EventID: o.Event.ID, InboxItemID: o.InboxItemID, ReceivedAt: e.first,
+		StateAt: f.stateAt, Source: f.source}); err != nil {
 		return err
 	}
 	if err := svc.coverage(ctx, tx, o, repo); err != nil {
@@ -380,13 +408,21 @@ func (svc *Service) coverage(ctx context.Context, tx *store.Tx, o Observation, r
 	if !o.AccountWide {
 		return nil
 	}
-	return tx.Q.TouchEventWaitCoverage(ctx, db.TouchEventWaitCoverageParams{SpaceID: o.SpaceID, SubscriptionID: o.SubscriptionID, Repository: repo, SeenAt: tx.NowMicros()})
+	return tx.Q.TouchEventWaitCoverage(ctx, db.TouchEventWaitCoverageParams{SpaceID: o.SpaceID, SubscriptionID: o.SubscriptionID, Repository: repo, SeenAt: tx.NowMicros(),
+		Source: sourceOf(o.Event.Subject)})
 }
 
 // newer reports whether an event's state replaces the stored fact: a higher attempt always does; within an attempt a later
 // status does; at an equal (attempt, status) the same event ID (a redelivery) does not, and a different event ID does when
 // its first receive time is not before the stored one, so a redelivered older event never replaces a newer one.
 func newer(f fact, eventID string, first int64, cur db.EventFact) bool {
+	row := factRow{attempt: cur.Attempt, stateAt: cur.StateAt, receivedAt: cur.ReceivedAt, status: cur.Status, eventID: cur.EventID}
+	switch f.kind {
+	case KindGitLabPipeline:
+		return newerPipeline(f, eventID, first, row)
+	case KindGitLabMergeRequest:
+		return newerMergeRequest(f, eventID, first, row)
+	}
 	if f.attempt != cur.Attempt {
 		return f.attempt > cur.Attempt
 	}

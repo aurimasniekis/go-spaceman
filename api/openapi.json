@@ -5616,7 +5616,15 @@
           "kind": {
             "type": "string"
           },
+          "merge_request": {
+            "format": "int64",
+            "type": "integer"
+          },
           "min_attempt": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "pipeline_id": {
             "format": "int64",
             "type": "integer"
           },
@@ -5630,6 +5638,9 @@
           "run_id": {
             "format": "int64",
             "type": "integer"
+          },
+          "source": {
+            "type": "string"
           },
           "subject": {
             "type": "string"
@@ -5668,6 +5679,9 @@
           },
           "lookback": {
             "type": "boolean"
+          },
+          "merge_request": {
+            "$ref": "#/components/schemas/EventwaitsSeen"
           },
           "paused": {
             "items": {
@@ -5767,6 +5781,9 @@
           "received_at": {
             "format": "int64",
             "type": "integer"
+          },
+          "source": {
+            "type": "string"
           },
           "status": {
             "type": "string"

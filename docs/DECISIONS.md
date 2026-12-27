@@ -10716,6 +10716,10 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
 - **GL-T10 (real check).** Also record what GitLab's UI does with a signing token (decision 5), and which deliveries it
   logs.
 - **GL-T11 (waits).** `internal/eventwaits`, `internal/agenttools`; the migration and keys of decisions 10 and 13.
+  Built 2026-12-27 (migration `0091`, an ordinary one: no table references the rebuilt ones). The ordering rule of
+  decision 13: an event whose highest job ID is greater replaces the stored pipeline state; with the same jobs a finished
+  state replaces an unfinished one and never the reverse, and of two finished ones the later `finished_at` wins. A merge
+  request's state is ordered by `updated_at`; `approved` and `new_commits` are offered to waits whatever that order.
 
 - **Alternatives rejected:**
   - A bridge publishing GitLab events to NATS, like pulse-github: the operator asked for no NATS, it is another service to

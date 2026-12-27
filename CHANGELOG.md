@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **Agents can wait for GitLab pipelines and merge requests (ADR-0129).** `spaceman_wait_for` has the kinds
+  `gitlab_pipeline` (by commit, merge request or pipeline ID) and `gitlab_merge_request` (merged, closed, approved, new
+  commits). A success counts although the subscription drops it, a retried pipeline does not answer with its old result,
+  and equal projects of two webhook sources stay apart. Migration 0091. Untried against a live GitLab.
+
 - **The web UI manages GitLab webhooks (ADR-0129).** Installation administrators add sources under Events → GitLab webhooks,
   with the setup steps for GitLab, the secret shown once, the reasons of refused requests, rotation, mode change, grants and
   recent events. A space sees the sources it may use and subscribes to them; a subscription shows what waits or expired,

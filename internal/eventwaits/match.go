@@ -27,6 +27,18 @@ func class(conclusion string) string {
 	return "failure"
 }
 
+// linkOf keeps the link of a fact: GitHub's only when it points at GitHub; a GitLab one was checked against its source's
+// address when the event was received (internal/webhooks/gitlab).
+func linkOf(kind, u string) string {
+	if !gitlabKind(kind) {
+		return githubURL(u)
+	}
+	if (strings.HasPrefix(u, "https://") || strings.HasPrefix(u, "http://")) && !strings.ContainsAny(u, " \t\r\n\"<>") {
+		return u
+	}
+	return ""
+}
+
 // githubURL keeps a link only when it points at GitHub; anything else is dropped.
 func githubURL(u string) string {
 	if strings.HasPrefix(u, "https://github.com/") && !strings.ContainsAny(u, " \t\r\n\"<>") {
@@ -44,11 +56,11 @@ func prList(s string) []int64 {
 // seen is a fact as a wait reports it.
 func seen(f fact, eventID, subID, itemID string, receivedAt int64) Seen {
 	return Seen{Kind: f.kind, ObjectID: f.key, Name: f.name, Path: f.path, HeadSHA: f.headSHA, Attempt: f.attempt, Status: f.status, Conclusion: f.conclusion,
-		PRState: f.prState, HTMLURL: githubURL(f.htmlURL), PullRequests: prList(f.prs), EventID: eventID, SubscriptionID: subID, InboxItemID: itemID, ReceivedAt: receivedAt}
+		Source: f.source, PRState: f.prState, HTMLURL: linkOf(f.kind, f.htmlURL), PullRequests: prList(f.prs), EventID: eventID, SubscriptionID: subID, InboxItemID: itemID, ReceivedAt: receivedAt}
 }
 
 func factOf(r db.EventFact) fact {
-	return fact{kind: r.Kind, key: r.ObjectKey, headSHA: r.HeadSha, name: r.Name, path: r.Path, status: r.Status, conclusion: r.Conclusion,
+	return fact{source: r.Source, stateAt: r.StateAt, kind: r.Kind, key: r.ObjectKey, headSHA: r.HeadSha, name: r.Name, path: r.Path, status: r.Status, conclusion: r.Conclusion,
 		prState: r.PrState, htmlURL: r.HtmlUrl, prs: r.PullRequests, attempt: r.Attempt}
 }
 
@@ -74,6 +86,9 @@ func (w *Wait) consider(f fact, action string, s Seen) (done, changed bool) {
 	m := &w.Matcher
 	if f.kind != m.Kind {
 		return false, false
+	}
+	if gitlabKind(m.Kind) {
+		return w.considerGitLab(f, action, s)
 	}
 	switch m.Kind {
 	case KindWorkflowRun, KindCheckSuite:
@@ -213,14 +228,15 @@ func (svc *Service) lookback(ctx context.Context, tx *store.Tx, w *Wait) (bool, 
 		// Every run the matcher already knows has completed, at the attempt it knows; an attempt still requested or
 		// underway is not known yet, so its completion counts (a check suite has no attempt: fresh only drops the
 		// lookback and cuts by receive time there).
-		if m.Kind == KindWorkflowRun {
+		if m.Kind == KindWorkflowRun || m.Kind == KindGitLabPipeline {
 			for _, r := range facts {
 				f := factOf(r)
-				if f.status != "completed" {
+				if f.status != "completed" || f.source != m.Source {
 					continue
 				}
 				if (m.RunID != 0 && f.key == itoa(m.RunID)) || (m.HeadSHA != "" && strings.EqualFold(f.headSHA, m.HeadSHA)) ||
-					(m.PullRequest != 0 && slices.Contains(prList(f.prs), m.PullRequest)) {
+					(m.PullRequest != 0 && slices.Contains(prList(f.prs), m.PullRequest)) ||
+					(m.PipelineID != 0 && f.key == itoa(m.PipelineID)) || (m.MergeRequest != 0 && slices.Contains(prList(f.prs), m.MergeRequest)) {
 					w.AfterAttempts[f.key] = f.attempt
 				}
 			}
