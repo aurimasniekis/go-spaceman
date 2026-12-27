@@ -221,6 +221,9 @@ export function AttentionView({ data }: { data: Attention }) {
                     for {(d.run_ids ?? []).length === 1 ? 'run' : 'runs'} <span className="mono">{(d.run_ids ?? []).join(', ')}</span>
                   </Text>
                 ))}
+                {(data.failed_discard_count ?? 0) > discards.length && (
+                  <Text size="sm" c="dimmed">{(data.failed_discard_count ?? 0) - discards.length} more are not listed.</Text>
+                )}
               </Stack>
             </Section>
           )}

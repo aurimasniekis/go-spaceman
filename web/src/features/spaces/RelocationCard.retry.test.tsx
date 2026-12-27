@@ -111,7 +111,7 @@ describe('after a restore of central', () => {
   const show = (latest: unknown, { canMove = true, newer = '' } = {}) => {
     vi.spyOn(api, 'GET').mockImplementation((async (path: string) => ({
       data: path.endsWith('/relocation') ? latest : path.endsWith('/relocations') ? { items: [ended, { ...ended, id: 'rel_c', source_state: '' }] }
-        : path === '/spaces/{space_id}' ? { id: 'spc_1', workdir: 'app-1', node_id: 'nod_1', newer_node_id: newer }
+        : path === '/spaces/{space_id}' ? { id: 'spc_1', workdir: 'app-1', node_id: 'nod_1', newer_node_ids: newer ? newer.split(',') : [] }
           : { items: [{ id: 'nod_1', name: 'alpha' }, { id: 'nod_2', name: 'beta' }] },
       response: new Response(),
     })) as never)
@@ -120,7 +120,7 @@ describe('after a restore of central', () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <MantineProvider>
-          <NewerNodeAlert spaceId="spc_1" />
+          <NewerNodeAlert spaceId="spc_1" canMove={canMove} />
           <RelocationCard spaceId="spc_1" canMove={canMove} />
           <EarlierSources spaceId="spc_1" canMove={canMove} />
         </MantineProvider>
@@ -128,6 +128,15 @@ describe('after a restore of central', () => {
     )
     return post
   }
+
+  it('dismisses the note of newer work one node at a time', async () => {
+    const post = show(ended, { newer: 'nod_2,nod_3' })
+    expect(await screen.findByText('Newer work is probably on beta or nod_3')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'I have what I need from nod_3: dismiss' }))
+    await waitFor(() => expect(post).toHaveBeenCalledWith('/spaces/{space_id}/newer-work/dismiss',
+      { params: { path: { space_id: 'spc_1' } }, body: { node_ids: ['nod_3'] } }))
+    expect(screen.getByRole('button', { name: 'I have what I need from beta: dismiss' })).toBeInTheDocument()
+  })
 
   it.each([
     ['the latest', ended],

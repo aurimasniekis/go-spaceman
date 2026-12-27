@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aurimasniekis/go-pulse/pkg/pulse"
 
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
+	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/outbox"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 )
@@ -39,6 +41,24 @@ func (f *fx) subscribeFleet(name, subject, delivery string) *Subscription {
 	}
 	eventually(f.t, "subscription running", func() bool { g, _ := f.svc.GetSubscription(f.ctx, "spc_a", s.ID); return g.State == "running" })
 	return s
+}
+
+// Replacing a grant keeps who gave it first and when.
+func TestFleetScopeGrantKeepsTheFirstGrant(t *testing.T) {
+	t.Parallel()
+	f := newFx(t)
+	first, err := f.svc.GrantFleetScope(f.ctx, admin, "spc_a", "first")
+	must(t, err)
+	if !first.UpdatedAt.Equal(first.GrantedAt) || first.UpdatedBy != admin.ID {
+		t.Fatalf("grant %+v", first)
+	}
+	time.Sleep(time.Millisecond)
+	other := audit.Actor{Type: audit.ActorUser, ID: "usr_other"}
+	g, err := f.svc.GrantFleetScope(f.ctx, other, "spc_a", "second")
+	must(t, err)
+	if g.Reason != "second" || !g.GrantedAt.Equal(first.GrantedAt) || g.GrantedBy != admin.ID || !g.UpdatedAt.After(first.GrantedAt) || g.UpdatedBy != other.ID {
+		t.Fatalf("replaced %+v, first %+v", g, first)
+	}
 }
 
 // ADR-0106: a space holding the operator's fleet-scope grant, with a fleet-scoped subscription, ingests another

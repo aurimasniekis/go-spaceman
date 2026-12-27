@@ -29,20 +29,6 @@ func (q *Queries) CancelSpaceNodeCommands(ctx context.Context, arg CancelSpaceNo
 	return result.RowsAffected()
 }
 
-const clearRestoredSpaceNode = `-- name: ClearRestoredSpaceNode :exec
-UPDATE restored_spaces SET node_id = '' WHERE space_id = ? AND node_id = ?
-`
-
-type ClearRestoredSpaceNodeParams struct {
-	SpaceID string
-	NodeID  string
-}
-
-func (q *Queries) ClearRestoredSpaceNode(ctx context.Context, arg ClearRestoredSpaceNodeParams) error {
-	_, err := q.db.ExecContext(ctx, clearRestoredSpaceNode, arg.SpaceID, arg.NodeID)
-	return err
-}
-
 const countLaterReturns = `-- name: CountLaterReturns :one
 SELECT count(*) FROM relocations r JOIN relocations l ON l.space_id = r.space_id AND l.dest_node_id = r.source_node_id
   AND l.state = 'done' AND l.generation_after > r.generation_after
@@ -79,6 +65,23 @@ func (q *Queries) CountRunsWithSession(ctx context.Context, arg CountRunsWithSes
 	return i, err
 }
 
+const deleteRestoredSpaceNode = `-- name: DeleteRestoredSpaceNode :execrows
+DELETE FROM restored_space_nodes WHERE space_id = ? AND node_id = ?
+`
+
+type DeleteRestoredSpaceNodeParams struct {
+	SpaceID string
+	NodeID  string
+}
+
+func (q *Queries) DeleteRestoredSpaceNode(ctx context.Context, arg DeleteRestoredSpaceNodeParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteRestoredSpaceNode, arg.SpaceID, arg.NodeID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteRestoredSpaces = `-- name: DeleteRestoredSpaces :exec
 DELETE FROM restored_spaces
 `
@@ -86,6 +89,23 @@ DELETE FROM restored_spaces
 func (q *Queries) DeleteRestoredSpaces(ctx context.Context) error {
 	_, err := q.db.ExecContext(ctx, deleteRestoredSpaces)
 	return err
+}
+
+const dismissRestoredSpaceNode = `-- name: DismissRestoredSpaceNode :execrows
+UPDATE restored_space_nodes SET dismissed = 1 WHERE space_id = ? AND node_id = ? AND dismissed = 0
+`
+
+type DismissRestoredSpaceNodeParams struct {
+	SpaceID string
+	NodeID  string
+}
+
+func (q *Queries) DismissRestoredSpaceNode(ctx context.Context, arg DismissRestoredSpaceNodeParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, dismissRestoredSpaceNode, arg.SpaceID, arg.NodeID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const finalizeSpaceNode = `-- name: FinalizeSpaceNode :execrows
@@ -329,18 +349,13 @@ func (q *Queries) GetRelocationByCommand(ctx context.Context, commandID string) 
 }
 
 const getRestoredSpace = `-- name: GetRestoredSpace :one
-SELECT space_id, generation, node_id, node_generation FROM restored_spaces WHERE space_id = ?
+SELECT space_id, generation FROM restored_spaces WHERE space_id = ?
 `
 
 func (q *Queries) GetRestoredSpace(ctx context.Context, spaceID string) (RestoredSpace, error) {
 	row := q.db.QueryRowContext(ctx, getRestoredSpace, spaceID)
 	var i RestoredSpace
-	err := row.Scan(
-		&i.SpaceID,
-		&i.Generation,
-		&i.NodeID,
-		&i.NodeGeneration,
-	)
+	err := row.Scan(&i.SpaceID, &i.Generation)
 	return i, err
 }
 
@@ -714,8 +729,40 @@ func (q *Queries) ListRelocationsBySpace(ctx context.Context, arg ListRelocation
 	return items, nil
 }
 
+const listRestoredSpaceNodes = `-- name: ListRestoredSpaceNodes :many
+SELECT space_id, node_id, generation, dismissed FROM restored_space_nodes WHERE space_id = ? ORDER BY generation DESC, node_id
+`
+
+func (q *Queries) ListRestoredSpaceNodes(ctx context.Context, spaceID string) ([]RestoredSpaceNode, error) {
+	rows, err := q.db.QueryContext(ctx, listRestoredSpaceNodes, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []RestoredSpaceNode{}
+	for rows.Next() {
+		var i RestoredSpaceNode
+		if err := rows.Scan(
+			&i.SpaceID,
+			&i.NodeID,
+			&i.Generation,
+			&i.Dismissed,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRestoredSpaces = `-- name: ListRestoredSpaces :many
-SELECT space_id, generation, node_id, node_generation FROM restored_spaces ORDER BY space_id
+SELECT space_id, generation FROM restored_spaces ORDER BY space_id
 `
 
 func (q *Queries) ListRestoredSpaces(ctx context.Context) ([]RestoredSpace, error) {
@@ -727,12 +774,7 @@ func (q *Queries) ListRestoredSpaces(ctx context.Context) ([]RestoredSpace, erro
 	items := []RestoredSpace{}
 	for rows.Next() {
 		var i RestoredSpace
-		if err := rows.Scan(
-			&i.SpaceID,
-			&i.Generation,
-			&i.NodeID,
-			&i.NodeGeneration,
-		); err != nil {
+		if err := rows.Scan(&i.SpaceID, &i.Generation); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1026,19 +1068,25 @@ func (q *Queries) SetRelocationSource(ctx context.Context, arg SetRelocationSour
 	return err
 }
 
-const setRestoredSpaceNode = `-- name: SetRestoredSpaceNode :exec
-UPDATE restored_spaces SET node_id = ?, node_generation = ? WHERE space_id = ?
+const setRestoredSpaceNode = `-- name: SetRestoredSpaceNode :execrows
+INSERT INTO restored_space_nodes (space_id, node_id, generation) VALUES (?, ?, ?)
+ON CONFLICT (space_id, node_id) DO UPDATE SET generation = excluded.generation, dismissed = 0
+WHERE excluded.generation > restored_space_nodes.generation
 `
 
 type SetRestoredSpaceNodeParams struct {
-	NodeID         string
-	NodeGeneration int64
-	SpaceID        string
+	SpaceID    string
+	NodeID     string
+	Generation int64
 }
 
-func (q *Queries) SetRestoredSpaceNode(ctx context.Context, arg SetRestoredSpaceNodeParams) error {
-	_, err := q.db.ExecContext(ctx, setRestoredSpaceNode, arg.NodeID, arg.NodeGeneration, arg.SpaceID)
-	return err
+// A dismissed report shows again only with a later lease generation.
+func (q *Queries) SetRestoredSpaceNode(ctx context.Context, arg SetRestoredSpaceNodeParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setRestoredSpaceNode, arg.SpaceID, arg.NodeID, arg.Generation)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const setSpaceDesiredNode = `-- name: SetSpaceDesiredNode :execrows

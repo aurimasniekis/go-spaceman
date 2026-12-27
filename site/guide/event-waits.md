@@ -76,7 +76,9 @@ project by its full path, subgroups included, in `repository`.
 - **Merge requests.** `merged` and `closed` are answered at once when SpaceMan already knows the merge request is in that
   state; `approved` (GitLab's action when all required approvals are given) and `new_commits` count only events received
   after the call. An update that names the state counts like the merge or close itself, and so does an event that
-  waited for delivery when the wait was made.
+  waited for delivery when the wait was made. A wait made after SpaceMan received both a close and its
+  reopening is not answered by that close, even while they wait for delivery. A wait that is already open when the two
+  arrive can still be answered `closed`: the merge request was closed after you asked.
 - **Sources.** A wait belongs to one webhook source. When two sources deliver the same project path to the space, name one
   with `source` (its key, the third part of `evt.gitlab.<source>.…`).
 - **Coverage.** A subscription covers a project when its source shows the project to the space (its grant), and the

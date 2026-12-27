@@ -155,8 +155,8 @@ SELECT * FROM event_fleet_scope_grants WHERE space_id = ?;
 SELECT * FROM event_fleet_scope_grants ORDER BY space_id;
 
 -- name: UpsertEventFleetScopeGrant :exec
-INSERT INTO event_fleet_scope_grants (space_id, reason, granted_at, granted_by) VALUES (?, ?, ?, ?)
-ON CONFLICT (space_id) DO UPDATE SET reason = excluded.reason, granted_at = excluded.granted_at, granted_by = excluded.granted_by;
+INSERT INTO event_fleet_scope_grants (space_id, reason, granted_at, granted_by, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT (space_id) DO UPDATE SET reason = excluded.reason, updated_at = excluded.updated_at, updated_by = excluded.updated_by;
 
 -- name: DeleteEventFleetScopeGrant :execrows
 DELETE FROM event_fleet_scope_grants WHERE space_id = ?;

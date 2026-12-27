@@ -3620,6 +3620,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/spaces/{space_id}/newer-work/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dismiss the note that other nodes have newer work after a restore
+         * @description For the nodes of the space's newer_node_ids, once their work is copied or not needed. No node is asked anything and no folder is touched. A node that later reports a newer lease of the space is named again. Answers not_found when none of the given node IDs has a note.
+         */
+        post: operations["dismiss-newer-work"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/spaces/{space_id}/queue/decisions": {
         parameters: {
             query?: never;
@@ -3720,7 +3740,7 @@ export interface paths {
         put?: never;
         /**
          * Delete the source folder a finished relocation left
-         * @description Without relocation_id it is the latest relocation whose source folder is still there. The node deletes the retained copy; a folder still in place only when it can tell that it is the copy that relocation left (otherwise source_state is kept). For a relocation that a restore of central ended it deletes nothing: it only clears the entry (relocation_id is required).
+         * @description Without relocation_id it is the latest relocation whose source folder is still there. The node deletes the retained copy; a folder still in place only when it can tell that it is the copy that relocation left (otherwise source_state is kept). For a relocation that a restore of central ended it deletes nothing: it only clears the entry. Without relocation_id such an entry is cleared only when it belongs to the space's latest relocation and no finished relocation has a folder left to release.
          */
         post: operations["release-relocation"];
         delete?: never;
@@ -6210,7 +6230,12 @@ export interface components {
             backups?: components["schemas"]["AttentionBackups"];
             /** Format: date-time */
             checked_at: string;
-            /** @description Nodes that fail to delete what the inquiries of a deleted space left (node:read) */
+            /**
+             * Format: int64
+             * @description How many discards fail in all, to tell a truncated list
+             */
+            failed_discard_count?: number;
+            /** @description Nodes that fail to delete what the inquiries of a deleted space left (node:read), the oldest 20; revoked nodes are left out */
             failed_discards?: components["schemas"]["AttentionDiscard"][];
             /** @description Full number of items per kind in readable spaces, to tell a truncated list */
             item_counts: {
@@ -7711,12 +7736,23 @@ export interface components {
              * @description The space's subscriptions with ingest_own_scope fleet
              */
             fleet_subscriptions: number;
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description When the space was first given the grant
+             */
             granted_at: string;
+            /** @description Who first gave it */
             granted_by: string;
             /** @description Why the space holds the grant, as the administrator gave it */
             reason?: string;
             space_id: string;
+            /**
+             * Format: date-time
+             * @description When it was last given or its reason replaced
+             */
+            updated_at: string;
+            /** @description Who did that */
+            updated_by: string;
         };
         EventsQuarantineEntry: {
             /**
@@ -8261,6 +8297,16 @@ export interface components {
             /** @description Also give the space the starter roles (control, planner, implementor, reviewer, kb, dreamer) whose templates still exist */
             starter_roles?: boolean;
         };
+        FleetDismissNewerWorkInput: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/FleetDismissNewerWorkInput.json
+             */
+            readonly $schema?: string;
+            /** @description Nodes from the space's newer_node_ids */
+            node_ids: string[];
+        };
         FleetGatewaySpec: {
             /** @enum {string} */
             kind: "harbor-pilot";
@@ -8760,8 +8806,8 @@ export interface components {
             id: string;
             lease?: components["schemas"]["FleetLease"];
             name: string;
-            /** @description Central was restored from a backup, and this other node had the space after that backup was taken: its folder there probably holds the newest work */
-            newer_node_id?: string;
+            /** @description Central was restored from a backup, and these other nodes had the space after that backup was taken: a folder there probably holds the newest work. The one that reports having had it last comes first */
+            newer_node_ids?: string[];
             /** @description The pinned node (effective assignment) */
             node_id: string;
             /** @enum {string} */
@@ -23841,6 +23887,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MessagesMessage"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "dismiss-newer-work": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FleetDismissNewerWorkInput"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetSpace"];
                 };
             };
             /** @description Error */

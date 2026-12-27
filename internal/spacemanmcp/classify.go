@@ -365,6 +365,7 @@ var Table = map[string]Entry{
 
 	// Relocation.
 	"cancel-relocation":  {Dangerous, "moves a space between nodes"},
+	"dismiss-newer-work": {Dangerous, "moves a space between nodes"},
 	"get-relocation":     {Read, rRead},
 	"list-relocations":   {Read, rRead},
 	"start-relocation":   {Dangerous, "moves a space between nodes"},

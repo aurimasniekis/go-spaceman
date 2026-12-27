@@ -649,6 +649,39 @@ func (q *Queries) GetWebhookTargetState(ctx context.Context, arg GetWebhookTarge
 	return state, err
 }
 
+const hasQueuedMergeRequestReopen = `-- name: HasQueuedMergeRequestReopen :one
+SELECT EXISTS (SELECT 1 FROM webhook_delivery_targets t
+  JOIN webhook_deliveries d ON d.id = t.delivery_id
+  JOIN webhook_sources src ON src.connection_id = t.connection_id
+  JOIN event_subscriptions s ON s.id = t.subscription_id
+WHERE t.space_id = ?1 AND t.state = 'waiting' AND s.enabled = 1 AND src.source_key = ?2
+  AND d.event = 'merge_request' AND d.action = 'reopen' AND d.project_path = ?3 COLLATE NOCASE
+  AND d.received_at > ?4
+  AND json_extract(CAST(d.body AS TEXT), '$.resource.number') = CAST(?5 AS INTEGER))
+`
+
+type HasQueuedMergeRequestReopenParams struct {
+	SpaceID     string
+	SourceKey   string
+	ProjectPath string
+	After       int64
+	Number      int64
+}
+
+// Whether a reopening of a merge request, received after a time, still waits for delivery to the space (event waits).
+func (q *Queries) HasQueuedMergeRequestReopen(ctx context.Context, arg HasQueuedMergeRequestReopenParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, hasQueuedMergeRequestReopen,
+		arg.SpaceID,
+		arg.SourceKey,
+		arg.ProjectPath,
+		arg.After,
+		arg.Number,
+	)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const insertWebhookConnection = `-- name: InsertWebhookConnection :exec
 
 INSERT INTO event_connections (id, name, kind, url, creds_enc, client_id, stream, enabled, space_id, created_at, created_by, updated_at)

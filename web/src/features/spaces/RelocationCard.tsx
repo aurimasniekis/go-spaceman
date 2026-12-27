@@ -180,7 +180,7 @@ function RestoredFolders({ spaceId, r, canMove }: { spaceId: string; r: Relocati
   const nodes = useNodes().data
   const release = useReleaseSource(spaceId)
   const name = (id: string) => nodes?.find((n) => n.id === id)?.name ?? id
-  const newer = space?.newer_node_id
+  const newer = space?.newer_node_ids?.[0]
   return (
     <Stack gap={4}>
       <Text size="sm">
@@ -209,18 +209,35 @@ function RestoredFolders({ spaceId, r, canMove }: { spaceId: string; r: Relocati
   )
 }
 
-/** Says that another node than the space's own probably holds the newest work, as the nodes reported after a restore. */
-export function NewerNodeAlert({ spaceId }: { spaceId: string }) {
+/** Says which other nodes than the space's own probably hold newer work, as they reported after a restore. */
+export function NewerNodeAlert({ spaceId, canMove }: { spaceId: string; canMove: boolean }) {
   const space = useSpace(spaceId).data
   const nodes = useNodes().data
-  if (!space?.newer_node_id) return null
+  const qc = useQueryClient()
+  const ids = space?.newer_node_ids ?? []
+  if (!space || ids.length === 0) return null
   const name = (id: string) => nodes?.find((n) => n.id === id)?.name ?? id
-  const newer = name(space.newer_node_id)
+  const newer = ids.map(name).join(' or ')
+  const dismiss = async (id: string) => {
+    try {
+      unwrap(await api.POST('/spaces/{space_id}/newer-work/dismiss', { params: { path: { space_id: spaceId } }, body: { node_ids: [id] } }))
+      notifyOk('Note dismissed; no folder was touched')
+    } catch (e) {
+      notifyError(e, 'Could not dismiss the note')
+    }
+    void qc.invalidateQueries({ queryKey: keys.space(spaceId) })
+  }
   return (
     <Alert color="owlRed" title={`Newer work is probably on ${newer}`}>
-      Central was restored from a backup, and {newer} had this space after that backup was taken. The space is on {name(space.node_id)} now, as in the
-      backup. Before you resume it, look into <span className="mono">spaces/{space.workdir}</span> under the data directory of {newer}'s node agent, and
-      push or copy what you need. A relocation to {newer} doesn't use that folder: it puts it aside under <span className="mono">retained/</span>.
+      Central was restored from a backup, and {newer} had this space after that backup was taken{ids.length > 1 && ` (${name(ids[0]!)} reports having had it last)`}. The
+      space is on {name(space.node_id)} now, as in the backup. Before you resume it, look into <span className="mono">spaces/{space.workdir}</span> under
+      the data directory of that node's agent, and push or copy what you need. A relocation to that node doesn't use that folder: it puts it aside
+      under <span className="mono">retained/</span>.
+      {canMove && ids.map((id) => (
+        <Button key={id} size="xs" variant="default" display="block" mt="xs" onClick={() => void dismiss(id)}>
+          {ids.length > 1 ? `I have what I need from ${name(id)}: dismiss` : 'I have what I need: dismiss'}
+        </Button>
+      ))}
     </Alert>
   )
 }

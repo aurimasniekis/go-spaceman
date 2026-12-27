@@ -50,7 +50,7 @@ function SpacePage() {
           The node holds no valid lease for this space ({s.lease.state}), so no new work starts until it reconnects.
         </Alert>
       )}
-      <NewerNodeAlert spaceId={s.id} />
+      <NewerNodeAlert spaceId={s.id} canMove={canMove} />
       <SpaceAttentionCard spaceId={s.id} />
       <RelocationCard spaceId={s.id} canMove={canMove} />
       <EarlierSources spaceId={s.id} canMove={canMove} />

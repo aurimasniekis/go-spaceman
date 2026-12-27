@@ -447,7 +447,8 @@ at a dialog anywhere becomes an item there. It takes two steps, by two different
    ```
 
    Over the API this is `PUT /event-fleet-scope-grants/{space_id}` (idempotent, with an optional `reason`),
-   `GET` to read one or the list, and `DELETE` to revoke.
+   `GET` to read one or the list, and `DELETE` to revoke. Granting again replaces the reason: `granted_at` and
+   `granted_by` keep the first grant, `updated_at` and `updated_by` say who wrote it last.
 2. **The space opts in on a subscription** with `ingest_own_scope: fleet` (`--ingest-own-scope fleet`) next to
    `ingest_own`. Without the grant this is refused (`forbidden`, HTTP 403).
 

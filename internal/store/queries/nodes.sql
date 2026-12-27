@@ -228,10 +228,15 @@ UPDATE node_commands SET state = ?, reason = ?, acked_at = ? WHERE id = ? AND no
 -- name: MarkCommandFailed :exec
 UPDATE node_commands SET reason = ? WHERE id = ? AND node_id = ? AND state IN ('pending', 'sent');
 
+-- A revoked node never connects again, so nothing of its is asked again.
 -- name: ListFailedInquiryDiscards :many
 SELECT c.id, c.node_id, n.name AS node_name, c.payload_json, c.created_at FROM nodes n JOIN node_commands c ON c.node_id = n.id
-WHERE c.state IN ('pending', 'sent') AND c.kind = 'inquiry.discard' AND c.reason = 'discard_failed'
+WHERE c.state IN ('pending', 'sent') AND c.kind = 'inquiry.discard' AND c.reason = 'discard_failed' AND n.state <> 'revoked'
 ORDER BY c.created_at, c.id LIMIT sqlc.arg(lim);
+
+-- name: CountFailedInquiryDiscards :one
+SELECT count(*) FROM nodes n JOIN node_commands c ON c.node_id = n.id
+WHERE c.state IN ('pending', 'sent') AND c.kind = 'inquiry.discard' AND c.reason = 'discard_failed' AND n.state <> 'revoked';
 
 -- name: CancelRunCommands :execrows
 UPDATE node_commands SET state = 'cancelled', reason = ? WHERE run_id = ? AND state IN ('pending', 'sent') AND kind = 'run.launch';

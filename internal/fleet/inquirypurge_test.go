@@ -58,7 +58,17 @@ func TestFailedInquiryDiscardIsSentAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	changes := func() int {
+		t.Helper()
+		return e.count(`SELECT count(*) FROM changes WHERE resource_type = 'node' AND resource_id = 'nod_1' AND space_id IS NULL`)
+	}
+	before := changes()
 	ack(proto.AckRejected, proto.RefusedDiscardFailed)
+	// The first failure shows in the attention summary, so an open page is told; a repeat changes nothing there.
+	ack(proto.AckRejected, proto.RefusedDiscardFailed)
+	if n := changes() - before; n != 1 {
+		t.Fatalf("%d changes after two failures, want 1", n)
+	}
 	if cmds, err := e.s.R().ListUndeliveredCommands(context.Background(), "nod_1"); err != nil || len(cmds) != 1 || cmds[0].Reason != proto.RefusedDiscardFailed {
 		t.Fatalf("after a failure: %+v, %v", cmds, err)
 	}
@@ -68,6 +78,12 @@ func TestFailedInquiryDiscardIsSentAgain(t *testing.T) {
 		t.Fatal("no re-send")
 	}
 	ack(proto.AckAccepted, "")
+	if n := changes() - before; n != 2 {
+		t.Fatalf("%d changes after the success, want 2", n)
+	}
+	if n := s.discardFails.Load(); n != 0 {
+		t.Fatalf("%d earlier failures counted after a success", n)
+	}
 	if cmds, err := e.s.R().ListUndeliveredCommands(context.Background(), "nod_1"); err != nil || len(cmds) != 0 {
 		t.Fatalf("after success: %+v, %v", cmds, err)
 	}

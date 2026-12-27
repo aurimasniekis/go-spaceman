@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/aurimasniekis/go-spaceman/internal/events/template"
@@ -268,11 +269,34 @@ func (svc *Service) lookback(ctx context.Context, tx *store.Tx, w *Wait) (bool, 
 		return false, nil
 	}
 	for _, r := range facts {
+		// Only the waited merge request is looked up in the queue: a lookup per closed one holds the write lock too long.
+		if m.Kind == KindGitLabMergeRequest && r.ObjectKey != itoa(m.MergeRequest) {
+			continue
+		}
+		if undone, err := closeUndone(ctx, tx, w.SpaceID, factOf(r), m.Repository, r.ReceivedAt); err != nil {
+			return false, err
+		} else if undone {
+			continue
+		}
 		if done, _ := w.consider(factOf(r), "", seen(factOf(r), r.EventID, r.SubscriptionID, r.InboxItemID, r.ReceivedAt)); done {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// closeUndone reports whether a GitLab merge request's closing, received at, no longer holds: a later reopening of it
+// waits for delivery. A merge can't be undone.
+func closeUndone(ctx context.Context, tx *store.Tx, spaceID string, f fact, repo string, at int64) (bool, error) {
+	if f.kind != KindGitLabMergeRequest || f.prState != "closed" {
+		return false, nil
+	}
+	n, err := strconv.ParseInt(f.key, 10, 64)
+	if err != nil {
+		return false, err
+	}
+	queued, err := tx.Q.HasQueuedMergeRequestReopen(ctx, db.HasQueuedMergeRequestReopenParams{SpaceID: spaceID, SourceKey: f.source, ProjectPath: repo, After: at, Number: n})
+	return queued, err
 }
 
 // event is what Observe knows of the delivered event.
@@ -319,6 +343,11 @@ func (svc *Service) matchFact(ctx context.Context, tx *store.Tx, e event, f fact
 				continue
 			}
 			action = ""
+			if undone, err := closeUndone(ctx, tx, w.SpaceID, f, repo, e.first); err != nil {
+				return err
+			} else if undone {
+				continue
+			}
 		}
 		done, changed := w.consider(f, action, s)
 		switch {

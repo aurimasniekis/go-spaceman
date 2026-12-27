@@ -784,8 +784,13 @@
             "format": "date-time",
             "type": "string"
           },
+          "failed_discard_count": {
+            "description": "How many discards fail in all, to tell a truncated list",
+            "format": "int64",
+            "type": "integer"
+          },
           "failed_discards": {
-            "description": "Nodes that fail to delete what the inquiries of a deleted space left (node:read)",
+            "description": "Nodes that fail to delete what the inquiries of a deleted space left (node:read), the oldest 20; revoked nodes are left out",
             "items": {
               "$ref": "#/components/schemas/AttentionDiscard"
             },
@@ -4781,10 +4786,12 @@
             "type": "integer"
           },
           "granted_at": {
+            "description": "When the space was first given the grant",
             "format": "date-time",
             "type": "string"
           },
           "granted_by": {
+            "description": "Who first gave it",
             "type": "string"
           },
           "reason": {
@@ -4793,12 +4800,23 @@
           },
           "space_id": {
             "type": "string"
+          },
+          "updated_at": {
+            "description": "When it was last given or its reason replaced",
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by": {
+            "description": "Who did that",
+            "type": "string"
           }
         },
         "required": [
           "space_id",
           "granted_at",
           "granted_by",
+          "updated_at",
+          "updated_by",
           "fleet_subscriptions"
         ],
         "type": "object"
@@ -6278,6 +6296,33 @@
         ],
         "type": "object"
       },
+      "FleetDismissNewerWorkInput": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/FleetDismissNewerWorkInput.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "node_ids": {
+            "description": "Nodes from the space's newer_node_ids",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "node_ids"
+        ],
+        "type": "object"
+      },
       "FleetGatewaySpec": {
         "additionalProperties": false,
         "properties": {
@@ -7553,9 +7598,12 @@
           "name": {
             "type": "string"
           },
-          "newer_node_id": {
-            "description": "Central was restored from a backup, and this other node had the space after that backup was taken: its folder there probably holds the newest work",
-            "type": "string"
+          "newer_node_ids": {
+            "description": "Central was restored from a backup, and these other nodes had the space after that backup was taken: a folder there probably holds the newest work. The one that reports having had it last comes first",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "node_id": {
             "description": "The pinned node (effective assignment)",
@@ -37423,6 +37471,59 @@
         ]
       }
     },
+    "/spaces/{space_id}/newer-work/dismiss": {
+      "post": {
+        "description": "For the nodes of the space's newer_node_ids, once their work is copied or not needed. No node is asked anything and no folder is touched. A node that later reports a newer lease of the space is named again. Answers not_found when none of the given node IDs has a note.",
+        "operationId": "dismiss-newer-work",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space_id",
+            "required": true,
+            "schema": {
+              "pattern": "^spc_[0-9a-z]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FleetDismissNewerWorkInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetSpace"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Dismiss the note that other nodes have newer work after a restore",
+        "tags": [
+          "relocation"
+        ]
+      }
+    },
     "/spaces/{space_id}/queue/decisions": {
       "get": {
         "operationId": "queue-decisions",
@@ -37715,7 +37816,7 @@
     },
     "/spaces/{space_id}/relocation/release": {
       "post": {
-        "description": "Without relocation_id it is the latest relocation whose source folder is still there. The node deletes the retained copy; a folder still in place only when it can tell that it is the copy that relocation left (otherwise source_state is kept). For a relocation that a restore of central ended it deletes nothing: it only clears the entry (relocation_id is required).",
+        "description": "Without relocation_id it is the latest relocation whose source folder is still there. The node deletes the retained copy; a folder still in place only when it can tell that it is the copy that relocation left (otherwise source_state is kept). For a relocation that a restore of central ended it deletes nothing: it only clears the entry. Without relocation_id such an entry is cleared only when it belongs to the space's latest relocation and no finished relocation has a folder left to release.",
         "operationId": "release-relocation",
         "parameters": [
           {

@@ -19,6 +19,7 @@ var RelocationRules = map[string]Rule{
 	"retry-relocation":   StepUp(authz.SpaceMove),
 	"cancel-relocation":  Global(authz.SpaceMove),
 	"release-relocation": StepUp(authz.SpaceMove),
+	"dismiss-newer-work": StepUp(authz.SpaceMove),
 }
 
 type relocationOut struct {
@@ -101,11 +102,27 @@ func RegisterRelocations(f *fleet.Service) func(api huma.API, d *Deps) {
 				}
 				return &relocationOut{Body: r}, nil
 			})
+		huma.Register(api, huma.Operation{OperationID: "dismiss-newer-work", Method: http.MethodPost, Path: "/spaces/{space_id}/newer-work/dismiss",
+			Summary: "Dismiss the note that other nodes have newer work after a restore", Tags: tags,
+			Description: "For the nodes of the space's newer_node_ids, once their work is copied or not needed. No node is asked anything and no " +
+				"folder is touched. A node that later reports a newer lease of the space is named again. Answers not_found when none of the " +
+				"given node IDs has a note."},
+			func(ctx context.Context, in *struct {
+				SpacePath
+				Body fleet.DismissNewerWorkInput
+			}) (*struct{ Body *fleet.Space }, error) {
+				sp, err := f.DismissNewerWork(ctx, Actor(ctx), in.SpaceID, in.Body)
+				if err != nil {
+					return nil, d.fail(ctx, "relocations.dismiss_newer_work", err)
+				}
+				return &struct{ Body *fleet.Space }{Body: sp}, nil
+			})
 		huma.Register(api, huma.Operation{OperationID: "release-relocation", Method: http.MethodPost, Path: "/spaces/{space_id}/relocation/release",
 			Summary: "Delete the source folder a finished relocation left", Tags: tags,
 			Description: "Without relocation_id it is the latest relocation whose source folder is still there. The node deletes the retained " +
 				"copy; a folder still in place only when it can tell that it is the copy that relocation left (otherwise source_state is kept). For a relocation " +
-				"that a restore of central ended it deletes nothing: it only clears the entry (relocation_id is required)."},
+				"that a restore of central ended it deletes nothing: it only clears the entry. Without relocation_id such an entry is " +
+				"cleared only when it belongs to the space's latest relocation and no finished relocation has a folder left to release."},
 			func(ctx context.Context, in *struct {
 				SpacePath
 				RelocationID string `query:"relocation_id" doc:"The relocation whose source folder is deleted"`

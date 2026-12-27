@@ -3,7 +3,6 @@ package secrets
 import (
 	"context"
 	"crypto/ed25519"
-	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
@@ -11,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"strings"
 	"testing"
 	"time"
@@ -19,28 +19,32 @@ import (
 // keyStart is put together so that no scanner of this repository takes it for a key.
 const keyStart = "-----BEGIN " + "PRIVATE KEY-----\n"
 
-func letters(n int) string {
+// source makes the secrets of one test. Its seed is fixed: a test sees the same ones in every run, so it can't fail on one
+// that the rules happen to miss. How many they miss is TestMaskRandomStrings's matter.
+type source struct{ r *rand.Rand }
+
+func seeded() source { return source{rand.New(rand.NewPCG(1, 2))} }
+
+func (s source) letters(n int) string {
 	const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 	b := make([]byte, n)
-	_, _ = rand.Read(b)
 	for i := range b {
-		b[i] = abc[int(b[i])%len(abc)]
+		b[i] = abc[s.r.IntN(len(abc))]
 	}
 	return string(b)
 }
 
-func hexes(n int) string {
+func (s source) hexes(n int) string {
 	b := make([]byte, n/2)
-	_, _ = rand.Read(b)
+	for i := range b {
+		b[i] = byte(s.r.IntN(256))
+	}
 	return hex.EncodeToString(b)
 }
 
 func key(t *testing.T) string {
 	t.Helper()
-	_, k, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
+	k := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
 	der, err := x509.MarshalPKCS8PrivateKey(k)
 	if err != nil {
 		t.Fatal(err)
@@ -64,9 +68,12 @@ func mask(t *testing.T, s string, o Options) string {
 // SM-INQ-014: secrets, all made here, are gone after masking, in text and in code.
 func TestMask(t *testing.T) {
 	word := "correcthorse" // a password without a digit or a capital
-	r := letters(40)
+	g := seeded()
+	r := g.letters(40)
+	// One that was missed now and then: its capitals stand together.
+	unlucky := "BGCFWljkcA81IWP3BMCA" + "XTqrpGKHaDCtxuJwVCpj"
 	for name, c := range map[string]struct{ text, secret string }{
-		"aws key":                 {"id AKIA" + strings.ToUpper(letters(16)) + " x", "AKIA"},
+		"aws key":                 {"id AKIA" + strings.ToUpper(g.letters(16)) + " x", "AKIA"},
 		"github":                  {"use gh" + "p_" + r, r},
 		"github fine-grained":     {"github_" + "pat_" + r, r},
 		"gitlab":                  {"gl" + "pat-" + r, r},
@@ -75,10 +82,10 @@ func TestMask(t *testing.T) {
 		"stripe":                  {"sk_" + "live_" + r, r},
 		"api key":                 {"sk-" + "ant-api03-" + r, r},
 		"own token":               {"spaceman_" + "at_" + r, r},
-		"telegram":                {"12345678:" + letters(35), "12345678:"},
+		"telegram":                {"12345678:" + g.letters(35), "12345678:"},
 		"jwt":                     {"eyJ" + r + ".eyJ" + r + "." + r, r},
 		"url login":               {"postgres://app:" + word + "@db.example.com/x", word},
-		"url token":               {"https://" + strings.ToLower(letters(20)) + "@example.com/x", "@example.com/x\x00"},
+		"url token":               {"https://" + strings.ToLower(g.letters(20)) + "@example.com/x", "@example.com/x\x00"},
 		"password with an at":     {"amqp://u:" + word + "/x@host", word},
 		"bearer":                  {"Authorization: Bearer " + word + "abc", word},
 		"env":                     {"DB_PASSWORD=" + word, word},
@@ -119,8 +126,9 @@ func TestMask(t *testing.T) {
 		"flag":                    {"tool --password " + word + " run", word},
 		"connection string":       {"connectionString: \"Server=x;Password=" + word + "\"", word},
 		"azure":                   {"AccountKey=" + base64.StdEncoding.EncodeToString([]byte(r)), base64.StdEncoding.EncodeToString([]byte(r))},
-		"hex":                     {"value " + hexes(64) + " end", "\x00"},
+		"hex":                     {"value " + g.hexes(64) + " end", "\x00"},
 		"random":                  {"value " + r + " end", r},
+		"random with few changes": {"value " + unlucky + " end", unlucky},
 		"random in a path":        {"https://example.com/a/bbbbbbbbbbbbbbbbbbbbbbbbbb/" + r, r},
 		"base32":                  {"seed k3j4h5k3jh45k6jh3k45h2m7", "k3j4h5"},
 		"number in assignment":    {"password: 1234", "1234"},
@@ -184,6 +192,24 @@ func TestMaskPrivateKeys(t *testing.T) {
 	}
 }
 
+// SM-INQ-014: a random value that no other clue gives away is found by its mix of characters alone, and so not every
+// time. These are the shares that may be missed; random's comment has what was measured.
+func TestMaskRandomStrings(t *testing.T) {
+	g := seeded()
+	const of = 20000
+	for _, c := range []struct{ length, missed int }{{20, 700}, {24, 300}, {32, 70}, {40, 14}} {
+		missed := 0
+		for range of {
+			if !random(g.letters(c.length)) {
+				missed++
+			}
+		}
+		if missed > c.missed {
+			t.Errorf("%d characters: %d of %d missed, more than %d", c.length, missed, of, c.missed)
+		}
+	}
+}
+
 // What is no secret stays, so that code and documentation can be read.
 func TestMaskLeavesTheRest(t *testing.T) {
 	for _, s := range []string{
@@ -195,6 +221,8 @@ func TestMaskLeavesTheRest(t *testing.T) {
 		"password = os.environ[name]", "secret: process.env.SECRET", "token = $1",
 		"bypass = \"the cache\"", "compass: \"north\"", "passed := \"all of them\"", "if passed == \"yes\" {", "pass_count = \"three\"", "for pass := range 3 {",
 		"func run(pass *analysis.Pass) error {", "sbpgpass = \"all\"", "pass2word = \"all\"", "bypass2 = \"all\"", "t.Setenv(\"BYPASS\", \"on\")", "f(\"compass\", \"north\")", "check(\"passed\", \"yes\")",
+		"TestDeliverAtMigrationFrom0040", "TestHarnessVersionPinNeedsMinor11", "BenchmarkTrivialBase58Encoding", "CountHumanActionsByRunSinceParams",
+		"SpacesSpaceIdInboxItemIdDiagramRoute", "thisNameMustBeVeryLongToCauseOverflowOfCounterIncrement",
 		"slog.String(\"token\", name)", "os.Getenv(\"API_TOKEN\")", "[]string{\"password\", \"token\"}", "assert.Equal(t, \"password\", field)",
 	} {
 		if out := mask(t, s, Options{Code: true}); out != s {
@@ -205,7 +233,8 @@ func TestMaskLeavesTheRest(t *testing.T) {
 
 // Every key is masked, also one that starts inside a key without an end, or after it.
 func TestMaskKeyInsideKeyBlock(t *testing.T) {
-	a, b, c := letters(12), letters(12), letters(12)
+	g := seeded()
+	a, b, c := g.letters(12), g.letters(12), g.letters(12)
 	for _, s := range []string{
 		keyStart + a + "\n" + keyStart + b + "\nsome text.\n" + keyStart + c,
 		"x: " + keyStart + "y: " + keyStart + a + "\n" + b + "\nsome text.\nz: " + keyStart + c,

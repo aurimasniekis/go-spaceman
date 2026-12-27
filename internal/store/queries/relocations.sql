@@ -123,8 +123,17 @@ SELECT * FROM restored_spaces ORDER BY space_id;
 -- name: GetRestoredSpace :one
 SELECT * FROM restored_spaces WHERE space_id = ?;
 
--- name: ClearRestoredSpaceNode :exec
-UPDATE restored_spaces SET node_id = '' WHERE space_id = ? AND node_id = ?;
+-- name: ListRestoredSpaceNodes :many
+SELECT * FROM restored_space_nodes WHERE space_id = ? ORDER BY generation DESC, node_id;
 
--- name: SetRestoredSpaceNode :exec
-UPDATE restored_spaces SET node_id = ?, node_generation = ? WHERE space_id = ?;
+-- A dismissed report shows again only with a later lease generation.
+-- name: SetRestoredSpaceNode :execrows
+INSERT INTO restored_space_nodes (space_id, node_id, generation) VALUES (?, ?, ?)
+ON CONFLICT (space_id, node_id) DO UPDATE SET generation = excluded.generation, dismissed = 0
+WHERE excluded.generation > restored_space_nodes.generation;
+
+-- name: DeleteRestoredSpaceNode :execrows
+DELETE FROM restored_space_nodes WHERE space_id = ? AND node_id = ?;
+
+-- name: DismissRestoredSpaceNode :execrows
+UPDATE restored_space_nodes SET dismissed = 1 WHERE space_id = ? AND node_id = ? AND dismissed = 0;

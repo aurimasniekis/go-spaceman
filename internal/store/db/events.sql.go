@@ -125,7 +125,7 @@ func (q *Queries) GetEventConnection(ctx context.Context, id string) (EventConne
 
 const getEventFleetScopeGrant = `-- name: GetEventFleetScopeGrant :one
 
-SELECT space_id, reason, granted_at, granted_by FROM event_fleet_scope_grants WHERE space_id = ?
+SELECT space_id, reason, granted_at, granted_by, updated_at, updated_by FROM event_fleet_scope_grants WHERE space_id = ?
 `
 
 // Fleet-scope grants (ADR-0106): the spaces an installation administrator allows to ingest other spaces' run dialog
@@ -138,6 +138,8 @@ func (q *Queries) GetEventFleetScopeGrant(ctx context.Context, spaceID string) (
 		&i.Reason,
 		&i.GrantedAt,
 		&i.GrantedBy,
+		&i.UpdatedAt,
+		&i.UpdatedBy,
 	)
 	return i, err
 }
@@ -684,7 +686,7 @@ func (q *Queries) ListEventDeliveries(ctx context.Context, arg ListEventDeliveri
 }
 
 const listEventFleetScopeGrants = `-- name: ListEventFleetScopeGrants :many
-SELECT space_id, reason, granted_at, granted_by FROM event_fleet_scope_grants ORDER BY space_id
+SELECT space_id, reason, granted_at, granted_by, updated_at, updated_by FROM event_fleet_scope_grants ORDER BY space_id
 `
 
 func (q *Queries) ListEventFleetScopeGrants(ctx context.Context) ([]EventFleetScopeGrant, error) {
@@ -701,6 +703,8 @@ func (q *Queries) ListEventFleetScopeGrants(ctx context.Context) ([]EventFleetSc
 			&i.Reason,
 			&i.GrantedAt,
 			&i.GrantedBy,
+			&i.UpdatedAt,
+			&i.UpdatedBy,
 		); err != nil {
 			return nil, err
 		}
@@ -1341,8 +1345,8 @@ func (q *Queries) UpdateTemplateDraft(ctx context.Context, arg UpdateTemplateDra
 }
 
 const upsertEventFleetScopeGrant = `-- name: UpsertEventFleetScopeGrant :exec
-INSERT INTO event_fleet_scope_grants (space_id, reason, granted_at, granted_by) VALUES (?, ?, ?, ?)
-ON CONFLICT (space_id) DO UPDATE SET reason = excluded.reason, granted_at = excluded.granted_at, granted_by = excluded.granted_by
+INSERT INTO event_fleet_scope_grants (space_id, reason, granted_at, granted_by, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT (space_id) DO UPDATE SET reason = excluded.reason, updated_at = excluded.updated_at, updated_by = excluded.updated_by
 `
 
 type UpsertEventFleetScopeGrantParams struct {
@@ -1350,6 +1354,8 @@ type UpsertEventFleetScopeGrantParams struct {
 	Reason    string
 	GrantedAt int64
 	GrantedBy string
+	UpdatedAt int64
+	UpdatedBy string
 }
 
 func (q *Queries) UpsertEventFleetScopeGrant(ctx context.Context, arg UpsertEventFleetScopeGrantParams) error {
@@ -1358,6 +1364,8 @@ func (q *Queries) UpsertEventFleetScopeGrant(ctx context.Context, arg UpsertEven
 		arg.Reason,
 		arg.GrantedAt,
 		arg.GrantedBy,
+		arg.UpdatedAt,
+		arg.UpdatedBy,
 	)
 	return err
 }

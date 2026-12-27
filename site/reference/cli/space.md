@@ -203,6 +203,7 @@ Aliases: `relocation`.
 | Subcommand | Description |
 |---|---|
 | [`spaceman space relocate cancel`](#spaceman-space-relocate-cancel) | Cancel a relocation before it finalizes (the space stays on its source, paused) |
+| [`spaceman space relocate dismiss-newer-work`](#spaceman-space-relocate-dismiss-newer-work) | Dismiss the note that a node has newer work after a restore (no folder is touched) |
 | [`spaceman space relocate history`](#spaceman-space-relocate-history) | Every relocation of the space, newest first |
 | [`spaceman space relocate precheck`](#spaceman-space-relocate-precheck) | Inspect the source for a relocation; nothing changes |
 | [`spaceman space relocate release`](#spaceman-space-relocate-release) | Delete the source folder a finished relocation left |
@@ -219,6 +220,21 @@ spaceman space relocate cancel <space> [flags]
 ```
 
 API: `cancel-relocation` ([HTTP API](../api)).
+
+## spaceman space relocate dismiss-newer-work
+
+Dismiss the note that a node has newer work after a restore (no folder is touched).
+
+```sh
+spaceman space relocate dismiss-newer-work <space> [flags]
+```
+
+API: `dismiss-newer-work` ([HTTP API](../api)).
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `-f`, `--file` | string |  | request body as a JSON or YAML file (- reads standard input); flags override its fields |
+| `--node-id` | string, repeatable |  | a node from the space's newer_node_ids (repeatable) (repeatable or comma-separated) |
 
 ## spaceman space relocate history
 

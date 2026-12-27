@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/changefeed"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
@@ -98,6 +99,46 @@ func (svc *Service) clearRestoredTx(ctx context.Context, tx *store.Tx, r db.Relo
 	return err
 }
 
+// DismissNewerWorkInput names the nodes whose note of newer work is dealt with.
+type DismissNewerWorkInput struct {
+	NodeIDs []string `json:"node_ids" minItems:"1" maxItems:"100" doc:"Nodes from the space's newer_node_ids"`
+}
+
+// DismissNewerWork ends the note that these nodes have newer work of the space, once a person has copied it or found that
+// it is not needed. It asks no node anything and touches no folder; a node that reports a later lease is named again.
+func (svc *Service) DismissNewerWork(ctx context.Context, actor audit.Actor, spaceID string, in DismissNewerWorkInput) (*Space, error) {
+	err := svc.s.W().TxNamed(ctx, "fleet.newer_work_dismiss", func(tx *store.Tx) error {
+		if _, err := tx.Q.GetSpace(ctx, spaceID); errors.Is(err, sql.ErrNoRows) {
+			return errSpaceNotFound
+		} else if err != nil {
+			return err
+		}
+		var dismissed []string
+		for _, n := range in.NodeIDs {
+			changed, err := tx.Q.DismissRestoredSpaceNode(ctx, db.DismissRestoredSpaceNodeParams{SpaceID: spaceID, NodeID: n})
+			if err != nil {
+				return err
+			}
+			if changed > 0 {
+				dismissed = append(dismissed, n)
+			}
+		}
+		if len(dismissed) == 0 {
+			return apperr.New(apperr.CodeNotFound, "nothing was dismissed: the space has no note of newer work for these nodes (name them by ID, as in newer_node_ids)")
+		}
+		if err := svc.record(ctx, tx, spaceID, "space", spaceID, "updated", 0); err != nil {
+			return err
+		}
+		_, err := svc.audit.Append(ctx, tx, audit.Event{Actor: actor, Action: "relocation.newer_work_dismissed", Target: audit.Target{Type: "space", ID: spaceID},
+			Details: map[string]any{"node_ids": dismissed}})
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return svc.GetSpace(ctx, spaceID)
+}
+
 // nodeLastLeasesTx learns from a connecting node which spaces it had after the backup that central was restored from. A
 // generation above the backup's was granted after it, and one below the restore's step before the restore; the highest one
 // is where the space was last. A node names only spaces whose folder it still has, so an entry goes with the folder.
@@ -112,16 +153,18 @@ func (svc *Service) nodeLastLeasesTx(ctx context.Context, tx *store.Tx, nodeID s
 	}
 	for _, r := range rows {
 		g, ok := had[r.SpaceID]
-		set := db.SetRestoredSpaceNodeParams{NodeID: nodeID, NodeGeneration: g, SpaceID: r.SpaceID}
+		var changed int64
 		switch {
-		case ok && g > max(r.Generation, r.NodeGeneration) && g < r.Generation+RestoreGenerationStep:
-		case !ok && r.NodeID == nodeID:
-			set.NodeID = ""
-		default:
-			continue
+		case ok && g > r.Generation && g < r.Generation+RestoreGenerationStep:
+			changed, err = tx.Q.SetRestoredSpaceNode(ctx, db.SetRestoredSpaceNodeParams{SpaceID: r.SpaceID, NodeID: nodeID, Generation: g})
+		case !ok:
+			changed, err = tx.Q.DeleteRestoredSpaceNode(ctx, db.DeleteRestoredSpaceNodeParams{SpaceID: r.SpaceID, NodeID: nodeID})
 		}
-		if err := tx.Q.SetRestoredSpaceNode(ctx, set); err != nil {
+		if err != nil {
 			return err
+		}
+		if changed == 0 {
+			continue
 		}
 		if err := svc.record(ctx, tx, r.SpaceID, "space", r.SpaceID, "updated", 0); err != nil {
 			return err
@@ -130,25 +173,38 @@ func (svc *Service) nodeLastLeasesTx(ctx context.Context, tx *store.Tx, nodeID s
 	return nil
 }
 
-// newerNodeMovedTx forgets where the newer work was once a relocation carried that folder away or its prepare put it aside.
+// newerNodeMovedTx dismisses where the newer work was once a relocation carried that folder away or its prepare put it aside.
 func newerNodeMovedTx(ctx context.Context, tx *store.Tx, r db.Relocation) error {
 	nodes := []string{r.DestNodeID}
 	if r.Mode == RelocClean { // a source that was not available carried nothing
 		nodes = append(nodes, r.SourceNodeID)
 	}
 	for _, n := range nodes {
-		if err := tx.Q.ClearRestoredSpaceNode(ctx, db.ClearRestoredSpaceNodeParams{SpaceID: r.SpaceID, NodeID: n}); err != nil {
+		if _, err := tx.Q.DismissRestoredSpaceNode(ctx, db.DismissRestoredSpaceNodeParams{SpaceID: r.SpaceID, NodeID: n}); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// newerNode is the node that had the space last before central was restored, when that is not the one it is on now.
-func newerNode(ctx context.Context, q *db.Queries, sp db.Space) string {
-	r, err := q.GetRestoredSpace(ctx, sp.ID)
-	if err != nil || r.NodeID == sp.NodeID {
-		return ""
+// newerNodes are the nodes that had the space after the backup that central was restored from, and later than the node it
+// is on now did; the one with the highest lease generation first. A node can report any generation, so all are named.
+func newerNodes(ctx context.Context, q *db.Queries, sp db.Space) []string {
+	rows, err := q.ListRestoredSpaceNodes(ctx, sp.ID)
+	if err != nil {
+		return nil
 	}
-	return r.NodeID
+	var own int64
+	for _, r := range rows {
+		if r.NodeID == sp.NodeID {
+			own = r.Generation
+		}
+	}
+	var ids []string
+	for _, r := range rows {
+		if r.NodeID != sp.NodeID && r.Dismissed == 0 && r.Generation > own {
+			ids = append(ids, r.NodeID)
+		}
+	}
+	return ids
 }

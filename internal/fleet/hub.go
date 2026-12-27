@@ -833,6 +833,14 @@ func (h *Hub) handle(ctx context.Context, s *session, env proto.Envelope) error 
 			if err != nil || n == 0 {
 				return err
 			}
+			if cmd.Kind == proto.CmdInquiryDiscard && a.Result == proto.AckAccepted {
+				s.discardFails.Store(0) // the node can delete again: a later failure starts with the shortest pause
+				if cmd.Reason == proto.RefusedDiscardFailed {
+					if err := svc.discardsChanged(ctx, tx, s.nodeID); err != nil {
+						return err
+					}
+				}
+			}
 			if err := svc.inputRejected(ctx, tx, cmd, a); err != nil {
 				return err
 			}
@@ -1099,7 +1107,7 @@ func (h *Hub) handle(ctx context.Context, s *session, env proto.Envelope) error 
 			return nil
 		}
 		// The read that answers a question about an ended run outlives the message: it ends with Recordings.
-		if len(c.Records) == 0 && !r.RecordingDeletedAt.Valid && ended(r.Observed) && svc.rec.askEnded(c.RunID, func(seq uint64) { //nolint:contextcheck
+		if len(c.Records) == 0 && !r.RecordingDeletedAt.Valid && ended(r.Observed) && svc.rec.askEnded(s.nodeID, c.RunID, func(seq uint64) { //nolint:contextcheck
 			_ = s.send(proto.TypeRecordingAck, svc.now(), proto.RecordingAck{RunID: c.RunID, Seq: seq})
 		}) {
 			return nil
@@ -1260,8 +1268,23 @@ func (h *Hub) discardFailed(ctx context.Context, s *session, c db.NodeCommand) e
 		})
 	}
 	return h.svc.s.W().TxNamed(ctx, "fleet.discard_failed", func(tx *store.Tx) error {
-		return tx.Q.MarkCommandFailed(ctx, db.MarkCommandFailedParams{Reason: proto.RefusedDiscardFailed, ID: c.ID, NodeID: s.nodeID})
+		if err := tx.Q.MarkCommandFailed(ctx, db.MarkCommandFailedParams{Reason: proto.RefusedDiscardFailed, ID: c.ID, NodeID: s.nodeID}); err != nil {
+			return err
+		}
+		if c.Reason == proto.RefusedDiscardFailed {
+			return nil // it failed before: nothing that is shown changes
+		}
+		return h.svc.discardsChanged(ctx, tx, s.nodeID)
 	})
+}
+
+// discardsChanged records a change of the node, on which an open attention summary reads its failed discards again.
+func (svc *Service) discardsChanged(ctx context.Context, tx *store.Tx, nodeID string) error {
+	n, err := tx.Q.GetNode(ctx, nodeID)
+	if err != nil {
+		return err
+	}
+	return svc.record(ctx, tx, "", "node", nodeID, "updated", n.Version)
 }
 
 // dispatchLoop delivers undelivered commands whenever kicked. Delivery is at-least-once: a command stays "sent"
