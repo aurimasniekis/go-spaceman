@@ -579,7 +579,7 @@ func (q *Queries) GetSpaceBySlug(ctx context.Context, slug string) (Space, error
 }
 
 const inquiryRunHas = `-- name: InquiryRunHas :one
-SELECT CAST(EXISTS (SELECT 1 FROM runs WHERE kind = 'inquiry' AND (instance_id = ?1
+SELECT CAST(EXISTS (SELECT 1 FROM runs WHERE kind = 'inquiry' AND (instance_id = CAST(?1 AS TEXT) COLLATE NOCASE
   OR session_id <> '' AND session_id = CAST(?2 AS TEXT) COLLATE NOCASE)) AS INTEGER) AS found
 `
 

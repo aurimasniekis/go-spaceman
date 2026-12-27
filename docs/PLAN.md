@@ -210,6 +210,8 @@ From the design review of ADR-0130, for the work packages that take them:
 - INQ-7: the scanner reuses INQ-6's secret patterns and writes no second set.
 - INQ-8: the space's `max_tool_calls_per_run` doesn't count for inquiry runs; only their own limit applies (decided
   2026-12-27). Until then a low value would end an inquiry below its 80 reads.
+- INQ-8: the look-up for an inquiry run at every launch reads all of `ix_runs_inquiry` (about 9 ms with 50,000 inquiry
+  runs); revisit it if inquiry runs are kept without limit.
 - INQ-8, INQ-10: end-to-end attack tests: a search oracle, a key read from its second line, an encoded answer, forced
   holds.
 - INQ-9: say whether an asker can list its inquiries; if so, its own only, without text after 30 days.

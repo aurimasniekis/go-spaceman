@@ -246,7 +246,7 @@ SELECT r.* FROM runs r WHERE r.space_id = sqlc.arg(space_id) AND r.instance_id =
 -- Whether an inquiry run of any space has this instance or session: nothing else may continue it (ADR-0130). It reads only
 -- ix_runs_inquiry.
 -- name: InquiryRunHas :one
-SELECT CAST(EXISTS (SELECT 1 FROM runs WHERE kind = 'inquiry' AND (instance_id = sqlc.arg(instance_id)
+SELECT CAST(EXISTS (SELECT 1 FROM runs WHERE kind = 'inquiry' AND (instance_id = CAST(sqlc.arg(instance_id) AS TEXT) COLLATE NOCASE
   OR session_id <> '' AND session_id = CAST(sqlc.arg(session_id) AS TEXT) COLLATE NOCASE)) AS INTEGER) AS found;
 
 -- name: GetLatestControlRun :one

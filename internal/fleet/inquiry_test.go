@@ -214,7 +214,8 @@ func TestLaunchRunNeverContinuesAnInquiry(t *testing.T) {
 		for _, space := range []string{"spc_a", "spc_b"} {
 			for _, kind := range []string{"control", "worker", "kb", "dreamer", "diagnostic"} {
 				for what, ids := range map[string][2]string{"instance": {instance, ""}, "session": {"", session}, "both": {instance, session},
-					"session in other letters": {"", strings.ToUpper(session)}, "instance, other session": {instance, other},
+					"session in other letters": {"", strings.ToUpper(session)}, "instance in other letters": {"ins_" + strings.ToUpper(strings.TrimPrefix(instance, "ins_")), ""},
+					"instance, other session": {instance, other},
 					"session, other instance": {ids.New(ids.Instance), session}} {
 					if _, err := launch(space, kind, ids[0], ids[1]); !errors.Is(err, errInquiryResume) {
 						t.Errorf("%s, %s in %s by %s: %v, want refused", when, kind, space, what, err)

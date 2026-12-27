@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -123,7 +124,7 @@ func TestInquiryRunLookupUsesItsIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	plan := queryPlan(ctx, t, s, "SELECT 1 FROM runs WHERE kind = 'inquiry' AND (instance_id = 'ins_a' OR session_id <> '' AND session_id = CAST('s' AS TEXT) COLLATE NOCASE)")
+	plan := queryPlan(ctx, t, s, "SELECT 1 FROM runs WHERE kind = 'inquiry' AND (instance_id = CAST('ins_a' AS TEXT) COLLATE NOCASE OR session_id <> '' AND session_id = CAST('s' AS TEXT) COLLATE NOCASE)")
 	if !strings.Contains(plan, "USING COVERING INDEX ix_runs_inquiry") {
 		t.Fatalf("plan reads other runs:\n%s", plan)
 	}
@@ -159,6 +160,32 @@ func TestInquiryRunsMigrationNeedsRoom(t *testing.T) {
 	if n := snapshots(); n != had {
 		t.Errorf("%d snapshots, want %d", n, had)
 	}
+	// A filesystem that reports no size says nothing about its free space.
+	diskUsage = func(string) (fsstat.Usage, error) { return fsstat.Usage{}, nil }
+	if err := checkRunsRoomAt(ctx, t, dir, 3); err != nil {
+		t.Errorf("on a filesystem of size 0: %v", err)
+	}
+	// The snapshots about to be pruned count as free; those that stay don't.
+	diskUsage = func(string) (fsstat.Usage, error) { return fsstat.Usage{Total: 1 << 30, Avail: 5 * 1024}, nil }
+	var old []string
+	for _, ts := range []string{"20200101T000000Z", "20200102T000000Z"} {
+		p := filepath.Join(dir, BackupsDir, "pre-migrate-0001-0002-"+ts+".db")
+		if err := os.WriteFile(p, make([]byte, 1<<20), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		old = append(old, p)
+	}
+	if err := checkRunsRoomAt(ctx, t, dir, 2); err == nil || !strings.Contains(err.Error(), "deleting old pre-migration snapshots") {
+		t.Errorf("when no snapshot is to be pruned: %v", err)
+	}
+	if err := checkRunsRoomAt(ctx, t, dir, 1); err != nil {
+		t.Errorf("when an old snapshot is to be pruned: %v", err)
+	}
+	for _, p := range old {
+		if err := os.Remove(p); err != nil {
+			t.Fatalf("the check removed a snapshot: %v", err)
+		}
+	}
 	if s, err = openAt(ctx, dir, c, embeddedUpTo(t, "0088")); err != nil {
 		t.Fatal(err)
 	}
@@ -173,6 +200,74 @@ func TestInquiryRunsMigrationNeedsRoom(t *testing.T) {
 	}
 	defer s.Close()
 	checkMigrated(ctx, t, s, before)
+}
+
+// checkRunsRoomAt runs the check on the database in dir, which is at 0088.
+func checkRunsRoomAt(ctx context.Context, t *testing.T, dir string, keep int) error {
+	t.Helper()
+	d, err := sql.Open("sqlite", "file:"+filepath.Join(dir, DBFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+	return checkRunsRoom(ctx, d, EmbeddedMigrations(), dir, keep, 88)
+}
+
+// The room asked for covers what 0089 really takes, WAL and growth of the file, and not much more, for small runs and
+// for runs that fill overflow pages badly.
+func TestInquiryRunsMigrationRoomEstimate(t *testing.T) {
+	// Not parallel: it replaces diskUsage.
+	ctx := context.Background()
+	stat := diskUsage
+	defer func() { diskUsage = stat }()
+	for what, c := range map[string]struct{ runs, launch int }{"small": {4000, 200}, "overflow": {1000, 1100}} {
+		dir := filepath.Join(t.TempDir(), "data")
+		s, err := Open(ctx, Options{DataDir: dir, Migrations: embeddedUpTo(t, "0088")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustExec(ctx, t, s, runRows[:2]...)
+		mustExec(ctx, t, s, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < `+strconv.Itoa(c.runs)+`)
+			INSERT INTO runs (id, space_id, node_id, generation, kind, role, harness, instance_id, desired, observed, launch_json, created_at, created_by, ended_at, updated_at)
+			SELECT printf('run_%026d', i), 'spc_a', 'nod_1', 1, 'worker', 'dev', 'claude-code', printf('ins_%026d', i), 'stopped', 'exited',
+				hex(randomblob(`+strconv.Itoa(c.launch/2)+`)), i, 't', i, i FROM n`)
+		// Closing empties the WAL.
+		_ = s.Close()
+		if s, err = Open(ctx, Options{DataDir: dir, Migrations: embeddedUpTo(t, "0088")}); err != nil {
+			t.Fatal(err)
+		}
+		size := func(name string) int64 {
+			fi, err := os.Stat(filepath.Join(dir, name))
+			if err != nil {
+				return 0
+			}
+			return fi.Size()
+		}
+		refusedWith := func(free int64) bool {
+			diskUsage = func(string) (fsstat.Usage, error) {
+				return fsstat.Usage{Total: 1 << 40, Avail: uint64(free)}, nil //nolint:gosec // a test size
+			}
+			return checkRunsRoomAt(ctx, t, dir, 3) != nil
+		}
+		db, wal := size(DBFile), size(DBFile+"-wal")
+		// The estimate, to 64 KiB.
+		var estimate int64
+		for refusedWith(estimate) {
+			estimate += 64 << 10
+		}
+		b, err := fs.ReadFile(EmbeddedMigrations(), runsMigration)
+		if err != nil {
+			t.Fatal(err)
+		}
+		up, _, _ := strings.Cut(string(b), "-- +goose Down")
+		// The checkpoint writes the copy to the database file and leaves the WAL at its largest.
+		mustExec(ctx, t, s, up, "PRAGMA wal_checkpoint(FULL)")
+		took := size(DBFile) - db + size(DBFile+"-wal") - wal
+		if estimate < took || estimate > took*8/5 {
+			t.Errorf("%s runs: asks for %d bytes, the migration took %d", what, estimate, took)
+		}
+		_ = s.Close()
+	}
 }
 
 // Goose records 0089 only after its COMMIT: when that record is lost, the next start runs it again and nothing changes.
