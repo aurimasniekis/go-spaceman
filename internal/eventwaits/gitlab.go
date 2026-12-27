@@ -25,18 +25,6 @@ var gitlabMRActions = []string{"approved", "closed", "merged", "new_commits"}
 // commit or a merge request does not count it.
 const childPipeline = "parent_pipeline"
 
-// sourceOf is the key of the webhook source an event came from, part of the key of facts, coverage and matching; empty for
-// an event that came over Pulse.
-func sourceOf(subject string) string {
-	if !strings.HasPrefix(subject, "evt.gitlab.") {
-		return ""
-	}
-	if p := strings.Split(subject, "."); len(p) > 2 {
-		return p[2]
-	}
-	return ""
-}
-
 func gitlabKind(kind string) bool {
 	return kind == KindGitLabPipeline || kind == KindGitLabMergeRequest
 }
@@ -76,8 +64,9 @@ type glEvent struct {
 	} `json:"payload"`
 }
 
-// parseGitLab reads the fact a GitLab pipeline or merge request event states.
-func parseGitLab(e template.Event) (f fact, repo string, ok bool) {
+// parseGitLab reads the fact a GitLab pipeline or merge request event of a webhook source states. The source's key is
+// part of the key of facts, coverage and matching.
+func parseGitLab(e template.Event, source string) (f fact, repo string, ok bool) {
 	event, action, ok := gitlabSubjectParts(e.Subject)
 	if !ok || (event != "pipeline" && event != "merge_request") {
 		return f, "", false
@@ -90,7 +79,7 @@ func parseGitLab(e template.Event) (f fact, repo string, ok bool) {
 	if !validKey(number) || number == "0" {
 		return f, "", false
 	}
-	f.key, f.headSHA, f.htmlURL, f.prs, f.source = number, g.Resource.SHA, trunc(g.Resource.URL), "[]", sourceOf(e.Subject)
+	f.key, f.headSHA, f.htmlURL, f.prs, f.source = number, g.Resource.SHA, trunc(g.Resource.URL), "[]", source
 	a := g.Payload.ObjectAttributes
 	if event == "pipeline" {
 		f.kind, f.name = KindGitLabPipeline, trunc(a.Source)
@@ -206,14 +195,17 @@ func (w *Wait) considerGitLab(f fact, action string, s Seen) (done, changed bool
 	if f.key != itoa(m.MergeRequest) {
 		return false, false
 	}
+	// The stored state answers merged and closed whatever the event did: GitLab may tell of a merge in an update first, or
+	// lose the merge delivery.
 	var acts []string
-	switch {
-	case action == "approved" || action == "new_commits":
+	if action == "approved" || action == "new_commits" {
 		acts = []string{action}
-	case action == "merge" || (action == "" && f.prState == "merged"):
-		acts = []string{"closed", "merged"}
-	case action == "close" || (action == "" && f.prState == "closed"):
-		acts = []string{"closed"}
+	}
+	switch f.prState {
+	case "merged":
+		acts = append(acts, "closed", "merged")
+	case "closed":
+		acts = append(acts, "closed")
 	}
 	for _, a := range m.Actions {
 		if slices.Contains(acts, a) {

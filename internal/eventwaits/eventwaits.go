@@ -118,6 +118,9 @@ type Observation struct {
 	// Origin is the delivery origin (live, redelivery, replay, reprocess). Forward-only waits count live events and
 	// redeliveries only.
 	Origin string
+	// Source is the key of the webhook source whose connection delivered the event, empty for one that came over Pulse.
+	// Only the connection says it: a Pulse message can carry any subject, so it states no GitLab fact.
+	Source string
 }
 
 // ghEvent is the part of a go-pulse-github envelope facts read. Every value is untrusted.
@@ -203,11 +206,14 @@ func subjectParts(subject string) (event, action string, ok bool) {
 	return p[4], p[5], true
 }
 
-// parse reads the fact an event states, or ok=false for an event that has none (another kind, an action that carries no
+// parse reads the fact an event of source (Observation.Source) states, or ok=false for an event that has none (another kind, an action that carries no
 // state, an unreadable payload). The subject names the kind and action: it is not payload content.
-func parse(e template.Event) (f fact, repo string, ok bool) {
+func parse(e template.Event, source string) (f fact, repo string, ok bool) {
 	if strings.HasPrefix(e.Subject, "evt.gitlab.") {
-		return parseGitLab(e)
+		if source == "" {
+			return f, "", false
+		}
+		return parseGitLab(e, source)
 	}
 	event, action, ok := subjectParts(e.Subject)
 	if !ok {
@@ -308,7 +314,7 @@ func concerned(ctx context.Context, q *db.Queries, o Observation) (f fact, repo 
 	switch o.Outcome {
 	case outcomeAccepted, outcomeDuplicate, outcomeFiltered, outcomeReplayed:
 		if o.InScope {
-			f, repo, fixed = parse(o.Event)
+			f, repo, fixed = parse(o.Event, o.Source)
 		}
 	}
 	if (o.Outcome == outcomeAccepted || o.Outcome == outcomeDuplicate) && !strings.HasPrefix(o.Event.Subject, "evt.spaceman.") {
@@ -354,7 +360,7 @@ func (svc *Service) Observe(ctx context.Context, o Observation) error {
 		}
 		// A webhook event is delivered from the database, maybe long after central received it (its Time): a wait that
 		// counts only later events must not take one that was already waiting when the wait was made.
-		if at := o.Event.Time.UnixMicro(); strings.HasPrefix(o.Event.Subject, "evt.gitlab.") && !o.Event.Time.IsZero() && at < first {
+		if at := o.Event.Time.UnixMicro(); o.Source != "" && !o.Event.Time.IsZero() && at < first {
 			first = at
 		}
 		e := event{o: o, first: first, action: action}
@@ -390,6 +396,7 @@ func (svc *Service) fact(ctx context.Context, tx *store.Tx, e event, f fact, rep
 		if err := svc.coverage(ctx, tx, o, repo); err != nil || !momentary(f.kind, e.action) {
 			return err
 		}
+		e.stale = true
 		return svc.matchFact(ctx, tx, e, f, repo)
 	}
 	if err := tx.Q.UpsertEventFact(ctx, db.UpsertEventFactParams{SpaceID: o.SpaceID, Repository: repo, Kind: f.kind, ObjectKey: f.key,
@@ -409,7 +416,7 @@ func (svc *Service) coverage(ctx context.Context, tx *store.Tx, o Observation, r
 		return nil
 	}
 	return tx.Q.TouchEventWaitCoverage(ctx, db.TouchEventWaitCoverageParams{SpaceID: o.SpaceID, SubscriptionID: o.SubscriptionID, Repository: repo, SeenAt: tx.NowMicros(),
-		Source: sourceOf(o.Event.Subject)})
+		Source: o.Source})
 }
 
 // newer reports whether an event's state replaces the stored fact: a higher attempt always does; within an attempt a later

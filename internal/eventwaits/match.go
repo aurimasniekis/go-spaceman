@@ -274,6 +274,8 @@ type event struct {
 	o      Observation
 	first  int64 // its first delivery to the space (central's clock)
 	action string
+	// stale: the fact is not newer than the stored one, so the state it names is not the object's.
+	stale bool
 }
 
 // counts reports whether an event may resolve the wait by time and origin: a forward-only wait counts only events first
@@ -292,6 +294,9 @@ func (svc *Service) matchFact(ctx context.Context, tx *store.Tx, e event, f fact
 		return err
 	}
 	s := seen(f, e.o.Event.ID, e.o.SubscriptionID, e.o.InboxItemID, e.first)
+	if e.stale {
+		f.prState = ""
+	}
 	for _, r := range rows {
 		w, err := fromRow(r)
 		if err != nil {
@@ -300,10 +305,16 @@ func (svc *Service) matchFact(ctx context.Context, tx *store.Tx, e event, f fact
 			}
 			continue
 		}
+		action := e.action
 		if !e.counts(w) {
-			continue
+			// A GitLab merge request that is merged or closed stays so, however long its event waited for delivery: the
+			// state answers as it does in the lookback, the action does not.
+			if f.kind != KindGitLabMergeRequest {
+				continue
+			}
+			action = ""
 		}
-		done, changed := w.consider(f, e.action, s)
+		done, changed := w.consider(f, action, s)
 		switch {
 		case done:
 			if _, err := svc.resolve(ctx, tx, w, StateMatched, "", systemActor); err != nil {

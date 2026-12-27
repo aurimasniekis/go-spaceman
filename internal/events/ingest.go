@@ -127,7 +127,13 @@ func (svc *Service) process(ctx context.Context, subID string, e template.Event,
 	if webhook != (stored != nil) {
 		return errors.New("events: a webhook event and only that is processed from its stored form")
 	}
+	o.source = ""
 	if webhook {
+		src, err := svc.s.R().GetWebhookSource(ctx, r.ConnectionID)
+		if err != nil {
+			return err
+		}
+		o.source = src.SourceKey
 		if e, err = openWebhook(ctx, svc.s.R(), r, e, *stored, o); err != nil {
 			return err
 		}
@@ -541,7 +547,7 @@ func (svc *Service) waitsConcerned(ctx context.Context, tx *store.Tx, o eventwai
 // observation is what the event-wait observer learns of a delivery.
 func observation(r db.EventSubscription, bound *template.Bound, e template.Event, o Origin, outcome, itemID string) eventwaits.Observation {
 	return eventwaits.Observation{SpaceID: r.SpaceID, SubscriptionID: r.ID, Event: e, Outcome: outcome, InboxItemID: itemID,
-		InScope: bound.InScope(e), AccountWide: bound.AccountWide(), Origin: o.Kind}
+		InScope: bound.InScope(e), AccountWide: bound.AccountWide(), Origin: o.Kind, Source: o.source}
 }
 
 func (svc *Service) quarantine(ctx context.Context, r db.EventSubscription, e template.Event, stored *gitlab.Stored, seq uint64, o Origin, cause error) error {

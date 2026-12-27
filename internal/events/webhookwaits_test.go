@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aurimasniekis/go-spaceman/internal/events/pulsetest"
+	"github.com/aurimasniekis/go-spaceman/internal/events/template"
 	"github.com/aurimasniekis/go-spaceman/internal/eventwaits"
 )
 
@@ -224,6 +226,72 @@ func TestGitLabWaitIgnoresEventsAlreadyReceived(t *testing.T) {
 	g.deliver()
 	g.settled(s)
 	g.wantState(w, eventwaits.StateOpen, "")
+}
+
+// An agent that merges and waits at once: the merge event was received and not yet delivered when the wait was made.
+func TestGitLabMergeRequestWaitOnAQueuedMerge(t *testing.T) {
+	g := newGLWaitFx(t)
+	g.grant(g.src, "spc_a", "team/")
+	s := g.sub("gitlab-merge-request", map[string]string{"repository": waitProject})
+	g.accept(g.src, headerID("queued"), normalised(t, g.src, map[string]any{"object_kind": "merge_request",
+		"project":           map[string]any{"id": 1, "path_with_namespace": waitProject},
+		"object_attributes": map[string]any{"iid": 7, "action": "merge", "state": "merged", "updated_at": "2026-01-02 10:00:00 UTC"}}))
+	time.Sleep(2 * time.Millisecond)
+	merged, closed, approved := g.wait(mrWait("merged")), g.wait(mrWait("closed")), g.wait(mrWait("approved"))
+	g.wantState(merged, eventwaits.StateOpen, "")
+	g.deliver()
+	g.settled(s)
+	g.wantState(merged, eventwaits.StateMatched, "merged")
+	g.wantState(closed, eventwaits.StateMatched, "closed")
+	g.wantState(approved, eventwaits.StateOpen, "")
+}
+
+// An update that names the state answers, when it comes before the merge or close event or instead of it.
+func TestGitLabMergeRequestWaitOnTheStateOfAnUpdate(t *testing.T) {
+	for state, result := range map[string]string{"merged": "merged", "closed": "closed"} {
+		t.Run(state, func(t *testing.T) {
+			g := newGLWaitFx(t)
+			g.grant(g.src, "spc_a", "team/")
+			s := g.sub("gitlab-merge-request", map[string]string{"repository": waitProject})
+			g.deliver()
+			g.running(s)
+			g.mergeRequest("update", "opened", "09:00:00")
+			w := g.wait(mrWait(result))
+			g.mergeRequest("update", state, "10:05:00")
+			g.wantState(w, eventwaits.StateMatched, result)
+			// The older state of a late event answers nothing.
+			g.mergeRequest("reopen", "opened", "10:06:00")
+			again := g.wait(mrWait(result))
+			g.mergeRequest("approved", state, "10:00:00")
+			g.wantState(again, eventwaits.StateOpen, "")
+		})
+	}
+}
+
+// A Pulse message can carry any subject: it states nothing about a webhook source's project.
+func TestGitLabWaitIgnoresPulse(t *testing.T) {
+	g := newGLWaitFx(t)
+	g.grant(g.src, "spc_a", "team/")
+	s := g.sub("gitlab-pipeline", map[string]string{"repository": waitProject})
+	subject := "evt.gitlab." + g.src.SourceKey + ".webhook.pipeline.success"
+	nats := pulsetest.Start(t)
+	conn, err := g.svc.CreateConnection(g.ctx, admin, ConnectionInput{Name: "pulse-test", URL: nats.URL, Creds: string(nats.Creds("spaceman")), Enabled: true})
+	must(t, err)
+	pulse, err := g.svc.CreateSubscription(g.ctx, admin, "spc_a", SubscriptionInput{Name: "pulse", ConnectionID: conn.ID,
+		Custom: &template.Definition{Subject: subject, Title: "x"}})
+	must(t, err)
+	g.deliver()
+	g.running(s)
+	w := g.wait(byCommit())
+	data := fmt.Sprintf(`{"repository":{"id":1,"full_name":%q},"resource":{"number":31,"sha":%q,"status":"success"}}`, waitProject, waitSHA)
+	must(t, g.svc.Process(g.ctx, pulse.ID, template.Event{ID: "forged", Subject: subject, Data: []byte(data), Time: time.Now()}, 1, Origin{}))
+	if got := g.outcomes("spc_a", pulse.ID); got[OutcomeAccepted] != 1 {
+		t.Fatalf("the Pulse event was not delivered, the test shows nothing: %v", got)
+	}
+	g.wantState(w, eventwaits.StateOpen, "")
+	if n := g.count("SELECT count(*) FROM event_facts"); n != 0 {
+		t.Fatalf("%d facts from a Pulse event", n)
+	}
 }
 
 // Two sources that deliver the same project and IDs stay apart: a wait names one, and only its events count.
