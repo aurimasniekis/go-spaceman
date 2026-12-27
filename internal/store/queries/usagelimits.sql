@@ -104,8 +104,8 @@ ORDER BY u.resets_at DESC, u.id DESC LIMIT sqlc.arg(lim);
 
 -- name: InsertLimitWait :exec
 INSERT INTO limit_waits (id, space_id, run_id, task_id, run_kind, role, node_id, instance_id, harness, session_id, launch_json, usage_limit_id,
-  resume_at, release_at, attempts, switch_to_account_id, account_switch_id, cause, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+  resume_at, release_at, attempts, switch_to_account_id, account_switch_id, cause, fresh_retry, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- A planned restart (ADR-0127): written while its run is still alive, with the reason it waits for.
 -- name: InsertPlannedRestart :exec

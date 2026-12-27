@@ -33,6 +33,13 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Added
 
+- **Spaces share the worker slots of a full node in order (ADR-0131).** The next free slot goes to the waiting space with the
+  fewest running workers there, then to the one that has waited longest. A refused launch by control or of a parked run
+  records the space's place, so asking in a loop gains nothing; SpaceMan holds a free slot for five minutes and resumes the
+  parked run or messages control. A run that SpaceMan restarts or moves to another account keeps its slot. Nothing running is
+  stopped, and nothing changes while no node is full. Refusals for want of a slot start with `node_full`. Migration 0096
+  (forward-only).
+
 - **Attention notice for webhook sources (ADR-0129).** Installation administrators see a GitLab webhook source that keeps
   failing, is silent although it used to send, or loses events to a budget, once per source and cause, until the cause is
   gone. `GET /attention` has a new section `webhooks`. Migration 0092.
@@ -78,8 +85,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   and copies every run: about a second at the size most installations have, and in tests with 100,000 runs 12 seconds on a
   normally loaded machine and 127 seconds on a heavily loaded one. It needs free disk space for a copy of the table, and
   central refuses to start the migration, with nothing changed, when there is too little. **Before you roll back:**
-  central also applies 0090 and 0095 and each node's journal applies 0013, all forward-only. An older central refuses a database
-  at 95 and an older agent does not start on a journal at 13, also when only the node is rolled back. Restore the
+  central also applies 0090, 0095 and 0096 and each node's journal applies 0013, all forward-only. An older central refuses a database
+  at 96 and an older agent does not start on a journal at 13, also when only the node is rolled back. Restore the
   snapshot written before the upgrade: central's `pre-migrate-*.db`, and the agent's in
   `<data_dir>/journal/backups/` ([Upgrade and rollback](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/upgrade.md)). Nodes have the locked launch such
   runs need (node protocol 1.22): Claude Code 2.1.317 or 2.1.358 without built-in tools, with fixed settings, its own

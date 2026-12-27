@@ -11141,8 +11141,9 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
 
 ### ADR-0131 — A full node's next free worker slot goes to the space with the fewest running workers, held for it for five minutes; optional reserved slots
 
-- **Status:** Proposed, 2026-12-27, reworked the same day after its design review. Design only, nothing is built.
-  Requirements SM-LIMIT-004…012. Work split and follow-ups in PLAN.md, FS.
+- **Status:** Accepted, 2026-12-27, reworked the same day after its design review; the seven points of the second review are
+  worked in. The core (FS-1) is built; texts, metrics, the reservation API, CLI and pages (FS-2) are not. Requirements
+  SM-LIMIT-004…012. Work split and follow-ups in PLAN.md, FS.
 - **Promised by the operator's decision (2026-12-27):** when a node is full and several spaces have work ready, the next free
   slot goes to the space with the fewest running workers, and among equals to the one that has waited longest. An
   administrator can keep a number of slots for one space. Nothing running is stopped for this, and when only one space has
@@ -11183,17 +11184,23 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
      then the space ID. A run waiting at its usage limit counts here although the space's own limit leaves it out: it
      occupies a slot. So does a run that is being moved (decision 7).
      A space *can launch now* when it is active, not relocating, below its own limit and within its budget, holds a valid
-     lease and its node is not draining, and somebody can use the slot: a parked run of it waits, or its control is neither
-     parked nor live at a usage limit. The others are passed over and keep their place.
+     lease and its node is not draining, and somebody can use the slot: a parked run of it waits, or its control waits and is
+     neither parked nor live at a usage limit. The others are passed over and keep their place. *Below its own limit* counts
+     the space's own moves with an open claim (decision 7) as live runs, here and for an ordinary launch of the space: they
+     are about to be live again. The resume of a move counts only live runs. On a node without a capacity, where nothing is
+     shared, moves aren't counted.
   4. **The slot is held for five minutes.** The first space in the order gets the free slot as a **hold**, and its parked run
      is resumed or its control told once. The next worker or diagnostic launch of that space uses the hold, whoever asks.
+     The resume of a move is no such launch: it takes its own slot (decision 6, step 1) and leaves the hold and the request
+     as they are.
      - **Used:** the request ends. If somebody else of the space still waits (control beside a parked run, a second parked
        run), it stays, dated from this launch. For a second worker control asks again; the messages say so.
      - **One miss ends the request.** The hold runs out, the slot goes to the next space, and control is told so. Its next
        launch is admitted or records a new request. So a space that was away for a while is behind only spaces with as few
-       slots, not behind everyone who came back in time.
+       slots, not behind everyone who came back in time. A parked run that misses its hold loses the request too and records
+       a new one at its next retry; control is told only if it had asked itself.
      - **It can't come** (it can no longer launch now, see decision 3): the hold is taken back at once and the place kept. That
-       is no miss.
+       is no miss. A launch refused for the budget while the space has a hold is such a case.
      - A hold, once given, is not taken away because a space with fewer workers asks later.
      - A request ends unused after 24 hours, and control is told, so nobody waits for a message that won't come. It also ends
        when nobody of the space waits any more (the parked run was released).
@@ -11210,8 +11217,8 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   6. **The rule.** *Free slots* are the capacity less the live runs, never below zero. They are dealt one at a time, each to
      the first of these that still lacks one, until none is left:
 
-     1. a **move**, the oldest first;
-     2. an open **hold**, the oldest first;
+     1. a **move**, the oldest first (of the same time: by ID);
+     2. an open **hold**, the oldest first (of the same time: by ID);
      3. a **waiting** space with an unused reserved slot, in the order of decision 3: it gets a hold;
      4. an **unused reserved slot** of any space: it stays empty;
      5. any other **waiting** space, in the order of decision 3: it gets a hold.
@@ -11250,7 +11257,8 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
      run and start it again. That is not freed capacity, and losing it would amount to stopping a running worker. What makes
      a wait (`limit_waits`) a *move* is **its cause**: `switch_back`, `account_failure`, `planned_restart` or
      `agent_restart`, or a usage limit with an account switch that still has a target account. **The fresh retry after a
-     failed `--resume`** (`resumeFailedTx`) is a move whatever its cause: its run had a slot a moment ago.
+     failed `--resume`** (`resumeFailedTx`) is a move whatever its cause: its run had a slot a moment ago. Only the waits of
+     worker and diagnostic runs are moves: a control run takes no slot, so its restart claims none.
      - A move claims the slot from the end of the run until its resume succeeds, is refused for a reason other than the run
        still ending, or ten minutes have passed. After a drain it claims from the lift, for ten minutes at most, until its
        first attempt.
@@ -11281,7 +11289,7 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
     is checked.
   - A deadline job `node_slots` (`internal/app/central.go`, `deadlines`) does the same without a caller. It is woken when a
     run ends, a request is recorded, or a capacity, reservation, drain, pause, limit or lease changes, when control parks at
-    or leaves a usage limit, and by the end of a hold. If a wake is lost, the next launch or a pass every minute while
+    or leaves a usage limit, and by the end of a hold or of a move's claim. If a wake is lost, the next launch or a pass every minute while
     requests exist repairs it.
   - **Many controls at once:** the writer lock puts them in line, and each decides on committed data. The message is written
     in the transaction that gives the hold (`NotifyControlTx`, key: request and number of the hold), so there is no hold for
@@ -11300,12 +11308,12 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
     it retries every 15 minutes in case that fails.
   - `NodeFree` takes the space and returns what that space could start now, so the watchdog no longer reminds control of a
     slot held for another space.
-- **Data:** one migration (the next free number when it is written) with two new tables.
+- **Data:** one migration (0096) with two new tables.
   `node_slot_requests`: space (primary key, deleted with the space), ID, since, whether control asked, number of holds, hold
-  until. Which parked runs wait is read from their wait reason, not stored twice. `node_slot_reservations`: node and space
+  until, and the wait of the parked run the hold was given to. Which parked runs wait is read from their wait reason, not stored twice. `node_slot_reservations`: node and space
   (primary key), slots, created and updated time and author. The node of a request is the space's, so a relocated space keeps
-  its place. If the row of a wait doesn't show that it is the fresh retry of decision 7, the same migration adds a marker to
-  `limit_waits`. Nothing is backfilled: requests start with the first refusal after the upgrade. The migration is
+  its place. The same migration adds two columns to `limit_waits`: a marker for the fresh retry of decision 7, whose row
+  didn't show it, and the time a lifted drain starts the wait's claim. Nothing is backfilled: requests start with the first refusal after the upgrade. The migration is
   forward-only, like all of them.
 - **What agents see.** The refusal keeps the code `rate_limited` and names its reason, `node_full`. Other spaces are only
   counted, never named, as today.
@@ -11348,7 +11356,7 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   - *The rule* (table test of the pure function): the sixteen examples of decision 6, then own limit, pause, budget, drain,
     lease and a control at its usage limit passed over, the tie on the space ID, and several moves.
   - *Properties* (random states, fixed seed): live runs, moves, holds and kept slots never exceed the capacity; every free slot
-    is dealt or open; none is open while a space that can launch waits; **none is kept for a reservation while a waiting space
+    is dealt or open; none is open while a space that can launch waits without a hold; **none is kept for a reservation while a waiting space
     with an unused reserved slot has no hold**; no space gets a hold from its own move's slot.
   - *Over time* (fake clock, 24 hours, runs of 60 minutes, capacity 10): B and C start with five runs each and ask every
     minute, A misses its first hold because it is away for 20 minutes. Each space gets about a third of the slots, and A its

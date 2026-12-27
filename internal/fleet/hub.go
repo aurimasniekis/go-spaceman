@@ -665,6 +665,7 @@ func (h *Hub) run(ctx context.Context, s *session, ip string) error {
 	svc.wakeWaitsOnNode(ctx, s.nodeID)
 	// The stale-run sweep's due time depends on which nodes are connected and since when (ADR-0074).
 	svc.wakeDeadlines()
+	svc.slotsChanged() // the hello may have changed the capacity
 	// The node learns which of its terminals are taken over before any command (it refuses run.input for them).
 	if s.minor >= proto.MinorTakeover {
 		if err := h.sendTakeovers(ctx, s); err != nil {
