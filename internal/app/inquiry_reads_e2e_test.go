@@ -167,8 +167,8 @@ func TestInquiryIsRunByCentral(t *testing.T) {
 	}
 	run := ""
 	eventually(t, "the program started", func() bool {
-		run = e.query("SELECT run_id FROM inquiries WHERE id = ?", in.ID)
-		return run != "" && e.run1(run).Observed == "running"
+		run = e.query("SELECT run_id FROM inquiries WHERE id = ?", in.ID) // which is there before the run is
+		return e.query("SELECT coalesce((SELECT observed FROM runs WHERE id = ?), '')", run) == "running"
 	})
 	cs := inquirySession(t, e.fleetEnv, run)
 	for _, c := range []mcp.CallToolParams{{Name: "inquiry_get"}, {Name: "inquiry_answer", Arguments: map[string]any{"answer": "It is a widget."}}} {

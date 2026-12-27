@@ -721,7 +721,11 @@ func TestInquiryBridgeTools(t *testing.T) {
 	}
 	socket := shortSocket(t)
 	var refusal atomic.Pointer[string]
+	var silent atomic.Bool
 	got := scriptedAgent(t, socket, func(int) *bridgeResponse {
+		if silent.Load() {
+			return nil
+		}
 		if said := refusal.Load(); said != nil {
 			return &bridgeResponse{Error: *said}
 		}
@@ -781,10 +785,10 @@ func TestInquiryBridgeTools(t *testing.T) {
 	if got := call("said"); got == "" || strings.Contains(got, "said") {
 		t.Errorf("an unknown tool: %s", got)
 	}
-	_ = os.Remove(socket) // the node's agent is away
-	hung, stop := context.WithTimeout(ctx, 100*time.Millisecond)
-	defer stop()
-	if res, err := cs.CallTool(hung, &mcp.CallToolParams{Name: "repo_list"}); err == nil && res.Content[0].(*mcp.TextContent).Text != proto.InquiryRefused {
-		t.Errorf("without the agent: %+v", res)
+	silent.Store(true) // the bridge's own error: the agent goes away before it answers
+	for _, tool := range proto.InquiryTools() {
+		if got := call(tool); got != proto.InquiryRefused {
+			t.Errorf("%s without an answer is told %q", tool, got)
+		}
 	}
 }
