@@ -153,7 +153,7 @@ func lfsEndpoint(remote string) string {
 	if !strings.HasPrefix(l, "http://") && !strings.HasPrefix(l, "https://") {
 		return remote
 	}
-	u := strings.TrimRight(remote, "/")
+	u := strings.TrimSuffix(remote, "/") // only one, as git-lfs does
 	if !strings.HasSuffix(u, ".git") {
 		u += ".git"
 	}
