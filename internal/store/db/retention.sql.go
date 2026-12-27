@@ -445,6 +445,87 @@ func (q *Queries) RetainableHumanActions(ctx context.Context, arg RetainableHuma
 	return items, nil
 }
 
+const retainableInquiryRecordings = `-- name: RetainableInquiryRecordings :many
+SELECT id, space_id FROM runs
+WHERE kind = 'inquiry' AND ended_at IS NOT NULL AND ended_at < ?1 AND recording_deleted_at IS NULL
+ORDER BY ended_at LIMIT ?2
+`
+
+type RetainableInquiryRecordingsParams struct {
+	Cutoff sql.NullInt64
+	Lim    int64
+}
+
+type RetainableInquiryRecordingsRow struct {
+	ID      string
+	SpaceID string
+}
+
+// Inquiry runs hold the text of their inquiry, so what central keeps of them goes after a fixed time, whatever the
+// space's periods are (ADR-0130). A recording is marked deleted also when none arrived, so that none is stored later.
+func (q *Queries) RetainableInquiryRecordings(ctx context.Context, arg RetainableInquiryRecordingsParams) ([]RetainableInquiryRecordingsRow, error) {
+	rows, err := q.db.QueryContext(ctx, retainableInquiryRecordings, arg.Cutoff, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []RetainableInquiryRecordingsRow{}
+	for rows.Next() {
+		var i RetainableInquiryRecordingsRow
+		if err := rows.Scan(&i.ID, &i.SpaceID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const retainableInquiryTranscripts = `-- name: RetainableInquiryTranscripts :many
+SELECT t.run_id, t.space_id FROM runs r JOIN run_transcripts t ON t.run_id = r.id
+WHERE r.kind = 'inquiry' AND r.ended_at IS NOT NULL AND r.ended_at < ?1 AND t.state <> 'deleted'
+ORDER BY r.ended_at LIMIT ?2
+`
+
+type RetainableInquiryTranscriptsParams struct {
+	Cutoff sql.NullInt64
+	Lim    int64
+}
+
+type RetainableInquiryTranscriptsRow struct {
+	RunID   string
+	SpaceID string
+}
+
+// A transcript that arrives later, from a node that was away, is found by a later pass.
+func (q *Queries) RetainableInquiryTranscripts(ctx context.Context, arg RetainableInquiryTranscriptsParams) ([]RetainableInquiryTranscriptsRow, error) {
+	rows, err := q.db.QueryContext(ctx, retainableInquiryTranscripts, arg.Cutoff, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []RetainableInquiryTranscriptsRow{}
+	for rows.Next() {
+		var i RetainableInquiryTranscriptsRow
+		if err := rows.Scan(&i.RunID, &i.SpaceID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const retainableRecordings = `-- name: RetainableRecordings :many
 SELECT id FROM runs
 WHERE space_id = ?1 AND ended_at IS NOT NULL AND ended_at < ?2 AND recording_deleted_at IS NULL

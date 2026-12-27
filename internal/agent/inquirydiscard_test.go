@@ -1,0 +1,111 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/aurimasniekis/go-spaceman/internal/ids"
+	"github.com/aurimasniekis/go-spaceman/internal/proto"
+)
+
+// left makes what an inquiry run leaves: the MCP log under its home, its transcript and its recording.
+func left(t *testing.T, a *Agent, runID string, age time.Duration) (folder, recording string) {
+	t.Helper()
+	folder, recording = a.inquiryRoot(runID), a.RecordingDir(runID)
+	for _, p := range []string{
+		filepath.Join(folder, "home", ".cache", "claude-cli-nodejs", "-work", "mcp-logs-spaceman", "1.jsonl"),
+		filepath.Join(folder, "config", "projects", "-work", "t.jsonl"),
+		filepath.Join(recording, "segment"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("the question"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := time.Now().Add(-age)
+	for _, root := range []string{folder, recording} {
+		var all []string
+		_ = filepath.WalkDir(root, func(p string, _ os.DirEntry, _ error) error { all = append(all, p); return nil })
+		for _, p := range all {
+			if err := os.Chtimes(p, at, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return folder, recording
+}
+
+func there(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+// journal records an inquiry run of the space in the given state.
+func journal(t *testing.T, a *Agent, runID, spaceID, state string) {
+	t.Helper()
+	r := runRow{RunID: runID, SpaceID: spaceID, Generation: 1, Kind: proto.KindInquiry, TerminalName: RunName(runID), InstanceID: ids.New(ids.Instance)}
+	if err := a.j.insertRun(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	r = getRun(t, a, runID)
+	r.State = state
+	if err := a.j.updateRun(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// SM-INQ-020: a node deletes what an inquiry run left after 30 days, without central: also the MCP logs, and also when
+// its journal no longer knows the run. A run that has not ended keeps everything.
+func TestSweepInquiries(t *testing.T) {
+	a := restartableAgent(t, t.TempDir())
+	old, young, live, forgotten := ids.New(ids.Run), ids.New(ids.Run), ids.New(ids.Run), ids.New(ids.Run)
+	for id, state := range map[string]string{old: proto.RunExited, young: proto.RunExited, live: proto.RunRunning} {
+		journal(t, a, id, ids.New(ids.Space), state)
+	}
+	day := 24 * time.Hour
+	want := map[string]bool{old: false, young: true, live: true, forgotten: false}
+	folders, recordings := map[string]string{}, map[string]string{}
+	for id := range want {
+		age := 31 * day
+		if id == young {
+			age = 29 * day
+		}
+		folders[id], recordings[id] = left(t, a, id, age)
+	}
+	a.sweepInquiries(context.Background())
+	for id, kept := range want {
+		if there(folders[id]) != kept {
+			t.Errorf("folder of %s: kept %v, want %v", id, !kept, kept)
+		}
+		// The journal's time of the old run is now, so its recording goes with its folder, not before.
+		if there(recordings[id]) != kept {
+			t.Errorf("recording of %s: kept %v, want %v", id, !kept, kept)
+		}
+	}
+}
+
+// SM-INQ-020: what a purged space's inquiries left goes at once, however new, and nothing else does.
+func TestInquiryDiscard(t *testing.T) {
+	a := restartableAgent(t, t.TempDir())
+	space, run, other := ids.New(ids.Space), ids.New(ids.Run), ids.New(ids.Run)
+	folder, recording := left(t, a, run, 0)
+	kept, _ := left(t, a, other, 0)
+	journal(t, a, other, ids.New(ids.Space), proto.RunExited)
+	journal(t, a, run, space, proto.RunRunning)
+	payload, _ := json.Marshal(proto.InquiryDiscardPayload{RunIDs: []string{run, other, "../escape"}})
+	c := proto.Command{CommandID: ids.New(ids.Command), Kind: proto.CmdInquiryDiscard, SpaceID: space, Generation: 1, IdempotencyKey: "inquiry-discard:" + run, Payload: payload}
+	a.command(context.Background(), c)
+	a.drain(10 * time.Second)
+	if there(folder) || there(recording) || !there(kept) {
+		t.Fatalf("folder %v, recording %v, another space's folder %v", there(folder), there(recording), there(kept))
+	}
+	if r := getRun(t, a, run); !ended(r.State) {
+		t.Errorf("the run is %s", r.State)
+	}
+}

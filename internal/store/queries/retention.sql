@@ -24,6 +24,19 @@ SELECT id FROM runs
 WHERE space_id = sqlc.arg(space_id) AND ended_at IS NOT NULL AND ended_at < sqlc.arg(cutoff) AND recording_deleted_at IS NULL
 ORDER BY ended_at LIMIT sqlc.arg(lim);
 
+-- Inquiry runs hold the text of their inquiry, so what central keeps of them goes after a fixed time, whatever the
+-- space's periods are (ADR-0130). A recording is marked deleted also when none arrived, so that none is stored later.
+-- name: RetainableInquiryRecordings :many
+SELECT id, space_id FROM runs
+WHERE kind = 'inquiry' AND ended_at IS NOT NULL AND ended_at < sqlc.arg(cutoff) AND recording_deleted_at IS NULL
+ORDER BY ended_at LIMIT sqlc.arg(lim);
+
+-- A transcript that arrives later, from a node that was away, is found by a later pass.
+-- name: RetainableInquiryTranscripts :many
+SELECT t.run_id, t.space_id FROM runs r JOIN run_transcripts t ON t.run_id = r.id
+WHERE r.kind = 'inquiry' AND r.ended_at IS NOT NULL AND r.ended_at < sqlc.arg(cutoff) AND t.state <> 'deleted'
+ORDER BY r.ended_at LIMIT sqlc.arg(lim);
+
 -- name: MarkRecordingDeleted :execrows
 UPDATE runs SET recording_deleted_at = ? WHERE id = ? AND recording_deleted_at IS NULL;
 

@@ -464,7 +464,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	// Role renames the journal holds open (deferred, failed, or interrupted by a stop) are tried again now that the
 	// journal knows which runs are still alive (ADR-0093).
 	a.goTrack(func() { a.retryRoleRenames(context.WithoutCancel(ctx), "") })
-	a.goTrack(func() { a.sweepInquirySources(context.WithoutCancel(ctx)) })
+	a.goTrack(func() {
+		a.sweepInquirySources(context.WithoutCancel(ctx))
+		a.sweepInquiries(context.WithoutCancel(ctx))
+	})
 	// Managed Claude Code: after the reconcile, so the journal's live and adoptable runs keep their versions.
 	var claudeWG sync.WaitGroup
 	defer claudeWG.Wait()

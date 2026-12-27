@@ -61,6 +61,8 @@ func setup(t *testing.T, max int64) (*Service, *store.Store) {
 			`INSERT INTO human_actions (id, space_id, type, title, requester_kind, rank, status, outcome, response_json, responded_by, created_at, created_by, updated_at)
 			 VALUES ('hum_1', 'spc_a', 'question', 'Which DB?', 'agent', 1, 'resolved', 'answered', '{"answer":"sqlite"}', 'usr_x', 1, 't', 2)`,
 			`INSERT INTO human_comments (id, action_id, body, author, created_at) VALUES ('hcm_1', 'hum_1', 'Why not?', 'usr_x', 3)`,
+			`INSERT INTO inquiries (id, space_id, user_id, key_hash, request_hash, question, context, correlation_id, answer, asked_level, level, state, expires_at, created_at, updated_at, finished_at)
+			 VALUES ('inq_1', 'spc_a', 'usr_x', zeroblob(32), zeroblob(32), 'outside-question', 'outside-context', 'outside-ref', 'outside-answer', 'documentation', 'documentation', 'answered', 1, 1, 2, 2)`,
 			`INSERT INTO messages (id, space_id, from_kind, to_kind, kind, subject, body, created_at) VALUES ('msg_1', 'spc_a', 'operator', 'control', 'message', 'Hi', 'Hello', 1)`,
 		} {
 			if _, err := tx.SQL.ExecContext(ctx, q); err != nil {
@@ -166,6 +168,15 @@ func TestExportArchive(t *testing.T) {
 	}
 	if c := lines(t, files["human_comments.jsonl"]); len(c) != 1 || c[0]["body"] != "Why not?" {
 		t.Fatalf("comments %v", c)
+	}
+	// SM-INQ-020: the export says who asked and how it ended, and holds none of the text, which would outlive the period.
+	if q := lines(t, files["inquiries.jsonl"]); len(q) != 1 || q[0]["id"] != "inq_1" || q[0]["state"] != "answered" || q[0]["user_id"] != "usr_x" {
+		t.Fatalf("inquiries %v", q)
+	}
+	for name, content := range files {
+		if bytes.Contains(content, []byte("outside-")) {
+			t.Fatalf("%s holds inquiry text", name)
+		}
 	}
 	var n int
 	if err := s.ReadDB().QueryRowContext(ctx, `SELECT count(*) FROM audit_events WHERE action = 'space.exported' AND target_id = 'spc_a'`).Scan(&n); err != nil || n != 1 {

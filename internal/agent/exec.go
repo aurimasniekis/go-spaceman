@@ -103,6 +103,10 @@ func (a *Agent) command(ctx context.Context, c proto.Command) {
 		a.handleRelocation(ctx, c, fresh)
 		return
 	}
+	if c.Kind == proto.CmdInquiryDiscard {
+		a.handleInquiryDiscard(ctx, c)
+		return
+	}
 	if c.Kind == proto.CmdMemoryRename {
 		// A role rename (ADR-0093): a repeat is answered from the journaled rename, not just acknowledged.
 		a.handleMemoryRename(ctx, c, fresh)
