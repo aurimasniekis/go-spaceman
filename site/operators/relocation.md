@@ -132,7 +132,8 @@ stateDiagram-v2
    A space can come back to a node while an earlier relocation's copy still waits there. The end of a retention deletes only
    the copy under `retained/`, never the space's own folder. A folder in place is moved or deleted only when the node's last lease of
    the space is from before the relocation and no other relocation has put anything there. So a space that came back is safe,
-   also when it is archived or already moving away again. The audit log says why a folder was kept.
+   also when it is archived or already moving away again. Asking again after it came back deletes only the copy under
+   `retained/`, also when the node's journal was restored from an older snapshot. The audit log says why a folder was kept.
 
 Use **Run precheck** in the dialog (or `precheck: true`) to see the inspection before deciding. A precheck changes
 nothing.

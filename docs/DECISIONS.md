@@ -1302,7 +1302,7 @@
   | `preparing_destination` | `retain`: prepares again from the same check and export; `delete`: checks first. The destination starts its own copy over | the destination stops its prepare, then discards its copy | same command | sent again; the destination starts its own copy over |
   | `finalizing` | one transaction; it blocks at the check when `delete` was not asked about everything | refused | runs again | does not involve a node |
   | `done`, source release | a release that failed (`unreachable`) can be asked for again, also when later relocations exist | not possible | same command | sent again until its outcome is reported |
-  | `done`, first release (`retain_source`, `delete_source`), the space came back to the source since | asked again: the node keeps the folder (`kept`) | not possible | same command | not sent again: withdrawn and recorded as `kept` |
+  | `done`, first release (`retain_source`, `delete_source`), the space came back to the source since | asked again: only the copy under `retained/` is touched, a missing one is done (`deleted`) | not possible | same command | not sent again: withdrawn and recorded as `kept` |
   | `done`, end of the retention (`delete_retained`), the space came back to the source since | asked again: only the copy under `retained/` is touched | not possible | same command | sent again: only that copy is touched, a missing one is done |
   | `cancelled` or `failed`, discard | recorded in the audit log; the copy stays and the next prepare puts it aside | – | same command; files left on central are swept at start | sent again until its outcome is reported |
 
@@ -1331,6 +1331,9 @@
     by hand.
   - Central also withdraws a release when a later relocation brought the space back to that node, instead of sending it again. If
     the node had done it and only the report was late, the report still counts.
+  - A release asked for again after such a return is `delete_retained`: it can't touch a folder in place. The node's proof
+    fails when its journal was restored from a snapshot taken before the space left (it then records the older generation),
+    so central, which knows that the space came back, does not ask for the folders in place at all.
   - The three actions are new names: agents before v0.1.34 can't prove anything and refuse them, so their source folder stays in
     place (`unreachable`) until it is released after an upgrade or the next prepare moves it aside. The alternative, sending them
     the old actions as long as the space was not back, was rejected: nothing on such a node checks it. A release that an older

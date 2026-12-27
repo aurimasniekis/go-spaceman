@@ -806,9 +806,14 @@ func (svc *Service) queueSourceDeleteTx(ctx context.Context, tx *store.Tx, r db.
 	if err != nil {
 		return err
 	}
-	// The copy that was moved aside is all there is to delete; the space's folder in place may be a newer one.
+	// The copy that was moved aside is all there is to delete once it exists or the space came back since: the folder in
+	// place may then be a newer one, and a node with a restored journal can't tell.
+	back, err := tx.Q.CountLaterReturns(ctx, r.ID)
+	if err != nil {
+		return err
+	}
 	action := proto.ReleaseDeleteSource
-	if r.SourceState == "retained" {
+	if r.SourceState == "retained" || back > 0 {
 		action = proto.ReleaseDeleteRetained
 	}
 	cmd, err := svc.queueRelocationCommand(ctx, tx, r.SourceNodeID, r.SpaceID, r.GenerationBefore, r.ID, proto.CmdRelocateRelease,
