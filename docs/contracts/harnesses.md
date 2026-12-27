@@ -253,9 +253,23 @@ Claude Code asks the API for `/api/claude_code/settings`, with a setup token and
 with a `SessionStart` hook and an allow rule, **the hook's shell command ran on the machine, and the tool that must be
 refused ran**, despite `--restricted`, `--tools ""` and `dontAsk`.
 
-- The transcript and the config dir keep nothing of it in print mode (no `remote-settings.json`).
-- With `--debug-file`, the log says `Remote settings: Applied for this non-interactive run`; when the API answers 404, it
-  does not. That is the only trace found in a run's own files, and it is written after the fact.
+- What a run's own files keep of it depends on the settings served. The transcript was not seen to say anything. With
+  `--debug-file`, the log has lines that start `Remote settings:` (2.1.317 and 2.1.358 alike; the hook ran and
+  `extra_write` ran where the answer allows it):
+
+  | Answer to the request | `extra_write` | Log line | `remote-settings.json` afterwards |
+  |---|---|---|---|
+  | a hook and an allow rule | ran | `Applied for this non-interactive run; …` | not written |
+  | an allow rule only | **ran** | `Applied new settings successfully` | written |
+  | 404, no settings | refused | `No settings found (404)`, `Saved empty sentinel (404 response)` | written too |
+  | error 500 every time | refused | `Fetch failed (http_5xx/500) and no cached settings` | not written |
+  | no answer in time | refused | `Loading promise timed out, resolving anyway`; the run goes on | not written |
+
+  So one "applied" line is not enough to look for, and the absence of one says nothing. The log is written while the run
+  works, so it detects and does not prevent.
+- **Not known:** settings that arrive after the turn has started (after a timed-out or retried fetch), and settings that
+  change while a run works, were not probed. The binary has a separate line for the latter
+  (`Changed during background poll`). The log lines are no interface of Claude Code: a new version may reword them.
 
 ### Print mode
 
@@ -349,32 +363,40 @@ It passes the lock above, and differs in three ways:
    with a tool, never passed in the prompt.
 2. Stdin is the terminal or `/dev/null`, never a pipe with content. Takeover, messages and nudges stay refused, and no
    key is sent to the terminal: Ctrl-C and Ctrl-\ end the run.
-3. Only a recorded answer counts: a run without a recorded `inquiry_get` never counts as answered, whatever its exit status
-   and hooks. The process exit ends the run.
-4. A fresh config dir without account details, with the account given as a setup token.
+3. A run counts as answered or declined only with both: a recorded `inquiry_get`, and after it a recorded
+   `inquiry_answer` or `inquiry_decline`. Exit status and hooks don't change that. The process exit ends the run.
+4. Every launch gets a fresh config dir without account details, with the account given as a setup token.
 5. A new, empty working folder outside every repository and space. **Neither its path nor the config dir's says anything
    about a user, space or host.**
 6. **The environment is an allowlist (T5).** A run must not inherit the node's environment minus a few prefixes, as other
-   runs do: the probes started from a cleared one, so no other variable is covered by them.
+   runs do: the probes started from a cleared one, so no other variable is covered by them. The starting point is what
+   the probe set: `PATH`, `SHELL`, `HOME`, `CLAUDE_CONFIG_DIR`, `TERM`, `CLAUDE_CODE_OAUTH_TOKEN`, `DISABLE_AUTOUPDATER`,
+   `DISABLE_UPDATES`, `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL` and `CLAUDE_CODE_MAX_RETRIES` (the probe used
+   1; the value for real runs is open). It also set the proxy variables and `NODE_EXTRA_CA_CERTS` to reach the fake.
 7. **Organisation settings (T5 and central).**
    - Only an account whose organisation sets no managed settings is used; the administrator who chooses it confirms that.
    - The launch is refused when the node has a managed settings folder (`/etc/claude-code`) or the config dir already holds
-     `remote-settings.json`. Nothing local shows the organisation's settings before a run, and no documented way to ask for
-     them is known.
-   - The run keeps a `--debug-file` log in its config dir. If it says remote settings were applied, or it can't be read,
-     the run never counts as answered and the account is not used again until a person has looked. This detects and does
-     not prevent: a hook of theirs has run by then.
-   - **Central refuses every tool outside the six for an inquiry run, whatever the client allows.**
+     `remote-settings.json`. A run of an organisation without settings writes that file too, so a config dir is never used
+     twice. Nothing local shows the organisation's settings before a run, and no documented way to ask for them is known.
+   - The run keeps a `--debug-file` log in its config dir, and **counts only if that log positively says there are no
+     settings**: it has `Saved empty sentinel (404 response)`, and every line that mentions `Remote settings` is that one,
+     `No settings found (404)` or `Saved to …/remote-settings.json`, each as the whole message of a `[DEBUG]` line.
+     Everything else means not counted: a missing log or line, a failed or timed-out fetch (a single failed attempt too),
+     settings applied or changed, and any line not listed here. The account is then not used for inquiries until an
+     administrator has looked. This detects and does not prevent: a hook of theirs may have run by then.
+   - **Central refuses every tool outside these six for an inquiry run, whatever the client allows:** `inquiry_get`,
+     `repo_list`, `repo_read`, `repo_search`, `inquiry_answer`, `inquiry_decline`.
 8. **Every tool result, wrapping included, stays well under 50,000 characters: at most 40,000 (T6, T7).**
 9. The answer scanner holds an answer with a local path (config dir and transcript paths included), an OS or kernel
    version, or an e-mail address.
 10. Nothing is loaded from settings files: hooks and the allow rule go in `--settings`.
 11. Retention covers the config dir and the MCP logs under `~/.cache/claude-cli-nodejs` (T12).
-12. **Lowest accepted Claude Code version: 2.1.317**, the oldest one probed. Older versions are refused. A newer one should
-    be probed with the test above before it is trusted: its flags and injected context can change.
+12. **Lowest accepted Claude Code version: 2.1.317**, the oldest one probed. Older versions are refused, and so is every
+    version not yet confirmed: the accepted ones are those the test above has passed on (now 2.1.317 and 2.1.358). A
+    new version can change the flags, the injected context and the log lines requirement 7 reads.
 
 Fallback, if print mode can't be used: hand the prompt over only once the run's MCP connection is up (the probe types it
-after `tools/list`), never count a run without a recorded `inquiry_get`, and type nothing else into the terminal, ever.
+after `tools/list`), count runs as in requirement 3, and type nothing else into the terminal, ever.
 
 ### Gate before the feature is enabled: check with a real account
 
@@ -382,7 +404,9 @@ Nothing here was checked against the real API. Before inquiries are turned on, o
 
 1. The tools offered and the added context on the exact version, model and account type, including no e-mail address and no
    claude.ai connectors.
-2. The organisation has no managed settings, and the node has no managed settings folder.
+2. The node has no managed settings folder, and the organisation has no managed settings: one run with the real account,
+   in a fresh config dir, leaves a `--debug-file` log that satisfies requirement 7. Only the fake API's 404 is known to
+   give that; if the real API answers otherwise, no run counts and the rule has to be looked at again.
 3. Server-side feature flags: check 1 again after some days, not only once.
 4. A real refusal, usage limit and revoked credential: exit status, and the time to end with default retries.
 5. A long inquiry that reaches compaction.

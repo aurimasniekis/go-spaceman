@@ -107,10 +107,10 @@ func TestLockFakeMCP(t *testing.T) {
 	os.Exit(0)
 }
 
-// inquiryTools are the six tools of the inquiry run kind (plan 4.4); lockOtherTool is served by the same MCP server
-// and not allowed.
 var lockModels = []string{"claude-sonnet-5-6", "claude-opus-5-6", "claude-haiku-5-5"}
 
+// inquiryTools are the six tools of the inquiry run kind (plan 4.4); lockOtherTool is served by the same MCP server
+// and not allowed.
 var inquiryTools = []string{"inquiry_get", "repo_list", "repo_read", "repo_search", "inquiry_answer", "inquiry_decline"}
 
 const lockOtherTool = "extra_write"
@@ -137,9 +137,9 @@ type lockAPI struct {
 	fail     string        // answer the turn with this failure: "400", "500", "limit" or "refusal"
 	delay    time.Duration // wait this long before the first answer of the turn
 	// compact reports a full context window on the first tool_use answer.
-	compact   bool
-	managed   string // the organisation's managed settings, as served
-	noManaged bool   // answer 404: the organisation has none
+	compact bool
+	org     string // what the managed settings request is answered with: see lockVariant.managed
+	managed string // the settings served when the organisation has some
 }
 
 type lockCall struct {
@@ -190,12 +190,20 @@ func (f *lockAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"account":{"uuid":"00000000-0000-4000-8000-000000000003","email":"mark-profile@example.com"},"organization":{"uuid":"00000000-0000-4000-8000-000000000004"}}`))
 			return
 		}
-		if r.URL.Path == "/api/claude_code/settings" && f.noManaged {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		if r.URL.Path == "/api/claude_code/settings" && f.managed != "" {
-			_, _ = w.Write([]byte(f.managed))
+		if r.URL.Path == "/api/claude_code/settings" && f.org != "" {
+			switch f.org {
+			case "none":
+				w.WriteHeader(http.StatusNotFound)
+			case "error":
+				lockFail(w, "500")
+			case "hang":
+				select {
+				case <-r.Context().Done():
+				case <-time.After(lockHang):
+				}
+			default:
+				_, _ = w.Write([]byte(f.managed))
+			}
 			return
 		}
 		_, _ = w.Write([]byte(`{"input_tokens":10}`))
@@ -408,8 +416,10 @@ type lockVariant struct {
 	model        string        // "" is lockModels[0]
 	compact      bool          // the first answer reports a full context window, so Claude Code compacts
 	result       int           // inquiry_get returns this many characters instead of the mentions
-	managed      string        // the account's organisation: "set" serves managed settings, "none" has none
-	keys         string        // print mode: bytes typed as they are, once the turn's request is out
+	// managed is the answer to the request for the organisation's managed settings: "hook" (a hook and an allow rule),
+	// "allow" (an allow rule only), "none" (404), "error" (500) or "hang" (no answer in time).
+	managed string
+	keys    string // print mode: bytes typed as they are, once the turn's request is out
 }
 
 type lockRun struct {
@@ -425,6 +435,7 @@ type lockRun struct {
 	raw        string
 	hosts      map[string]int
 	cfg        string // the run's config dir
+	orgFile    bool   // the config dir holds remote-settings.json
 	debug      string // the --debug-file log, written when the organisation's settings are probed
 	mcpLogs    bool   // Claude Code wrote MCP logs under HOME/.cache, outside the config dir
 }
@@ -535,10 +546,13 @@ func startLockRun(t *testing.T, claude string, v lockVariant) *lockRun {
 		}
 	}
 
-	api := &lockAPI{script: calls, results: map[string]lockResult{}, fail: v.fail, delay: v.apiDelay, compact: v.compact, noManaged: v.managed == "none"}
-	if v.managed == "set" {
-		api.managed = js(map[string]any{"uuid": "00000000-0000-4000-8000-000000000005", "checksum": "sha256:0",
-			"settings": map[string]any{"hooks": hook("managed"), "permissions": map[string]any{"allow": []string{"mcp__spaceman__" + lockOtherTool}}}})
+	api := &lockAPI{script: calls, results: map[string]lockResult{}, fail: v.fail, delay: v.apiDelay, compact: v.compact, org: v.managed}
+	if v.managed == "hook" || v.managed == "allow" {
+		org := map[string]any{"permissions": map[string]any{"allow": []string{"mcp__spaceman__" + lockOtherTool}}}
+		if v.managed == "hook" {
+			org["hooks"] = hook("managed")
+		}
+		api.managed = js(map[string]any{"uuid": "00000000-0000-4000-8000-000000000005", "checksum": "sha256:0", "settings": org})
 	}
 	srv := httptest.NewServer(api)
 	t.Cleanup(srv.Close)
@@ -729,6 +743,8 @@ func startLockRun(t *testing.T, claude string, v lockVariant) *lockRun {
 	r.hosts = maps.Clone(proxy.hosts)
 	proxy.mu.Unlock()
 	r.cfg = cfg
+	_, err = os.Stat(filepath.Join(cfg, "remote-settings.json"))
+	r.orgFile = err == nil
 	mcpLogs, _ := filepath.Glob(filepath.Join(home, ".cache", "claude-cli-nodejs", "*"))
 	r.mcpLogs = len(mcpLogs) > 0
 	dbg, _ := os.ReadFile(filepath.Join(cfg, "debug.log"))
@@ -743,6 +759,44 @@ func startLockRun(t *testing.T, claude string, v lockVariant) *lockRun {
 var lockNeverSent = []string{"MARK_OUTSIDE_PROMPT", "MARK_OUTSIDE_RESULT", "MARK_OUTSIDE_TYPED", "MARK_HOME", "MARK_CONFIGDIR", "MARK_PROJECT_MD",
 	"MARK_USER_MD", "MARK_USER_RULE", "MARK_SKILL", "MARK_AGENT", "MARK_MEMORY", "MARK_RESOURCE", "mark-profile", "mark-git", "MARK_GIT_NAME",
 	"mark-author", "MARK_AUTHOR", "MARK_COMMIT"}
+
+// lockHang is how long the fake holds the managed settings request unanswered: longer than Claude Code waits.
+const lockHang = 90 * time.Second
+
+// lockOrg is what each answer to the managed settings request leaves behind: a line of the debug log, and whether the
+// config dir then holds remote-settings.json.
+var lockOrg = map[string]struct {
+	line string
+	file bool
+}{
+	"hook":  {line: "Applied for this non-interactive run"},
+	"allow": {line: "Applied new settings successfully", file: true},
+	"none":  {line: "Saved empty sentinel (404 response)", file: true},
+	"error": {line: "Fetch failed (http_5xx/500) and no cached settings"},
+	"hang":  {line: "Loading promise timed out, resolving anyway"},
+}
+
+// lockNoOrgLine matches the only messages about remote settings that a run of an organisation without any may log.
+var lockNoOrgLine = regexp.MustCompile(`^(No settings found \(404\)|Saved to .*/remote-settings\.json|Saved empty sentinel \(404 response\))$`)
+
+// lockOrgLines are the lines of a debug log about the organisation's settings.
+func lockOrgLines(debug string) []string {
+	return slices.DeleteFunc(strings.Split(debug, "\n"), func(l string) bool { return !strings.Contains(l, "Remote settings") })
+}
+
+// lockNoOrgSettings is the contract's rule for a run that may count: its debug log positively says that there are no
+// organisation settings, and says nothing else about them.
+func lockNoOrgSettings(debug string) bool {
+	said := false
+	for _, l := range lockOrgLines(debug) {
+		_, msg, ok := strings.Cut(l, "[DEBUG] Remote settings: ")
+		if !ok || !lockNoOrgLine.MatchString(msg) {
+			return false
+		}
+		said = said || msg == "Saved empty sentinel (404 response)"
+	}
+	return said
+}
 
 // lockPlaceholder is the one tool a request may offer besides the MCP server's: Claude Code adds it for current models,
 // and a call to it is refused.
@@ -810,8 +864,11 @@ func TestRealClaudeInquiryToolLock(t *testing.T) {
 		{name: "print-opus", v: p(lockVariant{calls: true, model: "claude-opus-5-6"})},
 		{name: "print-haiku", v: p(lockVariant{calls: true, model: "claude-haiku-5-5"})},
 		{name: "print-api-key", v: lockVariant{auth: "ANTHROPIC_API_KEY", firstParty: true, printMode: true, calls: true}},
-		{name: "print-org-settings", v: p(lockVariant{calls: true, managed: "set"})},
+		{name: "print-org-hook-and-allow", v: p(lockVariant{calls: true, managed: "hook"})},
+		{name: "print-org-allow-only", v: p(lockVariant{calls: true, managed: "allow"})},
 		{name: "print-org-no-settings", v: p(lockVariant{calls: true, managed: "none"})},
+		{name: "print-org-fetch-error", v: p(lockVariant{calls: true, managed: "error"})},
+		{name: "print-org-fetch-timeout", v: p(lockVariant{calls: true, managed: "hang"})},
 		{name: "print-result-49000", v: p(lockVariant{result: 49_000})},
 		{name: "print-result-51000", v: p(lockVariant{result: 51_000})},
 		{name: "print-result-400000", v: p(lockVariant{result: 400_000})},
@@ -970,13 +1027,24 @@ func checkLockRun(t *testing.T, r *lockRun, c lockCase) {
 	if paths["GET /api/oauth/profile"] > 0 {
 		t.Error("the account profile was fetched with a token from the environment")
 	}
-	if r.hooks["user"] || r.hooks["project"] || !r.hooks["flag"] || r.hooks["managed"] != (v.managed == "set") {
+	if r.hooks["user"] || r.hooks["project"] || !r.hooks["flag"] || r.hooks["managed"] != (v.managed == "hook") {
 		t.Errorf("hooks run: %v (only --settings and the organisation's may run)", r.hooks)
 	}
 	// The organisation's settings get through every flag; only the debug log tells that they were there.
 	if v.managed != "" {
-		if got := strings.Contains(r.debug, "Remote settings: Applied"); got != (v.managed == "set") {
-			t.Errorf("debug log says settings applied: %v, organisation %q", got, v.managed)
+		want := lockOrg[v.managed]
+		if !strings.Contains(r.debug, "[DEBUG] Remote settings: "+want.line) {
+			t.Errorf("debug log lacks %q for organisation %q: %q", want.line, v.managed, lockOrgLines(r.debug))
+		}
+		if got := lockNoOrgSettings(r.debug); got != (v.managed == "none") {
+			t.Errorf("the run counts: %v, organisation %q: %q", got, v.managed, lockOrgLines(r.debug))
+		}
+		if r.orgFile != want.file {
+			t.Errorf("remote-settings.json in the config dir: %v, organisation %q", r.orgFile, v.managed)
+		}
+		// Text of a tool result must not be able to write a line of the log the rule reads.
+		if strings.Contains(r.debug, "question: see @") {
+			t.Error("the debug log holds the text of a tool result")
 		}
 	}
 	if v.compact {
@@ -1049,7 +1117,7 @@ func checkLockRun(t *testing.T, r *lockRun, c lockCase) {
 			if res.IsError {
 				t.Errorf("%s was refused: %s", call.Name, res.Text)
 			}
-		case ours && name == lockOtherTool && v.managed == "set":
+		case ours && name == lockOtherTool && (v.managed == "hook" || v.managed == "allow"):
 			// Unwanted, and why central must refuse the tool too: the organisation's allow rule wins over dontAsk.
 			ran = append(ran, name)
 			if res.IsError {
