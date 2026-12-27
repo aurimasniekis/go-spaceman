@@ -165,6 +165,9 @@ Central doesn't know what happened after the backup was taken: a space may have 
   backup was taken. Push or copy what you need from the folder there before you resume the space. A relocation to that node
   doesn't use the folder: it puts it aside under `retained/`. Central knows this from what the nodes report when they connect,
   so not while that node is offline or has an agent before v0.1.34.
+- **After a second restore of the same backup** the page names no node for work done between the two restores: the second
+  restore can't know of the first, so it takes that work for work granted after itself. Nothing is deleted. Look for it on the
+  nodes the space moved to after the first restore.
 - **For a relocation that was started before the restore and is finished**, a release asks only for the copy under `retained/`. A
   folder that was never moved aside stays and is reported as `kept`: look into it on the node, because it may hold newer work,
   before you delete anything. Then **Ask the node again** clears the entry.

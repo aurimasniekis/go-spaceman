@@ -51,6 +51,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   longer block. A worktree folder with files but no `.git` file is said to be that, by the launch and by the removal. What
   a KB proposal check left behind when the node agent stopped during it is removed at the next start. Upgrade the node
   agent.
+- **Documented: restoring the same backup twice.** The hint about newer work on another node stays empty for work done
+  between the two restores (operator page on relocation).
 
 ### Added
 
