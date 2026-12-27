@@ -25,6 +25,8 @@ async function check(page: Page, what: string) {
 
 test('GitLab webhooks: set up a source, receive an event, subscribe, replace the secret', async ({ page }) => {
   test.setTimeout(180_000)
+  // A wrong locator must fail in seconds, not at the end of the test's own limit.
+  page.setDefaultTimeout(15_000)
   const base = env('SM_URL')
   const asRoot = new Api(page.request, base, readFileSync(env('SM_ROOT_TOKEN_FILE'), 'utf8').trim())
   const password = 'gitlab webhooks journey password'
@@ -40,8 +42,8 @@ test('GitLab webhooks: set up a source, receive an event, subscribe, replace the
   await page.getByRole('button', { name: 'Create source' }).click()
   const reveal = page.getByRole('dialog', { name: 'Source created' })
   await expect(reveal).toContainText('This secret is shown only once')
-  const secret = (await reveal.locator('code', { hasText: /^whsec_/ }).textContent())!
-  await reveal.getByRole('switch', { name: 'I have copied the secret' }).check({ force: true })
+  const secret = (await reveal.locator('pre', { hasText: /^whsec_/ }).textContent())!
+  await reveal.getByRole('switch', { name: 'I have copied the secret' }).click()
   await reveal.getByRole('button', { name: 'Done' }).click()
 
   await expect(page).toHaveURL(/\/events\/webhooks\//)
@@ -95,14 +97,14 @@ test('GitLab webhooks: set up a source, receive an event, subscribe, replace the
   const rotate = page.getByRole('dialog', { name: /Replace the secret/ })
   await rotate.getByRole('button', { name: 'Replace secret' }).click()
   const fresh = page.getByRole('dialog', { name: 'New secret' })
-  const next = (await fresh.locator('code', { hasText: /^whsec_/ }).textContent())!
+  const next = (await fresh.locator('pre', { hasText: /^whsec_/ }).textContent())!
   expect(next).not.toBe(secret)
-  await fresh.getByRole('switch', { name: 'I have copied the secret' }).check({ force: true })
+  await fresh.getByRole('switch', { name: 'I have copied the secret' }).click()
   await fresh.getByRole('button', { name: 'Done' }).click()
   await expect(page.locator('body')).not.toContainText(next)
   await expect(page.getByText(/The old secret is accepted until/)).toBeVisible()
 
-  await page.getByRole('switch', { name: 'Enabled' }).click({ force: true })
+  await page.getByRole('switch', { name: 'Enabled' }).click()
   await expect(page.getByText('disabled', { exact: true })).toBeVisible()
   expect((await send('e2e-3', next)).status()).toBe(404)
 })

@@ -1,4 +1,4 @@
-import { Alert, Badge, Button, Card, Group, Modal, NumberInput, Select, SimpleGrid, Spoiler, Stack, Switch, Table, Text, TextInput, Title } from '@mantine/core'
+import { Alert, Badge, Button, Card, Group, Modal, NumberInput, Select, SimpleGrid, Stack, Switch, Table, Text, TextInput, Title } from '@mantine/core'
 import { useForm } from '@tanstack/react-form'
 import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
@@ -53,6 +53,7 @@ function Loaded({ source: s }: { source: WebhookSource }) {
   const spaces = useSpaces()
   const requests = useWebhookRequests(s.id)
   const [unmatched, setUnmatched] = useState(false)
+  const [steps, setSteps] = useState(false)
   const deliveries = useWebhookDeliveries(s.id, unmatched)
   const [dialog, setDialog] = useState<'edit' | 'rotate' | 'mode' | 'delete' | 'drop' | null>(null)
   const [reveal, setReveal] = useState<WebhookSecretOut | null>(null)
@@ -119,13 +120,16 @@ function Loaded({ source: s }: { source: WebhookSource }) {
 
       <Section title="Set up in GitLab">
         <Card>
-          {/* Folded once events arrive; it stays at hand for another webhook. */}
-          <Spoiler key={s.last_event_at ? 'done' : 'open'} maxHeight={s.last_event_at ? 0 : 2000} showLabel="Show the steps" hideLabel="Hide the steps">
-            <Stack gap="sm">
-              <Text size="sm" c="dimmed">{TRUST_BOUNDARY}</Text>
-              <SetupSteps url={s.url} hookId={s.hook_id} authMode={s.auth_mode} />
-            </Stack>
-          </Spoiler>
+          <Stack gap="sm" align="flex-start">
+            {/* Folded once events arrive (nothing hidden stays focusable); it stays at hand for another webhook. */}
+            {s.last_event_at && <Button variant="default" size="xs" aria-expanded={steps} onClick={() => setSteps(!steps)}>{steps ? 'Hide the steps' : 'Show the steps'}</Button>}
+            {(!s.last_event_at || steps) && (
+              <>
+                <Text size="sm" c="dimmed">{TRUST_BOUNDARY}</Text>
+                <SetupSteps url={s.url} hookId={s.hook_id} authMode={s.auth_mode} />
+              </>
+            )}
+          </Stack>
         </Card>
       </Section>
 
