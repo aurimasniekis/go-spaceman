@@ -214,6 +214,8 @@ type Agent struct {
 	renameMu sync.Mutex
 	// reloc tracks relocation steps and transfers (ADR-0037).
 	reloc relocState
+	// guardEnds are the lease guard ends already logged (noteGuardEnd), guarded by mu.
+	guardEnds map[string]bool
 	// guardLocks serialize each space's lease guard between launches and retirement (ADR-0043), by space ID.
 	guardLocks map[string]*sync.Mutex
 	// repoLocks serialize each space's repository syncs and clones (ADR-0044), by space ID.
@@ -396,7 +398,7 @@ func New(j *Journal, o Options) *Agent {
 		o.HTTPClient = http.DefaultClient
 	}
 	a := &Agent{o: o, j: j, log: obs.Component(o.Log, "agent"), leases: map[string]leaseRow{}, heartbeat: 10 * time.Second,
-		recorders: map[string]*recorder{}, wake: make(chan struct{}, 1), guardLocks: map[string]*sync.Mutex{}, runLocks: map[string]*refMutex{}, removing: map[string]bool{}, launching: map[string]int{}, takeovers: map[string]*takeover{}}
+		recorders: map[string]*recorder{}, wake: make(chan struct{}, 1), guardLocks: map[string]*sync.Mutex{}, guardEnds: map[string]bool{}, runLocks: map[string]*refMutex{}, removing: map[string]bool{}, launching: map[string]int{}, takeovers: map[string]*takeover{}}
 	a.mem = newMemManager(a)
 	return a
 }

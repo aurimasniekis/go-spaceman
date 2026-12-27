@@ -238,6 +238,15 @@ func mergeInto(dst, patch map[string]any) {
 	}
 }
 
+// noteAndEnd leaves the guard's note (guardNote) and returns why it ends. A note that can't be written does not keep the
+// runs alive: the guard ends all the same.
+func noteAndEnd(leaseFile, why string, at time.Time) error {
+	if err := writeJSONFile(guardNoteFile(leaseFile), guardNote{Why: why, At: at}); err != nil {
+		return fmt.Errorf("lease guard: %s; ending the space's runs (not noted: %w)", why, err)
+	}
+	return fmt.Errorf("lease guard: %s; ending the space's runs", why)
+}
+
 // LeaseGuard is `spaceman-agent lease-guard --lease-file F`: it runs as the parent terminal of a space's runs and
 // exits once the lease file's valid_until has passed or the file is missing or invalid; herdr-core then ends every
 // run terminal parented to it (S-2, ADR-0017). It depends only on the local clock and the file, so it holds the bound
@@ -249,10 +258,13 @@ func LeaseGuard(ctx context.Context, leaseFile string, now func() time.Time) err
 		var lf LeaseFile
 		b, err := os.ReadFile(leaseFile) //nolint:gosec // agent-owned path
 		if err != nil || json.Unmarshal(b, &lf) != nil || lf.ValidUntil.IsZero() {
-			return fmt.Errorf("lease guard: lease file unreadable; ending the space's runs")
+			return noteAndEnd(leaseFile, "lease file unreadable", now())
 		}
 		if !now().Before(lf.ValidUntil) {
-			return fmt.Errorf("lease guard: lease expired at %s; ending the space's runs", lf.ValidUntil.Format(time.RFC3339))
+			if lf.Revoked {
+				return errors.New("lease guard: lease revoked; ending the space's runs")
+			}
+			return noteAndEnd(leaseFile, "lease expired at "+lf.ValidUntil.Format(time.RFC3339), now())
 		}
 		select {
 		case <-ctx.Done():

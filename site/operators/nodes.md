@@ -142,6 +142,10 @@ renewed in time, the guard exits and herdr-core ends the space's runs, with no a
 the space has runs on the node: it is started before the space's first run and ended with its last one, so an idle
 space keeps no process on the node.
 
+The guard also ends the runs when the agent is alive but was stalled long enough (a machine out of memory, say) for the
+lease file to go stale. The agent then logs `the space's lease guard ended its runs` with the space and why, and each
+run shows the end reason `lease_expired` with the same explanation, which control's message about it carries too.
+
 This was verified on macOS against herdr-core 0.1.16 by killing the agent with `SIGKILL` (`test/real`). It depends on the
 herdr-core core itself staying alive, a node operator can defeat it, and it cannot stop processes an agent started
 outside herdr-core. See [known limitations](/reference/limitations).

@@ -64,6 +64,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   crashed without recording a node's disconnect, its runs kept their last state until the stale-run sweep ended them, and
   for good where it can't. They are now marked unknown when the node has not connected within
   `nodes.offline_event_grace` of central's start, as after a disconnect. Upgrade central.
+- **Runs ended by a space's lease guard say so.** When a node stalls and the space's lease runs out, its lease guard ends
+  the runs while the node agent lives on; they showed as "exited" with no explanation and the node logged nothing. The
+  agent now logs a warning with the space and the guard's reason, and each run has the end reason `lease_expired` and an
+  error saying why, which control's message carries. Upgrade the node agents; no protocol change.
 - **Stopping or restarting the runner host's unit reaches a herdr-core that runs outside it.** systemd could send the
   unit's SIGTERM to the runner host's own `hc server stop` as well, so a core started by hand, and its programs, stayed
   running. The runner host now runs the command again. Upgrade `spaceman-agent` on the node; the unit files are

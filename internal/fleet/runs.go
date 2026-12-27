@@ -145,7 +145,7 @@ func (r *Run) Interrupted() bool {
 		return true
 	}
 	switch r.EndReason {
-	case "holder_lost", "server_stop", "host_shutdown", "killed", "stopped", "lease_expired", EndStoppedByRestart, nodeStoppedBeforeStart,
+	case "holder_lost", "server_stop", "host_shutdown", "killed", "stopped", EndLeaseExpired, EndStoppedByRestart, nodeStoppedBeforeStart,
 		EndUsageLimit, EndPlannedRestart, EndStaleNotOnNode, EndStaleLeaseLost, relocatedSourceUnavailable:
 		return true
 	}
@@ -1535,6 +1535,10 @@ func (svc *Service) runEvent(ctx context.Context, tx *store.Tx, r db.Run, p outb
 
 func ended(s string) bool { return s == proto.RunExited || s == proto.RunFailed || s == proto.RunLost }
 
+// EndLeaseExpired is the node's end reason for a run its space's lease guard ended (SM-NODE-007): the node had not
+// renewed the lease. Its error says why the guard did.
+const EndLeaseExpired = "lease_expired"
+
 // nodeStoppedBeforeStart is the node's end reason for a run stopped before its program started: it exits without ever
 // having run.
 const nodeStoppedBeforeStart = "stopped before start"
@@ -1567,7 +1571,7 @@ func startResult(rep proto.RunReport) metrics.RunStartResult {
 
 func endReason(rep proto.RunReport) string {
 	switch rep.Reason {
-	case "exited", "killed", "lease_expired", "stopped", EndUsageLimit:
+	case "exited", "killed", EndLeaseExpired, "stopped", EndUsageLimit:
 		return rep.Reason
 	case "holder_lost", "server_stop", "host_shutdown":
 		return "lost"

@@ -289,7 +289,11 @@ func (sv *Supervisor) recover(ctx context.Context, r *fleet.Run) {
 		}
 		return
 	}
-	sv.relaunch(ctx, r, c, crashRestartReason)
+	why := crashRestartReason
+	if r.EndReason == fleet.EndLeaseExpired {
+		why = leaseRestartReason
+	}
+	sv.relaunch(ctx, r, c, why)
 }
 
 // restartStalled starts control again after the watchdog stopped it (ADR-0099), the way recovery does. The restart
