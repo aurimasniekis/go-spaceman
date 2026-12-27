@@ -10792,6 +10792,11 @@ export interface components {
             name: string;
             /** @description Whether the reservation counts now: the space is active and on this node */
             reservation_counts: boolean;
+            /**
+             * @description What other spaces' reservations keep from this waiting space: the slots free now, or all slots until a reservation changes
+             * @enum {string}
+             */
+            reserved_for_others?: "free" | "all";
             /** Format: int64 */
             reserved_slots: number;
             slug: string;
@@ -10876,6 +10881,11 @@ export interface components {
              * @description Slots reserved for this space on its node
              */
             reserved: number;
+            /**
+             * @description What other spaces' reservations keep from this waiting space: the slots free now, or all slots until a reservation changes
+             * @enum {string}
+             */
+            reserved_for_others?: "free" | "all";
             /**
              * Format: int64
              * @description Waiting spaces that go before this one

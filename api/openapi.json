@@ -12758,6 +12758,14 @@
             "description": "Whether the reservation counts now: the space is active and on this node",
             "type": "boolean"
           },
+          "reserved_for_others": {
+            "description": "What other spaces' reservations keep from this waiting space: the slots free now, or all slots until a reservation changes",
+            "enum": [
+              "free",
+              "all"
+            ],
+            "type": "string"
+          },
           "reserved_slots": {
             "format": "int64",
             "type": "integer"
@@ -12910,6 +12918,14 @@
             "description": "Slots reserved for this space on its node",
             "format": "int64",
             "type": "integer"
+          },
+          "reserved_for_others": {
+            "description": "What other spaces' reservations keep from this waiting space: the slots free now, or all slots until a reservation changes",
+            "enum": [
+              "free",
+              "all"
+            ],
+            "type": "string"
           },
           "spaces_ahead": {
             "description": "Waiting spaces that go before this one",

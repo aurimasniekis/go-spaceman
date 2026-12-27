@@ -144,6 +144,8 @@ type nodeSlots struct {
 	// parked are the waits of the parked runs that wait for a slot, per space, the longest wait first.
 	parked  map[string][]string
 	changed int
+	// seen is who fits, per space, as a view has found it; a view changes nothing, so it is read once.
+	seen map[string]bool
 }
 
 // slotCaller is the launch that asks for a slot. The zero value is the job.
@@ -373,7 +375,7 @@ func (n *nodeSlots) plan(ctx context.Context, caller string, waiting bool) (slot
 		if known {
 			return ok, nil
 		}
-		ok, err := n.fits(ctx, n.request(space))
+		ok, err := n.canFit(ctx, n.request(space))
 		fits[space] = ok
 		return ok, err
 	}
@@ -441,6 +443,26 @@ func (n *nodeSlots) fits(ctx context.Context, r *db.ListNodeSlotRequestsRow) (bo
 		return true, nil
 	}
 	return n.controlCanUse(ctx, r)
+}
+
+// canFit is fits, remembered by a view: each waiting space's place reads who else fits.
+func (n *nodeSlots) canFit(ctx context.Context, r *db.ListNodeSlotRequestsRow) (bool, error) {
+	if n.tx != nil {
+		return n.fits(ctx, r)
+	}
+	ok, known := n.seen[r.SpaceID]
+	if known {
+		return ok, nil
+	}
+	ok, err := n.fits(ctx, r)
+	if err != nil {
+		return false, err
+	}
+	if n.seen == nil {
+		n.seen = map[string]bool{}
+	}
+	n.seen[r.SpaceID] = ok
+	return ok, nil
 }
 
 // controlCanUse reports whether the space's control waits for a slot and would react to a message: while it is parked
@@ -620,18 +642,30 @@ func (n *nodeSlots) takeSlot(ctx context.Context, c slotCaller) error {
 	if err != nil {
 		return err
 	}
-	before := fmt.Sprintf("%d spaces go before", ahead)
+	kept := n.keptFrom(c.space, d.Kept)
+	if c.waitID != "" {
+		return fleet.KeepOnRefusal(refusal("SpaceMan resumes the parked run when a slot is held for it; " + turn(ahead, kept, "it")))
+	}
+	return fleet.KeepOnRefusal(refusal(fmt.Sprintf("Your request is recorded since %s; %s. Don't ask again and don't wait in a loop: go on with "+
+		"other work or end your turn, and SpaceMan messages you when a slot is held for you", slotTime(since), turn(ahead, kept, "you"))))
+}
+
+// turn says who goes before the refused (whom: "you" or "it"), and what reservations keep from it (keptFrom).
+func turn(ahead int64, kept, whom string) string {
+	before := fmt.Sprintf("%d spaces go before %s", ahead, whom)
 	switch ahead {
 	case 0:
-		before = "no space goes before"
+		before = "no space goes before " + whom
 	case 1:
-		before = "1 space goes before"
+		before = "1 space goes before " + whom
 	}
-	if c.waitID != "" {
-		return fleet.KeepOnRefusal(refusal("SpaceMan resumes the parked run when a slot is held for it; " + before + " it"))
+	switch {
+	case kept == keptAll:
+		return "all of the node's slots are reserved for other spaces, so none is held for " + whom + " until a reservation changes"
+	case kept == keptFree && ahead == 0:
+		return "the free slots are reserved for other spaces, and " + before
 	}
-	return fleet.KeepOnRefusal(refusal(fmt.Sprintf("Your request is recorded since %s; %s you. Don't ask again and don't wait in a loop: go on with "+
-		"other work or end your turn, and SpaceMan messages you when a slot is held for you", slotTime(since), before)))
+	return before
 }
 
 // overBudget takes the open hold of a space back whose launch its budget refuses, so that the hold doesn't run out as a

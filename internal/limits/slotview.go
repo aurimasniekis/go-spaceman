@@ -46,6 +46,8 @@ type NodeSlotSpace struct {
 	WaitingSince *time.Time `json:"waiting_since,omitempty"`
 	SpacesAhead  *int64     `json:"spaces_ahead,omitempty" doc:"Waiting spaces that go before this one"`
 	HoldUntil    *time.Time `json:"hold_until,omitempty" doc:"A slot is held for the space until then"`
+	// ReservedForOthers is set for a waiting space only.
+	ReservedForOthers string `json:"reserved_for_others,omitempty" enum:"free,all" doc:"What other spaces' reservations keep from this waiting space: the slots free now, or all slots until a reservation changes"`
 }
 
 // SpaceSlots is what a space sees of its node's worker slots: its own part, and only a count of the others.
@@ -55,6 +57,40 @@ type SpaceSlots struct {
 	WaitingSince *time.Time `json:"waiting_since,omitempty"`
 	SpacesAhead  *int64     `json:"spaces_ahead,omitempty" doc:"Waiting spaces that go before this one"`
 	HoldUntil    *time.Time `json:"hold_until,omitempty"`
+	// ReservedForOthers is set for a waiting space only.
+	ReservedForOthers string `json:"reserved_for_others,omitempty" enum:"free,all" doc:"What other spaces' reservations keep from this waiting space: the slots free now, or all slots until a reservation changes"`
+}
+
+// The values of ReservedForOthers.
+const (
+	keptFree = "free"
+	keptAll  = "all"
+)
+
+// keptFrom says what the reservations of other spaces keep from space, which has no slot held: all of the node's slots,
+// the ones free now (kept is the deal's Kept), or nothing ("").
+func (n *nodeSlots) keptFrom(space string, kept map[string]int) string {
+	used, others := n.moving(space), 0
+	for _, r := range n.runs {
+		if r.SpaceID == space {
+			used++
+		}
+	}
+	for s, k := range n.reserved {
+		if s != space {
+			others += k
+		}
+	}
+	// A space below its own reservation is dealt before the others' unused slots are kept.
+	if used >= n.reserved[space] && int64(others) >= n.capacity {
+		return keptAll
+	}
+	for s, k := range kept {
+		if s != space && k > 0 {
+			return keptFree
+		}
+	}
+	return ""
 }
 
 // view reads a node's slots as the next pass of the node_slots job would find them.
@@ -67,22 +103,33 @@ func (svc *Service) view(ctx context.Context, nodeID string) (*nodeSlots, error)
 	return n, nil
 }
 
-// spaceView fills in the space's place: since when it waits, how many go before it and until when a slot is held.
-func (n *nodeSlots) spaceView(ctx context.Context, space string) (since *time.Time, ahead *int64, hold *time.Time, err error) {
+// slotPlace is where a space that waits for a slot stands.
+type slotPlace struct {
+	since, hold *time.Time
+	ahead       *int64
+	reserved    string
+}
+
+// spaceView fills in the space's place: since when it waits, how many go before it, until when a slot is held and what
+// reservations keep from it (kept is the deal's Kept).
+func (n *nodeSlots) spaceView(ctx context.Context, space string, kept map[string]int) (p slotPlace, err error) {
 	r := n.request(space)
 	if r == nil || n.capacity <= 0 {
-		return nil, nil, nil, nil
+		return p, nil
 	}
-	at := fromMicros(r.Since).UTC()
 	k, err := n.ahead(ctx, space, r.Since)
 	if err != nil {
-		return nil, nil, nil, err
+		return p, err
 	}
+	at := fromMicros(r.Since).UTC()
+	p.since, p.ahead = &at, &k
 	if r.HoldUntil.Valid {
 		until := fromMicros(r.HoldUntil.Int64).UTC()
-		hold = &until
+		p.hold = &until
+	} else if from := n.keptFrom(space, kept); from == keptAll || k == 0 {
+		p.reserved = from
 	}
-	return &at, &k, hold, nil
+	return p, nil
 }
 
 // ahead counts the waiting spaces that go before space, whose request is from since: none once a slot is held for it,
@@ -111,7 +158,7 @@ func (n *nodeSlots) ahead(ctx context.Context, space string, since int64) (int64
 				continue
 			}
 		}
-		if ok, err := n.fits(ctx, r); err != nil {
+		if ok, err := n.canFit(ctx, r); err != nil {
 			return 0, err
 		} else if ok {
 			count++
@@ -179,9 +226,11 @@ func (svc *Service) NodeSlots(ctx context.Context, nodeID string) (*NodeSlots, e
 			}
 			x.Name, x.Slug = sp.Name, sp.Slug
 		}
-		if x.WaitingSince, x.SpacesAhead, x.HoldUntil, err = n.spaceView(ctx, id); err != nil {
+		p, err := n.spaceView(ctx, id, d.Kept)
+		if err != nil {
 			return nil, err
 		}
+		x.WaitingSince, x.SpacesAhead, x.HoldUntil, x.ReservedForOthers = p.since, p.ahead, p.hold, p.reserved
 		out.Spaces = append(out.Spaces, *x)
 	}
 	slices.SortFunc(out.Spaces, func(a, b NodeSlotSpace) int { return strings.Compare(a.Slug, b.Slug) })
@@ -200,12 +249,21 @@ func (svc *Service) spaceSlots(ctx context.Context, spaceID, nodeID string) (*Sp
 			out.InUse++
 		}
 	}
-	out.WaitingSince, out.SpacesAhead, out.HoldUntil, err = n.spaceView(ctx, spaceID)
-	return out, err
+	d, err := n.plan(ctx, "", false)
+	if err != nil {
+		return nil, err
+	}
+	p, err := n.spaceView(ctx, spaceID, d.Kept)
+	if err != nil {
+		return nil, err
+	}
+	out.WaitingSince, out.SpacesAhead, out.HoldUntil, out.ReservedForOthers = p.since, p.ahead, p.hold, p.reserved
+	return out, nil
 }
 
 // SetReservation keeps slots worker slots of a node for a space (0 removes the reservation). version is the node's. A
-// reservation can't be raised so that the node's reservations exceed its capacity; setting one stops nothing.
+// reservation can't be raised so that the node's reservations, those of paused spaces included, exceed its capacity;
+// setting one stops nothing.
 func (svc *Service) SetReservation(ctx context.Context, actor audit.Actor, nodeID, spaceID string, version, slots int64) (*NodeSlots, error) {
 	if slots < 0 || slots > MaxReservedSlots {
 		return nil, apperr.New(apperr.CodeInvalid, "reserved_slots must be within 0..%d", MaxReservedSlots)
@@ -235,7 +293,7 @@ func (svc *Service) SetReservation(ctx context.Context, actor audit.Actor, nodeI
 			switch {
 			case r.SpaceID == spaceID:
 				previous = r.Slots
-			case r.Counts != 0:
+			case r.InSum != 0:
 				others += r.Slots
 			}
 		}

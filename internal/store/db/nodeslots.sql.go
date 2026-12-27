@@ -134,7 +134,8 @@ func (q *Queries) ListNodeFullWaits(ctx context.Context, nodeID string) ([]ListN
 }
 
 const listNodeReservationRows = `-- name: ListNodeReservationRows :many
-SELECT r.space_id, s.name, s.slug, r.slots, CAST(s.node_id = r.node_id AND s.state = 'active' AS INTEGER) AS counts
+SELECT r.space_id, s.name, s.slug, r.slots, CAST(s.node_id = r.node_id AND s.state = 'active' AS INTEGER) AS counts,
+  CAST(s.node_id = r.node_id AND s.state <> 'archived' AS INTEGER) AS in_sum
 FROM node_slot_reservations r JOIN spaces s ON s.id = r.space_id WHERE r.node_id = ? ORDER BY r.space_id
 `
 
@@ -144,9 +145,11 @@ type ListNodeReservationRowsRow struct {
 	Slug    string
 	Slots   int64
 	Counts  int64
+	InSum   int64
 }
 
-// Every reservation of a node, with whether it counts: an archived space's, or one of a space that moved away, doesn't.
+// Every reservation of a node. It counts while its space is active and on the node. in_sum says whether it takes part in
+// the capacity check: a paused space's does too, because it counts again on resume.
 func (q *Queries) ListNodeReservationRows(ctx context.Context, nodeID string) ([]ListNodeReservationRowsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listNodeReservationRows, nodeID)
 	if err != nil {
@@ -162,6 +165,7 @@ func (q *Queries) ListNodeReservationRows(ctx context.Context, nodeID string) ([
 			&i.Slug,
 			&i.Slots,
 			&i.Counts,
+			&i.InSum,
 		); err != nil {
 			return nil, err
 		}
@@ -327,40 +331,6 @@ func (q *Queries) ListNodesWithSlotRequests(ctx context.Context) ([]string, erro
 			return nil, err
 		}
 		items = append(items, node_id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listSpaceNamesByNode = `-- name: ListSpaceNamesByNode :many
-SELECT id, name, slug FROM spaces WHERE node_id = ?
-`
-
-type ListSpaceNamesByNodeRow struct {
-	ID   string
-	Name string
-	Slug string
-}
-
-// The spaces that have a slot, a reservation or a request on a node are named in its view.
-func (q *Queries) ListSpaceNamesByNode(ctx context.Context, nodeID string) ([]ListSpaceNamesByNodeRow, error) {
-	rows, err := q.db.QueryContext(ctx, listSpaceNamesByNode, nodeID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListSpaceNamesByNodeRow{}
-	for rows.Next() {
-		var i ListSpaceNamesByNodeRow
-		if err := rows.Scan(&i.ID, &i.Name, &i.Slug); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

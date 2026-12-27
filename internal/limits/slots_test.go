@@ -18,6 +18,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/obs/metrics"
 	"github.com/aurimasniekis/go-spaceman/internal/obs/metrics/metricstest"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
+	"github.com/aurimasniekis/go-spaceman/internal/store/storetest"
 )
 
 // slotFx is fx with three spaces under a lease and a real fleet service, so that launches go through LaunchRun.
@@ -29,9 +30,9 @@ type slotFx struct {
 	keys map[string]bool
 }
 
-func newSlotFx(t *testing.T) *slotFx {
+func newSlotFx(t *testing.T, opts ...storetest.Option) *slotFx {
 	t.Helper()
-	f := &slotFx{fx: newFx(t), keys: map[string]bool{}}
+	f := &slotFx{fx: newFx(t, opts...), keys: map[string]bool{}}
 	f.exec(`INSERT INTO spaces (id, slug, name, node_id, state, workdir, created_at, created_by, updated_at) VALUES ('spc_c', 'ccc', 'C', 'nod_1', 'active', 'c', 0, 't', 0)`)
 	for _, s := range []string{"spc_a", "spc_b", "spc_c"} {
 		f.exec(fmt.Sprintf(`INSERT INTO execution_leases (space_id, node_id, generation, state, granted_at, renewed_at, expires_at)
@@ -551,6 +552,113 @@ func TestSlotReserved(t *testing.T) {
 	// A paused space's reservation doesn't count.
 	f.exec(`UPDATE spaces SET state = 'paused' WHERE id = 'spc_b'`, `UPDATE runs SET observed = 'exited' WHERE space_id = 'spc_b'`)
 	f.starts("spc_a")
+}
+
+func (f *slotFx) reserve(space string, slots int64) error {
+	f.t.Helper()
+	n, err := f.s.R().GetNode(f.ctx, "nod_1")
+	must(f.t, err)
+	_, err = f.svc.SetReservation(f.ctx, admin, "nod_1", space, n.Version, slots)
+	return err
+}
+
+// keptFrom is what a space's own view says other spaces' reservations keep from it.
+func (f *slotFx) keptFrom(space string) string {
+	f.t.Helper()
+	eff, err := f.svc.Effective(f.ctx, space)
+	must(f.t, err)
+	return eff.NodeSlots.ReservedForOthers
+}
+
+// SM-LIMIT-007, SM-LIMIT-009: a space that waits behind reservations is told so, and a changed reservation wakes the job.
+func TestSlotReservedForOthers(t *testing.T) {
+	t.Run("all", func(t *testing.T) {
+		f := newSlotFx(t)
+		must(t, f.reserve("spc_a", 4))
+		const want = "all of the node's slots are reserved for other spaces, so none is held for you until a reservation changes"
+		if err := f.refusal("spc_b"); !strings.Contains(err.Error(), want) || f.keptFrom("spc_b") != "all" {
+			t.Fatalf("refusal %v, view %q", err, f.keptFrom("spc_b"))
+		}
+		f.pass()
+		f.places("-", "waits control", "-")
+		// No time passes: without the wake the job would not look before its minute pass.
+		must(t, f.reserve("spc_a", 0))
+		f.pass()
+		f.places("-", "held control", "-")
+		if got := f.keptFrom("spc_b"); got != "" {
+			t.Fatalf("with a hold: %q", got)
+		}
+	})
+	t.Run("free", func(t *testing.T) {
+		f := newSlotFx(t)
+		f.run("spc_c", "worker")
+		f.run("spc_c", "worker")
+		must(t, f.reserve("spc_a", 2))
+		const want = "the free slots are reserved for other spaces, and no space goes before you"
+		if err := f.refusal("spc_b"); !strings.Contains(err.Error(), want) || f.keptFrom("spc_b") != "free" {
+			t.Fatalf("refusal %v, view %q", err, f.keptFrom("spc_b"))
+		}
+		s, err := f.svc.NodeSlots(f.ctx, "nod_1")
+		must(t, err)
+		for _, r := range s.Spaces {
+			if want := map[string]string{"spc_b": "free"}[r.SpaceID]; r.ReservedForOthers != want {
+				t.Fatalf("%s: %q, want %q", r.SpaceID, r.ReservedForOthers, want)
+			}
+		}
+	})
+}
+
+// SM-LIMIT-007: a paused space's reservation keeps nothing but stays part of the sum, so that resuming it can't take the
+// node's reservations above its capacity.
+func TestSlotReservationSumCountsPaused(t *testing.T) {
+	f := newSlotFx(t)
+	must(t, f.reserve("spc_a", 4))
+	f.exec(`UPDATE spaces SET state = 'paused' WHERE id = 'spc_a'`)
+	if err := f.reserve("spc_c", 1); apperr.CodeOf(err) != apperr.CodeInvalid || !strings.Contains(err.Error(), "4 are reserved for other spaces") {
+		t.Fatalf("beside a paused reservation: %v", err)
+	}
+	must(t, f.reserve("spc_a", 3))
+	must(t, f.reserve("spc_c", 1))
+}
+
+// SM-LIMIT-011: a view asks once per space who fits, so its reads grow with the waiting spaces, not with their square.
+func TestSlotViewReads(t *testing.T) {
+	var mu sync.Mutex
+	reads := 0
+	f := newSlotFx(t, storetest.WithReadObserver(func(string) {
+		mu.Lock()
+		defer mu.Unlock()
+		reads++
+	}))
+	waiting := 0
+	view := func(more int) int {
+		t.Helper()
+		for range more {
+			waiting++
+			id := fmt.Sprintf("spc_w%02d", waiting)
+			f.exec(fmt.Sprintf(`INSERT INTO spaces (id, slug, name, node_id, state, workdir, created_at, created_by, updated_at)
+				VALUES ('%[1]s', '%[1]s', 'W', 'nod_1', 'active', '%[1]s', 0, 't', 0)`, id),
+				fmt.Sprintf(`INSERT INTO execution_leases (space_id, node_id, generation, state, granted_at, renewed_at, expires_at)
+					VALUES ('%s', 'nod_1', 1, 'active', 0, 0, %d)`, id, f.clk.Now().Add(time.Hour).UnixMicro()),
+				fmt.Sprintf(`INSERT INTO node_slot_requests (space_id, id, since, control_asked) VALUES ('%s', 'nsr_%d', %d, 1)`,
+					id, waiting, f.clk.Now().UnixMicro()+int64(waiting)))
+		}
+		mu.Lock()
+		reads = 0
+		mu.Unlock()
+		s, err := f.svc.NodeSlots(f.ctx, "nod_1")
+		must(t, err)
+		if len(s.Spaces) != waiting || *s.Spaces[waiting-1].SpacesAhead != int64(waiting-1) {
+			t.Fatalf("view of %d waiting spaces: %+v", waiting, s.Spaces)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return reads
+	}
+	five, ten, fifteen := view(5), view(5), view(5)
+	if fifteen-ten != ten-five {
+		t.Fatalf("reads of a view with 5, 10 and 15 waiting spaces: %d, %d, %d", five, ten, fifteen)
+	}
 }
 
 // The 24-hour budget is read only for the space about to get the slot; one over it is passed over. A launch the budget
