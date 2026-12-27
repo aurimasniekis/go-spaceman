@@ -88,7 +88,7 @@ func (n *nodeSlots) spaceView(ctx context.Context, space string) (since *time.Ti
 // ahead counts the waiting spaces that go before space, whose request is from since: none once a slot is held for it,
 // else those with a hold, and those before it in the order of the deal that can launch now. Budgets are not read for it.
 func (n *nodeSlots) ahead(ctx context.Context, space string, since int64) (int64, error) {
-	if r := n.request(space); r != nil && r.HoldUntil.Valid {
+	if r := n.request(space); r != nil && r.HoldUntil.Valid && r.HoldUntil.Int64 > n.now.UnixMicro() {
 		return 0, nil
 	}
 	used := map[string]int{}

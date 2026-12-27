@@ -95,3 +95,8 @@ UPDATE nodes SET version = version + 1, updated_at = ? WHERE id = ? AND version 
 -- The spaces that have a slot, a reservation or a request on a node are named in its view.
 -- name: ListSpaceNamesByNode :many
 SELECT id, name, slug FROM spaces WHERE node_id = ?;
+
+-- Whether another space waits for a slot of the node a space is on.
+-- name: CountOtherNodeSlotRequests :one
+SELECT count(*) FROM spaces me JOIN spaces s ON s.node_id = me.node_id AND s.id <> me.id JOIN node_slot_requests q ON q.space_id = s.id
+WHERE me.id = ?;

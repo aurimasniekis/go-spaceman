@@ -178,14 +178,14 @@ func TestSlotTurns(t *testing.T) {
 		a = append(a, f.run("spc_a", "worker"))
 	}
 	err := f.refusal("spc_a")
-	for _, want := range []string{"node_full: the space's node has no free worker slot for this space now", "capacity is 4", "4 of this space",
-		"Your request is recorded since 09:00 UTC", "Don't ask again", "SpaceMan messages you when a slot is held for you"} {
+	for _, want := range []string{"node_full: the space's node has no free worker slot for this space now", "(capacity 4: 0 used by other spaces, 4 by this space, 0 held, reserved or kept for restarting runs)",
+		"Your request is recorded since 09:00 UTC; no space goes before you.", "Don't ask again", "SpaceMan messages you when a slot is held for you"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("refusal lacks %q: %v", want, err)
 		}
 	}
 	f.clk.Advance(time.Second)
-	if err := f.refusal("spc_b"); strings.Contains(err.Error(), "spc_a") || strings.Contains(err.Error(), a[0]) || !strings.Contains(err.Error(), "4 of other spaces") {
+	if err := f.refusal("spc_b"); strings.Contains(err.Error(), "spc_a") || strings.Contains(err.Error(), a[0]) || !strings.Contains(err.Error(), "4 used by other spaces") {
 		t.Fatalf("a refusal names another space or its runs: %v", err)
 	}
 	f.places("waits control", "waits control", "-")
@@ -213,7 +213,7 @@ func TestSlotTurns(t *testing.T) {
 		t.Fatal("a second pass changed something")
 	}
 	// The held slot is nobody else's: not A's, not a third space's, not a person's.
-	if err := f.refusal("spc_a"); !strings.Contains(err.Error(), "its free slots (1) are held, reserved or kept for restarting runs") {
+	if err := f.refusal("spc_a"); !strings.Contains(err.Error(), "1 held, reserved or kept for restarting runs") {
 		t.Fatalf("refusal: %v", err)
 	}
 	f.refusedFor("spc_c")
@@ -685,7 +685,8 @@ func TestSlotMoves(t *testing.T) {
 		f.resumeDue()
 		f.run("spc_b", "worker")
 		f.parked("lwt_m", "spc_b", "agent_restart", "", time.Minute)
-		if err := f.ask("spc_b"); fleet.IsNodeFull(err) || apperr.CodeOf(err) != apperr.CodeRateLimited || !strings.Contains(err.Error(), "1 that SpaceMan is restarting") {
+		if err := f.ask("spc_b"); fleet.IsNodeFull(err) || apperr.CodeOf(err) != apperr.CodeRateLimited || !strings.Contains(err.Error(), "1 that SpaceMan is restarting") ||
+			!strings.Contains(err.Error(), "this ends within ten minutes") {
 			t.Fatalf("launch beside a move at the limit: %v", err)
 		}
 		f.clk.Advance(time.Minute)

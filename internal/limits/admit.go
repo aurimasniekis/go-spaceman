@@ -91,8 +91,13 @@ func (svc *Service) Admit(ctx context.Context, tx *store.Tx, a fleet.Admission) 
 			for _, r := range runs {
 				counted = append(counted, countedRun{r.ID, r.Kind, r.Role, r.Observed})
 			}
-			return apperr.New(apperr.CodeRateLimited, "the space has %d worker and diagnostic runs active%s (limit %d): %s. %s; start more when one ends",
-				len(runs), movingNote, limit, describeRuns(counted), notCountedInSpace)
+			next := "start more when one ends"
+			if int64(len(runs)) < limit {
+				// Only the runs about to come back fill the limit: nothing needs to end.
+				next = "A run that SpaceMan is restarting fills the limit until it is live again; this ends within ten minutes"
+			}
+			return apperr.New(apperr.CodeRateLimited, "the space has %d worker and diagnostic runs active%s (limit %d): %s. %s; %s",
+				len(runs), movingNote, limit, describeRuns(counted), notCountedInSpace, next)
 		}
 	}
 	b, err := svc.budget(ctx, tx.Q, a.SpaceID, v)

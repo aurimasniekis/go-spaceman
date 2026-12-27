@@ -19,6 +19,8 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/inbox"
 	"github.com/aurimasniekis/go-spaceman/internal/limits"
 	"github.com/aurimasniekis/go-spaceman/internal/queue"
+	"github.com/aurimasniekis/go-spaceman/internal/store"
+	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 )
 
 // SM-CTRL-001/003, SM-REPO-002: control starts a worker for an eligible task through its tools; the worker runs in its
@@ -72,6 +74,16 @@ func TestControlLaunchesWorkersInWorktrees(t *testing.T) {
 		t.Fatalf("blocked task launched: %+v", res)
 	}
 
+	// Another space of the node waits for a worker slot: the launch says that this space's place is not kept for more work.
+	waiting, err := e.c.Fleet.CreateSpace(ctx, admin, fleet.CreateSpaceInput{Slug: "waiting", Name: "Waiting", NodeID: sp.NodeID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.c.Store.W().Tx(ctx, func(tx *store.Tx) error {
+		return tx.Q.InsertNodeSlotRequest(ctx, db.InsertNodeSlotRequestParams{SpaceID: waiting.ID, ID: "nsr_test", Since: tx.NowMicros(), ControlAsked: 1})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	res := e.bridgeCall(ctrl.ID, ct, "spaceman_worker_launch", map[string]any{"task_id": task.ID, "role": "implementor-backend", "repo": "repos/api", "prompt": "Keep it small."})
 	if !res.OK {
 		t.Fatalf("launch: %+v", res)
@@ -82,8 +94,12 @@ func TestControlLaunchesWorkersInWorktrees(t *testing.T) {
 		Role       string `json:"role"`
 		TaskStatus string `json:"task_status"`
 		Workspace  string `json:"workspace"`
+		Note       string `json:"note"`
 	}
 	_ = json.Unmarshal(res.Result, &out)
+	if !strings.HasPrefix(out.Note, "Other spaces wait for a slot on this node.") {
+		t.Fatalf("launch note: %s", res.Result)
+	}
 	// The acknowledgement names the run and the task and carries none of the task's text or the run's prompt.
 	if out.TaskID != task.ID || out.Role != "implementor-backend" || out.TaskStatus != queue.Running || out.Workspace == "" ||
 		strings.Contains(string(res.Result), "Add rate limiting") || strings.Contains(string(res.Result), "Keep it small.") {

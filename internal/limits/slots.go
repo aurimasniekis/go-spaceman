@@ -601,14 +601,10 @@ func (n *nodeSlots) takeSlot(ctx context.Context, c slotCaller) error {
 		}
 		own = append(own, countedRun{r.ID, r.Kind, r.Role, r.Observed})
 	}
-	kept := ""
-	if k := max(n.capacity-int64(len(n.runs)), 0); k > 0 {
-		kept = fmt.Sprintf(", and its free slots (%d) are held, reserved or kept for restarting runs", k)
-	}
 	refusal := func(next string) error {
-		return fleet.NodeFull(apperr.New(apperr.CodeRateLimited, "%s: the space's node has no free worker slot for this space now. It runs %d worker and diagnostic "+
-			"runs (its capacity is %d, shared by every space on the node): %d of other spaces and %d of this space (%s)%s. %s. %s", fleet.WaitNodeFull,
-			len(n.runs), n.capacity, others, len(own), describeRuns(own), kept, notCounted, next))
+		return fleet.NodeFull(apperr.New(apperr.CodeRateLimited, "%s: the space's node has no free worker slot for this space now (capacity %d: %d used by other "+
+			"spaces, %d by this space, %d held, reserved or kept for restarting runs). This space's runs: %s. %s. %s", fleet.WaitNodeFull, n.capacity, others,
+			len(own), max(n.capacity-int64(len(n.runs)), 0), describeRuns(own), notCounted, next))
 	}
 	if !c.control && c.waitID == "" {
 		return refusal("Nothing was recorded; try again later")
@@ -620,11 +616,22 @@ func (n *nodeSlots) takeSlot(ctx context.Context, c slotCaller) error {
 	if n.changed > 0 {
 		n.tx.AfterCommit(n.svc.WakeSlots)
 	}
-	if c.waitID != "" {
-		return fleet.KeepOnRefusal(refusal("SpaceMan resumes the parked run when a slot is held for it"))
+	ahead, err := n.ahead(ctx, c.space, since)
+	if err != nil {
+		return err
 	}
-	return fleet.KeepOnRefusal(refusal(fmt.Sprintf("Your request is recorded since %s. Don't ask again and don't wait in a loop: go on with other work or end "+
-		"your turn, and SpaceMan messages you when a slot is held for you", slotTime(since))))
+	before := fmt.Sprintf("%d spaces go before", ahead)
+	switch ahead {
+	case 0:
+		before = "no space goes before"
+	case 1:
+		before = "1 space goes before"
+	}
+	if c.waitID != "" {
+		return fleet.KeepOnRefusal(refusal("SpaceMan resumes the parked run when a slot is held for it; " + before + " it"))
+	}
+	return fleet.KeepOnRefusal(refusal(fmt.Sprintf("Your request is recorded since %s; %s you. Don't ask again and don't wait in a loop: go on with "+
+		"other work or end your turn, and SpaceMan messages you when a slot is held for you", slotTime(since), before)))
 }
 
 // overBudget takes the open hold of a space back whose launch its budget refuses, so that the hold doesn't run out as a

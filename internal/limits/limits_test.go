@@ -219,7 +219,7 @@ func TestAdmissionPoolsAndCapacity(t *testing.T) {
 	// The node's capacity (4) is shared by every space on it.
 	f.run("spc_b", "worker")
 	f.run("spc_b", "worker")
-	if err := f.admit("spc_b", "worker"); apperr.CodeOf(err) != apperr.CodeRateLimited || !strings.Contains(err.Error(), "capacity is 4") {
+	if err := f.admit("spc_b", "worker"); apperr.CodeOf(err) != apperr.CodeRateLimited || !strings.Contains(err.Error(), "capacity 4:") {
 		t.Fatalf("node capacity: %v", err)
 	}
 	if free, capped, err := f.svc.NodeFree(f.ctx, "spc_1", "nod_1"); err != nil || !capped || free != 0 {
@@ -259,7 +259,7 @@ func TestAdmissionUsesCapacityOverride(t *testing.T) {
 	f.run("spc_a", "worker")
 	f.run("spc_b", "worker")
 	f.exec(`UPDATE nodes SET capacity_override = 1 WHERE id = 'nod_1'`)
-	if err := f.admit("spc_a", "worker"); apperr.CodeOf(err) != apperr.CodeRateLimited || !strings.Contains(err.Error(), "capacity is 1") {
+	if err := f.admit("spc_a", "worker"); apperr.CodeOf(err) != apperr.CodeRateLimited || !strings.Contains(err.Error(), "capacity 1:") {
 		t.Fatalf("below the live runs: %v", err)
 	}
 	if free, capped, err := f.svc.NodeFree(f.ctx, "spc_1", "nod_1"); err != nil || !capped || free != 0 {
@@ -329,11 +329,11 @@ func TestAdmissionCountsOnlyLiveRuns(t *testing.T) {
 	_, err = f.svc.Set(f.ctx, admin, "spc_a", 1, Input{Values: map[string]int64{ConcurrentRuns: 8}})
 	must(t, err)
 	err = f.admit("spc_a", "worker")
-	if apperr.CodeOf(err) != apperr.CodeRateLimited || !strings.Contains(err.Error(), "capacity is 4") {
+	if apperr.CodeOf(err) != apperr.CodeRateLimited || !strings.Contains(err.Error(), "capacity 4:") {
 		t.Fatalf("node capacity: %v", err)
 	}
 	msg = err.Error()
-	for _, want := range []string{"runs 4 worker and diagnostic runs", "2 of other spaces and 2 of this space", live, pending + " (diagnostic diagnostic, pending)"} {
+	for _, want := range []string{"capacity 4: 2 used by other spaces, 2 by this space", live, pending + " (diagnostic diagnostic, pending)"} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("node refusal %q lacks %q", msg, want)
 		}
@@ -406,7 +406,7 @@ func TestLimitWaitingRunFreesSpaceSlotNotNode(t *testing.T) {
 	f.run("spc_b", "worker")
 	f.run("spc_b", "worker")
 	err = f.admit("spc_a", "worker")
-	if apperr.CodeOf(err) != apperr.CodeRateLimited || !strings.Contains(err.Error(), "capacity is 4") || !strings.Contains(err.Error(), limited) {
+	if apperr.CodeOf(err) != apperr.CodeRateLimited || !strings.Contains(err.Error(), "capacity 4:") || !strings.Contains(err.Error(), limited) {
 		t.Fatalf("node capacity with a limit-waiting run: %v", err)
 	}
 	// Once the limit clears, the run counts in the space again.

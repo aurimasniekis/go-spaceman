@@ -22,6 +22,19 @@ func (q *Queries) CountControlRunsAtLimit(ctx context.Context, spaceID string) (
 	return count, err
 }
 
+const countOtherNodeSlotRequests = `-- name: CountOtherNodeSlotRequests :one
+SELECT count(*) FROM spaces me JOIN spaces s ON s.node_id = me.node_id AND s.id <> me.id JOIN node_slot_requests q ON q.space_id = s.id
+WHERE me.id = ?
+`
+
+// Whether another space waits for a slot of the node a space is on.
+func (q *Queries) CountOtherNodeSlotRequests(ctx context.Context, id string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countOtherNodeSlotRequests, id)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const deleteNodeSlotRequest = `-- name: DeleteNodeSlotRequest :exec
 DELETE FROM node_slot_requests WHERE space_id = ?
 `
