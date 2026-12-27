@@ -80,7 +80,10 @@ cleanup() {
 trap cleanup EXIT
 
 step() { printf '== %s\n' "$*"; }
-fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+# fail writes to the script's own stderr, so that a failure inside a check wait_for runs, with its output dropped, is
+# still named.
+exec 3>&2
+fail() { printf 'FAIL: %s\n' "$*" >&3; exit 1; }
 in_c() { docker exec "$cid" "$@"; }
 sh_c() { docker exec "$cid" sh -euc "$1"; }
 # journal ARGS... prints the messages journalctl selects. A journalctl that fails says so: a check that counts or looks for
@@ -323,6 +326,13 @@ running() {
   in_c sh -c 'for f in /proc/[0-9]*/cmdline; do
     [ "$(tr "\0" " " <"$f" 2>/dev/null)" = "$0" ] && { d=${f%/cmdline}; echo "${d#/proc/}"; }; done; true' "$1"
 }
+# no_process CMDLINE succeeds when nothing runs CMDLINE. A failing docker exec is not "nothing": it fails by name.
+no_process() {
+  local pids
+  pids=$(running "$1") || fail "listing the processes '$1' failed"
+  [[ -z $pids ]]
+}
+no_program() { no_process "sleep 4242 "; }
 # wait_for SECONDS COMMAND...: until COMMAND succeeds.
 wait_for() {
   local n=$(($1 * 4))
@@ -339,7 +349,7 @@ step "split: a runner whose core fails to start leaves no process behind"
 in_c systemctl start spaceman-runner || true
 wait_for 30 runner_restarting || fail "the runner did not fail: $(in_c journalctl -u spaceman-runner -o cat --no-pager | tail -n 5)"
 in_c test -s /var/lib/spaceman-agent/stub-hc.pids || fail "the stand-in core was never started"
-[[ -z $(running "sleep 86399 ") ]] || fail "the failed start left a process behind: $(running "sleep 86399 ")"
+no_process "sleep 86399 " || fail "the failed start left a process behind: $(running "sleep 86399 ")"
 echo "failed, waiting to restart, nothing left"
 in_c systemctl stop spaceman-runner
 
@@ -373,7 +383,7 @@ grep -q 'refusing to install' <<<"$log" || fail "install-helper did not fail"
 echo "install-helper refused the group-writable folder; the agent started"
 in_c systemctl stop spaceman-agent spaceman-runner
 in_c chmod g-w /usr/local/lib/spaceman-agent/helpers
-[[ -z $(running "sleep 86399 ") ]] || fail "a process of the stand-in core is left"
+no_process "sleep 86399 " || fail "a process of the stand-in core is left"
 
 [[ $(in_c systemctl is-active spaceman) == active ]] || fail "central stopped while the agent was tested"
 
@@ -402,7 +412,17 @@ hc_pids() {
     echo "${d#/proc/}"
   done; true' "${1:-}"
 }
-in_runner_unit() { [[ $(in_c cat "/proc/$1/cgroup") == */spaceman-runner.service ]]; }
+# A cgroup that can't be read is not "outside the unit": it fails by name.
+in_runner_unit() {
+  local cgroup
+  cgroup=$(in_c cat "/proc/$1/cgroup") || fail "reading the cgroup of process '$1' failed"
+  [[ $cgroup == */spaceman-runner.service ]]
+}
+no_holder() {
+  local pids
+  pids=$(hc_pids hold) || fail "listing the holders failed"
+  [[ -z $pids ]]
+}
 # runner_logged MESSAGE counts the runner host's own journal lines with MESSAGE.
 runner_logged() {
   local log
@@ -481,7 +501,6 @@ for holder in $(hc_pids hold); do
   # shellcheck disable=SC2016 # expanded in the container
   in_c sh -c 'kill -9 "$1"' _ "$holder"
 done
-no_holder() { [[ -z $(hc_pids hold) ]]; }
 wait_for 30 no_holder || fail "the holder is still there: $(hc_pids hold)"
 runner_hc run --bg --name smoke2 --cwd /var/lib/spaceman-agent -- sleep 4242 >/dev/null
 holder=$(hc_pids hold)
@@ -502,7 +521,6 @@ step "split: without programs, as after a drain, stopping the runner and startin
 program=$(running "sleep 4242 ")
 # shellcheck disable=SC2016 # expanded in the container
 in_c sh -c 'kill "$1"' _ "$program"
-no_program() { [[ -z $(running "sleep 4242 ") ]]; }
 wait_for 30 no_program || fail "the program is still there: $(running "sleep 4242 ")"
 starts=$(runner_logged 'herdr-core is running')
 # An idle holder exits a few seconds after its core is gone, so a restart, which brings a core back at once, keeps it.
@@ -554,7 +572,7 @@ echo "outside core $hand_core and its holder are gone; core $own_core and holder
 
 step "split: stopping the runner ends the program, the agent, the core and its holder"
 in_c systemctl stop spaceman-runner
-[[ -z $(running "sleep 4242 ") ]] || fail "the program outlived the runner"
+no_program || fail "the program outlived the runner"
 left=$(hc_pids)
 [[ -z $left ]] || fail "herdr-core processes left after the stop: $(tr '\n' ' ' <<<"$left")"
 [[ $(in_c systemctl is-active spaceman-agent || true) == inactive ]] || fail "the agent is still active"

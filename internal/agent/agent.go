@@ -292,6 +292,9 @@ type Agent struct {
 	preConn bool
 	// helloStage, when set, runs after the hello snapshot and before the connection is set. Tests race a report there.
 	helloStage func()
+	// reportStage, when set, runs after sendReport has decided to send and on which connection, before it sends. Tests
+	// let a connection be set up there.
+	reportStage func()
 	// snapshotReconciled, when set, runs after the monitor has handled a runner "snapshot" event. Tests wait on it so a late
 	// reconcile cannot send a report into a later step.
 	snapshotReconciled func()
@@ -923,9 +926,15 @@ func (a *Agent) sendReport(ctx context.Context, r runRow) {
 		a.mu.Unlock()
 		return
 	}
-	minor := a.minor
+	// The connection is taken with the minor negotiated on it: a report decided before the first connection (minor 0)
+	// must not go out on a connection set up meanwhile, where it would follow the hello without its limit. It is not
+	// lost: the hello is built from the journal, which the report's state is already in.
+	conn, minor := a.conn, a.minor
 	a.mu.Unlock()
-	if err := a.send(ctx, proto.TypeRunReport, a.withHookData(a.withDialog(r).report(a.now())).ForMinor(minor)); err != nil {
+	if a.reportStage != nil {
+		a.reportStage()
+	}
+	if err := a.sendOn(ctx, conn, proto.TypeRunReport, a.withHookData(a.withDialog(r).report(a.now())).ForMinor(minor)); err != nil {
 		a.log.Debug("run report deferred until reconnect", slog.String(obs.FieldRunID, r.RunID))
 	}
 }

@@ -53,7 +53,7 @@ describe('GFM features', () => {
     expect(html).toMatch(/<div class="sm-table" tabindex="0"><table>/)
     expect(html).toContain('<section class="footnotes"')
     // Footnote links stay in the page and carry the view's ID prefix.
-    expect(html).toMatch(/<a id="user-content-fn-ref-1" href="#user-content-fn-1"[^>]*>1<\/a>/)
+    expect(html).toMatch(/<a id="user-content-fn-ref:1" href="#user-content-fn-1"[^>]*>1<\/a>/)
     expect(html).not.toMatch(/href="#user-content-fn-1"[^>]*target=/)
     expect(html).toContain('<li id="user-content-fn-1">')
   })
@@ -334,10 +334,10 @@ describe('hardening: IDs, focus and hidden text', () => {
   it('writes its own IDs and the links to them with the view prefix', () => {
     const one = parse(full, 'user-content-a-')
     const two = parse(full, 'user-content-b-')
-    expect(ids(one)).toEqual(['user-content-a-title', 'user-content-a-fn-ref-1', 'user-content-a-fn-ref-1-2', 'user-content-a-fn-label', 'user-content-a-fn-1'])
+    expect(ids(one)).toEqual(['user-content-a-title', 'user-content-a-fn-ref:1', 'user-content-a-fn-ref:1:2', 'user-content-a-fn-:label', 'user-content-a-fn-1'])
     expect(ids(two)).toEqual(ids(one).map((i) => i.replace('-a-', '-b-')))
     for (const a of Array.from(one.querySelectorAll('a[href^="#"]'))) expect(ids(one)).toContain(a.getAttribute('href')!.slice(1))
-    expect(one.querySelector('a[data-sm-fn-ref]')?.getAttribute('aria-describedby')).toBe('user-content-a-fn-label')
+    expect(one.querySelector('a[data-sm-fn-ref]')?.getAttribute('aria-describedby')).toBe('user-content-a-fn-:label')
     expect(one.querySelectorAll('a[data-sm-fn-backref]')).toHaveLength(2)
   })
 
@@ -378,9 +378,30 @@ describe('hardening: IDs, focus and hidden text', () => {
     expect(body.querySelector('a[data-sm-fn-ref]')!.getAttribute('aria-describedby')).toBe(heading.id)
   })
 
+  it('gives headings unique IDs where one repeats another\'s numbered ID', () => {
+    const body = parse('# fn-1\n\n# fn-1\n\n# fn-1-1\n\n# a-1\n\n# a\n\n# a')
+    expect(Array.from(body.querySelectorAll('h1'), (h) => h.id.replace('user-content-v-', ''))).toEqual(['fn-1', 'fn-1-1', 'fn-1-1-1', 'a-1', 'a', 'a-2'])
+  })
+
+  it.each([
+    ['a note labelled like the footnote heading', 'A[^label]\n\n[^label]: n'],
+    ['a note labelled like a reference', 'A[^1] B[^ref-1]\n\n[^1]: n\n\n[^ref-1]: m'],
+    ['a note labelled like a second reference', 'A[^1] B[^1] C[^1-2]\n\n[^1]: n\n\n[^1-2]: m'],
+  ])('keeps IDs apart for %s', (_, md) => {
+    const body = parse(md)
+    expect(new Set(ids(body)).size).toBe(ids(body).length)
+    const target = (a: Element) => body.querySelector(`[id="${a.getAttribute('href')!.slice(1)}"]`)
+    for (const ref of body.querySelectorAll('a[data-sm-fn-ref]')) {
+      expect(target(ref)?.tagName).toBe('LI')
+      expect(body.querySelector(`[id="${ref.getAttribute('aria-describedby')}"]`)?.tagName).toBe('H2')
+    }
+    // Every back link leads to a reference of its own note.
+    for (const back of body.querySelectorAll('a[data-sm-fn-backref]')) expect(target(target(back)!)).toBe(back.closest('li'))
+  })
+
   it('keeps sr-only on the footnote heading only', () => {
     const body = parse('<h2 class="sr-only">a</h2>\n\n<p class="sr-only">b</p>\n\n<h2 id="user-content-v-fn-label" class="sr-only sm-table">c</h2>\n\nA[^1]\n\n[^1]: <span class="sr-only">d</span>')
-    expect(Array.from(body.querySelectorAll('.sr-only'), (e) => [e.tagName, e.id])).toEqual([['H2', 'user-content-v-fn-label']])
+    expect(Array.from(body.querySelectorAll('.sr-only'), (e) => [e.tagName, e.id])).toEqual([['H2', 'user-content-v-fn-:label']])
     expect(body.querySelector('h2.sm-table')?.textContent).toBe('c')
   })
 })

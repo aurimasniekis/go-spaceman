@@ -228,6 +228,15 @@ func (e *fleetEnv) startAgent() {
 	go func() { _ = a.Run(ctx); close(e.done) }()
 }
 
+// waitNodeWelcomed waits until the agent has read central's welcome. Central lists the node as connected once it
+// registers the session, which is before that: until the welcome is read the node answers tool calls with
+// "unavailable", and it does not read a close either. After a lost connection, wait for central to list the node first:
+// before that the node may still take the closed connection for a live one.
+func (e *fleetEnv) waitNodeWelcomed() {
+	e.t.Helper()
+	eventually(e.t, "node welcomed", e.agent.CentralConnected)
+}
+
 func (e *fleetEnv) stopAgent() {
 	if e.agentFn != nil {
 		e.agentFn()

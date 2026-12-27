@@ -1188,24 +1188,25 @@ interrupts a keep-alive run, and T7's park ends the process, so neither depends 
   `account_switch` cancel reason for auto-continue. ADR-0079 failover (off by default) is verified with real
   accounts before it is relied on (T6/T7).
 
-### `--resume` that fails (live, 2.1.317, no model, no credentials)
+### `--resume` that fails (live, 2.1.317 and 2.1.358, no model, no credentials)
 
 Question (unverified cause 5 of the stuck-run investigation): does a run whose `--resume` fails sit at an empty prompt,
-unseen? **No: the process exits.** Checked on **2.1.317** (the version installed on the node; **2.1.332 was not
-available to run, so it is not verified there**) in a throwaway `HOME` and `CLAUDE_CONFIG_DIR`, with onboarding and the
-trust dialog pre-accepted, an API address nothing listens on and a dummy token. The resume fails before any request.
+unseen? **No: the process exits.** Checked on **2.1.317** and, on 2026-12-27, on **2.1.358** (**2.1.332 was not
+installed where either check ran, so it is not verified there**) in a throwaway `HOME` and `CLAUDE_CONFIG_DIR`, with
+onboarding and the trust dialog pre-accepted, an API address nothing listens on and a dummy token.
 
-- Cases: no transcript for the id; an empty transcript file; a garbage file (`this is not json`); a transcript whose
-  last line is cut off. **All four behave the same** (the cut-off one is treated as not found too).
-- Interactive under a pseudo-terminal with stdin held open: prints `No conversation found with session ID: <id>` and
-  `Resume this session with: claude --resume <id>`, then **exits with status 1 in 0.6–0.9 s**. No prompt is drawn.
-- Print mode (`-p hi --resume <id>`): prints the same first line to stderr and exits 1.
+- Cases that fail on both: no transcript for the id; an empty transcript file; a garbage file (`this is not json`).
+- A transcript whose last line is cut off **differs**: 2.1.317 treats it as not found too; **2.1.358 resumes it**, shows
+  the earlier messages and waits at its prompt.
+- A failing interactive resume, under a pseudo-terminal with stdin held open, prints
+  `No conversation found with session ID: <id>` and **exits with status 1** (0.3–0.9 s). No prompt is drawn.
+- Print mode (`-p hi --resume <id>`), 2.1.317 only: prints the same first line to stderr and exits 1.
 - So a failed resume ends the process like any other short-lived run; it is not an idle, unseen prompt. A node that
-  watches the run's process sees an exit with status 1 and the line above (a node-side detection needs nothing new;
-  whether the control plane surfaces a run that exits within a second of start is the existing exit handling, not
-  checked here).
-- Opt-in test: `TestRealClaudeResumeFailureExits` (`test/real`, `SPACEMAN_REAL=1`, tag `real`) asserts exit within 20 s,
-  non-zero status and the message, for the four cases. Rerun it on 2.1.332 to extend this to that version.
+  watches the run's process sees an exit with status 1 (node-side detection needs nothing new). For a resume that
+  central started from a wait and that had a session, `resumeFailedTx` (`internal/fleet/limitwait.go`) then starts the
+  run again in a fresh session with its original prompt and tells control.
+- Opt-in test: `TestRealClaudeResumeFailureExits` (`test/real`, `SPACEMAN_REAL=1`, tag `real`) asserts the message and a
+  non-zero exit within 20 s for the three failing cases, and that the cut-off transcript is resumed.
 
 ### `--resume` of a session killed in its first turn (live, 2.1.358, scripted API, 2026-12-25)
 

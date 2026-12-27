@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Usage: scripts/store-tests.sh
 # Runs, without the race detector, the tests of every package that opens a store (their tests import
-# internal/store/storetest), so that their write transactions meet the non-race guard (Hallpass HP-DB-004,
+# internal/store/storetest, which nothing but test files may import: gate-scripts-test.sh checks that), so that their write transactions meet the non-race guard (Hallpass HP-DB-004,
 # SM_TEST_TX_MAX): on hosted CI the race run and the coverage floor allow 3 s, and ci's store-tests job sets the strict
 # 1 s limit (ADR-0062). The list is computed, so a new package is included without editing anything.
 set -euo pipefail

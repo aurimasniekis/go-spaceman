@@ -116,17 +116,8 @@ func TestCrossSpaceRequests(t *testing.T) {
 	// Central restarts: the request, its inbox item and the notification are durable.
 	stop()
 	e.restartCentral()
-	// Both ends, in this order. Central lists the node as connected once it registers the session, which is before the
-	// node has read the welcome; until then the node answers tool calls with "unavailable". The node is asked second:
-	// before central lists it, the node may still take the closed connection for a live one.
 	eventually(t, "reconnected", func() bool { n, _ := e.c.Fleet.GetNode(ctx, nodes[0].ID); return n.Connected })
-	eventually(t, "node welcomed", func() bool {
-		var pong struct {
-			Connected bool `json:"central_connected"`
-		}
-		res := call("bravo", "ping", nil)
-		return res.OK && json.Unmarshal(res.Result, &pong) == nil && pong.Connected
-	})
+	e.waitNodeWelcomed()
 	nctx, stop = context.WithCancel(ctx)
 	t.Cleanup(stop)
 	go e.c.Notifier.Run(nctx)
