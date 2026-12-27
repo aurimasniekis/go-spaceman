@@ -271,7 +271,7 @@ func TestInquiryProgramReplacedDuringTheFetch(t *testing.T) {
 		refusedInquiry(t, "replaced, pin "+pin, a, f, dir, inqRun, errInquiryVersion)
 
 		// Another confirmed version is recorded as what it is.
-		a, f, dir = inquiryAgent(t, "2.1.358", nil)
+		a, _, dir = inquiryAgent(t, "2.1.358", nil)
 		a.pinSources = func(context.Context, string, string) error {
 			return os.WriteFile(filepath.Join(dir, "claude-bin"), []byte("#!/bin/sh\necho '2.1.317 (Claude Code)'\n"), 0o700) //nolint:gosec // a program
 		}
