@@ -246,6 +246,28 @@ func TestGitLabMergeRequestWaitOnAQueuedMerge(t *testing.T) {
 	g.wantState(approved, eventwaits.StateOpen, "")
 }
 
+// A close and a reopen that both waited for delivery when the wait was made: the close answers nothing, neither when it is
+// delivered nor from the stored state.
+func TestGitLabMergeRequestWaitOnAnUndoneClose(t *testing.T) {
+	g := newGLWaitFx(t)
+	g.grant(g.src, "spc_a", "team/")
+	s := g.sub("gitlab-merge-request", map[string]string{"repository": waitProject})
+	queue := func(id, action, state, at string) {
+		g.accept(g.src, headerID(id), normalised(t, g.src, map[string]any{"object_kind": "merge_request",
+			"project":           map[string]any{"id": 1, "path_with_namespace": waitProject},
+			"object_attributes": map[string]any{"iid": 7, "action": action, "state": state, "updated_at": "2026-01-02 " + at + " UTC"}}))
+		time.Sleep(2 * time.Millisecond)
+	}
+	queue("close", "close", "closed", "10:00:00")
+	queue("reopen", "reopen", "opened", "10:01:00")
+	w := g.wait(mrWait("closed"))
+	g.deliver()
+	g.settled(s)
+	g.wantState(w, eventwaits.StateOpen, "")
+	g.mergeRequest("close", "closed", "10:02:00")
+	g.wantState(w, eventwaits.StateMatched, "closed")
+}
+
 // An update that names the state answers, when it comes before the merge or close event or instead of it.
 func TestGitLabMergeRequestWaitOnTheStateOfAnUpdate(t *testing.T) {
 	for state, result := range map[string]string{"merged": "merged", "closed": "closed"} {

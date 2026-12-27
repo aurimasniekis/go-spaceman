@@ -204,6 +204,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - **Replacing a fleet-scope grant keeps who gave it first (ADR-0106).** Every `PUT` overwrote `granted_at` and
   `granted_by`; they now stay, and the new `updated_at` and `updated_by` say who wrote the grant last. Migration 0100 is
   forward-only. For a grant made before, the first time is gone: both pairs hold its last write.
+- **A wait for a closed GitLab merge request is no longer answered by a close that was undone (ADR-0129).** With the
+  close and the reopening both received but not yet delivered, the wait was answered `closed`.
 
 ## [0.1.33] - 2026-12-27
 
