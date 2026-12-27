@@ -544,7 +544,6 @@ func (endless) Read(p []byte) (int, error) {
 
 func TestBodyLimits(t *testing.T) {
 	e := newEnv(t)
-	e.h.readTimeout = 300 * time.Millisecond
 	src, secret := e.source("signing", events.WebhookSigning)
 	tok, token := e.source("token", events.WebhookSecretToken)
 
@@ -565,7 +564,8 @@ func TestBodyLimits(t *testing.T) {
 		t.Fatalf("%d failed attempts, want 1", got)
 	}
 
-	// A body that never ends in time.
+	// A body that never ends in time. Only now is the time short: a slow machine takes longer to read the large ones above.
+	e.h.readTimeout = 300 * time.Millisecond
 	stalled := func(r *request) int {
 		pr, pw := io.Pipe()
 		defer func() { _ = pw.Close() }()
