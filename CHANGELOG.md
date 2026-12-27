@@ -198,6 +198,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   connection from which nothing has arrived for six heartbeat intervals, and never less than 90 seconds
   (`nodes.heartbeat_interval`; see "When a node goes silent" in the nodes guide). Central only; node agents need no
   upgrade, and there is no migration.
+- **Fewer random secrets slip past masking (SM-INQ-014).** A random value of letters and digits with nothing around it
+  that says it is one was missed about 5 times in 100 at 20 characters; now about 3 times, about 1 in 100 at 24 and 2 in
+  1,000 at 32. A few more long names with acronyms are masked.
 
 ## [0.1.33] - 2026-12-27
 

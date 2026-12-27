@@ -525,6 +525,14 @@ const window = 20
 
 // random reports whether some stretch of a run of letters and digits changes between small letters, capitals and digits as
 // often as chance does. Words, also in CamelCase and snake_case, keep to one kind for longer.
+//
+// The last rule asks for fewer changes, and for no digit, where the small letters also don't look like words: none of them
+// in a row longer than four, and at most one stretch of three or more. Against the two rules before it alone, it misses
+// this many of 100 000 random strings of letters and digits: 3.1% instead of 5.1% at 20 characters, 1.2% instead of 2.4%
+// at 24, 0.22% instead of 0.58% at 32, 0.03% instead of 0.13% at 40. It costs this many more distinct strings flagged as
+// random: in the Go distribution's source (90 MB) 391 on top of 14835, most of them more lines of encoded certificates;
+// in this repository's code (22 MB) 5 on top of 1147; in Markdown of this repository and its modules (92 MB) 12 on top of
+// 6268, the added ones in code and prose being long names with acronyms.
 func random(run string) bool {
 	kind := func(c byte) int {
 		switch {
@@ -539,15 +547,29 @@ func random(run string) bool {
 	}
 	for from := 0; from+window <= len(run); from++ {
 		var n [4]int
-		changes := 0
+		// small is the length of the stretch of small letters at i, longest that of the longest one, and wordLike counts
+		// those of three or more.
+		changes, small, longest, wordLike := 0, 0, 0, 0
 		for i := from; i < from+window; i++ {
 			k := kind(run[i])
 			n[k]++
 			if i > from && kind(run[i-1]) != k {
 				changes++
 			}
+			if k != 0 {
+				small = 0
+				continue
+			}
+			small++
+			longest = max(longest, small)
+			if small == 3 {
+				wordLike++
+			}
 		}
 		if n[0] > 0 && n[1] > 0 && n[2] > 0 && changes >= 8 || n[3] == 0 && n[2] >= 4 && changes >= 6 && (n[0] == 0 || n[1] == 0) {
+			return true
+		}
+		if n[0] > 0 && n[1] > 0 && n[3] == 0 && longest <= 4 && wordLike <= 1 && (n[2] == 0 && changes >= 8 || n[2] > 0 && changes >= 7) {
 			return true
 		}
 	}
