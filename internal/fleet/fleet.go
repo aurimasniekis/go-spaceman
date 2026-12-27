@@ -150,7 +150,11 @@ type Options struct {
 	RelocationSyncWait time.Duration
 	// Admit decides inside the launch transaction whether a launch may start (limits and budgets, SM-LIMIT-001); an
 	// error refuses it. Nil: every launch the space and lease allow starts.
+	// A refusal made with KeepOnRefusal commits what Admit wrote.
 	Admit func(ctx context.Context, tx *store.Tx, a Admission) error
+	// OnSlotsChanged is called after a commit that may have freed a worker slot of a node or let a space that waits for
+	// one launch again, other than by the end of a run (ADR-0131). It must not block. Nil: the next pass finds it.
+	OnSlotsChanged func()
 	// Gateway routes the runs of the harnesses a space opted in through an LLM gateway (Harbor Pilot, ADR-0060). Nil:
 	// every run uses the space's direct accounts.
 	Gateway Gateway
@@ -179,6 +183,8 @@ type Options struct {
 type Admission struct {
 	SpaceID, NodeID, Kind, Role string
 	Actor                       audit.Actor
+	// LimitWaitID is the wait of the parked run this launch resumes ("": any other launch).
+	LimitWaitID string
 }
 
 // Service manages nodes, spaces, leases and runs.

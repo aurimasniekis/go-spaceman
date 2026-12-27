@@ -396,6 +396,7 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 			if c.Human != nil {
 				c.Human.Kick() // route responses the run had not acknowledged (SM-HUM-009)
 			}
+			c.Limits.WakeSlots() // its worker slot is free (ADR-0131)
 		},
 		OnInstanceMayEnd: func(spaceID, instanceID string) {
 			if c.EventWaits != nil {
@@ -411,8 +412,11 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 			if c.Notifier != nil {
 				c.Notifier.Kick() // control waited for the lease (a restored space), so it starts now
 			}
+			c.Limits.WakeSlots()
 		},
+		OnSlotsChanged: c.Limits.WakeSlots,
 		OnSpaceState: func(spaceID, state string) {
+			c.Limits.WakeSlots()
 			if c.Events != nil {
 				c.Events.SpaceStateChanged() // subscriptions with while_paused stop stop or start (SM-EVT-014)
 			}
@@ -449,6 +453,7 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 			c.notifyRunDialog(ctx, r, d) // blocked_on_dialog: control and the operators are told once (ADR-0102)
 		},
 		OnRunLimitTx: func(ctx context.Context, tx *store.Tx, r *fleet.Run, ended, opened *fleet.RunLimit) error {
+			tx.AfterCommit(c.Limits.WakeSlots) // a control at its limit takes no slot; a worker at one leaves its space's limit (ADR-0131)
 			if c.Supervisor == nil {
 				return nil
 			}
@@ -456,6 +461,7 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 		},
 		// Parked runs (ADR-0079 decisions 4–6): control told once per park, resume and release; the task follows its run.
 		OnLimitWaitTx: func(ctx context.Context, tx *store.Tx, ev fleet.LimitWaitEvent) error {
+			tx.AfterCommit(c.Limits.WakeSlots)
 			if c.Supervisor == nil {
 				return nil
 			}
@@ -698,6 +704,7 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 	c.Schedules = schedule.New(st, c.Audit, c.Changes, c.Inbox, c.Queue, o.Clock, obs.Component(log, "schedule"))
 	c.Schedules.Kick = c.Human.Kick
 	c.Limits.OnChange = c.Human.Kick
+	c.Limits.NotifyControlTx = c.Messages.NotifyControlTx // a worker slot held for the space (ADR-0131)
 	c.Limits.AuditDays = cfg.Retention.AuditDays
 	// Event waits (ADR-0123): a resolved wait's result is a message to its agent instance, or to control for control's
 	// (T2a); the limit keys come with T4, until then the default limits apply.
@@ -1408,6 +1415,8 @@ func (c *Central) deadlines() []human.Deadline {
 		{Name: "approvals", Next: c.Approvals.NextExpiry, Due: c.Approvals.Expire},
 		{Name: "schedules", Next: c.Schedules.Next, Due: c.Schedules.Due},
 		{Name: "task_deadlines", Next: c.Limits.NextDeadline, Due: c.Limits.Deadlines},
+		// Free worker slots of full nodes go to the space whose turn it is (ADR-0131).
+		{Name: "node_slots", Next: c.Limits.NextSlots, Due: c.Limits.SlotsDue},
 		{Name: "xspace", Next: c.XSpace.NextDeadline, Due: c.XSpace.Expire},
 		// Harbor Pilot run tokens (ADR-0060): queued revocations, and runs a node left unknown past its lease.
 		{Name: "gateway_revocations", Next: c.HarborPilotRuns.NextRevocation, Due: c.HarborPilotRuns.RevokeDue},

@@ -33,7 +33,8 @@ import (
 // frees many runs at once doesn't start them all at once. A wait that cannot resume yet (node away, space paused or
 // full, account still held) moves its resume time on with a fixed reason, so it never makes the timer spin; the node's
 // hello and the space's resume bring such waits forward at once, and so, with failover on, does a change that gives the
-// wait's pool an eligible account (PoolChanged, poolwiden.go).
+// wait's pool an eligible account (PoolChanged, poolwiden.go). One refused for want of a worker slot is woken when a slot
+// is held for it (nodeslots.go).
 
 // Wait states.
 const (
@@ -489,7 +490,7 @@ func (svc *Service) resumeFailedTx(ctx context.Context, tx *store.Tx, r db.Run) 
 	now := tx.Now.UnixMicro()
 	w := db.LimitWait{ID: ids.New(ids.LimitWait), SpaceID: r.SpaceID, RunID: r.ID, RunKind: r.Kind, Role: r.Role, NodeID: r.NodeID,
 		InstanceID: r.InstanceID, Harness: r.Harness, LaunchJson: prev.LaunchJson, UsageLimitID: prev.UsageLimitID, ResumeAt: now,
-		ReleaseAt: prev.ReleaseAt, State: WaitWaiting, Attempts: prev.Attempts, Cause: prev.Cause, Version: 1, CreatedAt: now, UpdatedAt: now,
+		ReleaseAt: prev.ReleaseAt, State: WaitWaiting, Attempts: prev.Attempts, Cause: prev.Cause, FreshRetry: 1, Version: 1, CreatedAt: now, UpdatedAt: now,
 		TaskID: taskID}
 	// A switch's resume that failed starts fresh on the account it moved to (ADR-0090 §3.4 step 5), not the old one.
 	if prev.SwitchToAccountID != "" {
@@ -500,8 +501,8 @@ func (svc *Service) resumeFailedTx(ctx context.Context, tx *store.Tx, r db.Run) 
 	}
 	if err := tx.Q.InsertLimitWait(ctx, db.InsertLimitWaitParams{ID: w.ID, SpaceID: w.SpaceID, RunID: w.RunID, TaskID: w.TaskID, RunKind: w.RunKind,
 		Role: w.Role, NodeID: w.NodeID, InstanceID: w.InstanceID, Harness: w.Harness, LaunchJson: w.LaunchJson, UsageLimitID: w.UsageLimitID,
-		ResumeAt: w.ResumeAt, ReleaseAt: w.ReleaseAt, Attempts: w.Attempts, SwitchToAccountID: w.SwitchToAccountID, Cause: w.Cause, CreatedAt: w.CreatedAt,
-		UpdatedAt: w.UpdatedAt}); err != nil {
+		ResumeAt: w.ResumeAt, ReleaseAt: w.ReleaseAt, Attempts: w.Attempts, SwitchToAccountID: w.SwitchToAccountID, Cause: w.Cause, FreshRetry: w.FreshRetry,
+		CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt}); err != nil {
 		return err
 	}
 	if err := svc.record(ctx, tx, w.SpaceID, "limit_wait", w.ID, "created", 1); err != nil {
@@ -562,6 +563,7 @@ func (svc *Service) settleWaitTx(ctx context.Context, tx *store.Tx, w db.LimitWa
 		return err
 	}
 	svc.instanceMayEndTx(tx, w.SpaceID, w.InstanceID)
+	tx.AfterCommit(svc.slotsChanged)
 	// A switch whose wait is given up ends with it, for the wait's reason.
 	if err := svc.settleSwitchTx(ctx, tx, w.AccountSwitchID, SwitchCancelled, reason); err != nil {
 		return err
@@ -636,6 +638,9 @@ func (svc *Service) deferWaitTx(ctx context.Context, tx *store.Tx, w db.LimitWai
 		LastError: reason, Now: tx.NowMicros(), ID: w.ID, Version: w.Version})
 	if err != nil || n == 0 {
 		return err
+	}
+	if reason != w.LastError {
+		tx.AfterCommit(svc.slotsChanged) // a run that asked for a slot or kept one may not any more (ADR-0131)
 	}
 	return svc.record(ctx, tx, w.SpaceID, "limit_wait", w.ID, "updated", w.Version+1)
 }
@@ -795,7 +800,11 @@ func (svc *Service) recoverStuckWaits(ctx context.Context, now time.Time) (int, 
 			if cur.State != WaitResuming || cur.Version != w.Version {
 				continue
 			}
-			if err := svc.deferWaitTx(ctx, tx, cur, tx.Now, WaitInterrupted); err != nil {
+			at, reason, err := svc.slotWaitTx(ctx, tx, cur, tx.Now, WaitInterrupted)
+			if err != nil {
+				return err
+			}
+			if err := svc.deferWaitTx(ctx, tx, cur, at, reason); err != nil {
 				return err
 			}
 			n++
@@ -1058,6 +1067,9 @@ func resumeOutcome(err error, now time.Time) (at time.Time, reason string, cance
 	if IsNodeDraining(err) {
 		return now.Add(limitRetryNode), WaitNodeDraining, false
 	}
+	if IsNodeFull(err) {
+		return now.Add(limitRetrySlot), WaitNodeFull, false // its hold wakes it
+	}
 	switch apperr.CodeOf(err) {
 	case apperr.CodeRateLimited:
 		return now.Add(limitRetrySoon), WaitSpaceFull, false
@@ -1192,6 +1204,9 @@ func (svc *Service) resume(ctx context.Context, actor audit.Actor, waitID string
 		case reason != "" && manual:
 			return apperr.New(apperr.CodePrecondition, "the run can't resume now: %s", waitReasonText(reason))
 		case reason != "":
+			if at, reason, err = svc.slotWaitTx(ctx, tx, w, at, reason); err != nil {
+				return err
+			}
 			return svc.deferWaitTx(ctx, tx, w, at, reason)
 		}
 		// A switch's target is re-resolved (ADR-0090 §3.4 step 4): held or gone, the next eligible account takes its
@@ -1273,6 +1288,7 @@ func (svc *Service) resume(ctx context.Context, actor audit.Actor, waitID string
 		if poolResolve && w.SwitchToAccountID == "" && in.AccountRef != "" {
 			in.AccountRef = ""
 		}
+		in.waitID = w.ID
 		in.inTx = func(ctx context.Context, tx *store.Tx, runID string) error {
 			return svc.resumedTx(ctx, tx, actor, w, runID, fresh)
 		}
@@ -1325,6 +1341,10 @@ func (svc *Service) resume(ctx context.Context, actor audit.Actor, waitID string
 		if cancel {
 			return svc.settleWaitTx(ctx, tx, cur, WaitCancelled, reason, actor)
 		}
+		at, reason, err := svc.slotWaitTx(ctx, tx, cur, at, reason)
+		if err != nil {
+			return err
+		}
 		return svc.deferWaitTx(ctx, tx, cur, at, reason)
 	}); rerr != nil {
 		return nil, errors.Join(err, rerr)
@@ -1352,6 +1372,8 @@ func waitReasonText(reason string) string {
 		return "the space's node is not connected"
 	case WaitNodeDraining:
 		return "the space's node is being drained"
+	case WaitNodeFull:
+		return "the space's node has no free worker slot for this space"
 	case WaitUpstreamDown:
 		return "an upstream service the launch needs is unavailable"
 	}
@@ -1560,18 +1582,26 @@ func (svc *Service) LimitWaitForRun(ctx context.Context, runID string) (*LimitWa
 // ControlWait returns the wait the space's control is parked in at a usage limit, or nil. A wait whose control was
 // replaced by a newer control run that has run doesn't count.
 func (svc *Service) ControlWait(ctx context.Context, spaceID string) (*LimitWait, error) {
-	waits, err := svc.s.R().ListActiveControlLimitWaits(ctx, spaceID)
+	w, err := controlWait(ctx, svc.s.R(), spaceID)
+	if err != nil || w == nil {
+		return nil, err
+	}
+	out := limitWaitFromRow(*w)
+	return &out, nil
+}
+
+func controlWait(ctx context.Context, q *db.Queries, spaceID string) (*db.LimitWait, error) {
+	waits, err := q.ListActiveControlLimitWaits(ctx, spaceID)
 	if err != nil {
 		return nil, err
 	}
 	for _, w := range slices.Backward(waits) {
-		replaced, _, err := controlSuccessors(ctx, svc.s.R(), w.RunID)
+		replaced, _, err := controlSuccessors(ctx, q, w.RunID)
 		if err != nil {
 			return nil, err
 		}
 		if !replaced {
-			out := limitWaitFromRow(w)
-			return &out, nil
+			return &w, nil
 		}
 	}
 	return nil, nil
