@@ -298,6 +298,9 @@ SELECT b.subscription_id, CAST(coalesce((SELECT t.queued_at FROM webhook_deliver
 FROM webhook_backlogs b WHERE b.events > 0;
 
 -- What a deleted subscription leaves behind: its targets go by cascade, the bodies do not.
+-- name: ListWaitingWebhookTargets :many
+SELECT delivery_id, body_bytes FROM webhook_delivery_targets WHERE subscription_id = ? AND state = 'waiting' ORDER BY queued_at;
+
 -- Whether a reopening of a merge request, received after a time, still waits for delivery to the space (event waits).
 -- name: HasQueuedMergeRequestReopen :one
 SELECT EXISTS (SELECT 1 FROM webhook_delivery_targets t
@@ -308,9 +311,6 @@ WHERE t.space_id = sqlc.arg(space_id) AND t.state = 'waiting' AND s.enabled = 1 
   AND d.event = 'merge_request' AND d.action = 'reopen' AND d.project_path = sqlc.arg(project_path) COLLATE NOCASE
   AND d.received_at > sqlc.arg(after)
   AND json_extract(CAST(d.body AS TEXT), '$.resource.number') = CAST(sqlc.arg(number) AS INTEGER));
-
--- name: ListWaitingWebhookTargets :many
-SELECT delivery_id, body_bytes FROM webhook_delivery_targets WHERE subscription_id = ? AND state = 'waiting' ORDER BY queued_at;
 
 -- name: ListArchivedSpaceIDs :many
 SELECT id FROM spaces WHERE state = 'archived' ORDER BY id;

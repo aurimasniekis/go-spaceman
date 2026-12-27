@@ -668,7 +668,6 @@ type HasQueuedMergeRequestReopenParams struct {
 	Number      int64
 }
 
-// What a deleted subscription leaves behind: its targets go by cascade, the bodies do not.
 // Whether a reopening of a merge request, received after a time, still waits for delivery to the space (event waits).
 func (q *Queries) HasQueuedMergeRequestReopen(ctx context.Context, arg HasQueuedMergeRequestReopenParams) (bool, error) {
 	row := q.db.QueryRowContext(ctx, hasQueuedMergeRequestReopen,
@@ -1099,6 +1098,7 @@ type ListWaitingWebhookTargetsRow struct {
 	BodyBytes  int64
 }
 
+// What a deleted subscription leaves behind: its targets go by cascade, the bodies do not.
 func (q *Queries) ListWaitingWebhookTargets(ctx context.Context, subscriptionID string) ([]ListWaitingWebhookTargetsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listWaitingWebhookTargets, subscriptionID)
 	if err != nil {
