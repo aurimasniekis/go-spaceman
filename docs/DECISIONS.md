@@ -10721,7 +10721,7 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
 ### ADR-0130 — Read-only inquiries from outside run as their own run kind with no shell, file or network tool (security-relevant change)
 
 - **Status:** Accepted, 2026-12-27 (operator answers and control's decisions). Partly implemented: the data model and
-  the inquiry service (INQ-3), which nothing starts or exposes yet. Requirements SM-INQ-001…024, threats T-78…T-89.
+  the inquiry service (INQ-3) and the read tools with their records (INQ-6), which nothing starts or exposes yet. Requirements SM-INQ-001…024, threats T-78…T-89.
 - **Security-relevant because:** someone outside the team gets to put text in front of a model, and what it answers leaves
   the installation, by default without a person looking at it.
 - **Context:** integrators want to ask a space about a project and get an answer with evidence. A space folder is no
@@ -10777,8 +10777,21 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
      proves what was delivered to the model, not that the answer follows from it, and the node is trusted for it.
      **The node masks the whole file first.** Search, line ranges and line counts work on the masked text only, never on
      the Git object as it is, so a search can't be used to guess a secret and a range can't cut off what marks one.
-     Masking keeps the number of lines. If masking fails, the model gets no content. A search without a hit counts against
-     the read budget.
+     Masking keeps the number of lines. If masking fails, the model gets no content.
+     **One tool call is one read**, however many lines a search finds. A search without a hit counts, and so does listing a
+     repository's files; both are recorded without a path, so no answer can cite them. What is delivered counts in bytes,
+     and an inquiry's second run goes on with the first one's numbers and limits. *Added by INQ-6:*
+     - The node fetches **a bare copy of its own for each run**, of one commit per repository, from the configured URL with
+       the authentication and host keys of an ordinary clone, in at most 4 minutes and 1 GiB. It leaves files over 1 MiB
+       out where the server can. The space's own clone is no source: agents can write there, its Git configuration and
+       replaced objects included. The copies lie in the run's folder on the node, count in its disk usage, and are removed
+       when the run ends or, after a crash, when the agent starts again. **A repository without a URL can't be read**: the
+       inquiry fails with `source_unavailable`.
+     - Every call asks central for the settings of that moment, and a record made under other settings is refused.
+     - **One search stops** after 5,000 files, 64 MiB, 8 seconds or 50 lines, and says that it was cut short and why.
+     - The secret patterns are one package (`internal/secrets`), which the scan of point 9 uses too. A path that itself
+       holds a likely secret is not listed or read.
+     - A listing opens no file, so it can name one that then turns out to be binary.
   7. **Disclosure.** The lower of the asked level and the space's maximum applies. Each level adds to the one above it:
 
      | Level | Readable |
@@ -10793,6 +10806,10 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
      `.tsx`, `.vue`, `.svelte`, `.css`, `.scss`, `.less`, `.sh`, `.bash`, `.zsh`, `.ps1`, `.proto`, `.graphql`.
      Configuration, inventory, values and data files (YAML, TOML, JSON, INI, XML, Terraform, SQL and the like) are not
      source code. Any other file is refused, unless the operator listed its path.
+     **How the operator writes paths:** a file or a folder from the top of the repository, `*` for any characters and `?`
+     for one within a name; no `**`, no `[…]`. A folder stands for everything in it, so **listing a folder opens the
+     configuration files in it**, except those denied. Listed paths are exact in letter case. Denied ones apply in any, and
+     a single name without a leading `/` is denied at any depth. Settings with an entry that can't be read this way are refused.
 
      **Denied at every level**, in any letter case, at any depth (a folder pattern denies everything under it):
 
@@ -10811,7 +10828,8 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
      not UTF-8) and files over 1 MiB. The level is enforced for input and is guidance for wording. Widening either list
      needs a decision recorded here.
   8. **Sizes and content.** Every tool result stays under 40,000 characters, because Claude Code cuts large results and
-     names a local file in their place. Question at most 4,000 characters, context 16 KB, `correlation_id` 200, answer
+     names a local file in their place. A file that doesn't fit is read on from the line the result names. Of a single line
+     `repo_read` gives the first 10,000 bytes and says so; the rest of that line can't be read. Question at most 4,000 characters, context 16 KB, `correlation_id` 200, answer
      8,000. No images or HTML in an answer; links only to hosts the space lists. `inquiry_decline` takes a reason from a
      fixed list and no text.
   9. **Scan.** Central scans the answer **and every evidence reference**, after Unicode normalisation (compatibility forms,

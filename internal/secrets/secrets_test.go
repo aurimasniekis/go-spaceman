@@ -1,0 +1,230 @@
+package secrets
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/pem"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+func letters(n int) string {
+	const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	for i := range b {
+		b[i] = abc[int(b[i])%len(abc)]
+	}
+	return string(b)
+}
+
+func hexes(n int) string {
+	b := make([]byte, n/2)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func key(t *testing.T) string {
+	t.Helper()
+	_, k, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Longer than a real one, so that it has several lines.
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: append(der, der...)}))
+}
+
+func mask(t *testing.T, s string, o Options) string {
+	t.Helper()
+	out, err := Mask(s, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(out, "\n") != strings.Count(s, "\n") {
+		t.Fatalf("%q has another number of lines than %q", out, s)
+	}
+	return out
+}
+
+// SM-INQ-014: secrets, all made here, are gone after masking, in text and in code.
+func TestMask(t *testing.T) {
+	word := "correcthorse" // a password without a digit or a capital
+	r := letters(40)
+	for name, c := range map[string]struct{ text, secret string }{
+		"aws key":              {"id AKIA" + strings.ToUpper(letters(16)) + " x", "AKIA"},
+		"github":               {"use gh" + "p_" + r, r},
+		"github fine-grained":  {"github_" + "pat_" + r, r},
+		"gitlab":               {"gl" + "pat-" + r, r},
+		"slack":                {"xox" + "b-1234567890-" + r, r},
+		"slack hook":           {"https://hooks.slack" + ".com/services/T0/B0/" + r, r},
+		"stripe":               {"sk_" + "live_" + r, r},
+		"api key":              {"sk-" + "ant-api03-" + r, r},
+		"own token":            {"spaceman_" + "at_" + r, r},
+		"telegram":             {"12345678:" + letters(35), "12345678:"},
+		"jwt":                  {"eyJ" + r + ".eyJ" + r + "." + r, r},
+		"url login":            {"postgres://app:" + word + "@db.example.com/x", word},
+		"url token":            {"https://" + strings.ToLower(letters(20)) + "@example.com/x", "@example.com/x\x00"},
+		"password with an at":  {"amqp://u:" + word + "/x@host", word},
+		"bearer":               {"Authorization: Bearer " + word + "abc", word},
+		"env":                  {"DB_PASSWORD=" + word, word},
+		"env in a script":      {"export API_TOKEN=" + word + "\n", word},
+		"quoted":               {"password = \"" + word + "\"", word},
+		"single quotes":        {"'client_secret': '" + word + "',", word},
+		"json":                 {"{\"apiKey\": \"" + word + "\"}", word},
+		"go":                   {"dbPassword := \"" + word + "\"", word},
+		"go typed":             {"var signingKey string = \"" + word + "\"", word},
+		"go raw":               {"secret := `" + word + "\nsecond " + word + "`", word},
+		"typescript":           {"const token: string = '" + word + "';", word},
+		"c":                    {"const char *password = \"" + word + "\";", word},
+		"index":                {"os.environ[\"SECRET\"] = \"" + word + "\"", word},
+		"ruby":                 {":password => '" + word + "'", word},
+		"call":                 {"client.setPassword(\"" + word + "\")", word},
+		"compared":             {"if token == \"" + word + "\" {", word},
+		"next line":            {"password =\n    \"" + word + "\"", word},
+		"escaped quote":        {"password = \"a\\\"" + word + "\"", word},
+		"python triple":        {"SECRET = \"\"\"\n" + word + "\n\"\"\"", word},
+		"xml":                  {"<dbPassword>" + word + "</dbPassword>", word},
+		"xml over lines":       {"<secret>\n  " + word + "\n</secret>", word},
+		"key names":            {"access-key: " + word + "9\nAUTH_KEY=" + word + "\nmasterKey = '" + word + "'", word},
+		"dsn":                  {"DSN=" + word, word},
+		"pwd":                  {"Server=x;Pwd=" + word + "1;MYSQL_PWD=" + word, word},
+		"flag":                 {"tool --password " + word + " run", word},
+		"connection string":    {"connectionString: \"Server=x;Password=" + word + "\"", word},
+		"azure":                {"AccountKey=" + base64.StdEncoding.EncodeToString([]byte(r)), base64.StdEncoding.EncodeToString([]byte(r))},
+		"hex":                  {"value " + hexes(64) + " end", "\x00"},
+		"random":               {"value " + r + " end", r},
+		"random in a path":     {"https://example.com/a/bbbbbbbbbbbbbbbbbbbbbbbbbb/" + r, r},
+		"base32":               {"seed k3j4h5k3jh45k6jh3k45h2m7", "k3j4h5"},
+		"number in assignment": {"password: 1234", "1234"},
+	} {
+		for _, o := range []Options{{}, {Code: true}} {
+			out := mask(t, "before\n"+c.text+"\nafter\n", o)
+			if strings.Contains(out, c.secret) || !strings.Contains(out, Masked) {
+				t.Errorf("%s (%+v): %q", name, o, out)
+			}
+			if !strings.HasPrefix(out, "before\n") || !strings.HasSuffix(out, "\nafter\n") {
+				t.Errorf("%s (%+v): more than its own lines: %q", name, o, out)
+			}
+		}
+	}
+	// In a document a plain word after the name is the password; so are the lines of a YAML block.
+	for _, s := range []string{"The password: " + word, "password: " + word, "password: |\n  " + word + "\n  two " + word + "\nnext: a"} {
+		if out := mask(t, s, Options{}); strings.Contains(out, word) {
+			t.Errorf("%q", out)
+		}
+	}
+	if out := mask(t, "password: |\n  "+word+"\nnext: a", Options{}); !strings.HasSuffix(out, "\nnext: a") {
+		t.Errorf("%q", out)
+	}
+}
+
+// Every line of a private key goes, also without its end, inside a string and with Windows line ends.
+func TestMaskPrivateKeys(t *testing.T) {
+	k := key(t)
+	lines := strings.Split(strings.TrimSpace(k), "\n")
+	noEnd := strings.Join(lines[:len(lines)-1], "\n")
+	for name, s := range map[string]string{
+		"plain":       k,
+		"windows":     strings.ReplaceAll(k, "\n", "\r\n"),
+		"no end":      noEnd + "\n",
+		"no end, eof": noEnd,
+		"indented":    "  " + strings.Join(lines, "\n  ") + "\n",
+		"in a string": "k := \"" + strings.Join(lines, "\\n") + "\"\n",
+		"joined":      "k := \"" + strings.Join(lines[:len(lines)-1], "\\n\" +\n\t\"") + "\"\n",
+		"comment":     "// " + strings.Join(lines[:len(lines)-1], "\n// ") + "\n",
+	} {
+		out := mask(t, "one\n"+s+"\nlast line of text\n", Options{Code: true})
+		for _, l := range lines[1 : len(lines)-1] {
+			if strings.Contains(out, l) {
+				t.Errorf("%s: %q is left in %q", name, l, out)
+			}
+		}
+		if !strings.HasPrefix(out, "one\n") || !strings.HasSuffix(out, "\nlast line of text\n") {
+			t.Errorf("%s: %q", name, out)
+		}
+	}
+}
+
+// What is no secret stays, so that code and documentation can be read.
+func TestMaskLeavesTheRest(t *testing.T) {
+	for _, s := range []string{
+		"token := r.Header.Get(name)", "password := cfg.Password", "if password == nil {", "secret = getSecret(ctx)", "var token string", "func (s *Service) Token() string {",
+		"Password string", "type Credentials struct {", "const token = props.token;", "password: string;", "tokens, err := parse(in)", "password = \"\"",
+		"func TestInquiryRunOutputIsForReviewersOnTheWeb(t *testing.T) {", "github.com/example/project/internal/agent/worktree_remove_test.go",
+		"see docs/plans/2026-11-15-account-switching.md", "https://example.com/docs/getting-started/installation", "The token is sent in a header.",
+		"a_very_long_snake_case_identifier_2_with_numbers", "550e8400-e29b-41d4-a716-446655440000", "ssh://git@example.com/a/b.git", "==============================",
+		"password = os.environ[name]", "secret: process.env.SECRET", "token = $1",
+	} {
+		if out := mask(t, s, Options{Code: true}); out != s {
+			t.Errorf("%q became %q", s, out)
+		}
+	}
+}
+
+// The work grows with the text's size, not faster: a file the size of the read limit takes no search's time.
+func TestMaskOfRepeatedText(t *testing.T) {
+	for _, s := range []string{"token", "token: |\n  ", "key_", "api_key=\"", "password = `", "-----BEGIN PRIVATE KEY-----\n", "a1B2", "12345678:", "://a:b", "<token>", "--token "} {
+		start := time.Now()
+		if _, err := Mask(strings.Repeat(s, (1<<20)/len(s)), Options{Code: true}); err != nil {
+			t.Errorf("%q: %v", s, err)
+		}
+		if d := time.Since(start); d > 10*time.Second {
+			t.Errorf("%q took %s", s, d)
+		}
+	}
+}
+
+func TestMaskFailsOnBinary(t *testing.T) {
+	if out, err := Mask("a\xff", Options{}); err == nil || out != "" {
+		t.Errorf("%q, %v", out, err)
+	}
+}
+
+// FuzzMask: any text keeps its lines, and a second masking finds no known format any more.
+func FuzzMask(f *testing.F) {
+	f.Add("password = \"x\"\n", true)
+	f.Add("-----BEGIN PRIVATE KEY-----\nabc\n", false)
+	f.Add("secret: |\n a\n\n b\nc", false)
+	f.Add("a://b:c@d\r\n", true)
+	f.Fuzz(func(t *testing.T, s string, code bool) {
+		out, err := Mask(s, Options{Code: code})
+		if err != nil {
+			return
+		}
+		if strings.Count(out, "\n") != strings.Count(s, "\n") {
+			t.Fatalf("%q became %q", s, out)
+		}
+		for _, k := range tokens {
+			if k.re.MatchString(out) {
+				t.Fatalf("%q became %q", s, out)
+			}
+		}
+		if rePEM.MatchString(out) {
+			t.Fatalf("%q became %q", s, out)
+		}
+	})
+}
+
+func BenchmarkMask(b *testing.B) {
+	line := "func (s *Service) handle(ctx context.Context, token string) error { return s.next(ctx, token, %d) } // see docs/setup.md\n"
+	var sb strings.Builder
+	for i := range 4000 {
+		fmt.Fprintf(&sb, line, i)
+	}
+	text := sb.String()
+	b.SetBytes(int64(len(text)))
+	for b.Loop() {
+		if _, err := Mask(text, Options{Code: true}); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

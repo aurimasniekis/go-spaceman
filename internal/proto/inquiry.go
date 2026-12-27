@@ -9,8 +9,15 @@ const KindInquiry = "inquiry"
 // RoleInquiry is the role name of every inquiry run. It is reserved: no space role can be created with it or renamed to it.
 const RoleInquiry = "inquiry"
 
+// The read tools, which the node serves.
+const (
+	ToolRepoList   = "repo_list"
+	ToolRepoRead   = "repo_read"
+	ToolRepoSearch = "repo_search"
+)
+
 // inquiryTools are the only tools an inquiry run may use. Another one is a change to ADR-0130.
-var inquiryTools = []string{"inquiry_answer", "inquiry_decline", "inquiry_get", "repo_list", "repo_read", "repo_search"}
+var inquiryTools = []string{"inquiry_answer", "inquiry_decline", "inquiry_get", ToolRepoList, ToolRepoRead, ToolRepoSearch}
 
 // InquiryTools returns the names of the tools an inquiry run may use, sorted.
 func InquiryTools() []string { return slices.Clone(inquiryTools) }

@@ -38,12 +38,21 @@ func TestInquiryRunsUseOnlyTheirTools(t *testing.T) {
 		var l []proto.AgentTool
 		must(t, json.Unmarshal(raw, &l))
 		for _, x := range l {
+			if !x.Inquiry {
+				t.Errorf("%s isn't marked as an inquiry's", x.Name)
+			}
 			out = append(out, x.Name)
 		}
 		return out
 	}
-	if got := names(); len(got) != 0 {
-		t.Fatalf("catalog %v, want none yet", got)
+	reads := []string{"repo_list", "repo_read", "repo_search"}
+	if got := names(); !slices.Equal(got, reads) {
+		t.Fatalf("catalog %v, want %v", got, reads)
+	}
+	for _, name := range reads {
+		if _, err := r.Dispatch(f.ctx, inq, name, json.RawMessage(`{"repository":"app"}`)); apperr.CodeOf(err) != apperr.CodeUnavailable {
+			t.Errorf("%s: %v; central itself reads nothing", name, err)
+		}
 	}
 	if want := []string{"inquiry_answer", "inquiry_decline", "inquiry_get", "repo_list", "repo_read", "repo_search"}; !slices.Equal(proto.InquiryTools(), want) {
 		t.Fatalf("the fixed list is %v, want %v (a change to ADR-0130)", proto.InquiryTools(), want)
@@ -51,7 +60,7 @@ func TestInquiryRunsUseOnlyTheirTools(t *testing.T) {
 	if len(r.Names()) < 20 {
 		t.Fatalf("only %d tools registered", len(r.Names()))
 	}
-	for _, name := range append(r.Names(), "up__echo", "nope", "", "inquiry_get__x", "spaceman_inquiry_get") {
+	for _, name := range append(slices.DeleteFunc(r.Names(), proto.InquiryToolAllowed), "up__echo", "nope", "", "inquiry_get__x", "spaceman_inquiry_get") {
 		if _, err := r.Dispatch(f.ctx, inq, name, nil); apperr.CodeOf(err) != apperr.CodeForbidden {
 			t.Errorf("%q: %v, want forbidden", name, err)
 		}
@@ -69,7 +78,7 @@ func TestInquiryRunsUseOnlyTheirTools(t *testing.T) {
 	if _, err := r.Dispatch(f.ctx, inq, "spaceman_new_tool", nil); apperr.CodeOf(err) != apperr.CodeForbidden {
 		t.Errorf("a tool outside the list: %v, want forbidden", err)
 	}
-	if got := names(); len(got) != 0 || len(r.Catalog(KindInquiry)) != 0 {
+	if got := names(); !slices.Equal(got, reads) || len(r.Catalog(KindInquiry)) != len(reads) {
 		t.Errorf("catalog %v", got)
 	}
 	func() {

@@ -1029,6 +1029,9 @@ func (a *Agent) runEndHooks(ctx context.Context, row runRow, started bool) {
 	}
 	a.goTrack(func() { a.retireGuard(bctx, row.SpaceID) })
 	a.goTrack(func() { a.removeRunAttachments(bctx, row) })
+	if row.Kind == proto.KindInquiry {
+		a.goTrack(func() { a.removeInquirySources(row.RunID) })
+	}
 }
 
 // endUnlaunched answers a stop for a run this node has no record of: central cancelled the run's launch before it was

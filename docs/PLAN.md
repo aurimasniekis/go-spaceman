@@ -230,9 +230,18 @@ missing fails closed:
 - INQ-5: the node sends fixed texts as the `error` of an inquiry run, never program output: the text is shown in run
   reads, which need no `inquiry:review` (from the review of INQ-4).
 - INQ-6: limit the work of one search (files, bytes, time) and report a search that was cut short; each search masks
-  every readable file, up to 80 times per inquiry.
-- INQ-6: say what a line longer than the 40,000-character result limit gives.
+  every readable file, up to 80 times per inquiry. Done: ADR-0130 point 6.
+- INQ-6: say what a line longer than the 40,000-character result limit gives. Done: ADR-0130 point 8.
 - INQ-6: say how the operator lists paths (exact, folder, pattern); listing a folder opens the configuration files in it.
+  Done: ADR-0130 point 7.
+- INQ-5: call the node's `pinInquirySources` once the run is journaled and before its program starts. On an error the
+  program must not start, and central must learn that a repository could not be fetched (`RunNoSource`), not why: the
+  error is for the node's log. List `inquiry.call` and `inquiry.reply` with the new protocol minor.
+- INQ-7: evidence is built from the read numbers (`inquiry_reads.seq`) the tool results name; a read without a path can't
+  be cited. The scanner takes the classes `internal/secrets` finds.
+- INQ-8: set the hub's `InquiryCall` to the service's `NodeCall`; without it every read is refused.
+- INQ-11: say, before saving, that a repository without a URL (clone policy manual) can't be read by inquiries, and show
+  how paths are written (ADR-0130 point 7).
 - INQ-7: links in an answer are `https` only; no `spaceman://` references.
 - INQ-7: say which formal errors the model hears before a result is recorded (too long, image, HTML, link host).
 - INQ-7: the scanner reuses INQ-6's secret patterns and writes no second set.
@@ -254,7 +263,7 @@ missing fails closed:
 | INQ-3 | Data model and inquiry service | SM-INQ-001, SM-INQ-003, SM-INQ-017 | implemented and tested (simulated): storage and service with a fake launcher; nothing runs or exposes it yet |
 | INQ-4 | Run kind `inquiry`, closed by default, its transcript, recording, terminal and dreams included (hard) | SM-INQ-004, SM-INQ-005, SM-INQ-015, SM-INQ-019 | implemented; central sends no agent such a launch and an agent refuses one until INQ-5, which also places the configuration folder |
 | INQ-5 | Locked launch on the node and the log check (hard) | SM-INQ-006, SM-INQ-007, SM-INQ-009, SM-INQ-019 | todo |
-| INQ-6 | Repository read tools, path policy, masking on the node and read records (hard) | SM-INQ-010…014 | todo |
+| INQ-6 | Repository read tools, path policy, masking on the node and read records (hard) | SM-INQ-010…014 | implemented and tested (simulated): the tools on the node, the records in central; no launch pins sources yet (INQ-5) and central doesn't answer the node until INQ-8 |
 | INQ-7 | Question, answer and decline tools, scanner | SM-INQ-008, SM-INQ-012…014, SM-INQ-016 | todo |
 | INQ-8 | Scheduler, limits, account, recovery, the gate | SM-INQ-008, SM-INQ-009, SM-INQ-017, SM-INQ-018, SM-INQ-021, SM-INQ-024 | todo |
 | INQ-9 | Public API and permissions | SM-INQ-001, SM-INQ-002, SM-INQ-016, SM-INQ-023 | todo |
@@ -617,6 +626,7 @@ missing fails closed:
 | 2026-12-27 | INQ-1, INQ-2 | Inquiries: the tool lock probed, then ADR-0130 (security-relevant), SM-INQ-001…024, threats T-78…T-89, K-20, and the contract corrected on when an answer counts and what a failed settings fetch does. Documents only after the probe. | `e1ac7faa`, `e2078042`, `6071a24c` (probe) | `make traceability`; probe: `TestRealClaudeInquiryToolLock` |
 | 2026-12-27 | INQ-3 | Inquiry data model and service: migration 0088, `internal/inquiries` against a fake launcher, and a restore turning inquiries off. Nothing exposes or runs it yet. | `fbd64191` | `go test` of `internal/inquiries`, `internal/backup`, `internal/store`; `make traceability` |
 | 2026-12-27 | INQ-4 | The run kind `inquiry`, closed by default: central refuses every tool but the six by the run's kind, launches by anything but the inquiry service, messages, input, takeover, restarts and tasks, and every launch into the instance or conversation of such a run; its limits and failures change no hold, wait, switch or budget; its output opens for a web session with the new `inquiry:review` only; no dream reads it. Migration 0089 rebuilds `runs` (forward-only; 100,000 runs with 6 KiB of JSON each took 12 s on a normally loaded machine and 127 s on a heavily loaded one, one measurement each, before central serves; refused when the disk has no room for the copy). Nothing starts such a run yet; no protocol change. | `feat/inquiries-run-kind` (into `main`) | `internal/store` `TestInquiryRunsMigration*`; `internal/agenttools` `TestInquiryRunsUseOnlyTheirTools`; `internal/app` `TestInquiryRunIsClosed`; `internal/fleet` `TestLaunchInquiry*`, `TestLaunchRunRefusesInquiries`, `TestLaunchRunNeverContinuesAnInquiry`, `TestInquiryRun*`; `internal/api` `TestInquiryRunOutputIsForReviewersOnTheWeb`; `internal/agent` `TestDreamReadsNoInquiryTranscript` |
+| 2026-12-27 | INQ-6 | Inquiry reading: `repo_list`, `repo_read` and `repo_search` on the node, from a bare copy per run at the pinned commit; one path policy for central and the node (`internal/pathpolicy`); secrets masked in the whole file (`internal/secrets`); central records each read against the settings of that moment, or there is no content. New node messages `inquiry.call` and `inquiry.reply`, for inquiry runs only; no protocol minor of its own and no migration. Nothing starts such a run yet. | `feat/inquiries-read-tools` | `go test` of `internal/pathpolicy`, `internal/secrets`, `internal/inquiries`, `internal/agenttools`; `TestInquiry*` of `internal/agent` and `internal/fleet`; `make traceability` |
 
 ## 4. Process deviations
 

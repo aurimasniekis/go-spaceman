@@ -183,6 +183,11 @@ func (a *Agent) bridgeCall(ctx context.Context, req bridgeRequest) bridgeRespons
 		return a.saveAttachment(ctx, r, req)
 	case proto.ToolAttachmentUpload:
 		return a.uploadAttachment(ctx, r, req)
+	case proto.ToolRepoList, proto.ToolRepoRead, proto.ToolRepoSearch:
+		if r.Kind != proto.KindInquiry {
+			return a.forwardTool(ctx, req) // central refuses it
+		}
+		return a.inquiryRead(ctx, req)
 	case "whoami":
 		b, _ := json.Marshal(WhoAmI{RunID: r.RunID, SpaceID: r.SpaceID, Kind: r.Kind, Role: r.Role, Harness: r.Harness, InstanceID: r.InstanceID,
 			State: r.State, Generation: r.Generation})
@@ -306,7 +311,7 @@ func MCPBridge(ctx context.Context, in io.Reader, out io.Writer, run, socket str
 		addAttachmentSave(s, call)
 	}
 	for _, t := range catalog {
-		name, upstream := t.Name, t.Upstream
+		name, upstream, inquiry := t.Name, t.Upstream, t.Inquiry
 		s.AddTool(&mcp.Tool{Name: name, Description: t.Description, InputSchema: t.InputSchema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: t.ReadOnly}},
 			func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 				var args json.RawMessage
@@ -325,6 +330,9 @@ func MCPBridge(ctx context.Context, in io.Reader, out io.Writer, run, socket str
 						return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "the upstream result could not be read"}}}, nil //nolint:nilerr // reported in the result
 					}
 					return &res, nil
+				}
+				if text := ""; inquiry && json.Unmarshal(raw, &text) == nil {
+					return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil
 				}
 				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}, StructuredContent: raw}, nil
 			})
@@ -355,7 +363,7 @@ func addAttachmentSave(s *mcp.Server, call func(context.Context, string, json.Ra
 }
 
 // fetchCatalog asks central for the run's tools, retrying briefly while the node connects. Entries without an object
-// input schema are skipped (the SDK refuses them), as are names that are neither SpaceMan's nor namespaced gateway tools.
+// input schema are skipped (the SDK refuses them), as are names that are neither SpaceMan's nor namespaced gateway tools, nor an inquiry's in the catalog of an inquiry run.
 func fetchCatalog(ctx context.Context, call func(context.Context, string, json.RawMessage) (json.RawMessage, error)) []proto.AgentTool {
 	for attempt := 0; attempt < 5; attempt++ {
 		raw, err := call(ctx, proto.ToolCatalog, nil)
@@ -369,7 +377,7 @@ func fetchCatalog(ctx context.Context, call func(context.Context, string, json.R
 				var sch struct {
 					Type string `json:"type"`
 				}
-				if json.Unmarshal(t.InputSchema, &sch) == nil && sch.Type == "object" && (strings.HasPrefix(t.Name, "spaceman_") || (t.Upstream && strings.Contains(t.Name, "__"))) {
+				if json.Unmarshal(t.InputSchema, &sch) == nil && sch.Type == "object" && (strings.HasPrefix(t.Name, "spaceman_") || (t.Upstream && strings.Contains(t.Name, "__")) || (t.Inquiry && proto.InquiryToolAllowed(t.Name))) {
 					out = append(out, t)
 				}
 			}

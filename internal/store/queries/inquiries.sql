@@ -143,3 +143,20 @@ DELETE FROM inquiry_account_blocks WHERE account_id = ?;
 -- name: CountUsableInquiryAccount :one
 SELECT count(*) FROM accounts a WHERE a.id = ? AND a.enabled = 1
   AND NOT EXISTS (SELECT 1 FROM inquiry_account_blocks b WHERE b.account_id = a.id);
+
+-- name: GetInquiryByRun :one
+SELECT i.* FROM inquiry_runs r JOIN inquiries i ON i.id = r.inquiry_id WHERE r.run_id = ?;
+
+-- name: PinInquiryRevision :exec
+INSERT INTO inquiry_revisions (inquiry_id, repository_id, commit_id) VALUES (?, ?, ?) ON CONFLICT (inquiry_id, repository_id) DO NOTHING;
+
+-- name: ListInquiryRevisions :many
+SELECT * FROM inquiry_revisions WHERE inquiry_id = ? ORDER BY repository_id;
+
+-- name: InquiryReadTotals :one
+SELECT CAST(coalesce(max(seq), 0) AS INTEGER) AS last_seq, CAST(coalesce(sum(bytes), 0) AS INTEGER) AS bytes
+FROM inquiry_reads WHERE inquiry_id = ?;
+
+-- name: InsertInquiryRead :exec
+INSERT INTO inquiry_reads (inquiry_id, seq, run_id, kind, repository_id, path, commit_id, blob_id, line_from, line_to, bytes, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);

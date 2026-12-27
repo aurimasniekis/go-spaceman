@@ -101,6 +101,7 @@ func New(d Deps) *Registry {
 	r.registerUpload()
 	r.registerHuman()
 	r.registerWaits()
+	r.registerInquiryReads()
 	for _, f := range d.Extra {
 		f(r)
 	}
@@ -201,6 +202,9 @@ func (r *Registry) Dispatch(ctx context.Context, p *fleet.RunPrincipal, name str
 	}
 	if name == proto.ToolCatalog {
 		list := r.catalogFor(ctx, p)
+		for i := range list {
+			list[i].Inquiry = inquiry
+		}
 		if r.d.Upstream != nil && !inquiry {
 			list = append(list, r.d.Upstream.Catalog(ctx, p)...)
 		}

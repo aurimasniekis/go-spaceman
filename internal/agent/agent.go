@@ -107,6 +107,11 @@ type Agent struct {
 	// and forwardTool; tests replace them).
 	stagePart    func(context.Context, proto.AttachmentStage) proto.AttachmentStageAck
 	recordUpload func(context.Context, bridgeRequest) bridgeResponse
+	// askInquiry asks central about an inquiry run (sendInquiryCall; tests replace it). inquiryReads are the read tools at
+	// work, and inquiryReplies the calls waiting for an answer, guarded by mu.
+	askInquiry     func(context.Context, proto.InquiryCall) proto.InquiryReply
+	inquiryReads   chan struct{}
+	inquiryReplies map[string]chan proto.InquiryReply
 
 	mu        sync.Mutex
 	loginMu   sync.Mutex // shared harness logins (login.go)
@@ -384,7 +389,8 @@ func New(j *Journal, o Options) *Agent {
 		o.HTTPClient = http.DefaultClient
 	}
 	a := &Agent{o: o, j: j, log: obs.Component(o.Log, "agent"), leases: map[string]leaseRow{}, heartbeat: 10 * time.Second,
-		recorders: map[string]*recorder{}, wake: make(chan struct{}, 1), guardLocks: map[string]*sync.Mutex{}, runLocks: map[string]*refMutex{}, removing: map[string]bool{}, launching: map[string]int{}, takeovers: map[string]*takeover{}}
+		recorders: map[string]*recorder{}, wake: make(chan struct{}, 1), guardLocks: map[string]*sync.Mutex{}, runLocks: map[string]*refMutex{}, removing: map[string]bool{}, launching: map[string]int{}, takeovers: map[string]*takeover{},
+		inquiryReads: make(chan struct{}, maxInquiryReads)}
 	a.mem = newMemManager(a)
 	return a
 }
@@ -423,6 +429,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	// Role renames the journal holds open (deferred, failed, or interrupted by a stop) are tried again now that the
 	// journal knows which runs are still alive (ADR-0093).
 	a.goTrack(func() { a.retryRoleRenames(context.WithoutCancel(ctx), "") })
+	a.goTrack(func() { a.sweepInquirySources(context.WithoutCancel(ctx)) })
 	// Managed Claude Code: after the reconcile, so the journal's live and adoptable runs keep their versions.
 	var claudeWG sync.WaitGroup
 	defer claudeWG.Wait()
@@ -715,6 +722,11 @@ func (a *Agent) session(ctx context.Context) error {
 			var ack proto.AttachmentStageAck
 			if err := env.Decode(&ack); err == nil {
 				a.attachmentStageAck(ack)
+			}
+		case proto.TypeInquiryReply:
+			var res proto.InquiryReply
+			if err := env.Decode(&res); err == nil {
+				a.inquiryReply(res)
 			}
 		case proto.TypeTakeoverState:
 			var st proto.TakeoverState

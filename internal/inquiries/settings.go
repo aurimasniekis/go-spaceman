@@ -11,6 +11,7 @@ import (
 
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
+	"github.com/aurimasniekis/go-spaceman/internal/pathpolicy"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 )
@@ -133,6 +134,15 @@ func (s *Settings) validate() error {
 	list("denied_paths", s.DeniedPaths)
 	list("public_names", s.PublicNames)
 	list("link_hosts", s.LinkHosts)
+	paths := func(field string, l []string) {
+		for _, e := range l {
+			if err := pathpolicy.ValidEntry(e); err != nil {
+				v.Add(field, "%s", err)
+				return
+			}
+		}
+	}
+	paths("denied_paths", s.DeniedPaths)
 	if len(s.Repositories) > maxRepositories {
 		v.Add("repositories", "at most %d", maxRepositories)
 	}
@@ -150,6 +160,7 @@ func (s *Settings) validate() error {
 		}
 		ids[r.RepositoryID], labels[label] = true, true
 		list("repositories.summary_paths", r.SummaryPaths)
+		paths("repositories.summary_paths", r.SummaryPaths)
 	}
 	return v.Err()
 }

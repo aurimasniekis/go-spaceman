@@ -343,6 +343,48 @@ func (q *Queries) GetInquiryByKey(ctx context.Context, arg GetInquiryByKeyParams
 	return i, err
 }
 
+const getInquiryByRun = `-- name: GetInquiryByRun :one
+SELECT i.id, i.space_id, i.user_id, i.token_id, i.key_hash, i.request_hash, i.question, i.context, i.correlation_id, i.answer, i.evidence_json, i.scan_result, i.asked_level, i.level, i.state, i.decline_reason, i.failure_code, i.run_id, i.attempts, i.account_id, i.result_kind, i.result_decline, i.review_action_id, i.expires_at, i.run_deadline_at, i.created_at, i.updated_at, i.finished_at, i.text_purged_at, i.version FROM inquiry_runs r JOIN inquiries i ON i.id = r.inquiry_id WHERE r.run_id = ?
+`
+
+func (q *Queries) GetInquiryByRun(ctx context.Context, runID string) (Inquiry, error) {
+	row := q.db.QueryRowContext(ctx, getInquiryByRun, runID)
+	var i Inquiry
+	err := row.Scan(
+		&i.ID,
+		&i.SpaceID,
+		&i.UserID,
+		&i.TokenID,
+		&i.KeyHash,
+		&i.RequestHash,
+		&i.Question,
+		&i.Context,
+		&i.CorrelationID,
+		&i.Answer,
+		&i.EvidenceJson,
+		&i.ScanResult,
+		&i.AskedLevel,
+		&i.Level,
+		&i.State,
+		&i.DeclineReason,
+		&i.FailureCode,
+		&i.RunID,
+		&i.Attempts,
+		&i.AccountID,
+		&i.ResultKind,
+		&i.ResultDecline,
+		&i.ReviewActionID,
+		&i.ExpiresAt,
+		&i.RunDeadlineAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.FinishedAt,
+		&i.TextPurgedAt,
+		&i.Version,
+	)
+	return i, err
+}
+
 const getInquirySettings = `-- name: GetInquirySettings :one
 
 SELECT space_id, enabled, max_level, review_mode, running_max, unfinished_max, held_max, held_token_max, hourly_token_max, daily_max, run_minutes, open_minutes, review_hours, reads_max, read_bytes_max, daily_tokens_max, extra_text, denied_paths_json, public_names_json, link_hosts_json, model, version, updated_at, updated_by FROM inquiry_settings WHERE space_id = ?
@@ -378,6 +420,23 @@ func (q *Queries) GetInquirySettings(ctx context.Context, spaceID string) (Inqui
 		&i.UpdatedAt,
 		&i.UpdatedBy,
 	)
+	return i, err
+}
+
+const inquiryReadTotals = `-- name: InquiryReadTotals :one
+SELECT CAST(coalesce(max(seq), 0) AS INTEGER) AS last_seq, CAST(coalesce(sum(bytes), 0) AS INTEGER) AS bytes
+FROM inquiry_reads WHERE inquiry_id = ?
+`
+
+type InquiryReadTotalsRow struct {
+	LastSeq int64
+	Bytes   int64
+}
+
+func (q *Queries) InquiryReadTotals(ctx context.Context, inquiryID string) (InquiryReadTotalsRow, error) {
+	row := q.db.QueryRowContext(ctx, inquiryReadTotals, inquiryID)
+	var i InquiryReadTotalsRow
+	err := row.Scan(&i.LastSeq, &i.Bytes)
 	return i, err
 }
 
@@ -422,6 +481,44 @@ func (q *Queries) InsertInquiry(ctx context.Context, arg InsertInquiryParams) er
 		arg.ExpiresAt,
 		arg.CreatedAt,
 		arg.UpdatedAt,
+	)
+	return err
+}
+
+const insertInquiryRead = `-- name: InsertInquiryRead :exec
+INSERT INTO inquiry_reads (inquiry_id, seq, run_id, kind, repository_id, path, commit_id, blob_id, line_from, line_to, bytes, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`
+
+type InsertInquiryReadParams struct {
+	InquiryID    string
+	Seq          int64
+	RunID        string
+	Kind         string
+	RepositoryID string
+	Path         string
+	CommitID     string
+	BlobID       string
+	LineFrom     int64
+	LineTo       int64
+	Bytes        int64
+	CreatedAt    int64
+}
+
+func (q *Queries) InsertInquiryRead(ctx context.Context, arg InsertInquiryReadParams) error {
+	_, err := q.db.ExecContext(ctx, insertInquiryRead,
+		arg.InquiryID,
+		arg.Seq,
+		arg.RunID,
+		arg.Kind,
+		arg.RepositoryID,
+		arg.Path,
+		arg.CommitID,
+		arg.BlobID,
+		arg.LineFrom,
+		arg.LineTo,
+		arg.Bytes,
+		arg.CreatedAt,
 	)
 	return err
 }
@@ -557,6 +654,33 @@ func (q *Queries) ListInquiryRepositories(ctx context.Context, spaceID string) (
 			&i.PublicLabel,
 			&i.SummaryPathsJson,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listInquiryRevisions = `-- name: ListInquiryRevisions :many
+SELECT inquiry_id, repository_id, commit_id FROM inquiry_revisions WHERE inquiry_id = ? ORDER BY repository_id
+`
+
+func (q *Queries) ListInquiryRevisions(ctx context.Context, inquiryID string) ([]InquiryRevision, error) {
+	rows, err := q.db.QueryContext(ctx, listInquiryRevisions, inquiryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []InquiryRevision{}
+	for rows.Next() {
+		var i InquiryRevision
+		if err := rows.Scan(&i.InquiryID, &i.RepositoryID, &i.CommitID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -840,6 +964,21 @@ func (q *Queries) OldestUnpurgedInquiry(ctx context.Context) (int64, error) {
 	var t int64
 	err := row.Scan(&t)
 	return t, err
+}
+
+const pinInquiryRevision = `-- name: PinInquiryRevision :exec
+INSERT INTO inquiry_revisions (inquiry_id, repository_id, commit_id) VALUES (?, ?, ?) ON CONFLICT (inquiry_id, repository_id) DO NOTHING
+`
+
+type PinInquiryRevisionParams struct {
+	InquiryID    string
+	RepositoryID string
+	CommitID     string
+}
+
+func (q *Queries) PinInquiryRevision(ctx context.Context, arg PinInquiryRevisionParams) error {
+	_, err := q.db.ExecContext(ctx, pinInquiryRevision, arg.InquiryID, arg.RepositoryID, arg.CommitID)
+	return err
 }
 
 const purgeInquiryText = `-- name: PurgeInquiryText :exec
