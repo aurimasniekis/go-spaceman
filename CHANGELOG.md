@@ -60,6 +60,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   agent counted itself as connected until TCP gave up, about 15 minutes, while the lease guard ended its runs after
   about three. It now pings a quiet connection and dials again when nothing has arrived for 60 seconds. Upgrade the node
   agents; every central answers the pings, and there is no migration or protocol change.
+- **Runs of a node that never comes back after a central stop no longer stay "running".** When central stopped or
+  crashed without recording a node's disconnect, its runs kept their last state until the stale-run sweep ended them, and
+  for good where it can't. They are now marked unknown when the node has not connected within
+  `nodes.offline_event_grace` of central's start, as after a disconnect. Upgrade central.
 - **Stopping or restarting the runner host's unit reaches a herdr-core that runs outside it.** systemd could send the
   unit's SIGTERM to the runner host's own `hc server stop` as well, so a core started by hand, and its programs, stayed
   running. The runner host now runs the command again. Upgrade `spaceman-agent` on the node; the unit files are

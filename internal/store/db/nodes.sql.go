@@ -1228,13 +1228,18 @@ func (q *Queries) ListNodes(ctx context.Context) ([]Node, error) {
 	return items, nil
 }
 
-const listNodesUnreportedOffline = `-- name: ListNodesUnreportedOffline :many
-SELECT id FROM nodes WHERE state = 'active' AND offline_reported_at IS NULL ORDER BY id
+const listNodesAwaitedAtStart = `-- name: ListNodesAwaitedAtStart :many
+SELECT id FROM nodes
+WHERE (state = 'active' AND offline_reported_at IS NULL)
+  OR EXISTS (SELECT 1 FROM runs r WHERE r.node_id = nodes.id AND r.observed IN ('pending', 'starting', 'running', 'stopping'))
+ORDER BY id
 `
 
 // Enrolled nodes not yet reported offline: the candidates for a report after a central start (ADR-0108).
-func (q *Queries) ListNodesUnreportedOffline(ctx context.Context) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, listNodesUnreportedOffline)
+// The nodes central waits for from its start: active ones not yet reported offline (ADR-0108), and any with a run it
+// still counts as running on them.
+func (q *Queries) ListNodesAwaitedAtStart(ctx context.Context) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listNodesAwaitedAtStart)
 	if err != nil {
 		return nil, err
 	}
@@ -1695,6 +1700,26 @@ func (q *Queries) ListUndeliveredCommands(ctx context.Context, nodeID string) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const markAbsentNodeRunsUnknown = `-- name: MarkAbsentNodeRunsUnknown :execrows
+UPDATE runs SET observed = 'unknown', version = version + 1, updated_at = ?1
+WHERE node_id = ?2 AND observed IN ('pending', 'starting', 'running', 'stopping') AND created_at <= ?3
+`
+
+type MarkAbsentNodeRunsUnknownParams struct {
+	Now     int64
+	NodeID  string
+	Started int64
+}
+
+// A node that has not connected since central started (MarkNodeRunsUnknown, for the runs that existed then).
+func (q *Queries) MarkAbsentNodeRunsUnknown(ctx context.Context, arg MarkAbsentNodeRunsUnknownParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markAbsentNodeRunsUnknown, arg.Now, arg.NodeID, arg.Started)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const markCommandSent = `-- name: MarkCommandSent :exec

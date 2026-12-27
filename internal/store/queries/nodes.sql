@@ -67,8 +67,13 @@ UPDATE nodes SET offline_reported_at = sqlc.arg(now) WHERE id = sqlc.arg(id) AND
 UPDATE nodes SET offline_reported_at = NULL WHERE id = ? AND offline_reported_at IS NOT NULL;
 
 -- Enrolled nodes not yet reported offline: the candidates for a report after a central start (ADR-0108).
--- name: ListNodesUnreportedOffline :many
-SELECT id FROM nodes WHERE state = 'active' AND offline_reported_at IS NULL ORDER BY id;
+-- The nodes central waits for from its start: active ones not yet reported offline (ADR-0108), and any with a run it
+-- still counts as running on them.
+-- name: ListNodesAwaitedAtStart :many
+SELECT id FROM nodes
+WHERE (state = 'active' AND offline_reported_at IS NULL)
+  OR EXISTS (SELECT 1 FROM runs r WHERE r.node_id = nodes.id AND r.observed IN ('pending', 'starting', 'running', 'stopping'))
+ORDER BY id;
 
 -- name: InsertNodeEnrollment :exec
 INSERT INTO node_enrollments (mac, node_id, hint, expires_at, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?);
@@ -186,6 +191,11 @@ UPDATE runs SET harness_version = sqlc.arg(harness_version), harness_requested =
   harness_fallback = sqlc.arg(harness_fallback), version = version + 1, updated_at = sqlc.arg(now)
 WHERE id = sqlc.arg(id) AND generation = sqlc.arg(generation)
   AND (harness_version != sqlc.arg(harness_version) OR harness_requested != sqlc.arg(harness_requested) OR harness_fallback != sqlc.arg(harness_fallback));
+
+-- A node that has not connected since central started (MarkNodeRunsUnknown, for the runs that existed then).
+-- name: MarkAbsentNodeRunsUnknown :execrows
+UPDATE runs SET observed = 'unknown', version = version + 1, updated_at = sqlc.arg(now)
+WHERE node_id = sqlc.arg(node_id) AND observed IN ('pending', 'starting', 'running', 'stopping') AND created_at <= sqlc.arg(started);
 
 -- name: MarkNodeRunsUnknown :execrows
 UPDATE runs SET observed = 'unknown', version = version + 1, updated_at = sqlc.arg(now)

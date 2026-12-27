@@ -90,6 +90,10 @@ every release send heartbeats at the interval central gives them, so none needs 
 A long `nodes.heartbeat_interval` lengthens this limit: at one minute it is six minutes, more than the shortest lease
 (three minutes) with the default grace (two), so a silent node's runs can end before central has closed the connection.
 
+If central stops without recording the end of a node's connection (a crash, say) and the node does not connect again,
+its runs are marked **unknown** `nodes.offline_event_grace` after central has started. A node that is back within that
+time keeps them as they are.
+
 The node agent watches its side the same way. A connection that has brought nothing for 60 seconds is closed and dialled
 again, well before the lease guard would end the runs. A quiet connection is pinged first, which every central answers,
 so this does not depend on the heartbeat interval.
