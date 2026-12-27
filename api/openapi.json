@@ -6994,13 +6994,14 @@
             "type": "string"
           },
           "source_state": {
-            "description": "What happened to the source folder",
+            "description": "What happened to the source folder. unreachable: the node could not do it, so the folder or the retained copy is still there. kept: the node left the folder in place because the space came back to it, or because it can't tell that the folder is the copy this relocation left",
             "enum": [
               "",
               "pending",
               "retained",
               "deleted",
-              "unreachable"
+              "unreachable",
+              "kept"
             ],
             "type": "string"
           },
@@ -37220,6 +37221,7 @@
     },
     "/spaces/{space_id}/relocation/release": {
       "post": {
+        "description": "Without relocation_id it is the latest relocation whose source folder is still there. The node deletes the retained copy; a folder still in place only when it can tell that it is the copy that relocation left (otherwise source_state is kept).",
         "operationId": "release-relocation",
         "parameters": [
           {
@@ -37228,6 +37230,16 @@
             "required": true,
             "schema": {
               "pattern": "^spc_[0-9a-z]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The relocation whose source folder is deleted",
+            "explode": false,
+            "in": "query",
+            "name": "relocation_id",
+            "schema": {
+              "description": "The relocation whose source folder is deleted",
               "type": "string"
             }
           }
@@ -37254,7 +37266,7 @@
             "description": "Error"
           }
         },
-        "summary": "Delete the source folder the latest relocation retained",
+        "summary": "Delete the source folder a finished relocation left",
         "tags": [
           "relocation"
         ]

@@ -846,12 +846,12 @@ func (svc *Service) finalizeRelocation(ctx context.Context, r db.Relocation) err
 		if err := svc.queueSpaceGatewayRevocations(ctx, tx, r.SpaceID, RevokeRelocated); err != nil {
 			return err
 		}
-		action := proto.ReleaseRetain
+		action := proto.ReleaseRetainSource
 		if r.Recovery == "delete" {
-			action = proto.ReleaseDelete
+			action = proto.ReleaseDeleteSource
 		}
 		cmd, err := svc.queueRelocationCommand(ctx, tx, r.SourceNodeID, r.SpaceID, r.GenerationBefore, r.ID, proto.CmdRelocateRelease,
-			proto.RelocateReleasePayload{RelocationID: r.ID, Workdir: sp.Workdir, Action: action})
+			proto.RelocateReleasePayload{RelocationID: r.ID, Workdir: sp.Workdir, Action: action, GenerationAfter: gen})
 		if err != nil {
 			return err
 		}
@@ -905,8 +905,12 @@ func (svc *Service) applyRelease(ctx context.Context, nodeID string, r db.Reloca
 	}
 	state := "unreachable"
 	if rep.OK && rep.Release != nil {
-		state = "retained"
-		if rep.Release.Action == proto.ReleaseDelete {
+		switch {
+		case len(rep.Release.Kept) > 0:
+			state = "kept"
+		case proto.RetainsSource(rep.Release.Action):
+			state = "retained"
+		default:
 			state = "deleted"
 		}
 	}
@@ -918,6 +922,8 @@ func (svc *Service) applyRelease(ctx context.Context, nodeID string, r db.Reloca
 		until := cur.RetainUntil
 		if state != "retained" {
 			until = sql.NullInt64{}
+		} else if !until.Valid && r.RetainDays > 0 { // recorded as kept before this report arrived
+			until = sql.NullInt64{Int64: r.FinishedAt.Int64 + (time.Duration(r.RetainDays) * 24 * time.Hour).Microseconds(), Valid: true}
 		}
 		if err := tx.Q.SetRelocationSource(ctx, db.SetRelocationSourceParams{SourceState: state, ReleaseCommandID: "", RetainUntil: until, Now: tx.NowMicros(),
 			ID: r.ID}); err != nil {
@@ -930,6 +936,9 @@ func (svc *Service) applyRelease(ctx context.Context, nodeID string, r db.Reloca
 			Details: map[string]any{"relocation_id": r.ID, "source_state": state}}
 		if rep.Release != nil {
 			ev.Details["retained_as"] = rep.Release.RetainedAs
+			if len(rep.Release.Kept) > 0 {
+				ev.Details["kept"], ev.Details["reason"] = rep.Release.Kept, truncate(rep.Release.Reason, 300)
+			}
 		}
 		if !rep.OK {
 			ev.Outcome = audit.OutcomeFailure
@@ -938,7 +947,7 @@ func (svc *Service) applyRelease(ctx context.Context, nodeID string, r db.Reloca
 		_, err = svc.audit.Append(ctx, tx, ev)
 		return err
 	})
-	if err == nil && state == "deleted" {
+	if err == nil && (state == "deleted" || state == "kept") {
 		svc.removeRelocationFiles(r.ID)
 	}
 	svc.retainKick()
@@ -946,51 +955,100 @@ func (svc *Service) applyRelease(ctx context.Context, nodeID string, r db.Reloca
 }
 
 // resendRelocationSteps makes the steps a connecting node accepted without reporting an outcome deliverable again. An agent
-// that restarted during one runs it again; one that still works on it, or has its outcome, answers accordingly.
+// that restarted during one runs it again; one that still works on it, or has its outcome, answers accordingly. It runs
+// before any command is delivered, so it also brings the releases queued before an upgrade up to date (renewRelease).
 func (svc *Service) resendRelocationSteps(ctx context.Context, nodeID string) error {
-	rows, err := svc.s.ReadDB().QueryContext(ctx, `
-		SELECT c.id FROM relocations r JOIN node_commands c ON c.id IN (r.step_command_id, r.release_command_id)
-		WHERE (r.source_node_id = ?1 OR r.dest_node_id = ?1) AND c.node_id = ?1 AND c.state IN ('accepted', 'duplicate')
-		UNION
-		SELECT c.id FROM relocations r JOIN node_commands c ON c.node_id = r.dest_node_id
-			AND c.idempotency_key >= ?2 || ':' || r.id || ':' AND c.idempotency_key < ?2 || ':' || r.id || ';'
-		WHERE r.dest_node_id = ?1 AND r.state IN ('cancelled', 'failed') AND c.state IN ('accepted', 'duplicate') AND c.reason <> ?3
-			AND json_extract(c.payload_json, '$.action') = ?4`,
-		nodeID, proto.CmdRelocateRelease, discardReported, proto.ReleaseDiscardPrepared)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	var cmds []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+	return svc.s.W().TxNamed(ctx, "fleet.relocation_resend", func(tx *store.Tx) error {
+		rels, err := tx.Q.ListOpenReleases(ctx, nodeID)
+		if err != nil {
 			return err
 		}
-		cmds = append(cmds, id)
-	}
-	if err := rows.Err(); err != nil || len(cmds) == 0 {
-		return err
-	}
-	return svc.s.W().TxNamed(ctx, "fleet.relocation_resend", func(tx *store.Tx) error {
-		for _, id := range cmds {
-			if _, err := tx.SQL.ExecContext(ctx, `UPDATE node_commands SET state = 'sent' WHERE id = ? AND state IN ('accepted', 'duplicate')`, id); err != nil {
+		for _, r := range rels {
+			if err := svc.renewReleaseTx(ctx, tx, r); err != nil {
 				return err
 			}
 		}
-		return nil
+		_, err = tx.SQL.ExecContext(ctx, `UPDATE node_commands SET state = 'sent' WHERE id IN (
+			SELECT c.id FROM relocations r JOIN node_commands c ON c.id IN (r.step_command_id, r.release_command_id)
+			WHERE (r.source_node_id = ?1 OR r.dest_node_id = ?1) AND c.node_id = ?1 AND c.state IN ('accepted', 'duplicate')
+			UNION
+			SELECT c.id FROM relocations r JOIN node_commands c ON c.node_id = r.dest_node_id
+				AND c.idempotency_key >= ?2 || ':' || r.id || ':' AND c.idempotency_key < ?2 || ':' || r.id || ';'
+			WHERE r.dest_node_id = ?1 AND r.state IN ('cancelled', 'failed') AND c.state IN ('accepted', 'duplicate') AND c.reason <> ?3
+				AND json_extract(c.payload_json, '$.action') = ?4)`,
+			nodeID, proto.CmdRelocateRelease, discardReported, proto.ReleaseDiscardPrepared)
+		return err
 	})
 }
 
+// renewReleaseTx looks again at a source release that has no outcome yet, before it is sent (again). When a later relocation
+// brought the space back to that node, the folder there is the space's own: a release that works on it is withdrawn and
+// recorded as not done. One queued by central before v0.1.34 gets the action that only an agent which can tell the old copy
+// carries out.
+func (svc *Service) renewReleaseTx(ctx context.Context, tx *store.Tx, r db.Relocation) error {
+	c, err := tx.Q.GetNodeCommand(ctx, r.ReleaseCommandID)
+	if err != nil {
+		return err
+	}
+	var p proto.RelocateReleasePayload
+	if err := json.Unmarshal([]byte(c.PayloadJson), &p); err != nil {
+		return err
+	}
+	was := p.Action
+	switch {
+	case was == proto.ReleaseRetain:
+		p.Action = proto.ReleaseRetainSource
+	case was == proto.ReleaseDelete && r.SourceState == "retained":
+		p.Action = proto.ReleaseDeleteRetained
+	case was == proto.ReleaseDelete:
+		p.Action = proto.ReleaseDeleteSource
+	}
+	if p.Action != proto.ReleaseDeleteRetained {
+		back, err := tx.Q.CountLaterReturns(ctx, r.ID)
+		if err != nil {
+			return err
+		}
+		if back > 0 {
+			return svc.withdrawReleaseTx(ctx, tx, r)
+		}
+	}
+	if p.Action == was {
+		return nil
+	}
+	p.GenerationAfter = r.GenerationAfter
+	b, _ := json.Marshal(p)
+	_, err = tx.SQL.ExecContext(ctx, `UPDATE node_commands SET payload_json = ? WHERE id = ?`, string(b), c.ID)
+	return err
+}
+
+// withdrawReleaseTx cancels a source release and records that the folder was kept. The relocation keeps the command's ID: the
+// node may have done it long ago, and its report then still counts.
+func (svc *Service) withdrawReleaseTx(ctx context.Context, tx *store.Tx, r db.Relocation) error {
+	const why = "the space came back to this node"
+	if _, err := tx.SQL.ExecContext(ctx, `UPDATE node_commands SET state = 'cancelled', reason = ? WHERE id = ?`, why, r.ReleaseCommandID); err != nil {
+		return err
+	}
+	if err := tx.Q.SetRelocationSource(ctx, db.SetRelocationSourceParams{SourceState: "kept", ReleaseCommandID: r.ReleaseCommandID, Now: tx.NowMicros(),
+		ID: r.ID}); err != nil {
+		return err
+	}
+	if err := svc.record(ctx, tx, r.SpaceID, "relocation", r.ID, "updated", r.Version+1); err != nil {
+		return err
+	}
+	_, err := svc.audit.Append(ctx, tx, audit.Event{Actor: audit.System, Action: "relocation.source_released", Outcome: audit.OutcomeFailure,
+		Target: audit.Target{Type: "space", ID: r.SpaceID}, Details: map[string]any{"relocation_id": r.ID, "source_state": "kept", "reason": why}})
+	return err
+}
+
 // sweepRelocationFiles deletes files of ended relocations that a stop of central left behind. A finished one keeps its
-// export while the source's copy exists.
+// export while the source's copy exists and is waited for.
 func (svc *Service) sweepRelocationFiles(ctx context.Context) {
 	if svc.opts.RelocationsDir == "" {
 		return
 	}
 	ents, _ := os.ReadDir(svc.opts.RelocationsDir)
 	for _, e := range ents {
-		if r, err := svc.s.R().GetRelocation(ctx, e.Name()); err == nil && relocEnded(r.State) && (r.State != RelocDone || r.SourceState == "deleted") {
+		if r, err := svc.s.R().GetRelocation(ctx, e.Name()); err == nil && relocEnded(r.State) && (r.State != RelocDone || r.SourceState == "deleted" || r.SourceState == "kept") {
 			svc.removeRelocationFiles(r.ID)
 		}
 	}

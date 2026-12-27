@@ -48,14 +48,16 @@ func (a *Agent) grant(ctx context.Context, g proto.LeaseGrant) {
 	if err := a.j.putLease(ctx, l); err != nil {
 		a.log.Warn("journal lease", obs.Err(err))
 	}
-	if err := a.j.putWorkdir(ctx, g.SpaceID, g.Workdir); err != nil {
+	// Without this record the markers stay: they too keep a release of an earlier relocation off the folders.
+	if err := a.j.putLeasedWorkdir(ctx, g.SpaceID, g.Workdir, g.Generation); err != nil {
 		a.log.Warn("journal space folder", obs.Err(err))
+	} else {
+		a.forgetPrepared(g.SpaceID, g.Workdir)
 	}
 	if err := writeJSONFile(a.leaseFile(g.SpaceID), LeaseFile{SpaceID: g.SpaceID, Generation: g.Generation,
 		ValidUntil: g.ExpiresAt.Add(g.Grace + guardSlack)}); err != nil {
 		a.log.Warn("lease file", obs.Err(err))
 	}
-	a.forgetPrepared(g.SpaceID, g.Workdir)
 	if err := os.MkdirAll(filepath.Join(a.spaceDir(g.Workdir), "work"), 0o700); err != nil {
 		a.log.Warn("space folder", obs.Err(err))
 	}

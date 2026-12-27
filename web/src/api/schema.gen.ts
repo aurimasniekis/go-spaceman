@@ -3678,7 +3678,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Delete the source folder the latest relocation retained */
+        /**
+         * Delete the source folder a finished relocation left
+         * @description Without relocation_id it is the latest relocation whose source folder is still there. The node deletes the retained copy; a folder still in place only when it can tell that it is the copy that relocation left (otherwise source_state is kept).
+         */
         post: operations["release-relocation"];
         delete?: never;
         options?: never;
@@ -8506,10 +8509,10 @@ export interface components {
             retain_until?: string;
             source_node_id: string;
             /**
-             * @description What happened to the source folder
+             * @description What happened to the source folder. unreachable: the node could not do it, so the folder or the retained copy is still there. kept: the node left the folder in place because the space came back to it, or because it can't tell that the folder is the copy this relocation left
              * @enum {string}
              */
-            source_state?: "" | "pending" | "retained" | "deleted" | "unreachable";
+            source_state?: "" | "pending" | "retained" | "deleted" | "unreachable" | "kept";
             space_id: string;
             /** @enum {string} */
             state: "requested" | "draining" | "checking" | "blocked" | "exporting" | "preparing_destination" | "finalizing" | "done" | "checked" | "failed" | "cancelled";
@@ -23764,7 +23767,10 @@ export interface operations {
     };
     "release-relocation": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The relocation whose source folder is deleted */
+                relocation_id?: string;
+            };
             header?: never;
             path: {
                 space_id: string;

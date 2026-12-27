@@ -82,7 +82,7 @@ type Relocation struct {
 	GenerationAfter   int64                 `json:"generation_after,omitempty"`
 	PausedSpace       bool                  `json:"paused_space" doc:"The relocation paused the space"`
 	Error             string                `json:"error,omitempty"`
-	SourceState       string                `json:"source_state,omitempty" enum:",pending,retained,deleted,unreachable" doc:"What happened to the source folder"`
+	SourceState       string                `json:"source_state,omitempty" enum:",pending,retained,deleted,unreachable,kept" doc:"What happened to the source folder. unreachable: the node could not do it, so the folder or the retained copy is still there. kept: the node left the folder in place because the space came back to it, or because it can't tell that the folder is the copy this relocation left"`
 	RetainUntil       *time.Time            `json:"retain_until,omitempty"`
 	Version           int64                 `json:"version"`
 	CreatedAt         time.Time             `json:"created_at"`
@@ -641,9 +641,11 @@ func (svc *Service) RetryRelocation(ctx context.Context, actor audit.Actor, spac
 		}
 		state, cmd := RelocPreparing, ""
 		step := r.BlockedStep
-		if r.Mode == RelocClean && r.Recovery == "delete" && step != "check" {
+		if r.Mode == RelocClean && r.Recovery == "delete" {
 			step = "check"
-			// What the earlier steps left is made again from the new check.
+		}
+		if step == "check" {
+			// What the earlier steps left is made again from the new check. Finalizing blocks at the check too, after them.
 			if err := tx.Q.SetRelocationExport(ctx, db.SetRelocationExportParams{ID: r.ID}); err != nil {
 				return err
 			}
@@ -769,20 +771,26 @@ func (svc *Service) endRelocationTx(ctx context.Context, tx *store.Tx, r db.Relo
 	return err
 }
 
-// ReleaseRelocationSource deletes the retained source folder of a finished relocation now (the operator acknowledges it
-// is no longer needed).
-func (svc *Service) ReleaseRelocationSource(ctx context.Context, actor audit.Actor, spaceID string) (*Relocation, error) {
+// ReleaseRelocationSource deletes the source folder of a finished relocation now (the operator acknowledges it is no longer
+// needed): of the given one, or of the latest whose source folder is still there.
+func (svc *Service) ReleaseRelocationSource(ctx context.Context, actor audit.Actor, spaceID, relocationID string) (*Relocation, error) {
 	var r db.Relocation
 	err := svc.s.W().TxNamed(ctx, "fleet.relocation_release", func(tx *store.Tx) error {
 		var err error
-		r, err = tx.Q.GetLatestRelocation(ctx, spaceID)
+		if relocationID != "" {
+			if r, err = tx.Q.GetRelocation(ctx, relocationID); err == nil && r.SpaceID != spaceID {
+				err = sql.ErrNoRows
+			}
+		} else if r, err = tx.Q.GetReleasableRelocation(ctx, spaceID); errors.Is(err, sql.ErrNoRows) {
+			r, err = tx.Q.GetLatestRelocation(ctx, spaceID)
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			return errNoRelocation
 		} else if err != nil {
 			return err
 		}
-		if r.State != RelocDone || (r.SourceState != "retained" && r.SourceState != "pending" && r.SourceState != "unreachable") {
-			return apperr.New(apperr.CodePrecondition, "the latest relocation has no retained source folder to release (source %q)", r.SourceState)
+		if r.State != RelocDone || r.SourceState == "deleted" {
+			return apperr.New(apperr.CodePrecondition, "the relocation has no source folder to release (source %q)", r.SourceState)
 		}
 		return svc.queueSourceDeleteTx(ctx, tx, r, actor)
 	})
@@ -798,8 +806,13 @@ func (svc *Service) queueSourceDeleteTx(ctx context.Context, tx *store.Tx, r db.
 	if err != nil {
 		return err
 	}
+	// The copy that was moved aside is all there is to delete; the space's folder in place may be a newer one.
+	action := proto.ReleaseDeleteSource
+	if r.SourceState == "retained" {
+		action = proto.ReleaseDeleteRetained
+	}
 	cmd, err := svc.queueRelocationCommand(ctx, tx, r.SourceNodeID, r.SpaceID, r.GenerationBefore, r.ID, proto.CmdRelocateRelease,
-		proto.RelocateReleasePayload{RelocationID: r.ID, Workdir: sp.Workdir, Action: proto.ReleaseDelete})
+		proto.RelocateReleasePayload{RelocationID: r.ID, Workdir: sp.Workdir, Action: action, GenerationAfter: r.GenerationAfter})
 	if err != nil {
 		return err
 	}

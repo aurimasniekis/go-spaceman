@@ -29,6 +29,19 @@ func (q *Queries) CancelSpaceNodeCommands(ctx context.Context, arg CancelSpaceNo
 	return result.RowsAffected()
 }
 
+const countLaterReturns = `-- name: CountLaterReturns :one
+SELECT count(*) FROM relocations r JOIN relocations l ON l.space_id = r.space_id AND l.dest_node_id = r.source_node_id
+  AND l.state = 'done' AND l.generation_after > r.generation_after
+WHERE r.id = ?
+`
+
+func (q *Queries) CountLaterReturns(ctx context.Context, id string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countLaterReturns, id)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countRunsWithSession = `-- name: CountRunsWithSession :one
 SELECT CAST(count(*) AS INTEGER) AS total, CAST(coalesce(sum(CASE WHEN node_id = ?1 THEN 1 ELSE 0 END), 0) AS INTEGER) AS on_node
 FROM runs WHERE space_id = ?2 AND session_id = ?3
@@ -121,6 +134,51 @@ SELECT id, space_id, source_node_id, dest_node_id, mode, state, blocked_step, di
 
 func (q *Queries) GetLatestRelocation(ctx context.Context, spaceID string) (Relocation, error) {
 	row := q.db.QueryRowContext(ctx, getLatestRelocation, spaceID)
+	var i Relocation
+	err := row.Scan(
+		&i.ID,
+		&i.SpaceID,
+		&i.SourceNodeID,
+		&i.DestNodeID,
+		&i.Mode,
+		&i.State,
+		&i.BlockedStep,
+		&i.DirtyPolicy,
+		&i.StopRuns,
+		&i.Recovery,
+		&i.RetainDays,
+		&i.Acknowledgement,
+		&i.ReposJson,
+		&i.ReportJson,
+		&i.IssuesJson,
+		&i.LossJson,
+		&i.ExportJson,
+		&i.PrepareJson,
+		&i.StepCommandID,
+		&i.ReleaseCommandID,
+		&i.GenerationBefore,
+		&i.GenerationAfter,
+		&i.PausedSpace,
+		&i.Error,
+		&i.SourceState,
+		&i.RetainUntil,
+		&i.Version,
+		&i.CreatedAt,
+		&i.CreatedBy,
+		&i.UpdatedAt,
+		&i.FinishedAt,
+		&i.IgnoredAsked,
+	)
+	return i, err
+}
+
+const getReleasableRelocation = `-- name: GetReleasableRelocation :one
+SELECT id, space_id, source_node_id, dest_node_id, mode, state, blocked_step, dirty_policy, stop_runs, recovery, retain_days, acknowledgement, repos_json, report_json, issues_json, loss_json, export_json, prepare_json, step_command_id, release_command_id, generation_before, generation_after, paused_space, error, source_state, retain_until, version, created_at, created_by, updated_at, finished_at, ignored_asked FROM relocations WHERE space_id = ? AND state = 'done' AND source_state IN ('retained', 'pending', 'unreachable', 'kept')
+ORDER BY source_state = 'kept', generation_after DESC LIMIT 1
+`
+
+func (q *Queries) GetReleasableRelocation(ctx context.Context, spaceID string) (Relocation, error) {
+	row := q.db.QueryRowContext(ctx, getReleasableRelocation, spaceID)
 	var i Relocation
 	err := row.Scan(
 		&i.ID,
@@ -427,6 +485,68 @@ SELECT id, space_id, source_node_id, dest_node_id, mode, state, blocked_step, di
 
 func (q *Queries) ListDueRelocationRetention(ctx context.Context, retainUntil sql.NullInt64) ([]Relocation, error) {
 	rows, err := q.db.QueryContext(ctx, listDueRelocationRetention, retainUntil)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Relocation{}
+	for rows.Next() {
+		var i Relocation
+		if err := rows.Scan(
+			&i.ID,
+			&i.SpaceID,
+			&i.SourceNodeID,
+			&i.DestNodeID,
+			&i.Mode,
+			&i.State,
+			&i.BlockedStep,
+			&i.DirtyPolicy,
+			&i.StopRuns,
+			&i.Recovery,
+			&i.RetainDays,
+			&i.Acknowledgement,
+			&i.ReposJson,
+			&i.ReportJson,
+			&i.IssuesJson,
+			&i.LossJson,
+			&i.ExportJson,
+			&i.PrepareJson,
+			&i.StepCommandID,
+			&i.ReleaseCommandID,
+			&i.GenerationBefore,
+			&i.GenerationAfter,
+			&i.PausedSpace,
+			&i.Error,
+			&i.SourceState,
+			&i.RetainUntil,
+			&i.Version,
+			&i.CreatedAt,
+			&i.CreatedBy,
+			&i.UpdatedAt,
+			&i.FinishedAt,
+			&i.IgnoredAsked,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOpenReleases = `-- name: ListOpenReleases :many
+SELECT r.id, r.space_id, r.source_node_id, r.dest_node_id, r.mode, r.state, r.blocked_step, r.dirty_policy, r.stop_runs, r.recovery, r.retain_days, r.acknowledgement, r.repos_json, r.report_json, r.issues_json, r.loss_json, r.export_json, r.prepare_json, r.step_command_id, r.release_command_id, r.generation_before, r.generation_after, r.paused_space, r.error, r.source_state, r.retain_until, r.version, r.created_at, r.created_by, r.updated_at, r.finished_at, r.ignored_asked FROM relocations r JOIN node_commands c ON c.id = r.release_command_id
+WHERE r.source_node_id = ? AND r.state = 'done' AND c.state IN ('pending', 'sent', 'accepted', 'duplicate')
+ORDER BY r.generation_after
+`
+
+func (q *Queries) ListOpenReleases(ctx context.Context, sourceNodeID string) ([]Relocation, error) {
+	rows, err := q.db.QueryContext(ctx, listOpenReleases, sourceNodeID)
 	if err != nil {
 		return nil, err
 	}

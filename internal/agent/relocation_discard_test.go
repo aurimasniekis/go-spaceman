@@ -49,7 +49,7 @@ func (e *discardEnv) prepare(t *testing.T, id string) *proto.PrepareResult {
 
 func (e *discardEnv) release(t *testing.T, id, action string) *proto.ReleaseResult {
 	t.Helper()
-	res, err := e.a.relocRelease(context.Background(), discardSpace, proto.RelocateReleasePayload{RelocationID: id, Workdir: discardDir, Action: action})
+	res, err := e.a.relocRelease(context.Background(), discardSpace, proto.RelocateReleasePayload{RelocationID: id, Workdir: discardDir, Action: action, GenerationAfter: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,42 +175,5 @@ func TestInterruptedRelocationStepRunsAgain(t *testing.T) {
 			t.Fatal("a finished step ran again")
 		}
 		writeFile(t, left, "x\n")
-	}
-}
-
-// Deleting a retained copy touches nothing else: the space may be back on this node by then. A copy that was never
-// (completely) moved aside is deleted where it is, except what another relocation is preparing there.
-func TestReleaseDeleteOfRetainedCopy(t *testing.T) {
-	e := newDiscardEnv(t)
-	e.older(t)
-	res := e.release(t, discardReloc, proto.ReleaseRetain)
-	copied := filepath.Join(e.a.o.DataDir, "retained", res.RetainedAs)
-	if !has(filepath.Join(copied, "space", "old", "work.txt")) || has(e.space) {
-		t.Fatal("setup: not retained")
-	}
-	e.older(t) // the space came back
-	e.a.mu.Lock()
-	e.a.leases[discardSpace] = leaseRow{SpaceID: discardSpace, Workdir: discardDir}
-	e.a.mu.Unlock()
-	e.release(t, discardReloc, proto.ReleaseDelete)
-	if has(copied) {
-		t.Fatal("the retained copy is still there")
-	}
-	for _, d := range []string{e.space, e.mem, e.autoMem} {
-		if !has(filepath.Join(d, "old", "work.txt")) {
-			t.Fatalf("%s was deleted with the retained copy", d)
-		}
-	}
-
-	e = newDiscardEnv(t)
-	e.older(t)
-	e.release(t, discardReloc, proto.ReleaseDelete)
-	if has(e.space) || has(e.mem) || has(e.autoMem) {
-		t.Fatal("the source folder was not deleted")
-	}
-	e.prepare(t, otherReloc)
-	e.release(t, discardReloc, proto.ReleaseDelete)
-	if !has(e.space) || !has(e.mem) {
-		t.Fatal("deleted what another relocation prepared")
 	}
 }

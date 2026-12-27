@@ -247,9 +247,18 @@ func (p RelocatePreparePayload) Redacted() RelocatePreparePayload {
 
 // Release actions.
 const (
-	ReleaseRetain  = "retain"  // source: move the folder and memory aside under retained/ (kept until deleted)
-	ReleaseDelete  = "delete"  // source: delete the folder and memory, or the retained copy
-	ReleaseDiscard = "discard" // destination: what central before v0.1.34 sends for ReleaseDiscardPrepared
+	// ReleaseRetainSource: source: move the folder, memory and auto memory aside under retained/ (kept until deleted).
+	// ReleaseDeleteSource: source: delete them, or what a retain already moved aside. Both leave the folders alone unless
+	// the node can tell that they are the copy this relocation left there (GenerationAfter). An agent before v0.1.34
+	// can't; it refuses these actions.
+	ReleaseRetainSource = "retain_source"
+	ReleaseDeleteSource = "delete_source"
+	// ReleaseDeleteRetained: source: delete the copy under retained/ and nothing else; a missing one is done.
+	ReleaseDeleteRetained = "delete_retained"
+
+	ReleaseRetain  = "retain"  // source: what central before v0.1.34 sends for ReleaseRetainSource
+	ReleaseDelete  = "delete"  // source: what it sends for ReleaseDeleteSource and ReleaseDeleteRetained
+	ReleaseDiscard = "discard" // destination: what it sends for ReleaseDiscardPrepared
 	// ReleaseDiscardPrepared: destination: drop what this relocation prepared, and only that. An agent before v0.1.34
 	// deletes the space's folder on ReleaseDiscard whatever put it there; it refuses this action and removes nothing.
 	ReleaseDiscardPrepared = "discard_prepared"
@@ -260,6 +269,9 @@ type RelocateReleasePayload struct {
 	RelocationID string `json:"relocation_id"`
 	Workdir      string `json:"workdir"`
 	Action       string `json:"action"`
+	// GenerationAfter is the lease generation the space moved on with, for the release of a source. A node that held a lease
+	// of the space at this generation or a later one got the space back since: its folder there is not the old copy.
+	GenerationAfter int64 `json:"generation_after,omitempty"`
 }
 
 // PreparedRepo is one materialized repository.
@@ -293,8 +305,15 @@ type PrepareResult struct {
 type ReleaseResult struct {
 	Action     string `json:"action"`
 	RetainedAs string `json:"retained_as,omitempty" doc:"Folder name under the node's retained/ directory"`
-	// Kept are folders of the space that a discard left alone because this relocation did not put them there.
-	Kept []string `json:"kept,omitempty"`
+	// Kept are folders of the space that were left alone: a discard's that this relocation did not put there, and a source's
+	// that can't be told to be the copy this relocation left (Reason says why).
+	Kept   []string `json:"kept,omitempty"`
+	Reason string   `json:"reason,omitempty"`
+}
+
+// RetainsSource reports whether a release action keeps the source's copy under retained/.
+func RetainsSource(action string) bool {
+	return action == ReleaseRetainSource || action == ReleaseRetain
 }
 
 // RelocationReport is the outcome of a space.relocate.* command (TypeRelocationReport). Reports are state: the node

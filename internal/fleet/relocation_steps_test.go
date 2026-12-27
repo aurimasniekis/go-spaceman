@@ -162,7 +162,7 @@ func (d *relocDrive) finished() {
 	if err != nil || sp.NodeID != "nod_2" || sp.DesiredNodeID.Valid {
 		d.t.Fatalf("space on %s, desired %v %v", sp.NodeID, sp.DesiredNodeID, err)
 	}
-	if got, want := d.commands("nod_1", true), []string{proto.CmdRelocateRelease + " " + d.recovery}; !slices.Equal(got, want) {
+	if got, want := d.commands("nod_1", true), []string{proto.CmdRelocateRelease + " " + d.recovery + "_source"}; !slices.Equal(got, want) {
 		d.t.Fatalf("source gets %v, want %v", got, want)
 	}
 	if got := d.commands("nod_2", true); len(got) != 0 {
@@ -351,10 +351,10 @@ func TestRelocationReleaseAfterRestart(t *testing.T) {
 		t.Fatalf("source %q", got)
 	}
 	again("nod_1", 0)
-	if _, err := d.svc.ReleaseRelocationSource(d.ctx, holdActor, "spc_a"); err != nil {
+	if _, err := d.svc.ReleaseRelocationSource(d.ctx, holdActor, "spc_a", ""); err != nil {
 		t.Fatalf("no way to delete the source folder after a failure: %v", err)
 	}
-	d.report("nod_1", d.get().ReleaseCommandID, proto.RelocationReport{OK: true, Release: &proto.ReleaseResult{Action: proto.ReleaseDelete}})
+	d.report("nod_1", d.get().ReleaseCommandID, proto.RelocationReport{OK: true, Release: &proto.ReleaseResult{Action: proto.ReleaseDeleteSource}})
 	if got := d.get().SourceState; got != "deleted" {
 		t.Fatalf("source %q", got)
 	}

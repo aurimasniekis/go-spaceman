@@ -14,6 +14,10 @@ SELECT * FROM relocations WHERE space_id = ? AND state NOT IN ('done', 'checked'
 -- name: GetLatestRelocation :one
 SELECT * FROM relocations WHERE space_id = ? ORDER BY created_at DESC, id DESC LIMIT 1;
 
+-- name: GetReleasableRelocation :one
+SELECT * FROM relocations WHERE space_id = ? AND state = 'done' AND source_state IN ('retained', 'pending', 'unreachable', 'kept')
+ORDER BY source_state = 'kept', generation_after DESC LIMIT 1;
+
 -- name: ListRelocationsBySpace :many
 SELECT * FROM relocations WHERE space_id = ? ORDER BY created_at DESC, id DESC LIMIT ?;
 
@@ -59,6 +63,16 @@ SELECT CAST(coalesce(min(retain_until), 0) AS INTEGER) AS at FROM relocations WH
 
 -- name: ListDueRelocationRetention :many
 SELECT * FROM relocations WHERE source_state = 'retained' AND retain_until IS NOT NULL AND retain_until <= ? ORDER BY retain_until;
+
+-- name: ListOpenReleases :many
+SELECT r.* FROM relocations r JOIN node_commands c ON c.id = r.release_command_id
+WHERE r.source_node_id = ? AND r.state = 'done' AND c.state IN ('pending', 'sent', 'accepted', 'duplicate')
+ORDER BY r.generation_after;
+
+-- name: CountLaterReturns :one
+SELECT count(*) FROM relocations r JOIN relocations l ON l.space_id = r.space_id AND l.dest_node_id = r.source_node_id
+  AND l.state = 'done' AND l.generation_after > r.generation_after
+WHERE r.id = ?;
 
 -- name: GetRelocationByCommand :one
 SELECT * FROM relocations WHERE step_command_id = sqlc.arg(command_id) OR release_command_id = sqlc.arg(command_id);

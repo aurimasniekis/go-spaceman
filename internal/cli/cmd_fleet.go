@@ -321,8 +321,8 @@ func (a *App) relocateCmd() *cobra.Command {
 		wrap(retry),
 		a.cmd(opts{use: "cancel", short: "Cancel a relocation before it finalizes (the space stays on its source, paused)", op: "cancel-relocation",
 			args: spaceArg(), view: relocView()}),
-		a.cmd(opts{use: "release", short: "Delete the source folder the latest relocation retained", op: "release-relocation", args: spaceArg(),
-			view: relocView(), confirm: "delete the retained source folder"}),
+		a.cmd(opts{use: "release", short: "Delete the source folder a finished relocation left", op: "release-relocation", args: spaceArg(),
+			query: []qflag{qs("relocation", "relocation_id", "the relocation (see history); default: the latest whose source folder is still there")}, view: relocView(), confirm: "delete the retained source folder"}),
 	)
 	return g
 }

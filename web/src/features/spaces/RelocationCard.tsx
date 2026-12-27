@@ -1,7 +1,7 @@
 import { Badge, Button, Card, Group, List, Stack, Table, Text, Tooltip } from '@mantine/core'
 import { useQueryClient } from '@tanstack/react-query'
 import { api, unwrap, type Relocation } from '@/api/client'
-import { keys, useNodes, useRelocation } from '@/api/queries'
+import { keys, useNodes, useRelocation, useRelocations } from '@/api/queries'
 import { ago, datetime } from '@/lib/format'
 import { notifyError, notifyOk } from '@/lib/notify'
 
@@ -112,6 +112,44 @@ export function RelocationWarnings({ r }: { r: Relocation }) {
   )
 }
 
+/** Source states with a folder or a retained copy that can still be deleted. */
+const releasable = ['retained', 'pending', 'unreachable']
+
+/** Source folders that earlier relocations left and that are still there: a newer relocation or a precheck doesn't hide them. */
+export function EarlierSources({ spaceId, canMove }: { spaceId: string; canMove: boolean }) {
+  const qc = useQueryClient()
+  const all = useRelocations(spaceId)
+  const shown = useRelocation(spaceId).data
+  const nodes = useNodes()
+  const left = (all.data?.items ?? []).filter((r) => r.state === 'done' && releasable.includes(r.source_state ?? '') && r.id !== shown?.id)
+  if (left.length === 0) return null
+  const release = async (id: string) => {
+    try {
+      unwrap(await api.POST('/spaces/{space_id}/relocation/release', { params: { path: { space_id: spaceId }, query: { relocation_id: id } } }))
+      notifyOk('The source folder will be deleted')
+    } catch (e) {
+      notifyError(e, 'Could not delete the source folder')
+    }
+    void qc.invalidateQueries({ queryKey: keys.relocation(spaceId) })
+  }
+  return (
+    <Card mb="md" withBorder>
+      <Stack gap="xs">
+        <Text fw={600}>Folders left by earlier relocations</Text>
+        {left.map((r) => (
+          <Group key={r.id} justify="space-between">
+            <Text size="sm">
+              {nodes.data?.find((n) => n.id === r.source_node_id)?.name ?? r.source_node_id}: {r.source_state}
+              {r.retain_until ? ` until ${datetime(r.retain_until)}` : ''}, moved {ago(r.finished_at ?? r.created_at)}
+            </Text>
+            {canMove && <Button size="xs" variant="default" onClick={() => void release(r.id)}>Delete this source folder</Button>}
+          </Group>
+        ))}
+      </Stack>
+    </Card>
+  )
+}
+
 /** The space's relocation in progress or its latest one, with progress, the report and the operator's choices. */
 export function RelocationCard({ spaceId, canMove }: { spaceId: string; canMove: boolean }) {
   const qc = useQueryClient()
@@ -129,7 +167,7 @@ export function RelocationCard({ spaceId, canMove }: { spaceId: string; canMove:
           ? unwrap(await api.POST('/spaces/{space_id}/relocation/retry', { params, body: { ...body, version: r.version } }))
           : what === 'cancel'
             ? unwrap(await api.POST('/spaces/{space_id}/relocation/cancel', { params }))
-            : unwrap(await api.POST('/spaces/{space_id}/relocation/release', { params }))
+            : unwrap(await api.POST('/spaces/{space_id}/relocation/release', { params: { ...params, query: { relocation_id: r.id } } }))
       qc.setQueryData(keys.relocation(spaceId), next)
       notifyOk(what === 'cancel' ? 'Relocation cancelled' : what === 'release' ? 'The source folder will be deleted' : 'Relocation resumed')
     } catch (e) {
@@ -156,7 +194,7 @@ export function RelocationCard({ spaceId, canMove }: { spaceId: string; canMove:
               )}
               {r.state === 'blocked' && <Button size="xs" variant="default" onClick={() => void act('retry')}>Retry</Button>}
               {active && r.state !== 'finalizing' && <Button size="xs" variant="default" color="owlRed" onClick={() => void act('cancel')}>Cancel</Button>}
-              {r.state === 'done' && ['retained', 'pending', 'unreachable'].includes(r.source_state ?? '') && (
+              {r.state === 'done' && releasable.includes(r.source_state ?? '') && (
                 <Button size="xs" variant="default" onClick={() => void act('release')}>Delete the retained source folder</Button>
               )}
             </Group>
@@ -189,6 +227,12 @@ export function RelocationCard({ spaceId, canMove }: { spaceId: string; canMove:
           <Text size="xs" c="dimmed">
             Lease generation {r.generation_before} → {r.generation_after}. Source folder: {r.source_state || 'pending'}
             {r.retain_until ? ` until ${datetime(r.retain_until)}` : ''}. {r.continuity.label}.
+          </Text>
+        )}
+        {r.source_state === 'kept' && (
+          <Text size="xs" c="dimmed">
+            The source node left the folder in place: the space came back to it, or the node can't tell that the folder is the copy this
+            relocation left. The audit log has the reason.
           </Text>
         )}
       </Stack>

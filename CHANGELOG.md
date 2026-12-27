@@ -24,11 +24,18 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   every retry goes back to the check and exports again, and a relocation whose check did not ask stops before it
   finalizes. A cancel discards the destination's copy whatever step a retry went back to, and only that
   copy: it used to delete an older folder of the space there, and the space's auto memory, when the destination had not
-  prepared anything yet. An older node agent refuses the new discard and keeps the folder. Deleting a retained source
-  folder no longer touches a space that has come back to that node, and can be asked for again after it failed. A move
+  prepared anything yet. An older node agent refuses the new discard and keeps the folder. Releasing a source
+  folder never touches a space that has come back to that node, also when the space is archived or moving away: the node
+  works on the folder in place only when its own record of leases shows that it is the copy this relocation left, and
+  reports `kept` otherwise. The end of a retention touches only the copy under `retained/`. An older node agent can't tell
+  and refuses, so its source folder stays where it is. A release that failed can be asked for again, also when later
+  relocations exist (`relocation_id`; the CLI takes `--relocation`; the space page lists such folders). A retry after a block while
+  finalizing no longer asks the destination for files that are gone, and a node whose `spaces` folder is on another
+  filesystem can be a destination. A move
   whose node agent restarted during a step no longer hangs: central sends the step again, and an export made again
   replaces the files of the first. Migration 0097
-  adds a column and is forward-only: an older central refuses a database at 97. A worktree renamed by hand is
+  rebuilds the table of relocations and is forward-only: an older central refuses a database at 97. Node journal
+  migration 0016. A worktree renamed by hand is
   no longer called a folder of a repository outside the space, and a repository's own worktrees stay its own when its
   status check fails. Upgrade the central server and the node agents.
 - **A refused worktree says what blocks it.** For a deleted worktree the reason names a leftover lock file, a split

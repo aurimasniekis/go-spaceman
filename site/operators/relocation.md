@@ -118,7 +118,21 @@ stateDiagram-v2
    fenced and stopped.
 7. **Source folder.** The source moves its folder and the space's memory under `retained/` (default) or deletes them. A
    retained copy is kept for the days you chose, or until you delete it with **Delete the retained source folder**
-   (`POST …/relocation/release`).
+   (`POST …/relocation/release`). Folders that earlier relocations left are listed below the relocation card, each with its own
+   button (`relocation_id`).
+
+   | Source folder | Meaning |
+   |---|---|
+   | `pending` | The source has not reported yet, for example because it is offline |
+   | `retained` | Moved aside to `retained/` on the source, until the retention ends or you delete it |
+   | `deleted` | Gone |
+   | `unreachable` | The source could not do it, or its agent is before v0.1.34 and refuses: the folder or the retained copy is still there. You can ask again |
+   | `kept` | The source left the folder in place: the space came back to that node, or the node has no record that shows that the folder is the copy this relocation left |
+
+   A space can come back to a node while an earlier relocation's copy still waits there. The end of a retention deletes only
+   the copy under `retained/`, never the space's own folder. A folder in place is moved or deleted only when the node's last lease of
+   the space is from before the relocation and no other relocation has put anything there. So a space that came back is safe,
+   also when it is archived or already moving away again. The audit log says why a folder was kept.
 
 Use **Run precheck** in the dialog (or `precheck: true`) to see the inspection before deciding. A precheck changes
 nothing.

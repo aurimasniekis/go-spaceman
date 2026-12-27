@@ -551,6 +551,11 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   the source must be connected to delete them. A source that never returns keeps its folder.
 - **An older destination agent keeps a cancelled relocation's copy.** Before v0.1.34 it can't tell that copy from an older
   folder of the space, so it refuses to discard it. The next move to that node puts the folder aside under `retained/`.
+- **An older source agent keeps the source folder.** Before v0.1.34 it can't tell it from the folder of a space that came back, so
+  it refuses to move or delete it (`unreachable`). An upgraded agent has no record of a space that left before the upgrade
+  and keeps its folder too (`kept`); delete it by hand.
+- **`spaces` on another filesystem than the data directory.** Setting a folder aside is a rename, so a release with `retain` fails
+  there, and so does a move to a node that still has an older folder of the space.
 - **Simulated evidence only.** Two in-process nodes with a fake runner and real Git; no relocation between real machines
   is recorded.
 

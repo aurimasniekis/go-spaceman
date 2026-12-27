@@ -1301,7 +1301,9 @@
   | `exporting` (only with `export`) | `retain`: exports again; `delete`: checks first, then exports again. The earlier files are removed | as above; central's files are deleted | same command; stored files stay | sent again; a file that starts at offset 0 replaces the earlier one |
   | `preparing_destination` | `retain`: prepares again from the same check and export; `delete`: checks first. The destination starts its own copy over | the destination stops its prepare, then discards its copy | same command | sent again; the destination starts its own copy over |
   | `finalizing` | one transaction; it blocks at the check when `delete` was not asked about everything | refused | runs again | does not involve a node |
-  | `done`, source release | a release that failed (`unreachable`) can be asked for again | not possible | same command | sent again until its outcome is reported |
+  | `done`, source release | a release that failed (`unreachable`) can be asked for again, also when later relocations exist | not possible | same command | sent again until its outcome is reported |
+  | `done`, first release (`retain_source`, `delete_source`), the space came back to the source since | asked again: the node keeps the folder (`kept`) | not possible | same command | not sent again: withdrawn and recorded as `kept` |
+  | `done`, end of the retention (`delete_retained`), the space came back to the source since | asked again: only the copy under `retained/` is touched | not possible | same command | sent again: only that copy is touched, a missing one is done |
   | `cancelled` or `failed`, discard | recorded in the audit log; the copy stays and the next prepare puts it aside | – | same command; files left on central are swept at start | sent again until its outcome is reported |
 
   - **`recovery`** differs only where the source folder is concerned: with `delete` every retry goes back to the check, so
@@ -1318,13 +1320,47 @@
     relocation. Before this they could run side by side, and the prepare could write the folder again after the discard.
   - A command that a node accepted was never sent again, so an agent that restarted during a step left the move hanging.
     Central now makes such commands deliverable when the node connects, until an outcome is reported.
-  - The deletion of a retained copy touches nothing else once the copy is complete (`RETAINED.md` is written last): the
-    space may have come back to that node.
+  - **A release works on a folder in place only when the node can prove that it is this relocation's old copy.** A lease was not
+    enough: a space that is archived or moving away has none on its node. The node journals the highest generation of the leases
+    it ever had of a space (journal migration 0016), before it removes a prepare's marker. A release carries the generation the
+    space moved on with. The folder is the old copy when the node's last lease is from before that and no folder has a marker.
+    With no record (a space that left before the upgrade), a later lease or a marker, all three folders (space, memory, auto
+    memory) stay and the outcome is `kept`, a source state of its own (migration 0097 widens its constraint).
+  - A copy that was moved aside is named after its relocation, so it is always the old one: `delete_retained` touches only that
+    and counts a missing copy as done. Before this, the end of a retention deleted the live space when the copy had been removed
+    by hand.
+  - Central also withdraws a release when a later relocation brought the space back to that node, instead of sending it again. If
+    the node had done it and only the report was late, the report still counts.
+  - The three actions are new names: agents before v0.1.34 can't prove anything and refuse them, so their source folder stays in
+    place (`unreachable`) until it is released after an upgrade or the next prepare moves it aside. The alternative, sending them
+    the old actions as long as the space was not back, was rejected: nothing on such a node checks it. A release that an older
+    central queued gets the new action when the node connects. An agent refuses an older central's release of a folder in
+    place, because that says no generation.
+  - Every place that moves or removes a space's folder, memory or auto memory, and whether it is provably the old copy:
+
+    | Place | What it touches | Provably old, or why it is safe |
+    |---|---|---|
+    | Source release, folder in place | all three | proven by the generation and the marker, else kept |
+    | Retained copy: end of the retention, release | `retained/<copy>` | yes, by its name |
+    | Discard on the destination | space folder, memory | yes, by the marker with the relocation's ID |
+    | Prepare, a repeated attempt | the copy of its own earlier attempt | yes, by the same marker; it is gone once the node had the lease |
+    | Prepare, a folder already there | space folder, memory | not proven, so moved to `retained/…-previous-…`, never deleted by SpaceMan; refused while the node holds the lease |
+    | Start of the agent | `relocations/`; a KB check's temporary folder and Git's entry for it | staging files and the agent's own checkout only; the entry must name that checkout |
+    | Clean-up of ended instances (ADR-0126) | instance folders inside a space | only with a valid lease of the space and central's answer per instance |
+    | Worktree removal, dropped entries, KB checks | folders inside a space | only for a command with the space's current lease generation |
+    | Role rename (ADR-0093) | a role's folder inside the memory folder | not proven; renamed in the same folder or set aside there, never deleted; a prepare and a done release drop open renames |
+    | Clean-up of scratch folders, never started runs, attachments and inquiries | the run's own folders | none is a space's folder, memory or auto memory |
+    | Central: purge of a space | central's data and artifacts | sends nothing to a node; folders there stay |
+    | Central: files of a relocation | `relocations/<id>` on central | exported files only, once the relocation ended and its source folder is gone or kept |
   - Tested (simulated): `internal/fleet` `TestRelocationStepTable` (check, export and prepare × every event ×
     `recovery` × `dirty_state`), `TestRelocationDrainingAndFinalizing`, `TestRelocationRefusedThenExported`, `TestRelocationReleaseAfterRestart`,
     `TestCancelDiscardIsSafeForOldAgents`, `TestSweepRelocationFiles`; `internal/agent`
     `TestDiscardRemovesOnlyWhatItsRelocationPrepared`, `TestDiscardKeepsOlderFolders`, `TestDiscardStopsItsPrepare`,
-    `TestInterruptedRelocationStepRunsAgain`, `TestReleaseDeleteOfRetainedCopy`; `internal/app` with the fake runner
+    `TestInterruptedRelocationStepRunsAgain`, `TestReleaseTouchesOnlyTheOldCopy`, `TestReleaseFromOlderCentral`,
+    `TestDeleteRetainedTouchesOnlyTheCopy`, `TestRetainAgain`; `internal/fleet` `TestReleaseNotSentAgainAfterSpaceCameBack`,
+    `TestOlderReleaseIsRenewed`, `TestRetentionDeletesOnlyTheCopy`, `TestReleaseIsSafeForOldAgents`, `TestReleaseKept`,
+    `TestReleaseOfEarlierRelocation`, `TestRetryAfterFinalizeBlockDropsTheExport`; `internal/app` with the fake runner
+    `TestEarlierReleaseSparesSpaceThatCameBack` (archived and moving away, `retain` and `delete`),
     `TestRelocationRetryAfterExport`, `TestRelocationCancelKeepsOlderDestinationFolder`,
     `TestRelocationResumesAfterCentralRestart`, `TestRelocationResumesAfterNodeRestart`. No real older agent was run.
 

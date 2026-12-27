@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -625,7 +626,7 @@ func (a *Agent) relocPrepare(ctx context.Context, g *projectGit, spaceID string,
 	// A marker identifies this relocation's own copy: a retry starts over instead of moving it aside, and a discard
 	// removes nothing without it. It stays until the node gets the space's lease (grant).
 	for _, dir := range []string{space, memDir} {
-		if err := a.newMarked(dir, p.RelocationID); err != nil {
+		if err := newMarked(dir, p.RelocationID); err != nil {
 			return nil, err
 		}
 	}
@@ -709,21 +710,22 @@ func preparedBy(dir string) string {
 	return strings.TrimSpace(string(b))
 }
 
+// newMarkedDir is where newMarked makes a folder: beside its place, so on the same filesystem.
+func newMarkedDir(dir, relocationID string) string {
+	return filepath.Join(filepath.Dir(dir), ".new-"+relocationID)
+}
+
 // newMarked creates a folder that holds this relocation's marker from the start, so that a stop in between leaves no
 // folder nobody can attribute.
-func (a *Agent) newMarked(dir, relocationID string) error {
-	staging := filepath.Join(a.o.DataDir, "relocations", relocationID)
-	if err := os.MkdirAll(staging, 0o700); err != nil {
+func newMarked(dir, relocationID string) error {
+	tmp := newMarkedDir(dir, relocationID)
+	if err := os.RemoveAll(tmp); err != nil { // a stop of the agent left it
 		return err
 	}
-	tmp, err := os.MkdirTemp(staging, "new-")
-	if err != nil {
+	if err := os.MkdirAll(tmp, 0o700); err != nil {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(tmp, markerFile), []byte(relocationID), 0o600); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return err
 	}
 	return os.Rename(tmp, dir)
@@ -811,19 +813,118 @@ func (a *Agent) moveAside(dir, name string) (string, error) {
 	return filepath.Base(dst), os.Rename(dir, dst)
 }
 
-// relocRelease handles the source's folder after a finished relocation (retain or delete) and the destination's
-// prepared copy after a cancelled one (discard). The node first makes sure none of the space's runs still runs here.
+// relocRelease handles the source's folder after a finished relocation (retain or delete) and the destination's prepared copy
+// after a cancelled one (discard). A source's copy under retained/ is named after the relocation, so it is always the old
+// one; the folders in place are touched only when notSourceCopy has nothing against it.
 func (a *Agent) relocRelease(ctx context.Context, spaceID string, p proto.RelocateReleasePayload) (*proto.ReleaseResult, error) {
+	res := &proto.ReleaseResult{Action: p.Action}
+	switch p.Action {
+	case proto.ReleaseDiscardPrepared, proto.ReleaseDiscard:
+		return a.discardPrepared(ctx, spaceID, p)
+	case proto.ReleaseRetainSource, proto.ReleaseRetain, proto.ReleaseDeleteSource, proto.ReleaseDelete, proto.ReleaseDeleteRetained:
+	default:
+		return nil, fmt.Errorf("unknown release action %q", p.Action)
+	}
 	retained := p.Workdir + "-" + shortID(p.RelocationID)
-	retainedDir := filepath.Join(a.o.DataDir, "retained", retained)
-	if p.Action == proto.ReleaseDelete && exists(filepath.Join(retainedDir, retainedNote)) {
-		// The copy was moved aside. The space may be back on this node since then: nothing else is touched.
-		if err := removeKeyLast(retainedDir, retainedNote); err != nil {
+	copyDir := filepath.Join(a.o.DataDir, "retained", retained)
+	complete := exists(filepath.Join(copyDir, retainedNote)) // written last: everything was moved aside
+	retain := proto.RetainsSource(p.Action)
+	if retain && complete {
+		res.RetainedAs = retained
+		return res, nil
+	}
+	if !retain && (complete || p.Action == proto.ReleaseDeleteRetained) {
+		// The space may be back on this node: nothing else is touched.
+		if err := removeKeyLast(copyDir, retainedNote); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
-		return &proto.ReleaseResult{Action: p.Action}, nil
+		return res, nil
 	}
-	// A node that comes back after a relocation learns that its lease is gone right after connecting.
+	moves := [][2]string{{a.spaceDir(p.Workdir), "space"}, {filepath.Join(a.mem.root, spaceID), "memory"},
+		{filepath.Join(a.o.DataDir, "automemory", spaceID), "automemory"}} // auto memory: the instances' Claude Code memory (ADR-0068)
+	inPlace := []string{}
+	for _, mv := range moves {
+		if exists(mv[0]) {
+			inPlace = append(inPlace, mv[0])
+		}
+	}
+	if len(inPlace) > 0 {
+		if why := a.notSourceCopy(ctx, spaceID, p, inPlace); why != "" {
+			if p.GenerationAfter == 0 {
+				return nil, errors.New(why) // central before v0.1.34 does not know Kept and would record the release as done
+			}
+			for _, dir := range inPlace {
+				res.Kept = append(res.Kept, shortPath(dir))
+			}
+			res.Reason = why
+			return res, nil
+		}
+		if err := a.stopReleasedRuns(ctx, spaceID); err != nil {
+			return nil, err
+		}
+	}
+	if retain {
+		if err := os.MkdirAll(copyDir, 0o700); err != nil {
+			return nil, err
+		}
+		for _, mv := range moves {
+			dst := filepath.Join(copyDir, mv[1])
+			switch {
+			case !exists(mv[0]):
+			case exists(dst):
+				return nil, fmt.Errorf("%s is there again after it was moved aside", shortPath(mv[0]))
+			default:
+				if err := os.Rename(mv[0], dst); err != nil {
+					return nil, err
+				}
+			}
+		}
+		note := fmt.Sprintf("# Retained after relocation %s\n\nThe space %s moved to another node on %s. This is its folder, role memory and auto memory as they were "+
+			"here. SpaceMan deletes it when the retention ends or when an operator releases it; until then nothing uses it.\n", p.RelocationID, spaceID,
+			a.now().Format(time.RFC3339))
+		if err := os.WriteFile(filepath.Join(copyDir, retainedNote), []byte(note), 0o600); err != nil {
+			return nil, err
+		}
+		res.RetainedAs = retained
+	} else {
+		for _, dir := range append([]string{copyDir}, inPlace...) { // copyDir: a retain that stopped halfway
+			if err := os.RemoveAll(dir); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return res, a.j.forgetSpaceMemory(ctx, spaceID)
+}
+
+// notSourceCopy says why folders of a space on this node can't be taken for the copy that a finished relocation left here,
+// or "" when they are it: the node's last lease of the space is from before that relocation, and no relocation has put
+// anything there since. The marker is read first: a lease journals its generation before it removes the marker.
+func (a *Agent) notSourceCopy(ctx context.Context, spaceID string, p proto.RelocateReleasePayload, dirs []string) string {
+	for _, dir := range dirs {
+		if _, err := os.Lstat(filepath.Join(dir, markerFile)); !errors.Is(err, fs.ErrNotExist) {
+			return "another relocation put " + shortPath(dir) + " there"
+		}
+	}
+	last, err := a.j.leasedGeneration(ctx, spaceID)
+	switch {
+	case err != nil:
+		return "the node's journal can't be read: " + err.Error()
+	case p.GenerationAfter == 0:
+		return "central is too old to say which lease the space left with; the folder stays (upgrade central)"
+	case last == 0:
+		return "the node has no record of its last lease of the space, so this may not be the copy the relocation left"
+	case last >= p.GenerationAfter:
+		return "the space came back to this node after the relocation"
+	}
+	return ""
+}
+
+// shortPath names a folder of the data directory by its last two parts.
+func shortPath(dir string) string { return filepath.Base(filepath.Dir(dir)) + "/" + filepath.Base(dir) }
+
+// stopReleasedRuns makes sure that nothing of a space that moved away still runs here. A node that comes back after a
+// relocation learns that its lease is gone right after connecting.
+func (a *Agent) stopReleasedRuns(ctx context.Context, spaceID string) error {
 	for i := 0; ; i++ {
 		a.mu.Lock()
 		_, holds := a.leases[spaceID]
@@ -832,7 +933,7 @@ func (a *Agent) relocRelease(ctx context.Context, spaceID string, p proto.Reloca
 			break
 		}
 		if i == 50 {
-			return nil, errors.New("this node holds the space's lease; its folder is in use")
+			return errors.New("this node holds the space's lease; its folder is in use")
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -852,68 +953,33 @@ func (a *Agent) relocRelease(ctx context.Context, spaceID string, p proto.Reloca
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	space := a.spaceDir(p.Workdir)
-	memDir := filepath.Join(a.mem.root, spaceID)
-	autoMem := filepath.Join(a.o.DataDir, "automemory", spaceID) // the instances' Claude Code auto memory (ADR-0068)
+	return nil
+}
+
+// discardPrepared removes what a cancelled relocation's prepare put here, which its marker says. A folder without it is an
+// older one that a prepare would have moved aside; auto memory is never prepared. Both stay.
+func (a *Agent) discardPrepared(ctx context.Context, spaceID string, p proto.RelocateReleasePayload) (*proto.ReleaseResult, error) {
 	res := &proto.ReleaseResult{Action: p.Action}
-	// A folder that another relocation is preparing here is not the source's.
-	others := func(dir string) bool { by := preparedBy(dir); return by != "" && by != p.RelocationID }
-	switch p.Action {
-	case proto.ReleaseRetain:
-		root := retainedDir
-		if err := os.MkdirAll(root, 0o700); err != nil {
+	space, memDir := a.spaceDir(p.Workdir), filepath.Join(a.mem.root, spaceID)
+	for _, dir := range []string{space, memDir} {
+		if err := os.RemoveAll(newMarkedDir(dir, p.RelocationID)); err != nil {
 			return nil, err
 		}
-		for _, mv := range [][2]string{{space, filepath.Join(root, "space")}, {memDir, filepath.Join(root, "memory")}, {autoMem, filepath.Join(root, "automemory")}} {
-			if exists(mv[0]) && !exists(mv[1]) && !others(mv[0]) {
-				if err := os.Rename(mv[0], mv[1]); err != nil {
-					return nil, err
-				}
-			}
+		if _, err := os.Lstat(dir); err != nil {
+			continue
 		}
-		note := fmt.Sprintf("# Retained after relocation %s\n\nThe space %s moved to another node on %s. This is its folder, role memory and auto memory as they were "+
-			"here. SpaceMan deletes it when the retention ends or when an operator releases it; until then nothing uses it.\n", p.RelocationID, spaceID,
-			a.now().Format(time.RFC3339))
-		// Written last: it says that everything was moved, so that a later delete touches only this copy.
-		if err := os.WriteFile(filepath.Join(root, retainedNote), []byte(note), 0o600); err != nil {
+		if preparedBy(dir) != p.RelocationID {
+			res.Kept = append(res.Kept, shortPath(dir))
+			continue
+		}
+		if err := removeKeyLast(dir, markerFile); err != nil {
 			return nil, err
 		}
-		res.RetainedAs = retained
-	case proto.ReleaseDelete:
-		for _, dir := range []string{retainedDir, space, memDir, autoMem} {
-			if others(dir) {
-				continue
-			}
-			if err := os.RemoveAll(dir); err != nil {
+		if dir == memDir {
+			if err := a.j.forgetSpaceMemory(ctx, spaceID); err != nil {
 				return nil, err
 			}
 		}
-	case proto.ReleaseDiscardPrepared, proto.ReleaseDiscard:
-		// Only what this relocation's prepare put here, which its marker says. A folder without it is an older one that a
-		// prepare would have moved aside; auto memory is never prepared. Both stay.
-		for _, dir := range []string{space, memDir} {
-			if _, err := os.Lstat(dir); err != nil {
-				continue
-			}
-			if preparedBy(dir) != p.RelocationID {
-				res.Kept = append(res.Kept, filepath.Base(filepath.Dir(dir))+"/"+filepath.Base(dir))
-				continue
-			}
-			if err := removeKeyLast(dir, markerFile); err != nil {
-				return nil, err
-			}
-			if dir == memDir {
-				if err := a.j.forgetSpaceMemory(ctx, spaceID); err != nil {
-					return nil, err
-				}
-			}
-		}
-		return res, nil
-	default:
-		return nil, fmt.Errorf("unknown release action %q", p.Action)
-	}
-	if err := a.j.forgetSpaceMemory(ctx, spaceID); err != nil {
-		return nil, err
 	}
 	return res, nil
 }
@@ -982,6 +1048,27 @@ func (j *Journal) putWorkdir(ctx context.Context, spaceID, workdir string) error
 			ON CONFLICT (space_id) DO UPDATE SET workdir = excluded.workdir, updated_at = excluded.updated_at`, spaceID, workdir, tx.NowMicros())
 		return err
 	})
+}
+
+// putLeasedWorkdir records that the node got a lease of the space, with the highest generation it ever had one at: that is
+// how a later release of an earlier relocation tells the space's folder from the copy that relocation left.
+func (j *Journal) putLeasedWorkdir(ctx context.Context, spaceID, workdir string, generation int64) error {
+	return j.s.W().TxNamed(ctx, "journal.leased_workdir", func(tx *store.Tx) error {
+		_, err := tx.SQL.ExecContext(ctx, `INSERT INTO space_workdirs (space_id, workdir, updated_at, generation) VALUES (?, ?, ?, ?)
+			ON CONFLICT (space_id) DO UPDATE SET workdir = excluded.workdir, updated_at = excluded.updated_at,
+				generation = max(generation, excluded.generation)`, spaceID, workdir, tx.NowMicros(), generation)
+		return err
+	})
+}
+
+// leasedGeneration is the highest generation of the leases the node had of a space, 0 when it has no record of one.
+func (j *Journal) leasedGeneration(ctx context.Context, spaceID string) (int64, error) {
+	var g int64
+	err := j.s.ReadDB().QueryRowContext(ctx, `SELECT generation FROM space_workdirs WHERE space_id = ?`, spaceID).Scan(&g)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return g, err
 }
 
 func (j *Journal) workdir(ctx context.Context, spaceID string) string {

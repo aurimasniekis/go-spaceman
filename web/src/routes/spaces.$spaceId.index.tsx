@@ -14,7 +14,7 @@ import { RunLimitBadge } from '@/features/limits/LimitTime'
 import { WatchdogBadge } from '@/features/spaces/WatchdogBadge'
 import { RunDialogBadge } from '@/features/runs/RunDialogBadge'
 import { harnessLabel, isBlockedOnDialog, isEnded, kindLabel, RunDot, RunWaitsBadge, runStateText, runTitle, sortRuns } from '@/features/runs/runInfo'
-import { RelocationCard } from '@/features/spaces/RelocationCard'
+import { EarlierSources, RelocationCard } from '@/features/spaces/RelocationCard'
 import { SpaceUsageCard } from '@/features/usage/UsageCards'
 import { hasGlobal } from '@/lib/access'
 import { ago, datetime, isSet } from '@/lib/format'
@@ -52,6 +52,7 @@ function SpacePage() {
       )}
       <SpaceAttentionCard spaceId={s.id} />
       <RelocationCard spaceId={s.id} canMove={canMove} />
+      <EarlierSources spaceId={s.id} canMove={canMove} />
 
       <Card>
         <Group justify="space-between" mb="xs">

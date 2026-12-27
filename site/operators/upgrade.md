@@ -34,7 +34,12 @@ real herdr-core under systemd or in containers.
   start, so this also applies when you roll back only a node. To go back, restore the snapshot written before the upgrade:
   central's `<data_dir>/backups/pre-migrate-*.db` ([Rollback](#rollback)), and on a node the journal snapshot in
   `<data_dir>/journal/backups/`. Runs launched after the snapshot are not in it.
-- **Central's migration 0097** (a column on relocations) is forward-only too: an older central refuses a database at 97.
+- **Central's migration 0097** (rebuilds the small table of relocations) is forward-only too: an older central refuses a database
+  at 97. The node journal's migration 0016 records at which lease generation the node last had each space.
+- **Upgrade the node agents before you relocate a space.** An older agent refuses to move or delete the source folder after a
+  relocation, because it can't tell it from a folder of a space that came back. The folder then stays under `spaces/` with the
+  source state `unreachable`. The upgraded agent has no record of a space that left before the upgrade, so it keeps that folder too
+  (`kept`): delete it by hand when you are sure that the space is not on that node.
 - **Never run an older binary on a newer schema.** It refuses to start with `database schema is newer than this binary`.
   Do not work around this.
 - **The KEK does not change during an upgrade.** Keep it available. Snapshots and backups are useless without it.
