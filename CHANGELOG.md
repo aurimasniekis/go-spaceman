@@ -206,6 +206,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   forward-only. For a grant made before, the first time is gone: both pairs hold its last write.
 - **A wait for a closed GitLab merge request is no longer answered by a close that was undone (ADR-0129).** With the
   close and the reopening both received but not yet delivered, the wait was answered `closed`.
+- **The 10-second wait for central's answer about a recording no longer adds up across runs.** While one run waited, the
+  next run's question was waited for inside that wait, and so on: a first run's output could be held for many times the
+  limit, and a run central had answered for as long as another's question took. Upgrade the node agents.
 
 ## [0.1.33] - 2026-12-27
 
