@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: scripts/coverage-floor.sh [--list]
+# Usage: scripts/coverage-floor.sh
 # Enforce the statement-coverage floor for security-critical packages.
 # Packages that do not exist yet are skipped and reported, so the floor applies as soon as a package lands.
 #
@@ -42,12 +42,6 @@ PACKAGES=(
   internal/xspace
   internal/cli
 )
-
-# --list prints the floor's packages and runs nothing (scripts/store-tests.sh runs the store-backed packages not here).
-if [[ "${1:-}" == --list ]]; then
-  printf '%s\n' "${PACKAGES[@]}"
-  exit 0
-fi
 
 present=()
 for pkg in "${PACKAGES[@]}"; do
