@@ -21,6 +21,21 @@ LIMIT sqlc.arg(lim);
 -- name: CountInboxByStatus :many
 SELECT status, count(*) AS n FROM inbox_items WHERE space_id = ? GROUP BY status;
 
+-- The correlation ID reads are queries of their own, with a plain equality an index on correlation_id could serve, and
+-- so that the unfiltered count keeps its covering index. Their counts group by +status: a plain status makes SQLite
+-- walk the status index over the whole space, even when an index on correlation_id exists.
+
+-- name: ListInboxItemsCorrelated :many
+SELECT * FROM inbox_items
+WHERE space_id = sqlc.arg(space_id) AND correlation_id = sqlc.arg(correlation_id)
+  AND (sqlc.arg(status) = '' OR status = sqlc.arg(status))
+  AND (sqlc.arg(before_at) = 0 OR received_at < sqlc.arg(before_at) OR (received_at = sqlc.arg(before_at) AND id < sqlc.arg(before_id)))
+ORDER BY received_at DESC, id DESC
+LIMIT sqlc.arg(lim);
+
+-- name: CountInboxByStatusCorrelated :many
+SELECT status, count(*) AS n FROM inbox_items WHERE space_id = ? AND correlation_id = ? GROUP BY +status;
+
 -- Own-item reads (ADR-0117): only the operator items one user filed with one API token. The token ID is never empty
 -- here (the API grants the own scope only to API tokens).
 
@@ -38,6 +53,21 @@ SELECT status, count(*) AS n FROM inbox_items
 WHERE space_id = sqlc.arg(space_id) AND source_kind = 'operator' AND source_id = sqlc.arg(user_id)
   AND source_token_id = sqlc.arg(token_id) AND source_token_id <> ''
 GROUP BY status;
+
+-- name: ListOwnInboxItemsCorrelated :many
+SELECT * FROM inbox_items
+WHERE space_id = sqlc.arg(space_id) AND source_kind = 'operator' AND source_id = sqlc.arg(user_id)
+  AND source_token_id = sqlc.arg(token_id) AND source_token_id <> '' AND correlation_id = sqlc.arg(correlation_id)
+  AND (sqlc.arg(status) = '' OR status = sqlc.arg(status))
+  AND (sqlc.arg(before_at) = 0 OR received_at < sqlc.arg(before_at) OR (received_at = sqlc.arg(before_at) AND id < sqlc.arg(before_id)))
+ORDER BY received_at DESC, id DESC
+LIMIT sqlc.arg(lim);
+
+-- name: CountOwnInboxByStatusCorrelated :many
+SELECT status, count(*) AS n FROM inbox_items
+WHERE space_id = sqlc.arg(space_id) AND source_kind = 'operator' AND source_id = sqlc.arg(user_id)
+  AND source_token_id = sqlc.arg(token_id) AND source_token_id <> '' AND correlation_id = sqlc.arg(correlation_id)
+GROUP BY +status;
 
 -- name: ListOwnLinkedTaskIDs :many
 SELECT DISTINCT linked_id FROM inbox_items

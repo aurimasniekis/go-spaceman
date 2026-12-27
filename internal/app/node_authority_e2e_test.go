@@ -8,6 +8,7 @@ import (
 
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
 	hns "github.com/aurimasniekis/go-spaceman/internal/harness"
+	"github.com/aurimasniekis/go-spaceman/internal/inbox"
 )
 
 // SM-ARCH-004, ADR-0043: a space without live runs keeps no lease-guard process polling its lease file on the node.
@@ -102,7 +103,7 @@ func TestNodeDaemonIsNotAController(t *testing.T) {
 		t.Fatalf("inbox add while connected: %+v", res)
 	}
 	items := func() int {
-		p, err := e.c.Inbox.List(ctx, sp.ID, "", "", 100)
+		p, err := e.c.Inbox.List(ctx, sp.ID, inbox.Filter{}, "", 100)
 		if err != nil {
 			t.Fatal(err)
 		}

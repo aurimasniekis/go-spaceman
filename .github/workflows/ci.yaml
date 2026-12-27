@@ -120,8 +120,8 @@ jobs:
           restore-keys: go-race-${{ runner.os }}-
       - name: race tests
         # The race detector and shared runners make wall time unreliable: unrelated tests held the write lock 1.01 to
-        # 1.53 s under -race here. The 1 s limit is checked without the race detector, by the coverage and store-tests
-        # jobs (ADR-0062).
+        # 1.53 s under -race here. The strict 1 s limit is checked without the race detector, by the store-tests job
+        # (ADR-0062).
         # scripts/race.sh builds modernc's SQLite without checkptr (ADR-0062, update 2026-11-13, hold analysis).
         # internal/app runs as its own invocation next to the other packages (scripts/race.sh); on a 4-vCPU runner its
         # cap is 2: under -race an internal/app test binary reached 10-12 GB resident at 4, which with the other packages
@@ -209,17 +209,18 @@ jobs:
           restore-keys: go-coverage-${{ runner.os }}-
       - name: coverage floor
         # The write-transaction guard (Hallpass HP-DB-004) is 100 ms locally and 500 ms in the full gate. GitHub's
-        # shared hosted runners showed 260-750 ms holds in packages a PR didn't touch, so the hosted coverage job uses
-        # 1 s (ADR-0062, update 2026-11-13, coverage at 1 s).
+        # shared hosted runners showed holds of 260 ms to 1.1 s in packages a PR didn't touch, so the hosted coverage
+        # job uses 3 s, as the race jobs do (ADR-0062, update 2026-12-27). The strict 1 s limit for the store-backed
+        # packages this floor runs is checked by the store-tests job.
         env:
-          SM_TEST_TX_MAX: 1s
+          SM_TEST_TX_MAX: 3s
           SM_TEST_TX_STRICT: "1"
           # One package at a time, as before ADR-0069: more at once on a 4-core runner adds lock-hold noise.
           COVERAGE_PARALLEL: "1"
         run: make coverage
 
-  # The race job's write-transaction limit is relaxed, and the coverage floor runs only its own package list. This job
-  # runs every other package that opens a store without the race detector (scripts/store-tests.sh computes the list).
+  # The race and coverage jobs' write-transaction limit is relaxed (3 s). This job runs every package that opens a store
+  # without the race detector at the strict 1 s limit (scripts/store-tests.sh computes the list).
   store-tests:
     name: go store tests (no race detector)
     runs-on: ubuntu-24.04
@@ -242,7 +243,7 @@ jobs:
           restore-keys: go-store-tests-${{ runner.os }}-
       - name: store tests
         env:
-          SM_TEST_TX_MAX: 1s # as the coverage job
+          SM_TEST_TX_MAX: 1s # strict: the store-tests job's limit (ADR-0062)
           SM_TEST_TX_STRICT: "1"
         run: make test-store
 
@@ -298,8 +299,8 @@ jobs:
           key: go-fuzz-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum', 'tools/go.sum') }}
           restore-keys: go-fuzz-${{ runner.os }}-
       - name: fuzz
-        # Fuzz targets that open a store (internal/keyring) meet the write-transaction guard: 250 ms on hosted runners,
-        # as in the coverage job (ADR-0062).
+        # Fuzz targets that open a store (internal/keyring) meet the write-transaction guard: 250 ms on hosted runners
+        # (ADR-0062).
         env:
           SM_TEST_TX_MAX: 250ms
           SM_TEST_TX_STRICT: "1"

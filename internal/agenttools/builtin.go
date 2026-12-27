@@ -82,7 +82,7 @@ func (r *Registry) registerInbox() {
 		"next_cursor, when more remain, goes back as cursor). Rows are compact (id, title, status, urgency, source, time); bodies are not included: use spaceman_inbox_get. "+
 		"fields picks other top-level fields, view full returns every field.",
 		allKinds, true, func(ctx context.Context, p *fleet.RunPrincipal, in inboxListIn) (any, error) {
-			pg, err := r.d.Inbox.List(ctx, p.SpaceID, in.Status, in.Cursor, limitOr(in.Limit, 20, 50))
+			pg, err := r.d.Inbox.List(ctx, p.SpaceID, inbox.Filter{Status: in.Status}, in.Cursor, limitOr(in.Limit, 20, 50))
 			if err != nil {
 				return nil, err
 			}

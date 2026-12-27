@@ -1025,11 +1025,7 @@ func (svc *Service) setInbox(ctx context.Context, tx *store.Tx, r db.XspaceReque
 	if taskID != "" {
 		lk, lid = "task", taskID
 	}
-	if _, err := tx.Q.UpdateInboxStatus(ctx, db.UpdateInboxStatusParams{Status: status, StatusReason: "cross-space request " + r.ID, LinkedKind: lk, LinkedID: lid,
-		Now: tx.NowMicros(), ID: it.ID, Version: it.Version}); err != nil {
-		return err
-	}
-	return svc.changes.Record(ctx, tx, r.DestSpaceID, "inbox_item", it.ID, changefeed.Updated, it.Version+1)
+	return svc.inbox.UpdateStatusTx(ctx, tx, it, inbox.StatusInput{Status: status, Reason: "cross-space request " + r.ID, LinkedKind: lk, LinkedID: lid})
 }
 
 func (svc *Service) notified() {

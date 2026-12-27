@@ -193,8 +193,8 @@ e2e-browsers:
 	SM_E2E_BROWSERS=firefox,webkit $(GATE) e2e scripts/e2e.sh --reporter=list --project=firefox
 	SM_E2E_BROWSERS=firefox,webkit $(GATE) e2e scripts/e2e.sh --reporter=list --project=webkit
 
-# The store-backed packages outside the coverage floor's list, without the race detector: the other half of the
-# non-race write-transaction guard (ADR-0062). CI runs it as its own job.
+# Every store-backed package, without the race detector: the non-race write-transaction guard, which CI runs at its
+# strict limit as its own job (ADR-0062).
 .PHONY: test-store
 test-store:
 	GO="$(GO)" ./scripts/store-tests.sh

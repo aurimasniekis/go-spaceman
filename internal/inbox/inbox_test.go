@@ -232,23 +232,134 @@ func TestListPagesAndCounts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	p1, err := f.svc.List(f.ctx, "spc_a", "", "", 2)
+	p1, err := f.svc.List(f.ctx, "spc_a", Filter{}, "", 2)
 	if err != nil || len(p1.Items) != 2 || p1.NextCursor == "" || p1.Items[0].Title != "item e" {
 		t.Fatalf("page 1 %+v %v", p1, err)
 	}
-	p2, _ := f.svc.List(f.ctx, "spc_a", "", p1.NextCursor, 2)
-	p3, _ := f.svc.List(f.ctx, "spc_a", "", p2.NextCursor, 2)
+	p2, _ := f.svc.List(f.ctx, "spc_a", Filter{}, p1.NextCursor, 2)
+	p3, _ := f.svc.List(f.ctx, "spc_a", Filter{}, p2.NextCursor, 2)
 	if len(p2.Items) != 2 || len(p3.Items) != 1 || p3.NextCursor != "" || p3.Items[0].Title != "item a" {
 		t.Fatalf("pages %+v %+v", p2, p3)
 	}
-	if _, err := f.svc.List(f.ctx, "spc_a", "", "!!", 2); apperr.CodeOf(err) != apperr.CodeInvalid {
+	if _, err := f.svc.List(f.ctx, "spc_a", Filter{}, "!!", 2); apperr.CodeOf(err) != apperr.CodeInvalid {
 		t.Fatalf("bad cursor: %v", err)
 	}
-	c, _ := f.svc.Counts(f.ctx, "spc_a")
+	c, _ := f.svc.Counts(f.ctx, "spc_a", "")
 	if c[StatusNew] != 5 || c[StatusDone] != 0 {
 		t.Fatalf("counts %v", c)
 	}
-	if p, _ := f.svc.List(f.ctx, "spc_a", StatusDone, "", 10); len(p.Items) != 0 {
+	if p, _ := f.svc.List(f.ctx, "spc_a", Filter{Status: StatusDone}, "", 10); len(p.Items) != 0 {
 		t.Fatalf("status filter %+v", p)
+	}
+}
+
+// The correlation ID filter is exact, combines with status and paging, narrows the counts too, and a filer sees only
+// its own items in both (ADR-0117).
+func TestListByCorrelationID(t *testing.T) {
+	f := newFx(t)
+	mine, other := Filer{UserID: op.ID, TokenID: "tok_mine"}, Filer{UserID: op.ID, TokenID: "tok_other"}
+	add := func(space, title, corr string, by Filer) *Item {
+		t.Helper()
+		f.clk.Advance(time.Second)
+		in := operator(title)
+		in.CorrelationID, in.SourceTokenID = corr, by.TokenID
+		it, _, err := f.svc.Create(f.ctx, op, space, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return it
+	}
+	add("spc_a", "one", "req-1", mine)
+	done := add("spc_a", "two", "req-1", mine)
+	add("spc_a", "three", "req-1", other)
+	add("spc_a", "longer", "req-10", mine)
+	add("spc_a", "upper", "REQ-1", mine)
+	add("spc_a", "none", "", mine)
+	add("spc_a", "four", "req-1", mine)
+	add("spc_a", "theirs only", "req-2", other)
+	add("spc_b", "other space", "req-1", mine)
+	if _, err := f.svc.SetStatus(f.ctx, op, "spc_a", done.ID, done.Version, StatusInput{Status: StatusDone}); err != nil {
+		t.Fatal(err)
+	}
+
+	// titles walks every page of two.
+	titles := func(filer *Filer, flt Filter) string {
+		t.Helper()
+		var out []string
+		cursor := ""
+		for {
+			var p *Page
+			var err error
+			if filer == nil {
+				p, err = f.svc.List(f.ctx, "spc_a", flt, cursor, 2)
+			} else {
+				p, err = f.svc.ListFiled(f.ctx, "spc_a", *filer, flt, cursor, 2)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, it := range p.Items {
+				out = append(out, it.Title)
+			}
+			if cursor = p.NextCursor; cursor == "" {
+				return strings.Join(out, ",")
+			}
+		}
+	}
+	counts := func(filer *Filer, corr string) [2]int64 {
+		t.Helper()
+		var c map[string]int64
+		var err error
+		if filer == nil {
+			c, err = f.svc.Counts(f.ctx, "spc_a", corr)
+		} else {
+			c, err = f.svc.CountsFiled(f.ctx, "spc_a", *filer, corr)
+		}
+		if err != nil || len(c) != 5 {
+			t.Fatalf("counts %v %v", c, err)
+		}
+		return [2]int64{c[StatusNew], c[StatusDone]}
+	}
+	for _, tc := range []struct {
+		name  string
+		filer *Filer
+		flt   Filter
+		want  string
+	}{
+		{"match", nil, Filter{CorrelationID: "req-1"}, "four,three,two,one"},
+		{"own match", &mine, Filter{CorrelationID: "req-1"}, "four,two,one"},
+		{"with status", nil, Filter{CorrelationID: "req-1", Status: StatusNew}, "four,three,one"},
+		{"own with status", &mine, Filter{CorrelationID: "req-1", Status: StatusDone}, "two"},
+		{"no match", nil, Filter{CorrelationID: "req"}, ""},
+		{"only another token's", &mine, Filter{CorrelationID: "req-2"}, ""},
+		{"empty does not filter", &other, Filter{}, "theirs only,three"},
+	} {
+		if got := titles(tc.filer, tc.flt); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		filer *Filer
+		corr  string
+		want  [2]int64 // new, done
+	}{
+		{"all", nil, "", [2]int64{7, 1}},
+		{"match", nil, "req-1", [2]int64{3, 1}},
+		{"own match", &mine, "req-1", [2]int64{2, 1}},
+		{"no match", nil, "req", [2]int64{}},
+		{"only another token's", &mine, "req-2", [2]int64{}},
+	} {
+		if got := counts(tc.filer, tc.corr); got != tc.want {
+			t.Errorf("counts %s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	long := strings.Repeat("x", MaxDedupKey+1)
+	if _, err := f.svc.List(f.ctx, "spc_a", Filter{CorrelationID: long}, "", 2); apperr.CodeOf(err) != apperr.CodeInvalid {
+		t.Fatalf("long correlation ID: %v", err)
+	}
+	if _, err := f.svc.CountsFiled(f.ctx, "spc_a", mine, long); apperr.CodeOf(err) != apperr.CodeInvalid {
+		t.Fatalf("long correlation ID in counts: %v", err)
 	}
 }

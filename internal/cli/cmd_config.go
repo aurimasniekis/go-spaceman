@@ -372,6 +372,8 @@ const ingestOwnHelp = "ingest this SpaceMan's own events (only for the subjects 
 
 const ingestOwnScopeHelp = "whose events --ingest-own admits: space (default: this space's dialogs, and its node's events) or fleet (every space's and node's; needs the space's fleet-scope grant, see spaceman event fleet-scope)"
 
+const includeConfidentialHelp = "accept a webhook source's confidential issues and comments (turning it on needs an installation administrator)"
+
 func (a *App) eventCmd() *cobra.Command {
 	conn := func(f *form) {
 		f.str("name", "name", "name").str("url", "url", "NATS URL of the Pulse server").str("stream", "stream", "JetStream stream").
@@ -424,7 +426,7 @@ func (a *App) eventCmd() *cobra.Command {
 					doc("start", "start", "start cursor (JSON or YAML file)").
 					str("delivery", "delivery", "durable (default, a JetStream durable) or core (plain NATS Core: non-durable, no replay or redelivery)").
 					str("while-paused", "while_paused", whilePausedHelp).boolean("ingest-own", "ingest_own", ingestOwnHelp).
-					str("ingest-own-scope", "ingest_own_scope", ingestOwnScopeHelp)
+					str("ingest-own-scope", "ingest_own_scope", ingestOwnScopeHelp).boolean("include-confidential", "include_confidential", includeConfidentialHelp)
 			}}),
 		a.cmd(opts{use: "update", short: "Edit a subscription (only the flags given change)", op: "update-subscription", get: "get-subscription",
 			merge: true, drop: []string{"custom", "start", "ingest_own_scope"}, scoped: true, args: pos("subscription"),
@@ -432,7 +434,7 @@ func (a *App) eventCmd() *cobra.Command {
 				f.str("name", "name", "name").boolean("enabled", "enabled", "enabled").str("template-version", "template_version_id", "template version ID").
 					str("follow", "follow", "pinned or latest").kv("var", "vars", "template variable (replaces the variables)").
 					str("while-paused", "while_paused", whilePausedHelp).boolean("ingest-own", "ingest_own", ingestOwnHelp).
-					str("ingest-own-scope", "ingest_own_scope", ingestOwnScopeHelp)
+					str("ingest-own-scope", "ingest_own_scope", ingestOwnScopeHelp).boolean("include-confidential", "include_confidential", includeConfidentialHelp)
 			}}),
 		a.cmd(opts{use: "delete", short: "Delete a subscription", op: "delete-subscription", scoped: true, args: pos("subscription"), done: "Subscription deleted."}),
 		a.cmd(opts{use: "replay", short: "Replay a subscription's events from a point (recorded with a reason)", op: "replay-subscription",
@@ -465,7 +467,7 @@ func (a *App) eventCmd() *cobra.Command {
 		a.cmd(opts{use: "revoke", short: "Revoke a space's fleet-scope grant (its fleet subscriptions then admit only its own space)",
 			op: "delete-event-fleet-scope-grant", args: spaceArg(), done: "Fleet-scope grant revoked."}),
 	)
-	return group("event", "Events: Pulse connections, templates and subscriptions", []string{"events"}, connections, templates, subs, fleet)
+	return group("event", "Events: Pulse connections, webhook sources, templates and subscriptions", []string{"events"}, connections, a.webhookCmd(), templates, subs, fleet)
 }
 
 func (a *App) mcpCmd() *cobra.Command {

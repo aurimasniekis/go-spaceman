@@ -11,6 +11,7 @@ import (
 
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 	"github.com/aurimasniekis/go-spaceman/internal/events/template"
+	"github.com/aurimasniekis/go-spaceman/internal/inbox"
 	"github.com/aurimasniekis/go-spaceman/internal/outbox"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 )
@@ -167,7 +168,7 @@ func TestIngestOwnRefusedOffTheAllowList(t *testing.T) {
 	t.Parallel()
 	f := newFx(t)
 	for _, subject := range []string{
-		outbox.InboxItemCreatedName.Subject(), outbox.TaskCreatedName.Subject(), outbox.TaskStatusChangedName.Subject(),
+		outbox.InboxItemCreatedName.Subject(), outbox.InboxItemStatusName.Subject(), outbox.TaskCreatedName.Subject(), outbox.TaskStatusChangedName.Subject(),
 		outbox.HumanResolvedName.Subject(), outbox.RunEndedName.Subject(), "evt.spaceman.fleet.run.*", "evt.spaceman.>", "evt.spaceman.fleet.run.dialog_answered",
 	} {
 		_, err := f.svc.CreateSubscription(f.ctx, admin, "spc_a", SubscriptionInput{Name: "x", ConnectionID: f.conn.ID, Custom: dialogDef(subject), IngestOwn: true})
@@ -195,16 +196,16 @@ func TestIngestOwnRefusedOffTheAllowList(t *testing.T) {
 	// Update: an opted-in subscription cannot move to another subject while it keeps the flag...
 	s, err := f.svc.CreateSubscription(f.ctx, admin, "spc_a", SubscriptionInput{Name: "own", ConnectionID: f.conn.ID, Custom: dialogDef(dialogSubject), IngestOwn: true})
 	must(t, err)
-	inbox := outbox.InboxItemCreatedName.Subject()
-	_, err = f.svc.UpdateSubscription(f.ctx, admin, "spc_a", s.ID, s.Version, SubscriptionUpdate{Enabled: true, Custom: dialogDef(inbox), Start: &Cursor{Policy: StartNew}})
+	items := outbox.InboxItemCreatedName.Subject()
+	_, err = f.svc.UpdateSubscription(f.ctx, admin, "spc_a", s.ID, s.Version, SubscriptionUpdate{Enabled: true, Custom: dialogDef(items), Start: &Cursor{Policy: StartNew}})
 	if apperr.CodeOf(err) != apperr.CodeInvalid || !strings.Contains(err.Error(), "ingest_own is not allowed") {
 		t.Fatalf("subject change keeping ingest_own: %v", err)
 	}
 	// ...and can when it gives the flag up in the same update.
 	off, on := false, true
-	moved, err := f.svc.UpdateSubscription(f.ctx, admin, "spc_a", s.ID, s.Version, SubscriptionUpdate{Enabled: true, Custom: dialogDef(inbox), Start: &Cursor{Policy: StartNew},
+	moved, err := f.svc.UpdateSubscription(f.ctx, admin, "spc_a", s.ID, s.Version, SubscriptionUpdate{Enabled: true, Custom: dialogDef(items), Start: &Cursor{Policy: StartNew},
 		IngestOwn: &off})
-	if err != nil || moved.IngestOwn || moved.Subject != inbox {
+	if err != nil || moved.IngestOwn || moved.Subject != items {
 		t.Fatalf("subject change without ingest_own: %+v %v", moved, err)
 	}
 	// A subscription off the allow-list cannot opt in.
@@ -219,8 +220,8 @@ func TestIngestOwnRefusedOffTheAllowList(t *testing.T) {
 
 // ADR-0104, SM-EVT-016: no ingestion loop is possible with ingest_own. Even a subscription forced past the API check
 // (ingest_own on a wildcard over every SpaceMan event, written straight to the database) ingests an own dialog event
-// once: the item's own event (inbox.item.created, depth 1), relayed to Pulse with this installation's origin, is
-// filtered, and so is an own dialog event an ingestion led to (depth above 0). event_depth still quarantines a
+// once: the item's own events (inbox.item.created and inbox.item.status_changed, depth 1), relayed to Pulse with this
+// installation's origin, are filtered, and so is an own dialog event an ingestion led to (depth above 0). event_depth still quarantines a
 // foreign event that is too deep.
 func TestIngestOwnCannotLoop(t *testing.T) {
 	t.Parallel()
@@ -239,7 +240,12 @@ func TestIngestOwnCannotLoop(t *testing.T) {
 	f.publishOwn(dialogSubject, dialogType, "evt-dialog-1", "")
 	eventually(t, "dialog ingested", func() bool { return f.outcomes("spc_a", wide.ID)[OutcomeAccepted] == 1 })
 
-	// Relay the item's event exactly as the outbox would publish it (origin and depth headers).
+	// The item's status changes too, which records an event of its own.
+	it := f.items("spc_a")[0]
+	_, err = f.inbox.SetStatus(f.ctx, admin, "spc_a", it.ID, it.Version, inbox.StatusInput{Status: inbox.StatusDone})
+	must(t, err)
+
+	// Relay the item's events exactly as the outbox would publish it (origin and depth headers).
 	spaceman, err := pulse.Connect(f.nats.URL, pulse.WithCreds(f.nats.Creds("spaceman-relay")), pulse.WithSource(ownOrigin))
 	must(t, err)
 	t.Cleanup(spaceman.Close)
@@ -250,12 +256,12 @@ func TestIngestOwnCannotLoop(t *testing.T) {
 		time.Sleep(300 * time.Millisecond)
 	}
 	eventually(t, "item event filtered", func() bool {
-		return f.detailsOf(wide.ID)[OutcomeFiltered+": "+OwnOriginDetail] == 1
+		return f.detailsOf(wide.ID)[OutcomeFiltered+": "+OwnOriginDetail] == 2
 	})
 	var relayed, pending int
 	must(t, f.s.ReadDB().QueryRowContext(f.ctx, `SELECT count(*) FROM event_outbox WHERE published_at IS NOT NULL`).Scan(&relayed))
 	must(t, f.s.ReadDB().QueryRowContext(f.ctx, `SELECT count(*) FROM event_outbox WHERE published_at IS NULL`).Scan(&pending))
-	if relayed != 1 || pending != 0 || len(f.items("spc_a")) != 1 {
+	if relayed != 2 || pending != 0 || len(f.items("spc_a")) != 1 {
 		t.Fatalf("relayed %d pending %d items %d", relayed, pending, len(f.items("spc_a")))
 	}
 

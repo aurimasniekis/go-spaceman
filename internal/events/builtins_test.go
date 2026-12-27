@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"os"
 	"strings"
 	"testing"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/keyring/keyringtest"
 	"github.com/aurimasniekis/go-spaceman/internal/obs/metrics"
 	"github.com/aurimasniekis/go-spaceman/internal/store/storetest"
+	"github.com/aurimasniekis/go-spaceman/internal/webhooks/gitlab"
 )
 
 // SeedBuiltins publishes every built-in template once, as version 1 of exactly its definition, and an installation
@@ -51,7 +53,9 @@ func TestSeedBuiltinsSeedsEveryTemplate(t *testing.T) {
 		bySlug[x.Slug] = x
 	}
 	want := []string{"github-issue", "github-pull-request", "github-pr-comment", "github-pr-review", "github-pr-review-comment",
-		"github-issue-comment", "github-workflow-run", "github-workflow-run-progress", "github-check-suite", "harbor-pilot-budget", "harbor-pilot-quota", "harbor-pilot-access-blocked"}
+		"github-issue-comment", "github-workflow-run", "github-workflow-run-progress", "github-check-suite", "harbor-pilot-budget", "harbor-pilot-quota", "harbor-pilot-access-blocked",
+		"gitlab-merge-request", "gitlab-note", "gitlab-issue", "gitlab-pipeline", "gitlab-job", "gitlab-deployment", "gitlab-release",
+		"gitlab-tag", "gitlab-push"}
 	if len(ts) != len(want) || len(builtins) != len(want) {
 		t.Fatalf("%d templates, %d built-ins", len(ts), len(builtins))
 	}
@@ -121,6 +125,74 @@ func TestSeedBuiltinsWarnsWhenASlugIsTaken(t *testing.T) {
 		if (x.Slug == "github-check-suite") != (x.ID == mine.ID) || x.Builtin == (x.ID == mine.ID) {
 			t.Errorf("%s: id %s, builtin %v", x.Slug, x.ID, x.Builtin)
 		}
+	}
+}
+
+const gitlabBuiltins = 9
+
+// The GitLab built-ins are stored and listed like the others, each with its own seed notes.
+func TestGitLabBuiltinsAreSeeded(t *testing.T) {
+	t.Parallel()
+	f := newFx(t)
+	must(t, f.svc.SeedBuiltins(f.ctx))
+	ts, err := f.svc.ListTemplates(f.ctx)
+	must(t, err)
+	listed := 0
+	for _, x := range ts {
+		if !strings.HasPrefix(x.Slug, "gitlab-") {
+			continue
+		}
+		listed++
+		if !x.Builtin || len(x.Versions) != 1 || x.Versions[0].Status != "published" || x.Versions[0].Notes != gitlabSeedNotes {
+			t.Errorf("%s: %+v", x.Slug, x)
+		}
+	}
+	if listed != gitlabBuiltins {
+		t.Errorf("%d listed, want %d", listed, gitlabBuiltins)
+	}
+}
+
+// A project path of GitLab's longest, with the longest source key, makes keys over the inbox's limit: items are still
+// created, and two merge requests of the project stay apart. So does an event ID over the limit.
+func TestGitLabLongKeys(t *testing.T) {
+	f := newFx(t)
+	project := "acme/" + strings.Repeat("p", 250)
+	source := "s" + strings.Repeat("k", 38)
+	raw, err := os.ReadFile("../webhooks/gitlab/testdata/derived/merge_request.json")
+	must(t, err)
+	sub := f.subscribeSlug("spc_a", "long", "gitlab-merge-request", map[string]string{"source_key": source})
+	process := func(id string, number int) string {
+		var m map[string]any
+		must(t, json.Unmarshal(raw, &m))
+		m["project"].(map[string]any)["path_with_namespace"] = project
+		m["object_attributes"].(map[string]any)["iid"] = number
+		body, err := json.Marshal(m)
+		must(t, err)
+		ev, err := gitlab.Normalise(body, gitlab.Options{SourceKey: source, Address: "https://gitlab.example.com"})
+		must(t, err)
+		data, err := ev.Data.Filter(func(string) bool { return false })
+		must(t, err)
+		must(t, f.svc.Process(f.ctx, sub.ID, template.Event{ID: id, Subject: ev.Subject, Type: "gitlab.webhook." + ev.Name,
+			Source: "gitlab", ContentType: "application/json", Data: data}, 1, Origin{}))
+		var item string
+		for _, d := range f.deliveries("spc_a", sub.ID) {
+			if d.EventID == id {
+				item = d.InboxItemID
+			}
+		}
+		it, err := f.inbox.Get(f.ctx, "spc_a", item)
+		must(t, err)
+		if len(it.CorrelationID) != template.MaxKey {
+			t.Errorf("correlation of %d bytes: %q", len(it.CorrelationID), it.CorrelationID)
+		}
+		return it.CorrelationID
+	}
+	first, second := process("first", 16), process("second", 17)
+	if first == second {
+		t.Error("two merge requests share a correlation")
+	}
+	if again := process(strings.Repeat("e", 300), 16); again != first {
+		t.Errorf("one merge request has two correlations: %q %q", first, again)
 	}
 }
 

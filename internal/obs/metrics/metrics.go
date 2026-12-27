@@ -79,6 +79,8 @@ type Metrics struct {
 	gwRevokeFailed  prometheus.Gauge
 	ingest          ingestMetrics
 	tgUpdates       telegramUpdateMetrics
+	webhookRequests *prometheus.CounterVec
+	webhookEvents   webhookEventMetrics
 	telegram        telegramMetrics
 	fs              *fsCollector
 	handlerTimeout  time.Duration
@@ -144,6 +146,8 @@ func New() *Metrics {
 	m.gwRevokeFailed = f.gauge("gateway_revocations_failed", "LLM gateway (Harbor Pilot) credential revocations that failed: each credential stays valid until it expires unless a person revokes it, or its parent, in the gateway.")
 	m.ingest = newIngestMetrics(f)
 	m.tgUpdates = newTelegramUpdateMetrics(f)
+	m.webhookRequests = newWebhookRequests(f)
+	m.webhookEvents = newWebhookEventMetrics(f)
 	m.telegram = newTelegramMetrics(f)
 
 	reg.MustRegister(

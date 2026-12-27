@@ -54,6 +54,43 @@ func (q *Queries) CountInboxByStatus(ctx context.Context, spaceID string) ([]Cou
 	return items, nil
 }
 
+const countInboxByStatusCorrelated = `-- name: CountInboxByStatusCorrelated :many
+SELECT status, count(*) AS n FROM inbox_items WHERE space_id = ? AND correlation_id = ? GROUP BY +status
+`
+
+type CountInboxByStatusCorrelatedParams struct {
+	SpaceID       string
+	CorrelationID string
+}
+
+type CountInboxByStatusCorrelatedRow struct {
+	Status string
+	N      int64
+}
+
+func (q *Queries) CountInboxByStatusCorrelated(ctx context.Context, arg CountInboxByStatusCorrelatedParams) ([]CountInboxByStatusCorrelatedRow, error) {
+	rows, err := q.db.QueryContext(ctx, countInboxByStatusCorrelated, arg.SpaceID, arg.CorrelationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CountInboxByStatusCorrelatedRow{}
+	for rows.Next() {
+		var i CountInboxByStatusCorrelatedRow
+		if err := rows.Scan(&i.Status, &i.N); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countOwnInboxByStatus = `-- name: CountOwnInboxByStatus :many
 SELECT status, count(*) AS n FROM inbox_items
 WHERE space_id = ?1 AND source_kind = 'operator' AND source_id = ?2
@@ -81,6 +118,53 @@ func (q *Queries) CountOwnInboxByStatus(ctx context.Context, arg CountOwnInboxBy
 	items := []CountOwnInboxByStatusRow{}
 	for rows.Next() {
 		var i CountOwnInboxByStatusRow
+		if err := rows.Scan(&i.Status, &i.N); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const countOwnInboxByStatusCorrelated = `-- name: CountOwnInboxByStatusCorrelated :many
+SELECT status, count(*) AS n FROM inbox_items
+WHERE space_id = ?1 AND source_kind = 'operator' AND source_id = ?2
+  AND source_token_id = ?3 AND source_token_id <> '' AND correlation_id = ?4
+GROUP BY +status
+`
+
+type CountOwnInboxByStatusCorrelatedParams struct {
+	SpaceID       string
+	UserID        string
+	TokenID       string
+	CorrelationID string
+}
+
+type CountOwnInboxByStatusCorrelatedRow struct {
+	Status string
+	N      int64
+}
+
+func (q *Queries) CountOwnInboxByStatusCorrelated(ctx context.Context, arg CountOwnInboxByStatusCorrelatedParams) ([]CountOwnInboxByStatusCorrelatedRow, error) {
+	rows, err := q.db.QueryContext(ctx, countOwnInboxByStatusCorrelated,
+		arg.SpaceID,
+		arg.UserID,
+		arg.TokenID,
+		arg.CorrelationID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CountOwnInboxByStatusCorrelatedRow{}
+	for rows.Next() {
+		var i CountOwnInboxByStatusCorrelatedRow
 		if err := rows.Scan(&i.Status, &i.N); err != nil {
 			return nil, err
 		}
@@ -368,6 +452,85 @@ func (q *Queries) ListInboxItems(ctx context.Context, arg ListInboxItemsParams) 
 	return items, nil
 }
 
+const listInboxItemsCorrelated = `-- name: ListInboxItemsCorrelated :many
+
+SELECT id, space_id, source_kind, source_id, source_label, title, content_type, body, payload_ref, correlation_id, dedup_key, trusted_json, subscription_id, urgency, status, status_reason, defer_until, linked_kind, linked_id, received_at, created_by, updated_at, version, notice_deferred, depth, source_token_id FROM inbox_items
+WHERE space_id = ?1 AND correlation_id = ?2
+  AND (?3 = '' OR status = ?3)
+  AND (?4 = 0 OR received_at < ?4 OR (received_at = ?4 AND id < ?5))
+ORDER BY received_at DESC, id DESC
+LIMIT ?6
+`
+
+type ListInboxItemsCorrelatedParams struct {
+	SpaceID       string
+	CorrelationID string
+	Status        interface{}
+	BeforeAt      interface{}
+	BeforeID      string
+	Lim           int64
+}
+
+// The correlation ID reads are queries of their own, with a plain equality an index on correlation_id could serve, and
+// so that the unfiltered count keeps its covering index. Their counts group by +status: a plain status makes SQLite
+// walk the status index over the whole space, even when an index on correlation_id exists.
+func (q *Queries) ListInboxItemsCorrelated(ctx context.Context, arg ListInboxItemsCorrelatedParams) ([]InboxItem, error) {
+	rows, err := q.db.QueryContext(ctx, listInboxItemsCorrelated,
+		arg.SpaceID,
+		arg.CorrelationID,
+		arg.Status,
+		arg.BeforeAt,
+		arg.BeforeID,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []InboxItem{}
+	for rows.Next() {
+		var i InboxItem
+		if err := rows.Scan(
+			&i.ID,
+			&i.SpaceID,
+			&i.SourceKind,
+			&i.SourceID,
+			&i.SourceLabel,
+			&i.Title,
+			&i.ContentType,
+			&i.Body,
+			&i.PayloadRef,
+			&i.CorrelationID,
+			&i.DedupKey,
+			&i.TrustedJson,
+			&i.SubscriptionID,
+			&i.Urgency,
+			&i.Status,
+			&i.StatusReason,
+			&i.DeferUntil,
+			&i.LinkedKind,
+			&i.LinkedID,
+			&i.ReceivedAt,
+			&i.CreatedBy,
+			&i.UpdatedAt,
+			&i.Version,
+			&i.NoticeDeferred,
+			&i.Depth,
+			&i.SourceTokenID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOwnInboxItems = `-- name: ListOwnInboxItems :many
 
 SELECT id, space_id, source_kind, source_id, source_label, title, content_type, body, payload_ref, correlation_id, dedup_key, trusted_json, subscription_id, urgency, status, status_reason, defer_until, linked_kind, linked_id, received_at, created_by, updated_at, version, notice_deferred, depth, source_token_id FROM inbox_items
@@ -396,6 +559,86 @@ func (q *Queries) ListOwnInboxItems(ctx context.Context, arg ListOwnInboxItemsPa
 		arg.SpaceID,
 		arg.UserID,
 		arg.TokenID,
+		arg.Status,
+		arg.BeforeAt,
+		arg.BeforeID,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []InboxItem{}
+	for rows.Next() {
+		var i InboxItem
+		if err := rows.Scan(
+			&i.ID,
+			&i.SpaceID,
+			&i.SourceKind,
+			&i.SourceID,
+			&i.SourceLabel,
+			&i.Title,
+			&i.ContentType,
+			&i.Body,
+			&i.PayloadRef,
+			&i.CorrelationID,
+			&i.DedupKey,
+			&i.TrustedJson,
+			&i.SubscriptionID,
+			&i.Urgency,
+			&i.Status,
+			&i.StatusReason,
+			&i.DeferUntil,
+			&i.LinkedKind,
+			&i.LinkedID,
+			&i.ReceivedAt,
+			&i.CreatedBy,
+			&i.UpdatedAt,
+			&i.Version,
+			&i.NoticeDeferred,
+			&i.Depth,
+			&i.SourceTokenID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOwnInboxItemsCorrelated = `-- name: ListOwnInboxItemsCorrelated :many
+SELECT id, space_id, source_kind, source_id, source_label, title, content_type, body, payload_ref, correlation_id, dedup_key, trusted_json, subscription_id, urgency, status, status_reason, defer_until, linked_kind, linked_id, received_at, created_by, updated_at, version, notice_deferred, depth, source_token_id FROM inbox_items
+WHERE space_id = ?1 AND source_kind = 'operator' AND source_id = ?2
+  AND source_token_id = ?3 AND source_token_id <> '' AND correlation_id = ?4
+  AND (?5 = '' OR status = ?5)
+  AND (?6 = 0 OR received_at < ?6 OR (received_at = ?6 AND id < ?7))
+ORDER BY received_at DESC, id DESC
+LIMIT ?8
+`
+
+type ListOwnInboxItemsCorrelatedParams struct {
+	SpaceID       string
+	UserID        string
+	TokenID       string
+	CorrelationID string
+	Status        interface{}
+	BeforeAt      interface{}
+	BeforeID      string
+	Lim           int64
+}
+
+func (q *Queries) ListOwnInboxItemsCorrelated(ctx context.Context, arg ListOwnInboxItemsCorrelatedParams) ([]InboxItem, error) {
+	rows, err := q.db.QueryContext(ctx, listOwnInboxItemsCorrelated,
+		arg.SpaceID,
+		arg.UserID,
+		arg.TokenID,
+		arg.CorrelationID,
 		arg.Status,
 		arg.BeforeAt,
 		arg.BeforeID,

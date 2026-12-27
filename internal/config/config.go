@@ -76,6 +76,25 @@ type Config struct {
 	Retention RetentionConfig `yaml:"retention"`
 	Shutdown  ShutdownConfig  `yaml:"shutdown"`
 	Telegram  TelegramConfig  `yaml:"telegram"`
+	Webhooks  WebhooksConfig  `yaml:"webhooks"`
+}
+
+// WebhooksConfig holds the settings of webhook sources (ADR-0129). The sources themselves are not configured here.
+type WebhooksConfig struct {
+	// PublicBaseURL is the public base URL GitLab posts webhooks to (e.g. https://hooks.example.com), for a deployment
+	// whose public_url is not reachable from there. https only, a lower-case host, no credentials, query or fragment.
+	// Empty: public_url. Only webhook sources use it. A path prefix is for the reverse proxy: it must strip the prefix
+	// before forwarding, because central serves only /webhooks/gitlab/<id>. The host must differ from
+	// telegram.miniapp_host, which answers 404 to webhooks. Webhook sources are created through the API and the CLI.
+	PublicBaseURL string `yaml:"public_base_url"`
+}
+
+// WebhookBaseURL is the public address webhook sources are reached at: webhooks.public_base_url, otherwise public_url.
+func (c *Config) WebhookBaseURL() string {
+	if c.Webhooks.PublicBaseURL != "" {
+		return c.Webhooks.PublicBaseURL
+	}
+	return c.PublicURL
 }
 
 // TelegramConfig holds the Telegram settings that belong to the deployment rather than the API (ADR-0083). The bot
@@ -407,7 +426,8 @@ const MaxLeaseTTL = 10 * time.Minute
 
 // NodesConfig configures node connectivity and execution leases (ADR-0006).
 type NodesConfig struct {
-	// HeartbeatInterval is how often a connected node reports in and renews its leases (1s to 1m).
+	// HeartbeatInterval is how often a connected node reports in and renews its leases (1s to 1m). Central closes a
+	// node's connection after six intervals, and never less than 90 seconds, with nothing received from it.
 	HeartbeatInterval Duration `yaml:"heartbeat_interval"`
 	// LeaseTTL is how long one renewal of a space's execution lease is valid (at least 3x heartbeat_interval, at most
 	// 10m).
