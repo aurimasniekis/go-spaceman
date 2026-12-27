@@ -24,6 +24,8 @@ type webhookLimits struct {
 	// rows bounds the rows without a body of one source. Over it the oldest go, so a source that busy forgets the IDs of
 	// its messages before rowAge.
 	rows int64
+	// projects bounds the projects of one source whose last event time is kept. Over it the oldest go.
+	projects int64
 	// The quarantine of webhook subscriptions.
 	quarantineAge               time.Duration
 	quarantinePerSubscription   int
@@ -33,7 +35,7 @@ type webhookLimits struct {
 }
 
 func defaultWebhookLimits() webhookLimits {
-	return webhookLimits{rowAge: 30 * 24 * time.Hour, rows: 100_000, quarantineAge: 30 * 24 * time.Hour,
+	return webhookLimits{rowAge: 30 * 24 * time.Hour, rows: 100_000, projects: 5000, quarantineAge: 30 * 24 * time.Hour,
 		quarantinePerSubscription: 100, quarantineSubscriptionBytes: 16 << 20, quarantinePerSpace: 1000, quarantineSpaceBytes: 64 << 20}
 }
 
@@ -151,9 +153,7 @@ func (svc *Service) deleteWebhookRows(ctx context.Context, ids []string) (total 
 func (svc *Service) cleanOldWebhookRows(ctx context.Context) (total int64, err error) {
 	cutoff := svc.o.Clock.Now().Add(-svc.webhookLimits.rowAge).UnixMicro()
 	// What a space is told about its source's last event goes with the messages it was taken from.
-	if err := svc.s.W().TxNamed(ctx, "events.webhook_clean_projects", func(tx *store.Tx) error {
-		return tx.Q.DeleteOldWebhookProjectEvents(ctx, cutoff)
-	}); err != nil {
+	if err := svc.cleanOldWebhookProjects(ctx, cutoff); err != nil {
 		return 0, err
 	}
 	for ctx.Err() == nil {
@@ -168,6 +168,24 @@ func (svc *Service) cleanOldWebhookRows(ctx context.Context) (total int64, err e
 		}
 	}
 	return total, ctx.Err()
+}
+
+func (svc *Service) cleanOldWebhookProjects(ctx context.Context, cutoff int64) error {
+	sources, err := svc.s.R().ListWebhookSourcesWithOldProjects(ctx, cutoff)
+	if err != nil {
+		return err
+	}
+	for _, id := range sources {
+		for n := int64(webhookRowBatch); n == webhookRowBatch; {
+			if err := svc.s.W().TxNamed(ctx, "events.webhook_clean_projects", func(tx *store.Tx) (err error) {
+				n, err = tx.Q.DeleteOldWebhookProjectEvents(ctx, db.DeleteOldWebhookProjectEventsParams{ConnectionID: id, Cutoff: cutoff, Batch: webhookRowBatch})
+				return err
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // trimWebhookRows brings each source back within its limit of rows without a body: those no subscription had and that

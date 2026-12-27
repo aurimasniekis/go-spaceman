@@ -4,6 +4,7 @@
 -- webhook_sources             what only a webhook source has: its endpoint, authentication mode and sealed secrets.
 -- webhook_grants              the projects and groups of an installation source that a space may see. No row, no event.
 -- webhook_deliveries          one row per accepted message, committed before the sender gets its 200; kept 30 days.
+-- webhook_project_events      when each project of a space's own source last sent an event.
 -- webhook_delivery_targets    one row per message and subscription: each subscription has its own position and retries.
 -- webhook_backlogs            running totals of the waiting targets, for the budgets.
 -- event_subscriptions.include_confidential

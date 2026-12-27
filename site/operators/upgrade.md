@@ -38,6 +38,21 @@ real herdr-core under systemd or in containers.
    ```
 4. Confirm that you have an offline copy of the KEK whose ID matches the one in the backup manifest.
 
+## Version notes (next version)
+
+Upgrade central first, with a sealed backup taken first ([Before upgrading](#before-upgrading)).
+
+- **Forward-only migrations in central.** It applies 0086 and 0087, for GitLab events by webhook. 0086 rebuilds
+  `event_connections` (the existing connections and their subscriptions stay as they are); 0087 adds the webhook tables
+  and a column to `event_subscriptions`. There is no journal migration and no new node protocol minor (still 21).
+- **Going back to v0.1.33 is not only swapping the program.** v0.1.33 refuses the migrated database. Before it migrates,
+  central writes a snapshot, `<data_dir>/backups/pre-migrate-0085-0087-<UTC>.db`; going back means restoring data from
+  before the migration. Once the new version has served nodes, restore the sealed backup instead of the snapshot
+  ([Rollback](#rollback) says when each applies, and what is lost).
+- **Let the webhook path through your proxy** before GitLab can reach a source: `POST /webhooks/gitlab/<id>` on the main
+  host, and only it, without sign-in ([GitLab webhooks](/operators/gitlab)). Nothing answers there until an
+  installation administrator adds a source.
+
 ## Version notes (v0.1.33)
 
 Upgrade central first, then the node agents, with a sealed backup taken first ([Before upgrading](#before-upgrading)).
