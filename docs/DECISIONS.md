@@ -10235,7 +10235,7 @@
 ### ADR-0129 — GitLab events by webhook: webhook sources, an authenticated public endpoint, durable intake and space grants (security-relevant change)
 
 - **Status:** Proposed, 2026-12-26. **Planned: only the normaliser (GL-T3), the storage (migrations `0086` and `0087`), the source service
-  (GL-T2), the endpoint and the durable intake (GL-T4) are built; no source can be created yet, and nothing delivers an event.** Operator request: receive GitLab events by webhook, without NATS. The operator answered the five questions below on 2026-12-26. Requirements SM-EVT-021…028
+  (GL-T2), the endpoint and the durable intake (GL-T4) and the delivery to subscriptions (GL-T5) are built; no source can be created yet.** Operator request: receive GitLab events by webhook, without NATS. The operator answered the five questions below on 2026-12-26. Requirements SM-EVT-021…028
   (`docs/GOAL.md`), threats T-66…T-77 (`docs/THREAT_MODEL.md`), GitLab facts in `docs/contracts/gitlab-webhooks.md`.
 - **Security-relevant because:** central will get a public endpoint that unauthenticated clients can reach and that must be
   let past the sign-in in front of central; event content from a second kind of sender reaches agents; and one source may
@@ -10505,8 +10505,7 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
       in secret-token mode the message ID proves nothing.
     - Targets are made for disabled subscriptions too, within the budgets, as a durable consumer keeps what arrives
       meanwhile. One request expires at most 250 targets, because it holds the only writer; the next one goes on.
-      Events waiting longer than 7 days expire when their subscription gets another one; for idle subscriptions GL-T9
-      has to do it.
+      Events waiting longer than 7 days expire when their subscription gets another one, and since GL-T5 also without one.
     - `Handler.Results` returns a source's requests by result since central started, for installation administrators only
       (GL-T6). The audit summary of refusals (decision 9) is GL-T6's too.
 - **GL-T5 (delivery, boundary).** The writer time of one accepted event grows with the granted spaces: about 11 ms with
@@ -10525,6 +10524,31 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   - **Over a budget,** expire the oldest targets of the subscription (`ix_webhook_targets_sub`) or of the space
     (`ix_webhook_targets_space`, only with `state = 'waiting'` written in the query). For a source,
     `GetLargestWebhookBacklogOfSource` names the subscription to take them from.
+  - **Built 2026-12-27** (`internal/events/webhookdelivery.go`; the checks in `process`, `ingest.go`). What the decisions left open:
+    - One worker per running subscription takes its oldest due event, one at a time; at most 8 events are handled at once over
+      all subscriptions. `AcceptWebhook` wakes the workers after its commit. A worker reads the database when it starts, and
+      each round of the connection manager wakes those with something waiting, so a restart or a lost wake-up strands nothing.
+    - `Process` and `processWebhook` share one path. A webhook event is given in its stored form and is opened, for every
+      origin, before the template, the waits, the metrics and quarantine see it: the grant and `include_confidential` as they
+      are now, then the references. Each entry refuses the other's events.
+    - An event the space may not see leaves nothing: its target is deleted, not finished, so a resend after a new grant
+      arrives. The same goes for an event whose subscription has changed its subject meanwhile.
+    - A failed attempt is repeated after 1 s, 5 s, 30 s, 1 min, 5 min and then every 10 min until the event is 7 days old, and holds
+      up neither the subscription's later events nor another subscription; events can therefore arrive out of order. An event over the
+      ingestion rate, which is the Pulse limit, waits and counts as no attempt.
+    - A quarantine entry holds the whole stored form. When the space may not see the event any more, a read shows no payload
+      and the reason in place of the error, which can quote the event; reprocessing is refused with that reason, and discarding
+      works. When an event names another project that a grant lets the space see, the recorded error is a general sentence,
+      because text cannot be filtered later. The delivery history only points to the entry.
+    - A disabled subscription or source and an archived space have no worker: their events wait, within the budgets and 7
+      days, and are delivered when it runs again.
+    - A deleted subscription's bodies are cleared in batches after the deletion, and those of a purged space in
+      `DrainSpaceWebhooks`. A stop of central between the two leaves the rest to GL-T9's housekeeping.
+    - Residual: the grant is read just before the item is written, not in the same transaction. A grant revoked in between
+      does not stop the event being handled at that moment. What a space received while it had the grant stays in its inbox.
+    - The writer time of the intake: with 100 granted spaces, 200 subscriptions and about 190 waiting events each, one
+      accepted event took 141 ms before and 38 ms after its targets and budget checks became single statements (both on a
+      loaded machine, so compare them only with each other).
 - **GL-T6 (API, CLI).** Grants under `/webhook-sources/{id}/grants`. `include_confidential` is set like other subscription
   settings and audited. Secrets are read from standard input or a file, never an argument; one is returned only once, when
   SpaceMan generated it.

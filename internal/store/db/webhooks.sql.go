@@ -102,6 +102,24 @@ func (q *Queries) DeleteWebhookGrant(ctx context.Context, arg DeleteWebhookGrant
 	return result.RowsAffected()
 }
 
+const deleteWebhookTarget = `-- name: DeleteWebhookTarget :execrows
+DELETE FROM webhook_delivery_targets WHERE delivery_id = ? AND subscription_id = ?
+`
+
+type DeleteWebhookTargetParams struct {
+	DeliveryID     string
+	SubscriptionID string
+}
+
+// An event the space may not see leaves nothing, so that a repeat after a new grant reaches it.
+func (q *Queries) DeleteWebhookTarget(ctx context.Context, arg DeleteWebhookTargetParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteWebhookTarget, arg.DeliveryID, arg.SubscriptionID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteWebhookTargetsBatch = `-- name: DeleteWebhookTargetsBatch :execrows
 DELETE FROM webhook_delivery_targets WHERE webhook_delivery_targets.subscription_id = ?1 AND delivery_id IN (
   SELECT t.delivery_id FROM webhook_delivery_targets t WHERE t.subscription_id = ?1 LIMIT ?2)
@@ -189,6 +207,26 @@ func (q *Queries) ExpireWebhookTarget(ctx context.Context, arg ExpireWebhookTarg
 	return result.RowsAffected()
 }
 
+const finishWebhookTarget = `-- name: FinishWebhookTarget :execrows
+UPDATE webhook_delivery_targets SET state = 'done', finished_at = ?1, next_attempt_at = NULL, detail = ''
+WHERE delivery_id = ?2 AND subscription_id = ?3 AND state <> 'done'
+`
+
+type FinishWebhookTargetParams struct {
+	Now            sql.NullInt64
+	DeliveryID     string
+	SubscriptionID string
+}
+
+// Also one that expired while it was being handled: it was delivered, so a repeat must not queue it again.
+func (q *Queries) FinishWebhookTarget(ctx context.Context, arg FinishWebhookTargetParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, finishWebhookTarget, arg.Now, arg.DeliveryID, arg.SubscriptionID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const getLargestWebhookBacklogOfSource = `-- name: GetLargestWebhookBacklogOfSource :one
 SELECT b.subscription_id, b.space_id, b.events, b.body_bytes FROM webhook_backlogs b
 WHERE b.connection_id = ?1 AND b.events > 0 AND b.space_id = (
@@ -214,6 +252,43 @@ func (q *Queries) GetLargestWebhookBacklogOfSource(ctx context.Context, connecti
 		&i.SpaceID,
 		&i.Events,
 		&i.BodyBytes,
+	)
+	return i, err
+}
+
+const getWaitingWebhookEvent = `-- name: GetWaitingWebhookEvent :one
+SELECT d.id, d.subject, d.event, d.action, d.received_at, d.body, t.attempts
+FROM webhook_delivery_targets t JOIN webhook_deliveries d ON d.id = t.delivery_id
+WHERE t.delivery_id = ? AND t.subscription_id = ? AND t.state = 'waiting'
+`
+
+type GetWaitingWebhookEventParams struct {
+	DeliveryID     string
+	SubscriptionID string
+}
+
+type GetWaitingWebhookEventRow struct {
+	ID         string
+	Subject    string
+	Event      string
+	Action     string
+	ReceivedAt int64
+	Body       []byte
+	Attempts   int64
+}
+
+// No row: the target expired or went meanwhile.
+func (q *Queries) GetWaitingWebhookEvent(ctx context.Context, arg GetWaitingWebhookEventParams) (GetWaitingWebhookEventRow, error) {
+	row := q.db.QueryRowContext(ctx, getWaitingWebhookEvent, arg.DeliveryID, arg.SubscriptionID)
+	var i GetWaitingWebhookEventRow
+	err := row.Scan(
+		&i.ID,
+		&i.Subject,
+		&i.Event,
+		&i.Action,
+		&i.ReceivedAt,
+		&i.Body,
+		&i.Attempts,
 	)
 	return i, err
 }
@@ -607,6 +682,33 @@ func (q *Queries) InsertWebhookSource(ctx context.Context, arg InsertWebhookSour
 	return err
 }
 
+const listArchivedSpaceIDs = `-- name: ListArchivedSpaceIDs :many
+SELECT id FROM spaces WHERE state = 'archived' ORDER BY id
+`
+
+func (q *Queries) ListArchivedSpaceIDs(ctx context.Context) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listArchivedSpaceIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOldestWebhookTargets = `-- name: ListOldestWebhookTargets :many
 SELECT delivery_id, subscription_id, queued_at, body_bytes FROM webhook_delivery_targets
 WHERE subscription_id = ?1 AND state = 'waiting' ORDER BY queued_at LIMIT ?2
@@ -725,6 +827,39 @@ func (q *Queries) ListSubscriptionIDsOfSpace(ctx context.Context, spaceID string
 	return items, nil
 }
 
+const listWaitingWebhookTargets = `-- name: ListWaitingWebhookTargets :many
+SELECT delivery_id, body_bytes FROM webhook_delivery_targets WHERE subscription_id = ? AND state = 'waiting' ORDER BY queued_at
+`
+
+type ListWaitingWebhookTargetsRow struct {
+	DeliveryID string
+	BodyBytes  int64
+}
+
+// What a deleted subscription leaves behind: its targets go by cascade, the bodies do not.
+func (q *Queries) ListWaitingWebhookTargets(ctx context.Context, subscriptionID string) ([]ListWaitingWebhookTargetsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listWaitingWebhookTargets, subscriptionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListWaitingWebhookTargetsRow{}
+	for rows.Next() {
+		var i ListWaitingWebhookTargetsRow
+		if err := rows.Scan(&i.DeliveryID, &i.BodyBytes); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWebhookBacklogDifferences = `-- name: ListWebhookBacklogDifferences :many
 WITH actual AS (
   SELECT t.subscription_id, t.connection_id, t.space_id, count(*) AS events, sum(t.body_bytes) AS body_bytes
@@ -775,6 +910,86 @@ func (q *Queries) ListWebhookBacklogDifferences(ctx context.Context) ([]ListWebh
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWebhookBacklogs = `-- name: ListWebhookBacklogs :many
+SELECT b.subscription_id, CAST(coalesce((SELECT t.queued_at FROM webhook_delivery_targets t
+  WHERE t.subscription_id = b.subscription_id AND t.state = 'waiting' ORDER BY t.queued_at LIMIT 1), 0) AS INTEGER) AS oldest
+FROM webhook_backlogs b WHERE b.events > 0
+`
+
+type ListWebhookBacklogsRow struct {
+	SubscriptionID string
+	Oldest         int64
+}
+
+// Every subscription something waits for, and since when.
+func (q *Queries) ListWebhookBacklogs(ctx context.Context) ([]ListWebhookBacklogsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listWebhookBacklogs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListWebhookBacklogsRow{}
+	for rows.Next() {
+		var i ListWebhookBacklogsRow
+		if err := rows.Scan(&i.SubscriptionID, &i.Oldest); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWebhookBacklogsToTrim = `-- name: ListWebhookBacklogsToTrim :many
+SELECT b.subscription_id FROM webhook_backlogs b
+WHERE b.connection_id = ?1 AND b.events > 0
+  AND (b.events > ?2 OR b.body_bytes > ?3 OR (
+    SELECT t.queued_at FROM webhook_delivery_targets t WHERE t.subscription_id = b.subscription_id AND t.state = 'waiting'
+    ORDER BY t.queued_at LIMIT 1) < ?4)
+`
+
+type ListWebhookBacklogsToTrimParams struct {
+	ConnectionID string
+	MaxEvents    int64
+	MaxBytes     int64
+	Cutoff       int64
+}
+
+// Of a source's subscriptions, those with something to expire: over their budget, or waiting since before the cutoff. One
+// statement for all of them, because a source can feed hundreds.
+func (q *Queries) ListWebhookBacklogsToTrim(ctx context.Context, arg ListWebhookBacklogsToTrimParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listWebhookBacklogsToTrim,
+		arg.ConnectionID,
+		arg.MaxEvents,
+		arg.MaxBytes,
+		arg.Cutoff,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var subscription_id string
+		if err := rows.Scan(&subscription_id); err != nil {
+			return nil, err
+		}
+		items = append(items, subscription_id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -1036,6 +1251,35 @@ func (q *Queries) ListWebhookSourcesOfSpace(ctx context.Context, spaceID sql.Nul
 	return items, nil
 }
 
+const listWebhookSpacesToTrim = `-- name: ListWebhookSpacesToTrim :many
+SELECT t.space_id FROM (SELECT space_id, sum(body_bytes) AS body_bytes FROM webhook_backlogs GROUP BY space_id) t
+WHERE t.body_bytes > CAST(?1 AS INTEGER)
+`
+
+// The spaces over their budget, over all sources.
+func (q *Queries) ListWebhookSpacesToTrim(ctx context.Context, maxBytes int64) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listWebhookSpacesToTrim, maxBytes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var space_id string
+		if err := rows.Scan(&space_id); err != nil {
+			return nil, err
+		}
+		items = append(items, space_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWebhookStoredBytesDifferences = `-- name: ListWebhookStoredBytesDifferences :many
 WITH actual AS (
   SELECT d.connection_id, sum(d.body_bytes) AS body_bytes FROM webhook_deliveries d GROUP BY d.connection_id
@@ -1150,32 +1394,67 @@ func (q *Queries) MarkWebhookDeliveryMatched(ctx context.Context, id string) err
 	return err
 }
 
-const queueWebhookTarget = `-- name: QueueWebhookTarget :execrows
+const nextWebhookRetry = `-- name: NextWebhookRetry :one
+SELECT CAST(coalesce(min(next_attempt_at), 0) AS INTEGER) FROM webhook_delivery_targets
+WHERE subscription_id = ? AND state = 'waiting'
+`
+
+// When the next failed event is due; 0: none waits.
+func (q *Queries) NextWebhookRetry(ctx context.Context, subscriptionID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, nextWebhookRetry, subscriptionID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const nextWebhookTarget = `-- name: NextWebhookTarget :one
+SELECT delivery_id, queued_at FROM webhook_delivery_targets
+WHERE subscription_id = ?1 AND state = 'waiting' AND coalesce(next_attempt_at, 0) <= CAST(?2 AS INTEGER)
+ORDER BY queued_at LIMIT 1
+`
+
+type NextWebhookTargetParams struct {
+	SubscriptionID string
+	Now            int64
+}
+
+type NextWebhookTargetRow struct {
+	DeliveryID string
+	QueuedAt   int64
+}
+
+// Delivery (GL-T5). The oldest event the subscription can handle now. One whose last attempt failed waits for its next
+// attempt without holding up the others. The body is read later, by GetWaitingWebhookEvent.
+func (q *Queries) NextWebhookTarget(ctx context.Context, arg NextWebhookTargetParams) (NextWebhookTargetRow, error) {
+	row := q.db.QueryRowContext(ctx, nextWebhookTarget, arg.SubscriptionID, arg.Now)
+	var i NextWebhookTargetRow
+	err := row.Scan(&i.DeliveryID, &i.QueuedAt)
+	return i, err
+}
+
+const queueWebhookTargets = `-- name: QueueWebhookTargets :execrows
 INSERT INTO webhook_delivery_targets (delivery_id, subscription_id, connection_id, space_id, queued_at, body_bytes)
-VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+SELECT ?1, s.id, s.connection_id, s.space_id, ?2, ?3 FROM event_subscriptions s
+WHERE s.id IN (SELECT value FROM json_each(?4))
 ON CONFLICT (delivery_id, subscription_id) DO UPDATE SET state = 'waiting', queued_at = excluded.queued_at, body_bytes = excluded.body_bytes,
   attempts = 0, next_attempt_at = NULL, finished_at = NULL, detail = ''
 WHERE webhook_delivery_targets.state = 'expired'
 `
 
-type QueueWebhookTargetParams struct {
-	DeliveryID     string
-	SubscriptionID string
-	ConnectionID   string
-	SpaceID        string
-	Now            int64
-	BodyBytes      int64
+type QueueWebhookTargetsParams struct {
+	DeliveryID      string
+	Now             int64
+	BodyBytes       int64
+	SubscriptionIds interface{}
 }
 
 // A subscription that has the message, waiting or done, keeps its target as it is.
-func (q *Queries) QueueWebhookTarget(ctx context.Context, arg QueueWebhookTargetParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, queueWebhookTarget,
+func (q *Queries) QueueWebhookTargets(ctx context.Context, arg QueueWebhookTargetsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, queueWebhookTargets,
 		arg.DeliveryID,
-		arg.SubscriptionID,
-		arg.ConnectionID,
-		arg.SpaceID,
 		arg.Now,
 		arg.BodyBytes,
+		arg.SubscriptionIds,
 	)
 	if err != nil {
 		return 0, err
@@ -1238,6 +1517,25 @@ func (q *Queries) RestoreWebhookDeliveryBody(ctx context.Context, arg RestoreWeb
 		arg.Body,
 		arg.ID,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const retryWebhookTarget = `-- name: RetryWebhookTarget :execrows
+UPDATE webhook_delivery_targets SET attempts = attempts + 1, next_attempt_at = ?1
+WHERE delivery_id = ?2 AND subscription_id = ?3 AND state = 'waiting'
+`
+
+type RetryWebhookTargetParams struct {
+	NextAttemptAt  sql.NullInt64
+	DeliveryID     string
+	SubscriptionID string
+}
+
+func (q *Queries) RetryWebhookTarget(ctx context.Context, arg RetryWebhookTargetParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, retryWebhookTarget, arg.NextAttemptAt, arg.DeliveryID, arg.SubscriptionID)
 	if err != nil {
 		return 0, err
 	}

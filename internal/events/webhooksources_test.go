@@ -190,7 +190,7 @@ func TestWebhookSourceLifecycle(t *testing.T) {
 }
 
 func TestWebhookSpaceView(t *testing.T) {
-	f := newFx(t)
+	f := newWebhookFx(t)
 	own, install := f.source("own-a", "spc_a"), f.source("shared", "")
 	list, err := f.svc.ListSpaceWebhookSources(f.ctx, "spc_a")
 	must(t, err)
@@ -209,7 +209,7 @@ func TestWebhookSpaceView(t *testing.T) {
 }
 
 func TestWebhookSecrets(t *testing.T) {
-	f := newFx(t)
+	f := newWebhookFx(t)
 	var logs bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	f.svc.o.Log = log
@@ -479,7 +479,7 @@ func TestWebhookAccess(t *testing.T) {
 }
 
 func TestWebhookSubscriptions(t *testing.T) {
-	f := newFx(t)
+	f := newWebhookFx(t)
 	own := f.source("own-a", "spc_a")
 	shared := f.source("shared", "")
 	_, missing := f.webhookSub("spc_b", "x", "ecn_nope")
@@ -534,7 +534,7 @@ func TestWebhookSubscriptions(t *testing.T) {
 	}
 }
 
-// A row of the new kind changes nothing for the Pulse API and the connection manager.
+// A row of the new kind changes nothing for the Pulse API, and the connection manager opens no client for it.
 func TestWebhookSourceUnknownToPulse(t *testing.T) {
 	f := newFx(t)
 	src := f.source("own-a", "spc_a")
@@ -559,10 +559,13 @@ func TestWebhookSourceUnknownToPulse(t *testing.T) {
 	m := NewManager(f.svc, nil)
 	m.reconcile(f.ctx)
 	defer m.stopAll(f.ctx)
-	if len(m.conns) != 1 || m.conns[f.conn.ID] == nil || len(m.subs) != 0 {
-		t.Fatalf("the manager took the source up: %d connections, %d subscriptions", len(m.conns), len(m.subs))
+	if c := m.conns[src.ID]; c == nil || !c.webhook || c.client != nil || c.err != nil || m.conns[f.conn.ID].client == nil {
+		t.Fatalf("connections %+v", m.conns)
 	}
-	if state, last := f.svc.SourceState(sub.ID); state == "error" || last != "" {
+	if run := m.subs[sub.ID]; len(m.subs) != 1 || run == nil || run.webhook == nil || run.sub != nil || run.nsub != nil {
+		t.Fatalf("subscriptions %+v", m.subs)
+	}
+	if state, last := f.svc.SourceState(sub.ID); state != "running" || last != "" {
 		t.Fatalf("subscription state %q %q", state, last)
 	}
 }
@@ -582,7 +585,7 @@ func (f *fx) stored(sourceID, spaceID, subID string, n int) {
 }
 
 func TestWebhookSourceDeleteInBatches(t *testing.T) {
-	f := newFx(t)
+	f := newWebhookFx(t)
 	f.svc.webhookBatch = 10
 	src, other := f.source("gone", ""), f.source("stays", "")
 	f.stored(src.ID, "", "", 25)
@@ -599,7 +602,7 @@ func TestWebhookSourceDeleteInBatches(t *testing.T) {
 }
 
 func TestWebhookSpaceDrain(t *testing.T) {
-	f := newFx(t)
+	f := newWebhookFx(t)
 	f.svc.webhookBatch = 10
 	own, shared := f.source("own-a", "spc_a"), f.source("shared", "")
 	_, err := f.svc.AddWebhookGrant(f.ctx, admin, shared.ID, WebhookGrantInput{SpaceID: "spc_a", Path: "team/"})
@@ -641,7 +644,7 @@ func TestWebhookSourceDeleteStops(t *testing.T) {
 		"subscribed": "UPDATE event_subscriptions SET connection_id = 'SOURCE' WHERE id = 'SUB'",
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newFx(t)
+			f := newWebhookFx(t)
 			f.svc.webhookBatch = 10
 			src, other := f.source("kept", "spc_a"), f.source("other", "spc_a")
 			sub, err := f.webhookSub("spc_a", "mine", other.ID)
@@ -662,7 +665,7 @@ func TestWebhookSourceDeleteStops(t *testing.T) {
 
 // A batch is bounded by the size of its bodies as well as by its rows, and takes at least one.
 func TestWebhookDeleteBatchBytes(t *testing.T) {
-	f := newFx(t)
+	f := newWebhookFx(t)
 	src := f.source("own-a", "spc_a")
 	f.stored(src.ID, "", "", 7) // bodies of 2 bytes
 	for _, c := range []struct{ rows, bytes, want int64 }{{10, 5, 2}, {10, 1, 1}, {1, 100, 1}, {10, 100, 3}, {10, 100, 0}} {
@@ -688,7 +691,7 @@ func TestWebhookDeleteBatchBytes(t *testing.T) {
 
 // A drain that stops half way has audited what it disabled, once, also when the space is restored and purged again.
 func TestWebhookSpaceDrainInterrupted(t *testing.T) {
-	f := newFx(t)
+	f := newWebhookFx(t)
 	f.svc.webhookBatch = 10
 	own, off := f.source("own-a", "spc_a"), f.source("own-off", "spc_a")
 	_, err := f.svc.UpdateWebhookSource(f.ctx, admin, off.ID, off.Version, WebhookSourceUpdate{Name: off.Name, GitLabURL: off.GitLabURL})
@@ -722,7 +725,7 @@ func TestWebhookSpaceDrainInterrupted(t *testing.T) {
 
 // A generated secret is shown once, so nothing that can fail may come between the commit and its return.
 func TestWebhookSecretWithoutReadsAfterCommit(t *testing.T) {
-	f := newFx(t)
+	f := newWebhookFx(t)
 	f.svc.o.WebhookBaseURL = "https://spaceman.example.com"
 	must(t, f.s.ReadDB().Close())
 	s, first, err := f.svc.CreateWebhookSource(f.ctx, admin, sourceInput("own-a", "spc_a"))
@@ -737,7 +740,7 @@ func TestWebhookSecretWithoutReadsAfterCommit(t *testing.T) {
 }
 
 func TestCheckWebhookTotals(t *testing.T) {
-	f := newFx(t)
+	f := newWebhookFx(t)
 	src := f.source("own-a", "spc_a")
 	sub, err := f.webhookSub("spc_a", "mine", src.ID)
 	must(t, err)

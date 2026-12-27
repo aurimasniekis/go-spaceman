@@ -84,6 +84,7 @@ type Service struct {
 	webhookBatch      int64
 	webhookBatchBytes int64
 	webhookBudgets    webhookBudgets // changed by tests only
+	webhookWakers     webhookWakers
 	stateMu           sync.Mutex
 	states            map[string]runState
 }

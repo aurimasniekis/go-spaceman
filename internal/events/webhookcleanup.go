@@ -196,9 +196,17 @@ func (svc *Service) DrainSpaceWebhooks(ctx context.Context, actor audit.Actor, s
 	}
 	// The targets first: a delivery's delete cascades to its targets.
 	for _, sub := range subs {
+		waiting, err := svc.s.R().ListWaitingWebhookTargets(ctx, sub)
+		if err != nil {
+			return err
+		}
 		if err := drain(func(tx *store.Tx, batch int64) (int64, error) {
 			return tx.Q.DeleteWebhookTargetsBatch(ctx, db.DeleteWebhookTargetsBatchParams{SubscriptionID: sub, Batch: batch})
 		}); err != nil {
+			return err
+		}
+		// The bodies in an installation source would stay, and count, until the 30-day cleanup.
+		if err := svc.clearWebhookBodies(ctx, waiting); err != nil {
 			return err
 		}
 	}

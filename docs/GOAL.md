@@ -259,7 +259,7 @@ Each requirement is a single obligation. Its status lives in `docs/TRACEABILITY.
 - SM-EVT-019 Direct GitHub webhooks, if added, validate signatures and dedup. They do not replace Pulse/NATS.
 - SM-EVT-020 An agent can wait on an event its space receives, with a timeout, without polling; the wait is durable in central and resolves once (ADR-0123).
 
-SM-EVT-021…028 are **planned and partly built**: nobody can create a source yet and nothing delivers an event
+SM-EVT-021…028 are **planned and partly built**: nobody can create a source yet
 (operator addition, §9; design in ADR-0129, Proposed, security-relevant change; status per requirement in TRACEABILITY).
 - SM-EVT-021 **GitLab webhook sources.** GitLab events are received by webhook, without NATS, through sources owned by the
   installation or by one space. Only installation administrators create, change, rotate or delete a source or a grant,

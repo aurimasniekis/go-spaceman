@@ -73,7 +73,7 @@ func (f *fx) wantTotals() {
 }
 
 func TestWebhookEndpoint(t *testing.T) {
-	f := newFx(t)
+	f := newWebhookFx(t)
 	in := sourceInput("own", "spc_a")
 	in.AllowedAddresses = []string{"192.0.2.0/24", "2001:db8::1"}
 	src, _, err := f.svc.CreateWebhookSource(f.ctx, admin, in)
@@ -114,7 +114,7 @@ func TestWebhookEndpoint(t *testing.T) {
 
 // SM-EVT-022, SM-EVT-024: an event waits for the subscriptions of the spaces that may see it, and leaves nothing elsewhere.
 func TestWebhookAssignment(t *testing.T) {
-	f := newFx(t)
+	f := newWebhookFx(t)
 	src := f.source("shared", "")
 	f.grant(src, "spc_a", "team/app")
 	f.grant(src, "spc_b", "other/")
@@ -165,7 +165,7 @@ func TestWebhookAssignment(t *testing.T) {
 }
 
 func TestWebhookInactiveSource(t *testing.T) {
-	f := newFx(t)
+	f := newWebhookFx(t)
 	src := f.source("own", "spc_a")
 	f.mustSub("spc_a", "a", src)
 	for name, change := range map[string][2]string{
@@ -188,7 +188,7 @@ func TestWebhookInactiveSource(t *testing.T) {
 
 // Decision 6: a repeat adds only targets that are missing or expired, and never changes a stored body.
 func TestWebhookRepeats(t *testing.T) {
-	f := newFx(t)
+	f := newWebhookFx(t)
 	src := f.source("shared", "")
 	f.grant(src, "spc_a", "team/")
 	f.mustSub("spc_a", "one", src)
@@ -239,7 +239,7 @@ func TestWebhookRepeats(t *testing.T) {
 // The message ID of a secret-token source is not authenticated: a repeat that claims another project must not open the
 // stored event to that project's spaces, nor change it.
 func TestWebhookRepeatOfAnotherProject(t *testing.T) {
-	f := newFx(t)
+	f := newWebhookFx(t)
 	src := f.source("shared", "")
 	f.grant(src, "spc_a", "team/")
 	f.grant(src, "spc_b", "other/")
@@ -260,7 +260,7 @@ func TestWebhookRepeatOfAnotherProject(t *testing.T) {
 }
 
 func TestWebhookGrantAfterTheEvent(t *testing.T) {
-	f := newFx(t)
+	f := newWebhookFx(t)
 	src := f.source("shared", "")
 	ev := gitlabEvent(t, src, "team/app", 1, "x")
 	f.accept(src, headerID("m1"), ev)
@@ -276,7 +276,7 @@ func TestWebhookGrantAfterTheEvent(t *testing.T) {
 
 // Header IDs are unique by kind and value; a hash is a repeat for 10 minutes only.
 func TestWebhookMessageIDs(t *testing.T) {
-	f := newFx(t)
+	f := newWebhookFx(t)
 	src := f.source("own", "spc_a")
 	f.mustSub("spc_a", "a", src)
 	ev := gitlabEvent(t, src, "team/app", 1, "x")
@@ -317,7 +317,7 @@ func TestWebhookMessageIDs(t *testing.T) {
 // Decision 6, budgets: the oldest events of whoever is over a budget expire, and their bodies go.
 func TestWebhookBudgets(t *testing.T) {
 	setup := func(t *testing.T) (*fx, *WebhookSource, int64) {
-		f := newFx(t)
+		f := newWebhookFx(t)
 		src := f.source("shared", "")
 		f.grant(src, "spc_a", "team/")
 		f.grant(src, "spc_b", "other/")

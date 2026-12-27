@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/eventwaits"
@@ -17,8 +18,8 @@ import (
 )
 
 // The durable intake of webhook events (ADR-0129 decision 6). The public endpoint (internal/webhooks) verifies a request
-// and normalises its body, then AcceptWebhook stores it in one transaction, before the sender gets its 200. Nothing
-// delivers the stored events to their subscriptions yet.
+// and normalises its body, then AcceptWebhook stores it in one transaction, before the sender gets its 200. Once that is
+// committed, it wakes the workers that deliver the event (webhookdelivery.go).
 
 // How a message is identified. The kinds never match each other.
 const (
@@ -214,17 +215,19 @@ func (svc *Service) acceptWebhookTx(ctx context.Context, tx *store.Tx, sourceID,
 			return out, err
 		}
 	}
-	for _, s := range queue {
-		n, err := tx.Q.QueueWebhookTarget(ctx, db.QueueWebhookTargetParams{DeliveryID: eventID, SubscriptionID: s.ID, ConnectionID: sourceID,
-			SpaceID: s.SpaceID, Now: now, BodyBytes: bodyBytes})
-		if err != nil {
-			return out, err
-		}
-		out.Queued += int(n)
-	}
 	if len(queue) == 0 {
 		return out, nil
 	}
+	ids := make([]string, len(queue))
+	for i, s := range queue {
+		ids[i] = s.ID
+	}
+	n, err := tx.Q.QueueWebhookTargets(ctx, db.QueueWebhookTargetsParams{DeliveryID: eventID, SubscriptionIds: mustJSON(ids), Now: now, BodyBytes: bodyBytes})
+	if err != nil {
+		return out, err
+	}
+	out.Queued = int(n)
+	tx.AfterCommit(func() { svc.webhookWakers.wake(ids...) })
 	if err := svc.expireWebhooks(ctx, tx, sourceID, queue); err != nil {
 		return out, err
 	}
@@ -334,9 +337,18 @@ func webhookSubscribers(ctx context.Context, q *db.Queries, sourceID string, sto
 func (svc *Service) expireWebhooks(ctx context.Context, tx *store.Tx, sourceID string, queued []db.ListWebhookSubscriptionsRow) error {
 	b := svc.webhookBudgets
 	x := &webhookExpiry{tx: tx, left: b.perRequest}
-	spaces := map[string]bool{}
+	// Hardly ever is anything over a budget, so one statement finds out for all subscriptions, and one for all spaces.
+	cutoff := tx.NowMicros() - b.age.Microseconds()
+	overdue, err := tx.Q.ListWebhookBacklogsToTrim(ctx, db.ListWebhookBacklogsToTrimParams{ConnectionID: sourceID, MaxEvents: b.subscriptionEvents,
+		MaxBytes: b.subscriptionBytes, Cutoff: cutoff})
+	if err != nil {
+		return err
+	}
 	for _, s := range queued {
-		if err := x.expireOld(ctx, s.ID, tx.NowMicros()-b.age.Microseconds()); err != nil {
+		if !slices.Contains(overdue, s.ID) {
+			continue
+		}
+		if err := x.expireOld(ctx, s.ID, cutoff); err != nil {
 			return err
 		}
 		if err := svc.trimWebhooks(ctx, x, webhookExpiredSubscription, func() (webhookExcess, error) {
@@ -346,11 +358,16 @@ func (svc *Service) expireWebhooks(ctx context.Context, tx *store.Tx, sourceID s
 			return err
 		}
 	}
+	spaces, err := tx.Q.ListWebhookSpacesToTrim(ctx, b.spaceBytes)
+	if err != nil {
+		return err
+	}
+	trimmed := map[string]bool{}
 	for _, s := range queued {
-		if spaces[s.SpaceID] {
+		if trimmed[s.SpaceID] || !slices.Contains(spaces, s.SpaceID) {
 			continue
 		}
-		spaces[s.SpaceID] = true
+		trimmed[s.SpaceID] = true
 		if err := svc.trimWebhooks(ctx, x, webhookExpiredSpace, func() (webhookExcess, error) {
 			t, err := tx.Q.GetWebhookBacklogOfSpace(ctx, s.SpaceID)
 			return webhookExcess{bytes: t.BodyBytes - b.spaceBytes, space: s.SpaceID}, err

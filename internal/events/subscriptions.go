@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/events/template"
 	"github.com/aurimasniekis/go-spaceman/internal/eventwaits"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
+	"github.com/aurimasniekis/go-spaceman/internal/obs"
 	"github.com/aurimasniekis/go-spaceman/internal/outbox"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
@@ -512,11 +514,15 @@ func (svc *Service) UpdateSubscription(ctx context.Context, actor audit.Actor, s
 // DeleteSubscription removes a subscription; the manager stops its consumer (the consumer itself is left for the Pulse
 // operator, who also holds its grant).
 func (svc *Service) DeleteSubscription(ctx context.Context, actor audit.Actor, spaceID, id string) error {
+	var waiting []db.ListWaitingWebhookTargetsRow // empty for a Pulse subscription
 	err := svc.s.W().TxNamed(ctx, "events.subscription_delete", func(tx *store.Tx) error {
 		cur, err := tx.Q.GetEventSubscription(ctx, id)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && cur.SpaceID != spaceID) {
 			return notFound("subscription")
 		} else if err != nil {
+			return err
+		}
+		if waiting, err = tx.Q.ListWaitingWebhookTargets(ctx, id); err != nil {
 			return err
 		}
 		if _, err := tx.Q.DeleteEventSubscription(ctx, id); err != nil {
@@ -533,10 +539,14 @@ func (svc *Service) DeleteSubscription(ctx context.Context, actor audit.Actor, s
 			Details: map[string]any{"space_id": spaceID, "durable": cur.Durable}})
 		return err
 	})
-	if err == nil {
-		svc.notify()
+	if err != nil {
+		return err
 	}
-	return err
+	svc.notify()
+	if err := svc.clearWebhookBodies(context.WithoutCancel(ctx), waiting); err != nil {
+		svc.o.Log.Warn("clear the webhook events of a deleted subscription", slog.String("subscription", id), obs.Err(err))
+	}
+	return nil
 }
 
 // recheckWaits re-checks the coverage of the open event waits a changed subscription covered, inside its write

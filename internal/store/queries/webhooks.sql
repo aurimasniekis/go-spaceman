@@ -210,13 +210,28 @@ UPDATE webhook_deliveries SET unmatched = 0 WHERE id = ?;
 SELECT s.id, s.space_id, s.effective_subject FROM event_subscriptions s JOIN spaces p ON p.id = s.space_id
 WHERE s.connection_id = ? AND p.state <> 'archived' ORDER BY s.id;
 
+-- Of a source's subscriptions, those with something to expire: over their budget, or waiting since before the cutoff. One
+-- statement for all of them, because a source can feed hundreds.
+-- name: ListWebhookBacklogsToTrim :many
+SELECT b.subscription_id FROM webhook_backlogs b
+WHERE b.connection_id = sqlc.arg(connection_id) AND b.events > 0
+  AND (b.events > sqlc.arg(max_events) OR b.body_bytes > sqlc.arg(max_bytes) OR (
+    SELECT t.queued_at FROM webhook_delivery_targets t WHERE t.subscription_id = b.subscription_id AND t.state = 'waiting'
+    ORDER BY t.queued_at LIMIT 1) < sqlc.arg(cutoff));
+
+-- The spaces over their budget, over all sources.
+-- name: ListWebhookSpacesToTrim :many
+SELECT t.space_id FROM (SELECT space_id, sum(body_bytes) AS body_bytes FROM webhook_backlogs GROUP BY space_id) t
+WHERE t.body_bytes > CAST(sqlc.arg(max_bytes) AS INTEGER);
+
 -- name: ListWebhookTargetStates :many
 SELECT subscription_id, state FROM webhook_delivery_targets WHERE delivery_id = ?;
 
 -- A subscription that has the message, waiting or done, keeps its target as it is.
--- name: QueueWebhookTarget :execrows
+-- name: QueueWebhookTargets :execrows
 INSERT INTO webhook_delivery_targets (delivery_id, subscription_id, connection_id, space_id, queued_at, body_bytes)
-VALUES (sqlc.arg(delivery_id), sqlc.arg(subscription_id), sqlc.arg(connection_id), sqlc.arg(space_id), sqlc.arg(now), sqlc.arg(body_bytes))
+SELECT sqlc.arg(delivery_id), s.id, s.connection_id, s.space_id, sqlc.arg(now), sqlc.arg(body_bytes) FROM event_subscriptions s
+WHERE s.id IN (SELECT value FROM json_each(sqlc.arg(subscription_ids)))
 ON CONFLICT (delivery_id, subscription_id) DO UPDATE SET state = 'waiting', queued_at = excluded.queued_at, body_bytes = excluded.body_bytes,
   attempts = 0, next_attempt_at = NULL, finished_at = NULL, detail = ''
 WHERE webhook_delivery_targets.state = 'expired';
@@ -237,3 +252,47 @@ WHERE delivery_id = sqlc.arg(delivery_id) AND subscription_id = sqlc.arg(subscri
 UPDATE webhook_deliveries SET body = NULL, body_bytes = 0
 WHERE webhook_deliveries.id = sqlc.arg(id) AND body IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM webhook_delivery_targets t WHERE t.delivery_id = webhook_deliveries.id AND t.state = 'waiting');
+
+-- Delivery (GL-T5). The oldest event the subscription can handle now. One whose last attempt failed waits for its next
+-- attempt without holding up the others. The body is read later, by GetWaitingWebhookEvent.
+-- name: NextWebhookTarget :one
+SELECT delivery_id, queued_at FROM webhook_delivery_targets
+WHERE subscription_id = sqlc.arg(subscription_id) AND state = 'waiting' AND coalesce(next_attempt_at, 0) <= CAST(sqlc.arg(now) AS INTEGER)
+ORDER BY queued_at LIMIT 1;
+
+-- When the next failed event is due; 0: none waits.
+-- name: NextWebhookRetry :one
+SELECT CAST(coalesce(min(next_attempt_at), 0) AS INTEGER) FROM webhook_delivery_targets
+WHERE subscription_id = ? AND state = 'waiting';
+
+-- No row: the target expired or went meanwhile.
+-- name: GetWaitingWebhookEvent :one
+SELECT d.id, d.subject, d.event, d.action, d.received_at, d.body, t.attempts
+FROM webhook_delivery_targets t JOIN webhook_deliveries d ON d.id = t.delivery_id
+WHERE t.delivery_id = ? AND t.subscription_id = ? AND t.state = 'waiting';
+
+-- Also one that expired while it was being handled: it was delivered, so a repeat must not queue it again.
+-- name: FinishWebhookTarget :execrows
+UPDATE webhook_delivery_targets SET state = 'done', finished_at = sqlc.arg(now), next_attempt_at = NULL, detail = ''
+WHERE delivery_id = sqlc.arg(delivery_id) AND subscription_id = sqlc.arg(subscription_id) AND state <> 'done';
+
+-- name: RetryWebhookTarget :execrows
+UPDATE webhook_delivery_targets SET attempts = attempts + 1, next_attempt_at = sqlc.arg(next_attempt_at)
+WHERE delivery_id = sqlc.arg(delivery_id) AND subscription_id = sqlc.arg(subscription_id) AND state = 'waiting';
+
+-- An event the space may not see leaves nothing, so that a repeat after a new grant reaches it.
+-- name: DeleteWebhookTarget :execrows
+DELETE FROM webhook_delivery_targets WHERE delivery_id = ? AND subscription_id = ?;
+
+-- Every subscription something waits for, and since when.
+-- name: ListWebhookBacklogs :many
+SELECT b.subscription_id, CAST(coalesce((SELECT t.queued_at FROM webhook_delivery_targets t
+  WHERE t.subscription_id = b.subscription_id AND t.state = 'waiting' ORDER BY t.queued_at LIMIT 1), 0) AS INTEGER) AS oldest
+FROM webhook_backlogs b WHERE b.events > 0;
+
+-- What a deleted subscription leaves behind: its targets go by cascade, the bodies do not.
+-- name: ListWaitingWebhookTargets :many
+SELECT delivery_id, body_bytes FROM webhook_delivery_targets WHERE subscription_id = ? AND state = 'waiting' ORDER BY queued_at;
+
+-- name: ListArchivedSpaceIDs :many
+SELECT id FROM spaces WHERE state = 'archived' ORDER BY id;

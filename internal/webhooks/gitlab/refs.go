@@ -1,6 +1,7 @@
 package gitlab
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -159,6 +160,32 @@ func FromStorage(data []byte) Stored { return Stored{data} }
 
 // ForStorage is the body with its marks, for the database only. Every reader of an event uses Filter.
 func (s Stored) ForStorage() []byte { return s.raw }
+
+// Header is what decides whether a space may see a stored event.
+type Header struct {
+	Project   string
+	ProjectID int64 // 0 when the event has none
+	// Confidential is true unless the event says that it is not.
+	Confidential bool
+}
+
+// Header reads the event's own project and whether it is confidential, as Normalise wrote them.
+func (s Stored) Header() (Header, error) {
+	var doc struct {
+		GitLab struct {
+			Confidential *bool `json:"confidential"`
+		} `json:"gitlab"`
+		Repository struct {
+			ID       int64  `json:"id"`
+			FullName string `json:"full_name"`
+		} `json:"repository"`
+	}
+	if err := json.Unmarshal(s.raw, &doc); err != nil {
+		return Header{}, fmt.Errorf("gitlab: %w: %w", ErrInvalid, err)
+	}
+	c := doc.GitLab.Confidential
+	return Header{Project: doc.Repository.FullName, ProjectID: doc.Repository.ID, Confidential: c == nil || *c}, nil
+}
 
 var errMarks = errors.New("damaged reference marks")
 

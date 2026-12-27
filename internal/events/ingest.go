@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +31,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/outbox"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
+	"github.com/aurimasniekis/go-spaceman/internal/webhooks/gitlab"
 )
 
 // Delivery outcomes.
@@ -96,12 +98,39 @@ func errTooDeep(depth, limit int64) error {
 // The origin says why the event is handled; every delivery records it with its attempt number, so a replay is never
 // confused with a retry (SM-EVT-015). Core NATS subscriptions (DeliveryCore) use the same path; nothing acknowledges
 // their messages, so a transient error loses the message.
-func (svc *Service) Process(ctx context.Context, subID string, e template.Event, seq uint64, o Origin) (err error) {
+//
+// An event of a webhook source goes through processWebhook instead: Process refuses one, because its data has not been
+// through the space boundary.
+func (svc *Service) Process(ctx context.Context, subID string, e template.Event, seq uint64, o Origin) error {
+	return svc.process(ctx, subID, e, nil, seq, o)
+}
+
+// processWebhook is Process for an event of a webhook source, given in its stored form (ADR-0129). It is the third place
+// that checks the grant, after subscribing and assigning, and the one that enforces include_confidential, for every
+// origin. An event the space may not see returns a *webhookRefusal and leaves nothing in the space.
+func (svc *Service) processWebhook(ctx context.Context, subID string, e template.Event, stored gitlab.Stored, o Origin) error {
+	return svc.process(ctx, subID, e, &stored, 0, o)
+}
+
+// process handles an event; stored is nil for one that came over Pulse.
+func (svc *Service) process(ctx context.Context, subID string, e template.Event, stored *gitlab.Stored, seq uint64, o Origin) (err error) {
 	r, err := svc.s.R().GetEventSubscription(ctx, subID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil // deleted while consuming
 	} else if err != nil {
 		return err
+	}
+	webhook, err := isWebhookConnection(ctx, svc.s.R(), r.ConnectionID)
+	if err != nil {
+		return err
+	}
+	if webhook != (stored != nil) {
+		return errors.New("events: a webhook event and only that is processed from its stored form")
+	}
+	if webhook {
+		if e, err = svc.openWebhook(ctx, r, e, *stored, o); err != nil {
+			return err
+		}
 	}
 	start, outcome := time.Now(), ""
 	defer func() { svc.observe(r.Delivery, o.Kind, outcome, err, time.Since(start)) }()
@@ -124,11 +153,11 @@ func (svc *Service) Process(ctx context.Context, subID string, e template.Event,
 	_ = jsonUnmarshal(r.VarsJson, &vars)
 	bound, err := def.Bind(vars)
 	if err != nil {
-		return svc.quarantine(ctx, r, e, seq, o, fmt.Errorf("the subscription no longer binds: %w", err))
+		return svc.quarantine(ctx, r, e, stored, seq, o, fmt.Errorf("the subscription no longer binds: %w", err))
 	}
 	res, err := bound.Apply(e)
 	if errors.Is(err, template.ErrInvalid) {
-		return svc.quarantine(ctx, r, e, seq, o, err)
+		return svc.quarantine(ctx, r, e, stored, seq, o, err)
 	} else if err != nil {
 		return err
 	}
@@ -150,10 +179,10 @@ func (svc *Service) Process(ctx context.Context, subID string, e template.Event,
 	// quarantined, not turned into an item. Reprocessing it is an operator's decision and is not checked again.
 	depth, err := parseDepth(e.Depth)
 	if err != nil {
-		return svc.quarantine(ctx, r, e, seq, o, err)
+		return svc.quarantine(ctx, r, e, stored, seq, o, err)
 	}
 	if limit := svc.depthLimit(ctx, r.SpaceID); depth >= limit && o.Kind != OriginReprocess {
-		return svc.quarantine(ctx, r, e, seq, o, errTooDeep(depth, limit))
+		return svc.quarantine(ctx, r, e, stored, seq, o, errTooDeep(depth, limit))
 	}
 	trusted := map[string]any{"event_id": e.ID, "subject": e.Subject, "type": e.Type, "source": e.Source, "time": e.Time.UTC().Format(time.RFC3339Nano),
 		"stream_seq": seq, "subscription_id": r.ID, "subscription": r.Name, "connection_id": r.ConnectionID, "instructions": res.Instructions}
@@ -406,9 +435,13 @@ func (svc *Service) deliver(ctx context.Context, r db.EventSubscription, e templ
 	})
 }
 
-func (svc *Service) quarantine(ctx context.Context, r db.EventSubscription, e template.Event, seq uint64, o Origin, cause error) error {
+func (svc *Service) quarantine(ctx context.Context, r db.EventSubscription, e template.Event, stored *gitlab.Stored, seq uint64, o Origin, cause error) error {
 	payload := e.Data
-	if len(payload) > MaxQuarantinePayload {
+	detail := cause.Error()
+	if stored != nil {
+		payload, cause = webhookQuarantine(e, *stored, cause)
+		detail = "see the quarantine entry" // which is filtered on every read; the delivery history is not
+	} else if len(payload) > MaxQuarantinePayload {
 		payload = payload[:MaxQuarantinePayload]
 	}
 	depth, _ := parseDepth(e.Depth) // an unreadable header is kept as 0: reprocessing then starts a new chain
@@ -419,7 +452,7 @@ func (svc *Service) quarantine(ctx context.Context, r db.EventSubscription, e te
 			return err
 		}
 		if err := tx.Q.InsertEventDelivery(ctx, db.InsertEventDeliveryParams{SubscriptionID: r.ID, EventID: e.ID, Subject: e.Subject, Type: e.Type,
-			StreamSeq: int64(seq), Outcome: OutcomeQuarantined, Detail: truncate(cause.Error(), 1000), At: tx.NowMicros(), //nolint:gosec // stream sequences fit int64
+			StreamSeq: int64(seq), Outcome: OutcomeQuarantined, Detail: truncate(detail, 1000), At: tx.NowMicros(), //nolint:gosec // stream sequences fit int64
 			Origin: o.Kind, Attempt: o.attempt, ReplayID: o.ReplayID}); err != nil {
 			return err
 		}
@@ -500,8 +533,13 @@ type Manager struct {
 	// coreMu guards core, the running core subscriptions by their NATS subscription (read by NATS's error callback).
 	coreMu sync.Mutex
 	core   map[*nats.Subscription]*subRun
-	// sources are the inbound event sources by delivery mode (SM-ARCH-003).
-	sources map[string]Source
+	// sources are the inbound event sources of Pulse connections by delivery mode (SM-ARCH-003), and webhooks the one of
+	// webhook sources.
+	sources  map[string]Source
+	webhooks Source
+	// webhookSlots holds a token for every webhook event being handled; webhookPause is the constant, tests lower it.
+	webhookSlots chan struct{}
+	webhookPause time.Duration
 }
 
 type limiter struct {
@@ -552,14 +590,16 @@ func (m *Manager) throttle(ctx context.Context, subID, spaceID string, core bool
 
 var errThrottled = errors.New("ingestion rate limit: left in the stream")
 
+// connRun is a connection as of version. A webhook source has no client: its events are in the database.
 type connRun struct {
 	version int64
+	webhook bool
 	client  *pulse.Client
 	row     db.EventConnection
 	err     error
 }
 
-// subRun is a running subscription: a durable consumer (sub) or a core NATS subscription (nsub).
+// subRun is a running subscription: a durable consumer (sub), a core NATS subscription (nsub) or a webhook source's worker.
 type subRun struct {
 	key     string
 	id      string
@@ -575,6 +615,8 @@ type subRun struct {
 	nsub    *nats.Subscription
 	nc      *nats.Conn
 	dropped int
+	// Webhook source.
+	webhook *webhookWorker
 	// failed is set (by NATS's error callback) when the server refused the core subscription; the next round retries it.
 	failed atomic.Bool
 }
@@ -594,6 +636,10 @@ const defaultDrainTimeout = 5 * time.Second
 // the drain timeout (Manager.drainTimeout) it cancels the handlers' context and gives up waiting. halt holds no lock a handler takes (stateMu,
 // limMu, coreMu, the store writer), so a draining handler can always finish.
 func (r *subRun) halt(ctx context.Context) {
+	if r.webhook != nil {
+		r.webhook.halt(r.drainTimeout)
+		return
+	}
 	drain(ctx, r.sub, r.drainTimeout)
 	r.stop()
 	if r.nsub != nil {
@@ -618,8 +664,9 @@ func NewManager(svc *Service, log *slog.Logger) *Manager {
 		log = slog.New(slog.DiscardHandler)
 	}
 	m := &Manager{svc: svc, log: obs.Component(log, "events"), retry: 30 * time.Second, drainTimeout: defaultDrainTimeout, conns: map[string]*connRun{}, subs: map[string]*subRun{},
-		lims: map[string]*limiter{}, core: map[*nats.Subscription]*subRun{}}
+		lims: map[string]*limiter{}, core: map[*nats.Subscription]*subRun{}, webhookSlots: make(chan struct{}, webhookSlots), webhookPause: webhookPause}
 	m.sources = map[string]Source{DeliveryDurable: durableSource{m}, DeliveryCore: coreSource{m}}
+	m.webhooks = webhookSource{m}
 	return m
 }
 
@@ -683,6 +730,16 @@ func (m *Manager) reconcile(ctx context.Context) {
 		}
 		m.conns[c.ID] = run
 	}
+	hooks, err := m.svc.s.R().ListWebhookSources(ctx)
+	if err != nil {
+		m.log.Warn("list webhook sources", obs.Err(err))
+		return
+	}
+	for _, h := range hooks {
+		live[h.ID] = true
+		m.conns[h.ID] = &connRun{version: h.Version, webhook: true, row: db.EventConnection{ID: h.ID, Name: h.Name, Kind: h.Kind, Enabled: h.Enabled,
+			Version: h.Version, SpaceID: h.SpaceID}}
+	}
 	for id, c := range m.conns {
 		if !live[id] {
 			if c.client != nil {
@@ -705,11 +762,19 @@ func (m *Manager) reconcile(ctx context.Context) {
 	for _, id := range pausedIDs {
 		paused[id] = true
 	}
+	archivedIDs, err := m.svc.s.R().ListArchivedSpaceIDs(ctx)
+	if err != nil {
+		m.log.Warn("list archived spaces", obs.Err(err))
+		return
+	}
 	want := map[string]bool{}
 	for _, s := range subs {
 		c := m.conns[s.ConnectionID]
 		if s.Enabled == 0 || c == nil || c.row.Enabled == 0 {
 			continue
+		}
+		if c.webhook && slices.Contains(archivedIDs, s.SpaceID) {
+			continue // an archived space takes no items: its events wait, and expire, until it is restored
 		}
 		if s.WhilePaused == PausedStop && paused[s.SpaceID] {
 			// Stopped until the space resumes (SM-EVT-014); a durable consumer keeps its position on the server.
@@ -718,7 +783,7 @@ func (m *Manager) reconcile(ctx context.Context) {
 			continue
 		}
 		key := fmt.Sprintf("%d|%s|%d|%d", c.version, s.EffectiveSubject, s.CursorGeneration, s.Version)
-		if c.client == nil {
+		if c.client == nil && !c.webhook {
 			m.svc.setState(s.ID, "error", "connection: "+errText(c.err))
 			continue
 		}
@@ -728,6 +793,9 @@ func (m *Manager) reconcile(ctx context.Context) {
 		}
 		m.stopSub(ctx, s.ID)
 		src := m.sources[s.Delivery]
+		if c.webhook {
+			src = m.webhooks
+		}
 		if src == nil {
 			m.svc.setState(s.ID, "error", fmt.Sprintf("no inbound event source for delivery %q", s.Delivery))
 			continue
@@ -747,6 +815,7 @@ func (m *Manager) reconcile(ctx context.Context) {
 			m.svc.setState(id, "stopped", "")
 		}
 	}
+	m.sweepWebhooks(ctx)
 	m.refreshMetrics(ctx, subs)
 }
 
