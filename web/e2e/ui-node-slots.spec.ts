@@ -61,7 +61,8 @@ test('node worker slots: reserve, refuse above the capacity, and the space’s v
       await page.getByRole('row', { name: 'Node slots-node' }).click()
       await expect(page.locator('html')).toHaveAttribute('data-mantine-color-scheme', scheme)
       await expect(slots.getByRole('textbox', { name: 'Reserved slots for Harbor' })).toHaveValue('2')
-      // Nothing of the table is off to the side, its last control included.
+      // Nothing of the table is off to the side, its last control included. The drawer slides in: measure it once settled.
+      await settleAnimations(page)
       const save = await slots.getByRole('button', { name: 'Save the reservation of Harbor' }).boundingBox()
       expect(save!.x + save!.width, `${scheme} ${width}: the Save button's right edge`).toBeLessThanOrEqual(width)
       await check(page, `nodes drawer ${scheme} ${width}`)
