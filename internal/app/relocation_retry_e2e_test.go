@@ -6,9 +6,54 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
 )
+
+// A cancel while the destination never got the prepare removes nothing there: an older folder of the space, which the
+// prepare would only have moved aside, stays.
+func TestRelocationCancelKeepsOlderDestinationFolder(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	e := newFleetEnv(t)
+	ctx := context.Background()
+	a, b := e.addNode("node-a"), e.addNode("node-b")
+	sp := setupRelocSpace(t, e, a, "older-folder").sp
+	b.stop()
+	var older []string
+	for _, dir := range []string{filepath.Join("spaces", sp.Workdir), filepath.Join("memory", sp.ID), filepath.Join("automemory", sp.ID)} {
+		p := filepath.Join(b.dir, dir, "old", "work.txt")
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("only copy\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		older = append(older, p)
+	}
+	e.pause(sp.ID)
+	if _, err := e.c.Fleet.StartRelocation(ctx, admin, sp.ID, fleet.StartRelocationInput{DestinationNodeID: b.id}); err != nil {
+		t.Fatal(err)
+	}
+	r := e.waitRelocation(sp.ID, fleet.RelocPreparing, fleet.RelocBlocked, fleet.RelocFailed)
+	eventually(t, "prepare queued", func() bool {
+		x, _ := e.c.Store.R().GetRelocation(ctx, r.ID)
+		return x.StepCommandID != ""
+	})
+	if _, err := e.c.Fleet.CancelRelocation(ctx, admin, sp.ID); err != nil {
+		t.Fatal(err)
+	}
+	b.start()
+	eventuallyFor(t, "the discard is reported", 20*time.Second, func() bool { return e.auditCount("relocation.destination_discarded", "success") == 1 })
+	for _, p := range older {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("the cancel deleted an older folder: %v", err)
+		}
+	}
+}
 
 // A move that exports work and fails to prepare can be retried until it finishes, and cancelled at any step without
 // leaving a copy on the destination. With recovery "delete" the retry exports again, with other contents.

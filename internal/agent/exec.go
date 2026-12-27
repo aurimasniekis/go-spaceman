@@ -54,6 +54,7 @@ func (a *Agent) grant(ctx context.Context, g proto.LeaseGrant) {
 		ValidUntil: g.ExpiresAt.Add(g.Grace + guardSlack)}); err != nil {
 		a.log.Warn("lease file", obs.Err(err))
 	}
+	a.forgetPrepared(g.SpaceID, g.Workdir)
 	if err := os.MkdirAll(filepath.Join(a.spaceDir(g.Workdir), "work"), 0o700); err != nil {
 		a.log.Warn("space folder", obs.Err(err))
 	}

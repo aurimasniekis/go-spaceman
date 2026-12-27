@@ -249,7 +249,10 @@ func (p RelocatePreparePayload) Redacted() RelocatePreparePayload {
 const (
 	ReleaseRetain  = "retain"  // source: move the folder and memory aside under retained/ (kept until deleted)
 	ReleaseDelete  = "delete"  // source: delete the folder and memory, or the retained copy
-	ReleaseDiscard = "discard" // destination: drop what a cancelled relocation prepared
+	ReleaseDiscard = "discard" // destination: what central before v0.1.34 sends for ReleaseDiscardPrepared
+	// ReleaseDiscardPrepared: destination: drop what this relocation prepared, and only that. An agent before v0.1.34
+	// deletes the space's folder on ReleaseDiscard whatever put it there; it refuses this action and removes nothing.
+	ReleaseDiscardPrepared = "discard_prepared"
 )
 
 // RelocateReleasePayload is the body of space.relocate.release.
@@ -290,6 +293,8 @@ type PrepareResult struct {
 type ReleaseResult struct {
 	Action     string `json:"action"`
 	RetainedAs string `json:"retained_as,omitempty" doc:"Folder name under the node's retained/ directory"`
+	// Kept are folders of the space that a discard left alone because this relocation did not put them there.
+	Kept []string `json:"kept,omitempty"`
 }
 
 // RelocationReport is the outcome of a space.relocate.* command (TypeRelocationReport). Reports are state: the node

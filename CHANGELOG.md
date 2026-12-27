@@ -22,7 +22,10 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   confirms nothing. A retry names the version of the relocation it answers (`version`; the CLI takes `--version`) and is
   refused when that is out of date; a retry without it confirms no such question. With the source folder to be deleted,
   every retry goes back to the check and exports again, and a relocation whose check did not ask stops before it
-  finalizes. A cancel discards the destination's copy whatever step a retry went back to. Migration 0097
+  finalizes. A cancel discards the destination's copy whatever step a retry went back to, and only that
+  copy: it used to delete an older folder of the space there, and the space's auto memory, when the destination had not
+  prepared anything yet. An older node agent refuses the new discard and keeps the folder. Deleting a retained source
+  folder no longer touches a space that has come back to that node. Migration 0097
   adds a column and is forward-only: an older central refuses a database at 97. A worktree renamed by hand is
   no longer called a folder of a repository outside the space, and a repository's own worktrees stay its own when its
   status check fails. Upgrade the central server and the node agents.

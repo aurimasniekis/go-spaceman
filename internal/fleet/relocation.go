@@ -744,8 +744,8 @@ func (svc *Service) endRelocationTx(ctx context.Context, tx *store.Tx, r db.Relo
 			return err
 		}
 	}
-	// The destination may hold a prepared copy once a prepare was queued, whatever step a retry went back to: discard it
-	// there (a copy, never the only one).
+	// The destination may hold a prepared copy once a prepare was queued, whatever step a retry went back to. Whether the
+	// prepare ever arrived is not known here, so the node decides: it removes only folders with this relocation's marker.
 	var prepares int
 	if err := tx.SQL.QueryRowContext(ctx, `SELECT count(*) FROM node_commands WHERE node_id = ? AND space_id = ? AND kind = ? AND idempotency_key LIKE ?`,
 		r.DestNodeID, r.SpaceID, proto.CmdRelocatePrepare, proto.CmdRelocatePrepare+":"+r.ID+":%").Scan(&prepares); err != nil {
@@ -753,7 +753,7 @@ func (svc *Service) endRelocationTx(ctx context.Context, tx *store.Tx, r db.Relo
 	}
 	if prepares > 0 {
 		if _, err := svc.queueRelocationCommand(ctx, tx, r.DestNodeID, r.SpaceID, r.GenerationBefore+1, r.ID, proto.CmdRelocateRelease,
-			proto.RelocateReleasePayload{RelocationID: r.ID, Workdir: sp.Workdir, Action: proto.ReleaseDiscard}); err != nil {
+			proto.RelocateReleasePayload{RelocationID: r.ID, Workdir: sp.Workdir, Action: proto.ReleaseDiscardPrepared}); err != nil {
 			return err
 		}
 	}

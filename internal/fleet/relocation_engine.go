@@ -898,7 +898,7 @@ const relocatedSourceUnavailable = "relocated_source_unavailable"
 // (destination).
 func (svc *Service) applyRelease(ctx context.Context, nodeID string, r db.Relocation, rep proto.RelocationReport) error {
 	if nodeID == r.DestNodeID && r.State != RelocDone {
-		return nil // a discard on the destination after a cancel: nothing to record beyond the node's own log
+		return svc.applyDiscard(ctx, nodeID, r, rep)
 	}
 	if nodeID != r.SourceNodeID || r.ReleaseCommandID != rep.CommandID {
 		return nil
@@ -943,6 +943,35 @@ func (svc *Service) applyRelease(ctx context.Context, nodeID string, r db.Reloca
 	}
 	svc.retainKick()
 	return err
+}
+
+// discardReported marks a discard whose outcome central has (node_commands.reason): it is not sent again.
+const discardReported = "reported"
+
+// applyDiscard records what the destination of a cancelled or failed relocation did with its copy. An agent before
+// v0.1.34 can't tell that copy from an older folder: it refuses, and the folder stays.
+func (svc *Service) applyDiscard(ctx context.Context, nodeID string, r db.Relocation, rep proto.RelocationReport) error {
+	return svc.s.W().TxNamed(ctx, "fleet.relocation_discarded", func(tx *store.Tx) error {
+		res, err := tx.SQL.ExecContext(ctx, `UPDATE node_commands SET reason = ? WHERE id = ? AND node_id = ? AND kind = ? AND reason <> ?`,
+			discardReported, rep.CommandID, nodeID, proto.CmdRelocateRelease, discardReported)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return err // the node re-sends a week of reports whenever it connects
+		}
+		ev := audit.Event{Actor: audit.Actor{Type: audit.ActorNode, ID: nodeID}, Action: "relocation.destination_discarded",
+			Target: audit.Target{Type: "space", ID: r.SpaceID}, Details: map[string]any{"relocation_id": r.ID}}
+		if rep.Release != nil && len(rep.Release.Kept) > 0 {
+			ev.Details["kept"] = rep.Release.Kept
+		}
+		if !rep.OK {
+			ev.Outcome = audit.OutcomeFailure
+			ev.Details["error"] = truncate(rep.Error, 300)
+		}
+		_, err = svc.audit.Append(ctx, tx, ev)
+		return err
+	})
 }
 
 // relocationRejected handles a node refusing a relocation command (for example an agent without protocol minor 3).

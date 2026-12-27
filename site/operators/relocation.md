@@ -126,9 +126,11 @@ nothing.
 A relocation is resumable. If central restarts, or a node disconnects in the middle, the relocation continues from where
 the database says it is once the nodes reconnect. A step that failed (for example a clone the destination's Git
 credentials cannot read) leaves the relocation **blocked** with the reason; fix it and **Retry**, or **Cancel**. A cancelled
-relocation leaves the space on its source, paused, and the destination discards what it prepared. Don't change anything in
-the source folder while a relocation runs: work added after the check may not be carried, and is deleted with the folder
-when you chose to delete it.
+relocation leaves the space on its source, paused, and the destination discards what it prepared for this relocation, and
+nothing else: an older folder of the space stays. A node agent before v0.1.34 can't tell the two apart, so it refuses and
+keeps the folder; the next move there puts it aside, or delete it by hand. Don't change anything in the source folder
+while a relocation runs: work added after the check may not be carried, and is deleted with the folder when you chose to
+delete it.
 
 ## When the source node is unavailable
 
@@ -150,7 +152,9 @@ to the unavailable-source flow (`source_unavailable: true`), which:
 Relocation is global administration (`space:relocate`). Starting, retrying and releasing need a recent re-authentication
 with MFA in the UI; API tokens (Terraform) are not asked. The audit log records `relocation.requested` (also when it is
 refused, as *denied*), `relocation.checked`, `relocation.refused`, `relocation.blocked`, `relocation.exported`,
-`relocation.retried`, `relocation.cancelled`, `relocation.failed`, `space.relocated` and `relocation.source_released`.
+`relocation.retried`, `relocation.cancelled`, `relocation.failed`, `space.relocated`, `relocation.source_released` and
+`relocation.destination_discarded` (what a cancelled relocation's destination did with its copy; *failed* when the copy is
+still there).
 
 ## Limits
 
