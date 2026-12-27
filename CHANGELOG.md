@@ -59,6 +59,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Changed
 
+- **Migration 0088 prepares central's database for read-only inquiries from outside (ADR-0130, planned).** It adds
+  tables only; no API, page or agent uses them yet, and like every migration it can't be undone without restoring the
+  snapshot taken before it.
 - **Central has an endpoint for GitLab webhooks (ADR-0129, security-relevant).**
   `POST /webhooks/gitlab/<id>` on the main host answers 404 unless the ID is an enabled webhook source's and the request
   verifies. The Mini App host always answers 404. New setting `webhooks.public_base_url` (environment

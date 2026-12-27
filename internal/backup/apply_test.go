@@ -30,6 +30,18 @@ func TestApplyPendingRestore(t *testing.T) {
 	must(t, err)
 
 	st := storetest.Open(t, storetest.WithDir(target))
+	// Inquiries were on and one was queued when the backup was taken (ADR-0130).
+	must(t, st.W().TxNamed(f.ctx, "test.inquiries", func(tx *store.Tx) error {
+		if _, err := tx.SQL.ExecContext(f.ctx, `INSERT INTO inquiry_settings (space_id, enabled, max_level, review_mode, running_max, unfinished_max,
+			held_max, held_token_max, hourly_token_max, daily_max, run_minutes, open_minutes, review_hours, reads_max, read_bytes_max, updated_at, updated_by)
+			VALUES (?, 1, 'documentation', 'held', 1, 10, 5, 2, 10, 30, 10, 60, 72, 80, 1000, 0, 't')`, f.spaceID); err != nil {
+			return err
+		}
+		_, err := tx.SQL.ExecContext(f.ctx, `INSERT INTO inquiries (id, space_id, user_id, key_hash, request_hash, question, asked_level, level, state,
+			expires_at, created_at, updated_at) VALUES ('inq_1', ?, 'usr_1', zeroblob(32), zeroblob(32), 'q', 'documentation', 'documentation',
+			'queued', 0, 0, 0)`, f.spaceID)
+		return err
+	}))
 	kr, err := keyring.Load(f.ctx, st, f.kek)
 	must(t, err)
 	aw := audit.NewWriter(kr)
@@ -50,6 +62,13 @@ func TestApplyPendingRestore(t *testing.T) {
 	must(t, st.ReadDB().QueryRowContext(f.ctx, `SELECT generation, state FROM execution_leases WHERE space_id = ?`, f.spaceID).Scan(&gen, &lstate))
 	if gen != 3+backup.LeaseGenerationStep || lstate != "revoked" {
 		t.Errorf("lease generation %d %s", gen, lstate)
+	}
+	var enabled int
+	var inquiry string
+	must(t, st.ReadDB().QueryRowContext(f.ctx, `SELECT enabled FROM inquiry_settings`).Scan(&enabled))
+	must(t, st.ReadDB().QueryRowContext(f.ctx, `SELECT state || '/' || failure_code FROM inquiries`).Scan(&inquiry))
+	if enabled != 0 || inquiry != "failed/withdrawn" {
+		t.Errorf("inquiries enabled %d, %s", enabled, inquiry)
 	}
 	var observed, desired string
 	must(t, st.ReadDB().QueryRowContext(f.ctx, `SELECT observed, desired FROM runs WHERE id = ?`, f.runID).Scan(&observed, &desired))

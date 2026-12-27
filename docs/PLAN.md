@@ -184,6 +184,79 @@ number) in TG-3a; no agent migration and no protocol change. TG-12a/b/c are in t
 | TG-13 | Group mode | SM-TG-002, SM-TG-008 | in progress: TG-13-1 (authorization core) implemented, tested (simulated); TG-13-2 (binding, ephemeral replies, topics) todo |
 | TG-14 | Docs, site, screenshots, LIMITATIONS/SECURITY, threat model; real verification (gated on deployment items and a test bot) | SM-TG-001…014 | todo |
 
+### INQ — Read-only inquiries from outside (operator answers 2026-12-27; ADR-0130)
+One pull request per WP; central migration 0088 is INQ-3's and 0089 is INQ-4's. The inquiry-related node protocol version
+is raised once, by INQ-5; INQ-6 builds on it. INQ-3 and INQ-4 can run side by side, then INQ-5, INQ-6 and INQ-9,
+then INQ-7, then INQ-8 and INQ-10, then INQ-11 and INQ-12. INQ-4 and INQ-8 both change `internal/fleet` and don't overlap.
+The switch is not offered in a release before INQ-10 has merged, and not turned on before the gate (K-20). INQ-13 is in
+terraform-provider-spaceman.
+
+From the design review of ADR-0130, for the work packages that take them:
+- INQ-3, INQ-12: decide and state whether `correlation_id` and the idempotency key, both outside text, are removed after 30
+  days. Decided by INQ-3 (ADR-0130 point 17): `correlation_id` is removed, of the key only a digest is kept, and the
+  request's digest is removed with the text.
+
+What INQ-3 (`internal/inquiries`) leaves to later work packages. The service is not built in central yet, and whatever is
+missing fails closed:
+- INQ-5, INQ-8: implement `Launcher`, with the run ID that `Start` gives it; map a run's end to an `Outcome`; schedule
+  queued inquiries with `Start`; put `NextDeadline` and `Expire` on the deadline timer (run time, expiry, text removal).
+- INQ-6: write `inquiry_revisions` and `inquiry_reads`, within the settings' read limits, and check each read against
+  the settings as they are then: a retried run keeps the commits pinned by the first.
+- INQ-7: `inquiry_get` calls `RecordFetch` before it gives the question; `Record` refuses a run without it.
+- INQ-7: `Options.Scan` (without it every answer is held), the formal checks on an answer, and evidence built from the
+  recorded reads before `Record`.
+- INQ-8: stop, at start-up, on reconnect and periodically, every live run that `RunsNotAlive` lists. A lost `Stop` and
+  a central that died before making one rest on this.
+- INQ-8: pass the launcher's `Stop` to `RepositoryRemovedTx` in `internal/repos`, which passes nil until then: until
+  then only the reconciliation stops a run that the removal of its repository ended.
+- INQ-8: `RunsNotAlive` returns every past run, and rows of `inquiry_runs` are never removed: ask about the runs that
+  are alive instead.
+- INQ-11: before saving a further denied path, tell the administrator how many held answers it closes.
+- INQ-8: `Options.Gate` (without it nothing can be turned on or run; it refuses with `CodePrecondition`). It is told
+  the run's account, empty where none is chosen yet, and refuses any but the confirmed one. With it the
+  account confirmation that a restore also has to ask for again; the daily token allowance, which is stored and required but not yet enforced.
+- INQ-9, INQ-11: only installation administrators call `SetSettings` and `UnblockAccount`.
+- INQ-10: `Options.OpenReview` and `CloseReview`, `ReleaseTx` in the decision's transaction, and pass the closer to
+  `RestoreTx` in `internal/backup` and to `RepositoryRemovedTx` in `internal/repos`.
+- INQ-9: don't use the general idempotency helper: it stores the response body in `idempotency_keys`, which the text
+  removal doesn't reach. The key belongs to the inquiry's own row (`Create`).
+- INQ-12: the retention period as a setting (the default is 30 days), and whether text removal waits, like other
+  retention, until a restore is acknowledged.
+- INQ-4: the transcript, recording (download included) and terminal (live stream included) of an inquiry run open only
+  for a signed-in web session with `inquiry:review`, checked at opening and at the live stream's re-check; never for an
+  API token, an agent, MCP or Telegram (SM-INQ-015). With a test.
+- INQ-4: no dream takes an inquiry run as evidence, decided by run kind on the node, also with transcript roles `*`; the
+  run's configuration folder is not where other instances have theirs (SM-INQ-019). With a test.
+- INQ-6: limit the work of one search (files, bytes, time) and report a search that was cut short; each search masks
+  every readable file, up to 80 times per inquiry.
+- INQ-6: say what a line longer than the 40,000-character result limit gives.
+- INQ-6: say how the operator lists paths (exact, folder, pattern); listing a folder opens the configuration files in it.
+- INQ-7: links in an answer are `https` only; no `spaceman://` references.
+- INQ-7: say which formal errors the model hears before a result is recorded (too long, image, HTML, link host).
+- INQ-7: the scanner reuses INQ-6's secret patterns and writes no second set.
+- INQ-8, INQ-10: end-to-end attack tests: a search oracle, a key read from its second line, an encoded answer, forced
+  holds.
+- INQ-9: say whether an asker can list its inquiries; if so, its own only, without text after 30 days.
+- INQ-9: say which roles hold `inquiry:ask` and `inquiry:read_own`; a scoped token carries only what its role holds.
+- INQ-12: the operator page says that backups keep inquiry text beyond 30 days, and that the scan stops accidents, not
+  someone who tries.
+
+| WP | Scope | Requirements | Status |
+|---|---|---|---|
+| INQ-1 | Prove the tool lock of the launch | SM-INQ-006, SM-INQ-007, SM-INQ-009 | done: probe and contract (real CLI, fake API); nothing checked with a real account |
+| INQ-2 | ADR-0130, SM-INQ-001…024, threats T-78…T-89, TRACEABILITY rows | SM-INQ-001…024 (design) | implemented (docs) |
+| INQ-3 | Data model and inquiry service | SM-INQ-001, SM-INQ-003, SM-INQ-017 | implemented and tested (simulated): storage and service with a fake launcher; nothing runs or exposes it yet |
+| INQ-4 | Run kind `inquiry`, closed by default, its transcript, recording, terminal and dreams included (hard) | SM-INQ-004, SM-INQ-005, SM-INQ-015, SM-INQ-019 | todo |
+| INQ-5 | Locked launch on the node and the log check (hard) | SM-INQ-006, SM-INQ-007, SM-INQ-009, SM-INQ-019 | todo |
+| INQ-6 | Repository read tools, path policy, masking on the node and read records (hard) | SM-INQ-010…014 | todo |
+| INQ-7 | Question, answer and decline tools, scanner | SM-INQ-008, SM-INQ-012…014, SM-INQ-016 | todo |
+| INQ-8 | Scheduler, limits, account, recovery, the gate | SM-INQ-008, SM-INQ-009, SM-INQ-017, SM-INQ-018, SM-INQ-021, SM-INQ-024 | todo |
+| INQ-9 | Public API and permissions | SM-INQ-001, SM-INQ-002, SM-INQ-016, SM-INQ-023 | todo |
+| INQ-10 | Review by a person: the operation, the human action and the review view of the inquiry page | SM-INQ-015, SM-INQ-023 | todo |
+| INQ-11 | Web UI | SM-INQ-022 | todo |
+| INQ-12 | Retention, export, user documentation | SM-INQ-020 | todo |
+| INQ-13 | Terraform provider: inquiry settings (optional) | SM-INQ-001 | todo |
+
 ## 2. Phase checklist (run at the start and end of each WP)
 
 1. Reread the relevant GOAL.md requirements and the contracts each one touches.
@@ -535,6 +608,8 @@ number) in TG-3a; no agent migration and no protocol change. TG-12a/b/c are in t
 | 2026-12-27 | ADR-0129 GL-T5b | Delivery throughput: the item's transaction also records the delivery and ends the target (one commit per target instead of three, unless an open event wait is still to hear of the event). Measured rate in ADR-0129. No migration. | `feat/gitlab-delivery-throughput` (into `main`) | `internal/events` `TestWebhookDeliveryIsOneTransaction`, `TestWebhookDeliveryFailureUndoesTheItem`, `TestWebhookTargetWaitsForTheEventWait`; CI on the PR |
 | 2026-12-27 | ADR-0129 GL-T5b review | 4 events handled at once instead of 8, so other writes wait less; a failure after a target ended (reading the new item back) shows no "it is retried" state; tests for the two surviving mutants. No migration. | `feat/gitlab-delivery-throughput` (into `main`) | `internal/events` `TestWebhookDeliveryFailureUndoesTheItem`, `TestWebhookTargetWaitsForTheEventWait`, `TestWebhookFailureAfterTheTargetEnded`; CI on the PR |
 | 2026-12-27 | ADR-0129 joint branch | Management API and delivery throughput branches merged with operations. Why a source is off is a column of its own (`webhook_sources.disabled_reason`, in 0087: a development database that ran the earlier 0087 has to be recreated), which a space reads too; the restore notice counts the sources; an event that fails after its commit counts as delivered, one given up meanwhile keeps the subscription's error; a delivered event closes its open quarantine entry. | `feat/gitlab-operations` (into `main`) | `internal/events` `TestWebhookFailureAfterTheTargetEnded`, `TestWebhookFailureAfterTheTargetExpired`, `TestWebhookDeliveryClosesTheOpenEntry`, `TestWebhookAfterRestore`; CI on the PR |
+| 2026-12-27 | INQ-1, INQ-2 | Inquiries: the tool lock probed, then ADR-0130 (security-relevant), SM-INQ-001…024, threats T-78…T-89, K-20, and the contract corrected on when an answer counts and what a failed settings fetch does. Documents only after the probe. | `e1ac7faa`, `e2078042`, `6071a24c` (probe) | `make traceability`; probe: `TestRealClaudeInquiryToolLock` |
+| 2026-12-27 | INQ-3 | Inquiry data model and service: migration 0088, `internal/inquiries` against a fake launcher, and a restore turning inquiries off. Nothing exposes or runs it yet. | `fbd64191` | `go test` of `internal/inquiries`, `internal/backup`, `internal/store`; `make traceability` |
 
 ## 4. Process deviations
 
