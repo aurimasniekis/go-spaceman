@@ -64,6 +64,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
   crashed without recording a node's disconnect, its runs kept their last state until the stale-run sweep ended them, and
   for good where it can't. They are now marked unknown when the node has not connected within
   `nodes.offline_event_grace` of central's start, as after a disconnect. Upgrade central.
+- **A node revoked or disabled while it was connecting.** The connection was accepted and served until the periodic
+  credential check, showing as connected in `spaceman_node_connected`. It is now refused as it registers.
 - **An account failure on a node that is draining.** When the failure was reported before the drain parked the run,
   control was told the run "stays idle" and to relaunch it; it is now told that the run comes back by itself.
 - **The input hold after a node agent restart.** Messages now arrive soon after the hold ends: central no longer counts

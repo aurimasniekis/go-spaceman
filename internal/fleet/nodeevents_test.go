@@ -499,6 +499,38 @@ func TestNodeConnectedGauge(t *testing.T) {
 	_ = conn.CloseNow()
 }
 
+// A revoke, a disable or a re-enrollment between a connection's authentication and its registration finds no session to
+// close: the connection is refused when it registers, with no welcome, and the per-node gauge doesn't stay at 1.
+func TestNodeRevokedDuringHandshake(t *testing.T) {
+	for state, gauge := range map[string]string{"revoked": "", "disabled": "0"} {
+		t.Run(state, func(t *testing.T) {
+			e := newNodeEnv(t)
+			conn := dialNode(t, e.url, e.cred) // authenticated; central waits for the hello
+			defer func() { _ = conn.CloseNow() }()
+			if _, err := e.svc.SetNodeState(e.ctx, audit.System, e.id, state); err != nil {
+				t.Fatal(err)
+			}
+			if err := sendHello(t, conn); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
+			defer cancel()
+			_, b, err := conn.Read(ctx)
+			if websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+				t.Fatalf("read %q, %v; want the connection refused", b, err)
+			}
+			waitUntil(t, "handling done", func() bool { return e.svc.hub.working.Load() == 0 })
+			want := ""
+			if gauge != "" {
+				want = `spaceman_node_connected{node="` + e.id + `"} ` + gauge
+			}
+			if got := e.nodeGauge(); got != want || e.svc.hub.Connected(e.id) {
+				t.Fatalf("gauge %q (connected %v), want %q", got, e.svc.hub.Connected(e.id), want)
+			}
+		})
+	}
+}
+
 // Revoking a node that is already disconnected removes its series too: no connection ends afterwards to do it.
 func TestNodeRevokedWhileDisconnectedForgetsGauge(t *testing.T) {
 	e := newNodeEnv(t)

@@ -616,6 +616,12 @@ func (h *Hub) run(ctx context.Context, s *session, ip string) error {
 		m.NodeConnect(metrics.NodeDuplicate)
 		old.close(websocket.StatusPolicyViolation, "replaced by a newer connection")
 	}
+	// A revoke, disable or re-enrollment that committed during the handshake found no session to close. Now that it is
+	// registered, either that call saw it or this read sees what it committed.
+	if !svc.nodeCredentialValid(ctx, s.nodeID, s.credID) {
+		s.close(websocket.StatusPolicyViolation, "node credential no longer valid")
+		return errors.New("node credential revoked during the handshake")
+	}
 	m.NodeConnect(metrics.NodeAccepted)
 	m.NodeConnected(1)
 	s.counted = true
