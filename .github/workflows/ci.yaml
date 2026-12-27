@@ -479,4 +479,6 @@ jobs:
       - name: gitleaks
         run: |
           go install github.com/zricethezav/gitleaks/v8@v8.30.1
-          "$(go env GOPATH)/bin/gitleaks" git --redact --verbose --config .gitleaks.toml .
+          # Only the history of the checked out commit (merges and all their parents included), not every fetched
+          # branch: each branch is scanned by its own run.
+          "$(go env GOPATH)/bin/gitleaks" git --redact --verbose --config .gitleaks.toml --log-opts="--full-history HEAD" .
