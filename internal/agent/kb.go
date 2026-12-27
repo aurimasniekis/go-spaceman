@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/memory"
+	"github.com/aurimasniekis/go-spaceman/internal/obs"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 )
 
@@ -246,7 +247,7 @@ func validRef(s string) bool {
 // kbValidate runs the KB's validator in a temporary worktree of the candidate commit, with a bounded time and a
 // minimal environment, and removes the worktree afterwards.
 func (a *Agent) kbValidate(ctx context.Context, g *memory.Git, repo, commit string, p proto.KBAcceptPayload) (string, error) {
-	tmp, err := os.MkdirTemp(filepath.Join(a.o.DataDir), "kb-check-")
+	tmp, err := os.MkdirTemp(filepath.Join(a.o.DataDir), kbCheckPrefix)
 	if err != nil {
 		return "", err
 	}
@@ -284,6 +285,40 @@ func (a *Agent) kbValidate(ctx context.Context, g *memory.Git, repo, commit stri
 		return msg, fmt.Errorf("timed out after %s", timeout)
 	}
 	return msg, err
+}
+
+// kbCheckPrefix starts the name of a validation's temporary folder in the data folder; its checkout is "tree" below it.
+const kbCheckPrefix = "kb-check-"
+
+// sweepKBChecks removes what a validation left behind when the agent stopped during it: its temporary folder and git's
+// entry for the checkout in it, which would otherwise stay for good and, as a worktree outside the space, block a
+// relocation. Both are the agent's own. Run before central is connected, so that no validation is running.
+func (a *Agent) sweepKBChecks(ctx context.Context) {
+	found, err := filepath.Glob(filepath.Join(a.o.DataDir, kbCheckPrefix+"*"))
+	if err != nil {
+		return
+	}
+	g, err := newProjectGit()
+	for _, tmp := range found {
+		tree := filepath.Join(tmp, "tree")
+		var repo string
+		if adm, lerr := gitLinkTarget(tree); lerr == nil && filepath.Base(filepath.Dir(adm)) == "worktrees" {
+			// Only an entry that names this checkout back, of a repository in a space folder.
+			common := filepath.Dir(filepath.Dir(adm))
+			if at, there := entryWorktree(adm); there && realPath(at) == realPath(tree) && inSpace(filepath.Join(a.o.DataDir, "spaces"), common) {
+				repo = filepath.Dir(common)
+			}
+		}
+		if rerr := os.RemoveAll(tmp); rerr != nil {
+			a.log.Warn("remove a left KB check folder", obs.Err(rerr))
+			continue
+		}
+		if repo != "" && err == nil {
+			if _, werr := g.run(ctx, repo, "worktree", "remove", "--force", tree); werr != nil {
+				a.log.Warn("drop a left KB check worktree", obs.Err(werr))
+			}
+		}
+	}
 }
 
 // handleKBAccept runs an acceptance in the background and reports its result; the result is journaled so it can be

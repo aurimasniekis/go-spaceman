@@ -236,6 +236,9 @@ func (g *projectGit) goneCommits(ctx context.Context, space, rel string, rc *pro
 		if fi, err := os.Stat(adm); err == nil && slices.ContainsFunc(moved, func(m os.FileInfo) bool { return os.SameFile(m, fi) }) {
 			continue
 		}
+		if filepath.Base(folder) == "tree" && strings.HasPrefix(filepath.Base(filepath.Dir(folder)), kbCheckPrefix) && !inSpace(space, folder) {
+			continue // a KB validation's checkout: the agent's own, holding nothing
+		}
 		head, err := readGitLink(filepath.Join(adm, "HEAD"))
 		if notThere(err) || err == nil && strings.HasPrefix(head, "ref: ") {
 			continue // a branch holds what it has

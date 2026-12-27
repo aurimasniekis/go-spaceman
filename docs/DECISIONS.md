@@ -8869,7 +8869,10 @@
   gone worktree's own entry is dropped, so `removed` also means that its branch is free, under the rules of decision 1
   (`dropGoneWorktree`) and the removal's claim (no live run in it); an entry that holds something stays, and the answer is
   a refusal that says what (`dirty`, `unpushed`, `locked`, `live_run` or `git_error`). No check of an existing folder with
-  anything in it changed. Tests (simulated): `internal/worktrees`
+  anything in it changed. Later (after v0.1.33): the settings of a sparse checkout (`config.worktree` with only its keys,
+  `info/sparse-checkout`) count as no work, each other thing that keeps an entry is named, and the node agent removes at
+  its start the checkout and entry that a KB validation left when the agent stopped. There is no action that discards a
+  kept entry. Tests (simulated): `internal/worktrees`
   `TestPruneDoesNotPickPendingRemovals`, `TestPrunePendingEnds`, `TestPruneDoesNotPickRemovedBeforeTheReport`,
   `TestPruneRotatesRefused`; `internal/agent` `TestWorktreeRemoveCommandGoneCountsAsRemoved`, `TestRemoveGone*`.
 

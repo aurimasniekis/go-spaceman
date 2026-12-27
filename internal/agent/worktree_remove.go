@@ -138,7 +138,6 @@ func removeWorktreeSafely(ctx context.Context, g *projectGit, req worktreeRemova
 		return out, refuse(RefuseOutside, "worktrees/%s resolves outside the space's worktrees folder", req.Name)
 	}
 	out.Path = filepath.ToSlash(filepath.Join("worktrees", req.Name))
-
 	// It must be one of this repository's linked worktrees (never the main one) and not locked.
 	wt, err := listedWorktree(ctx, g, repo, dir, realDir)
 	if err != nil {
@@ -148,6 +147,11 @@ func removeWorktreeSafely(ctx context.Context, g *projectGit, req worktreeRemova
 		return out, refuse(RefuseLocked, "git has %s locked", out.Path)
 	}
 	out.Branch = wt.branch
+	// Files without a .git file: no checkout any more, and nothing git could judge.
+	if _, err := os.Lstat(filepath.Join(dir, ".git")); errors.Is(err, fs.ErrNotExist) && !nothingAt(dir) {
+		return out, refuse(RefuseUntracked, "%s has files but no .git file, so it is no checkout any more and SpaceMan can't tell what they are. "+
+			"Move what is needed out of it and delete the folder, then remove the worktree again", out.Path)
+	}
 
 	// The fetch runs before the lock: it can take minutes, and launches must not wait for it. What it gives (fresher
 	// remote-tracking refs) only makes the check below stricter, whatever happens to the worktree meanwhile.
@@ -634,7 +638,7 @@ func (a *Agent) removeWorktree(ctx context.Context, spaceID, space string, src p
 	if code := RefusalCode(err); code == "" || code == RefuseInvalid {
 		return out, err
 	}
-	gone, locked, entry := worktreeGone(space, src.Path, name)
+	gone, locked, entry, _ := worktreeGone(space, src.Path, name)
 	dir := filepath.Join(space, "worktrees", name)
 	switch {
 	case locked:
@@ -668,30 +672,33 @@ func (a *Agent) removeWorktree(ctx context.Context, spaceID, space string, src p
 // the repository for it that records another folder (git worktree move), that another folder of the worktrees folder
 // still uses (renamed), or that git has locked. locked reports the last case. Whatever can't be read gives neither, so
 // the caller keeps its refusal. entry is the folder of git's entry for a gone worktree in the repository's
-// .git/worktrees, or "" when git has none.
+// .git/worktrees, or "" when git has none. why names what keeps it from being certain, or is "".
 //
 // A folder moved by hand to outside the worktrees folder can't be told from a deleted one (dropGoneWorktree).
-func worktreeGone(space, repo, name string) (gone, locked bool, entry string) {
+func worktreeGone(space, repo, name string) (gone, locked bool, entry, why string) {
+	unknown := func(format string, args ...any) (bool, bool, string, string) {
+		return false, false, "", fmt.Sprintf(format, args...)
+	}
 	rel := filepath.FromSlash(repo)
 	repoDir := filepath.Join(space, rel)
 	if noSymlinkParents(space, rel) != nil {
-		return false, false, ""
+		return unknown("the repository folder %s goes through a symbolic link", repo)
 	}
 	if fi, err := os.Lstat(repoDir); err != nil || !fi.IsDir() || !isRepoDir(repoDir) {
-		return false, false, ""
+		return unknown("%s is not a repository's main folder", repo)
 	}
 	root := filepath.Join(space, "worktrees")
 	if fi, err := os.Lstat(root); err != nil || !fi.IsDir() {
-		return false, false, ""
+		return unknown("worktrees is not a folder of the space")
 	}
 	// Listing the folder also shows that it can be read.
 	folders, err := os.ReadDir(root)
 	if err != nil {
-		return false, false, ""
+		return unknown("the worktrees folder can't be read")
 	}
 	dir := filepath.Join(root, name)
 	if !nothingAt(dir) {
-		return false, false, ""
+		return unknown("something is at worktrees/%s", name)
 	}
 	// The entries the folders of the worktrees folder use, by their .git files.
 	var used []fs.FileInfo
@@ -707,7 +714,8 @@ func worktreeGone(space, repo, name string) (gone, locked bool, entry string) {
 		line, err := readGitLink(git)
 		p, ok := strings.CutPrefix(line, "gitdir: ")
 		if err != nil || !ok {
-			return false, false, ""
+			return unknown("%s is not a link to a worktree's entry that SpaceMan can read, so it may be this worktree renamed (fix or remove that file)",
+				shownPath("worktrees/"+f.Name()+"/.git"))
 		}
 		if !filepath.IsAbs(p) {
 			p = filepath.Join(folder, p)
@@ -715,16 +723,16 @@ func worktreeGone(space, repo, name string) (gone, locked bool, entry string) {
 		if fi, err := os.Stat(p); err == nil {
 			used = append(used, fi)
 		} else if !errors.Is(err, fs.ErrNotExist) {
-			return false, false, ""
+			return unknown("what %s names can't be read", shownPath("worktrees/"+f.Name()+"/.git"))
 		}
 	}
 	admin := filepath.Join(repoDir, ".git", "worktrees")
 	entries, err := os.ReadDir(admin)
 	if errors.Is(err, fs.ErrNotExist) {
-		return true, false, "" // git has no linked worktree at all
+		return true, false, "", "" // git has no linked worktree at all
 	}
 	if err != nil {
-		return false, false, ""
+		return unknown("git's worktree entries can't be read")
 	}
 	elsewhere := false
 	for _, e := range entries {
@@ -737,7 +745,7 @@ func worktreeGone(space, repo, name string) (gone, locked bool, entry string) {
 			continue
 		}
 		if err != nil {
-			return false, false, ""
+			return unknown("the gitdir file of git's entry %s can't be read", shownPath(e.Name()))
 		}
 		if !filepath.IsAbs(line) {
 			line = filepath.Join(ent, line)
@@ -753,26 +761,26 @@ func worktreeGone(space, repo, name string) (gone, locked bool, entry string) {
 			continue
 		}
 		if _, err := os.Lstat(filepath.Join(ent, "locked")); err == nil {
-			return false, true, ""
+			return false, true, "", ""
 		} else if !errors.Is(err, fs.ErrNotExist) {
-			return false, false, ""
+			return unknown("whether git has it locked can't be told")
 		}
 		fi, err := os.Stat(ent)
 		if err != nil {
-			return false, false, ""
+			return unknown("git's entry %s can't be read", shownPath(e.Name()))
 		}
 		if slices.ContainsFunc(used, func(u fs.FileInfo) bool { return os.SameFile(u, fi) }) {
-			return false, false, "" // renamed
+			return unknown("a folder of worktrees uses git's entry %s: it was renamed there", shownPath(e.Name()))
 		}
 		if entry != "" {
-			return false, false, "" // two entries for one folder
+			return unknown("git has two entries for this folder")
 		}
 		entry = ent
 	}
 	if elsewhere {
-		return false, false, ""
+		return unknown("git has an entry of that name for another folder")
 	}
-	return true, false, entry
+	return true, false, entry, ""
 }
 
 // readGitLink reads the one line of a worktree's .git file or of an entry's gitdir file. Agents can write both, so only
