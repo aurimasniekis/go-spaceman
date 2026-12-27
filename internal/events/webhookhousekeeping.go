@@ -2,6 +2,7 @@ package events
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
 	"slices"
@@ -201,13 +202,64 @@ func (svc *Service) trimWebhookRows(ctx context.Context) (total int64, err error
 	return total, ctx.Err()
 }
 
-func (svc *Service) deleteQuarantine(ctx context.Context, ids []string) (total int64, err error) {
-	for chunk := range slices.Chunk(ids, webhookRowBatch) {
+// quarantineEntrySize is an entry to delete and what deleting it costs: a payload can be 1 MiB.
+type quarantineEntrySize struct {
+	id    string
+	bytes int64
+}
+
+// quarantineChunk returns the IDs one transaction deletes: at most webhookRowBatch, and fewer when their payloads reach
+// the byte limit, but always one.
+func (svc *Service) quarantineChunk(entries []quarantineEntrySize) []string {
+	var ids []string
+	var size int64
+	for _, e := range entries {
+		if len(ids) == webhookRowBatch || (len(ids) > 0 && size+e.bytes > svc.webhookBatchByteLimit()) {
+			break
+		}
+		ids, size = append(ids, e.id), size+e.bytes
+	}
+	return ids
+}
+
+// deleteQuarantine deletes entries. With overLimit they go because of a limit: the events of those still open were never
+// delivered, so their targets expire in the same transaction and a resend is handled again.
+func (svc *Service) deleteQuarantine(ctx context.Context, entries []quarantineEntrySize, overLimit bool) (total int64, err error) {
+	for len(entries) > 0 {
+		ids := svc.quarantineChunk(entries)
+		entries = entries[len(ids):]
 		var n int64
-		// An entry is up to 1 MiB, so fewer of them than of rows would be better, but over a limit they are few.
-		if err := svc.s.W().TxNamed(ctx, "events.webhook_clean_quarantine", func(tx *store.Tx) (err error) {
-			n, err = tx.Q.DeleteQuarantineEntries(ctx, mustJSON(chunk))
-			return err
+		if err := svc.s.W().TxNamed(ctx, "events.webhook_clean_quarantine", func(tx *store.Tx) error {
+			gone, err := tx.Q.DeleteQuarantineEntries(ctx, mustJSON(ids))
+			if err != nil {
+				return err
+			}
+			n = int64(len(gone))
+			if !overLimit {
+				return nil
+			}
+			lost := map[string]int64{} // by subscription
+			for _, e := range gone {
+				if e.Status != "open" {
+					continue
+				}
+				if _, err := tx.Q.ExpireDroppedWebhookTarget(ctx, db.ExpireDroppedWebhookTargetParams{DeliveryID: e.EventID,
+					SubscriptionID: e.SubscriptionID, Now: sql.NullInt64{Int64: tx.NowMicros(), Valid: true}}); err != nil {
+					return err
+				}
+				if _, err := tx.Q.ClearFinishedWebhookBody(ctx, e.EventID); err != nil {
+					return err
+				}
+				lost[e.SubscriptionID]++
+			}
+			tx.AfterCommit(func() {
+				for sub, events := range lost {
+					svc.o.Metrics.WebhookExpired(metrics.WebhookExpiredQuarantine, events)
+					svc.o.Log.Warn("webhook quarantine over its limit: events dropped before delivery; resend them from GitLab",
+						slog.String("subscription", sub), slog.Int64("events", events))
+				}
+			})
+			return nil
 		}); err != nil {
 			return total, err
 		}
@@ -230,33 +282,37 @@ func (svc *Service) trimWebhookQuarantine(ctx context.Context, spaceID string) (
 	}
 	var space used
 	subs := map[string]used{}
-	var over []string
+	var over []quarantineEntrySize
 	for _, r := range rows {
 		s := subs[r.SubscriptionID]
 		if s.n >= l.quarantinePerSubscription || s.bytes+r.Bytes > l.quarantineSubscriptionBytes ||
 			space.n >= l.quarantinePerSpace || space.bytes+r.Bytes > l.quarantineSpaceBytes {
-			over = append(over, r.ID)
+			over = append(over, quarantineEntrySize{r.ID, r.Bytes})
 			continue
 		}
 		subs[r.SubscriptionID] = used{s.n + 1, s.bytes + r.Bytes}
 		space = used{space.n + 1, space.bytes + r.Bytes}
 	}
-	return svc.deleteQuarantine(ctx, over)
+	return svc.deleteQuarantine(ctx, over, true)
 }
 
 func (svc *Service) cleanWebhookQuarantine(ctx context.Context) (total int64, err error) {
 	cutoff := svc.o.Clock.Now().Add(-svc.webhookLimits.quarantineAge).UnixMicro()
 	for ctx.Err() == nil {
-		ids, err := svc.s.R().ListOldWebhookQuarantine(ctx, db.ListOldWebhookQuarantineParams{Cutoff: cutoff, Batch: webhookRowBatch})
+		rows, err := svc.s.R().ListOldWebhookQuarantine(ctx, db.ListOldWebhookQuarantineParams{Cutoff: cutoff, Batch: webhookRowBatch})
 		if err != nil {
 			return total, err
 		}
-		n, err := svc.deleteQuarantine(ctx, ids)
+		old := make([]quarantineEntrySize, len(rows))
+		for i, r := range rows {
+			old[i] = quarantineEntrySize{r.ID, r.Bytes}
+		}
+		n, err := svc.deleteQuarantine(ctx, old, false)
 		total += n
 		if err != nil {
 			return total, err
 		}
-		if n == 0 || len(ids) < webhookRowBatch {
+		if n == 0 || len(rows) < webhookRowBatch {
 			break
 		}
 	}
@@ -313,14 +369,9 @@ func (svc *Service) repairWebhookTotals(ctx context.Context) (int, error) {
 	return len(diffs), nil
 }
 
-// webhookHandled counts an event that was handled, and keeps the quarantine within its limits.
-func (w *webhookWorker) webhookHandled(ctx context.Context, quarantined bool) {
+// trimQuarantine keeps the quarantine within its limits after the worker made an entry.
+func (w *webhookWorker) trimQuarantine(ctx context.Context) {
 	svc := w.m.svc
-	if !quarantined {
-		svc.o.Metrics.WebhookDelivery(metrics.WebhookDelivered)
-		return
-	}
-	svc.o.Metrics.WebhookDelivery(metrics.WebhookQuarantined)
 	n, err := svc.trimWebhookQuarantine(ctx, w.spaceID)
 	svc.o.Metrics.WebhookCleanup(metrics.WebhookCleanedQuarantine, n)
 	if err != nil {

@@ -35,7 +35,8 @@
   token, and before 17.4 duplicates are recognised only by identical bodies within 10 minutes, so of two real events with
   the same body in that time **the second is lost**; events without a project (group-level epics) are counted and not
   delivered; restoring a backup loses the
-  events accepted after it and brings back dropped secrets and revoked grants; and a grant follows a path, so a new project
+  events accepted after it and brings back dropped secrets and revoked grants (every webhook source is disabled until an
+  administrator has reviewed it, but SpaceMan cannot say which of them changed since the backup); and a grant follows a path, so a new project
   that takes over a renamed project's path inherits it.
 - **What GitLab webhooks keep is bounded by fixed limits.** A source keeps at most 100,000 finished messages, so a very
   busy one forgets a message's ID before its 30 days and a later resend makes a second item. A webhook subscription's

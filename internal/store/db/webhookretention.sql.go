@@ -7,6 +7,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 )
 
 const countSilentWebhookSources = `-- name: CountSilentWebhookSources :one
@@ -24,16 +25,39 @@ func (q *Queries) CountSilentWebhookSources(ctx context.Context, cutoff int64) (
 	return count, err
 }
 
-const deleteQuarantineEntries = `-- name: DeleteQuarantineEntries :execrows
+const deleteQuarantineEntries = `-- name: DeleteQuarantineEntries :many
 DELETE FROM event_quarantine WHERE event_quarantine.id IN (SELECT value FROM json_each(?1))
+RETURNING subscription_id, event_id, status
 `
 
-func (q *Queries) DeleteQuarantineEntries(ctx context.Context, ids interface{}) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deleteQuarantineEntries, ids)
+type DeleteQuarantineEntriesRow struct {
+	SubscriptionID string
+	EventID        string
+	Status         string
+}
+
+// What the status was when it went, not when it was listed, says whether an event is lost.
+func (q *Queries) DeleteQuarantineEntries(ctx context.Context, ids interface{}) ([]DeleteQuarantineEntriesRow, error) {
+	rows, err := q.db.QueryContext(ctx, deleteQuarantineEntries, ids)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected()
+	defer rows.Close()
+	items := []DeleteQuarantineEntriesRow{}
+	for rows.Next() {
+		var i DeleteQuarantineEntriesRow
+		if err := rows.Scan(&i.SubscriptionID, &i.EventID, &i.Status); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const deleteWebhookBacklog = `-- name: DeleteWebhookBacklog :exec
@@ -55,6 +79,27 @@ WHERE webhook_deliveries.id IN (SELECT value FROM json_each(?1)) AND webhook_del
 // Only rows that still have no target and no body: a repeat can have queued the message again since it was listed.
 func (q *Queries) DeleteWebhookDeliveriesByID(ctx context.Context, ids interface{}) (int64, error) {
 	result, err := q.db.ExecContext(ctx, deleteWebhookDeliveriesByID, ids)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const expireDroppedWebhookTarget = `-- name: ExpireDroppedWebhookTarget :execrows
+UPDATE webhook_delivery_targets SET state = 'expired', finished_at = ?1, next_attempt_at = NULL, detail = 'quarantine_limit'
+WHERE delivery_id = ?2 AND subscription_id = ?3
+`
+
+type ExpireDroppedWebhookTargetParams struct {
+	Now            sql.NullInt64
+	DeliveryID     string
+	SubscriptionID string
+}
+
+// The event of an open entry that a limit dropped was never delivered. Its target expires, so that a resend is handled
+// again and not taken for a repeat.
+func (q *Queries) ExpireDroppedWebhookTarget(ctx context.Context, arg ExpireDroppedWebhookTargetParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, expireDroppedWebhookTarget, arg.Now, arg.DeliveryID, arg.SubscriptionID)
 	if err != nil {
 		return 0, err
 	}
@@ -109,8 +154,9 @@ func (q *Queries) ListBodylessWebhookDeliveries(ctx context.Context, arg ListBod
 }
 
 const listEndedWebhookTargets = `-- name: ListEndedWebhookTargets :many
-SELECT delivery_id, subscription_id FROM webhook_delivery_targets
-WHERE delivery_id IN (SELECT value FROM json_each(?1)) AND state <> 'waiting'
+SELECT t.delivery_id, t.subscription_id FROM webhook_delivery_targets t
+WHERE t.delivery_id IN (SELECT value FROM json_each(?1))
+  AND NOT EXISTS (SELECT 1 FROM webhook_delivery_targets w WHERE w.delivery_id = t.delivery_id AND w.state = 'waiting')
 LIMIT ?2
 `
 
@@ -124,7 +170,8 @@ type ListEndedWebhookTargetsRow struct {
 	SubscriptionID string
 }
 
-// A message can have a target for every subscription, so its targets go first, in batches of their own.
+// A message can have a target for every subscription, so its targets go first, in batches of their own. A message queued
+// again since it was listed keeps all of them: they are what makes a further resend a repeat.
 func (q *Queries) ListEndedWebhookTargets(ctx context.Context, arg ListEndedWebhookTargetsParams) ([]ListEndedWebhookTargetsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listEndedWebhookTargets, arg.DeliveryIds, arg.Batch)
 	if err != nil {
@@ -184,7 +231,7 @@ func (q *Queries) ListOldWebhookDeliveries(ctx context.Context, arg ListOldWebho
 }
 
 const listOldWebhookQuarantine = `-- name: ListOldWebhookQuarantine :many
-SELECT q.id FROM event_quarantine q JOIN event_subscriptions s ON s.id = q.subscription_id
+SELECT q.id, CAST(length(q.payload) AS INTEGER) AS bytes FROM event_quarantine q JOIN event_subscriptions s ON s.id = q.subscription_id
   JOIN event_connections c ON c.id = s.connection_id
 WHERE c.kind = 'gitlab_webhook' AND q.created_at < ?1
 LIMIT ?2
@@ -195,19 +242,24 @@ type ListOldWebhookQuarantineParams struct {
 	Batch  int64
 }
 
-func (q *Queries) ListOldWebhookQuarantine(ctx context.Context, arg ListOldWebhookQuarantineParams) ([]string, error) {
+type ListOldWebhookQuarantineRow struct {
+	ID    string
+	Bytes int64
+}
+
+func (q *Queries) ListOldWebhookQuarantine(ctx context.Context, arg ListOldWebhookQuarantineParams) ([]ListOldWebhookQuarantineRow, error) {
 	rows, err := q.db.QueryContext(ctx, listOldWebhookQuarantine, arg.Cutoff, arg.Batch)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []string{}
+	items := []ListOldWebhookQuarantineRow{}
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var i ListOldWebhookQuarantineRow
+		if err := rows.Scan(&i.ID, &i.Bytes); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

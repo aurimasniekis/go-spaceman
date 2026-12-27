@@ -242,9 +242,10 @@ and how many spaces are still paused. Check each space and its node, then **resu
   was rotated after the backup needs a new enrollment token too.
 - Users, tokens and sessions created after the backup do not exist; revoked ones from after the backup are valid again.
   Review **Users** and **API tokens**.
-- [GitLab webhooks](/operators/gitlab#back-up-and-restore): grants revoked and secrets dropped after the backup are valid
-  again, so review the grants and rotate the secrets. Events accepted after the backup are lost; resend them from GitLab.
-  Webhook subscriptions are not reset: they have no stream to replay, and their waiting events are in the database.
+- [GitLab webhooks](/operators/gitlab#back-up-and-restore): every webhook source is disabled, and delivers nothing until an
+  installation administrator has reviewed and enabled it, because grants revoked and secrets dropped after the backup are
+  back. Events accepted after the backup are lost; resend them from GitLab. Webhook subscriptions are not reset: they have
+  no stream to replay, and their waiting events are in the database.
 - Memory that nodes synced after the backup is offered again by the nodes and fast-forwards central's history.
 
 ## Key recovery

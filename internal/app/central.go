@@ -537,7 +537,7 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 		return env, err
 	}
 	c.Attachments = attachments.New(st, attachments.NewStore(c.Artifacts, filepath.Join(artifactDir, "tmp")), c.Audit, attachments.Options{MaxBytes: cfg.HTTP.MaxUploadBytes,
-		QuotaBytes: cfg.Artifacts.SpaceQuotaBytes, Clock: o.Clock, QuotaFor: func(ctx context.Context, q *db.Queries, spaceID string) int64 {
+		QuotaBytes: cfg.Artifacts.SpaceQuotaBytes, Clock: o.Clock, Log: obs.Component(log, "attachments"), QuotaFor: func(ctx context.Context, q *db.Queries, spaceID string) int64 {
 			return c.Limits.Value(ctx, q, spaceID, limits.StorageQuota)
 		}})
 	c.Inbox = inbox.New(st, c.Audit, c.Changes, c.Attachments)

@@ -1,11 +1,46 @@
 package attachments
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
+
+// stuckSpool cannot remove a stale file.
+type stuckSpool struct {
+	*StoreBlobs
+	removed []string
+}
+
+func (b *stuckSpool) RemoveStaleSpool(time.Time) (int, error) {
+	return 0, errors.New("permission denied")
+}
+
+func (b *stuckSpool) List(context.Context) ([]string, error) {
+	return []string{strings.Repeat("a", 64)}, nil
+}
+
+func (b *stuckSpool) Remove(_ context.Context, sum string, _ time.Time) error {
+	b.removed = append(b.removed, sum)
+	return nil
+}
+
+// A spool file that cannot be removed does not keep unreferenced content from being collected.
+func TestGCGoesOnPastAStuckSpoolFile(t *testing.T) {
+	t.Parallel()
+	var blobs *stuckSpool
+	f := newFxWith(t, Options{}, func(dir string) Blobs {
+		blobs = &stuckSpool{StoreBlobs: NewLocal(dir)}
+		return blobs
+	})
+	if _, n, err := f.svc.GC(f.ctx); err != nil || n != 1 || len(blobs.removed) != 1 {
+		t.Fatalf("removed %d %v %v", n, blobs.removed, err)
+	}
+}
 
 // A stop of central while an upload is written leaves a spool file; garbage collection removes it once it is old.
 func TestRemoveStaleSpool(t *testing.T) {

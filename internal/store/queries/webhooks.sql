@@ -14,21 +14,22 @@ VALUES (sqlc.arg(id), sqlc.arg(name), 'gitlab_webhook', sqlc.arg(url), x'', '', 
 INSERT INTO webhook_sources (connection_id, hook_id, source_key, auth_mode, secret_enc, secret_set_at, allowed_projects_json, allowed_addresses_json)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?);
 
--- The reads of a source leave its sealed secrets out; only GetWebhookSourceSecrets returns them.
+-- The reads of a source leave its sealed secrets out; only GetWebhookSourceSecrets returns them. A webhook connection has no
+-- CA: its ca_pem holds why SpaceMan disabled it (empty: it did not).
 -- name: GetWebhookSource :one
 SELECT c.id, c.name, c.kind, c.url, c.enabled, c.space_id, c.version, c.created_at, c.created_by, c.updated_at, w.hook_id, w.source_key, w.auth_mode,
-  w.secret_set_at, w.previous_secret_until, w.allowed_projects_json, w.allowed_addresses_json, w.last_event_at
+  w.secret_set_at, w.previous_secret_until, w.allowed_projects_json, w.allowed_addresses_json, w.last_event_at, c.ca_pem AS disabled_reason
 FROM event_connections c JOIN webhook_sources w ON w.connection_id = c.id WHERE c.id = ?;
 
 -- name: ListWebhookSources :many
 SELECT c.id, c.name, c.kind, c.url, c.enabled, c.space_id, c.version, c.created_at, c.created_by, c.updated_at, w.hook_id, w.source_key, w.auth_mode,
-  w.secret_set_at, w.previous_secret_until, w.allowed_projects_json, w.allowed_addresses_json, w.last_event_at
+  w.secret_set_at, w.previous_secret_until, w.allowed_projects_json, w.allowed_addresses_json, w.last_event_at, c.ca_pem AS disabled_reason
 FROM event_connections c JOIN webhook_sources w ON w.connection_id = c.id ORDER BY c.name;
 
 -- The sources a space owns, not the installation's that it has a grant for.
 -- name: ListWebhookSourcesOfSpace :many
 SELECT c.id, c.name, c.kind, c.url, c.enabled, c.space_id, c.version, c.created_at, c.created_by, c.updated_at, w.hook_id, w.source_key, w.auth_mode,
-  w.secret_set_at, w.previous_secret_until, w.allowed_projects_json, w.allowed_addresses_json, w.last_event_at
+  w.secret_set_at, w.previous_secret_until, w.allowed_projects_json, w.allowed_addresses_json, w.last_event_at, c.ca_pem AS disabled_reason
 FROM event_connections c JOIN webhook_sources w ON w.connection_id = c.id WHERE c.space_id = ? ORDER BY c.name;
 
 -- name: GetWebhookSourceSecrets :one
@@ -36,7 +37,8 @@ SELECT auth_mode, secret_enc, previous_secret_enc, previous_secret_until FROM we
 
 -- Every change of a source goes through this version check first, in the same transaction as the change of its details.
 -- name: UpdateWebhookConnection :execrows
-UPDATE event_connections SET name = sqlc.arg(name), url = sqlc.arg(url), enabled = sqlc.arg(enabled), version = version + 1, updated_at = sqlc.arg(now)
+UPDATE event_connections SET name = sqlc.arg(name), url = sqlc.arg(url), enabled = sqlc.arg(enabled), ca_pem = sqlc.arg(disabled_reason),
+  version = version + 1, updated_at = sqlc.arg(now)
 WHERE id = sqlc.arg(id) AND version = sqlc.arg(version) AND kind = 'gitlab_webhook';
 
 -- name: UpdateWebhookSourceLists :execrows
@@ -271,10 +273,12 @@ SELECT d.id, d.subject, d.event, d.action, d.received_at, d.body, t.attempts
 FROM webhook_delivery_targets t JOIN webhook_deliveries d ON d.id = t.delivery_id
 WHERE t.delivery_id = ? AND t.subscription_id = ? AND t.state = 'waiting';
 
--- Also one that expired while it was being handled: it was delivered, so a repeat must not queue it again.
+-- Also one that expired while it was being handled: it was delivered, so a repeat must not queue it again. Not one whose
+-- quarantine entry a limit has dropped meanwhile: nothing was made of it.
 -- name: FinishWebhookTarget :execrows
 UPDATE webhook_delivery_targets SET state = 'done', finished_at = sqlc.arg(now), next_attempt_at = NULL, detail = ''
-WHERE delivery_id = sqlc.arg(delivery_id) AND subscription_id = sqlc.arg(subscription_id) AND state <> 'done';
+WHERE delivery_id = sqlc.arg(delivery_id) AND subscription_id = sqlc.arg(subscription_id) AND state <> 'done'
+  AND detail <> 'quarantine_limit';
 
 -- name: RetryWebhookTarget :execrows
 UPDATE webhook_delivery_targets SET attempts = attempts + 1, next_attempt_at = sqlc.arg(next_attempt_at)

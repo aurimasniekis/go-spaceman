@@ -61,9 +61,11 @@ type WebhookSource struct {
 	// HookID is the unguessable part of the endpoint's path; empty in what a space reads.
 	HookID string `json:"hook_id,omitempty"`
 	// SourceKey is the source's part of an event's subject; it stays when the source is renamed.
-	SourceKey           string     `json:"source_key"`
-	AuthMode            string     `json:"auth_mode" enum:"signing,secret_token"`
-	Enabled             bool       `json:"enabled"`
+	SourceKey string `json:"source_key"`
+	AuthMode  string `json:"auth_mode" enum:"signing,secret_token"`
+	Enabled   bool   `json:"enabled"`
+	// DisabledReason says why SpaceMan itself disabled the source; empty when it did not. Enabling the source clears it.
+	DisabledReason      string     `json:"disabled_reason,omitempty"`
 	AllowedProjects     []string   `json:"allowed_projects"`
 	AllowedAddresses    []string   `json:"allowed_addresses"`
 	SecretSetAt         time.Time  `json:"secret_set_at"`
@@ -118,7 +120,8 @@ func webhookAAD(id string) []byte { return []byte("webhook_source:" + id) }
 
 func webhookSourceFromRow(r db.GetWebhookSourceRow) (*WebhookSource, error) {
 	s := &WebhookSource{ID: r.ID, Name: r.Name, SpaceID: r.SpaceID.String, GitLabURL: r.Url, HookID: r.HookID, SourceKey: r.SourceKey,
-		AuthMode: r.AuthMode, Enabled: r.Enabled == 1, SecretSetAt: fromMicros(r.SecretSetAt), Version: r.Version,
+		AuthMode: r.AuthMode, Enabled: r.Enabled == 1, DisabledReason: r.DisabledReason,
+		SecretSetAt: fromMicros(r.SecretSetAt), Version: r.Version,
 		CreatedAt: fromMicros(r.CreatedAt), UpdatedAt: fromMicros(r.UpdatedAt)}
 	if err := json.Unmarshal([]byte(r.AllowedProjectsJson), &s.AllowedProjects); err != nil {
 		return nil, err
@@ -423,7 +426,8 @@ func (svc *Service) changeWebhookSource(ctx context.Context, txName, id string, 
 		if cur.Version != version {
 			return errWebhookVersion(version)
 		}
-		conn := db.UpdateWebhookConnectionParams{Name: cur.Name, Url: cur.Url, Enabled: cur.Enabled, Now: tx.NowMicros(), ID: id, Version: version}
+		conn := db.UpdateWebhookConnectionParams{Name: cur.Name, Url: cur.Url, Enabled: cur.Enabled, DisabledReason: cur.DisabledReason,
+			Now: tx.NowMicros(), ID: id, Version: version}
 		apply, err := change(cur, &conn)
 		if err != nil {
 			return err
@@ -459,6 +463,9 @@ func (svc *Service) UpdateWebhookSource(ctx context.Context, actor audit.Actor, 
 	err := svc.changeWebhookSource(ctx, "events.webhook_update", id, version,
 		func(_ db.GetWebhookSourceRow, conn *db.UpdateWebhookConnectionParams) (func(*store.Tx) error, error) {
 			conn.Name, conn.Url, conn.Enabled = in.Name, in.GitLabURL, b2i(in.Enabled)
+			if in.Enabled {
+				conn.DisabledReason = "" // the administrator has reviewed it
+			}
 			return func(tx *store.Tx) error {
 				if _, err := tx.Q.UpdateWebhookSourceLists(ctx, db.UpdateWebhookSourceListsParams{ConnectionID: id,
 					AllowedProjectsJson: mustJSON(projects), AllowedAddressesJson: mustJSON(addresses)}); err != nil {

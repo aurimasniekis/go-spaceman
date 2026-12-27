@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"log/slog"
 	"path"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/clock"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
+	"github.com/aurimasniekis/go-spaceman/internal/obs"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 )
@@ -50,6 +52,7 @@ type Options struct {
 	// non-positive result uses QuotaBytes.
 	QuotaFor func(ctx context.Context, q *db.Queries, spaceID string) int64
 	Clock    clock.Clock
+	Log      *slog.Logger // nil: the default logger
 }
 
 // Service manages attachments.
@@ -70,6 +73,9 @@ func New(s *store.Store, blobs Blobs, aw *audit.Writer, o Options) *Service {
 	}
 	if o.Clock == nil {
 		o.Clock = clock.System{}
+	}
+	if o.Log == nil {
+		o.Log = slog.Default()
 	}
 	return &Service{s: s, blobs: blobs, audit: aw, o: o}
 }
@@ -268,8 +274,9 @@ func (svc *Service) GC(ctx context.Context) (removedRows int64, removedBlobs int
 	}
 	if spool, ok := svc.blobs.(interface{ RemoveStaleSpool(time.Time) (int, error) }); ok {
 		// The spool's file times are the system's, like the content's below.
+		// A file that cannot be removed must not keep the content below from being collected.
 		if _, err := spool.RemoveStaleSpool(time.Now().Add(-staleSpoolAge)); err != nil {
-			return removedRows, 0, err
+			svc.o.Log.Warn("remove stale upload files", obs.Err(err))
 		}
 	}
 	sums, err := svc.blobs.List(ctx)

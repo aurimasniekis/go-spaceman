@@ -1120,11 +1120,18 @@ func (q *Queries) PublishTemplateVersion(ctx context.Context, arg PublishTemplat
 }
 
 const purgeEventDeliveries = `-- name: PurgeEventDeliveries :execrows
-DELETE FROM event_deliveries WHERE at < ?
+DELETE FROM event_deliveries WHERE event_deliveries.id IN (
+  SELECT d.id FROM event_deliveries d WHERE d.at < ?1 ORDER BY d.at LIMIT ?2)
 `
 
-func (q *Queries) PurgeEventDeliveries(ctx context.Context, at int64) (int64, error) {
-	result, err := q.db.ExecContext(ctx, purgeEventDeliveries, at)
+type PurgeEventDeliveriesParams struct {
+	Cutoff int64
+	Batch  int64
+}
+
+// At most batch of them, the oldest first: a delete of everything overdue would hold the only writer too long.
+func (q *Queries) PurgeEventDeliveries(ctx context.Context, arg PurgeEventDeliveriesParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, purgeEventDeliveries, arg.Cutoff, arg.Batch)
 	if err != nil {
 		return 0, err
 	}

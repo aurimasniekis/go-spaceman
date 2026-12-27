@@ -23,7 +23,8 @@ For the prefix `/webhooks/gitlab/`, and nothing else, the proxy in front of cent
 3. Pass the body unchanged, up to at least 4 MiB, and the `Content-Type`, `webhook-*`, `Idempotency-Key` and
    `X-Gitlab-*` headers.
 4. Set `X-Forwarded-For`, and be listed in `http.trusted_proxies`. Without this, every request seems to come from the
-   proxy, so the address list and the per-address limit do not work.
+   proxy, so the address list and the per-address limit do not work. List only the proxy there, not the network GitLab is
+   in: what a trusted address says about the client is believed.
 5. Log no request headers or bodies there: `X-Gitlab-Token` is the secret itself.
 
 An nginx example (keep your existing sign-in on every other location):
@@ -88,18 +89,28 @@ otherwise.
 
 ## Rotate a secret
 
+`--secret-file` names a file SpaceMan writes the new secret to. It must not exist yet: rotation happens first, so a secret
+that cannot be written is lost and you have to rotate again. Use a new name each time.
+
 ```bash
-spaceman event webhook rotate ecn_01... --secret-file acme.token          # the old secret stays valid for 24 hours
-spaceman event webhook rotate ecn_01... --overlap-seconds 0 --secret-file acme.token   # after a leak: at once
+# the old secret stays valid for 24 hours
+spaceman event webhook rotate ecn_01... --secret-file acme-2.token
+# after a leak: the old secret ends at once
+spaceman event webhook rotate ecn_01... --overlap-seconds 0 --secret-file acme-3.token
 ```
 
 Set the new secret on the GitLab webhook within the overlap (at most 7 days); `drop-previous-secret` ends it early. With a
-token generated in GitLab's UI: save the webhook with the new token, then run `rotate` with `--signing-token-file`. Requests
-in between are refused and can be resent.
+token generated in GitLab's UI: save the webhook with the new token, then run `rotate` with `--signing-token-file` (which
+cannot be given together with `--secret-file`: a token you give is not returned). Requests in between are refused and can
+be resent.
 
-**Changing the mode** (`spaceman event webhook auth-mode`) has no overlap. To move from the secret token to signing without
-loss, add the signing token to the GitLab webhook first (GitLab then sends both), change the source's mode with that
-token, and remove the secret token in GitLab.
+**Changing the mode** has no overlap. To move from the secret token to signing without loss, add the signing token to the
+GitLab webhook first (GitLab then sends both), change the source's mode with that token, and remove the secret token in
+GitLab:
+
+```bash
+spaceman event webhook auth-mode ecn_01... --auth-mode signing --signing-token-file gitlab.token
+```
 
 ## Resend a lost event
 
@@ -125,19 +136,46 @@ sends no webhook at all.
 
 Cleanup runs at central's start and hourly. The limits are fixed.
 
+An **open** quarantine entry dropped over a limit was never delivered. Its event counts as expired (reason
+`quarantine_limit`, also logged): fix what the subscription cannot use, then resend it from GitLab.
+
 ## Back up and restore
 
-Sources, their sealed secrets, grants and waiting events are in [backups](/operators/backup). After a restore:
+Sources, their sealed secrets, grants and waiting events are in [backups](/operators/backup). A restore brings them back as
+they were when the backup was made, so it **disables every webhook source**, with the reason `restored from a backup`
+(`disabled_reason` in `spaceman event webhook get`). Until an installation administrator enables a source, nothing of it is
+delivered: not the waiting events, whatever a subscription's `while_paused` says, not a reprocessed quarantine entry, and
+new requests are refused.
 
-- **Review every grant** and **rotate every secret**: the restore brings back grants revoked and secrets dropped since the
-  backup.
-- Events accepted after the backup are lost, although GitLab saw a success. Resend them from GitLab's recent events.
-- Waiting events stay and are delivered once their space is resumed. They still expire 7 days after they arrived.
+Before you enable a source, review what may have come back since the backup:
+
+- **grants** that were revoked;
+- **address and project lists** that were narrowed, and the authentication **mode**;
+- **sources** that were deleted or disabled;
+- **secrets** that were replaced or dropped, a leaked one among them.
+
+Then:
+
+1. Correct the grants and lists, and delete what should not exist.
+2. Rotate with no overlap (the default would keep the restored secret valid for 24 more hours), and set the new secret on
+   the GitLab webhook:
+
+   ```bash
+   spaceman event webhook rotate ecn_01... --overlap-seconds 0 --secret-file acme-restored.token
+   ```
+
+3. Enable the source: `spaceman event webhook enable ecn_01...`. What waited is delivered from then on, also to spaces that
+   are still paused, as their subscriptions' `while_paused` says.
+4. **Check the webhook in GitLab.** GitLab may have switched it off after the refusals: use **Test**, and enable it there
+   again if needed.
+
+Events accepted after the backup are lost, although GitLab saw a success: resend them from GitLab's recent events. Waiting
+events still expire 7 days after they arrived, also while their source is disabled.
 
 ## Monitor
 
 See [Observability](/operators/observability#webhook-sources). Alert on `spaceman_webhook_events_expired_total` (events
-lost to a budget), `spaceman_webhook_silent_sources` (a source that used to send has been quiet for a week) and on
+lost to a budget or the quarantine's limits), `spaceman_webhook_silent_sources` (a source that used to send has been quiet for a week) and on
 refusals without accepted requests in `spaceman_webhook_requests_total` (a source that fails).
 
 ## Troubleshooting
@@ -147,7 +185,8 @@ refusals without accepted requests in `spaceman_webhook_requests_total` (a sourc
 | Symptom | Likely cause |
 |---|---|
 | GitLab shows success, SpaceMan has nothing | A sign-in page or redirect in front of the path. Run the check above. |
-| GitLab shows 404, `requests` is empty | A wrong hook ID, or the source is disabled or its space archived. |
+| GitLab shows 404, `requests` is empty | A wrong hook ID. |
+| `inactive` | The source is disabled (after a restore, see above) or its space archived. |
 | `bad_credentials` | The wrong token, or a rotation without updating GitLab. |
 | `bad_timestamp` | The clock of GitLab or central is more than 5 minutes off. |
 | `bad_address` | GitLab sends from an address outside the list, or the proxy is not in `http.trusted_proxies`. |

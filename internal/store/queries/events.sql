@@ -114,8 +114,10 @@ SELECT * FROM subscription_replays WHERE subscription_id = ? ORDER BY requested_
 -- name: ListEventDeliveries :many
 SELECT * FROM event_deliveries WHERE subscription_id = ? ORDER BY id DESC LIMIT ?;
 
+-- At most batch of them, the oldest first: a delete of everything overdue would hold the only writer too long.
 -- name: PurgeEventDeliveries :execrows
-DELETE FROM event_deliveries WHERE at < ?;
+DELETE FROM event_deliveries WHERE event_deliveries.id IN (
+  SELECT d.id FROM event_deliveries d WHERE d.at < sqlc.arg(cutoff) ORDER BY d.at LIMIT sqlc.arg(batch));
 
 -- name: InsertQuarantine :execrows
 INSERT INTO event_quarantine (id, subscription_id, event_id, subject, type, source, event_time, content_type, payload, error, created_at, depth)

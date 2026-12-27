@@ -10415,7 +10415,7 @@
     `event_subscriptions` (a plain added column). The waits one (decision 13) rebuilds `event_waits`, whose `CHECK` lists
     today's five kinds, and `event_facts`, whose primary key gains the source, and adds the source to
     `event_wait_coverage`. Backups carry sources, sealed secrets and waiting events; space export carries neither secrets
-    nor hook ids.
+    nor hook ids. A restore disables every source until an installation administrator enables it (GL-T9).
 11. **Public path.** The proxy in front of central lets `POST /webhooks/gitlab/`, and nothing else, through without sign-in
     or redirect, serves it over TLS only, passes the body and the `Content-Type`, `webhook-*`, `Idempotency-Key` and
     `X-Gitlab-*` headers unchanged, sets `X-Forwarded-For` (and is in `http.trusted_proxies`) and logs no headers or bodies
@@ -10633,6 +10633,16 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
     Attachment spool files unwritten for a day are removed by the attachment garbage collection. Waiting events of idle
     subscriptions already expire in the manager's rounds (GL-T5). The administrators' attention notice for a source that
     fails, is silent or loses events is a follow-up after GL-T6; until then the metrics show it.
+  - **Restore disables webhook sources** (2026-12-27, **security-relevant change**). A restore brings back grants revoked,
+    secrets dropped, lists and modes changed and sources disabled or deleted since the backup, and a restored subscription
+    with `while_paused` `defer` or `wake` takes events in a paused space. So the restore disables every webhook source with the
+    reason `restored from a backup` (`disabled_reason`), and nothing restored is delivered before an installation
+    administrator has reviewed and enabled it: no waiting event, no new request, no reprocessed quarantine entry. Enabling
+    clears the reason. No migration: for a webhook connection the otherwise unused `event_connections.ca_pem` holds the
+    reason. Rejected: only documenting the review, which would deliver under a revoked grant before anyone could act.
+  - **Quarantine limits lose nothing silently.** An open entry dropped over a limit expires its target in the same
+    transaction (detail `quarantine_limit`), so a resend is handled again; it is counted in
+    `spaceman_webhook_events_expired_total` and logged.
 - **GL-T10 (real check).** Also record what GitLab's UI does with a signing token (decision 5), and which deliveries it
   logs.
 - **GL-T11 (waits).** `internal/eventwaits`, `internal/agenttools`; the migration and keys of decisions 10 and 13.

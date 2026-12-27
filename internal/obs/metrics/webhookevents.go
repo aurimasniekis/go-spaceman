@@ -24,6 +24,7 @@ const (
 	WebhookExpiredSubscription WebhookExpiry = "subscription_budget"
 	WebhookExpiredSpace        WebhookExpiry = "space_budget"
 	WebhookExpiredSource       WebhookExpiry = "source_budget"
+	WebhookExpiredQuarantine   WebhookExpiry = "quarantine_limit" // an open quarantine entry dropped over a limit
 )
 
 // WebhookCleaned is what housekeeping deleted.
@@ -49,7 +50,8 @@ const (
 
 var (
 	enumWebhookOutcome = newEnum(WebhookDelivered, WebhookQuarantined, WebhookDropped, WebhookRetried)
-	enumWebhookExpiry  = newEnum(WebhookExpiredAge, WebhookExpiredSubscription, WebhookExpiredSpace, WebhookExpiredSource)
+	enumWebhookExpiry  = newEnum(WebhookExpiredAge, WebhookExpiredSubscription, WebhookExpiredSpace, WebhookExpiredSource,
+		WebhookExpiredQuarantine)
 	enumWebhookCleaned = newEnum(WebhookCleanedBodies, WebhookCleanedRows, WebhookCleanedOverLimit, WebhookCleanedQuarantine,
 		WebhookCleanedSecrets)
 	enumWebhookTotal = newEnum(WebhookTotalBacklog, WebhookTotalStoredBytes)
@@ -63,7 +65,7 @@ type webhookEventMetrics struct {
 func newWebhookEventMetrics(f factory) webhookEventMetrics {
 	return webhookEventMetrics{
 		outcomes: f.counterVec("webhook_deliveries_total", "Stored webhook events handled for a subscription, by outcome.", "outcome"),
-		expired:  f.counterVec("webhook_events_expired_total", "Waiting webhook events given up before delivery, by reason.", "reason"),
+		expired:  f.counterVec("webhook_events_expired_total", "Webhook events given up before delivery, by reason.", "reason"),
 		cleaned:  f.counterVec("webhook_cleanup_total", "What housekeeping deleted of the webhook intake, by kind.", "kind"),
 		repairs:  f.counterVec("webhook_total_repairs_total", "Running totals of the webhook intake found wrong and repaired.", "total"),
 		waiting:  f.gauge("webhook_events_waiting", "Webhook events waiting to be delivered, counted once per subscription."),

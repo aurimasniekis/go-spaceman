@@ -210,6 +210,7 @@ func (q *Queries) ExpireWebhookTarget(ctx context.Context, arg ExpireWebhookTarg
 const finishWebhookTarget = `-- name: FinishWebhookTarget :execrows
 UPDATE webhook_delivery_targets SET state = 'done', finished_at = ?1, next_attempt_at = NULL, detail = ''
 WHERE delivery_id = ?2 AND subscription_id = ?3 AND state <> 'done'
+  AND detail <> 'quarantine_limit'
 `
 
 type FinishWebhookTargetParams struct {
@@ -218,7 +219,8 @@ type FinishWebhookTargetParams struct {
 	SubscriptionID string
 }
 
-// Also one that expired while it was being handled: it was delivered, so a repeat must not queue it again.
+// Also one that expired while it was being handled: it was delivered, so a repeat must not queue it again. Not one whose
+// quarantine entry a limit has dropped meanwhile: nothing was made of it.
 func (q *Queries) FinishWebhookTarget(ctx context.Context, arg FinishWebhookTargetParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, finishWebhookTarget, arg.Now, arg.DeliveryID, arg.SubscriptionID)
 	if err != nil {
@@ -451,7 +453,7 @@ func (q *Queries) GetWebhookEndpoint(ctx context.Context, hookID string) (GetWeb
 
 const getWebhookSource = `-- name: GetWebhookSource :one
 SELECT c.id, c.name, c.kind, c.url, c.enabled, c.space_id, c.version, c.created_at, c.created_by, c.updated_at, w.hook_id, w.source_key, w.auth_mode,
-  w.secret_set_at, w.previous_secret_until, w.allowed_projects_json, w.allowed_addresses_json, w.last_event_at
+  w.secret_set_at, w.previous_secret_until, w.allowed_projects_json, w.allowed_addresses_json, w.last_event_at, c.ca_pem AS disabled_reason
 FROM event_connections c JOIN webhook_sources w ON w.connection_id = c.id WHERE c.id = ?
 `
 
@@ -474,9 +476,11 @@ type GetWebhookSourceRow struct {
 	AllowedProjectsJson  string
 	AllowedAddressesJson string
 	LastEventAt          sql.NullInt64
+	DisabledReason       string
 }
 
-// The reads of a source leave its sealed secrets out; only GetWebhookSourceSecrets returns them.
+// The reads of a source leave its sealed secrets out; only GetWebhookSourceSecrets returns them. A webhook connection has no
+// CA: its ca_pem holds why SpaceMan disabled it (empty: it did not).
 func (q *Queries) GetWebhookSource(ctx context.Context, id string) (GetWebhookSourceRow, error) {
 	row := q.db.QueryRowContext(ctx, getWebhookSource, id)
 	var i GetWebhookSourceRow
@@ -499,6 +503,7 @@ func (q *Queries) GetWebhookSource(ctx context.Context, id string) (GetWebhookSo
 		&i.AllowedProjectsJson,
 		&i.AllowedAddressesJson,
 		&i.LastEventAt,
+		&i.DisabledReason,
 	)
 	return i, err
 }
@@ -1114,7 +1119,7 @@ func (q *Queries) ListWebhookGrantsOfSpace(ctx context.Context, arg ListWebhookG
 
 const listWebhookSources = `-- name: ListWebhookSources :many
 SELECT c.id, c.name, c.kind, c.url, c.enabled, c.space_id, c.version, c.created_at, c.created_by, c.updated_at, w.hook_id, w.source_key, w.auth_mode,
-  w.secret_set_at, w.previous_secret_until, w.allowed_projects_json, w.allowed_addresses_json, w.last_event_at
+  w.secret_set_at, w.previous_secret_until, w.allowed_projects_json, w.allowed_addresses_json, w.last_event_at, c.ca_pem AS disabled_reason
 FROM event_connections c JOIN webhook_sources w ON w.connection_id = c.id ORDER BY c.name
 `
 
@@ -1137,6 +1142,7 @@ type ListWebhookSourcesRow struct {
 	AllowedProjectsJson  string
 	AllowedAddressesJson string
 	LastEventAt          sql.NullInt64
+	DisabledReason       string
 }
 
 func (q *Queries) ListWebhookSources(ctx context.Context) ([]ListWebhookSourcesRow, error) {
@@ -1167,6 +1173,7 @@ func (q *Queries) ListWebhookSources(ctx context.Context) ([]ListWebhookSourcesR
 			&i.AllowedProjectsJson,
 			&i.AllowedAddressesJson,
 			&i.LastEventAt,
+			&i.DisabledReason,
 		); err != nil {
 			return nil, err
 		}
@@ -1183,7 +1190,7 @@ func (q *Queries) ListWebhookSources(ctx context.Context) ([]ListWebhookSourcesR
 
 const listWebhookSourcesOfSpace = `-- name: ListWebhookSourcesOfSpace :many
 SELECT c.id, c.name, c.kind, c.url, c.enabled, c.space_id, c.version, c.created_at, c.created_by, c.updated_at, w.hook_id, w.source_key, w.auth_mode,
-  w.secret_set_at, w.previous_secret_until, w.allowed_projects_json, w.allowed_addresses_json, w.last_event_at
+  w.secret_set_at, w.previous_secret_until, w.allowed_projects_json, w.allowed_addresses_json, w.last_event_at, c.ca_pem AS disabled_reason
 FROM event_connections c JOIN webhook_sources w ON w.connection_id = c.id WHERE c.space_id = ? ORDER BY c.name
 `
 
@@ -1206,6 +1213,7 @@ type ListWebhookSourcesOfSpaceRow struct {
 	AllowedProjectsJson  string
 	AllowedAddressesJson string
 	LastEventAt          sql.NullInt64
+	DisabledReason       string
 }
 
 // The sources a space owns, not the installation's that it has a grant for.
@@ -1237,6 +1245,7 @@ func (q *Queries) ListWebhookSourcesOfSpace(ctx context.Context, spaceID sql.Nul
 			&i.AllowedProjectsJson,
 			&i.AllowedAddressesJson,
 			&i.LastEventAt,
+			&i.DisabledReason,
 		); err != nil {
 			return nil, err
 		}
@@ -1584,17 +1593,19 @@ func (q *Queries) TouchWebhookSource(ctx context.Context, arg TouchWebhookSource
 }
 
 const updateWebhookConnection = `-- name: UpdateWebhookConnection :execrows
-UPDATE event_connections SET name = ?1, url = ?2, enabled = ?3, version = version + 1, updated_at = ?4
-WHERE id = ?5 AND version = ?6 AND kind = 'gitlab_webhook'
+UPDATE event_connections SET name = ?1, url = ?2, enabled = ?3, ca_pem = ?4,
+  version = version + 1, updated_at = ?5
+WHERE id = ?6 AND version = ?7 AND kind = 'gitlab_webhook'
 `
 
 type UpdateWebhookConnectionParams struct {
-	Name    string
-	Url     string
-	Enabled int64
-	Now     int64
-	ID      string
-	Version int64
+	Name           string
+	Url            string
+	Enabled        int64
+	DisabledReason string
+	Now            int64
+	ID             string
+	Version        int64
 }
 
 // Every change of a source goes through this version check first, in the same transaction as the change of its details.
@@ -1603,6 +1614,7 @@ func (q *Queries) UpdateWebhookConnection(ctx context.Context, arg UpdateWebhook
 		arg.Name,
 		arg.Url,
 		arg.Enabled,
+		arg.DisabledReason,
 		arg.Now,
 		arg.ID,
 		arg.Version,

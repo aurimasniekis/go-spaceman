@@ -60,13 +60,16 @@ type RestoreState struct {
 	AcknowledgedBy string     `json:"acknowledged_by,omitempty"`
 }
 
+// RestoredSourceReason is why a webhook source is disabled after a restore.
+const RestoredSourceReason = "restored from a backup"
+
 // ApplyPendingRestore applies the post-restore rules once, on the first start after Restore (SM-STORE-006), in one
 // write transaction: every active space is paused (hold); every space's lease is revoked and its generation advanced by
 // LeaseGenerationStep, so the next grant fences everything issued before; runs that were active are marked unknown
 // with desired state stopped; unacknowledged node commands are cancelled and run credentials revoked; every event
-// subscription gets a new cursor that replays from its oldest stored delivery (never skipping an event, ingestion
-// deduplicates); approvals that were approved with uses left are revoked (their use after the backup is unknown),
-// while pending approvals and open human actions are kept; backup runs in progress are marked interrupted. The state is
+// subscription but a webhook source's gets a new cursor that replays from its oldest stored delivery (never skipping an
+// event, ingestion deduplicates); every webhook source is disabled; approvals that were approved with uses left are
+// revoked (their use after the backup is unknown), while pending approvals and open human actions are kept; backup runs in progress are marked interrupted. The state is
 // recorded under SettingRestored and audited. It returns nil when no restore is pending.
 func ApplyPendingRestore(ctx context.Context, st *store.Store, aw *audit.Writer, ch *changefeed.Recorder) (*RestoreState, error) {
 	pend, err := st.R().GetSetting(ctx, SettingRestorePending)
@@ -98,7 +101,7 @@ func ApplyPendingRestore(ctx context.Context, st *store.Store, aw *audit.Writer,
 		if rs.PausedSpaces, err = activeSpaces(ctx, tx); err != nil {
 			return err
 		}
-		var ignored int64
+		var ignored, webhooksDisabled int64
 		// Each statement's affected rows go to its counter, in order, within the one transaction.
 		for _, st := range []struct {
 			n    *int64
@@ -126,6 +129,11 @@ func ApplyPendingRestore(ctx context.Context, st *store.Store, aw *audit.Writer,
 					THEN created_at ELSE NULL END,
 				replay = 0, cursor_generation = cursor_generation + 1, version = version + 1, updated_at = ?
 				WHERE connection_id NOT IN (SELECT id FROM event_connections WHERE kind = 'gitlab_webhook')`, []any{now}},
+			// A restore brings back grants revoked, secrets dropped and lists changed since the backup, so no webhook source
+			// takes or delivers anything until an installation administrator has reviewed and enabled it (ADR-0129). For a
+			// webhook source ca_pem, which only Pulse uses otherwise, holds why it is disabled.
+			{&webhooksDisabled, `UPDATE event_connections SET enabled = 0, ca_pem = ?, version = version + 1, updated_at = ?
+				WHERE kind = 'gitlab_webhook'`, []any{RestoredSourceReason, now}},
 			{&rs.ApprovalsRevoked, `UPDATE approvals SET state = 'revoked', state_reason = ?, updated_at = ? WHERE state = 'approved' AND uses_left > 0`,
 				[]any{"restored from a backup: uses after the backup are unknown; request the approval again", now}},
 			{&ignored, `UPDATE backups SET state = CASE WHEN id = ? THEN 'succeeded' ELSE 'interrupted' END, finished_at = coalesce(finished_at, ?),
@@ -161,7 +169,8 @@ func ApplyPendingRestore(ctx context.Context, st *store.Store, aw *audit.Writer,
 			Details: map[string]any{"backup_created_at": p.BackupCreatedAt.Format(time.RFC3339), "restored_at": p.RestoredAt.Format(time.RFC3339),
 				"spaces_paused": len(rs.PausedSpaces), "leases_renewed": rs.LeasesRenewed, "generation_step": LeaseGenerationStep,
 				"runs_unknown": rs.RunsUnknown, "commands_cancelled": rs.CommandsCancelled, "run_credentials_revoked": rs.RunCredentialsRevoked,
-				"subscriptions_reset": rs.SubscriptionsReset, "approvals_revoked": rs.ApprovalsRevoked, "pending_approvals": rs.PendingApprovals,
+				"subscriptions_reset":      rs.SubscriptionsReset,
+				"webhook_sources_disabled": webhooksDisabled, "approvals_revoked": rs.ApprovalsRevoked, "pending_approvals": rs.PendingApprovals,
 				"open_human_actions": rs.OpenHumanActions, "outbox_pending": rs.OutboxPending}})
 		return err
 	})

@@ -33,10 +33,12 @@ WHERE d.connection_id = sqlc.arg(connection_id) AND d.body_bytes = 0
   AND NOT EXISTS (SELECT 1 FROM webhook_delivery_targets t WHERE t.delivery_id = d.id AND t.state = 'waiting')
 ORDER BY d.received_at LIMIT sqlc.arg(batch);
 
--- A message can have a target for every subscription, so its targets go first, in batches of their own.
+-- A message can have a target for every subscription, so its targets go first, in batches of their own. A message queued
+-- again since it was listed keeps all of them: they are what makes a further resend a repeat.
 -- name: ListEndedWebhookTargets :many
-SELECT delivery_id, subscription_id FROM webhook_delivery_targets
-WHERE delivery_id IN (SELECT value FROM json_each(sqlc.arg(delivery_ids))) AND state <> 'waiting'
+SELECT t.delivery_id, t.subscription_id FROM webhook_delivery_targets t
+WHERE t.delivery_id IN (SELECT value FROM json_each(sqlc.arg(delivery_ids)))
+  AND NOT EXISTS (SELECT 1 FROM webhook_delivery_targets w WHERE w.delivery_id = t.delivery_id AND w.state = 'waiting')
 LIMIT sqlc.arg(batch);
 
 -- Only rows that still have no target and no body: a repeat can have queued the message again since it was listed.
@@ -60,13 +62,21 @@ SELECT DISTINCT s.space_id FROM event_quarantine q JOIN event_subscriptions s ON
 WHERE c.kind = 'gitlab_webhook';
 
 -- name: ListOldWebhookQuarantine :many
-SELECT q.id FROM event_quarantine q JOIN event_subscriptions s ON s.id = q.subscription_id
+SELECT q.id, CAST(length(q.payload) AS INTEGER) AS bytes FROM event_quarantine q JOIN event_subscriptions s ON s.id = q.subscription_id
   JOIN event_connections c ON c.id = s.connection_id
 WHERE c.kind = 'gitlab_webhook' AND q.created_at < sqlc.arg(cutoff)
 LIMIT sqlc.arg(batch);
 
--- name: DeleteQuarantineEntries :execrows
-DELETE FROM event_quarantine WHERE event_quarantine.id IN (SELECT value FROM json_each(sqlc.arg(ids)));
+-- What the status was when it went, not when it was listed, says whether an event is lost.
+-- name: DeleteQuarantineEntries :many
+DELETE FROM event_quarantine WHERE event_quarantine.id IN (SELECT value FROM json_each(sqlc.arg(ids)))
+RETURNING subscription_id, event_id, status;
+
+-- The event of an open entry that a limit dropped was never delivered. Its target expires, so that a resend is handled
+-- again and not taken for a repeat.
+-- name: ExpireDroppedWebhookTarget :execrows
+UPDATE webhook_delivery_targets SET state = 'expired', finished_at = sqlc.arg(now), next_attempt_at = NULL, detail = 'quarantine_limit'
+WHERE delivery_id = sqlc.arg(delivery_id) AND subscription_id = sqlc.arg(subscription_id);
 
 -- Repairs of a running total that CheckWebhookTotals found wrong. Only these write the totals besides the triggers.
 -- name: DeleteWebhookBacklog :exec
