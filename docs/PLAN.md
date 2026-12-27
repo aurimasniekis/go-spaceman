@@ -280,6 +280,16 @@ missing fails closed:
 | INQ-12 | Retention, export, user documentation | SM-INQ-020 | todo |
 | INQ-13 | Terraform provider: inquiry settings (optional) | SM-INQ-001 | todo |
 
+### FS — Fair sharing of a node's worker slots (operator decision 2026-12-27; ADR-0131, Proposed)
+Two pull requests, one after the other, and no code before ADR-0131 is approved. FS-1 works alone: without FS-2 no reservation
+can be made. Both go into the same release if possible, so that people can see why a launch waits.
+
+| WP | Scope | Requirements | Tier | Status |
+|---|---|---|---|---|
+| FS-0 | ADR-0131, SM-LIMIT-004…011, TRACEABILITY rows | SM-LIMIT-004…011 (design) | hard | in review |
+| FS-1 | Central: the migration; the order, holds, moves and the arithmetic of reservations as a pure function; `Admit` and `LaunchRun` with the refusal that commits; the `node_slots` job; messages, refusal text and tool description; parked runs (`node_full`, with its text in the web UI); the watchdog's free slots; restart and restore; metrics; the guides' text on waiting | SM-LIMIT-004…006, SM-LIMIT-007 (arithmetic), SM-LIMIT-008…010, SM-LIMIT-011 (metrics) | hard | todo |
+| FS-2 | Setting reservations and seeing the slots: the two operations, the space's `node_slots`, CLI, the Nodes and Limits pages, generated references, operator guide | SM-LIMIT-007, SM-LIMIT-011 | standard | todo |
+
 ## 2. Phase checklist (run at the start and end of each WP)
 
 1. Reread the relevant GOAL.md requirements and the contracts each one touches.
@@ -650,6 +660,7 @@ missing fails closed:
 | 2026-12-27 | Revoke during a node handshake | Confirmed: the connection registered after the revoke and was served until the credential re-check. The registration now checks the credential and refuses the connection. | branch `fix/agent-connections-and-endings` | `internal/fleet` `TestNodeRevokedDuringHandshake` |
 | 2026-12-27 | Run-end tests through real reports | From the review of PR #454: a blocked task through an agent restart, a failed resume and a usage-limit park, driven by node reports with central fully wired (all behaved). The run-ended message now names every task of the run. | branch `fix/agent-connections-and-endings` | `internal/app` `TestBlockedTask*`; `internal/control` `TestRunEndedNamesEveryTask` |
 | 2026-12-27 | Recording follow-ups of PR #260 | A lower acknowledgement than an earlier connection's is a loss; the node asks once per connection about recordings it has nothing to send for; central answers such a question for an ended run without keeping a writer (ADR-0097, amended). No protocol change, no migration. | branch `fix/agent-connections-and-endings` | `internal/agent` `TestReconnectReshipsWhatCentralLost`; `internal/fleet` `TestProbeOfEndedRunKeepsNoWriter` |
+| 2026-12-27 | FS-0 | Fair sharing of a node's worker slots: ADR-0131 (Proposed), SM-LIMIT-004…011 and the split into FS-1 and FS-2. Documents only. | branch `docs/fair-node-slots` | `make traceability` |
 
 ## 4. Process deviations
 

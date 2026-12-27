@@ -11036,3 +11036,170 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
     person decides or the review expires.
   - The organisation-settings check comes after the run. It keeps a result from counting, not a hook or a built-in tool
     from running.
+
+### ADR-0131 — A full node's next free worker slot goes to the space with the fewest running workers, held for it for five minutes; optional reserved slots
+
+- **Status:** Proposed, 2026-12-27. Design only, nothing is built. Requirements SM-LIMIT-004…011. Work split in PLAN.md, FS.
+- **Promised by the operator's decision (2026-12-27):** when a node is full and several spaces have work ready, the next free
+  slot goes to the space with the fewest running workers, and among equals to the one that has waited longest. An
+  administrator can keep a number of slots for one space. Nothing running is stopped for this, and when only one space has
+  work, it can use every slot its own limit allows.
+- **Context, from the code:**
+  - Every run but an inquiry is created in `LaunchRun` (`internal/fleet/runs.go`): control's `spaceman_worker_launch`
+    (`internal/control/tools.go`), a person or token over the API, and the resume of a parked run
+    (`internal/fleet/limitwait.go`, `resume`). Its transaction calls `Admit` (`internal/limits/admit.go`), which counts the
+    live worker and diagnostic runs of the space and then of the node.
+  - A refusal rolls the transaction back, so nothing remembers who was refused. The slot goes to whichever launch comes
+    first after a run has ended. That favours a control that happens to be awake, or that asks in a loop.
+  - A parked run whose resume is refused tries again every two minutes (`limitRetrySoon`), with the reason `space_full`
+    even when it was the node that was full.
+  - The control watchdog reminds control of ready tasks when `NodeFree` shows a free slot (`internal/control/watchdog.go`).
+    That is one reminder to every space at once, so it doesn't decide who gets the slot.
+  - A space is pinned to one node, central is the only writer, and write transactions run one after another.
+- **Decision:**
+  1. **What takes a slot stays as it is:** live worker and diagnostic runs, including one kept alive at its usage limit.
+     Control, KB, dreamer and inquiry runs take none, so they never wait here. A node without a known capacity has no
+     order.
+  2. **A space has work ready when a launch of its was refused for want of a node slot.** That refusal is recorded as the
+     space's **slot request**, at most one per space, with the time of the first refusal. Asking again changes nothing, so
+     a loop gains nothing. The queue is not read for this: a ready task may be waiting on purpose, and holding slots for it
+     would leave them empty.
+
+     | Who was refused | Recorded | Who acts when the slot is there |
+     |---|---|---|
+     | Control, launching a worker | yes | control gets a message; if it is asleep, the message starts it as any other does |
+     | A parked run resuming after a usage limit | yes | SpaceMan resumes the run; control is not asked |
+     | A person or token over the API | yes | the space's operators get a message |
+     | Control, KB, dreamer and inquiry runs | never refused for this | |
+
+     The space's own limit, its budget, a pause and a drain are checked before the slot. A launch they refuse records no
+     request, because a slot wouldn't help it. `Admit` therefore checks the budget earlier than today.
+  3. **Order.** Among the requests of spaces that can launch now: first a space with an unused reserved slot, then one that
+     has not missed a turn, then the fewest slots in use on the node, then the oldest request, then the space ID. A space
+     *can launch now* when it is active, not relocating, below its own limit and within its budget, holds a valid lease and
+     its node is not draining. The others keep their place and are passed over.
+     A run waiting at its usage limit counts here although the space's own limit leaves it out: it occupies a slot.
+  4. **The slot is held for five minutes.** When a slot is free, the first request in the order gets it as a **hold**, and
+     its people or agents are told once. Any worker or diagnostic launch of that space uses the hold and ends the request.
+     A second worker needs a second request, which then competes with one more slot in use.
+     - **It doesn't come:** the slot goes to the next request. The space keeps its request once, behind all that have not
+       missed a turn. A second miss ends the request.
+     - **It can't come** (paused, draining, node away, own limit reached, over budget): the hold is taken back at once and
+       the place is kept without counting as a miss.
+     - A hold, once given, is not taken away because a space with fewer workers asks later.
+     - A request ends unused after 24 hours. Control or the operators are told, so nobody waits for a message that won't come.
+  5. **Reserved slots.** An administrator sets a number for a space on a node. It counts while the space is active and
+     pinned to that node. The unused part stays empty for that space: no other space can use it, even when the first has no
+     work. This is the one exception to "a single busy space can use everything", and it exists only where an administrator
+     asked for it. The page says so. A reservation is no upper limit: beyond it the space competes like any other. It
+     doesn't raise the space's own limit either.
+     - Setting one so that the node's reservations exceed its capacity is refused.
+     - **The capacity drops below the sum later** (an override, or the agent's own report): reservations count in the order
+       they were made until the capacity is used up, and the page shows what each is worth now. Without this rule two
+       spaces could block each other on an idle node.
+     - Setting one while others use the slots stops nothing. The space is first in the order until it has its slots.
+     - Reserving the whole capacity is allowed, with a warning that other spaces then can't start workers there.
+  6. **The rule.** With capacity C and L slots in use, each space *o* has a claim:
+     `claim(o) = max(unused reserved slots, hold (0 or 1) + moves)`. A launch of space *s* is admitted when
+     `C − L − (claims of all other spaces) ≥ 1`, and a hold is given under the same condition. A launch can never exceed
+     the capacity, and the claims never stop a space from using its own.
+     With C = 4, A using all four and B none, both refused earlier: a run of A ends, and B gets the hold although A asked
+     first. If only A has a request, A gets it. If nobody has one, whoever launches next takes it, as today.
+  7. **SpaceMan's own moves keep their slot.** An account switch, a switch-back, a planned restart and an agent restart end a
+     run and start it again. That is not freed capacity, and losing it would amount to stopping a running worker. Such a
+     wait is a *move*: it claims the slot from the end of the run until its resume succeeds, is refused for a reason other
+     than the run still ending, or ten minutes have passed. After a drain it claims from the lift until its first attempt. An
+     ordinary launch of the same space can't take the slot of its own move, and the move itself is admitted whenever
+     `C − L ≥ 1`: a reservation made in between doesn't take the slot either. A run parked at a usage limit until the reset
+     gave its slot up and asks like any other.
+  8. **Replacing one's own worker gives no right to its slot.** Control stops finished workers all the time, so such a
+     right would let a space keep its slots for ever. The refusal instead says what would happen: whether a slot freed by
+     stopping one of its own runs would come to this space or to another first. Control can ask first and stop afterwards.
+  9. **Incidents and diagnostics have no priority.** `incident_capacity` and preemption act on the space's own queue
+     (`internal/queue/incident.go`), and any space can call its work an incident. A space that must always be able to react
+     gets a reserved slot. A diagnostic run takes a slot and waits as a worker does.
+- **No starvation:** a space with no slot in use can be passed only by spaces that also use none and asked earlier, and by
+  reserved slots, which are not up for sharing. Each of those is served once and then has a slot in use, or a newer
+  request. A space with slots in use either gets one or its runs end and it reaches zero. The limits of this are runs that
+  never end, a node reserved in full, and a space that misses its turns.
+- **How it runs:**
+  - `LaunchRun`'s transaction adds the caller to the candidates, gives out holds in the order, then admits or refuses. So
+    the right space wins even if its launch is the first thing after a run ended. The refusal of a slot is the one refusal
+    that commits: it is decided before the launch writes anything, the request is all it saves, and the error is returned
+    after the commit.
+  - A deadline job `node_slots` (`internal/app/central.go`, `deadlines`) does the same without a caller. It is woken when a
+    run ends, a request is recorded, or a capacity, reservation, drain, pause, limit or lease changes, and by the end of a
+    hold. If a wake is lost, the next launch or a pass every minute while requests exist repairs it.
+  - **Many controls at once:** the writer lock puts them in line, and each decides on committed data. The message is written
+    in the transaction that gives the hold (`NotifyControlTx`, key: request and number of the hold), so there is no hold
+    without a message and no second message.
+  - **Capacity lowered, or a reservation made, while holds are open:** the newest holds that no longer fit are taken back
+    before anything is admitted, and their places kept. Otherwise a hold and a reservation could block each other.
+  - **A launch refused after the slot was granted** (a held account, a full account pool) rolls back and leaves the hold as
+    it was, so control can correct the launch within the five minutes.
+  - **Central restarts:** requests, holds and reservations are in the database. Holds open at the start get a full five
+    minutes again, since nobody could use them meanwhile. A restore from a backup deletes requests and keeps reservations.
+  - A parked run refused for the node gets the wait reason `node_full`. The hold wakes it (as `wakeNodeWaits` does today), and
+    it retries every 15 minutes in case that fails.
+  - `NodeFree` takes the space and returns what that space could start now, so the watchdog no longer reminds control of a
+    slot held for another space.
+- **Data:** one migration (the next free number) with two new tables and no change to existing ones.
+  `node_slot_requests`: space (primary key, deleted with the space), ID, since, ask control / ask operators, missed turns,
+  number of holds, hold until. `node_slot_reservations`: node and space (primary key), slots, created and updated time and
+  author. The node of a request is the space's, so a relocated space keeps its place. Nothing is backfilled: requests
+  start with the first refusal after the upgrade. The migration is forward-only, like all of them.
+- **What agents see.** The refusal keeps the code `rate_limited` and names its reason, `node_full`. Other spaces are only
+  counted, never named, as today:
+
+  > node_full: the space's node has no free worker slot for this space now (capacity 4: 3 used by other spaces, 1 by this
+  > space, 0 held for others). Your request is recorded since 14:05 UTC; 1 space goes before you. Don't ask again and
+  > don't wait in a loop: go on with other work or end your turn, and SpaceMan messages you when a slot is held for you. If you
+  > stop one of your own runs now, its slot goes to another space first.
+
+  The message: "A worker slot is held for this space until 14:35 UTC. Launch the worker you want with
+  spaceman_worker_launch; it can be another task than before. If you don't, the slot goes to the next space." The tool's
+  description says the same in one sentence. **Old agents:** the tool's input doesn't change, and a control that doesn't
+  know the rule and keeps asking keeps its place. Node agents are not involved: no protocol change.
+- **API and CLI:**
+
+  | Operation | Permission | What |
+  |---|---|---|
+  | `GET /nodes/{node_id}/slots` (`get-node-slots`) | `node:read`, global | capacity, used, held, reserved and free slots; per space the slots in use, reservation, what it is worth now, waiting since, place, hold until |
+  | `PUT /nodes/{node_id}/slots/{space_id}` (`set-node-slot-reservation`) | `node:write`, global, as for the capacity | `reserved_slots` 0–256; 0 removes it; needs `If-Match` of the node; audited as `node.slots_reserved` |
+  | the space's limits (existing) | as today | adds `node_slots`: in use here, reserved, waiting since, spaces ahead, hold until; no other space's name |
+
+  `spaceman node slots <node>` and `spaceman node reserve-slots <node> <space> <n>`.
+- **UI.** *Nodes*, under Capacity: used, held, reserved and free; a table of the spaces with slots in use, reservation, and
+  "waiting since" or "held until"; administrators edit the reservation there. Warnings for reservations above the capacity
+  and for a node reserved in full. *Limits* of a space: one line, such as "Waiting for a slot since 14:05, 1 space ahead".
+  The parked-run list gets a text for `node_full`.
+- **Metrics,** without node or space labels: `spaceman_node_slot_requests` (open), `spaceman_node_slot_wait_seconds`
+  (request to launch), `spaceman_node_slot_requests_ended_total{outcome}` (`used`, `missed`, `expired`, `removed`) and
+  `spaceman_node_slot_unused_hold_seconds_total`, which shows whether five minutes is too long.
+- **Test plan:**
+  - *Order and rule* (table tests of a pure function, fake clock): fewest first, then oldest; a missed turn; own limit,
+    pause, budget, drain and lease passed over; reservations below, at and above the capacity; capacity lowered below the
+    live runs; one busy space filling the node; moves. A randomised run of launches and ends with a fixed seed checks that
+    the capacity is never exceeded, that no slot stays free without a claim while a request could use it, and that every
+    waiting space is served.
+  - *Transactions* (SQLite): a refusal commits only the request; twenty launches at once for one free slot start one run;
+    a repeated refusal writes nothing; the message exists exactly when the hold does.
+  - *Fleet and control:* a parked run resumes on its hold; an account switch and a restart on a full node with others
+    waiting keep their slot; the watchdog is silent about a held slot; a restart of central keeps places and renews holds.
+  - *End to end* (fake runner): two spaces on a node with one slot take turns, the second woken by the message only.
+  - *API, CLI and web:* permissions, validation, no names of other spaces in a space's view, the page's states and an
+    accessibility check.
+- **To confirm when this is approved** (the design works with other answers): five minutes, fixed in the code; an
+  unused reserved slot stays empty; incidents get no priority.
+- **Rejected:**
+  - *Central starts the refused launch itself* when the slot is free. It would waste no slot and need no message, but the
+    prompt, task and branch may be out of date by then, and the choice of the task is control's. It can be added on top of
+    these requests if unused holds turn out to be costly.
+  - *Working out who waits from ready tasks:* see decision 2.
+  - *No hold, only a message to the next space:* any launch in between takes the slot, which is today's problem.
+  - *Stopping runs to restore fairness:* excluded by the operator.
+- **Left out:** weights per space, priorities between spaces, a tool to give a request back (it costs one hold at most), a
+  setting for the hold time, several holds per space, Terraform support for reservations.
+- **Consequences:** a slot can stay empty for up to five minutes when a space doesn't come, ten when it is the only one
+  waiting. A space that holds many slots of a contended node loses them to others as its runs end. Agents learn how many
+  spaces wait before theirs, beyond the run counts they already see; no permission or security default changes.
