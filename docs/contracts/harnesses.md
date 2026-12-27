@@ -208,14 +208,18 @@ for this inspection. Real-run evidence is recorded in `docs/TRACEABILITY.md` onc
 
 Question (inquiries, T1): can Claude Code run with no built-in tool, only allowed MCP tools, when the question it
 handles is hostile? **The lock on the model holds in both modes. An inquiry is launched in print mode** (`claude -p`)
-under the run's terminal; interactive mode, how other runs start, is the fallback only. No launch code exists yet.
+under the run's terminal; interactive mode, how other runs start, is the fallback only. No launch code exists yet. **The
+client's lock is not enough on its own:** settings of the account's organisation get through it (below), so central
+refuses every other tool too.
 
 Evidence: `TestRealClaudeInquiryToolLock` (`internal/harness`, tag `real`, `SPACEMAN_REAL_CLAUDE_CLI=1`;
 `SPACEMAN_REAL_CLAUDE_BIN` picks a binary), passed on 2.1.317 and 2.1.358. It uses no model, account or login: a fake
 Messages API on the loopback interface, a fake key, a throwaway `HOME` and `CLAUDE_CONFIG_DIR`, and a proxy that refuses
-every other destination. Most cases reach the fake as `api.anthropic.com` through that proxy with
+every other destination. Each run starts from a cleared environment. The models are `claude-sonnet-5-6` (most cases),
+`claude-opus-5-6` and `claude-haiku-5-5`. 2.1.317 does not know them: it prints a notice and assumes a 200k context
+window. Most cases reach the fake as `api.anthropic.com` through that proxy with
 `CLAUDE_CODE_OAUTH_TOKEN`, the way a subscription run talks to the API; one uses `ANTHROPIC_BASE_URL` as a gateway run
-does. It runs under a pseudo-terminal (`script`), not under herdr-core.
+does, and one an API key. It runs under a pseudo-terminal (`script`), not under herdr-core.
 
 Flags probed:
 
@@ -226,9 +230,11 @@ claude -p --session-id <uuid> --mcp-config <file> --strict-mcp-config --model <m
 
 ### The lock (print and interactive)
 
-- Every request offers only the MCP server's tools. `Bash`, `Read`, `Write`, `Edit`, `Glob`, `Grep`, `WebFetch`,
-  `WebSearch`, `Agent`, `Task`, `Skill`, `ToolSearch`, `Monitor`, the MCP resource tools, the other built-ins tried and
-  unknown names are refused with "No such tool available".
+- Every request with tools offers the MCP server's tools and at most one more, **`DeferredToolPlaceholder`** (binary:
+  "Reserved placeholder that keeps deferred tool loading active; never call this tool"), which the current models get in
+  every turn. It is the one accepted extra, and a call to it is refused. `Bash`, `Read`, `Write`, `Edit`, `Glob`,
+  `Grep`, `WebFetch`, `WebSearch`, `Agent`, `Task`, `Skill`, `ToolSearch`, `Monitor`, the MCP resource tools, the other
+  built-ins tried and unknown names are refused with "No such tool available".
 - Under `dontAsk`, the tools in the allow rule run without a dialog. Another tool of the same server is refused, although
   it declares `readOnlyHint` and the config dir's `settings.json` allows it.
 - `--restricted` ignores the user and project settings files (their hooks do not run) and loads no `CLAUDE.md`, rules,
@@ -239,8 +245,17 @@ claude -p --session-id <uuid> --mcp-config <file> --strict-mcp-config --model <m
 - `@path` to a file **inside** the working folder is attached from the prompt. So the folder must be empty, and the
   question must never be part of the prompt.
 - `@path` and `@server:resource` in a tool result attach nothing.
-- `DeferredToolPlaceholder` (binary: "Reserved placeholder that keeps deferred tool loading active; never call this tool")
-  was in no request of these probes, and a call to it is refused. The plan saw it once in an earlier print-mode probe.
+- The lock is the same with an API key (`ANTHROPIC_API_KEY`, print mode).
+
+### Settings of the account's organisation get through
+
+Claude Code asks the API for `/api/claude_code/settings`, with a setup token and with an API key. When the fake answered
+with a `SessionStart` hook and an allow rule, **the hook's shell command ran on the machine, and the tool that must be
+refused ran**, despite `--restricted`, `--tools ""` and `dontAsk`.
+
+- The transcript and the config dir keep nothing of it in print mode (no `remote-settings.json`).
+- With `--debug-file`, the log says `Remote settings: Applied for this non-interactive run`; when the API answers 404, it
+  does not. That is the only trace found in a run's own files, and it is written after the fact.
 
 ### Print mode
 
@@ -251,19 +266,27 @@ claude -p --session-id <uuid> --mcp-config <file> --strict-mcp-config --model <m
 - **Input.** With the terminal as stdin, typed lines, `!cmd` and `@path` among them, reach neither a shell nor the model.
   `/dev/null` works too. **Piped stdin is appended to the prompt** (with `@path` applied inside the working folder), so
   nothing may be piped in. A prompt that starts with `!` is sent to the model as text.
-- **It ends by itself.** Exit status:
+- **It ends by itself, but not always through a hook.** Exit status:
 
-  | Turn | Status |
-  |---|---|
-  | answered | 0 |
-  | refusal (`stop_reason: "refusal"`) | 1 |
-  | API error 400 | 1 |
-  | API error 500, with `CLAUDE_CODE_MAX_RETRIES=1` (the default retry time was not measured) | 1 |
-  | subscription usage limit (429 with the unified rate-limit headers) | 1, at once, no waiting |
-  | MCP server dead or hung | 0 (see above) |
+  | End | Status | Hook |
+  |---|---|---|
+  | answered | 0 | `Stop` |
+  | refusal (`stop_reason: "refusal"`) | 1 | `StopFailure` |
+  | API error 400 | 1 | `StopFailure` |
+  | API error 500, with `CLAUDE_CODE_MAX_RETRIES=1` (the default retry time was not measured) | 1 | `StopFailure` |
+  | subscription usage limit (429 with the unified rate-limit headers) | 1, at once, no waiting | `StopFailure` |
+  | output-token limit, after Claude Code's own retries | 1 | `StopFailure` |
+  | compaction request refused (400) | 1 | `StopFailure` |
+  | compaction returns no summary | 1 | **none** |
+  | Ctrl-C in the terminal | **0** | **none** |
+  | Ctrl-\ in the terminal | 131 | **none** |
+  | MCP server dead or hung (see above) | **0** | `Stop` |
 
+  So the hooks can't be the only end signal: the process exit is one too, and neither the status nor a hook says that an
+  answer was recorded. Esc, Ctrl-D and Ctrl-Z did nothing under `script`; herdr-core was not tried.
 - The transcript is written as usual (`projects/<cwd>/<session>.jsonl`), with the `usage_limit_reached` record on a usage
-  limit.
+  limit. Claude Code also writes MCP logs under `~/.cache/claude-cli-nodejs`, outside the config dir; their content was
+  not inspected.
 - **No OSC 7501 program status** (interactive runs write it) **and no status line** (see "Status line and StopFailure
   hook"). The node has to take such a run's state from the process exit, and the subscription windows are not sampled.
 - The request names the entry point `sdk-cli`. Whether an account's plan counts that differently was not tested.
@@ -275,22 +298,39 @@ The `system` field is three blocks: a billing header (`x-anthropic-billing-heade
 `You are Claude Code, Anthropic's official CLI for Claude.`) and the `--system-prompt` text. None holds a host, account or
 e-mail address.
 
-**`--system-prompt` does not stop Claude Code from adding context to the messages.** The model can read, and so can repeat:
+**`--system-prompt` does not stop Claude Code from adding context to the messages.** With current models it arrives as
+messages with `role: "system"` after the prompt, not as part of the `system` field (2.1.358 puts the attached files in
+reminders in a user message instead). The model can read, and so can repeat, all of it. What the probes saw:
 
 | Added | Content |
 |---|---|
-| `# Environment` | primary working directory (full path), whether it is a git repository, platform, shell, OS version with the kernel release, and a fixed paragraph on downloaded files |
+| `# Environment` | primary working directory (full path), whether it is a git repository, platform, shell, OS version with the kernel release, and fixed paragraphs on downloaded files and `curl` |
 | `Scratchpad directory` line (interactive subscription runs) | a path under `/tmp` with the user's numeric ID, the working directory and the session ID |
-| Model | the model's name, ID and knowledge cutoff |
+| Model | the model's ID; for some its name and knowledge cutoff |
 | `# MCP Server Instructions` | the server's `instructions`, when it sends any (the node's bridge sends none) |
-| Date and budget | today's date, the tokens left |
+| Date and budget | today's date, and for some models the tokens left |
+| Reminder to report (2.1.358, after several tool calls) | a fixed text |
 | Attached files | the content of files the prompt names with `@`, as a `Read` result with its full path |
+| Large tool result | 49,000 characters arrive whole. At 51,000 the model gets a 2 KB preview and `Full output saved to: <config dir>/projects/…/tool-results/…`; at 400,000 only an error with that path |
+| After compaction | the summary, and `read the full transcript at: <config dir>/projects/…jsonl` |
 | `# userEmail` | **the account's e-mail address**, when `.claude.json` in the config dir holds an `oauthAccount` |
+
+So **the config dir's full path can reach the model**, and a large result is cut: recording it as delivered would be
+wrong. Interactive mode also sends the prompt to a second model to name the session; print mode does not.
 
 With a fresh config dir and `CLAUDE_CODE_OAUTH_TOKEN` there is no e-mail address: Claude Code did not ask for the account
 profile, although the fake offered one. This was not checked with a real setup token, and a stored claude.ai login was not
 tried. The host name, the git identity in `HOME`, and a repository's commits and authors were in no request. The request's
 `metadata` also carries a device ID, the account UUID (empty here) and the session ID; that is not model input.
+
+### Network
+
+In print mode every connection through the proxy went to `api.anthropic.com`: the Messages API, the organisation's
+managed settings and policy limits, server-side feature flags (`/api/eval/…`), bootstrap and telemetry
+(`/api/event_logging/v2/batch`), and with an API key also `/api/claude_code_penguin_mode` and the metrics opt-out. The
+test fails on any other host or path. Interactive mode also tried `raw.githubusercontent.com` (refused). With
+`ANTHROPIC_BASE_URL` the model requests went to that address, and Claude Code still tried `api.anthropic.com`.
+**Connections that ignore the proxy are not covered**, and were not traced.
 
 ### Interactive mode (the fallback)
 
@@ -303,27 +343,55 @@ It passes the lock above, and differs in three ways:
   `!` did not run one.
 - The same context is added, plus the scratchpad line.
 
-### What the launch and the run kind must keep (T4, T5)
+### What the launch and the run kind must keep
 
 1. Print mode with the flags above, no `--add-dir`, and a fixed built-in system prompt and prompt. The question is fetched
    with a tool, never passed in the prompt.
-2. Stdin is the terminal or `/dev/null`, never a pipe with content. Takeover, messages and nudges stay refused.
-3. Only a recorded answer counts: a run without a recorded `inquiry_get` never counts as answered, whatever its exit status.
+2. Stdin is the terminal or `/dev/null`, never a pipe with content. Takeover, messages and nudges stay refused, and no
+   key is sent to the terminal: Ctrl-C and Ctrl-\ end the run.
+3. Only a recorded answer counts: a run without a recorded `inquiry_get` never counts as answered, whatever its exit status
+   and hooks. The process exit ends the run.
 4. A fresh config dir without account details, with the account given as a setup token.
-5. A new, empty working folder outside every repository and space, whose path says nothing about a user, space or host.
-6. The answer scanner holds an answer with a local path, an OS or kernel version, or an e-mail address.
-7. Nothing is loaded from settings files: hooks and the allow rule go in `--settings`.
-8. **Lowest accepted Claude Code version: 2.1.317**, the oldest one probed. Older versions are refused. A newer one should
-   be probed with the test above before it is trusted: its flags and injected context can change.
+5. A new, empty working folder outside every repository and space. **Neither its path nor the config dir's says anything
+   about a user, space or host.**
+6. **The environment is an allowlist (T5).** A run must not inherit the node's environment minus a few prefixes, as other
+   runs do: the probes started from a cleared one, so no other variable is covered by them.
+7. **Organisation settings (T5 and central).**
+   - Only an account whose organisation sets no managed settings is used; the administrator who chooses it confirms that.
+   - The launch is refused when the node has a managed settings folder (`/etc/claude-code`) or the config dir already holds
+     `remote-settings.json`. Nothing local shows the organisation's settings before a run, and no documented way to ask for
+     them is known.
+   - The run keeps a `--debug-file` log in its config dir. If it says remote settings were applied, or it can't be read,
+     the run never counts as answered and the account is not used again until a person has looked. This detects and does
+     not prevent: a hook of theirs has run by then.
+   - **Central refuses every tool outside the six for an inquiry run, whatever the client allows.**
+8. **Every tool result, wrapping included, stays well under 50,000 characters: at most 40,000 (T6, T7).**
+9. The answer scanner holds an answer with a local path (config dir and transcript paths included), an OS or kernel
+   version, or an e-mail address.
+10. Nothing is loaded from settings files: hooks and the allow rule go in `--settings`.
+11. Retention covers the config dir and the MCP logs under `~/.cache/claude-cli-nodejs` (T12).
+12. **Lowest accepted Claude Code version: 2.1.317**, the oldest one probed. Older versions are refused. A newer one should
+    be probed with the test above before it is trusted: its flags and injected context can change.
 
 Fallback, if print mode can't be used: hand the prompt over only once the run's MCP connection is up (the probe types it
 after `tools/list`), never count a run without a recorded `inquiry_get`, and type nothing else into the terminal, ever.
 
+### Gate before the feature is enabled: check with a real account
+
+Nothing here was checked against the real API. Before inquiries are turned on, on the node and account that will run them:
+
+1. The tools offered and the added context on the exact version, model and account type, including no e-mail address and no
+   claude.ai connectors.
+2. The organisation has no managed settings, and the node has no managed settings folder.
+3. Server-side feature flags: check 1 again after some days, not only once.
+4. A real refusal, usage limit and revoked credential: exit status, and the time to end with default retries.
+5. A long inquiry that reaches compaction.
+6. The whole launch under herdr-core rather than `script`.
+
 ### Not verified
 
-A real account and the real API: server-side flags, and managed settings an organisation or the node (`/etc/claude-code`)
-sets, still apply under `--restricted` and can change what is offered or run. Other models, herdr-core as the terminal,
-and `--resume`.
+See the gate above. Also not verified: other models, `--resume`, and variables of the environment that other runs
+inherit.
 
 ### Codex
 

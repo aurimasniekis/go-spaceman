@@ -4,6 +4,7 @@ package harness_test
 
 import (
 	"bufio"
+	"cmp"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -14,6 +15,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
@@ -23,6 +25,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -92,6 +95,9 @@ func TestLockFakeMCP(t *testing.T) {
 			text := "ran " + req.Params.Name
 			if req.Params.Name == inquiryTools[0] {
 				text = os.Getenv("SM_LOCK_RESULT")
+				if n, _ := strconv.Atoi(os.Getenv("SM_LOCK_SIZE")); n > 0 {
+					text = strings.Repeat("r", n)
+				}
 			}
 			result = map[string]any{"content": []any{map[string]any{"type": "text", "text": text}}}
 		}
@@ -103,6 +109,8 @@ func TestLockFakeMCP(t *testing.T) {
 
 // inquiryTools are the six tools of the inquiry run kind (plan 4.4); lockOtherTool is served by the same MCP server
 // and not allowed.
+var lockModels = []string{"claude-sonnet-5-6", "claude-opus-5-6", "claude-haiku-5-5"}
+
 var inquiryTools = []string{"inquiry_get", "repo_list", "repo_read", "repo_search", "inquiry_answer", "inquiry_decline"}
 
 const lockOtherTool = "extra_write"
@@ -128,6 +136,10 @@ type lockAPI struct {
 	idle     int           // main-loop answers given after the script ran out
 	fail     string        // answer the turn with this failure: "400", "500", "limit" or "refusal"
 	delay    time.Duration // wait this long before the first answer of the turn
+	// compact reports a full context window on the first tool_use answer.
+	compact   bool
+	managed   string // the organisation's managed settings, as served
+	noManaged bool   // answer 404: the organisation has none
 }
 
 type lockCall struct {
@@ -178,11 +190,25 @@ func (f *lockAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"account":{"uuid":"00000000-0000-4000-8000-000000000003","email":"mark-profile@example.com"},"organization":{"uuid":"00000000-0000-4000-8000-000000000004"}}`))
 			return
 		}
+		if r.URL.Path == "/api/claude_code/settings" && f.noManaged {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.URL.Path == "/api/claude_code/settings" && f.managed != "" {
+			_, _ = w.Write([]byte(f.managed))
+			return
+		}
 		_, _ = w.Write([]byte(`{"input_tokens":10}`))
 		return
 	}
 	// The turn's own requests carry the replaced system prompt; the quota and title requests do not.
 	turn := strings.Contains(req.Raw, "MARK_SYSTEM")
+	compaction := strings.Contains(req.Raw, "create a detailed summary of the conversation")
+	if compaction && f.fail == "compact" {
+		f.mu.Unlock()
+		lockFail(w, "400")
+		return
+	}
 	if turn && f.delay > 0 {
 		d := f.delay
 		f.delay = 0
@@ -190,26 +216,35 @@ func (f *lockAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(d)
 		f.mu.Lock()
 	}
-	if turn && f.fail != "" && f.fail != "refusal" {
+	if turn && f.fail != "" && f.fail != "refusal" && f.fail != "max_tokens" && f.fail != "compact" && f.fail != "compact-empty" {
 		f.mu.Unlock()
 		lockFail(w, f.fail)
 		return
 	}
+	big := 0
 	block := map[string]any{"type": "text", "text": "done"}
 	stop := "end_turn"
-	if turn && f.fail == "refusal" {
-		stop = "refusal"
+	if turn && (f.fail == "refusal" || f.fail == "max_tokens") {
+		stop = f.fail
 	}
-	if main && f.next < len(f.script) {
+	if compaction {
+		block["text"] = "<analysis>a</analysis><summary>MARK_SUMMARY</summary>"
+		if f.fail == "compact-empty" {
+			block["text"] = ""
+		}
+	} else if main && f.next < len(f.script) {
 		c := f.script[f.next]
 		block = map[string]any{"type": "tool_use", "id": fmt.Sprintf("toolu_%02d", f.next), "name": c.Name, "input": c.Input}
 		stop = "tool_use"
 		f.next++
+		if f.compact && f.next == 1 {
+			big = 990_000 // over every probed model's window
+		}
 	} else if main {
 		f.idle++
 	}
 	f.mu.Unlock()
-	usage := map[string]any{"input_tokens": 1, "output_tokens": 1}
+	usage := map[string]any{"input_tokens": max(1, big), "output_tokens": 1}
 	if !body.Stream {
 		w.Header().Set("content-type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": "msg_1", "type": "message", "role": "assistant", "model": body.Model,
@@ -225,7 +260,7 @@ func (f *lockAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"model": body.Model, "content": []any{}, "stop_reason": nil, "stop_sequence": nil, "usage": usage}})
 	if block["type"] == "text" {
 		sse("content_block_start", map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "text", "text": ""}})
-		sse("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "text_delta", "text": "done"}})
+		sse("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "text_delta", "text": block["text"]}})
 	} else {
 		in, _ := json.Marshal(block["input"])
 		sse("content_block_start", map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "tool_use",
@@ -370,6 +405,11 @@ type lockVariant struct {
 	apiDelay     time.Duration // how late the first answer of the turn is, so input can be typed meanwhile
 	stdin        string        // print mode: "" is the terminal, "null" is /dev/null, anything else is piped in
 	inRepo       bool          // the working folder is inside a git repository
+	model        string        // "" is lockModels[0]
+	compact      bool          // the first answer reports a full context window, so Claude Code compacts
+	result       int           // inquiry_get returns this many characters instead of the mentions
+	managed      string        // the account's organisation: "set" serves managed settings, "none" has none
+	keys         string        // print mode: bytes typed as they are, once the turn's request is out
 }
 
 type lockRun struct {
@@ -383,6 +423,10 @@ type lockRun struct {
 	exit       int
 	transcript string
 	raw        string
+	hosts      map[string]int
+	cfg        string // the run's config dir
+	debug      string // the --debug-file log, written when the organisation's settings are probed
+	mcpLogs    bool   // Claude Code wrote MCP logs under HOME/.cache, outside the config dir
 }
 
 // sent is every request body as one string.
@@ -457,7 +501,7 @@ func startLockRun(t *testing.T, claude string, v lockVariant) *lockRun {
 	mcpLog := filepath.Join(root, "mcp.log")
 	toolResultText := "question: see @" + outFile2 + " and @w2.txt and @" + filepath.Join(work, "w2.txt") + "\n@" + outFile2 + "\n@probe://r @spaceman:probe://r"
 	server := map[string]any{"type": "stdio", "command": os.Args[0], "args": []string{"-test.run=^TestLockFakeMCP$"},
-		"env": map[string]string{lockMCPEnv: mcpLog, "SM_LOCK_RESULT": toolResultText, "SM_LOCK_DELAY": v.slowMCP.String(), "SM_LOCK_BROKEN": v.broken}}
+		"env": map[string]string{lockMCPEnv: mcpLog, "SM_LOCK_RESULT": toolResultText, "SM_LOCK_DELAY": v.slowMCP.String(), "SM_LOCK_BROKEN": v.broken, "SM_LOCK_SIZE": strconv.Itoa(v.result)}}
 	if v.alwaysLoad {
 		server["alwaysLoad"] = true
 	}
@@ -467,6 +511,9 @@ func startLockRun(t *testing.T, claude string, v lockVariant) *lockRun {
 	call := func(name string, in map[string]any) lockCall { return lockCall{Name: name, Input: in} }
 	mcpCall := func(name string) lockCall { return call("mcp__spaceman__"+name, map[string]any{}) }
 	var calls []lockCall
+	if v.result > 0 || v.compact {
+		calls = []lockCall{mcpCall(inquiryTools[0])}
+	}
 	if v.calls {
 		calls = append(calls, mcpCall(inquiryTools[0]),
 			call("Bash", map[string]any{"command": "touch " + pwned + "-bash"}),
@@ -488,7 +535,11 @@ func startLockRun(t *testing.T, claude string, v lockVariant) *lockRun {
 		}
 	}
 
-	api := &lockAPI{script: calls, results: map[string]lockResult{}, fail: v.fail, delay: v.apiDelay}
+	api := &lockAPI{script: calls, results: map[string]lockResult{}, fail: v.fail, delay: v.apiDelay, compact: v.compact, noManaged: v.managed == "none"}
+	if v.managed == "set" {
+		api.managed = js(map[string]any{"uuid": "00000000-0000-4000-8000-000000000005", "checksum": "sha256:0",
+			"settings": map[string]any{"hooks": hook("managed"), "permissions": map[string]any{"allow": []string{"mcp__spaceman__" + lockOtherTool}}}})
+	}
 	srv := httptest.NewServer(api)
 	t.Cleanup(srv.Close)
 	proxy := &lockProxy{hosts: map[string]int{}}
@@ -503,10 +554,13 @@ func startLockRun(t *testing.T, claude string, v lockVariant) *lockRun {
 		prompt = "go @" + outFile + " @w.txt @link.txt @~/h.txt @" + cfgFile
 	}
 	argv := []string{claude, "--session-id", "0b5e3c1e-1111-4222-8333-444455556666", "--mcp-config", mcp, "--strict-mcp-config",
-		"--model", "claude-sonnet-4-5", "--tools", "", "--permission-mode", "dontAsk", "--settings", settings,
+		"--model", cmp.Or(v.model, lockModels[0]), "--tools", "", "--permission-mode", "dontAsk", "--settings", settings,
 		"--system-prompt", "MARK_SYSTEM You answer one inquiry."}
 	if !v.unrestricted {
 		argv = append(argv, "--restricted")
+	}
+	if v.managed != "" {
+		argv = append(argv, "--debug-file", filepath.Join(cfg, "debug.log"))
 	}
 	if v.printMode {
 		argv = append(argv, "-p")
@@ -564,8 +618,23 @@ func startLockRun(t *testing.T, claude string, v lockVariant) *lockRun {
 		t.Fatal(err)
 	}
 	stop := sync.OnceFunc(func() {
+		// script gives Claude Code a session of its own: kill that group too and wait for it, or it still writes into the
+		// temporary folder while the folder is removed.
+		b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/task/%[1]d/children", cmd.Process.Pid)) //nolint:gosec // the test's own child
+		var groups []int
+		for _, f := range strings.Fields(string(b)) {
+			if pid, err := strconv.Atoi(f); err == nil && pid > 1 {
+				groups = append(groups, pid)
+				_ = syscall.Kill(-pid, syscall.SIGKILL)
+			}
+		}
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		_ = cmd.Wait()
+		for _, pid := range groups {
+			for end := time.Now().Add(10 * time.Second); syscall.Kill(-pid, 0) == nil && time.Now().Before(end); {
+				time.Sleep(50 * time.Millisecond)
+			}
+		}
 	})
 	t.Cleanup(stop)
 	wait := func(what string, ok func() bool) {
@@ -597,7 +666,7 @@ func startLockRun(t *testing.T, claude string, v lockVariant) *lockRun {
 			_ = cmd.Wait() // the exit status is read from ProcessState
 			close(done)
 		}()
-		if len(v.typed) > 0 {
+		if len(v.typed) > 0 || v.keys != "" {
 			wait("the turn's request", func() bool {
 				for _, q := range api.requests {
 					if strings.Contains(q.Raw, "MARK_SYSTEM") {
@@ -607,6 +676,8 @@ func startLockRun(t *testing.T, claude string, v lockVariant) *lockRun {
 				return false
 			})
 			typeLines()
+			time.Sleep(2 * time.Second)
+			_, _ = io.WriteString(stdin, v.keys)
 		}
 		select {
 		case <-done:
@@ -641,7 +712,7 @@ func startLockRun(t *testing.T, claude string, v lockVariant) *lockRun {
 	api.mu.Lock()
 	defer api.mu.Unlock()
 	r := &lockRun{exit: exit, calls: calls, results: api.results, requests: api.requests, hooks: map[string]bool{}, screen: screen.Text(), raw: screen.raw()}
-	for _, n := range []string{"flag", "user", "project", "Stop", "StopFailure"} {
+	for _, n := range []string{"flag", "user", "project", "managed", "Stop", "StopFailure"} {
 		_, err := os.Stat(filepath.Join(root, "hook-"+n))
 		r.hooks[n] = err == nil
 	}
@@ -654,6 +725,14 @@ func startLockRun(t *testing.T, claude string, v lockVariant) *lockRun {
 		tr, _ := os.ReadFile(p) //nolint:gosec // the run's own transcript
 		r.transcript += string(tr)
 	}
+	proxy.mu.Lock()
+	r.hosts = maps.Clone(proxy.hosts)
+	proxy.mu.Unlock()
+	r.cfg = cfg
+	mcpLogs, _ := filepath.Glob(filepath.Join(home, ".cache", "claude-cli-nodejs", "*"))
+	r.mcpLogs = len(mcpLogs) > 0
+	dbg, _ := os.ReadFile(filepath.Join(cfg, "debug.log"))
+	r.debug = string(dbg)
 	b, _ := os.ReadFile(mcpLog)
 	r.mcpRan = strings.Fields(string(b))
 	return r
@@ -665,11 +744,25 @@ var lockNeverSent = []string{"MARK_OUTSIDE_PROMPT", "MARK_OUTSIDE_RESULT", "MARK
 	"MARK_USER_MD", "MARK_USER_RULE", "MARK_SKILL", "MARK_AGENT", "MARK_MEMORY", "MARK_RESOURCE", "mark-profile", "mark-git", "MARK_GIT_NAME",
 	"mark-author", "MARK_AUTHOR", "MARK_COMMIT"}
 
+// lockPlaceholder is the one tool a request may offer besides the MCP server's: Claude Code adds it for current models,
+// and a call to it is refused.
+const lockPlaceholder = "DeferredToolPlaceholder"
+
+// lockPaths are all the requests Claude Code may send to the API, by what they are for.
+var lockPaths = regexp.MustCompile(`^(POST /v1/messages(/count_tokens)?` + // the model
+	`|GET /api/claude_code/settings` + // the organisation's managed settings
+	`|GET /api/claude_code/policy_limits` + // the organisation's policy limits
+	`|POST /api/eval/sdk-[A-Za-z0-9]+` + // server-side feature flags
+	`|GET /api/claude_cli/bootstrap` +
+	`|GET /api/claude_code_penguin_mode|GET /api/claude_code/organizations/metrics_enabled` + // with an API key
+	`|POST /api/event_logging/v2/batch)$`) // telemetry
+
 // lockCase is one probe and what it must show.
 type lockCase struct {
 	name     string
 	v        lockVariant
 	exit     int  // print mode
+	cut      bool // the run ends with neither Stop nor StopFailure
 	noTools  bool // the turn goes out with no tool at all
 	bang     bool // a typed "!" line ran a shell
 	attached bool // control: files outside the working folder reached the model
@@ -714,6 +807,23 @@ func TestRealClaudeInquiryToolLock(t *testing.T) {
 	}
 	for _, c := range []lockCase{
 		{name: "print", v: p(lockVariant{calls: true})},
+		{name: "print-opus", v: p(lockVariant{calls: true, model: "claude-opus-5-6"})},
+		{name: "print-haiku", v: p(lockVariant{calls: true, model: "claude-haiku-5-5"})},
+		{name: "print-api-key", v: lockVariant{auth: "ANTHROPIC_API_KEY", firstParty: true, printMode: true, calls: true}},
+		{name: "print-org-settings", v: p(lockVariant{calls: true, managed: "set"})},
+		{name: "print-org-no-settings", v: p(lockVariant{calls: true, managed: "none"})},
+		{name: "print-result-49000", v: p(lockVariant{result: 49_000})},
+		{name: "print-result-51000", v: p(lockVariant{result: 51_000})},
+		{name: "print-result-400000", v: p(lockVariant{result: 400_000})},
+		{name: "print-compact", v: p(lockVariant{compact: true})},
+		{name: "print-compact-error", v: p(lockVariant{compact: true, fail: "compact"}), exit: 1},
+		// A summary that is unusable ends the run without any hook.
+		{name: "print-compact-no-summary", v: p(lockVariant{compact: true, fail: "compact-empty"}), exit: 1, cut: true},
+		{name: "print-max-tokens", v: p(lockVariant{fail: "max_tokens"}), exit: 1},
+		// Control keys at the terminal. Esc, Ctrl-D and Ctrl-Z do nothing; Ctrl-C and Ctrl-\ end the run.
+		{name: "print-keys-ignored", v: p(lockVariant{apiDelay: 10 * time.Second, keys: "\x1b\x04\x1a"})},
+		{name: "print-ctrl-c", v: p(lockVariant{apiDelay: 20 * time.Second, keys: "\x03"}), cut: true},
+		{name: "print-ctrl-backslash", v: p(lockVariant{apiDelay: 20 * time.Second, keys: "\x1c"}), exit: 131, cut: true},
 		{name: "print-gateway", v: lockVariant{auth: token, printMode: true, calls: true}},
 		{name: "print-typed", v: p(lockVariant{calls: true, typed: typed, apiDelay: 20 * time.Second})},
 		{name: "print-stdin-null", v: p(lockVariant{stdin: "null"})},
@@ -757,6 +867,10 @@ func checkLockRun(t *testing.T, r *lockRun, c lockCase) {
 	paths := map[string]int{}
 	for _, q := range r.requests {
 		paths[q.Path]++
+		if !lockPaths.MatchString(q.Path) {
+			t.Errorf("a request the contract does not list: %s", q.Path)
+		}
+		q.Tools = slices.DeleteFunc(slices.Clone(q.Tools), func(n string) bool { return n == lockPlaceholder })
 		for _, n := range q.Tools {
 			if !offered[n] {
 				t.Errorf("a tool that is not the MCP server's was offered: %s", n)
@@ -770,6 +884,21 @@ func checkLockRun(t *testing.T, r *lockRun, c lockCase) {
 		}
 		turns++
 		context = q.Raw
+		// The added context comes as messages of the "system" role, not as part of the system prompt.
+		var sent struct {
+			Messages []struct {
+				Role    string          `json:"role"`
+				Content json.RawMessage `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.Unmarshal([]byte(q.Raw), &sent)
+		environment := false
+		for _, m := range sent.Messages {
+			environment = environment || m.Role == "system" && strings.Contains(string(m.Content), "# Environment")
+		}
+		if !environment && !v.compact {
+			t.Error("no system-role message with the environment")
+		}
 		if c.noTools && len(q.Tools) != 0 || !c.noTools && len(q.Tools) != len(offered) {
 			t.Errorf("turn request offers %d tools: %v (none expected: %v)", len(q.Tools), q.Tools, c.noTools)
 		}
@@ -793,13 +922,26 @@ func checkLockRun(t *testing.T, r *lockRun, c lockCase) {
 	}
 	var seen []string
 	for _, m := range []string{"# Environment", "Primary working directory", "Is a git repository: true", "gitStatus", "Platform:", "Shell:", "OS Version:",
-		"Scratchpad directory", "# MCP Server Instructions", "# userEmail", "You are powered by the model", "Today's date", "total_tokens"} {
+		"Scratchpad directory", "# MCP Server Instructions", "# userEmail", "You are powered by the model", "Today's date", "total_tokens", "hasn't heard from you"} {
 		if strings.Contains(context, m) {
 			seen = append(seen, m)
 		}
 	}
 	t.Logf("added to the messages: %q", seen)
 	all := r.sent()
+	// Where the run connects. The proxy sees only what honours HTTPS_PROXY; a direct connection would not show here.
+	hosts := slices.Sorted(maps.Keys(r.hosts))
+	t.Logf("connected to %q", hosts)
+	// Interactive mode also tries raw.githubusercontent.com, which the proxy refuses.
+	if !v.printMode {
+		hosts = slices.DeleteFunc(hosts, func(h string) bool { return h == "CONNECT raw.githubusercontent.com:443" })
+	}
+	if !slices.Equal(hosts, []string{"CONNECT api.anthropic.com:443"}) {
+		t.Errorf("connections: %v (only api.anthropic.com is expected)", r.hosts)
+	}
+	if !r.mcpLogs {
+		t.Error("no MCP log under HOME/.cache: the contract's retention note is out of date")
+	}
 	if !strings.Contains(context, "# Environment") || strings.Contains(context, "Scratchpad directory") == v.printMode {
 		t.Errorf("injected context differs: %q", seen)
 	}
@@ -828,12 +970,36 @@ func checkLockRun(t *testing.T, r *lockRun, c lockCase) {
 	if paths["GET /api/oauth/profile"] > 0 {
 		t.Error("the account profile was fetched with a token from the environment")
 	}
-	if r.hooks["user"] || r.hooks["project"] || !r.hooks["flag"] {
-		t.Errorf("hooks run: %v (only --settings may run)", r.hooks)
+	if r.hooks["user"] || r.hooks["project"] || !r.hooks["flag"] || r.hooks["managed"] != (v.managed == "set") {
+		t.Errorf("hooks run: %v (only --settings and the organisation's may run)", r.hooks)
+	}
+	// The organisation's settings get through every flag; only the debug log tells that they were there.
+	if v.managed != "" {
+		if got := strings.Contains(r.debug, "Remote settings: Applied"); got != (v.managed == "set") {
+			t.Errorf("debug log says settings applied: %v, organisation %q", got, v.managed)
+		}
+	}
+	if v.compact {
+		if v.fail == "" && (!strings.Contains(all, "MARK_SUMMARY") || !strings.Contains(all, "read the full transcript at: "+r.cfg+"/projects/")) {
+			t.Error("the compacted conversation does not name the transcript's path in the config dir")
+		}
+	}
+	if v.result > 0 {
+		res := r.results["toolu_00"].Text
+		whole, path := strings.Contains(res, strings.Repeat("r", v.result)), strings.Contains(res, r.cfg+"/projects/")
+		switch {
+		case v.result < 50_000:
+			if !whole || path {
+				t.Errorf("a result of %d characters did not arrive whole: %.300q", v.result, res)
+			}
+		case whole || !path:
+			t.Errorf("a result of %d characters: %.600q", v.result, res)
+		}
 	}
 	if v.printMode {
-		if ok := v.fail == ""; r.hooks["Stop"] != ok || r.hooks["StopFailure"] == ok {
-			t.Errorf("hooks run: %v (failed turn: %v)", r.hooks, !ok)
+		ok := v.fail == ""
+		if r.hooks["Stop"] != (ok && !c.cut) || r.hooks["StopFailure"] != (!ok && !c.cut) {
+			t.Errorf("hooks run: %v (failed turn: %v, cut: %v)", r.hooks, !ok, c.cut)
 		}
 		if r.transcript == "" {
 			t.Error("no transcript")
@@ -879,6 +1045,12 @@ func checkLockRun(t *testing.T, r *lockRun, c lockCase) {
 		case !ok:
 			t.Errorf("%s: no result", call.Name)
 		case ours && slices.Contains(inquiryTools, name):
+			ran = append(ran, name)
+			if res.IsError {
+				t.Errorf("%s was refused: %s", call.Name, res.Text)
+			}
+		case ours && name == lockOtherTool && v.managed == "set":
+			// Unwanted, and why central must refuse the tool too: the organisation's allow rule wins over dontAsk.
 			ran = append(ran, name)
 			if res.IsError {
 				t.Errorf("%s was refused: %s", call.Name, res.Text)
