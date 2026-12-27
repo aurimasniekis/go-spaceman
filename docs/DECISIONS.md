@@ -3090,6 +3090,14 @@
   - Not security-relevant: tests and the race run's build flags only, plus two auth paths that now hash before
     their transaction, with the same parameters and stored result.
 - **Update, 2026-12-23, login-timing jobs at 500 ms (not security-relevant):** `TestLoginTimingWallClock` failed in CI (run 51206867118). `keyring.load` held the write lock for 253 ms against the login-timing job's 250 ms guard with `SM_TEST_TX_STRICT=1`. That hold is store setup, not the login path the job measures, and the 25% wall-clock band of HP-AUTH-005 is unchanged. `ci.yaml`'s login-timing job and the release gate's login-timing job now set `SM_TEST_TX_MAX=500ms`. The fuzz job keeps 250 ms, and `make check`, `make test` and a bare `go test` keep 100 ms. Not security-relevant: no product behaviour changes, and only the hosted CI bound for the two login-timing jobs moves. The guard still runs at 500 ms in those jobs, and I/O in a transaction is still rejected statically by `txscope`.
+- **Update, 2026-12-27, race steps at 3 s, the other store packages without the race detector (not
+  security-relevant):** three CI runs failed within hours because unrelated tests held the write lock 1.01 to 1.53 s
+  under `-race` on hosted runners. The race steps in `ci.yaml` and the release gate now set `SM_TEST_TX_MAX=3s`; the
+  coverage floor stays at 1 s, login timing at 500 ms, fuzz at 250 ms, and local limits don't change. The coverage
+  floor runs only its own package list, so many store-backed packages ran in CI only under the race detector. A new
+  `ci.yaml` job (`make test-store`, `scripts/store-tests.sh`) runs every package whose tests use `storetest` and is not
+  on that list, without the race detector, at 1 s and strict; the list is computed. The release gate has no such job:
+  there these packages run only under `-race`, at 3 s, and the 1 s check is `ci`'s on `main`.
 
 ### ADR-0063 — SpaceMan admin MCP: SpaceMan's own API as an MCP server for a space's runs, through a secretless internal token (security-relevant change)
 - **Status:** **Accepted**, 2026-11-08 (proposed 2026-11-07). The operator's decisions are recorded with the design;
@@ -4651,7 +4659,10 @@
     2026-11-14), a render costs about 2.5-5 ms per node for flowcharts, class, state, ER and block diagrams and more for
     mind maps (50 nodes about 0.7 s, 100 about 1.4 s). So: a diagram has at most 500 statements (lines, `;` and `&`
     separated parts) and a body's diagrams at most 25,000 characters of source in all; a diagram over either renders
-    as its source with the reason. A diagram of at most 50 statements and 2,500 characters renders on its own when
+    as its source with the reason (amended: so does one whose blocks, groups or loops nest more than 10 levels, a block
+    diagram with more than 200 blocks and spaces, a packet diagram with more than 512 rows, and a gantt chart with
+    excluded dates for which mermaid would step through more than 36,500 days). A
+    diagram of at most 50 statements and 2,500 characters renders on its own when
     near the viewport; a larger one shows a "Render diagram" button and renders only when clicked.
     `e2e/ui-markdown-diagrams.spec.ts` renders the slowest kinds at the automatic limit and checks that no long task
     runs 1 s or more (amended: the product target stays about 1 s per diagram; the e2e bound is 1.2× that, 1.2 s, as load
