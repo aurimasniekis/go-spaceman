@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -91,6 +92,33 @@ func TestNeverAnswersPermissionOrToolApproval(t *testing.T) {
 		greedy[0].Text = []string{strings.TrimSpace(body)}
 		if r := classify(greedy, s, claude("2.1.328")); r.Kind != Unknown || r.Signal != SignalNever || len(r.Keys) != 0 {
 			t.Fatalf("%q: %+v", body, r)
+		}
+	}
+}
+
+// The /auto-mode-setup wizard asks under the title of the environment-teaching prompt, with other options (labels from
+// the 2.1.358 binary; the screen around them is made up like the captured prompt). That entry must not answer it.
+func TestAutoModeSetupWizardIsNotAnswered(t *testing.T) {
+	prompt := screen(t, "claude-2.1.317-auto-mode-env.txt")
+	before, _, ok := strings.Cut(prompt, " ❯ 1. Yes ✔")
+	if !ok {
+		t.Fatal("the captured prompt changed")
+	}
+	for _, options := range [][]string{
+		{"Also scan shell history (default)", "Also scan your other repos", "Scan both", "Neither — just this project and sessions"},
+		{"Add to them (keeps your existing entries)", "Start fresh (replaces the environment section)"},
+	} {
+		s := before
+		for i, o := range options {
+			mark := "  "
+			if i == 0 {
+				mark = "❯ "
+			}
+			s += fmt.Sprintf(" %s%d. %s\n", mark, i+1, o)
+		}
+		s += "\n Enter to confirm · Esc to cancel\n"
+		if r := Classify(s, claude("2.1.358")); r.Kind != Unknown || len(r.Keys) != 0 || r.Answer != "" {
+			t.Fatalf("%v: got kind %d id %q keys %v answer %q", options, r.Kind, r.ID, r.Keys, r.Answer)
 		}
 	}
 }

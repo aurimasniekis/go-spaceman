@@ -108,6 +108,9 @@ function darkLightVariants(): Record<string, string> {
   return vars
 }
 
+// Field errors are small text (10 px under an xs field): Mantine's default shades are under 4.5:1 on these surfaces.
+export const ERROR = { light: owlRed[7], dark: owlRed[4] }
+
 export const LIGHT_DIMMED = '#5c6670'
 // Readable on the hovered or selected row too (#1d3b53, 4.6:1), not only on the body and cards.
 export const DARK_DIMMED = '#93a6b4'
@@ -135,6 +138,7 @@ export const cssVariablesResolver: CSSVariablesResolver = () => ({
     '--mantine-color-default-border': lightOwl.border,
     // Mantine's default dimmed gray is under 4.5:1 on Light Owl surfaces (WCAG AA, see contrast.test.ts).
     '--mantine-color-dimmed': LIGHT_DIMMED,
+    '--mantine-color-error': ERROR.light,
     '--sm-surface': '#ffffff',
     '--sm-on-filled': '#ffffff',
     '--sm-accent-purple': lightOwl.purple,
@@ -146,6 +150,7 @@ export const cssVariablesResolver: CSSVariablesResolver = () => ({
     '--mantine-color-text': nightOwl.fg,
     '--mantine-color-default-border': nightOwl.border,
     '--mantine-color-dimmed': DARK_DIMMED,
+    '--mantine-color-error': ERROR.dark,
     '--sm-surface': nightOwl.bgRaised,
     '--sm-on-filled': nightOwl.bg,
     '--sm-accent-purple': nightOwl.purple,

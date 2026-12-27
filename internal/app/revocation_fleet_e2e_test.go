@@ -236,6 +236,7 @@ func TestNodeConnectionEndsWithItsCredential(t *testing.T) {
 	e.reenroll(id)
 	e.startAgent()
 	eventually(t, "reconnected after re-enrollment", connected)
+	e.waitNodeWelcomed() // the close below is timed: a node still handling the welcome answers it late
 	start = time.Now()
 	if _, err := e.c.Fleet.SetNodeState(ctx, admin, id, "disabled"); err != nil {
 		t.Fatal(err)
