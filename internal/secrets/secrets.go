@@ -194,8 +194,9 @@ func Find(ctx context.Context, text string, o Options) (found []Finding, err err
 			continue
 		}
 		if s, e, ok := element(text, named[end], end); ok {
+			// The names in the element or after the flag are still looked at: one can have a value of its own, as in
+			// <pass token="word">x</pass>.
 			add(Assignment, s, e)
-			masked = e
 			continue
 		}
 		if s, e, bare, ok := value(text, named[end], end, o, &run); ok {

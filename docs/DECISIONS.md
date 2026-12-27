@@ -10818,8 +10818,9 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
        by then gives no content and isn't recorded as read.
      - **What masking does not find** (a limit, T-81): a password that looks like an ordinary word anywhere but after or
        with a name the patterns know. Such as `curl -u user:word`, a table row `| password | word |`, the second part of
-       `"abc" + "def"`, a known token cut into parts under 20 characters, a name in CamelCase that ends in `Pass`, a word joined to
-       `pass` other than `SSHPASS`, `PGPASS` and `DBPASS`, and a
+       `"abc" + "def"`, a known token cut into parts under 20 characters, a word joined to `pass` other than `SSHPASS`,
+       `PGPASS` and `DBPASS` in any case (`userPass`, `myDBPass`), a name that goes on after `pass` with more than digits
+       (`DB_PASS_2`, `DB_PASS_OLD`), and a
        name and value given as arguments that don't follow the opening bracket (`set(ctx, "password", "word")`) or that
        stand in a list. Random strings of letters only are not found, and of base32 ones of 32 characters about one in
        four is missed. The scan of point 9 holds an answer that shows one of these no better: it uses the same patterns.

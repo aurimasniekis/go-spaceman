@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -65,68 +66,70 @@ func TestMask(t *testing.T) {
 	word := "correcthorse" // a password without a digit or a capital
 	r := letters(40)
 	for name, c := range map[string]struct{ text, secret string }{
-		"aws key":              {"id AKIA" + strings.ToUpper(letters(16)) + " x", "AKIA"},
-		"github":               {"use gh" + "p_" + r, r},
-		"github fine-grained":  {"github_" + "pat_" + r, r},
-		"gitlab":               {"gl" + "pat-" + r, r},
-		"slack":                {"xox" + "b-1234567890-" + r, r},
-		"slack hook":           {"https://hooks.slack" + ".com/services/T0/B0/" + r, r},
-		"stripe":               {"sk_" + "live_" + r, r},
-		"api key":              {"sk-" + "ant-api03-" + r, r},
-		"own token":            {"spaceman_" + "at_" + r, r},
-		"telegram":             {"12345678:" + letters(35), "12345678:"},
-		"jwt":                  {"eyJ" + r + ".eyJ" + r + "." + r, r},
-		"url login":            {"postgres://app:" + word + "@db.example.com/x", word},
-		"url token":            {"https://" + strings.ToLower(letters(20)) + "@example.com/x", "@example.com/x\x00"},
-		"password with an at":  {"amqp://u:" + word + "/x@host", word},
-		"bearer":               {"Authorization: Bearer " + word + "abc", word},
-		"env":                  {"DB_PASSWORD=" + word, word},
-		"env in a script":      {"export API_TOKEN=" + word + "\n", word},
-		"quoted":               {"password = \"" + word + "\"", word},
-		"single quotes":        {"'client_secret': '" + word + "',", word},
-		"json":                 {"{\"apiKey\": \"" + word + "\"}", word},
-		"go":                   {"dbPassword := \"" + word + "\"", word},
-		"go typed":             {"var signingKey string = \"" + word + "\"", word},
-		"go raw":               {"secret := `" + word + "\nsecond " + word + "`", word},
-		"typescript":           {"const token: string = '" + word + "';", word},
-		"c":                    {"const char *password = \"" + word + "\";", word},
-		"index":                {"os.environ[\"SECRET\"] = \"" + word + "\"", word},
-		"ruby":                 {":password => '" + word + "'", word},
-		"call":                 {"client.setPassword(\"" + word + "\")", word},
-		"compared":             {"if token == \"" + word + "\" {", word},
-		"next line":            {"password =\n    \"" + word + "\"", word},
-		"escaped quote":        {"password = \"a\\\"" + word + "\"", word},
-		"python triple":        {"SECRET = \"\"\"\n" + word + "\n\"\"\"", word},
-		"xml":                  {"<dbPassword>" + word + "</dbPassword>", word},
-		"xml attributes":       {"<app:api-key id=\"1\">" + word + "</app:api-key>", word},
-		"flag with a dash":     {"tool --db-password '" + word + "' run", word},
-		"xml over lines":       {"<secret>\n  " + word + "\n</secret>", word},
-		"key names":            {"access-key: " + word + "9\nAUTH_KEY=" + word + "\nmasterKey = '" + word + "'", word},
-		"dsn":                  {"DSN=" + word, word},
-		"name in a bare value": {"PASS=password=\"" + word + "\"", word},
-		"name in a bare, two":  {"MYSQL_PASS=password='two " + word + "'", word},
-		"bare value and colon": {"pass=token:\"" + word + "\"", word},
-		"name and space after": {"PASS=TOKEN: " + word + "9", word},
-		"block after a flag":   {"secret=token[=token:|\n  " + word + "\n", word},
-		"sshpass":              {"SSHPASS=" + word, word},
-		"pgpass":               {"PGPASS=" + word, word},
-		"dbpass":               {"export DBPASS=" + word, word},
-		"pass with a digit":    {"DB_PASS2=" + word, word},
-		"pwd":                  {"Server=x;Pwd=" + word + "1;MYSQL_PWD=" + word, word},
-		"flag":                 {"tool --password " + word + " run", word},
-		"connection string":    {"connectionString: \"Server=x;Password=" + word + "\"", word},
-		"azure":                {"AccountKey=" + base64.StdEncoding.EncodeToString([]byte(r)), base64.StdEncoding.EncodeToString([]byte(r))},
-		"hex":                  {"value " + hexes(64) + " end", "\x00"},
-		"random":               {"value " + r + " end", r},
-		"random in a path":     {"https://example.com/a/bbbbbbbbbbbbbbbbbbbbbbbbbb/" + r, r},
-		"base32":               {"seed k3j4h5k3jh45k6jh3k45h2m7", "k3j4h5"},
-		"number in assignment": {"password: 1234", "1234"},
-		"DB_PASS":              {"DB_PASS=" + word, word},
-		"pass":                 {"pass = \"" + word + "\"", word},
-		"name and value":       {"os.Setenv(\"DB_PASSWORD\", \"" + word + "\")", word},
-		"a pair":               {"(\"password\", \"" + word + "\")", word},
-		"a pair over lines":    {"set(\n  'SMTP_PASS',\n  '" + word + "')", word},
-		"a header pair":        {"h.Set(\"X-Auth-Token\", `" + word + "`)", word},
+		"aws key":                 {"id AKIA" + strings.ToUpper(letters(16)) + " x", "AKIA"},
+		"github":                  {"use gh" + "p_" + r, r},
+		"github fine-grained":     {"github_" + "pat_" + r, r},
+		"gitlab":                  {"gl" + "pat-" + r, r},
+		"slack":                   {"xox" + "b-1234567890-" + r, r},
+		"slack hook":              {"https://hooks.slack" + ".com/services/T0/B0/" + r, r},
+		"stripe":                  {"sk_" + "live_" + r, r},
+		"api key":                 {"sk-" + "ant-api03-" + r, r},
+		"own token":               {"spaceman_" + "at_" + r, r},
+		"telegram":                {"12345678:" + letters(35), "12345678:"},
+		"jwt":                     {"eyJ" + r + ".eyJ" + r + "." + r, r},
+		"url login":               {"postgres://app:" + word + "@db.example.com/x", word},
+		"url token":               {"https://" + strings.ToLower(letters(20)) + "@example.com/x", "@example.com/x\x00"},
+		"password with an at":     {"amqp://u:" + word + "/x@host", word},
+		"bearer":                  {"Authorization: Bearer " + word + "abc", word},
+		"env":                     {"DB_PASSWORD=" + word, word},
+		"env in a script":         {"export API_TOKEN=" + word + "\n", word},
+		"quoted":                  {"password = \"" + word + "\"", word},
+		"single quotes":           {"'client_secret': '" + word + "',", word},
+		"json":                    {"{\"apiKey\": \"" + word + "\"}", word},
+		"go":                      {"dbPassword := \"" + word + "\"", word},
+		"go typed":                {"var signingKey string = \"" + word + "\"", word},
+		"go raw":                  {"secret := `" + word + "\nsecond " + word + "`", word},
+		"typescript":              {"const token: string = '" + word + "';", word},
+		"c":                       {"const char *password = \"" + word + "\";", word},
+		"index":                   {"os.environ[\"SECRET\"] = \"" + word + "\"", word},
+		"ruby":                    {":password => '" + word + "'", word},
+		"call":                    {"client.setPassword(\"" + word + "\")", word},
+		"compared":                {"if token == \"" + word + "\" {", word},
+		"next line":               {"password =\n    \"" + word + "\"", word},
+		"escaped quote":           {"password = \"a\\\"" + word + "\"", word},
+		"python triple":           {"SECRET = \"\"\"\n" + word + "\n\"\"\"", word},
+		"xml":                     {"<dbPassword>" + word + "</dbPassword>", word},
+		"xml attributes":          {"<app:api-key id=\"1\">" + word + "</app:api-key>", word},
+		"flag with a dash":        {"tool --db-password '" + word + "' run", word},
+		"xml over lines":          {"<secret>\n  " + word + "\n</secret>", word},
+		"key names":               {"access-key: " + word + "9\nAUTH_KEY=" + word + "\nmasterKey = '" + word + "'", word},
+		"dsn":                     {"DSN=" + word, word},
+		"name in a bare value":    {"PASS=password=\"" + word + "\"", word},
+		"name in a bare, two":     {"MYSQL_PASS=password='two " + word + "'", word},
+		"bare value and colon":    {"pass=token:\"" + word + "\"", word},
+		"name and space after":    {"PASS=TOKEN: " + word + "9", word},
+		"token on a pass element": {"<pass token=\"" + word + "\">x</pass>", word},
+		"quoted after a flag":     {"--pass token=\"two " + word + "\"", word},
+		"block after a flag":      {"secret=token[=token:|\n  " + word + "\n", word},
+		"sshpass":                 {"SSHPASS=" + word, word},
+		"pgpass":                  {"PGPASS=" + word, word},
+		"dbpass":                  {"export DBPASS=" + word, word},
+		"pass with a digit":       {"DB_PASS2=" + word, word},
+		"pwd":                     {"Server=x;Pwd=" + word + "1;MYSQL_PWD=" + word, word},
+		"flag":                    {"tool --password " + word + " run", word},
+		"connection string":       {"connectionString: \"Server=x;Password=" + word + "\"", word},
+		"azure":                   {"AccountKey=" + base64.StdEncoding.EncodeToString([]byte(r)), base64.StdEncoding.EncodeToString([]byte(r))},
+		"hex":                     {"value " + hexes(64) + " end", "\x00"},
+		"random":                  {"value " + r + " end", r},
+		"random in a path":        {"https://example.com/a/bbbbbbbbbbbbbbbbbbbbbbbbbb/" + r, r},
+		"base32":                  {"seed k3j4h5k3jh45k6jh3k45h2m7", "k3j4h5"},
+		"number in assignment":    {"password: 1234", "1234"},
+		"DB_PASS":                 {"DB_PASS=" + word, word},
+		"pass":                    {"pass = \"" + word + "\"", word},
+		"name and value":          {"os.Setenv(\"DB_PASSWORD\", \"" + word + "\")", word},
+		"a pair":                  {"(\"password\", \"" + word + "\")", word},
+		"a pair over lines":       {"set(\n  'SMTP_PASS',\n  '" + word + "')", word},
+		"a header pair":           {"h.Set(\"X-Auth-Token\", `" + word + "`)", word},
 		// Names inside a bare value that code takes for no value are still looked at.
 		"name in a refused run": {"token: x.PASSWORD=" + word + "(", word},
 		"name after a variable": {"token=$HOME.PASSWORD=" + word, word},
@@ -215,32 +218,44 @@ func TestMaskKeyInsideKeyBlock(t *testing.T) {
 	}
 }
 
-// The work grows with the text's size, not faster. Two sizes are compared, so that the machine's speed doesn't matter:
-// sixteen times the text takes about sixteen times as long, and 256 times if every match reads on to the end.
+// The work grows with the text's size, not faster. The times of two sizes are compared, never a time with a fixed bound, so
+// that the machine's speed doesn't matter: sixteen times the text takes about sixteen times as long, and 256 times if every
+// match reads on to the end. The limit of 64 is four times off either way.
+//
+// Both sizes are large on purpose: regexp matches a short input with a faster engine than a long one, which costs up to four
+// times more for each byte from some KiB on. From a smaller size, linear work looked 90 times as slow for 16 times the text.
 func TestMaskOfRepeatedText(t *testing.T) {
-	const small, large = 8 << 10, 128 << 10
+	const small, large, limit = 32 << 10, 512 << 10, 64
 	ssh2 := "---- BEGIN SSH2 ENCRYPTED " + "PRIVATE KEY ----"
 	texts := []string{"token", "token: |\n  ", "key_", "api_key=\"", "password = `", keyStart, "a1B2", "12345678:", "://a:b", "<token>", "--token ", "token:\n\n", "token = x\n",
 		"<token>x", "token: a b\n", "PuTTY-User-Key-File-2: x\n", "x: ---- BEGIN " + "PRIVATE KEY ----\n", "password=x", "password=$x", "token=a.b::", "(\"token\", ",
 		strings.TrimSpace(keyStart) + " " + ssh2 + " " + strings.Replace(ssh2, "BEGIN", "END", 1) + "\n"}
 	for _, s := range texts {
 		for _, tail := range []string{"", "("} {
-			took := func(size int) time.Duration {
+			took := func(ctx context.Context, size int) time.Duration {
 				text := strings.Repeat(s, size/len(s)) + tail
 				start := time.Now()
-				if _, err := Mask(context.Background(), text, Options{Code: true}); err != nil {
+				if _, err := Mask(ctx, text, Options{Code: true}); err != nil && !errors.Is(err, context.DeadlineExceeded) {
 					t.Fatalf("%q: %v", s, err)
 				}
 				return time.Since(start)
 			}
-			// The quickest of a few runs, and not below what a clock measures well.
-			a := max(min(took(small), took(small), took(small)), time.Millisecond)
-			b := took(large)
-			if b > 80*a {
-				b = min(b, took(large))
+			bg := context.Background()
+			// Another process can only make a run slower, so the quickest one counts: of three, also before it fails. The floor
+			// is for a clock that doesn't measure short times well.
+			a := max(min(took(bg, small), took(bg, small), took(bg, small)), time.Millisecond)
+			// A large run ends at the limit, so that work that grows too fast fails soon and doesn't run into go test's own limit.
+			b := time.Duration(math.MaxInt64)
+			for range 3 {
+				ctx, cancel := context.WithTimeout(bg, limit*a)
+				b = min(b, took(ctx, large))
+				cancel()
+				if b < limit*a {
+					break
+				}
 			}
-			if b > 80*a {
-				t.Errorf("%q%q: %s for %d bytes, %s for %d", s, tail, a, small, b, large)
+			if b >= limit*a {
+				t.Fatalf("%q%q: %s for %d bytes, %s or more for %d", s, tail, a, small, limit*a, large)
 			}
 		}
 	}

@@ -29,7 +29,8 @@ func TestInquiryMaskingIsEnded(t *testing.T) {
 		}
 		return mask(ctx, text, o)
 	}
-	// It is the last file, so that only the check after the masking can tell that the search is not complete.
+	// It is the last file, so that no later file's check tells that the search is not complete. The check after the masking
+	// does, and without it Git's Wait would, which the ended context makes fail: the result is the same.
 	searchTime = 2 * time.Second
 	text := e.search("needle")
 	if !strings.HasPrefix(text, "2 matching lines") || !strings.Contains(text, "cut short at its time limit") || strings.Contains(text, "slow") {
