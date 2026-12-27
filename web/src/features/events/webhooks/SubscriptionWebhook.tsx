@@ -4,7 +4,7 @@ import type { Subscription } from '@/api/client'
 import { useSpaceWebhookSources, useTemplates } from '@/api/queries'
 import { AnchorLink } from '@/components/AnchorLink'
 import { ago } from '@/lib/format'
-import { CONFIDENTIAL_RISK } from './shared'
+import { CONFIDENTIAL_RISK, useReturnFocus } from './shared'
 
 export interface Change {
   include_confidential?: boolean
@@ -53,15 +53,7 @@ export function WebhookState({ spaceId, sub, canWrite, admin, apply }: { spaceId
         </Stack>
       </Card>
       {confirming !== null && (
-        <Modal opened onClose={() => setConfirming(null)} title="Include confidential events?" closeButtonProps={{ 'aria-label': 'Close' }}>
-          <Stack gap="sm">
-            <Alert color="owlRed" title="Confidential content will reach this space">{CONFIDENTIAL_RISK}</Alert>
-            <Group justify="flex-end">
-              <Button variant="default" onClick={() => setConfirming(null)}>Cancel</Button>
-              <Button color="owlRed" onClick={() => { setConfirming(null); void apply({ include_confidential: true }, 'Confidential events are included now', confirming) }}>Include them</Button>
-            </Group>
-          </Stack>
-        </Modal>
+        <ConfirmConfidential onClose={() => setConfirming(null)} onConfirm={() => { setConfirming(null); void apply({ include_confidential: true }, 'Confidential events are included now', confirming) }} />
       )}
     </Stack>
   )
@@ -88,19 +80,42 @@ export function VersionWaiting({ sub, admin, apply }: { sub: Subscription; admin
         {admin && target && <Button size="xs" variant="default" onClick={() => setSeen({ version: waiting, id: target.id, etag: sub.version })}>Move to version {waiting}</Button>}
       </Stack>
       {seen && (
-        <Modal opened onClose={() => setSeen(null)} title={`Move to version ${seen.version}?`} closeButtonProps={{ 'aria-label': 'Close' }}>
-          <Stack gap="sm">
-            <Text size="sm">
-              The subscription then uses version {seen.version} of <span className="mono">{sub.template?.template_slug}</span>, with confidential events still included.
-              Check what that version puts into the inbox first.
-            </Text>
-            <Group justify="flex-end">
-              <Button variant="default" onClick={() => setSeen(null)}>Cancel</Button>
-              <Button onClick={() => { setSeen(null); void apply({ template_version_id: seen.id }, `Moved to version ${seen.version}`, seen.etag) }}>Move</Button>
-            </Group>
-          </Stack>
-        </Modal>
+        <ConfirmMove version={seen.version} slug={sub.template?.template_slug} onClose={() => setSeen(null)}
+          onMove={() => { setSeen(null); void apply({ template_version_id: seen.id }, `Moved to version ${seen.version}`, seen.etag) }} />
       )}
     </Alert>
+  )
+}
+
+function ConfirmConfidential({ onClose, onConfirm }: { onClose: () => void; onConfirm: () => void }) {
+  useReturnFocus()
+  return (
+    <Modal opened onClose={onClose} title="Include confidential events?" closeButtonProps={{ 'aria-label': 'Close' }}>
+      <Stack gap="sm">
+        <Alert color="owlRed" title="Confidential content will reach this space">{CONFIDENTIAL_RISK}</Alert>
+        <Group justify="flex-end">
+          <Button variant="default" onClick={onClose}>Cancel</Button>
+          <Button color="owlRed" onClick={onConfirm}>Include them</Button>
+        </Group>
+      </Stack>
+    </Modal>
+  )
+}
+
+function ConfirmMove({ version, slug, onClose, onMove }: { version: number; slug?: string; onClose: () => void; onMove: () => void }) {
+  useReturnFocus()
+  return (
+    <Modal opened onClose={onClose} title={`Move to version ${version}?`} closeButtonProps={{ 'aria-label': 'Close' }}>
+      <Stack gap="sm">
+        <Text size="sm">
+          The subscription then uses version {version} of <span className="mono">{slug}</span>, with confidential events still included.
+          Check what that version puts into the inbox first.
+        </Text>
+        <Group justify="flex-end">
+          <Button variant="default" onClick={onClose}>Cancel</Button>
+          <Button onClick={onMove}>Move</Button>
+        </Group>
+      </Stack>
+    </Modal>
   )
 }

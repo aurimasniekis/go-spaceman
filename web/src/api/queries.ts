@@ -1,4 +1,4 @@
-import { keepPreviousData, queryOptions, useInfiniteQuery, useQuery } from '@tanstack/react-query'
+import { keepPreviousData, queryOptions, useInfiniteQuery, useQuery, useQueries } from '@tanstack/react-query'
 import { api, unwrap, type GlobalUsageSeries, type UsageRow } from './client'
 import { isMiniApp, setSession } from './session'
 
@@ -270,6 +270,18 @@ export const useConnections = () =>
 
 // Webhook sources (ADR-0129) have no change-feed entries, and their events arrive by themselves: refresh on a timer.
 const WEBHOOK_REFRESH = 10_000
+
+/** The request counts of several sources, for the list of sources. */
+export const useWebhookRequestsList = (ids: string[]) =>
+  useQueries({ queries: ids.map((id) => ({ queryKey: keys.webhookRequests(id), refetchInterval: WEBHOOK_REFRESH, queryFn: async ({ signal }: { signal: AbortSignal }) => unwrap(await api.GET('/webhook-sources/{source_id}/requests', { params: { path: { source_id: id } }, signal })).items })) })
+
+/** The subscriptions of several spaces. */
+export const useSpaceSubscriptionsList = (spaces: string[]) =>
+  useQueries({ queries: spaces.map((space) => ({ queryKey: keys.subscriptions(space), refetchInterval: WEBHOOK_REFRESH, queryFn: async ({ signal }: { signal: AbortSignal }) => unwrap(await api.GET('/spaces/{space_id}/subscriptions', { params: { path: { space_id: space } }, signal })).items })) })
+
+/** The latest deliveries of several subscriptions. */
+export const useSpaceDeliveriesList = (subs: { id: string; space_id: string }[]) =>
+  useQueries({ queries: subs.map((s) => ({ queryKey: [...keys.subscription(s.space_id, s.id), 'deliveries'], refetchInterval: WEBHOOK_REFRESH, queryFn: async ({ signal }: { signal: AbortSignal }) => unwrap(await api.GET('/spaces/{space_id}/subscriptions/{subscription_id}/deliveries', { params: { path: { space_id: s.space_id, subscription_id: s.id }, query: { limit: 200 } }, signal })).items })) })
 
 /** Every webhook source, with its address (installation administrators only). */
 export const useWebhookSources = (enabled = true) =>

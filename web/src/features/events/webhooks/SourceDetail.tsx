@@ -11,7 +11,8 @@ import { ago, datetime } from '@/lib/format'
 import { fieldError, required } from '@/lib/form'
 import { notifyError, notifyOk } from '@/lib/notify'
 import { DeliveryTable } from './DeliveryTable'
-import { AddressWarning, focusableScroll, SetupSteps, TRUST_BOUNDARY } from './shared'
+import { SetupSteps, useSetupProgress } from './SetupSteps'
+import { AddressWarning, focusableScroll, TRUST_BOUNDARY, useReturnFocus } from './shared'
 import { EditSourceModal, ModeModal, RotateModal, SecretReveal, useRefreshSources } from './SourceModals'
 import { accepted, resultText, sourceStatus } from './status'
 
@@ -52,6 +53,8 @@ function Loaded({ source: s }: { source: WebhookSource }) {
   const refresh = useRefreshSources()
   const spaces = useSpaces()
   const requests = useWebhookRequests(s.id)
+  const grants = useWebhookGrants(s.id, !s.space_id)
+  const progress = useSetupProgress(s, requests.data ?? [], grants.data)
   const [unmatched, setUnmatched] = useState(false)
   const [steps, setSteps] = useState(false)
   const deliveries = useWebhookDeliveries(s.id, unmatched)
@@ -95,7 +98,7 @@ function Loaded({ source: s }: { source: WebhookSource }) {
         </Group>
       </Group>
       {status.detail && <Alert color={status.color === 'gray' ? 'gray' : status.color} variant="light">{status.detail}</Alert>}
-      <AddressWarning sourceId={s.id} />
+      <AddressWarning url={s.url} />
 
       <Card>
         <SimpleGrid cols={{ base: 1, sm: 2 }}>
@@ -121,12 +124,16 @@ function Loaded({ source: s }: { source: WebhookSource }) {
       <Section title="Set up in GitLab">
         <Card>
           <Stack gap="sm" align="flex-start">
-            {/* Folded once events arrive (nothing hidden stays focusable); it stays at hand for another webhook. */}
-            {s.last_event_at && <Button variant="default" size="xs" aria-expanded={steps} onClick={() => setSteps(!steps)}>{steps ? 'Hide the steps' : 'Show the steps'}</Button>}
-            {(!s.last_event_at || steps) && (
+            {!progress.known ? <Text size="sm" c="dimmed" role="status">Checking how far the setup is…</Text> : (
               <>
-                <Text size="sm" c="dimmed">{TRUST_BOUNDARY}</Text>
-                <SetupSteps url={s.url} hookId={s.hook_id} authMode={s.auth_mode} />
+                {/* Folded once a space receives (nothing hidden stays focusable); it stays at hand for another webhook. */}
+                {progress.arrived && <Button variant="default" size="xs" aria-expanded={steps} onClick={() => setSteps(!steps)}>{steps ? 'Hide the steps' : 'Show the steps'}</Button>}
+                {(!progress.arrived || steps) && (
+                  <>
+                    <Text size="sm" c="dimmed">{TRUST_BOUNDARY}</Text>
+                    <SetupSteps source={s} progress={progress} />
+                  </>
+                )}
               </>
             )}
           </Stack>
@@ -194,6 +201,7 @@ function Confirm({ title, action, version, run, onClose, children }: {
   title: string; action: string; version: number; run: (version: number) => Promise<void>; onClose: () => void; children: ReactNode
 }) {
   const [seen] = useState(version)
+  useReturnFocus()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   return (

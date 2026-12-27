@@ -1,18 +1,19 @@
 import { MantineProvider } from '@mantine/core'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
+import { createBrowserHistory, createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider, type AnyRouter, type RouterHistory } from '@tanstack/react-router'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { api, type Me, type Subscription } from '@/api/client'
+import { api, ApiError, type Me, type Subscription } from '@/api/client'
 import { keys } from '@/api/queries'
+import { errorMessage } from '@/components/ErrorAlert'
 import { SubscriptionModal } from '@/features/events/SubscriptionModal'
+import { Route as SubscriptionRoute } from '@/routes/spaces.$spaceId.events.$subscriptionId'
 import { axeViolations } from '@/test/axe'
 import { SourceDetail } from './SourceDetail'
 import { SpaceSourceDetail } from './SpaceSources'
 import { SourcesTab } from './SourcesTab'
 import { VersionWaiting, WebhookState } from './SubscriptionWebhook'
-import { setWarning, warnings } from './warnings'
 
 const SPACE = 'spc_1'
 const person = (role: string, domain: string) => ({ method: 'password', user: { id: 'usr_1', display_name: 'Pat', grants: [{ role, domain }] } }) as unknown as Me
@@ -31,59 +32,144 @@ beforeEach(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver
   Element.prototype.scrollIntoView = () => {}
   vi.spyOn(api, 'GET').mockImplementation(() => new Promise(() => {}))
-  warnings.setState(() => ({}))
 })
 afterEach(() => vi.restoreAllMocks())
 
-function show(me: Me, ui: () => ReactNode, seed: [readonly unknown[], unknown][] = []) {
+function show(me: Me, ui: () => ReactNode, seed: [readonly unknown[], unknown][] = [], history: RouterHistory = createMemoryHistory({ initialEntries: ['/'] })) {
   const qc = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false, refetchInterval: false } } })
   qc.setQueryData(keys.me, me)
   for (const [k, v] of seed) qc.setQueryData(k, v)
   const root = createRootRoute({ component: () => <Outlet /> })
   const page = createRoute({ getParentRoute: () => root, path: '/', component: () => <>{ui()}</> })
   const others = ['events', 'events/webhooks/$sourceId', 'spaces/$spaceId/events', 'spaces/$spaceId/events/webhooks/$sourceId', 'spaces/$spaceId/events/$subscriptionId']
-  const router = createRouter({ routeTree: root.addChildren([page, ...others.map((path) => createRoute({ getParentRoute: () => root, path }))]), history: createMemoryHistory({ initialEntries: ['/'] }) })
+  const router = createRouter({ routeTree: root.addChildren([page, ...others.map((path) => createRoute({ getParentRoute: () => root, path }))]), history })
   render(<MantineProvider env="test"><QueryClientProvider client={qc}><RouterProvider router={router} /></QueryClientProvider></MantineProvider>)
-  return qc
+  return Object.assign(qc, { router: router as AnyRouter })
 }
 
 const detailSeed = (s: object, requests: unknown[] = []): [readonly unknown[], unknown][] => [
   [keys.webhookSource('whs_1'), s], [keys.webhookRequests('whs_1'), requests], [keys.webhookDeliveries('whs_1', false), []], [keys.webhookGrants('whs_1'), []], [keys.spaces, []],
 ]
 
-describe('GitLab sources: administrator', () => {
-  it('shows a generated secret once, names the missing setting and keeps the warning', async () => {
-    const post = vi.spyOn(api, 'POST').mockImplementation(() => ok({ source, secret: 'whsec_c2VjcmV0', warning: 'there is no https public address' }))
-    show(admin, () => <SourcesTab />, [[keys.webhookSources, []], [keys.spaces, []]])
-    fireEvent.click(await screen.findByRole('button', { name: 'Add GitLab source' }))
-    fireEvent.change(await screen.findByRole('textbox', { name: /^Name/ }), { target: { value: 'example' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Create source' }))
+const click = (name: string | RegExp, role = 'button') => fireEvent.click(screen.getByRole(role, { name }))
+const fill = (name: RegExp, value: string) => fireEvent.change(screen.getByLabelText(name, { selector: 'input' }), { target: { value } })
+const change = (qc: QueryClient, key: readonly unknown[], value: unknown) => act(() => { qc.setQueryData(key, value) })
+const escape = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+
+async function openCreate(history?: RouterHistory) {
+  const qc = show(admin, () => <SourcesTab />, [[keys.webhookSources, []], [keys.spaces, []]], history)
+  fireEvent.click(await screen.findByRole('button', { name: 'Add GitLab source' }))
+  await screen.findByRole('dialog')
+  fill(/^Name/, 'example')
+  return qc
+}
+
+describe('adding a source', () => {
+  it('takes the token GitLab generated by default, and asks for the GitLab address', async () => {
+    const post = vi.spyOn(api, 'POST').mockImplementation(() => ok({ source }))
+    await openCreate()
+    const url = screen.getByRole('textbox', { name: /GitLab address/ })
+    expect(url).toHaveValue('')
+    expect(url).toHaveAttribute('placeholder', 'https://gitlab.example.com')
+    fill(/GitLab address/, 'https://gitlab.example.com')
+    expect(screen.getByRole('radio', { name: 'GitLab generates it (recommended)' })).toBeChecked()
+    click('Create source')
+    expect(await screen.findByText(/Paste the token GitLab generated/)).toBeInTheDocument()
+    expect(post).not.toHaveBeenCalled()
+    fill(/Signing token from GitLab/, ' whsec_cGFzdGVk ')
+    click('Create source')
+    await waitFor(() => expect(post).toHaveBeenCalledWith('/webhook-sources', { body: expect.objectContaining({ auth_mode: 'signing', signing_token: 'whsec_cGFzdGVk' }) }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  async function generate(history?: RouterHistory) {
+    const post = vi.spyOn(api, 'POST').mockImplementation(() => ok({ source: { ...source, url: 'http://spaceman.example.com/webhooks/gitlab/hook123' }, secret: 'whsec_c2VjcmV0' }))
+    const qc = await openCreate(history)
+    fill(/GitLab address/, 'https://gitlab.example.com')
+    click('SpaceMan generates it', 'radio')
+    expect(screen.queryByLabelText(/Signing token from GitLab/, { selector: 'input' })).not.toBeInTheDocument()
+    click('Create source')
     expect(await screen.findByText('whsec_c2VjcmV0')).toBeInTheDocument()
-    expect(post).toHaveBeenCalledWith('/webhook-sources', { body: expect.objectContaining({ name: 'example', auth_mode: 'signing', signing_token: undefined }) })
-    expect(screen.getByText('The full address is unknown')).toBeInTheDocument()
-    expect(screen.getAllByText('webhooks.public_base_url', { selector: 'code' })).not.toHaveLength(0)
-    expect(screen.getByText('there is no https public address')).toBeInTheDocument()
+    expect(post).toHaveBeenCalledWith('/webhook-sources', { body: expect.objectContaining({ signing_token: undefined }) })
+    return qc
+  }
+
+  it('shows a generated secret once, and only the button closes it', async () => {
+    await generate()
+    expect(screen.getByText('Events may arrive unencrypted')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Copy Signing token' })).toHaveFocus())
+    escape()
+    const overlay = document.querySelector('.mantine-Modal-overlay')!
+    fireEvent.mouseDown(overlay)
+    fireEvent.click(overlay)
+    expect(screen.getByText('whsec_c2VjcmV0')).toBeInTheDocument()
     const done = screen.getByRole('button', { name: 'Done' })
     expect(done).toBeDisabled()
-    fireEvent.click(screen.getByRole('switch', { name: 'I have copied the secret' }))
+    click('I have copied the secret', 'switch')
     fireEvent.click(done)
     await waitFor(() => expect(screen.queryByText('whsec_c2VjcmV0')).not.toBeInTheDocument())
-    expect(warnings.state.whs_1).toBe('there is no https public address')
   })
 
-  it('keeps a warning until it is dismissed, and waits only when nothing arrived', async () => {
-    setWarning('whs_1', 'there is no https public address')
-    show(admin, () => <SourceDetail sourceId="whs_1" />, detailSeed(source))
+  it('asks before the page is left with the secret on screen, not after Done', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    // Only a browser history listens for the page being unloaded.
+    window.history.replaceState(null, '', '/')
+    const qc = await generate(createBrowserHistory())
+    const unload = () => {
+      const e = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(e)
+      return e.defaultPrevented
+    }
+    expect(unload()).toBe(true)
+    await act(async () => { void qc.router.navigate({ to: '/events' }) })
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(screen.getByText('whsec_c2VjcmV0')).toBeInTheDocument()
+    click('I have copied the secret', 'switch')
+    click('Done')
+    await waitFor(() => expect(qc.router.state.location.pathname).toBe('/events/webhooks/whs_1'))
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(unload()).toBe(false)
+  })
+
+  it('stays open while the save waits, so that Escape on a sign-in prompt keeps the pasted token', async () => {
+    vi.spyOn(api, 'POST').mockImplementation(() => new Promise(() => {}) as never)
+    await openCreate()
+    fill(/GitLab address/, 'https://gitlab.example.com')
+    fill(/Signing token from GitLab/, 'whsec_cGFzdGVk')
+    click('Create source')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Create source' })).toHaveAttribute('data-loading'))
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+})
+
+describe('GitLab sources: administrator', () => {
+  const at = '2026-12-27T10:00:00Z'
+  const later = '2026-12-27T11:00:00Z'
+
+  it('waits when nothing arrived, with the warning only for an address without https', async () => {
+    const qc = show(admin, () => <SourceDetail sourceId="whs_1" />, detailSeed({ ...source, url: 'http://spaceman.example.com/x' }))
     expect(await screen.findByText('waiting for the first event')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss warning' }))
-    await waitFor(() => expect(screen.queryByText('there is no https public address')).not.toBeInTheDocument())
+    expect(screen.getByText('Events may arrive unencrypted')).toBeInTheDocument()
     expect(await axeViolations()).toEqual([])
+    await change(qc, keys.webhookSource('whs_1'), { ...source, url: 'https://spaceman.example.com/x' })
+    await waitFor(() => expect(screen.queryByText('Events may arrive unencrypted')).not.toBeInTheDocument())
   })
 
-  it('lists refused requests instead of waiting', async () => {
-    show(admin, () => <SourceDetail sourceId="whs_1" />, detailSeed(source, [{ result: 'bad_credentials', count: 2, last: '2026-12-27T10:00:00Z' }]))
+  it('stops saying receiving once requests are refused', async () => {
+    const good = { ...source, last_event_at: at }
+    const qc = show(admin, () => <SourceDetail sourceId="whs_1" />, detailSeed(good, [{ result: 'stored', count: 1, last: at }]))
+    expect(await screen.findByText('receiving')).toBeInTheDocument()
+    await change(qc, keys.webhookRequests('whs_1'), [{ result: 'stored', count: 1, last: at }, { result: 'bad_credentials', count: 3, last: later }])
     expect(await screen.findByText('requests refused')).toBeInTheDocument()
-    expect(screen.getByText(/does not match the secret/)).toBeInTheDocument()
+    expect(screen.queryByText('receiving')).not.toBeInTheDocument()
+    expect(screen.getByText(/No request has been accepted since .*does not match the secret.*Replace secret/)).toBeInTheDocument()
+  })
+
+  it('says the same in the list', async () => {
+    show(admin, () => <SourcesTab />, [[keys.webhookSources, [{ ...source, last_event_at: at }]], [keys.spaces, []],
+      [keys.webhookRequests('whs_1'), [{ result: 'bad_credentials', count: 1, last: later }]]])
+    expect(await screen.findByText('requests refused')).toBeInTheDocument()
   })
 
   it('says a source was restored from a backup', async () => {
@@ -101,6 +187,104 @@ describe('GitLab sources: administrator', () => {
       body: expect.objectContaining({ enabled: false, allowed_addresses: ['192.0.2.1'], allowed_projects: [] }),
     }))
   })
+
+  const seen = { params: { path: { source_id: 'whs_1' }, header: { 'If-Match': '"3"' } } }
+  async function openThenChange(button: string, extra: object = {}) {
+    const before = { ...source, ...extra }
+    const qc = show(admin, () => <SourceDetail sourceId="whs_1" />, detailSeed(before))
+    fireEvent.click(await screen.findByRole('button', { name: button }))
+    await screen.findByRole('dialog')
+    await change(qc, keys.webhookSource('whs_1'), { ...before, version: 4, gitlab_url: 'https://other.example.com' })
+    await screen.findByText('https://other.example.com')
+    return within(screen.getByRole('dialog'))
+  }
+
+  it('edits on the version the form was filled from, and says to reopen after a conflict', async () => {
+    const put = vi.spyOn(api, 'PUT').mockRejectedValue(new ApiError('the source changed since version 3', 412))
+    const dialog = await openThenChange('Edit')
+    fireEvent.click(dialog.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(put).toHaveBeenCalledWith('/webhook-sources/{source_id}', expect.objectContaining(seen)))
+    expect(await dialog.findByRole('alert')).toHaveTextContent('Close this dialog and open it again')
+  })
+
+  it('deletes the version the question was asked about', async () => {
+    const del = vi.spyOn(api, 'DELETE').mockImplementation(() => new Promise(() => {}) as never)
+    const dialog = await openThenChange('Delete')
+    fireEvent.click(dialog.getByRole('button', { name: 'Delete source' }))
+    expect(del).toHaveBeenCalledWith('/webhook-sources/{source_id}', seen)
+  })
+
+  it('ends the old secret on the version the question was asked about', async () => {
+    const del = vi.spyOn(api, 'DELETE').mockImplementation(() => new Promise(() => {}) as never)
+    const dialog = await openThenChange('End now', { previous_secret_until: later })
+    fireEvent.click(dialog.getByRole('button', { name: 'End old secret' }))
+    expect(del).toHaveBeenCalledWith('/webhook-sources/{source_id}/previous-secret', seen)
+  })
+
+  it('replaces the secret with the chosen overlap, on the version seen', async () => {
+    const post = vi.spyOn(api, 'POST').mockImplementation(() => new Promise(() => {}) as never)
+    const dialog = await openThenChange('Replace secret')
+    fill(/Signing token from GitLab/, 'whsec_bmV3')
+    fireEvent.click(dialog.getByRole('textbox', { name: 'Keep accepting the old secret' }))
+    fireEvent.click(await screen.findByRole('option', { name: /Not at all/ }))
+    fireEvent.click(dialog.getByRole('button', { name: 'Replace secret' }))
+    await waitFor(() => expect(post).toHaveBeenCalledWith('/webhook-sources/{source_id}/rotate-secret', { ...seen, body: { signing_token: 'whsec_bmV3', overlap_seconds: 0 } }))
+  })
+
+  it('changes the mode on the version seen', async () => {
+    const post = vi.spyOn(api, 'POST').mockImplementation(() => new Promise(() => {}) as never)
+    const dialog = await openThenChange('Change mode')
+    fireEvent.click(dialog.getByRole('button', { name: 'Change mode' }))
+    await waitFor(() => expect(post).toHaveBeenCalledWith('/webhook-sources/{source_id}/auth-mode', { ...seen, body: { auth_mode: 'secret_token', signing_token: undefined } }))
+  })
+
+  it('gives the focus back to the button that opened a dialog', async () => {
+    show(admin, () => <SourceDetail sourceId="whs_1" />, detailSeed(source))
+    const edit = await screen.findByRole('button', { name: 'Edit' })
+    edit.focus()
+    fireEvent.click(edit)
+    const dialog = within(await screen.findByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(edit).toHaveFocus())
+  })
+})
+
+describe('setup steps', () => {
+  const grant = { id: 'whg_1', source_id: 'whs_1', space_id: SPACE, path: 'example-group/', created_at: '2026-12-27T10:00:00Z', created_by: 'usr_1' }
+  const mine = { id: 'sub_1', space_id: SPACE, connection_id: 'whs_1', name: 'notes' }
+  const seeded = (over: object, grants: unknown[], subs: unknown[], rows: unknown[] | undefined, requests: unknown[] = []): [readonly unknown[], unknown][] => [
+    ...detailSeed({ ...source, ...over }, requests), [keys.webhookGrants('whs_1'), grants], [keys.spaces, [{ id: SPACE, name: 'Example' }]],
+    [keys.subscriptions(SPACE), subs], [[...keys.subscription(SPACE, 'sub_1'), 'deliveries'], rows],
+  ]
+  const states = () => screen.getAllByText(/^(done|to do)$/).map((e) => e.textContent)
+  const title = () => screen.findByText('See it arrive')
+
+  it('starts with everything to do', async () => {
+    show(admin, () => <SourceDetail sourceId="whs_1" />, seeded({}, [], [], []))
+    await title()
+    expect(states()).toEqual(['to do', 'to do', 'to do', 'to do', 'to do'])
+  })
+
+  it('goes on after the first request until the space receives something', async () => {
+    const qc = show(admin, () => <SourceDetail sourceId="whs_1" />,
+      seeded({ last_event_at: '2026-12-27T10:00:00Z' }, [grant], [mine], [{ id: 1, outcome: 'filtered' }]))
+    await title()
+    expect(states()).toEqual(['done', 'done', 'done', 'done', 'to do'])
+    expect(screen.getByRole('link', { name: 'Subscribe in Example' })).toBeInTheDocument()
+    expect(screen.getByText(/its filters left it out/)).toBeInTheDocument()
+    await change(qc, [...keys.subscription(SPACE, 'sub_1'), 'deliveries'], [{ id: 2, outcome: 'accepted' }])
+    await waitFor(() => expect(screen.queryByText('See it arrive')).not.toBeInTheDocument())
+    click('Show the steps')
+    expect(states()).toEqual(['done', 'done', 'done', 'done', 'done'])
+    expect(screen.getByRole('link', { name: 'See what arrived through notes' })).toBeInTheDocument()
+  })
+
+  it('has no grant step for a space’s own source', async () => {
+    show(admin, () => <SourceDetail sourceId="whs_1" />, seeded({ space_id: SPACE }, [], [], []))
+    await title()
+    expect(screen.queryByText('Grant a project or group to a space')).not.toBeInTheDocument()
+    expect(states()).toHaveLength(4)
+  })
 })
 
 describe('GitLab sources: a space', () => {
@@ -111,6 +295,21 @@ describe('GitLab sources: a space', () => {
     expect(screen.queryByRole('link', { name: 'Manage this source' })).not.toBeInTheDocument()
     expect(screen.queryByText(/waiting for the first event/i)).not.toBeInTheDocument()
     expect(await axeViolations()).toEqual([])
+  })
+
+  it('shows no address list or secret time of a granted source', async () => {
+    const granted = { ...owned, owned: false, grants: [{ path: 'example-group/' }], allowed_addresses: ['192.0.2.1'], secret_set_at: '2026-12-27T10:00:00Z' }
+    show(viewer, () => <SpaceSourceDetail spaceId={SPACE} sourceId="whs_1" />, [[keys.spaceWebhookSource(SPACE, 'whs_1'), granted]])
+    expect(await screen.findByText('example-group/')).toBeInTheDocument()
+    expect(screen.queryByText(/Allowed addresses|192\.0\.2\.1|Secret set/)).not.toBeInTheDocument()
+  })
+})
+
+describe('error messages', () => {
+  it('does not repeat the first field', () => {
+    const e = new ApiError('name: too short (and 1 more)', 400, 'invalid', { name: 'too short', gitlab_url: 'not a URL' })
+    expect(errorMessage(e)).toBe('name: too short; gitlab_url: not a URL')
+    expect(errorMessage(new ApiError('refused', 400, 'invalid', { path: 'bad' }))).toBe('refused (path: bad)')
   })
 })
 
@@ -139,11 +338,39 @@ describe('subscription on a GitLab source', () => {
 
   it('moves to exactly the version shown, on the subscription version shown', async () => {
     const apply = vi.fn(() => Promise.resolve())
-    const templates = [{ id: 'tpl_1', versions: [{ id: 'tv_3', version: 3, status: 'published' }, { id: 'tv_2', version: 2, status: 'published' }] }]
-    show(admin, () => <VersionWaiting sub={sub({ include_confidential: true, version_waiting_for_admin: 2 })} admin apply={apply} />, [[keys.templates, templates]])
+    const tv = (n: number) => ({ id: `tv_${n}`, version: n, status: 'published' })
+    const waiting = (version: number, n: number) => sub({ include_confidential: true, version_waiting_for_admin: n, version })
+    function Live() {
+      const s = useQuery<Subscription>({ queryKey: ['live'], queryFn: () => Promise.reject(new Error('seeded')) }).data!
+      return <><span>at {s.version}</span><VersionWaiting sub={s} admin apply={apply} /></>
+    }
+    const qc = show(admin, () => <Live />, [[['live'], waiting(7, 2)], [keys.templates, [{ id: 'tpl_1', versions: [tv(2)] }]]])
     fireEvent.click(await screen.findByRole('button', { name: 'Move to version 2' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Move' }))
+    await screen.findByRole('button', { name: 'Move' })
+    // A newer version is published and the subscription changes while the question is open.
+    await act(() => {
+      qc.setQueryData(keys.templates, [{ id: 'tpl_1', versions: [tv(3), tv(2)] }])
+      qc.setQueryData(['live'], waiting(8, 3))
+    })
+    await screen.findByText('at 8')
+    fireEvent.click(screen.getByRole('button', { name: 'Move' }))
     expect(apply).toHaveBeenCalledWith({ template_version_id: 'tv_2' }, 'Moved to version 2', 7)
+  })
+
+  it('sends the version the confirmation was opened on from the subscription page', async () => {
+    const put = vi.spyOn(api, 'PUT').mockImplementation(() => new Promise(() => {}) as never)
+    vi.spyOn(SubscriptionRoute, 'useParams').mockReturnValue({ spaceId: SPACE, subscriptionId: 'sub_1' })
+    const Page = SubscriptionRoute.options.component!
+    const page = (version: number) => ({ ...sub({ version }), space_id: SPACE, name: 'notes', delivery: 'durable', state: 'running', vars: {}, cursor: { policy: 'new', generation: 0 }, quarantined: 0, while_paused: 'defer', subject: 'evt.gitlab.example.webhook.note.*' })
+    const qc = show(admin, () => <Page />, [...seed, [keys.subscription(SPACE, 'sub_1'), page(7)], [keys.templates, []]])
+    fireEvent.click(await screen.findByRole('switch', { name: 'Include confidential issues and comments' }))
+    await screen.findByText('Confidential content will reach this space')
+    await act(() => { qc.setQueryData(keys.subscription(SPACE, 'sub_1'), { ...page(8), name: 'renamed' }) })
+    await screen.findByText('renamed')
+    fireEvent.click(screen.getByRole('button', { name: 'Include them' }))
+    await waitFor(() => expect(put).toHaveBeenCalledWith('/spaces/{space_id}/subscriptions/{subscription_id}', expect.objectContaining({
+      params: { path: { space_id: SPACE, subscription_id: 'sub_1' }, header: { 'If-Match': '"7"' } },
+    })))
   })
 
   it('offers no move to others', async () => {

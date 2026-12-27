@@ -212,14 +212,19 @@ reaches a space only through a grant naming projects (`group/project`) or groups
 
 Administrators manage sources under **Events → GitLab webhooks**:
 
-1. **Add GitLab source**: a name, the GitLab's address, the owner and the authentication mode. A secret SpaceMan generates is
-   shown once, in a dialog that stays until you confirm you copied it.
-2. The source's page lists the steps in GitLab: the URL to paste (or, while `webhooks.public_base_url` is unset, the path and
-   the missing setting), the token, the triggers to tick and **Log successful deliveries**.
-3. Send a test from GitLab. The source shows **waiting for the first event** until a verified one arrives, and says when
-   requests arrived but were refused, with the reasons.
+1. In GitLab, open the group or project, start **Settings → Webhooks → Add new webhook**, press **Generate signing
+   token** and copy it. Keep the form open.
+2. **Add GitLab source**: a name, the GitLab's address, the owner and that token. For a webhook made with GitLab's API or
+   Terraform, choose **SpaceMan generates it** instead: the secret is shown once, in a dialog that stays until you confirm
+   you copied it. Older GitLab uses a secret token, which SpaceMan always generates.
+3. The source's page lists the steps and shows which are done: add the webhook in GitLab (the URL to paste, or, while
+   `webhooks.public_base_url` is unset, the path and the missing setting; the triggers; **Log successful deliveries**),
+   grant a project or group to a space, subscribe in that space, send a test from GitLab and see it arrive.
 
-The same page replaces the secret, changes the mode, enables and disables the source, gives grants and lists recent events.
+A source shows **waiting for the first event** until a verified one arrives, and **requests refused**, with the reason and
+what to do, whenever the newest request was refused. The same page replaces the secret, changes the mode, enables and
+disables the source, gives grants and lists recent events.
+
 A space's **Events → GitLab webhooks** tab shows, read-only, the sources the space may use. **Subscribe** offers them next
 to Pulse connections, with the GitLab templates; only an administrator sees **Include confidential issues and comments**.
 

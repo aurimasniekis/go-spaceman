@@ -3,7 +3,7 @@ import { IconPlus } from '@tabler/icons-react'
 import { useNavigate } from '@tanstack/react-router'
 import { useState } from 'react'
 import type { WebhookSecretOut } from '@/api/client'
-import { useSpaces, useWebhookSources } from '@/api/queries'
+import { useSpaces, useWebhookRequestsList, useWebhookSources } from '@/api/queries'
 import { AnchorLink } from '@/components/AnchorLink'
 import { ErrorAlert } from '@/components/ErrorAlert'
 import { ago, datetime } from '@/lib/format'
@@ -15,6 +15,7 @@ import { focusableScroll } from './shared'
 export function SourcesTab() {
   const sources = useWebhookSources()
   const spaces = useSpaces()
+  const requests = useWebhookRequestsList((sources.data ?? []).map((s) => s.id))
   const navigate = useNavigate()
   const [creating, setCreating] = useState(false)
   const [reveal, setReveal] = useState<WebhookSecretOut | null>(null)
@@ -36,9 +37,8 @@ export function SourcesTab() {
                 <Table.Tr><Table.Th>Name</Table.Th><Table.Th>Owner</Table.Th><Table.Th>GitLab</Table.Th><Table.Th>Status</Table.Th><Table.Th>Last event</Table.Th></Table.Tr>
               </Table.Thead>
               <Table.Tbody>
-                {sources.data.map((s) => {
-                  // The list does not know the refused requests: the source's page does.
-                  const status = sourceStatus(s)
+                {sources.data.map((s, i) => {
+                  const status = sourceStatus(s, requests[i]?.data)
                   const label = status.label === 'waiting for the first event' ? 'no event yet' : status.label
                   return (
                     <Table.Tr key={s.id}>

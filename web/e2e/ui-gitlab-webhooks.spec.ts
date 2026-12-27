@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto'
+import { createHmac, randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 
 import AxeBuilder from '@axe-core/playwright'
@@ -36,18 +36,18 @@ test('GitLab webhooks: set up a source, receive an event, subscribe, replace the
   const node = await api.call<{ node: { id: string } }>('POST', '/nodes', { name: 'gitlab-node' }, { 'Idempotency-Key': 'gitlab-webhooks-node' })
   const space = await api.call<{ id: string }>('POST', '/spaces', { slug: 'gitlab-space', name: 'GitLab Space', node_id: node.node.id }, { 'Idempotency-Key': 'gitlab-webhooks-space' })
 
+  // The recommended way: GitLab generates the signing token, and it is pasted while adding the source.
+  const secret = `whsec_${randomBytes(32).toString('base64')}`
   await page.goto('/events?tab=webhooks')
   await page.getByRole('button', { name: 'Add GitLab source' }).click()
   await page.getByRole('textbox', { name: 'Name' }).fill('e2e-gitlab')
+  await page.getByRole('textbox', { name: 'GitLab address' }).fill('https://gitlab.example.com')
+  await page.getByLabel(/Signing token from GitLab/).first().fill(secret)
   await page.getByRole('button', { name: 'Create source' }).click()
-  const reveal = page.getByRole('dialog', { name: 'Source created' })
-  await expect(reveal).toContainText('This secret is shown only once')
-  const secret = (await reveal.locator('pre', { hasText: /^whsec_/ }).textContent())!
-  await reveal.getByRole('switch', { name: 'I have copied the secret' }).click()
-  await reveal.getByRole('button', { name: 'Done' }).click()
 
   await expect(page).toHaveURL(/\/events\/webhooks\//)
   await expect(page.getByText('waiting for the first event')).toBeVisible()
+  await expect(page.getByText('to do', { exact: true })).toHaveCount(5)
   await expect(page.locator('body')).not.toContainText(secret)
   await check(page, 'new source')
 
@@ -56,8 +56,8 @@ test('GitLab webhooks: set up a source, receive an event, subscribe, replace the
   const send = (messageId: string, key: string) => {
     const body = JSON.stringify({
       object_kind: 'merge_request', event_type: 'merge_request', user: { id: 1, username: 'alice' },
-      project: { id: 7, path_with_namespace: 'example-group/tool', web_url: 'https://gitlab.com/example-group/tool', default_branch: 'main' },
-      object_attributes: { id: 70, iid: 7, title: 'Add a thing', state: 'opened', action: 'open', source_branch: 'thing', target_branch: 'main', url: 'https://gitlab.com/example-group/tool/-/merge_requests/7' },
+      project: { id: 7, path_with_namespace: 'example-group/tool', web_url: 'https://gitlab.example.com/example-group/tool', default_branch: 'main' },
+      object_attributes: { id: 70, iid: 7, title: 'Add a thing', state: 'opened', action: 'open', source_branch: 'thing', target_branch: 'main', url: 'https://gitlab.example.com/example-group/tool/-/merge_requests/7' },
     })
     const ts = String(Math.floor(Date.now() / 1000))
     const sig = createHmac('sha256', Buffer.from(key.slice('whsec_'.length), 'base64')).update(`${messageId}.${ts}.${body}`).digest('base64')
@@ -66,10 +66,6 @@ test('GitLab webhooks: set up a source, receive an event, subscribe, replace the
   expect((await send('e2e-1', `whsec_${Buffer.alloc(32).toString('base64')}`)).status()).toBe(404)
   await page.reload()
   await expect(page.getByText('requests refused')).toBeVisible()
-  expect((await send('e2e-2', secret)).status()).toBe(200)
-  await page.reload()
-  await expect(page.getByText('receiving', { exact: true })).toBeVisible()
-  await expect(page.getByRole('table', { name: 'Recent events' })).toContainText('example-group/tool')
 
   const grant = page.getByRole('form', { name: 'Add a grant' })
   await grant.getByRole('textbox', { name: 'Space' }).click()
@@ -93,8 +89,25 @@ test('GitLab webhooks: set up a source, receive an event, subscribe, replace the
   await check(page, 'subscription')
 
   await page.goto(`/events/webhooks/${sourceId}`)
+  expect((await send('e2e-2', secret)).status()).toBe(200)
+  await page.reload()
+  await expect(page.getByText('receiving', { exact: true })).toBeVisible()
+  await expect(page.getByRole('table', { name: 'Recent events' })).toContainText('example-group/tool')
+  // Once the event is in the space's inbox the steps fold.
+  await expect(async () => {
+    await page.reload()
+    await expect(page.getByRole('button', { name: 'Show the steps' })).toBeVisible({ timeout: 2000 })
+  }).toPass({ timeout: 30_000 })
+  await check(page, 'receiving source')
+  // A request signed with another token after it: the source says so instead of "receiving".
+  expect((await send('e2e-bad', `whsec_${Buffer.alloc(32).toString('base64')}`)).status()).toBe(404)
+  await page.reload()
+  await expect(page.getByText('requests refused')).toBeVisible()
+  await check(page, 'refused source')
+
   await page.getByRole('button', { name: 'Replace secret' }).click()
   const rotate = page.getByRole('dialog', { name: /Replace the secret/ })
+  await rotate.getByRole('radio', { name: 'SpaceMan generates it' }).check()
   await rotate.getByRole('button', { name: 'Replace secret' }).click()
   const fresh = page.getByRole('dialog', { name: 'New secret' })
   const next = (await fresh.locator('pre', { hasText: /^whsec_/ }).textContent())!

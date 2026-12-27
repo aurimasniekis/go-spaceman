@@ -1,13 +1,13 @@
-import { Alert, Button, Group, Modal, PasswordInput, SegmentedControl, Select, Stack, Switch, TagsInput, Text, TextInput } from '@mantine/core'
-import { useForm } from '@tanstack/react-form'
+import { Alert, Button, Group, Modal, PasswordInput, Radio, SegmentedControl, Select, Stack, Switch, TagsInput, Text, TextInput } from '@mantine/core'
+import { useForm, useStore } from '@tanstack/react-form'
 import { useQueryClient } from '@tanstack/react-query'
-import { useState, type ReactNode } from 'react'
+import { useBlocker } from '@tanstack/react-router'
+import { useRef, useState, type ReactNode } from 'react'
 import { api, ifMatch, unwrap, type WebhookSecretOut, type WebhookSource } from '@/api/client'
 import { keys, useSpaces } from '@/api/queries'
 import { errorMessage } from '@/components/ErrorAlert'
 import { fieldError, required } from '@/lib/form'
-import { AddressWarning, CopyField, HookAddress, nameRe, SECRET_TOKEN_RISK, SIGNING_ADDRESSES, TRUST_BOUNDARY } from './shared'
-import { setWarning } from './warnings'
+import { AddressWarning, CopyField, HookAddress, nameRe, SECRET_TOKEN_RISK, SIGNING_ADDRESSES, TRUST_BOUNDARY, useReturnFocus } from './shared'
 
 export type AuthMode = 'signing' | 'secret_token'
 
@@ -36,12 +36,37 @@ function Actions({ onClose, busy, children, disabled }: { onClose: () => void; b
   )
 }
 
-function TokenField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+/** Who makes the signing token. GitLab does by default: its web form cannot take a secret made elsewhere. */
+export type TokenSource = 'gitlab' | 'spaceman'
+
+const TOKEN_REQUIRED = 'Paste the token GitLab generated, or choose that SpaceMan generates it'
+const needToken = ({ value }: { value: string }) => (value.trim() ? undefined : TOKEN_REQUIRED)
+
+function TokenSourceChoice({ value, onChange }: { value: TokenSource; onChange: (v: TokenSource) => void }) {
   return (
-    <PasswordInput label="Signing token from GitLab (optional)" autoComplete="off" classNames={{ input: 'mono' }}
-      description="Paste it if you already generated it in GitLab (it starts with whsec_). Leave empty and SpaceMan generates the secret and shows it once."
-      value={value} onChange={(e) => onChange(e.currentTarget.value)} />
+    <Radio.Group label="Signing token" value={value} onChange={(v) => onChange(v as TokenSource)}>
+      <Stack gap={6} mt={4}>
+        <Radio value="gitlab" label="GitLab generates it (recommended)" />
+        <Radio value="spaceman" label="SpaceMan generates it" description="For a webhook made with GitLab’s API or Terraform: GitLab’s web form cannot take it. It is shown once." />
+      </Stack>
+    </Radio.Group>
   )
+}
+
+function TokenField({ how, value, error, onChange }: { how: string; value: string; error?: string; onChange: (v: string) => void }) {
+  return (
+    <PasswordInput label="Signing token from GitLab" required autoComplete="off" classNames={{ input: 'mono' }}
+      description={`${how} It starts with whsec_.`} error={error} value={value} onChange={(e) => onChange(e.currentTarget.value)} />
+  )
+}
+
+const HOW_NEW = 'In GitLab, open the group or project, then Settings → Webhooks → Add new webhook. Press Generate signing token, copy it and paste it here. Keep that form open: this source’s address goes into it next.'
+const HOW_EDIT = 'In GitLab, edit the webhook, press Generate signing token, copy it and paste it here; then save the webhook in GitLab.'
+
+/** A save refused because the source changed meanwhile would fail again: the dialog holds the version it opened with. */
+function saveError(e: unknown): string {
+  const msg = errorMessage(e)
+  return msg.includes('changed since version') ? `${msg}. Close this dialog and open it again to see the current values.` : msg
 }
 
 function ListFields({ projects, addresses, onProjects, onAddresses, mode }: {
@@ -62,28 +87,30 @@ export function CreateSourceModal({ onClose, onCreated }: { onClose: () => void;
   const refresh = useRefreshSources()
   const spaces = useSpaces()
   const [error, setError] = useState('')
+  useReturnFocus()
   const form = useForm({
-    defaultValues: { name: '', gitlab_url: 'https://gitlab.com', owner: INSTALLATION, mode: 'signing' as AuthMode, token: '', projects: [] as string[], addresses: [] as string[] },
+    defaultValues: { name: '', gitlab_url: '', owner: INSTALLATION, mode: 'signing' as AuthMode, tokenSource: 'gitlab' as TokenSource, token: '', projects: [] as string[], addresses: [] as string[] },
     onSubmit: async ({ value }) => {
       setError('')
       try {
         const out = unwrap(await api.POST('/webhook-sources', {
           body: {
             name: value.name, gitlab_url: value.gitlab_url, auth_mode: value.mode, space_id: value.owner === INSTALLATION ? undefined : value.owner,
-            signing_token: value.mode === 'signing' && value.token ? value.token.trim() : undefined,
+            signing_token: value.mode === 'signing' && value.tokenSource === 'gitlab' ? value.token.trim() : undefined,
             allowed_projects: value.projects, allowed_addresses: value.addresses,
           },
         }))
-        if (out.source) setWarning(out.source.id, out.warning)
         refresh()
         onCreated(out)
       } catch (e) {
-        setError(errorMessage(e))
+        setError(saveError(e))
       }
     },
   })
+  // While a save waits (also for a fresh sign-in, whose prompt takes its own Escape) the typed values stay.
+  const saving = useStore(form.store, (s) => s.isSubmitting)
   return (
-    <Modal opened onClose={onClose} title="Add a GitLab webhook source" size="lg" closeButtonProps={{ 'aria-label': 'Close' }}>
+    <Modal opened onClose={onClose} title="Add a GitLab webhook source" size="lg" closeButtonProps={{ 'aria-label': 'Close' }} closeOnEscape={!saving} closeOnClickOutside={!saving}>
       <form onSubmit={(e) => { e.preventDefault(); void form.handleSubmit() }} noValidate>
         <Stack gap="sm">
           <Alert color="owlBlue" variant="light">{TRUST_BOUNDARY}</Alert>
@@ -91,7 +118,7 @@ export function CreateSourceModal({ onClose, onCreated }: { onClose: () => void;
             {(f) => <TextInput label="Name" required classNames={{ input: 'mono' }} value={f.state.value} onBlur={f.handleBlur} onChange={(e) => f.handleChange(e.target.value)} error={fieldError(f.state.meta)} data-autofocus />}
           </form.Field>
           <form.Field name="gitlab_url" validators={{ onBlur: required('GitLab address'), onSubmit: required('GitLab address') }}>
-            {(f) => <TextInput label="GitLab address" required description="Links to other hosts are dropped from events" classNames={{ input: 'mono' }} value={f.state.value} onBlur={f.handleBlur} onChange={(e) => f.handleChange(e.target.value)} error={fieldError(f.state.meta)} />}
+            {(f) => <TextInput label="GitLab address" required description="Links to other hosts are dropped from events" placeholder="https://gitlab.example.com" classNames={{ input: 'mono' }} value={f.state.value} onBlur={f.handleBlur} onChange={(e) => f.handleChange(e.target.value)} error={fieldError(f.state.meta)} />}
           </form.Field>
           <form.Field name="owner">
             {(f) => (
@@ -108,10 +135,17 @@ export function CreateSourceModal({ onClose, onCreated }: { onClose: () => void;
               </Stack>
             )}
           </form.Field>
-          <form.Subscribe selector={(s) => s.values.mode}>
-            {(mode) => mode === 'signing'
-              ? <form.Field name="token">{(f) => <TokenField value={f.state.value} onChange={f.handleChange} />}</form.Field>
-              : <Alert color="owlYellow" title="Weaker than a signing token">{SECRET_TOKEN_RISK}</Alert>}
+          <form.Subscribe selector={(s) => [s.values.mode, s.values.tokenSource] as const}>
+            {([mode, tokenSource]) => mode === 'signing' ? (
+              <>
+                <form.Field name="tokenSource">{(f) => <TokenSourceChoice value={f.state.value} onChange={f.handleChange} />}</form.Field>
+                {tokenSource === 'gitlab' && (
+                  <form.Field name="token" validators={{ onSubmit: needToken }}>
+                    {(f) => <TokenField how={HOW_NEW} value={f.state.value} error={fieldError(f.state.meta)} onChange={f.handleChange} />}
+                  </form.Field>
+                )}
+              </>
+            ) : <Alert color="owlYellow" title="Weaker than a signing token">{SECRET_TOKEN_RISK}</Alert>}
           </form.Subscribe>
           <form.Subscribe selector={(s) => s.values}>
             {(v) => <ListFields mode={v.mode} projects={v.projects} addresses={v.addresses} onProjects={(x) => form.setFieldValue('projects', x)} onAddresses={(x) => form.setFieldValue('addresses', x)} />}
@@ -128,6 +162,7 @@ export function CreateSourceModal({ onClose, onCreated }: { onClose: () => void;
 export function EditSourceModal({ source, onClose }: { source: WebhookSource; onClose: () => void }) {
   const refresh = useRefreshSources()
   const [error, setError] = useState('')
+  useReturnFocus()
   // The version the form was filled from: a change made elsewhere meanwhile is refused, not overwritten.
   const [version] = useState(source.version)
   const form = useForm({
@@ -142,12 +177,13 @@ export function EditSourceModal({ source, onClose }: { source: WebhookSource; on
         refresh()
         onClose()
       } catch (e) {
-        setError(errorMessage(e))
+        setError(saveError(e))
       }
     },
   })
+  const saving = useStore(form.store, (s) => s.isSubmitting)
   return (
-    <Modal opened onClose={onClose} title={`Edit ${source.name}`} size="lg" closeButtonProps={{ 'aria-label': 'Close' }}>
+    <Modal opened onClose={onClose} title={`Edit ${source.name}`} size="lg" closeButtonProps={{ 'aria-label': 'Close' }} closeOnEscape={!saving} closeOnClickOutside={!saving}>
       <form onSubmit={(e) => { e.preventDefault(); void form.handleSubmit() }} noValidate>
         <Stack gap="sm">
           <form.Field name="name">{(f) => <TextInput label="Name" classNames={{ input: 'mono' }} value={f.state.value} onChange={(e) => f.handleChange(e.target.value)} />}</form.Field>
@@ -175,27 +211,40 @@ export function RotateModal({ source, onClose, onDone }: { source: WebhookSource
   const refresh = useRefreshSources()
   const [error, setError] = useState('')
   const [version] = useState(source.version)
+  useReturnFocus()
   const form = useForm({
-    defaultValues: { token: '', overlap: '86400' },
+    defaultValues: { tokenSource: 'gitlab' as TokenSource, token: '', overlap: '86400' },
     onSubmit: async ({ value }) => {
       setError('')
       try {
         const out = unwrap(await api.POST('/webhook-sources/{source_id}/rotate-secret', {
           params: { path: { source_id: source.id }, header: { 'If-Match': ifMatch(version) } },
-          body: { signing_token: value.token ? value.token.trim() : undefined, overlap_seconds: Number(value.overlap) },
+          body: { signing_token: source.auth_mode === 'signing' && value.tokenSource === 'gitlab' ? value.token.trim() : undefined, overlap_seconds: Number(value.overlap) },
         }))
         refresh()
         onDone(out)
       } catch (e) {
-        setError(errorMessage(e))
+        setError(saveError(e))
       }
     },
   })
+  const saving = useStore(form.store, (s) => s.isSubmitting)
   return (
-    <Modal opened onClose={onClose} title={`Replace the secret of ${source.name}`} size="lg" closeButtonProps={{ 'aria-label': 'Close' }}>
+    <Modal opened onClose={onClose} title={`Replace the secret of ${source.name}`} size="lg" closeButtonProps={{ 'aria-label': 'Close' }} closeOnEscape={!saving} closeOnClickOutside={!saving}>
       <form onSubmit={(e) => { e.preventDefault(); void form.handleSubmit() }}>
         <Stack gap="sm">
-          {source.auth_mode === 'signing' && <form.Field name="token">{(f) => <TokenField value={f.state.value} onChange={f.handleChange} />}</form.Field>}
+          {source.auth_mode === 'signing' && (
+            <>
+              <form.Field name="tokenSource">{(f) => <TokenSourceChoice value={f.state.value} onChange={f.handleChange} />}</form.Field>
+              <form.Subscribe selector={(s) => s.values.tokenSource}>
+                {(tokenSource) => tokenSource === 'gitlab' && (
+                  <form.Field name="token" validators={{ onSubmit: needToken }}>
+                    {(f) => <TokenField how={HOW_EDIT} value={f.state.value} error={fieldError(f.state.meta)} onChange={f.handleChange} />}
+                  </form.Field>
+                )}
+              </form.Subscribe>
+            </>
+          )}
           <form.Field name="overlap">
             {(f) => <Select label="Keep accepting the old secret" allowDeselect={false} value={f.state.value} onChange={(v) => v && f.handleChange(v)} data={OVERLAPS} />}
           </form.Field>
@@ -213,25 +262,26 @@ export function ModeModal({ source, onClose, onDone }: { source: WebhookSource; 
   const [error, setError] = useState('')
   const [version] = useState(source.version)
   const mode: AuthMode = source.auth_mode === 'signing' ? 'secret_token' : 'signing'
+  useReturnFocus()
   const form = useForm({
-    defaultValues: { token: '' },
+    defaultValues: { tokenSource: 'gitlab' as TokenSource, token: '' },
     onSubmit: async ({ value }) => {
       setError('')
       try {
         const out = unwrap(await api.POST('/webhook-sources/{source_id}/auth-mode', {
           params: { path: { source_id: source.id }, header: { 'If-Match': ifMatch(version) } },
-          body: { auth_mode: mode, signing_token: mode === 'signing' && value.token ? value.token.trim() : undefined },
+          body: { auth_mode: mode, signing_token: mode === 'signing' && value.tokenSource === 'gitlab' ? value.token.trim() : undefined },
         }))
-        setWarning(source.id, out.warning)
         refresh()
         onDone(out)
       } catch (e) {
-        setError(errorMessage(e))
+        setError(saveError(e))
       }
     },
   })
+  const saving = useStore(form.store, (s) => s.isSubmitting)
   return (
-    <Modal opened onClose={onClose} title={mode === 'signing' ? 'Change to a signing token' : 'Change to a secret token'} size="lg" closeButtonProps={{ 'aria-label': 'Close' }}>
+    <Modal opened onClose={onClose} title={mode === 'signing' ? 'Change to a signing token' : 'Change to a secret token'} size="lg" closeButtonProps={{ 'aria-label': 'Close' }} closeOnEscape={!saving} closeOnClickOutside={!saving}>
       <form onSubmit={(e) => { e.preventDefault(); void form.handleSubmit() }}>
         <Stack gap="sm">
           <Alert color="owlYellow" title="The current secret ends at once">
@@ -239,7 +289,18 @@ export function ModeModal({ source, onClose, onDone }: { source: WebhookSource; 
               ? 'To lose no event, first add the signing token to the webhook in GitLab, then change the mode here, then remove the secret token in GitLab.'
               : SECRET_TOKEN_RISK}
           </Alert>
-          {mode === 'signing' && <form.Field name="token">{(f) => <TokenField value={f.state.value} onChange={f.handleChange} />}</form.Field>}
+          {mode === 'signing' && (
+            <>
+              <form.Field name="tokenSource">{(f) => <TokenSourceChoice value={f.state.value} onChange={f.handleChange} />}</form.Field>
+              <form.Subscribe selector={(s) => s.values.tokenSource}>
+                {(tokenSource) => tokenSource === 'gitlab' && (
+                  <form.Field name="token" validators={{ onSubmit: needToken }}>
+                    {(f) => <TokenField how={HOW_EDIT} value={f.state.value} error={fieldError(f.state.meta)} onChange={f.handleChange} />}
+                  </form.Field>
+                )}
+              </form.Subscribe>
+            </>
+          )}
           <Failure error={error} />
           <form.Subscribe selector={(s) => s.isSubmitting}>{(busy) => <Actions onClose={onClose} busy={busy}>Change mode</Actions>}</form.Subscribe>
         </Stack>
@@ -250,22 +311,32 @@ export function ModeModal({ source, onClose, onDone }: { source: WebhookSource; 
 
 /**
  * Shows the secret SpaceMan generated, exactly once. It lives only in the props of this dialog: closing drops it. Only
- * the button closes it, so a stray Escape or click cannot lose the secret.
+ * the button closes it, so a stray Escape or click cannot lose the secret, and leaving the page asks first.
  */
 export function SecretReveal({ out, title, onClose }: { out: WebhookSecretOut; title: string; onClose: () => void }) {
-  const source = out.source
+  if (!out.source || !out.secret) return null
+  return <Reveal source={out.source} secret={out.secret} title={title} onClose={onClose} />
+}
+
+function Reveal({ source, secret, title, onClose }: { source: WebhookSource; secret: string; title: string; onClose: () => void }) {
   const [copiedOk, setCopiedOk] = useState(false)
-  if (!source || !out.secret) return null
+  // Set before onClose: what the caller does next (opening the source's page) is not leaving the secret behind.
+  const done = useRef(false)
+  useBlocker({
+    shouldBlockFn: () => !done.current && !window.confirm('The secret is shown only once. Leave this page?'),
+    enableBeforeUnload: () => !done.current,
+  })
+  useReturnFocus()
   return (
     <Modal opened onClose={onClose} title={title} size="lg" closeOnClickOutside={false} closeOnEscape={false} withCloseButton={false}>
       <Stack gap="sm">
         <Alert color="owlYellow" title="This secret is shown only once">Copy it now. SpaceMan cannot show it again; if it is lost, replace it.</Alert>
-        <AddressWarning sourceId={source.id} />
+        <AddressWarning url={source.url} />
         <HookAddress url={source.url} hookId={source.hook_id} />
-        <CopyField label={source.auth_mode === 'signing' ? 'Signing token' : 'Secret token'} value={out.secret} />
+        <CopyField label={source.auth_mode === 'signing' ? 'Signing token' : 'Secret token'} value={secret} autoFocus />
         <Text size="sm" c="dimmed">The next steps in GitLab are listed on the source’s page.</Text>
         <Switch label="I have copied the secret" checked={copiedOk} onChange={(e) => setCopiedOk(e.currentTarget.checked)} />
-        <Group justify="flex-end"><Button onClick={onClose} disabled={!copiedOk}>Done</Button></Group>
+        <Group justify="flex-end"><Button onClick={() => { done.current = true; onClose() }} disabled={!copiedOk}>Done</Button></Group>
       </Stack>
     </Modal>
   )

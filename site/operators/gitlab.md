@@ -1,8 +1,9 @@
 # GitLab webhooks
 
 GitLab can post its events straight to central, without Pulse or NATS (ADR-0129, security-relevant). This has not been
-tried against a live GitLab yet. Sources and grants are managed by installation administrators only, over the API or
-with `spaceman event webhook`.
+tried against a live GitLab yet. Sources and grants are managed by installation administrators only, in the web UI
+(**Events → GitLab webhooks**, see [Events](/guide/events#gitlab-webhook-sources)), over the API or with
+`spaceman event webhook`.
 
 ## Before you start
 
