@@ -533,8 +533,8 @@ func TestInstancePruneLiveProgramsUnknown(t *testing.T) {
 	}
 }
 
-// A live program of this agent that the journal ties to no instance keeps the folders of the space its label names, and
-// of every space when the label names none. Another agent's program, or one of another space, holds nothing back.
+// A live program of this agent that the journal ties to no instance keeps the folders of every space: its space label can
+// be changed while it lives, so nothing says which space it is in. Another agent's program holds nothing back.
 func TestInstancePruneUnmatchedProgram(t *testing.T) {
 	for _, c := range []struct {
 		name, space string
@@ -543,7 +543,7 @@ func TestInstancePruneUnmatchedProgram(t *testing.T) {
 		{"this space", ipSpace, true, true},
 		{"no space label", "", true, true},
 		{"unreadable space label", "nonsense", true, true},
-		{"another space", ipOtherSpace, true, false},
+		{"another space's label", ipOtherSpace, true, true},
 		{"another agent's", ipSpace, false, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {

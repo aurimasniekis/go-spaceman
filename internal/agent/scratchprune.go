@@ -227,7 +227,7 @@ func (a *Agent) pruneSpaceScratch(ctx context.Context, spaceID, workdir string, 
 	if len(folders) == 0 {
 		return
 	}
-	live, unmatched, err := a.liveInstances(ctx, spaceID)
+	live, unmatched, err := a.liveInstances(ctx)
 	switch {
 	case err != nil:
 		p.kept[keepNoRunner] += len(folders)
@@ -354,7 +354,7 @@ func (a *Agent) setScratchAside(ctx context.Context, spaceID string, f scratchFo
 	if len(runs) != len(f.runs) || now.instance() != id {
 		return false, proto.PruneKeepActive, nil
 	}
-	live, unmatched, err := a.liveInstances(ctx, spaceID)
+	live, unmatched, err := a.liveInstances(ctx)
 	switch {
 	case err != nil:
 		return false, keepNoRunner, nil //nolint:nilerr // the runner's silence is a reason to keep, not a failed deletion

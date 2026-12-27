@@ -8,8 +8,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
+	"github.com/aurimasniekis/go-spaceman/internal/runner"
 )
 
 // Follow-ups of the reduction of instance folders (ADR-0126): a fair cap, any folder name, and what tests did not catch.
@@ -187,8 +189,37 @@ func TestInstancePruneHeldTranscriptGrew(t *testing.T) {
 	t.Parallel()
 	e, _ := newIREnv(t)
 	dir := e.folder(ipID(1))
-	e.run(ipID(1), proto.RunExited, 48*3600*1e9)
+	e.run(ipID(1), proto.RunExited, 48*time.Hour)
 	e.want(e.a.pruneInstances(context.Background()), 0, map[string]int{keepDream: 1})
 	write(t, dir, "claude/projects/-w/"+ipSession+".jsonl", ipLog+ipLog)
 	e.want(e.a.pruneInstances(context.Background()), 0, map[string]int{proto.PruneKeepTranscript: 1})
+}
+
+// The labels of a live program can be changed: its run is read from the command the agent started it with, so its folder
+// stays whatever the labels say now.
+func TestInstancePruneChangedLabels(t *testing.T) {
+	t.Parallel()
+	run := "run_" + strings.TrimPrefix(ipID(1), "ins_")
+	for name, labels := range map[string]map[string]string{
+		"unknown run":      {"spaceman.managed": "1", "spaceman.run": "run_gone", "spaceman.space": ipSpace},
+		"another run":      {"spaceman.managed": "1", "spaceman.run": "run_" + strings.TrimPrefix(ipID(2), "ins_"), "spaceman.space": ipSpace},
+		"no run label":     {"spaceman.managed": "1", "spaceman.space": ipSpace},
+		"no managed label": {"spaceman.run": run},
+		"no labels":        nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newIPEnv(t, proto.MinorInstancePrune)
+			dir := e.folder(ipID(1))
+			e.run(ipID(1), proto.RunLost, 48*time.Hour)
+			e.run(ipID(2), proto.RunExited, 48*time.Hour)
+			if _, err := e.a.o.Runner.Start(context.Background(), runner.Spec{Name: RunName(run), Labels: labels,
+				Argv: []string{"spaceman-agent", "--secrets-file", filepath.Join(e.a.runDir(run), SecretsFile), "--", "claude"}}); err != nil {
+				t.Fatal(err)
+			}
+			e.a.pruneInstances(context.Background())
+			if gone(dir) {
+				t.Fatalf("deleted the folder of a live program: %s", e.log.String())
+			}
+		})
+	}
 }

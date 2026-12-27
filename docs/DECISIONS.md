@@ -10070,8 +10070,11 @@
      against the size central stored. A session with transcripts in more than one project folder keeps the folder:
      central names a session and a size, not which file it got. It also asks the runner (amended 2026-12-25): a run with
      a live program keeps the folder, whatever state the journal gives the run. A runner or journal that does not answer
-     keeps every folder. A live program of this agent that the journal ties to no instance keeps the folders of the space
-     in its `spaceman.space` label, or every folder when the label names no space. Both include what was set aside.
+     keeps every folder. A live program of this agent that the journal ties to no instance keeps every folder. Both
+     include what was set aside. (Amended 2026-12-27: it used to keep only the folders of the space in its
+     `spaceman.space` label. Labels can be changed on a live program, so the run is now read from the `--secrets-file`
+     argument the agent started it with, every terminal of the core is looked at, and no label decides which space such a
+     program is in.)
    The runner lists only the connected core's programs (amended 2026-12-25): a run journaled with another core ID, whose
    end that core never reported (no exit code and none of herdr-core's end reasons), keeps the folder too, also when it
    was set aside, until the run is older than `journal_retention` (30 days by default), when the journal forgets it

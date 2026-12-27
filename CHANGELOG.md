@@ -94,6 +94,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **Hardening: the instance folder prune no longer goes by a live program's labels.** It reads the run from the command
+  the node agent started the program with. While one of the agent's programs belongs to no run the journal knows, the
+  node keeps every space's folders, not only those of one space.
 - **The instance folder prune shares its hourly limit.** Folders to reduce no longer hold up folders to delete, or later
   spaces; a folder name that is not valid UTF-8 no longer keeps a whole instance folder, and its warnings name no file.
 - **Dreams find the newest transcripts in a busy space.** The node looks by the journal's runs, newest first, instead of

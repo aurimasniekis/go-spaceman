@@ -95,7 +95,7 @@ const (
 	keepNoAnswer  = "no_answer"      // central did not answer for it
 	keepLive      = "live_program"   // the runner has a live program of a run the journal ended
 	keepNoRunner  = "no_runner"      // the runner or the journal can't say which programs are live
-	keepUnmatched = "unmatched"      // a live program of the space that no journaled instance accounts for
+	keepUnmatched = "unmatched"      // a live program of this agent that no journaled instance accounts for
 	keepOtherCore = "other_core"     // a run of another core, which never reported its end: its program may still run
 	keepOther     = "other"
 )
@@ -252,7 +252,7 @@ func (a *Agent) pruneSpaceInstances(ctx context.Context, spaceID, workdir string
 		return
 	}
 	// The runner is asked before the journal is read: a launch journals its run before it starts the program.
-	live, unmatched, err := a.liveInstances(ctx, spaceID)
+	live, unmatched, err := a.liveInstances(ctx)
 	if err != nil {
 		p.kept[keepNoRunner] += len(aside) + len(found)
 		log.Warn("instance prune: every folder kept, the live programs are not known", obs.Err(err))
@@ -261,8 +261,8 @@ func (a *Agent) pruneSpaceInstances(ctx context.Context, spaceID, workdir string
 	if len(unmatched) > 0 {
 		p.kept[keepUnmatched] += len(aside) + len(found)
 		for _, proc := range unmatched {
-			log.Warn("instance prune: the space's folders are kept, a live program belongs to no journaled instance",
-				slog.String("run.id", proc.Labels["spaceman.run"]), slog.String("terminal.id", proc.ID))
+			log.Warn("instance prune: folders are kept, a live program belongs to no journaled instance",
+				slog.String("run.id", a.startedRunID(proc)), slog.String("terminal.id", proc.ID))
 		}
 		return
 	}
@@ -387,29 +387,38 @@ func (a *Agent) pruneSpaceInstances(ctx context.Context, spaceID, workdir string
 
 // liveInstances asks the runner which instances have a live program, by the journal's runs of its terminals, whatever
 // state the journal gives them: a run wrongly marked lost keeps its folder. It fails when the runner or the journal
-// can't answer. unmatched are this agent's live programs that no journaled instance accounts for and that may be of
-// spaceID, by their space label; one without a readable label may be of any space.
-func (a *Agent) liveInstances(ctx context.Context, spaceID string) (live map[string]bool, unmatched []runner.Process, err error) {
+// can't answer. A program's labels can be changed while it lives, so this agent's programs are known by the run their
+// command names (startedRun), and every terminal of the core is looked at. unmatched are this agent's live programs that
+// no journaled instance accounts for: nothing trustworthy says which space such a program is in, so it holds back the
+// folders of every space. A run label only ever adds an instance to keep.
+func (a *Agent) liveInstances(ctx context.Context) (live map[string]bool, unmatched []runner.Process, err error) {
 	ctx, cancel := context.WithTimeout(ctx, instancePruneRunnerWait)
 	defer cancel()
-	procs, err := a.o.Runner.List(ctx, map[string]string{"spaceman.managed": "1"}, false)
+	procs, err := a.o.Runner.List(ctx, nil, false)
 	if err != nil {
 		return nil, nil, err
 	}
 	live = map[string]bool{}
 	for _, proc := range procs {
-		id := proc.Labels["spaceman.run"]
-		if proc.State != runner.StateLive || id == "" {
+		if proc.State != runner.StateLive {
 			continue
 		}
-		r, err := a.j.getRun(ctx, id)
-		switch space := proc.Labels["spaceman.space"]; {
-		case err != nil && !errors.Is(err, sql.ErrNoRows):
-			return nil, nil, err
-		case r.InstanceID != "":
-			live[r.InstanceID] = true
-		case !a.ownsTerminal(proc, id): // another agent's program on a shared core holds nothing back
-		case space == spaceID || !ids.Valid(ids.Space, space):
+		started, own := a.startedRun(proc)
+		accounted := false
+		for _, id := range []string{started, proc.Labels["spaceman.run"]} {
+			if id == "" {
+				continue
+			}
+			r, err := a.j.getRun(ctx, id)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, nil, err
+			}
+			if r.InstanceID != "" {
+				live[r.InstanceID] = true
+				accounted = accounted || id == started
+			}
+		}
+		if own && !accounted { // another agent's program on a shared core holds nothing back
 			unmatched = append(unmatched, proc)
 		}
 	}
@@ -539,7 +548,7 @@ func (a *Agent) setInstanceAside(ctx context.Context, root *os.Root, spaceID str
 	if pending {
 		return "", keepPending, nil
 	}
-	live, unmatched, err := a.liveInstances(ctx, spaceID)
+	live, unmatched, err := a.liveInstances(ctx)
 	if err != nil {
 		return "", keepNoRunner, nil //nolint:nilerr // the runner's silence is a reason to keep, not a failed deletion
 	}
