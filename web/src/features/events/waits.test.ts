@@ -24,6 +24,14 @@ describe('event wait wording', () => {
     // A cancelled wait has no outcome.completed: its progress entries still count.
     expect(waitProgress(wait({ state: 'cancelled', matcher: m as EventWait['matcher'], outcome: { reason: 'cancelled' }, progress: { entries: { 'ci.yml': { kind: 'workflow_run', object_id: '1' } } } }))).toBe('1 of 2 workflows completed')
   })
+  it('names the finished runs that no entry matches while the wait is unmet, also for a single entry', () => {
+    const matcher = { kind: 'workflow_run', workflows: ['.github/workflows/ci.yaml'] } as EventWait['matcher']
+    const progress = { unlisted: ['CI (.github/workflows/ci.yml)'] }
+    const seen = '0 of 1 workflows completed; seen, but not in your list: CI (.github/workflows/ci.yml)'
+    expect(waitProgress(wait({ matcher, progress }))).toBe(seen)
+    expect(waitProgress(wait({ state: 'timed_out', matcher, progress, outcome: { expected: 1 } }))).toBe(seen)
+    expect(waitProgress(wait({ state: 'matched', matcher, progress, outcome: { completed: 1, expected: 1 } }))).toBe('')
+  })
   it('says what became of a resolved wait from its constrained fields', () => {
     expect(waitOutcome(wait({}))).toBe('')
     expect(waitOutcome(wait({ state: 'matched', outcome: { result: 'success' } }))).toBe('matched · success')

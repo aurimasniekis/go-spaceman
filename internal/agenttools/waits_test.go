@@ -230,6 +230,20 @@ func TestWaitsListAndCancelScope(t *testing.T) {
 	code(t, f.call(noInstance, "spaceman_waits_list", map[string]any{}, nil), apperr.CodeForbidden)
 }
 
+// A row names the finished runs that no workflows entry matches.
+func TestWaitRowNamesUnlistedRuns(t *testing.T) {
+	f := newFx(t)
+	a := waitArgs('a')
+	a["workflows"] = []string{".github/workflows/ci.yaml"}
+	f.wait(f.wrk, a)
+	f.exec(`UPDATE event_waits SET progress_json = '{"unlisted":["CI (.github/workflows/ci.yml)"]}'`)
+	var l waitListOut
+	must(t, f.call(f.wrk, "spaceman_waits_list", map[string]any{}, &l))
+	if got := l.Waits[0]["progress"]; got != "0 of 1 workflows completed; seen, but not in your list: CI (.github/workflows/ci.yml)" {
+		t.Fatalf("progress %v", got)
+	}
+}
+
 // A list pages by keyset, shows summary rows by default and the matcher with view full or fields.
 func TestWaitsListCompact(t *testing.T) {
 	f := newFx(t)
