@@ -27,9 +27,9 @@ import (
 
 // newWebhookFx is newFx without Pulse and without a running manager: what a source accepts waits until deliver is called.
 // spc_b is active here, and there is a third space.
-func newWebhookFx(t *testing.T) *fx {
+func newWebhookFx(t *testing.T, opts ...storetest.Option) *fx {
 	t.Helper()
-	s := storetest.Open(t, storetest.WithClock(clock.System{}))
+	s := storetest.Open(t, append([]storetest.Option{storetest.WithClock(clock.System{})}, opts...)...)
 	kr := keyringtest.Load(t, s)
 	aw := audit.NewWriter(kr)
 	ch := changefeed.New(nil)

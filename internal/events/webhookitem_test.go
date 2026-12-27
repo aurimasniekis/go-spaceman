@@ -5,11 +5,14 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/attachments"
 	"github.com/aurimasniekis/go-spaceman/internal/events/template"
+	"github.com/aurimasniekis/go-spaceman/internal/obs/metrics/metricstest"
+	"github.com/aurimasniekis/go-spaceman/internal/store"
 )
 
 // onWrite runs a hook when a payload's content is written: after the event was checked, before its item is made.
@@ -104,6 +107,7 @@ func TestWebhookRevokedWhileTheItemIsMade(t *testing.T) {
 		if _, last := f.state(a); last != "" {
 			t.Fatalf("the subscription tells of the event: %q", last)
 		}
+		f.wantNothingCounted()
 		f.wantTotals()
 	})
 	t.Run("include_confidential", func(t *testing.T) {
@@ -158,6 +162,79 @@ func TestWebhookPayloadOverQuota(t *testing.T) {
 		!strings.Contains(mustJSON(items[0].Trusted["payload_error"]), "quota") || f.count("SELECT count(*) FROM attachments") != 0 {
 		t.Fatalf("items %s", mustJSON(items))
 	}
+}
+
+// The second try, without the payload, checks the grant again: it may have gone since the first.
+func TestWebhookRevokedBeforeTheSecondTry(t *testing.T) {
+	// afterRefusal runs once the first transaction that makes the item has rolled back, outside the write lock.
+	var afterRefusal func()
+	f := newWebhookFx(t, func(o *store.Options) {
+		guard := o.TxObserver
+		o.TxObserver = func(name string, d time.Duration, err error) {
+			guard(name, d, err)
+			if name == "inbox.create" && err != nil && afterRefusal != nil {
+				run := afterRefusal
+				afterRefusal = nil
+				run()
+			}
+		}
+	})
+	src := f.source("shared", "")
+	g := f.grant(src, "spc_a", "team/")
+	a := f.mustSub("spc_a", "a", src)
+	f.onWrite(attachments.Options{QuotaBytes: 1}, func() {})
+	var revoked atomic.Bool
+	afterRefusal = func() {
+		if err := f.svc.RemoveWebhookGrant(f.ctx, admin, src.ID, g.ID); err != nil {
+			t.Error(err)
+		}
+		revoked.Store(true)
+	}
+	f.accept(src, headerID("m1"), gitlabEvent(t, src, "team/app", 1, "hello"))
+	f.deliver()
+	f.settled(a)
+	if !revoked.Load() {
+		t.Fatal("the first try did not fail")
+	}
+	f.noTrace(a)
+	f.wantNothingCounted()
+}
+
+// wantNothingCounted checks that the ingestion metrics tell of no live event: a refused one is not counted.
+func (f *fx) wantNothingCounted() {
+	f.t.Helper()
+	for _, result := range []string{"created", "error"} {
+		if n := metricstest.Value(f.t, f.mt, "spaceman_ingest_deliveries_total", "delivery", "durable", "origin", "live", "result", result); n != 0 {
+			f.t.Fatalf("%v events counted as %s", n, result)
+		}
+	}
+}
+
+// A subscription deleted while its item is made is refused, not retried.
+func TestWebhookSubscriptionDeletedWhileTheItemIsMade(t *testing.T) {
+	f := newWebhookFx(t)
+	var logged syncBuffer
+	f.svc.o.Log = slog.New(slog.NewTextHandler(&logged, nil))
+	src := f.source("own", "spc_a")
+	a := f.mustSub("spc_a", "a", src)
+	deleted := make(chan struct{})
+	f.onWrite(attachments.Options{}, func() {
+		defer close(deleted)
+		if err := f.svc.DeleteSubscription(f.ctx, admin, "spc_a", a.ID); err != nil {
+			t.Error(err)
+		}
+	})
+	f.accept(src, headerID("m1"), gitlabEvent(t, src, "team/app", 1, "hello"))
+	stop := f.deliver()
+	<-deleted
+	stop() // waits for the event being handled
+	if len(f.items("spc_a")) != 0 || f.count("SELECT count(*) FROM attachments") != 0 {
+		t.Fatal("an item or attachment for a deleted subscription")
+	}
+	if out := logged.String(); strings.Contains(out, "it is retried") {
+		t.Fatalf("log: %s", out)
+	}
+	f.wantNothingCounted()
 }
 
 // halt waits for the event being handled.

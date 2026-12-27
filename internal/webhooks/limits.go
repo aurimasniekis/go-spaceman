@@ -191,7 +191,8 @@ func (s *sources) prove(id string, from address, secret secretID, message string
 	if until, ok := src.provers[message]; ok && !now.After(until) {
 		return
 	}
-	if now.Sub(src.proversSwept) >= limitWindow {
+	// Also after the clock is set back, or nothing would be swept until it catches up.
+	if d := now.Sub(src.proversSwept); d >= limitWindow || d <= -limitWindow {
 		src.proversSwept = now
 		maps.DeleteFunc(src.provers, func(_ string, until time.Time) bool { return now.After(until) })
 	}
@@ -204,8 +205,8 @@ func (s *sources) prove(id string, from address, secret secretID, message string
 	}
 	old, known := src.proven[from.key]
 	switch {
-	case known && old.secret == src.current:
-		// It stays proven as long as the newest secret it has used.
+	case known && old.secret == src.current && secret == src.previous:
+		// It stays proven as long as the newest secret it has used. A secret that is neither of the two read is newer.
 		secret = old.secret
 	case !known && len(src.proven) >= maxProvenClients && !src.makeRoom(secret):
 		return
