@@ -253,19 +253,7 @@ func (svc *Service) drainStopTx(ctx context.Context, tx *store.Tx, r db.Run) err
 // would bring them back), one about to move to another account (the move parks it), one a person has taken over, and one
 // whose space is relocating (the relocation decides about its runs).
 func (svc *Service) drainParkTx(ctx context.Context, tx *store.Tx, r db.Run) (bool, error) {
-	if !parkKind(r.Kind) {
-		return false, nil
-	}
-	if on, err := svc.armedSwitch(ctx, tx.Q, r.ID); err != nil || on {
-		return false, err
-	}
-	if _, on, err := activeTakeover(ctx, tx.Q, r.ID, tx.Now); err != nil || on {
-		return false, err
-	}
-	if sp, err := tx.Q.GetSpace(ctx, r.SpaceID); err != nil || sp.DesiredNodeID.Valid {
-		return false, err
-	}
-	if _, finished, err := parkTaskOf(ctx, tx, r); err != nil || finished {
+	if ok, err := svc.drainParksTx(ctx, tx, r); err != nil || !ok {
 		return false, err
 	}
 	w, err := tx.Q.GetLimitWaitByRun(ctx, r.ID)
@@ -280,6 +268,25 @@ func (svc *Service) drainParkTx(ctx context.Context, tx *store.Tx, r db.Run) (bo
 		return false, nil // a run has one wait, and this one decides
 	}
 	return true, svc.parkRestartTx(ctx, tx, &w, r, whyDrain, false)
+}
+
+// drainParksTx reports whether a drain with park parks the run: false for those drainParkTx leaves alone, its wait
+// apart.
+func (svc *Service) drainParksTx(ctx context.Context, tx *store.Tx, r db.Run) (bool, error) {
+	if !parkKind(r.Kind) {
+		return false, nil
+	}
+	if on, err := svc.armedSwitch(ctx, tx.Q, r.ID); err != nil || on {
+		return false, err
+	}
+	if _, on, err := activeTakeover(ctx, tx.Q, r.ID, tx.Now); err != nil || on {
+		return false, err
+	}
+	if sp, err := tx.Q.GetSpace(ctx, r.SpaceID); err != nil || sp.DesiredNodeID.Valid {
+		return false, err
+	}
+	_, finished, err := parkTaskOf(ctx, tx, r)
+	return err == nil && !finished, err
 }
 
 // drainAtIdleTx parks a run of a node drained with park when a report shows it at an idle point, or blocked at its

@@ -1252,13 +1252,18 @@ func (q *Queries) ListNodes(ctx context.Context) ([]Node, error) {
 	return items, nil
 }
 
-const listNodesUnreportedOffline = `-- name: ListNodesUnreportedOffline :many
-SELECT id FROM nodes WHERE state = 'active' AND offline_reported_at IS NULL ORDER BY id
+const listNodesAwaitedAtStart = `-- name: ListNodesAwaitedAtStart :many
+SELECT id FROM nodes
+WHERE (state = 'active' AND offline_reported_at IS NULL)
+  OR EXISTS (SELECT 1 FROM runs r WHERE r.node_id = nodes.id AND r.observed IN ('pending', 'starting', 'running', 'stopping'))
+ORDER BY id
 `
 
 // Enrolled nodes not yet reported offline: the candidates for a report after a central start (ADR-0108).
-func (q *Queries) ListNodesUnreportedOffline(ctx context.Context) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, listNodesUnreportedOffline)
+// The nodes central waits for from its start: active ones not yet reported offline (ADR-0108), and any with a run it
+// still counts as running on them.
+func (q *Queries) ListNodesAwaitedAtStart(ctx context.Context) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listNodesAwaitedAtStart)
 	if err != nil {
 		return nil, err
 	}
@@ -1283,8 +1288,8 @@ func (q *Queries) ListNodesUnreportedOffline(ctx context.Context) ([]string, err
 const listResumesSinceTurn = `-- name: ListResumesSinceTurn :many
 SELECT r.id, r.space_id, r.node_id, r.generation, r.kind, r.role, r.harness, r.instance_id, r.session_id, r.desired, r.observed, r.terminal_id, r.core_id, r.identity, r.pid, r.exit_code, r.end_reason, r.error, r.status, r.status_kind, r.turn, r.adopted, r.launch_json, r.manifest_json, r.version, r.created_at, r.created_by, r.started_at, r.ended_at, r.observed_at, r.updated_at, r.recording_deleted_at, r.terminal_cols, r.terminal_rows, r.harness_version, r.harness_requested, r.harness_fallback, r.limit_kind, r.limit_resets_at, r.limit_since, r.failure, r.failure_at, r.failure_since, r.failure_retries, r.turn_ended_at, r.account_refused, r.worked, r.inquiry_settings FROM runs r WHERE r.space_id = ?1 AND r.instance_id = ?2 AND r.session_id = ?3
   AND r.turn = 0 AND coalesce(json_extract(r.manifest_json, '$.session.resumed'), 0) = 1
-  AND NOT EXISTS (SELECT 1 FROM runs t WHERE t.space_id = r.space_id AND t.instance_id = r.instance_id AND t.session_id = r.session_id
-    AND t.turn > 0 AND (t.created_at > r.created_at OR t.created_at = r.created_at AND t.id > r.id))
+  AND ((r.created_at, r.id) > (SELECT t.created_at, t.id FROM runs t WHERE t.space_id = ?1 AND t.instance_id = ?2
+    AND t.session_id = ?3 AND t.turn > 0 ORDER BY t.created_at DESC, t.id DESC LIMIT 1)) IS NOT 0
 `
 
 type ListResumesSinceTurnParams struct {
@@ -1722,6 +1727,26 @@ func (q *Queries) ListUndeliveredCommands(ctx context.Context, nodeID string) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const markAbsentNodeRunsUnknown = `-- name: MarkAbsentNodeRunsUnknown :execrows
+UPDATE runs SET observed = 'unknown', version = version + 1, updated_at = ?1
+WHERE node_id = ?2 AND observed IN ('pending', 'starting', 'running', 'stopping') AND created_at <= ?3
+`
+
+type MarkAbsentNodeRunsUnknownParams struct {
+	Now     int64
+	NodeID  string
+	Started int64
+}
+
+// A node that has not connected since central started (MarkNodeRunsUnknown, for the runs that existed then).
+func (q *Queries) MarkAbsentNodeRunsUnknown(ctx context.Context, arg MarkAbsentNodeRunsUnknownParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markAbsentNodeRunsUnknown, arg.Now, arg.NodeID, arg.Started)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const markCommandSent = `-- name: MarkCommandSent :exec

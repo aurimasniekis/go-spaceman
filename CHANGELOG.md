@@ -89,6 +89,41 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Fixed
 
+- **A node agent reconnects when its connection to central dies silently.** After a cut network or a vanished proxy the
+  agent counted itself as connected until TCP gave up, about 15 minutes, while the lease guard ended its runs after
+  about three. It now pings a quiet connection and dials again when nothing has arrived for 60 seconds. Upgrade the node
+  agents; every central answers the pings, and there is no migration or protocol change.
+- **Runs of a node that never comes back after a central stop no longer stay "running".** When central stopped or
+  crashed without recording a node's disconnect, its runs kept their last state until the stale-run sweep ended them, and
+  for good where it can't. They are now marked unknown when the node has not connected within
+  `nodes.offline_event_grace` of central's start, as after a disconnect. Upgrade central.
+- **A central that lost recording data while nodes stayed connected** (restored from a backup) was not sent it again.
+  After a reconnect the node agent now asks central what it holds of each recording, one at a time and before a running
+  run's new output goes out, and re-ships what is missing from its local copy. Where central does not answer within
+  10 seconds the output goes anyway, and a loss can then stay unnoticed. Central answers for an ended run without
+  opening its recording or holding up other nodes. Upgrade central and the node agents.
+- **The run-ended message of a run with more than one task** named only one of them. It now names each with its status.
+- **A node revoked or disabled while it was connecting.** The connection was accepted and served until the periodic
+  credential check, showing as connected in `spaceman_node_connected`. It is now refused as it registers.
+- **An account failure on a node that is draining.** When the failure was reported before the drain parked the run,
+  control was told the run "stays idle" and to relaunch it; it is now told that the run comes back by itself.
+- **The input hold after a node agent restart.** Messages now arrive soon after the hold ends: central no longer counts
+  its refusals as failed deliveries. When the hold ends because the screen could not be read, the run's audit trail says
+  so. If the agent can't list its runs at start, each is still held until its screen was read. Upgrade central and the
+  node agents.
+- **Control keeps its conversation through outages during a long turn.** A conversation that was resumed twice without
+  finishing a turn started afresh, also when the resumed runs were only cut off with their node. Resumes that ended as
+  lost, by an agent restart, by a planned restart or by the lease guard no longer count towards that bound; the restart
+  budgets still bound them, and kills still count.
+- **Runs ended by a space's lease guard say so.** When a node stalls and the space's lease runs out, its lease guard ends
+  the runs while the node agent lives on; they showed as "exited" with no explanation and the node logged nothing. The
+  agent now logs a warning with the space and the guard's reason, and each run has the end reason `lease_expired` and an
+  error saying why, which control's message carries. Upgrade the node agents; no protocol change.
+- **Stopping or restarting the runner host's unit reaches a herdr-core that runs outside it.** systemd could send the
+  unit's SIGTERM to the runner host's own `hc server stop` as well, so a core started by hand, and its programs, stayed
+  running. The runner host now runs the command again. Upgrade `spaceman-agent` on the node; the unit files are
+  unchanged, and the new code takes effect when the runner host next starts (restarting it ends every run, so drain
+  first). That first restart is still carried out by the old process, so it can still miss a core outside the unit.
 - **A mistyped `workflows` entry of a wait shows.** The wait's row and timeout message name the finished runs of the
   commit that match no entry, and a bare file name such as `ci.yml` is refused.
 - **Inbox reads stay fast at many items.** A list or count filtered by correlation ID, and a token's own-item counts, no

@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,6 +29,7 @@ func TestSilentNodeConnectionIsClosed(t *testing.T) {
 	}
 	// From here the test neither reads nor writes, and does not close.
 	waitUntil(t, "connected", func() bool { return e.svc.hub.Connected(e.id) })
+	s, _ := e.svc.hub.staleView(e.id)
 	waitUntil(t, "the silent node is no longer connected", func() bool { return !e.svc.hub.Connected(e.id) })
 	waitUntil(t, "the disconnect is recorded", func() bool {
 		return e.count(`SELECT count(*) FROM nodes WHERE last_disconnect_at IS NOT NULL`) == 1
@@ -35,6 +37,35 @@ func TestSilentNodeConnectionIsClosed(t *testing.T) {
 	waitUntil(t, "the offline grace runs", e.waiting)
 	e.clk.Advance(e.grace)
 	e.due(1)
+	// What waits for the connection's end (its writer, its dispatch loop) is told.
+	select {
+	case <-s.done:
+	default:
+		t.Fatal("the dropped session is not done")
+	}
+}
+
+// While central handles a message it reads nothing from the node, and that time is not counted as the node's silence.
+func TestSlowHandlingKeepsNodeConnection(t *testing.T) {
+	e := newNodeEnv(t)
+	const limit = 500 * time.Millisecond
+	e.svc.opts.NodeSilenceLimit = limit
+	handled := make(chan struct{})
+	var once sync.Once
+	e.svc.hub.handling = func(string) {
+		once.Do(func() {
+			time.Sleep(3 * limit)
+			close(handled)
+		})
+	}
+	conn := e.connect()
+	seq := e.newestSeq()
+	writeNode(t, conn, proto.TypeHeartbeat, proto.Heartbeat{Leases: []proto.LeaseState{}})
+	<-handled
+	time.Sleep(limit / 2)
+	if !e.svc.hub.Connected(e.id) || e.endedConn(seq) {
+		t.Fatal("central closed a node while it was handling its message")
+	}
 }
 
 // A node that keeps sending its heartbeat stays connected well past the limit.
@@ -161,25 +192,6 @@ func TestNodeSilenceLimit(t *testing.T) {
 	} {
 		if got := nodeSilenceLimit(heartbeat); got != want {
 			t.Errorf("heartbeat %s: limit %s, want %s", heartbeat, got, want)
-		}
-	}
-}
-
-func TestSilenceCountsOnlyUnansweredWaits(t *testing.T) {
-	var q silence
-	for i, c := range []struct {
-		reading bool
-		heard   uint64
-		want    int
-	}{
-		{true, 1, 0}, {true, 1, 1}, {true, 1, 2},
-		{true, 2, 0},                 // something arrived
-		{true, 2, 1},                 //
-		{false, 2, 0}, {false, 2, 0}, // central is handling a message and not reading
-		{true, 2, 1},
-	} {
-		if got := q.tick(c.reading, c.heard); got != c.want {
-			t.Fatalf("check %d: %d silent ticks, want %d", i, got, c.want)
 		}
 	}
 }

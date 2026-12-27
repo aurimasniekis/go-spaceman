@@ -113,6 +113,20 @@ func TestRunDialogAnsweredIsLoggedOnly(t *testing.T) {
 	}
 }
 
+// A node that gave up reading the screen of a run found at its start clears no dialog; the run's audit trail says so.
+func TestRunDialogUnreadIsAudited(t *testing.T) {
+	e, told, send := newFleetDialogEnv(t)
+	d := proto.RunDialog{ID: ids.New(ids.Dialog), RunID: "run_d", SpaceID: "spc_a", Generation: 1, Outcome: proto.DialogCleared,
+		Dialog: "unknown", Signal: proto.DialogSignalUnreadable, DetectedAt: e.t0}
+	send(d, proto.MinorDialog)
+	if n := e.count(`SELECT count(*) FROM audit_events WHERE action = 'run.dialog_unread' AND target_id = 'run_d'`); n != 1 {
+		t.Fatalf("%d audit events", n)
+	}
+	if len(*told) != 0 || e.count(`SELECT count(*) FROM run_dialogs`)+e.count(`SELECT count(*) FROM event_outbox WHERE subject LIKE '%dialog%'`) != 0 {
+		t.Fatal("recorded or published as a dialog")
+	}
+}
+
 // A run.dialog below minor 15, for another node's run, another generation, or malformed is not recorded.
 func TestRunDialogRefused(t *testing.T) {
 	e, told, send := newFleetDialogEnv(t)
