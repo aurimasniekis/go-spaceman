@@ -351,8 +351,10 @@ type Agent struct {
 	// its pass uses it. reduceMoved, when set (tests), runs after a reduction moved its nth entry.
 	dreamHeld map[string]dreamHold
 	// dreamLimitSince is when the age limit of unread transcripts was first applied, in microseconds; 0 while there is no
-	// limit, or it is not known (startDreamLimit).
+	// limit, or it is not known (noteDreamLimit).
 	dreamLimitSince atomic.Int64
+	// dreamLimitSeen is when the journal last noted that the agent runs with that limit (noteDreamLimit).
+	dreamLimitSeen atomic.Int64
 	// dreamWaits are the folders a pass found held only by a dream and left whole because the reductions' share was used
 	// up; only the prune's pass uses it.
 	dreamWaits map[string]dreamHold
@@ -478,7 +480,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err := a.loadLeases(ctx); err != nil {
 		return err
 	}
-	a.startDreamLimit(ctx)
+	a.noteDreamLimit(ctx)
 	if err := a.reconcileRunner(ctx); err != nil {
 		a.log.Warn("initial runner reconcile", obs.Err(err))
 	}

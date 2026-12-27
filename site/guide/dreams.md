@@ -37,12 +37,20 @@ the node ([retention](./retention#ended-instances-folders-on-the-node)). The nex
 the node's journal forgets its run (`journal_retention`).
 
 The limit does not shorten what a schedule needs: for a dream that runs every `interval_hours`, it is never less than
-that interval plus a day, so a weekly or monthly dream is still offered what was written right after the last one. The
-node learns the interval from central; with an older central the limit is the setting alone, so set it clearly longer than
-the longest dream interval. A dream that only runs by hand gets the setting alone.
+two intervals plus a day, so one failed dream costs a weekly or monthly schedule nothing. The node learns the interval
+from central; with an older central the limit is the setting alone, so set it to more than twice the longest dream
+interval. A dream that only runs by hand gets the setting alone.
 
-The age also never counts from before the node first ran with a limit. After an upgrade, after turning the limit on again,
-or with a new or lost journal, nothing is skipped until the limit has passed once, so dreams can still read the backlog.
+A shorter limit applies at once: after you lower `dream_unread_retention` or shorten a dream's interval, the next dream
+skips the unread transcripts that are older than the new limit.
+
+The node's journal forgets an ended run after `journal_retention` (30 days by default), and a forgotten run's transcripts
+are no longer offered. So a monthly dream that starts late can miss the first hours of its month, and for a dream that
+runs less often than about every two weeks, set `journal_retention` longer than the limit you need.
+
+The age also never counts time the node agent did not run. After an upgrade, after turning the limit on again, with a new
+or lost journal, or after the agent was stopped for more than a day, nothing is skipped until the limit has passed once,
+so dreams can still read the backlog.
 
 It may also ask knowledge bases ([Knowledge bases](./knowledge)) and read the space's instructions. It needs no
 recordings and no administrative access.

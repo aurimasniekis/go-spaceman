@@ -52,6 +52,9 @@ func (a *Agent) pruneLoop(ctx context.Context) {
 		case <-t.C:
 			a.pruneRuns(ctx)
 			a.sweepOrphanRecordings(ctx)
+			if a.o.DreamUnreadRetention > 0 {
+				a.noteDreamLimit(ctx)
+			}
 		}
 	}
 }

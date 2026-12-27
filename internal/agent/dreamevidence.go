@@ -24,8 +24,10 @@ import (
 // position moves to its end, it no longer holds the instance's folder, and the dream says how many there were.
 //
 // A transcript's age counts from its last write, but never from before the limit was first applied on this journal, so
-// that an upgrade, or turning the limit on, does not skip the whole backlog at once. And the limit is never shorter than
-// the dream's interval plus a day, where the node knows the interval, so that a dream on a long schedule misses nothing.
+// that an upgrade, or turning the limit on, does not skip the whole backlog at once. Time the agent did not run does not
+// count either: the journal notes that it runs, and after a gap of more than a day the count starts anew. And the limit
+// is never shorter than two of the dream's intervals plus a day, where the node knows the interval, so that one failed
+// dream of a long schedule costs nothing.
 
 // The bounds of the walk. Variables for tests.
 var (
@@ -37,6 +39,10 @@ var (
 
 // dreamClockSlack allows a transcript to be written a little after its run's last journaled change.
 const dreamClockSlack = 10 * time.Minute
+
+// dreamLimitGap is the longest time between two notes of the running agent after which the age limit's count goes on. A
+// longer one is time the agent did not run, or a clock that jumped ahead.
+const dreamLimitGap = 24 * time.Hour
 
 type evidenceFile struct {
 	role, rel, abs string
@@ -122,44 +128,49 @@ func (a *Agent) unreadAge(intervalHours int64) time.Duration {
 	if age <= 0 || intervalHours <= 0 {
 		return max(age, 0)
 	}
-	return max(age, time.Duration(intervalHours)*time.Hour+24*time.Hour)
+	return max(age, 2*time.Duration(intervalHours)*time.Hour+24*time.Hour)
 }
 
 // expired reports whether an unread transcript last written at mod is too old to be read by such a dream. While it is
-// not journaled when the limit was first applied, nothing is too old.
+// not journaled since when the limit holds, nothing is too old, nor while the last note of the running agent is so long
+// ago that the next one starts the count anew.
 func (a *Agent) expired(mod time.Time, intervalHours int64) bool {
+	seen := a.dreamLimitSeen.Load() // first: a new start of the count is stored before it
 	age, since := a.unreadAge(intervalHours), a.dreamLimitSince.Load()
-	if age <= 0 || since == 0 {
+	if age <= 0 || since == 0 || a.now().Sub(time.UnixMicro(seen)) > dreamLimitGap {
 		return false
 	}
 	before := a.now().Add(-age)
 	return mod.Before(before) && time.UnixMicro(since).Before(before)
 }
 
-// startDreamLimit journals when the age limit of unread transcripts was first applied, or forgets it while there is no
-// limit, so that turning it on starts the count anew. A restart keeps it.
-func (a *Agent) startDreamLimit(ctx context.Context) {
-	since, err := a.j.dreamLimit(ctx, a.o.DreamUnreadRetention > 0)
+// noteDreamLimit journals that the agent runs with an age limit of unread transcripts, and reads since when the count
+// holds; without a limit it forgets that, so turning it on starts anew. It runs at the start and then every pruneEvery.
+func (a *Agent) noteDreamLimit(ctx context.Context) {
+	since, seen, err := a.j.dreamLimit(ctx, a.o.DreamUnreadRetention > 0)
 	if err != nil {
-		a.log.Warn("dreams: no transcript is skipped for its age, the journal does not say since when the limit holds", obs.Err(err))
+		a.log.Warn("dreams: the journal does not say since when the age limit of unread transcripts holds", obs.Err(err))
 		return
 	}
 	a.dreamLimitSince.Store(since)
+	a.dreamLimitSeen.Store(seen)
 }
 
-// dreamLimit returns when the age limit was first applied, journaling now if it was not; off forgets it and returns 0.
-func (j *Journal) dreamLimit(ctx context.Context, on bool) (since int64, err error) {
+// dreamLimit notes now as the last time the agent ran with the age limit, and returns that time and since when the count
+// holds: the first note, or the first one after a gap of more than dreamLimitGap. A clock set back changes nothing but
+// the last time. off forgets both and returns 0.
+func (j *Journal) dreamLimit(ctx context.Context, on bool) (since, seen int64, err error) {
 	err = j.s.W().TxNamed(ctx, "journal.dream_limit", func(tx *store.Tx) error {
 		if !on {
 			_, err := tx.SQL.ExecContext(ctx, `DELETE FROM dream_limit`)
 			return err
 		}
-		if _, err := tx.SQL.ExecContext(ctx, `INSERT INTO dream_limit (id, since) VALUES (1, ?) ON CONFLICT DO NOTHING`, tx.NowMicros()); err != nil {
-			return err
-		}
-		return tx.SQL.QueryRowContext(ctx, `SELECT since FROM dream_limit WHERE id = 1`).Scan(&since)
+		seen = tx.NowMicros()
+		return tx.SQL.QueryRowContext(ctx, `INSERT INTO dream_limit (id, since, seen) VALUES (1, ?1, ?1)
+			ON CONFLICT (id) DO UPDATE SET since = CASE WHEN excluded.seen - seen > ?2 THEN excluded.seen ELSE since END, seen = excluded.seen
+			RETURNING since`, seen, dreamLimitGap.Microseconds()).Scan(&since)
 	})
-	return since, err
+	return since, seen, err
 }
 
 // dreamEvidence finds transcript files with bytes past the configuration's position, newest first, and skips the unread

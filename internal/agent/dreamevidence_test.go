@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aurimasniekis/go-spaceman/internal/clock"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 )
 
@@ -20,6 +21,7 @@ const week = 7 * 24 * time.Hour
 func (e *ipEnv) limitSinceLong(age time.Duration) {
 	e.a.o.DreamUnreadRetention = age
 	e.a.dreamLimitSince.Store(1)
+	e.a.dreamLimitSeen.Store(e.a.now().UnixMicro())
 }
 
 // transcript writes an instance's transcript that was last written age ago, and returns its path under instances/.
@@ -194,7 +196,7 @@ func TestInstancePruneSkipsOldUnread(t *testing.T) {
 func (e *ipEnv) appliedAgo(age time.Duration) {
 	e.Helper()
 	e.exec(`UPDATE dream_limit SET since = ?`, e.a.now().Add(-age).UnixMicro())
-	e.a.startDreamLimit(context.Background())
+	e.a.noteDreamLimit(context.Background())
 }
 
 // The first start with a limit skips nothing, however old the backlog is: the age counts from then on. A restart keeps
@@ -203,7 +205,7 @@ func TestDreamLimitSparesTheBacklog(t *testing.T) {
 	t.Parallel()
 	e, _ := newIREnv(t)
 	e.a.o.DreamUnreadRetention = week
-	e.a.startDreamLimit(context.Background())
+	e.a.noteDreamLimit(context.Background())
 	var dirs []string
 	for n := 1; n <= 5; n++ {
 		dirs = append(dirs, e.folder(ipID(n)))
@@ -241,7 +243,7 @@ func TestDreamLimitStartsAnew(t *testing.T) {
 	start := func(age time.Duration) {
 		e.a.o.DreamUnreadRetention = age
 		e.a.dreamLimitSince.Store(0) // as a new process
-		e.a.startDreamLimit(context.Background())
+		e.a.noteDreamLimit(context.Background())
 	}
 	start(week)
 	e.appliedAgo(old)
@@ -255,7 +257,70 @@ func TestDreamLimitStartsAnew(t *testing.T) {
 	}
 }
 
-// The limit is never shorter than the dream's interval plus a day, so a weekly dream or a slower one misses nothing.
+// Time the agent did not run does not count: after a gap of more than a day, or a clock that jumped ahead, the count
+// starts anew. A shorter gap and a clock set back leave it.
+func TestDreamLimitDoesNotCountTimeOff(t *testing.T) {
+	t.Parallel()
+	e := newIPEnv(t, 0)
+	e.a.o.DreamUnreadRetention = week
+	clk := e.a.o.Clock.(*clock.Fake)
+	ctx := context.Background()
+	e.run(ipID(1), proto.RunExited, 30*24*time.Hour)
+	e.transcript(1, "a.jsonl", 30*24*time.Hour)
+	offered := func(when string, want int) {
+		t.Helper()
+		if got := e.evidence(5); len(got) != want {
+			t.Fatalf("%s: offered %v", when, got)
+		}
+	}
+	e.a.noteDreamLimit(ctx)
+	first := e.a.dreamLimitSince.Load()
+	for range 2 * 24 { // two days of running, noted every hour
+		clk.Advance(time.Hour)
+		e.a.noteDreamLimit(ctx)
+	}
+	clk.Advance(dreamLimitGap) // off for no more than a day
+	e.a.noteDreamLimit(ctx)
+	clk.Set(clk.Now().Add(-240 * time.Hour))
+	e.a.noteDreamLimit(ctx)
+	if got := e.a.dreamLimitSince.Load(); got != first {
+		t.Fatalf("the count moved from %d to %d", first, got)
+	}
+	// Off for nine days: nothing is skipped before the next note, nor by the count it starts.
+	clk.Set(time.UnixMicro(first).Add(3*24*time.Hour + 9*24*time.Hour))
+	offered("before the note", 1)
+	e.a.noteDreamLimit(ctx)
+	if got := e.a.dreamLimitSince.Load(); got != clk.Now().UnixMicro() {
+		t.Fatalf("since %d, want now", got)
+	}
+	offered("after the note", 1)
+	for range 8 * 24 {
+		clk.Advance(time.Hour)
+		e.a.noteDreamLimit(ctx)
+	}
+	offered("after the limit of running time", 0)
+}
+
+// One failed dream of a long schedule costs nothing: the limit covers two intervals and a day.
+func TestDreamLimitSurvivesAFailedDream(t *testing.T) {
+	t.Parallel()
+	e := newIPEnv(t, 0)
+	e.limitSinceLong(week)
+	// A transcript a day since the last dream that committed, two weekly dreams ago; the one between failed.
+	for n := 1; n <= 14; n++ {
+		age := time.Duration(n) * 24 * time.Hour
+		e.run(ipID(n), proto.RunExited, age)
+		e.transcript(n, "a.jsonl", age)
+	}
+	files, err := e.a.dreamEvidence(context.Background(), ipSpace, e.space, proto.DreamSpec{ConfigID: "drm_1",
+		TranscriptRoles: []string{"*"}, MaxFiles: 20, MaxBytes: 1 << 20, IntervalHours: 168})
+	if err != nil || len(files) != 14 {
+		t.Fatalf("offered %d, %v", len(files), err)
+	}
+}
+
+// The limit is never shorter than two of the dream's intervals plus a day, so a weekly dream or a slower one misses
+// nothing.
 func TestDreamLimitCoversTheInterval(t *testing.T) {
 	t.Parallel()
 	e, _ := newIREnv(t)

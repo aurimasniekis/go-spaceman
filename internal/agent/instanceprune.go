@@ -170,6 +170,10 @@ func (a *Agent) pruneInstances(ctx context.Context) instancePass {
 	start := time.Now()
 	pctx, cancel := context.WithTimeout(ctx, instancePruneBudget)
 	defer cancel()
+	// A warning of an earlier pass goes once its program has, also when no folder is left to make anyone look.
+	if a.unmatched.Load() {
+		_, _, _ = a.liveInstances(pctx) // an error leaves the warning
+	}
 	spaces := a.pruneSpaces()
 	// Each pass starts one space further, so that the spaces that come first don't use up the cap pass after pass.
 	order := startAfter(slices.Sorted(maps.Keys(spaces)), a.pruneFirst)

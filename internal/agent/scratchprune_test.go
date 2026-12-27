@@ -29,11 +29,17 @@ type spEnv struct {
 // newSPEnv is an ipEnv whose central says the work of every instance is over, unless a test says otherwise.
 func newSPEnv(t *testing.T, minor int) *spEnv {
 	t.Helper()
+	return newSPEnvWith(t, minor, &InstancePruneOptions{Retention: day, FirstDelay: time.Hour})
+}
+
+// newSPEnvWith is newSPEnv with other prune options.
+func newSPEnvWith(t *testing.T, minor int, o *InstancePruneOptions) *spEnv {
+	t.Helper()
 	tmp, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &spEnv{ipEnv: newIPEnv(t, minor), tmp: tmp}
+	e := &spEnv{ipEnv: newIPEnvWith(t, minor, o), tmp: tmp}
 	if e.space, err = filepath.EvalSymlinks(e.ipEnv.space); err != nil {
 		t.Fatal(err)
 	}
@@ -42,12 +48,12 @@ func newSPEnv(t *testing.T, minor int) *spEnv {
 }
 
 func (e *spEnv) say(prune, final bool) {
-	e.verdict = func(id string) *proto.InstanceVerdict {
+	e.setVerdict(func(id string) *proto.InstanceVerdict {
 		if !prune {
 			return &proto.InstanceVerdict{InstanceID: id, Reason: proto.PruneKeepTask}
 		}
 		return &proto.InstanceVerdict{InstanceID: id, Prune: true, Final: final}
-	}
+	})
 }
 
 // keyDir is the project folder of the work folder.
@@ -278,8 +284,20 @@ func TestScratchPruneOlderCentral(t *testing.T) {
 	}
 }
 
-// The passes between two timed ones share the cap, and the setting that turns the prune off turns this off.
-func TestScratchPruneCapAndOff(t *testing.T) {
+// The setting that turns the prune off turns this off. The running agent reads it, so it is set before the start.
+func TestScratchPruneOff(t *testing.T) {
+	t.Parallel()
+	e := newSPEnvWith(t, proto.MinorScratchPrune, &InstancePruneOptions{})
+	dir := e.scratch(e.work(), spSession)
+	e.journal("run_1", 1, spSession, e.work(), proto.RunExited)
+	e.want(e.prune(), 0, nil)
+	if gone(dir) || e.asked.Load() != 0 {
+		t.Fatal("removed, or central asked")
+	}
+}
+
+// The passes between two timed ones share the cap.
+func TestScratchPruneCap(t *testing.T) {
 	prev := instancePruneFolders
 	instancePruneFolders = 1
 	defer func() { instancePruneFolders = prev }()
@@ -288,9 +306,6 @@ func TestScratchPruneCapAndOff(t *testing.T) {
 	e.journal("run_1", 1, spSession, e.work(), proto.RunExited)
 	e.journal("run_2", 2, spOtherSession, e.work(), proto.RunExited)
 	ctx, removed := context.Background(), 0
-	e.a.o.InstancePrune = &InstancePruneOptions{}
-	e.want(e.a.pruneScratch(ctx, &removed), 0, nil)
-	e.a.o.InstancePrune = &InstancePruneOptions{Retention: day}
 	p := e.a.pruneScratch(ctx, &removed)
 	e.want(p, 1, nil)
 	if !p.capped || !gone(a) || gone(b) {

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sync"
 	"time"
 
@@ -1353,7 +1354,7 @@ func (a *Agent) reconcileRunner(ctx context.Context) error {
 	}
 	byRun := map[string]runner.Process{}
 	for _, p := range procs {
-		if id := p.Labels["spaceman.run"]; id != "" {
+		if id := a.runOf(p); id != "" {
 			byRun[id] = p
 		}
 	}
@@ -1377,6 +1378,7 @@ func (a *Agent) reconcileRunner(ctx context.Context) error {
 			if lerr != nil {
 				return lerr
 			}
+			found = slices.DeleteFunc(found, func(p runner.Process) bool { return a.runOf(p) != r.RunID })
 			if len(found) > 0 {
 				p, ok = found[0], true
 			}

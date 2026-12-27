@@ -56,6 +56,15 @@ func (a *Agent) startedRun(p runner.Process) (string, bool) {
 	return id, a.ownsTerminal(p, id)
 }
 
+// runOf is the run p is for. A program this agent started is known by the run its command names: labels can be changed
+// while it lives. Another's goes by its label, and is only logged (killOrphan).
+func (a *Agent) runOf(p runner.Process) string {
+	if id, own := a.startedRun(p); own {
+		return id
+	}
+	return p.Labels["spaceman.run"]
+}
+
 // startedRunID is startedRun for a log line.
 func (a *Agent) startedRunID(p runner.Process) string {
 	id, _ := a.startedRun(p)
@@ -84,22 +93,14 @@ func (a *Agent) stopOrphans(ctx context.Context, procs []runner.Process, active 
 	for _, r := range active {
 		known[r.RunID] = true
 	}
-	// A program this agent started is known by the run its command names: labels can be changed while it lives. Another's
-	// goes by its label, and is only logged (killOrphan).
-	runOf := func(p runner.Process) string {
-		if id, own := a.startedRun(p); own {
-			return id
-		}
-		return p.Labels["spaceman.run"]
-	}
 	live := map[string]bool{}
 	for _, p := range procs {
 		if p.State == runner.StateLive {
-			live[runOf(p)] = true
+			live[a.runOf(p)] = true
 		}
 	}
 	for _, p := range procs {
-		id := runOf(p)
+		id := a.runOf(p)
 		switch {
 		case id == "" || known[id]:
 		case p.State == runner.StateLive:

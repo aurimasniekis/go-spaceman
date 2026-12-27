@@ -10,9 +10,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 - **`dream_unread_retention` on the node agent (ADR-0027), 7 days by default.** A transcript that no dream has read within
   it is skipped: it is no longer offered and no longer holds its instance's folder, and the next dream says how many were
-  skipped. The age counts from no earlier than the first start with a limit, and for a dream on a schedule the limit is
-  never less than its interval plus a day. `0` keeps the previous behaviour (until `journal_retention` ends). Journal
-  migration 0015.
+  skipped. The age counts from no earlier than the first start with a limit, anew after the agent was stopped for more
+  than a day, and for a dream on a schedule the limit is never less than two of its intervals plus a day. `0` keeps the
+  previous behaviour (until `journal_retention` ends). Journal migration 0015.
 - **The Nodes page warns when a node's clean-up is held back (ADR-0126).** A live program that no journaled run accounts
   for keeps ended instances' folders from being removed; the node now says so, not only in its log.
 

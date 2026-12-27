@@ -312,7 +312,7 @@ func TestScratchPruneRefusesOpenParent(t *testing.T) {
 func TestInstancePruneWarnsOfUnmatchedProgram(t *testing.T) {
 	t.Parallel()
 	e := newIPEnv(t, proto.MinorInstancePrune)
-	e.folder(ipID(1))
+	dir := e.folder(ipID(1))
 	p, err := e.a.o.Runner.Start(context.Background(), runner.Spec{Name: "r-gone", Labels: map[string]string{"spaceman.run": "run_other"},
 		Argv: []string{"spaceman-agent", "--secrets-file", filepath.Join(e.a.runDir("run_gone"), SecretsFile), "--", "claude"}})
 	if err != nil {
@@ -324,6 +324,10 @@ func TestInstancePruneWarnsOfUnmatchedProgram(t *testing.T) {
 		t.Fatalf("warnings %v\n%s", got, e.log.String())
 	}
 	if _, err := e.a.o.Runner.Kill(context.Background(), p.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Also when no folder is left that would make a pass look at the programs.
+	if err := os.RemoveAll(dir); err != nil {
 		t.Fatal(err)
 	}
 	e.a.pruneInstances(context.Background())

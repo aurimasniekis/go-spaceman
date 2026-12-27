@@ -39,7 +39,9 @@ type ipEnv struct {
 	space string // the space folder
 	log   *syncBuffer
 	// verdict answers one instance (nil: prune, with ipSession stored whole); asked counts the checks central got.
+	// A test whose agent asks on its own changes it with setVerdict.
 	verdict func(id string) *proto.InstanceVerdict
+	mu      sync.Mutex // guards verdict against the fake central's goroutine
 	silent  atomic.Bool
 	asked   atomic.Int64
 }
@@ -96,6 +98,12 @@ func newIPEnvWith(t *testing.T, minor int, o *InstancePruneOptions) *ipEnv {
 	return e
 }
 
+func (e *ipEnv) setVerdict(f func(id string) *proto.InstanceVerdict) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.verdict = f
+}
+
 func (e *ipEnv) answer(fc *rnCentral, env proto.Envelope) {
 	var req proto.InstancePruneCheck
 	if err := env.Decode(&req); err != nil {
@@ -115,8 +123,11 @@ func (e *ipEnv) answer(fc *rnCentral, env proto.Envelope) {
 	out := proto.InstancePruneVerdict{CheckID: req.CheckID, SpaceID: req.SpaceID}
 	for _, id := range req.Instances {
 		v := ipPrune(id)
-		if e.verdict != nil {
-			if v = e.verdict(id); v == nil {
+		e.mu.Lock()
+		verdict := e.verdict
+		e.mu.Unlock()
+		if verdict != nil {
+			if v = verdict(id); v == nil {
 				continue
 			}
 		}

@@ -571,10 +571,14 @@
      The next dream that commits says the count in `DREAM.md`, and the node sends it with the commit's acknowledgement,
      which central shows as the dream run's detail. No central migration and no new protocol message.
   3. The age counts from the later of the transcript's last write and the moment the limit was first applied, which the
-     journal records (migration 0015), so neither an upgrade nor turning the limit on skips the whole backlog at once. A
-     restart keeps that moment, 0 forgets it, and a journal without it counts as a first time. A journal restored from a
-     snapshot that has it keeps the moment of the snapshot.
-  4. For a dream on a schedule the limit is never shorter than its interval plus one day. Central names the interval in
+     journal records (migration 0015), so neither an upgrade nor turning the limit on skips the whole backlog at once.
+     A short restart keeps that moment, 0 forgets it, and a journal without it counts as a first time.
+     Time the agent did not run does not count either: it notes every hour that it runs, and when the last note is more
+     than a day old the count starts anew, and until then nothing is skipped. That covers a node that was off, a journal
+     restored from a snapshot and a clock that jumped ahead by more than a day; a smaller jump or a shorter stop counts
+     as time passed. A clock set back skips nothing sooner.
+  4. For a dream on a schedule the limit is never shorter than two of its intervals plus one day, since a failed dream is
+     not retried before the next one is due. Central names the interval in
      the dream's launch (`interval_hours`) and, as the longest of the folder's readers, in the prune verdict
      (`dream_interval_hours`); both are optional fields that an older peer ignores. With an older central the limit is the
      node's setting alone.
@@ -10090,8 +10094,8 @@
    docs/contracts/herdr-core.md S-14.
   5. **Fails closed.** No connection, no answer in 30 seconds, an older central, an error or any doubt keeps the folder.
      The next pass asks again. While a live program that no journaled run accounts for keeps every folder, the node says so
-     in its capabilities (`warnings`), which the Nodes page shows (amended 2026-12-27). The orphan reconcile (ADR-0127)
-     reads a program's run from its command too.
+     in its capabilities (`warnings`), which the Nodes page shows until the first pass after that program is gone (amended
+     2026-12-27). The runner reconcile and the orphan stop (ADR-0127) read a program's run from its command too.
   6. **Kept because the folder holds the only full copy:** a transcript over 64 MiB (central keeps only its start), Codex
      sessions (never uploaded), and transcript bytes that an enabled, scheduled dream which reads the role has not read.
      A dream that only runs by hand holds nothing. Unread bytes older than `dream_unread_retention` hold nothing either

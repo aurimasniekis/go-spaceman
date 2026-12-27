@@ -169,6 +169,29 @@ func TestOrphanStopGoesByTheCommandNotTheLabel(t *testing.T) {
 	}
 }
 
+// A live run whose program's run label was changed is still found by its command, not marked lost.
+func TestReconcileGoesByTheCommandNotTheLabel(t *testing.T) {
+	ctx := context.Background()
+	a, f := ccAgent(t, t.TempDir(), nil, nil)
+	if err := a.j.insertRun(ctx, runRow{RunID: "run_kept", SpaceID: ccSpace, Generation: 1, TerminalName: RunName("run_kept")}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := f.Start(ctx, runner.Spec{Name: RunName("run_kept"), Argv: a.wrap(a.o.AgentBinary, a.runDir("run_kept"), harness.Launch{Argv: []string{"claude"}}),
+		Labels: map[string]string{"spaceman.managed": "1", "spaceman.run": "run_nobody"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.j.updateRun(ctx, runRow{RunID: "run_kept", Desired: "running", State: proto.RunRunning, TerminalID: p.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.reconcileRunner(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r := getRun(t, a, "run_kept"); r.State != proto.RunRunning || !terminalLive(t, f, p.ID) {
+		t.Fatalf("run %+v", r)
+	}
+}
+
 // slowKill is a runner whose kills, while on is set, are accepted but don't end the program.
 type slowKill struct {
 	*runnertest.Fake
