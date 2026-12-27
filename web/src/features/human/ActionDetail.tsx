@@ -20,6 +20,9 @@ import { QuestionsAnswers } from './QuestionsForm'
 import { RespondForm } from './RespondForm'
 import { DataView } from './SchemaForm'
 
+/** The dedup key prefix of the action that asks for a review of an inquiry's answer (internal/human). */
+const INQUIRY_REVIEW = 'inquiry-review:'
+
 /** One human action: the request, its response form or recorded response, assignment, comments and notifications. */
 export function ActionDetail({ action: listed, spaceName, onChanged }: { action: HumanAction; spaceName?: string; onChanged?: (a: HumanAction) => void }) {
   const qc = useQueryClient()
@@ -35,6 +38,9 @@ export function ActionDetail({ action: listed, spaceName, onChanged }: { action:
   const pending = isPending(action)
   const resp = (action.response ?? {}) as Resp
   const path = { space_id: action.space_id, action_id: action.id }
+  // The review of an inquiry's answer is decided on the inquiry's page only: the API refuses every response and
+  // withdrawal of the action itself. The key's prefix is reserved for SpaceMan.
+  const inquiry = action.dedup_key?.startsWith(INQUIRY_REVIEW) ? action.dedup_key.slice(INQUIRY_REVIEW.length) : ''
 
   const done = (a: HumanAction) => {
     // The full action carries the comments: refetch it, or a posted comment shows only after a reload.
@@ -111,7 +117,15 @@ export function ActionDetail({ action: listed, spaceName, onChanged }: { action:
           <DataView data={action.request} schema={action.type_spec?.request_schema} ui={action.type_spec?.ui} />
         </Card>
       )}
-      {pending && canRespond && (
+      {pending && inquiry && (
+        <Card withBorder>
+          <Text fw={600} mb={4}>Decided on the inquiry's page</Text>
+          {isMiniApp() ? <Text size="sm">Open SpaceMan in a browser to read the answer and release or deny it.</Text> : (
+            <AnchorLink to="/spaces/$spaceId/inquiries/$inquiryId" params={{ spaceId: action.space_id, inquiryId: inquiry }} size="sm">Open the inquiry to review its answer</AnchorLink>
+          )}
+        </Card>
+      )}
+      {pending && canRespond && !inquiry && (
         <Card withBorder>
           <Group justify="space-between" mb="sm">
             <Text fw={600}>Respond</Text>
@@ -159,7 +173,7 @@ export function ActionDetail({ action: listed, spaceName, onChanged }: { action:
         {(action.comments ?? []).length === 0 && <Text size="sm" c="dimmed">No comments.</Text>}
         {canRespond && <CommentBox action={action} onDone={done} />}
       </Stack>
-      {pending && canRespond && !(isMiniApp() && action.type === 'approval') && <Anchor size="sm" c="owlRed" component="button" onClick={() => setCancelling(true)} style={{ alignSelf: 'flex-start' }}>Withdraw this action…</Anchor>}
+      {pending && canRespond && !inquiry && !(isMiniApp() && action.type === 'approval') && <Anchor size="sm" c="owlRed" component="button" onClick={() => setCancelling(true)} style={{ alignSelf: 'flex-start' }}>Withdraw this action…</Anchor>}
       <Modal opened={cancelling} onClose={() => setCancelling(false)} title="Withdraw the action">
         <form onSubmit={(e) => { e.preventDefault(); void cancelForm.handleSubmit() }}>
           <Stack gap="sm">

@@ -541,7 +541,7 @@ func (c Command) Validate() error {
 		if !reRun.MatchString(c.RunID) {
 			return errors.New("invalid run_id")
 		}
-	case CmdPrepare, CmdKBAccept, CmdReposSync, CmdMemoryRename, CmdWorktreeRemove, CmdRelocateCheck, CmdRelocateExport, CmdRelocatePrepare, CmdRelocateRelease:
+	case CmdPrepare, CmdKBAccept, CmdReposSync, CmdMemoryRename, CmdWorktreeRemove, CmdRelocateCheck, CmdRelocateExport, CmdRelocatePrepare, CmdRelocateRelease, CmdInquiryDiscard:
 	case CmdDreamDone:
 		if !reRun.MatchString(c.RunID) {
 			return errors.New("invalid run_id")

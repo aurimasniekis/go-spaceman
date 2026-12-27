@@ -99,7 +99,8 @@ when there is none, and no sooner than 15 minutes after a failure). Retention ru
 This backup retention is about backups only. How long central keeps recordings, transcripts, attachments, finished
 human actions and audit events is set by the retention periods in the limits model, applied by a daily pass that never
 runs while a restore is unacknowledged; the Backups page shows them in its **Retention** card
-([Retention and export](/guide/retention)).
+([Retention and export](/guide/retention)). The text of [inquiries](./inquiries) is deleted 30 days after they end,
+but a backup taken before that keeps it for as long as the backup is kept.
 
 ### S3-compatible storage
 

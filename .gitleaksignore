@@ -4,3 +4,6 @@ edf8495a13583345cc9e27c9ae7d14ff57417498:internal/telegram/settings/settings_tes
 b9d331f847fa7a2187f8c318d6665249ad22fac1:internal/secrets/secrets_test.go:private-key:175
 c50699a81addbe05b78dea7145b16cfc34c856e4:internal/telegram/settings/settings_test.go:generic-api-key:292
 2e5714cb3f0a9ebcccd102d394d357dd00231aa1:internal/telegram/settings/settings_test.go:generic-api-key:292
+# A made-up token_id in a browser test: the ID of no token.
+0cc8bb6c6c8708e39815e76774a42f3d9963f1a3:web/e2e/ui-inquiries.spec.ts:generic-api-key:67
+b933e863968f0db90099fa43ee82bcc5cc4e8f3a:web/e2e/ui-inquiries.spec.ts:generic-api-key:67

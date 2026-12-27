@@ -120,3 +120,20 @@ func InquirySettings(v string) string {
 	}
 	return InquirySettingsUnexpected
 }
+
+// CmdInquiryDiscard (minor ≥ MinorInquiry) deletes what the inquiry runs of a purged space left on the node that ran
+// them: their folders, fetched sources and recordings (SM-INQ-020). It starts nothing and needs no lease. Only a node
+// that ran an inquiry is sent it.
+const CmdInquiryDiscard = "inquiry.discard"
+
+// InquiryDiscardMax bounds the runs one command names.
+const InquiryDiscardMax = 500
+
+// RefusedDiscardFailed is the reason of a node that could not delete everything inquiry.discard names: central keeps
+// the command and sends it again.
+const RefusedDiscardFailed = "discard_failed"
+
+// InquiryDiscardPayload is the body of inquiry.discard.
+type InquiryDiscardPayload struct {
+	RunIDs []string `json:"run_ids"`
+}

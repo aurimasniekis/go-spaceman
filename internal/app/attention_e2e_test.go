@@ -396,3 +396,35 @@ func TestAttentionListsSpaceWithOnlyWatchRows(t *testing.T) {
 		t.Fatalf("spaces %+v", at.Spaces)
 	}
 }
+
+// SM-INQ-020: a node that fails to delete what a deleted space's inquiries left is named, with the command and its runs.
+// A discard that nothing refused is not.
+func TestAttentionListsFailedInquiryDiscard(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := context.Background()
+	rootSecret, _, _ := h.c.Auth.IssueRootToken(ctx)
+	root := h.client()
+	root.bearer = rootSecret
+	en, err := h.c.Fleet.CreateNode(ctx, admin, fleet.CreateNodeInput{Name: "node-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.c.Store.W().TxNamed(ctx, "test.attention_discard", func(tx *store.Tx) error {
+		for id, reason := range map[string]string{"cmd_failed": "discard_failed", "cmd_waiting": ""} {
+			if _, err := tx.SQL.ExecContext(ctx, `INSERT INTO node_commands (id, node_id, space_id, generation, kind, idempotency_key, payload_json, state, reason, created_at)
+				VALUES (?, ?, 'spc_gone', 1, 'inquiry.discard', ?, '{"run_ids":["run_q"]}', 'sent', ?, 1)`, id, en.Node.ID, id, reason); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var at api.Attention
+	root.do("GET", "/attention", nil).json(t, &at)
+	if len(at.Discards) != 1 || at.Discards[0].CommandID != "cmd_failed" || at.Discards[0].NodeName != "node-a" ||
+		!slices.Equal(at.Discards[0].RunIDs, []string{"run_q"}) || at.Total == 0 {
+		t.Fatalf("discards %+v, total %d", at.Discards, at.Total)
+	}
+}

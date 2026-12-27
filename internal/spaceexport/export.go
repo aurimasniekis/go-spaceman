@@ -255,6 +255,12 @@ func (svc *Service) Write(ctx context.Context, w io.Writer, actor audit.Actor, s
 		}, func(r db.Message) string { return r.ID }); err != nil {
 			return err
 		}
+		var inquiries int64 // not in Counts: the rows are small and carry no text
+		if err := writeRows(a, "inquiries.jsonl", &inquiries, func(after string) ([]db.ExportInquiriesRow, error) {
+			return q.ExportInquiries(ctx, db.ExportInquiriesParams{SpaceID: spaceID, AfterID: after, Lim: page})
+		}, func(r db.ExportInquiriesRow) string { return r.ID }); err != nil {
+			return err
+		}
 		refs, err := q.ExportAttachmentRefs(ctx, spaceID)
 		if err != nil {
 			return err
@@ -452,6 +458,7 @@ Layout
   tasks.jsonl              queue tasks; task_dependencies.jsonl and task_blockers.jsonl relate them
   human_actions.jsonl      human actions with their requests and responses; human_comments.jsonl their comments
   messages.jsonl           messages between agents, control and operators
+  inquiries.jsonl          who asked inquiries, when and how they ended; their questions and answers are not exported
   attachments.jsonl        attachment metadata; attachment_refs.jsonl says which item uses which
   attachments/<id>         attachment content
 

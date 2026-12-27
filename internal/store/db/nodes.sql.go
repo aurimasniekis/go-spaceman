@@ -1068,6 +1068,49 @@ func (q *Queries) ListDrainingNodes(ctx context.Context) ([]Node, error) {
 	return items, nil
 }
 
+const listFailedInquiryDiscards = `-- name: ListFailedInquiryDiscards :many
+SELECT c.id, c.node_id, n.name AS node_name, c.payload_json, c.created_at FROM nodes n JOIN node_commands c ON c.node_id = n.id
+WHERE c.state IN ('pending', 'sent') AND c.kind = 'inquiry.discard' AND c.reason = 'discard_failed'
+ORDER BY c.created_at, c.id LIMIT ?1
+`
+
+type ListFailedInquiryDiscardsRow struct {
+	ID          string
+	NodeID      string
+	NodeName    string
+	PayloadJson string
+	CreatedAt   int64
+}
+
+func (q *Queries) ListFailedInquiryDiscards(ctx context.Context, lim int64) ([]ListFailedInquiryDiscardsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listFailedInquiryDiscards, lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListFailedInquiryDiscardsRow{}
+	for rows.Next() {
+		var i ListFailedInquiryDiscardsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.NodeID,
+			&i.NodeName,
+			&i.PayloadJson,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listIdleControlRuns = `-- name: ListIdleControlRuns :many
 SELECT id FROM runs WHERE kind = 'control' AND desired = 'running' AND observed = 'running' AND status IN ('idle', 'done') AND limit_kind = ''
 `
@@ -1747,6 +1790,23 @@ func (q *Queries) MarkAbsentNodeRunsUnknown(ctx context.Context, arg MarkAbsentN
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const markCommandFailed = `-- name: MarkCommandFailed :exec
+UPDATE node_commands SET reason = ? WHERE id = ? AND node_id = ? AND state IN ('pending', 'sent')
+`
+
+type MarkCommandFailedParams struct {
+	Reason string
+	ID     string
+	NodeID string
+}
+
+// A command the node refused but that central keeps and sends again (inquiry.discard): the reason says so until an
+// answer ends it.
+func (q *Queries) MarkCommandFailed(ctx context.Context, arg MarkCommandFailedParams) error {
+	_, err := q.db.ExecContext(ctx, markCommandFailed, arg.Reason, arg.ID, arg.NodeID)
+	return err
 }
 
 const markCommandSent = `-- name: MarkCommandSent :exec

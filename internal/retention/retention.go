@@ -89,6 +89,10 @@ const (
 	WorktreeBatchPerPass  = 50
 )
 
+// InquiryDays is how long central keeps the recording and transcript of an inquiry run after it ended: they hold the
+// inquiry's text (SM-INQ-020). A space's own periods don't lengthen it.
+const InquiryDays = 30
+
 // Actor is who retention deletions are attributed to.
 var Actor = audit.Actor{Type: audit.ActorSystem, ID: "retention"}
 
@@ -478,6 +482,9 @@ func (svc *Service) work(ctx context.Context) (Counts, error) {
 		if err != nil {
 			errs = append(errs, err)
 		}
+	}
+	if err := svc.pruneInquiryRuns(ctx, counts); err != nil {
+		errs = append(errs, err)
 	}
 	n, err := svc.pruneTelegramMessages(ctx)
 	counts[KindTelegram] += n

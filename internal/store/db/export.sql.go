@@ -334,6 +334,71 @@ func (q *Queries) ExportInboxStats(ctx context.Context, spaceID string) (ExportI
 	return i, err
 }
 
+const exportInquiries = `-- name: ExportInquiries :many
+SELECT id, space_id, user_id, token_id, asked_level, level, state, decline_reason, failure_code, created_at, updated_at, finished_at, text_purged_at
+FROM inquiries WHERE space_id = ?1 AND id > ?2 ORDER BY id LIMIT ?3
+`
+
+type ExportInquiriesParams struct {
+	SpaceID string
+	AfterID string
+	Lim     int64
+}
+
+type ExportInquiriesRow struct {
+	ID            string
+	SpaceID       string
+	UserID        string
+	TokenID       string
+	AskedLevel    string
+	Level         string
+	State         string
+	DeclineReason string
+	FailureCode   string
+	CreatedAt     int64
+	UpdatedAt     int64
+	FinishedAt    int64
+	TextPurgedAt  int64
+}
+
+// No text: an inquiry's text is deleted 30 days after it ended, and an export would keep a copy.
+func (q *Queries) ExportInquiries(ctx context.Context, arg ExportInquiriesParams) ([]ExportInquiriesRow, error) {
+	rows, err := q.db.QueryContext(ctx, exportInquiries, arg.SpaceID, arg.AfterID, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ExportInquiriesRow{}
+	for rows.Next() {
+		var i ExportInquiriesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.SpaceID,
+			&i.UserID,
+			&i.TokenID,
+			&i.AskedLevel,
+			&i.Level,
+			&i.State,
+			&i.DeclineReason,
+			&i.FailureCode,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.FinishedAt,
+			&i.TextPurgedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const exportMessageStats = `-- name: ExportMessageStats :one
 SELECT CAST(count(*) AS INTEGER) AS n, CAST(coalesce(sum(length(subject) + length(body) + length(resolution) + 600), 0) AS INTEGER) AS bytes
 FROM messages WHERE space_id = ?

@@ -223,6 +223,16 @@ UPDATE node_commands SET state = CASE WHEN state = 'pending' THEN 'sent' ELSE st
 -- name: AckCommand :execrows
 UPDATE node_commands SET state = ?, reason = ?, acked_at = ? WHERE id = ? AND node_id = ? AND state IN ('pending', 'sent');
 
+-- A command the node refused but that central keeps and sends again (inquiry.discard): the reason says so until an
+-- answer ends it.
+-- name: MarkCommandFailed :exec
+UPDATE node_commands SET reason = ? WHERE id = ? AND node_id = ? AND state IN ('pending', 'sent');
+
+-- name: ListFailedInquiryDiscards :many
+SELECT c.id, c.node_id, n.name AS node_name, c.payload_json, c.created_at FROM nodes n JOIN node_commands c ON c.node_id = n.id
+WHERE c.state IN ('pending', 'sent') AND c.kind = 'inquiry.discard' AND c.reason = 'discard_failed'
+ORDER BY c.created_at, c.id LIMIT sqlc.arg(lim);
+
 -- name: CancelRunCommands :execrows
 UPDATE node_commands SET state = 'cancelled', reason = ? WHERE run_id = ? AND state IN ('pending', 'sent') AND kind = 'run.launch';
 

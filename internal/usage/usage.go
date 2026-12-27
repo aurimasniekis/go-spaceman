@@ -555,8 +555,10 @@ func (svc *Service) DeleteTranscript(ctx context.Context, actor audit.Actor, spa
 	if t == nil || t.State == "deleted" {
 		return apperr.New(apperr.CodeNotFound, "no transcript")
 	}
-	if err := os.Remove(svc.path(runID)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove transcript: %w", err)
+	for _, p := range []string{svc.path(runID), svc.path(runID) + ".part"} { // .part: one that never arrived in full
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove transcript: %w", err)
+		}
 	}
 	if svc.archive {
 		if err := svc.store.Delete(ctx, artifacts.TranscriptKey(runID)); err != nil {

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"math"
 	"net/http"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/events"
 	"github.com/aurimasniekis/go-spaceman/internal/obs/fsstat"
 	"github.com/aurimasniekis/go-spaceman/internal/obs/health"
+	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 )
 
@@ -60,6 +62,16 @@ type AttentionWebhook struct {
 	Name     string    `json:"name"`
 	Cause    string    `json:"cause" enum:"failing,silent,losing" doc:"failing: its latest requests were all refused or failed (counted since central started); silent: it used to send and has not for 7 days; losing: events were given up over a budget in the last 24 hours"`
 	Since    time.Time `json:"since" doc:"failing: the first failure of the run; silent: the last event; losing: the first loss of the last 24 hours"`
+}
+
+// AttentionDiscard is one node that has not deleted what inquiries of a deleted space left: central sends the command
+// again until it has (ADR-0130).
+type AttentionDiscard struct {
+	NodeID    string    `json:"node_id"`
+	NodeName  string    `json:"node_name"`
+	CommandID string    `json:"command_id"`
+	RunIDs    []string  `json:"run_ids" doc:"The inquiry runs the command names; the node did not say which of them it could not delete"`
+	Since     time.Time `json:"since" doc:"When the command was queued"`
 }
 
 // AttentionSources are the live parts of the summary central supplies (in-memory connection state and readiness).
@@ -172,6 +184,7 @@ type AttentionStorage struct {
 type Attention struct {
 	Spaces     []AttentionSpace   `json:"spaces" doc:"Readable spaces with at least one item, most items first"`
 	Nodes      []AttentionNode    `json:"nodes,omitempty" doc:"Active nodes that are not connected (node:read)"`
+	Discards   []AttentionDiscard `json:"failed_discards,omitempty" doc:"Nodes that fail to delete what the inquiries of a deleted space left (node:read)"`
 	Outbox     *AttentionOutbox   `json:"outbox,omitempty"`
 	Backups    *AttentionBackups  `json:"backups,omitempty"`
 	Storage    *AttentionStorage  `json:"storage,omitempty"`
@@ -229,7 +242,7 @@ func RegisterAttention(src *AttentionSources) func(api huma.API, d *Deps) {
 		huma.Register(api, huma.Operation{OperationID: "get-attention", Method: http.MethodGet, Path: "/attention",
 			Summary: "What needs a person", Tags: []string{"system"},
 			Description: "One summary of pending human actions, blocked and failed tasks, quarantined events, runs in unknown or failed states, " +
-				"parked runs, open account limits, failed account switches, incoming cross-space requests, budgets near their limit, attachment storage near its quota, disconnected nodes, outbound dead letters, failing backups, storage " +
+				"parked runs, open account limits, failed account switches, incoming cross-space requests, budgets near their limit, attachment storage near its quota, disconnected nodes, nodes that fail to delete what inquiries left, outbound dead letters, failing backups, storage " +
 				"problems and, for installation administrators, webhook sources that fail, are silent or lose events. " +
 				"Each category is included only where you may read it. `items` names the newest of each kind (at most 20 per kind, counts in `item_counts`). Parked runs, account limits, failed switches and incoming requests are not part of `total`. " +
 				"Harbor Pilot budget state is not included yet. Computed on request (no network I/O, one query per category, fourteen at most); clients refresh it " +
@@ -524,6 +537,19 @@ func (d *Deps) attention(ctx context.Context, src *AttentionSources, only string
 				out.Total++
 			}
 		}
+		rows, err := q.ListFailedInquiryDiscards(ctx, AttentionItemsPerKind)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			var p proto.InquiryDiscardPayload
+			if err := json.Unmarshal([]byte(r.PayloadJson), &p); err != nil {
+				return nil, err
+			}
+			out.Discards = append(out.Discards, AttentionDiscard{NodeID: r.NodeID, NodeName: r.NodeName, CommandID: r.ID,
+				RunIDs: p.RunIDs, Since: micros(r.CreatedAt)})
+		}
+		out.Total += int64(len(out.Discards))
 	}
 	if can(authz.Global, authz.ConnectionWrite) {
 		if out.Webhooks, err = d.attentionWebhooks(ctx, src, now); err != nil {

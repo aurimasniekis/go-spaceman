@@ -472,10 +472,12 @@ Nothing here was checked against the real API. Before inquiries are turned on, o
 #### Doing the checks by hand
 
 Run them on the node that will run inquiries, as the node agent's user, in a terminal. They need the Claude Code binary
-that will be used, `jq`, a setup token of the chosen account, and for some checks
+that will be used, `jq`, a setup token of the chosen account, Go and a checkout of the release (for the two builds below),
+`sqlite3` for check 11, `hc` (herdr-core) for check 6 and, for some checks,
 [mitmproxy](https://mitmproxy.org/) (not part of a node's setup). Every run uses the account's allowance. The run folders
-and `requests.jsonl` hold account details and model input: keep them private and delete them, and the token file, when
-the results are written down.
+and `requests.jsonl` hold account details and model input: keep them private. When the results are written down, delete
+them, the token file (with the rest of `/var/tmp/gate-bin`), the folder of `dump.py`, `~/.mitmproxy` (it holds the key of
+mitmproxy's certificate authority) and the `/var/tmp/h.*` folders of check 6 (they hold the terminal's screen).
 
 **Which checks can be done now.** SpaceMan starts an inquiry only in a space whose account an administrator has confirmed,
 and the confirmation says that these checks passed, so the script below stands in for it: the flags, files and environment of "What SpaceMan starts", the
@@ -499,13 +501,16 @@ Save this as `/var/tmp/gate-bin/gate.sh`. It prints the run's folder, called `$d
 ```sh
 #!/bin/sh
 # One run by hand with the flags, files and environment of SpaceMan's inquiry launch, and a stand-in MCP server.
-# gate.sh <claude binary> <model>
+# gate.sh <claude binary, an absolute path> <model>
 set -eu
 umask 077
 claude=$1 model=$2
 bin=${GATE_BIN:-/var/tmp/gate-bin}     # spaceman-agent, lockmcp and the file token
 d=$(mktemp -d "${GATE_DIR:-/var/tmp}/gate.XXXXXX")
 mkdir "$d/config" "$d/work" "$d/home"
+# The file with the token goes however the script ends, also when the launcher refuses before it reads it.
+trap 'rm -f "$d/env.json" "$d/env.new"' EXIT
+trap 'exit 130' HUP INT TERM
 tools='["inquiry_get","repo_list","repo_read","repo_search","inquiry_answer","inquiry_decline"]'
 
 jq -n --arg w "$d/work" '{hasCompletedOnboarding: true, theme: "dark", lspRecommendationDisabled: true,
@@ -539,7 +544,7 @@ start=$(date +%s) status=0
 echo "exit=$status seconds=$(($(date +%s) - start))" | tee "$d/status"
 ```
 
-To watch the requests, save this as `dump.py` in a private folder and run `mitmdump -q -p 8899 -s dump.py` there; start
+To watch the requests, save this as `dump.py` in a private folder and run `mitmdump --listen-host 127.0.0.1 -q -p 8899 -s dump.py` there; start
 the run with `GATE_PROXY=http://127.0.0.1:8899` set. Use an empty `requests.jsonl` for each run.
 
 ```python
@@ -561,7 +566,8 @@ def request(flow):
         flow.response = http.Response.make(529, json.dumps(error), {"content-type": "application/json"})
 ```
 
-In the commands, `gate` stands for `sh /var/tmp/gate-bin/gate.sh <claude binary> <model>`; set it as a shell function,
+In the commands, `gate` stands for `sh /var/tmp/gate-bin/gate.sh <claude binary> <model>`; set it as a shell function, with the binary's
+absolute path (the script changes its folder),
 `gate() { sh /var/tmp/gate-bin/gate.sh <claude binary> <model>; }`. `$d` is the folder the run printed: set `d=…` to it
 after the run. `requests.jsonl` is in the folder `mitmdump` was started in. "Check 2 passes" means that the log's settings
 lines are those of requirement 7.
@@ -612,6 +618,9 @@ Expected: with the account's limit used up, and with a token that was revoked af
 `StopFailure` in `hooks.log`, far less than the 600 seconds a run may take. Record the seconds with and without
 `GATE_DEFAULT_RETRIES`. A refusal is not to be provoked: record one when it happens.
 
+The later checks need a token that works: after the run with the revoked token, put a new one into the token file (the
+`printf` line above).
+
 **Check 5, compaction.** Now. It uses much of the allowance.
 
 ```sh
@@ -626,7 +635,7 @@ a real inquiry reads at most 600 KB.
 
 ```sh
 h=$(mktemp -d /var/tmp/h.XXXXXX)
-iso() { env -u HC_SOCKET -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET HC_SESSION=gate XDG_STATE_HOME=$h/s XDG_CONFIG_HOME=$h/c XDG_RUNTIME_DIR=$h/r "$@"; }
+iso() { env -u HC_SOCKET -u HC_SCOPE -u HC_TERMINAL_ID -u HC_TERMINAL_SOCKET HC_SESSION=gate XDG_STATE_HOME=$h/s XDG_CONFIG_HOME=$h/c XDG_RUNTIME_DIR=$h/r "$@"; }
 iso hc server start
 iso hc run --bg sh /var/tmp/gate-bin/gate.sh <claude binary> <model>
 # once the newest /var/tmp/gate.*/status is there:
@@ -683,8 +692,9 @@ Expected: check 2 passes.
 
 ```sh
 GATE_SIZE=40000 GATE_PROMPT='Call inquiry_get 20 times, one call at a time.' gate
-# from another terminal, once $d/calls.log has a line:
-pkill -KILL -f "$d/config/debug.log"
+# from another terminal. Set d there first, to the run folder that the first terminal printed (d=/var/tmp/gate.…).
+# Once $d/calls.log has a line:
+pkill -KILL -f "${d:?}/config/debug.log"
 grep 'Remote settings' $d/config/debug.log
 ```
 
