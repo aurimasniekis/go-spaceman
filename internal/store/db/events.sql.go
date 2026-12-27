@@ -96,7 +96,7 @@ func (q *Queries) DeleteEventSubscription(ctx context.Context, id string) (int64
 }
 
 const getEventConnection = `-- name: GetEventConnection :one
-SELECT id, name, kind, url, creds_enc, client_id, ca_pem, stream, enabled, version, created_at, created_by, updated_at FROM event_connections WHERE id = ?
+SELECT id, name, kind, url, creds_enc, client_id, ca_pem, stream, enabled, version, created_at, created_by, updated_at, space_id FROM event_connections WHERE id = ?
 `
 
 func (q *Queries) GetEventConnection(ctx context.Context, id string) (EventConnection, error) {
@@ -116,6 +116,7 @@ func (q *Queries) GetEventConnection(ctx context.Context, id string) (EventConne
 		&i.CreatedAt,
 		&i.CreatedBy,
 		&i.UpdatedAt,
+		&i.SpaceID,
 	)
 	return i, err
 }
@@ -140,7 +141,7 @@ func (q *Queries) GetEventFleetScopeGrant(ctx context.Context, spaceID string) (
 }
 
 const getEventSubscription = `-- name: GetEventSubscription :one
-SELECT id, space_id, name, connection_id, template_id, template_version_id, follow, custom_json, vars_json, effective_subject, durable, enabled, cursor_generation, applied_generation, start_policy, start_time, start_seq, replay, last_event_at, version, created_at, created_by, updated_at, delivery, while_paused, ingest_own, ingest_own_scope FROM event_subscriptions WHERE id = ?
+SELECT id, space_id, name, connection_id, template_id, template_version_id, follow, custom_json, vars_json, effective_subject, durable, enabled, cursor_generation, applied_generation, start_policy, start_time, start_seq, replay, last_event_at, version, created_at, created_by, updated_at, delivery, while_paused, ingest_own, ingest_own_scope, include_confidential FROM event_subscriptions WHERE id = ?
 `
 
 func (q *Queries) GetEventSubscription(ctx context.Context, id string) (EventSubscription, error) {
@@ -174,6 +175,7 @@ func (q *Queries) GetEventSubscription(ctx context.Context, id string) (EventSub
 		&i.WhilePaused,
 		&i.IngestOwn,
 		&i.IngestOwnScope,
+		&i.IncludeConfidential,
 	)
 	return i, err
 }
@@ -592,7 +594,7 @@ func (q *Queries) LatestPublishedTemplateVersion(ctx context.Context, templateID
 }
 
 const listEventConnections = `-- name: ListEventConnections :many
-SELECT id, name, kind, url, creds_enc, client_id, ca_pem, stream, enabled, version, created_at, created_by, updated_at FROM event_connections ORDER BY name
+SELECT id, name, kind, url, creds_enc, client_id, ca_pem, stream, enabled, version, created_at, created_by, updated_at, space_id FROM event_connections ORDER BY name
 `
 
 func (q *Queries) ListEventConnections(ctx context.Context) ([]EventConnection, error) {
@@ -618,6 +620,7 @@ func (q *Queries) ListEventConnections(ctx context.Context) ([]EventConnection, 
 			&i.CreatedAt,
 			&i.CreatedBy,
 			&i.UpdatedAt,
+			&i.SpaceID,
 		); err != nil {
 			return nil, err
 		}
@@ -711,7 +714,7 @@ func (q *Queries) ListEventFleetScopeGrants(ctx context.Context) ([]EventFleetSc
 }
 
 const listEventSubscriptions = `-- name: ListEventSubscriptions :many
-SELECT id, space_id, name, connection_id, template_id, template_version_id, follow, custom_json, vars_json, effective_subject, durable, enabled, cursor_generation, applied_generation, start_policy, start_time, start_seq, replay, last_event_at, version, created_at, created_by, updated_at, delivery, while_paused, ingest_own, ingest_own_scope FROM event_subscriptions ORDER BY space_id, name
+SELECT id, space_id, name, connection_id, template_id, template_version_id, follow, custom_json, vars_json, effective_subject, durable, enabled, cursor_generation, applied_generation, start_policy, start_time, start_seq, replay, last_event_at, version, created_at, created_by, updated_at, delivery, while_paused, ingest_own, ingest_own_scope, include_confidential FROM event_subscriptions ORDER BY space_id, name
 `
 
 func (q *Queries) ListEventSubscriptions(ctx context.Context) ([]EventSubscription, error) {
@@ -751,6 +754,7 @@ func (q *Queries) ListEventSubscriptions(ctx context.Context) ([]EventSubscripti
 			&i.WhilePaused,
 			&i.IngestOwn,
 			&i.IngestOwnScope,
+			&i.IncludeConfidential,
 		); err != nil {
 			return nil, err
 		}
@@ -766,7 +770,7 @@ func (q *Queries) ListEventSubscriptions(ctx context.Context) ([]EventSubscripti
 }
 
 const listEventSubscriptionsBySpace = `-- name: ListEventSubscriptionsBySpace :many
-SELECT id, space_id, name, connection_id, template_id, template_version_id, follow, custom_json, vars_json, effective_subject, durable, enabled, cursor_generation, applied_generation, start_policy, start_time, start_seq, replay, last_event_at, version, created_at, created_by, updated_at, delivery, while_paused, ingest_own, ingest_own_scope FROM event_subscriptions WHERE space_id = ? ORDER BY name
+SELECT id, space_id, name, connection_id, template_id, template_version_id, follow, custom_json, vars_json, effective_subject, durable, enabled, cursor_generation, applied_generation, start_policy, start_time, start_seq, replay, last_event_at, version, created_at, created_by, updated_at, delivery, while_paused, ingest_own, ingest_own_scope, include_confidential FROM event_subscriptions WHERE space_id = ? ORDER BY name
 `
 
 func (q *Queries) ListEventSubscriptionsBySpace(ctx context.Context, spaceID string) ([]EventSubscription, error) {
@@ -806,6 +810,7 @@ func (q *Queries) ListEventSubscriptionsBySpace(ctx context.Context, spaceID str
 			&i.WhilePaused,
 			&i.IngestOwn,
 			&i.IngestOwnScope,
+			&i.IncludeConfidential,
 		); err != nil {
 			return nil, err
 		}
@@ -894,7 +899,7 @@ func (q *Queries) ListEventTemplates(ctx context.Context) ([]EventTemplate, erro
 }
 
 const listFollowingSubscriptions = `-- name: ListFollowingSubscriptions :many
-SELECT id, space_id, name, connection_id, template_id, template_version_id, follow, custom_json, vars_json, effective_subject, durable, enabled, cursor_generation, applied_generation, start_policy, start_time, start_seq, replay, last_event_at, version, created_at, created_by, updated_at, delivery, while_paused, ingest_own, ingest_own_scope FROM event_subscriptions WHERE template_id = ? AND follow = 'latest'
+SELECT id, space_id, name, connection_id, template_id, template_version_id, follow, custom_json, vars_json, effective_subject, durable, enabled, cursor_generation, applied_generation, start_policy, start_time, start_seq, replay, last_event_at, version, created_at, created_by, updated_at, delivery, while_paused, ingest_own, ingest_own_scope, include_confidential FROM event_subscriptions WHERE template_id = ? AND follow = 'latest'
 `
 
 func (q *Queries) ListFollowingSubscriptions(ctx context.Context, templateID sql.NullString) ([]EventSubscription, error) {
@@ -934,6 +939,7 @@ func (q *Queries) ListFollowingSubscriptions(ctx context.Context, templateID sql
 			&i.WhilePaused,
 			&i.IngestOwn,
 			&i.IngestOwnScope,
+			&i.IncludeConfidential,
 		); err != nil {
 			return nil, err
 		}
