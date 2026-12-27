@@ -115,7 +115,7 @@ What else changes:
 - **Node agents.** An older agent does not start on the migrated journal, also when only the node is rolled back. Restore
   the snapshot the agent wrote before it migrated, in `<data_dir>/journal/backups/`.
 - **Settings v0.1.33 refuses.** It refuses unknown keys and environment overrides, so it does not start with them set.
-  Before you start it, remove `webhooks.public_base_url` from central's configuration and `SPACEMAN_WEBHOOKS_PUBLIC_BASE_URL`
+  Before you start it, remove the whole `webhooks` section from central's configuration and `SPACEMAN_WEBHOOKS_PUBLIC_BASE_URL`
   from its environment. On a node, remove `dream_unread_retention` from the agent's configuration and
   `SPACEMAN_AGENT_DREAM_UNREAD_RETENTION` from its environment. `instance_retention` is known to v0.1.33 and may stay.
 
