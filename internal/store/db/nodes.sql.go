@@ -578,6 +578,25 @@ func (q *Queries) GetSpaceBySlug(ctx context.Context, slug string) (Space, error
 	return i, err
 }
 
+const inquiryRunHas = `-- name: InquiryRunHas :one
+SELECT CAST(EXISTS (SELECT 1 FROM runs WHERE kind = 'inquiry' AND (instance_id = ?1
+  OR session_id <> '' AND session_id = CAST(?2 AS TEXT) COLLATE NOCASE)) AS INTEGER) AS found
+`
+
+type InquiryRunHasParams struct {
+	InstanceID string
+	SessionID  string
+}
+
+// Whether an inquiry run of any space has this instance or session: nothing else may continue it (ADR-0130). It reads only
+// ix_runs_inquiry.
+func (q *Queries) InquiryRunHas(ctx context.Context, arg InquiryRunHasParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, inquiryRunHas, arg.InstanceID, arg.SessionID)
+	var found int64
+	err := row.Scan(&found)
+	return found, err
+}
+
 const insertNode = `-- name: InsertNode :exec
 INSERT INTO nodes (id, name, description, state, labels_json, created_at, created_by, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?)

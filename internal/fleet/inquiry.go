@@ -23,6 +23,7 @@ import (
 var (
 	errInquiryLaunch = apperr.New(apperr.CodeForbidden, "inquiry runs are started by the inquiry service only, and the role name %q is reserved for them", proto.RoleInquiry)
 	errInquiryInput  = apperr.New(apperr.CodeForbidden, "an inquiry run takes no messages, input or takeover")
+	errInquiryResume = apperr.New(apperr.CodeForbidden, "this instance or conversation belongs to an inquiry run, which nothing resumes or takes over")
 	// ErrInquiryAccount refuses an inquiry whose account can't be used now: it is gone, disabled, not a Claude account or
 	// on hold. No other account is tried.
 	ErrInquiryAccount = apperr.New(apperr.CodeUnavailable, "the account chosen for inquiries can't be used now")
@@ -119,6 +120,20 @@ func (svc *Service) LaunchInquiry(ctx context.Context, spaceID string, in Inquir
 	}
 	svc.hub.Kick(nodeID)
 	return svc.GetRun(ctx, runID)
+}
+
+// refuseInquiryResumeTx refuses a launch into the instance or the conversation of an inquiry run, of whatever space: the run
+// would hold the asker's text with its own kind's tools, and its output would open to everyone (SM-INQ-019). Every launch
+// but LaunchInquiry's goes through it, the resumes, restarts and account switches SpaceMan starts itself included.
+func refuseInquiryResumeTx(ctx context.Context, tx *store.Tx, instanceID, sessionID string) error {
+	found, err := tx.Q.InquiryRunHas(ctx, db.InquiryRunHasParams{InstanceID: instanceID, SessionID: sessionID})
+	if err != nil {
+		return err
+	}
+	if found != 0 {
+		return errInquiryResume
+	}
+	return nil
 }
 
 // inquiryAccountTx checks that the account can take an inquiry now. A hold refuses it, also one whose probe is due.

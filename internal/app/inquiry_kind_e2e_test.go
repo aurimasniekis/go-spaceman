@@ -193,6 +193,7 @@ func TestInquiryRunIsClosed(t *testing.T) {
 	}{
 		{"launch by kind", "/runs", map[string]any{"kind": "inquiry", "role": "x", "harness": "claude-code"}, []int{403, 422}},
 		{"launch by the reserved name", "/runs", map[string]any{"kind": "worker", "role": "inquiry", "harness": "claude-code"}, []int{403}},
+		{"launch into its instance", "/runs", map[string]any{"kind": "worker", "role": "implementor", "harness": "codex", "instance_id": r.InstanceID}, []int{403}},
 		{"input", "/runs/" + r.ID + "/input", map[string]any{"text": "hi", "force": true}, []int{403}},
 		{"message to the run", "/messages", map[string]any{"to": "run:" + r.ID, "subject": "s", "body": "b"}, []int{403}},
 		{"message to the role", "/messages", map[string]any{"to": "role:inquiry", "subject": "s", "body": "b"}, []int{403}},

@@ -100,8 +100,10 @@ func TestInquiryRunsUseOnlyTheirTools(t *testing.T) {
 		t.Errorf("%d approval checks and upstream calls %v, want none", gate.calls, up.calls)
 	}
 	// Uploads reach central on a message of their own.
-	ack := r.Stage(f.ctx, inq, proto.AttachmentStage{StageID: "stg_1", Size: 1, Data: []byte("x")})
-	if ack.Error == "" {
-		t.Error("an inquiry run staged an upload")
+	for _, p := range []*fleet.RunPrincipal{inq, f.wrk} {
+		ack := r.Stage(f.ctx, p, proto.AttachmentStage{StageID: "stage_inq01", RunID: "run_i", RunToken: "tok", Size: 2, Data: []byte("x")})
+		if p == inq && ack.Code != string(apperr.CodeForbidden) || p == f.wrk && ack.Error != "" {
+			t.Errorf("an upload by a %s run: %+v", p.Kind, ack)
+		}
 	}
 }

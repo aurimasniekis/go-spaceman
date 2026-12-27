@@ -99,6 +99,10 @@ func migrate(ctx context.Context, d *sql.DB, fsys fs.FS, dir string, keep int, c
 		if err := snapshot(ctx, exec, path); err != nil {
 			return fmt.Errorf("pre-migration snapshot: %w", err)
 		}
+		if err := checkRunsRoom(ctx, d, fsys, dir, cur); err != nil {
+			_ = os.Remove(path) // a restart loop must not fill the disk with snapshots
+			return err
+		}
 		log.Info("pre-migration snapshot written", slog.String("path", path), slog.Int64("from", cur), slog.Int64("to", latest))
 		pruneSnapshots(filepath.Join(dir, BackupsDir), keep, log)
 	}

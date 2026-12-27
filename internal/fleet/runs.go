@@ -210,9 +210,10 @@ type LaunchInput struct {
 // LaunchRun creates a run pinned to the space's node and current lease generation and queues the launch command.
 // New work is refused while the space is paused, archived or relocating, while its node is drained (ADR-0127), or when
 // the node holds no valid lease (it is disconnected): disconnected nodes start no new work (SM-NODE-007), and placement never changes (SM-INV-003).
-// It never starts an inquiry run, whoever asks: only LaunchInquiry does (SM-INQ-005).
+// It never starts an inquiry run, whoever asks: only LaunchInquiry does (SM-INQ-005). Nor does it continue one's instance or
+// conversation as a run of another kind.
 func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID string, in LaunchInput) (*Run, error) {
-	if in.Kind == proto.KindInquiry {
+	if in.Kind == proto.KindInquiry { // before anything is looked up; the kind is checked again once it is resolved
 		return nil, errInquiryLaunch
 	}
 	// Resolution replaces Model and Settings with the effective values: keep what the caller chose.
@@ -291,6 +292,9 @@ func (svc *Service) LaunchRun(ctx context.Context, actor audit.Actor, spaceID st
 			} else if err != nil {
 				return err
 			}
+		}
+		if err := refuseInquiryResumeTx(ctx, tx, in.InstanceID, in.SessionID); err != nil {
+			return err
 		}
 		if err := renameHold(ctx, tx.Q, spaceID, in); err != nil {
 			return err
@@ -1412,7 +1416,7 @@ func (svc *Service) applyRunReport(ctx context.Context, nodeID string, rep proto
 			// A run that ends, or is lost or swept, while at its limit is parked: it comes back at the reset (ADR-0079
 			// decision 4). One somebody asked to stop is not.
 			switch {
-			case restarting || inquiry:
+			case restarting || inquiry: // an inquiry run's kind never parks and it has no wait, so the cases below would do nothing either
 			case nextLimit.kind != "" && r.Desired != "stopped":
 				pr := r
 				if rep.SessionID != "" {

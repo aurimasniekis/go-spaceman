@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -196,33 +197,103 @@ func TestLaunchRunRefusesInquiries(t *testing.T) {
 	}
 }
 
+// SM-INQ-019: no run of another kind is launched into the instance or the conversation of an inquiry run, live or ended, in
+// whichever space; and an inquiry never gets an instance another run has.
+func TestLaunchRunNeverContinuesAnInquiry(t *testing.T) {
+	e := newHomeEnv(t)
+	const session, other = "0f8fad5b-d9cb-469f-a165-70867728950e", "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+	id := e.inquiry()
+	instance := e.observed(id).InstanceID
+	e.exec(`UPDATE runs SET session_id = ? WHERE id = ?`, session, id)
+	launch := func(space, kind, instance, session string) (*Run, error) {
+		return e.svc.LaunchRun(e.ctx, audit.System, space, LaunchInput{Kind: kind, Role: "dev", Harness: "claude-code", Prompt: "x", InstanceID: instance, SessionID: session})
+	}
+	runs := e.count(`SELECT count(*) FROM runs`)
+	refused := func(when string) {
+		t.Helper()
+		for _, space := range []string{"spc_a", "spc_b"} {
+			for _, kind := range []string{"control", "worker", "kb", "dreamer", "diagnostic"} {
+				for what, ids := range map[string][2]string{"instance": {instance, ""}, "session": {"", session}, "both": {instance, session},
+					"session in other letters": {"", strings.ToUpper(session)}, "instance, other session": {instance, other},
+					"session, other instance": {ids.New(ids.Instance), session}} {
+					if _, err := launch(space, kind, ids[0], ids[1]); !errors.Is(err, errInquiryResume) {
+						t.Errorf("%s, %s in %s by %s: %v, want refused", when, kind, space, what, err)
+					}
+				}
+			}
+		}
+		if n := e.count(`SELECT count(*) FROM runs`); n != runs {
+			t.Fatalf("%s: %d runs, want %d", when, n, runs)
+		}
+	}
+	refused("live")
+	e.exec(`UPDATE runs SET observed = 'exited', desired = 'stopped', ended_at = 1 WHERE id = ?`, id)
+	refused("ended")
+	// Its session on another node, as after a relocation, is refused too and not replaced by a fresh one.
+	e.exec(`INSERT INTO nodes (id, name, state, created_at, created_by, updated_at) VALUES ('nod_2', 'n2', 'active', 0, 't', 0)`)
+	e.exec(`UPDATE runs SET node_id = 'nod_2' WHERE id = ?`, id)
+	refused("on another node")
+
+	// Normal work resumes as before, also while an inquiry run has no session yet.
+	e.exec(`UPDATE runs SET session_id = '' WHERE id = ?`, id)
+	w, err := launch("spc_a", "worker", "", "")
+	if err != nil {
+		t.Fatalf("a new worker: %v", err)
+	}
+	if _, err := launch("spc_a", "worker", w.InstanceID, other); err != nil {
+		t.Errorf("a worker's own instance and session: %v", err)
+	}
+	next := e.inquiry()
+	if n := e.count(`SELECT count(*) FROM runs WHERE instance_id = ?`, e.observed(next).InstanceID); n != 1 {
+		t.Errorf("%d runs have the new inquiry's instance, want 1", n)
+	}
+}
+
+// SM-INQ-005, SM-INQ-019: LaunchRun and LaunchInquiry are the only code that creates runs, so a resume, restart, account
+// switch or fresh retry can't miss their checks.
+func TestRunsAreCreatedInTwoPlaces(t *testing.T) {
+	var got []string
+	for p, src := range goSources(t) {
+		if strings.Contains(src, ".InsertRun(") {
+			got = append(got, p)
+		}
+	}
+	slices.Sort(got)
+	if want := []string{"internal/fleet/inquiry.go", "internal/fleet/runs.go"}; !slices.Equal(got, want) {
+		t.Errorf("runs are created in %v, want %v", got, want)
+	}
+}
+
 // SM-INQ-005: only the inquiry service may call LaunchInquiry. A caller anywhere else fails here.
 func TestOnlyInquiriesLaunchInquiries(t *testing.T) {
-	root := filepath.Join("..", "..")
-	files := 0
+	for p, src := range goSources(t) {
+		if p != "internal/fleet/inquiry.go" && !strings.HasPrefix(p, "internal/inquiries/") && strings.Contains(src, ".LaunchInquiry") {
+			t.Errorf("%s uses LaunchInquiry", p)
+		}
+	}
+}
+
+// goSources is the program's Go code, without tests, by path from the root of the repository.
+func goSources(t *testing.T) map[string]string {
+	t.Helper()
+	root, out := filepath.Join("..", ".."), map[string]string{}
 	for _, dir := range []string{"internal", "cmd"} {
 		if err := filepath.WalkDir(filepath.Join(root, dir), func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
 				return err
 			}
-			files++
 			rel, _ := filepath.Rel(root, p)
-			rel = filepath.ToSlash(rel)
-			if rel == "internal/fleet/inquiry.go" || strings.HasPrefix(rel, "internal/inquiries/") {
-				return nil
-			}
 			b, err := os.ReadFile(p)
-			if strings.Contains(string(b), ".LaunchInquiry") {
-				t.Errorf("%s uses LaunchInquiry", rel)
-			}
+			out[filepath.ToSlash(rel)] = string(b)
 			return err
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if files < 100 {
-		t.Fatalf("only %d files searched", files)
+	if len(out) < 100 {
+		t.Fatalf("only %d files read", len(out))
 	}
+	return out
 }
 
 // SM-INQ-005: nothing can be typed into an inquiry run and its terminal can't be taken over; it is no worker an incident
@@ -339,6 +410,34 @@ func TestInquiryRunLeavesAccountsAlone(t *testing.T) {
 	quiet("never started")
 	if n := e.count(`SELECT count(*) FROM runs WHERE kind = 'inquiry'`); n != 5 {
 		t.Errorf("%d inquiry runs, want the 5 launched here", n)
+	}
+}
+
+// SM-INQ-019: a clean turn of an inquiry run is no evidence for its account: it ends no hold that normal work put on it, which a
+// worker's clean turn does.
+func TestInquiryRunEndsNoHold(t *testing.T) {
+	for kind, want := range map[string]int{proto.KindInquiry: 1, "worker": 0} {
+		t.Run(kind, func(t *testing.T) {
+			e := newHomeEnv(t)
+			id := e.inquiry()
+			e.exec(`UPDATE runs SET kind = ? WHERE id = ?`, kind, id)
+			e.hold("ulm_1", "spc_a", "acc_1", "", "authentication_failed", nil, nil)
+			turn := func(status string, n uint64) {
+				t.Helper()
+				if _, err := e.svc.applyReport(e.ctx, "nod_1", proto.RunReport{RunID: id, SpaceID: "spc_a", Generation: 1, State: proto.RunRunning, Status: status, Turn: n,
+					TerminalID: "trm_1", ObservedAt: e.clk.Now()}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			turn("working", 0)
+			e.clk.Advance(time.Minute)
+			turn("idle", 1)
+			e.clk.Advance(cleanTurnSettle)
+			turn("working", 1)
+			if n := e.count(`SELECT count(*) FROM usage_limits WHERE id = 'ulm_1' AND cleared_at IS NULL`); n != want {
+				t.Errorf("%d open holds, want %d", n, want)
+			}
+		})
 	}
 }
 

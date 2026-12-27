@@ -11,9 +11,11 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - **Groundwork for read-only inquiries (security-relevant, ADR-0130).** Runs can have the kind `inquiry`, which nothing
   starts yet. Such a run may use six tools and nothing else, takes no messages, input or terminal takeover, and its
   transcript, recording and terminal open only in a web session with the new permission `inquiry:review` (operators and
-  admins). No new role can be named `inquiry`; a role that has the name keeps working. Central's migration 0089 rebuilds
-  the table of runs and is forward-only. It runs before central serves and copies every run, so it takes a while on a
-  large database (about two minutes for 100,000 runs in a test) and needs free disk space for the copy.
+  admins). Nothing else resumes its conversation or instance. No new role can be named `inquiry`; a role that has the name
+  keeps working. Central's migration 0089 rebuilds the table of runs and is forward-only. It runs before central serves
+  and copies every run: about a second at the size most installations have, and in tests with 100,000 runs 12 seconds on a
+  normally loaded machine and 127 seconds on a heavily loaded one. It needs free disk space for a copy of the table, and
+  central refuses to start the migration, with nothing changed, when there is too little.
 - **Attached images open large.** Clicking an image, in an attachment list or in a text, opens it in a viewer: fitted to
   the window or at actual size with scrolling, with previous and next, **Open in new tab** and **Download**. Until now
   only downloading it showed it at full size. In the Telegram Mini App the viewer has no **Open in new tab**.

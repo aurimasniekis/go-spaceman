@@ -1,7 +1,7 @@
 -- 0089_runs_inquiry: the run kind 'inquiry' (ADR-0130). Nothing starts such a run yet.
 --
 -- runs is rebuilt to allow the kind (SQLite cannot alter a CHECK constraint); every column, in its order, and every index
--- stays as it was. Nine tables reference runs, most with ON DELETE CASCADE, so foreign keys are off while the table is
+-- stays as it was. ix_runs_inquiry is new: every launch looks for an inquiry run that has its instance or session. Nine tables reference runs, most with ON DELETE CASCADE, so foreign keys are off while the table is
 -- replaced, as in 0080 and 0086. The writer pool has one connection, so the foreign-key pragma below applies to the
 -- statements that follow. The kinds of limit_waits, account_switches, event_waits and role_templates stay as they are: an
 -- inquiry run is never parked, moved to another account or waiting for an event, and no role has the kind.
@@ -86,6 +86,7 @@ CREATE INDEX ix_runs_space_ended ON runs (space_id, ended_at) WHERE ended_at IS 
 CREATE INDEX ix_runs_observed_live ON runs (observed) WHERE observed IN ('starting', 'running', 'stopping');
 CREATE INDEX ix_runs_failure_retry ON runs (failure_at) WHERE failure IN ('overloaded', 'server_error');
 CREATE INDEX ix_runs_instance ON runs (space_id, instance_id, created_at DESC, id DESC);
+CREATE INDEX ix_runs_inquiry ON runs (instance_id, session_id) WHERE kind = 'inquiry';
 
 COMMIT;
 

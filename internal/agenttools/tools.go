@@ -206,6 +206,7 @@ func (r *Registry) Dispatch(ctx context.Context, p *fleet.RunPrincipal, name str
 		}
 		return json.Marshal(list)
 	}
+	// Of an inquiry run only one of its six names, not registered, gets here: even then it is not looked for upstream.
 	if _, builtin := r.tools[name]; !builtin && !inquiry && r.d.Upstream != nil && r.d.Upstream.Owns(name) {
 		return r.d.Upstream.Call(ctx, p, name, args)
 	}

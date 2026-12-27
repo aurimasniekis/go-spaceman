@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/clock"
+	"github.com/aurimasniekis/go-spaceman/internal/obs/fsstat"
 )
 
 const runsMigration = "0089_runs_inquiry.sql"
@@ -46,10 +47,10 @@ var runRows = []string{
 		VALUES ('dlg_1', 'run_full', 'spc_a', 'nod_1', 'd', 's', 'blocked', 1, 1)`,
 }
 
-// runsSchema is the whole schema with the one intended change of 0089 undone.
+// runsSchema is the whole schema with the intended changes of 0089, the kind and ix_runs_inquiry, undone.
 func runsSchema(ctx context.Context, t *testing.T, s *Store) []string {
 	t.Helper()
-	out := queryStrings(ctx, t, s, schemaSQL)
+	out := slices.DeleteFunc(queryStrings(ctx, t, s, schemaSQL), func(v string) bool { return strings.HasPrefix(v, "index ix_runs_inquiry ") })
 	for i, v := range out {
 		if strings.HasPrefix(v, "table runs ") {
 			v = strings.Replace(v, ", 'inquiry'))", "))", 1)
@@ -62,7 +63,7 @@ func runsSchema(ctx context.Context, t *testing.T, s *Store) []string {
 }
 
 // 0089 rebuilds runs, which nine tables reference, most with ON DELETE CASCADE (ADR-0130): on a filled database every row,
-// column, index, trigger and foreign key stays as it was, and only the kind 'inquiry' is new.
+// column, index, trigger and foreign key stays as it was, and only the kind 'inquiry' and the index of such runs are new.
 func TestInquiryRunsMigrationKeepsData(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -111,6 +112,67 @@ func TestInquiryRunsMigrationKeepsData(t *testing.T) {
 	if n := queryInt(ctx, t, s, `SELECT (SELECT count(*) FROM run_usage) + (SELECT count(*) FROM limit_waits) + (SELECT count(*) FROM run_credentials)`); n != 1 {
 		t.Errorf("%d rows left after their run was deleted, want 1 (another run's)", n)
 	}
+}
+
+// Every launch looks for an inquiry run with its instance or session, so the look must not read the other runs.
+func TestInquiryRunLookupUsesItsIndex(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, err := Open(ctx, Options{DataDir: filepath.Join(t.TempDir(), "data")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	plan := queryPlan(ctx, t, s, "SELECT 1 FROM runs WHERE kind = 'inquiry' AND (instance_id = 'ins_a' OR session_id <> '' AND session_id = CAST('s' AS TEXT) COLLATE NOCASE)")
+	if !strings.Contains(plan, "USING COVERING INDEX ix_runs_inquiry") {
+		t.Fatalf("plan reads other runs:\n%s", plan)
+	}
+}
+
+// A disk too full for the copy of runs refuses 0089 before anything changes, and leaves no snapshot behind.
+func TestInquiryRunsMigrationNeedsRoom(t *testing.T) {
+	// Not parallel: it replaces diskUsage.
+	ctx := context.Background()
+	dir, c := filepath.Join(t.TempDir(), "data"), clock.NewFake(time.Unix(1_800_000_000, 0))
+	s, err := openAt(ctx, dir, c, embeddedUpTo(t, "0088"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(ctx, t, s, runRows...)
+	before, schema := dumpRows(ctx, t, s, nil), queryStrings(ctx, t, s, schemaSQL)
+	_ = s.Close()
+	snapshots := func() int {
+		t.Helper()
+		l, err := filepath.Glob(filepath.Join(dir, BackupsDir, "pre-migrate-*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(l)
+	}
+	had := snapshots()
+	stat := diskUsage
+	defer func() { diskUsage = stat }()
+	diskUsage = func(string) (fsstat.Usage, error) { return fsstat.Usage{Total: 1 << 30, Avail: 5 * 1024}, nil }
+	if _, err := openAt(ctx, dir, c, nil); err == nil || !strings.Contains(err.Error(), "not enough free disk space for migration 0089") {
+		t.Fatalf("on a full disk: %v", err)
+	}
+	if n := snapshots(); n != had {
+		t.Errorf("%d snapshots, want %d", n, had)
+	}
+	if s, err = openAt(ctx, dir, c, embeddedUpTo(t, "0088")); err != nil {
+		t.Fatal(err)
+	}
+	if got := queryStrings(ctx, t, s, schemaSQL); !slices.Equal(got, schema) {
+		t.Errorf("schema after the refusal:\n got %q\nwant %q", got, schema)
+	}
+	checkRows(ctx, t, s, before)
+	_ = s.Close()
+	diskUsage = func(string) (fsstat.Usage, error) { return fsstat.Usage{}, fsstat.ErrUnsupported }
+	if s, err = openAt(ctx, dir, c, nil); err != nil {
+		t.Fatalf("where free space can't be read: %v", err)
+	}
+	defer s.Close()
+	checkMigrated(ctx, t, s, before)
 }
 
 // Goose records 0089 only after its COMMIT: when that record is lost, the next start runs it again and nothing changes.
