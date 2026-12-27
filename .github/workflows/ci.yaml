@@ -480,6 +480,10 @@ jobs:
       - name: gitleaks
         run: |
           go install github.com/zricethezav/gitleaks/v8@v8.30.1
-          # Only the history of the checked out commit (merges and all their parents included), not every fetched
-          # branch: each branch is scanned by its own run.
-          "$(go env GOPATH)/bin/gitleaks" git --redact --verbose --config .gitleaks.toml --log-opts="--full-history HEAD" .
+          # Scanned: the history of the checked out commit, every commit reachable from it through any parent, and for a
+          # merge commit what it changes against its first parent (git log shows no diff for a merge by default, so a
+          # key added while resolving one would be missed). Not scanned: other fetched branches. This workflow runs for
+          # pushes to main, pull requests, the nightly and dispatches, so a pushed branch without a pull request is not
+          # scanned until it gets one; release.yaml scans what a tag releases. A false positive is reported again by
+          # each merge that brings it in, under that merge's fingerprint: mark the line with a gitleaks:allow comment.
+          "$(go env GOPATH)/bin/gitleaks" git --redact --verbose --config .gitleaks.toml --log-opts="--full-history --diff-merges=first-parent HEAD" .
