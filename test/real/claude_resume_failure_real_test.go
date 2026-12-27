@@ -18,8 +18,8 @@ import (
 // TestRealClaudeResumeFailureExits records what the real Claude Code CLI does when --resume names a session it cannot
 // load (missing, empty or garbage transcript): it must print "No conversation found" and EXIT, not sit at an empty
 // prompt the node would never notice. A transcript with only its last line cut off is loaded: 2.1.358 shows the earlier
-// messages and waits (2.1.317 refused it like the others). Interactive mode runs under a pseudo-terminal (script(1)) with stdin held open,
-// as SpaceMan runs it. No model and no credentials are used: the resume fails before any request (a throwaway HOME and
+// messages and waits (2.1.317 refused it like the others). Interactive mode runs under a pseudo-terminal (script(1))
+// with stdin held open, as SpaceMan runs it. No model and no credentials are used: the resume fails before any request (a throwaway HOME and
 // config dir, an API address nothing listens on). Evidence: docs/contracts/harnesses.md ("--resume that fails").
 // Opt-in: SPACEMAN_REAL=1 with claude and script on PATH.
 func TestRealClaudeResumeFailureExits(t *testing.T) {
