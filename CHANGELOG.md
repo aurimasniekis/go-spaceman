@@ -62,6 +62,9 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - **A restarted node agent no longer reports a run without its usage limit.** A report made just as the agent first
   connected to central could arrive after the agent's greeting without the limit, so central showed a limited run as not
   limited until the next report. Upgrade the node agent.
+- **Headings and footnotes in one text no longer share a link target in rare cases.** A heading repeating another's
+  numbered ID ("a", "a", "a-1") and footnotes named like "label", "ref-1" or "1-2" got duplicate IDs. Links to headings
+  stay as they were; links to footnote references changed form. Comes with central.
 - **A node that vanished is no longer listed as connected.** When a node's host lost power or its network without closing
   the connection, central kept the node connected until TCP keepalive or a proxy ended it. Central now closes a
   connection from which nothing has arrived for six heartbeat intervals, and never less than 90 seconds
