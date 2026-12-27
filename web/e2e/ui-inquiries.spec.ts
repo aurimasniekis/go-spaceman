@@ -66,8 +66,12 @@ test('inquiries: set a space up and review a held answer', async ({ page }) => {
     evidence: [{ kind: 'file', reference: `web:${'deep/'.repeat(30)}README.md#L1-L2`, revision: 'a'.repeat(40) }],
     user_id: 'usr_01abcdefghjkmnpqrstvwxyz00', token_id: 'tok_00000000000000000000000000', text_removed: false,
   }
-  await page.route('**/api/v1/spaces/*/inquiries/inq_e2e/review', (route) =>
-    route.fulfill({ json: route.request().method() === 'POST' ? { ...held, inquiry: { ...held.inquiry, state: 'declined', decline_reason: 'not_released' } } : held }))
+  // As the server does: what was decided is what a later read says.
+  let shown: Omit<typeof held, 'inquiry'> & { inquiry: object } = held
+  await page.route('**/api/v1/spaces/*/inquiries/inq_e2e/review', (route) => {
+    if (route.request().method() === 'POST') shown = { ...held, inquiry: { ...held.inquiry, state: 'declined', decline_reason: 'not_released' } }
+    return route.fulfill({ json: shown })
+  })
   await page.goto(`/spaces/${space.id}/inquiries/inq_e2e`)
   await expect(page.getByRole('group', { name: 'Answer' })).toHaveText(hostile)
   await expect(page.locator('main img, main a[href*="evil"]')).toHaveCount(0)
