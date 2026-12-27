@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -489,6 +490,44 @@ func TestUsageLimitScannedInPreConnWindowIsSentAfterWelcome(t *testing.T) {
 		t.Fatal("no report after the welcome")
 	}
 	wantOpen(t, "after welcome", rs[len(rs)-1], proto.LimitFiveHour, reset, at)
+}
+
+// A report decided before the first connection (the restarted agent's adopt/reconcile, minor still 0) must not go out on
+// the connection set up while it was being sent: stripped of its limit, it would follow the hello and unset it.
+func TestUsageLimitReportDecidedBeforeConnIsNotSentStripped(t *testing.T) {
+	a, _ := ccAgent(t, t.TempDir(), nil, nil)
+	fc := newWSCentral(t, proto.MinorUsageLimit)
+	at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+	reset := at.Add(5 * time.Hour)
+	ctx := context.Background()
+	if err := a.j.insertRun(ctx, runRow{RunID: "run_late", SpaceID: ccSpace, Generation: 1, TerminalName: RunName("run_late"),
+		InstanceID: "ins_cc", Desired: "running", State: proto.RunExited}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.j.setRunLimit(ctx, "run_late", runLimit{Kind: proto.LimitFiveHour, ResetsAt: &reset, Since: &at, Offset: 1}); err != nil {
+		t.Fatal(err)
+	}
+	var first atomic.Bool
+	decided, release, sent := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	a.reportStage = func() {
+		if first.CompareAndSwap(false, true) {
+			close(decided)
+			<-release
+		}
+	}
+	row := getRun(t, a, "run_late")
+	// sendReport itself, without the lock report takes around it: the agent's startup waits for that lock.
+	go func() { a.sendReport(ctx, row); close(sent) }()
+	<-decided
+	startAgent(t, a, fc, clock.NewFake(time.Now().UTC().Truncate(time.Second)))
+	releaseReport := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseReport) // before the agent is stopped: it waits for whoever wants the lock this report holds
+	wantOpen(t, "hello", fc.helloRun(t, "run_late"), proto.LimitFiveHour, reset, at)
+	releaseReport()
+	<-sent
+	for _, r := range fc.collect(t, "run_late", 300*time.Millisecond) {
+		wantOpen(t, "after the hello", r, proto.LimitFiveHour, reset, at)
+	}
 }
 
 // A failed hello snapshot must not leave the pre-connection hold set: a later report would be held forever.
