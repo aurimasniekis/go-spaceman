@@ -384,6 +384,9 @@ func (c *AgentConfig) Validate() error {
 	if c.InstanceRetention != 0 {
 		v.durationRange("instance_retention", c.InstanceRetention, time.Hour, 365*24*time.Hour)
 	}
+	if c.DreamUnreadRetention != 0 {
+		v.durationRange("dream_unread_retention", c.DreamUnreadRetention, time.Hour, 365*24*time.Hour)
+	}
 	if c.Capacity < 1 || c.Capacity > 256 {
 		v.add("capacity must be within 1..256")
 	}

@@ -559,6 +559,30 @@
 - **Consequences:**
   - Dream memory changes merge with other instances' like any checkpoint; conflicts are preserved (ADR-0025).
   - Copies of transcript segments live in the dream folder on the node; they are as sensitive as the transcripts.
+- **Amendment (2026-12-27): discovery and an end for unread evidence.** The walk over all instances in random order,
+  cut at 5000 entries, practically never reached old transcripts in a busy space and could miss the newest. Now:
+  1. The node walks instances in the order of their runs' last journaled change, those with a run that has not ended
+     first, and stops once nothing older can be newer than what fills the dream's budget. One instance is walked level by
+     level (at most 5000 entries). An instance a configuration has nothing left to read of is noted (journal migration
+     0015) and not walked again until its runs change.
+  2. A transcript no dream has read that was last written longer ago than the node agent's `dream_unread_retention`
+     (operator decision: 7 days by default; 0 keeps the previous behaviour, until `journal_retention` ends) is skipped:
+     its position moves to its end, so it is not offered again and holds no instance folder (ADR-0126), and it is counted.
+     The next dream that commits says the count in `DREAM.md`, and the node sends it with the commit's acknowledgement,
+     which central shows as the dream run's detail. No central migration and no new protocol message.
+  3. The age counts from the later of the transcript's last write and the moment the limit was first applied, which the
+     journal records (migration 0015), so neither an upgrade nor turning the limit on skips the whole backlog at once.
+     A short restart keeps that moment, 0 forgets it, and a journal without it counts as a first time.
+     Time the agent did not run does not count either: it notes every hour that it runs, and when the last note is more
+     than a day old the count starts anew, and until then nothing is skipped. That covers a node that was off, a journal
+     restored from a snapshot and a clock that jumped ahead by more than a day; a smaller jump or a shorter stop counts
+     as time passed. A clock set back skips nothing sooner, and a count that would
+     start later than the clock says (after a clock that was far ahead) starts anew at the current time.
+  4. For a dream on a schedule the limit is never shorter than two of its intervals plus one day, since a failed dream is
+     not retried before the next one is due. Central names the interval in
+     the dream's launch (`interval_hours`) and, as the longest of the folder's readers, in the prune verdict
+     (`dream_interval_hours`); both are optional fields that an older peer ignores. With an older central the limit is the
+     node's setting alone.
 
 ### ADR-0028 — Usage comes only from harness records; transcripts are stored apart from recordings
 - **Status:** Accepted, 2026-11-02.
@@ -10059,18 +10083,24 @@
      against the size central stored. A session with transcripts in more than one project folder keeps the folder:
      central names a session and a size, not which file it got. It also asks the runner (amended 2026-12-25): a run with
      a live program keeps the folder, whatever state the journal gives the run. A runner or journal that does not answer
-     keeps every folder. A live program of this agent that the journal ties to no instance keeps the folders of the space
-     in its `spaceman.space` label, or every folder when the label names no space. Both include what was set aside.
+     keeps every folder. A live program of this agent that the journal ties to no instance keeps every folder. Both
+     include what was set aside. (Amended 2026-12-27: it used to keep only the folders of the space in its
+     `spaceman.space` label. Labels can be changed on a live program, so the run is now read from the `--secrets-file`
+     argument the agent started it with, every terminal of the core is looked at, and no label decides which space such a
+     program is in.)
    The runner lists only the connected core's programs (amended 2026-12-25): a run journaled with another core ID, whose
    end that core never reported (no exit code and none of herdr-core's end reasons), keeps the folder too, also when it
    was set aside, until the run is older than `journal_retention` (30 days by default), when the journal forgets it
    anyway. A program still running on the old core after that is no longer protected. Evidence for when this happens:
    docs/contracts/herdr-core.md S-14.
   5. **Fails closed.** No connection, no answer in 30 seconds, an older central, an error or any doubt keeps the folder.
-     The next pass asks again.
+     The next pass asks again. While a live program that no journaled run accounts for keeps every folder, the node says so
+     in its capabilities (`warnings`), which the Nodes page shows until the first pass after that program is gone (amended
+     2026-12-27). The runner reconcile and the orphan stop (ADR-0127) read a program's run from its command too.
   6. **Kept because the folder holds the only full copy:** a transcript over 64 MiB (central keeps only its start), Codex
      sessions (never uploaded), and transcript bytes that an enabled, scheduled dream which reads the role has not read.
-     A dream that only runs by hand holds nothing.
+     A dream that only runs by hand holds nothing. Unread bytes older than `dream_unread_retention` hold nothing either
+     (ADR-0027, amended 2026-12-27).
      **Held by a dream alone (amended 2026-12-26): the folder is reduced to its transcripts.** A dream reads a bounded
      number of files and bytes per run, newest first, so in a busy space it never catches up, and thousands of folders were
      kept whole, each with its own copy of the plugins, for the few files the dream may read. When every check of a full
@@ -10116,6 +10146,29 @@
   An instance's old conversation can't be resumed once its folder is gone; a launch that names the
   instance again starts with a new folder. The transcripts of Claude Code's subagents, which SpaceMan never uploads, go
   with the folder. Folders with a very long transcript or a Codex session stay until someone removes them by hand.
+
+- **Amendment (2026-12-27): a fair cap.** Reductions take at most half of a pass's folders, so a backlog of them never
+  holds up the full deletions behind it, and each pass starts one space further than the last. A folder name that is not
+  valid UTF-8 no longer keeps its instance folder, and the pass's warnings name no file.
+- **Amendment (2026-12-27): scratch folders.** Claude Code keeps one scratch folder per session outside the instance's
+  folder, in `<tmp>/claude-<uid>/<project key of the working folder>/<session>`, where `<tmp>` is `CLAUDE_CODE_TMPDIR` as
+  the run gets it, else `/tmp`. On a shared node these grew to about 20 GB in a day or two. The same timer and setting
+  remove them, sooner than the instance folders:
+  1. **Recorded.** At a Claude Code launch the node journals the project folder and the working folder (journal migration
+     0014); the session is the run's journaled one. Only such a folder is ever removed, so a person's own sessions, a
+     session a run began by itself (`/clear`) and anything SpaceMan can't tie to one instance stay.
+  2. **Ended for good.** Every journaled run of the session is of one instance and has ended (a resumed session has several
+     runs), no program of the instance is live, and central says (`instance.prune_check` with `scratch`, protocol minor 23)
+     that nothing of SpaceMan's resumes the instance: the in-use rules of decision 3, without its retention and transcript
+     rules. Then either central says the work is over (a task of the instance is done or cancelled and none is unfinished, or
+     its last run is older than the retention), or every working folder of the session was in a worktree of the space that is
+     gone. An older central is never asked, so nothing is removed.
+  3. **Deletion.** The node checks again under the instance's lock, renames the folder to `.pruned-<session>` and deletes it
+     as in decision 7: through folder handles, following no link, never above the journaled project folder. A linked
+     `claude-<uid>` or project folder keeps everything in it. An interrupted deletion is finished by the next pass.
+  4. **Pace.** Hourly, and after a worktree removal; at most 50 folders between two hourly passes, at the pace of decision 8.
+  Control's and dreams' own instances keep their scratch folders, as they keep their instance folders. The agent can't
+  see a `/tmp` private to the runner host's unit; those folders are left to the system.
 
 ### ADR-0127 — A runner host owns herdr-core, so the node agent restarts without ending runs (security-relevant change)
 

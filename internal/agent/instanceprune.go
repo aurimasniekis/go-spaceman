@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -94,7 +95,7 @@ const (
 	keepNoAnswer  = "no_answer"      // central did not answer for it
 	keepLive      = "live_program"   // the runner has a live program of a run the journal ended
 	keepNoRunner  = "no_runner"      // the runner or the journal can't say which programs are live
-	keepUnmatched = "unmatched"      // a live program of the space that no journaled instance accounts for
+	keepUnmatched = "unmatched"      // a live program of this agent that no journaled instance accounts for
 	keepOtherCore = "other_core"     // a run of another core, which never reported its end: its program may still run
 	keepOther     = "other"
 )
@@ -134,14 +135,29 @@ func (a *Agent) instancePruneLoop(ctx context.Context) {
 	}
 	t := time.NewTimer(delay)
 	defer t.Stop()
+	// Scratch folders removed since the last timed pass: the passes a removed worktree starts in between share its cap.
+	scratch := 0
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-a.pruneKick:
+			a.pruneScratch(ctx, &scratch)
+			continue
 		case <-t.C:
 		}
+		scratch = 0
+		a.pruneScratch(ctx, &scratch)
 		a.pruneInstances(ctx)
 		t.Reset(every)
+	}
+}
+
+// kickPrune looks at the scratch folders again soon: a run's worktree was removed, so it may have ended for good.
+func (a *Agent) kickPrune() {
+	select {
+	case a.pruneKick <- struct{}{}:
+	default: // one is waiting already, or the prune is off
 	}
 }
 
@@ -154,19 +170,16 @@ func (a *Agent) pruneInstances(ctx context.Context) instancePass {
 	start := time.Now()
 	pctx, cancel := context.WithTimeout(ctx, instancePruneBudget)
 	defer cancel()
-	a.mu.Lock()
-	spaces := map[string]string{}
-	for id, l := range a.leases {
-		if _, ok := a.leaseLocked(id, l.Generation); ok && validWorkdir(l.Workdir) {
-			spaces[id] = l.Workdir
-		}
+	// A warning of an earlier pass goes once its program has, also when no folder is left to make anyone look.
+	if a.unmatched.Load() {
+		_, _, _ = a.liveInstances(pctx) // an error leaves the warning
 	}
-	a.mu.Unlock()
-	order := make([]string, 0, len(spaces))
-	for id := range spaces {
-		order = append(order, id)
+	spaces := a.pruneSpaces()
+	// Each pass starts one space further, so that the spaces that come first don't use up the cap pass after pass.
+	order := startAfter(slices.Sorted(maps.Keys(spaces)), a.pruneFirst)
+	if len(order) > 0 {
+		a.pruneFirst = order[0]
 	}
-	slices.Sort(order)
 	for _, id := range order {
 		if pctx.Err() != nil {
 			p.capped = true
@@ -182,6 +195,31 @@ func (a *Agent) pruneInstances(ctx context.Context) instancePass {
 	}
 	a.log.Info("instance folders pruned", attrs...)
 	return p
+}
+
+// startAfter turns the sorted IDs so that the first one after last comes first.
+func startAfter(sorted []string, last string) []string {
+	i, found := slices.BinarySearch(sorted, last)
+	if found {
+		i++
+	}
+	if i >= len(sorted) {
+		i = 0
+	}
+	return append(slices.Clone(sorted[i:]), sorted[:i]...)
+}
+
+// pruneSpaces is the working folder of each space the node holds a valid lease of.
+func (a *Agent) pruneSpaces() map[string]string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	spaces := map[string]string{}
+	for id, l := range a.leases {
+		if _, ok := a.leaseLocked(id, l.Generation); ok && validWorkdir(l.Workdir) {
+			spaces[id] = l.Workdir
+		}
+	}
+	return spaces
 }
 
 // pruneSpaceInstances prunes one space's instance folders.
@@ -218,7 +256,7 @@ func (a *Agent) pruneSpaceInstances(ctx context.Context, spaceID, workdir string
 		return
 	}
 	// The runner is asked before the journal is read: a launch journals its run before it starts the program.
-	live, unmatched, err := a.liveInstances(ctx, spaceID)
+	live, unmatched, err := a.liveInstances(ctx)
 	if err != nil {
 		p.kept[keepNoRunner] += len(aside) + len(found)
 		log.Warn("instance prune: every folder kept, the live programs are not known", obs.Err(err))
@@ -227,8 +265,8 @@ func (a *Agent) pruneSpaceInstances(ctx context.Context, spaceID, workdir string
 	if len(unmatched) > 0 {
 		p.kept[keepUnmatched] += len(aside) + len(found)
 		for _, proc := range unmatched {
-			log.Warn("instance prune: the space's folders are kept, a live program belongs to no journaled instance",
-				slog.String("run.id", proc.Labels["spaceman.run"]), slog.String("terminal.id", proc.ID))
+			log.Warn("instance prune: folders are kept, a live program belongs to no journaled instance",
+				slog.String("run.id", a.startedRunID(proc)), slog.String("terminal.id", proc.ID))
 		}
 		return
 	}
@@ -296,7 +334,7 @@ func (a *Agent) pruneSpaceInstances(ctx context.Context, spaceID, workdir string
 			p.capped = true
 			return
 		}
-		verdicts, why := a.askInstancePrune(ctx, spaceID, batch)
+		verdicts, why := a.askInstancePrune(ctx, spaceID, batch, false)
 		if why != "" {
 			p.skipped = why
 			p.kept[keepNoAnswer] += len(batch)
@@ -319,18 +357,38 @@ func (a *Agent) pruneSpaceInstances(ctx context.Context, spaceID, workdir string
 				}
 				p.kept[v.Reason]++
 				continue
-			case a.dreamStillHolds(ctx, root, v, changed[id], positions):
+			case a.dreamStillHolds(ctx, root, a.dreamHeld, v, changed[id], positions):
 				p.kept[keepDream]++
 				continue
 			}
-			name, reason, err := a.setInstanceAside(ctx, root, spaceID, v, cutoff, positions)
+			// Reductions get half of the cap, so that they never hold up every full deletion behind them.
+			reducing := p.reduced
+			for _, n := range aside {
+				if strings.HasPrefix(n, reducedPrefix) {
+					reducing++
+				}
+			}
+			share := (instancePruneFolders + 1) / 2
+			// One that waited for the share before needs no second look while the share is used up and the dream has still
+			// not read it.
+			if reducing >= share && a.dreamStillHolds(ctx, root, a.dreamWaits, v, changed[id], positions) {
+				p.kept[keepDream]++
+				p.capped = true
+				continue
+			}
+			mayReduce := func() bool {
+				ok := reducing < share
+				p.capped = p.capped || !ok
+				return ok
+			}
+			name, reason, err := a.setInstanceAside(ctx, root, spaceID, v, cutoff, positions, mayReduce)
 			if name != "" {
 				aside = append(aside, name)
 			}
 			switch {
 			case err != nil:
 				p.failed++
-				log.Warn("instance prune: folder kept", slog.String("instance.id", id), obs.Err(err))
+				log.Warn("instance prune: folder kept", slog.String("instance.id", id), slog.String("error", removeErrClass(err)))
 			case reason != "":
 				p.kept[reason]++
 			}
@@ -341,33 +399,58 @@ func (a *Agent) pruneSpaceInstances(ctx context.Context, spaceID, workdir string
 
 // liveInstances asks the runner which instances have a live program, by the journal's runs of its terminals, whatever
 // state the journal gives them: a run wrongly marked lost keeps its folder. It fails when the runner or the journal
-// can't answer. unmatched are this agent's live programs that no journaled instance accounts for and that may be of
-// spaceID, by their space label; one without a readable label may be of any space.
-func (a *Agent) liveInstances(ctx context.Context, spaceID string) (live map[string]bool, unmatched []runner.Process, err error) {
+// can't answer. A program's labels can be changed while it lives, so this agent's programs are known by the run their
+// command names (startedRun), and every terminal of the core is looked at. unmatched are this agent's live programs that
+// no journaled instance accounts for: nothing trustworthy says which space such a program is in, so it holds back the
+// folders of every space. A run label only ever adds an instance to keep.
+func (a *Agent) liveInstances(ctx context.Context) (live map[string]bool, unmatched []runner.Process, err error) {
 	ctx, cancel := context.WithTimeout(ctx, instancePruneRunnerWait)
 	defer cancel()
-	procs, err := a.o.Runner.List(ctx, map[string]string{"spaceman.managed": "1"}, false)
+	procs, err := a.o.Runner.List(ctx, nil, false)
 	if err != nil {
 		return nil, nil, err
 	}
 	live = map[string]bool{}
 	for _, proc := range procs {
-		id := proc.Labels["spaceman.run"]
-		if proc.State != runner.StateLive || id == "" {
+		if proc.State != runner.StateLive {
 			continue
 		}
-		r, err := a.j.getRun(ctx, id)
-		switch space := proc.Labels["spaceman.space"]; {
-		case err != nil && !errors.Is(err, sql.ErrNoRows):
-			return nil, nil, err
-		case r.InstanceID != "":
-			live[r.InstanceID] = true
-		case !a.ownsTerminal(proc, id): // another agent's program on a shared core holds nothing back
-		case space == spaceID || !ids.Valid(ids.Space, space):
+		started, own := a.startedRun(proc)
+		accounted := false
+		for _, id := range []string{started, proc.Labels["spaceman.run"]} {
+			if id == "" {
+				continue
+			}
+			r, err := a.j.getRun(ctx, id)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, nil, err
+			}
+			if r.InstanceID != "" {
+				live[r.InstanceID] = true
+				accounted = accounted || id == started
+			}
+		}
+		if own && !accounted { // another agent's program on a shared core holds nothing back
 			unmatched = append(unmatched, proc)
 		}
 	}
+	a.noteUnmatched(len(unmatched) > 0)
 	return live, unmatched, nil
+}
+
+// unmatchedWarning is what people see of a node whose prune is held back by a program it can't account for.
+const unmatchedWarning = "A running program that no run in the node's journal accounts for keeps ended instances' folders and " +
+	"scratch folders from being removed. Stop it on the node; the agent's log names its terminal."
+
+// noteUnmatched has the node's capabilities report, and no longer report, that the prune is held back.
+func (a *Agent) noteUnmatched(held bool) {
+	if a.unmatched.Swap(held) == held {
+		return
+	}
+	select {
+	case a.capsKick <- struct{}{}:
+	default: // one is waiting already, and takes the newest state
+	}
 }
 
 // mayRunOnOtherCore reports whether a journaled run's program may still run where the runner's list doesn't show it: it
@@ -402,12 +485,16 @@ func (a *Agent) openInstances(workdir string) (*os.Root, error) {
 }
 
 // askInstancePrune asks central about instances of a space. why says why there is no verdict at all.
-func (a *Agent) askInstancePrune(ctx context.Context, spaceID string, instances []string) (verdicts map[string]proto.InstanceVerdict, why string) {
-	req := proto.InstancePruneCheck{CheckID: ids.New("ipc"), SpaceID: spaceID, Instances: instances, RetentionNS: int64(a.o.InstancePrune.Retention)}
+func (a *Agent) askInstancePrune(ctx context.Context, spaceID string, instances []string, scratch bool) (verdicts map[string]proto.InstanceVerdict, why string) {
+	req := proto.InstancePruneCheck{CheckID: ids.New("ipc"), SpaceID: spaceID, Instances: instances, RetentionNS: int64(a.o.InstancePrune.Retention), Scratch: scratch}
 	ch := make(chan proto.InstancePruneVerdict, 1)
+	need := proto.MinorInstancePrune
+	if scratch {
+		need = proto.MinorScratchPrune
+	}
 	a.mu.Lock()
 	conn, connected, minor := a.conn, a.connected, a.minor
-	if connected && minor >= proto.MinorInstancePrune {
+	if connected && minor >= need {
 		if a.pruneAsks == nil {
 			a.pruneAsks = map[string]chan proto.InstancePruneVerdict{}
 		}
@@ -417,8 +504,8 @@ func (a *Agent) askInstancePrune(ctx context.Context, spaceID string, instances 
 	switch {
 	case !connected:
 		return nil, "central is not connected"
-	case minor < proto.MinorInstancePrune:
-		return nil, "central is older than protocol minor 21"
+	case minor < need:
+		return nil, "central is older than protocol minor " + strconv.Itoa(need)
 	}
 	defer func() {
 		a.mu.Lock()
@@ -462,7 +549,7 @@ func (a *Agent) instancePruneVerdict(v proto.InstancePruneVerdict) {
 // a launch of the instance journals its run under it, so either the run is seen here or the launch creates a new folder.
 // A folder that only a dream holds is reduced to its transcripts instead (reduceInstance). It returns the name of the
 // folder to delete now, if any, and why the instance's folder is kept ("" when it was set aside).
-func (a *Agent) setInstanceAside(ctx context.Context, root *os.Root, spaceID string, v proto.InstanceVerdict, cutoff int64, positions map[string]map[string]int64) (aside, reason string, err error) {
+func (a *Agent) setInstanceAside(ctx context.Context, root *os.Root, spaceID string, v proto.InstanceVerdict, cutoff int64, positions map[string]map[string]int64, mayReduce func() bool) (aside, reason string, err error) {
 	if a.beforeStage != nil {
 		a.beforeStage(v.InstanceID)
 	}
@@ -489,7 +576,7 @@ func (a *Agent) setInstanceAside(ctx context.Context, root *os.Root, spaceID str
 	if pending {
 		return "", keepPending, nil
 	}
-	live, unmatched, err := a.liveInstances(ctx, spaceID)
+	live, unmatched, err := a.liveInstances(ctx)
 	if err != nil {
 		return "", keepNoRunner, nil //nolint:nilerr // the runner's silence is a reason to keep, not a failed deletion
 	}
@@ -502,13 +589,24 @@ func (a *Agent) setInstanceAside(ctx context.Context, root *os.Root, spaceID str
 	if a.mem.unpublished(ctx, spaceID, v.InstanceID) {
 		return "", keepMemory, nil
 	}
-	reason, unread, err := a.transcriptsHeld(ctx, root, v, len(runs) > 0, positions)
+	delete(a.dreamWaits, v.InstanceID)
+	reason, unread, skip, err := a.transcriptsHeld(ctx, root, v, len(runs) > 0, positions)
 	if err == nil {
 		err = ctx.Err()
+	}
+	// Only a folder that is let go: what is too old for a dream to read is counted as skipped before it can vanish.
+	if err == nil && (reason == "" || reason == keepDream) {
+		err = a.j.skipUnread(ctx, v.Dreams, skip)
 	}
 	switch {
 	case err != nil:
 		return "", "", err
+	case reason == keepDream && !mayReduce():
+		if a.dreamWaits == nil {
+			a.dreamWaits = map[string]dreamHold{}
+		}
+		a.dreamWaits[v.InstanceID] = dreamHold{unread: unread, changed: changed}
+		return "", reason, nil // a later pass reduces it
 	case reason == keepDream: // the only reason: everything else was checked first
 		aside, err = a.reduceInstance(ctx, root, v.InstanceID)
 		if err != nil {
@@ -541,19 +639,19 @@ type dreamHold struct {
 	changed int64 // the last change of the instance's journaled runs: a later run may have filled the folder again
 }
 
-// dreamStillHolds reports whether a folder an earlier pass left with only its transcripts still waits for a dream. It can
-// only keep a folder; when it is not sure, the full checks decide.
-func (a *Agent) dreamStillHolds(ctx context.Context, root *os.Root, v proto.InstanceVerdict, changed int64, positions map[string]map[string]int64) bool {
-	h, ok := a.dreamHeld[v.InstanceID]
+// dreamStillHolds reports whether a folder an earlier pass noted in held (dreamHeld, dreamWaits) still waits for a dream.
+// It can only keep a folder; when it is not sure, the full checks decide.
+func (a *Agent) dreamStillHolds(ctx context.Context, root *os.Root, held map[string]dreamHold, v proto.InstanceVerdict, changed int64, positions map[string]map[string]int64) bool {
+	h, ok := held[v.InstanceID]
 	if !ok {
 		return false
 	}
 	if changed != 0 && changed == h.changed && a.loadPositions(ctx, v.Dreams, positions) == nil && unreadBy(v.Dreams, positions, h.unread) {
-		if fi, err := root.Lstat(filepath.FromSlash(h.unread.path)); err == nil && fi.Mode().IsRegular() && fi.Size() == h.unread.size {
+		if fi, err := root.Lstat(filepath.FromSlash(h.unread.path)); err == nil && fi.Mode().IsRegular() && fi.Size() == h.unread.size && !a.expired(fi.ModTime(), v.DreamIntervalHours) {
 			return true
 		}
 	}
-	delete(a.dreamHeld, v.InstanceID)
+	delete(held, v.InstanceID)
 	return false
 }
 
@@ -619,6 +717,8 @@ type reducer struct {
 	dev, mnt uint64
 	n        int
 	moved    func(n int) // test hook: after the nth entry was moved
+	// open replaces openOwn where sift looks into a folder (tests); nil is openOwn.
+	open func(parent *os.Root, name string, fi fs.FileInfo, dev, mnt uint64) (*os.Root, error)
 }
 
 func (r *reducer) close() {
@@ -648,7 +748,11 @@ func (r *reducer) sift(dir *os.Root, top bool) (stays bool, err error) {
 		case err != nil:
 		case fi.IsDir():
 			var sub *os.Root
-			if sub, err = openOwn(dir, name, fi, r.dev, r.mnt); err == nil {
+			open := r.open
+			if open == nil {
+				open = openOwn
+			}
+			if sub, err = open(dir, name, fi, r.dev, r.mnt); err == nil {
 				keep, err = r.sift(sub, false)
 				_ = sub.Close()
 			}
@@ -741,15 +845,16 @@ func (r *reducer) move(dir *os.Root, name string, level int, as string) error {
 // uploaded), and, while the journal has the instance's runs (a dream finds an instance's role there, dreamEvidence),
 // every scheduled dream that reads the role must have read them to their end. It returns why the folder is kept, or "".
 // keepDream, with a transcript some dream has not read, is returned only when every file was looked at and nothing else
-// keeps the folder.
-func (a *Agent) transcriptsHeld(ctx context.Context, root *os.Root, v proto.InstanceVerdict, journaled bool, positions map[string]map[string]int64) (reason string, unread unreadFile, err error) {
+// keeps the folder. A transcript some dream has not read that is too old (expired) holds nothing; those are returned
+// in skip.
+func (a *Agent) transcriptsHeld(ctx context.Context, root *os.Root, v proto.InstanceVerdict, journaled bool, positions map[string]map[string]int64) (reason string, unread unreadFile, skip []unreadFile, err error) {
 	stored := map[string]int64{}
 	for _, t := range v.Transcripts {
 		stored[t.SessionID] = max(stored[t.SessionID], t.Bytes)
 	}
 	if journaled {
 		if err := a.loadPositions(ctx, v.Dreams, positions); err != nil {
-			return "", unread, err
+			return "", unread, nil, err
 		}
 	}
 	seen := map[string]bool{} // sessions with a transcript in some project folder
@@ -757,18 +862,13 @@ func (a *Agent) transcriptsHeld(ctx context.Context, root *os.Root, v proto.Inst
 		dir := path.Join(v.InstanceID, sub[0], sub[1])
 		there, err := plainDirs(root, v.InstanceID, sub[0], sub[1])
 		if err != nil {
-			return "", unread, err
+			return "", unread, nil, err
 		}
 		if !there {
 			continue
 		}
-		err = fs.WalkDir(root.FS(), dir, func(name string, e fs.DirEntry, err error) error {
-			if err == nil {
-				err = ctx.Err()
-			}
-			if err != nil {
-				return err
-			}
+		// Through folder handles: a name need not be valid UTF-8, which the file system interface of root refuses.
+		err = walkFolder(ctx, root, dir, func(name string, e fs.DirEntry) error {
 			session, isLog := strings.CutSuffix(e.Name(), ".jsonl")
 			if !e.Type().IsRegular() || !isLog {
 				return nil
@@ -793,19 +893,66 @@ func (a *Agent) transcriptsHeld(ctx context.Context, root *os.Root, v proto.Inst
 				}
 			}
 			// Not the end of the walk: a later file may keep the folder whole.
-			if f := (unreadFile{name, fi.Size()}); journaled && unread.path == "" && unreadBy(v.Dreams, positions, f) {
+			switch f := (unreadFile{name, fi.Size()}); {
+			case !journaled || !unreadBy(v.Dreams, positions, f):
+			case a.expired(fi.ModTime(), v.DreamIntervalHours):
+				skip = append(skip, unreadFile{filepath.FromSlash(name), f.size})
+			case unread.path == "":
 				unread = f
 			}
 			return nil
 		})
 		if err != nil || reason != "" {
-			return reason, unread, err
+			return reason, unread, nil, err
 		}
 	}
 	if unread.path != "" {
-		return keepDream, unread, nil
+		return keepDream, unread, skip, nil
 	}
-	return "", unread, nil
+	return "", unread, skip, nil
+}
+
+// walkFolder calls f for everything under the folder dir of root that is not a folder, in the order of the names, through
+// open folder handles. No link is followed. f ends the walk without an error with fs.SkipAll.
+func walkFolder(ctx context.Context, root *os.Root, dir string, f func(name string, e fs.DirEntry) error) error {
+	if err := walkTree(ctx, root, dir, f); !errors.Is(err, fs.SkipAll) {
+		return err
+	}
+	return nil
+}
+
+func walkTree(ctx context.Context, root *os.Root, dir string, f func(name string, e fs.DirEntry) error) error {
+	entries, err := readFolder(root, dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		name := path.Join(dir, e.Name())
+		if e.IsDir() { // false for a link
+			err = walkTree(ctx, root, name, f)
+		} else {
+			err = f(name, e)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// readFolder lists a folder of root, sorted by name. Unlike fs.ReadDir it takes any name the file system has.
+func readFolder(root *os.Root, name string) ([]fs.DirEntry, error) {
+	d, err := root.Open(filepath.FromSlash(name))
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+	entries, err := d.ReadDir(-1)
+	slices.SortFunc(entries, func(x, y fs.DirEntry) int { return strings.Compare(x.Name(), y.Name()) })
+	return entries, err
 }
 
 // plainDirs reports whether the folder elem[0]/elem[1]/… exists in root with every level a real folder. A level that is
@@ -893,11 +1040,7 @@ func (a *Agent) deleteAside(ctx context.Context, log *slog.Logger, root *os.Root
 	if len(names) == 0 {
 		return
 	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		runtime.LockOSThread() // never unlocked: the thread ends with the goroutine
-		_ = lowerThreadPriority()
+	onIdleThread(func() {
 		r := treeRemover{ctx: ctx, start: time.Now()}
 		var err error
 		if r.dev, r.mnt, err = folderMount(root); err != nil {
@@ -927,6 +1070,17 @@ func (a *Agent) deleteAside(ctx context.Context, log *slog.Logger, root *os.Root
 			}
 		}
 		p.bytes += r.bytes
+	})
+}
+
+// onIdleThread runs f on a goroutine of its own, locked to a low-priority thread, and waits for it.
+func onIdleThread(f func()) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runtime.LockOSThread() // never unlocked: the thread ends with the goroutine
+		_ = lowerThreadPriority()
+		f()
 	}()
 	<-done
 }
@@ -948,7 +1102,7 @@ func removeErrClass(err error) string {
 			return known.Error()
 		}
 	}
-	return "could not be deleted"
+	return "could not be read or deleted"
 }
 
 var errOtherMount = errors.New("a folder in it is another file system or mount")

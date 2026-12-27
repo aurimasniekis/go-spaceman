@@ -92,6 +92,9 @@ type Options struct {
 	// DiskUsage configures the disk usage measurement (ADR-0121, diskusage.go); nil leaves it out entirely (no scan, no
 	// report), which is what tests that do not exercise it get.
 	DiskUsage *DiskUsageOptions
+	// DreamUnreadRetention is how long a transcript no dream has read stays evidence; older ones are skipped and hold no
+	// instance folder. 0 keeps them for as long as the journal keeps their runs.
+	DreamUnreadRetention time.Duration
 	// InstancePrune configures the deletion of ended instances' folders (ADR-0126, instanceprune.go); nil or a zero
 	// retention deletes nothing.
 	InstancePrune *InstancePruneOptions
@@ -143,6 +146,10 @@ type Agent struct {
 	capsGen    uint64
 	capsStarts uint64
 	capsTaken  uint64
+	// unmatched is set while the latest look at the runner found a live program that holds back the prune, and capsKick
+	// then asks capsLoop to report that (noteUnmatched); one is buffered.
+	unmatched atomic.Bool
+	capsKick  chan struct{}
 	// capsSent is the newest generation sent to central (a hello counts), so an older one is never sent after it;
 	// capsSendMu makes reportCapabilities' check and send one step.
 	capsSent   uint64
@@ -276,6 +283,8 @@ type Agent struct {
 	// beforeFailWrite and beforeAdoptObserve, when set, run in a launch between its abandoned check and the lock
 	// that guards the write (a failure) or the observe (an adoption) (tests).
 	beforeFailWrite, beforeAdoptObserve func()
+	// atStep, when set (tests), runs at a launch's steps before its program is started, so a test can stop it there.
+	atStep func(step string)
 	// beforeEnsureGuard runs in a launch before it takes the guard lock; onRunEndHooks runs at the start of runEndHooks.
 	// Test hooks.
 	beforeEnsureGuard func()
@@ -334,12 +343,26 @@ type Agent struct {
 	disk diskState
 	// pruneAsks are the instance.prune_check messages waiting for central's verdict, by check ID (instanceprune.go),
 	// guarded by mu. beforeStage, when set (tests), runs before an instance's folder is checked and set aside.
-	pruneAsks   map[string]chan proto.InstancePruneVerdict
+	pruneAsks map[string]chan proto.InstancePruneVerdict
+	// pruneFirst is the space the last pass over the instance folders started with; only a pass uses it.
+	pruneFirst string
+	// pruneKick asks the prune loop to look at the scratch folders before its next pass; one is buffered.
+	pruneKick   chan struct{}
 	beforeStage func(instanceID string)
 	// dreamHeld are the instance folders that hold only transcripts a dream has not read, as the prune last left them; only
 	// its pass uses it. reduceMoved, when set (tests), runs after a reduction moved its nth entry.
-	dreamHeld   map[string]dreamHold
-	reduceMoved func(n int)
+	dreamHeld map[string]dreamHold
+	// dreamLimitSince is when the age limit of unread transcripts was first applied, in microseconds; 0 while there is no
+	// limit, or it is not known (noteDreamLimit).
+	dreamLimitSince atomic.Int64
+	// dreamLimitSeen is when the journal last noted that the agent runs with that limit (noteDreamLimit).
+	dreamLimitSeen atomic.Int64
+	// dreamWaits are the folders a pass found held only by a dream and left whole because the reductions' share was used
+	// up; only the prune's pass uses it.
+	dreamWaits map[string]dreamHold
+	// scratchFirst is the space the last pass over the scratch folders started with; only a pass uses it.
+	scratchFirst string
+	reduceMoved  func(n int)
 }
 
 // agentMaxMinor is the newest protocol minor this agent implements, advertised in the hello. It is a literal on purpose:
@@ -351,8 +374,9 @@ type Agent struct {
 // ends the run's shipping, recordingGoneLocked in record.go). 20 is proto.MinorDiskUsage (disk.usage reports of the
 // node's disk usage scan, diskusage.go). 21 is proto.MinorInstancePrune (the node asks central before it deletes an ended
 // instance's folder, instanceprune.go). 22 is proto.MinorInquiry (the locked launch of inquiry runs and their settings
-// check, inquiry.go).
-const agentMaxMinor = 22
+// check, inquiry.go). 23 is proto.MinorScratchPrune (the node asks central before it removes the scratch folders of ended
+// runs, scratchprune.go).
+const agentMaxMinor = 23
 
 // helloMaxMinor is the minor the hello advertises; a variable only so a test can tell it apart from proto.MaxMinor.
 var helloMaxMinor = agentMaxMinor
@@ -427,7 +451,7 @@ func New(j *Journal, o Options) *Agent {
 	a := &Agent{o: o, j: j, log: obs.Component(o.Log, "agent"), leases: map[string]leaseRow{}, heartbeat: 10 * time.Second,
 		recorders: map[string]*recorder{}, wake: make(chan struct{}, 1), guardLocks: map[string]*sync.Mutex{}, guardEnds: map[string]bool{}, runLocks: map[string]*refMutex{}, removing: map[string]bool{}, launching: map[string]int{}, takeovers: map[string]*takeover{},
 		managedSettings: managedSettingsPaths(),
-		inquiryReads:    make(chan struct{}, maxInquiryReads)}
+		inquiryReads:    make(chan struct{}, maxInquiryReads), pruneKick: make(chan struct{}, 1), capsKick: make(chan struct{}, 1)}
 	a.mem, a.pinSources = newMemManager(a), a.pinInquirySources
 	return a
 }
@@ -458,6 +482,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err := a.loadLeases(ctx); err != nil {
 		return err
 	}
+	a.noteDreamLimit(ctx)
 	if err := a.reconcileRunner(ctx); err != nil {
 		a.log.Warn("initial runner reconcile", obs.Err(err))
 	}
@@ -600,6 +625,9 @@ func (a *Agent) capabilities(ctx context.Context) proto.Capabilities {
 			continue
 		}
 		c.Harnesses = append(c.Harnesses, h.Detect(ctx, bin))
+	}
+	if a.unmatched.Load() {
+		c.Warnings = []string{unmatchedWarning}
 	}
 	return c
 }

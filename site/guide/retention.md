@@ -47,6 +47,20 @@ It is sent only when the space has a finished worktree that the node has not ref
 Uploads that no item ever used are still collected after a day by the hourly attachment collection, whatever the
 retention period.
 
+## Scratch folders of ended runs
+
+Claude Code keeps a scratch folder for each session outside the instance's folder, in
+`<tmp>/claude-<uid>/<working folder>/<session>` (`<tmp>` is `CLAUDE_CODE_TMPDIR`, else `/tmp`), and it can grow to many
+gigabytes. The same pass removes a session's scratch folder once its run has ended for good, within about an hour and
+without waiting for `instance_retention`: nothing of SpaceMan's will resume the instance and its task is done or
+cancelled, or the run's worktree is gone. A run without a task and outside a worktree counts once it has ended longer ago
+than `instance_retention`. Only a session SpaceMan recorded at a launch is removed; other folders there, such as your own
+Claude Code sessions, stay. `instance_retention: 0` turns this off too, and it needs a central of the same release or later.
+
+The agent must see the folder: a `/tmp` private to another systemd unit (`PrivateTmp` with the separate runner host) is
+not visible to it. Set `CLAUDE_CODE_TMPDIR` to a folder in the data directory and pass it through
+(`harness.env_passthrough`) to have these folders removed and counted in [disk usage](/operators/disk-usage).
+
 ## Ended instances' folders on the node
 
 Each agent instance has a folder on its node with the harness's configuration, caches, saved attachments and local
@@ -84,12 +98,15 @@ A scheduled dream reads a limited number of files and bytes per run, newest firs
 for it. Such a folder keeps only what the dream may still read: the transcripts (`.jsonl` files under
 `claude/projects`, subagents' included), unchanged and in place. Everything else in it, such as plugins, caches,
 configuration and saved attachments, is deleted, under the same checks and limits as a whole folder. The folder itself
-goes once the dream has read the transcripts, or when the node's journal forgets the instance's runs
-(`journal_retention`). A launch that names such an instance gets its configuration written anew.
+goes once the dream has read the transcripts, once the unread ones are older than the node agent's
+`dream_unread_retention` (7 days by default and never less than two of the dream's intervals plus a day,
+[Dreams](./dreams#what-a-dream-sees)), or when the node's journal forgets the
+instance's runs (`journal_retention`). A launch that names such an instance gets its configuration written anew.
 
 Each pass writes one log line, `instance folders pruned`, with the number of folders deleted (`folders`) and reduced to
 their transcripts (`reduced`), the bytes deleted (`bytes`, of which `reduced_bytes` from reduced folders) and how many
-folders were kept for each reason. A reduced folder still counts as kept for `dream`.
+folders were kept for each reason. A reduced folder still counts as kept for `dream`. Reductions take at most half of a
+pass's folders, so full deletions don't wait behind them, and passes take turns at which space they start with.
 
 ## The daily pass
 

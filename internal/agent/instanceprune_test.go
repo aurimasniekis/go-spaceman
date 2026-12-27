@@ -39,7 +39,9 @@ type ipEnv struct {
 	space string // the space folder
 	log   *syncBuffer
 	// verdict answers one instance (nil: prune, with ipSession stored whole); asked counts the checks central got.
+	// A test whose agent asks on its own changes it with setVerdict.
 	verdict func(id string) *proto.InstanceVerdict
+	mu      sync.Mutex // guards verdict against the fake central's goroutine
 	silent  atomic.Bool
 	asked   atomic.Int64
 }
@@ -96,6 +98,12 @@ func newIPEnvWith(t *testing.T, minor int, o *InstancePruneOptions) *ipEnv {
 	return e
 }
 
+func (e *ipEnv) setVerdict(f func(id string) *proto.InstanceVerdict) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.verdict = f
+}
+
 func (e *ipEnv) answer(fc *rnCentral, env proto.Envelope) {
 	var req proto.InstancePruneCheck
 	if err := env.Decode(&req); err != nil {
@@ -105,7 +113,7 @@ func (e *ipEnv) answer(fc *rnCentral, env proto.Envelope) {
 	if err := req.Validate(); err != nil {
 		e.Errorf("invalid check: %v", err)
 	}
-	if req.RetentionNS != int64(day) || req.SpaceID != ipSpace {
+	if req.RetentionNS != int64(day) || req.SpaceID != ipSpace && req.SpaceID != ipOtherSpace {
 		e.Errorf("check %+v", req)
 	}
 	e.asked.Add(1)
@@ -115,8 +123,11 @@ func (e *ipEnv) answer(fc *rnCentral, env proto.Envelope) {
 	out := proto.InstancePruneVerdict{CheckID: req.CheckID, SpaceID: req.SpaceID}
 	for _, id := range req.Instances {
 		v := ipPrune(id)
-		if e.verdict != nil {
-			if v = e.verdict(id); v == nil {
+		e.mu.Lock()
+		verdict := e.verdict
+		e.mu.Unlock()
+		if verdict != nil {
+			if v = verdict(id); v == nil {
 				continue
 			}
 		}
@@ -533,8 +544,8 @@ func TestInstancePruneLiveProgramsUnknown(t *testing.T) {
 	}
 }
 
-// A live program of this agent that the journal ties to no instance keeps the folders of the space its label names, and
-// of every space when the label names none. Another agent's program, or one of another space, holds nothing back.
+// A live program of this agent that the journal ties to no instance keeps the folders of every space: its space label can
+// be changed while it lives, so nothing says which space it is in. Another agent's program holds nothing back.
 func TestInstancePruneUnmatchedProgram(t *testing.T) {
 	for _, c := range []struct {
 		name, space string
@@ -543,7 +554,7 @@ func TestInstancePruneUnmatchedProgram(t *testing.T) {
 		{"this space", ipSpace, true, true},
 		{"no space label", "", true, true},
 		{"unreadable space label", "nonsense", true, true},
-		{"another space", ipOtherSpace, true, false},
+		{"another space's label", ipOtherSpace, true, true},
 		{"another agent's", ipSpace, false, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {

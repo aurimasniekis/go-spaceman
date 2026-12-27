@@ -147,6 +147,13 @@ func (j *Journal) commandDone(ctx context.Context, id, state, reason string) {
 	})
 }
 
+// commandNote is what a command that succeeded said about it, or "".
+func (j *Journal) commandNote(ctx context.Context, id string) string {
+	var note string
+	_ = j.s.ReadDB().QueryRowContext(ctx, `SELECT reason FROM commands WHERE id = ? AND state = 'done'`, id).Scan(&note)
+	return note
+}
+
 // insertRun records a launch intent before the process is started (SM-NODE-009).
 func (j *Journal) insertRun(ctx context.Context, r runRow) error {
 	return j.s.W().TxNamed(ctx, "journal.insert_run", func(tx *store.Tx) error {
@@ -200,6 +207,14 @@ func (j *Journal) updateRun(ctx context.Context, r runRow) error {
 			token_hash = CASE WHEN ? THEN x'' ELSE token_hash END WHERE run_id = ?`,
 			r.TerminalID, r.CoreID, r.Identity, r.PID, r.Desired, r.State, exit, r.Reason, r.Error, r.SessionID, r.Status, r.StatusKind, r.Turn,
 			b2i(r.Adopted), tx.NowMicros(), b2i(ended(r.State)), r.RunID)
+		return err
+	})
+}
+
+// setRunScratch records where a run's scratch files are and its working folder, before its program is started.
+func (j *Journal) setRunScratch(ctx context.Context, runID, scratch, work string) error {
+	return j.s.W().TxNamed(ctx, "journal.run_scratch", func(tx *store.Tx) error {
+		_, err := tx.SQL.ExecContext(ctx, `UPDATE runs SET scratch_dir = ?, work_dir = ? WHERE run_id = ?`, scratch, work, runID)
 		return err
 	})
 }
