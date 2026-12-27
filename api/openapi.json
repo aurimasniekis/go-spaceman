@@ -5767,6 +5767,13 @@
             },
             "type": "object"
           },
+          "finished": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "object"
+          },
           "paths": {
             "additionalProperties": {
               "items": {

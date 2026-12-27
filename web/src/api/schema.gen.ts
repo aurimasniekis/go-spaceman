@@ -7890,6 +7890,9 @@ export interface components {
             entries?: {
                 [key: string]: components["schemas"]["EventwaitsSeen"];
             };
+            finished?: {
+                [key: string]: number;
+            };
             paths?: {
                 [key: string]: string[];
             };
