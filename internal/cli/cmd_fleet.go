@@ -200,7 +200,14 @@ func slotPlace(m map[string]any) string {
 	case m["hold_until"] != nil:
 		return "slot held until " + cell(m["hold_until"])
 	case m["waiting_since"] != nil:
-		return "waiting since " + cell(m["waiting_since"]) + ", " + cell(m["spaces_ahead"]) + " ahead"
+		place := "waiting since " + cell(m["waiting_since"]) + ", " + cell(m["spaces_ahead"]) + " ahead"
+		switch m["reserved_for_others"] {
+		case "all":
+			place += ", all slots reserved for others"
+		case "free":
+			place += ", free slots reserved for others"
+		}
+		return place
 	}
 	return "-"
 }

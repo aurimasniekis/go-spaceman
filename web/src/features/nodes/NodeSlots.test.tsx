@@ -42,6 +42,8 @@ describe('node worker slots', () => {
     expect(placeText({})).toBe('')
     expect(placeText({ waiting_since: '2026-12-27T14:05:00Z', spaces_ahead: 0 })).toMatch(/next in line$/)
     expect(placeText({ waiting_since: '2026-12-27T14:05:00Z', spaces_ahead: 1 })).toMatch(/1 space ahead$/)
+    expect(placeText({ waiting_since: '2026-12-27T14:05:00Z', spaces_ahead: 0, reserved_for_others: 'free' })).toMatch(/the free slots are reserved for other spaces$/)
+    expect(placeText({ waiting_since: '2026-12-27T14:05:00Z', spaces_ahead: 1, reserved_for_others: 'all' })).toMatch(/all slots are reserved for other spaces$/)
     expect(placeText({ waiting_since: '2026-12-27T14:05:00Z', hold_until: '2026-12-27T14:10:00Z' })).toMatch(/^Slot held until /)
   })
 
@@ -64,6 +66,16 @@ describe('node worker slots', () => {
     await waitFor(() => expect(put).toHaveBeenCalledWith('/nodes/{node_id}/slots/{space_id}', {
       params: { path: { node_id: 'nod_1', space_id: 'spc_a' }, header: { 'If-Match': '"7"' } }, body: { reserved_slots: 2 },
     }))
+  })
+
+  it('shows the stored number again after a refused save, and keeps the focus on the field', async () => {
+    vi.spyOn(api, 'PUT').mockResolvedValue({ error: { title: 'Invalid', status: 400 }, response: new Response(null, { status: 400 }) } as never)
+    show(slots({}), true)
+    const input = await screen.findByLabelText('Reserved slots for Alpha') as HTMLInputElement
+    fireEvent.change(input, { target: { value: '9' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save the reservation of Alpha' }))
+    await waitFor(() => expect(input.value).toBe('1'))
+    await waitFor(() => expect(document.activeElement).toBe(input))
   })
 
   it('warns when the whole capacity, or more, is reserved', async () => {

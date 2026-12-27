@@ -53,12 +53,16 @@ test('node worker slots: reserve, refuse above the capacity, and the space’s v
   await expect(slots.getByText('The whole capacity is reserved')).toBeVisible()
 
   for (const scheme of ['dark', 'light'] as const) {
-    await page.emulateMedia({ colorScheme: scheme })
+    // The app is dark unless told otherwise, whatever the system prefers.
+    await page.evaluate((t) => localStorage.setItem('mantine-color-scheme-value', t), scheme)
     for (const width of [390, 1280]) {
       await page.setViewportSize({ width, height: width < 768 ? 844 : 900 })
       await page.goto('/nodes')
       await page.getByRole('row', { name: 'Node slots-node' }).click()
+      await expect(page.locator('html')).toHaveAttribute('data-mantine-color-scheme', scheme)
       await expect(slots.getByRole('textbox', { name: 'Reserved slots for Harbor' })).toHaveValue('2')
+      // The whole table is in view, its last control included.
+      await expect(slots.getByRole('button', { name: 'Save the reservation of Harbor' })).toBeInViewport({ ratio: 1 })
       await check(page, `nodes drawer ${scheme} ${width}`)
       await page.goto(`/spaces/${sp.id}/limits`)
       await expect(page.getByText('0 in use by this space, 2 reserved for it.')).toBeVisible()

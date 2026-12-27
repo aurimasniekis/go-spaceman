@@ -1,6 +1,6 @@
 import { Alert, Button, Group, NumberInput, Select, Stack, Table, Text } from '@mantine/core'
 import { useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { api, ifMatch, unwrap, type Node, type NodeSlots as Slots, type NodeSlotSpace } from '@/api/client'
 import { keys, useNodeSlots, useSpaces } from '@/api/queries'
 import { AnchorLink } from '@/components/AnchorLink'
@@ -8,12 +8,15 @@ import { ErrorAlert } from '@/components/ErrorAlert'
 import { datetime } from '@/lib/format'
 import { notifyError, notifyOk } from '@/lib/notify'
 
-/** How a space's place for a worker slot reads: held, or waiting with the number of spaces before it. */
-export function placeText(s: { waiting_since?: string; spaces_ahead?: number; hold_until?: string }): string {
+/** How a space's place for a worker slot reads: held, or waiting with the number of spaces before it or the reservations in its way. */
+export function placeText(s: { waiting_since?: string; spaces_ahead?: number; hold_until?: string; reserved_for_others?: 'free' | 'all' }): string {
   if (s.hold_until) return `Slot held until ${datetime(s.hold_until)}`
   if (!s.waiting_since) return ''
   const ahead = s.spaces_ahead ?? 0
-  return `Waiting since ${datetime(s.waiting_since)}, ${ahead === 0 ? 'next in line' : `${ahead} ${ahead === 1 ? 'space' : 'spaces'} ahead`}`
+  const turn = s.reserved_for_others === 'all' ? 'all slots are reserved for other spaces'
+    : s.reserved_for_others === 'free' ? 'the free slots are reserved for other spaces'
+      : ahead === 0 ? 'next in line' : `${ahead} ${ahead === 1 ? 'space' : 'spaces'} ahead`
+  return `Waiting since ${datetime(s.waiting_since)}, ${turn}`
 }
 
 const valid = (v: number | string): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 256
@@ -56,29 +59,29 @@ export function NodeSlots({ node, admin }: { node: Node; admin: boolean }) {
         </Text>
         <Warnings s={s} />
         {s.spaces.length > 0 && (
-          <Table.ScrollContainer minWidth={420}>
-            <Table verticalSpacing={4}>
-              <Table.Thead>
-                <Table.Tr><Table.Th>Space</Table.Th><Table.Th>In use</Table.Th><Table.Th>Reserved</Table.Th><Table.Th>Place</Table.Th></Table.Tr>
-              </Table.Thead>
-              <Table.Tbody>
-                {s.spaces.map((r) => (
-                  <Table.Tr key={r.space_id}>
-                    <Table.Td><AnchorLink to="/spaces/$spaceId/limits" params={{ spaceId: r.space_id }} size="sm">{r.name}</AnchorLink></Table.Td>
-                    <Table.Td>{r.in_use}</Table.Td>
-                    <Table.Td>
-                      {admin
-                        // Keyed by the stored number, so a saved or refused change shows what is stored.
-                        ? <Reservation key={r.reserved_slots} row={r} busy={busy} save={(n) => reserve({ id: r.space_id, name: r.name }, n)} />
-                        : r.reserved_slots}
-                      {r.reserved_slots > 0 && !r.reservation_counts && <Text size="xs" c="dimmed">does not count: not an active space of this node</Text>}
-                    </Table.Td>
-                    <Table.Td><Text size="xs">{placeText(r) || '—'}</Text></Table.Td>
-                  </Table.Tr>
-                ))}
-              </Table.Tbody>
-            </Table>
-          </Table.ScrollContainer>
+          // The place is under the space's name: a column of its own would be out of sight on a phone.
+          <Table verticalSpacing={4} horizontalSpacing={6}>
+            <Table.Thead>
+              <Table.Tr><Table.Th>Space</Table.Th><Table.Th>In use</Table.Th><Table.Th>Reserved</Table.Th></Table.Tr>
+            </Table.Thead>
+            <Table.Tbody>
+              {s.spaces.map((r) => (
+                <Table.Tr key={r.space_id}>
+                  <Table.Td style={{ overflowWrap: 'anywhere' }}>
+                    <AnchorLink to="/spaces/$spaceId/limits" params={{ spaceId: r.space_id }} size="sm">{r.name}</AnchorLink>
+                    {placeText(r) && <Text size="xs">{placeText(r)}</Text>}
+                  </Table.Td>
+                  <Table.Td>{r.in_use}</Table.Td>
+                  <Table.Td>
+                    {admin
+                      ? <Reservation row={r} busy={busy} save={(n) => reserve({ id: r.space_id, name: r.name }, n)} />
+                      : r.reserved_slots}
+                    {r.reserved_slots > 0 && !r.reservation_counts && <Text size="xs" c="dimmed">does not count: not an active space of this node</Text>}
+                  </Table.Td>
+                </Table.Tr>
+              ))}
+            </Table.Tbody>
+          </Table>
         )}
         {admin && <AddReservation node={node.id} listed={s.spaces} busy={busy} save={reserve} />}
         <Text size="xs" c="dimmed">
@@ -105,10 +108,24 @@ function Warnings({ s }: { s: Slots }) {
 
 function Reservation({ row, busy, save }: { row: NodeSlotSpace; busy: boolean; save: (count: number) => Promise<boolean> }) {
   const [draft, setDraft] = useState<number | string>(row.reserved_slots)
+  const [stored, setStored] = useState(row.reserved_slots)
+  const input = useRef<HTMLInputElement>(null)
+  if (stored !== row.reserved_slots) {
+    setStored(row.reserved_slots)
+    setDraft(row.reserved_slots)
+  }
+  const submit = async (count: number) => {
+    const form = input.current?.form
+    // A refused number doesn't stay in the field: it shows what is stored.
+    if (!await save(count)) setDraft(row.reserved_slots)
+    // The button is disabled while saving, which drops the focus: take it back, unless it has moved elsewhere.
+    const at = document.activeElement
+    if (at === document.body || form?.contains(at)) input.current?.focus()
+  }
   return (
-    <form onSubmit={(e) => { e.preventDefault(); if (valid(draft)) void save(draft) }}>
+    <form onSubmit={(e) => { e.preventDefault(); if (valid(draft)) void submit(draft) }}>
       <Group gap={4} wrap="nowrap">
-        <NumberInput aria-label={`Reserved slots for ${row.name}`} w={70} size="xs" min={0} max={256} allowDecimal={false} value={draft} onChange={setDraft} />
+        <NumberInput ref={input} aria-label={`Reserved slots for ${row.name}`} w={70} size="xs" min={0} max={256} allowDecimal={false} value={draft} onChange={setDraft} />
         <Button type="submit" size="compact-xs" variant="default" disabled={busy || !valid(draft) || draft === row.reserved_slots}
           aria-label={`Save the reservation of ${row.name}`}>Save</Button>
       </Group>
