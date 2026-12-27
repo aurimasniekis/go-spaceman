@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"os/exec"
@@ -9,14 +10,39 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/aurimasniekis/go-spaceman/internal/agent"
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/catalog"
 	"github.com/aurimasniekis/go-spaceman/internal/dream"
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
 	hns "github.com/aurimasniekis/go-spaceman/internal/harness"
+	"github.com/aurimasniekis/go-spaceman/internal/store"
 )
+
+// dreamLimitAppliedAgo makes the node's journal, before the agent starts, say that the age limit of unread transcripts
+// was first applied that long ago and that the agent ran with it until now.
+func (e *fleetEnv) dreamLimitAppliedAgo(ago time.Duration) {
+	e.t.Helper()
+	ctx := context.Background()
+	j, err := agent.OpenJournal(ctx, filepath.Join(e.agentDir, "journal"), discard(), nil)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if err := j.Close(); err != nil {
+		e.t.Fatal(err)
+	}
+	d, err := sql.Open("sqlite", "file:"+filepath.Join(e.agentDir, "journal", store.DBFile))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	_, err = d.ExecContext(ctx, "INSERT INTO dream_limit (id, since, seen) VALUES (1, ?, ?)", time.Now().Add(-ago).UnixMicro(), time.Now().UnixMicro())
+	if cerr := d.Close(); err != nil || cerr != nil {
+		e.t.Fatal(err, cerr)
+	}
+}
 
 // SM-DREAM-001…004, ADR-0027 end to end: a dream reads the new part of other roles' transcripts (never its own), edits
 // role memory through an ordinary checkout and reports; only then are its memory changes checkpointed (and synced) and
@@ -28,6 +54,9 @@ func TestDreamConsolidates(t *testing.T) {
 	}
 	e := newFleetEnv(t)
 	e.enroll()
+	e.dreamAge = 7 * 24 * time.Hour
+	// The limit has been in force for a month: a transcript's age counts from no earlier than its first start.
+	e.dreamLimitAppliedAgo(30 * 24 * time.Hour)
 	e.startAgent()
 	ctx := context.Background()
 	admin := audit.Actor{Type: audit.ActorUser, ID: "usr_admin"}
@@ -189,8 +218,19 @@ func TestDreamConsolidates(t *testing.T) {
 	e.c.Dreams.Step(ctx)
 	eventually(t, "finished dream stopped", func() bool { o := e.run1(d2.RunID).Observed; return o == "exited" || o == "failed" })
 
-	// Evidence advanced: the next dream sees only what is new.
+	// Evidence advanced: the next dream sees only what is new. A transcript nobody read in time is skipped, and the dream's
+	// record says so.
+	old := filepath.Join(filepath.Dir(transcript), "old.jsonl")
+	write(old, `{"old":true}`+"\n", false)
+	at := time.Now().Add(-8 * 24 * time.Hour)
+	if err := os.Chtimes(old, at, at); err != nil {
+		t.Fatal(err)
+	}
 	d3, dir3 := startDream()
+	const skipped = "Skipped unread: 1 transcript(s) older than 7 day(s)."
+	if m, _ := os.ReadFile(filepath.Join(dir3, "DREAM.md")); !strings.Contains(string(m), skipped) {
+		t.Fatalf("skip not said: %s", m)
+	}
 	if m, _ := os.ReadFile(filepath.Join(dir3, "DREAM.md")); !strings.Contains(string(m), "Nothing new") {
 		t.Fatalf("old evidence offered again: %s", m)
 	}
@@ -198,6 +238,10 @@ func TestDreamConsolidates(t *testing.T) {
 	if r := e.bridgeCall(d3.RunID, tok3, "spaceman_dream_report", map[string]any{"summary": "Nothing to do.", "no_change": true}); !r.OK {
 		t.Fatalf("no-change report: %+v", r)
 	}
+	eventually(t, "the dream's record says what was skipped", func() bool {
+		runs, _ := e.c.Dreams.Runs(ctx, sp.ID, cfg.ID)
+		return len(runs) == 3 && runs[0].State == "succeeded" && runs[0].Detail == skipped
+	})
 	eventually(t, "no-change dream succeeded", func() bool {
 		runs, _ := e.c.Dreams.Runs(ctx, sp.ID, cfg.ID)
 		return len(runs) == 3 && runs[0].State == "succeeded" && runs[0].NoChange

@@ -47,6 +47,8 @@ type fleetEnv struct {
 	agentFn  context.CancelFunc
 	agentJ   *agent.Journal
 	agentDir string
+	// dreamAge is the agent's dream_unread_retention.
+	dreamAge time.Duration
 	cred     string
 	done     chan struct{}
 	// bridge is the agent's MCP bridge socket (short path: unix socket limit).
@@ -227,7 +229,8 @@ func (e *fleetEnv) startAgent() {
 	}
 	a := agent.New(j, agent.Options{DataDir: e.agentDir, CentralURL: e.srv.URL, Credential: e.cred, Runner: e.run,
 		RunnerInfo: proto.RunnerInfo{Kind: "fake", CoreID: "fakecore", Mode: "external"}, HarnessBinaries: map[string]string{hns.KindClaude: cmp.Or(e.claude, "/usr/bin/true"), hns.KindCodex: "/usr/bin/true"},
-		AgentBinary: "/usr/bin/true", BridgeSocket: e.bridge, ReconnectMax: 200 * time.Millisecond, MemoryStatusInterval: 200 * time.Millisecond, Capacity: 4, Log: log})
+		DreamUnreadRetention: e.dreamAge,
+		AgentBinary:          "/usr/bin/true", BridgeSocket: e.bridge, ReconnectMax: 200 * time.Millisecond, MemoryStatusInterval: 200 * time.Millisecond, Capacity: 4, Log: log})
 	e.agent, e.agentFn, e.agentJ, e.done = a, cancel, j, make(chan struct{})
 	go func() { _ = a.Run(ctx); close(e.done) }()
 }

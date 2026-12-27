@@ -131,6 +131,90 @@ func TestLiveProgramOfAnEndedRunIsStopped(t *testing.T) {
 	}
 }
 
+// A live program's run is read from the command it was started with: one whose run label was changed is still stopped
+// when its run ended, and left alone while its run is live.
+func TestOrphanStopGoesByTheCommandNotTheLabel(t *testing.T) {
+	ctx := context.Background()
+	a, f := ccAgent(t, t.TempDir(), nil, nil)
+	if err := a.j.insertRun(ctx, runRow{RunID: "run_ended", SpaceID: ccSpace, Generation: 1, TerminalName: RunName("run_ended")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.j.updateRun(ctx, runRow{RunID: "run_ended", Desired: "running", State: proto.RunExited}); err != nil {
+		t.Fatal(err)
+	}
+	ccLaunch(a, "run_known")
+	relabelled := func(run, label string) *runner.Process {
+		p, err := f.Start(ctx, runner.Spec{Name: "r-" + run, Argv: a.wrap(a.o.AgentBinary, a.runDir(run), harness.Launch{Argv: []string{"claude"}}),
+			Labels: map[string]string{"spaceman.managed": "1", "spaceman.run": label}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	stale := relabelled("run_ended", "run_known")
+	live := getRun(t, a, "run_known")
+	other := relabelled("run_known", "run_nobody")
+	procs, err := f.List(ctx, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, err := a.j.runs(ctx, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.stopOrphans(ctx, procs, active)
+	waitFor(t, "the ended run's program stopped", func() bool { return !terminalLive(t, f, stale.ID) })
+	if !terminalLive(t, f, other.ID) || !terminalLive(t, f, live.TerminalID) {
+		t.Fatal("stopped a live run's program")
+	}
+}
+
+// A live run whose program's run label was changed is still found by its command, not marked lost.
+func TestReconcileGoesByTheCommandNotTheLabel(t *testing.T) {
+	ctx := context.Background()
+	a, f := ccAgent(t, t.TempDir(), nil, nil)
+	if err := a.j.insertRun(ctx, runRow{RunID: "run_kept", SpaceID: ccSpace, Generation: 1, TerminalName: RunName("run_kept")}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := f.Start(ctx, runner.Spec{Name: RunName("run_kept"), Argv: a.wrap(a.o.AgentBinary, a.runDir("run_kept"), harness.Launch{Argv: []string{"claude"}}),
+		Labels: map[string]string{"spaceman.managed": "1", "spaceman.run": "run_nobody"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.j.updateRun(ctx, runRow{RunID: "run_kept", Desired: "running", State: proto.RunRunning, TerminalID: p.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.reconcileRunner(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r := getRun(t, a, "run_kept"); r.State != proto.RunRunning || !terminalLive(t, f, p.ID) {
+		t.Fatalf("run %+v", r)
+	}
+}
+
+// The reconcile's second look, for a run the first listing did not show, goes by the command too: a program that only
+// carries the run's label is not taken for it.
+func TestReconcileSecondLookGoesByTheCommandNotTheLabel(t *testing.T) {
+	ctx := context.Background()
+	a, f := ccAgent(t, t.TempDir(), nil, nil)
+	if err := a.j.insertRun(ctx, runRow{RunID: "run_gone", SpaceID: ccSpace, Generation: 1, TerminalName: RunName("run_gone")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.j.updateRun(ctx, runRow{RunID: "run_gone", Desired: "running", State: proto.RunRunning, TerminalID: "term_gone"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Start(ctx, runner.Spec{Name: RunName("run_other"), Argv: a.wrap(a.o.AgentBinary, a.runDir("run_other"), harness.Launch{Argv: []string{"claude"}}),
+		Labels: map[string]string{"spaceman.managed": "1", "spaceman.run": "run_gone"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.reconcileRunner(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r := getRun(t, a, "run_gone"); r.State != proto.RunLost || r.TerminalID != "term_gone" {
+		t.Fatalf("run %+v", r)
+	}
+}
+
 // slowKill is a runner whose kills, while on is set, are accepted but don't end the program.
 type slowKill struct {
 	*runnertest.Fake

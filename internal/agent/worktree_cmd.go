@@ -44,6 +44,9 @@ func (a *Agent) worktreeRemoveReport(ctx context.Context, c proto.Command, space
 	out, err := a.removeWorktree(ctx, c.SpaceID, space, p.Repository, p.Name, p.MergedPulls)
 	rep.Path, rep.Branch, rep.Head = out.Path, out.Branch, out.Head
 	describeRemoval(&rep, out.Allowed, err)
+	if err == nil {
+		a.kickPrune()
+	}
 	rep.CheckedAt = a.now().UTC().Truncate(time.Second)
 	return rep
 }

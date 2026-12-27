@@ -19,6 +19,10 @@ import (
 // MinorInstancePrune is the first minor version that carries instance.prune_check and instance.prune_verdict.
 const MinorInstancePrune = 21
 
+// MinorScratchPrune is the first minor version whose instance.prune_check may ask about the runs' scratch folders
+// (InstancePruneCheck.Scratch). Below it the node never asks, so it removes none.
+const MinorScratchPrune = 23
+
 const (
 	// TypeInstancePruneCheck asks which of a space's instance folders may be deleted (node → central, minor ≥ 21).
 	TypeInstancePruneCheck = "instance.prune_check"
@@ -65,6 +69,9 @@ type InstancePruneCheck struct {
 	Instances []string `json:"instances"`
 	// RetentionNS is how long ago (in nanoseconds, by central's clock) an instance's last run must have ended.
 	RetentionNS int64 `json:"retention_ns"`
+	// Scratch asks whether the instances' conversations have ended for good, so the node may remove their scratch folders
+	// (minor >= MinorScratchPrune). The verdict then carries no transcripts or dreams.
+	Scratch bool `json:"scratch,omitempty"`
 }
 
 // Validate checks the identifiers and bounds.
@@ -101,6 +108,13 @@ type InstanceVerdict struct {
 	Reason      string             `json:"reason,omitempty"`
 	Transcripts []StoredTranscript `json:"transcripts,omitempty"`
 	Dreams      []string           `json:"dreams,omitempty"`
+	// DreamIntervalHours is the longest interval of those dreams: the node skips no transcript of the folder sooner than
+	// that plus a day, however short its own limit. 0 from a central that does not say.
+	DreamIntervalHours int64 `json:"dream_interval_hours,omitempty"`
+	// Final answers a scratch check: with Prune true, nothing of SpaceMan's resumes the instance, and Final says that its
+	// work is over too (its task is done or cancelled, or its last run ended longer ago than the retention). Without it the
+	// node removes a run's scratch folder only when the run's worktree is gone.
+	Final bool `json:"final,omitempty"`
 }
 
 // InstancePruneVerdict answers an InstancePruneCheck. An instance it does not name is kept.
