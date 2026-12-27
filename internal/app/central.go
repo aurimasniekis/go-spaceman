@@ -79,6 +79,7 @@ import (
 	tgtopics "github.com/aurimasniekis/go-spaceman/internal/telegram/topics"
 	"github.com/aurimasniekis/go-spaceman/internal/telegram/updates"
 	"github.com/aurimasniekis/go-spaceman/internal/usage"
+	"github.com/aurimasniekis/go-spaceman/internal/webhooks"
 	"github.com/aurimasniekis/go-spaceman/internal/worktrees"
 	"github.com/aurimasniekis/go-spaceman/internal/xspace"
 )
@@ -176,6 +177,8 @@ type Central struct {
 	Retention *retention.Service
 	// Exports writes space export archives (ADR-0045).
 	Exports *spaceexport.Service
+	// Webhooks is the public endpoint of webhook sources (ADR-0129). Without a source every request is a 404.
+	Webhooks *webhooks.Handler
 	// TelegramUpdates is the Telegram bot's inbound side (ADR-0083): the webhook route, the shared queue and the
 	// dispatcher. Its webhook answers 404 until a bot is configured (TG-3b sets it).
 	TelegramUpdates *updates.Service
@@ -272,7 +275,8 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 	if rs := c.Restored; rs != nil {
 		log.Warn("restored from a backup: every space is paused and execution authority was renewed; resume spaces explicitly",
 			slog.String("backup.id", rs.BackupID), slog.Int("spaces_paused", len(rs.PausedSpaces)), slog.Int64("runs_unknown", rs.RunsUnknown),
-			slog.Int64("subscriptions_reset", rs.SubscriptionsReset), slog.Int64("approvals_revoked", rs.ApprovalsRevoked))
+			slog.Int64("subscriptions_reset", rs.SubscriptionsReset), slog.Int64("webhook_sources_disabled", rs.WebhookSourcesDisabled),
+			slog.Int64("approvals_revoked", rs.ApprovalsRevoked))
 	}
 	c.Auth = auth.New(st, c.Keyring, c.Audit, c.Bus, c.Authz, auth.Options{
 		PasswordMinBytes: cfg.Auth.PasswordMinLength, SessionIdle: cfg.Auth.SessionIdle.D(), SessionAbsolute: cfg.Auth.SessionAbsolute.D(),
@@ -339,6 +343,9 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 			return c.Catalog.AddStarterRoles(ctx, actor, spaceID)
 		},
 		// The notifier is created below; these hooks only run once the server serves.
+		BeforeSpacePurge: func(ctx context.Context, actor audit.Actor, spaceID string) error {
+			return c.Events.DrainSpaceWebhooks(ctx, actor, spaceID)
+		},
 		OnSpacePurged: func(ctx context.Context, runIDs []string) {
 			if c.Usage != nil {
 				c.Usage.PurgeTranscripts(ctx, runIDs)
@@ -531,7 +538,7 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 		return env, err
 	}
 	c.Attachments = attachments.New(st, attachments.NewStore(c.Artifacts, filepath.Join(artifactDir, "tmp")), c.Audit, attachments.Options{MaxBytes: cfg.HTTP.MaxUploadBytes,
-		QuotaBytes: cfg.Artifacts.SpaceQuotaBytes, Clock: o.Clock, QuotaFor: func(ctx context.Context, q *db.Queries, spaceID string) int64 {
+		QuotaBytes: cfg.Artifacts.SpaceQuotaBytes, Clock: o.Clock, Log: obs.Component(log, "attachments"), QuotaFor: func(ctx context.Context, q *db.Queries, spaceID string) int64 {
 			return c.Limits.Value(ctx, q, spaceID, limits.StorageQuota)
 		}})
 	c.Inbox = inbox.New(st, c.Audit, c.Changes, c.Attachments)
@@ -708,7 +715,7 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 	c.Fleet.Hub().Tools = c.Watchdog.Tools(c.Limits.ToolCalls(c.Tools.Dispatch))
 	c.Fleet.Hub().Stage = c.Tools.Stage // the bytes of agent uploads (ADR-0109)
 	c.HarborPilotWaits = harborpilot.NewGatewayWaits(c.HarborPilotBudgets, c.Fleet, wakeDeadlines)
-	evOpts := events.Options{Clock: o.Clock, Metrics: m, Waits: c.EventWaits, Log: obs.Component(log, "events"), OnAccepted: c.gatewayQuotaKick, RateFor: func(ctx context.Context, spaceID string) int64 {
+	evOpts := events.Options{Clock: o.Clock, WebhookBaseURL: cfg.WebhookBaseURL(), WebhookPublicBaseURL: cfg.Webhooks.PublicBaseURL, Metrics: m, Waits: c.EventWaits, Log: obs.Component(log, "events"), OnAccepted: c.gatewayQuotaKick, RateFor: func(ctx context.Context, spaceID string) int64 {
 		return c.Limits.Value(ctx, nil, spaceID, limits.IngestPerMinute)
 	}, DepthFor: func(ctx context.Context, spaceID string) int64 {
 		return c.Limits.Value(ctx, nil, spaceID, limits.EventDepth) // bounded automation across installations (SM-EVT-016)
@@ -717,6 +724,7 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 		evOpts.Origin = ob.Source // never re-ingest our own events (SM-EVT-016)
 	}
 	c.Events = events.New(st, c.Keyring, c.Audit, c.Changes, c.Inbox, c.Attachments, evOpts)
+	c.Webhooks = webhooks.New(c.Events, webhooks.Options{TrustedProxies: c.trustedProxies(), Clock: o.Clock, Metrics: m, Log: obs.Component(log, "webhooks")})
 	if err := c.Catalog.SeedBuiltins(ctx); err != nil {
 		_ = st.Close()
 		return nil, fmt.Errorf("seed skills: %w", err)
@@ -850,7 +858,7 @@ func (c *Central) APIDeps() *api.Deps {
 		StreamRevalidate: c.Cfg.Auth.StreamRevalidate.D(), StreamHeartbeat: c.Cfg.HTTP.StreamHeartbeat.D(), ExtraRules: rules(),
 		CatchUps: make(chan struct{}, max(1, c.Cfg.HTTP.CatchUpConcurrency)), CatchUpWait: c.Cfg.HTTP.CatchUpWait.D(),
 		Extra: []func(huma.API, *api.Deps){api.RegisterFleet(c.Fleet), api.RegisterRelocations(c.Fleet), api.RegisterRecordings(c.Fleet), api.RegisterAttachments(c.Attachments),
-			api.RegisterInbox(c.Inbox), api.RegisterEvents(c.Events),
+			api.RegisterInbox(c.Inbox), api.RegisterEvents(c.Events), api.RegisterWebhooks(c.Events, c.Webhooks),
 			api.RegisterQueue(c.Queue, c.Inbox), api.RegisterWatchdog(c.Watchdog), api.RegisterHuman(c.Human), api.RegisterAccounts(c.Accounts), api.RegisterMessages(c.Messages), api.RegisterCatalog(c.Catalog, c.Store), api.RegisterGateway(c.Gateway), api.RegisterApprovals(c.Approvals), api.RegisterMemory(c.Memory), api.RegisterKB(c.KB), api.RegisterDreams(c.Dreams), api.RegisterUsage(c.Usage), api.RegisterDiskUsage(c.DiskUsage, c.Fleet), api.RegisterOIDC(c.OIDC), api.RegisterOutbox(c.Outbox), api.RegisterBackups(c.Backups), api.RegisterLimits(c.Limits, c.Schedules), api.RegisterEventWaits(c.EventWaits), api.RegisterXSpace(c.XSpace), api.RegisterRepositories(c.Repos), api.RegisterGitKeys(c.GitKeys), api.RegisterHarborPilot(c.HarborPilot, c.HarborPilotBudgets), api.RegisterRetention(c.Retention, c.Exports), api.RegisterAttention(c.attentionSources()), api.RegisterSystemStatus(c.systemSources()), api.RegisterTelegramBot(c.TelegramBot), api.RegisterTelegramSettings(c.TelegramSettings), api.RegisterTelegramLink(c.TelegramLink), api.RegisterTelegramLinkPrefs(c.TelegramLink), api.RegisterTelegramMiniApp(c.TelegramMiniApp), api.RegisterTelegramDownloads(c.TelegramDownloads, c.Attachments, c.miniAppOrigin)},
 		Raw: rawRoutes(c.Fleet, c.Attachments, c.Usage, c.Exports),
 		Telegram: &api.TelegramPolicy{Ops: telegram.Ops, Watch: telegram.Watch, Sessions: c.TelegramMiniApp, MiniAppOrigin: c.miniAppOrigin,
@@ -954,7 +962,7 @@ func (c *Central) Handler(d *api.Deps) http.Handler {
 		proto.ConnectPath)
 }
 
-// mainHandler serves the main host: the API, the node protocol, the Telegram webhook and the web UI.
+// mainHandler serves the main host: the API, the node protocol, the webhooks and the web UI.
 func (c *Central) mainHandler(d *api.Deps) http.Handler {
 	mux := http.NewServeMux()
 	apiH := d.Handler()
@@ -972,7 +980,16 @@ func (c *Central) mainHandler(d *api.Deps) http.Handler {
 		})
 	}
 	mux.Handle("/", ui)
-	return mux
+	// The webhook sources' endpoint (ADR-0129, SM-EVT-023) does its own checks, outside the API handler and its middleware.
+	// It is reachable without the sign-in in front of central. It comes before the mux, which would answer an unclean path
+	// with a redirect. Main host only.
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if webhooks.IsPath(r.URL.Path) {
+			c.Webhooks.ServeHTTP(w, r)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 // ManagementHandler serves /healthz, /readyz and /metrics (SM-OBS-002). Bind it to a private address.
@@ -1085,6 +1102,8 @@ func (c *Central) Serve(ctx context.Context) error {
 	go c.Supervisor.FlushDeferred(ctx)
 	go c.Supervisor.ArmIdleTimers(ctx)
 	go events.NewManager(c.Events, c.Log).Run(ctx)
+	// Refused webhook requests are summed up in the audit log (ADR-0129).
+	go c.auditWebhookRefusals(ctx)
 	c.Outbox.RefreshMetrics(ctx)
 	if ob := c.Cfg.Events.Outbound; ob.Enabled {
 		// Publication is separate from inbound subscriptions (SM-OBS-005) and never runs inside a transaction.
@@ -1127,6 +1146,9 @@ func (c *Central) housekeeping(ctx context.Context) {
 		if _, err := c.Events.PurgeDeliveries(ctx); err != nil && ctx.Err() == nil {
 			c.Log.Warn("purge event deliveries", obs.Err(err))
 		}
+		if _, err := c.Events.CleanWebhooks(ctx); err != nil && ctx.Err() == nil {
+			c.Log.Warn("clean up webhook events", obs.Err(err))
+		}
 		if _, err := c.Outbox.Purge(ctx); err != nil && ctx.Err() == nil {
 			c.Log.Warn("purge published events", obs.Err(err))
 		}
@@ -1150,7 +1172,7 @@ func (c *Central) housekeeping(ctx context.Context) {
 // SpecDeps returns API dependencies for OpenAPI generation only: every operation group is registered, nothing runs.
 func SpecDeps() *api.Deps {
 	return &api.Deps{ExtraRules: rules(), Extra: []func(huma.API, *api.Deps){api.RegisterFleet(nil), api.RegisterRelocations(nil), api.RegisterRecordings(nil),
-		api.RegisterAttachments(nil), api.RegisterInbox(nil), api.RegisterEvents(nil), api.RegisterQueue(nil, nil), api.RegisterWatchdog(nil),
+		api.RegisterAttachments(nil), api.RegisterInbox(nil), api.RegisterEvents(nil), api.RegisterWebhooks(nil, nil), api.RegisterQueue(nil, nil), api.RegisterWatchdog(nil),
 		api.RegisterHuman(nil), api.RegisterAccounts(nil), api.RegisterMessages(nil), api.RegisterCatalog(nil, nil), api.RegisterGateway(nil), api.RegisterApprovals(nil), api.RegisterMemory(nil), api.RegisterKB(nil), api.RegisterDreams(nil), api.RegisterUsage(nil), api.RegisterDiskUsage(nil, nil), api.RegisterOIDC(nil), api.RegisterOutbox(nil), api.RegisterBackups(nil), api.RegisterLimits(nil, nil), api.RegisterEventWaits(nil), api.RegisterXSpace(nil), api.RegisterRepositories(nil), api.RegisterGitKeys(nil), api.RegisterHarborPilot(nil, nil), api.RegisterRetention(nil, nil), api.RegisterAttention(nil), api.RegisterSystemStatus(nil), api.RegisterTelegramBot(nil), api.RegisterTelegramSettings(nil), api.RegisterTelegramLink(nil), api.RegisterTelegramLinkPrefs(nil), api.RegisterTelegramMiniApp(nil), api.RegisterTelegramDownloads(nil, nil, nil)},
 		Raw: rawRoutes(nil, nil, nil, nil)}
 }
@@ -1164,7 +1186,7 @@ func rawRoutes(f *fleet.Service, att *attachments.Service, us *usage.Service, ex
 // rules merges the authorization rules of every feature's operations.
 func rules() map[string]api.Rule {
 	out := map[string]api.Rule{}
-	for _, m := range []map[string]api.Rule{api.FleetRules, api.RelocationRules, api.RecordingRules, api.AttachmentRules, api.InboxRules, api.EventRules, api.QueueRules, api.WatchdogRules, api.HumanRules, api.HumanTypePermissionRules, api.AccountRules, api.MessageRules, api.CatalogRules, api.GatewayRules, api.ApprovalRules, api.MemoryRules, api.KBRules, api.DreamRules, api.UsageRules, api.DiskUsageRules, api.OIDCRules, api.OutboxRules, api.BackupRules, api.LimitRules, api.EventWaitRules, api.XSpaceRules, api.RepositoryRules, api.GitKeyRules, api.HarborPilotRules, api.RetentionRules, api.AttentionRules, api.SystemStatusRules, api.TelegramBotRules, api.TelegramSettingsRules, api.TelegramLinkRules, api.TelegramLinkPrefsRules, api.TelegramMiniAppRules, api.TelegramDownloadRules} {
+	for _, m := range []map[string]api.Rule{api.FleetRules, api.RelocationRules, api.RecordingRules, api.AttachmentRules, api.InboxRules, api.EventRules, api.WebhookRules, api.QueueRules, api.WatchdogRules, api.HumanRules, api.HumanTypePermissionRules, api.AccountRules, api.MessageRules, api.CatalogRules, api.GatewayRules, api.ApprovalRules, api.MemoryRules, api.KBRules, api.DreamRules, api.UsageRules, api.DiskUsageRules, api.OIDCRules, api.OutboxRules, api.BackupRules, api.LimitRules, api.EventWaitRules, api.XSpaceRules, api.RepositoryRules, api.GitKeyRules, api.HarborPilotRules, api.RetentionRules, api.AttentionRules, api.SystemStatusRules, api.TelegramBotRules, api.TelegramSettingsRules, api.TelegramLinkRules, api.TelegramLinkPrefsRules, api.TelegramMiniAppRules, api.TelegramDownloadRules} {
 		for k, v := range m {
 			out[k] = v
 		}

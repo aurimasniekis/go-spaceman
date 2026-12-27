@@ -102,6 +102,25 @@ every 30 seconds. Durable pending counts take one consumer-info request per subs
 cannot be reached is left out of the sum. Rate-limited events are counted with origin `live`, because they are
 refused before the delivery history is read.
 
+### Webhook sources
+
+These cover the endpoint for GitLab webhooks, `POST /webhooks/gitlab/<hook id>` (ADR-0129). Sources are made with `spaceman event webhook create`. No label names a source, a space, a project or an address.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `spaceman_webhook_requests_total` | counter | `result` | Requests by result. Answered 200: `stored`, `repeat` (a message stored before), `unsupported` (an event type SpaceMan does not handle), `no_project`. Refused before the request was verified: `unknown` (no such hook id), `inactive` (the source is disabled or its space archived), `bad_method`, `bad_type` (not JSON), `bad_address` (outside the allowed addresses), `bad_headers`, `bad_message_id`, `bad_timestamp` (more than 5 minutes off), `bad_credentials` (a wrong signature or token), `too_large` (over 4 MiB), `bad_read` (the body did not arrive in time). Refused although verified: `bad_body` (not a GitLab event), `rate_limited` (over 3,000 a minute for one source), `busy` (no place to read or process the body in time), `store_full` (the waiting events of all sources reached 1 GiB) and `error` (a storage or other internal failure). |
+| `spaceman_webhook_deliveries_total` | counter | `outcome` | Stored events handled for a subscription: `delivered` (an item, a duplicate or filtered out), `quarantined`, `dropped` (the space may not see it any more) or `retried` (failed, tried again later). |
+| `spaceman_webhook_events_expired_total` | counter | `reason` | **Events lost before delivery**: `waited_too_long` (7 days), `subscription_budget`, `space_budget`, `source_budget` or `quarantine_limit` (an open quarantine entry dropped over a limit). Alert on any increase. |
+| `spaceman_webhook_events_waiting` | gauge | | Events waiting to be delivered, counted once per subscription. |
+| `spaceman_webhook_oldest_waiting_seconds` | gauge | | Age of the oldest waiting event (0: none). |
+| `spaceman_webhook_stored_bytes` | gauge | | Stored event bodies; at 1 GiB the endpoint answers 503. |
+| `spaceman_webhook_silent_sources` | gauge | | Enabled sources that had an event once but none for 7 days. |
+| `spaceman_webhook_cleanup_total` | counter | `kind` | What housekeeping deleted: `bodies`, `rows` (older than 30 days), `rows_over_limit` (over 100,000 per source), `quarantine` or `secrets` (whose rotation overlap ended). |
+| `spaceman_webhook_total_repairs_total` | counter | `total` | Running totals of the intake found wrong and repaired: `backlog` or `stored_bytes`. It should stay 0; report it otherwise. |
+
+The gauges are refreshed after every round of the ingestion manager. To notice a source that fails, watch
+`spaceman_webhook_requests_total` for refusals such as `bad_credentials` without any `stored`.
+
 ### Telegram updates
 
 These cover the Telegram bot's inbound side (ADR-0083): the webhook route `POST /telegram/webhook/<hook id>` and the

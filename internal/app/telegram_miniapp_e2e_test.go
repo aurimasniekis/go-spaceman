@@ -265,6 +265,8 @@ func TestMiniAppHostSeparation(t *testing.T) {
 		{"GET", "/favicon.ico", "", nil, 404},
 		{"GET", "/agent/connect", "", nil, 404},
 		{"POST", "/telegram/webhook/abc", "{}", nil, 404},
+		{"POST", "/webhooks/gitlab/abc", "{}", nil, 404},
+		{"POST", "/webhooks/gitlab", "{}", nil, 404},
 		{"POST", api.Prefix + "/auth/login", `{"email":"mini@example.com","password":"correct horse battery staple"}`, nil, 404},
 		{"GET", api.Prefix + "/auth/me", "", []string{"Cookie", cookie}, 404},
 		{"GET", api.Prefix + "/auth/oidc/x/start", "", nil, 404},

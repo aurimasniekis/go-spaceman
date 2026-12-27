@@ -68,6 +68,7 @@ const (
 	rPolicy          = "changes who is asked and how for human actions"
 	rRecording       = "reads terminal recordings, which may contain anything a run printed"
 	rRenameAdmin     = "retries or gives up a role rename's memory move on the node (admins only): a close lifts the launch holds and leaves the node's old folder orphaned"
+	rWebhook         = "webhook sources are managed and watched by people: an agent never opens an endpoint, handles its secret or grants a space access"
 	rSelf            = "SpaceMan MCP servers hand an administrator's authority to agents: managed by people only"
 	// rSpaceRole: a space role decides what a launch by role runs (its template's kind, profile, permission mode and
 	// settings), so saving one can make a role diagnostic or widen its runs' access without any later launch saying so.
@@ -478,6 +479,22 @@ var Table = map[string]Entry{
 	// fall back to.
 	"list-event-fleet-scope-grants":  {Read, rRead},
 	"get-event-fleet-scope-grant":    {Read, rRead},
+	"list-webhook-sources":           {Excluded, rWebhook},
+	"get-webhook-source":             {Excluded, rWebhook},
+	"create-webhook-source":          {Excluded, rWebhook},
+	"update-webhook-source":          {Excluded, rWebhook},
+	"delete-webhook-source":          {Excluded, rWebhook},
+	"rotate-webhook-secret":          {Excluded, rWebhook},
+	"change-webhook-auth-mode":       {Excluded, rWebhook},
+	"drop-previous-webhook-secret":   {Excluded, rWebhook},
+	"list-webhook-deliveries":        {Excluded, rWebhook},
+	"get-webhook-source-requests":    {Excluded, rWebhook},
+	"list-webhook-grants":            {Excluded, rWebhook},
+	"add-webhook-grant":              {Excluded, rWebhook},
+	"delete-webhook-grant":           {Excluded, rWebhook},
+	"list-space-webhook-sources":     {Excluded, rWebhook},
+	"get-space-webhook-source":       {Excluded, rWebhook},
+	"list-space-webhook-deliveries":  {Excluded, rWebhook},
 	"put-event-fleet-scope-grant":    {Excluded, "widens which spaces' run dialog events a space ingests: an installation administrator's decision, never an agent's"},
 	"delete-event-fleet-scope-grant": {Excluded, "fleet-scope grants are given and revoked by installation administrators only"},
 

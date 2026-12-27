@@ -1,0 +1,77 @@
+{
+  "object_kind": "note",
+  "event_type": "note",
+  "user": {
+    "id": 11,
+    "name": "Alice Example",
+    "username": "alice",
+    "avatar_url": "https://gitlab.example.com/uploads/a.png",
+    "email": "alice@example.com"
+  },
+  "project_id": 7,
+  "project": {
+    "id": 7,
+    "name": "Widgets",
+    "description": "Invented project",
+    "web_url": "https://gitlab.example.com/acme/tools/widgets",
+    "avatar_url": "https://gitlab.example.com/uploads/p.png",
+    "git_ssh_url": "git@gitlab.example.com:acme/tools/widgets.git",
+    "namespace": "Tools",
+    "path_with_namespace": "acme/tools/widgets",
+    "default_branch": "main"
+  },
+  "object_attributes": {
+    "id": 1244,
+    "internal": false,
+    "note": "Please add a test.",
+    "noteable_type": "MergeRequest",
+    "action": "create",
+    "url": "https://gitlab.example.com/acme/tools/widgets/-/merge_requests/16#note_1244"
+  },
+  "merge_request": {
+    "id": 93,
+    "iid": 16,
+    "title": "Oil the widget",
+    "description": "Stops the squeak.",
+    "state": "opened",
+    "draft": false,
+    "source_branch": "oil",
+    "target_branch": "main",
+    "source_project_id": 7,
+    "target_project_id": 7,
+    "url": "https://gitlab.example.com/acme/tools/widgets/-/merge_requests/16",
+    "last_commit": {
+      "id": "2222222222222222222222222222222222222222",
+      "title": "Add a widget",
+      "message": "Add a widget\n",
+      "timestamp": "2026-01-02T03:04:05Z",
+      "url": "https://gitlab.example.com/acme/tools/widgets/-/commit/2222222222222222222222222222222222222222",
+      "author": {
+        "name": "Bob Example",
+        "email": "bob@example.com"
+      }
+    },
+    "source": {
+      "id": 7,
+      "name": "Widgets",
+      "description": "Invented project",
+      "web_url": "https://gitlab.example.com/acme/tools/widgets",
+      "avatar_url": "https://gitlab.example.com/uploads/p.png",
+      "git_ssh_url": "git@gitlab.example.com:acme/tools/widgets.git",
+      "namespace": "Tools",
+      "path_with_namespace": "acme/tools/widgets",
+      "default_branch": "main"
+    },
+    "target": {
+      "id": 7,
+      "name": "Widgets",
+      "description": "Invented project",
+      "web_url": "https://gitlab.example.com/acme/tools/widgets",
+      "avatar_url": "https://gitlab.example.com/uploads/p.png",
+      "git_ssh_url": "git@gitlab.example.com:acme/tools/widgets.git",
+      "namespace": "Tools",
+      "path_with_namespace": "acme/tools/widgets",
+      "default_branch": "main"
+    }
+  }
+}

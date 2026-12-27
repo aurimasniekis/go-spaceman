@@ -610,3 +610,24 @@ Administrative API for SpaceMan. Browser sessions use a session cookie and send 
 | `GET` | `/spaces/{space_id}/usage/series` | `get-space-usage-series` | A space's usage over time |
 | `GET` | `/usage/series` | `get-usage-series` | Usage over time across the spaces you can read |
 
+### webhook-sources
+
+| Method | Path | Operation | Summary |
+|---|---|---|---|
+| `GET` | `/spaces/{space_id}/webhook-sources` | `list-space-webhook-sources` | The webhook sources a space may use |
+| `GET` | `/spaces/{space_id}/webhook-sources/{source_id}` | `get-space-webhook-source` | A webhook source a space may use |
+| `GET` | `/spaces/{space_id}/webhook-sources/{source_id}/deliveries` | `list-space-webhook-deliveries` | Recent events of a space's own webhook source |
+| `GET` | `/webhook-sources` | `list-webhook-sources` | GitLab webhook sources |
+| `POST` | `/webhook-sources` | `create-webhook-source` | Add a GitLab webhook source |
+| `DELETE` | `/webhook-sources/{source_id}` | `delete-webhook-source` | Delete an unused webhook source |
+| `GET` | `/webhook-sources/{source_id}` | `get-webhook-source` | A webhook source (never its secret) |
+| `PUT` | `/webhook-sources/{source_id}` | `update-webhook-source` | Change, enable or disable a webhook source |
+| `POST` | `/webhook-sources/{source_id}/auth-mode` | `change-webhook-auth-mode` | Move a webhook source to the other authentication mode |
+| `GET` | `/webhook-sources/{source_id}/deliveries` | `list-webhook-deliveries` | A webhook source's recent events |
+| `GET` | `/webhook-sources/{source_id}/grants` | `list-webhook-grants` | Which spaces receive which projects of a source |
+| `POST` | `/webhook-sources/{source_id}/grants` | `add-webhook-grant` | Grant a space a project or group of a source |
+| `DELETE` | `/webhook-sources/{source_id}/grants/{grant_id}` | `delete-webhook-grant` | Revoke a grant |
+| `DELETE` | `/webhook-sources/{source_id}/previous-secret` | `drop-previous-webhook-secret` | End a rotation's overlap at once |
+| `GET` | `/webhook-sources/{source_id}/requests` | `get-webhook-source-requests` | What became of the requests to a webhook source |
+| `POST` | `/webhook-sources/{source_id}/rotate-secret` | `rotate-webhook-secret` | Replace a webhook source's secret |
+

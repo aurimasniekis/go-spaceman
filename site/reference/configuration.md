@@ -239,6 +239,14 @@ Holds the Telegram settings that belong to the deployment rather than the API (A
 | `telegram.miniapp_host` | (empty) | `SPACEMAN_TELEGRAM_MINIAPP_HOST` | The Telegram Mini App's own host (e.g. tg.example.com): a lower-case DNS name, not an IP address, without scheme, port or path, and not the host of public_url. Every request whose Host is this name (compared case-insensitively, without the port) is served only by the Mini App (its page, its assets, its part of the API and its downloads) and never reaches the rest of central, whatever the bot's state: while no bot runs, or it is disabled, the host answers 404 for everything. Empty: the bot's miniapp_host is used, and only while a bot is stored. When both are set and differ, this one wins and the difference is logged and shown on the System page. Set it whenever the Mini App's host points at central (ADR-0083 §3.4.1). The Mini App's one allowed origin is https://&lt;miniapp_host&gt; (no port), the URL the menu button opens; it does not depend on public_url's scheme or port. |
 | `telegram.webhook_base_url` | (empty) | `SPACEMAN_TELEGRAM_WEBHOOK_BASE_URL` | The public base URL Telegram calls the webhook on (e.g. https://hooks.example.com), for a deployment whose public_url is not reachable from the internet. The bot registers its webhook under it instead of under public_url; the webhook path and the secret-token check are unchanged. https only, a lower-case host, no credentials, query or fragment. Empty: the webhook is registered under public_url. Only the webhook uses it: links and the login flow still use public_url. A path prefix (https://example.com/tg) is for the reverse proxy: it must strip the prefix before forwarding, because central serves only /telegram/webhook/&lt;id&gt;. The host must differ from miniapp_host (central would route the webhook to the Mini App, which answers 404). |
 
+### `webhooks`
+
+Holds the settings of webhook sources (ADR-0129). The sources themselves are not configured here.
+
+| Key | Default | Environment | Description |
+|---|---|---|---|
+| `webhooks.public_base_url` | (empty) | `SPACEMAN_WEBHOOKS_PUBLIC_BASE_URL` | The public base URL GitLab posts webhooks to (e.g. https://hooks.example.com), for a deployment whose public_url is not reachable from there. https only, a lower-case host, no credentials, query or fragment. Empty: public_url. Only webhook sources use it. A path prefix is for the reverse proxy: it must strip the prefix before forwarding, because central serves only /webhooks/gitlab/&lt;id&gt;. The host must differ from telegram.miniapp_host, which answers 404 to webhooks. Webhook sources are created through the API and the CLI. |
+
 ## Node agent (`spaceman-agent`)
 
 | Key | Default | Environment | Description |

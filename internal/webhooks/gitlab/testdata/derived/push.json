@@ -1,0 +1,40 @@
+{
+  "object_kind": "push",
+  "event_name": "push",
+  "before": "1111111111111111111111111111111111111111",
+  "after": "2222222222222222222222222222222222222222",
+  "ref": "refs/heads/main",
+  "ref_protected": true,
+  "checkout_sha": "2222222222222222222222222222222222222222",
+  "user_id": 11,
+  "user_name": "Alice Example",
+  "user_username": "alice",
+  "user_email": "alice@example.com",
+  "user_avatar": "https://gitlab.example.com/uploads/a.png",
+  "project_id": 7,
+  "project": {
+    "id": 7,
+    "name": "Widgets",
+    "description": "Invented project",
+    "web_url": "https://gitlab.example.com/acme/tools/widgets",
+    "avatar_url": "https://gitlab.example.com/uploads/p.png",
+    "git_ssh_url": "git@gitlab.example.com:acme/tools/widgets.git",
+    "namespace": "Tools",
+    "path_with_namespace": "acme/tools/widgets",
+    "default_branch": "main"
+  },
+  "commits": [
+    {
+      "id": "2222222222222222222222222222222222222222",
+      "title": "Add a widget",
+      "message": "Add a widget\n",
+      "timestamp": "2026-01-02T03:04:05Z",
+      "url": "https://gitlab.example.com/acme/tools/widgets/-/commit/2222222222222222222222222222222222222222",
+      "author": {
+        "name": "Bob Example",
+        "email": "bob@example.com"
+      }
+    }
+  ],
+  "total_commits_count": 1
+}

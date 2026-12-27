@@ -115,6 +115,12 @@ type CreateInput struct {
 	// DeferNoticeWhilePaused holds back control's notification while the space is paused (decided in the creating
 	// transaction, against the space's state at that moment); it is sent when the space resumes (SM-EVT-014).
 	DeferNoticeWhilePaused bool
+	// Check, when set, runs in the creating transaction once the item is new, before its attachments are referenced (so it
+	// may record one of them); its error rolls the item back. It does not run for a duplicate.
+	Check func(ctx context.Context, tx *store.Tx) error
+	// Then, when set, runs at the end of the creating transaction of a new item, for what must commit together with it.
+	// Its error undoes the item.
+	Then func(ctx context.Context, tx *store.Tx, itemID string) error
 }
 
 // Service manages inboxes.
@@ -279,6 +285,11 @@ func (svc *Service) create(ctx context.Context, tx *store.Tx, actor audit.Actor,
 		}
 		return existing.ID, false, nil
 	}
+	if in.Check != nil {
+		if err := in.Check(ctx, tx); err != nil {
+			return "", false, err
+		}
+	}
 	if err := attachments.Reference(ctx, tx, spaceID, OwnerKind, id, in.AttachmentIDs); err != nil {
 		return "", false, err
 	}
@@ -298,6 +309,9 @@ func (svc *Service) create(ctx context.Context, tx *store.Tx, actor audit.Actor,
 	if actor.Type != audit.ActorSystem {
 		_, err = svc.audit.Append(ctx, tx, audit.Event{Actor: actor, Action: "inbox.item_created", Target: audit.Target{Type: "inbox_item", ID: id},
 			Details: map[string]any{"space_id": spaceID, "source_kind": in.SourceKind, "content_type": in.ContentType, "attachments": len(in.AttachmentIDs)}})
+	}
+	if err == nil && in.Then != nil {
+		err = in.Then(ctx, tx, id)
 	}
 	return id, true, err
 }

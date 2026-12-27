@@ -55,6 +55,12 @@ func exercise(m *Metrics) {
 	m.SetIngestConnections(map[ConnectionKind]map[IngestConnState]int{ConnectionPulse: {IngestConnConnected: 1}})
 	m.SetIngestQuarantine(4)
 	m.IngestReplay()
+	m.WebhookRequest(WebhookStored)
+	m.WebhookDelivery(WebhookDelivered)
+	m.WebhookExpired(WebhookExpiredAge, 1)
+	m.WebhookCleanup(WebhookCleanedRows, 1)
+	m.WebhookTotalRepaired(WebhookTotalBacklog)
+	m.WebhookState(1, 2, 0, 3)
 	m.TelegramSend(TelegramInteractive, TelegramSent)
 	m.TelegramDropped(TelegramDigest, TelegramDropQueueFull, 2)
 	m.TelegramRateLimited(TelegramScopeChat)
@@ -142,6 +148,15 @@ func TestCatalogGolden(t *testing.T) {
 		"spaceman_ingest_quarantine_open":                "gauge:",
 		"spaceman_ingest_replays_total":                  "counter:",
 		"spaceman_event_wait_observe_failures_total":     "counter:",
+		"spaceman_webhook_requests_total":                "counter:result",
+		"spaceman_webhook_deliveries_total":              "counter:outcome",
+		"spaceman_webhook_events_expired_total":          "counter:reason",
+		"spaceman_webhook_cleanup_total":                 "counter:kind",
+		"spaceman_webhook_total_repairs_total":           "counter:total",
+		"spaceman_webhook_events_waiting":                "gauge:",
+		"spaceman_webhook_oldest_waiting_seconds":        "gauge:",
+		"spaceman_webhook_stored_bytes":                  "gauge:",
+		"spaceman_webhook_silent_sources":                "gauge:",
 		"spaceman_telegram_webhook_requests_total":       "counter:result",
 		"spaceman_telegram_updates_total":                "counter:outcome",
 		"spaceman_telegram_updates_queued":               "gauge:",
