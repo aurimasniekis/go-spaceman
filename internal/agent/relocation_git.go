@@ -318,6 +318,10 @@ func (g *projectGit) inspectSpace(ctx context.Context, space string) (repos []pr
 		}
 		repos = append(repos, rc)
 	}
+	// A worktree of one repository can be inside an ignored folder of another: its own repository's export carries it.
+	for i := range repos {
+		repos[i].IgnoredRepos = slices.DeleteFunc(repos[i].IgnoredRepos, func(p string) bool { return claimed[p] })
+	}
 	for _, p := range l.linked {
 		if !claimed[p] {
 			errs = append(errs, p+unclaimed(space, p))

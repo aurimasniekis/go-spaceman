@@ -47,7 +47,7 @@ func (g *projectGit) leftBehind(ctx context.Context, space, rel string, rc *prot
 		}
 		for _, p := range found {
 			p = path.Join(tree, p)
-			if slices.ContainsFunc(rc.Nested, func(n proto.NestedRepo) bool { return n.Path == p }) {
+			if slices.Contains(rc.IgnoredRepos, p) || slices.ContainsFunc(rc.Nested, func(n proto.NestedRepo) bool { return n.Path == p }) {
 				continue
 			}
 			if len(rc.IgnoredRepos) == maxNamed {
@@ -233,6 +233,13 @@ func (g *projectGit) goneCommits(ctx context.Context, space, rel string, rc *pro
 			}
 		}
 	}
+	// Git's listing has the HEAD of every entry, whatever the format of the refs: with reftable an entry's HEAD file says
+	// nothing.
+	out, err := strictGit(ctx, g, repo, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return unread + ": " + err.Error()
+	}
+	listed := listedHeads(out)
 	var why []string
 	for _, e := range entries {
 		adm := filepath.Join(adms, e.Name())
@@ -248,13 +255,40 @@ func (g *projectGit) goneCommits(ctx context.Context, space, rel string, rc *pro
 		if filepath.Base(folder) == "tree" && strings.HasPrefix(filepath.Base(filepath.Dir(folder)), kbCheckPrefix) && !inSpace(space, folder) {
 			continue // a KB validation's checkout: the agent's own, holding nothing
 		}
-		head, err := readGitLink(filepath.Join(adm, "HEAD"))
-		if notThere(err) || err == nil && strings.HasPrefix(head, "ref: ") {
-			continue // a branch holds what it has
+		at := "its entry " + shownPath(adm)
+		var l listedHead
+		ok := false
+		if folder != "" {
+			at = shownPath(folder)
+			l, ok = listed[looseRealPath(folder)]
 		}
-		if err != nil || !objectName.MatchString(head) {
-			why = append(why, "the HEAD of the deleted worktree's entry "+shownPath(adm)+" can't be read")
-			continue
+		head, detached := l.head, l.detached
+		if !ok {
+			// Git does not list this entry: its HEAD file is all there is.
+			file, err := readGitLink(filepath.Join(adm, "HEAD"))
+			switch {
+			case notThere(err) || err == nil && file == "ref: refs/heads/.invalid":
+				why = append(why, "git has an entry for a deleted worktree that it does not list, "+shownPath(adm)+", so SpaceMan can't check"+
+					" whether it has commits or staged changes of its own")
+				continue
+			case err == nil && strings.HasPrefix(file, "ref: "):
+				continue // a branch holds what it has
+			case err != nil || !objectName.MatchString(file):
+				why = append(why, "the HEAD of the deleted worktree's entry "+shownPath(adm)+" can't be read")
+				continue
+			}
+			head, detached = file, true
+		}
+		if p, err := g.stagedOnly(ctx, repo, adm, head); err != nil {
+			why = append(why, "the index of the deleted worktree at "+at+" can't be compared with its commit, so SpaceMan can't tell whether it"+
+				" has staged changes: "+err.Error())
+		} else if p != "" {
+			why = append(why, "the deleted worktree at "+at+" has staged changes, e.g. "+truncateStr(p, 100)+", which a relocation would leave"+
+				" behind. To keep them, make the folder again with a .git file that says \"gitdir: "+adm+"\" and run \"git -C "+at+
+				" checkout-index -a\"; to drop them, run \"git -C "+shownPath(repo)+" worktree remove "+at+"\"")
+		}
+		if !detached || strings.Trim(head, "0") == "" {
+			continue // a branch holds what it has
 		}
 		n, err := strictGit(ctx, g, repo, "rev-list", "--count", head, "--not", "--branches", "--remotes", "--tags")
 		count, cerr := strconv.Atoi(strings.TrimSpace(n))
@@ -265,15 +299,57 @@ func (g *projectGit) goneCommits(ctx context.Context, space, rel string, rc *pro
 		if err == nil && cerr == nil {
 			what = strconv.Itoa(count) + " commit(s) that are on no branch, tag or remote"
 		}
-		at := "its entry " + shownPath(adm)
-		if folder != "" {
-			at = shownPath(folder)
-		}
 		why = append(why, "git still has an entry for a worktree that is not at "+at+" any more, with "+what+", which a relocation"+
 			" would leave behind. If the worktree was moved, move it back. Otherwise give the commits a branch (\"git -C "+
 			shownPath(repo)+" branch <name> "+head+"\") and check again")
 	}
 	return strings.Join(why, "; ")
+}
+
+type listedHead struct {
+	head     string
+	detached bool
+}
+
+// listedHeads reads "git worktree list --porcelain -z" into the HEAD of each folder.
+func listedHeads(out string) map[string]listedHead {
+	m := map[string]listedHead{}
+	var folder string
+	for f := range strings.SplitSeq(out, "\x00") {
+		k, v, _ := strings.Cut(f, " ")
+		switch k {
+		case "worktree":
+			folder = looseRealPath(v)
+			m[folder] = listedHead{}
+		case "HEAD":
+			m[folder] = listedHead{head: v}
+		case "detached":
+			m[folder] = listedHead{head: m[folder].head, detached: true}
+		}
+	}
+	return m
+}
+
+// stagedOnly names a file that the index of the entry adm has differently from the commit head, or "" for none: a deleted
+// worktree has nothing else that holds it. An entry without an index has nothing staged.
+func (g *projectGit) stagedOnly(ctx context.Context, repo, adm, head string) (string, error) {
+	index := filepath.Join(adm, "index")
+	if _, err := os.Lstat(index); notThere(err) {
+		return "", nil
+	}
+	if strings.Trim(head, "0") == "" { // a branch without commits
+		out, err := g.run(ctx, repo, "hash-object", "-t", "tree", "/dev/null")
+		if err != nil {
+			return "", err
+		}
+		head = strings.TrimSpace(out)
+	}
+	args := append(append([]string{}, strictOpts...), "diff-index", "--cached", "--ignore-submodules=none", "--name-only", "-z", head, "--")
+	out, err := g.runEnv(ctx, repo, 2*time.Minute, []string{"GIT_NO_REPLACE_OBJECTS=1", "GIT_INDEX_FILE=" + index}, args...)
+	if err != nil {
+		return "", err
+	}
+	return firstPath(out), nil
 }
 
 // looseRealPath is realPath for a path that may not exist: the links of its existing part are resolved.
