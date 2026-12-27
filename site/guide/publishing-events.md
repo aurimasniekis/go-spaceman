@@ -89,7 +89,7 @@ in a way that is not purely additive gets a new type version (`.v2`).
 | `evt.spaceman.queue.task.created` | `spaceman.queue.task_created.v1` | `space_id`, `task_id`, `parent_id`, `kind`, `priority`, `assignee_role`, `origin_kind`, `origin_id`, `status` |
 | `evt.spaceman.queue.task.status_changed` | `spaceman.queue.task_status_changed.v1` | the task fields, `from`, `to`, `preempted` |
 | `evt.spaceman.inbox.item.created` | `spaceman.inbox.item_created.v1` | `space_id`, `item_id`, `source_kind`, `source_id`, `subscription_id`, `urgency` |
-| `evt.spaceman.inbox.item.status_changed` | `spaceman.inbox.item_status_changed.v1` | `space_id`, `item_id`, `from`, `to` (`new`, `in_progress`, `deferred`, `rejected`, `done`), `linked_kind`, `linked_id` (the item's link after the change; absent without one, or when it is not a plain identifier), `correlation_id` (the item's correlation, else its `item_id`). Once per change of status, however it was made: by a person, a token, control, a task created from the item or a cross-space request. A change of only the reason, deferral time or link publishes nothing |
+| `evt.spaceman.inbox.item.status_changed` | `spaceman.inbox.item_status_changed.v1` | `space_id`, `item_id`, `from`, `to` (`new`, `in_progress`, `deferred`, `rejected`, `done`), `linked_kind`, `linked_id` (the item's link after the change; both absent without one, or when either is not a plain identifier), `version` (the item's version after the change), `correlation_id` (the item's own; absent when it has none, or when it is not a plain identifier of at most 128 characters). Once per change of status, however it was made: by a person, a token, control, a task created from the item or a cross-space request. A change of only the reason, deferral time or link publishes nothing |
 | `evt.spaceman.human.action.created` | `spaceman.human.action_created.v1` | `space_id`, `action_id`, `type`, `type_slug`, `type_version`, `status`, `priority`, `requester_kind`, `task_id`, `blocks_task`, `follow_up_of` |
 | `evt.spaceman.human.action.resolved` | `spaceman.human.action_resolved.v1` | the action fields and `outcome` |
 | `evt.spaceman.human.action.cancelled` | `spaceman.human.action_cancelled.v1` | the action fields |
@@ -103,6 +103,20 @@ in a way that is not purely additive gets a new type version (`.v2`).
 | `evt.spaceman.kb.proposal.accepted` | `spaceman.kb.proposal_accepted.v1` | `space_id`, `kb_id`, `proposal_id`, `session_id`, `commit`, `merged_commit` |
 | `evt.spaceman.xspace.request.created` | `spaceman.xspace.request_created.v1` | `space_id`, `side` (`source` or `destination`: one event for each of the two spaces), `request_id`, `source_space_id`, `dest_space_id`, `kind`, `state`, `depth`, `correlation_id` |
 | `evt.spaceman.xspace.request.state_changed` | `spaceman.xspace.request_state_changed.v1` | the request fields (`state` is the new one) and `from` |
+
+#### Following inbox items
+
+`inbox.item.status_changed` lets an integration follow an item without polling. Match on `item_id`: it is always there,
+while `correlation_id` is not. A plain identifier is up to 128 characters of ASCII letters, digits, `.`, `_`, `:` and
+`-`, starting with a letter or digit. The `spaceman-correlation-id` header falls back to the `item_id`; the data does
+not.
+
+A retried publish can deliver an item's events out of order. `version` grows with every change of the item, so apply an
+event only when its `version` is higher than the last one applied for that item. Not every change publishes an event, so
+gaps between versions are normal.
+
+Events can also be missing: one is dead-lettered after 24 hours of failed publishing, and changes made while publishing
+is off are never recorded. After an outage, read the items again through the API.
 
 Every event but the node events belongs to one space (`space_id`). A node event is installation-wide: it is about
 a node, which several spaces or none may be pinned to, so it has no `space_id` and lists the spaces in `spaces`.

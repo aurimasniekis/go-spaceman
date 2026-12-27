@@ -257,8 +257,8 @@ type InboxItemCreated struct {
 }
 
 // InboxItemStatusChanged: an inbox item moved between statuses (never its title, body or status reason). LinkedKind
-// and LinkedID are the item's link after the change. CorrelationID is the item's correlation ID, or its item ID when it
-// has none fit for a header.
+// and LinkedID are the item's link after the change, both or neither. Version is the item's version after the change.
+// CorrelationID is the item's own correlation ID, absent when it has none that is a plain identifier.
 type InboxItemStatusChanged struct {
 	SpaceID       string `json:"space_id"`
 	ItemID        string `json:"item_id"`
@@ -266,7 +266,8 @@ type InboxItemStatusChanged struct {
 	To            string `json:"to"`
 	LinkedKind    string `json:"linked_kind,omitempty"`
 	LinkedID      string `json:"linked_id,omitempty"`
-	CorrelationID string `json:"correlation_id"`
+	Version       int64  `json:"version"`
+	CorrelationID string `json:"correlation_id,omitempty"`
 }
 
 // HumanAction is the safe metadata of a human action (SM-OBS-004, SM-HUI-007): identifiers, type, status, outcome
@@ -496,7 +497,7 @@ func Catalog() []CatalogEntry {
 		{InboxItemCreatedName, InboxItemCreated{SpaceID: "spc_…", ItemID: "inb_…", SourceKind: "event", SourceID: "sub_…", SubscriptionID: "sub_…", Urgency: "normal"},
 			"An item arrived in an inbox."},
 		{InboxItemStatusName, InboxItemStatusChanged{SpaceID: "spc_…", ItemID: "inb_…", From: "new", To: "done", LinkedKind: "task", LinkedID: "tsk_…",
-			CorrelationID: "inb_…"}, "An inbox item changed status."},
+			Version: 2, CorrelationID: "corr_…"}, "An inbox item changed status."},
 		{HumanCreatedName, HumanActionCreated{hum}, "A request for a person was created."},
 		{HumanResolvedName, HumanActionResolved{res}, "A person responded."},
 		{HumanCancelledName, HumanActionCancelled{can}, "The request was withdrawn."},

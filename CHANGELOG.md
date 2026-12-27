@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 - **An event when an inbox item changes status.** SpaceMan publishes `evt.spaceman.inbox.item.status_changed`
   (`spaceman.inbox.item_status_changed.v1`) once for every change of an item's status, with the item's and space's IDs,
-  the old and new status, its link and its correlation ID, so an integration no longer has to poll for it. It never
+  the old and new status, its link, version and correlation ID, so an integration no longer has to poll for it. It never
   carries the title, body or status reason.
 - **Attached images open large.** Clicking an image, in an attachment list or in a text, opens it in a viewer: fitted to
   the window or at actual size with scrolling, with previous and next, **Open in new tab** and **Download**. Until now

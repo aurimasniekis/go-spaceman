@@ -542,13 +542,18 @@ func (svc *Service) UpdateStatusTx(ctx context.Context, tx *store.Tx, r db.Inbox
 	if in.Status == r.Status {
 		return nil
 	}
-	corr := outbox.CleanID(r.CorrelationID)
+	// The correlation and the link are the caller's text: only plain identifiers are published. The data carries the
+	// item's own correlation or none; only the header falls back to the item ID.
+	ev := outbox.InboxItemStatusChanged{SpaceID: r.SpaceID, ItemID: r.ID, From: r.Status, To: in.Status, Version: r.Version + 1,
+		CorrelationID: outbox.CleanID(r.CorrelationID)}
+	if kind, id := outbox.CleanID(in.LinkedKind), outbox.CleanID(in.LinkedID); kind != "" && id != "" {
+		ev.LinkedKind, ev.LinkedID = kind, id
+	}
+	corr := ev.CorrelationID
 	if corr == "" {
 		corr = r.ID
 	}
-	// The link is the caller's text: only a plain identifier is published.
-	_, err = svc.Outbox.Enqueue(ctx, tx, outbox.Event{Depth: r.Depth, Correlation: corr, Payload: outbox.InboxItemStatusChanged{SpaceID: r.SpaceID,
-		ItemID: r.ID, From: r.Status, To: in.Status, LinkedKind: outbox.CleanID(in.LinkedKind), LinkedID: outbox.CleanID(in.LinkedID), CorrelationID: corr}})
+	_, err = svc.Outbox.Enqueue(ctx, tx, outbox.Event{Depth: r.Depth, Correlation: corr, Payload: ev})
 	return err
 }
 

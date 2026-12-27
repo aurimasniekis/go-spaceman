@@ -3,6 +3,8 @@ package inbox
 import (
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -36,12 +38,19 @@ func (f *fx) statusEvents(t *testing.T) (payloads []outbox.InboxItemStatusChange
 		}
 		for k := range keys {
 			switch k {
-			case "space_id", "item_id", "from", "to", "linked_kind", "linked_id", "correlation_id":
+			case "space_id", "item_id", "from", "to", "linked_kind", "linked_id", "version", "correlation_id":
 			default:
 				t.Fatalf("unexpected data field %q", k)
 			}
 		}
-		if typ != "spaceman.inbox.item_status_changed.v1" || space != p.SpaceID || corr != p.CorrelationID {
+		// The header carries the item's correlation, else its ID; the data only the correlation, and no empty key.
+		want := p.CorrelationID
+		if _, has := keys["correlation_id"]; !has {
+			want = p.ItemID
+		} else if want == "" {
+			t.Fatalf("empty correlation_id in %s", raw)
+		}
+		if typ != "spaceman.inbox.item_status_changed.v1" || space != p.SpaceID || corr != want {
 			t.Fatalf("envelope %s %s %s for %+v", typ, space, corr, p)
 		}
 		payloads, depths = append(payloads, p), append(depths, depth)
@@ -108,7 +117,7 @@ func TestStatusEvents(t *testing.T) {
 	}
 	count(1, "rolled back")
 
-	// A link that is not a plain identifier is left out.
+	// A link with a part that is not a plain identifier is left out whole.
 	out, err := f.svc.SetStatusFiled(f.ctx, op, "spc_a", it.ID, d.Version,
 		StatusInput{Status: StatusRejected, LinkedKind: "task", LinkedID: "SECRET words here"}, Filer{UserID: op.ID, TokenID: "tkn_1"})
 	if err != nil {
@@ -120,8 +129,10 @@ func TestStatusEvents(t *testing.T) {
 	base := outbox.InboxItemStatusChanged{SpaceID: "spc_a", ItemID: it.ID, CorrelationID: "corr-1"}
 	want := []outbox.InboxItemStatusChanged{base, base, base}
 	want[0].From, want[0].To = StatusNew, StatusDeferred
-	want[1].From, want[1].To, want[1].LinkedKind = StatusDeferred, StatusRejected, "task"
+	want[1].From, want[1].To = StatusDeferred, StatusRejected
 	want[2].From, want[2].To, want[2].LinkedKind, want[2].LinkedID = StatusRejected, StatusDone, "task", "tsk_2"
+	// Each event has the item's version after its change: the same-status change took one too.
+	want[0].Version, want[1].Version, want[2].Version = it.Version+1, it.Version+3, it.Version+4
 	if len(got) != len(want) {
 		t.Fatalf("events %+v", got)
 	}
@@ -131,16 +142,67 @@ func TestStatusEvents(t *testing.T) {
 		}
 	}
 
-	// Without a correlation ID the item's own ID is used.
-	plain, _, err := f.svc.Create(f.ctx, op, "spc_a", operator("plain"))
+	// An unusable kind leaves the ID out too.
+	set(out.Version+1, StatusInput{Status: StatusNew, LinkedKind: "SECRET words here", LinkedID: "tsk_2"})
+	if got, _ = f.statusEvents(t); len(got) != 4 || got[3].LinkedKind != "" || got[3].LinkedID != "" {
+		t.Fatalf("events %+v", got)
+	}
+}
+
+// SM-OBS-004: the data carries the item's correlation only when it is a plain identifier of at most 128 characters.
+func TestStatusEventCorrelation(t *testing.T) {
+	f := newFx(t)
+	f.svc.Outbox = outbox.New(f.s, outbox.Options{Enabled: true, Source: "spaceman-test"})
+	long := strings.Repeat("a", 128)
+	for i, c := range []struct{ name, corr, want string }{
+		{"none", "", ""},
+		{"spaces", "order 42", ""},
+		{"too long", long + "a", ""},
+		{"longest", long, long},
+		{"usable", "order-42", "order-42"},
+	} {
+		in := operator(c.name)
+		in.CorrelationID = c.corr
+		it, _, err := f.svc.Create(f.ctx, op, "spc_a", in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.svc.SetStatus(f.ctx, op, "spc_a", it.ID, it.Version, StatusInput{Status: StatusDone}); err != nil {
+			t.Fatal(err)
+		}
+		// statusEvents checks the header's fallback. The events may share a timestamp: find this item's.
+		got, _ := f.statusEvents(t)
+		n := slices.IndexFunc(got, func(p outbox.InboxItemStatusChanged) bool { return p.ItemID == it.ID })
+		if len(got) != i+1 || n < 0 || got[n].CorrelationID != c.want {
+			t.Fatalf("%s: %+v, want correlation %q", c.name, got, c.want)
+		}
+	}
+}
+
+// UpdateStatusTx on a row read before another change writes nothing and publishes nothing.
+func TestStatusEventStaleRow(t *testing.T) {
+	f := newFx(t)
+	f.svc.Outbox = outbox.New(f.s, outbox.Options{Enabled: true, Source: "spaceman-test"})
+	it, _, err := f.svc.Create(f.ctx, op, "spc_a", operator("stale"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.svc.SetStatus(f.ctx, op, "spc_a", plain.ID, plain.Version, StatusInput{Status: StatusInProgress}); err != nil {
+	err = f.s.W().TxNamed(f.ctx, "test.stale", func(tx *store.Tx) error {
+		r, err := tx.Q.GetInboxItem(f.ctx, it.ID)
+		if err != nil {
+			return err
+		}
+		r.Version--
+		// Returning nil here commits, so a missing check would leave an event behind.
+		if err := f.svc.UpdateStatusTx(f.ctx, tx, r, StatusInput{Status: StatusDone}); apperr.CodeOf(err) != apperr.CodePrecondition {
+			t.Errorf("stale row: %v", err)
+		}
+		return nil
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	got, _ = f.statusEvents(t)
-	if len(got) != 4 || got[3].ItemID != plain.ID || got[3].CorrelationID != plain.ID {
+	if got, _ := f.statusEvents(t); len(got) != 0 {
 		t.Fatalf("events %+v", got)
 	}
 }
