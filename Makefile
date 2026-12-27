@@ -193,6 +193,12 @@ e2e-browsers:
 	SM_E2E_BROWSERS=firefox,webkit $(GATE) e2e scripts/e2e.sh --reporter=list --project=firefox
 	SM_E2E_BROWSERS=firefox,webkit $(GATE) e2e scripts/e2e.sh --reporter=list --project=webkit
 
+# The store-backed packages outside the coverage floor's list, without the race detector: the other half of the
+# non-race write-transaction guard (ADR-0062). CI runs it as its own job.
+.PHONY: test-store
+test-store:
+	GO="$(GO)" ./scripts/store-tests.sh
+
 .PHONY: test-fault test-real test-pulse test-login-timing
 # The wall-clock half of the login enumeration check (Hallpass HP-AUTH-005): failed logins for a known and an unknown
 # account must take about as long. It needs a quiet machine and no race detector or coverage instrumentation, so it is
