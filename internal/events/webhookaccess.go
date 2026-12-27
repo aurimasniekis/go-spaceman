@@ -201,6 +201,18 @@ func WebhookProjectSource(ctx context.Context, q *db.Queries, connectionID, spac
 	return src.SourceKey, nil
 }
 
+// WebhookSourceDisabled reports whether a connection is a webhook source that is disabled, so that nothing arrives from
+// it (eventwaits.Options.SourceDisabled).
+func WebhookSourceDisabled(ctx context.Context, q *db.Queries, connectionID string) (bool, error) {
+	src, err := q.GetWebhookSource(ctx, connectionID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil // a Pulse connection
+	} else if err != nil {
+		return false, err
+	}
+	return src.Enabled == 0, nil
+}
+
 // KeepsReference reports whether an event may name another project to the space (gitlab.Stored.Filter): one inside its
 // grant, or for its own source on the allowed-projects list. Without a list, its own source keeps none. A reference has
 // no project ID, so a pinned grant keeps none.

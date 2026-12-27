@@ -73,6 +73,9 @@ type Options struct {
 	// GitLabSource returns the key of the webhook source a connection is, when the space may see that source's events of
 	// the project now, else "" (nil: always "", so no subscription covers a GitLab wait). events.WebhookProjectSource is it.
 	GitLabSource func(ctx context.Context, q *db.Queries, connectionID, spaceID, project string) (string, error)
+	// SourceDisabled reports that a connection is a webhook source that is disabled, so its subscriptions cover no wait
+	// (nil: none is). events.WebhookSourceDisabled is it.
+	SourceDisabled func(ctx context.Context, q *db.Queries, connectionID string) (bool, error)
 }
 
 // Service records facts and holds waits.

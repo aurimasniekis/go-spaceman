@@ -10727,6 +10727,11 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   decision 13: an event whose highest job ID is greater replaces the stored pipeline state; with the same jobs a finished
   state replaces an unfinished one and never the reverse, and of two finished ones the later `finished_at` wins. A merge
   request's state is ordered by `updated_at`; `approved` and `new_commits` are offered to waits whatever that order.
+  A stored `merged` or `closed` state answers a wait whatever the action that stated it, also when its event was received
+  before the wait was made (it would otherwise be lost: the lookback ran before the fact existed). A fact's source is that
+  of the webhook connection that delivered the event, never the subject's, and a Pulse event states no GitLab fact.
+  Disabling a source or narrowing its allowed projects ends the open waits left without events as `uncovered`, a new wait
+  on a disabled source is refused, and `fresh` also counts a later `finished_at` of the same jobs (a manual job).
 
 - **Alternatives rejected:**
   - A bridge publishing GitLab events to NATS, like pulse-github: the operator asked for no NATS, it is another service to

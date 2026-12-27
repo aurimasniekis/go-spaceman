@@ -186,7 +186,7 @@ func (w *Wait) considerGitLab(f fact, action string, s Seen) (done, changed bool
 				return false, false
 			}
 		}
-		if a, known := w.AfterAttempts[f.key]; m.Fresh && known && f.attempt <= a {
+		if a, known := w.AfterAttempts[f.key]; m.Fresh && known && (f.attempt < a || f.attempt == a && f.stateAt <= w.Progress.Finished[f.key]) {
 			return false, false
 		}
 		w.Outcome = Outcome{Result: class(f.conclusion), Runs: []Seen{s}}

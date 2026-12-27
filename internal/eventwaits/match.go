@@ -256,6 +256,12 @@ func (svc *Service) lookback(ctx context.Context, tx *store.Tx, w *Wait) (bool, 
 					(m.PullRequest != 0 && slices.Contains(prList(f.prs), m.PullRequest)) ||
 					(m.PipelineID != 0 && f.key == itoa(m.PipelineID)) || (m.MergeRequest != 0 && slices.Contains(prList(f.prs), m.MergeRequest)) {
 					w.AfterAttempts[f.key] = f.attempt
+					if m.Kind == KindGitLabPipeline {
+						if w.Progress.Finished == nil {
+							w.Progress.Finished = map[string]int64{}
+						}
+						w.Progress.Finished[f.key] = f.stateAt
+					}
 				}
 			}
 		}

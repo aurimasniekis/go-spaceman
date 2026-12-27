@@ -19,6 +19,8 @@ type cover struct {
 	ids, names []string
 	// could names the subscriptions on a needed subject whose repository scope does not (or not yet) admit the repository.
 	could []string
+	// disabled names the subscriptions on a needed subject whose webhook source is disabled.
+	disabled []string
 	// missing are the needed subjects no covering subscription delivers.
 	missing []string
 	// sources are the webhook sources of the covering subscriptions (GitLab kinds), sorted.
@@ -92,6 +94,16 @@ func (svc *Service) cover(ctx context.Context, q *db.Queries, spaceID string, m 
 			}
 			if source == "" || (m.Source != "" && source != m.Source) {
 				c.could = append(c.could, s.Name)
+				continue
+			}
+		}
+		if svc.o.SourceDisabled != nil {
+			off, err := svc.o.SourceDisabled(ctx, q, s.ConnectionID)
+			if err != nil {
+				return c, err
+			}
+			if off {
+				c.disabled = append(c.disabled, s.Name)
 				continue
 			}
 		}
@@ -172,6 +184,10 @@ func (m *Matcher) what(c cover) string {
 }
 
 func notCovered(m *Matcher, c cover) error {
+	if len(c.disabled) > 0 {
+		return errPrecondition("The webhook source behind %s is disabled, so nothing arrives and SpaceMan cannot tell you. "+
+			"Ask a person through spaceman_human_ask for an installation administrator to enable it, or check yourself.", strings.Join(c.disabled, ", "))
+	}
 	could := "none"
 	if len(c.could) > 0 {
 		why := "their repository scope does not name it, and no event of it arrived through them in the last 30 days"
@@ -202,6 +218,8 @@ type CoverageChange struct {
 	// Rescoped: the subscription was deleted or its subject changed, so the repositories it delivered before are no
 	// evidence for it any more; its coverage rows are deleted.
 	Rescoped bool
+	// Source: not the subscription changed, but the webhook source that delivers to it.
+	Source bool
 }
 
 // RecheckCoverage runs inside the write transaction that disabled, deleted or changed a subscription (UpdateSubscription,
@@ -240,8 +258,11 @@ func (svc *Service) RecheckCoverage(ctx context.Context, tx *store.Tx, ch Covera
 			if how == "" {
 				how = "changed"
 			}
-			w.Outcome = Outcome{Subscriptions: []string{ch.Name}, Reason: fmt.Sprintf("The subscription %q that delivered these events was %s; "+
-				"SpaceMan can no longer tell you. Check it yourself or ask control.", ch.Name, how)}
+			what := fmt.Sprintf("The subscription %q that delivered these events was %s", ch.Name, how)
+			if ch.Source {
+				what = fmt.Sprintf("The webhook source behind the subscription %q was disabled or no longer shows this project", ch.Name)
+			}
+			w.Outcome = Outcome{Subscriptions: []string{ch.Name}, Reason: what + "; SpaceMan can no longer tell you. Check it yourself or ask control."}
 			if _, err := svc.resolve(ctx, tx, w, StateUncovered, ch.Reason, systemActor); err != nil {
 				return err
 			}

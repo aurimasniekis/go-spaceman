@@ -669,7 +669,7 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 	// Event waits (ADR-0123): a resolved wait's result is a message to its agent instance, or to control for control's
 	// (T2a); the limit keys come with T4, until then the default limits apply.
 	c.EventWaits = eventwaits.New(st, eventwaits.Options{Clock: o.Clock, Log: obs.Component(log, "eventwaits"), Audit: c.Audit, Changes: c.Changes,
-		Kick: c.Human.Kick, Messages: waitMessages{c.Messages}, GitLabSource: events.WebhookProjectSource,
+		Kick: c.Human.Kick, Messages: waitMessages{c.Messages}, GitLabSource: events.WebhookProjectSource, SourceDisabled: events.WebhookSourceDisabled,
 		SourceState: func(id string) (string, string) {
 			if c.Events == nil {
 				return "", ""

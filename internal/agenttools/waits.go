@@ -38,7 +38,7 @@ type waitForIn struct {
 	Filters     []template.Filter `json:"filters,omitempty" jsonschema:"kind event only, up to 10: filters on the event (paths under data.), applied to events the space's subscription accepted"`
 	Timeout     string            `json:"timeout" jsonschema:"how long to wait, a Go duration such as 45m or 2h: at least 1m, at most the space's event_wait_max_minutes (default 24h)"`
 	Note        string            `json:"note,omitempty" jsonschema:"up to 500 characters, shown back in the result: why you wait or what to do then"`
-	Fresh       bool              `json:"fresh,omitempty" jsonschema:"CI kinds and gitlab_pipeline: ignore what SpaceMan already knows about the matched runs or pipelines; only a new one, or a higher attempt or a retry, counts. Use right after asking for a re-run or a retry"`
+	Fresh       bool              `json:"fresh,omitempty" jsonschema:"CI kinds and gitlab_pipeline: ignore what SpaceMan already knows about the matched runs or pipelines; only a new one, a higher attempt, a retry or a pipeline that finishes again later counts. Use right after asking for a re-run or a retry"`
 	MinAttempt  int64             `json:"min_attempt,omitempty" jsonschema:"run_id only: count a completion only from this attempt on"`
 }
 

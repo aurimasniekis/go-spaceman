@@ -132,6 +132,9 @@ type Progress struct {
 	Paths   map[string][]string `json:"paths,omitempty"`
 	// Unlisted names finished runs of the commit that no entry matched: "name (path)", at most MaxWorkflows.
 	Unlisted []string `json:"unlisted,omitempty"`
+	// Finished holds, for a fresh GitLab pipeline wait, when each pipeline it knew had finished (microseconds): a
+	// pipeline that finishes again without a new job, as after a manual one, is told apart by it.
+	Finished map[string]int64 `json:"finished,omitempty"`
 }
 
 // Wait is a durable event wait (ADR-0123 §7).

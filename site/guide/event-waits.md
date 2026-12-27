@@ -72,15 +72,17 @@ project by its full path, subgroups included, in `repository`.
 - **Retries.** A retried pipeline keeps its ID. SpaceMan orders its events by the IDs of its jobs, so the old result does
   not answer a wait once GitLab has told of the retry, and a late older event changes nothing. Right after you ask for a
   retry, use `fresh: true`. Starting a manual job adds no job, so until the pipeline finishes again the earlier result
-  still answers.
+  still answers a wait without `fresh`; with it, the later finish counts.
 - **Merge requests.** `merged` and `closed` are answered at once when SpaceMan already knows the merge request is in that
   state; `approved` (GitLab's action when all required approvals are given) and `new_commits` count only events received
-  after the call.
+  after the call. An update that names the state counts like the merge or close itself, and so does an event that
+  waited for delivery when the wait was made.
 - **Sources.** A wait belongs to one webhook source. When two sources deliver the same project path to the space, name one
   with `source` (its key, the third part of `evt.gitlab.<source>.…`).
 - **Coverage.** A subscription covers a project when its source shows the project to the space (its grant), and the
   subscription names the project (`repository`) or a group above it (`group`), or has delivered an event of it in the last
-  30 days. Removing a grant resolves the waits it covered as `uncovered`.
+  30 days. Removing a grant, disabling the source or taking the project off its allowed-projects list resolves the
+  waits this leaves without events as `uncovered`, and a wait on a disabled source is refused.
 
 ## Coverage: only what the space receives
 

@@ -27,7 +27,7 @@ type glWaitFx struct {
 
 func newGLWaitFx(t *testing.T) *glWaitFx {
 	f := newWebhookFx(t)
-	g := &glWaitFx{fx: f, ew: eventwaits.New(f.s, eventwaits.Options{GitLabSource: WebhookProjectSource})}
+	g := &glWaitFx{fx: f, ew: eventwaits.New(f.s, eventwaits.Options{GitLabSource: WebhookProjectSource, SourceDisabled: WebhookSourceDisabled})}
 	f.svc.o.Waits = g.ew
 	g.src = f.source("shared", "")
 	must(t, f.svc.SeedBuiltins(f.ctx))
@@ -327,6 +327,65 @@ func TestGitLabWaitSources(t *testing.T) {
 	b, err := create(two.SourceKey)
 	must(t, err)
 	g.wantState(b.Wait, eventwaits.StateMatched, "failure")
+}
+
+// Disabling a source, or taking a project off its list, ends the open waits nothing can answer any more, and a new wait
+// on a disabled source is refused.
+func TestGitLabWaitSourceDisabledOrNarrowed(t *testing.T) {
+	g := newGLWaitFx(t)
+	g.grant(g.src, "spc_a", "team/")
+	s := g.sub("gitlab-pipeline", map[string]string{"repository": waitProject})
+	g.deliver()
+	g.running(s)
+	set := func(enabled bool, projects ...string) {
+		t.Helper()
+		src, err := g.svc.GetWebhookSource(g.ctx, g.src.ID)
+		must(t, err)
+		_, err = g.svc.UpdateWebhookSource(g.ctx, admin, src.ID, src.Version, WebhookSourceUpdate{Name: src.Name, GitLabURL: src.GitLabURL,
+			Enabled: enabled, AllowedProjects: projects, AllowedAddresses: src.AllowedAddresses})
+		must(t, err)
+	}
+	w := g.wait(byCommit())
+	set(true, "team/") // still allowed
+	g.wantState(w, eventwaits.StateOpen, "")
+	set(true, "other/")
+	got := g.wantState(w, eventwaits.StateUncovered, "")
+	if !strings.Contains(got.Outcome.Reason, "no longer shows this project") {
+		t.Fatal(got.Outcome.Reason)
+	}
+	set(true)
+	w = g.wait(byCommit())
+	c, err := g.ew.Create(g.ctx, eventwaits.CreateInput{SpaceID: "spc_a", InstanceID: "ins_event", RunID: "run_w", RunKind: "worker", Actor: waiter,
+		Matcher: eventwaits.Matcher{Kind: eventwaits.KindEvent, Subject: "evt.gitlab." + g.src.SourceKey + ".webhook.pipeline.failed"}, Timeout: time.Hour})
+	must(t, err)
+	event := c.Wait
+	set(false)
+	g.wantState(w, eventwaits.StateUncovered, "")
+	g.wantState(event, eventwaits.StateUncovered, "")
+	m := byCommit()
+	m.Repository = waitProject
+	_, err = g.ew.Create(g.ctx, eventwaits.CreateInput{SpaceID: "spc_a", InstanceID: "ins_new", RunID: "run_w", RunKind: "worker",
+		Actor: waiter, Matcher: m, Timeout: time.Hour})
+	if err == nil || !strings.Contains(err.Error(), "is disabled") {
+		t.Fatalf("a wait on a disabled source: %v", err)
+	}
+}
+
+// A manual job started after a pipeline finished adds no job: the pipeline finishes again, later, and that answers fresh.
+func TestGitLabPipelineFreshAfterManualJob(t *testing.T) {
+	g := newGLWaitFx(t)
+	g.grant(g.src, "spc_a", "team/")
+	s := g.sub("gitlab-pipeline", map[string]string{"repository": waitProject})
+	g.deliver()
+	g.running(s)
+	g.pipeline(glPipeline{status: "success", jobs: []int{1, 2}, finished: "10:00:00"})
+	m := byCommit()
+	m.Fresh = true
+	w := g.wait(m)
+	g.pipeline(glPipeline{status: "success", jobs: []int{1, 2}, finished: "10:00:00"}) // the same finish, told again
+	g.wantState(w, eventwaits.StateOpen, "")
+	g.pipeline(glPipeline{status: "success", jobs: []int{1, 2}, finished: "10:05:00"})
+	g.wantState(w, eventwaits.StateMatched, "success")
 }
 
 // Only a subscription whose source shows the space the project covers a wait, and a revoked grant ends the wait.
