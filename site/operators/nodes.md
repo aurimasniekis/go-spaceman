@@ -34,7 +34,16 @@ Worker and diagnostic runs take a node's slots; control, KB support, dreamer and
 
 On a full node, a launch refused to a space's control or to a parked run records the space's place. The next free slot is held for five minutes for the waiting space with the fewest slots in use, then the one that asked first: its parked run resumes, or its control gets a message. A space that doesn't use its hold loses its place and asks again. A launch by a person or token records nothing. Nothing running is stopped. A run SpaceMan itself restarts or moves keeps its slot for up to ten minutes.
 
-An administrator can reserve slots for a space, in the node's details on the Nodes page or with `spaceman node reserve-slots <node> <space> <slots>` (0 removes it); `spaceman node slots <node>` shows the state. Unused reserved slots stay empty, also while the space has no work. A reservation can't be raised above the capacity; if the capacity drops below the reservations, not all can be kept. Reserving the whole capacity means other spaces can't start workers there. Changes are audited as `node.slots_reserved`.
+An administrator can reserve slots for a space, in the node's details on the Nodes page or with `spaceman node reserve-slots <node> <space> <slots>` (0 removes it); `spaceman node slots <node>` shows the state. Unused reserved slots stay empty, also while the space has no work. A reservation can't be raised above the capacity; if the capacity drops below the reservations, not all can be kept.
+
+A reservation **counts**, that is, keeps slots free, only while its space is active and on this node. The reservation of a
+paused space, of an archived one or of a space that moved away stays listed as "does not count": its slots are open to
+everyone. A paused space's reservation counts again when the space is resumed, so it stays part of the sum that can't
+pass the capacity. Remove it to reserve those slots for someone else.
+
+A space that waits behind other spaces' reservations is told so, in the refusal and on the Nodes and Limits pages:
+either the slots free now are reserved for others, or all the node's slots are, and then it gets none until a
+reservation changes. Reserving the whole capacity means other spaces can't start workers there. Changes are audited as `node.slots_reserved`.
 
 Incidents get no priority on a full node. With `incident_workers: interrupt`, the slot of a stopped worker can go to another space; reserve a slot for a space that must always be able to react.
 
