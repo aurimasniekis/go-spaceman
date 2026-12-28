@@ -4018,6 +4018,18 @@
       still has an older parameter set verifies at that set's cost until its next successful login rehashes it, so
       for such an account a failed login can take measurably longer or shorter than one for an unknown account. This
       lasts only while older-parameter hashes remain, and the deterministic check covers accounts on the current set.
+- **Update, 2026-12-28, the collector's share is taken out of the comparison (band and rounds unchanged):** every
+  verification allocates the Argon2id memory (64 MiB in production; 8 MiB with the test's light parameters, set in
+  `TestMain`), and left alone the garbage collector then tended to run on every second login. `TestLoginTimingWallClock`
+  always measured known, unknown, so the collections could fall on the same kind for a whole round. Measured by swapping
+  the order and counting collections per attempt: in runs of 21 pairs, 20 or 21 of the 21 collections fell on one fixed
+  place in the pair (the first kind in one run, the second in another; which one depends on the machine), in both
+  orders (one longer run was less regular), and no difference in time followed the account. The 1.5–6% that a login
+  with a collection was slower, and the 4 ms, were measured with the test's 8 MiB parameters. The one CI failure this
+  followed (ratios 0.73, 0.71, 0.72) was larger than that and was not reproduced, so this cause is the likely one there,
+  not a proven one. The test now collects before each attempt, outside the timed part, alternates the order from pair to
+  pair and gives every attempt its own source IP. A login that skips the dummy hash, or takes 4 ms longer for either
+  kind, still fails in all three rounds. Collections that an attempt's own allocations cause are still timed.
 
 ### ADR-0072 — `github-pull-request` version 2: ignore your own agent's pushes and edits; built-ins gain versions on existing installations
 - **Status:** Accepted, 2026-11-08 (operator approval of the gate-wait plan's T12 and T13).
