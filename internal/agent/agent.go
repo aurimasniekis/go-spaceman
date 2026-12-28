@@ -176,10 +176,10 @@ type Agent struct {
 	lowers   map[string]uint64
 	// recordingGone marks runs central said it will never store a recording of (recording.ack with gone, ADR-0114):
 	// nothing of them is shipped or probed any more, and their local recording is not pending for the prune. Memory
-	// only: after a restart the run's first probe gets the same answer.
+	// only, and only for the connection (withdrawRefusalsLocked): the run's next probe gets the same answer.
 	recordingGone map[string]bool
 	// recordingRefused are those of them central refused (no row for the run here): their final state needs no
-	// reconcile to be acknowledged (pruneRuns). Memory only, like recordingGone.
+	// reconcile to be acknowledged (pruneRuns). Kept as long as recordingGone.
 	recordingRefused map[string]bool
 	// goneUnlogged counts the runs marked in recordingGone that no summary line has told of yet; goneSummary is the
 	// timer of that line (countGoneRecording).
@@ -700,6 +700,7 @@ func (a *Agent) session(ctx context.Context) error {
 	a.mu.Lock()
 	a.conn, a.preConn = conn, false
 	a.connSeq++
+	a.withdrawRefusalsLocked()
 	a.mu.Unlock()
 	if err := a.send(ctx, proto.TypeHello, hello); err != nil {
 		return err

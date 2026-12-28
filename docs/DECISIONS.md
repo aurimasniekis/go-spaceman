@@ -9532,6 +9532,13 @@
   IDs, checked and bounded) instead of one each. A reconcile that does list such a run withdraws the refusal (another
   database than the one that refused it): the node ships the run's local recording again from its start, central keeping
   each sequence once, and prunes the run only once a reconcile no longer lists it and the recording is acknowledged.
+- **Addendum, 2026-12-28:** a reconcile is not enough to withdraw a refusal: a run that ended while a wrong backup
+  refused it is applied by the right database from the hello, before that database builds its reconcile, so it is never
+  listed. The node now forgets every gone answer at each new connection. An ended run's sequence is then unknown again:
+  it is asked first, what the database holds less of is shipped, and a run central still will not store (a purged
+  space's, a deleted recording) is answered gone again, at the cost of one probe per run and connection. A live run's
+  recorder keeps numbering and sends what it has, which central refuses once. Refused runs are still pruned after
+  `journal_retention`; right after a reconnect the prune waits for the answer (the next reconcile or hourly prune).
 - **Rejected:** a node-side timeout that gives up on an unanswered run (the node can't tell a refusal from a slow or
   restarting central, and giving up would lose records central would have stored); a separate `recording.refused`
   message type (the ack already carries the run and every node version decodes it, ignoring the new field).

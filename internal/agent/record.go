@@ -1378,6 +1378,25 @@ func (a *Agent) recordingGoneLocked(runID string) bool {
 	return true
 }
 
+// withdrawRefusalsLocked forgets, at each new connection, which recordings central said it will never store (ADR-0114):
+// the database behind this connection may be another than the one that said so (the right one after a wrong backup), and
+// its reconcile does not list a run that ended meanwhile. Each such run is as after a restart: its recording is compared
+// with central's answer again, and what central still will not store it refuses again, so within a connection nothing
+// is refused over and over. A run without a recorder asks before it sends anything.
+func (a *Agent) withdrawRefusalsLocked() {
+	for id := range a.recordingGone {
+		if _, live := a.recorders[id]; !live {
+			delete(a.seqKnown, id) // a recorder keeps it: it has numbered records on this answer
+		}
+		if a.restored == nil {
+			a.restored = map[string]bool{}
+		}
+		a.restored[id] = true // an acknowledgement above 0 says nothing of this database (catchUpSweep)
+	}
+	clear(a.recordingGone)
+	clear(a.recordingRefused)
+}
+
 // isRecordingGone reports whether central said it will never store the run's recording.
 func (a *Agent) isRecordingGone(runID string) bool {
 	a.mu.Lock()
