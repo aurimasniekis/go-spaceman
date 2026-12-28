@@ -811,7 +811,8 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   store (a run unknown to it, another node's, or a deleted recording) is answered as such only by a central at node
   protocol minor 19 or later. With an older central the node keeps probing such a run with its catch-up backoff (up to
   30 s), and the run's local recording stays until the node's journal is reset. Live output of other runs is not held
-  back by it. A node gives up on a gone run in memory only, so after an agent restart it asks once more.
+  back by it. A node gives up on a gone run in memory only and for one connection, so on each new connection to central it
+  asks once more (and logs the summary line of the runs central will not store again).
 - **Purging a space does not clean its node at once.** The space's folder stays until an operator deletes it. The local
   recordings and journal rows of its runs stay until `journal_retention` has passed since each run ended. The node agent
   deletes them on its hourly prune, after it has connected and central has answered that it will never store them

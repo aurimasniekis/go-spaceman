@@ -261,6 +261,11 @@ func TestWebhookSweepFindsWhatWasNotAnnounced(t *testing.T) {
 	f := newWebhookFx(t)
 	src := f.source("own", "spc_a")
 	a := f.mustSub("spc_a", "a", src)
+	// One round only: a second one, pending from the subscription's creation, could come late and find what is stored below.
+	select {
+	case <-f.svc.changed:
+	default:
+	}
 	f.deliver()
 	f.running(a)
 	f.accept(src, headerID("m1"), gitlabEvent(t, src, "team/app", 1, "x"))
@@ -330,10 +335,14 @@ func TestWebhookDeliveryStops(t *testing.T) {
 			f.grant(src, "spc_a", "team/")
 			f.grant(src, "spc_b", "team/")
 			a, b := f.mustSub("spc_a", "a", src), f.mustSub("spc_b", "b", src)
-			f.deliver()
+			stop := f.deliver()
 			f.running(a, b)
 			c.stop(f, src, a)
 			eventually(t, c.state, func() bool { st, _ := f.state(a); return st == c.state })
+			// No manager runs while the state is set back or the event is accepted: a disabled subscription or source shows its
+			// state from the row before the manager has stopped its worker, and a round still pending would start the worker in
+			// that gap. The manager runs again after the event, so the other subscription still gets its event.
+			stop()
 			if c.unreceived { // it was on its way when the stop came
 				f.exec("UPDATE spaces SET state = 'active' WHERE id = 'spc_a'")
 				f.exec("UPDATE event_connections SET enabled = 1 WHERE id = ?", src.ID)
@@ -342,12 +351,16 @@ func TestWebhookDeliveryStops(t *testing.T) {
 			if c.unreceived {
 				c.stop(f, src, a)
 			}
+			f.deliver()
 			time.Sleep(150 * time.Millisecond)
 			if n := len(f.items("spc_a")); n != 0 {
 				t.Fatalf("%d items while stopped", n)
 			}
-			if f.count("SELECT count(*) FROM webhook_delivery_targets WHERE subscription_id = ? AND state = 'waiting' AND attempts = 0", a.ID) != 1 {
-				t.Fatal("the event does not wait")
+			var target string
+			var attempts int
+			must(t, f.s.ReadDB().QueryRowContext(f.ctx, "SELECT state, attempts FROM webhook_delivery_targets WHERE subscription_id = ?", a.ID).Scan(&target, &attempts))
+			if target != webhookTargetWaiting || attempts != 0 {
+				t.Fatalf("the event does not wait: state %s, attempts %d", target, attempts)
 			}
 			if name != "disabled source" {
 				f.settled(b) // nobody else is held up
