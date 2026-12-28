@@ -339,17 +339,19 @@ func TestWebhookDeliveryStops(t *testing.T) {
 			f.running(a, b)
 			c.stop(f, src, a)
 			eventually(t, c.state, func() bool { st, _ := f.state(a); return st == c.state })
+			// No manager runs while the state is set back or the event is accepted: a disabled subscription or source shows its
+			// state from the row before the manager has stopped its worker, and a round still pending would start the worker in
+			// that gap. The manager runs again after the event, so the other subscription still gets its event.
+			stop()
 			if c.unreceived { // it was on its way when the stop came
-				// No manager runs while the state is set back, or a round still pending would start the worker.
-				stop()
 				f.exec("UPDATE spaces SET state = 'active' WHERE id = 'spc_a'")
 				f.exec("UPDATE event_connections SET enabled = 1 WHERE id = ?", src.ID)
 			}
 			f.accept(src, headerID("m1"), gitlabEvent(t, src, "team/app", 1, "x"))
 			if c.unreceived {
 				c.stop(f, src, a)
-				f.deliver()
 			}
+			f.deliver()
 			time.Sleep(150 * time.Millisecond)
 			if n := len(f.items("spc_a")); n != 0 {
 				t.Fatalf("%d items while stopped", n)
