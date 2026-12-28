@@ -9538,7 +9538,8 @@
   it is asked first, what the database holds less of is shipped, and a run central still will not store (a purged
   space's, a deleted recording) is answered gone again, at the cost of one probe per run and connection. A live run's
   recorder keeps numbering and sends what it has, which central refuses once. Refused runs are still pruned after
-  `journal_retention`; right after a reconnect the prune waits for the answer (the next reconcile or hourly prune).
+  `journal_retention`; right after a reconnect the prune waits for the answer: a run with no unacknowledged record is pruned
+  at the next reconcile or hourly prune, and a run with one only at the hourly prune.
 - **Rejected:** a node-side timeout that gives up on an unanswered run (the node can't tell a refusal from a slow or
   restarting central, and giving up would lose records central would have stored); a separate `recording.refused`
   message type (the ack already carries the run and every node version decodes it, ignoring the new field).
