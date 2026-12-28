@@ -195,9 +195,34 @@ func (svc *Service) Get(ctx context.Context, spaceID, id string) (*Attachment, e
 	return fromRow(r), nil
 }
 
+// GetFiled returns an attachment only while it is handed over (ADR-0132) for a task that an inbox item filed by the user's
+// API token is linked to. Anything else is not found, exactly like a missing attachment: one query decides.
+func (svc *Service) GetFiled(ctx context.Context, spaceID, id, userID, tokenID string) (*Attachment, error) {
+	if userID == "" || tokenID == "" {
+		return nil, errNotFound
+	}
+	r, err := svc.s.R().GetFiledRequesterAttachment(ctx, db.GetFiledRequesterAttachmentParams{ID: id, SpaceID: spaceID, UserID: userID, TokenID: tokenID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, errNotFound
+	} else if err != nil {
+		return nil, err
+	}
+	return fromRow(r), nil
+}
+
 // Open returns an attachment and its content.
 func (svc *Service) Open(ctx context.Context, spaceID, id string) (*Attachment, io.ReadSeekCloser, error) {
 	a, err := svc.Get(ctx, spaceID, id)
+	return svc.content(ctx, a, err)
+}
+
+// OpenFiled is Open for what GetFiled returns.
+func (svc *Service) OpenFiled(ctx context.Context, spaceID, id, userID, tokenID string) (*Attachment, io.ReadSeekCloser, error) {
+	a, err := svc.GetFiled(ctx, spaceID, id, userID, tokenID)
+	return svc.content(ctx, a, err)
+}
+
+func (svc *Service) content(ctx context.Context, a *Attachment, err error) (*Attachment, io.ReadSeekCloser, error) {
 	if err != nil {
 		return nil, nil, err
 	}
@@ -261,7 +286,8 @@ func ByOwners(ctx context.Context, q *db.Queries, ownerKind string, ownerIDs []s
 	return out, nil
 }
 
-// GC removes uploads that nothing referenced within UnreferencedGrace, then content no upload points to. Content
+// GC removes uploads that nothing referenced within UnreferencedGrace, then content no upload points to. A file handed to a
+// requester is not unreferenced, nor is one taken back within UnreferencedGrace (ADR-0132). Content
 // touched within the last hour is kept (a concurrent upload of the same bytes).
 func (svc *Service) GC(ctx context.Context) (removedRows int64, removedBlobs int, err error) {
 	now := svc.o.Clock.Now()

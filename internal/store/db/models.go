@@ -1363,6 +1363,16 @@ type Relocation struct {
 	IgnoredAsked     string
 }
 
+type RequesterFile struct {
+	TaskID       string
+	AttachmentID string
+	Caption      string
+	HandedOverBy string
+	HandedOverAt int64
+	TakenBackBy  string
+	TakenBackAt  sql.NullInt64
+}
+
 type RestoredSpace struct {
 	SpaceID    string
 	Generation int64

@@ -32,6 +32,8 @@ Code's own question picker (`AskUserQuestion`) or plan mode (`EnterPlanMode`); s
 | `spaceman_attachment_get` | Fetch a `spaceman://attachment/<id>` inline (text, or base64 up to 512 KiB; `offset`/`length` read a range); a larger file is never cut silently ([Large attachments](#large-attachments-and-images)) | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_attachment_save` | Save a whole attachment of any size as a file in the run's own folder on the node, checked against its SHA-256; open it with the harness's own file tools ([Large attachments](#large-attachments-and-images)) | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_attachment_upload` | Upload a file the run produced (a screenshot, a log, a report) from its working folder or instance folder as an attachment of the space; returns its ID and `spaceman://attachment/<id>` reference ([Uploading files](#uploading-files)) | ✓ | ✓ | ✓ | |
+| `spaceman_requester_file_share` | Hand a file to whoever requested a task; people outside the space may see it ([Files for the requester](#files-for-the-requester)) | ✓ | ✓ | | |
+| `spaceman_requester_file_take_back` | Take back a file handed to the requester | ✓ | | | |
 | `spaceman_human_ask` | Ask a person: question, several questions at once (`questions`: `{questions: [{id, prompt (Markdown), options?, multi?, allow_text?, required?, default?}]}`, answered per ID in `response.answers`), approval, to-do or message; `attachment_ids` attaches files of the space | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_human_types` | Custom human-action types enabled in the space, with schemas | ✓ | ✓ | ✓ | ✓ |
 | `spaceman_kb_list` | Knowledge bases the run may ask | ✓ | ✓ | ✓ | ✓ |
@@ -241,3 +243,25 @@ How uploading works:
   node agent whose central is older answers "upgrade central".
 - The uploaded content is still untrusted for whoever reads it: images display inline only when their content is a
   raster image, everything else downloads.
+
+## Files for the requester
+
+An outside service that files requests in the inbox sees nothing an agent uploads, until an agent hands the file over
+(ADR-0132) with **`spaceman_requester_file_share`**:
+
+- `task_id`: the task whose requester gets the file. Control may name any task of its space. A worker may name the
+  unfinished task it is assigned to, or an unfinished task above it: requests are often linked to the parent task.
+- `attachment`: an attachment of the space, as an ID or a `spaceman://attachment/<id>` reference.
+- `caption` (optional): what the file shows, as plain text of at most 500 characters.
+
+**People outside the space may see the file**, so never hand over secrets or internal files. Everyone whose inbox item is
+linked to the task sees all of its files, also when the item is linked later; `linked_items` in the answer says how many
+there are now. A task has at most 20 handed-over files, and handing over the same file again changes nothing.
+
+Control takes a file back with **`spaceman_requester_file_take_back`**, and a person or token with `queue:write` with
+`DELETE /api/v1/spaces/{space_id}/tasks/{task_id}/requester-files/{attachment_id}`. The requester no longer sees the file but
+keeps what was already downloaded. After that only control can hand the same file over for the task again. The audit log
+records `attachment.handed_over` and `attachment.taken_back`.
+
+A handed-over file stays at least 30 days, whatever shorter attachment retention the space has. The requester's token needs
+`attachment:read_own` to read it ([narrowed grants](/operators/access#narrowed-grants-and-own-item-reads)).

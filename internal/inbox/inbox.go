@@ -21,6 +21,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/changefeed"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/outbox"
+	"github.com/aurimasniekis/go-spaceman/internal/requesterfiles"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 )
@@ -95,6 +96,8 @@ type Item struct {
 	Version         int64     `json:"version"`
 	// Attachments is filled by Get (not by List).
 	Attachments []*attachments.Attachment `json:"attachments,omitempty"`
+	// RequesterFiles are the files handed over for the linked task (ADR-0132), filled by Get (not by List).
+	RequesterFiles []*requesterfiles.File `json:"requester_files,omitempty" doc:"Files an agent handed to the requester, for the task this item is linked to now. Not the files the item was created with (attachments), and not in the list"`
 }
 
 // CreateInput is a new inbox item. Source fields come from the caller's authenticated identity, never from users' input.
@@ -364,6 +367,13 @@ func (svc *Service) get(ctx context.Context, spaceID, id string, f *Filer) (*Ite
 	it := fromRow(r)
 	if it.Attachments, err = svc.att.ListByOwner(ctx, OwnerKind, id); err != nil {
 		return nil, err
+	}
+	if it.LinkedKind == "task" {
+		files, err := requesterfiles.ByTasks(ctx, svc.s.R(), spaceID, []string{it.LinkedID})
+		if err != nil {
+			return nil, err
+		}
+		it.RequesterFiles = files[it.LinkedID]
 	}
 	return it, nil
 }

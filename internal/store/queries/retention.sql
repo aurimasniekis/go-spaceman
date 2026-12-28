@@ -75,11 +75,19 @@ DELETE FROM human_actions WHERE id = ? AND version = ? AND status IN ('resolved'
 
 -- Attachments older than the cutoff that are used only by finished items: every referencing inbox item is done or
 -- rejected, unchanged since the cutoff, and neither linked to nor the origin of an open task or human action. An
--- attachment with an owner of any other kind is kept. Unreferenced uploads are left to the hourly collection.
+-- attachment with an owner of any other kind is kept. Unreferenced uploads are left to the hourly collection. A file handed
+-- to a requester (ADR-0132) is kept until the hand-over is older than both the cutoff and handed_before, its task finished
+-- before the cutoff, and no open item is linked to the task.
 -- name: RetainableAttachments :many
 SELECT a.id, a.size FROM attachments a
 WHERE a.space_id = sqlc.arg(space_id) AND (sqlc.narg(only_id) IS NULL OR a.id = sqlc.narg(only_id)) AND a.created_at < sqlc.arg(cutoff)
-  AND EXISTS (SELECT 1 FROM attachment_refs r WHERE r.attachment_id = a.id)
+  AND (EXISTS (SELECT 1 FROM attachment_refs r WHERE r.attachment_id = a.id)
+    OR EXISTS (SELECT 1 FROM requester_files f WHERE f.attachment_id = a.id AND f.taken_back_at IS NULL))
+  AND NOT EXISTS (
+    SELECT 1 FROM requester_files f JOIN tasks t ON t.id = f.task_id WHERE f.attachment_id = a.id AND f.taken_back_at IS NULL AND (
+      f.handed_over_at >= sqlc.arg(cutoff) OR f.handed_over_at >= sqlc.arg(handed_before)
+      OR t.status NOT IN ('done', 'failed', 'cancelled') OR t.updated_at >= sqlc.arg(cutoff)
+      OR EXISTS (SELECT 1 FROM inbox_items i WHERE i.linked_kind = 'task' AND i.linked_id = t.id AND i.space_id = t.space_id AND i.status NOT IN ('done', 'rejected'))))
   AND NOT EXISTS (
     SELECT 1 FROM attachment_refs r WHERE r.attachment_id = a.id AND (
       r.owner_kind <> 'inbox_item'

@@ -894,6 +894,15 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
 - **Attachment retention follows references, not Markdown.** An attachment expires once every item that references
   it (an inbox item's attachment list) is finished. A `spaceman://attachment/…` link pasted into another item's text is
   not a reference: that link breaks when the attachment expires (SM-ATT-006).
+- **Files reach a requester only when an agent hands them over** (ADR-0132), and every requester linked to a task sees all of
+  the task's files. Nothing checks what an agent hands over: there is no approval step and no switch per space, only the
+  tool's warning, the audit log and taking a file back, which can't undo a download. A replaced API token doesn't see the
+  files of the old one's items. An item whose link to the task is changed or cleared, also by a status change that
+  doesn't repeat the link, no longer shows them. Restoring a backup brings back hand-overs taken back since. There is no
+  event for a hand-over, and no web UI or CLI command yet.
+- **`inbox:write` shows a named attachment's metadata.** A token that knows an attachment's ID can attach it to an item of
+  its own and then see its name, size, type and hash there, without `attachment:read`; never its content (ADR-0117,
+  ADR-0132).
 - **Exports exclude recordings and transcripts**, and an export is not encrypted (ADR-0045). Download recordings and
   transcripts per run.
 - **Agents fetch attachments through `spaceman_attachment_get`** (text, or base64 up to 512 KiB per call, with ranged

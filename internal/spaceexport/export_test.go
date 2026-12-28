@@ -58,6 +58,7 @@ func setup(t *testing.T, max int64) (*Service, *store.Store) {
 			`INSERT INTO attachments (id, space_id, sha256, size, mime, name, uploaded_by, created_at) VALUES ('att_gone', 'spc_a', 'sum_gone', 5, 'text/plain', 'b.txt', 't', 2)`,
 			`INSERT INTO attachment_refs (attachment_id, owner_kind, owner_id, created_at) VALUES ('att_1', 'inbox_item', 'inb_1', 1)`,
 			`INSERT INTO tasks (id, space_id, title, rank, status, created_at, created_by, updated_at) VALUES ('tsk_1', 'spc_a', 'Build', 1, 'done', 1, 't', 1)`,
+			`INSERT INTO requester_files (task_id, attachment_id, caption, handed_over_by, handed_over_at) VALUES ('tsk_1', 'att_1', 'for the requester', 'run_1', 1)`,
 			`INSERT INTO human_actions (id, space_id, type, title, requester_kind, rank, status, outcome, response_json, responded_by, created_at, created_by, updated_at)
 			 VALUES ('hum_1', 'spc_a', 'question', 'Which DB?', 'agent', 1, 'resolved', 'answered', '{"answer":"sqlite"}', 'usr_x', 1, 't', 2)`,
 			`INSERT INTO human_comments (id, action_id, body, author, created_at) VALUES ('hcm_1', 'hum_1', 'Why not?', 'usr_x', 3)`,
@@ -130,10 +131,13 @@ func TestExportArchive(t *testing.T) {
 	}
 	files := readZip(t, buf.Bytes())
 	for _, name := range []string{"README.txt", "manifest.json", "space.json", "inbox_items.jsonl", "tasks.jsonl", "task_dependencies.jsonl",
-		"task_blockers.jsonl", "human_actions.jsonl", "human_comments.jsonl", "messages.jsonl", "attachments.jsonl", "attachment_refs.jsonl", "attachments/att_1"} {
+		"task_blockers.jsonl", "human_actions.jsonl", "human_comments.jsonl", "messages.jsonl", "attachments.jsonl", "attachment_refs.jsonl", "requester_files.jsonl", "attachments/att_1"} {
 		if _, ok := files[name]; !ok {
 			t.Fatalf("missing %s (have %v)", name, keys(files))
 		}
+	}
+	if handed := string(files["requester_files.jsonl"]); !strings.Contains(handed, "for the requester") || strings.Count(handed, "\n") != 1 {
+		t.Fatalf("requester_files.jsonl: %s", handed)
 	}
 	if string(files["attachments/att_1"]) != "hello attachment" || !strings.Contains(string(files["README.txt"]), "NOT encrypted") {
 		t.Fatal("attachment content or warning")

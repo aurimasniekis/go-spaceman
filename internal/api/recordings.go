@@ -351,6 +351,9 @@ func (d *Deps) recordingDownload(w http.ResponseWriter, r *http.Request, f *flee
 type RawRoute struct {
 	Pattern string
 	Perm    authz.Permission
+	// Own, when set, opens the route to an API token that lacks Perm but holds Own, limited to what that token filed, as
+	// Rule.Own does for operations: the handler filters by ReadScopeFrom.
+	Own     authz.Permission
 	Handler func(d *Deps) http.HandlerFunc
 	// Telegram is the route's Telegram class (ADR-0083 §3.3); unclassified refuses Telegram.
 	Telegram TelegramClass
@@ -378,7 +381,10 @@ func (d *Deps) authorizeRaw(rt RawRoute) http.Handler {
 			return
 		}
 		space := r.PathValue("space_id")
-		if !authz.ValidDomain(space) || space == authz.Global || d.Authz == nil || !d.Authz.AllowedAll(p.Subjects(), space, rt.Perm) {
+		valid := authz.ValidDomain(space) && space != authz.Global && d.Authz != nil
+		full := valid && d.Authz.AllowedAll(p.Subjects(), space, rt.Perm)
+		own := valid && !full && rt.Own != (authz.Permission{}) && p.TokenID != "" && p.User != nil && d.Authz.AllowedAll(p.Subjects(), space, rt.Own)
+		if !full && !own {
 			writeProblem(w, newProblem(http.StatusNotFound, "not_found", "run not found", nil))
 			return
 		}
@@ -386,6 +392,13 @@ func (d *Deps) authorizeRaw(rt RawRoute) http.Handler {
 			// Checked after the permission, so it never tells a caller without access what a space has turned on.
 			writeProblem(w, newProblem(http.StatusForbidden, apperr.CodeForbidden, "this space does not allow this from Telegram", nil))
 			return
+		}
+		if rt.Own != (authz.Permission{}) {
+			sc := ReadScope{Full: true}
+			if own {
+				sc = ReadScope{UserID: p.User.ID, TokenID: p.TokenID}
+			}
+			r = r.WithContext(context.WithValue(r.Context(), readScopeKey{}, sc))
 		}
 		h(w, r)
 	})

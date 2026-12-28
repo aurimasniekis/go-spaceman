@@ -312,7 +312,8 @@ func TestOwnRulesFilter(t *testing.T) {
 	t.Parallel()
 	d := app.SpecDeps()
 	want := map[string]authz.Permission{"list-inbox": authz.InboxReadOwn, "get-inbox-item": authz.InboxReadOwn,
-		"list-tasks": authz.QueueReadOwn, "get-task": authz.QueueReadOwn, "set-inbox-status": authz.InboxReadOwn, "get-inquiry": authz.InquiryReadOwn}
+		"list-tasks": authz.QueueReadOwn, "get-task": authz.QueueReadOwn, "set-inbox-status": authz.InboxReadOwn, "get-inquiry": authz.InquiryReadOwn,
+		"get-attachment": authz.AttachmentReadOwn}
 	seen := map[string]bool{}
 	for _, op := range specOps(t, d) {
 		r, _ := d.RuleFor(op.OperationID)
@@ -321,12 +322,22 @@ func TestOwnRulesFilter(t *testing.T) {
 		}
 		seen[op.OperationID] = true
 		if w, ok := want[op.OperationID]; !ok || r.Own != w || !r.Space || r.Session || r.Public {
-			t.Errorf("%s: own-items rule %+v; only the filtered inbox and task reads may have one", op.OperationID, r)
+			t.Errorf("%s: own-items rule %+v; only the reads that filter by the scope may have one", op.OperationID, r)
 		}
 	}
 	for op := range want {
 		if !seen[op] {
 			t.Errorf("%s has no own-items rule", op)
+		}
+	}
+	// Of the plain routes only the attachment content filters (ADR-0132).
+	for _, rt := range d.Raw {
+		want := authz.Permission{}
+		if strings.HasSuffix(rt.Pattern, "/attachments/{attachment_id}/content") {
+			want = authz.AttachmentReadOwn
+		}
+		if rt.Own != want {
+			t.Errorf("%s: own-items permission %v, want %v", rt.Pattern, rt.Own, want)
 		}
 	}
 }

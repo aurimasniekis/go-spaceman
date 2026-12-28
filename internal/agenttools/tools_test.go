@@ -22,6 +22,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/keyring/keyringtest"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/queue"
+	"github.com/aurimasniekis/go-spaceman/internal/requesterfiles"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/storetest"
 )
@@ -44,7 +45,7 @@ func newFx(t *testing.T) *fx {
 	kr := keyringtest.Load(t, s)
 	aw, ch := audit.NewWriter(kr), changefeed.New(nil)
 	att := attachments.New(s, attachments.NewLocal(t.TempDir()), aw, attachments.Options{MaxBytes: 4 << 20, QuotaBytes: 64 << 20, Clock: clk})
-	d := Deps{Inbox: inbox.New(s, aw, ch, att), Queue: queue.New(s, aw, ch), Attachments: att, Human: human.New(s, aw, ch, clk),
+	d := Deps{Inbox: inbox.New(s, aw, ch, att), Queue: queue.New(s, aw, ch), Attachments: att, RequesterFiles: requesterfiles.New(s, aw, ch), Human: human.New(s, aw, ch, clk),
 		EventWaits: eventwaits.New(s, eventwaits.Options{Clock: clk, Changes: ch})}
 	if err := s.W().TxNamed(context.Background(), "seed", func(tx *store.Tx) error {
 		for _, q := range []string{

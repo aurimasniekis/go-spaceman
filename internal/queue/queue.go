@@ -21,6 +21,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/changefeed"
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/outbox"
+	"github.com/aurimasniekis/go-spaceman/internal/requesterfiles"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 )
@@ -100,6 +101,8 @@ type Task struct {
 	Version         int64      `json:"version"`
 	// Attachments are files of the space the objective or acceptance references (SM-ATT-001).
 	Attachments []*attachments.Attachment `json:"attachments,omitempty"`
+	// RequesterFiles are the files handed over for this task (ADR-0132).
+	RequesterFiles []*requesterfiles.File `json:"requester_files,omitempty" doc:"Files an agent handed to the requester of this task. Not the files the task was created with (attachments)"`
 }
 
 // OwnerKind is the attachment owner kind of tasks.
@@ -679,11 +682,11 @@ func (svc *Service) Get(ctx context.Context, spaceID, id string) (*Task, error) 
 			return nil, err
 		}
 	}
-	return t, svc.withAttachments(ctx, t)
+	return t, svc.withFiles(ctx, spaceID, t)
 }
 
-// withAttachments sets the tasks' attachments (one query).
-func (svc *Service) withAttachments(ctx context.Context, l ...*Task) error {
+// withFiles sets the tasks' attachments and the files handed to their requesters (one query each).
+func (svc *Service) withFiles(ctx context.Context, spaceID string, l ...*Task) error {
 	ids := make([]string, 0, len(l))
 	for _, t := range l {
 		ids = append(ids, t.ID)
@@ -692,8 +695,12 @@ func (svc *Service) withAttachments(ctx context.Context, l ...*Task) error {
 	if err != nil {
 		return err
 	}
+	files, err := requesterfiles.ByTasks(ctx, svc.s.R(), spaceID, ids)
+	if err != nil {
+		return err
+	}
 	for _, t := range l {
-		t.Attachments = by[t.ID]
+		t.Attachments, t.RequesterFiles = by[t.ID], files[t.ID]
 	}
 	return nil
 }
@@ -705,5 +712,5 @@ func (svc *Service) List(ctx context.Context, spaceID string) ([]*Task, Policy, 
 		return nil, Policy{}, err
 	}
 	out := append([]*Task{}, sn.order...)
-	return out, sn.policy, svc.withAttachments(ctx, out...)
+	return out, sn.policy, svc.withFiles(ctx, spaceID, out...)
 }

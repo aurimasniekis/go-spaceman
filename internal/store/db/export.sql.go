@@ -477,6 +477,42 @@ func (q *Queries) ExportMessages(ctx context.Context, arg ExportMessagesParams) 
 	return items, nil
 }
 
+const exportRequesterFiles = `-- name: ExportRequesterFiles :many
+SELECT f.task_id, f.attachment_id, f.caption, f.handed_over_by, f.handed_over_at, f.taken_back_by, f.taken_back_at FROM requester_files f JOIN attachments a ON a.id = f.attachment_id WHERE a.space_id = ?1
+ORDER BY f.task_id, f.attachment_id
+`
+
+func (q *Queries) ExportRequesterFiles(ctx context.Context, spaceID string) ([]RequesterFile, error) {
+	rows, err := q.db.QueryContext(ctx, exportRequesterFiles, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []RequesterFile{}
+	for rows.Next() {
+		var i RequesterFile
+		if err := rows.Scan(
+			&i.TaskID,
+			&i.AttachmentID,
+			&i.Caption,
+			&i.HandedOverBy,
+			&i.HandedOverAt,
+			&i.TakenBackBy,
+			&i.TakenBackAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const exportTaskBlockers = `-- name: ExportTaskBlockers :many
 SELECT b.id, b.task_id, b.kind, b.ref_id, b.note, b.created_at, b.created_by, b.resolved_at, b.resolved_by FROM task_blockers b JOIN tasks t ON t.id = b.task_id WHERE t.space_id = ?1 ORDER BY b.id
 `

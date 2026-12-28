@@ -33,6 +33,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/ids"
 	"github.com/aurimasniekis/go-spaceman/internal/limits"
 	"github.com/aurimasniekis/go-spaceman/internal/obs"
+	"github.com/aurimasniekis/go-spaceman/internal/requesterfiles"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 	"github.com/aurimasniekis/go-spaceman/internal/worktrees"
@@ -683,8 +684,10 @@ func (svc *Service) humanActions(ctx context.Context, spaceID string, cutoff, da
 
 func (svc *Service) attachments(ctx context.Context, spaceID string, cutoff, days int64) (int64, error) {
 	sizes := map[string]int64{}
+	// A file handed to a requester stays at least requesterfiles.MinRetention, however short the space's period (ADR-0132).
+	handed := svc.o.Clock.Now().Add(-requesterfiles.MinRetention).UnixMicro()
 	return svc.loop(ctx, func() ([]string, error) {
-		rows, err := svc.s.R().RetainableAttachments(ctx, db.RetainableAttachmentsParams{SpaceID: spaceID, Cutoff: cutoff, Lim: svc.o.Batch})
+		rows, err := svc.s.R().RetainableAttachments(ctx, db.RetainableAttachmentsParams{SpaceID: spaceID, Cutoff: cutoff, HandedBefore: handed, Lim: svc.o.Batch})
 		out := make([]string, 0, len(rows))
 		for _, r := range rows {
 			sizes[r.ID] = r.Size
@@ -695,7 +698,7 @@ func (svc *Service) attachments(ctx context.Context, spaceID string, cutoff, day
 		return svc.s.W().TxNamed(ctx, "retention.attachment", func(tx *store.Tx) error {
 			// Re-checked inside the transaction: an item may have been reopened since the attachment was listed.
 			still, err := tx.Q.RetainableAttachments(ctx, db.RetainableAttachmentsParams{SpaceID: spaceID, OnlyID: sql.NullString{String: id, Valid: true},
-				Cutoff: cutoff, Lim: 1})
+				Cutoff: cutoff, HandedBefore: handed, Lim: 1})
 			if err != nil {
 				return err
 			}

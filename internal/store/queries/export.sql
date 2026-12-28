@@ -61,3 +61,7 @@ SELECT * FROM attachments WHERE space_id = sqlc.arg(space_id) AND id > sqlc.arg(
 -- name: ExportAttachmentRefs :many
 SELECT r.* FROM attachment_refs r JOIN attachments a ON a.id = r.attachment_id WHERE a.space_id = sqlc.arg(space_id)
 ORDER BY r.attachment_id, r.owner_kind, r.owner_id;
+
+-- name: ExportRequesterFiles :many
+SELECT f.* FROM requester_files f JOIN attachments a ON a.id = f.attachment_id WHERE a.space_id = sqlc.arg(space_id)
+ORDER BY f.task_id, f.attachment_id;

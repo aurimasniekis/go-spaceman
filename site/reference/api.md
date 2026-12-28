@@ -468,6 +468,7 @@ Administrative API for SpaceMan. Browser sessions use a session cookie and send 
 | `POST` | `/spaces/{space_id}/tasks/{task_id}/escalate` | `escalate-task` | Escalate a task |
 | `POST` | `/spaces/{space_id}/tasks/{task_id}/incident` | `decide-incident` | Confirm or dismiss an incident proposal |
 | `POST` | `/spaces/{space_id}/tasks/{task_id}/move` | `move-task` | Place a task in the queue |
+| `DELETE` | `/spaces/{space_id}/tasks/{task_id}/requester-files/{attachment_id}` | `take-back-requester-file` | Take back a file handed to the requester |
 | `POST` | `/spaces/{space_id}/tasks/{task_id}/resume` | `resume-task` | Resume a task an incident preempted |
 | `POST` | `/spaces/{space_id}/tasks/{task_id}/status` | `set-task-status` | Change a task's state |
 
